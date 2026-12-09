@@ -456,6 +456,11 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
       { at: [0], values: [[FILE]], column: '1' },
     ],
     ['values that are no list', { values: 'x', column: '000' }],
+    ['no form at all', {}],
+    ['no positions', { at: [], entries: [] }],
+    ['no values in a column', { values: [], column: '000' }],
+    ['no values in a sparse form', { at: [0], values: [], column: '' }],
+    ['no runs', { values: [[FILE]], column: '', lengths: [] }],
   ] as const)('refuses %s', async ([, form], { expect }) => {
     const doc = withRecords(definedAt(form))
     expect(await run('validate', doc)).toMatchObject(rules('O2'))

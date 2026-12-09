@@ -222,7 +222,7 @@ async function readPositions(
   at: unknown,
   subjects: number,
 ): Promise<Float64Array> {
-  if (!Array.isArray(at)) {
+  if (!Array.isArray(at) || at.length === 0) {
     throw unfit(name, 'has no positions')
   }
   const gaps: unknown[] = at
@@ -272,8 +272,8 @@ export async function readRichSBOMOverlayForm(
       const listed: unknown[] = entries
       valueOf = k => listed[k]
     } else {
-      if (!Array.isArray(values)) {
-        throw unfit(name, 'is in no form')
+      if (!Array.isArray(values) || values.length === 0) {
+        throw unfit(name, 'has no values')
       }
       const listed: unknown[] = values
       const read = await readSymbols(
@@ -299,13 +299,16 @@ export async function readRichSBOMOverlayForm(
   if (!Array.isArray(values) || entries !== undefined) {
     throw unfit(name, 'is in no form')
   }
+  if (values.length === 0) {
+    throw unfit(name, 'has no values')
+  }
   const listed: unknown[] = values
   const none = listed.length
   if (lengths === undefined) {
     const read = await readSymbols(name, column, subjects, none + 1)
     return position => listed[read[position] ?? none]
   }
-  if (!Array.isArray(lengths)) {
+  if (!Array.isArray(lengths) || lengths.length === 0) {
     throw unfit(name, 'has no run lengths')
   }
   const runs: unknown[] = lengths
