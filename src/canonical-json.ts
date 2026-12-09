@@ -1,5 +1,6 @@
-// A member whose value is `undefined` is absent, as in JSON; anything else
-// JSON cannot hold throws.
+// A member whose value is `undefined` is absent, as in JSON. Any other object
+// is written by its own enumerable members, so a Map or a Set is `{}`, and
+// anything else JSON cannot hold throws.
 export function canonicalJson(value: unknown): string {
   return shallowJson(value, 0)
 }
