@@ -2,6 +2,7 @@ import { canonicalJson, compareCodeUnits } from './canonical-json.js'
 import {
   RICH_SBOM_NODE_RULES,
   breaksW10,
+  breaksW3d,
   breaksW4,
   classifyRichSBOMRecords,
   richSBOMHeaderBreak,
@@ -25,6 +26,7 @@ import {
   isRichSBOMBodySpec,
   isRichSBOMOverlayName,
 } from './overlay-registry.js'
+import { richSBOMW13Breaks } from './lockfile-form.js'
 import { RankableEdges, rankInOrder } from './refine-in-order.js'
 import { forEachStronglyConnected } from './sharing.js'
 import {
@@ -36,6 +38,7 @@ import {
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
 import type { RichSBOMKind } from './document.js'
+import type { RichSBOMLockfileSubject } from './lockfile-form.js'
 import type { RichSBOMRegistry } from './overlay-registry.js'
 import type { RichSBOMNodeInput } from './store.js'
 
@@ -48,6 +51,7 @@ export type RichSBOMRule =
   | 'W3'
   | 'W3b'
   | 'W3c'
+  | 'W3d'
   | 'W4'
   | 'W5'
   | 'W6'
@@ -56,6 +60,7 @@ export type RichSBOMRule =
   | 'W10'
   | 'W11'
   | 'W12'
+  | 'W13'
   | 'W14'
   | 'E3'
   | 'E5'
@@ -85,6 +90,12 @@ function labelOf(node: Node): string {
   return canonicalJson(label)
 }
 
+export type RichSBOMValidateOptions = {
+  // W13 costs the size of every group's tree, which an untrusted document can
+  // make far larger than itself.
+  readonly lockfileForm?: boolean
+}
+
 /**
  * Breaks of W1 or W2 are reported alone, as later rules read edges; overlays
  * are checked once the core breaks none.
@@ -92,6 +103,7 @@ function labelOf(node: Node): string {
 export async function validateRichSBOM<Values>(
   doc: readonly unknown[],
   registry: RichSBOMRegistry<Values>,
+  { lockfileForm = true }: RichSBOMValidateOptions = {},
 ): Promise<RichSBOMProblem[]> {
   defineRichSBOMRegistry(registry)
   const problems: RichSBOMProblem[] = []
@@ -149,6 +161,10 @@ export async function validateRichSBOM<Values>(
       if (broken) {
         problems.push({ ...broken, at })
       }
+    }
+    const named = node.kind === 'member' ? breaksW3d(access, at) : undefined
+    if (named) {
+      problems.push({ ...named, at })
     }
     const unordered = breaksW4(access, at)
     if (unordered) {
@@ -374,6 +390,56 @@ export async function validateRichSBOM<Values>(
         })
       }
     }
+  }
+
+  if (!lockfileForm) {
+    return problems
+  }
+  const declarations = known.findIndex(({ name }) => name === 'declarations')
+  const declared = scopedRecords.has('declarations') ? walked[declarations] : []
+  let declaredBy: Map<string, number[]> | undefined
+  if (
+    isRichSBOMOverlayName(registry, 'declarations') &&
+    Array.isArray(declared)
+  ) {
+    declaredBy = new Map()
+    for (const { path } of declared) {
+      const [, workspace, member, dependency] = path
+      const key = `${workspace} ${member}`
+      const list = declaredBy.get(key) ?? []
+      list.push(dependency ?? -1)
+      declaredBy.set(key, list)
+    }
+  }
+  const subjectOf = (dependency: number): RichSBOMLockfileSubject => {
+    const node = nodes[dependency]
+    const target =
+      node?.kind !== 'dependency'
+        ? undefined
+        : 'member' in node
+          ? nodes[node.member]
+          : nodes[node.package]
+    if (target?.kind === 'member') {
+      return { member: target.key }
+    }
+    if (target?.kind === 'package') {
+      return { package: target.id }
+    }
+    throw new Error(`Record ${dependency} is no dependency`)
+  }
+  for (const { workspace, detail } of await richSBOMW13Breaks(
+    {
+      nodes: access,
+      subjectOf,
+      declaredBy:
+        declaredBy &&
+        ((workspace, member) =>
+          declaredBy?.get(`${workspace} ${member}`) ?? []),
+    },
+    ofKind('dependency'),
+    ofKind('workspace'),
+  )) {
+    problems.push({ rule: 'W13', at: workspace, detail })
   }
   return problems
 }

@@ -15,6 +15,8 @@ import {
   RichSBOMStore,
   composeRichSBOMs,
 } from './store.js'
+import { LockfileWorkspace, lockfileGraph } from './lockfile-encoding.js'
+import { LockfileContents, defineLockfile } from './lockfile.js'
 import { identity } from './test-utils.js'
 import { validateRichSBOM } from './validate.js'
 
@@ -319,6 +321,55 @@ const SHAPES = {
     })
     return doc
   },
+  // n workspaces, each a member with a main group on a dependency of its own
+  // and a dev group on that dependency's child, and one leaf they all share.
+  projects(n: number): unknown[] {
+    const doc: unknown[] = [HEADER]
+    const first = packages(doc, 2 * n + 1)
+    const leaf = push(doc, { type: 'dependency', package: first + 2 * n })
+    for (let at = 0; at < n; at++) {
+      const child = push(doc, {
+        type: 'dependency',
+        package: first + 2 * at + 1,
+        dependsOn: [leaf],
+      })
+      doc.push({
+        type: 'dependency',
+        package: first + 2 * at,
+        dependsOn: [child],
+      })
+    }
+    const groups = doc.length
+    for (let at = 0; at < n; at++) {
+      const head = leaf + 2 * at + 2
+      doc.push(
+        { type: 'dependencyGroup', name: 'dev', direct: [head - 1] },
+        { type: 'dependencyGroup', name: 'main', direct: [head] },
+      )
+    }
+    const members = doc.length
+    for (let at = 0; at < n; at++) {
+      doc.push({
+        type: 'member',
+        key: name('member-', at),
+        dependencyGroups: [groups + 2 * at + 1, groups + 2 * at],
+      })
+    }
+    const workspaces = doc.length
+    for (let at = 0; at < n; at++) {
+      doc.push({
+        type: 'workspace',
+        root: members + at,
+        members: [members + at],
+      })
+    }
+    doc.push({
+      type: 'producer',
+      tool: 'example',
+      workspaces: Array.from({ length: n }, (_, at) => workspaces + at),
+    })
+    return doc
+  },
   // n members, each labelled with one shared body of `chars` characters.
   sharedBody(n: number, chars = 0): unknown[] {
     const doc: unknown[] = [HEADER]
@@ -421,7 +472,31 @@ export function below(next: Random, n: number): number {
 }
 
 // A producer of random cyclic graphs, through the builder.
-async function randomOverlays(
+function located(
+  store: RichSBOMStore<string>,
+  next: Random,
+  node: (ref: number) => number,
+  producer: number,
+  workspace: number,
+  members: readonly number[],
+): RichSBOMOverlays<string, HostValues> {
+  const overlays = new RichSBOMOverlays(store, HOST)
+  overlays.set('producer', [node(producer)], { name: 'example' })
+  for (const member of members) {
+    if (next() < 0.7) {
+      overlays.set(
+        'definedAt',
+        [node(producer), node(workspace), node(member)],
+        { file: `f${below(next, 3)}` },
+      )
+    }
+  }
+  return overlays
+}
+
+// Records any graph, mostly not in lockfile form, as a host that skips the
+// lockfile encoder would.
+async function randomRecords(
   next: Random,
 ): Promise<RichSBOMOverlays<string, HostValues>> {
   const store = new RichSBOMStore(identity)
@@ -456,10 +531,10 @@ async function randomOverlays(
     )
   }
   for (const [at, member] of members.entries()) {
-    const groups = Array.from({ length: pick(3) }, () =>
+    const groups = Array.from({ length: pick(3) }, (_, index) =>
       batch.add({
         kind: 'dependencyGroup',
-        name: `g${pick(2)}`,
+        name: `g${index}`,
         direct: Array.from({ length: 1 + pick(2) }, anyDependency),
       }),
     )
@@ -482,16 +557,109 @@ async function randomOverlays(
     workspaces: [workspace],
   })
   const node = await batch.commit()
-  const overlays = new RichSBOMOverlays(store, HOST)
-  overlays.set('producer', [node(producer)], { name: 'example' })
-  for (const member of members) {
-    if (next() < 0.7) {
+  return located(store, next, node, producer, workspace, members)
+}
+
+async function randomLockfile(
+  next: Random,
+): Promise<RichSBOMOverlays<string, HostValues>> {
+  const store = new RichSBOMStore(identity)
+  const pick = (n: number) => below(next, n)
+  const packageCount = 1 + pick(4)
+  const memberCount = 1 + pick(3)
+  const packages = store.batch()
+  const refs = Array.from({ length: packageCount }, (_, at) =>
+    packages.add({ kind: 'package', id: `p${at}` }),
+  )
+  const packageNode = await packages.commit()
+  const pkgs = refs.map(packageNode)
+  const contents = new LockfileContents(store)
+  const encoder = new LockfileWorkspace(contents)
+  const groupIds: number[][] = []
+  const declared: { member: number; ids: number[] }[] = []
+  for (let member = 0; member < memberCount; member++) {
+    const size = 1 + pick(8)
+    const graph = Array.from({ length: size }, () =>
+      contents.content(
+        next() < 0.2
+          ? { member: `m${pick(memberCount)}` }
+          : { package: pkgs[pick(packageCount)] ?? 0 },
+      ),
+    )
+    const children = graph.map(() =>
+      Array.from({ length: pick(3) }, () => pick(size)),
+    )
+    const groups = Array.from({ length: pick(3) }, () =>
+      Array.from({ length: 1 + pick(2) }, () => pick(size)),
+    )
+    const declarations = next() < 0.5 ? [pick(size)] : []
+    const added = await encoder.addMember(
+      await lockfileGraph(graph, children),
+      groups,
+      declarations,
+    )
+    groupIds.push(added.groups)
+    for (const ids of added.declarations) {
+      declared.push({ member, ids })
+    }
+  }
+  const encoding = await encoder.finish()
+  const batch = store.batch()
+  const members = Array.from({ length: memberCount }, () => batch.reserve())
+  const lockfile = defineLockfile(batch, contents, encoding, key => {
+    const member = members[Number(key.slice(1))]
+    if (member === undefined) {
+      throw new Error(`No member ${key}`)
+    }
+    return member
+  })
+  for (const [at, member] of members.entries()) {
+    // A member's groups have names of their own (W3d).
+    const groups = (groupIds[at] ?? []).map((id, index) => {
+      const encoded = lockfile.groups[id]
+      if (encoded === undefined) {
+        throw new Error(`No group ${id}`)
+      }
+      const { direct, replacements } = encoded
+      return batch.add({
+        kind: 'dependencyGroup',
+        name: `g${index}`,
+        direct,
+        replacements,
+      })
+    })
+    batch.define(member, {
+      kind: 'member',
+      key: `m${at}`,
+      dependencyGroups: groups,
+    })
+  }
+  const workspace = batch.add({
+    kind: 'workspace',
+    root: members[0] ?? 0,
+    members,
+    unreached: lockfile.unreached,
+  })
+  const producer = batch.add({
+    kind: 'producer',
+    tool: 'example',
+    source: `s${pick(2)}`,
+    workspaces: [workspace],
+  })
+  const node = await batch.commit()
+  const overlays = located(store, next, node, producer, workspace, members)
+  for (const { member, ids } of declared) {
+    for (const id of ids) {
+      const dependency = lockfile.dependency(encoding.dependencyOf[id] ?? -1)
       overlays.set(
-        'definedAt',
-        [node(producer), node(workspace), node(member)],
-        {
-          file: `f${pick(3)}`,
-        },
+        'declarations',
+        [
+          node(producer),
+          node(workspace),
+          node(members[member] ?? 0),
+          node(dependency),
+        ],
+        { file: `f${member}` },
       )
     }
   }
@@ -583,7 +751,9 @@ function describeError(error: unknown): string {
 
 export const SCENARIOS = {
   async validate(input: unknown) {
-    const problems = await validateRichSBOM(documentOf(input), HOST)
+    const problems = await validateRichSBOM(documentOf(input), HOST, {
+      lockfileForm: !(isObject(input) && input['lockfileForm'] === false),
+    })
     return { rules: rulesOf(problems) }
   },
   async load(input: unknown) {
@@ -604,7 +774,7 @@ export const SCENARIOS = {
     return { size: overlays.store.size, names: overlays.names }
   },
   // Composes the loaded documents, or one with itself `times` times, and
-  // checks what it writes.
+  // checks what it writes unless `check` is false.
   async compose(input: unknown) {
     const listed = isObject(input) ? input['docs'] : undefined
     const docs = Array.isArray(listed)
@@ -618,10 +788,13 @@ export const SCENARIOS = {
     }
     const composed = await composeRichSBOMOverlays(HOST, identity, ...parts)
     const written = await text(composed)
-    const problems = await validateRichSBOM(JSON.parse(written), HOST)
+    const problems =
+      isObject(input) && input['check'] === false
+        ? undefined
+        : await validateRichSBOM(JSON.parse(written), HOST)
     return {
       nodes: composed.store.size,
-      rules: rulesOf(problems),
+      rules: problems && rulesOf(problems),
       text: written.length < 4096 ? written : undefined,
     }
   },
@@ -641,17 +814,23 @@ export const SCENARIOS = {
       typeof position === 'number' ? (valueAt(position) ?? null) : null,
     )
   },
-  // The builder's documents validate, survive loading, and compose
-  // commutatively and idempotently.
+  // The builder's documents validate, but for W13 where the host skips the
+  // lockfile encoder, survive loading, and compose commutatively and
+  // idempotently.
   async builderProperties(input: unknown) {
     const next = random(numberAt(input, 'seed') ?? 1)
     const failures: string[] = []
     for (let run = numberAt(input, 'runs') ?? 1; run > 0; run--) {
-      const a = await randomOverlays(next)
-      const b = await randomOverlays(next)
+      // Composition carries a graph not in lockfile form as it is (§4).
+      const inLockfileForm = run % 2 === 0
+      const generate = inLockfileForm ? randomLockfile : randomRecords
+      const carried = (rules: string[]) =>
+        inLockfileForm ? rules : rules.filter(rule => rule !== 'W13')
+      const a = await generate(next)
+      const b = await generate(next)
       const textA = await text(a)
       const docA: unknown[] = JSON.parse(textA)
-      const rules = rulesOf(await validateRichSBOM(docA, HOST))
+      const rules = carried(rulesOf(await validateRichSBOM(docA, HOST)))
       if (rules.length) {
         failures.push(`written document breaks ${rules.join()}`)
         continue
@@ -671,8 +850,8 @@ export const SCENARIOS = {
       if ((await compose(a, loaded, a)) !== textA) {
         failures.push('composing a document with itself changes it')
       }
-      const composedRules = rulesOf(
-        await validateRichSBOM(JSON.parse(ab), HOST),
+      const composedRules = carried(
+        rulesOf(await validateRichSBOM(JSON.parse(ab), HOST)),
       )
       if (composedRules.length) {
         failures.push(`a composed document breaks ${composedRules.join()}`)
@@ -688,7 +867,8 @@ export const SCENARIOS = {
     return failures
   },
   // Readers refuse a broken document with a typed error naming a rule, never
-  // a valid one, and always one that breaks an overlay rule.
+  // a valid one, and always one that breaks an overlay rule. Composition
+  // carries a W13 break (§4).
   async readerMutations(input: unknown) {
     const next = random(numberAt(input, 'seed') ?? 1)
     const odd = new Map<string, number>()
@@ -699,7 +879,8 @@ export const SCENARIOS = {
     let refused = 0
     let loaded = 0
     for (let run = numberAt(input, 'runs') ?? 1; run > 0; run--) {
-      const doc: unknown[] = JSON.parse(await text(await randomOverlays(next)))
+      const generate = run % 2 === 0 ? randomLockfile : randomRecords
+      const doc: unknown[] = JSON.parse(await text(await generate(next)))
       for (let times = 1 + below(next, 3); times > 0; times--) {
         mutate(next, doc)
       }
@@ -723,6 +904,9 @@ export const SCENARIOS = {
           note('load of a valid document', error)
         }
       }
+      // The validator reaches W13 only past the record rules, so a W13 break
+      // may hide behind another.
+      const carriesW13 = rules.some(rule => !OVERLAY_RULES.has(rule))
       if (overlays) {
         try {
           const composed = await composeRichSBOMOverlays(
@@ -733,7 +917,7 @@ export const SCENARIOS = {
           )
           const after = rulesOf(
             await validateRichSBOM(JSON.parse(await text(composed)), HOST),
-          )
+          ).filter(rule => rule !== 'W13' || !carriesW13)
           if (after.length) {
             note('composition', new Error(`breaks ${after.join()}`))
           }

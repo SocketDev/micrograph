@@ -40,6 +40,68 @@ function base(): Doc {
   ]
 }
 
+// App reads alpha, which brings in beta; lib reads the same alpha with a beta
+// that brings in gamma, by a replacement. A tie, so the beta with fewer
+// children is the usual one.
+function lockfile(): Doc {
+  return [
+    HEADER,
+    { type: 'package', id: 'alpha@1' },
+    { type: 'package', id: 'beta@1' },
+    { type: 'package', id: 'gamma@1' },
+    { type: 'dependency', package: 3 },
+    { type: 'dependency', package: 2 },
+    { type: 'dependency', package: 2, dependsOn: [4] },
+    { type: 'dependency', package: 1, dependsOn: [5] },
+    { type: 'replacement', from: 5, to: 6 },
+    { type: 'dependencyGroup', name: 'main', direct: [7] },
+    { type: 'dependencyGroup', name: 'main', direct: [7], replacements: [8] },
+    { type: 'member', key: 'app', dependencyGroups: [9] },
+    { type: 'member', key: 'lib', dependencyGroups: [10] },
+    { type: 'workspace', root: 11, members: [11, 12] },
+    { type: 'producer', tool: 'example', workspaces: [13] },
+  ]
+}
+
+// Lib's group has an alpha of its own in place of the replacement.
+function copiedTree(): Doc {
+  const doc = lockfile()
+  doc.splice(
+    8,
+    3,
+    { type: 'dependency', package: 1, dependsOn: [6] },
+    { type: 'dependencyGroup', name: 'main', direct: [7] },
+    { type: 'dependencyGroup', name: 'main', direct: [8] },
+  )
+  return doc
+}
+
+// Alpha brings in the beta with gamma, and app's group replaces it.
+function lessUsual(): Doc {
+  const doc = lockfile()
+  doc[7] = { ...doc[7], dependsOn: [6] }
+  doc[8] = { ...doc[8], from: 6, to: 5 }
+  ;[doc[9], doc[10]] = [doc[10] ?? {}, doc[9] ?? {}]
+  return doc
+}
+
+// App has a second group named main, on beta unless given.
+function twoMains(direct = [3]): Doc {
+  const doc = inserted(base(), 6, {
+    type: 'dependencyGroup',
+    name: 'main',
+    direct,
+  })
+  doc[7] = { ...doc[7], dependencyGroups: [5, 6] }
+  return doc
+}
+
+function listed(dependency: number): Doc {
+  const doc = lockfile()
+  doc[13] = { ...doc[13], unreached: [dependency] }
+  return doc
+}
+
 function changed(at: number, key: string, value: unknown): Doc {
   const doc = base()
   const record = { ...doc[at] }
@@ -260,6 +322,10 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     )
   })
 
+  it('reports two groups of one name in a member', async ({ expect }) => {
+    expect(await run('validate', twoMains())).toMatchObject(rules('W3d'))
+  })
+
   it('reports two members of one key in a workspace', async ({ expect }) => {
     expect(await run('validate', changed(8, 'key', 'lib'))).toMatchObject(
       returned({ rules: expect.arrayContaining(['W3c']) }),
@@ -321,6 +387,43 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     expect(problems.map(({ rule, at }) => ({ rule, at }))).toEqual([
       { rule: 'W3b', at: 10 },
     ])
+  })
+
+  it.for([
+    ['a tree copied to state a difference below it', copiedTree()],
+    ['an edge to a reading fewer groups have', lessUsual()],
+    ['an unreached dependency a group reads', listed(5)],
+    ['an unreached dependency a group reads through a replacement', listed(6)],
+  ] as const)('reports %s', async ([, doc], { expect }) => {
+    expect(await run('validate', doc)).toMatchObject(rules('W13'))
+  })
+
+  it('counts every group for the usual dependency', async ({ expect }) => {
+    expect(await run('validate', lockfile())).toMatchObject(rules())
+    const third = (doc: Doc) =>
+      [
+        ...doc.slice(0, 11),
+        { type: 'dependencyGroup', name: 'main', direct: [6] },
+        ...doc.slice(11, 13),
+        { type: 'member', key: 'tool', dependencyGroups: [11] },
+        { type: 'workspace', root: 12, members: [12, 13, 14] },
+        { type: 'producer', tool: 'example', workspaces: [15] },
+      ] satisfies Doc
+    expect(await run('validate', third(lockfile()))).toMatchObject(rules('W13'))
+    expect(await run('validate', third(lessUsual()))).toMatchObject(rules())
+  })
+
+  it('skips lockfile form when asked', async ({ expect }) => {
+    const input = { text: JSON.stringify(copiedTree()), lockfileForm: false }
+    expect(await run('validate', input)).toMatchObject(rules())
+  })
+
+  it('composes a document that breaks W13 into one that does too', async ({
+    expect,
+  }) => {
+    expect(await run('compose', copiedTree())).toMatchObject(
+      returned({ rules: ['W13'] }),
+    )
   })
 
   it('reports records out of their block and a second header', async ({
@@ -804,12 +907,41 @@ describe('graphs that blow up', { timeout: 120_000 }, () => {
     'checks W3b on %s in time near the size of the document',
     async (shape, { expect }) => {
       const input = { shape, n: 20_000 }
-      expect(await run('validate', input, { ms: 5000 })).toMatchObject(rules())
-      expect(await run('compose', input, { ms: 10_000 })).toMatchObject(
-        returned({ rules: [] }),
-      )
+      expect(
+        await run('compose', { ...input, check: false }, { ms: 10_000 }),
+      ).toMatchObject(returned({}))
       expect(await run('addDocument', input, { ms: 5000 })).toMatchObject(
         returned({}),
+      )
+    },
+  )
+
+  it.for(['distinctModules', 'projects'])(
+    'validates %s in time near the size of the document',
+    async (shape, { expect }) => {
+      expect(
+        await run('validate', { shape, n: 20_000 }, { ms: 15_000 }),
+      ).toMatchObject(rules())
+    },
+  )
+
+  it.for(['sharedMember', 'sharedTree'])(
+    'validates %s without lockfile form in time near the size of the document',
+    async (shape, { expect }) => {
+      const input = { shape, n: 20_000, lockfileForm: false }
+      expect(await run('validate', input, { ms: 5000 })).toMatchObject(rules())
+    },
+  )
+
+  // Every workspace's tree is all n dependencies, so W13 reads n² of them.
+  it.for(['sharedMember', 'sharedTree'])(
+    'checks W13 on %s in time near the size of its trees',
+    async (shape, { expect }) => {
+      expect(
+        await run('validate', { shape, n: 1000 }, { ms: 15_000 }),
+      ).toMatchObject(rules())
+      expect(await run('compose', { shape, n: 200 })).toMatchObject(
+        returned({ rules: [] }),
       )
     },
   )
@@ -905,6 +1037,7 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
       ),
       'W3c',
     ],
+    ['two groups of one name in a member', twoMains(), 'W3d'],
     ['repeated set entries', changed(4, 'dependsOn', [3, 3]), 'W4'],
     ['an empty set', changed(4, 'dependsOn', []), 'W5'],
     ['an empty ordered list', changed(5, 'direct', []), 'W5'],
@@ -947,6 +1080,20 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     expect(await run('addDocument', changed(4, 'dependsOn', []))).toMatchObject(
       threw('RichSBOMRecordError', 'W5'),
     )
+  })
+
+  it('refuses to add two groups of one name in a member', async ({
+    expect,
+  }) => {
+    expect(await run('addDocument', twoMains())).toMatchObject(
+      threw('RichSBOMRecordError', 'W3d'),
+    )
+  })
+
+  it('adds a member that lists one group twice over', async ({ expect }) => {
+    const doc = twoMains([4])
+    expect(await run('validate', doc)).toMatchObject(rules('W8'))
+    expect(await run('addDocument', doc)).toMatchObject(returned({ size: 10 }))
   })
 
   it('refuses to compose or add a module dependency on another workspace', async ({

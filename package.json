@@ -46,6 +46,10 @@
       "types": "./dist/lockfile-encoding.d.ts",
       "default": "./dist/lockfile-encoding.js"
     },
+    "./lockfile-form": {
+      "types": "./dist/lockfile-form.d.ts",
+      "default": "./dist/lockfile-form.js"
+    },
     "./overlay": {
       "types": "./dist/overlay.d.ts",
       "default": "./dist/overlay.js"

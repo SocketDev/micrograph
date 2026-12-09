@@ -1,10 +1,12 @@
 import { arrayUniq, sortedUniq } from './arrays.js'
 import { canonicalJson, compareCodeUnits } from './canonical-json.js'
 import {
+  breaksW3d,
   breaksW4,
   classifyRichSBOMRecords,
   richSBOMHeaderBreak,
   richSBOMNodeBreak,
+  richSBOMW3dBreak,
   richSBOMW3bBreaks,
 } from './core-rules.js'
 import {
@@ -118,8 +120,8 @@ class Rows implements RichSBOMNodeAccess {
     return slotsOfRow(this.kindOf(row), this.a.at(row))
   }
 
-  keyOf(member: number): number {
-    return this.a.at(member)
+  keyOf(node: number): number {
+    return this.a.at(node)
   }
 
   // The caller pushes the row's edge lists next, in slot order.
@@ -242,7 +244,7 @@ function cycleAccess(rows: Rows, cycle: readonly Row[]): RichSBOMNodeAccess {
       node < 0 ? slotsOfRow(row(node).kind, row(node).a) : rows.slotsOf(node),
     targetsOf: (node, slot) =>
       node < 0 ? (row(node).slots[slot] ?? []) : rows.targetsOf(node, slot),
-    keyOf: member => (member < 0 ? row(member).a : rows.keyOf(member)),
+    keyOf: node => (node < 0 ? row(node).a : rows.keyOf(node)),
   }
 }
 
@@ -351,9 +353,13 @@ export function richSBOMInputAccess(
     kindOf: at => nodeAt(at).kind,
     slotsOf: at => richSBOMInputSlots(nodeAt(at)),
     targetsOf: (at, slot) => lists[at]?.[slot] ?? [],
-    keyOf: member => {
-      const node = nodeAt(member)
-      return node.kind === 'member' ? node.key : undefined
+    keyOf: at => {
+      const node = nodeAt(at)
+      return node.kind === 'member'
+        ? node.key
+        : node.kind === 'dependencyGroup'
+          ? node.name
+          : undefined
     },
   }
   return { access, lists }
@@ -648,7 +654,9 @@ export class RichSBOMStore<P> {
       }
       const node = this.writeRow(this.rows, input, nodeOf)
       const broken =
-        richSBOMNodeBreak(this.rows, node) ?? breaksW4(this.rows, node)
+        richSBOMNodeBreak(this.rows, node) ??
+        breaksW4(this.rows, node) ??
+        (input.kind === 'member' ? breaksW3d(this.rows, node) : undefined)
       if (broken) {
         throw new RichSBOMRecordError(
           broken.rule,
@@ -723,6 +731,25 @@ export class RichSBOMStore<P> {
       }
       modules ||= isModuleDependency(input)
       batch.defineStored(own, input, ref)
+    }
+    for (const [at, input] of inputs.entries()) {
+      const broken =
+        input?.kind === 'member'
+          ? richSBOMW3dBreak(
+              input.dependencyGroups ?? [],
+              group => {
+                const named = inputs[group]
+                return named?.kind === 'dependencyGroup' ? named.name : group
+              },
+              (a, b) => canonicalJson(inputs[a]) === canonicalJson(inputs[b]),
+            )
+          : undefined
+      if (broken) {
+        throw new RichSBOMRecordError(
+          broken.rule,
+          `${broken.rule}: ${broken.detail} (record ${at})`,
+        )
+      }
     }
     if (modules) {
       await checkW3b(
@@ -1327,9 +1354,7 @@ export class RichSBOMStore<P> {
             }
           }
         }
-        for (const dependency of inRank(
-          this.targetsOf(workspace, unreached),
-        )) {
+        for (const dependency of inRank(this.targetsOf(workspace, unreached))) {
           roots.push(dependency)
         }
       }
@@ -1421,9 +1446,7 @@ export class RichSBOMStore<P> {
         const [from = 0, to = 0] = lists[field.slot ?? 0] ?? []
         if (field.arity === 'one' || field.arity === 'optional') {
           value =
-            to > from
-              ? String(numbering.position(pool[from] ?? 0))
-              : undefined
+            to > from ? String(numbering.position(pool[from] ?? 0)) : undefined
         } else if (to > from) {
           const targets = new Array<number>(to - from)
           for (let at = from; at < to; at++) {

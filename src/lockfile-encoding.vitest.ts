@@ -318,6 +318,28 @@ describe('LockfileWorkspace', () => {
     ])
   })
 
+  // The second group writes its cycle as the declared dependency with a
+  // replacement below it, so it reaches that dependency.
+  it('lists no declaration a group of its member reaches', async () => {
+    const { encoding, added } = await encode([
+      {
+        contents: [0, 4, 0, 4],
+        children: [[2], [1], [], [0]],
+        groups: [[0, 1]],
+      },
+      {
+        contents: [0, 0, 0, 0, 0, 0],
+        children: [[], [0], [3], [4, 4], [2, 5], [3]],
+        groups: [[0, 3], [3]],
+        declarations: [1],
+      },
+    ])
+    const [declared] = added[1]?.declarations[0] ?? []
+    const dependency = encoding.dependencyOf[declared ?? -1] ?? -1
+    expect(encoding.groups[2]?.direct).toEqual([dependency])
+    expect(encoding.unreached).not.toContain(dependency)
+  })
+
   it('merges alike cycles', async () => {
     const cycle: Member = {
       contents: [0, 4],

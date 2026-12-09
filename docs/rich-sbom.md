@@ -151,7 +151,17 @@ Index              ::= Nat    -- a position in the enclosing workspace's depende
 
 ## 4. Well-formedness
 
-The builder only writes well-formed documents. A reader may rely on these rules without checking them. `validateRichSBOM` checks them all but W10's rank order and W13. The readers that feed composition (§6), `RichSBOMStore.load` and `addDocument`, refuse every break composition would carry into what it writes, W3b included, but W13.
+A reader may rely on these rules without checking them. The builder writes well-formed documents when its host meets these preconditions, which it does not check:
+
+- Each workspace's dependencies are recorded through the lockfile encoder (`LockfileWorkspace`, `defineLockfile`), so they are in lockfile form (W13).
+- A member's groups have distinct names (W3d).
+- A module dependency a workspace reaches names one of that workspace's members (W3b).
+
+`validateRichSBOM` checks every rule but W10's rank order and W13's missing `unreached` entries. The readers that feed composition (§6), `RichSBOMStore.load` and `addDocument`, refuse every break composition would carry into what it writes, W3b and W3d included, but W13.
+
+- **Composition carries a W13 break** as it is: a group's tree that is not in lockfile form, a dependency listed as `unreached` that should not be, and one missing from `unreached`.
+- **`validateRichSBOM` checks W13** by reading every group's tree, so its cost follows the size of the groups' trees, not of the document. A host that validates untrusted documents skips it with `lockfileForm: false`, or bounds its input. It checks which `unreached` a workspace lists only when its registry has `declarations`.
+- **A missing `unreached` entry cannot be seen** from a document: which dependencies a member records is not in it.
 
 **Header and order**
 
@@ -166,6 +176,7 @@ The builder only writes well-formed documents. A reader may rely on these rules 
 - **W3.** A workspace's `root` is one of its `members`.
 - **W3b.** A module dependency reached from a workspace names one of that workspace's members.
 - **W3c.** Within a workspace, member keys are distinct.
+- **W3d.** Within a member, dependency group names are distinct.
 
 **Lists**
 
@@ -202,7 +213,7 @@ The builder only writes well-formed documents. A reader may rely on these rules 
 - **This rule is part of Rich SBOM's meaning.** Changing it is a new version (§9).
 
 **Lockfile form.** How a workspace's dependency groups' trees are recorded, so that a difference deep in one group's tree is stated once, not by a copy of every dependency above it.
-- **Reading a tree.** A group's tree starts at its `direct` dependencies and follows `dependsOn`, where an edge to one of the group's replacements' `from` goes to its `to`. A module dependency's `member` edge leads to that member, whose own groups are read with their own replacements. A workspace's `unreached` are read with no replacements. A dependency a member declares (`declarations`, §8) is read through each of its member's groups that reach it, or as unreached when none does.
+- **Reading a tree.** A group's tree starts at its `direct` dependencies and follows `dependsOn`, where an edge to one of the group's replacements' `from` goes to its `to`. A module dependency's `member` edge leads to that member, whose own groups are read with their own replacements. A workspace's `unreached` are read with no replacements. A dependency a member declares (`declarations`, §8) is read through each of its member's groups that reach it, whatever they read below it, or as unreached when none does.
 - **Exact edges.** A group's tree reaches a package or member *twice* when it reaches it with two different trees, each written out in full. In that group the edges to it are exact. Every edge of a workspace's `unreached` dependencies, which no group reads, is exact. Both follow from the trees alone.
 - **Readings.** A group reads each dependency its tree reaches as a reading: its package or member, and for each edge the package or member it leads to, or, for an exact edge, the reading it leads to. Alike readings are one reading, by §5's one rule.
 - **The usual dependency.** Of the readings of one package or member that a workspace's groups have, the usual one is the one most of those groups have. Two readings that stand for one dependency still count apart. A tie goes to the reading that sorts first: by its children's packages and members (packages before members, a package by its `id` in code-unit order, a member by its key), then by its edges as §6 ranks nodes, an edge to a package or member before any exact edge, and an exact edge by the rank of its reading. No choice depends on another, so all are made at once.
