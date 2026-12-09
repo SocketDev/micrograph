@@ -1200,6 +1200,34 @@ export function graphFormOf(
   return undefined
 }
 
+/** Why a record or input of `kind` has none of its forms. */
+export function graphFormFailure(
+  kind: GraphKind,
+  has: (member: string) => boolean,
+): string {
+  const isFlag = (member: string) => kind.flagNames.includes(member)
+  const variants = [
+    ...new Set(
+      kind.forms.flatMap(form =>
+        form.required.filter(member => !isFlag(member)),
+      ),
+    ),
+  ]
+  if (variants.filter(has).length !== 1) {
+    return `names exactly one of ${variants.join(' and ')}`
+  }
+  const flag = kind.flagNames.findIndex(has)
+  const form = kind.forms.find(candidate => candidate.flags[flag])
+  if (!form) {
+    return 'has none of its forms'
+  }
+  const others = kind.discriminators.filter(
+    member => !form.allowed.has(member) && !variants.includes(member),
+  )
+  const slots = form.required.filter(member => !isFlag(member))
+  return `is ${kind.flagNames[flag]} only as a ${slots.join(' and ')} ${kind.name} with no ${others.join(' or ')}`
+}
+
 export function graphKindSlot(
   spec: GraphSpec,
   kind: string,

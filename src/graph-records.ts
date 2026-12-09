@@ -1,4 +1,4 @@
-import { graphFormOf } from './graph-spec.js'
+import { graphFormFailure, graphFormOf } from './graph-spec.js'
 
 import type { GraphForm, GraphKind, GraphSpec } from './graph-spec.js'
 
@@ -44,7 +44,7 @@ export function parseGraphRecord(
   if (!form) {
     return fail(
       rules.form,
-      `${rules.form}: record ${at} has none of the forms of a ${kind.name}`,
+      `${rules.form}: record ${at} ${graphFormFailure(kind, member => member in record)}`,
     )
   }
   const missing = (member: string): never =>

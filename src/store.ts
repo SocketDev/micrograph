@@ -14,7 +14,7 @@ import {
   RICH_SBOM_SPEC,
   richSBOMSlotsOfForm,
 } from './document.js'
-import { graphFormOf } from './graph-spec.js'
+import { graphFormFailure, graphFormOf } from './graph-spec.js'
 import { parseGraphRecord } from './graph-records.js'
 import { IdTable, finishHash, hashInt, hashSeed } from './int-list-index.js'
 import { IntColumn } from './int-column.js'
@@ -127,7 +127,9 @@ function formOfInput(kind: GraphKind, fields: Fields): GraphForm {
     member => fields[member] === true,
   )
   if (!form) {
-    throw new Error(`W2: a ${kind.name} has none of its forms`)
+    throw new Error(
+      `W2: a ${kind.name} ${graphFormFailure(kind, member => fields[member] !== undefined)}`,
+    )
   }
   return form
 }
