@@ -1,0 +1,612 @@
+import { canonicalJson } from './canonical-json.js'
+import { isObject } from './document.js'
+import {
+  RichSBOMOverlayError,
+  RichSBOMOverlays,
+  composeRichSBOMOverlays,
+} from './overlay.js'
+import { readRichSBOMOverlayForm } from './overlay-forms.js'
+import {
+  RICH_SBOM_OVERLAYS,
+  defineRichSBOMRegistry,
+} from './overlay-registry.js'
+import {
+  RichSBOMRecordError,
+  RichSBOMStore,
+  composeRichSBOMs,
+} from './store.js'
+import { identity } from './test-utils.js'
+import { validateRichSBOM } from './validate.js'
+
+import type {
+  RichSBOMOverlayValues,
+  RichSBOMRegistry,
+} from './overlay-registry.js'
+
+type HostValues = RichSBOMOverlayValues & {
+  'example.advisory': Readonly<Record<string, unknown>>
+  'example.affects': Readonly<Record<string, unknown>>
+  'example.label': Readonly<Record<string, unknown>>
+  'example.note': string
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string'
+}
+
+const HOST: RichSBOMRegistry<HostValues> = defineRichSBOMRegistry({
+  ...RICH_SBOM_OVERLAYS,
+  'example.advisory': { body: true, isValue: isObject },
+  'example.affects': {
+    subject: 'producerPackage',
+    repeatable: true,
+    isValue: isObject,
+    references: 'example.advisory',
+  },
+  'example.label': {
+    subject: 'member',
+    repeatable: false,
+    isValue: isObject,
+    references: 'example.advisory',
+  },
+  'example.note': { subject: 'use', repeatable: false, isValue: isString },
+})
+
+export const HEADER = { type: 'header', format: 'rich-sbom-v1' }
+
+function name(prefix: string, at: number): string {
+  return `${prefix}${String(at).padStart(8, '0')}`
+}
+
+function push(doc: unknown[], record: unknown): number {
+  return doc.push(record) - 1
+}
+
+// One producer, workspace and member, whose group's direct dependencies are
+// these; optionally a note on every use of the group, in one run.
+function oneMember(
+  doc: unknown[],
+  direct: readonly number[],
+  notedUses = 0,
+): void {
+  const group = push(doc, { type: 'dependencyGroup', name: 'main', direct })
+  const member = push(doc, {
+    type: 'member',
+    key: 'member',
+    dependencyGroups: [group],
+  })
+  const workspace = push(doc, {
+    type: 'workspace',
+    root: member,
+    members: [member],
+  })
+  const producer = push(doc, {
+    type: 'producer',
+    tool: 'example',
+    workspaces: [workspace],
+  })
+  if (notedUses) {
+    push(doc, {
+      type: 'overlay',
+      name: 'example.note',
+      scope: [producer, workspace, member, group],
+      subjects: notedUses,
+      values: ['noted'],
+      column: '0',
+      lengths: [notedUses],
+    })
+  }
+}
+
+function packages(doc: unknown[], count: number): number {
+  const first = doc.length
+  for (let at = 0; at < count; at++) {
+    doc.push({ type: 'package', id: name('pkg-', at) })
+  }
+  return first
+}
+
+const SHAPES = {
+  // Each dependency brings in the one before it.
+  chain(n: number): unknown[] {
+    const doc: unknown[] = [HEADER]
+    const first = packages(doc, n)
+    for (let at = 0; at < n; at++) {
+      doc.push(
+        at
+          ? {
+              type: 'dependency',
+              package: first + at,
+              dependsOn: [doc.length - 1],
+            }
+          : { type: 'dependency', package: first },
+      )
+    }
+    oneMember(doc, [doc.length - 1], n)
+    return doc
+  },
+  // One dependsOn cycle over two packages, which shares down to two nodes.
+  ring(n: number): unknown[] {
+    const doc: unknown[] = [HEADER]
+    const first = packages(doc, 2)
+    const start = doc.length
+    for (let at = 0; at < n; at++) {
+      doc.push({
+        type: 'dependency',
+        package: first + (at % 2),
+        dependsOn: [start + ((at + 1) % n)],
+      })
+    }
+    oneMember(doc, [start])
+    return doc
+  },
+  // Two dependencies per layer, each bringing in both of the layer below:
+  // 2^n paths, 2n uses.
+  layers(n: number): unknown[] {
+    const doc: unknown[] = [HEADER]
+    const first = packages(doc, 2 * n)
+    const start = doc.length
+    for (let layer = 0; layer < n; layer++) {
+      for (let side = 0; side < 2; side++) {
+        const below = start + 2 * (layer - 1)
+        doc.push(
+          layer
+            ? {
+                type: 'dependency',
+                package: first + 2 * layer + side,
+                dependsOn: [below, below + 1],
+              }
+            : { type: 'dependency', package: first + side },
+        )
+      }
+    }
+    oneMember(doc, [doc.length - 2, doc.length - 1], 2 * n)
+    return doc
+  },
+  // Two n-cliques of dependencies over the same packages, the second also
+  // bringing in the first: both share down to one clique.
+  cliqueIntoClique(n: number): unknown[] {
+    const doc: unknown[] = [HEADER]
+    const first = packages(doc, n)
+    const inner = Array.from({ length: n }, (_, at) => first + n + at)
+    const outer = Array.from({ length: n }, (_, at) => first + 2 * n + at)
+    for (let at = 0; at < n; at++) {
+      doc.push({ type: 'dependency', package: first + at, dependsOn: inner })
+    }
+    for (let at = 0; at < n; at++) {
+      doc.push({
+        type: 'dependency',
+        package: first + at,
+        dependsOn: [inner[0] ?? 0, ...outer],
+      })
+    }
+    oneMember(doc, [inner[0] ?? 0, outer[0] ?? 0])
+    return doc
+  },
+  // n members, each labelled with one shared body of `chars` characters.
+  sharedBody(n: number, chars = 0): unknown[] {
+    const doc: unknown[] = [HEADER]
+    const group = push(doc, { type: 'dependencyGroup', name: 'main' })
+    const first = doc.length
+    for (let at = 0; at < n; at++) {
+      doc.push({
+        type: 'member',
+        key: name('member-', at),
+        dependencyGroups: [group],
+      })
+    }
+    const workspace = push(doc, {
+      type: 'workspace',
+      root: first,
+      members: Array.from({ length: n }, (_, at) => first + at),
+    })
+    const producer = push(doc, {
+      type: 'producer',
+      tool: 'example',
+      workspaces: [workspace],
+    })
+    const body = push(doc, {
+      type: 'overlay',
+      name: 'example.advisory',
+      value: { summary: 'x'.repeat(chars) },
+    })
+    doc.push({
+      type: 'overlay',
+      name: 'example.label',
+      scope: [producer, workspace],
+      subjects: n,
+      values: [body],
+      column: '0',
+      lengths: [n],
+    })
+    return doc
+  },
+} as const satisfies Record<string, (n: number, chars?: number) => unknown[]>
+
+function isShape(shape: unknown): shape is keyof typeof SHAPES {
+  return typeof shape === 'string' && Object.hasOwn(SHAPES, shape)
+}
+
+function numberAt(input: unknown, key: string): number | undefined {
+  const value = isObject(input) ? input[key] : undefined
+  return typeof value === 'number' ? value : undefined
+}
+
+// A document as JSON text, a shape to build, or the input itself.
+function documentOf(input: unknown): unknown[] {
+  if (Array.isArray(input)) {
+    const doc: unknown[] = input
+    return doc
+  }
+  const text = isObject(input) ? input['text'] : undefined
+  if (typeof text === 'string') {
+    const parsed: unknown = JSON.parse(text)
+    if (!Array.isArray(parsed)) {
+      throw new TypeError('The text is no document')
+    }
+    const doc: unknown[] = parsed
+    return doc
+  }
+  const shape = isObject(input) ? input['shape'] : undefined
+  if (!isShape(shape)) {
+    throw new TypeError('No document to read')
+  }
+  return SHAPES[shape](numberAt(input, 'n') ?? 1, numberAt(input, 'chars'))
+}
+
+function rulesOf(problems: readonly { rule: string }[]): string[] {
+  return [...new Set(problems.map(({ rule }) => rule))]
+}
+
+async function text(written: {
+  chunks(): AsyncIterable<string>
+}): Promise<string> {
+  const parts: string[] = []
+  for await (const chunk of written.chunks()) {
+    parts.push(chunk)
+  }
+  return parts.join('')
+}
+
+type Random = () => number
+
+function random(seed: number): Random {
+  let state = seed >>> 0 || 1
+  return () => {
+    state ^= state << 13
+    state ^= state >>> 17
+    state ^= state << 5
+    return (state >>> 0) / 2 ** 32
+  }
+}
+
+function below(next: Random, n: number): number {
+  return Math.floor(next() * n)
+}
+
+// A producer of random cyclic graphs, through the builder.
+async function randomOverlays(
+  next: Random,
+): Promise<RichSBOMOverlays<string, HostValues>> {
+  const store = new RichSBOMStore(identity)
+  const batch = store.batch()
+  const pick = (n: number) => below(next, n)
+  const packageCount = 1 + pick(4)
+  const dependencyCount = 1 + pick(8)
+  const memberCount = 1 + pick(3)
+  const pkgs = Array.from({ length: packageCount }, (_, at) =>
+    batch.add({ kind: 'package', id: `p${at}` }),
+  )
+  const members = Array.from({ length: memberCount }, () => batch.reserve())
+  const dependencies = Array.from({ length: dependencyCount }, () =>
+    batch.reserve(),
+  )
+  const anyDependency = () => dependencies[pick(dependencyCount)] ?? 0
+  for (const dependency of dependencies) {
+    const dependsOn = Array.from({ length: pick(3) }, anyDependency)
+    batch.define(
+      dependency,
+      next() < 0.2
+        ? {
+            kind: 'dependency',
+            member: members[pick(memberCount)] ?? 0,
+            dependsOn,
+          }
+        : {
+            kind: 'dependency',
+            package: pkgs[pick(packageCount)] ?? 0,
+            dependsOn,
+          },
+    )
+  }
+  for (const [at, member] of members.entries()) {
+    const groups = Array.from({ length: pick(3) }, () =>
+      batch.add({
+        kind: 'dependencyGroup',
+        name: `g${pick(2)}`,
+        direct: Array.from({ length: 1 + pick(2) }, anyDependency),
+      }),
+    )
+    batch.define(member, {
+      kind: 'member',
+      key: `m${at}`,
+      dependencyGroups: groups,
+    })
+  }
+  const workspace = batch.add({
+    kind: 'workspace',
+    root: members[0] ?? 0,
+    members,
+    unreached: next() < 0.5 ? [anyDependency()] : [],
+  })
+  const producer = batch.add({
+    kind: 'producer',
+    tool: 'example',
+    source: `s${pick(2)}`,
+    workspaces: [workspace],
+  })
+  const node = await batch.commit()
+  const overlays = new RichSBOMOverlays(store, HOST)
+  overlays.set('producer', [node(producer)], { name: 'example' })
+  for (const member of members) {
+    if (next() < 0.7) {
+      overlays.set(
+        'definedAt',
+        [node(producer), node(workspace), node(member)],
+        {
+          file: `f${pick(3)}`,
+        },
+      )
+    }
+  }
+  return overlays
+}
+
+const HOSTILE_VALUES: readonly unknown[] = [
+  -1,
+  0,
+  1,
+  2,
+  1.5,
+  1e300,
+  2 ** 31,
+  2 ** 32,
+  'x',
+  null,
+  [],
+  [0],
+  [-1],
+  {},
+  JSON.parse('{"__proto__":1}'),
+  '\ud800',
+  true,
+]
+
+const FORM_MEMBERS = [
+  'scope',
+  'subjects',
+  'at',
+  'values',
+  'column',
+  'lengths',
+  'entries',
+  'dependsOn',
+  'member',
+  'package',
+  'unreached',
+  'value',
+]
+
+function mutate(next: Random, doc: unknown[]): void {
+  const at = 1 + below(next, doc.length - 1)
+  const record = doc[at]
+  if (!isObject(record)) {
+    return
+  }
+  const keys = Object.keys(record)
+  const key =
+    next() < 0.15
+      ? (FORM_MEMBERS[below(next, FORM_MEMBERS.length)] ?? 'type')
+      : (keys[below(next, keys.length)] ?? 'type')
+  const value = record[key]
+  const roll = next()
+  const hostile = () => HOSTILE_VALUES[below(next, HOSTILE_VALUES.length)]
+  if (Array.isArray(value) && value.length && roll < 0.5) {
+    const changed: unknown[] = [...value]
+    changed[below(next, changed.length)] =
+      next() < 0.5 ? hostile() : below(next, doc.length + 2)
+    record[key] = changed
+  } else if (roll < 0.6) {
+    delete record[key]
+  } else if (roll < 0.8) {
+    record[key] = hostile()
+  } else if (typeof value === 'number') {
+    record[key] = below(next, doc.length + 2)
+  }
+  if (next() < 0.1) {
+    const other = 1 + below(next, doc.length - 1)
+    doc[at] = doc[other]
+    doc[other] = record
+  }
+}
+
+const OVERLAY_RULES = new Set(['O1', 'O2', 'O3', 'O4'])
+
+export function ruleOf(error: unknown): string | undefined {
+  return error instanceof RichSBOMRecordError ||
+    error instanceof RichSBOMOverlayError
+    ? error.rule
+    : undefined
+}
+
+function describeError(error: unknown): string {
+  const kind = error instanceof Error ? error.constructor.name : typeof error
+  const message = error instanceof Error ? error.message : String(error)
+  return `${kind}: ${message.replace(/(?<![A-Z\d])-?\d+(\.\d+)?(e\+\d+)?/g, 'N')}`
+}
+
+export const SCENARIOS = {
+  async validate(input: unknown) {
+    const problems = await validateRichSBOM(documentOf(input), HOST)
+    return { rules: rulesOf(problems) }
+  },
+  async load(input: unknown) {
+    const { store } = await RichSBOMStore.load(documentOf(input), identity)
+    return { size: store.size }
+  },
+  async loadOverlays(input: unknown) {
+    const overlays = await RichSBOMOverlays.load(
+      documentOf(input),
+      identity,
+      HOST,
+    )
+    return { size: overlays.store.size, names: overlays.names }
+  },
+  // Composes the loaded documents, or one with itself `times` times, and
+  // checks what it writes.
+  async compose(input: unknown) {
+    const listed = isObject(input) ? input['docs'] : undefined
+    const docs = Array.isArray(listed)
+      ? listed.map(documentOf)
+      : Array.from({ length: numberAt(input, 'times') ?? 2 }, () =>
+          documentOf(input),
+        )
+    const parts: RichSBOMOverlays<string, HostValues>[] = []
+    for (const doc of docs) {
+      parts.push(await RichSBOMOverlays.load(doc, identity, HOST))
+    }
+    const composed = await composeRichSBOMOverlays(HOST, identity, ...parts)
+    const written = await text(composed)
+    const problems = await validateRichSBOM(JSON.parse(written), HOST)
+    return {
+      nodes: composed.store.size,
+      rules: rulesOf(problems),
+      text: written.length < 4096 ? written : undefined,
+    }
+  },
+  async canonical(input: unknown) {
+    return { chars: canonicalJson(documentOf(input)).length }
+  },
+  async readForm(input: unknown) {
+    const form = isObject(input) ? input['form'] : undefined
+    const subjects = numberAt(input, 'subjects') ?? 0
+    const positions = isObject(input) ? input['positions'] : undefined
+    if (!isObject(form) || !Array.isArray(positions)) {
+      throw new TypeError('No form to read')
+    }
+    const valueAt = await readRichSBOMOverlayForm('example', form, subjects)
+    const asked: unknown[] = positions
+    return asked.map(position =>
+      typeof position === 'number' ? (valueAt(position) ?? null) : null,
+    )
+  },
+  // The builder's documents validate, survive loading, and compose
+  // commutatively and idempotently.
+  async builderProperties(input: unknown) {
+    const next = random(numberAt(input, 'seed') ?? 1)
+    const failures: string[] = []
+    for (let run = numberAt(input, 'runs') ?? 1; run > 0; run--) {
+      const a = await randomOverlays(next)
+      const b = await randomOverlays(next)
+      const textA = await text(a)
+      const docA: unknown[] = JSON.parse(textA)
+      const rules = rulesOf(await validateRichSBOM(docA, HOST))
+      if (rules.length) {
+        failures.push(`written document breaks ${rules.join()}`)
+        continue
+      }
+      const loaded = await RichSBOMOverlays.load(docA, identity, HOST)
+      const compose = (...parts: RichSBOMOverlays<string, HostValues>[]) =>
+        composeRichSBOMOverlays(HOST, identity, ...parts).then(composed =>
+          text(composed),
+        )
+      if ((await compose(loaded)) !== textA) {
+        failures.push('loading and writing again changes the document')
+      }
+      const ab = await compose(a, b)
+      if (ab !== (await compose(b, a))) {
+        failures.push('composition is not commutative')
+      }
+      if ((await compose(a, loaded, a)) !== textA) {
+        failures.push('composing a document with itself changes it')
+      }
+      const composedRules = rulesOf(
+        await validateRichSBOM(JSON.parse(ab), HOST),
+      )
+      if (composedRules.length) {
+        failures.push(`a composed document breaks ${composedRules.join()}`)
+      }
+      const stores = await composeRichSBOMs(identity, a.store, b.store)
+      if (
+        (await text(stores)) !==
+        (await text(await composeRichSBOMs(identity, b.store, a.store)))
+      ) {
+        failures.push('store composition is not commutative')
+      }
+    }
+    return failures
+  },
+  // Readers refuse a broken document with a typed error naming a rule, never
+  // a valid one, and always one that breaks an overlay rule.
+  async readerMutations(input: unknown) {
+    const next = random(numberAt(input, 'seed') ?? 1)
+    const odd = new Map<string, number>()
+    const note = (where: string, error: unknown) => {
+      const key = `${where} ${describeError(error)}`
+      odd.set(key, (odd.get(key) ?? 0) + 1)
+    }
+    let refused = 0
+    let loaded = 0
+    for (let run = numberAt(input, 'runs') ?? 1; run > 0; run--) {
+      const doc: unknown[] = JSON.parse(await text(await randomOverlays(next)))
+      for (let times = 1 + below(next, 3); times > 0; times--) {
+        mutate(next, doc)
+      }
+      const rules = rulesOf(await validateRichSBOM(doc, HOST))
+      let overlays: RichSBOMOverlays<string, HostValues> | undefined
+      try {
+        overlays = await RichSBOMOverlays.load(doc, identity, HOST)
+        loaded++
+        const broken = rules.filter(rule => OVERLAY_RULES.has(rule))
+        if (broken.length) {
+          note(
+            'load',
+            new Error(`accepts a document breaking ${broken.join()}`),
+          )
+        }
+      } catch (error) {
+        refused++
+        if (ruleOf(error) === undefined) {
+          note('load', error)
+        } else if (!rules.length) {
+          note('load of a valid document', error)
+        }
+      }
+      if (overlays) {
+        try {
+          const composed = await composeRichSBOMOverlays(
+            HOST,
+            identity,
+            overlays,
+            overlays,
+          )
+          const after = rulesOf(
+            await validateRichSBOM(JSON.parse(await text(composed)), HOST),
+          )
+          if (after.length) {
+            note('composition', new Error(`breaks ${after.join()}`))
+          }
+        } catch (error) {
+          note('composition', error)
+        }
+      }
+    }
+    return { refused, loaded, odd: [...odd] }
+  },
+} as const satisfies Record<string, (input: unknown) => Promise<unknown>>
+
+export type ScenarioName = keyof typeof SCENARIOS
+
+export function isScenarioName(name: unknown): name is ScenarioName {
+  return typeof name === 'string' && Object.hasOwn(SCENARIOS, name)
+}
