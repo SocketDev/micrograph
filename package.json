@@ -9,13 +9,29 @@
     "node": ">=22.12.0"
   },
   "exports": {
+    "./arrays": {
+      "types": "./dist/arrays.d.ts",
+      "default": "./dist/arrays.js"
+    },
     "./int-column": {
       "types": "./dist/int-column.d.ts",
       "default": "./dist/int-column.js"
     },
+    "./int-list-index": {
+      "types": "./dist/int-list-index.d.ts",
+      "default": "./dist/int-list-index.js"
+    },
+    "./lockfile-encoding": {
+      "types": "./dist/lockfile-encoding.d.ts",
+      "default": "./dist/lockfile-encoding.js"
+    },
     "./refine-in-order": {
       "types": "./dist/refine-in-order.d.ts",
       "default": "./dist/refine-in-order.js"
+    },
+    "./sharing": {
+      "types": "./dist/sharing.d.ts",
+      "default": "./dist/sharing.js"
     },
     "./yield": {
       "types": "./dist/yield.d.ts",
@@ -31,7 +47,7 @@
     "test": "vitest run"
   },
   "devDependencies": {
-    "@types/node": "24.3.1",
+    "@types/node": "=24.3.1",
     "typescript": "7.0.2",
     "vitest": "5.0.3"
   }
