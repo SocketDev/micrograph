@@ -16,6 +16,7 @@ export type SocketOverlayValues = {
   'maven.scope': MavenScope
   'socket.dev': true
   'socket.tooling': true
+  'socket.unknown': true
 }
 
 function isMavenScope(value: unknown): value is MavenScope {
@@ -35,4 +36,9 @@ export const SOCKET_OVERLAYS: RichSBOMRegistry<SocketOverlayValues> =
     },
     'socket.dev': { subject: 'use', repeatable: false, isValue: isTrue },
     'socket.tooling': { subject: 'use', repeatable: false, isValue: isTrue },
+    'socket.unknown': {
+      subject: 'package',
+      repeatable: false,
+      isValue: isTrue,
+    },
   })

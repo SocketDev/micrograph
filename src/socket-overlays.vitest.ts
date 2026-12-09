@@ -61,6 +61,22 @@ describe('SOCKET_OVERLAYS', () => {
     }
   })
 
+  it('marks a package unknown on the package itself, never under a producer', async () => {
+    const { store, producer, guava, failureaccess } = reactor(newStore())
+    const overlays = new RichSBOMOverlays(store, REGISTRY)
+    overlays.set('socket.unknown', [guava], true)
+    expect(() =>
+      overlays.set('socket.unknown', [producer, guava], true),
+    ).toThrow()
+    expect(() =>
+      overlays.state('socket.unknown', [failureaccess], false),
+    ).toThrow(/refuses/)
+    const doc = await overlays.document()
+    expect(await validateRichSBOM(doc, REGISTRY)).toEqual([])
+    const read = await RichSBOMOverlays.load(doc, identity, REGISTRY)
+    expect(await read.encode()).toEqual(await overlays.encode())
+  })
+
   it('takes one value per use: an equal one again, never another', async () => {
     const { overlays, uses } = await withUses()
     const [use = []] = uses

@@ -49,8 +49,19 @@ export type RichSBOMNodeInput<P> =
       direct?: number[]
       replacements?: number[]
     }
-  | { kind: 'dependency'; member: number; dependsOn?: number[] }
-  | { kind: 'dependency'; package: number; dependsOn?: number[] }
+  | {
+      kind: 'dependency'
+      member: number
+      dependsOn?: number[]
+      unresolved?: never
+    }
+  | {
+      kind: 'dependency'
+      package: number
+      dependsOn?: number[]
+      unresolved?: never
+    }
+  | { kind: 'dependency'; package: number; unresolved: true; dependsOn?: never }
   | { kind: 'replacement'; from: number; to: number }
   | { kind: 'package'; id: P }
 
@@ -58,6 +69,7 @@ type StoredInput = RichSBOMNodeInput<string>
 
 const MODULE = 0
 const PACKAGE = 1
+const UNRESOLVED = 2
 
 const ABSENT = -1
 
@@ -65,6 +77,7 @@ const KIND_INDEX = new Map<RichSBOMKind, number>(
   RICH_SBOM_KINDS.map((kind, index) => [kind, index]),
 )
 const PRODUCER = RICH_SBOM_KINDS.indexOf('producer')
+const DEPENDENCY = RICH_SBOM_KINDS.indexOf('dependency')
 const DEPENDS_ON = richSBOMSlot('dependency', 'dependsOn')
 
 // `a` is a dependency's form or a node's first string, `b` its second.
@@ -87,6 +100,13 @@ function emptyTables(): Tables {
     replacement: [],
     package: [],
   }
+}
+
+function dependencyForm(node: StoredInput): number {
+  if ('member' in node) {
+    return MODULE
+  }
+  return 'unresolved' in node && node.unresolved ? UNRESOLVED : PACKAGE
 }
 
 function slotsOfRow(kind: RichSBOMKind, a: number): readonly RichSBOMSlot[] {
@@ -472,6 +492,23 @@ export function richSBOMNodeOf(
           `W2: record ${at} names exactly one of member and package`,
         )
       }
+      if ('unresolved' in record) {
+        if (
+          record['unresolved'] !== true ||
+          'member' in record ||
+          'dependsOn' in record
+        ) {
+          throw new RichSBOMRecordError(
+            'W2',
+            `W2: record ${at} is unresolved only as a package dependency with no dependsOn`,
+          )
+        }
+        return {
+          kind: 'dependency',
+          package: position('package'),
+          unresolved: true,
+        }
+      }
       const dependsOn = list('dependsOn')
       return 'member' in record
         ? { kind: 'dependency', member: position('member'), dependsOn }
@@ -559,6 +596,13 @@ export class RichSBOMStore<P> {
 
   kindOf(node: number): RichSBOMKind {
     return this.rows.kindOf(node)
+  }
+
+  isUnresolved(node: number): boolean {
+    return (
+      this.rows.kindOf(node) === 'dependency' &&
+      this.rows.a.at(node) === UNRESOLVED
+    )
   }
 
   add(node: RichSBOMNodeInput<P>): number {
@@ -824,7 +868,7 @@ export class RichSBOMStore<P> {
     )
     const row = rows.begin(
       node.kind,
-      node.kind === 'dependency' ? (module ? MODULE : PACKAGE) : a,
+      node.kind === 'dependency' ? dependencyForm(node) : a,
       b,
     )
     const { pool } = rows
@@ -1121,8 +1165,11 @@ export class RichSBOMStore<P> {
         }
       }
       case 'dependency': {
-        // Both forms keep their subject where a package dependency's is.
+        // Every form keeps its subject where a package dependency's is.
         const subject = one('package')
+        if (a === UNRESOLVED) {
+          return { kind, package: subject, unresolved: true }
+        }
         const dependsOn = list('dependsOn')
         return a === MODULE
           ? { kind, member: subject, dependsOn }
@@ -1282,6 +1329,12 @@ export class RichSBOMStore<P> {
         if (kinds) {
           return kinds
         }
+        if (this.rows.kinds.at(left) === DEPENDENCY) {
+          return (
+            Number(this.rows.a.at(left) === UNRESOLVED) -
+            Number(this.rows.a.at(right) === UNRESOLVED)
+          )
+        }
         const fields = RICH_SBOM_IDENTITY_FIELDS[this.kindOf(left)]
         for (const [at, column] of [this.rows.a, this.rows.b].entries()) {
           const order =
@@ -1434,8 +1487,7 @@ export class RichSBOMStore<P> {
     })
     const pool = this.rows.pool.values
     let out = '{'
-    const module = kind === 'dependency' && columns[0] === MODULE
-    for (const field of fieldsOf(kind, module)) {
+    for (const field of fieldsOf(kind, columns[0] ?? ABSENT)) {
       let value: string | undefined
       if (field.constant !== undefined) {
         value = field.constant
@@ -1478,17 +1530,25 @@ type Field = {
 const FIELDS = new Map<string, readonly Field[]>()
 
 // A node's members in code-unit order, so its text is canonical JSON.
-function fieldsOf(kind: RichSBOMKind, module: boolean): readonly Field[] {
-  const key = `${kind}:${module}`
+function fieldsOf(kind: RichSBOMKind, a: number): readonly Field[] {
+  const form = kind === 'dependency' ? a : ABSENT
+  const key = `${kind}:${form}`
   let fields = FIELDS.get(key)
   if (!fields) {
+    const module = form === MODULE
     const type: Field = {
       name: 'type',
       quoted: JSON.stringify('type'),
       constant: JSON.stringify(kind),
     }
+    const unresolved: Field = {
+      name: 'unresolved',
+      quoted: JSON.stringify('unresolved'),
+      constant: 'true',
+    }
     fields = [
       type,
+      ...(form === UNRESOLVED ? [unresolved] : []),
       ...RICH_SBOM_IDENTITY_FIELDS[kind].map((name, column) => ({
         name,
         quoted: JSON.stringify(name),

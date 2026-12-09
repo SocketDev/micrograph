@@ -39,6 +39,7 @@ export type RichSBOMInlinedReplacement = { from: number; to: number }
 export type RichSBOMInlinedDependency =
   | { member: string; dependsOn?: number[] }
   | { package: RichSBOMInlinedPackage; dependsOn?: number[] }
+  | { package: RichSBOMInlinedPackage; unresolved: true }
 
 export type RichSBOMInlinedDependencyGroup = {
   name: string
@@ -245,7 +246,13 @@ class InlinedWriter<P> {
       const rest = dependsOn.length ? { dependsOn } : {}
       const pkg = this.graph.dependencyPackage(dependency)
       if (pkg !== undefined) {
-        dependencies.push({ package: this.package(pkg), ...rest })
+        const unresolved = this.store.isUnresolved(
+          this.numbering.node(dependency),
+        )
+        dependencies.push({
+          package: this.package(pkg),
+          ...(unresolved ? { unresolved: true } : rest),
+        })
         continue
       }
       const member = this.target(dependency, DEPENDENCY_SUBJECT)

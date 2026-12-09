@@ -22,7 +22,9 @@ const FROM = richSBOMSlot('replacement', 'from')
 const TO = richSBOMSlot('replacement', 'to')
 const DEPENDS_ON = richSBOMSlot('dependency', 'dependsOn')
 
-export type RichSBOMLockfileSubject = { package: string } | { member: string }
+export type RichSBOMLockfileSubject =
+  | { package: string; unresolved?: true }
+  | { member: string }
 
 export type RichSBOMLockfileDocument = {
   readonly nodes: RichSBOMNodeAccess
@@ -35,37 +37,37 @@ export type RichSBOMLockfileDocument = {
 }
 
 // Labels are numbered in §5's order of packages and members, so they compare
-// as numbers.
+// as numbers. A content is its label, doubled, plus one when unresolved.
 class Labels implements LockfileOrder {
-  private readonly labels: Int32Array
+  private readonly contents: Int32Array
 
   constructor(doc: RichSBOMLockfileDocument, dependencies: readonly number[]) {
-    const texts = dependencies.map((dependency): [number, string] => {
+    const texts = dependencies.map((dependency): [number, string, boolean] => {
       const subject = doc.subjectOf(dependency)
-      return [
-        dependency,
-        'package' in subject ? `0${subject.package}` : `1${subject.member}`,
-      ]
+      return 'package' in subject
+        ? [dependency, `0${subject.package}`, subject.unresolved === true]
+        : [dependency, `1${subject.member}`, false]
     })
     const labelOf = new Map(
       arrayUniq(texts.map(([, text]) => text))
         .sort(compareCodeUnits)
         .map((text, label) => [text, label]),
     )
-    this.labels = new Int32Array(
+    this.contents = new Int32Array(
       dependencies.reduce((most, at) => Math.max(most, at + 1), 0),
     )
-    for (const [dependency, text] of texts) {
-      this.labels[dependency] = labelOf.get(text) ?? -1
+    for (const [dependency, text, unresolved] of texts) {
+      this.contents[dependency] =
+        (labelOf.get(text) ?? -1) * 2 + Number(unresolved)
     }
   }
 
   of(dependency: number): number {
-    return this.labels[dependency] ?? -1
+    return this.contents[dependency] ?? -1
   }
 
   labelOf(content: number): number {
-    return content
+    return content >> 1
   }
 
   compareLabels(a: number, b: number): number {

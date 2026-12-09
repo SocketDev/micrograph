@@ -26,6 +26,7 @@ import {
   newStore,
   pkg,
   reactor,
+  unresolvedDep,
   reactorRecords,
   replaced,
   replacedRecords,
@@ -494,8 +495,8 @@ describe('RichSBOMStore', () => {
     const store = newStore()
     const loop = await selfLoop(store)
     const node = store.read(loop, identity)
-    if (node.kind !== 'dependency') {
-      throw new Error('The store holds a dependency')
+    if (node.kind !== 'dependency' || node.unresolved) {
+      throw new Error('The store holds a resolved dependency')
     }
     const batch = store.batch()
     const ref = batch.reserve()
@@ -916,6 +917,59 @@ describe('RichSBOMStore', () => {
         }),
       ),
     ).rejects.toThrow(/E5/)
+  })
+
+  it('keeps an unresolved dependency apart from a resolved one that brings in nothing', async () => {
+    const store = newStore()
+    const k = store.add(pkg('pkg:npm/k@1'))
+    const unresolved = store.add(unresolvedDep(k))
+    const resolved = store.add(dep(k))
+    expect(unresolved).not.toBe(resolved)
+    expect(store.add(unresolvedDep(k))).toBe(unresolved)
+    const app = store.add({ kind: 'member', key: 'app' })
+    const workspace = store.add({
+      kind: 'workspace',
+      root: app,
+      members: [app],
+      unreached: [unresolved, resolved],
+    })
+    store.add({ kind: 'producer', tool: 'npm', workspaces: [workspace] })
+    const text = await textOf(store)
+    expect(text).toContain(
+      '{"package":1,"type":"dependency"},{"package":1,"type":"dependency","unresolved":true}',
+    )
+    const doc: unknown[] = JSON.parse(text)
+    expect(await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)).toEqual([])
+    const { store: loaded } = await RichSBOMStore.load(doc, identity)
+    expect(await textOf(loaded)).toBe(text)
+  })
+
+  it('refuses unresolved on a module dependency, or with dependsOn, as W2', async () => {
+    const records = (dependency: unknown): unknown[] => [
+      RICH_SBOM_HEADER,
+      { type: 'package', id: 'pkg:npm/k@1' },
+      { type: 'dependency', package: 1 },
+      dependency,
+      { type: 'member', key: 'app' },
+      { type: 'workspace', root: 4, members: [4], unreached: [2, 3] },
+      { type: 'producer', tool: 'npm', workspaces: [5] },
+    ]
+    for (const dependency of [
+      { type: 'dependency', package: 1, unresolved: true, dependsOn: [2] },
+      { type: 'dependency', member: 4, unresolved: true },
+      { type: 'dependency', package: 1, unresolved: false },
+    ]) {
+      const doc = records(dependency)
+      await expect(RichSBOMStore.load(doc, identity)).rejects.toMatchObject({
+        rule: 'W2',
+      })
+      await expect(newStore().addDocument(doc)).rejects.toMatchObject({
+        rule: 'W2',
+      })
+      expect(await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)).toContainEqual(
+        expect.objectContaining({ rule: 'W2', at: 3 }),
+      )
+    }
   })
 
   it('refuses a version of a symbol or a null-prototype object as E5', async () => {

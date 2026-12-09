@@ -76,7 +76,6 @@ export type RichSBOMOverlayValues = {
   definedAt: RichSBOMLocation
   declarations: RichSBOMLocation
   writtenAt: RichSBOMLocation
-  missingMetadata: true
 }
 
 function isString(value: unknown): value is string {
@@ -98,10 +97,6 @@ function isGeneratedBy(value: unknown): value is RichSBOMGeneratedBy {
     isString(value['name']) &&
     isOptional(value['version'], isString)
   )
-}
-
-function isTrue(value: unknown): value is true {
-  return value === true
 }
 
 function isEnvironment(
@@ -158,11 +153,6 @@ export const RICH_SBOM_OVERLAYS: RichSBOMRegistry<RichSBOMOverlayValues> =
     subject: 'memberDependency',
     repeatable: true,
     isValue: isLocation,
-  },
-  missingMetadata: {
-    subject: 'producerPackage',
-    repeatable: false,
-    isValue: isTrue,
   },
 })
 

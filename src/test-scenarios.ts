@@ -20,6 +20,7 @@ import { LockfileContents, defineLockfile } from './lockfile.js'
 import { identity } from './test-utils.js'
 import { validateRichSBOM } from './validate.js'
 
+import type { LockfileSubject } from './lockfile.js'
 import type {
   RichSBOMOverlayValues,
   RichSBOMRegistry,
@@ -670,15 +671,20 @@ async function randomLockfile(
   const declared: { member: number; ids: number[] }[] = []
   for (let member = 0; member < memberCount; member++) {
     const size = 1 + pick(8)
-    const graph = Array.from({ length: size }, () =>
-      contents.content(
-        next() < 0.2
-          ? { member: `m${pick(memberCount)}` }
-          : { package: pkgs[pick(packageCount)] ?? 0 },
-      ),
-    )
-    const children = graph.map(() =>
-      Array.from({ length: pick(3) }, () => pick(size)),
+    const subjects = Array.from({ length: size }, (): LockfileSubject => {
+      const roll = next()
+      return roll < 0.2
+        ? { member: `m${pick(memberCount)}` }
+        : {
+            package: pkgs[pick(packageCount)] ?? 0,
+            ...(roll < 0.3 ? { unresolved: true } : {}),
+          }
+    })
+    const graph = subjects.map(subject => contents.content(subject))
+    const children = subjects.map(subject =>
+      'package' in subject && subject.unresolved
+        ? []
+        : Array.from({ length: pick(3) }, () => pick(size)),
     )
     const groups = Array.from({ length: pick(3) }, () =>
       Array.from({ length: 1 + pick(2) }, () => pick(size)),

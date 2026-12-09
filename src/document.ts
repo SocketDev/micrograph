@@ -91,7 +91,8 @@ export function richSBOMSlot(kind: RichSBOMKind, name: string): number {
   return slot
 }
 
-// In §5's comparison order.
+// The string identity fields, in §5's comparison order. A dependency's
+// `unresolved` is its form, not a string.
 export const RICH_SBOM_IDENTITY_FIELDS: {
   readonly [Kind in RichSBOMKind]: readonly string[]
 } = {
@@ -119,17 +120,27 @@ export type RichSBOMMemberDependency = {
   type: 'dependency'
   member: number
   dependsOn?: number[]
+  unresolved?: never
 }
 
 export type RichSBOMPackageDependency = {
   type: 'dependency'
   package: number
   dependsOn?: number[]
+  unresolved?: never
+}
+
+export type RichSBOMUnresolvedDependency = {
+  type: 'dependency'
+  package: number
+  unresolved: true
+  dependsOn?: never
 }
 
 export type RichSBOMDependency =
   | RichSBOMMemberDependency
   | RichSBOMPackageDependency
+  | RichSBOMUnresolvedDependency
 
 export type RichSBOMReplacement = {
   type: 'replacement'

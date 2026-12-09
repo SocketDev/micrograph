@@ -2,7 +2,9 @@ import { compareCodeUnits } from './canonical-json.js'
 import type { LockfileEncoding, LockfileOrder } from './lockfile-encoding.js'
 import type { RichSBOMBatch, RichSBOMStore } from './store.js'
 
-export type LockfileSubject = { package: number } | { member: string }
+export type LockfileSubject =
+  | { package: number; unresolved?: true }
+  | { member: string }
 
 type Content = {
   readonly subject: LockfileSubject
@@ -10,7 +12,6 @@ type Content = {
 }
 
 export class LockfileContents<P> implements LockfileOrder {
-  private readonly contents: Content[] = []
   private readonly packageLabels = new Map<number, number>()
   private readonly memberLabels = new Map<string, number>()
   private readonly subjects: LockfileSubject[] = []
@@ -18,16 +19,23 @@ export class LockfileContents<P> implements LockfileOrder {
 
   constructor(private readonly store: RichSBOMStore<P>) {}
 
-  // A dependency's content is its package or member alone: locations are
-  // overlays, no identity.
+  // A dependency's content is its package or member and whether it is
+  // unresolved: locations are overlays, no identity.
   content(subject: LockfileSubject): number {
+    const unresolved = 'package' in subject && subject.unresolved === true
+    return this.label(subject) * 2 + Number(unresolved)
+  }
+
+  private label(subject: LockfileSubject): number {
     let label =
       'package' in subject
         ? this.packageLabels.get(subject.package)
         : this.memberLabels.get(subject.member)
     if (label === undefined) {
-      label = this.subjects.push(subject) - 1
-      this.contents.push({ subject, label })
+      label =
+        this.subjects.push(
+          'package' in subject ? { package: subject.package } : subject,
+        ) - 1
       if ('package' in subject) {
         this.packageLabels.set(subject.package, label)
       } else {
@@ -38,15 +46,22 @@ export class LockfileContents<P> implements LockfileOrder {
   }
 
   of(content: number): Content {
-    const found = this.contents[content]
-    if (!found) {
+    const label = content >> 1
+    const subject = this.subjects[label]
+    if (!subject) {
       throw new Error(`No content ${content}`)
     }
-    return found
+    return {
+      subject:
+        content & 1 && 'package' in subject
+          ? { package: subject.package, unresolved: true }
+          : subject,
+      label,
+    }
   }
 
   labelOf(content: number): number {
-    return this.of(content).label
+    return content >> 1
   }
 
   compareLabels(a: number, b: number): number {
@@ -68,7 +83,7 @@ export class LockfileContents<P> implements LockfileOrder {
   }
 
   compareContents(a: number, b: number): number {
-    return this.compareLabels(this.labelOf(a), this.labelOf(b))
+    return this.compareLabels(a >> 1, b >> 1) || (a & 1) - (b & 1)
   }
 
   private id(pkg: number): string {
@@ -107,14 +122,23 @@ export function defineLockfile<P>(
   }
   for (const [index, content] of encoding.contents.entries()) {
     const { subject } = contents.of(content)
-    const rest = {
-      dependsOn: Array.from(encoding.dependsOn[index] ?? [], dependency),
+    const dependsOn = Array.from(encoding.dependsOn[index] ?? [], dependency)
+    if ('package' in subject && subject.unresolved) {
+      if (dependsOn.length) {
+        throw new Error(`Unresolved dependency ${index} brings in dependencies`)
+      }
+      batch.define(dependency(index), {
+        kind: 'dependency',
+        package: subject.package,
+        unresolved: true,
+      })
+      continue
     }
     batch.define(
       dependency(index),
       'package' in subject
-        ? { kind: 'dependency', package: subject.package, ...rest }
-        : { kind: 'dependency', member: member(subject.member), ...rest },
+        ? { kind: 'dependency', package: subject.package, dependsOn }
+        : { kind: 'dependency', member: member(subject.member), dependsOn },
     )
   }
   return {
