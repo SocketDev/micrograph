@@ -1,9 +1,51 @@
 # Socket Rich SBOM
 
-The Socket Rich SBOM format and its helpers.
+A minimal, lightweight format for recording how software was resolved: which packages a build used, through which dependencies, for which parts of a project. It also captures everything else a tool knows about them.
+
+- **Minimal core.** Packages, dependencies, dependency groups, members, workspaces and the producers that recorded them. Nothing more is required to read a graph.
+- **Rich by extension.** Everything else is an overlay: where a dependency is declared, the scope it was resolved in, the toolchain that ran, any fact a tool wants to attach. Overlays are named and optional. A reader takes the ones it knows and skips the rest, and a host defines its own without changing the core.
+- **One flat array.** A document is a JSON array of records, and every reference is a position in it. There are no ids to repeat and no nesting to walk, and a document is written as a stream of pieces.
+- **Stored once.** Equal subtrees are one record. A difference deep in one dependency group is stated once, not copied into every dependency above it.
+- **Same graph, same bytes.** Records have one order and one encoding, so documents can be compared, cached and deduplicated byte for byte.
+- **Composes by union.** Merging documents from several tools or runs is commutative, associative and idempotent: the order doesn't matter, and merging twice changes nothing.
+- **Host-chosen identity.** A package is an opaque string the host picks. The format only compares these strings.
+
+The format is specified in [docs/rich-sbom.md](docs/rich-sbom.md).
+
+## Example
+
+```ts
+import { RichSBOMStore } from '@socketsecurity/rich-sbom/store'
+import { RichSBOMOverlays } from '@socketsecurity/rich-sbom/overlay'
+import { RICH_SBOM_OVERLAYS } from '@socketsecurity/rich-sbom/overlay-registry'
+
+const store = new RichSBOMStore((id: string) => id)
+
+const lodash = store.add({ kind: 'package', id: 'lodash@4.17.21' })
+const usesLodash = store.add({ kind: 'dependency', package: lodash })
+const main = store.add({ kind: 'dependencyGroup', name: 'main', direct: [usesLodash] })
+const app = store.add({ kind: 'member', key: '.', dependencyGroups: [main] })
+const workspace = store.add({ kind: 'workspace', root: app, members: [app] })
+const producer = store.add({ kind: 'producer', tool: 'example', workspaces: [workspace] })
+
+const overlays = new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS)
+overlays.set('definedAt', [producer, workspace, app], { file: 'package.json' })
+
+for await (const chunk of overlays.chunks()) process.stdout.write(chunk)
+```
+
+writes:
+
+```json
+[{"format":"rich-sbom-v1","type":"header"},{"id":"lodash@4.17.21","type":"package"},{"package":1,"type":"dependency"},{"direct":[2],"name":"main","type":"dependencyGroup"},{"dependencyGroups":[3],"key":".","type":"member"},{"members":[4],"root":4,"type":"workspace"},{"tool":"example","type":"producer","workspaces":[5]},{"at":[0],"entries":[[{"file":"package.json"}]],"name":"definedAt","scope":[6,5],"subjects":1,"type":"overlay"}]
+```
+
+`RichSBOMOverlays.load` reads a document back, and `validateRichSBOM` checks one against the spec's rules.
+
+## Use
 
 - Hosts check this repository out as a git submodule and use it as a pnpm workspace package, `@socketsecurity/rich-sbom`.
-- Modules import nothing from their host. A host that needs to keep its event loop turning during long walks calls `setYieldHook` once at startup.
+- No runtime dependencies. Modules import nothing from their host. A host that needs to keep its event loop turning during long walks calls `setYieldHook` once at startup.
 
 ## Development
 
