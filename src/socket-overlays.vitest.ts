@@ -4,12 +4,9 @@ import {
   RICH_SBOM_OVERLAYS,
   defineRichSBOMRegistry,
 } from './overlay-registry.js'
-import {
-  RichSBOMOverlays,
-  forEachRichSBOMSubject,
-  storeSubjectGraph,
-} from './overlay.js'
+import { RichSBOMOverlays, storeSubjectGraph } from './overlay.js'
 import { SOCKET_OVERLAYS } from './socket-overlays.js'
+import { forEachRichSBOMSubject } from './subject-index.js'
 import { identity, newStore, reactor } from './test-utils.js'
 import { validateRichSBOM } from './validate.js'
 

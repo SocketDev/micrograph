@@ -4,16 +4,18 @@ import {
   compareCodeUnits,
 } from './canonical-json.js'
 import { richSBOMSlot } from './document.js'
-import { forEachRichSBOMSubject, storeSubjectGraph } from './overlay.js'
+import { storeSubjectGraph } from './overlay.js'
 import { richSBOMScopedSpec } from './overlay-registry.js'
+import { forEachRichSBOMSubject } from './subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
-import type { RichSBOMOverlays, RichSBOMSubjectGraph } from './overlay.js'
+import type { RichSBOMOverlays } from './overlay.js'
 import type {
   RichSBOMOverlayName,
   RichSBOMSubjectKind,
 } from './overlay-registry.js'
 import type { RichSBOMNumbering, RichSBOMStore } from './store.js'
+import type { RichSBOMSubjectGraph } from './subject-index.js'
 
 export const RICH_SBOM_INLINED_FORMAT = 'rich-sbom-inlined-v1'
 
@@ -126,7 +128,7 @@ async function subjectValues<P, Values>(
     values.set(kind, byPrefix)
     const written = new Map(ofKind.map(({ name }) => [name, 0]))
     await forEachRichSBOMSubject(graph, kind, path => {
-      const nodes = path.map(position => nodeAt(numbering, position))
+      const nodes = path.map(position => numbering.node(position))
       const found: RichSBOMInlinedOverlays = {}
       for (const { name, repeatable } of ofKind) {
         const value = repeatable
@@ -167,14 +169,6 @@ async function subjectValues<P, Values>(
     }
   }
   return values
-}
-
-function nodeAt(numbering: RichSBOMNumbering, position: number): number {
-  const node = numbering.nodeAt(position)
-  if (node === undefined) {
-    throw new Error(`No node at ${position}`)
-  }
-  return node
 }
 
 const WORKSPACE_ROOT = richSBOMSlot('workspace', 'root')
@@ -373,7 +367,7 @@ class InlinedWriter<P> {
   }
 
   private identity(at: number, field: string): string | undefined {
-    return this.store.identity(nodeAt(this.numbering, at), field)
+    return this.store.identity(this.numbering.node(at), field)
   }
 
   private required(at: number, field: string): string {
@@ -385,7 +379,7 @@ class InlinedWriter<P> {
   }
 
   private target(at: number, slot: number): number {
-    const [target] = this.store.targetsOf(nodeAt(this.numbering, at), slot)
+    const [target] = this.store.targetsOf(this.numbering.node(at), slot)
     if (target === undefined) {
       throw new Error(`Record ${at} has no edge in slot ${slot}`)
     }
