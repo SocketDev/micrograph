@@ -104,9 +104,50 @@ PackageAt        ::= Nat   -- the position of a package record; likewise Depende
 Path             ::= String                             -- relative to the producer's input
 ```
 
-- Position 0 is the header. `format` names the format and its version; a reader matches the whole string and refuses one it does not know (E5).
+- Position 0 is the header. `format` names the format and its version; a reader matches the whole string and refuses one it does not know (E5). The inlined form (§3a) has a `format` of its own, which no reader takes.
 - After the header come the blocks, one per record type, in the order above. Within a block, records are in §6's order.
 - A package's `id` is an opaque string the host chooses. The format only compares these strings; it never parses or canonicalizes them. A host gives the builder a function from its own package type to that string, and readers a function back.
+
+## 3a. Inlined form
+
+The inlined form is a view of a document for people to read: examples, test expectations, debugging. It is much larger than the document, and no reader parses it back.
+
+- **In place:** every node of a kind no cycle passes through is written where an edge leads to it, so a node two edges lead to is written twice.
+- **Numbered:** dependencies, the kind every cycle passes through (W6), are not. Each workspace lists the dependencies it reaches, and edges to them are indices into that list. So a dependency is written once per workspace, however many paths reach it, and a cycle is written as indices.
+- **Modules by key:** a module dependency names its member by key, which is distinct within the workspace (W3c).
+- **Values on their subjects:** each overlay value (§8) is written on the object of its subject, under `overlays`. A value that references a body is written as the body's value, in full, wherever it occurs.
+
+```ebnf
+Inlined            ::= { format: "rich-sbom-inlined-v1", producers: [IProducer*],
+                         packages?: [IPackageValues+] }        -- `package` subjects
+IProducer          ::= { tool: String, source?: Path, workspaces: [IWorkspace+],
+                         overlays?: IOverlays,
+                         packages?: [IPackageValues+] }        -- `producerPackage` subjects
+IWorkspace         ::= { root: String, members: [IMember+],
+                         dependencies?: [IDependency+], unreached?: [Index+],
+                         overlays?: IOverlays }
+IMember            ::= { key: String, package?: IPackage,
+                         dependencyGroups?: [IDependencyGroup+], overlays?: IOverlays,
+                         dependencies?: [IDependencyValues+] } -- `memberDependency` subjects
+IDependencyGroup   ::= { name: String, direct?: [Index+], replacements?: [IReplacement+],
+                         overlays?: IOverlays,
+                         uses?: [IDependencyValues+] }         -- `use` subjects
+IReplacement       ::= { from: Index, to: Index }
+IDependency        ::= IMemberDependency | IPackageDependency
+IMemberDependency  ::= { member: String, dependsOn?: [Index+] }   -- a module, by its key
+IPackageDependency ::= { package: IPackage, dependsOn?: [Index+] }
+IPackage           ::= { id: String }
+IPackageValues     ::= { package: IPackage, overlays: IOverlays }
+IDependencyValues  ::= { dependency: Index, overlays: IOverlays }
+IOverlays          ::= Json   -- an object: each overlay the subject has a value of, by name
+Index              ::= Nat    -- a position in the enclosing workspace's dependencies
+```
+
+- **A workspace's dependencies** are those its members' groups reach through `direct` and their replacements' `from` and `to`, and its `unreached`, then everything their `dependsOn` reach, in document order: children first, except within a cycle. A dependency two workspaces reach is written in each.
+- **Order.** Producers are in block order and a producer's `workspaces` ascending; ordered lists keep their order. `dependsOn` and `unreached` are ascending, and `replacements` are by `from`.
+- **Subjects.** A producer, workspace, member or group has its values on its own object. A use is listed in its group's `uses`, and a member dependency in its member's `dependencies`, by its dependency's index, ascending. A producer package is listed in its producer's `packages`, and a package in the top-level `packages`, in the order of the package block. Only subjects with a value are listed.
+- **Values.** A repeatable overlay's value is the list of its values, sorted by their canonical JSON (§6). `overlays` and every value in it have their object members in code-unit order, whatever order the writer gave them in.
+- **Writing.** `inlineRichSBOM` writes the inlined form of a loaded overlay set (`RichSBOMOverlays`): a builder inlines what it recorded without writing the document, and a reader loads a document first. It refuses a value of a subject the document does not have, as the document's writer does. `inlinedRichSBOMText` writes it as JSON, each object and list on one line where that fits in 80 columns or where it is nested 256 or more deep, and the rest of an object's members in the grammar's order.
 
 ## 4. Well-formedness
 
@@ -364,3 +405,95 @@ A Maven reactor: modules `a` and `b` share a parent. `a` uses guava, which uses 
 - Each overlay has one record, at its subjects' parent scope, and few mostly distinct values (3*k* > *s*), so each is a Sparse with `entries`.
 - The member subjects of workspace `[20, 19]` are the parent, `a` and `b`, in the workspace's order, so `definedAt` lists `pom.xml` first.
 - `a`'s member dependencies, under scope `[20, 19, 16]`, are guava (7) then failureaccess 1.0.2 (6); guava, the first, is declared in a region of `a/pom.xml`.
+
+The same document in the inlined form (§3a):
+
+```json
+{
+  "format": "rich-sbom-inlined-v1",
+  "producers": [
+    {
+      "tool": "maven",
+      "source": "pom.xml",
+      "workspaces": [
+        {
+          "root": "org.example:parent",
+          "members": [
+            {
+              "key": "org.example:parent",
+              "overlays": { "definedAt": [{ "file": "pom.xml" }] }
+            },
+            {
+              "key": "org.example:a",
+              "package": { "id": "pkg:maven/org.example/a@1.0" },
+              "dependencyGroups": [
+                { "name": "main", "direct": [1] },
+                { "name": "test", "direct": [1] }
+              ],
+              "overlays": { "definedAt": [{ "file": "a/pom.xml" }] },
+              "dependencies": [
+                {
+                  "dependency": 1,
+                  "overlays": {
+                    "declarations": [
+                      { "end": 961, "file": "a/pom.xml", "start": 812 }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "key": "org.example:b",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [2, 3],
+                  "replacements": [{ "from": 1, "to": 5 }]
+                }
+              ],
+              "overlays": { "definedAt": [{ "file": "b/pom.xml" }] }
+            }
+          ],
+          "dependencies": [
+            {
+              "package": {
+                "id": "pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar"
+              }
+            },
+            {
+              "package": {
+                "id": "pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar"
+              },
+              "dependsOn": [0]
+            },
+            {
+              "package": {
+                "id": "pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar"
+              },
+              "dependsOn": [1]
+            },
+            { "member": "org.example:a" },
+            {
+              "package": {
+                "id": "pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar"
+              }
+            },
+            {
+              "package": {
+                "id": "pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar"
+              },
+              "dependsOn": [4]
+            }
+          ],
+          "overlays": { "environment": { "java": "21.0.3", "maven": "3.9.9" } }
+        }
+      ],
+      "overlays": { "producer": { "name": "example-tool", "version": "1.0.0" } }
+    }
+  ]
+}
+```
+
+- The workspace numbers its own dependencies: guava is 1, and `b`'s replacement goes from 1 to guava on failureaccess 1.0.1 (5).
+- Module `a`'s dependency (3) names its member by key.
+- Each overlay value sits on its subject: `definedAt` on each member, `environment` on the workspace, `producer` on the producer, and `a`'s declaration of guava in `a`'s `dependencies`, by guava's index.

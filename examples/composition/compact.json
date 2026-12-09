@@ -1,0 +1,18 @@
+[
+  {"format":"rich-sbom-v1","type":"header"},
+  {"id":"alpha@1.0.0","type":"package"},
+  {"id":"beta@2.0.0","type":"package"},
+  {"id":"gamma@3.0.0","type":"package"},
+  {"package":3,"type":"dependency"},
+  {"dependsOn":[4],"package":1,"type":"dependency"},
+  {"dependsOn":[4],"package":2,"type":"dependency"},
+  {"direct":[5],"name":"main","type":"dependencyGroup"},
+  {"direct":[6],"name":"main","type":"dependencyGroup"},
+  {"dependencyGroups":[7],"key":".","type":"member"},
+  {"dependencyGroups":[8],"key":".","type":"member"},
+  {"members":[9],"root":9,"type":"workspace"},
+  {"members":[10],"root":10,"type":"workspace"},
+  {"tool":"tool-one","type":"producer","workspaces":[11]},
+  {"tool":"tool-two","type":"producer","workspaces":[12]},
+  {"at":[0,1],"entries":[{"name":"tool-one","version":"1.0.0"},{"name":"tool-two","version":"1.0.0"}],"name":"producer","scope":[],"subjects":2,"type":"overlay"}
+]

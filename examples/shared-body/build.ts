@@ -1,0 +1,76 @@
+import { isObject } from '@socketsecurity/rich-sbom/document'
+import { RichSBOMOverlays } from '@socketsecurity/rich-sbom/overlay'
+import {
+  RICH_SBOM_OVERLAYS,
+  defineRichSBOMRegistry,
+} from '@socketsecurity/rich-sbom/overlay-registry'
+import { RichSBOMStore } from '@socketsecurity/rich-sbom/store'
+
+import type {
+  RichSBOMOverlayValues,
+  RichSBOMRegistry,
+} from '@socketsecurity/rich-sbom/overlay-registry'
+
+type Advisory = { id: string; summary: string }
+
+type Values = RichSBOMOverlayValues & {
+  'example.advisory': Advisory
+  'example.affects': Advisory
+}
+
+function isAdvisory(value: unknown): value is Advisory {
+  return (
+    isObject(value) &&
+    typeof value['id'] === 'string' &&
+    typeof value['summary'] === 'string'
+  )
+}
+
+const REGISTRY: RichSBOMRegistry<Values> = defineRichSBOMRegistry({
+  ...RICH_SBOM_OVERLAYS,
+  'example.advisory': { body: true, isValue: isAdvisory },
+  'example.affects': {
+    subject: 'package',
+    repeatable: true,
+    isValue: isAdvisory,
+    references: 'example.advisory',
+  },
+})
+
+const FLAW_IN_ALPHA_1 = { id: 'EX-1', summary: 'A flaw in alpha before 1.2' }
+const FLAW_IN_BETA = { id: 'EX-2', summary: 'A flaw in beta 2' }
+
+export async function build() {
+  const store = new RichSBOMStore((id: string) => id)
+  const alpha10 = store.add({ kind: 'package', id: 'alpha@1.0.0' })
+  const alpha11 = store.add({ kind: 'package', id: 'alpha@1.1.0' })
+  const beta = store.add({ kind: 'package', id: 'beta@2.0.0' })
+  const usesAlpha10 = store.add({ kind: 'dependency', package: alpha10 })
+  const usesAlpha11 = store.add({ kind: 'dependency', package: alpha11 })
+  const usesBeta = store.add({
+    kind: 'dependency',
+    package: beta,
+    dependsOn: [usesAlpha10],
+  })
+  const main = store.add({
+    kind: 'dependencyGroup',
+    name: 'main',
+    direct: [usesAlpha11, usesBeta],
+  })
+  const project = store.add({
+    kind: 'member',
+    key: '.',
+    dependencyGroups: [main],
+  })
+  const workspace = store.add({
+    kind: 'workspace',
+    root: project,
+    members: [project],
+  })
+  store.add({ kind: 'producer', tool: 'example-tool', workspaces: [workspace] })
+  const overlays = new RichSBOMOverlays(store, REGISTRY)
+  overlays.set('example.affects', [alpha10], FLAW_IN_ALPHA_1)
+  overlays.set('example.affects', [alpha11], FLAW_IN_ALPHA_1)
+  overlays.set('example.affects', [beta], FLAW_IN_BETA)
+  return overlays
+}

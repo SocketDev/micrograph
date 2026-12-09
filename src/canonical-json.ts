@@ -6,7 +6,7 @@ export function canonicalJson(value: unknown): string {
 
 // Deeper nesting goes to an explicit stack, so any depth JSON.parse accepts
 // fits.
-const RECURSION_DEPTH = 256
+export const RECURSION_DEPTH = 256
 
 function shallowJson(value: unknown, depth: number): string {
   const container = jsonContainer(value)
