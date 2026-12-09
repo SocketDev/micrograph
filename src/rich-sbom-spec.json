@@ -35,7 +35,8 @@
         {
           "role": "workspaces",
           "arity": "set",
-          "target": "workspace"
+          "target": "workspace",
+          "required": true
         }
       ]
     },
@@ -51,7 +52,8 @@
         {
           "role": "members",
           "arity": "ordered",
-          "target": "member"
+          "target": "member",
+          "required": true
         },
         {
           "role": "unreached",

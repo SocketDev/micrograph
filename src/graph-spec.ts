@@ -5,6 +5,8 @@ export type GraphSlot = {
   // The record member that holds the slot in this form.
   readonly name: string
   readonly arity: GraphArity
+  // A record of the form always has it, empty or not.
+  readonly required: boolean
   readonly target: string
   readonly targetKind: number
 }
@@ -155,6 +157,11 @@ export type GraphRebinding = {
 }
 
 export type GraphValueType =
+  | {
+      readonly type: 'ref'
+      readonly name: string
+      readonly value: GraphValueType
+    }
   | { readonly type: 'string' }
   | { readonly type: 'natural' }
   | { readonly type: 'true' }
@@ -264,7 +271,12 @@ function entries(value: unknown, where: string): [string, unknown][] {
   return Object.entries(object(value, where))
 }
 
-type RawSlot = { role: string; arity: GraphArity; target: string | undefined }
+type RawSlot = {
+  role: string
+  arity: GraphArity
+  required: boolean
+  target: string | undefined
+}
 
 type RawKind = {
   name: string
@@ -305,9 +317,14 @@ function rawKind(value: unknown, where: string): RawKind {
   const slots = list(kind['slots'], `${where}.slots`).map((entry, at) => {
     const slot = object(entry, `${where}.slots[${at}]`)
     const target = slot['target']
+    const slotArity = arity(slot['arity'], `${where}.slots[${at}].arity`)
     return {
       role: text(slot['role'], `${where}.slots[${at}].role`),
-      arity: arity(slot['arity'], `${where}.slots[${at}].arity`),
+      arity: slotArity,
+      required:
+        slotArity === 'one' ||
+        (slotArity !== 'optional' &&
+          flag(slot['required'], `${where}.slots[${at}].required`, false)),
       target:
         target === undefined ? undefined : text(target, `${where}.target`),
     }
@@ -363,6 +380,7 @@ function compileKinds(raw: readonly RawKind[], blocks: readonly string[]) {
             ? text(named['name'], `${where}.${name}.${slot.role}.name`)
             : slot.role,
           arity: slot.arity,
+          required: slot.required,
           target,
           targetKind: indexOf(target, `${where}.${slot.role}`),
         }
@@ -573,17 +591,28 @@ function valueType(
   value: unknown,
   types: ReadonlyMap<string, unknown>,
   where: string,
+  resolving: ReadonlySet<string> = new Set(),
 ): GraphValueType {
   const spec = object(value, where)
   const ref = spec['ref']
   if (ref !== undefined) {
     const name = text(ref, `${where}.ref`)
-    return valueType(
-      types.get(name) ?? fail(where, `names no type ${name}`),
-      types,
-      `type ${name}`,
-    )
+    if (resolving.has(name)) {
+      fail(where, `names type ${name} within itself`)
+    }
+    return {
+      type: 'ref',
+      name,
+      value: valueType(
+        types.get(name) ?? fail(where, `names no type ${name}`),
+        types,
+        `type ${name}`,
+        new Set([...resolving, name]),
+      ),
+    }
   }
+  const below = (member: unknown, at: string) =>
+    valueType(member, types, at, resolving)
   switch (spec['type']) {
     case 'string':
     case 'natural':
@@ -592,19 +621,13 @@ function valueType(
     case 'enum':
       return { type: 'enum', values: texts(spec['values'], `${where}.values`) }
     case 'map':
-      return {
-        type: 'map',
-        values: valueType(spec['values'], types, `${where}.values`),
-      }
+      return { type: 'map', values: below(spec['values'], `${where}.values`) }
     case 'object':
       return {
         type: 'object',
         properties: new Map(
           entries(spec['properties'], `${where}.properties`).map(
-            ([name, property]) => [
-              name,
-              valueType(property, types, `${where}.${name}`),
-            ],
+            ([name, property]) => [name, below(property, `${where}.${name}`)],
           ),
         ),
         required:
@@ -1048,27 +1071,85 @@ export function compileGraphSpec(json: unknown): GraphSpec {
   }
 }
 
-export function compileOverlaySpec(json: unknown): GraphOverlaySpec {
-  const spec = object(json, 'overlay')
-  const name = text(spec['name'], 'overlay.name')
-  const where = `overlay ${name}`
-  if (spec['merge'] !== undefined && spec['merge'] !== 'agree') {
-    fail(where, 'has no merge rule but agree')
+export type GraphNamedType = {
+  readonly name: string
+  readonly description: string | undefined
+  readonly value: GraphValueType
+}
+
+export type GraphOverlaySet = {
+  readonly types: readonly GraphNamedType[]
+  readonly overlays: readonly GraphOverlaySpec[]
+}
+
+/** `subjects` are the subject kinds of the graph spec the set is for. */
+export function compileOverlaySet(
+  json: unknown,
+  subjects: readonly string[],
+): GraphOverlaySet {
+  const set = object(json, 'overlay set')
+  const declared = new Map(
+    set['types'] === undefined ? [] : entries(set['types'], 'types'),
+  )
+  const types = [...declared].map(([name, value]): GraphNamedType => {
+    const where = `type ${name}`
+    const description = object(value, where)['description']
+    return {
+      name,
+      description:
+        description === undefined
+          ? undefined
+          : text(description, `${where}.description`),
+      value: valueType(value, declared, where, new Set([name])),
+    }
+  })
+  const names = new Set<string>()
+  const overlays = list(set['overlays'], 'overlays').map(
+    (entry): GraphOverlaySpec => {
+      const spec = object(entry, 'overlay')
+      const name = text(spec['name'], 'overlay.name')
+      const where = `overlay ${name}`
+      if (names.has(name)) {
+        fail(where, 'is named twice')
+      }
+      names.add(name)
+      if (spec['merge'] !== undefined && spec['merge'] !== 'agree') {
+        fail(where, 'has no merge rule but agree')
+      }
+      const subject = text(spec['subject'], `${where}.subject`)
+      if (!subjects.includes(subject)) {
+        fail(where, `has no subject kind ${subject}`)
+      }
+      return {
+        name,
+        subject,
+        repeatable: flag(spec['repeatable'], `${where}.repeatable`, false),
+        value: valueType(spec['value'], declared, `${where}.value`),
+        merge: 'agree',
+        written: flag(spec['written'], `${where}.written`, true),
+      }
+    },
+  )
+  return { types, overlays }
+}
+
+export function graphOverlayCheck(
+  set: GraphOverlaySet,
+  name: string,
+): (value: unknown) => boolean {
+  const overlay = set.overlays.find(candidate => candidate.name === name)
+  if (!overlay) {
+    throw new Error(`The overlay set has no overlay ${name}`)
   }
-  return {
-    name,
-    subject: text(spec['subject'], `${where}.subject`),
-    repeatable: flag(spec['repeatable'], `${where}.repeatable`, false),
-    value: valueType(spec['value'], new Map(), `${where}.value`),
-    merge: 'agree',
-    written: flag(spec['written'], `${where}.written`, true),
-  }
+  return graphValueCheck(overlay.value)
 }
 
 export function graphValueCheck(
   type: GraphValueType,
 ): (value: unknown) => boolean {
   switch (type.type) {
+    case 'ref':
+      return graphValueCheck(type.value)
     case 'string':
       return value => typeof value === 'string'
     case 'natural':

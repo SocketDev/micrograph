@@ -1,0 +1,91 @@
+{
+  "types": {
+    "generatedBy": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "location": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "start": {
+          "type": "natural"
+        },
+        "end": {
+          "type": "natural"
+        }
+      },
+      "required": [
+        "file"
+      ],
+      "description": "`file` is relative to the producer's input."
+    }
+  },
+  "overlays": [
+    {
+      "name": "producer",
+      "subject": "producer",
+      "repeatable": false,
+      "value": {
+        "ref": "generatedBy"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "environment",
+      "subject": "workspace",
+      "repeatable": false,
+      "value": {
+        "type": "map",
+        "values": {
+          "type": "string"
+        }
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "definedAt",
+      "subject": "member",
+      "repeatable": true,
+      "value": {
+        "ref": "location"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "declarations",
+      "subject": "memberDependency",
+      "repeatable": true,
+      "value": {
+        "ref": "location"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "writtenAt",
+      "subject": "memberDependency",
+      "repeatable": true,
+      "value": {
+        "ref": "location"
+      },
+      "merge": "agree",
+      "written": true
+    }
+  ]
+}

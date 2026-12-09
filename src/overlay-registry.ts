@@ -1,14 +1,15 @@
-import { isObject, isPosition } from './document.js'
+import { RICH_SBOM_OVERLAY_SPECS } from './rich-sbom-overlays.generated.js'
 
-export type RichSBOMSubjectKind =
-  | 'producer'
-  | 'workspace'
-  | 'member'
-  | 'group'
-  | 'use'
-  | 'memberDependency'
-  | 'package'
-  | 'producerPackage'
+import type { RichSBOMOverlayValues } from './rich-sbom-overlays.generated.js'
+import type { RichSBOMSubjectKind } from './rich-sbom.generated.js'
+
+export type {
+  RichSBOMGeneratedBy,
+  RichSBOMLocation,
+  RichSBOMOverlayValues,
+} from './rich-sbom-overlays.generated.js'
+export type { RichSBOMSubjectKind } from './rich-sbom.generated.js'
+export { RICH_SBOM_OVERLAY_SPECS }
 
 export type RichSBOMOverlaySpec<Value> = {
   readonly subject: RichSBOMSubjectKind
@@ -17,6 +18,8 @@ export type RichSBOMOverlaySpec<Value> = {
   // Absent, the positions' values must agree.
   readonly merge?: (values: readonly unknown[]) => Value | undefined
   readonly references?: string
+  // False, writers leave the overlay's values out.
+  readonly written?: boolean
 }
 
 export type RichSBOMBodySpec<Value> = {
@@ -25,8 +28,7 @@ export type RichSBOMBodySpec<Value> = {
 }
 
 export type RichSBOMSpec<Value> =
-  | RichSBOMOverlaySpec<Value>
-  | RichSBOMBodySpec<Value>
+  RichSBOMOverlaySpec<Value> | RichSBOMBodySpec<Value>
 
 export type RichSBOMRegistry<Values> = {
   readonly [Name in keyof Values]: RichSBOMSpec<Values[Name]>
@@ -65,56 +67,6 @@ export function richSBOMReferencedSpec<Values>(
   return spec
 }
 
-export type RichSBOMGeneratedBy = { name: string; version?: string }
-
-// `file` is relative to the producer's input.
-export type RichSBOMLocation = { file: string; start?: number; end?: number }
-
-export type RichSBOMOverlayValues = {
-  producer: RichSBOMGeneratedBy
-  environment: Readonly<Record<string, string>>
-  definedAt: RichSBOMLocation
-  declarations: RichSBOMLocation
-  writtenAt: RichSBOMLocation
-}
-
-function isString(value: unknown): value is string {
-  return typeof value === 'string'
-}
-
-function isOptional(value: unknown, is: (value: unknown) => boolean): boolean {
-  return value === undefined || is(value)
-}
-
-function hasOnly(value: Record<string, unknown>, keys: readonly string[]) {
-  return Object.keys(value).every(key => keys.includes(key))
-}
-
-function isGeneratedBy(value: unknown): value is RichSBOMGeneratedBy {
-  return (
-    isObject(value) &&
-    hasOnly(value, ['name', 'version']) &&
-    isString(value['name']) &&
-    isOptional(value['version'], isString)
-  )
-}
-
-function isEnvironment(
-  value: unknown,
-): value is Readonly<Record<string, string>> {
-  return isObject(value) && Object.values(value).every(isString)
-}
-
-function isLocation(value: unknown): value is RichSBOMLocation {
-  return (
-    isObject(value) &&
-    hasOnly(value, ['file', 'start', 'end']) &&
-    isString(value['file']) &&
-    isOptional(value['start'], isPosition) &&
-    isOptional(value['end'], isPosition)
-  )
-}
-
 export function defineRichSBOMRegistry<Values>(
   registry: RichSBOMRegistry<Values>,
 ): RichSBOMRegistry<Values> {
@@ -128,33 +80,7 @@ export function defineRichSBOMRegistry<Values>(
 }
 
 export const RICH_SBOM_OVERLAYS: RichSBOMRegistry<RichSBOMOverlayValues> =
-  defineRichSBOMRegistry({
-  producer: {
-    subject: 'producer',
-    repeatable: false,
-    isValue: isGeneratedBy,
-  },
-  environment: {
-    subject: 'workspace',
-    repeatable: false,
-    isValue: isEnvironment,
-  },
-  definedAt: {
-    subject: 'member',
-    repeatable: true,
-    isValue: isLocation,
-  },
-  declarations: {
-    subject: 'memberDependency',
-    repeatable: true,
-    isValue: isLocation,
-  },
-  writtenAt: {
-    subject: 'memberDependency',
-    repeatable: true,
-    isValue: isLocation,
-  },
-})
+  defineRichSBOMRegistry(RICH_SBOM_OVERLAY_SPECS)
 
 export type RichSBOMOverlayName<Values> = keyof Values & string
 

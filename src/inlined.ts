@@ -3,13 +3,13 @@ import {
   canonicalJson,
   compareCodeUnits,
 } from './canonical-json.js'
-import { RICH_SBOM_SPEC, richSBOMSlot } from './document.js'
-import { graphKindSlot } from './graph-spec.js'
+import { RICH_SBOM_SPEC, richSBOMRole, richSBOMSlot } from './document.js'
 import { storeSubjectGraph } from './overlay.js'
 import { richSBOMScopedSpec } from './overlay-registry.js'
 import { forEachRichSBOMSubject } from './subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
+import type { RichSBOMKind, RichSBOMRoles } from './document.js'
 import type { RichSBOMOverlays } from './overlay.js'
 import type {
   RichSBOMOverlayName,
@@ -197,16 +197,18 @@ type TreeView = {
 
 // The inlined form is a view of Rich SBOM's own kinds, so it names them.
 function treeView(graph: RichSBOMSubjectGraph): TreeView {
-  const slot = (kind: string, role: string) => graphKindSlot(SPEC, kind, role)
   const walk = SPEC.walks.get('group')
   if (!walk) {
     throw new Error('The spec has no group walk')
   }
-  const of = (kind: string, role: string) => {
-    const at = slot(kind, role)
+  const of = <Kind extends RichSBOMKind>(
+    kind: Kind,
+    role: RichSBOMRoles[Kind],
+  ) => {
+    const at = richSBOMRole(kind, role)
     return (node: number) => graph.targets(node, at)
   }
-  const kind = (name: string) => SPEC.kindIndex.get(name) ?? -1
+  const kind = (name: RichSBOMKind) => SPEC.kindIndex.get(name) ?? -1
   const memberPackage = of('member', 'package')
   const subject = of('dependency', 'subject')
   const pkg = kind('package')

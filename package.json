@@ -26,6 +26,14 @@
       "types": "./dist/document.d.ts",
       "default": "./dist/document.js"
     },
+    "./graph-records": {
+      "types": "./dist/graph-records.d.ts",
+      "default": "./dist/graph-records.js"
+    },
+    "./graph-spec": {
+      "types": "./dist/graph-spec.d.ts",
+      "default": "./dist/graph-spec.js"
+    },
     "./inlined": {
       "types": "./dist/inlined.d.ts",
       "default": "./dist/inlined.js"
@@ -74,6 +82,10 @@
       "types": "./dist/socket-overlays.d.ts",
       "default": "./dist/socket-overlays.js"
     },
+    "./spec-codegen": {
+      "types": "./dist/spec-codegen.d.ts",
+      "default": "./dist/spec-codegen.js"
+    },
     "./store": {
       "types": "./dist/store.d.ts",
       "default": "./dist/store.js"
@@ -98,7 +110,8 @@
     "build": "tsc -b",
     "typecheck": "tsc -b && tsc -p tsconfig.test.json",
     "test": "vitest run",
-    "examples": "vitest run examples --update"
+    "examples": "vitest run examples --update",
+    "generate": "vitest run src/spec-codegen --update"
   },
   "devDependencies": {
     "@types/node": "=24.3.1",

@@ -1,25 +1,42 @@
-import { compileGraphSpec } from './graph-spec.js'
+import { compileGraphSpec, graphKindSlot } from './graph-spec.js'
+import { RICH_SBOM_KIND_NAMES } from './rich-sbom.generated.js'
 import specJson from './rich-sbom-spec.json' with { type: 'json' }
 
 import type { GraphForm, GraphSpec } from './graph-spec.js'
 import type { RichSBOMOverlayForm } from './overlay-forms.js'
+import type {
+  RichSBOMKind,
+  RichSBOMModuleDependency,
+  RichSBOMNode,
+  RichSBOMRoles,
+  RichSBOMSlotNames,
+} from './rich-sbom.generated.js'
+
+export type {
+  RichSBOMDependency,
+  RichSBOMDependencyGroup,
+  RichSBOMKind,
+  RichSBOMMember,
+  RichSBOMModuleDependency,
+  RichSBOMNode,
+  RichSBOMPackage,
+  RichSBOMPackageDependency,
+  RichSBOMProducer,
+  RichSBOMReplacement,
+  RichSBOMRoles,
+  RichSBOMSlotNames,
+  RichSBOMUnresolvedDependency,
+  RichSBOMWorkspace,
+} from './rich-sbom.generated.js'
+
+export type RichSBOMMemberDependency = RichSBOMModuleDependency
 
 export const RICH_SBOM_SPEC: GraphSpec = compileGraphSpec(specJson)
 
 export const RICH_SBOM_FORMAT = 'rich-sbom'
 export const RICH_SBOM_VERSION = 1
 
-const KIND_NAMES = [
-  'producer',
-  'workspace',
-  'member',
-  'dependencyGroup',
-  'dependency',
-  'replacement',
-  'package',
-] as const
-
-export type RichSBOMKind = (typeof KIND_NAMES)[number]
+const KIND_NAMES = RICH_SBOM_KIND_NAMES
 
 function kindNamed(name: string): RichSBOMKind {
   const kind = KIND_NAMES.find(known => known === name)
@@ -114,12 +131,22 @@ export function richSBOMSlots(
     : RICH_SBOM_SLOTS[kind]
 }
 
-export function richSBOMSlot(kind: RichSBOMKind, name: string): number {
+export function richSBOMSlot<Kind extends RichSBOMKind>(
+  kind: Kind,
+  name: RichSBOMSlotNames[Kind],
+): number {
   const slot = RICH_SBOM_SLOTS[kind].findIndex(slot => slot.name === name)
   if (slot < 0) {
     throw new Error(`${kind} has no ${name}`)
   }
   return slot
+}
+
+export function richSBOMRole<Kind extends RichSBOMKind>(
+  kind: Kind,
+  role: RichSBOMRoles[Kind],
+): number {
+  return graphKindSlot(RICH_SBOM_SPEC, kind, role)
 }
 
 // The string identity fields, in §5's comparison order.
@@ -147,71 +174,6 @@ export type RichSBOMHeader = {
   version: typeof RICH_SBOM_VERSION
 }
 
-export type RichSBOMPackage = {
-  type: 'package'
-  id: string
-}
-
-export type RichSBOMMemberDependency = {
-  type: 'dependency'
-  member: number
-  dependsOn?: number[]
-  unresolved?: never
-}
-
-export type RichSBOMPackageDependency = {
-  type: 'dependency'
-  package: number
-  dependsOn?: number[]
-  unresolved?: never
-}
-
-export type RichSBOMUnresolvedDependency = {
-  type: 'dependency'
-  package: number
-  unresolved: true
-  dependsOn?: never
-}
-
-export type RichSBOMDependency =
-  | RichSBOMMemberDependency
-  | RichSBOMPackageDependency
-  | RichSBOMUnresolvedDependency
-
-export type RichSBOMReplacement = {
-  type: 'replacement'
-  from: number
-  to: number
-}
-
-export type RichSBOMDependencyGroup = {
-  type: 'dependencyGroup'
-  name: string
-  direct?: number[]
-  replacements?: number[]
-}
-
-export type RichSBOMMember = {
-  type: 'member'
-  key: string
-  package?: number
-  dependencyGroups?: number[]
-}
-
-export type RichSBOMWorkspace = {
-  type: 'workspace'
-  root: number
-  members: number[]
-  unreached?: number[]
-}
-
-export type RichSBOMProducer = {
-  type: 'producer'
-  tool: string
-  source?: string
-  workspaces: number[]
-}
-
 export type RichSBOMOverlayRecord = {
   type: 'overlay'
   name: string
@@ -224,15 +186,6 @@ export type RichSBOMOverlayBody = {
   name: string
   value: unknown
 }
-
-export type RichSBOMNode =
-  | RichSBOMPackage
-  | RichSBOMDependency
-  | RichSBOMReplacement
-  | RichSBOMDependencyGroup
-  | RichSBOMMember
-  | RichSBOMWorkspace
-  | RichSBOMProducer
 
 export type RichSBOMRecord =
   RichSBOMHeader | RichSBOMNode | RichSBOMOverlayBody | RichSBOMOverlayRecord

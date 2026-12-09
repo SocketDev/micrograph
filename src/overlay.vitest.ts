@@ -788,6 +788,33 @@ describe('Writing overlay records', () => {
       ])
     }
   })
+
+  it('keeps the values of an overlay that is not written', async () => {
+    const isString = (value: unknown): value is string =>
+      typeof value === 'string'
+    const registry = defineRichSBOMRegistry({
+      'test.unwritten': {
+        subject: 'package',
+        repeatable: false,
+        written: false,
+        isValue: isString,
+      },
+      'test.written': {
+        subject: 'package',
+        repeatable: false,
+        isValue: isString,
+      },
+    })
+    const { store } = reactor(newStore())
+    const overlays = new RichSBOMOverlays(store, registry)
+    const [pkg = -1] = (await store.numbering()).table('package')
+    overlays.set('test.unwritten', [pkg], 'kept')
+    overlays.set('test.written', [pkg], 'written')
+    expect(overlays.get('test.unwritten', [pkg])).toBe('kept')
+    expect((await overlays.encode()).map(record => record.name)).toEqual([
+      'test.written',
+    ])
+  })
 })
 
 describe('Merging the values of positions one use stands for', () => {

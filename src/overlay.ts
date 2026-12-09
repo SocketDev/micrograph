@@ -777,6 +777,13 @@ export class RichSBOMOverlays<P, Values> {
     )
   }
 
+  private get writtenNames(): RichSBOMOverlayName<Values>[] {
+    return this.names.filter(name => {
+      const spec = this.registry[name]
+      return isRichSBOMBodySpec(spec) || spec.written !== false
+    })
+  }
+
   size(name: RichSBOMOverlayName<Values>): number {
     const overlay = this.loaded?.overlays.get(name)
     return (
@@ -1089,7 +1096,7 @@ export class RichSBOMOverlays<P, Values> {
     }
     const encodings: Encoding[] = []
     const bySubject = new Map<RichSBOMSubjectKind, Encoding[]>()
-    for (const name of this.names) {
+    for (const name of this.writtenNames) {
       const spec = richSBOMScopedSpec(this.registry, name)
       const encoding = {
         name,
@@ -1186,7 +1193,7 @@ export class RichSBOMOverlays<P, Values> {
     positionOf: Map<string, Map<string, number>>
   } {
     const byName = new Map<string, Map<string, unknown>>()
-    for (const name of this.names) {
+    for (const name of this.writtenNames) {
       const { references } = richSBOMScopedSpec(this.registry, name)
       if (references === undefined) {
         continue
