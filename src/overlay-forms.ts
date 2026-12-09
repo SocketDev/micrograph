@@ -176,12 +176,12 @@ async function readPositions(
   name: string,
   at: unknown,
   subjects: number,
-): Promise<Int32Array> {
+): Promise<Float64Array> {
   if (!Array.isArray(at)) {
     throw unfit(name, 'has no positions')
   }
   const gaps: unknown[] = at
-  const positions = new Int32Array(gaps.length)
+  const positions = new Float64Array(gaps.length)
   let position = -1
   for (const [k, gap] of gaps.entries()) {
     if (shouldYieldEventLoop()) {

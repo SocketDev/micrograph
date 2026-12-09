@@ -887,6 +887,19 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     ).toMatchObject(returned([1, 2]))
   })
 
+  it('the form reader reads a position past 2^32 at its subject', async ({
+    expect,
+  }) => {
+    const form = { at: [2 ** 32], entries: ['far'] }
+    expect(
+      await run('readForm', {
+        form,
+        subjects: 2 ** 33,
+        positions: [0, 2 ** 32],
+      }),
+    ).toMatchObject(returned([null, 'far']))
+  })
+
   it.for([1, 2, 3, 4])(
     'refuses broken documents only with typed errors, seed %i',
     async (seed, { expect }) => {
