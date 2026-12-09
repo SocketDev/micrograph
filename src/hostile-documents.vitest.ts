@@ -724,6 +724,21 @@ describe('graphs that blow up', { timeout: 120_000 }, () => {
     )
   })
 
+  it('shares a cycle that brings in a cycle alike to it', async ({
+    expect,
+  }) => {
+    expect(
+      await run('compose', { shape: 'cliqueIntoClique', n: 5 }),
+    ).toMatchObject(returned({ rules: [], nodes: 14 }))
+    expect(
+      await run(
+        'compose',
+        { shape: 'cliqueIntoClique', n: 1200 },
+        { ms: 15_000 },
+      ),
+    ).toMatchObject(returned({ rules: [], nodes: 2404 }))
+  })
+
   it('walks a graph of 2^40 paths once per dependency', async ({ expect }) => {
     const input = { shape: 'layers', n: 40 }
     expect(await run('validate', input, limits)).toMatchObject(rules())

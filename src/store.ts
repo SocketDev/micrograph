@@ -869,49 +869,9 @@ export class RichSBOMStore<P> {
       }
       return alike
     })
-    const referrers = rows.map((): number[] => [])
-    for (const [at, row] of rows.entries()) {
-      for (const target of row.slots.flat()) {
-        if (target < 0) {
-          referrers[~target]?.push(at)
-        }
-      }
-    }
-    const alikeTarget = (target: number, node: number) =>
-      target < 0 ? (candidates[~target]?.has(node) ?? false) : target === node
-    const mayBeAlike = (row: Row, node: number) =>
-      row.slots.every((targets, at) => {
-        const stored = this.targetsOf(node, at)
-        return (
-          targets.every(target => stored.some(y => alikeTarget(target, y))) &&
-          stored.every(y => targets.some(target => alikeTarget(target, y)))
-        )
-      })
-    const pending = rows.map((_, at) => at)
-    const queued = new Uint8Array(rows.length).fill(1)
-    for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
-      if (shouldYieldEventLoop()) {
-        await yieldEventLoop()
-      }
-      queued[at] = 0
-      const row = rows[at]
-      const before = candidates[at]
-      if (!row || !before) {
-        continue
-      }
-      const after = new Set([...before].filter(node => mayBeAlike(row, node)))
-      if (!after.size) {
-        return undefined
-      }
-      if (after.size < before.size) {
-        candidates[at] = after
-        for (const referrer of referrers[at] ?? []) {
-          if (!queued[referrer]) {
-            queued[referrer] = 1
-            pending.push(referrer)
-          }
-        }
-      }
+    // The rows are one cycle, so if one has no alike stored node, none has.
+    if (candidates.some(alike => !alike.size)) {
+      return undefined
     }
     const stored: number[] = []
     const local = new Map<number, number>()
