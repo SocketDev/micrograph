@@ -404,9 +404,9 @@ async function text(written: {
   return parts.join('')
 }
 
-type Random = () => number
+export type Random = () => number
 
-function random(seed: number): Random {
+export function random(seed: number): Random {
   let state = seed >>> 0 || 1
   return () => {
     state ^= state << 13
@@ -416,7 +416,7 @@ function random(seed: number): Random {
   }
 }
 
-function below(next: Random, n: number): number {
+export function below(next: Random, n: number): number {
   return Math.floor(next() * n)
 }
 

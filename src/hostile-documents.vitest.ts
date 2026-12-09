@@ -68,6 +68,19 @@ const REFERENCES = new Set([
   'scope',
 ])
 
+// App's group brings in a module dependency on lib, a member of another
+// workspace.
+const W3B: Doc = [
+  HEADER,
+  { type: 'dependency', member: 4 },
+  { type: 'dependencyGroup', name: 'main', direct: [1] },
+  { type: 'member', key: 'app', dependencyGroups: [2] },
+  { type: 'member', key: 'lib' },
+  { type: 'workspace', root: 3, members: [3] },
+  { type: 'workspace', root: 4, members: [4] },
+  { type: 'producer', tool: 'example', workspaces: [5, 6] },
+]
+
 // Puts the record at `at`, moving every reference to a later record along.
 function inserted(doc: Doc, at: number, record: Record<string, unknown>): Doc {
   const moved = (value: unknown): unknown =>
@@ -282,17 +295,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
   it('reports a module dependency on a member of another workspace', async ({
     expect,
   }) => {
-    const doc: Doc = [
-      HEADER,
-      { type: 'dependency', member: 4 },
-      { type: 'dependencyGroup', name: 'main', direct: [1] },
-      { type: 'member', key: 'app', dependencyGroups: [2] },
-      { type: 'member', key: 'lib' },
-      { type: 'workspace', root: 3, members: [3] },
-      { type: 'workspace', root: 4, members: [4] },
-      { type: 'producer', tool: 'example', workspaces: [5, 6] },
-    ]
-    expect(await run('validate', doc)).toMatchObject(rules('W3b'))
+    expect(await run('validate', W3B)).toMatchObject(rules('W3b'))
   })
 
   // App's tree reaches lib's module dependency through a cycle; only the
@@ -800,9 +803,14 @@ describe('graphs that blow up', { timeout: 120_000 }, () => {
   it.for(['sharedMember', 'sharedTree', 'distinctModules'])(
     'checks W3b on %s in time near the size of the document',
     async (shape, { expect }) => {
-      expect(
-        await run('validate', { shape, n: 20_000 }, { ms: 5000 }),
-      ).toMatchObject(rules())
+      const input = { shape, n: 20_000 }
+      expect(await run('validate', input, { ms: 5000 })).toMatchObject(rules())
+      expect(await run('compose', input, { ms: 10_000 })).toMatchObject(
+        returned({ rules: [] }),
+      )
+      expect(await run('addDocument', input, { ms: 5000 })).toMatchObject(
+        returned({}),
+      )
     },
   )
 
@@ -901,6 +909,7 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     ['an empty set', changed(4, 'dependsOn', []), 'W5'],
     ['an empty ordered list', changed(5, 'direct', []), 'W5'],
     ['an empty list of members', changed(9, 'members', []), 'W5'],
+    ['a module dependency on a member of another workspace', W3B, 'W3b'],
     [
       'a producer with no workspace',
       changed(10, 'workspaces', undefined),
@@ -938,6 +947,16 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     expect(await run('addDocument', changed(4, 'dependsOn', []))).toMatchObject(
       threw('RichSBOMRecordError', 'W5'),
     )
+  })
+
+  it('refuses to compose or add a module dependency on another workspace', async ({
+    expect,
+  }) => {
+    for (const scenario of ['compose', 'addDocument'] as const) {
+      expect(await run(scenario, W3B)).toMatchObject(
+        threw('RichSBOMRecordError', 'W3b'),
+      )
+    }
   })
 
   it.for([

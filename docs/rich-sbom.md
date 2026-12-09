@@ -151,7 +151,7 @@ Index              ::= Nat    -- a position in the enclosing workspace's depende
 
 ## 4. Well-formedness
 
-The builder only writes well-formed documents. A reader may rely on these rules without checking them. `validateRichSBOM` checks them all but W10's rank order and W13.
+The builder only writes well-formed documents. A reader may rely on these rules without checking them. `validateRichSBOM` checks them all but W10's rank order and W13. The readers that feed composition (§6), `RichSBOMStore.load` and `addDocument`, refuse every break composition would carry into what it writes, W3b included, but W13.
 
 **Header and order**
 

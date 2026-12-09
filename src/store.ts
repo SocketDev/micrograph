@@ -5,6 +5,7 @@ import {
   classifyRichSBOMRecords,
   richSBOMHeaderBreak,
   richSBOMNodeBreak,
+  richSBOMW3bBreaks,
 } from './core-rules.js'
 import {
   RICH_SBOM_BLOCKS,
@@ -299,10 +300,85 @@ function canonicalTargets(
 
 export class RichSBOMRecordError extends Error {
   constructor(
-    readonly rule: RichSBOMBreak['rule'] | 'E3' | 'W1' | 'W2' | 'W5' | 'W8',
+    readonly rule:
+      | RichSBOMBreak['rule']
+      | 'E3'
+      | 'W1'
+      | 'W2'
+      | 'W3b'
+      | 'W5'
+      | 'W8',
     message: string,
   ) {
     super(message)
+  }
+}
+
+function isModuleDependency(node: RichSBOMNodeInput<unknown>): boolean {
+  return node.kind === 'dependency' && 'member' in node
+}
+
+export function richSBOMInputSlots(
+  node: RichSBOMNodeInput<unknown>,
+): readonly RichSBOMSlot[] {
+  return richSBOMSlots(node.kind, isModuleDependency(node))
+}
+
+export function richSBOMInputAccess(
+  nodes: readonly (StoredInput | undefined)[],
+): { access: RichSBOMNodeAccess; lists: (readonly number[])[][] } {
+  const lists = nodes.map(node =>
+    node
+      ? richSBOMInputSlots(node).map(({ name }) => {
+          const fields: { readonly [name: string]: unknown } = node
+          const value = fields[name]
+          if (typeof value === 'number') {
+            return [value]
+          }
+          const entries: readonly unknown[] = Array.isArray(value) ? value : []
+          return entries.filter(entry => typeof entry === 'number')
+        })
+      : [],
+  )
+  const nodeAt = (at: number) => {
+    const node = nodes[at]
+    if (!node) {
+      throw new Error(`No node at ${at}`)
+    }
+    return node
+  }
+  const access: RichSBOMNodeAccess = {
+    kindOf: at => nodeAt(at).kind,
+    slotsOf: at => richSBOMInputSlots(nodeAt(at)),
+    targetsOf: (at, slot) => lists[at]?.[slot] ?? [],
+    keyOf: member => {
+      const node = nodeAt(member)
+      return node.kind === 'member' ? node.key : undefined
+    },
+  }
+  return { access, lists }
+}
+
+async function checkW3b(
+  nodes: RichSBOMNodeAccess,
+  size: number,
+  tables: Pick<Tables, 'dependency' | 'workspace'>,
+  positionOf: (node: number) => number | undefined,
+): Promise<void> {
+  const [broken] = await richSBOMW3bBreaks(
+    nodes,
+    size,
+    tables.dependency,
+    tables.workspace,
+    1,
+  )
+  if (broken) {
+    throw new RichSBOMRecordError(
+      'W3b',
+      `W3b: workspace record ${positionOf(broken.workspace)} reaches a ` +
+        `module dependency on record ${positionOf(broken.member)}, which is ` +
+        'none of its members',
+    )
   }
 }
 
@@ -558,6 +634,7 @@ export class RichSBOMStore<P> {
       return nodeOfPosition[target] ?? -1
     }
     const tables = emptyTables()
+    let modules = false
     for (at = 0; at < doc.length; at++) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
@@ -585,6 +662,15 @@ export class RichSBOMStore<P> {
       }
       this.indexAdd(node, hash)
       tables[input.kind].push(node)
+      modules ||= isModuleDependency(input)
+    }
+    if (modules) {
+      await checkW3b(
+        this.rows,
+        positions.length,
+        tables,
+        node => positions[node],
+      )
     }
     this.loaded = positions.length
     const dense = new RichSBOMNumbering(tables, positions.length)
@@ -616,13 +702,32 @@ export class RichSBOMStore<P> {
       }
       return found
     }
+    const inputs: (StoredInput | undefined)[] = []
+    const found: Pick<Tables, 'dependency' | 'workspace'> = {
+      dependency: [],
+      workspace: [],
+    }
+    let modules = false
     for (const [at, record] of doc.entries()) {
       const input = richSBOMNodeOf(record, at, true)
+      inputs.push(input)
       const own = refs[at]
       if (input === undefined || own === undefined) {
         continue
       }
+      if (input.kind === 'dependency' || input.kind === 'workspace') {
+        found[input.kind].push(at)
+      }
+      modules ||= isModuleDependency(input)
       batch.defineStored(own, input, ref)
+    }
+    if (modules) {
+      await checkW3b(
+        richSBOMInputAccess(inputs).access,
+        doc.length,
+        found,
+        position => position,
+      )
     }
     await batch.commit()
   }

@@ -3,15 +3,14 @@ import {
   RICH_SBOM_NODE_RULES,
   breaksW10,
   breaksW4,
-  richSBOMW3bBreaks,
   classifyRichSBOMRecords,
   richSBOMHeaderBreak,
+  richSBOMW3bBreaks,
 } from './core-rules.js'
 import {
   RICH_SBOM_IDENTITY_FIELDS,
   isObject,
   richSBOMSlot,
-  richSBOMSlots,
 } from './document.js'
 import {
   RichSBOMOverlayError,
@@ -28,11 +27,15 @@ import {
 } from './overlay-registry.js'
 import { RankableEdges, rankInOrder } from './refine-in-order.js'
 import { forEachStronglyConnected } from './sharing.js'
-import { RichSBOMRecordError, richSBOMNodeOf } from './store.js'
+import {
+  RichSBOMRecordError,
+  richSBOMInputAccess,
+  richSBOMInputSlots,
+  richSBOMNodeOf,
+} from './store.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
-import type { RichSBOMNodeAccess } from './core-rules.js'
-import type { RichSBOMKind, RichSBOMSlot } from './document.js'
+import type { RichSBOMKind } from './document.js'
 import type { RichSBOMRegistry } from './overlay-registry.js'
 import type { RichSBOMNodeInput } from './store.js'
 
@@ -68,23 +71,6 @@ export type RichSBOMProblem = {
 }
 
 type Node = RichSBOMNodeInput<string>
-
-function slotsOfNode(node: Node): readonly RichSBOMSlot[] {
-  const module = node.kind === 'dependency' && 'member' in node
-  return richSBOMSlots(node.kind, module)
-}
-
-function listsOf(node: Node): (readonly number[])[] {
-  const fields: { readonly [name: string]: unknown } = node
-  return slotsOfNode(node).map(({ name }) => {
-    const value = fields[name]
-    if (typeof value === 'number') {
-      return [value]
-    }
-    const entries: readonly unknown[] = Array.isArray(value) ? value : []
-    return entries.filter(entry => typeof entry === 'number')
-  })
-}
 
 // Edges are compared by refinement, not here.
 function labelOf(node: Node): string {
@@ -136,26 +122,10 @@ export async function validateRichSBOM<Values>(
       problems.push({ rule: error.rule, at, detail: error.message })
     }
   }
-  const lists = nodes.map(node => (node ? listsOf(node) : []))
-  const nodeAt = (at: number) => {
-    const node = nodes[at]
-    if (!node) {
-      throw new Error(`No node at ${at}`)
-    }
-    return node
-  }
-  const access: RichSBOMNodeAccess = {
-    kindOf: at => nodeAt(at).kind,
-    slotsOf: at => slotsOfNode(nodeAt(at)),
-    targetsOf: (at, slot) => lists[at]?.[slot] ?? [],
-    keyOf: member => {
-      const node = nodeAt(member)
-      return node.kind === 'member' ? node.key : undefined
-    },
-  }
+  const { access, lists } = richSBOMInputAccess(nodes)
 
   for (const [at, node] of nodes.entries()) {
-    const slots = node ? slotsOfNode(node) : []
+    const slots = node ? richSBOMInputSlots(node) : []
     for (const [slot, { name, target }] of slots.entries()) {
       for (const to of access.targetsOf(at, slot)) {
         if (nodes[to]?.kind !== target) {
@@ -185,7 +155,7 @@ export async function validateRichSBOM<Values>(
       problems.push({ ...unordered, at })
     }
     const record = doc[at]
-    for (const { name } of slotsOfNode(node)) {
+    for (const { name } of richSBOMInputSlots(node)) {
       const value = isObject(record) ? record[name] : undefined
       if (Array.isArray(value) && value.length === 0) {
         problems.push({ rule: 'W5', at, detail: `${name} is empty` })
@@ -214,7 +184,8 @@ export async function validateRichSBOM<Values>(
   for (const [at, node] of nodes.entries()) {
     const through: number[] = []
     const every: number[] = []
-    for (const [slot, { name }] of (node ? slotsOfNode(node) : []).entries()) {
+    const slots = node ? richSBOMInputSlots(node) : []
+    for (const [slot, { name }] of slots.entries()) {
       // W6: the edges a cycle may pass through.
       const cyclic = name === 'dependsOn' || name === 'member'
       for (const to of access.targetsOf(at, slot)) {
@@ -291,7 +262,7 @@ export async function validateRichSBOM<Values>(
   }
   const edges = new RankableEdges()
   for (const { node, at } of present) {
-    for (const [slot, { arity }] of slotsOfNode(node).entries()) {
+    for (const [slot, { arity }] of richSBOMInputSlots(node).entries()) {
       for (const to of access.targetsOf(at, slot)) {
         edges.target(indexOf[to] ?? -1)
       }
