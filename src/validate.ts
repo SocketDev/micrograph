@@ -15,14 +15,15 @@ import {
 import {
   RichSBOMOverlayError,
   documentSubjectGraph,
-  forEachRichSBOMOverlayValue,
-  resolveRichSBOMReferences,
+  registeredRichSBOMOverlays,
   richSBOMOverlayRecords,
+  richSBOMOverlayValueCheck,
+  richSBOMOverlayValues,
 } from './overlay.js'
 import {
+  defineRichSBOMRegistry,
   isRichSBOMBodySpec,
   isRichSBOMOverlayName,
-  richSBOMReferencedSpec,
 } from './overlay-registry.js'
 import { RankableEdges, rankInOrder } from './refine-in-order.js'
 import { forEachStronglyConnected } from './sharing.js'
@@ -104,6 +105,7 @@ export async function validateRichSBOM<Values>(
   doc: readonly unknown[],
   registry: RichSBOMRegistry<Values>,
 ): Promise<RichSBOMProblem[]> {
+  defineRichSBOMRegistry(registry)
   const problems: RichSBOMProblem[] = []
   const header = richSBOMHeaderBreak(doc)
   if (header) {
@@ -361,72 +363,36 @@ export async function validateRichSBOM<Values>(
     }
   }
 
-  const graph = documentSubjectGraph(doc, nodes)
-  for (const [name, records] of scopedRecords) {
-    if (!isRichSBOMOverlayName(registry, name)) {
+  const registered = registeredRichSBOMOverlays(registry, scopedRecords)
+  const known = registered.flatMap(overlay =>
+    overlay instanceof RichSBOMOverlayError ? [] : [overlay],
+  )
+  const walked = await richSBOMOverlayValues(
+    documentSubjectGraph(doc, nodes),
+    known,
+  )
+  for (const overlay of registered) {
+    if (overlay instanceof RichSBOMOverlayError) {
+      problems.push({ rule: overlay.rule, detail: overlay.message })
       continue
     }
-    const spec = registry[name]
-    if (isRichSBOMBodySpec(spec)) {
-      problems.push({
-        rule: 'O1',
-        detail: `overlay ${name} holds bodies, but has a scope`,
-      })
+    const values = walked[known.indexOf(overlay)]
+    if (values === undefined) {
+      throw new Error(`Overlay ${overlay.name} was not walked`)
+    }
+    if (values instanceof RichSBOMOverlayError) {
+      problems.push({ rule: values.rule, detail: values.message })
       continue
     }
-    if (spec.references !== undefined) {
-      richSBOMReferencedSpec(registry, name, spec.references)
-    }
-    try {
-      await forEachRichSBOMOverlayValue(
-        graph,
-        name,
-        spec.subject,
-        records,
-        (path, value) => {
-          const where = `overlay ${name} at [${path.join(',')}]`
-          const detail =
-            spec.references === undefined
-              ? refusal(spec.repeatable, spec.isValue, value)
-              : refusal(spec.repeatable, isPosition, value)
-          if (detail) {
-            problems.push({ rule: 'O3', detail: `${where} ${detail}` })
-            return
-          }
-          if (spec.references === undefined) {
-            return
-          }
-          try {
-            const resolved = resolveRichSBOMReferences(
-              name,
-              spec,
-              bodies,
-              value,
-            )
-            const values: unknown[] =
-              spec.repeatable && Array.isArray(resolved) ? resolved : [resolved]
-            if (!values.every(spec.isValue)) {
-              problems.push({
-                rule: 'O3',
-                detail: `${where} references a body its spec refuses`,
-              })
-            }
-          } catch (error) {
-            if (!(error instanceof RichSBOMOverlayError)) {
-              throw error
-            }
-            problems.push({
-              rule: error.rule,
-              detail: `${where}: ${error.message}`,
-            })
-          }
-        },
-      )
-    } catch (error) {
-      if (!(error instanceof RichSBOMOverlayError)) {
-        throw error
+    const check = richSBOMOverlayValueCheck(overlay, bodies)
+    for (const { path, value } of values) {
+      const refused = check(value)
+      if (refused instanceof RichSBOMOverlayError) {
+        problems.push({
+          rule: refused.rule,
+          detail: `${refused.message}, at [${path.join(',')}]`,
+        })
       }
-      problems.push({ rule: error.rule, detail: error.message })
     }
   }
   return problems
@@ -441,31 +407,6 @@ function jsonText(value: unknown): string | undefined {
   } catch {
     return undefined
   }
-}
-
-function isPosition(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0
-}
-
-function refusal(
-  repeatable: boolean,
-  isValue: (value: unknown) => boolean,
-  value: unknown,
-): string | undefined {
-  if (!repeatable) {
-    return isValue(value) ? undefined : 'holds a value its spec refuses'
-  }
-  if (!Array.isArray(value) || value.length === 0) {
-    return 'holds no list of values'
-  }
-  const values: unknown[] = value
-  if (!values.every(isValue)) {
-    return 'holds a value its spec refuses'
-  }
-  const texts = values.map(canonicalJson)
-  return texts.every((text, at) => at === 0 || (texts[at - 1] ?? '') < text)
-    ? undefined
-    : 'holds values out of order or repeated'
 }
 
 async function modulesReached(

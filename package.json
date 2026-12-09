@@ -61,6 +61,10 @@
       "types": "./dist/sharing.d.ts",
       "default": "./dist/sharing.js"
     },
+    "./socket-overlays": {
+      "types": "./dist/socket-overlays.d.ts",
+      "default": "./dist/socket-overlays.js"
+    },
     "./store": {
       "types": "./dist/store.d.ts",
       "default": "./dist/store.js"

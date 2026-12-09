@@ -1,0 +1,86 @@
+import { describe, expect, it } from 'vitest'
+
+import {
+  RICH_SBOM_OVERLAYS,
+  defineRichSBOMRegistry,
+} from './overlay-registry.js'
+import {
+  RichSBOMOverlays,
+  forEachRichSBOMSubject,
+  storeSubjectGraph,
+} from './overlay.js'
+import { SOCKET_OVERLAYS } from './socket-overlays.js'
+import { identity, newStore, reactor } from './test-utils.js'
+import { validateRichSBOM } from './validate.js'
+
+import type { RichSBOMOverlayValues } from './overlay-registry.js'
+import type { SocketOverlayValues } from './socket-overlays.js'
+
+const REGISTRY = defineRichSBOMRegistry<
+  RichSBOMOverlayValues & SocketOverlayValues
+>({ ...RICH_SBOM_OVERLAYS, ...SOCKET_OVERLAYS })
+
+async function withUses() {
+  const { store } = reactor(newStore())
+  const numbering = await store.numbering()
+  const uses: number[][] = []
+  const graph = storeSubjectGraph(store, numbering)
+  await forEachRichSBOMSubject(graph, 'use', path => {
+    uses.push(path.map(position => numbering.nodeAt(position) ?? -1))
+  })
+  return { overlays: new RichSBOMOverlays(store, REGISTRY), uses }
+}
+
+describe('SOCKET_OVERLAYS', () => {
+  it("registers beside the format's own overlays, and reads back", async () => {
+    const { overlays, uses } = await withUses()
+    const [first = [], second = []] = uses
+    overlays.set('maven.scope', first, 'compile')
+    overlays.set('maven.scope', second, 'test')
+    overlays.set('socket.dev', second, true)
+    overlays.set('socket.tooling', first, true)
+    const doc = await overlays.document()
+    expect(await validateRichSBOM(doc, REGISTRY)).toEqual([])
+    const read = await RichSBOMOverlays.load(doc, identity, REGISTRY)
+    expect(await read.encode()).toEqual(await overlays.encode())
+  })
+
+  it('refuses a Maven scope outside the five, and a dev or tooling value other than true', async () => {
+    const { overlays, uses } = await withUses()
+    const [use = []] = uses
+    for (const scope of ['compile', 'provided', 'runtime', 'test', 'system']) {
+      expect(SOCKET_OVERLAYS['maven.scope'].isValue(scope)).toBe(true)
+    }
+    for (const value of ['import', 'Compile', '', 1, null]) {
+      expect(SOCKET_OVERLAYS['maven.scope'].isValue(value)).toBe(false)
+      expect(() => overlays.state('maven.scope', use, value)).toThrow(/refuses/)
+    }
+    const flags: (keyof SocketOverlayValues)[] = [
+      'socket.dev',
+      'socket.tooling',
+    ]
+    for (const name of flags) {
+      expect(() => overlays.state(name, use, false)).toThrow(/refuses/)
+    }
+  })
+
+  it('takes one value per use: an equal one again, never another', async () => {
+    const { overlays, uses } = await withUses()
+    const [use = []] = uses
+    overlays.set('maven.scope', use, 'runtime')
+    overlays.set('maven.scope', use, 'runtime')
+    expect(() => overlays.set('maven.scope', use, 'test')).toThrow(
+      /two values/,
+    )
+  })
+
+  it('reports a refused value in a document as O3', async () => {
+    const { overlays, uses } = await withUses()
+    const [use = []] = uses
+    overlays.set('maven.scope', use, 'compile')
+    const text = JSON.stringify(await overlays.document())
+    const doc: unknown[] = JSON.parse(text.replace('"compile"', '"import"'))
+    const problems = await validateRichSBOM(doc, REGISTRY)
+    expect(problems.map(({ rule }) => rule)).toEqual(['O3'])
+  })
+})

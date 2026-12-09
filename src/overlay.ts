@@ -1,11 +1,12 @@
-import { canonicalJson } from './canonical-json.js'
+import { canonicalJson, compareCodeUnits } from './canonical-json.js'
 import { classifyRichSBOMRecords } from './core-rules.js'
-import { isObject, richSBOMSlot } from './document.js'
+import { isObject, isPosition, richSBOMSlot } from './document.js'
 import {
   layOutRichSBOMOverlay,
   readRichSBOMOverlayForm,
 } from './overlay-forms.js'
 import {
+  defineRichSBOMRegistry,
   isRichSBOMBodySpec,
   isRichSBOMOverlayName,
   richSBOMOverlayNames,
@@ -22,6 +23,7 @@ import type {
   RichSBOMOverlayRecord,
 } from './document.js'
 import type {
+  RichSBOMBodySpec,
   RichSBOMOverlayName,
   RichSBOMOverlaySpec,
   RichSBOMRegistry,
@@ -109,6 +111,7 @@ export function documentSubjectGraph(
 }
 
 const PRODUCER_WORKSPACES = richSBOMSlot('producer', 'workspaces')
+const WORKSPACE_ROOT = richSBOMSlot('workspace', 'root')
 const WORKSPACE_MEMBERS = richSBOMSlot('workspace', 'members')
 const WORKSPACE_UNREACHED = richSBOMSlot('workspace', 'unreached')
 const MEMBER_PACKAGE = richSBOMSlot('member', 'package')
@@ -399,10 +402,6 @@ export class RichSBOMOverlayError extends Error {
   }
 }
 
-function isPosition(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0
-}
-
 export type RichSBOMBodies = ReadonlyMap<
   number,
   { readonly name: string; readonly value: unknown }
@@ -434,6 +433,12 @@ export function richSBOMOverlayRecords(doc: readonly unknown[]): {
       }
     } else if (late.has(at)) {
       throw new Error(`W11: record ${at}, a body, follows a scoped overlay`)
+    } else if ('subjects' in record) {
+      throw new RichSBOMOverlayError(
+        'O2',
+        name,
+        `record ${at} has a subject count but no scope`,
+      )
     } else {
       bodies.set(at, { name, value: record['value'] })
     }
@@ -441,53 +446,232 @@ export function richSBOMOverlayRecords(doc: readonly unknown[]): {
   return { scoped, bodies }
 }
 
-export function resolveRichSBOMReferences(
-  name: string,
-  spec: RichSBOMOverlaySpec<unknown>,
-  bodies: RichSBOMBodies,
-  value: unknown,
-): unknown {
-  const { references } = spec
-  if (references === undefined) {
-    return value
-  }
-  const body = (position: unknown) => {
-    const found = isPosition(position) ? bodies.get(position) : undefined
-    if (found?.name !== references) {
-      throw new RichSBOMOverlayError(
-        'O4',
-        name,
-        `names ${canonicalJson(position)}, no body of ${references}`,
-      )
-    }
-    return found.value
-  }
-  if (!spec.repeatable) {
-    return body(value)
-  }
-  if (!Array.isArray(value)) {
-    return value
-  }
-  const positions: unknown[] = value
-  return positions.map(body)
+export type RichSBOMRegisteredOverlay<Name extends string = string> = {
+  readonly name: Name
+  readonly records: readonly Record<string, unknown>[]
+  readonly spec: RichSBOMOverlaySpec<unknown>
+  readonly bodySpec: RichSBOMBodySpec<unknown> | undefined
 }
 
-/** Every record is checked against the walk before any value is visited. */
-export async function forEachRichSBOMOverlayValue(
+type Registered<Values> = RichSBOMRegisteredOverlay<RichSBOMOverlayName<Values>>
+
+/** Records of a body's name are O1. */
+export function registeredRichSBOMOverlays<Values>(
+  registry: RichSBOMRegistry<Values>,
+  scoped: ReadonlyMap<string, readonly Record<string, unknown>[]>,
+): (Registered<Values> | RichSBOMOverlayError)[] {
+  const found: (Registered<Values> | RichSBOMOverlayError)[] = []
+  for (const [name, records] of scoped) {
+    if (!isRichSBOMOverlayName(registry, name)) {
+      continue
+    }
+    const spec = registry[name]
+    if (isRichSBOMBodySpec(spec)) {
+      found.push(
+        new RichSBOMOverlayError('O1', name, 'holds bodies, but has a scope'),
+      )
+      continue
+    }
+    const { references } = spec
+    found.push({
+      name,
+      records,
+      spec,
+      bodySpec:
+        references === undefined
+          ? undefined
+          : richSBOMReferencedSpec(registry, name, references),
+    })
+  }
+  return found
+}
+
+export function richSBOMOverlayValueCheck(
+  { name, spec, bodySpec }: Omit<RichSBOMRegisteredOverlay, 'records'>,
+  bodies: RichSBOMBodies,
+): (raw: unknown) => unknown[] | RichSBOMOverlayError {
+  const { references, repeatable } = spec
+  const refused = (rule: RichSBOMOverlayRule, detail: string) =>
+    new RichSBOMOverlayError(rule, name, detail)
+  const written = references === undefined ? spec.isValue : isPosition
+  const bodyTaken = new Map<number, boolean>()
+  return raw => {
+    let elements: unknown[]
+    if (!repeatable) {
+      elements = [raw]
+    } else if (Array.isArray(raw) && raw.length > 0) {
+      const listed: unknown[] = raw
+      elements = listed
+    } else {
+      return refused('O3', 'holds no list of values')
+    }
+    if (!elements.every(written)) {
+      return refused('O3', 'holds a value its spec refuses')
+    }
+    if (repeatable) {
+      let last: string | undefined
+      for (const element of elements) {
+        const text = canonicalJson(element)
+        if (last !== undefined && compareCodeUnits(last, text) >= 0) {
+          return refused('O3', 'holds values out of order or repeated')
+        }
+        last = text
+      }
+    }
+    if (references === undefined) {
+      return elements
+    }
+    const values: unknown[] = []
+    for (const position of elements) {
+      const body = isPosition(position) ? bodies.get(position) : undefined
+      if (!isPosition(position) || body?.name !== references) {
+        return refused(
+          'O4',
+          `names ${canonicalJson(position)}, no body of ${references}`,
+        )
+      }
+      let taken = bodyTaken.get(position)
+      if (taken === undefined) {
+        taken =
+          spec.isValue(body.value) && (bodySpec?.isValue(body.value) ?? true)
+        bodyTaken.set(position, taken)
+      }
+      if (!taken) {
+        return refused('O3', 'references a body its spec refuses')
+      }
+      values.push(body.value)
+    }
+    return values
+  }
+}
+
+// Walks give paths in order, so each prefix key is kept until its positions
+// change.
+class PrefixKeys {
+  private readonly parts: number[] = []
+  private readonly keys: string[] = ['']
+
+  constructor(
+    private readonly part: (position: number) => number = position => position,
+  ) {}
+
+  of(path: readonly number[], depth: number): readonly string[] {
+    let kept = 0
+    while (
+      kept < depth &&
+      kept < this.parts.length &&
+      this.parts[kept] === path[kept]
+    ) {
+      kept++
+    }
+    this.parts.length = kept
+    this.keys.length = kept + 1
+    for (let length = kept + 1; length <= depth; length++) {
+      const position = path[length - 1] ?? -1
+      const part = this.part(position)
+      this.parts.push(position)
+      const above = this.keys[length - 1]
+      this.keys.push(length > 1 ? `${above},${part}` : `${part}`)
+    }
+    return this.keys
+  }
+}
+
+type Scope = {
+  subjects: number
+  valueAt: (position: number) => unknown
+  count: number
+  reached: boolean
+}
+
+type OverlayValues = { path: number[]; value: unknown }[]
+
+type Walked = {
+  scopes: Map<string, Scope>
+  deepest: number
+  found: OverlayValues
+}
+
+// One walk per subject kind serves every overlay; one whose records do not
+// fit the walk gives its error in place of values.
+export async function richSBOMOverlayValues(
   graph: RichSBOMSubjectGraph,
+  overlays: readonly Omit<RichSBOMRegisteredOverlay, 'bodySpec'>[],
+): Promise<(OverlayValues | RichSBOMOverlayError)[]> {
+  const walks: (Walked | RichSBOMOverlayError)[] = []
+  const bySubject = new Map<RichSBOMSubjectKind, Walked[]>()
+  for (const { name, records, spec } of overlays) {
+    const scopes = await scopesOf(name, spec.subject, records)
+    if (scopes instanceof RichSBOMOverlayError) {
+      walks.push(scopes)
+      continue
+    }
+    let deepest = 0
+    for (const key of scopes.keys()) {
+      deepest = Math.max(deepest, key === '' ? 0 : key.split(',').length)
+    }
+    const walk = { scopes, deepest, found: [] }
+    walks.push(walk)
+    const ofSubject = bySubject.get(spec.subject)
+    if (ofSubject) {
+      ofSubject.push(walk)
+    } else {
+      bySubject.set(spec.subject, [walk])
+    }
+  }
+  for (const [subject, ofSubject] of bySubject) {
+    const keys = new PrefixKeys()
+    const deepest = Math.max(...ofSubject.map(walk => walk.deepest))
+    await forEachRichSBOMSubject(graph, subject, path => {
+      const prefixes = keys.of(path, Math.min(deepest, path.length))
+      for (const walk of ofSubject) {
+        const depth = Math.min(walk.deepest, path.length)
+        for (let length = 0; length <= depth; length++) {
+          const scope = walk.scopes.get(prefixes[length] ?? '')
+          if (scope) {
+            scope.reached = true
+            const value = scope.valueAt(scope.count++)
+            if (value !== undefined) {
+              walk.found.push({ path: [...path], value })
+            }
+            break
+          }
+        }
+      }
+    })
+  }
+  return walks.map((walk, at) => {
+    if (walk instanceof RichSBOMOverlayError) {
+      return walk
+    }
+    const name = overlays[at]?.name ?? ''
+    for (const [key, { reached, count, subjects }] of walk.scopes) {
+      if (!reached) {
+        return new RichSBOMOverlayError(
+          'O1',
+          name,
+          `has scope [${key}], over no subject of its kind`,
+        )
+      }
+      if (count !== subjects) {
+        return new RichSBOMOverlayError(
+          'O2',
+          name,
+          `has ${subjects} subjects where scope [${key}] has ${count}`,
+        )
+      }
+    }
+    return walk.found
+  })
+}
+
+async function scopesOf(
   name: string,
   subject: RichSBOMSubjectKind,
   records: readonly Record<string, unknown>[],
-  visit: (path: readonly number[], value: unknown) => void,
-): Promise<void> {
+): Promise<Map<string, Scope> | RichSBOMOverlayError> {
   const depth = RICH_SBOM_SUBJECT_PATHS[subject].length
-  const scoped: {
-    subjects: number
-    valueAt: (position: number) => unknown
-    count: number
-    reached: boolean
-  }[] = []
-  const scopes = new Map<string, number>()
+  const scopes = new Map<string, Scope>()
   for (const record of records) {
     const { scope, subjects } = record
     if (
@@ -495,36 +679,36 @@ export async function forEachRichSBOMOverlayValue(
       scope.length > depth ||
       !scope.every(isPosition)
     ) {
-      throw new RichSBOMOverlayError('O1', name, 'has no scope')
+      return new RichSBOMOverlayError('O1', name, 'has no scope')
     }
     const positions: number[] = scope
     const key = positions.join(',')
     if (scopes.has(key)) {
-      throw new RichSBOMOverlayError('O1', name, `has two records of scope [${key}]`)
+      return new RichSBOMOverlayError(
+        'O1',
+        name,
+        `has two records of scope [${key}]`,
+      )
     }
     if (!isPosition(subjects)) {
-      throw new RichSBOMOverlayError('O2', name, 'has no subject count')
+      return new RichSBOMOverlayError('O2', name, 'has no subject count')
     }
-    let valueAt: (position: number) => unknown
     try {
-      valueAt = await readRichSBOMOverlayForm(name, record, subjects)
+      const valueAt = await readRichSBOMOverlayForm(name, record, subjects)
+      scopes.set(key, { subjects, valueAt, count: 0, reached: false })
     } catch (error) {
-      throw new RichSBOMOverlayError(
+      return new RichSBOMOverlayError(
         'O2',
         name,
         error instanceof Error ? error.message : String(error),
       )
     }
-    scopes.set(
-      key,
-      scoped.push({ subjects, valueAt, count: 0, reached: false }) - 1,
-    )
   }
   for (const key of scopes.keys()) {
     const positions = key === '' ? [] : key.split(',')
     for (let length = 0; length < positions.length; length++) {
       if (scopes.has(positions.slice(0, length).join(','))) {
-        throw new RichSBOMOverlayError(
+        return new RichSBOMOverlayError(
           'O1',
           name,
           `has records of scope [${key}] and of a scope over it`,
@@ -532,63 +716,12 @@ export async function forEachRichSBOMOverlayValue(
       }
     }
   }
-  let deepest = 0
-  for (const key of scopes.keys()) {
-    deepest = Math.max(deepest, scopeDepth(key))
-  }
-  const found: { path: number[]; value: unknown }[] = []
-  await forEachRichSBOMSubject(graph, subject, path => {
-    let key = ''
-    for (let length = 0; length <= Math.min(deepest, path.length); length++) {
-      if (length) {
-        key += `${length > 1 ? ',' : ''}${path[length - 1]}`
-      }
-      const at = scopes.get(key)
-      const record = at === undefined ? undefined : scoped[at]
-      if (record) {
-        record.reached = true
-        const value = record.valueAt(record.count++)
-        if (value !== undefined) {
-          found.push({ path: [...path], value })
-        }
-        return
-      }
-    }
-  })
-  for (const [key, at] of scopes) {
-    const record = scoped[at]
-    if (record && !record.reached) {
-      throw new RichSBOMOverlayError(
-        'O1',
-        name,
-        `has scope [${key}], over no subject of its kind`,
-      )
-    }
-    if (record && record.count !== record.subjects) {
-      throw new RichSBOMOverlayError(
-        'O2',
-        name,
-        `has ${record.subjects} subjects where scope [${key}] has ${record.count}`,
-      )
-    }
-  }
-  for (const { path, value } of found) {
-    visit(path, value)
-  }
+  return scopes
 }
-
-function scopeDepth(key: string): number {
-  return key === '' ? 0 : key.split(',').length
-}
-
-type Stated = { text: string; value: unknown }
 
 export class RichSBOMOverlays<P, Values> {
-  private readonly single = new Map<
-    RichSBOMOverlayName<Values>,
-    Map<string, Stated>
-  >()
-  private readonly repeated = new Map<
+  // At most one value per path unless the overlay is repeatable.
+  private readonly values = new Map<
     RichSBOMOverlayName<Values>,
     Map<string, Map<string, unknown>>
   >()
@@ -603,7 +736,9 @@ export class RichSBOMOverlays<P, Values> {
   constructor(
     readonly store: RichSBOMStore<P>,
     readonly registry: RichSBOMRegistry<Values>,
-  ) {}
+  ) {
+    defineRichSBOMRegistry(registry)
+  }
 
   /**
    * Skips records of names `registry` lacks, and throws for the first record
@@ -616,44 +751,39 @@ export class RichSBOMOverlays<P, Values> {
   ): Promise<RichSBOMOverlays<P, Values>> {
     const { store, numbering } = await RichSBOMStore.load(doc, idOf)
     const overlays = new RichSBOMOverlays(store, registry)
-    const graph = storeSubjectGraph(store, numbering)
     const { scoped, bodies } = richSBOMOverlayRecords(doc)
-    for (const [name, records] of scoped) {
-      if (!isRichSBOMOverlayName(registry, name)) {
-        continue
+    const registered = registeredRichSBOMOverlays(registry, scoped)
+    const known = registered.flatMap(overlay =>
+      overlay instanceof RichSBOMOverlayError ? [] : [overlay],
+    )
+    const walked = await richSBOMOverlayValues(
+      storeSubjectGraph(store, numbering),
+      known,
+    )
+    const nodeAt = (position: number) => {
+      const node = numbering.nodeAt(position)
+      if (node === undefined) {
+        throw new Error(`No node at ${position}`)
       }
-      const spec = richSBOMScopedSpec(registry, name)
-      const kinds = RICH_SBOM_SUBJECT_PATHS[spec.subject]
-      const found: { path: number[]; value: unknown }[] = []
-      await forEachRichSBOMOverlayValue(
-        graph,
-        name,
-        spec.subject,
-        records,
-        (path, value) => {
-          found.push({
-            path: path.map((position, at) => {
-              const node = numbering.nodeAt(position)
-              if (node === undefined) {
-                throw new Error(`No ${kinds[at]} at ${position}`)
-              }
-              return node
-            }),
-            value: resolveRichSBOMReferences(name, spec, bodies, value),
-          })
-        },
-      )
-      for (const { path, value } of found) {
-        if (spec.repeatable) {
-          if (!Array.isArray(value) || !value.length) {
-            throw new RichSBOMOverlayError('O3', name, 'has a value that is no list')
-          }
-          const values: unknown[] = value
-          for (const element of values) {
-            overlays.add(name, path, element)
-          }
-        } else {
-          overlays.add(name, path, value)
+      return node
+    }
+    for (const overlay of registered) {
+      if (overlay instanceof RichSBOMOverlayError) {
+        throw overlay
+      }
+      const values = walked[known.indexOf(overlay)]
+      if (!values || values instanceof RichSBOMOverlayError) {
+        throw values ?? new Error(`Overlay ${overlay.name} was not walked`)
+      }
+      const check = richSBOMOverlayValueCheck(overlay, bodies)
+      for (const { path, value } of values) {
+        const checked = check(value)
+        if (checked instanceof RichSBOMOverlayError) {
+          throw checked
+        }
+        const nodes = path.map(nodeAt)
+        for (const element of checked) {
+          overlays.add(overlay.name, nodes, element)
         }
       }
     }
@@ -667,9 +797,7 @@ export class RichSBOMOverlays<P, Values> {
   }
 
   size(name: RichSBOMOverlayName<Values>): number {
-    return (
-      (this.single.get(name)?.size ?? 0) + (this.repeated.get(name)?.size ?? 0)
-    )
+    return this.values.get(name)?.size ?? 0
   }
 
   set<Name extends RichSBOMOverlayName<Values>>(
@@ -677,36 +805,51 @@ export class RichSBOMOverlays<P, Values> {
     path: readonly number[],
     value: Values[Name],
   ): void {
-    this.add(name, path, value)
+    this.state(name, path, value)
   }
 
   get<Name extends RichSBOMOverlayName<Values>>(
     name: Name,
     path: readonly number[],
   ): Values[Name] | undefined {
-    const spec = this.registry[name]
-    const stated = this.single.get(name)?.get(path.join(','))
-    if (stated === undefined) {
-      return undefined
-    }
-    const { value } = stated
-    if (!spec.isValue(value)) {
-      throw new Error(`Overlay ${name} holds a value its spec refuses`)
-    }
-    return value
+    return this.oneAt(name, path.join(','))
   }
 
   all<Name extends RichSBOMOverlayName<Values>>(
     name: Name,
     path: readonly number[],
   ): Values[Name][] {
+    return this.allAt(name, path.join(','))
+  }
+
+  private oneAt<Name extends RichSBOMOverlayName<Values>>(
+    name: Name,
+    key: string,
+  ): Values[Name] | undefined {
     const spec = this.registry[name]
-    const values = this.repeated.get(name)?.get(path.join(','))
-    if (!values) {
+    if (isRichSBOMBodySpec(spec) || spec.repeatable) {
+      return undefined
+    }
+    for (const value of this.values.get(name)?.get(key)?.values() ?? []) {
+      if (!spec.isValue(value)) {
+        throw new Error(`Overlay ${name} holds a value its spec refuses`)
+      }
+      return value
+    }
+    return undefined
+  }
+
+  private allAt<Name extends RichSBOMOverlayName<Values>>(
+    name: Name,
+    key: string,
+  ): Values[Name][] {
+    const spec = this.registry[name]
+    const values = this.values.get(name)?.get(key)
+    if (!values || isRichSBOMBodySpec(spec) || !spec.repeatable) {
       return []
     }
     return [...values.entries()]
-      .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
+      .sort(([x], [y]) => compareCodeUnits(x, y))
       .map(([, value]) => {
         if (!spec.isValue(value)) {
           throw new Error(`Overlay ${name} holds a value its spec refuses`)
@@ -723,26 +866,34 @@ export class RichSBOMOverlays<P, Values> {
     if (!index) {
       const generation = this.generation
       index = new Map()
-      for (const path of this.subjects(name)) {
+      for (const key of this.values.get(name)?.keys() ?? []) {
         if (shouldYieldEventLoop()) {
           await yieldEventLoop()
         }
-        const key = path.slice(0, -1).join(',')
-        const lasts = index.get(key) ?? []
-        lasts.push(path.at(-1) ?? -1)
-        index.set(key, lasts)
+        const cut = key.lastIndexOf(',')
+        const scope = cut < 0 ? '' : key.slice(0, cut)
+        const lasts = index.get(scope)
+        const last = Number(key.slice(cut + 1))
+        if (lasts) {
+          lasts.push(last)
+        } else {
+          index.set(scope, [last])
+        }
       }
       if (generation === this.generation) {
         this.lastNodes.set(name, index)
       }
     }
+    const spec = this.registry[name]
+    const repeatable = !isRichSBOMBodySpec(spec) && spec.repeatable
+    const scope = prefix.join(',')
     const found = new Map<number, Values[Name][]>()
-    for (const last of index.get(prefix.join(',')) ?? []) {
-      const path = [...prefix, last]
-      if (richSBOMScopedSpec(this.registry, name).repeatable) {
-        found.set(last, this.all(name, path))
+    for (const last of index.get(scope) ?? []) {
+      const key = scope === '' ? `${last}` : `${scope},${last}`
+      if (repeatable) {
+        found.set(last, this.allAt(name, key))
       } else {
-        const value = this.get(name, path)
+        const value = this.oneAt(name, key)
         found.set(last, value === undefined ? [] : [value])
       }
     }
@@ -750,10 +901,7 @@ export class RichSBOMOverlays<P, Values> {
   }
 
   *subjects(name: RichSBOMOverlayName<Values>): Generator<number[]> {
-    for (const key of [
-      ...(this.single.get(name)?.keys() ?? []),
-      ...(this.repeated.get(name)?.keys() ?? []),
-    ]) {
+    for (const key of this.values.get(name)?.keys() ?? []) {
       yield key.split(',').map(Number)
     }
   }
@@ -762,17 +910,11 @@ export class RichSBOMOverlays<P, Values> {
     target: RichSBOMOverlays<Q, Values>,
     nodeOf: (node: number) => number,
   ): void {
-    const mapped = (key: string) =>
-      key.split(',').map(node => nodeOf(Number(node)))
-    for (const [name, values] of this.single) {
-      for (const [key, { value }] of values) {
-        target.state(name, mapped(key), value)
-      }
-    }
-    for (const [name, values] of this.repeated) {
-      for (const [key, stated] of values) {
-        for (const value of stated.values()) {
-          target.state(name, mapped(key), value)
+    for (const [name, byPath] of this.values) {
+      for (const [key, values] of byPath) {
+        const path = key.split(',').map(node => nodeOf(Number(node)))
+        for (const [text, value] of values) {
+          target.add(name, path, value, text)
         }
       }
     }
@@ -783,74 +925,77 @@ export class RichSBOMOverlays<P, Values> {
     const numbering = await this.store.numbering()
     const graph = storeSubjectGraph(this.store, numbering)
     const { bodies, positionOf } = this.bodies(numbering.end)
-    const records: (RichSBOMOverlayBody | RichSBOMOverlayRecord)[] = [
-      ...bodies,
-    ]
+    const records: (RichSBOMOverlayBody | RichSBOMOverlayRecord)[] = []
+    for (const body of bodies) {
+      records.push(body)
+    }
+    type Layout = {
+      scope: number[]
+      texts: (string | undefined)[]
+      valueOf: Map<string, unknown>
+    }
+    type Encoding = {
+      name: RichSBOMOverlayName<Values>
+      spec: RichSBOMOverlaySpec<unknown>
+      byPath: ReadonlyMap<string, ReadonlyMap<string, unknown>>
+      scopes: Map<string, Layout>
+      matched: number
+    }
+    const encodings: Encoding[] = []
+    const bySubject = new Map<RichSBOMSubjectKind, Encoding[]>()
     for (const name of this.names) {
       const spec = richSBOMScopedSpec(this.registry, name)
-      const single = this.single.get(name)
-      const repeated = this.repeated.get(name)
-      const { references } = spec
-      const written = (text: string, value: unknown): Stated => {
-        if (references === undefined) {
-          return { text, value }
-        }
-        const position = positionOf.get(`${references}|${text}`)
-        if (position === undefined) {
-          throw new Error(`Overlay ${name} has a value of no body`)
-        }
-        return { text: canonicalJson(position), value: position }
+      const encoding = {
+        name,
+        spec,
+        byPath: this.values.get(name) ?? new Map(),
+        scopes: new Map(),
+        matched: 0,
       }
-      const scopes = new Map<
-        string,
-        {
-          scope: number[]
-          texts: (string | undefined)[]
-          valueOf: Map<string, unknown>
-        }
-      >()
-      let matched = 0
-      await forEachRichSBOMSubject(graph, spec.subject, path => {
-        const scope = path.slice(0, -1)
-        const scopeKey = scope.join(',')
-        let laidOut = scopes.get(scopeKey)
-        if (!laidOut) {
-          laidOut = { scope, texts: [], valueOf: new Map() }
-          scopes.set(scopeKey, laidOut)
-        }
-        const key = path
-          .map(position => {
-            const found = numbering.nodeAt(position)
-            if (found === undefined) {
-              throw new Error(`No node at ${position}`)
+      encodings.push(encoding)
+      const ofSubject = bySubject.get(spec.subject)
+      if (ofSubject) {
+        ofSubject.push(encoding)
+      } else {
+        bySubject.set(spec.subject, [encoding])
+      }
+    }
+    const nodeAt = (position: number) => {
+      const found = numbering.nodeAt(position)
+      if (found === undefined) {
+        throw new Error(`No node at ${position}`)
+      }
+      return found
+    }
+    for (const [subject, ofSubject] of bySubject) {
+      const scopeKeys = new PrefixKeys()
+      const nodeKeys = new PrefixKeys(nodeAt)
+      await forEachRichSBOMSubject(graph, subject, path => {
+        const scopeKey = scopeKeys.of(path, path.length - 1)[path.length - 1]
+        const key = nodeKeys.of(path, path.length)[path.length] ?? ''
+        for (const encoding of ofSubject) {
+          let laidOut = encoding.scopes.get(scopeKey ?? '')
+          if (!laidOut) {
+            laidOut = {
+              scope: path.slice(0, -1),
+              texts: [],
+              valueOf: new Map(),
             }
-            return found
-          })
-          .join(',')
-        const stated = single?.get(key)
-        if (stated) {
-          matched++
-          const { text, value } = written(stated.text, stated.value)
+            encoding.scopes.set(scopeKey ?? '', laidOut)
+          }
+          const values = encoding.byPath.get(key)
+          if (!values) {
+            laidOut.texts.push(undefined)
+            continue
+          }
+          encoding.matched++
+          const { text, value } = this.written(encoding, values, positionOf)
           laidOut.valueOf.set(text, value)
           laidOut.texts.push(text)
-          return
         }
-        const values = repeated?.get(key)
-        if (values) {
-          matched++
-          const sorted = [...values.entries()]
-            .map(([text, value]) => written(text, value))
-            .sort((x, y) => (x.text < y.text ? -1 : x.text > y.text ? 1 : 0))
-          const text = `[${sorted.map(({ text }) => text).join(',')}]`
-          laidOut.valueOf.set(
-            text,
-            sorted.map(({ value }) => value),
-          )
-          laidOut.texts.push(text)
-          return
-        }
-        laidOut.texts.push(undefined)
       })
+    }
+    for (const { name, spec, scopes, matched } of encodings) {
       if (matched !== this.size(name)) {
         throw new Error(
           `Overlay ${name} has ${this.size(name) - matched} values for subjects the document has no ${spec.subject} for`,
@@ -872,6 +1017,36 @@ export class RichSBOMOverlays<P, Values> {
     return records
   }
 
+  private written(
+    { name, spec }: { name: string; spec: RichSBOMOverlaySpec<unknown> },
+    values: ReadonlyMap<string, unknown>,
+    positionOf: ReadonlyMap<string, number>,
+  ): { text: string; value: unknown } {
+    const { references } = spec
+    const one = (text: string, value: unknown) => {
+      if (references === undefined) {
+        return { text, value }
+      }
+      const position = positionOf.get(`${references}|${text}`)
+      if (position === undefined) {
+        throw new Error(`Overlay ${name} has a value of no body`)
+      }
+      return { text: canonicalJson(position), value: position }
+    }
+    if (!spec.repeatable) {
+      for (const [text, value] of values) {
+        return one(text, value)
+      }
+    }
+    const sorted = [...values.entries()]
+      .map(([text, value]) => one(text, value))
+      .sort((x, y) => compareCodeUnits(x.text, y.text))
+    return {
+      text: `[${sorted.map(({ text }) => text).join(',')}]`,
+      value: sorted.map(({ value }) => value),
+    }
+  }
+
   private bodies(start: number): {
     bodies: RichSBOMOverlayBody[]
     positionOf: Map<string, number>
@@ -884,10 +1059,7 @@ export class RichSBOMOverlays<P, Values> {
       }
       const texts = byName.get(references) ?? new Map<string, unknown>()
       byName.set(references, texts)
-      for (const { text, value } of this.single.get(name)?.values() ?? []) {
-        texts.set(text, value)
-      }
-      for (const values of this.repeated.get(name)?.values() ?? []) {
+      for (const values of this.values.get(name)?.values() ?? []) {
         for (const [text, value] of values) {
           texts.set(text, value)
         }
@@ -895,10 +1067,9 @@ export class RichSBOMOverlays<P, Values> {
     }
     const bodies: RichSBOMOverlayBody[] = []
     const positionOf = new Map<string, number>()
-    const byCodeUnits = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0)
-    for (const name of [...byName.keys()].sort(byCodeUnits)) {
+    for (const name of [...byName.keys()].sort(compareCodeUnits)) {
       const texts = byName.get(name) ?? new Map<string, unknown>()
-      for (const text of [...texts.keys()].sort(byCodeUnits)) {
+      for (const text of [...texts.keys()].sort(compareCodeUnits)) {
         positionOf.set(`${name}|${text}`, start + bodies.length)
         bodies.push({ type: 'overlay', name, value: texts.get(text) })
       }
@@ -941,6 +1112,7 @@ export class RichSBOMOverlays<P, Values> {
     name: RichSBOMOverlayName<Values>,
     path: readonly number[],
     value: unknown,
+    text?: string,
   ): void {
     const spec = richSBOMScopedSpec(this.registry, name)
     const kinds = RICH_SBOM_SUBJECT_PATHS[spec.subject]
@@ -969,44 +1141,33 @@ export class RichSBOMOverlays<P, Values> {
       )
     }
     const key = path.join(',')
-    const text = canonicalJson(value)
-    if (spec.repeatable) {
-      let byName = this.repeated.get(name)
-      if (!byName) {
-        byName = new Map()
-        this.repeated.set(name, byName)
-      }
-      let values = byName.get(key)
-      if (!values) {
-        values = new Map()
-        byName.set(key, values)
-      }
-      values.set(text, value)
+    const written = text ?? canonicalJson(value)
+    let byPath = this.values.get(name)
+    if (!byPath) {
+      byPath = new Map()
+      this.values.set(name, byPath)
+    }
+    const values = byPath.get(key)
+    if (!values) {
+      byPath.set(key, new Map([[written, value]]))
       return
     }
-    let byName = this.single.get(name)
-    if (!byName) {
-      byName = new Map()
-      this.single.set(name, byName)
-    }
-    const before = byName.get(key)
-    if (before && before.text !== text) {
-      const merged = spec.merge?.([before.value, value])
-      if (merged === undefined) {
-        throw new Error(
-          `Overlay ${name} has two values for one ${spec.subject}`,
-        )
-      }
-      if (!spec.isValue(merged) || (body && !body.isValue(merged))) {
-        throw new Error(
-          `Overlay ${name} merges to ${canonicalJson(merged)}, which its ` +
-            'spec refuses',
-        )
-      }
-      byName.set(key, { text: canonicalJson(merged), value: merged })
+    if (spec.repeatable || values.has(written)) {
+      values.set(written, value)
       return
     }
-    byName.set(key, { text, value })
+    const [before] = values.values()
+    const merged = spec.merge?.([before, value])
+    if (merged === undefined) {
+      throw new Error(`Overlay ${name} has two values for one ${spec.subject}`)
+    }
+    if (!spec.isValue(merged) || (body && !body.isValue(merged))) {
+      throw new Error(
+        `Overlay ${name} merges to ${canonicalJson(merged)}, which its ` +
+          'spec refuses',
+      )
+    }
+    byPath.set(key, new Map([[canonicalJson(merged), merged]]))
   }
 }
 
@@ -1119,21 +1280,36 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
       nowPackages.set(pkg, now)
     }
   }
-  const nodeAt = (path: readonly number[], kinds: readonly RichSBOMKind[]) =>
-    path.map((node, at) => {
+  const rebound = (path: readonly number[], kinds: readonly RichSBOMKind[]) => {
+    const memberDependency = kinds === RICH_SBOM_SUBJECT_PATHS.memberDependency
+    const mapped: (number | undefined)[] = []
+    let bound: number[] | undefined
+    let prefix = ''
+    let workspace = ''
+    for (const [at, node] of path.entries()) {
+      const above = prefix
+      prefix = at ? `${prefix},${node}` : `${node}`
+      if (at === 1) {
+        workspace = prefix
+      }
       switch (kinds[at]) {
         case 'package':
-          return nowPackages.get(node)
+          mapped.push(nowPackages.get(node))
+          break
         case 'dependency':
-          return kinds === RICH_SBOM_SUBJECT_PATHS.memberDependency
-            ? (memberDependencies.get(
-                `${path.slice(0, at).join(',')}|${node}`,
-              )?.[0] ?? unreachedOf.get(path.slice(0, 2).join(','))?.get(node))
-            : nodes.get(`${path.slice(0, at).join(',')}|${node}`)
+          if (memberDependency) {
+            bound = memberDependencies.get(`${above}|${node}`)
+            mapped.push(bound?.[0] ?? unreachedOf.get(workspace)?.get(node))
+          } else {
+            mapped.push(nodes.get(`${above}|${node}`))
+          }
+          break
         default:
-          return nodes.get(path.slice(0, at + 1).join(','))
+          mapped.push(nodes.get(prefix))
       }
-    })
+    }
+    return { mapped, bound }
+  }
   for (const name of from.names) {
     const spec = richSBOMScopedSpec(from.registry, name)
     const kinds = RICH_SBOM_SUBJECT_PATHS[spec.subject]
@@ -1141,7 +1317,7 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }
-      const mapped = nodeAt(path, kinds)
+      const { mapped, bound } = rebound(path, kinds)
       if (mapped.some(node => node === undefined)) {
         continue
       }
@@ -1149,15 +1325,10 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
       const values = spec.repeatable
         ? from.all(name, path)
         : [from.get(name, path)]
-      const targets =
-        kinds === RICH_SBOM_SUBJECT_PATHS.memberDependency
-          ? (memberDependencies.get(
-              `${path.slice(0, -1).join(',')}|${path.at(-1)}`,
-            ) ?? [now.at(-1) ?? -1])
-          : [now.at(-1) ?? -1]
-      for (const target of targets) {
+      const above = now.slice(0, -1)
+      for (const target of bound ?? [now.at(-1) ?? -1]) {
         for (const value of values) {
-          to.state(name, [...now.slice(0, -1), target], value)
+          to.state(name, [...above, target], value)
         }
       }
     }
@@ -1166,56 +1337,80 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
 
 async function bindingSide<P>(store: RichSBOMStore<P>) {
   const numbering = await store.numbering()
-  const read = <Kind extends RichSBOMKind>(node: number, kind: Kind) => {
-    const found = store.readStored(node)
-    if (!isNodeOf(found, kind)) {
+  const targets = (node: number, kind: RichSBOMKind, slot: number) => {
+    if (store.kindOf(node) !== kind) {
       throw new Error(`Node ${node} is not a ${kind}`)
     }
-    return found
+    return Array.from(store.targetsOf(node, slot))
+  }
+  const one = (node: number, kind: RichSBOMKind, slot: number) => {
+    const [target] = targets(node, kind, slot)
+    if (target === undefined) {
+      throw new Error(`Node ${node} has no edge in slot ${slot}`)
+    }
+    return target
+  }
+  const identity = (node: number, kind: RichSBOMKind, field: string) => {
+    if (store.kindOf(node) !== kind) {
+      throw new Error(`Node ${node} is not a ${kind}`)
+    }
+    return store.identity(node, field)
+  }
+  const required = (node: number, kind: RichSBOMKind, field: string) => {
+    const text = identity(node, kind, field)
+    if (text === undefined) {
+      throw new Error(`Node ${node} has no ${field}`)
+    }
+    return text
   }
   // Rebinding reads each dependency once per tree reaching it.
   const dependsOn = new Map<number, readonly number[]>()
   const subjectKeys = new Map<number, string>()
-  const memberKey = (member: number) => read(member, 'member').key
-  const packageId = (pkg: number) => read(pkg, 'package').id
+  const memberKey = (member: number) => required(member, 'member', 'key')
+  const packageId = (pkg: number) => required(pkg, 'package', 'id')
   return {
     numbering,
-    producerKey: (producer: number) => {
-      const { tool, source } = read(producer, 'producer')
-      return canonicalJson([tool, source ?? null])
-    },
-    workspaces: (producer: number) => read(producer, 'producer').workspaces,
+    producerKey: (producer: number) =>
+      canonicalJson([
+        required(producer, 'producer', 'tool'),
+        identity(producer, 'producer', 'source') ?? null,
+      ]),
+    workspaces: (producer: number) =>
+      targets(producer, 'producer', PRODUCER_WORKSPACES),
     rootKey: (workspace: number) =>
-      memberKey(read(workspace, 'workspace').root),
-    members: (workspace: number) => read(workspace, 'workspace').members,
+      memberKey(one(workspace, 'workspace', WORKSPACE_ROOT)),
+    members: (workspace: number) =>
+      targets(workspace, 'workspace', WORKSPACE_MEMBERS),
     unreached: (workspace: number) =>
-      read(workspace, 'workspace').unreached ?? [],
+      targets(workspace, 'workspace', WORKSPACE_UNREACHED),
     memberKey,
-    groups: (member: number) => read(member, 'member').dependencyGroups ?? [],
-    direct: (group: number) => read(group, 'dependencyGroup').direct ?? [],
+    groups: (member: number) => targets(member, 'member', MEMBER_GROUPS),
+    direct: (group: number) => targets(group, 'dependencyGroup', GROUP_DIRECT),
     replacements: (group: number) =>
       new Map(
-        (read(group, 'dependencyGroup').replacements ?? []).map(replacement => {
-          const { from, to } = read(replacement, 'replacement')
-          return [from, to]
-        }),
+        targets(group, 'dependencyGroup', GROUP_REPLACEMENTS).map(
+          replacement => [
+            one(replacement, 'replacement', REPLACEMENT_FROM),
+            one(replacement, 'replacement', REPLACEMENT_TO),
+          ],
+        ),
       ),
     dependsOn: (dependency: number) => {
-      let targets = dependsOn.get(dependency)
-      if (!targets) {
-        targets = read(dependency, 'dependency').dependsOn ?? []
-        dependsOn.set(dependency, targets)
+      let found = dependsOn.get(dependency)
+      if (!found) {
+        found = targets(dependency, 'dependency', DEPENDENCY_DEPENDS_ON)
+        dependsOn.set(dependency, found)
       }
-      return targets
+      return found
     },
     subjectKey: (dependency: number) => {
       let key = subjectKeys.get(dependency)
       if (key === undefined) {
-        const found = read(dependency, 'dependency')
+        const subject = one(dependency, 'dependency', DEPENDENCY_SUBJECT)
         key =
-          'member' in found
-            ? `member:${memberKey(found.member)}`
-            : `package:${packageId(found.package)}`
+          store.kindOf(subject) === 'member'
+            ? `member:${memberKey(subject)}`
+            : `package:${packageId(subject)}`
         subjectKeys.set(dependency, key)
       }
       return key
@@ -1257,7 +1452,12 @@ async function sideBySide(
     for (const node of now) {
       const read = nowRead(node)
       const key = after.subjectKey(read)
-      bySubject.set(key, [...(bySubject.get(key) ?? []), read])
+      const alike = bySubject.get(key)
+      if (alike) {
+        alike.push(read)
+      } else {
+        bySubject.set(key, [read])
+      }
     }
     for (const node of old) {
       const read = oldRead(node)
