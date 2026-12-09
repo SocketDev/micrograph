@@ -15,7 +15,17 @@ import type { RichSBOMKind, RichSBOMSlot } from './document.js'
 // Rules the builder and the validator both enforce, written once.
 
 export type RichSBOMBreak = {
-  rule: 'E5' | 'W0' | 'W3' | 'W3c' | 'W4' | 'W10' | 'W11' | 'W12' | 'W14'
+  rule:
+    | 'E5'
+    | 'W0'
+    | 'W3'
+    | 'W3c'
+    | 'W3d'
+    | 'W4'
+    | 'W10'
+    | 'W11'
+    | 'W12'
+    | 'W14'
   detail: string
 }
 
@@ -25,8 +35,8 @@ export type RichSBOMNodeAccess = {
   kindOf(node: number): RichSBOMKind
   slotsOf(node: number): readonly RichSBOMSlot[]
   targetsOf(node: number, slot: number): RichSBOMTargets
-  // Equal exactly when the members' keys are.
-  keyOf(member: number): unknown
+  // A member's key or a group's name, equal exactly when those are.
+  keyOf(node: number): unknown
 }
 
 type NodeRule = (
@@ -129,6 +139,42 @@ export function richSBOMNodeBreak(
     }
   }
   return undefined
+}
+
+// Alike groups are one group once stored (W8), so only groups that differ
+// break W3d; the builder trusts its host to name them apart.
+export function richSBOMW3dBreak(
+  groups: Iterable<number>,
+  nameOf: (group: number) => unknown,
+  alike: (a: number, b: number) => boolean,
+): RichSBOMBreak | undefined {
+  const named = new Map<unknown, number>()
+  for (const group of groups) {
+    const name = nameOf(group)
+    const first = named.get(name)
+    if (first === undefined) {
+      named.set(name, group)
+    } else if (first !== group && !alike(first, group)) {
+      return { rule: 'W3d', detail: 'two groups of the member have one name' }
+    }
+  }
+  return undefined
+}
+
+export const breaksW3d: NodeRule = (nodes, member) =>
+  richSBOMW3dBreak(
+    nodes.targetsOf(member, GROUPS),
+    group => nodes.keyOf(group),
+    (a, b) =>
+      nodes
+        .slotsOf(a)
+        .every((_, slot) =>
+          equalTargets(nodes.targetsOf(a, slot), nodes.targetsOf(b, slot)),
+        ),
+  )
+
+function equalTargets(a: RichSBOMTargets, b: RichSBOMTargets): boolean {
+  return a.length === b.length && a.every((target, at) => target === b[at])
 }
 
 export function breaksW10(

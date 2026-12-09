@@ -67,7 +67,12 @@ export class LockfileWorkspace {
   private readonly lists = new IntListIndex()
   // `listed`: a declaration's that no group of its member reaches, read only
   // as unreached; any other is dropped where a group reads it alike.
-  private readonly unreached: { id: number; listed: boolean }[] = []
+  private readonly unreached: {
+    id: number
+    listed: boolean
+    member: number
+  }[] = []
+  private readonly memberGroups: number[][] = []
   private readonly declared: number[] = []
   private exact = false
   private readonly marks = new LabelMarks()
@@ -185,10 +190,12 @@ export class LockfileWorkspace {
       }
     }
     const exactAt = await this.readExact(reading, unreached)
+    const member = this.memberGroups.push(groupIds) - 1
     for (const position of unreached) {
       this.unreached.push({
         id: exactAt(position),
         listed: read.get(classAt(position))?.length === 0,
+        member,
       })
     }
     const declarationIds = declarations.map(position => {
@@ -286,10 +293,34 @@ export class LockfileWorkspace {
       dependsOn,
       dependencyAt,
     )
+    // A listed declaration's dependency may still be one a group of its
+    // member reaches, read with a replacement below it; the document then
+    // reads the declaration through that group (§5).
+    const reachedBy = new Map<number, Set<number>>()
+    const reachedByMember = (member: number) => {
+      let reached = reachedBy.get(member)
+      if (!reached) {
+        reached = new Set()
+        for (const list of new Set(
+          (this.memberGroups[member] ?? []).map(
+            group => groups[group]?.reached,
+          ),
+        )) {
+          for (const id of list ?? []) {
+            reached.add(dependencyAt(id))
+          }
+        }
+        reachedBy.set(member, reached)
+      }
+      return reached
+    }
     const unreached: number[] = []
-    for (const { id, listed } of this.unreached) {
+    for (const { id, listed, member } of this.unreached) {
       const dependency = dependencyAt(id)
-      if (listed || !(await readAlike(dependency))) {
+      if (
+        (listed && !reachedByMember(member).has(dependency)) ||
+        !(await readAlike(dependency))
+      ) {
         unreached.push(dependency)
       }
     }
