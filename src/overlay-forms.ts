@@ -1,4 +1,4 @@
-import { compareCodeUnits } from './canonical-json.js'
+import { canonicalJsonOfTexts, compareCodeUnits } from './canonical-json.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
 export type RichSBOMOverlayRule = 'O1' | 'O2' | 'O3' | 'O4'
@@ -17,17 +17,19 @@ function unfit(name: string, detail: string): RichSBOMOverlayError {
   return new RichSBOMOverlayError('O2', name, detail)
 }
 
-export type RichSBOMColumnForm = {
-  values: unknown[]
+export type RichSBOMColumnForm<Value = unknown> = {
+  values: Value[]
   column: string
   lengths?: number[]
 }
 
-export type RichSBOMSparseForm =
-  | { at: number[]; entries: unknown[] }
-  | { at: number[]; values: unknown[]; column: string }
+export type RichSBOMSparseForm<Value = unknown> =
+  | { at: number[]; entries: Value[] }
+  | { at: number[]; values: Value[]; column: string }
 
-export type RichSBOMOverlayForm = RichSBOMColumnForm | RichSBOMSparseForm
+export type RichSBOMOverlayForm<Value = unknown> =
+  | RichSBOMColumnForm<Value>
+  | RichSBOMSparseForm<Value>
 
 const DIGITS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
 const BASE = DIGITS.length
@@ -72,11 +74,26 @@ async function symbolsOf(
   return parts.join('')
 }
 
-export async function layOutRichSBOMOverlay(
+export function layOutRichSBOMOverlay(
   texts: readonly (string | undefined)[],
   valueOf: ReadonlyMap<string, unknown>,
 ): Promise<RichSBOMOverlayForm | undefined> {
-  const sorted = [...valueOf.keys()].sort(compareCodeUnits)
+  return layOut(texts, valueOf.keys(), text => valueOf.get(text))
+}
+
+export function layOutRichSBOMOverlayTexts(
+  texts: readonly (string | undefined)[],
+  distinct: Iterable<string>,
+): Promise<RichSBOMOverlayForm<string> | undefined> {
+  return layOut(texts, distinct, text => text)
+}
+
+async function layOut<Value>(
+  texts: readonly (string | undefined)[],
+  distinct: Iterable<string>,
+  valueOf: (text: string) => Value,
+): Promise<RichSBOMOverlayForm<Value> | undefined> {
+  const sorted = [...distinct].sort(compareCodeUnits)
   const indexOf = new Map(sorted.map((text, index) => [text, index]))
   const n = texts.length
   const none = sorted.length
@@ -113,11 +130,11 @@ export async function layOutRichSBOMOverlay(
   if (s === 0) {
     return undefined
   }
-  const values = () => sorted.map(text => valueOf.get(text))
+  const values = () => sorted.map(valueOf)
   if (3 * k > s) {
     return {
       at,
-      entries: stated.map(index => valueOf.get(sorted[index] ?? '')),
+      entries: stated.map(index => valueOf(sorted[index] ?? '')),
     }
   }
   const r = runSymbols.length
@@ -139,6 +156,34 @@ export async function layOutRichSBOMOverlay(
     }
   }
   return { values: values(), at, column: await symbolsOf(stated, k) }
+}
+
+export function richSBOMOverlayRecordText(
+  name: string,
+  scope: readonly number[],
+  subjects: number,
+  form: RichSBOMOverlayForm<string>,
+): string {
+  const list = (texts: readonly (number | string)[]) => `[${texts.join(',')}]`
+  return canonicalJsonOfTexts({
+    type: '"overlay"',
+    name: JSON.stringify(name),
+    scope: list(scope),
+    subjects: String(subjects),
+    at: 'at' in form ? list(form.at) : undefined,
+    column: 'column' in form ? JSON.stringify(form.column) : undefined,
+    entries: 'entries' in form ? list(form.entries) : undefined,
+    lengths: 'lengths' in form && form.lengths ? list(form.lengths) : undefined,
+    values: 'values' in form ? list(form.values) : undefined,
+  })
+}
+
+export function richSBOMOverlayBodyText(name: string, text: string): string {
+  return canonicalJsonOfTexts({
+    type: '"overlay"',
+    name: JSON.stringify(name),
+    value: text,
+  })
 }
 
 async function readSymbols(

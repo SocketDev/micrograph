@@ -128,6 +128,21 @@ function jsonScalar(value: unknown): string {
   }
 }
 
+/** Each member's value is already canonical JSON; `undefined` is absent. */
+export function canonicalJsonOfTexts(
+  members: Readonly<Record<string, string | undefined>>,
+): string {
+  const present: [string, string][] = []
+  for (const [key, text] of Object.entries(members)) {
+    if (text !== undefined) {
+      present.push([key, text])
+    }
+  }
+  present.sort(([a], [b]) => compareCodeUnits(a, b))
+  const written = present.map(([key, text]) => `${JSON.stringify(key)}:${text}`)
+  return `{${written.join(',')}}`
+}
+
 export function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
 }

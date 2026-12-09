@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { canonicalJson } from './canonical-json.js'
 import { isObject } from './document.js'
 import {
   RICH_SBOM_OVERLAYS,
@@ -680,6 +681,52 @@ describe('Reading a document with records of unknown types', () => {
     const read = await RichSBOMOverlays.load(later, identity, HOST)
     expect(await read.encode()).toEqual(await overlays.encode())
     expect(await read.document()).toEqual(doc)
+  })
+})
+
+async function textsOf(written: {
+  records(): AsyncIterable<string>
+}): Promise<string[]> {
+  const texts: string[] = []
+  for await (const text of written.records()) {
+    texts.push(text)
+  }
+  return texts
+}
+
+describe('Writing overlay records', () => {
+  it('writes the canonical JSON of the records it encodes', async () => {
+    const { store } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    const numbering = await store.numbering()
+    const uses = await storeSubjects(store, 'use')
+    for (const [at, pkg] of numbering.table('package').entries()) {
+      overlays.set('example.affects', [pkg], advisory(`EX-${at % 2}`))
+      overlays.set('example.affects', [pkg], advisory('EX-9'))
+      overlays.set('test.labels', [pkg], { type: at, key: 'é\u2028"' })
+    }
+    for (const [at, use] of uses.entries()) {
+      overlays.set('test.choices', use, { pick: 'one' })
+      overlays.set('test.choices', use, { pick: at % 2 ? 'two' : 'one' })
+      overlays.set('example.fixedBy', use, advisory('EX-1'))
+    }
+    const read = await RichSBOMOverlays.load(
+      await overlays.document(),
+      identity,
+      HOST,
+    )
+    const composed = await composeRichSBOMOverlays(
+      HOST,
+      identity,
+      overlays,
+      read,
+    )
+    for (const written of [overlays, read, composed]) {
+      expect(await textsOf(written)).toEqual([
+        ...(await textsOf(written.store)),
+        ...(await written.encode()).map(record => canonicalJson(record)),
+      ])
+    }
   })
 })
 
