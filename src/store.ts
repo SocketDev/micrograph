@@ -498,8 +498,11 @@ export async function* richSBOMChunks(
   records: AsyncIterable<string>,
   size: number,
 ): AsyncGenerator<string> {
-  if (size < 2) {
-    throw new Error(`Pieces of ${size} code units cannot hold a surrogate pair`)
+  if (!Number.isInteger(size) || size < 2) {
+    throw new RangeError(
+      `Pieces of ${size} code units: a size is an integer of at least 2, to ` +
+        'hold a surrogate pair',
+    )
   }
   let buffer = ''
   const write = function* (text: string): Generator<string> {
