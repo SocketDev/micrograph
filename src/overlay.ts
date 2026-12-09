@@ -5,7 +5,10 @@ import { FixedListIndex } from './int-list-index.js'
 import {
   RichSBOMOverlayError,
   layOutRichSBOMOverlay,
+  layOutRichSBOMOverlayTexts,
   readRichSBOMOverlayForm,
+  richSBOMOverlayBodyText,
+  richSBOMOverlayRecordText,
 } from './overlay-forms.js'
 import {
   defineRichSBOMRegistry,
@@ -740,6 +743,15 @@ function heldEntries(
 
 type ScopeIndex = { scopes: FixedListIndex; ids: number[][] }
 
+type Body = { name: string; text: string; value: unknown }
+
+type Layout = {
+  name: string
+  scope: number[]
+  texts: (string | undefined)[]
+  valueOf: Map<string, unknown>
+}
+
 export class RichSBOMOverlays<P, Values> {
   private readonly values = new Map<RichSBOMOverlayName<Values>, HeldValues>()
   private readonly scopeIndex = new Map<
@@ -973,18 +985,30 @@ export class RichSBOMOverlays<P, Values> {
 
   /** Bodies first, so every reference to one points back (W10). */
   async encode(): Promise<(RichSBOMOverlayBody | RichSBOMOverlayRecord)[]> {
+    const { bodies, scoped } = await this.laidOut()
+    const records: (RichSBOMOverlayBody | RichSBOMOverlayRecord)[] = []
+    for (const { name, value } of bodies) {
+      records.push({ type: 'overlay', name, value })
+    }
+    for (const { name, scope, texts, valueOf } of scoped) {
+      const form = await layOutRichSBOMOverlay(texts, valueOf)
+      if (form) {
+        records.push({
+          type: 'overlay',
+          name,
+          scope,
+          subjects: texts.length,
+          ...form,
+        })
+      }
+    }
+    return records
+  }
+
+  private async laidOut(): Promise<{ bodies: Body[]; scoped: Layout[] }> {
     const numbering = await this.store.numbering()
     const graph = storeSubjectGraph(this.store, numbering)
     const { bodies, positionOf } = this.bodies(numbering.end)
-    const records: (RichSBOMOverlayBody | RichSBOMOverlayRecord)[] = []
-    for (const body of bodies) {
-      records.push(body)
-    }
-    type Layout = {
-      scope: number[]
-      texts: (string | undefined)[]
-      valueOf: Map<string, unknown>
-    }
     type Encoding = {
       name: RichSBOMOverlayName<Values>
       spec: RichSBOMOverlaySpec<unknown>
@@ -1031,6 +1055,7 @@ export class RichSBOMOverlays<P, Values> {
           let laidOut = encoding.scopes.get(scopeKey ?? '')
           if (!laidOut) {
             laidOut = {
+              name: encoding.name,
               scope: path.slice(0, -1),
               texts: [],
               valueOf: new Map(),
@@ -1054,26 +1079,16 @@ export class RichSBOMOverlays<P, Values> {
         }
       })
     }
+    const scoped: Layout[] = []
     for (const { name, spec, scopes, matched } of encodings) {
       if (matched !== this.size(name)) {
         throw new Error(
           `Overlay ${name} has ${this.size(name) - matched} values for subjects the document has no ${spec.subject} for`,
         )
       }
-      for (const { scope, texts, valueOf } of scopes.values()) {
-        const form = await layOutRichSBOMOverlay(texts, valueOf)
-        if (form) {
-          records.push({
-            type: 'overlay',
-            name,
-            scope,
-            subjects: texts.length,
-            ...form,
-          })
-        }
-      }
+      scoped.push(...scopes.values())
     }
-    return records
+    return { bodies, scoped }
   }
 
   private written(
@@ -1106,7 +1121,7 @@ export class RichSBOMOverlays<P, Values> {
   }
 
   private bodies(start: number): {
-    bodies: RichSBOMOverlayBody[]
+    bodies: Body[]
     positionOf: Map<string, Map<string, number>>
   } {
     const byName = new Map<string, Map<string, unknown>>()
@@ -1124,7 +1139,7 @@ export class RichSBOMOverlays<P, Values> {
         }
       }
     }
-    const bodies: RichSBOMOverlayBody[] = []
+    const bodies: Body[] = []
     const positionOf = new Map<string, Map<string, number>>()
     for (const name of [...byName.keys()].sort(compareCodeUnits)) {
       const texts = byName.get(name) ?? new Map<string, unknown>()
@@ -1132,19 +1147,32 @@ export class RichSBOMOverlays<P, Values> {
       positionOf.set(name, positions)
       for (const text of [...texts.keys()].sort(compareCodeUnits)) {
         positions.set(text, start + bodies.length)
-        bodies.push({ type: 'overlay', name, value: texts.get(text) })
+        bodies.push({ name, text, value: texts.get(text) })
       }
     }
     return { bodies, positionOf }
   }
 
+  // Each text is its value's canonical JSON as it was set, so records are
+  // written from the texts.
   async *records(): AsyncGenerator<string> {
     yield* this.store.records()
-    for (const record of await this.encode()) {
+    const { bodies, scoped } = await this.laidOut()
+    for (const { name, text } of bodies) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }
-      yield canonicalJson(record)
+      yield richSBOMOverlayBodyText(name, text)
+    }
+    for (let layout = scoped.shift(); layout; layout = scoped.shift()) {
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
+      }
+      const { name, scope, texts, valueOf } = layout
+      const form = await layOutRichSBOMOverlayTexts(texts, valueOf.keys())
+      if (form) {
+        yield richSBOMOverlayRecordText(name, scope, texts.length, form)
+      }
     }
   }
 
