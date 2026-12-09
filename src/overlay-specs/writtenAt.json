@@ -1,0 +1,24 @@
+{
+  "name": "writtenAt",
+  "subject": "memberDependency",
+  "repeatable": true,
+  "value": {
+    "type": "object",
+    "properties": {
+      "file": {
+        "type": "string"
+      },
+      "start": {
+        "type": "natural"
+      },
+      "end": {
+        "type": "natural"
+      }
+    },
+    "required": [
+      "file"
+    ]
+  },
+  "merge": "agree",
+  "written": true
+}

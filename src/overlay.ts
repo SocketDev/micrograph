@@ -1,6 +1,6 @@
 import { canonicalJson, compareCodeUnits } from './canonical-json.js'
 import { classifyRichSBOMRecords } from './core-rules.js'
-import { isObject, isPosition, richSBOMSlot } from './document.js'
+import { RICH_SBOM_SPEC, isObject, isPosition } from './document.js'
 import { FixedListIndex } from './int-list-index.js'
 import { RankableEdges, rankInOrder } from './refine-in-order.js'
 import {
@@ -23,7 +23,7 @@ import {
   RichSBOMRecordError,
   RichSBOMStore,
   richSBOMChunks,
-  richSBOMNodeOf,
+  richSBOMRecordOf,
 } from './store.js'
 import {
   RICH_SBOM_SUBJECT_PATHS,
@@ -35,7 +35,6 @@ import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
 import type {
   RichSBOM,
-  RichSBOMKind,
   RichSBOMOverlayBody,
   RichSBOMOverlayRecord,
 } from './document.js'
@@ -50,88 +49,74 @@ import type {
   RichSBOMRegistry,
   RichSBOMSubjectKind,
 } from './overlay-registry.js'
-import type { RichSBOMNodeInput, RichSBOMNumbering } from './store.js'
+import type { GraphMatch, GraphWalk } from './graph-spec.js'
+import type { GraphRecord } from './graph-records.js'
+import type { RichSBOMNumbering } from './store.js'
 import type { RichSBOMSubjectGraph } from './subject-index.js'
+
+const SPEC = RICH_SBOM_SPEC
 
 export function documentSubjectGraph(
   doc: readonly unknown[],
-  nodes: readonly (RichSBOMNodeInput<string> | undefined)[] = doc.map(
-    (record, at) => richSBOMNodeOf(record, at),
+  nodes: readonly (GraphRecord | undefined)[] = doc.map((record, at) =>
+    richSBOMRecordOf(record, at),
   ),
 ): RichSBOMSubjectGraph {
-  const at = <Kind extends RichSBOMKind>(
-    position: number,
-    kind: Kind,
-  ): Extract<RichSBOMNodeInput<string>, { kind: Kind }> => {
+  const at = (position: number) => {
     const node = nodes[position]
-    if (!node || !isNodeOf(node, kind)) {
-      throw new Error(`The document has no ${kind} at ${position}`)
+    if (!node) {
+      throw new Error(`The document has no node at ${position}`)
     }
     return node
   }
-  const positions = (kind: RichSBOMKind) =>
-    nodes.flatMap((node, position) => (node?.kind === kind ? [position] : []))
-  const replacements = new Map<number, ReadonlyMap<number, number>>()
+  const blocks = SPEC.kinds.map(kind =>
+    nodes.flatMap((node, position) =>
+      node?.kind.index === kind.index ? [position] : [],
+    ),
+  )
+  const rewrites = new Map<number, ReadonlyMap<number, number>>()
   return {
     size: doc.length,
-    producers: positions('producer'),
-    packages: positions('package'),
-    workspaces: producer => at(producer, 'producer').workspaces,
-    members: workspace => at(workspace, 'workspace').members,
-    unreached: workspace => at(workspace, 'workspace').unreached ?? [],
-    memberPackage: member => at(member, 'member').package,
-    groups: member => at(member, 'member').dependencyGroups ?? [],
-    direct: group => at(group, 'dependencyGroup').direct ?? [],
-    replacements: group => {
-      let found = replacements.get(group)
+    block: kind => blocks[kind] ?? [],
+    kindOf: position => nodes[position]?.kind.index ?? -1,
+    targets: (position, slot) => at(position).lists[slot] ?? [],
+    rewrites: (position, { rewrite }) => {
+      let found = rewrites.get(position)
       if (!found) {
         found = new Map(
-          (at(group, 'dependencyGroup').replacements ?? []).map(replacement => {
-            const { from, to } = at(replacement, 'replacement')
-            return [from, to]
-          }),
+          (rewrite ? (at(position).lists[rewrite.slot] ?? []) : []).map(
+            pair => [
+              at(pair).lists[rewrite?.from ?? 0]?.[0] ?? -1,
+              at(pair).lists[rewrite?.to ?? 0]?.[0] ?? -1,
+            ],
+          ),
         )
-        replacements.set(group, found)
+        rewrites.set(position, found)
       }
       return found
     },
-    dependsOn: dependency => at(dependency, 'dependency').dependsOn ?? [],
-    dependencyPackage: dependency => {
-      const node = at(dependency, 'dependency')
-      return 'package' in node ? node.package : undefined
-    },
   }
 }
-
-const PRODUCER_WORKSPACES = richSBOMSlot('producer', 'workspaces')
-const WORKSPACE_ROOT = richSBOMSlot('workspace', 'root')
-const WORKSPACE_MEMBERS = richSBOMSlot('workspace', 'members')
-const WORKSPACE_UNREACHED = richSBOMSlot('workspace', 'unreached')
-const MEMBER_PACKAGE = richSBOMSlot('member', 'package')
-const MEMBER_GROUPS = richSBOMSlot('member', 'dependencyGroups')
-const GROUP_DIRECT = richSBOMSlot('dependencyGroup', 'direct')
-const GROUP_REPLACEMENTS = richSBOMSlot('dependencyGroup', 'replacements')
-// Both dependency forms keep their subject in this slot.
-const DEPENDENCY_SUBJECT = richSBOMSlot('dependency', 'package')
-const DEPENDENCY_DEPENDS_ON = richSBOMSlot('dependency', 'dependsOn')
-const REPLACEMENT_FROM = richSBOMSlot('replacement', 'from')
-const REPLACEMENT_TO = richSBOMSlot('replacement', 'to')
 
 /** Numbered as `chunks` would write it, without writing it. */
 export function storeSubjectGraph<P>(
   store: RichSBOMStore<P>,
   numbering: RichSBOMNumbering,
 ): RichSBOMSubjectGraph {
-  const node = (kind: RichSBOMKind, position: number) => {
+  const node = (position: number) => {
     const found = numbering.nodeAt(position)
-    if (found === undefined || store.kindOf(found) !== kind) {
-      throw new Error(`The store numbers no ${kind} at ${position}`)
+    if (found === undefined) {
+      throw new Error(`The store numbers no node at ${position}`)
     }
     return found
   }
-  const ordered = (targets: Int32Array) =>
-    Array.from(targets, target => numbering.position(target))
-  const set = (targets: Int32Array) => ordered(targets).sort((x, y) => x - y)
+  const blocks = SPEC.kinds.map(kind =>
+    numbering.tableOf(kind.index).map(found => numbering.position(found)),
+  )
+  const lists = SPEC.kinds.map(kind =>
+    kind.roles.map(() => new Map<number, number[]>()),
+  )
+  const rewrites = new Map<number, ReadonlyMap<number, number>>()
   const one = (of: number, slot: number) => {
     const [target] = store.targetsOf(of, slot)
     if (target === undefined) {
@@ -139,62 +124,44 @@ export function storeSubjectGraph<P>(
     }
     return target
   }
-  const dependsOn = new Map<number, number[]>()
-  const replacements = new Map<number, ReadonlyMap<number, number>>()
   return {
     size: numbering.end,
-    producers: numbering.table('producer').map(producer =>
-      numbering.position(producer),
-    ),
-    packages: numbering.table('package').map(pkg => numbering.position(pkg)),
-    workspaces: producer =>
-      set(store.targetsOf(node('producer', producer), PRODUCER_WORKSPACES)),
-    members: workspace =>
-      ordered(store.targetsOf(node('workspace', workspace), WORKSPACE_MEMBERS)),
-    unreached: workspace =>
-      set(store.targetsOf(node('workspace', workspace), WORKSPACE_UNREACHED)),
-    memberPackage: member => {
-      const [pkg] = store.targetsOf(node('member', member), MEMBER_PACKAGE)
-      return pkg === undefined ? undefined : numbering.position(pkg)
+    block: kind => blocks[kind] ?? [],
+    kindOf: position => {
+      const found = numbering.nodeAt(position)
+      return found === undefined ? -1 : store.kindIndexOf(found)
     },
-    groups: member =>
-      ordered(store.targetsOf(node('member', member), MEMBER_GROUPS)),
-    direct: group =>
-      ordered(store.targetsOf(node('dependencyGroup', group), GROUP_DIRECT)),
-    replacements: group => {
-      let found = replacements.get(group)
+    targets: (position, slot) => {
+      const of = node(position)
+      const kind = store.kindIndexOf(of)
+      const memo = lists[kind]?.[slot]
+      let found = memo?.get(position)
+      if (!found) {
+        found = Array.from(store.targetsOf(of, slot), target =>
+          numbering.position(target),
+        )
+        if (SPEC.kinds[kind]?.arities[slot] === 'set') {
+          found.sort((x, y) => x - y)
+        }
+        memo?.set(position, found)
+      }
+      return found
+    },
+    rewrites: (position, { rewrite }) => {
+      let found = rewrites.get(position)
       if (!found) {
         found = new Map(
           Array.from(
-            store.targetsOf(node('dependencyGroup', group), GROUP_REPLACEMENTS),
-            replacement => [
-              numbering.position(one(replacement, REPLACEMENT_FROM)),
-              numbering.position(one(replacement, REPLACEMENT_TO)),
+            rewrite ? store.targetsOf(node(position), rewrite.slot) : [],
+            pair => [
+              numbering.position(one(pair, rewrite?.from ?? 0)),
+              numbering.position(one(pair, rewrite?.to ?? 0)),
             ],
           ),
         )
-        replacements.set(group, found)
+        rewrites.set(position, found)
       }
       return found
-    },
-    dependsOn: dependency => {
-      let found = dependsOn.get(dependency)
-      if (!found) {
-        found = set(
-          store.targetsOf(
-            node('dependency', dependency),
-            DEPENDENCY_DEPENDS_ON,
-          ),
-        )
-        dependsOn.set(dependency, found)
-      }
-      return found
-    },
-    dependencyPackage: dependency => {
-      const subject = one(node('dependency', dependency), DEPENDENCY_SUBJECT)
-      return store.kindOf(subject) === 'package'
-        ? numbering.position(subject)
-        : undefined
     },
   }
 }
@@ -1453,8 +1420,8 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
   const cutOf = new Map<number, Set<number>>()
   for (const [workspace, dependencies] of cut) {
     cutOf.set(
-      before.nodeOf(workspace, 'workspace'),
-      new Set(dependencies.map(at => before.nodeOf(at, 'dependency'))),
+      before.nodeOf(workspace, BOUND.workspace),
+      new Set(dependencies.map(at => before.nodeOf(at, BOUND.dependency))),
     )
   }
   let ambiguous = 0
@@ -1464,10 +1431,10 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
   const unreachedOf = new Map<string, Map<number, number>>()
   const memberDependencies = new Map<string, number[]>()
   const producers = new Map<string, number>()
-  for (const producer of after.numbering.table('producer')) {
+  for (const producer of after.numbering.tableOf(BOUND.producer)) {
     producers.set(after.producerKey(producer), producer)
   }
-  for (const producer of before.numbering.table('producer')) {
+  for (const producer of before.numbering.tableOf(BOUND.producer)) {
     const now = producers.get(before.producerKey(producer))
     if (now === undefined) {
       continue
@@ -1588,18 +1555,18 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
     }
   }
   const packages = new Map<string, number>()
-  for (const pkg of after.numbering.table('package')) {
+  for (const pkg of after.numbering.tableOf(BOUND.package)) {
     packages.set(after.packageId(pkg), pkg)
   }
   const nowPackages = new Map<number, number>()
-  for (const pkg of before.numbering.table('package')) {
+  for (const pkg of before.numbering.tableOf(BOUND.package)) {
     const now = packages.get(before.packageId(pkg))
     if (now !== undefined) {
       nowPackages.set(pkg, now)
     }
   }
-  const rebound = (path: readonly number[], kinds: readonly RichSBOMKind[]) => {
-    const memberDependency = kinds === RICH_SBOM_SUBJECT_PATHS.memberDependency
+  const rebound = (path: readonly number[], kinds: readonly string[]) => {
+    const memberDependency = kinds === BOUND.memberDependency
     const mapped: (number | undefined)[] = []
     let bound: number[] | undefined
     let prefix = ''
@@ -1611,10 +1578,10 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
         workspace = prefix
       }
       switch (kinds[at]) {
-        case 'package':
+        case BOUND.packageName:
           mapped.push(nowPackages.get(node))
           break
-        case 'dependency':
+        case BOUND.dependencyName:
           if (memberDependency) {
             bound = memberDependencies.get(`${above}|${node}`)
             mapped.push(bound?.[0] ?? unreachedOf.get(workspace)?.get(node))
@@ -1630,7 +1597,7 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
   }
   for (const name of from.names) {
     const spec = richSBOMScopedSpec(from.registry, name)
-    const kinds = RICH_SBOM_SUBJECT_PATHS[spec.subject]
+    const kinds = subjectKindsOf(spec.subject)
     for (const path of from.subjects(name)) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
@@ -1654,82 +1621,168 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
   return { ambiguous }
 }
 
+function subjectKindsOf(name: string): readonly string[] {
+  const subject = SPEC.subjects.get(name)
+  if (!subject) {
+    throw new Error(`No subject kind ${name}`)
+  }
+  return subject.kinds
+}
+
+function levelOf(subject: string, level: number) {
+  const found = SPEC.subjects.get(subject)?.levels[level]
+  if (!found) {
+    throw new Error(`Subject ${subject} has no level ${level}`)
+  }
+  return found
+}
+
+function slotAt(subject: string, level: number): number {
+  const found = levelOf(subject, level)
+  if (found.type !== 'slot') {
+    throw new Error(`Level ${level} of subject ${subject} is no slot`)
+  }
+  return found.slot
+}
+
+function walkAt(subject: string, level: number): GraphWalk {
+  const found = levelOf(subject, level)
+  if (found.type !== 'walk') {
+    throw new Error(`Level ${level} of subject ${subject} is no walk`)
+  }
+  return found.walk
+}
+
+function unionWalk(subject: string, level: number): GraphWalk {
+  const found = levelOf(subject, level)
+  const part =
+    found.type === 'union'
+      ? found.parts.find(part => 'level' in part)
+      : undefined
+  if (!part) {
+    throw new Error(
+      `Level ${level} of subject ${subject} unions no walk of a level`,
+    )
+  }
+  return part.walk
+}
+
+// Rebinding reads the trees as the subject kinds walk them.
+const BOUND = (() => {
+  const groupWalk = walkAt('use', 4)
+  const unreachedWalk = unionWalk('memberDependency', 3)
+  const { rewrite } = groupWalk
+  if (!rewrite) {
+    throw new Error('The group walk has no rewrite')
+  }
+  const kindOf = (subject: string, level: number) =>
+    levelOf(subject, level).kind
+  return {
+    producer: kindOf('producer', 0),
+    workspace: kindOf('workspace', 1),
+    member: kindOf('member', 2),
+    group: kindOf('group', 3),
+    dependency: groupWalk.node,
+    dependencyName: SPEC.kinds[groupWalk.node]?.name ?? '',
+    package: kindOf('package', 0),
+    packageName: SPEC.kinds[kindOf('package', 0)]?.name ?? '',
+    memberDependency: subjectKindsOf('memberDependency'),
+    workspaces: slotAt('workspace', 1),
+    members: slotAt('member', 2),
+    groups: slotAt('group', 3),
+    direct: groupWalk.roots,
+    replacements: rewrite.slot,
+    from: rewrite.from,
+    to: rewrite.to,
+    dependsOn: groupWalk.step,
+    unreached: unreachedWalk.roots,
+  }
+})()
+
+function matchOf(kind: number): GraphMatch {
+  const match = SPEC.rebinding.match.get(kind)
+  if (!match) {
+    throw new Error(
+      `The spec matches no ${SPEC.kinds[kind]?.name} when rebinding`,
+    )
+  }
+  return match
+}
+
 // `subjects` numbers packages and members by identity, shared by both sides.
 async function bindingSide<P>(
   store: RichSBOMStore<P>,
   subjects: Map<string, number>,
 ) {
   const numbering = await store.numbering()
-  const nodeOf = (position: number, kind: RichSBOMKind) => {
+  const nodeOf = (position: number, kind: number) => {
     const node = numbering.nodeAt(position)
-    if (node === undefined || store.kindOf(node) !== kind) {
-      throw new Error(`Position ${position} is not a ${kind}`)
+    if (node === undefined || store.kindIndexOf(node) !== kind) {
+      throw new Error(`Position ${position} is not a ${SPEC.kinds[kind]?.name}`)
     }
     return node
   }
-  const targets = (node: number, kind: RichSBOMKind, slot: number) => {
-    if (store.kindOf(node) !== kind) {
-      throw new Error(`Node ${node} is not a ${kind}`)
+  const targets = (node: number, kind: number, slot: number) => {
+    if (store.kindIndexOf(node) !== kind) {
+      throw new Error(`Node ${node} is not a ${SPEC.kinds[kind]?.name}`)
     }
     return Array.from(store.targetsOf(node, slot))
   }
-  const one = (node: number, kind: RichSBOMKind, slot: number) => {
+  const one = (node: number, kind: number, slot: number) => {
     const [target] = targets(node, kind, slot)
     if (target === undefined) {
       throw new Error(`Node ${node} has no edge in slot ${slot}`)
     }
     return target
   }
-  const identity = (node: number, kind: RichSBOMKind, field: string) => {
-    if (store.kindOf(node) !== kind) {
-      throw new Error(`Node ${node} is not a ${kind}`)
+  // Identity fields as the spec matches them; an absent one is null.
+  const keyOf = (node: number, kind: number): string => {
+    const match = matchOf(kind)
+    if ('position' in match) {
+      throw new Error(`A ${SPEC.kinds[kind]?.name} is matched by position`)
     }
-    return store.identity(node, field)
-  }
-  const required = (node: number, kind: RichSBOMKind, field: string) => {
-    const text = identity(node, kind, field)
-    if (text === undefined) {
-      throw new Error(`Node ${node} has no ${field}`)
-    }
-    return text
+    const of = match.via === undefined ? node : one(node, kind, match.via)
+    const ofKind = store.kindIndexOf(of)
+    const fields = SPEC.kinds[ofKind]?.strings ?? []
+    const values = match.identity.map(
+      column => store.identity(of, fields[column]?.name ?? '') ?? null,
+    )
+    return values.length === 1 && typeof values[0] === 'string'
+      ? values[0]
+      : canonicalJson(values)
   }
   // Rebinding reads each dependency once per tree reaching it.
   const dependsOn = new Map<number, readonly number[]>()
   const subjectOfDependency = new Map<number, number>()
-  const memberKey = (member: number) => required(member, 'member', 'key')
-  const packageId = (pkg: number) => required(pkg, 'package', 'id')
+  const via = SPEC.rebinding.via
   return {
     numbering,
     nodeOf,
-    producerKey: (producer: number) =>
-      canonicalJson([
-        required(producer, 'producer', 'tool'),
-        identity(producer, 'producer', 'source') ?? null,
-      ]),
+    producerKey: (producer: number) => keyOf(producer, BOUND.producer),
     workspaces: (producer: number) =>
-      targets(producer, 'producer', PRODUCER_WORKSPACES),
-    rootKey: (workspace: number) =>
-      memberKey(one(workspace, 'workspace', WORKSPACE_ROOT)),
+      targets(producer, BOUND.producer, BOUND.workspaces),
+    rootKey: (workspace: number) => keyOf(workspace, BOUND.workspace),
     members: (workspace: number) =>
-      targets(workspace, 'workspace', WORKSPACE_MEMBERS),
+      targets(workspace, BOUND.workspace, BOUND.members),
     unreached: (workspace: number) =>
-      targets(workspace, 'workspace', WORKSPACE_UNREACHED),
-    memberKey,
-    groups: (member: number) => targets(member, 'member', MEMBER_GROUPS),
-    direct: (group: number) => targets(group, 'dependencyGroup', GROUP_DIRECT),
+      targets(workspace, BOUND.workspace, BOUND.unreached),
+    memberKey: (member: number) => keyOf(member, BOUND.member),
+    groups: (member: number) => targets(member, BOUND.member, BOUND.groups),
+    direct: (group: number) => targets(group, BOUND.group, BOUND.direct),
     replacements: (group: number) =>
       new Map(
-        targets(group, 'dependencyGroup', GROUP_REPLACEMENTS).map(
-          replacement => [
-            one(replacement, 'replacement', REPLACEMENT_FROM),
-            one(replacement, 'replacement', REPLACEMENT_TO),
-          ],
-        ),
+        targets(group, BOUND.group, BOUND.replacements).map(replacement => {
+          const pair = store.kindIndexOf(replacement)
+          return [
+            one(replacement, pair, BOUND.from),
+            one(replacement, pair, BOUND.to),
+          ]
+        }),
       ),
     dependsOn: (dependency: number) => {
       let found = dependsOn.get(dependency)
       if (!found) {
-        found = targets(dependency, 'dependency', DEPENDENCY_DEPENDS_ON)
+        found = targets(dependency, BOUND.dependency, BOUND.dependsOn)
         dependsOn.set(dependency, found)
       }
       return found
@@ -1737,18 +1790,17 @@ async function bindingSide<P>(
     subjectOf: (dependency: number) => {
       let found = subjectOfDependency.get(dependency)
       if (found === undefined) {
-        const subject = one(dependency, 'dependency', DEPENDENCY_SUBJECT)
-        const key =
-          store.kindOf(subject) === 'member'
-            ? `member:${memberKey(subject)}`
-            : `${store.isUnresolved(dependency) ? 'unresolved' : 'package'}:${packageId(subject)}`
+        const subject = one(dependency, BOUND.dependency, via)
+        const kind = store.kindIndexOf(subject)
+        const flags = store.flagsOf(dependency).join()
+        const key = `${kind}:${flags}:${keyOf(subject, kind)}`
         found = subjects.get(key) ?? subjects.size
         subjects.set(key, found)
         subjectOfDependency.set(dependency, found)
       }
       return found
     },
-    packageId,
+    packageId: (pkg: number) => keyOf(pkg, BOUND.package),
   }
 }
 
@@ -1912,11 +1964,4 @@ function readIndex(index: ReadonlyMap<number, number>) {
     }
     return at
   }
-}
-
-function isNodeOf<Q, Kind extends RichSBOMKind>(
-  node: RichSBOMNodeInput<Q>,
-  kind: Kind,
-): node is Extract<RichSBOMNodeInput<Q>, { kind: Kind }> {
-  return node.kind === kind
 }

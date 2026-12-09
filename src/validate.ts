@@ -1,18 +1,13 @@
 import { canonicalJson, compareCodeUnits } from './canonical-json.js'
 import {
-  RICH_SBOM_NODE_RULES,
   breaksW10,
-  breaksW3d,
   breaksW4,
-  classifyRichSBOMRecords,
+  classifyGraphRecords,
   richSBOMHeaderBreak,
+  richSBOMNodeBreaks,
   richSBOMW3bBreaks,
 } from './core-rules.js'
-import {
-  RICH_SBOM_IDENTITY_FIELDS,
-  isObject,
-  richSBOMSlot,
-} from './document.js'
+import { RICH_SBOM_SPEC, isObject } from './document.js'
 import {
   RichSBOMOverlayError,
   documentSubjectGraph,
@@ -29,45 +24,43 @@ import {
 import { richSBOMW13Breaks } from './lockfile-form.js'
 import { RankableEdges, rankInOrder } from './refine-in-order.js'
 import { forEachStronglyConnected } from './sharing.js'
-import {
-  RichSBOMRecordError,
-  richSBOMInputAccess,
-  richSBOMInputSlots,
-  richSBOMNodeOf,
-} from './store.js'
+import { RichSBOMRecordError, richSBOMRecordOf } from './store.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
-import type { RichSBOMKind } from './document.js'
+import type { GraphNodeAccess } from './graph-spec.js'
+import type { GraphRecord } from './graph-records.js'
 import type { RichSBOMLockfileSubject } from './lockfile-form.js'
 import type { RichSBOMRegistry } from './overlay-registry.js'
-import type { RichSBOMNodeInput } from './store.js'
 
-const DEPENDS_ON = richSBOMSlot('dependency', 'dependsOn')
+const SPEC = RICH_SBOM_SPEC
 
-export type RichSBOMRule =
-  | 'W0'
-  | 'W1'
-  | 'W2'
-  | 'W3'
-  | 'W3b'
-  | 'W3c'
-  | 'W3d'
-  | 'W4'
-  | 'W5'
-  | 'W6'
-  | 'W7'
-  | 'W8'
-  | 'W10'
-  | 'W11'
-  | 'W12'
-  | 'W13'
-  | 'W14'
-  | 'E3'
-  | 'E5'
-  | 'O1'
-  | 'O2'
-  | 'O3'
-  | 'O4'
+const RICH_SBOM_RULES = [
+  'W0',
+  'W1',
+  'W2',
+  'W3',
+  'W3b',
+  'W3c',
+  'W3d',
+  'W4',
+  'W5',
+  'W6',
+  'W7',
+  'W8',
+  'W10',
+  'W11',
+  'W12',
+  'W13',
+  'W14',
+  'E3',
+  'E5',
+  'O1',
+  'O2',
+  'O3',
+  'O4',
+] as const
+
+export type RichSBOMRule = (typeof RICH_SBOM_RULES)[number]
 
 export type RichSBOMProblem = {
   rule: RichSBOMRule
@@ -75,21 +68,31 @@ export type RichSBOMProblem = {
   detail: string
 }
 
-type Node = RichSBOMNodeInput<string>
-
 // Edges are compared by refinement, not here.
-function labelOf(node: Node): string {
-  const fields: { readonly [name: string]: unknown } = node
-  const label = [
-    node.kind,
-    ...RICH_SBOM_IDENTITY_FIELDS[node.kind].map(name => fields[name] ?? null),
-  ]
-  if (node.kind === 'dependency') {
-    label.push(
-      'member' in node ? 'member' : node.unresolved ? 'unresolved' : 'package',
-    )
+function labelOf({ kind, form, strings }: GraphRecord): string {
+  return canonicalJson([
+    kind.name,
+    ...strings.map(value => value ?? null),
+    form.name,
+  ])
+}
+
+function recordAccess(
+  records: readonly (GraphRecord | undefined)[],
+): GraphNodeAccess {
+  const at = (node: number) => {
+    const record = records[node]
+    if (!record) {
+      throw new Error(`No node at ${node}`)
+    }
+    return record
   }
-  return canonicalJson(label)
+  return {
+    kindOf: node => at(node).kind.index,
+    formOf: node => at(node).form,
+    targetsOf: (node, slot) => records[node]?.lists[slot] ?? [],
+    stringOf: (node, column) => records[node]?.strings[column],
+  }
 }
 
 export type RichSBOMValidateOptions = {
@@ -114,20 +117,28 @@ export async function validateRichSBOM<Values>(
     return [{ ...header, at: 0 }]
   }
 
-  const { outOfBlock } = classifyRichSBOMRecords(doc)
+  const { outOfBlock } = classifyGraphRecords(doc)
   for (const { at, detail } of outOfBlock) {
-    problems.push({ rule: 'W11', at, detail })
+    problems.push({ rule: rule(SPEC.rules.blocks), at, detail })
   }
-  const nodes: (Node | undefined)[] = []
+  const nodes: (GraphRecord | undefined)[] = []
   for (const [at, record] of doc.entries()) {
     if (shouldYieldEventLoop()) {
       await yieldEventLoop()
     }
-    if (at > 0 && isObject(record) && record['type'] === 'header') {
-      problems.push({ rule: 'W0', at, detail: 'a second header' })
+    if (
+      at > 0 &&
+      isObject(record) &&
+      record[SPEC.typeMember] === SPEC.headerType
+    ) {
+      problems.push({
+        rule: rule(SPEC.rules.header),
+        at,
+        detail: 'a second header',
+      })
     }
     try {
-      nodes.push(richSBOMNodeOf(record, at))
+      nodes.push(richSBOMRecordOf(record, at))
     } catch (error) {
       if (!(error instanceof RichSBOMRecordError)) {
         throw error
@@ -136,15 +147,16 @@ export async function validateRichSBOM<Values>(
       problems.push({ rule: error.rule, at, detail: error.message })
     }
   }
-  const { access, lists } = richSBOMInputAccess(nodes)
+  const access = recordAccess(nodes)
 
   for (const [at, node] of nodes.entries()) {
-    const slots = node ? richSBOMInputSlots(node) : []
-    for (const [slot, { name, target }] of slots.entries()) {
+    for (const [slot, { name, target, targetKind }] of (
+      node?.form.slots ?? []
+    ).entries()) {
       for (const to of access.targetsOf(at, slot)) {
-        if (nodes[to]?.kind !== target) {
+        if (nodes[to]?.kind.index !== targetKind) {
           problems.push({
-            rule: 'W1',
+            rule: rule(SPEC.rules.target),
             at,
             detail: `${name} names no ${target} at ${to}`,
           })
@@ -152,71 +164,78 @@ export async function validateRichSBOM<Values>(
       }
     }
   }
-  if (problems.some(({ rule }) => rule === 'W1' || rule === 'W2')) {
+  const stopping = new Set([SPEC.rules.target, SPEC.rules.form])
+  if (problems.some(problem => stopping.has(problem.rule))) {
     return problems
   }
   const present = nodes.flatMap((node, at) => (node ? [{ node, at }] : []))
 
   for (const { node, at } of present) {
-    for (const rule of RICH_SBOM_NODE_RULES[node.kind]) {
-      const broken = rule(access, at)
-      if (broken) {
-        problems.push({ ...broken, at })
-      }
-    }
-    const named = node.kind === 'member' ? breaksW3d(access, at) : undefined
-    if (named) {
-      problems.push({ ...named, at })
+    for (const broken of richSBOMNodeBreaks(access, at)) {
+      problems.push({ ...broken, at })
     }
     const unordered = breaksW4(access, at)
     if (unordered) {
       problems.push({ ...unordered, at })
     }
     const record = doc[at]
-    for (const { name } of richSBOMInputSlots(node)) {
+    for (const { name } of node.form.slots) {
       const value = isObject(record) ? record[name] : undefined
       if (Array.isArray(value) && value.length === 0) {
-        problems.push({ rule: 'W5', at, detail: `${name} is empty` })
+        problems.push({
+          rule: rule(SPEC.rules.emptyList),
+          at,
+          detail: `${name} is empty`,
+        })
       }
     }
   }
 
-  const ofKind = (kind: RichSBOMKind) =>
-    present.flatMap(({ node, at }) => (node.kind === kind ? [at] : []))
+  const ofKind = (kind: number) =>
+    present.flatMap(({ node, at }) => (node.kind.index === kind ? [at] : []))
+  const within = SPEC.reachedWithin
   for (const { workspace, member } of await richSBOMW3bBreaks(
     access,
     nodes.length,
-    ofKind('dependency'),
-    ofKind('workspace'),
+    ofKind(within.kind),
+    ofKind(within.scope),
   )) {
     problems.push({
-      rule: 'W3b',
+      rule: rule(within.rule),
       at: workspace,
       detail: `a module dependency names member ${member} of no member here`,
     })
   }
 
+  const through = (record: GraphRecord, slot: number) =>
+    SPEC.cycles.edges.some(
+      edge =>
+        edge.kind === record.kind.index &&
+        edge.slot === slot &&
+        (edge.form === undefined || edge.form === record.form.index),
+    )
+  const inCycle = SPEC.references.edges.find(edge => edge.withinCycle)
   const acyclic: number[][] = []
   const all: number[][] = []
-  const dependsOn: (readonly number[])[] = []
+  const cycleEdges: (readonly number[])[] = []
   for (const [at, node] of nodes.entries()) {
-    const through: number[] = []
+    const kept: number[] = []
     const every: number[] = []
-    const slots = node ? richSBOMInputSlots(node) : []
-    for (const [slot, { name }] of slots.entries()) {
-      // W6: the edges a cycle may pass through.
-      const cyclic = name === 'dependsOn' || name === 'member'
+    for (const slot of (node?.form.slots ?? []).keys()) {
+      const cyclic = node !== undefined && through(node, slot)
       for (const to of access.targetsOf(at, slot)) {
         every.push(to)
         if (!cyclic) {
-          through.push(to)
+          kept.push(to)
         }
       }
     }
-    acyclic.push(through)
+    acyclic.push(kept)
     all.push(every)
-    dependsOn.push(
-      node?.kind === 'dependency' ? (lists[at]?.[DEPENDS_ON] ?? []) : [],
+    cycleEdges.push(
+      node && inCycle && node.kind.index === inCycle.kind
+        ? (node.lists[inCycle.slot] ?? [])
+        : [],
     )
   }
   await forEachStronglyConnected(acyclic, members => {
@@ -226,16 +245,16 @@ export async function validateRichSBOM<Values>(
       (members.length > 1 || acyclic[first]?.includes(first))
     ) {
       problems.push({
-        rule: 'W6',
+        rule: rule(SPEC.cycles.rule),
         at: first,
-        detail: `a cycle of ${members.length} records passes through neither dependsOn nor a member edge`,
+        detail: `a cycle of ${members.length} records passes through none of the edges a cycle may pass through`,
       })
     }
   })
 
   const component = new Int32Array(nodes.length).fill(-1)
   let components = 0
-  await forEachStronglyConnected(dependsOn, members => {
+  await forEachStronglyConnected(cycleEdges, members => {
     for (const member of members) {
       component[member] = components
     }
@@ -254,7 +273,7 @@ export async function validateRichSBOM<Values>(
 
   const reached = new Uint8Array(nodes.length)
   const pending = present.flatMap(({ node, at }) =>
-    node.kind === 'producer' ? [at] : [],
+    node.kind.index === SPEC.roots ? [at] : [],
   )
   for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
     if (shouldYieldEventLoop()) {
@@ -270,7 +289,11 @@ export async function validateRichSBOM<Values>(
   }
   for (const { at } of present) {
     if (!reached[at]) {
-      problems.push({ rule: 'W7', at, detail: 'not reachable from a producer' })
+      problems.push({
+        rule: rule(SPEC.rules.reachable),
+        at,
+        detail: 'not reachable from a producer',
+      })
     }
   }
 
@@ -280,7 +303,7 @@ export async function validateRichSBOM<Values>(
   }
   const edges = new RankableEdges()
   for (const { node, at } of present) {
-    for (const [slot, { arity }] of richSBOMInputSlots(node).entries()) {
+    for (const [slot, { arity }] of node.form.slots.entries()) {
       for (const to of access.targetsOf(at, slot)) {
         edges.target(indexOf[to] ?? -1)
       }
@@ -302,7 +325,11 @@ export async function validateRichSBOM<Values>(
       firstOfClass.set(id, at)
       continue
     }
-    problems.push({ rule: 'W8', at, detail: `equal to record ${first}` })
+    problems.push({
+      rule: rule(SPEC.rules.shared),
+      at,
+      detail: `equal to record ${first}`,
+    })
   }
   if (problems.length) {
     return problems
@@ -397,11 +424,16 @@ export async function validateRichSBOM<Values>(
   if (!lockfileForm) {
     return problems
   }
-  const declarations = known.findIndex(({ name }) => name === 'declarations')
-  const declared = scopedRecords.has('declarations') ? walked[declarations] : []
+  const builtin = lockfileFormBuiltin()
+  const declarations = known.findIndex(
+    ({ name }) => name === builtin.declarations,
+  )
+  const declared = scopedRecords.has(builtin.declarations)
+    ? walked[declarations]
+    : []
   let declaredBy: Map<string, number[]> | undefined
   if (
-    isRichSBOMOverlayName(registry, 'declarations') &&
+    isRichSBOMOverlayName(registry, builtin.declarations) &&
     Array.isArray(declared)
   ) {
     declaredBy = new Map()
@@ -415,19 +447,17 @@ export async function validateRichSBOM<Values>(
   }
   const subjectOf = (dependency: number): RichSBOMLockfileSubject => {
     const node = nodes[dependency]
-    const target =
-      node?.kind !== 'dependency'
-        ? undefined
-        : 'member' in node
-          ? nodes[node.member]
-          : nodes[node.package]
-    if (target?.kind === 'member') {
-      return { member: target.key }
+    const via = node?.kind.index === builtin.dependency ? builtin.via : -1
+    const target = nodes[node?.lists[via]?.[0] ?? -1]
+    const [string] = target?.strings ?? []
+    if (target?.kind.index === builtin.member && string !== undefined) {
+      return { member: string }
     }
-    if (target?.kind === 'package') {
-      return node?.kind === 'dependency' && node.unresolved
-        ? { package: target.id, unresolved: true }
-        : { package: target.id }
+    if (target?.kind.index === builtin.package && string !== undefined) {
+      const flag = node?.kind.flagNames.indexOf(builtin.flag) ?? -1
+      return node?.form.flags[flag]
+        ? { package: string, unresolved: true }
+        : { package: string }
     }
     throw new Error(`Record ${dependency} is no dependency`)
   }
@@ -440,12 +470,50 @@ export async function validateRichSBOM<Values>(
         ((workspace, member) =>
           declaredBy?.get(`${workspace} ${member}`) ?? []),
     },
-    ofKind('dependency'),
-    ofKind('workspace'),
+    ofKind(builtin.dependency),
+    ofKind(builtin.scope),
   )) {
-    problems.push({ rule: 'W13', at: workspace, detail })
+    problems.push({ rule: rule(builtin.rule), at: workspace, detail })
   }
   return problems
+}
+
+function lockfileFormBuiltin() {
+  const params = SPEC.builtins.get('lockfileForm')
+  const text = (name: string) => {
+    const value = params?.[name]
+    if (typeof value !== 'string') {
+      throw new Error(`The lockfileForm builtin has no ${name}`)
+    }
+    return value
+  }
+  const kind = (name: string) => {
+    const index = SPEC.kindIndex.get(text(name))
+    if (index === undefined) {
+      throw new Error(`The lockfileForm builtin names no kind ${name}`)
+    }
+    return index
+  }
+  const dependency = kind('dependency')
+  const via = SPEC.kinds[dependency]?.roles.indexOf(text('via')) ?? -1
+  return {
+    rule: text('rule'),
+    declarations: text('declarations'),
+    scope: kind('scope'),
+    dependency,
+    via,
+    flag: text('flag'),
+    package: kind('package'),
+    member: kind('member'),
+  }
+}
+
+function rule(name: string): RichSBOMRule {
+  const known = RICH_SBOM_RULES.find(rule => rule === name)
+  if (known === undefined) {
+    throw new Error(`The spec names a rule ${name} the types do not`)
+  }
+  return known
 }
 
 function jsonText(value: unknown): string | undefined {

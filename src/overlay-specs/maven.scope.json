@@ -1,0 +1,17 @@
+{
+  "name": "maven.scope",
+  "subject": "use",
+  "repeatable": false,
+  "value": {
+    "type": "enum",
+    "values": [
+      "compile",
+      "provided",
+      "runtime",
+      "test",
+      "system"
+    ]
+  },
+  "merge": "agree",
+  "written": true
+}

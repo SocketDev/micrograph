@@ -1,0 +1,21 @@
+{
+  "name": "producer",
+  "subject": "producer",
+  "repeatable": false,
+  "value": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "version": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "name"
+    ]
+  },
+  "merge": "agree",
+  "written": true
+}
