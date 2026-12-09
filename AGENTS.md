@@ -9,7 +9,9 @@
     or credentials.
   - Never add host-specific product logic or descriptions of how a host
     stores or serves data. The format, its algorithms and generic overlays
-    belong here; anything only one host needs stays in that host.
+    belong here. Overlays several hosts exchange may live in a module of
+    their own, apart from the format's own overlays; anything only one
+    host needs stays in that host.
   - Test data is synthetic.
   - Fix a slip by rewriting the commit that introduced it before it is
     pushed. Once pushed, tell the maintainers instead of committing a
@@ -43,4 +45,12 @@
     effect, not jargon.
   - Agent commits: `Assisted-by: AGENT_NAME:MODEL_VERSION` per model,
     never `Co-Authored-By`.
+  - Non-draft agent PR bodies begin with
+    `LLM Description written by HARNESS:MODEL`, then `-----`.
+  - On edits, keep human text above the marker verbatim; rewrite only the
+    marker and below.
+  - Agent GitHub comments and review replies begin with `[agent]`, unless
+    the message was pre-reviewed in-thread or the user requested no
+    prefix.
+  - Pure automation triggers are attribution-exempt.
   - Changes reach `main` through pull requests.
