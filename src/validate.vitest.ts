@@ -320,7 +320,7 @@ describe('validateRichSBOM on overlays', () => {
       record => record.type === 'overlay' && record.name === 'flag',
     )
     const record = doc[at]
-    if (record?.type !== 'overlay') {
+    if (record?.type !== 'overlay' || !('scope' in record)) {
       throw new Error('A flag overlay')
     }
     const strayed: unknown[] = withRecord(doc, at, { ...record, scope: [0] })
@@ -337,7 +337,7 @@ describe('validateRichSBOM on overlays', () => {
     const doc = await withOverlays()
     const at = doc.findIndex(record => record.type === 'overlay')
     const record = doc[at]
-    if (record?.type !== 'overlay') {
+    if (record?.type !== 'overlay' || !('scope' in record)) {
       throw new Error('An overlay')
     }
     const miscounted: unknown[] = withRecord(doc, at, {
@@ -355,7 +355,7 @@ describe('validateRichSBOM on overlays', () => {
       record => record.type === 'overlay' && record.name === 'flag',
     )
     const record = doc[at]
-    if (record?.type !== 'overlay') {
+    if (record?.type !== 'overlay' || !('scope' in record)) {
       throw new Error('A flag overlay')
     }
     const { scope, subjects } = record
@@ -370,5 +370,118 @@ describe('validateRichSBOM on overlays', () => {
     expect(
       (await validateRichSBOM(refused, FLAGGED)).map(({ rule }) => rule),
     ).toEqual(['O3'])
+  })
+})
+
+type Advisory = { id: string }
+
+const SHARED: RichSBOMRegistry<{
+  'example.advisory': Advisory
+  'example.note': Advisory
+  'example.affects': Advisory
+}> = {
+  'example.advisory': {
+    body: true,
+    isValue: (value: unknown): value is Advisory =>
+      typeof value === 'object' && value !== null && 'id' in value,
+  },
+  'example.note': {
+    body: true,
+    isValue: (value: unknown): value is Advisory =>
+      typeof value === 'object' && value !== null && 'id' in value,
+  },
+  'example.affects': {
+    subject: 'package',
+    repeatable: true,
+    isValue: (value: unknown): value is Advisory =>
+      typeof value === 'object' && value !== null && 'id' in value,
+    references: 'example.advisory',
+  },
+}
+
+async function withBodies(): Promise<RichSBOM> {
+  const { store } = reactor(newStore())
+  const overlays = new RichSBOMOverlays(store, SHARED)
+  const numbering = await store.numbering()
+  for (const pkg of numbering.table('package')) {
+    overlays.set('example.affects', [pkg], { id: 'EX-1' })
+  }
+  const [first = -1] = numbering.table('package')
+  overlays.set('example.affects', [first], { id: 'EX-2' })
+  return overlays.document()
+}
+
+async function sharedRules(doc: readonly unknown[]): Promise<RichSBOMRule[]> {
+  return (await validateRichSBOM(doc, SHARED)).map(({ rule }) => rule)
+}
+
+describe('validateRichSBOM on shared bodies', () => {
+  it('accepts the bodies and references a store writes', async () => {
+    expect(await sharedRules(await withBodies())).toEqual([])
+  })
+
+  it('reports a reference to a record that is no body of its name as O4', async () => {
+    const doc = await withBodies()
+    const at = doc.findIndex(
+      record => record.type === 'overlay' && 'scope' in record,
+    )
+    const record = doc[at]
+    if (record?.type !== 'overlay' || !('entries' in record)) {
+      throw new Error('A scoped overlay with entries')
+    }
+    const toPackages = withRecord(doc, at, {
+      ...record,
+      entries: record.entries.map(() => [1]),
+    })
+    expect(await sharedRules(toPackages)).toEqual(record.entries.map(() => 'O4'))
+    const body = doc.findIndex(
+      record => record.type === 'overlay' && 'value' in record,
+    )
+    const renamed = withRecord(doc, body, { ...doc[body], name: 'example.note' })
+    expect(await sharedRules(renamed)).toContain('O4')
+  })
+
+  it('reports two equal bodies as W8, and a body after a scoped overlay as W11', async () => {
+    const doc = await withBodies()
+    const scoped = doc.findIndex(
+      record => record.type === 'overlay' && 'scope' in record,
+    )
+    const body = doc[scoped - 1]
+    expect(
+      await sharedRules([...doc.slice(0, scoped), body, ...doc.slice(scoped)]),
+    ).toEqual(['W8'])
+    const late = { type: 'overlay', name: 'example.note', value: { id: 'EX-3' } }
+    expect(await sharedRules([...doc, late])).toEqual(['W11'])
+  })
+
+  it('reports a body of an overlay with subjects as O1, and a body its spec refuses as O3', async () => {
+    const doc = await withBodies()
+    const scoped = doc.findIndex(
+      record => record.type === 'overlay' && 'scope' in record,
+    )
+    const insert = (name: string, value: unknown) => [
+      ...doc.slice(0, scoped),
+      { type: 'overlay', name, value },
+      ...doc.slice(scoped),
+    ]
+    expect(
+      await sharedRules(insert('example.affects', { id: 'EX-3' })),
+    ).toEqual(['O1'])
+    expect(await sharedRules(insert('example.note', 'EX-3'))).toEqual(['O3'])
+  })
+
+  it('reports a body with no value, or one JSON cannot hold, as O3', async () => {
+    const doc = await withBodies()
+    const scoped = doc.findIndex(
+      record => record.type === 'overlay' && 'scope' in record,
+    )
+    for (const body of [
+      { type: 'overlay', name: 'example.note' },
+      { type: 'overlay', name: 'example.note', value: Number.NaN },
+      { type: 'overlay', name: 'example.unknown', value: [undefined] },
+    ]) {
+      const changed = [...doc.slice(0, scoped), body, ...doc.slice(scoped)]
+      expect(await sharedRules(changed)).toEqual(['O3'])
+    }
   })
 })

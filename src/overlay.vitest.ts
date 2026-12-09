@@ -45,6 +45,19 @@ type HostValues = RichSBOMOverlayValues & {
   'test.labels': { type: number; key: string }
   'test.paths': { path: string }
   'test.choices': Choice
+  'example.advisory': Advisory
+  'example.affects': Advisory
+  'example.fixedBy': Advisory
+}
+
+type Advisory = { id: string; summary: string }
+
+function isAdvisory(value: unknown): value is Advisory {
+  return (
+    isObject(value) &&
+    typeof value['id'] === 'string' &&
+    typeof value['summary'] === 'string'
+  )
 }
 
 function isChoice(value: unknown): value is Choice {
@@ -56,6 +69,19 @@ function isChoice(value: unknown): value is Choice {
 
 const HOST: RichSBOMRegistry<HostValues> = {
   ...RICH_SBOM_OVERLAYS,
+  'example.advisory': { body: true, isValue: isAdvisory },
+  'example.affects': {
+    subject: 'package',
+    repeatable: true,
+    isValue: isAdvisory,
+    references: 'example.advisory',
+  },
+  'example.fixedBy': {
+    subject: 'use',
+    repeatable: false,
+    isValue: isAdvisory,
+    references: 'example.advisory',
+  },
   'test.dev': {
     subject: 'group',
     repeatable: false,
@@ -466,7 +492,9 @@ describe('RichSBOMOverlays', () => {
     overlays.set('test.notes', [producer, a], 'files of a')
     overlays.set('test.labels', [a], { type: 1, key: 'k' })
     const doc = await overlays.document()
-    const encoded = await overlays.encode()
+    const encoded = (await overlays.encode()).flatMap(record =>
+      'scope' in record ? [record] : [],
+    )
     const at = (nodes: number[]) => nodes.map(n => numbering.position(n))
     expect(
       encoded.map(({ name, scope, subjects }) => [name, scope, subjects]),
@@ -965,5 +993,170 @@ describe('composeRichSBOMOverlays', () => {
         .map(producer => composed.get('producer', [producer])?.name)
         .sort(),
     ).toEqual(['part 0', 'part 1'])
+  })
+})
+
+function advisory(id: string): Advisory {
+  return { id, summary: `About ${id}` }
+}
+
+function bodiesOf(doc: RichSBOM): unknown[] {
+  return doc.flatMap(record =>
+    record.type === 'overlay' && 'value' in record ? [record.value] : [],
+  )
+}
+
+describe('Shared bodies', () => {
+  it('writes each body once, before the overlays whose values are its position', async () => {
+    const { store, a, b, c1 } = replaced(newStore())
+    const numbering = await store.numbering()
+    const overlays = overlaysOf(store)
+    for (const subject of [a, b, c1]) {
+      overlays.set('example.affects', [subject], advisory('EX-1'))
+    }
+    overlays.set('example.affects', [b], advisory('EX-2'))
+    const first = numbering.end
+    expect(await overlays.encode()).toEqual([
+      { type: 'overlay', name: 'example.advisory', value: advisory('EX-1') },
+      { type: 'overlay', name: 'example.advisory', value: advisory('EX-2') },
+      {
+        type: 'overlay',
+        name: 'example.affects',
+        scope: [],
+        subjects: 4,
+        at: [0, 1, 1],
+        entries: [[first], [first, first + 1], [first]],
+      },
+    ])
+    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    expect(await validateRichSBOM(doc, HOST)).toEqual([])
+    const read = await RichSBOMOverlays.load(doc, identity, HOST)
+    const loaded = await read.store.numbering()
+    expect(
+      [0, 1, 2, 3].map(index =>
+        read.all('example.affects', [loaded.table('package')[index] ?? -1]),
+      ),
+    ).toEqual([
+      [advisory('EX-1')],
+      [advisory('EX-1'), advisory('EX-2')],
+      [advisory('EX-1')],
+      [],
+    ])
+  })
+
+  it("orders a subject's positions by their canonical JSON", async () => {
+    const { store, a } = replaced(newStore())
+    const numbering = await store.numbering()
+    const overlays = overlaysOf(store)
+    const ids = Array.from(
+      { length: 120 },
+      (_, at) => `EX-${String(at).padStart(3, '0')}`,
+    )
+    for (const id of ids) {
+      overlays.set('example.affects', [a], advisory(id))
+    }
+    const encoded = await overlays.encode()
+    const record = encoded.at(-1)
+    const positions = ids.map((_, at) => numbering.end + at)
+    expect(record && 'entries' in record ? record.entries : []).toEqual([
+      positions.toSorted((x, y) => (String(x) < String(y) ? -1 : 1)),
+    ])
+  })
+
+  it('composes documents that carry one body into a document with it once', async () => {
+    const parts = await Promise.all(
+      [reactor(newStore()), guavaUser(newStore(), ['main'])].map(
+        async ({ store }, at) => {
+          const overlays = overlaysOf(store)
+          const numbering = await store.numbering()
+          for (const subject of numbering.table('package')) {
+            overlays.set('example.affects', [subject], advisory('EX-5'))
+          }
+          if (at === 1) {
+            const [first = -1] = numbering.table('package')
+            overlays.set('example.affects', [first], advisory('EX-0'))
+          }
+          return overlays
+        },
+      ),
+    )
+    const composed = await composeRichSBOMOverlays(HOST, identity, ...parts)
+    const doc = await composed.document()
+    expect(bodiesOf(doc)).toEqual([advisory('EX-0'), advisory('EX-5')])
+    expect(await validateRichSBOM(doc, HOST)).toEqual([])
+    const read = await RichSBOMOverlays.load(doc, identity, HOST)
+    expect(
+      read.all('example.affects', [await packageIn(read.store, GUAVA)]),
+    ).toEqual([advisory('EX-0'), advisory('EX-5')])
+  })
+
+  it('keeps only the bodies of subjects a cut leaves', async () => {
+    const before = await storeOf(sharedGroup)
+    const values = overlaysOf(before)
+    for (const path of await storeSubjects(before, 'use')) {
+      const label = labelOfUse(before, path)
+      values.set('example.fixedBy', path, advisory(label))
+    }
+    const target = overlaysOf(await storeOf(sharedGroupCut))
+    await rebindRichSBOMOverlays(values, target)
+    const doc = await target.document()
+    expect(bodiesOf(doc)).toEqual([
+      advisory('member x main b -> a'),
+      advisory('member y main b -> a'),
+    ])
+    expect(await validateRichSBOM(doc, HOST)).toEqual([])
+  })
+
+  it("refuses a merged value its body's spec refuses", async () => {
+    const { store } = reactor(newStore())
+    const isNumber = (value: unknown): value is number =>
+      typeof value === 'number'
+    const levels: RichSBOMRegistry<{
+      'example.level': number
+      'example.levelOf': number
+    }> = {
+      'example.level': {
+        body: true,
+        isValue: (value: unknown): value is number =>
+          isNumber(value) && value < 10,
+      },
+      'example.levelOf': {
+        subject: 'use',
+        repeatable: false,
+        isValue: isNumber,
+        references: 'example.level',
+        merge: values =>
+          values.reduce<number>(
+            (sum, value) => sum + (isNumber(value) ? value : 0),
+            0,
+          ),
+      },
+    }
+    const overlays = new RichSBOMOverlays(store, levels)
+    const [use] = await storeSubjects(store, 'use')
+    if (!use) {
+      throw new Error('The reactor has uses')
+    }
+    overlays.set('example.levelOf', use, 4)
+    expect(() => overlays.set('example.levelOf', use, 6)).toThrow(
+      /merges to 10, which its spec refuses/,
+    )
+  })
+
+  it('refuses a value for a body name, and a reference to no body of its name', async () => {
+    const { store, a } = replaced(newStore())
+    const overlays = overlaysOf(store)
+    expect(() =>
+      overlays.set('example.advisory', [a], advisory('EX-1')),
+    ).toThrow(/holds bodies/)
+    overlays.set('example.affects', [a], advisory('EX-1'))
+    const doc: unknown[] = JSON.parse(JSON.stringify(await overlays.document()))
+    const record = doc.at(-1)
+    doc[doc.length - 1] = isObject(record)
+      ? { ...record, entries: [[1]] }
+      : record
+    await expect(RichSBOMOverlays.load(doc, identity, HOST)).rejects.toThrow(
+      /O4: overlay example.affects names 1, no body of example.advisory/,
+    )
   })
 })

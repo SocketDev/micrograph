@@ -16,9 +16,14 @@ import {
   RichSBOMOverlayError,
   documentSubjectGraph,
   forEachRichSBOMOverlayValue,
+  resolveRichSBOMReferences,
   richSBOMOverlayRecords,
 } from './overlay.js'
-import { isRichSBOMOverlayName } from './overlay-registry.js'
+import {
+  isRichSBOMBodySpec,
+  isRichSBOMOverlayName,
+  richSBOMReferencedSpec,
+} from './overlay-registry.js'
 import { RankableEdges, rankInOrder } from './refine-in-order.js'
 import { forEachStronglyConnected } from './sharing.js'
 import { RichSBOMRecordError, richSBOMNodeOf } from './store.js'
@@ -51,6 +56,7 @@ export type RichSBOMRule =
   | 'O1'
   | 'O2'
   | 'O3'
+  | 'O4'
 
 export type RichSBOMProblem = {
   rule: RichSBOMRule
@@ -305,12 +311,72 @@ export async function validateRichSBOM<Values>(
     return problems
   }
 
-  const graph = documentSubjectGraph(doc, nodes)
-  for (const [name, records] of richSBOMOverlayRecords(doc)) {
+  let overlays: ReturnType<typeof richSBOMOverlayRecords>
+  try {
+    overlays = richSBOMOverlayRecords(doc)
+  } catch (error) {
+    if (!(error instanceof RichSBOMOverlayError)) {
+      throw error
+    }
+    return [{ rule: error.rule, detail: error.message }]
+  }
+  const { scoped: scopedRecords, bodies } = overlays
+  const bodyAt = new Map<string, number>()
+  for (const [at, { name, value }] of bodies) {
+    const text = jsonText(value)
+    if (text === undefined) {
+      problems.push({
+        rule: 'O3',
+        at,
+        detail: `overlay ${name} has a body with no JSON value`,
+      })
+      continue
+    }
+    const key = `${name}|${text}`
+    const first = bodyAt.get(key)
+    if (first !== undefined) {
+      problems.push({
+        rule: 'W8',
+        at,
+        detail: `a body equal to record ${first}`,
+      })
+    }
+    bodyAt.set(key, at)
     if (!isRichSBOMOverlayName(registry, name)) {
       continue
     }
     const spec = registry[name]
+    if (!isRichSBOMBodySpec(spec)) {
+      problems.push({
+        rule: 'O1',
+        at,
+        detail: `overlay ${name} has a body, not a scope`,
+      })
+    } else if (!spec.isValue(value)) {
+      problems.push({
+        rule: 'O3',
+        at,
+        detail: `overlay ${name} holds a body its spec refuses`,
+      })
+    }
+  }
+
+  const graph = documentSubjectGraph(doc, nodes)
+  for (const [name, records] of scopedRecords) {
+    if (!isRichSBOMOverlayName(registry, name)) {
+      continue
+    }
+    const spec = registry[name]
+    if (isRichSBOMBodySpec(spec)) {
+      problems.push({
+        rule: 'O1',
+        detail: `overlay ${name} holds bodies, but has a scope`,
+      })
+      continue
+    }
+    if (spec.references !== undefined) {
+      richSBOMReferencedSpec(registry, name, spec.references)
+    }
     try {
       await forEachRichSBOMOverlayValue(
         graph,
@@ -318,11 +384,40 @@ export async function validateRichSBOM<Values>(
         spec.subject,
         records,
         (path, value) => {
-          const detail = refusal(spec.repeatable, spec.isValue, value)
+          const where = `overlay ${name} at [${path.join(',')}]`
+          const detail =
+            spec.references === undefined
+              ? refusal(spec.repeatable, spec.isValue, value)
+              : refusal(spec.repeatable, isPosition, value)
           if (detail) {
+            problems.push({ rule: 'O3', detail: `${where} ${detail}` })
+            return
+          }
+          if (spec.references === undefined) {
+            return
+          }
+          try {
+            const resolved = resolveRichSBOMReferences(
+              name,
+              spec,
+              bodies,
+              value,
+            )
+            const values: unknown[] =
+              spec.repeatable && Array.isArray(resolved) ? resolved : [resolved]
+            if (!values.every(spec.isValue)) {
+              problems.push({
+                rule: 'O3',
+                detail: `${where} references a body its spec refuses`,
+              })
+            }
+          } catch (error) {
+            if (!(error instanceof RichSBOMOverlayError)) {
+              throw error
+            }
             problems.push({
-              rule: 'O3',
-              detail: `overlay ${name} at [${path.join(',')}] ${detail}`,
+              rule: error.rule,
+              detail: `${where}: ${error.message}`,
             })
           }
         },
@@ -335,6 +430,21 @@ export async function validateRichSBOM<Values>(
     }
   }
   return problems
+}
+
+function jsonText(value: unknown): string | undefined {
+  if (value === undefined) {
+    return undefined
+  }
+  try {
+    return canonicalJson(value)
+  } catch {
+    return undefined
+  }
+}
+
+function isPosition(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
 }
 
 function refusal(

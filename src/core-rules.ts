@@ -3,6 +3,7 @@ import {
   RICH_SBOM_FORMAT,
   isObject,
   isRichSBOMKind,
+  isRichSBOMOverlayBody,
 } from './document.js'
 
 import type { RichSBOMKind, RichSBOMSlot } from './document.js'
@@ -156,7 +157,7 @@ export function richSBOMHeaderBreak(
     : { rule: 'E5', detail: `no reader for ${String(header['format'])}` }
 }
 
-export type RichSBOMRecordClass = RichSBOMKind | 'overlay' | undefined
+export type RichSBOMRecordClass = RichSBOMKind | 'body' | 'scoped' | undefined
 
 export function classifyRichSBOMRecords(doc: readonly unknown[]): {
   classes: RichSBOMRecordClass[]
@@ -165,11 +166,20 @@ export function classifyRichSBOMRecords(doc: readonly unknown[]): {
   const classes: RichSBOMRecordClass[] = []
   const outOfBlock: { at: number; detail: string }[] = []
   let block = 0
+  let scoped = false
   for (const [at, record] of doc.entries()) {
     const type = isObject(record) ? record['type'] : undefined
-    if (type === 'overlay') {
+    if (type === 'overlay' && isObject(record)) {
       block = RICH_SBOM_BLOCKS.length
-      classes.push('overlay')
+      if (!isRichSBOMOverlayBody(record)) {
+        scoped = true
+        classes.push('scoped')
+        continue
+      }
+      if (scoped) {
+        outOfBlock.push({ at, detail: 'a body after a scoped overlay' })
+      }
+      classes.push('body')
     } else if (isRichSBOMKind(type)) {
       const order = RICH_SBOM_BLOCKS.indexOf(type)
       if (order < block) {
