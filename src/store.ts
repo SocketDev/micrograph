@@ -299,7 +299,7 @@ function canonicalTargets(
 
 export class RichSBOMRecordError extends Error {
   constructor(
-    readonly rule: RichSBOMBreak['rule'] | 'W1' | 'W2' | 'W8',
+    readonly rule: RichSBOMBreak['rule'] | 'E3' | 'W1' | 'W2' | 'W8',
     message: string,
   ) {
     super(message)
@@ -311,7 +311,10 @@ export function richSBOMNodeOf(
   record: unknown,
   at: number,
 ): StoredInput | undefined {
-  if (!isObject(record) || !isRichSBOMKind(record['type'])) {
+  if (!isObject(record)) {
+    throw new RichSBOMRecordError('E3', `E3: record ${at} is no JSON object`)
+  }
+  if (!isRichSBOMKind(record['type'])) {
     return undefined
   }
   const fail = (member: string): never => {

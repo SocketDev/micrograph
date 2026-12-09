@@ -53,6 +53,7 @@ export type RichSBOMRule =
   | 'W11'
   | 'W12'
   | 'W14'
+  | 'E3'
   | 'E5'
   | 'O1'
   | 'O2'

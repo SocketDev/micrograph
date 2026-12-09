@@ -356,7 +356,7 @@ The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, 
 
 - **E1. New overlays.** A new kind of statement is a new overlay in a registry (§8). No new version.
 - **E2. A later grammar is a superset.** It may add members to any record (an edge, an optional field) and add record types, with no new version. Writers include new edges in a node's identity (§5).
-- **E3. Readers parse leniently.** A reader ignores any object member, record type and overlay name it doesn't know.
+- **E3. Readers parse leniently.** A reader ignores any object member, record type and overlay name it doesn't know. Every record is a JSON object; one that is not breaks E3.
 - **E4. Closed core.** A change to an existing kind's identity fields or required edges, to §5, or to the block order is a new `format`, e.g. `rich-sbom-v2`. A change to an overlay's subject kind or the meaning of its values is a new overlay name; a change to §8's orders or forms is a new `format`.
 - **E5. Converting older versions.** One reader takes the current version as is, converts older versions to it, and refuses an unknown one. So assemblers see only the current version. A conversion is never edited after it is written.
 - **E6. Rolling out a new version.** A reader of version n+1 is deployed before any writer of n+1.

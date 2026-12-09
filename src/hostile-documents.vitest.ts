@@ -353,6 +353,19 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
       returned({ rules: [], text: canonicalJson(written) }),
     )
   })
+
+  it.for([null, 7, 'package', [], true])(
+    'refuses a record that is %j, not an object',
+    async (record, { expect }) => {
+      const doc = [...base(), record]
+      expect(await run('validate', doc)).toMatchObject(rules('E3'))
+      for (const scenario of ['load', 'loadOverlays'] as const) {
+        expect(await run(scenario, doc)).toMatchObject(
+          threw('RichSBOMRecordError', 'E3'),
+        )
+      }
+    },
+  )
 })
 
 describe.concurrent('claimed sizes', { timeout: 60_000 }, () => {
