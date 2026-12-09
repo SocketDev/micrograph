@@ -1025,6 +1025,17 @@ export class RichSBOMStore<P> {
     }
   }
 
+  identity(node: number, name: string): string | undefined {
+    const column = RICH_SBOM_IDENTITY_FIELDS[this.kindOf(node)].indexOf(name)
+    const id =
+      column === 0
+        ? this.rows.a.at(node)
+        : column === 1
+          ? this.rows.b.at(node)
+          : ABSENT
+    return id === ABSENT ? undefined : this.text(id)
+  }
+
   readStored(node: number): StoredInput {
     return this.read(node, id => id)
   }

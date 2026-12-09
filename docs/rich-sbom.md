@@ -243,7 +243,7 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
 
 - **Scope.** A record covers the subjects of its overlay's kind whose paths start with `scope`, in walk order; its positions count from the first of them. The scope `[]` covers every subject; a full path covers one subject.
 - **One record per subject.** An overlay's records have distinct scopes, and no scope is a prefix of another, so no subject is covered twice. A subject no record covers has no value.
-- **Shared bodies.** A value many subjects share in full, such as an advisory that applies to many packages, can be written once, as a body: an overlay record with `name` and `value` and no scope. An overlay whose spec references that body name holds, for each subject, the position of a body record of that name instead of the value; a repeatable one holds a list of positions. Identity is the name and the value's canonical JSON (§6), so equal bodies are one record (W8).
+- **Shared bodies.** A value many subjects share in full, such as an advisory that applies to many packages, can be written once, as a body: an overlay record with `name` and `value` and no scope. An overlay whose spec references that body name holds, for each subject, the position of a body record of that name instead of the value; a repeatable one holds a list of positions. Identity is the name and the value's canonical JSON (§6), so equal bodies are one record (W8). A body has no `subjects` (O2). Writers never write a body no value references; a validator does not flag one, as the reference may be in an overlay it does not know.
 - **Example.** In §10's document, a host overlay `example.affects` on packages, referencing bodies of `example.advisory`, adds two bodies after the producer (20) and one scoped record. Both failureaccess packages (1, 2) point at the first body, guava (3) at the second:
 
   ```json
@@ -272,14 +272,15 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
 ### Checking
 
 - **O1.** A record's scope is a prefix of at least one subject path of its overlay's kind; no two records of one name have the same scope, or scopes where one is a prefix of the other. A body's name is registered for bodies, and a scoped record's name is not.
-- **O2.** A record's `subjects` is the number of subjects its scope covers, and its form fits that count: every position in range, `lengths` summing to it.
+- **O2.** A scoped record has `subjects`, the number of subjects its scope covers, and its form fits that count: every position in range, `lengths` summing to it. A body has no `subjects`.
 - **O3.** Every value is one its spec accepts; a repeatable overlay's value is a non-empty list, sorted by canonical JSON, without repeats. A body's value is one its body spec accepts.
 - **O4.** Every position an overlay that references bodies holds is the position of a body record of the name its spec references.
 - A reader skips records whose overlay name its registry does not have (E3).
+- A reader refuses a document whose scoped records of a name its registry has, or the bodies they reference, break O1 to O4.
 
 ### Registry
 
-The registry is open: a host registers each overlay it writes or reads, with its name, subject kind, whether it is repeatable, a check of its values, optionally how to merge values, and optionally the body name its values reference. A host registers a body name with a check of its values and no subject. Builders and readers take the registry as a parameter. The package registers these (`RICH_SBOM_OVERLAYS`, `src/overlay-registry.ts`):
+The registry is open: a host registers each overlay it writes or reads, with its name, subject kind, whether it is repeatable, a check of its values, optionally how to merge values, and optionally the body name its values reference. A host registers a body name with a check of its values and no subject. A registry is built with `defineRichSBOMRegistry`, which refuses one where an overlay references a body name it does not register. Builders and readers take the registry as a parameter. The package registers these (`RICH_SBOM_OVERLAYS`, `src/overlay-registry.ts`):
 
 | Overlay | Subject | Repeatable | Value |
 |---|---|---|---|
@@ -295,6 +296,19 @@ The registry is open: a host registers each overlay it writes or reads, with its
 - An absent value means the writer did not state one; it never means "anything".
 - `writtenAt` is about a member's dependency, not a use: a lockfile writes an entry once for the member, whichever groups use it.
 - Statements a producer makes of a package belong on producer-package subjects, so two producers' statements stay apart and the assembler joins them (§7).
+
+### Socket overlays
+
+The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, `src/socket-overlays.ts`). A host registers them beside the format's own. The format's core does not depend on them.
+
+| Overlay | Subject | Repeatable | Value |
+|---|---|---|---|
+| `maven.scope` | use | no | the Maven scope the use was resolved in: one of `compile`, `provided`, `runtime`, `test`, `system` |
+| `socket.dev` | use | no | `true`: the use is for development |
+| `socket.tooling` | use | no | `true`: the use is for build tooling |
+
+- `socket.dev` and `socket.tooling` are for producers with no native fact to state instead. A producer that has one, such as a Maven scope, states that.
+- Equal values of one use agree; different ones are refused.
 
 ## 9. Versions and extension
 

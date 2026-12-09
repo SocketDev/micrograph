@@ -484,4 +484,22 @@ describe('validateRichSBOM on shared bodies', () => {
       expect(await sharedRules(changed)).toEqual(['O3'])
     }
   })
+
+  it('reports a body with a subject count, or a scoped record without one, as O2', async () => {
+    const doc = await withBodies()
+    const body = doc.findIndex(
+      record => record.type === 'overlay' && 'value' in record,
+    )
+    const counted = withRecord(doc, body, { ...doc[body], subjects: 1 })
+    expect(await sharedRules(counted)).toEqual(['O2'])
+    const scoped = doc.findIndex(
+      record => record.type === 'overlay' && 'scope' in record,
+    )
+    const record = doc[scoped]
+    if (record?.type !== 'overlay' || !('scope' in record)) {
+      throw new Error('A scoped overlay')
+    }
+    const { subjects: _, ...uncounted } = record
+    expect(await sharedRules(withRecord(doc, scoped, uncounted))).toEqual(['O2'])
+  })
 })

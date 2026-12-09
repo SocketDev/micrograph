@@ -1,4 +1,4 @@
-import { isObject } from './document.js'
+import { isObject, isPosition } from './document.js'
 
 export type RichSBOMSubjectKind =
   | 'producer'
@@ -105,21 +105,30 @@ function isEnvironment(
   return isObject(value) && Object.values(value).every(isString)
 }
 
-function isOffset(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0
-}
-
 function isLocation(value: unknown): value is RichSBOMLocation {
   return (
     isObject(value) &&
     hasOnly(value, ['file', 'start', 'end']) &&
     isString(value['file']) &&
-    isOptional(value['start'], isOffset) &&
-    isOptional(value['end'], isOffset)
+    isOptional(value['start'], isPosition) &&
+    isOptional(value['end'], isPosition)
   )
 }
 
-export const RICH_SBOM_OVERLAYS: RichSBOMRegistry<RichSBOMOverlayValues> = {
+export function defineRichSBOMRegistry<Values>(
+  registry: RichSBOMRegistry<Values>,
+): RichSBOMRegistry<Values> {
+  for (const name of richSBOMOverlayNames(registry)) {
+    const spec = registry[name]
+    if (!isRichSBOMBodySpec(spec) && spec.references !== undefined) {
+      richSBOMReferencedSpec(registry, name, spec.references)
+    }
+  }
+  return registry
+}
+
+export const RICH_SBOM_OVERLAYS: RichSBOMRegistry<RichSBOMOverlayValues> =
+  defineRichSBOMRegistry({
   producer: {
     subject: 'producer',
     repeatable: false,
@@ -145,7 +154,7 @@ export const RICH_SBOM_OVERLAYS: RichSBOMRegistry<RichSBOMOverlayValues> = {
     repeatable: true,
     isValue: isLocation,
   },
-}
+})
 
 export type RichSBOMOverlayName<Values> = keyof Values & string
 

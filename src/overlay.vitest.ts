@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import { isObject } from './document.js'
-import { RICH_SBOM_OVERLAYS } from './overlay-registry.js'
+import {
+  RICH_SBOM_OVERLAYS,
+  defineRichSBOMRegistry,
+} from './overlay-registry.js'
 import {
   RICH_SBOM_SUBJECT_PATHS,
   RichSBOMOverlays,
@@ -533,6 +536,33 @@ describe('RichSBOMOverlays', () => {
         ],
       ],
     })
+  })
+
+  it('refuses to load a repeatable value out of order or repeated (O3)', async () => {
+    const { store, guava } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('test.labels', [guava], { type: 2, key: 'b' })
+    overlays.set('test.labels', [guava], { type: 1, key: 'a' })
+    const doc = await overlays.document()
+    const last = doc.length - 1
+    const listed = (entries: unknown[]): unknown[] => {
+      const copy: unknown[] = [...doc]
+      copy[last] = { ...doc[last], entries: [entries] }
+      return copy
+    }
+    const [a, b] = overlays.all('test.labels', [guava])
+    await expect(
+      RichSBOMOverlays.load(listed([b, a]), identity, HOST),
+    ).rejects.toThrow(/O3/)
+    await expect(
+      RichSBOMOverlays.load(listed([a, a]), identity, HOST),
+    ).rejects.toThrow(/O3/)
+    expect(
+      (await RichSBOMOverlays.load(listed([a, b]), identity, HOST)).all(
+        'test.labels',
+        [guava],
+      ),
+    ).toEqual([a, b])
   })
 
   it('refuses a second value of a single-valued subject, and a bad value', async () => {
@@ -1158,5 +1188,26 @@ describe('Shared bodies', () => {
     await expect(RichSBOMOverlays.load(doc, identity, HOST)).rejects.toThrow(
       /O4: overlay example.affects names 1, no body of example.advisory/,
     )
+  })
+})
+
+describe('defineRichSBOMRegistry', () => {
+  it('refuses an overlay that references no registered body name', () => {
+    const dangling: RichSBOMRegistry<{ 'example.affects': Advisory }> = {
+      'example.affects': {
+        subject: 'package',
+        repeatable: true,
+        isValue: isAdvisory,
+        references: 'example.advisory',
+      },
+    }
+    expect(() => defineRichSBOMRegistry(dangling)).toThrow(
+      /references example.advisory, which holds no bodies/,
+    )
+    const store = new RichSBOMStore(identity)
+    expect(() => new RichSBOMOverlays(store, dangling)).toThrow(
+      /holds no bodies/,
+    )
+    expect(defineRichSBOMRegistry(HOST)).toBe(HOST)
   })
 })
