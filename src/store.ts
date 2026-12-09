@@ -16,7 +16,7 @@ import {
   richSBOMSlot,
   richSBOMSlots,
 } from './document.js'
-import { IdTable } from './int-list-index.js'
+import { IdTable, finishHash, hashInt, hashSeed } from './int-list-index.js'
 import { IntColumn } from './int-column.js'
 import { RankableEdges, rankInOrder } from './refine-in-order.js'
 import { forEachStronglyConnected } from './sharing.js'
@@ -99,7 +99,7 @@ class Rows implements RichSBOMNodeAccess {
   readonly pool = new IntColumn()
   // The index only finds alike rows, so no output depends on it; a seed per
   // store keeps a document from choosing its rows' slots.
-  private readonly seed = crypto.getRandomValues(new Uint32Array(1))[0] ?? 0
+  private readonly seed = hashSeed()
 
   get size(): number {
     return this.kinds.length
@@ -190,9 +190,7 @@ class Rows implements RichSBOMNodeAccess {
     for (let at = this.edgeAt.at(row); at < end; at++) {
       hash = hashInt(hash, pool[at] ?? 0)
     }
-    hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b)
-    hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35)
-    return (hash ^ (hash >>> 16)) >>> 0
+    return finishHash(hash)
   }
 
   same(x: number, y: number): boolean {
@@ -441,10 +439,6 @@ export async function* richSBOMChunks(
   if (buffer) {
     yield buffer
   }
-}
-
-function hashInt(hash: number, value: number): number {
-  return Math.imul(hash ^ value, 0x01000193)
 }
 
 /** Only a batch adds cycles, and merges each whole. */
