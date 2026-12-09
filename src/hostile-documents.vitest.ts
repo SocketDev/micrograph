@@ -158,7 +158,6 @@ describe.concurrent('a well-formed document', { timeout: 60_000 }, () => {
     )
   })
 
-  // §6 refuses them, but names no rule.
   it('refuses two values of one single-valued subject', async ({ expect }) => {
     const generatedBy = (name: string) =>
       withRecords({
@@ -171,10 +170,7 @@ describe.concurrent('a well-formed document', { timeout: 60_000 }, () => {
       })
     expect(
       await run('compose', { docs: [generatedBy('a'), generatedBy('b')] }),
-    ).toMatchObject({
-      kind: 'threw',
-      message: expect.stringMatching(/two values/),
-    })
+    ).toMatchObject(threw('RichSBOMOverlayError', 'O3'))
   })
 })
 

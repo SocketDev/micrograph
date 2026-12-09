@@ -1238,8 +1238,10 @@ export class RichSBOMOverlays<P, Values> {
         ? undefined
         : richSBOMReferencedSpec(this.registry, name, spec.references)
     if (!checked && (!spec.isValue(value) || (body && !body.isValue(value)))) {
-      throw new Error(
-        `Overlay ${name} refuses the value ${canonicalJson(value)}`,
+      throw new RichSBOMOverlayError(
+        'O3',
+        name,
+        `refuses the value ${canonicalJson(value)}`,
       )
     }
     const written = this.heldText(spec.references, text ?? canonicalJson(value))
@@ -1282,12 +1284,17 @@ export class RichSBOMOverlays<P, Values> {
     }
     const merged = spec.merge?.([before, value])
     if (merged === undefined) {
-      throw new Error(`Overlay ${name} has two values for one ${spec.subject}`)
+      throw new RichSBOMOverlayError(
+        'O3',
+        name,
+        `has two values for one ${spec.subject}`,
+      )
     }
     if (!spec.isValue(merged) || (body && !body.isValue(merged))) {
-      throw new Error(
-        `Overlay ${name} merges to ${canonicalJson(merged)}, which its ` +
-          'spec refuses',
+      throw new RichSBOMOverlayError(
+        'O3',
+        name,
+        `merges to ${canonicalJson(merged)}, which its spec refuses`,
       )
     }
     held.texts[id] = this.heldText(spec.references, canonicalJson(merged))

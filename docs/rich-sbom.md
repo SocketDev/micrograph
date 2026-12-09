@@ -229,7 +229,7 @@ Each workspace's dependencies stay in lockfile form (§5): it depends on that wo
 - Bodies are ordered by name, then by the canonical JSON of their value, both in code-unit order. Scoped overlay records follow §8's writing order.
 - Records are written as canonical JSON, so the same graph gives the same document, byte for byte. Canonical JSON is JSON with object members sorted by name in code-unit order, members with no value left out, no whitespace, and numbers and strings each in one fixed spelling, the one `canonicalJson` writes.
 
-**Overlays.** Each input's overlays are mapped onto the composed document: a subject's path of nodes becomes the path of the nodes they merged into, and its values are laid out again in the composed document's order (§8). Two inputs that give one subject different values of a single-valued overlay are refused, unless its spec merges them. Bodies follow §5's rule: two inputs that carry an equal body give one body record.
+**Overlays.** Each input's overlays are mapped onto the composed document: a subject's path of nodes becomes the path of the nodes they merged into, and its values are laid out again in the composed document's order (§8). Two inputs that give one subject different values of a single-valued overlay are refused (O3), unless its spec merges them. Bodies follow §5's rule: two inputs that carry an equal body give one body record.
 
 **Renumbering.** Composing, or cutting dependencies out of a workspace, renumbers every record through one map from old positions to new, overlay scopes, subjects and references to bodies included. A body no remaining value references is not written.
 - Cutting rebinds each overlay value to the new document (`rebindRichSBOMOverlays`): uses and member dependencies are matched by walking each group's old and new readings side by side, and the workspace's old and new `unreached`. A new subject takes the values of the old subjects it stands for. Values of removed subjects are dropped.
@@ -314,7 +314,7 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
 
 - **O1.** A record's scope is a prefix of at least one subject path of its overlay's kind; no two records of one name have the same scope, or scopes where one is a prefix of the other. A body's name is registered for bodies, and a scoped record's name is not.
 - **O2.** A scoped record has `subjects`, the number of subjects its scope covers, and is in one of the forms above: a Column or a Sparse, with no empty `at`, `values`, `entries` or `lengths`, and every symbol an index its form allows. Its form fits that count: every position in range, `lengths` summing to it. A body has no `subjects`.
-- **O3.** Every value is one its spec accepts; a repeatable overlay's value is a non-empty list, sorted by canonical JSON, without repeats. A form's `values` are sorted by canonical JSON, without repeats. A body's value is one its body spec accepts.
+- **O3.** Every value is one its spec accepts, and a single-valued overlay gives a subject one value: values that meet on one subject are equal, unless its spec merges them. A repeatable overlay's value is a non-empty list, sorted by canonical JSON, without repeats. A form's `values` are sorted by canonical JSON, without repeats. A body's value is one its body spec accepts.
 - **O4.** Every position an overlay that references bodies holds is the position of a body record of the name its spec references.
 - A reader skips records whose overlay name its registry does not have (E3).
 - A reader refuses a document whose scoped records of a name its registry has, or the bodies they reference, break O1 to O4.
@@ -334,7 +334,7 @@ The registry is open: a host registers each overlay it writes or reads, with its
 
 - **`Location`** is `{ file: Path, start?: Nat, end?: Nat }`: the whole file, or the region from `start` to `end`, in a unit the producer states.
 - **Host overlays** take a namespaced name (`example.source`), so they cannot collide with one the package adds later.
-- **Positions that become one subject.** Several dependencies a producer records can become one node (§5), so one subject. A repeatable overlay's subject then lists every value they had. A single-valued overlay's must agree, unless its spec says how to merge them.
+- **Positions that become one subject.** Several dependencies a producer records can become one node (§5), so one subject. A repeatable overlay's subject then lists every value they had. A single-valued overlay's must agree, unless its spec says how to merge them (O3).
 - An absent value means the writer did not state one; it never means "anything".
 - `writtenAt` is about a member's dependency, not a use: a lockfile writes an entry once for the member, whichever groups use it.
 - Statements a producer makes of a package belong on producer-package subjects, so two producers' statements stay apart and the assembler joins them (§7).
