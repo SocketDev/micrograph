@@ -1,6 +1,22 @@
 import { compareCodeUnits } from './canonical-json.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
+export type RichSBOMOverlayRule = 'O1' | 'O2' | 'O3' | 'O4'
+
+export class RichSBOMOverlayError extends Error {
+  constructor(
+    readonly rule: RichSBOMOverlayRule,
+    readonly overlay: string,
+    detail: string,
+  ) {
+    super(`${rule}: overlay ${overlay} ${detail}`)
+  }
+}
+
+function unfit(name: string, detail: string): RichSBOMOverlayError {
+  return new RichSBOMOverlayError('O2', name, detail)
+}
+
 export type RichSBOMColumnForm = {
   values: unknown[]
   column: string
@@ -133,9 +149,7 @@ async function readSymbols(
 ): Promise<Int32Array> {
   const width = widthOf(symbols)
   if (typeof column !== 'string' || column.length !== count * width) {
-    throw new Error(
-      `Overlay ${name} has a column that is not ${count} symbols of ${width}`,
-    )
+    throw unfit(name, `has a column that is not ${count} symbols of ${width}`)
   }
   const read = new Int32Array(count)
   for (let at = 0, offset = 0; at < count; at++) {
@@ -146,12 +160,12 @@ async function readSymbols(
     for (let digit = 0; digit < width; digit++) {
       const value = DIGIT_OF[column.charCodeAt(offset++)] ?? -1
       if (value < 0) {
-        throw new Error(`Overlay ${name} has a column with a non-digit`)
+        throw unfit(name, 'has a column with a non-digit')
       }
       index = index * BASE + value
     }
     if (index >= symbols) {
-      throw new Error(`Overlay ${name} has no value ${index}`)
+      throw unfit(name, `has no value ${index}`)
     }
     read[at] = index
   }
@@ -162,12 +176,12 @@ async function readPositions(
   name: string,
   at: unknown,
   subjects: number,
-): Promise<Int32Array> {
+): Promise<Float64Array> {
   if (!Array.isArray(at)) {
-    throw new Error(`Overlay ${name} has no positions`)
+    throw unfit(name, 'has no positions')
   }
   const gaps: unknown[] = at
-  const positions = new Int32Array(gaps.length)
+  const positions = new Float64Array(gaps.length)
   let position = -1
   for (const [k, gap] of gaps.entries()) {
     if (shouldYieldEventLoop()) {
@@ -178,13 +192,11 @@ async function readPositions(
       !Number.isInteger(gap) ||
       gap < (k ? 1 : 0)
     ) {
-      throw new Error(`Overlay ${name} has a gap ${String(gap)}`)
+      throw unfit(name, `has a gap ${String(gap)}`)
     }
     position = k ? position + gap : gap
     if (position >= subjects) {
-      throw new Error(
-        `Overlay ${name} names subject ${position} of ${subjects}`,
-      )
+      throw unfit(name, `names subject ${position} of ${subjects}`)
     }
     positions[k] = position
   }
@@ -199,7 +211,7 @@ export async function readRichSBOMOverlayForm(
   const { values, column, lengths, at, entries } = overlay
   if (at !== undefined) {
     if (lengths !== undefined) {
-      throw new Error(`Overlay ${name} is in no form`)
+      throw unfit(name, 'is in no form')
     }
     const positions = await readPositions(name, at, subjects)
     let valueOf: (k: number) => unknown
@@ -210,13 +222,13 @@ export async function readRichSBOMOverlayForm(
         column !== undefined ||
         entries.length !== positions.length
       ) {
-        throw new Error(`Overlay ${name} is in no form`)
+        throw unfit(name, 'is in no form')
       }
       const listed: unknown[] = entries
       valueOf = k => listed[k]
     } else {
       if (!Array.isArray(values)) {
-        throw new Error(`Overlay ${name} is in no form`)
+        throw unfit(name, 'is in no form')
       }
       const listed: unknown[] = values
       const read = await readSymbols(
@@ -240,7 +252,7 @@ export async function readRichSBOMOverlayForm(
     }
   }
   if (!Array.isArray(values) || entries !== undefined) {
-    throw new Error(`Overlay ${name} is in no form`)
+    throw unfit(name, 'is in no form')
   }
   const listed: unknown[] = values
   const none = listed.length
@@ -249,7 +261,7 @@ export async function readRichSBOMOverlayForm(
     return position => listed[read[position] ?? none]
   }
   if (!Array.isArray(lengths)) {
-    throw new Error(`Overlay ${name} has no run lengths`)
+    throw unfit(name, 'has no run lengths')
   }
   const runs: unknown[] = lengths
   const read = await readSymbols(name, column, runs.length, none + 1)
@@ -266,15 +278,13 @@ export async function readRichSBOMOverlayForm(
       position + length > subjects ||
       (run > 0 && read[run - 1] === read[run])
     ) {
-      throw new Error(`Overlay ${name} has a run ${String(length)}`)
+      throw unfit(name, `has a run ${String(length)}`)
     }
     starts[run] = position
     position += length
   }
   if (position !== subjects) {
-    throw new Error(
-      `Overlay ${name} has runs over ${position} of ${subjects} subjects`,
-    )
+    throw unfit(name, `has runs over ${position} of ${subjects} subjects`)
   }
   let run = 0
   return position => {
