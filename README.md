@@ -1,6 +1,6 @@
-# Rich SBOM
+# Socket Rich SBOM
 
-The Rich SBOM format and its helpers.
+The Socket Rich SBOM format and its helpers.
 
 - Hosts check this repository out as a git submodule and use it as a pnpm workspace package, `@socketsecurity/rich-sbom`.
 - Modules import nothing from their host. A host that needs to keep its event loop turning during long walks calls `setYieldHook` once at startup.
