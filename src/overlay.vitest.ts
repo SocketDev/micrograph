@@ -474,9 +474,8 @@ describe('RichSBOMOverlays', () => {
   })
 
   it('lays out each value on what it describes', async () => {
-    const { store, producer, workspace, lib, libMain, usesC2, a } = replaced(
-      newStore(),
-    )
+    const { store, producer, workspace, lib, libMain, usesC2, a, c2 } =
+      replaced(newStore())
     const numbering = await store.numbering()
     const overlays = overlaysOf(store)
     overlays.set('producer', [producer], { name: 'example-tool' })
@@ -494,6 +493,7 @@ describe('RichSBOMOverlays', () => {
     })
     overlays.set('test.notes', [producer, a], 'files of a')
     overlays.set('test.labels', [a], { type: 1, key: 'k' })
+    overlays.set('missingMetadata', [producer, c2], true)
     const doc = await overlays.document()
     const encoded = (await overlays.encode()).flatMap(record =>
       'scope' in record ? [record] : [],
@@ -504,6 +504,7 @@ describe('RichSBOMOverlays', () => {
     ).toEqual([
       ['definedAt', at([producer, workspace]), 2],
       ['environment', at([producer]), 1],
+      ['missingMetadata', at([producer]), 4],
       ['producer', [], 1],
       ['test.dev', at([producer, workspace, lib]), 1],
       ['test.labels', [], 4],
@@ -576,6 +577,11 @@ describe('RichSBOMOverlays', () => {
     expect(() =>
       overlays.set('producer', [failureaccess], { name: 'example-tool' }),
     ).toThrow(/as a producer/)
+    for (const value of [false, 'true', 1, null]) {
+      expect(() =>
+        overlays.state('missingMetadata', [producer, failureaccess], value),
+      ).toThrow(/refuses/)
+    }
   })
 
   it('refuses records whose scope or subject count do not fit, and skips an unknown name', async () => {
