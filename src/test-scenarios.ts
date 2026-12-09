@@ -100,10 +100,10 @@ function oneMember(
   }
 }
 
-function packages(doc: unknown[], count: number): number {
+function packages(doc: unknown[], count: number, prefix = 'pkg-'): number {
   const first = doc.length
   for (let at = 0; at < count; at++) {
-    doc.push({ type: 'package', id: name('pkg-', at) })
+    doc.push({ type: 'package', id: name(prefix, at) })
   }
   return first
 }
@@ -408,7 +408,100 @@ const SHAPES = {
     })
     return doc
   },
+  // n members sharing one group of a chain of n dependencies, a note on each
+  // of their n² uses.
+  sharedGroup(n: number): unknown[] {
+    const doc: unknown[] = [HEADER]
+    const first = packages(doc, n)
+    for (let at = 0; at < n; at++) {
+      doc.push({
+        type: 'dependency',
+        package: first + at,
+        ...(at ? { dependsOn: [doc.length - 1] } : {}),
+      })
+    }
+    const group = push(doc, {
+      type: 'dependencyGroup',
+      name: 'main',
+      direct: [doc.length - 1],
+    })
+    notedMembers(doc, n, () => [group], n * n)
+    return doc
+  },
+  // n members, each with a group of its own over one chain of n dependencies,
+  // where the group replaces the chain's end with a dependency of its own: n
+  // distinct trees of n + 2 uses.
+  distinctReplacements(n: number): unknown[] {
+    const doc: unknown[] = [HEADER]
+    const end = packages(doc, 1, 'end-')
+    const ends = packages(doc, n, 'own-')
+    const chain = packages(doc, n)
+    const own = doc.length
+    for (let at = 0; at < n; at++) {
+      doc.push({ type: 'dependency', package: ends + at })
+    }
+    const usual = push(doc, { type: 'dependency', package: end })
+    const replaced = doc.length
+    for (let at = 0; at < n; at++) {
+      doc.push({ type: 'dependency', package: end, dependsOn: [own + at] })
+    }
+    for (let at = 0; at < n; at++) {
+      doc.push({
+        type: 'dependency',
+        package: chain + at,
+        dependsOn: [at ? doc.length - 1 : usual],
+      })
+    }
+    const top = doc.length - 1
+    const replacements = doc.length
+    for (let at = 0; at < n; at++) {
+      doc.push({ type: 'replacement', from: usual, to: replaced + at })
+    }
+    const groups = doc.length
+    for (let at = 0; at < n; at++) {
+      doc.push({
+        type: 'dependencyGroup',
+        name: 'main',
+        direct: [top],
+        replacements: [replacements + at],
+      })
+    }
+    notedMembers(doc, n, at => [groups + at], n * (n + 2))
+    return doc
+  },
 } as const satisfies Record<string, (n: number, chars?: number) => unknown[]>
+
+// n members of one workspace, and a note on every use, in one run.
+function notedMembers(
+  doc: unknown[],
+  n: number,
+  groupsOf: (member: number) => number[],
+  uses: number,
+): void {
+  const first = doc.length
+  for (let at = 0; at < n; at++) {
+    doc.push({
+      type: 'member',
+      key: name('member-', at),
+      dependencyGroups: groupsOf(at),
+    })
+  }
+  const workspace = push(doc, {
+    type: 'workspace',
+    root: first,
+    members: Array.from({ length: n }, (_, at) => first + at),
+  })
+  push(doc, { type: 'producer', tool: 'example', workspaces: [workspace] })
+  doc.push({
+    type: 'overlay',
+    name: 'example.note',
+    scope: [],
+    subjects: uses,
+    values: ['noted'],
+    column: '0',
+    lengths: [uses],
+  })
+}
 
 function isShape(shape: unknown): shape is keyof typeof SHAPES {
   return typeof shape === 'string' && Object.hasOwn(SHAPES, shape)
@@ -770,6 +863,7 @@ export const SCENARIOS = {
       documentOf(input),
       identity,
       HOST,
+      { treeBudget: numberAt(input, 'treeBudget') ?? Infinity },
     )
     return { size: overlays.store.size, names: overlays.names }
   },

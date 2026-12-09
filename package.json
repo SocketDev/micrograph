@@ -78,6 +78,10 @@
       "types": "./dist/store.d.ts",
       "default": "./dist/store.js"
     },
+    "./subject-index": {
+      "types": "./dist/subject-index.d.ts",
+      "default": "./dist/subject-index.js"
+    },
     "./validate": {
       "types": "./dist/validate.d.ts",
       "default": "./dist/validate.js"

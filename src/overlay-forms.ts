@@ -3,6 +3,7 @@ import {
   canonicalJsonOfTexts,
   compareCodeUnits,
 } from './canonical-json.js'
+import { lastAtMost } from './arrays.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
 export type RichSBOMOverlayRule = 'O1' | 'O2' | 'O3' | 'O4'
@@ -223,12 +224,17 @@ async function readSymbols(
   column: unknown,
   count: number,
   symbols: number,
-): Promise<Int32Array> {
+): Promise<Uint8Array | Uint16Array | Uint32Array> {
   const width = widthOf(symbols)
   if (typeof column !== 'string' || column.length !== count * width) {
     throw unfit(name, `has a column that is not ${count} symbols of ${width}`)
   }
-  const read = new Int32Array(count)
+  const read =
+    symbols <= 1 << 8
+      ? new Uint8Array(count)
+      : symbols <= 1 << 16
+        ? new Uint16Array(count)
+        : new Uint32Array(count)
   for (let at = 0, offset = 0; at < count; at++) {
     if (shouldYieldEventLoop()) {
       await yieldEventLoop()
@@ -280,18 +286,50 @@ async function readPositions(
   return positions
 }
 
-export async function readRichSBOMOverlayForm(
+/** A record's form as written, never expanded per subject. */
+export type RichSBOMOverlayReading = {
+  readonly listed: readonly unknown[]
+  readonly valued: number
+  /** Each index into `listed` some subject has, in the order subjects first have it. */
+  readonly used: readonly number[]
+  indexAt(position: number): number
+  positions(): Generator<number>
+}
+
+function firstUses(
+  symbols: ArrayLike<number>,
+  none: number,
+): { used: number[]; valued: number } {
+  const seen = new Uint8Array(none)
+  const used: number[] = []
+  let valued = 0
+  for (let at = 0; at < symbols.length; at++) {
+    const symbol = symbols[at] ?? none
+    if (symbol !== none) {
+      valued++
+      if (!seen[symbol]) {
+        seen[symbol] = 1
+        used.push(symbol)
+      }
+    }
+  }
+  return { used, valued }
+}
+
+export async function readRichSBOMOverlay(
   name: string,
   overlay: Record<string, unknown>,
   subjects: number,
-): Promise<(position: number) => unknown> {
+): Promise<RichSBOMOverlayReading> {
   const { values, column, lengths, at, entries } = overlay
   if (at !== undefined) {
     if (lengths !== undefined) {
       throw unfit(name, 'is in no form')
     }
     const positions = await readPositions(name, at, subjects)
-    let valueOf: (k: number) => unknown
+    let listed: unknown[]
+    let symbolAt: (k: number) => number
+    let used: number[]
     if (entries !== undefined) {
       if (
         !Array.isArray(entries) ||
@@ -301,28 +339,36 @@ export async function readRichSBOMOverlayForm(
       ) {
         throw unfit(name, 'is in no form')
       }
-      const listed: unknown[] = entries
-      valueOf = k => listed[k]
+      listed = entries
+      symbolAt = k => k
+      used = Array.from(listed.keys())
     } else {
-      const listed = await readValues(name, values)
+      listed = await readValues(name, values)
       const read = await readSymbols(
         name,
         column,
         positions.length,
         listed.length,
       )
-      valueOf = k => listed[read[k] ?? -1]
+      symbolAt = k => read[k] ?? -1
+      used = firstUses(read, listed.length).used
     }
-    // Readers walk subjects in order, so a cursor finds each in turn.
-    let k = 0
-    return position => {
-      if (k > 0 && (positions[k - 1] ?? 0) >= position) {
-        k = 0
-      }
-      while (k < positions.length && (positions[k] ?? 0) < position) {
-        k++
-      }
-      return positions[k] === position ? valueOf(k++) : undefined
+    let hint = -1
+    return {
+      listed,
+      valued: positions.length,
+      used,
+      indexAt: position => {
+        const k = lastAtMost(positions, position, hint)
+        if (k < 0 || positions[k] !== position) {
+          return -1
+        }
+        hint = k
+        return symbolAt(k)
+      },
+      *positions() {
+        yield* positions
+      },
     }
   }
   if (entries !== undefined) {
@@ -332,42 +378,84 @@ export async function readRichSBOMOverlayForm(
   const none = listed.length
   if (lengths === undefined) {
     const read = await readSymbols(name, column, subjects, none + 1)
-    return position => listed[read[position] ?? none]
+    return {
+      listed,
+      ...firstUses(read, none),
+      indexAt: position => {
+        const symbol = read[position] ?? none
+        return symbol === none ? -1 : symbol
+      },
+      *positions() {
+        for (let position = 0; position < read.length; position++) {
+          if (read[position] !== none) {
+            yield position
+          }
+        }
+      },
+    }
   }
   if (!Array.isArray(lengths) || lengths.length === 0) {
     throw unfit(name, 'has no run lengths')
   }
   const runs: unknown[] = lengths
   const read = await readSymbols(name, column, runs.length, none + 1)
-  const starts = new Float64Array(runs.length)
-  let position = 0
+  const starts = new Float64Array(runs.length + 1)
+  let valued = 0
   for (const [run, length] of runs.entries()) {
     if (shouldYieldEventLoop()) {
       await yieldEventLoop()
     }
+    const start = starts[run] ?? 0
     if (
       typeof length !== 'number' ||
       !Number.isInteger(length) ||
       length < 1 ||
-      position + length > subjects ||
+      start + length > subjects ||
       (run > 0 && read[run - 1] === read[run])
     ) {
       throw unfit(name, `has a run ${String(length)}`)
     }
-    starts[run] = position
-    position += length
+    starts[run + 1] = start + length
+    valued += read[run] === none ? 0 : length
   }
-  if (position !== subjects) {
-    throw unfit(name, `has runs over ${position} of ${subjects} subjects`)
+  const end = starts[runs.length] ?? 0
+  if (end !== subjects) {
+    throw unfit(name, `has runs over ${end} of ${subjects} subjects`)
   }
-  let run = 0
-  return position => {
-    if ((starts[run] ?? 0) > position) {
-      run = 0
-    }
-    while (run + 1 < starts.length && (starts[run + 1] ?? 0) <= position) {
-      run++
-    }
-    return listed[read[run] ?? none]
+  let hint = -1
+  return {
+    listed,
+    valued,
+    used: firstUses(read, none).used,
+    indexAt: position => {
+      const run = lastAtMost(starts, position, hint)
+      if (run < 0) {
+        return -1
+      }
+      hint = run
+      const symbol = read[run] ?? none
+      return symbol === none ? -1 : symbol
+    },
+    *positions() {
+      for (let run = 0; run < read.length; run++) {
+        const symbol = read[run]
+        for (
+          let position = starts[run] ?? 0;
+          symbol !== none && position < (starts[run + 1] ?? 0);
+          position++
+        ) {
+          yield position
+        }
+      }
+    },
   }
+}
+
+export async function readRichSBOMOverlayForm(
+  name: string,
+  overlay: Record<string, unknown>,
+  subjects: number,
+): Promise<(position: number) => unknown> {
+  const { listed, indexAt } = await readRichSBOMOverlay(name, overlay, subjects)
+  return position => listed[indexAt(position)]
 }

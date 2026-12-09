@@ -1567,11 +1567,35 @@ export class RichSBOMNumbering {
   private nodes: Int32Array | undefined
 
   position(node: number): number {
-    const at = this.positions[node] ?? -1
-    if (at < 0) {
+    const at = this.positionOf(node)
+    if (at === undefined) {
       throw new Error(`Node ${node} is not numbered`)
     }
     return at
+  }
+
+  node(position: number): number {
+    const node = this.nodeAt(position)
+    if (node === undefined) {
+      throw new Error(`No node at ${position}`)
+    }
+    return node
+  }
+
+  positionsOf(nodes: readonly number[], positions: number[]): boolean {
+    for (let at = 0; at < nodes.length; at++) {
+      const position = this.positionOf(nodes[at] ?? -1)
+      if (position === undefined) {
+        return false
+      }
+      positions[at] = position
+    }
+    return true
+  }
+
+  positionOf(node: number): number | undefined {
+    const at = this.positions[node] ?? -1
+    return at < 0 ? undefined : at
   }
 }
 

@@ -5,17 +5,27 @@ import { isObject } from './document.js'
 import {
   RICH_SBOM_OVERLAYS,
   defineRichSBOMRegistry,
+  isRichSBOMOverlayName,
+  richSBOMScopedSpec,
 } from './overlay-registry.js'
 import {
-  RICH_SBOM_SUBJECT_PATHS,
+  layOutRichSBOMOverlay,
+  readRichSBOMOverlayForm,
+} from './overlay-forms.js'
+import {
   RichSBOMOverlays,
   composeRichSBOMOverlays,
   documentSubjectGraph,
-  forEachRichSBOMSubject,
   rebindRichSBOMOverlays,
   storeSubjectGraph,
 } from './overlay.js'
 import { RichSBOMStore } from './store.js'
+import {
+  RICH_SBOM_SUBJECT_PATHS,
+  RichSBOMBudgetError,
+  forEachRichSBOMSubject,
+} from './subject-index.js'
+import { below, random } from './test-scenarios.js'
 import {
   GUAVA,
   app,
@@ -32,7 +42,11 @@ import {
 } from './test-utils.js'
 import { validateRichSBOM } from './validate.js'
 
-import type { RichSBOM, RichSBOMKind } from './document.js'
+import type {
+  RichSBOM,
+  RichSBOMKind,
+  RichSBOMOverlayRecord,
+} from './document.js'
 import type {
   RichSBOMOverlayValues,
   RichSBOMRegistry,
@@ -41,6 +55,7 @@ import type {
 import type { RichSBOMCut } from './overlay.js'
 import type { Adder } from './test-utils.js'
 import type { RichSBOMNodeInput } from './store.js'
+import type { Random } from './test-scenarios.js'
 
 // Overlays a host would register, for these tests only.
 type Choice = { pick: string } | { conflict: true }
@@ -1290,6 +1305,366 @@ async function packageIn(
   const at = doc.findIndex(record => record.type === 'package' && record.id === id)
   return (await store.numbering()).nodeAt(at) ?? -1
 }
+
+// Members, workspaces and producers sharing what they list, groups that
+// replace, and workspaces with unreached dependencies; each overlay of HOST
+// on some of its subjects.
+async function randomShared(next: Random): Promise<Overlays> {
+  const pick = (n: number) => below(next, n)
+  const some = <T>(items: readonly T[], least: number) => {
+    const kept = items.filter(() => next() < 0.5)
+    return kept.length < least ? items.slice(0, least) : kept
+  }
+  const store = newStore()
+  const batch = store.batch()
+  const pkgs = Array.from({ length: 1 + pick(4) }, (_, at) =>
+    batch.add({ kind: 'package', id: `p${at}` }),
+  )
+  const dependencies = Array.from({ length: 2 + pick(10) }, () =>
+    batch.reserve(),
+  )
+  const anyDependency = () => dependencies[pick(dependencies.length)] ?? 0
+  // The first dependency is the one groups replace; workspaces list it
+  // unreached, so it is numbered whatever replaces it.
+  const replaceable = batch.add({ kind: 'package', id: 'replaceable' })
+  for (const [at, dependency] of dependencies.entries()) {
+    batch.define(
+      dependency,
+      at
+        ? {
+            kind: 'dependency',
+            package: pkgs[pick(pkgs.length)] ?? 0,
+            dependsOn: Array.from({ length: pick(3) }, anyDependency),
+          }
+        : { kind: 'dependency', package: replaceable },
+    )
+  }
+  const replacement = () => [
+    batch.add({
+      kind: 'replacement',
+      from: dependencies[0] ?? 0,
+      to: batch.add({
+        kind: 'dependency',
+        package: replaceable,
+        dependsOn: [anyDependency()],
+      }),
+    }),
+  ]
+  const groups = Array.from({ length: 1 + pick(4) }, (_, at) => {
+    const replaces = next() < 0.4
+    const direct = Array.from({ length: 1 + pick(2) }, anyDependency)
+    return batch.add({
+      kind: 'dependencyGroup',
+      name: `g${at}`,
+      direct: replaces ? [dependencies[0] ?? 0, ...direct] : direct,
+      replacements: replaces ? replacement() : [],
+    })
+  })
+  const members = Array.from({ length: 1 + pick(5) }, (_, at) =>
+    batch.add({
+      kind: 'member',
+      key: `m${at}`,
+      dependencyGroups: some(groups, 0),
+    }),
+  )
+  const workspaces = Array.from({ length: 1 + pick(3) }, () => {
+    const listed = some(members, 1)
+    return batch.add({
+      kind: 'workspace',
+      root: listed[0] ?? 0,
+      members: listed,
+      unreached: [
+        dependencies[0] ?? 0,
+        ...(next() < 0.5 ? [anyDependency()] : []),
+      ],
+    })
+  })
+  Array.from({ length: 1 + pick(2) }, (_, at) =>
+    batch.add({
+      kind: 'producer',
+      tool: `t${at}`,
+      workspaces: some(workspaces, 1),
+    }),
+  )
+  await batch.commit()
+  const overlays = overlaysOf(store)
+  const numbering = await store.numbering()
+  const graph = storeSubjectGraph(store, numbering)
+  const valueOf = (name: OverlayName, at: number): unknown => {
+    switch (name) {
+      case 'producer':
+        return { name: `tool ${at}` }
+      case 'environment':
+        return { java: `${at}` }
+      case 'test.dev':
+        return true
+      case 'test.paths':
+        return { path: `${at}` }
+      case 'test.choices':
+        return { pick: `${at}` }
+      case 'test.notes':
+        return `${at}`
+      case 'test.labels':
+        return { type: at, key: 'k' }
+      case 'example.affects':
+      case 'example.fixedBy':
+        return advisory(`A${at}`)
+      default:
+        return { file: `f${at}` }
+    }
+  }
+  for (const name of OVERLAY_NAMES) {
+    const { subject, repeatable } = richSBOMScopedSpec(HOST, name)
+    const density = [0.1, 0.6, 1][pick(3)] ?? 1
+    const paths: number[][] = []
+    await forEachRichSBOMSubject(graph, subject, path => {
+      if (next() < density) {
+        paths.push(path.map(position => numbering.nodeAt(position) ?? -1))
+      }
+    })
+    for (const path of paths) {
+      const value = pick(3)
+      for (let more = repeatable ? pick(3) : 0; more >= 0; more--) {
+        overlays.state(name, path, valueOf(name, value + more))
+      }
+    }
+  }
+  return overlays
+}
+
+type OverlayName = Exclude<
+  keyof HostValues,
+  'example.advisory' | 'missingMetadata'
+>
+
+const OVERLAY_NAMES: readonly OverlayName[] = [
+  'producer',
+  'environment',
+  'definedAt',
+  'test.dev',
+  'test.paths',
+  'test.choices',
+  'example.fixedBy',
+  'declarations',
+  'writtenAt',
+  'test.notes',
+  'test.labels',
+  'example.affects',
+]
+
+// What `overlays` holds, read through every subject of its document.
+async function readings(overlays: Overlays) {
+  const numbering = await overlays.store.numbering()
+  const graph = storeSubjectGraph(overlays.store, numbering)
+  const positionsOf = (nodes: readonly number[]) =>
+    nodes.map(node => numbering.position(node)).join()
+  const read: Record<string, unknown> = {}
+  for (const name of OVERLAY_NAMES) {
+    const { subject, repeatable } = richSBOMScopedSpec(HOST, name)
+    const values: unknown[] = []
+    const parents = new Map<string, number[]>()
+    await forEachRichSBOMSubject(graph, subject, path => {
+      const nodes = path.map(position => numbering.nodeAt(position) ?? -1)
+      values.push(
+        repeatable ? overlays.all(name, nodes) : overlays.get(name, nodes),
+      )
+      parents.set(path.slice(0, -1).join(), nodes.slice(0, -1))
+    })
+    const under: unknown[] = []
+    for (const parent of parents.values()) {
+      const found = await overlays.under(name, parent)
+      under.push(
+        [...found]
+          .map(([node, listed]) => [numbering.position(node), listed] as const)
+          .sort(([x], [y]) => x - y),
+      )
+    }
+    read[name] = {
+      size: overlays.size(name),
+      values,
+      under,
+      subjects: [...overlays.subjects(name)].map(positionsOf).sort(),
+    }
+  }
+  return read
+}
+
+// The document with each overlay's records merged under scopes of one
+// random length, from the empty scope to full paths.
+async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
+  const graph = documentSubjectGraph(doc)
+  const kept: RichSBOM = []
+  const byName = new Map<string, RichSBOMOverlayRecord[]>()
+  for (const record of doc) {
+    if (record.type === 'overlay' && 'scope' in record) {
+      byName.set(record.name, [...(byName.get(record.name) ?? []), record])
+    } else {
+      kept.push(record)
+    }
+  }
+  for (const [name, records] of byName) {
+    if (!isRichSBOMOverlayName(HOST, name)) {
+      continue
+    }
+    const { subject } = richSBOMScopedSpec(HOST, name)
+    const length = below(next, RICH_SBOM_SUBJECT_PATHS[subject].length + 1)
+    const readers = new Map<
+      string,
+      { valueAt: (at: number) => unknown; at: number }
+    >()
+    for (const record of records) {
+      readers.set(record.scope.join(), {
+        valueAt: await readRichSBOMOverlayForm(
+          name,
+          { ...record },
+          record.subjects,
+        ),
+        at: 0,
+      })
+    }
+    type Laid = {
+      scope: number[]
+      texts: (string | undefined)[]
+      valueOf: Map<string, unknown>
+    }
+    const laid = new Map<string, Laid>()
+    await forEachRichSBOMSubject(graph, subject, path => {
+      const reader = readers.get(path.slice(0, -1).join())
+      const value = reader?.valueAt(reader.at++)
+      const scope = path.slice(0, length)
+      let into = laid.get(scope.join())
+      if (!into) {
+        into = { scope, texts: [], valueOf: new Map() }
+        laid.set(scope.join(), into)
+      }
+      const text = value === undefined ? undefined : canonicalJson(value)
+      into.texts.push(text)
+      if (text !== undefined) {
+        into.valueOf.set(text, value)
+      }
+    })
+    for (const { scope, texts, valueOf } of laid.values()) {
+      const form = await layOutRichSBOMOverlay(texts, valueOf)
+      if (form) {
+        kept.push({
+          type: 'overlay',
+          name,
+          scope,
+          subjects: texts.length,
+          ...form,
+        })
+      }
+    }
+  }
+  return kept
+}
+
+describe('Loading overlays in their forms', () => {
+  it.for([1, 2, 3, 4, 5, 6, 7, 8])(
+    'answers as the overlays it was written from, seed %i',
+    async seed => {
+      const next = random(seed)
+      for (let run = 0; run < 25; run++) {
+        const built = await randomShared(next)
+        const doc = await rescoped(
+          JSON.parse(JSON.stringify(await built.document())),
+          next,
+        )
+        const loaded = await RichSBOMOverlays.load(doc, identity, HOST)
+        expect(await readings(loaded)).toEqual(await readings(built))
+        const numbering = await loaded.store.numbering()
+        for (const name of OVERLAY_NAMES) {
+          const { subject } = richSBOMScopedSpec(HOST, name)
+          const order: string[] = []
+          await forEachRichSBOMSubject(
+            storeSubjectGraph(loaded.store, numbering),
+            subject,
+            path => {
+              const nodes = path.map(at => numbering.nodeAt(at) ?? -1)
+              if (
+                loaded.get(name, nodes) !== undefined ||
+                loaded.all(name, nodes).length
+              ) {
+                order.push(nodes.join())
+              }
+            },
+          )
+          expect([...loaded.subjects(name)].map(path => path.join())).toEqual(
+            order,
+          )
+        }
+        const [first] = loaded.subjects('test.paths')
+        const [chosen] = loaded.subjects('test.choices')
+        const builtNumbering = await built.store.numbering()
+        const builtPath = (path: readonly number[]) =>
+          path.map(
+            node => builtNumbering.nodeAt(numbering.position(node)) ?? -1,
+          )
+        for (const overlays of [loaded, built]) {
+          const own = overlays === loaded ? (path: number[]) => path : builtPath
+          if (first) {
+            overlays.set('test.paths', own(first), { path: 'added' })
+          }
+          if (chosen) {
+            overlays.set('test.choices', own(chosen), { pick: 'other' })
+          }
+        }
+        expect(await readings(loaded)).toEqual(await readings(built))
+        expect(JSON.stringify(await loaded.document())).toBe(
+          JSON.stringify(await built.document()),
+        )
+      }
+    },
+  )
+
+  it('reads equal bodies a subject lists as one value', async () => {
+    const { store, guava } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('example.affects', [guava], advisory('EX-1'))
+    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    const body = doc.findIndex(
+      record => record.type === 'overlay' && 'value' in record,
+    )
+    const record = doc[body]
+    const affects = doc.at(-1)
+    if (!record || !affects || !('entries' in affects)) {
+      throw new Error('No body to repeat')
+    }
+    doc.splice(body + 1, 0, { ...record })
+    doc[doc.length - 1] = { ...affects, entries: [[body, body + 1]] }
+    const loaded = await RichSBOMOverlays.load(doc, identity, HOST)
+    const loadedGuava = await packageIn(loaded.store, GUAVA)
+    expect(loaded.all('example.affects', [loadedGuava])).toEqual([
+      advisory('EX-1'),
+    ])
+    const again = await RichSBOMOverlays.load(
+      JSON.parse(JSON.stringify(await loaded.document())),
+      identity,
+      HOST,
+    )
+    expect(again.size('example.affects')).toBe(1)
+  })
+
+  it('fails at the host budget for walking distinct trees, naming it', async () => {
+    const { store, producer, workspace, a, aMain, usesGuava } =
+      reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('test.paths', [producer, workspace, a, aMain, usesGuava], {
+      path: 'x',
+    })
+    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    const refused = RichSBOMOverlays.load(doc, identity, HOST, {
+      treeBudget: 1,
+    })
+    await expect(refused).rejects.toThrow(RichSBOMBudgetError)
+    await expect(refused).rejects.toMatchObject({
+      budget: 'treeBudget',
+      limit: 1,
+    })
+    const loaded = await RichSBOMOverlays.load(doc, identity, HOST)
+    expect(loaded.size('test.paths')).toBe(1)
+  })
+})
 
 describe('composeRichSBOMOverlays', () => {
   it("keeps each part's values, a shared subject's repeatable values together", async () => {

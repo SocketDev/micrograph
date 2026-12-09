@@ -1192,3 +1192,38 @@ describe('shared bodies', { timeout: 120_000 }, () => {
     ).toMatchObject(returned({ rules: [] }))
   })
 })
+
+// One at a time, so each time limit measures the code, not its neighbours.
+describe('subjects many paths share', { timeout: 120_000 }, () => {
+  it('cost a reader one walk of a group many members share', async ({
+    expect,
+  }) => {
+    expect(
+      await run(
+        'loadOverlays',
+        { shape: 'sharedGroup', n: 20_000 },
+        { ms: 10_000, heapMb: 128 },
+      ),
+    ).toMatchObject(returned({ names: ['example.note'] }))
+  })
+
+  it('cost a reader one walk of each distinct group', async ({ expect }) => {
+    expect(
+      await run(
+        'loadOverlays',
+        { shape: 'distinctReplacements', n: 2_500 },
+        { ms: 10_000, heapMb: 192 },
+      ),
+    ).toMatchObject(returned({ names: ['example.note'] }))
+  })
+
+  it("stop a reader at the host's tree budget", async ({ expect }) => {
+    expect(
+      await run(
+        'loadOverlays',
+        { shape: 'distinctReplacements', n: 20_000, treeBudget: 1_000_000 },
+        { ms: 10_000, heapMb: 192 },
+      ),
+    ).toMatchObject({ kind: 'threw', error: 'RichSBOMBudgetError' })
+  })
+})
