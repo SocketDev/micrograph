@@ -17,6 +17,7 @@ import {
   newStore,
   pkg,
   reactor,
+  unresolvedDep,
   replaced,
 } from './test-utils.js'
 
@@ -178,6 +179,19 @@ describe('inlineRichSBOM', () => {
       ],
       dependencies: [{ member: 'b' }, { member: 'a' }],
     })
+  })
+
+  it('writes an unresolved dependency apart from a resolved one', async () => {
+    const store = newStore()
+    const k = store.add(pkg('k'))
+    app(store, [store.add(dep(k))], {
+      test: [store.add(unresolvedDep(k))],
+    })
+    const [written] = (await inline(store)).producers[0]?.workspaces ?? []
+    expect(written?.dependencies).toEqual([
+      { package: { id: 'k' } },
+      { package: { id: 'k' }, unresolved: true },
+    ])
   })
 
   it('writes a cycle of package dependencies by their numbers', async () => {

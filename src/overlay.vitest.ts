@@ -39,6 +39,7 @@ import {
   pkg,
   reactor,
   replaced,
+  unresolvedDep,
 } from './test-utils.js'
 import { validateRichSBOM } from './validate.js'
 
@@ -555,7 +556,6 @@ describe('RichSBOMOverlays', () => {
     })
     overlays.set('test.notes', [producer, a], 'files of a')
     overlays.set('test.labels', [a], { type: 1, key: 'k' })
-    overlays.set('missingMetadata', [producer, c2], true)
     const doc = await overlays.document()
     const encoded = (await overlays.encode()).flatMap(record =>
       'scope' in record ? [record] : [],
@@ -566,7 +566,6 @@ describe('RichSBOMOverlays', () => {
     ).toEqual([
       ['definedAt', at([producer, workspace]), 2],
       ['environment', at([producer]), 1],
-      ['missingMetadata', at([producer]), 4],
       ['producer', [], 1],
       ['test.dev', at([producer, workspace, lib]), 1],
       ['test.labels', [], 4],
@@ -641,7 +640,7 @@ describe('RichSBOMOverlays', () => {
     ).toThrow(/as a producer/)
     for (const value of [false, 'true', 1, null]) {
       expect(() =>
-        overlays.state('missingMetadata', [producer, failureaccess], value),
+        overlays.state('producer', [producer], value),
       ).toThrow(/refuses/)
     }
   })
@@ -980,6 +979,22 @@ describe('rebindRichSBOMOverlays', () => {
       )
     })
   }
+
+  it('binds no use of a resolved package to an unresolved one', async () => {
+    const usingK =
+      (unresolved: boolean): Fixture =>
+      store => {
+        const k = store.add(pkg('pkg:npm/k@1'))
+        const usesK = store.add(unresolved ? unresolvedDep(k) : dep(k))
+        app(store, [usesK])
+      }
+    expect(await rebound(usingK(false), usingK(true))).toEqual([
+      'member app main k@1 -> : ',
+    ])
+    expect(await rebound(usingK(true), usingK(true))).toEqual(
+      await boundToItself(usingK(true)),
+    )
+  })
 
   it('binds a cycle to one that reads the same around fewer dependencies', async () => {
     // Before, the cycle goes round twice: a replacement makes its second a
@@ -1432,10 +1447,7 @@ async function randomShared(next: Random): Promise<Overlays> {
   return overlays
 }
 
-type OverlayName = Exclude<
-  keyof HostValues,
-  'example.advisory' | 'missingMetadata'
->
+type OverlayName = Exclude<keyof HostValues, 'example.advisory'>
 
 const OVERLAY_NAMES: readonly OverlayName[] = [
   'producer',
