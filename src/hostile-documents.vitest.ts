@@ -295,6 +295,31 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     expect(await run('validate', doc)).toMatchObject(rules('W3b'))
   })
 
+  // App's tree reaches lib's module dependency through a cycle; only the
+  // second workspace lacks lib.
+  it('reports a module dependency per workspace that reaches it', async ({
+    expect,
+  }) => {
+    const doc: Doc = [
+      HEADER,
+      { type: 'package', id: 'alpha@1' },
+      { type: 'dependency', member: 7 },
+      { type: 'dependency', package: 1, dependsOn: [4] },
+      { type: 'dependency', package: 1, dependsOn: [2, 3] },
+      { type: 'dependencyGroup', name: 'main', direct: [3] },
+      { type: 'member', key: 'app', dependencyGroups: [5] },
+      { type: 'member', key: 'lib' },
+      { type: 'member', key: 'tool' },
+      { type: 'workspace', root: 6, members: [6, 7] },
+      { type: 'workspace', root: 8, members: [8, 6] },
+      { type: 'producer', tool: 'example', workspaces: [9, 10] },
+    ]
+    const problems = await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)
+    expect(problems.map(({ rule, at }) => ({ rule, at }))).toEqual([
+      { rule: 'W3b', at: 10 },
+    ])
+  })
+
   it('reports records out of their block and a second header', async ({
     expect,
   }) => {
@@ -771,6 +796,15 @@ describe('graphs that blow up', { timeout: 120_000 }, () => {
       ),
     ).toMatchObject(returned({ rules: [], nodes: 2404 }))
   })
+
+  it.for(['sharedMember', 'sharedTree', 'distinctModules'])(
+    'checks W3b on %s in time near the size of the document',
+    async (shape, { expect }) => {
+      expect(
+        await run('validate', { shape, n: 20_000 }, { ms: 5000 }),
+      ).toMatchObject(rules())
+    },
+  )
 
   it('walks a graph of 2^40 paths once per dependency', async ({ expect }) => {
     const input = { shape: 'layers', n: 40 }

@@ -1,10 +1,14 @@
+import { sortedUniq } from './arrays.js'
 import {
   RICH_SBOM_BLOCKS,
   RICH_SBOM_FORMAT,
   isObject,
   isRichSBOMKind,
   isRichSBOMOverlayBody,
+  richSBOMSlot,
 } from './document.js'
+import { forEachStronglyConnected } from './sharing.js'
+import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
 import type { RichSBOMKind, RichSBOMSlot } from './document.js'
 
@@ -143,6 +147,309 @@ export function breaksW10(
     }
   }
   return undefined
+}
+
+const MEMBERS = richSBOMSlot('workspace', 'members')
+const UNREACHED = richSBOMSlot('workspace', 'unreached')
+const GROUPS = richSBOMSlot('member', 'dependencyGroups')
+const DIRECT = richSBOMSlot('dependencyGroup', 'direct')
+const REPLACEMENTS = richSBOMSlot('dependencyGroup', 'replacements')
+const TO = richSBOMSlot('replacement', 'to')
+const DEPENDS_ON = richSBOMSlot('dependency', 'dependsOn')
+
+export async function richSBOMW3bBreaks(
+  nodes: RichSBOMNodeAccess,
+  size: number,
+  dependencies: readonly number[],
+  workspaces: readonly number[],
+  limit = Infinity,
+): Promise<{ workspace: number; member: number }[]> {
+  const isModule = (dependency: number) =>
+    nodes.slotsOf(dependency)[0]?.name === 'member'
+  if (!dependencies.some(isModule)) {
+    return []
+  }
+  const listedBy = new Int32Array(size)
+  const listers = new Map<number, number[]>()
+  for (const [index, workspace] of workspaces.entries()) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    for (const member of nodes.targetsOf(workspace, MEMBERS)) {
+      let listing = listers.get(member)
+      if (!listing) {
+        listing = []
+        listers.set(member, listing)
+      }
+      if (listing.at(-1) !== index) {
+        listedBy[member] = listing.push(index)
+      }
+    }
+  }
+  // A module dependency on a member every workspace lists breaks nothing.
+  const riskyMember = (dependency: number) => {
+    const member = isModule(dependency)
+      ? nodes.targetsOf(dependency, 0)[0]
+      : undefined
+    return member !== undefined && listedBy[member] !== workspaces.length
+      ? member
+      : undefined
+  }
+  const pending: number[] = []
+  for (const dependency of dependencies) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    if (riskyMember(dependency) !== undefined) {
+      pending.push(dependency)
+    }
+  }
+  if (!pending.length) {
+    return []
+  }
+  const relevant = await reachingAny(nodes, size, dependencies, pending)
+  const below = await riskyBelow(nodes, size, relevant, riskyMember)
+  // One walk serves every member the same workspaces list, so a shared
+  // member's tree is walked once.
+  const checks = new Map<string, { listing: number[]; roots: number[] }>()
+  const rootsFor = (listing: number[]) => {
+    const key = listing.join()
+    let check = checks.get(key)
+    if (!check) {
+      check = { listing, roots: [] }
+      checks.set(key, check)
+    }
+    return check.roots
+  }
+  const addRoots = (listing: number[], targets: RichSBOMTargets) => {
+    for (const root of targets) {
+      if (relevant[root]) {
+        rootsFor(listing).push(root)
+      }
+    }
+  }
+  for (const [member, listing] of listers) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    for (const group of nodes.targetsOf(member, GROUPS)) {
+      addRoots(listing, nodes.targetsOf(group, DIRECT))
+      for (const replacement of nodes.targetsOf(group, REPLACEMENTS)) {
+        addRoots(listing, nodes.targetsOf(replacement, TO))
+      }
+    }
+  }
+  for (const [index, workspace] of workspaces.entries()) {
+    addRoots([index], nodes.targetsOf(workspace, UNREACHED))
+  }
+  const seen = new Int32Array(size)
+  const counted = new Int32Array(size)
+  const countedSets = new Map<readonly number[], number>()
+  const membersOf = new Map<number, Set<number>>()
+  const breaks: { workspace: number; member: number }[] = []
+  let pass = 0
+  for (const { listing, roots } of checks.values()) {
+    pass++
+    const reached: number[] = []
+    const reach = (member: number) => {
+      if (counted[member] !== pass) {
+        counted[member] = pass
+        reached.push(member)
+      }
+    }
+    const walk = [...roots]
+    while (walk.length) {
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
+      }
+      const dependency = walk.pop() ?? 0
+      if (seen[dependency] === pass) {
+        continue
+      }
+      seen[dependency] = pass
+      const known = below[dependency]
+      if (known !== MANY) {
+        if (known && countedSets.get(known) !== pass) {
+          countedSets.set(known, pass)
+          known.forEach(reach)
+        }
+        continue
+      }
+      const member = riskyMember(dependency)
+      if (member !== undefined) {
+        reach(member)
+      }
+      for (const to of nodes.targetsOf(dependency, DEPENDS_ON)) {
+        if (relevant[to] && seen[to] !== pass) {
+          walk.push(to)
+        }
+      }
+    }
+    if (!reached.length) {
+      continue
+    }
+    for (const index of listing) {
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
+      }
+      const workspace = workspaces[index] ?? 0
+      let members = membersOf.get(index)
+      if (!members) {
+        members = new Set(nodes.targetsOf(workspace, MEMBERS))
+        membersOf.set(index, members)
+      }
+      for (const member of reached) {
+        if (!members.has(member)) {
+          // Each break is reported once.
+          members.add(member)
+          if (breaks.push({ workspace, member }) >= limit) {
+            return breaks
+          }
+        }
+      }
+    }
+  }
+  return breaks.sort((a, b) => a.workspace - b.workspace || a.member - b.member)
+}
+
+async function reachingAny(
+  nodes: RichSBOMNodeAccess,
+  size: number,
+  dependencies: readonly number[],
+  targets: number[],
+): Promise<Uint8Array> {
+  const start = new Int32Array(size + 1)
+  for (const dependency of dependencies) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    for (const to of nodes.targetsOf(dependency, DEPENDS_ON)) {
+      start[to + 1] = (start[to + 1] ?? 0) + 1
+    }
+  }
+  for (let at = 0; at < size; at++) {
+    start[at + 1] = (start[at + 1] ?? 0) + (start[at] ?? 0)
+  }
+  const fill = start.slice(0, size)
+  const sources = new Int32Array(start[size] ?? 0)
+  for (const dependency of dependencies) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    for (const to of nodes.targetsOf(dependency, DEPENDS_ON)) {
+      sources[fill[to] ?? 0] = dependency
+      fill[to] = (fill[to] ?? 0) + 1
+    }
+  }
+  const reaching = new Uint8Array(size)
+  for (const target of targets) {
+    reaching[target] = 1
+  }
+  while (targets.length) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    const target = targets.pop() ?? 0
+    const end = start[target + 1] ?? 0
+    for (let edge = start[target] ?? 0; edge < end; edge++) {
+      const from = sources[edge] ?? 0
+      if (!reaching[from]) {
+        reaching[from] = 1
+        targets.push(from)
+      }
+    }
+  }
+  return reaching
+}
+
+const MANY: readonly number[] = []
+
+// Below a dependency, the sorted risky members it reaches. Sets are shared
+// where one stands for another, and past a budget linear in the graph a set is
+// left to the walk.
+async function riskyBelow(
+  nodes: RichSBOMNodeAccess,
+  size: number,
+  relevant: Uint8Array,
+  riskyMember: (dependency: number) => number | undefined,
+): Promise<(readonly number[] | undefined)[]> {
+  const start = new Int32Array(size + 1)
+  const targets: number[] = []
+  for (let at = 0; at < size; at++) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    for (const to of relevant[at] ? nodes.targetsOf(at, DEPENDS_ON) : []) {
+      if (relevant[to]) {
+        targets.push(to)
+      }
+    }
+    start[at + 1] = targets.length
+  }
+  const edges = { start, targets: Int32Array.from(targets) }
+  let budget = 8 * (size + targets.length)
+  const below: (readonly number[] | undefined)[] = []
+  // Edges inside a component find nothing below yet; its members' own risky
+  // members stand in for them.
+  await forEachStronglyConnected(edges, component => {
+    if (!relevant[component[0] ?? 0]) {
+      return
+    }
+    const own: number[] = []
+    const sets = new Set<readonly number[]>()
+    for (const at of component) {
+      const member = riskyMember(at)
+      if (member !== undefined) {
+        own.push(member)
+      }
+      const end = start[at + 1] ?? 0
+      for (let edge = start[at] ?? 0; edge < end; edge++) {
+        const known = below[edges.targets[edge] ?? 0]
+        if (known) {
+          sets.add(known)
+        }
+      }
+    }
+    const known = sets.has(MANY) ? MANY : unionOf([...sets], own)
+    for (const at of component) {
+      below[at] = known
+    }
+  })
+  return below
+
+  function unionOf(
+    sets: readonly (readonly number[])[],
+    own: readonly number[],
+  ): readonly number[] {
+    const [only] = sets
+    if (
+      only &&
+      sets.length === 1 &&
+      own.every(member => includes(only, member))
+    ) {
+      return only
+    }
+    const cost = own.length + sets.reduce((sum, set) => sum + set.length, 0)
+    if (cost > budget) {
+      return MANY
+    }
+    budget -= cost
+    return sortedUniq([...own, ...sets.flat()])
+  }
+}
+
+function includes(sorted: readonly number[], member: number): boolean {
+  let low = 0
+  let high = sorted.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if ((sorted[middle] ?? 0) < member) {
+      low = middle + 1
+    } else {
+      high = middle
+    }
+  }
+  return sorted[low] === member
 }
 
 export function richSBOMHeaderBreak(
