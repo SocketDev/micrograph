@@ -1314,13 +1314,33 @@ export async function composeRichSBOMOverlays<P, Values>(
   }
   return composed
 }
-/** `to`'s store must be `from`'s graph with some dependencies cut out. */
+// Positions in `from`'s document: the dependencies cut out of each workspace,
+// by the workspace's position.
+export type RichSBOMCut = ReadonlyMap<number, readonly number[]>
+
+export type RichSBOMRebinding = {
+  // Dependencies left unbound, with what lies below them, because two new
+  // dependencies read alike to them: each once per group or unreached.
+  ambiguous: number
+}
+
+/** `to`'s store must be `from`'s graph with `cut` cut out (§6). */
 export async function rebindRichSBOMOverlays<P, Q, Values>(
   from: RichSBOMOverlays<P, Values>,
   to: RichSBOMOverlays<Q, Values>,
-): Promise<void> {
-  const before = await bindingSide(from.store)
-  const after = await bindingSide(to.store)
+  cut: RichSBOMCut,
+): Promise<RichSBOMRebinding> {
+  const subjects = new Map<string, number>()
+  const before = await bindingSide(from.store, subjects)
+  const after = await bindingSide(to.store, subjects)
+  const cutOf = new Map<number, Set<number>>()
+  for (const [workspace, dependencies] of cut) {
+    cutOf.set(
+      before.nodeOf(workspace, 'workspace'),
+      new Set(dependencies.map(at => before.nodeOf(at, 'dependency'))),
+    )
+  }
+  let ambiguous = 0
   // Keyed by path prefix, not node: a shared node may rebind differently in
   // each context.
   const nodes = new Map<string, number>()
@@ -1347,15 +1367,20 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
       }
       const workspacePath = `${producer},${workspace}`
       nodes.set(workspacePath, nowWorkspace)
-      unreachedOf.set(
-        workspacePath,
-        await sideBySide(
-          before,
-          { roots: before.unreached(workspace), replaced: new Map() },
-          after,
-          { roots: after.unreached(nowWorkspace), replaced: new Map() },
-        ),
-      )
+      const cutHere = cutOf.get(workspace) ?? NOTHING_CUT
+      const unreached = {
+        old: { roots: before.unreached(workspace), replaced: NOTHING_REPLACED },
+        now: {
+          roots: after.unreached(nowWorkspace),
+          replaced: NOTHING_REPLACED,
+        },
+      }
+      const groupPairs: {
+        memberPath: string
+        groupPath: string
+        old: Trees
+        now: Trees
+      }[] = []
       const members = new Map<string, number>()
       for (const member of after.members(nowWorkspace)) {
         members.set(after.memberKey(member), member)
@@ -1376,26 +1401,70 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
           }
           const groupPath = `${memberPath},${group}`
           nodes.set(groupPath, nowGroup)
-          for (const [old, now] of await sideBySide(
-            before,
-            {
+          groupPairs.push({
+            memberPath,
+            groupPath,
+            old: {
               roots: before.direct(group),
               replaced: before.replacements(group),
             },
-            after,
-            {
+            now: {
               roots: after.direct(nowGroup),
               replaced: after.replacements(nowGroup),
             },
-          )) {
-            nodes.set(`${groupPath}|${old}`, now)
-            // Groups reading one dependency differently make it several.
-            const key = `${memberPath}|${old}`
-            const bound = memberDependencies.get(key) ?? []
-            if (!bound.includes(now)) {
-              bound.push(now)
-              memberDependencies.set(key, bound)
-            }
+          })
+        }
+      }
+      // Trees read with no replacements share one refinement: classes over a
+      // larger graph closed under its edges are the same.
+      const plain = [unreached, ...groupPairs].filter(
+        ({ old, now }) => !old.replaced.size && !now.replaced.size,
+      )
+      let plainReadings: Promise<AlikeReadings> | undefined
+      const readingsOf = (old: Trees, now: Trees) =>
+        old.replaced.size || now.replaced.size
+          ? alikeReadings(before, old, after, now, cutHere)
+          : (plainReadings ??= alikeReadings(
+              before,
+              {
+                roots: plain.flatMap(trees => trees.old.roots),
+                replaced: NOTHING_REPLACED,
+              },
+              after,
+              {
+                roots: plain.flatMap(trees => trees.now.roots),
+                replaced: NOTHING_REPLACED,
+              },
+              cutHere,
+            ))
+      const unreachedRead = await sideBySide(
+        before,
+        unreached.old,
+        after,
+        unreached.now,
+        cutHere,
+        await readingsOf(unreached.old, unreached.now),
+      )
+      ambiguous += unreachedRead.ambiguous
+      unreachedOf.set(workspacePath, unreachedRead.bound)
+      for (const { memberPath, groupPath, old, now } of groupPairs) {
+        const read = await sideBySide(
+          before,
+          old,
+          after,
+          now,
+          cutHere,
+          await readingsOf(old, now),
+        )
+        ambiguous += read.ambiguous
+        for (const [oldNode, nowNode] of read.bound) {
+          nodes.set(`${groupPath}|${oldNode}`, nowNode)
+          // Groups reading one dependency differently make it several.
+          const key = `${memberPath}|${oldNode}`
+          const bound = memberDependencies.get(key) ?? []
+          if (!bound.includes(nowNode)) {
+            bound.push(nowNode)
+            memberDependencies.set(key, bound)
           }
         }
       }
@@ -1465,10 +1534,22 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
       }
     }
   }
+  return { ambiguous }
 }
 
-async function bindingSide<P>(store: RichSBOMStore<P>) {
+// `subjects` numbers packages and members by identity, shared by both sides.
+async function bindingSide<P>(
+  store: RichSBOMStore<P>,
+  subjects: Map<string, number>,
+) {
   const numbering = await store.numbering()
+  const nodeOf = (position: number, kind: RichSBOMKind) => {
+    const node = numbering.nodeAt(position)
+    if (node === undefined || store.kindOf(node) !== kind) {
+      throw new Error(`Position ${position} is not a ${kind}`)
+    }
+    return node
+  }
   const targets = (node: number, kind: RichSBOMKind, slot: number) => {
     if (store.kindOf(node) !== kind) {
       throw new Error(`Node ${node} is not a ${kind}`)
@@ -1497,11 +1578,12 @@ async function bindingSide<P>(store: RichSBOMStore<P>) {
   }
   // Rebinding reads each dependency once per tree reaching it.
   const dependsOn = new Map<number, readonly number[]>()
-  const subjectKeys = new Map<number, string>()
+  const subjectOfDependency = new Map<number, number>()
   const memberKey = (member: number) => required(member, 'member', 'key')
   const packageId = (pkg: number) => required(pkg, 'package', 'id')
   return {
     numbering,
+    nodeOf,
     producerKey: (producer: number) =>
       canonicalJson([
         required(producer, 'producer', 'tool'),
@@ -1535,17 +1617,19 @@ async function bindingSide<P>(store: RichSBOMStore<P>) {
       }
       return found
     },
-    subjectKey: (dependency: number) => {
-      let key = subjectKeys.get(dependency)
-      if (key === undefined) {
+    subjectOf: (dependency: number) => {
+      let found = subjectOfDependency.get(dependency)
+      if (found === undefined) {
         const subject = one(dependency, 'dependency', DEPENDENCY_SUBJECT)
-        key =
+        const key =
           store.kindOf(subject) === 'member'
             ? `member:${memberKey(subject)}`
             : `package:${packageId(subject)}`
-        subjectKeys.set(dependency, key)
+        found = subjects.get(key) ?? subjects.size
+        subjects.set(key, found)
+        subjectOfDependency.set(dependency, found)
       }
-      return key
+      return found
     },
     packageId,
   }
@@ -1558,78 +1642,81 @@ type Trees = {
   replaced: ReadonlyMap<number, number>
 }
 
+const NOTHING_CUT: ReadonlySet<number> = new Set()
+const NOTHING_REPLACED: ReadonlyMap<number, number> = new Map()
+
+// Edges go through the trees' replacements; roots are read as they are.
+function readerOf({ replaced }: Trees): (node: number) => number {
+  return node => replaced.get(node) ?? node
+}
+
 async function sideBySide(
   before: BindingSide,
-  { roots, replaced }: Trees,
+  old: Trees,
   after: BindingSide,
-  { roots: nowRoots, replaced: nowReplaced }: Trees,
-): Promise<Map<number, number>> {
+  now: Trees,
+  cut: ReadonlySet<number>,
+  { oldClass, nowClass }: AlikeReadings,
+): Promise<{ bound: Map<number, number>; ambiguous: number }> {
   const bound = new Map<number, number>()
   const pairs: [number, number][] = []
-  // Edges go through the trees' replacements; roots are read as they are.
-  const readOld = (node: number) => replaced.get(node) ?? node
-  const readNow = (node: number) => nowReplaced.get(node) ?? node
-  let readings: Promise<AlikeReadings> | undefined
-  const match = async (
-    old: readonly number[],
-    now: readonly number[],
+  const readOld = readerOf(old)
+  const readNow = readerOf(now)
+  // A class's one new dependency, or -1 where it has two.
+  const byClass = new Map<number, number>()
+  const ambiguous = new Set<number>()
+  const match = (
+    oldNodes: readonly number[],
+    nowNodes: readonly number[],
     oldRead: (node: number) => number,
     nowRead: (node: number) => number,
   ) => {
-    const bySubject = new Map<string, number[]>()
-    for (const node of now) {
+    byClass.clear()
+    for (const node of nowNodes) {
       const read = nowRead(node)
-      const key = after.subjectKey(read)
-      const alike = bySubject.get(key)
-      if (alike) {
-        alike.push(read)
-      } else {
-        bySubject.set(key, [read])
-      }
+      const found = nowClass(read)
+      const known = byClass.get(found)
+      byClass.set(found, known === undefined || known === read ? read : -1)
     }
-    for (const node of old) {
+    for (const node of oldNodes) {
       const read = oldRead(node)
-      let candidates = bySubject.get(before.subjectKey(read)) ?? []
-      if (candidates.length > 1) {
-        readings ??= alikeReadings(
-          { side: before, roots, read: readOld },
-          { side: after, roots: nowRoots, read: readNow },
-        )
-        const { oldClass, nowClass } = await readings
-        const found = oldClass(read)
-        candidates = candidates.filter(
-          candidate => nowClass(candidate) === found,
-        )
+      if (cut.has(read)) {
+        continue
       }
-      if (candidates.length > 1) {
-        throw new Error(
-          `Dependency ${read} has ${candidates.length} counterparts to rebind to`,
-        )
-      }
-      const [counterpart] = candidates
-      if (counterpart !== undefined) {
+      const counterpart = byClass.get(oldClass(read))
+      if (counterpart === -1) {
+        ambiguous.add(read)
+      } else if (counterpart !== undefined) {
         pairs.push([read, counterpart])
       }
     }
   }
   const identity = (node: number) => node
-  await match(roots, nowRoots, identity, identity)
+  match(old.roots, now.roots, identity, identity)
   for (let pair = pairs.pop(); pair; pair = pairs.pop()) {
     if (shouldYieldEventLoop()) {
       await yieldEventLoop()
     }
-    const [old, now] = pair
-    const known = bound.get(old)
+    const [oldNode, nowNode] = pair
+    const known = bound.get(oldNode)
     if (known !== undefined) {
-      if (known !== now) {
-        throw new Error(`Dependency ${old} is two dependencies after the cut`)
+      if (known !== nowNode) {
+        throw new Error(
+          `Dependency ${oldNode} is two dependencies after the cut`,
+        )
       }
       continue
     }
-    bound.set(old, now)
-    await match(before.dependsOn(old), after.dependsOn(now), readOld, readNow)
+    bound.set(oldNode, nowNode)
+    match(before.dependsOn(oldNode), after.dependsOn(nowNode), readOld, readNow)
   }
-  return bound
+  let unbound = 0
+  for (const read of ambiguous) {
+    if (!bound.has(read)) {
+      unbound++
+    }
+  }
+  return { bound, ambiguous: unbound }
 }
 
 type AlikeReadings = {
@@ -1637,62 +1724,58 @@ type AlikeReadings = {
   nowClass: (dependency: number) => number
 }
 
-type ReadTrees = {
-  side: BindingSide
-  roots: readonly number[]
-  read: (node: number) => number
-}
-
-// Readings are alike by §5's one rule over both sides' trees at once.
+// Readings are alike by §5's one rule over both sides' trees at once, the
+// old trees with the cut left out.
 async function alikeReadings(
-  old: ReadTrees,
-  now: ReadTrees,
+  before: BindingSide,
+  old: Trees,
+  after: BindingSide,
+  now: Trees,
+  cut: ReadonlySet<number>,
 ): Promise<AlikeReadings> {
-  const subjects = new Map<string, number>()
   const subjectOf: number[] = []
   const edges = new RankableEdges()
-  const indexed = async ({ side, roots, read }: ReadTrees) => {
+  const indexed = async (
+    side: BindingSide,
+    { roots }: Trees,
+    read: (node: number) => number,
+    skip: ReadonlySet<number>,
+  ) => {
+    const base = subjectOf.length
     const index = new Map<number, number>()
     const order: number[] = []
     const visit = (dependency: number) => {
-      if (!index.has(dependency)) {
-        index.set(dependency, subjectOf.length + order.length)
+      let at = index.get(dependency)
+      if (at === undefined) {
+        at = base + order.length
+        index.set(dependency, at)
         order.push(dependency)
       }
+      return at
     }
     for (const root of roots) {
-      visit(root)
+      if (!skip.has(root)) {
+        visit(root)
+      }
     }
     for (const dependency of order) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }
       for (const child of side.dependsOn(dependency)) {
-        visit(read(child))
+        const target = read(child)
+        if (!skip.has(target)) {
+          edges.target(visit(target))
+        }
       }
-    }
-    const indexOf = readIndex(index)
-    for (const dependency of order) {
-      if (shouldYieldEventLoop()) {
-        await yieldEventLoop()
-      }
-      const key = side.subjectKey(dependency)
-      let subject = subjects.get(key)
-      if (subject === undefined) {
-        subject = subjects.size
-        subjects.set(key, subject)
-      }
-      subjectOf.push(subject)
-      edges.list(
-        false,
-        side.dependsOn(dependency).map(child => indexOf(read(child))),
-      )
+      edges.endList(false)
       edges.endNode()
+      subjectOf.push(side.subjectOf(dependency))
     }
-    return indexOf
+    return readIndex(index)
   }
-  const oldIndex = await indexed(old)
-  const nowIndex = await indexed(now)
+  const oldIndex = await indexed(before, old, readerOf(old), cut)
+  const nowIndex = await indexed(after, now, readerOf(now), NOTHING_CUT)
   const classes = await rankInOrder({
     size: subjectOf.length,
     compareFirst: (a, b) => (subjectOf[a] ?? -1) - (subjectOf[b] ?? -1),

@@ -38,6 +38,8 @@ import type {
   RichSBOMRegistry,
   RichSBOMSubjectKind,
 } from './overlay-registry.js'
+import type { RichSBOMCut } from './overlay.js'
+import type { Adder } from './test-utils.js'
 import type { RichSBOMNodeInput } from './store.js'
 
 // Overlays a host would register, for these tests only.
@@ -168,7 +170,7 @@ async function positionPaths(
 }
 
 function workspaceOf(
-  store: RichSBOMStore<string>,
+  store: Adder,
   root: number,
   members: number[],
 ) {
@@ -301,6 +303,35 @@ async function cyclicLadder(store: RichSBOMStore<string>) {
   batch.define(root, dep(store.add(pkg('pkg:maven/x/r')), ...next))
   app(batch, [root])
   await batch.commit()
+}
+
+// A replacement makes the two copies of a read alike; each named package
+// depends on both.
+function copiesReadAlike(parents: readonly string[]): Fixture {
+  return store => {
+    const p = (name: string) => store.add(pkg(`pkg:maven/x/${name}`))
+    const cOnNothing = store.add(dep(p('c')))
+    const cOnA = store.add(dep(p('c'), store.add(dep(p('a')))))
+    const copies = [
+      store.add(dep(p('a'), cOnNothing)),
+      store.add(dep(p('a'), cOnA)),
+    ]
+    const member = store.add({
+      kind: 'member',
+      key: 'app',
+      dependencyGroups: [
+        store.add({
+          kind: 'dependencyGroup',
+          name: 'main',
+          direct: parents.map(parent => store.add(dep(p(parent), ...copies))),
+          replacements: [
+            store.add({ kind: 'replacement', from: cOnA, to: cOnNothing }),
+          ],
+        }),
+      ],
+    })
+    workspaceOf(store, member, [member])
+  }
 }
 
 describe('Rich SBOM subjects', () => {
@@ -841,7 +872,51 @@ function labelOfUse(
   return `${name(member ?? -1)} ${name(group ?? -1)} ${name(dependency ?? -1)} -> ${below.join(', ')}`
 }
 
-async function rebound(from: Fixture, to: Fixture): Promise<string[]> {
+// Every workspace's dependencies on the named packages, or named as
+// `package -> packages below`.
+async function cutOf(
+  store: RichSBOMStore<string>,
+  names: readonly string[],
+): Promise<RichSBOMCut> {
+  const doc = await store.document()
+  const packageOf = (at: number) => {
+    const record = doc[at]
+    const read =
+      record?.type === 'dependency' && 'package' in record
+        ? doc[record.package]
+        : undefined
+    return read?.type === 'package' ? nameOf(read.id) : undefined
+  }
+  const cut = doc.flatMap((record, at) => {
+    const name = packageOf(at)
+    if (record.type !== 'dependency' || name === undefined) {
+      return []
+    }
+    const below = (record.dependsOn ?? []).map(packageOf).join(', ')
+    return names.includes(name) || names.includes(`${name} -> ${below}`)
+      ? [at]
+      : []
+  })
+  return new Map(
+    doc.flatMap((record, at) =>
+      record.type === 'workspace' ? [[at, cut] as const] : [],
+    ),
+  )
+}
+
+async function rebound(
+  from: Fixture,
+  to: Fixture,
+  cut: readonly string[] = [],
+): Promise<string[]> {
+  return (await rebinding(from, to, cut)).uses
+}
+
+async function rebinding(
+  from: Fixture,
+  to: Fixture,
+  cut: readonly string[] = [],
+): Promise<{ uses: string[]; ambiguous: number }> {
   const before = await storeOf(from)
   const after = await storeOf(to)
   const values = overlaysOf(before)
@@ -849,14 +924,19 @@ async function rebound(from: Fixture, to: Fixture): Promise<string[]> {
     values.set('test.paths', path, { path: labelOfUse(before, path) })
   }
   const target = overlaysOf(after)
-  await rebindRichSBOMOverlays(values, target)
-  return (await storeSubjects(after, 'use')).map(
+  const { ambiguous } = await rebindRichSBOMOverlays(
+    values,
+    target,
+    await cutOf(before, cut),
+  )
+  const uses = (await storeSubjects(after, 'use')).map(
     path =>
       `${labelOfUse(after, path)}: ${target
         .all('test.paths', path)
         .map(record => record.path)
         .join(' | ')}`,
   )
+  return { uses, ambiguous }
 }
 
 async function boundToItself(fixture: Fixture): Promise<string[]> {
@@ -876,7 +956,7 @@ describe('rebindRichSBOMOverlays', () => {
     ['a module bringing in a package', moduleBringingIn],
     ['two copies of a package under one, one in a cycle', twoCopies],
     ['two copies of a package over a deep diamond ladder', diamondLadder],
-    ['two copies of a package at each level of a ladder in a cycle', cyclicLadder],
+    ['two copies of each package of a ladder in a cycle', cyclicLadder],
   ]
   for (const [name, fixture] of vectors) {
     it(`gives each use of ${name} its own value again`, async () => {
@@ -892,22 +972,20 @@ describe('rebindRichSBOMOverlays', () => {
     const cycle =
       (twice: boolean): Fixture =>
       async store => {
-        const [q, a, b, c, e] = ['q', 'a', 'b', 'c', 'e'].map(name =>
-          store.add(pkg(`pkg:maven/x/${name}`)),
-        )
-        const cOnNothing = store.add(dep(c ?? -1))
-        const cOnE = store.add(dep(c ?? -1, store.add(dep(e ?? -1))))
+        const p = (name: string) => store.add(pkg(`pkg:maven/x/${name}`))
+        const cOnNothing = store.add(dep(p('c')))
+        const cOnE = store.add(dep(p('c'), store.add(dep(p('e')))))
         const batch = store.batch()
         const first = batch.reserve()
         const second = twice ? batch.reserve() : first
-        batch.define(first, dep(a ?? -1, batch.add(dep(b ?? -1, second)), cOnNothing))
+        batch.define(first, dep(p('a'), batch.add(dep(p('b'), second)), cOnNothing))
         if (twice) {
-          batch.define(second, dep(a ?? -1, batch.add(dep(b ?? -1, first)), cOnE))
+          batch.define(second, dep(p('a'), batch.add(dep(p('b'), first)), cOnE))
         }
         const main = batch.add({
           kind: 'dependencyGroup',
           name: 'main',
-          direct: [batch.add(dep(q ?? -1, first, batch.add(dep(a ?? -1))))],
+          direct: [batch.add(dep(p('q'), first, batch.add(dep(p('a')))))],
           ...(twice && {
             replacements: [
               batch.add({ kind: 'replacement', from: cOnE, to: cOnNothing }),
@@ -919,14 +997,7 @@ describe('rebindRichSBOMOverlays', () => {
           key: 'app',
           dependencyGroups: [main],
         })
-        batch.add({
-          kind: 'producer',
-          tool: 'maven',
-          source: '.',
-          workspaces: [
-            batch.add({ kind: 'workspace', root: member, members: [member] }),
-          ],
-        })
+        workspaceOf(batch, member, [member])
         await batch.commit()
       }
     expect(await rebound(cycle(true), cycle(false))).toEqual([
@@ -938,45 +1009,108 @@ describe('rebindRichSBOMOverlays', () => {
     ])
   })
 
-  it('refuses to choose between two counterparts that read alike', async () => {
-    // A replacement makes the two copies of a read alike.
-    const copies: Fixture = store => {
-      const [q, a, c] = ['q', 'a', 'c'].map(name =>
-        store.add(pkg(`pkg:maven/x/${name}`)),
-      )
-      const cOnNothing = store.add(dep(c ?? -1))
-      const cOnA = store.add(dep(c ?? -1, store.add(dep(a ?? -1))))
-      const member = store.add({
-        kind: 'member',
-        key: 'app',
-        dependencyGroups: [
-          store.add({
-            kind: 'dependencyGroup',
-            name: 'main',
-            direct: [
-              store.add(
-                dep(
-                  q ?? -1,
-                  store.add(dep(a ?? -1, cOnNothing)),
-                  store.add(dep(a ?? -1, cOnA)),
-                ),
-              ),
-            ],
-            replacements: [
-              store.add({ kind: 'replacement', from: cOnA, to: cOnNothing }),
-            ],
-          }),
-        ],
-      })
-      workspaceOf(store, member, [member])
-    }
-    await expect(rebound(copies, copies)).rejects.toThrow(/2 counterparts/)
+  it('counts and drops the values of a use two counterparts read alike to', async () => {
+    const copies = copiesReadAlike(['q'])
+    expect(await rebinding(copies, copies)).toEqual({
+      uses: [
+        'member app main q -> a, a: member app main q -> a, a',
+        'member app main a -> c: ',
+        'member app main c -> : ',
+        'member app main a -> c: ',
+      ],
+      ambiguous: 2,
+    })
+  })
+
+  it('counts a use two counterparts read alike to once, however many lead to it', async () => {
+    const both = copiesReadAlike(['q', 'r'])
+    expect((await rebinding(both, both)).ambiguous).toBe(2)
   })
 
   it('drops the values of uses a cut takes out', async () => {
-    expect(await rebound(sharedGroup, sharedGroupCut)).toEqual([
+    expect(await rebound(sharedGroup, sharedGroupCut, ['a'])).toEqual([
       'member x main b -> : member x main b -> a',
       'member y main b -> : member y main b -> a',
+    ])
+  })
+
+  it('keeps a use whose edge a replacement leads away from the cut', async () => {
+    // lib's group replaces b on c@1, which the cut takes out, with b on c@2.
+    const cut: Fixture = store => {
+      const p = (name: string) => store.add(pkg(`pkg:maven/x/${name}`))
+      const onC2 = store.add(dep(p('b'), store.add(dep(p('c@2')))))
+      const group = (direct: number) =>
+        store.add({ kind: 'dependencyGroup', name: 'main', direct: [direct] })
+      const app = store.add({
+        kind: 'member',
+        key: 'app',
+        dependencyGroups: [group(store.add(dep(p('a'))))],
+      })
+      const lib = store.add({
+        kind: 'member',
+        key: 'lib',
+        dependencyGroups: [group(store.add(dep(p('a'), onC2)))],
+      })
+      workspaceOf(store, app, [app, lib])
+    }
+    expect(await rebound(replaced, cut, ['b -> c@1'])).toEqual([
+      'member app main a -> : member app main a -> b',
+      'member lib main a -> b: member lib main a -> b',
+      'member lib main b -> c@2: member lib main b -> c@2',
+      'member lib main c@2 -> : member lib main c@2 -> ',
+    ])
+  })
+
+  it('drops a use whose edge a replacement leads into the cut', async () => {
+    // lib's group reads b on c@1 as b on c@2, which the cut takes out.
+    const cut: Fixture = store => {
+      const p = (name: string) => store.add(pkg(`pkg:maven/x/${name}`))
+      const onC1 = store.add(dep(p('b'), store.add(dep(p('c@1')))))
+      const group = (direct: number) =>
+        store.add({ kind: 'dependencyGroup', name: 'main', direct: [direct] })
+      const app = store.add({
+        kind: 'member',
+        key: 'app',
+        dependencyGroups: [group(store.add(dep(p('a'), onC1)))],
+      })
+      const lib = store.add({
+        kind: 'member',
+        key: 'lib',
+        dependencyGroups: [group(store.add(dep(p('a'))))],
+      })
+      workspaceOf(store, app, [app, lib])
+    }
+    expect(await rebound(replaced, cut, ['b -> c@2'])).toEqual([
+      'member app main a -> b: member app main a -> b',
+      'member app main b -> c@1: member app main b -> c@1',
+      'member app main c@1 -> : member app main c@1 -> ',
+      'member lib main a -> : member lib main a -> b',
+    ])
+  })
+
+  it('binds a dependency two others share to the one it became', async () => {
+    const shared =
+      (withA: boolean): Fixture =>
+      store => {
+        const p = (name: string) => store.add(pkg(`pkg:maven/x/${name}`))
+        const below = withA ? [store.add(dep(p('a')))] : []
+        const onX = store.add(dep(p('x'), ...below))
+        const onB = store.add(dep(p('b'), onX))
+        const onC = store.add(dep(p('c'), onX))
+        app(store, [store.add(dep(p('p'), onB, onC))])
+      }
+    expect(await rebound(shared(true), shared(false), ['a'])).toEqual([
+      'member app main p -> b, c: member app main p -> b, c',
+      'member app main b -> x: member app main b -> x',
+      'member app main x -> : member app main x -> a',
+      'member app main c -> x: member app main c -> x',
+    ])
+  })
+
+  it('binds nothing a cut it is not told of changed', async () => {
+    expect(await rebound(sharedGroup, sharedGroupCut)).toEqual([
+      'member x main b -> : ',
+      'member y main b -> : ',
     ])
   })
 
@@ -1032,7 +1166,7 @@ describe('rebindRichSBOMOverlays', () => {
       })
     }
     const target = overlaysOf(after)
-    await rebindRichSBOMOverlays(values, target)
+    await rebindRichSBOMOverlays(values, target, new Map())
     const bound = (await storeSubjects(after, 'member')).map(path => [
       rootOf(after, path[1] ?? -1),
       target.all('definedAt', path),
@@ -1093,7 +1227,7 @@ describe('rebindRichSBOMOverlays', () => {
       values.set('declarations', path, { file: label(before, path) })
     }
     const target = overlaysOf(after)
-    await rebindRichSBOMOverlays(values, target)
+    await rebindRichSBOMOverlays(values, target, new Map())
     expect(
       (await storeSubjects(after, 'memberDependency')).map(path => [
         label(after, path),
@@ -1138,7 +1272,7 @@ describe('rebindRichSBOMOverlays', () => {
       })
       workspaceOf(store, appMember, [appMember, lib])
     }
-    expect(await rebound(replaced, cut)).toEqual([
+    expect(await rebound(replaced, cut, ['c@2'])).toEqual([
       'member app main a -> b: member app main a -> b',
       'member app main b -> c@1: member app main b -> c@1',
       'member app main c@1 -> : member app main c@1 -> ',
@@ -1284,7 +1418,7 @@ describe('Shared bodies', () => {
       values.set('example.fixedBy', path, advisory(label))
     }
     const target = overlaysOf(await storeOf(sharedGroupCut))
-    await rebindRichSBOMOverlays(values, target)
+    await rebindRichSBOMOverlays(values, target, await cutOf(before, ['a']))
     const doc = await target.document()
     expect(bodiesOf(doc)).toEqual([
       advisory('member x main b -> a'),
