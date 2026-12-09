@@ -16,10 +16,53 @@ export type RichSBOMOverlaySpec<Value> = {
   readonly isValue: (value: unknown) => value is Value
   // Absent, the positions' values must agree.
   readonly merge?: (values: readonly unknown[]) => Value | undefined
+  readonly references?: string
 }
 
+export type RichSBOMBodySpec<Value> = {
+  readonly body: true
+  readonly isValue: (value: unknown) => value is Value
+}
+
+export type RichSBOMSpec<Value> =
+  | RichSBOMOverlaySpec<Value>
+  | RichSBOMBodySpec<Value>
+
 export type RichSBOMRegistry<Values> = {
-  readonly [Name in keyof Values]: RichSBOMOverlaySpec<Values[Name]>
+  readonly [Name in keyof Values]: RichSBOMSpec<Values[Name]>
+}
+
+export function isRichSBOMBodySpec<Value>(
+  spec: RichSBOMSpec<Value>,
+): spec is RichSBOMBodySpec<Value> {
+  return 'body' in spec
+}
+
+export function richSBOMScopedSpec<Values, Name extends keyof Values & string>(
+  registry: RichSBOMRegistry<Values>,
+  name: Name,
+): RichSBOMOverlaySpec<Values[Name]> {
+  const spec = registry[name]
+  if (isRichSBOMBodySpec(spec)) {
+    throw new Error(`Overlay ${name} holds bodies, not values of subjects`)
+  }
+  return spec
+}
+
+export function richSBOMReferencedSpec<Values>(
+  registry: RichSBOMRegistry<Values>,
+  name: string,
+  references: string,
+): RichSBOMBodySpec<unknown> {
+  const spec = isRichSBOMOverlayName(registry, references)
+    ? registry[references]
+    : undefined
+  if (!spec || !isRichSBOMBodySpec(spec)) {
+    throw new Error(
+      `Overlay ${name} references ${references}, which holds no bodies`,
+    )
+  }
+  return spec
 }
 
 export type RichSBOMGeneratedBy = { name: string; version?: string }

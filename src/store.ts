@@ -528,14 +528,15 @@ export class RichSBOMStore<P> {
   private async addWritten(doc: readonly unknown[]): Promise<RichSBOMNumbering> {
     checkHeader(doc)
     const { classes, outOfBlock } = classifyRichSBOMRecords(doc)
-    const [first] = outOfBlock
+    // Overlay records are the overlays' to check.
+    const first = outOfBlock.find(({ at }) => isRichSBOMKind(classes[at]))
     if (first) {
       throw new Error(`W11: record ${first.at}, ${first.detail}`)
     }
     const nodeOfPosition = new Int32Array(doc.length).fill(-1)
     const positions: number[] = []
     for (const [at, kind] of classes.entries()) {
-      if (kind !== undefined && kind !== 'overlay') {
+      if (isRichSBOMKind(kind)) {
         nodeOfPosition[at] = positions.push(at) - 1
       }
     }
@@ -590,7 +591,7 @@ export class RichSBOMStore<P> {
     const { classes } = classifyRichSBOMRecords(doc)
     const batch = this.batch()
     const refs = classes.map(kind =>
-      kind === undefined || kind === 'overlay' ? undefined : batch.reserve(),
+      isRichSBOMKind(kind) ? batch.reserve() : undefined,
     )
     const ref = (kind: RichSBOMKind, target: number): number => {
       const found = classes[target] === kind ? refs[target] : undefined

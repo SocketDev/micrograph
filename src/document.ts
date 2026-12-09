@@ -170,6 +170,12 @@ export type RichSBOMOverlayRecord = {
   subjects: number
 } & RichSBOMOverlayForm
 
+export type RichSBOMOverlayBody = {
+  type: 'overlay'
+  name: string
+  value: unknown
+}
+
 export type RichSBOMNode =
   | RichSBOMPackage
   | RichSBOMDependency
@@ -179,7 +185,11 @@ export type RichSBOMNode =
   | RichSBOMWorkspace
   | RichSBOMProducer
 
-export type RichSBOMRecord = RichSBOMHeader | RichSBOMNode | RichSBOMOverlayRecord
+export type RichSBOMRecord =
+  | RichSBOMHeader
+  | RichSBOMNode
+  | RichSBOMOverlayBody
+  | RichSBOMOverlayRecord
 
 export type RichSBOM = RichSBOMRecord[]
 
@@ -189,6 +199,10 @@ export function emptyRichSBOM(): RichSBOM {
 
 export function isRichSBOMKind(type: unknown): type is RichSBOMKind {
   return RICH_SBOM_KINDS.some(kind => kind === type)
+}
+
+export function isRichSBOMOverlayBody(record: Record<string, unknown>): boolean {
+  return !('scope' in record)
 }
 
 export function isObject(value: unknown): value is Record<string, unknown> {
