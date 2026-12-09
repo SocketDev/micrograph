@@ -454,6 +454,11 @@ export const SCENARIOS = {
     const { store } = await RichSBOMStore.load(documentOf(input), identity)
     return { size: store.size }
   },
+  async addDocument(input: unknown) {
+    const store = new RichSBOMStore(identity)
+    await store.addDocument(documentOf(input))
+    return { size: store.size }
+  },
   async loadOverlays(input: unknown) {
     const overlays = await RichSBOMOverlays.load(
       documentOf(input),

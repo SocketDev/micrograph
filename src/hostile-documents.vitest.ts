@@ -237,6 +237,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     ['set entries out of order', 9, 'members', [6, 8, 7], undefined],
     ['repeated ordered entries', 9, 'members', [6, 7, 7], 'W4'],
     ['an empty list', 5, 'direct', [], 'W5'],
+    ['an empty list it does not know', 2, 'extra', [], undefined],
     ['a root that is no member', 9, 'members', [7, 8], 'W3'],
     ['a producer with no workspace', 10, 'workspaces', undefined, 'W14'],
     ['a dependency of both forms', 3, 'member', 6, 'W2'],
@@ -833,6 +834,9 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
       'W3c',
     ],
     ['repeated set entries', changed(4, 'dependsOn', [3, 3]), 'W4'],
+    ['an empty set', changed(4, 'dependsOn', []), 'W5'],
+    ['an empty ordered list', changed(5, 'direct', []), 'W5'],
+    ['an empty list of members', changed(9, 'members', []), 'W5'],
     [
       'a producer with no workspace',
       changed(10, 'workspaces', undefined),
@@ -858,6 +862,17 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
   ] as const)('refuses %s with its rule', async ([, doc, rule], { expect }) => {
     expect(await run('loadOverlays', doc)).toMatchObject(
       threw('RichSBOMRecordError', rule),
+    )
+  })
+
+  it('refuses an empty list in a document added in any order', async ({
+    expect,
+  }) => {
+    expect(await run('addDocument', base())).toMatchObject(
+      returned({ size: 10 }),
+    )
+    expect(await run('addDocument', changed(4, 'dependsOn', []))).toMatchObject(
+      threw('RichSBOMRecordError', 'W5'),
     )
   })
 

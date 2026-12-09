@@ -196,7 +196,8 @@ export async function validateRichSBOM<Values>(
       }
     }
     const record = doc[at]
-    for (const [name, value] of isObject(record) ? Object.entries(record) : []) {
+    for (const { name } of slotsOfNode(node)) {
+      const value = isObject(record) ? record[name] : undefined
       if (Array.isArray(value) && value.length === 0) {
         problems.push({ rule: 'W5', at, detail: `${name} is empty` })
       }

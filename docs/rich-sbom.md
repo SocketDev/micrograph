@@ -170,7 +170,7 @@ The builder only writes well-formed documents. A reader may rely on these rules 
 **Lists**
 
 - **W4.** Lists that §1 marks as sets are sorted ascending with no duplicates. Ordered lists have no duplicates either.
-- **W5.** Writers leave empty edge lists out, and readers read an absent edge list as empty. Read under a producer that marks a dependency's package `missingMetadata` (§8), its absent or partial `dependsOn` is unknown, not none.
+- **W5.** No edge list is empty: writers leave an empty one out, and readers read an absent edge list as empty. Read under a producer that marks a dependency's package `missingMetadata` (§8), its absent or partial `dependsOn` is unknown, not none.
 
 **Replacements**
 

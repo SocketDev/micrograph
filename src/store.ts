@@ -299,7 +299,7 @@ function canonicalTargets(
 
 export class RichSBOMRecordError extends Error {
   constructor(
-    readonly rule: RichSBOMBreak['rule'] | 'E3' | 'W1' | 'W2' | 'W8',
+    readonly rule: RichSBOMBreak['rule'] | 'E3' | 'W1' | 'W2' | 'W5' | 'W8',
     message: string,
   ) {
     super(message)
@@ -310,6 +310,7 @@ export class RichSBOMRecordError extends Error {
 export function richSBOMNodeOf(
   record: unknown,
   at: number,
+  refuseEmptyLists = false,
 ): StoredInput | undefined {
   if (!isObject(record)) {
     throw new RichSBOMRecordError('E3', `E3: record ${at} is no JSON object`)
@@ -340,6 +341,9 @@ export function richSBOMNodeOf(
     }
     if (!Array.isArray(value)) {
       return fail(member)
+    }
+    if (refuseEmptyLists && value.length === 0) {
+      throw new RichSBOMRecordError('W5', `W5: record ${at} has no ${member}`)
     }
     const entries: unknown[] = value
     return entries.map(entry =>
@@ -558,7 +562,7 @@ export class RichSBOMStore<P> {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }
-      const input = richSBOMNodeOf(doc[at], at)
+      const input = richSBOMNodeOf(doc[at], at, true)
       if (input === undefined) {
         continue
       }
@@ -613,7 +617,7 @@ export class RichSBOMStore<P> {
       return found
     }
     for (const [at, record] of doc.entries()) {
-      const input = richSBOMNodeOf(record, at)
+      const input = richSBOMNodeOf(record, at, true)
       const own = refs[at]
       if (input === undefined || own === undefined) {
         continue
