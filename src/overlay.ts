@@ -2,6 +2,7 @@ import { canonicalJson, compareCodeUnits } from './canonical-json.js'
 import { classifyRichSBOMRecords } from './core-rules.js'
 import { isObject, isPosition, richSBOMSlot } from './document.js'
 import { FixedListIndex } from './int-list-index.js'
+import { RankableEdges, rankInOrder } from './refine-in-order.js'
 import {
   RichSBOMOverlayError,
   layOutRichSBOMOverlay,
@@ -1564,15 +1565,11 @@ async function sideBySide(
   { roots: nowRoots, replaced: nowReplaced }: Trees,
 ): Promise<Map<number, number>> {
   const bound = new Map<number, number>()
-  const shapes = new Map<string, number>()
-  const known = {
-    before: new Map<number, number>(),
-    after: new Map<number, number>(),
-  }
   const pairs: [number, number][] = []
   // Edges go through the trees' replacements; roots are read as they are.
   const readOld = (node: number) => replaced.get(node) ?? node
   const readNow = (node: number) => nowReplaced.get(node) ?? node
+  let readings: Promise<AlikeReadings> | undefined
   const match = async (
     old: readonly number[],
     now: readonly number[],
@@ -1594,17 +1591,15 @@ async function sideBySide(
       const read = oldRead(node)
       let candidates = bySubject.get(before.subjectKey(read)) ?? []
       if (candidates.length > 1) {
-        const shape = await shapeOf(before, read, readOld, known.before, shapes)
-        const alike: number[] = []
-        for (const candidate of candidates) {
-          if (
-            (await shapeOf(after, candidate, readNow, known.after, shapes)) ===
-            shape
-          ) {
-            alike.push(candidate)
-          }
-        }
-        candidates = alike
+        readings ??= alikeReadings(
+          { side: before, roots, read: readOld },
+          { side: after, roots: nowRoots, read: readNow },
+        )
+        const { oldClass, nowClass } = await readings
+        const found = oldClass(read)
+        candidates = candidates.filter(
+          candidate => nowClass(candidate) === found,
+        )
       }
       if (candidates.length > 1) {
         throw new Error(
@@ -1637,96 +1632,86 @@ async function sideBySide(
   return bound
 }
 
-type ShapeFrame = {
-  node: number
-  parent?: ShapeFrame
-  started: boolean
-  ids: number[]
-  backToPath: boolean
+type AlikeReadings = {
+  oldClass: (dependency: number) => number
+  nowClass: (dependency: number) => number
 }
 
-// A tree that goes back to the path depends on where its cycle is entered,
-// so only trees that do not are kept in `known`.
-async function shapeOf(
-  side: BindingSide,
-  dependency: number,
-  read: (node: number) => number,
-  known: Map<number, number>,
-  shapes: Map<string, number>,
-): Promise<number> {
-  const intern = (text: string) => {
-    let id = shapes.get(text)
-    if (id === undefined) {
-      id = shapes.size
-      shapes.set(text, id)
-    }
-    return id
-  }
-  const found = known.get(dependency)
-  if (found !== undefined) {
-    return found
-  }
-  const onPath = new Set<number>()
-  const root: ShapeFrame = {
-    node: dependency,
-    started: false,
-    ids: [],
-    backToPath: false,
-  }
-  let shape: number | undefined
-  const stack = [root]
-  for (let top = stack.at(-1); top; top = stack.at(-1)) {
-    if (shouldYieldEventLoop()) {
-      await yieldEventLoop()
-    }
-    const { parent } = top
-    if (!top.started) {
-      const memo = known.get(top.node)
-      if (memo !== undefined && parent) {
-        parent.ids.push(memo)
-        stack.pop()
-        continue
+type ReadTrees = {
+  side: BindingSide
+  roots: readonly number[]
+  read: (node: number) => number
+}
+
+// Readings are alike by §5's one rule over both sides' trees at once.
+async function alikeReadings(
+  old: ReadTrees,
+  now: ReadTrees,
+): Promise<AlikeReadings> {
+  const subjects = new Map<string, number>()
+  const subjectOf: number[] = []
+  const edges = new RankableEdges()
+  const indexed = async ({ side, roots, read }: ReadTrees) => {
+    const index = new Map<number, number>()
+    const order: number[] = []
+    const visit = (dependency: number) => {
+      if (!index.has(dependency)) {
+        index.set(dependency, subjectOf.length + order.length)
+        order.push(dependency)
       }
-      top.started = true
-      onPath.add(top.node)
-      for (const child of side.dependsOn(top.node).map(read)) {
-        const childShape = known.get(child)
-        if (childShape !== undefined) {
-          top.ids.push(childShape)
-        } else if (onPath.has(child)) {
-          top.ids.push(intern(canonicalJson([side.subjectKey(child)])))
-          top.backToPath = true
-        } else {
-          stack.push({
-            node: child,
-            parent: top,
-            started: false,
-            ids: [],
-            backToPath: false,
-          })
-        }
+    }
+    for (const root of roots) {
+      visit(root)
+    }
+    for (const dependency of order) {
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
       }
-      continue
+      for (const child of side.dependsOn(dependency)) {
+        visit(read(child))
+      }
     }
-    stack.pop()
-    onPath.delete(top.node)
-    const id = intern(
-      canonicalJson([side.subjectKey(top.node), top.ids.sort((x, y) => x - y)]),
-    )
-    if (!top.backToPath) {
-      known.set(top.node, id)
+    const indexOf = readIndex(index)
+    for (const dependency of order) {
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
+      }
+      const key = side.subjectKey(dependency)
+      let subject = subjects.get(key)
+      if (subject === undefined) {
+        subject = subjects.size
+        subjects.set(key, subject)
+      }
+      subjectOf.push(subject)
+      edges.list(
+        false,
+        side.dependsOn(dependency).map(child => indexOf(read(child))),
+      )
+      edges.endNode()
     }
-    if (parent) {
-      parent.ids.push(id)
-      parent.backToPath ||= top.backToPath
-    } else {
-      shape = id
-    }
+    return indexOf
   }
-  if (shape === undefined) {
-    throw new Error(`Dependency ${dependency} has no shape`)
+  const oldIndex = await indexed(old)
+  const nowIndex = await indexed(now)
+  const classes = await rankInOrder({
+    size: subjectOf.length,
+    compareFirst: (a, b) => (subjectOf[a] ?? -1) - (subjectOf[b] ?? -1),
+    ...edges.arrays(),
+  })
+  return {
+    oldClass: dependency => classes[oldIndex(dependency)] ?? -1,
+    nowClass: dependency => classes[nowIndex(dependency)] ?? -1,
   }
-  return shape
+}
+
+function readIndex(index: ReadonlyMap<number, number>) {
+  return (dependency: number) => {
+    const at = index.get(dependency)
+    if (at === undefined) {
+      throw new Error(`Dependency ${dependency} is not read`)
+    }
+    return at
+  }
 }
 
 function isNodeOf<Q, Kind extends RichSBOMKind>(
