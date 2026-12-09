@@ -22,7 +22,7 @@ import { RankableEdges, rankInOrder } from './refine-in-order.js'
 import { forEachStronglyConnected } from './sharing.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
-import type { RichSBOMNodeAccess } from './core-rules.js'
+import type { RichSBOMBreak, RichSBOMNodeAccess } from './core-rules.js'
 import type {
   RichSBOM,
   RichSBOMArity,
@@ -301,7 +301,7 @@ function canonicalTargets(
 
 export class RichSBOMRecordError extends Error {
   constructor(
-    readonly rule: 'W1' | 'W2',
+    readonly rule: RichSBOMBreak['rule'] | 'W1' | 'W2' | 'W8',
     message: string,
   ) {
     super(message)
@@ -404,7 +404,10 @@ export function richSBOMNodeOf(
 function checkHeader(doc: readonly unknown[]): void {
   const broken = richSBOMHeaderBreak(doc)
   if (broken) {
-    throw new Error(`${broken.rule}: ${broken.detail}`)
+    throw new RichSBOMRecordError(
+      broken.rule,
+      `${broken.rule}: ${broken.detail}`,
+    )
   }
 }
 
@@ -531,7 +534,10 @@ export class RichSBOMStore<P> {
     // Overlay records are the overlays' to check.
     const first = outOfBlock.find(({ at }) => isRichSBOMKind(classes[at]))
     if (first) {
-      throw new Error(`W11: record ${first.at}, ${first.detail}`)
+      throw new RichSBOMRecordError(
+        'W11',
+        `W11: record ${first.at}, ${first.detail}`,
+      )
     }
     const nodeOfPosition = new Int32Array(doc.length).fill(-1)
     const positions: number[] = []
@@ -543,7 +549,10 @@ export class RichSBOMStore<P> {
     let at = 0
     const nodeOf = (kind: RichSBOMKind, target: number, slot: RichSBOMSlot) => {
       if (classes[target] !== kind) {
-        throw new Error(`W1: record ${at} ${slot.name} names no ${kind} ${target}`)
+        throw new RichSBOMRecordError(
+          'W1',
+          `W1: record ${at} ${slot.name} names no ${kind} ${target}`,
+        )
       }
       return nodeOfPosition[target] ?? -1
     }
@@ -560,12 +569,18 @@ export class RichSBOMStore<P> {
       const broken =
         richSBOMNodeBreak(this.rows, node) ?? breaksW4(this.rows, node)
       if (broken) {
-        throw new Error(`${broken.rule}: ${broken.detail} (record ${at})`)
+        throw new RichSBOMRecordError(
+          broken.rule,
+          `${broken.rule}: ${broken.detail} (record ${at})`,
+        )
       }
       const hash = this.rows.hash(node)
       const same = this.findNode(node, hash)
       if (same !== undefined) {
-        throw new Error(`Record ${at} repeats record ${positions[same]}`)
+        throw new RichSBOMRecordError(
+          'W8',
+          `W8: record ${at} repeats record ${positions[same]}`,
+        )
       }
       this.indexAdd(node, hash)
       tables[input.kind].push(node)
@@ -596,7 +611,7 @@ export class RichSBOMStore<P> {
     const ref = (kind: RichSBOMKind, target: number): number => {
       const found = classes[target] === kind ? refs[target] : undefined
       if (found === undefined) {
-        throw new Error(`No ${kind} ${target}`)
+        throw new RichSBOMRecordError('W1', `W1: no ${kind} ${target}`)
       }
       return found
     }
@@ -742,7 +757,10 @@ export class RichSBOMStore<P> {
     const broken = richSBOMNodeBreak(this.rows, node)
     if (broken) {
       this.rows.truncate(node)
-      throw new Error(`${broken.rule}: ${broken.detail}`)
+      throw new RichSBOMRecordError(
+        broken.rule,
+        `${broken.rule}: ${broken.detail}`,
+      )
     }
     this.canonicalize(node)
     const hash = this.rows.hash(node)
@@ -782,7 +800,10 @@ export class RichSBOMStore<P> {
     for (const at of rows.keys()) {
       const broken = richSBOMNodeBreak(access, ~at)
       if (broken) {
-        throw new Error(`${broken.rule}: ${broken.detail}`)
+        throw new RichSBOMRecordError(
+          broken.rule,
+          `${broken.rule}: ${broken.detail}`,
+        )
       }
     }
     const found = this.cycles.get(text) ?? (await this.alikeCycle(rows))

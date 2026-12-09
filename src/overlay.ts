@@ -2,6 +2,7 @@ import { canonicalJson, compareCodeUnits } from './canonical-json.js'
 import { classifyRichSBOMRecords } from './core-rules.js'
 import { isObject, isPosition, richSBOMSlot } from './document.js'
 import {
+  RichSBOMOverlayError,
   layOutRichSBOMOverlay,
   readRichSBOMOverlayForm,
 } from './overlay-forms.js'
@@ -13,7 +14,12 @@ import {
   richSBOMReferencedSpec,
   richSBOMScopedSpec,
 } from './overlay-registry.js'
-import { RichSBOMStore, richSBOMChunks, richSBOMNodeOf } from './store.js'
+import {
+  RichSBOMRecordError,
+  RichSBOMStore,
+  richSBOMChunks,
+  richSBOMNodeOf,
+} from './store.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
 import type {
@@ -22,6 +28,7 @@ import type {
   RichSBOMOverlayBody,
   RichSBOMOverlayRecord,
 } from './document.js'
+import type { RichSBOMOverlayRule } from './overlay-forms.js'
 import type {
   RichSBOMBodySpec,
   RichSBOMOverlayName,
@@ -390,17 +397,7 @@ async function producerPackages(
   return [...packages].sort((x, y) => x - y)
 }
 
-export type RichSBOMOverlayRule = 'O1' | 'O2' | 'O3' | 'O4'
-
-export class RichSBOMOverlayError extends Error {
-  constructor(
-    readonly rule: RichSBOMOverlayRule,
-    readonly overlay: string,
-    detail: string,
-  ) {
-    super(`${rule}: overlay ${overlay} ${detail}`)
-  }
-}
+export { RichSBOMOverlayError, type RichSBOMOverlayRule } from './overlay-forms.js'
 
 export type RichSBOMBodies = ReadonlyMap<
   number,
@@ -432,7 +429,10 @@ export function richSBOMOverlayRecords(doc: readonly unknown[]): {
         scoped.set(name, [record])
       }
     } else if (late.has(at)) {
-      throw new Error(`W11: record ${at}, a body, follows a scoped overlay`)
+      throw new RichSBOMRecordError(
+        'W11',
+        `W11: record ${at}, a body, follows a scoped overlay`,
+      )
     } else if ('subjects' in record) {
       throw new RichSBOMOverlayError(
         'O2',
@@ -697,11 +697,10 @@ async function scopesOf(
       const valueAt = await readRichSBOMOverlayForm(name, record, subjects)
       scopes.set(key, { subjects, valueAt, count: 0, reached: false })
     } catch (error) {
-      return new RichSBOMOverlayError(
-        'O2',
-        name,
-        error instanceof Error ? error.message : String(error),
-      )
+      if (error instanceof RichSBOMOverlayError) {
+        return error
+      }
+      throw error
     }
   }
   for (const key of scopes.keys()) {

@@ -783,3 +783,101 @@ describe('registries', () => {
     ])
   })
 })
+
+describe.concurrent('loading', { timeout: 60_000 }, () => {
+  const swapped = () => {
+    const doc = base()
+    return [...doc.slice(0, 5), doc[6], doc[5], ...doc.slice(7)]
+  }
+  it.for([
+    ['a reference to no record', changed(4, 'package', 1e300), 'W1'],
+    ['a reference to the wrong type', changed(4, 'package', 3), 'W1'],
+    ['a negative reference', changed(9, 'root', -1), 'W1'],
+    ['a fractional reference', changed(9, 'members', [6, 7.5]), 'W1'],
+    ['an identity of the wrong type', changed(1, 'id', 5), 'W1'],
+    ['a dependency of both forms', changed(3, 'member', 6), 'W2'],
+    ['a root that is no member', changed(9, 'members', [7, 8]), 'W3'],
+    [
+      'two members of one key',
+      changed(8, 'key', 'lib').map((record, at) =>
+        at === 8 ? { ...record, dependencyGroups: [5] } : record,
+      ),
+      'W3c',
+    ],
+    ['repeated set entries', changed(4, 'dependsOn', [3, 3]), 'W4'],
+    [
+      'a producer with no workspace',
+      changed(10, 'workspaces', undefined),
+      'W14',
+    ],
+    ['records out of their block', swapped(), 'W11'],
+    [
+      'a record repeating another',
+      inserted(base(), 2, { type: 'package', id: 'alpha@1' }),
+      'W8',
+    ],
+    ['no header', base().slice(1), 'W0'],
+    ['an unknown version', [{ ...HEADER, format: 'rich-sbom-v2' }], 'E5'],
+    [
+      'a body after a scoped record',
+      withRecords(definedAt({ at: [0], entries: [[FILE]] }), {
+        type: 'overlay',
+        name: 'example.advisory',
+        value: {},
+      }),
+      'W11',
+    ],
+  ] as const)('refuses %s with its rule', async ([, doc, rule], { expect }) => {
+    expect(await run('loadOverlays', doc)).toMatchObject(
+      threw('RichSBOMRecordError', rule),
+    )
+  })
+
+  it.for([
+    [
+      'a column of a count past the string',
+      { values: [1], column: '0' },
+      2 ** 40,
+    ],
+    [
+      'one run of a count past 2^31',
+      { values: [1], column: '0', lengths: [2 ** 32] },
+      2 ** 31,
+    ],
+    [
+      'positions past the count',
+      { at: [0, 2 ** 31], entries: [1, 1] },
+      2 ** 31,
+    ],
+    ['no form', { at: [0] }, 1],
+  ] as const)(
+    'the form reader refuses %s',
+    async ([, form, subjects], { expect }) => {
+      expect(
+        await run('readForm', { form, subjects, positions: [0] }, { ms: 5000 }),
+      ).toMatchObject(threw('RichSBOMOverlayError', 'O2'))
+    },
+  )
+
+  it('the form reader reads a run of 2^31 subjects without a column of them', async ({
+    expect,
+  }) => {
+    const form = { values: [1, 2], column: '01', lengths: [2 ** 31 - 1, 1] }
+    expect(
+      await run('readForm', {
+        form,
+        subjects: 2 ** 31,
+        positions: [0, 2 ** 31 - 1],
+      }),
+    ).toMatchObject(returned([1, 2]))
+  })
+
+  it.for([1, 2, 3, 4])(
+    'refuses broken documents only with typed errors, seed %i',
+    async (seed, { expect }) => {
+      expect(
+        await run('readerMutations', { seed, runs: 400 }, { ms: 60_000 }),
+      ).toMatchObject(returned({ odd: [] }))
+    },
+  )
+})

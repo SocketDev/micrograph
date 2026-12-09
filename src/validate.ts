@@ -317,7 +317,10 @@ export async function validateRichSBOM<Values>(
   try {
     overlays = richSBOMOverlayRecords(doc)
   } catch (error) {
-    if (!(error instanceof RichSBOMOverlayError)) {
+    if (
+      !(error instanceof RichSBOMOverlayError) &&
+      !(error instanceof RichSBOMRecordError)
+    ) {
       throw error
     }
     return [{ rule: error.rule, detail: error.message }]
