@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
 import { canonicalJson } from './canonical-json.js'
-import { RICH_SBOM_BLOCKS, RICH_SBOM_KINDS } from './document.js'
+import {
+  RICH_SBOM_BLOCKS,
+  RICH_SBOM_HEADER,
+  RICH_SBOM_KINDS,
+} from './document.js'
 import { RICH_SBOM_OVERLAYS } from './overlay-registry.js'
-import { RichSBOMStore, composeRichSBOMs } from './store.js'
+import {
+  RichSBOMRecordError,
+  RichSBOMStore,
+  composeRichSBOMs,
+} from './store.js'
 import {
   FAILUREACCESS,
   GUAVA,
@@ -908,6 +916,23 @@ describe('RichSBOMStore', () => {
         }),
       ),
     ).rejects.toThrow(/E5/)
+  })
+
+  it('refuses a version of a symbol or a null-prototype object as E5', async () => {
+    const bare: object = Object.create(null)
+    for (const version of [Symbol('1'), bare]) {
+      const doc = withRecord(reactorRecords(), 0, {
+        ...RICH_SBOM_HEADER,
+        version,
+      })
+      for (const read of [
+        () => RichSBOMStore.load(doc, identity),
+        () => newStore().addDocument(doc),
+      ]) {
+        await expect(read()).rejects.toThrow(RichSBOMRecordError)
+        await expect(read()).rejects.toMatchObject({ rule: 'E5' })
+      }
+    }
   })
 
   it('refuses to number a dependency no workspace walk reaches', async () => {

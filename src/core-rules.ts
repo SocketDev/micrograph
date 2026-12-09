@@ -515,12 +515,27 @@ export function richSBOMHeaderBreak(
   if (!('version' in header)) {
     return { rule: 'E5', detail: 'the header has no version' }
   }
-  return header['version'] === RICH_SBOM_VERSION
-    ? undefined
-    : {
-        rule: 'E5',
-        detail: `no reader for version ${String(header['version'])}`,
-      }
+  const version = header['version']
+  if (version === RICH_SBOM_VERSION) {
+    return undefined
+  }
+  return {
+    rule: 'E5',
+    detail:
+      typeof version === 'number'
+        ? `no reader for version ${version}`
+        : `the header's version is ${jsonTypeOf(version)}, not a number`,
+  }
+}
+
+function jsonTypeOf(value: unknown): string {
+  if (value === null || value === undefined) {
+    return `${value}`
+  }
+  if (Array.isArray(value)) {
+    return 'an array'
+  }
+  return typeof value === 'object' ? 'an object' : `a ${typeof value}`
 }
 
 export type RichSBOMRecordClass = RichSBOMKind | 'body' | 'scoped' | undefined

@@ -245,11 +245,14 @@ describe('validateRichSBOM', () => {
       await rulesBroken([RICH_SBOM_HEADER, ...doc]),
     ).toContain('W0')
     expect(await rulesBroken(doc.slice(1))).toEqual(['W0'])
+    const bare: object = Object.create(null)
     for (const [header, rule] of [
       [{ type: 'header', format: 'rich-sbom-v1' }, 'W0'],
       [{ ...RICH_SBOM_HEADER, format: 'other' }, 'W0'],
       [{ ...RICH_SBOM_HEADER, version: 2 }, 'E5'],
       [{ type: 'header', format: 'rich-sbom' }, 'E5'],
+      [{ ...RICH_SBOM_HEADER, version: Symbol('1') }, 'E5'],
+      [{ ...RICH_SBOM_HEADER, version: bare }, 'E5'],
     ] as const) {
       const other: unknown[] = withRecord(doc, 0, header)
       expect(await validateRichSBOM(other, RICH_SBOM_OVERLAYS)).toMatchObject([
