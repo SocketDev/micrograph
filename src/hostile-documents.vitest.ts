@@ -483,6 +483,24 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
     )
   })
 
+  const A = [{ file: 'a' }]
+  const B = [{ file: 'b' }]
+  it.for([
+    ['a column of values out of order', { values: [B, A], column: '010' }],
+    ['a column of repeated values', { values: [A, A], column: '010' }],
+    [
+      'sparse values out of order',
+      { at: [0, 1], values: [B, A], column: '01' },
+    ],
+    ['repeated sparse values', { at: [0, 1], values: [A, A], column: '01' }],
+  ] as const)('refuses %s', async ([, form], { expect }) => {
+    const doc = withRecords(definedAt(form))
+    expect(await run('validate', doc)).toMatchObject(rules('O3'))
+    expect(await run('loadOverlays', doc)).toMatchObject(
+      threw('RichSBOMOverlayError', 'O3'),
+    )
+  })
+
   const BODY = 11
   const advisory = (value: unknown) => ({
     type: 'overlay',
@@ -774,6 +792,17 @@ describe.concurrent('random documents', { timeout: 120_000 }, () => {
       expect(
         await run('builderProperties', { seed, runs: 150 }, { ms: 60_000 }),
       ).toMatchObject(returned([]))
+    },
+  )
+})
+
+describe('documents built in memory', () => {
+  it.for([Number.NaN, undefined, () => 1])(
+    'reports values JSON cannot hold, such as %s',
+    async value => {
+      const doc = withRecords(definedAt({ values: [value], column: '000' }))
+      const problems = await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)
+      expect(problems.map(({ rule }) => rule)).toEqual(['O3'])
     },
   )
 })

@@ -1,4 +1,8 @@
-import { canonicalJsonOfTexts, compareCodeUnits } from './canonical-json.js'
+import {
+  canonicalJson,
+  canonicalJsonOfTexts,
+  compareCodeUnits,
+} from './canonical-json.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
 export type RichSBOMOverlayRule = 'O1' | 'O2' | 'O3' | 'O4'
@@ -15,6 +19,34 @@ export class RichSBOMOverlayError extends Error {
 
 function unfit(name: string, detail: string): RichSBOMOverlayError {
   return new RichSBOMOverlayError('O2', name, detail)
+}
+
+async function readValues(name: string, values: unknown): Promise<unknown[]> {
+  if (!Array.isArray(values) || values.length === 0) {
+    throw unfit(name, 'has no values')
+  }
+  const listed: unknown[] = values
+  let before: string | undefined
+  for (const value of listed) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    let text: string
+    try {
+      text = canonicalJson(value)
+    } catch {
+      throw new RichSBOMOverlayError('O3', name, 'has a value JSON cannot hold')
+    }
+    if (before !== undefined && compareCodeUnits(before, text) >= 0) {
+      throw new RichSBOMOverlayError(
+        'O3',
+        name,
+        'has values out of order or repeated',
+      )
+    }
+    before = text
+  }
+  return listed
 }
 
 export type RichSBOMColumnForm<Value = unknown> = {
@@ -272,10 +304,7 @@ export async function readRichSBOMOverlayForm(
       const listed: unknown[] = entries
       valueOf = k => listed[k]
     } else {
-      if (!Array.isArray(values) || values.length === 0) {
-        throw unfit(name, 'has no values')
-      }
-      const listed: unknown[] = values
+      const listed = await readValues(name, values)
       const read = await readSymbols(
         name,
         column,
@@ -296,13 +325,10 @@ export async function readRichSBOMOverlayForm(
       return positions[k] === position ? valueOf(k++) : undefined
     }
   }
-  if (!Array.isArray(values) || entries !== undefined) {
+  if (entries !== undefined) {
     throw unfit(name, 'is in no form')
   }
-  if (values.length === 0) {
-    throw unfit(name, 'has no values')
-  }
-  const listed: unknown[] = values
+  const listed = await readValues(name, values)
   const none = listed.length
   if (lengths === undefined) {
     const read = await readSymbols(name, column, subjects, none + 1)

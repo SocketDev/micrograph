@@ -314,7 +314,7 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
 
 - **O1.** A record's scope is a prefix of at least one subject path of its overlay's kind; no two records of one name have the same scope, or scopes where one is a prefix of the other. A body's name is registered for bodies, and a scoped record's name is not.
 - **O2.** A scoped record has `subjects`, the number of subjects its scope covers, and is in one of the forms above: a Column or a Sparse, with no empty `at`, `values`, `entries` or `lengths`, and every symbol an index its form allows. Its form fits that count: every position in range, `lengths` summing to it. A body has no `subjects`.
-- **O3.** Every value is one its spec accepts; a repeatable overlay's value is a non-empty list, sorted by canonical JSON, without repeats. A body's value is one its body spec accepts.
+- **O3.** Every value is one its spec accepts; a repeatable overlay's value is a non-empty list, sorted by canonical JSON, without repeats. A form's `values` are sorted by canonical JSON, without repeats. A body's value is one its body spec accepts.
 - **O4.** Every position an overlay that references bodies holds is the position of a body record of the name its spec references.
 - A reader skips records whose overlay name its registry does not have (E3).
 - A reader refuses a document whose scoped records of a name its registry has, or the bodies they reference, break O1 to O4.
