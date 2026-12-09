@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
 import { canonicalJson } from './canonical-json.js'
-import { RICH_SBOM_BLOCKS, RICH_SBOM_KINDS } from './document.js'
+import {
+  RICH_SBOM_BLOCKS,
+  RICH_SBOM_HEADER,
+  RICH_SBOM_KINDS,
+} from './document.js'
 import { RICH_SBOM_OVERLAYS } from './overlay-registry.js'
-import { RichSBOMStore, composeRichSBOMs } from './store.js'
+import {
+  RichSBOMRecordError,
+  RichSBOMStore,
+  composeRichSBOMs,
+} from './store.js'
 import {
   FAILUREACCESS,
   GUAVA,
@@ -270,7 +278,7 @@ describe('RichSBOMStore', () => {
 
   it('writes the header, then each kind in its block', async () => {
     const doc = await writtenDoc(reactor, replaced)
-    expect(doc[0]).toEqual({ type: 'header', format: 'rich-sbom-v1' })
+    expect(doc[0]).toEqual({ type: 'header', format: 'rich-sbom', version: 1 })
     const blocks = doc.slice(1).map(({ type }) => type)
     expect(blocks).toEqual(
       RICH_SBOM_BLOCKS.flatMap(kind => blocks.filter(type => type === kind)),
@@ -897,10 +905,34 @@ describe('RichSBOMStore', () => {
     await expect(
       newStore().addDocument(
         hostile(doc => {
-          doc[0] = { type: 'header', format: ['rich-sbom-v9'] }
+          doc[0] = { type: 'header', format: ['rich-sbom'], version: 1 }
+        }),
+      ),
+    ).rejects.toThrow(/W0/)
+    await expect(
+      newStore().addDocument(
+        hostile(doc => {
+          doc[0] = { type: 'header', format: 'rich-sbom', version: [1] }
         }),
       ),
     ).rejects.toThrow(/E5/)
+  })
+
+  it('refuses a version of a symbol or a null-prototype object as E5', async () => {
+    const bare: object = Object.create(null)
+    for (const version of [Symbol('1'), bare]) {
+      const doc = withRecord(reactorRecords(), 0, {
+        ...RICH_SBOM_HEADER,
+        version,
+      })
+      for (const read of [
+        () => RichSBOMStore.load(doc, identity),
+        () => newStore().addDocument(doc),
+      ]) {
+        await expect(read()).rejects.toThrow(RichSBOMRecordError)
+        await expect(read()).rejects.toMatchObject({ rule: 'E5' })
+      }
+    }
   })
 
   it('refuses to number a dependency no workspace walk reaches', async () => {

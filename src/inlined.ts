@@ -17,7 +17,8 @@ import type {
 import type { RichSBOMNumbering, RichSBOMStore } from './store.js'
 import type { RichSBOMSubjectGraph } from './subject-index.js'
 
-export const RICH_SBOM_INLINED_FORMAT = 'rich-sbom-inlined-v1'
+export const RICH_SBOM_INLINED_FORMAT = 'rich-sbom-inlined'
+export const RICH_SBOM_INLINED_VERSION = 1
 
 export type RichSBOMInlinedOverlays = { [name: string]: unknown }
 
@@ -73,6 +74,7 @@ export type RichSBOMInlinedProducer = {
 
 export type RichSBOMInlined = {
   format: typeof RICH_SBOM_INLINED_FORMAT
+  version: typeof RICH_SBOM_INLINED_VERSION
   producers: RichSBOMInlinedProducer[]
   packages?: RichSBOMInlinedPackageValues[]
 }
@@ -97,6 +99,7 @@ export async function inlineRichSBOM<P, Values>(
   const packages = writer.packageValues('package', [])
   return {
     format: RICH_SBOM_INLINED_FORMAT,
+    version: RICH_SBOM_INLINED_VERSION,
     producers,
     ...(packages.length ? { packages } : {}),
   }

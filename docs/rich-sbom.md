@@ -76,7 +76,7 @@ The grammar names version 1's members exactly; it has no placeholders for extens
 RichSBOM         ::= [ Header, Package*, Dependency*, Replacement*, DependencyGroup*,
                        Member*, Workspace*, Producer*, Body*, Overlay* ]
 
-Header           ::= { type: "header", format: "rich-sbom-v1" }
+Header           ::= { type: "header", format: "rich-sbom", version: 1 }
 
 Package          ::= { type: "package", id: String }
 Dependency       ::= MemberDependency | PackageDependency
@@ -104,7 +104,7 @@ PackageAt        ::= Nat   -- the position of a package record; likewise Depende
 Path             ::= String                             -- relative to the producer's input
 ```
 
-- Position 0 is the header. `format` names the format and its version; a reader matches the whole string and refuses one it does not know (E5). The inlined form (§3a) has a `format` of its own, which no reader takes.
+- Position 0 is the header. A document whose header's `format` is not exactly `rich-sbom` is not a Rich SBOM (W0). `version` is a positive integer, the version of the format the document is written in; a reader takes, converts or refuses it as E5 says. The inlined form (§3a) has a `format` and `version` of its own, which no reader takes.
 - After the header come the blocks, one per record type, in the order above. Within a block, records are in §6's order.
 - A package's `id` is an opaque string the host chooses. The format only compares these strings; it never parses or canonicalizes them. A host gives the builder a function from its own package type to that string, and readers a function back.
 
@@ -118,7 +118,8 @@ The inlined form is a view of a document for people to read: examples, test expe
 - **Values on their subjects:** each overlay value (§8) is written on the object of its subject, under `overlays`. A value that references a body is written as the body's value, in full, wherever it occurs.
 
 ```ebnf
-Inlined            ::= { format: "rich-sbom-inlined-v1", producers: [IProducer*],
+Inlined            ::= { format: "rich-sbom-inlined", version: 1,
+                         producers: [IProducer*],
                          packages?: [IPackageValues+] }        -- `package` subjects
 IProducer          ::= { tool: String, source?: Path, workspaces: [IWorkspace+],
                          overlays?: IOverlays,
@@ -165,7 +166,7 @@ A reader may rely on these rules without checking them. The builder writes well-
 
 **Header and order**
 
-- **W0.** The first record is the header, and no other record is one.
+- **W0.** The first record is the header, its `format` is `rich-sbom`, and no other record is a header.
 - **W11.** Records are in the block order of §3: packages, dependencies, replacements, dependency groups, members, workspaces, producers, then overlays, those without a scope (bodies) before those with one.
 - **W10.** Every reference points at an earlier record, with two exceptions: a module dependency's `member` edge, and `dependsOn` edges between the dependencies of one cycle. A value that references a body (§8) points at an earlier record too, as bodies precede scoped overlays (W11). The dependency block is numbered children first; a cycle's dependencies are numbered together. Every other block is in rank order (§6). The builder numbers the records; producers record and compose in any order.
 
@@ -370,8 +371,8 @@ The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, 
 - **E1. New overlays.** A new kind of statement is a new overlay in a registry (§8). No new version.
 - **E2. A later grammar is a superset.** It may add members to any record (an edge, an optional field) and add record types, with no new version. Writers include new edges in a node's identity (§5).
 - **E3. Readers parse leniently.** A reader ignores any object member, record type and overlay name it doesn't know. Every record is a JSON object; one that is not breaks E3.
-- **E4. Closed core.** A change to an existing kind's identity fields or required edges, to §5, or to the block order is a new `format`, e.g. `rich-sbom-v2`. A change to an overlay's subject kind or the meaning of its values is a new overlay name; a change to §8's orders or forms is a new `format`.
-- **E5. Converting older versions.** One reader takes the current version as is, converts older versions to it, and refuses an unknown one. So assemblers see only the current version. A conversion is never edited after it is written.
+- **E4. Closed core.** A change to an existing kind's identity fields or required edges, to §5, or to the block order is a new `version`. A change to an overlay's subject kind or the meaning of its values is a new overlay name; a change to §8's orders or forms is a new `version`.
+- **E5. Converting older versions.** One reader takes the current `version` as is, converts older versions to it, and refuses any other `version`, or a header without one. So assemblers see only the current version. A conversion is never edited after it is written.
 - **E6. Rolling out a new version.** A reader of version n+1 is deployed before any writer of n+1.
 - **E7. Referenced types.** A change to a type an overlay names for its values is a change to that overlay. One that a reader of the old type cannot read is a new overlay name (E4). One it can, such as a new optional member, is not (E2).
 
@@ -381,7 +382,7 @@ A Maven reactor: modules `a` and `b` share a parent. `a` uses guava, which uses 
 
 ```json
 [
-  {"format":"rich-sbom-v1","type":"header"},
+  {"format":"rich-sbom","type":"header","version":1},
   {"id":"pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar","type":"package"},
   {"id":"pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar","type":"package"},
   {"id":"pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar","type":"package"},
@@ -423,7 +424,8 @@ The same document in the inlined form (§3a):
 
 ```json
 {
-  "format": "rich-sbom-inlined-v1",
+  "format": "rich-sbom-inlined",
+  "version": 1,
   "producers": [
     {
       "tool": "maven",
