@@ -26,6 +26,10 @@
       "types": "./dist/document.d.ts",
       "default": "./dist/document.js"
     },
+    "./inlined": {
+      "types": "./dist/inlined.d.ts",
+      "default": "./dist/inlined.js"
+    },
     "./int-column": {
       "types": "./dist/int-column.d.ts",
       "default": "./dist/int-column.js"

@@ -40,7 +40,7 @@ writes:
 [{"format":"rich-sbom-v1","type":"header"},{"id":"lodash@4.17.21","type":"package"},{"package":1,"type":"dependency"},{"direct":[2],"name":"main","type":"dependencyGroup"},{"dependencyGroups":[3],"key":".","type":"member"},{"members":[4],"root":4,"type":"workspace"},{"tool":"example","type":"producer","workspaces":[5]},{"at":[0],"entries":[[{"file":"package.json"}]],"name":"definedAt","scope":[6,5],"subjects":1,"type":"overlay"}]
 ```
 
-`RichSBOMOverlays.load` reads a document back, and `validateRichSBOM` checks one against the spec's rules.
+`RichSBOMOverlays.load` reads a document back, and `validateRichSBOM` checks one against the spec's rules. `inlineRichSBOM` (`@socketsecurity/rich-sbom/inlined`) writes an overlay set in the inlined form, a larger view for people to read that no reader parses back.
 
 ## Use
 
