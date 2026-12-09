@@ -52,4 +52,5 @@ writes:
 ## Development
 
 - `pnpm install`, then `pnpm run typecheck` and `pnpm test`.
+- The graph and its overlays are declared in `src/rich-sbom-spec.json` and one spec file per overlay set; `pnpm run generate` rewrites the types generated from them.
 - Requires Node 22.12 or later, so CommonJS hosts can `require()` the ES modules.
