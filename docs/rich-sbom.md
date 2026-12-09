@@ -41,7 +41,7 @@ Rich SBOM is one directed graph whose nodes have kinds. Producers each record a 
 | `dependency` | — | either `package` → package (one) or `member` → member (one); `dependsOn` → dependency (set) |
 | `package` | `id` | — |
 
-- **dependency:** a package (a `package` edge) or a module (a `member` edge, which brings that member in), with what it brings in. Its subtree is read through a dependency group: each `dependsOn` edge points at the usual dependency of its package or member, and a group whose resolution uses another says so with a replacement (§5).
+- **dependency:** a package (a `package` edge) or a module (a `member` edge, which brings that member in), with what it brings in. Its subtree is read through a dependency group: each `dependsOn` edge points at the usual dependency of its package or member, and a group whose resolution uses another says so with a replacement (§5). Its `dependsOn` may be incomplete under a producer that marks its package `missingMetadata` (§8).
 - **replacement:** two dependencies of one package or member. Reading a group that lists it, every `dependsOn` edge to `from` goes to `to`, in one step.
 - **producer:** one tool run on one input. Two runs of one tool on one input are one producer, so composing a graph with itself changes nothing; two inputs that happen to say the same stay two producers.
 - **package:** a resolved package, identified by its `id` string as the producer gives it. Each package appears once, however many producers and dependencies name it.
@@ -129,7 +129,7 @@ The builder only writes well-formed documents. A reader may rely on these rules 
 **Lists**
 
 - **W4.** Lists that §1 marks as sets are sorted ascending with no duplicates. Ordered lists have no duplicates either.
-- **W5.** Writers leave empty edge lists out, and readers read an absent edge list as empty.
+- **W5.** Writers leave empty edge lists out, and readers read an absent edge list as empty. Read under a producer that marks a dependency's package `missingMetadata` (§8), its absent or partial `dependsOn` is unknown, not none.
 
 **Replacements**
 
@@ -200,7 +200,7 @@ Each workspace's dependencies stay in lockfile form (§5): it depends on that wo
 An assembler reads the graph from its producers and owns its format's joins and calculations.
 
 - A flat SBOM has one record per package a dependency group's tree reaches, and per member's `package` (its first-party record).
-- Each dependency group's tree is read as §5 reads it, so a package's dependencies are the union over every tree that uses it.
+- Each dependency group's tree is read as §5 reads it, so a package's dependencies are the union over every tree that uses it. When any producer that reaches the package marks it `missingMetadata` (§8), that union may be incomplete.
 - Whether a dependency is direct follows from the groups' `direct`. Whether it is for development, or anything else a host states of groups, follows from that host's overlays.
 - What several producers state of one package stays apart in the graph, as producer-package subjects (§8); the assembler joins them by its format's rules.
 
@@ -289,6 +289,7 @@ The registry is open: a host registers each overlay it writes or reads, with its
 | `definedAt` | member | yes | `Location`: a file that defines the member, such as its manifest, or a region of it |
 | `declarations` | memberDependency | yes | `Location`: where the member declares, or constrains, the dependency |
 | `writtenAt` | memberDependency | yes | `Location`: where the package manager writes the dependency for the member, such as a lockfile entry |
+| `missingMetadata` | producerPackage | no | `true`: the producer could not read the package's metadata, such as its manifest, so its dependencies of the package may have incomplete `dependsOn` |
 
 - **`Location`** is `{ file: Path, start?: Nat, end?: Nat }`: the whole file, or the region from `start` to `end`, in a unit the producer states.
 - **Host overlays** take a namespaced name (`example.source`), so they cannot collide with one the package adds later.
@@ -308,7 +309,7 @@ The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, 
 | `socket.tooling` | use | no | `true`: the use is for build tooling |
 
 - `socket.dev` and `socket.tooling` are for producers with no native fact to state instead. A producer that has one, such as a Maven scope, states that.
-- Equal values of one use agree; different ones are refused.
+- Equal values of one subject agree; different ones are refused.
 
 ## 9. Versions and extension
 
