@@ -1,3 +1,5 @@
+import { IntColumn } from './int-column.js'
+
 // What makes two ids equal is the caller's.
 export class IdTable {
   private ids = new Int32Array(1 << 10).fill(-1)
@@ -41,6 +43,92 @@ export class IdTable {
     this.ids[slot] = id
     this.hashes[slot] = hash
     this.count++
+  }
+}
+
+// A random seed per table keeps a document from choosing its entries'
+// slots.
+export function hashSeed(): number {
+  return crypto.getRandomValues(new Uint32Array(1))[0] ?? 0
+}
+
+export function hashInt(hash: number, value: number): number {
+  return Math.imul(hash ^ value, 0x01000193)
+}
+
+export function finishHash(hash: number): number {
+  hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b)
+  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35)
+  return (hash ^ (hash >>> 16)) >>> 0
+}
+
+export class FixedListIndex {
+  private readonly pool = new IntColumn()
+  private readonly table = new IdTable()
+  private readonly seed = hashSeed()
+  size = 0
+
+  constructor(readonly width: number) {}
+
+  private hash(list: ArrayLike<number>): number {
+    let hash = this.seed
+    for (let at = 0; at < this.width; at++) {
+      hash = hashInt(hash, list[at] ?? 0)
+    }
+    return finishHash(hash)
+  }
+
+  private equalAt(id: number, list: ArrayLike<number>): boolean {
+    const pool = this.pool.values
+    const from = id * this.width
+    for (let at = 0; at < this.width; at++) {
+      if (pool[from + at] !== list[at]) {
+        return false
+      }
+    }
+    return true
+  }
+
+  /** -1 when `list` is not held. */
+  find(list: ArrayLike<number>): number {
+    return list.length === this.width ? this.lookUp(list, this.hash(list)) : -1
+  }
+
+  /** A list not held yet takes the next id, `size` before it. */
+  intern(list: ArrayLike<number>): number {
+    if (list.length !== this.width) {
+      throw new Error(`A list of ${list.length} where ${this.width} fit`)
+    }
+    const hash = this.hash(list)
+    const found = this.lookUp(list, hash)
+    if (found >= 0) {
+      return found
+    }
+    for (let at = 0; at < this.width; at++) {
+      this.pool.push(list[at] ?? 0)
+    }
+    const id = this.size++
+    this.table.insert(id, hash)
+    return id
+  }
+
+  private lookUp(list: ArrayLike<number>, hash: number): number {
+    return this.table.find(hash, id => this.equalAt(id, list)) ?? -1
+  }
+
+  at(id: number, index: number): number {
+    if (index < 0 || index >= this.width) {
+      throw new Error(`No entry ${index} in lists of ${this.width}`)
+    }
+    return this.pool.at(id * this.width + index)
+  }
+
+  list(id: number): number[] {
+    return Array.from(this.view(id))
+  }
+
+  view(id: number): Int32Array {
+    return this.pool.view(id * this.width, (id + 1) * this.width)
   }
 }
 
