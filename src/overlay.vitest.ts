@@ -288,6 +288,21 @@ function diamondLadder(store: RichSBOMStore<string>) {
   app(store, [store.add(dep(p(60), overLadder, store.add(dep(p(0)))))])
 }
 
+// Every path round the cycle meets two copies at each level.
+async function cyclicLadder(store: RichSBOMStore<string>) {
+  const leaf = store.add(dep(store.add(pkg('pkg:maven/x/leaf'))))
+  const batch = store.batch()
+  const root = batch.reserve()
+  let next = [root]
+  for (let at = 15; at >= 0; at--) {
+    const q = store.add(pkg(`pkg:maven/x/q${at}`))
+    next = [batch.add(dep(q, ...next, leaf)), batch.add(dep(q, ...next))]
+  }
+  batch.define(root, dep(store.add(pkg('pkg:maven/x/r')), ...next))
+  app(batch, [root])
+  await batch.commit()
+}
+
 describe('Rich SBOM subjects', () => {
   it("lists a group's uses through its replacements, each the first time", async () => {
     const { store, producer, workspace, ...node } = replaced(newStore())
@@ -861,6 +876,7 @@ describe('rebindRichSBOMOverlays', () => {
     ['a module bringing in a package', moduleBringingIn],
     ['two copies of a package under one, one in a cycle', twoCopies],
     ['two copies of a package over a deep diamond ladder', diamondLadder],
+    ['two copies of a package at each level of a ladder in a cycle', cyclicLadder],
   ]
   for (const [name, fixture] of vectors) {
     it(`gives each use of ${name} its own value again`, async () => {
@@ -869,6 +885,93 @@ describe('rebindRichSBOMOverlays', () => {
       )
     })
   }
+
+  it('binds a cycle to one that reads the same around fewer dependencies', async () => {
+    // Before, the cycle goes round twice: a replacement makes its second a
+    // read as the first.
+    const cycle =
+      (twice: boolean): Fixture =>
+      async store => {
+        const [q, a, b, c, e] = ['q', 'a', 'b', 'c', 'e'].map(name =>
+          store.add(pkg(`pkg:maven/x/${name}`)),
+        )
+        const cOnNothing = store.add(dep(c ?? -1))
+        const cOnE = store.add(dep(c ?? -1, store.add(dep(e ?? -1))))
+        const batch = store.batch()
+        const first = batch.reserve()
+        const second = twice ? batch.reserve() : first
+        batch.define(first, dep(a ?? -1, batch.add(dep(b ?? -1, second)), cOnNothing))
+        if (twice) {
+          batch.define(second, dep(a ?? -1, batch.add(dep(b ?? -1, first)), cOnE))
+        }
+        const main = batch.add({
+          kind: 'dependencyGroup',
+          name: 'main',
+          direct: [batch.add(dep(q ?? -1, first, batch.add(dep(a ?? -1))))],
+          ...(twice && {
+            replacements: [
+              batch.add({ kind: 'replacement', from: cOnE, to: cOnNothing }),
+            ],
+          }),
+        })
+        const member = batch.add({
+          kind: 'member',
+          key: 'app',
+          dependencyGroups: [main],
+        })
+        batch.add({
+          kind: 'producer',
+          tool: 'maven',
+          source: '.',
+          workspaces: [
+            batch.add({ kind: 'workspace', root: member, members: [member] }),
+          ],
+        })
+        await batch.commit()
+      }
+    expect(await rebound(cycle(true), cycle(false))).toEqual([
+      'member app main q -> a, a: member app main q -> a, a',
+      'member app main a -> : member app main a -> ',
+      'member app main a -> c, b: member app main a -> c, b',
+      'member app main c -> : member app main c -> ',
+      'member app main b -> a: member app main b -> a',
+    ])
+  })
+
+  it('refuses to choose between two counterparts that read alike', async () => {
+    // A replacement makes the two copies of a read alike.
+    const copies: Fixture = store => {
+      const [q, a, c] = ['q', 'a', 'c'].map(name =>
+        store.add(pkg(`pkg:maven/x/${name}`)),
+      )
+      const cOnNothing = store.add(dep(c ?? -1))
+      const cOnA = store.add(dep(c ?? -1, store.add(dep(a ?? -1))))
+      const member = store.add({
+        kind: 'member',
+        key: 'app',
+        dependencyGroups: [
+          store.add({
+            kind: 'dependencyGroup',
+            name: 'main',
+            direct: [
+              store.add(
+                dep(
+                  q ?? -1,
+                  store.add(dep(a ?? -1, cOnNothing)),
+                  store.add(dep(a ?? -1, cOnA)),
+                ),
+              ),
+            ],
+            replacements: [
+              store.add({ kind: 'replacement', from: cOnA, to: cOnNothing }),
+            ],
+          }),
+        ],
+      })
+      workspaceOf(store, member, [member])
+    }
+    await expect(rebound(copies, copies)).rejects.toThrow(/2 counterparts/)
+  })
 
   it('drops the values of uses a cut takes out', async () => {
     expect(await rebound(sharedGroup, sharedGroupCut)).toEqual([
