@@ -134,7 +134,13 @@ async function subjectValues<P, Values>(
         if (absent) {
           continue
         }
-        found[name] = value
+        // Assigning would set the prototype of an overlay named `__proto__`.
+        Object.defineProperty(found, name, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
         written.set(name, (written.get(name) ?? 0) + 1)
       }
       if (Object.keys(found).length === 0) {

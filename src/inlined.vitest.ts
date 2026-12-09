@@ -346,6 +346,30 @@ describe('inlinedRichSBOMText', () => {
     expect(inlinedRichSBOMText(await inlineRichSBOM(loaded))).toBe(text)
   })
 
+  it('writes overlays named like object members', async () => {
+    const { store, producer } = replaced(newStore())
+    const overlays = new RichSBOMOverlays(store, {
+      ...RICH_SBOM_OVERLAYS,
+      ['__proto__']: {
+        subject: 'producer',
+        repeatable: false,
+        isValue: isString,
+      },
+      constructor: { subject: 'producer', repeatable: false, isValue: isString },
+    })
+    overlays.set('__proto__', [producer], 'prototype')
+    overlays.set('constructor', [producer], 'made')
+    const inlined = await inlineRichSBOM(overlays)
+    const written = inlined.producers[0]?.overlays ?? {}
+    expect(Object.entries(written)).toEqual([
+      ['__proto__', 'prototype'],
+      ['constructor', 'made'],
+    ])
+    expect(inlinedRichSBOMText(inlined)).toContain(
+      '"overlays": { "__proto__": "prototype", "constructor": "made" }',
+    )
+  })
+
   it('counts the comma after a value in its line', () => {
     const id = 'a'.repeat(41)
     const lines = inlinedRichSBOMText({
