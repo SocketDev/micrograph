@@ -1,6 +1,7 @@
 import type { RichSBOMOverlayForm } from './overlay-forms.js'
 
-export const RICH_SBOM_FORMAT = 'rich-sbom-v1'
+export const RICH_SBOM_FORMAT = 'rich-sbom'
+export const RICH_SBOM_VERSION = 1
 
 // §6's first round compares kinds in this order.
 export const RICH_SBOM_KINDS = [
@@ -106,6 +107,7 @@ export const RICH_SBOM_IDENTITY_FIELDS: {
 export type RichSBOMHeader = {
   type: 'header'
   format: typeof RICH_SBOM_FORMAT
+  version: typeof RICH_SBOM_VERSION
 }
 
 export type RichSBOMPackage = {
@@ -193,8 +195,14 @@ export type RichSBOMRecord =
 
 export type RichSBOM = RichSBOMRecord[]
 
+export const RICH_SBOM_HEADER: RichSBOMHeader = {
+  type: 'header',
+  format: RICH_SBOM_FORMAT,
+  version: RICH_SBOM_VERSION,
+}
+
 export function emptyRichSBOM(): RichSBOM {
-  return [{ type: 'header', format: RICH_SBOM_FORMAT }]
+  return [{ ...RICH_SBOM_HEADER }]
 }
 
 export function isRichSBOMKind(type: unknown): type is RichSBOMKind {

@@ -1,5 +1,5 @@
 import { canonicalJson } from './canonical-json.js'
-import { isObject } from './document.js'
+import { RICH_SBOM_HEADER, isObject } from './document.js'
 import {
   RichSBOMOverlayError,
   RichSBOMOverlays,
@@ -53,8 +53,6 @@ const HOST: RichSBOMRegistry<HostValues> = defineRichSBOMRegistry({
   },
   'example.note': { subject: 'use', repeatable: false, isValue: isString },
 })
-
-export const HEADER = { type: 'header', format: 'rich-sbom-v1' }
 
 function name(prefix: string, at: number): string {
   return `${prefix}${String(at).padStart(8, '0')}`
@@ -111,7 +109,7 @@ function packages(doc: unknown[], count: number, prefix = 'pkg-'): number {
 const SHAPES = {
   // Each dependency brings in the one before it.
   chain(n: number): unknown[] {
-    const doc: unknown[] = [HEADER]
+    const doc: unknown[] = [RICH_SBOM_HEADER]
     const first = packages(doc, n)
     for (let at = 0; at < n; at++) {
       doc.push(
@@ -129,7 +127,7 @@ const SHAPES = {
   },
   // One dependsOn cycle over two packages, which shares down to two nodes.
   ring(n: number): unknown[] {
-    const doc: unknown[] = [HEADER]
+    const doc: unknown[] = [RICH_SBOM_HEADER]
     const first = packages(doc, 2)
     const start = doc.length
     for (let at = 0; at < n; at++) {
@@ -145,7 +143,7 @@ const SHAPES = {
   // Two dependencies per layer, each bringing in both of the layer below:
   // 2^n paths, 2n uses.
   layers(n: number): unknown[] {
-    const doc: unknown[] = [HEADER]
+    const doc: unknown[] = [RICH_SBOM_HEADER]
     const first = packages(doc, 2 * n)
     const start = doc.length
     for (let layer = 0; layer < n; layer++) {
@@ -168,7 +166,7 @@ const SHAPES = {
   // Two n-cliques of dependencies over the same packages, the second also
   // bringing in the first: both share down to one clique.
   cliqueIntoClique(n: number): unknown[] {
-    const doc: unknown[] = [HEADER]
+    const doc: unknown[] = [RICH_SBOM_HEADER]
     const first = packages(doc, n)
     const inner = Array.from({ length: n }, (_, at) => first + n + at)
     const outer = Array.from({ length: n }, (_, at) => first + 2 * n + at)
@@ -189,7 +187,7 @@ const SHAPES = {
   // dependencies down to a module dependency on that member, and one more
   // workspace without it.
   sharedMember(n: number): unknown[] {
-    const doc: unknown[] = [HEADER]
+    const doc: unknown[] = [RICH_SBOM_HEADER]
     const first = packages(doc, n)
     // After the module dependency, the chain and the group.
     const shared = first + n + 1 + n + 1
@@ -229,7 +227,7 @@ const SHAPES = {
   // A chain of n dependencies, each also on a module dependency on a member of
   // its own, all in one workspace, and one more workspace without them.
   distinctModules(n: number): unknown[] {
-    const doc: unknown[] = [HEADER]
+    const doc: unknown[] = [RICH_SBOM_HEADER]
     const first = packages(doc, n)
     // After the module dependencies, the chain and the group.
     const members = first + 3 * n + 1
@@ -273,7 +271,7 @@ const SHAPES = {
   // groups all lead to a chain of n dependencies down to a module dependency
   // on the shared member, and one more workspace without it.
   sharedTree(n: number): unknown[] {
-    const doc: unknown[] = [HEADER]
+    const doc: unknown[] = [RICH_SBOM_HEADER]
     const first = packages(doc, n)
     // After the module dependency, the chain and the groups.
     const shared = first + n + 1 + n + n
@@ -324,7 +322,7 @@ const SHAPES = {
   // n workspaces, each a member with a main group on a dependency of its own
   // and a dev group on that dependency's child, and one leaf they all share.
   projects(n: number): unknown[] {
-    const doc: unknown[] = [HEADER]
+    const doc: unknown[] = [RICH_SBOM_HEADER]
     const first = packages(doc, 2 * n + 1)
     const leaf = push(doc, { type: 'dependency', package: first + 2 * n })
     for (let at = 0; at < n; at++) {
@@ -372,7 +370,7 @@ const SHAPES = {
   },
   // n members, each labelled with one shared body of `chars` characters.
   sharedBody(n: number, chars = 0): unknown[] {
-    const doc: unknown[] = [HEADER]
+    const doc: unknown[] = [RICH_SBOM_HEADER]
     const group = push(doc, { type: 'dependencyGroup', name: 'main' })
     const first = doc.length
     for (let at = 0; at < n; at++) {
@@ -411,7 +409,7 @@ const SHAPES = {
   // n members sharing one group of a chain of n dependencies, a note on each
   // of their n² uses.
   sharedGroup(n: number): unknown[] {
-    const doc: unknown[] = [HEADER]
+    const doc: unknown[] = [RICH_SBOM_HEADER]
     const first = packages(doc, n)
     for (let at = 0; at < n; at++) {
       doc.push({
@@ -432,7 +430,7 @@ const SHAPES = {
   // where the group replaces the chain's end with a dependency of its own: n
   // distinct trees of n + 2 uses.
   distinctReplacements(n: number): unknown[] {
-    const doc: unknown[] = [HEADER]
+    const doc: unknown[] = [RICH_SBOM_HEADER]
     const end = packages(doc, 1, 'end-')
     const ends = packages(doc, n, 'own-')
     const chain = packages(doc, n)

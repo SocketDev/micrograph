@@ -11,7 +11,7 @@ import {
 } from './core-rules.js'
 import {
   RICH_SBOM_BLOCKS,
-  RICH_SBOM_FORMAT,
+  RICH_SBOM_HEADER,
   RICH_SBOM_IDENTITY_FIELDS,
   RICH_SBOM_KINDS,
   isObject,
@@ -498,7 +498,7 @@ function checkHeader(doc: readonly unknown[]): void {
   }
 }
 
-const HEADER_TEXT = canonicalJson({ type: 'header', format: RICH_SBOM_FORMAT })
+const HEADER_TEXT = canonicalJson(RICH_SBOM_HEADER)
 
 export async function* richSBOMChunks(
   records: AsyncIterable<string>,

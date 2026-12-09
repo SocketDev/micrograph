@@ -270,7 +270,7 @@ describe('RichSBOMStore', () => {
 
   it('writes the header, then each kind in its block', async () => {
     const doc = await writtenDoc(reactor, replaced)
-    expect(doc[0]).toEqual({ type: 'header', format: 'rich-sbom-v1' })
+    expect(doc[0]).toEqual({ type: 'header', format: 'rich-sbom', version: 1 })
     const blocks = doc.slice(1).map(({ type }) => type)
     expect(blocks).toEqual(
       RICH_SBOM_BLOCKS.flatMap(kind => blocks.filter(type => type === kind)),
@@ -897,7 +897,14 @@ describe('RichSBOMStore', () => {
     await expect(
       newStore().addDocument(
         hostile(doc => {
-          doc[0] = { type: 'header', format: ['rich-sbom-v9'] }
+          doc[0] = { type: 'header', format: ['rich-sbom'], version: 1 }
+        }),
+      ),
+    ).rejects.toThrow(/W0/)
+    await expect(
+      newStore().addDocument(
+        hostile(doc => {
+          doc[0] = { type: 'header', format: 'rich-sbom', version: [1] }
         }),
       ),
     ).rejects.toThrow(/E5/)

@@ -1,5 +1,6 @@
 {
-  "format": "rich-sbom-inlined-v1",
+  "format": "rich-sbom-inlined",
+  "version": 1,
   "producers": [
     {
       "tool": "tool-one",

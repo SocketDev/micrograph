@@ -85,7 +85,8 @@ function inline(store: RichSBOMStore<string>): Promise<RichSBOMInlined> {
 describe('inlineRichSBOM', () => {
   it('writes each node in place and numbers each workspace its own dependencies', async () => {
     expect(await inline(reactor(newStore()).store)).toEqual({
-      format: 'rich-sbom-inlined-v1',
+      format: 'rich-sbom-inlined',
+      version: 1,
       producers: [
         {
           tool: 'maven',
@@ -416,7 +417,8 @@ describe('inlinedRichSBOMText', () => {
   it('counts the comma after a value in its line', () => {
     const id = 'a'.repeat(41)
     const lines = inlinedRichSBOMText({
-      format: 'rich-sbom-inlined-v1',
+      format: 'rich-sbom-inlined',
+      version: 1,
       producers: [
         {
           tool: 'example',
@@ -435,7 +437,8 @@ describe('inlinedRichSBOMText', () => {
 
   it('writes each object and list on one line where it fits', () => {
     const text = inlinedRichSBOMText({
-      format: 'rich-sbom-inlined-v1',
+      format: 'rich-sbom-inlined',
+      version: 1,
       producers: [
         {
           tool: 'example',
@@ -454,7 +457,8 @@ describe('inlinedRichSBOMText', () => {
     expect(text).toBe(
       [
         '{',
-        '  "format": "rich-sbom-inlined-v1",',
+        '  "format": "rich-sbom-inlined",',
+        '  "version": 1,',
         '  "producers": [',
         '    {',
         '      "tool": "example",',

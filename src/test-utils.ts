@@ -1,3 +1,4 @@
+import { RICH_SBOM_HEADER } from './document.js'
 import { RichSBOMStore } from './store.js'
 
 import type { RichSBOM } from './document.js'
@@ -109,7 +110,7 @@ export function reactor(store: RichSBOMStore<string>) {
 // The reactor's document, its members in the order the workspace lists them.
 export function reactorRecords(): RichSBOM {
   return [
-    { type: 'header', format: 'rich-sbom-v1' },
+    RICH_SBOM_HEADER,
     { type: 'package', id: FAILUREACCESS },
     { type: 'package', id: GUAVA },
     { type: 'package', id: MODULE_A },
@@ -285,7 +286,7 @@ export function replaced(store: RichSBOMStore<string>) {
 // The document replaced() writes.
 export function replacedRecords(): RichSBOM {
   return [
-    { type: 'header', format: 'rich-sbom-v1' },
+    RICH_SBOM_HEADER,
     { type: 'package', id: 'pkg:maven/x/a' },
     { type: 'package', id: 'pkg:maven/x/b' },
     { type: 'package', id: 'pkg:maven/x/c@1' },

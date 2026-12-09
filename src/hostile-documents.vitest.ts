@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
 import { canonicalJson } from './canonical-json.js'
+import { RICH_SBOM_HEADER } from './document.js'
 import {
   RICH_SBOM_OVERLAYS,
   defineRichSBOMRegistry,
 } from './overlay-registry.js'
 import { isolated } from './test-isolation.js'
-import { HEADER } from './test-scenarios.js'
 import { validateRichSBOM } from './validate.js'
 
 import type { Isolated, Limits } from './test-isolation.js'
@@ -21,7 +21,7 @@ const WORKSPACE = 9
 // beta.
 function base(): Doc {
   return [
-    HEADER,
+    RICH_SBOM_HEADER,
     { type: 'package', id: 'alpha@1' },
     { type: 'package', id: 'beta@1' },
     { type: 'dependency', package: 2 },
@@ -45,7 +45,7 @@ function base(): Doc {
 // children is the usual one.
 function lockfile(): Doc {
   return [
-    HEADER,
+    RICH_SBOM_HEADER,
     { type: 'package', id: 'alpha@1' },
     { type: 'package', id: 'beta@1' },
     { type: 'package', id: 'gamma@1' },
@@ -133,7 +133,7 @@ const REFERENCES = new Set([
 // App's group brings in a module dependency on lib, a member of another
 // workspace.
 const W3B: Doc = [
-  HEADER,
+  RICH_SBOM_HEADER,
   { type: 'dependency', member: 4 },
   { type: 'dependencyGroup', name: 'main', direct: [1] },
   { type: 'member', key: 'app', dependencyGroups: [2] },
@@ -370,7 +370,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     expect,
   }) => {
     const doc: Doc = [
-      HEADER,
+      RICH_SBOM_HEADER,
       { type: 'package', id: 'alpha@1' },
       { type: 'dependency', member: 7 },
       { type: 'dependency', package: 1, dependsOn: [4] },
@@ -434,7 +434,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     expect(await run('validate', swapped)).toMatchObject(
       returned({ rules: expect.arrayContaining(['W11']) }),
     )
-    expect(await run('validate', [...doc, HEADER])).toMatchObject(
+    expect(await run('validate', [...doc, RICH_SBOM_HEADER])).toMatchObject(
       returned({ rules: expect.arrayContaining(['W0']) }),
     )
   })
@@ -442,7 +442,8 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
   it.for([
     ['an empty document', []],
     ['a document of no header', base().slice(1)],
-    ['a header of an unknown version', [{ ...HEADER, format: 'rich-sbom-v2' }]],
+    ['a header of an unknown version', [{ ...RICH_SBOM_HEADER, version: 2 }]],
+    ['a header of a version given as text', [{ ...RICH_SBOM_HEADER, version: '1' }]],
     ['a header of no format', [{ type: 'header' }]],
   ] as const)('refuses %s', async ([, doc], { expect }) => {
     const outcome = await run('validate', doc)
@@ -1055,7 +1056,20 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
       'W8',
     ],
     ['no header', base().slice(1), 'W0'],
-    ['an unknown version', [{ ...HEADER, format: 'rich-sbom-v2' }], 'E5'],
+    [
+      'a header of another format',
+      [{ ...RICH_SBOM_HEADER, format: 'rich-sbom-inlined' }],
+      'W0',
+    ],
+    [
+      'a header of the unreleased versioned format',
+      [{ type: 'header', format: 'rich-sbom-v1' }],
+      'W0',
+    ],
+    ['an unknown version', [{ ...RICH_SBOM_HEADER, version: 2 }], 'E5'],
+    ['a version that is no integer', [{ ...RICH_SBOM_HEADER, version: 1.5 }], 'E5'],
+    ['a version given as text', [{ ...RICH_SBOM_HEADER, version: '1' }], 'E5'],
+    ['a header of no version', [{ type: 'header', format: 'rich-sbom' }], 'E5'],
     [
       'a body after a scoped record',
       withRecords(definedAt({ at: [0], entries: [[FILE]] }), {

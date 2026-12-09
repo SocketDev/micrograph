@@ -2,6 +2,7 @@ import { sortedUniq } from './arrays.js'
 import {
   RICH_SBOM_BLOCKS,
   RICH_SBOM_FORMAT,
+  RICH_SBOM_VERSION,
   isObject,
   isRichSBOMKind,
   isRichSBOMOverlayBody,
@@ -505,9 +506,21 @@ export function richSBOMHeaderBreak(
   if (!isObject(header) || header['type'] !== 'header') {
     return { rule: 'W0', detail: 'the first record is no header' }
   }
-  return header['format'] === RICH_SBOM_FORMAT
+  if (header['format'] !== RICH_SBOM_FORMAT) {
+    return {
+      rule: 'W0',
+      detail: `the header's format is not ${RICH_SBOM_FORMAT}`,
+    }
+  }
+  if (!('version' in header)) {
+    return { rule: 'E5', detail: 'the header has no version' }
+  }
+  return header['version'] === RICH_SBOM_VERSION
     ? undefined
-    : { rule: 'E5', detail: `no reader for ${String(header['format'])}` }
+    : {
+        rule: 'E5',
+        detail: `no reader for version ${String(header['version'])}`,
+      }
 }
 
 export type RichSBOMRecordClass = RichSBOMKind | 'body' | 'scoped' | undefined

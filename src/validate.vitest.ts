@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { RICH_SBOM_HEADER } from './document.js'
 import { RICH_SBOM_OVERLAYS } from './overlay-registry.js'
 import { RichSBOMOverlays } from './overlay.js'
 import {
@@ -41,7 +42,7 @@ function check(doc: readonly unknown[]) {
 // A workspace whose members a and b depend on each other as modules.
 function mutualRecords(source: string): RichSBOM {
   return [
-    { type: 'header', format: 'rich-sbom-v1' },
+    RICH_SBOM_HEADER,
     { type: 'dependency', member: 6 },
     { type: 'dependency', member: 5 },
     { type: 'dependencyGroup', name: 'main', direct: [1] },
@@ -170,7 +171,7 @@ describe('validateRichSBOM', () => {
       rule: 'W8',
       title: 'two packages of one id',
       broken: () => [
-        { type: 'header', format: 'rich-sbom-v1' },
+        RICH_SBOM_HEADER,
         { type: 'package', id: FAILUREACCESS },
         { type: 'package', id: GUAVA },
         { type: 'package', id: MODULE_A },
@@ -238,16 +239,23 @@ describe('validateRichSBOM', () => {
     ).toContain('W2')
   })
 
-  it('reports a second header or none as W0, another format as E5', async () => {
+  it('reports a second header, none or another format as W0, another version as E5', async () => {
     const doc = reactorRecords()
     expect(
-      await rulesBroken([{ type: 'header', format: 'rich-sbom-v1' }, ...doc]),
+      await rulesBroken([RICH_SBOM_HEADER, ...doc]),
     ).toContain('W0')
-    const other: unknown[] = withRecord(doc, 0, { type: 'header', format: 'rich-sbom-v9' })
-    expect(await validateRichSBOM(other, RICH_SBOM_OVERLAYS)).toMatchObject([
-      { rule: 'E5', at: 0 },
-    ])
     expect(await rulesBroken(doc.slice(1))).toEqual(['W0'])
+    for (const [header, rule] of [
+      [{ type: 'header', format: 'rich-sbom-v1' }, 'W0'],
+      [{ ...RICH_SBOM_HEADER, format: 'other' }, 'W0'],
+      [{ ...RICH_SBOM_HEADER, version: 2 }, 'E5'],
+      [{ type: 'header', format: 'rich-sbom' }, 'E5'],
+    ] as const) {
+      const other: unknown[] = withRecord(doc, 0, header)
+      expect(await validateRichSBOM(other, RICH_SBOM_OVERLAYS)).toMatchObject([
+        { rule, at: 0 },
+      ])
+    }
   })
 
   it('reports a record out of its block as W11', async () => {
@@ -258,7 +266,7 @@ describe('validateRichSBOM', () => {
   it('reports a reference to a later record as W10, but for the two edges that may', async () => {
     expect(await check(mutualRecords('.'))).toEqual([])
     const doc: RichSBOM = [
-      { type: 'header', format: 'rich-sbom-v1' },
+      RICH_SBOM_HEADER,
       { type: 'package', id: 'pkg:npm/a' },
       { type: 'package', id: 'pkg:npm/b' },
       { type: 'dependency', package: 1, dependsOn: [4] },
