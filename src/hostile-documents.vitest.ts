@@ -881,3 +881,28 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     },
   )
 })
+
+// One at a time, so each time limit measures the code, not its neighbours.
+describe('shared bodies', { timeout: 120_000 }, () => {
+  // The document holds the body once; a reader holding it once per subject
+  // holds `n` copies, far past its heap limit.
+  const input = { shape: 'sharedBody', n: 20_000, chars: 2_000_000 }
+  const limits = { ms: 30_000, heapMb: 256 }
+
+  it('are read once however many subjects reference them', async ({
+    expect,
+  }) => {
+    expect(await run('validate', input, limits)).toMatchObject(rules())
+    expect(await run('loadOverlays', input, limits)).toMatchObject(
+      returned({ names: ['example.label'] }),
+    )
+  })
+
+  it('are written once when copies of them are composed', async ({
+    expect,
+  }) => {
+    expect(
+      await run('compose', { ...input, times: 8 }, { ...limits, heapMb: 512 }),
+    ).toMatchObject(returned({ rules: [] }))
+  })
+})

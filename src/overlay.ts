@@ -731,6 +731,9 @@ export class RichSBOMOverlays<P, Values> {
   // Bumped by every value added, so an index built across yields is not
   // kept once a value it missed arrives.
   private generation = 0
+  // One string per body text, so subjects sharing a body compare by identity
+  // rather than by every character.
+  private readonly bodyTexts = new Map<string, string>()
 
   constructor(
     readonly store: RichSBOMStore<P>,
@@ -766,6 +769,8 @@ export class RichSBOMOverlays<P, Values> {
       }
       return node
     }
+    // Subjects referencing one body share its value, so its text too.
+    const textOfBody = new Map<unknown, string>()
     for (const overlay of registered) {
       if (overlay instanceof RichSBOMOverlayError) {
         throw overlay
@@ -775,6 +780,17 @@ export class RichSBOMOverlays<P, Values> {
         throw values ?? new Error(`Overlay ${overlay.name} was not walked`)
       }
       const check = richSBOMOverlayValueCheck(overlay, bodies)
+      const textOf = (element: unknown) => {
+        if (overlay.spec.references === undefined) {
+          return canonicalJson(element)
+        }
+        let text = textOfBody.get(element)
+        if (text === undefined) {
+          text = canonicalJson(element)
+          textOfBody.set(element, text)
+        }
+        return text
+      }
       for (const { path, value } of values) {
         const checked = check(value)
         if (checked instanceof RichSBOMOverlayError) {
@@ -782,7 +798,7 @@ export class RichSBOMOverlays<P, Values> {
         }
         const nodes = path.map(nodeAt)
         for (const element of checked) {
-          overlays.add(overlay.name, nodes, element)
+          overlays.add(overlay.name, nodes, element, textOf(element), true)
         }
       }
     }
@@ -799,6 +815,7 @@ export class RichSBOMOverlays<P, Values> {
     return this.values.get(name)?.size ?? 0
   }
 
+  /** Keeps `value` itself, so the host must not change it afterwards. */
   set<Name extends RichSBOMOverlayName<Values>>(
     name: Name,
     path: readonly number[],
@@ -909,11 +926,24 @@ export class RichSBOMOverlays<P, Values> {
     target: RichSBOMOverlays<Q, Values>,
     nodeOf: (node: number) => number,
   ): void {
+    const checked = target.registry === this.registry
     for (const [name, byPath] of this.values) {
+      const { references } = richSBOMScopedSpec(this.registry, name)
+      // Equal texts of separate copies compare in full, so each is held once.
+      const targetTexts = new Map<string, string>()
+      const textIn = (text: string) => {
+        let found = targetTexts.get(text)
+        if (found === undefined) {
+          found = target.heldText(references, text)
+          targetTexts.set(text, found)
+        }
+        return found
+      }
       for (const [key, values] of byPath) {
         const path = key.split(',').map(node => nodeOf(Number(node)))
         for (const [text, value] of values) {
-          target.add(name, path, value, text)
+          const written = references === undefined ? text : textIn(text)
+          target.add(name, path, value, written, checked)
         }
       }
     }
@@ -1019,14 +1049,14 @@ export class RichSBOMOverlays<P, Values> {
   private written(
     { name, spec }: { name: string; spec: RichSBOMOverlaySpec<unknown> },
     values: ReadonlyMap<string, unknown>,
-    positionOf: ReadonlyMap<string, number>,
+    positionOf: ReadonlyMap<string, ReadonlyMap<string, number>>,
   ): { text: string; value: unknown } {
     const { references } = spec
     const one = (text: string, value: unknown) => {
       if (references === undefined) {
         return { text, value }
       }
-      const position = positionOf.get(`${references}|${text}`)
+      const position = positionOf.get(references)?.get(text)
       if (position === undefined) {
         throw new Error(`Overlay ${name} has a value of no body`)
       }
@@ -1048,7 +1078,7 @@ export class RichSBOMOverlays<P, Values> {
 
   private bodies(start: number): {
     bodies: RichSBOMOverlayBody[]
-    positionOf: Map<string, number>
+    positionOf: Map<string, Map<string, number>>
   } {
     const byName = new Map<string, Map<string, unknown>>()
     for (const name of this.names) {
@@ -1065,11 +1095,13 @@ export class RichSBOMOverlays<P, Values> {
       }
     }
     const bodies: RichSBOMOverlayBody[] = []
-    const positionOf = new Map<string, number>()
+    const positionOf = new Map<string, Map<string, number>>()
     for (const name of [...byName.keys()].sort(compareCodeUnits)) {
       const texts = byName.get(name) ?? new Map<string, unknown>()
+      const positions = new Map<string, number>()
+      positionOf.set(name, positions)
       for (const text of [...texts.keys()].sort(compareCodeUnits)) {
-        positionOf.set(`${name}|${text}`, start + bodies.length)
+        positions.set(text, start + bodies.length)
         bodies.push({ type: 'overlay', name, value: texts.get(text) })
       }
     }
@@ -1098,7 +1130,19 @@ export class RichSBOMOverlays<P, Values> {
     return doc
   }
 
-  /** Takes a value of unknown type, which its spec checks. */
+  private heldText(references: string | undefined, text: string): string {
+    if (references === undefined) {
+      return text
+    }
+    const found = this.bodyTexts.get(text)
+    if (found !== undefined) {
+      return found
+    }
+    this.bodyTexts.set(text, text)
+    return text
+  }
+
+  /** Like `set`, for a value of unknown type, which its spec checks. */
   state(
     name: RichSBOMOverlayName<Values>,
     path: readonly number[],
@@ -1112,6 +1156,7 @@ export class RichSBOMOverlays<P, Values> {
     path: readonly number[],
     value: unknown,
     text?: string,
+    checked = false,
   ): void {
     const spec = richSBOMScopedSpec(this.registry, name)
     const kinds = RICH_SBOM_SUBJECT_PATHS[spec.subject]
@@ -1134,13 +1179,13 @@ export class RichSBOMOverlays<P, Values> {
       spec.references === undefined
         ? undefined
         : richSBOMReferencedSpec(this.registry, name, spec.references)
-    if (!spec.isValue(value) || (body && !body.isValue(value))) {
+    if (!checked && (!spec.isValue(value) || (body && !body.isValue(value)))) {
       throw new Error(
         `Overlay ${name} refuses the value ${canonicalJson(value)}`,
       )
     }
     const key = path.join(',')
-    const written = text ?? canonicalJson(value)
+    const written = this.heldText(spec.references, text ?? canonicalJson(value))
     let byPath = this.values.get(name)
     if (!byPath) {
       byPath = new Map()
@@ -1166,7 +1211,8 @@ export class RichSBOMOverlays<P, Values> {
           'spec refuses',
       )
     }
-    byPath.set(key, new Map([[canonicalJson(merged), merged]]))
+    const mergedText = this.heldText(spec.references, canonicalJson(merged))
+    byPath.set(key, new Map([[mergedText, merged]]))
   }
 }
 
