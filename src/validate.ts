@@ -5,12 +5,12 @@ import {
   breaksW4,
   classifyRichSBOMRecords,
   richSBOMHeaderBreak,
+  richSBOMW3bBreaks,
 } from './core-rules.js'
 import {
   RICH_SBOM_IDENTITY_FIELDS,
   isObject,
   richSBOMSlot,
-  richSBOMSlots,
 } from './document.js'
 import {
   RichSBOMOverlayError,
@@ -27,11 +27,15 @@ import {
 } from './overlay-registry.js'
 import { RankableEdges, rankInOrder } from './refine-in-order.js'
 import { forEachStronglyConnected } from './sharing.js'
-import { RichSBOMRecordError, richSBOMNodeOf } from './store.js'
+import {
+  RichSBOMRecordError,
+  richSBOMInputAccess,
+  richSBOMInputSlots,
+  richSBOMNodeOf,
+} from './store.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
-import type { RichSBOMNodeAccess } from './core-rules.js'
-import type { RichSBOMSlot } from './document.js'
+import type { RichSBOMKind } from './document.js'
 import type { RichSBOMRegistry } from './overlay-registry.js'
 import type { RichSBOMNodeInput } from './store.js'
 
@@ -53,6 +57,7 @@ export type RichSBOMRule =
   | 'W11'
   | 'W12'
   | 'W14'
+  | 'E3'
   | 'E5'
   | 'O1'
   | 'O2'
@@ -66,23 +71,6 @@ export type RichSBOMProblem = {
 }
 
 type Node = RichSBOMNodeInput<string>
-
-function slotsOfNode(node: Node): readonly RichSBOMSlot[] {
-  const module = node.kind === 'dependency' && 'member' in node
-  return richSBOMSlots(node.kind, module)
-}
-
-function listsOf(node: Node): (readonly number[])[] {
-  const fields: { readonly [name: string]: unknown } = node
-  return slotsOfNode(node).map(({ name }) => {
-    const value = fields[name]
-    if (typeof value === 'number') {
-      return [value]
-    }
-    const entries: readonly unknown[] = Array.isArray(value) ? value : []
-    return entries.filter(entry => typeof entry === 'number')
-  })
-}
 
 // Edges are compared by refinement, not here.
 function labelOf(node: Node): string {
@@ -134,26 +122,10 @@ export async function validateRichSBOM<Values>(
       problems.push({ rule: error.rule, at, detail: error.message })
     }
   }
-  const lists = nodes.map(node => (node ? listsOf(node) : []))
-  const nodeAt = (at: number) => {
-    const node = nodes[at]
-    if (!node) {
-      throw new Error(`No node at ${at}`)
-    }
-    return node
-  }
-  const access: RichSBOMNodeAccess = {
-    kindOf: at => nodeAt(at).kind,
-    slotsOf: at => slotsOfNode(nodeAt(at)),
-    targetsOf: (at, slot) => lists[at]?.[slot] ?? [],
-    keyOf: member => {
-      const node = nodeAt(member)
-      return node.kind === 'member' ? node.key : undefined
-    },
-  }
+  const { access, lists } = richSBOMInputAccess(nodes)
 
   for (const [at, node] of nodes.entries()) {
-    const slots = node ? slotsOfNode(node) : []
+    const slots = node ? richSBOMInputSlots(node) : []
     for (const [slot, { name, target }] of slots.entries()) {
       for (const to of access.targetsOf(at, slot)) {
         if (nodes[to]?.kind !== target) {
@@ -182,24 +154,28 @@ export async function validateRichSBOM<Values>(
     if (unordered) {
       problems.push({ ...unordered, at })
     }
-    if (node.kind === 'workspace') {
-      const members = new Set(node.members)
-      for (const module of await modulesReached(nodes, node)) {
-        if (!members.has(module)) {
-          problems.push({
-            rule: 'W3b',
-            at,
-            detail: `a module dependency names member ${module} of no member here`,
-          })
-        }
-      }
-    }
     const record = doc[at]
-    for (const [name, value] of isObject(record) ? Object.entries(record) : []) {
+    for (const { name } of richSBOMInputSlots(node)) {
+      const value = isObject(record) ? record[name] : undefined
       if (Array.isArray(value) && value.length === 0) {
         problems.push({ rule: 'W5', at, detail: `${name} is empty` })
       }
     }
+  }
+
+  const ofKind = (kind: RichSBOMKind) =>
+    present.flatMap(({ node, at }) => (node.kind === kind ? [at] : []))
+  for (const { workspace, member } of await richSBOMW3bBreaks(
+    access,
+    nodes.length,
+    ofKind('dependency'),
+    ofKind('workspace'),
+  )) {
+    problems.push({
+      rule: 'W3b',
+      at: workspace,
+      detail: `a module dependency names member ${member} of no member here`,
+    })
   }
 
   const acyclic: number[][] = []
@@ -208,7 +184,8 @@ export async function validateRichSBOM<Values>(
   for (const [at, node] of nodes.entries()) {
     const through: number[] = []
     const every: number[] = []
-    for (const [slot, { name }] of (node ? slotsOfNode(node) : []).entries()) {
+    const slots = node ? richSBOMInputSlots(node) : []
+    for (const [slot, { name }] of slots.entries()) {
       // W6: the edges a cycle may pass through.
       const cyclic = name === 'dependsOn' || name === 'member'
       for (const to of access.targetsOf(at, slot)) {
@@ -285,7 +262,7 @@ export async function validateRichSBOM<Values>(
   }
   const edges = new RankableEdges()
   for (const { node, at } of present) {
-    for (const [slot, { arity }] of slotsOfNode(node).entries()) {
+    for (const [slot, { arity }] of richSBOMInputSlots(node).entries()) {
       for (const to of access.targetsOf(at, slot)) {
         edges.target(indexOf[to] ?? -1)
       }
@@ -410,50 +387,4 @@ function jsonText(value: unknown): string | undefined {
   } catch {
     return undefined
   }
-}
-
-async function modulesReached(
-  nodes: readonly (Node | undefined)[],
-  workspace: Extract<Node, { kind: 'workspace' }>,
-): Promise<number[]> {
-  const pending: number[] = [...(workspace.unreached ?? [])]
-  for (const member of workspace.members) {
-    const found = nodes[member]
-    for (const group of found?.kind === 'member'
-      ? (found.dependencyGroups ?? [])
-      : []) {
-      const node = nodes[group]
-      if (node?.kind !== 'dependencyGroup') {
-        continue
-      }
-      for (const dependency of node.direct ?? []) {
-        pending.push(dependency)
-      }
-      for (const replacement of node.replacements ?? []) {
-        const found = nodes[replacement]
-        if (found?.kind === 'replacement') {
-          pending.push(found.to)
-        }
-      }
-    }
-  }
-  const seen = new Set<number>()
-  const modules = new Set<number>()
-  for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
-    if (shouldYieldEventLoop()) {
-      await yieldEventLoop()
-    }
-    const node = nodes[at]
-    if (seen.has(at) || node?.kind !== 'dependency') {
-      continue
-    }
-    seen.add(at)
-    if ('member' in node) {
-      modules.add(node.member)
-    }
-    for (const dependency of node.dependsOn ?? []) {
-      pending.push(dependency)
-    }
-  }
-  return [...modules]
 }

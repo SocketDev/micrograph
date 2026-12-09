@@ -68,6 +68,19 @@ const REFERENCES = new Set([
   'scope',
 ])
 
+// App's group brings in a module dependency on lib, a member of another
+// workspace.
+const W3B: Doc = [
+  HEADER,
+  { type: 'dependency', member: 4 },
+  { type: 'dependencyGroup', name: 'main', direct: [1] },
+  { type: 'member', key: 'app', dependencyGroups: [2] },
+  { type: 'member', key: 'lib' },
+  { type: 'workspace', root: 3, members: [3] },
+  { type: 'workspace', root: 4, members: [4] },
+  { type: 'producer', tool: 'example', workspaces: [5, 6] },
+]
+
 // Puts the record at `at`, moving every reference to a later record along.
 function inserted(doc: Doc, at: number, record: Record<string, unknown>): Doc {
   const moved = (value: unknown): unknown =>
@@ -158,7 +171,6 @@ describe.concurrent('a well-formed document', { timeout: 60_000 }, () => {
     )
   })
 
-  // §6 refuses them, but names no rule.
   it('refuses two values of one single-valued subject', async ({ expect }) => {
     const generatedBy = (name: string) =>
       withRecords({
@@ -171,10 +183,7 @@ describe.concurrent('a well-formed document', { timeout: 60_000 }, () => {
       })
     expect(
       await run('compose', { docs: [generatedBy('a'), generatedBy('b')] }),
-    ).toMatchObject({
-      kind: 'threw',
-      message: expect.stringMatching(/two values/),
-    })
+    ).toMatchObject(threw('RichSBOMOverlayError', 'O3'))
   })
 })
 
@@ -237,6 +246,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     ['set entries out of order', 9, 'members', [6, 8, 7], undefined],
     ['repeated ordered entries', 9, 'members', [6, 7, 7], 'W4'],
     ['an empty list', 5, 'direct', [], 'W5'],
+    ['an empty list it does not know', 2, 'extra', [], undefined],
     ['a root that is no member', 9, 'members', [7, 8], 'W3'],
     ['a producer with no workspace', 10, 'workspaces', undefined, 'W14'],
     ['a dependency of both forms', 3, 'member', 6, 'W2'],
@@ -285,17 +295,32 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
   it('reports a module dependency on a member of another workspace', async ({
     expect,
   }) => {
+    expect(await run('validate', W3B)).toMatchObject(rules('W3b'))
+  })
+
+  // App's tree reaches lib's module dependency through a cycle; only the
+  // second workspace lacks lib.
+  it('reports a module dependency per workspace that reaches it', async ({
+    expect,
+  }) => {
     const doc: Doc = [
       HEADER,
-      { type: 'dependency', member: 4 },
-      { type: 'dependencyGroup', name: 'main', direct: [1] },
-      { type: 'member', key: 'app', dependencyGroups: [2] },
+      { type: 'package', id: 'alpha@1' },
+      { type: 'dependency', member: 7 },
+      { type: 'dependency', package: 1, dependsOn: [4] },
+      { type: 'dependency', package: 1, dependsOn: [2, 3] },
+      { type: 'dependencyGroup', name: 'main', direct: [3] },
+      { type: 'member', key: 'app', dependencyGroups: [5] },
       { type: 'member', key: 'lib' },
-      { type: 'workspace', root: 3, members: [3] },
-      { type: 'workspace', root: 4, members: [4] },
-      { type: 'producer', tool: 'example', workspaces: [5, 6] },
+      { type: 'member', key: 'tool' },
+      { type: 'workspace', root: 6, members: [6, 7] },
+      { type: 'workspace', root: 8, members: [8, 6] },
+      { type: 'producer', tool: 'example', workspaces: [9, 10] },
     ]
-    expect(await run('validate', doc)).toMatchObject(rules('W3b'))
+    const problems = await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)
+    expect(problems.map(({ rule, at }) => ({ rule, at }))).toEqual([
+      { rule: 'W3b', at: 10 },
+    ])
   })
 
   it('reports records out of their block and a second header', async ({
@@ -353,6 +378,19 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
       returned({ rules: [], text: canonicalJson(written) }),
     )
   })
+
+  it.for([null, 7, 'package', [], true])(
+    'refuses a record that is %j, not an object',
+    async (record, { expect }) => {
+      const doc = [...base(), record]
+      expect(await run('validate', doc)).toMatchObject(rules('E3'))
+      for (const scenario of ['load', 'loadOverlays'] as const) {
+        expect(await run(scenario, doc)).toMatchObject(
+          threw('RichSBOMRecordError', 'E3'),
+        )
+      }
+    },
+  )
 })
 
 describe.concurrent('claimed sizes', { timeout: 60_000 }, () => {
@@ -442,6 +480,11 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
       { at: [0], values: [[FILE]], column: '1' },
     ],
     ['values that are no list', { values: 'x', column: '000' }],
+    ['no form at all', {}],
+    ['no positions', { at: [], entries: [] }],
+    ['no values in a column', { values: [], column: '000' }],
+    ['no values in a sparse form', { at: [0], values: [], column: '' }],
+    ['no runs', { values: [[FILE]], column: '', lengths: [] }],
   ] as const)('refuses %s', async ([, form], { expect }) => {
     const doc = withRecords(definedAt(form))
     expect(await run('validate', doc)).toMatchObject(rules('O2'))
@@ -461,6 +504,24 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
     expect(await run('validate', doc)).toMatchObject(rules(rule))
     expect(await run('loadOverlays', doc)).toMatchObject(
       threw('RichSBOMOverlayError', rule),
+    )
+  })
+
+  const A = [{ file: 'a' }]
+  const B = [{ file: 'b' }]
+  it.for([
+    ['a column of values out of order', { values: [B, A], column: '010' }],
+    ['a column of repeated values', { values: [A, A], column: '010' }],
+    [
+      'sparse values out of order',
+      { at: [0, 1], values: [B, A], column: '01' },
+    ],
+    ['repeated sparse values', { at: [0, 1], values: [A, A], column: '01' }],
+  ] as const)('refuses %s', async ([, form], { expect }) => {
+    const doc = withRecords(definedAt(form))
+    expect(await run('validate', doc)).toMatchObject(rules('O3'))
+    expect(await run('loadOverlays', doc)).toMatchObject(
+      threw('RichSBOMOverlayError', 'O3'),
     )
   })
 
@@ -739,6 +800,20 @@ describe('graphs that blow up', { timeout: 120_000 }, () => {
     ).toMatchObject(returned({ rules: [], nodes: 2404 }))
   })
 
+  it.for(['sharedMember', 'sharedTree', 'distinctModules'])(
+    'checks W3b on %s in time near the size of the document',
+    async (shape, { expect }) => {
+      const input = { shape, n: 20_000 }
+      expect(await run('validate', input, { ms: 5000 })).toMatchObject(rules())
+      expect(await run('compose', input, { ms: 10_000 })).toMatchObject(
+        returned({ rules: [] }),
+      )
+      expect(await run('addDocument', input, { ms: 5000 })).toMatchObject(
+        returned({}),
+      )
+    },
+  )
+
   it('walks a graph of 2^40 paths once per dependency', async ({ expect }) => {
     const input = { shape: 'layers', n: 40 }
     expect(await run('validate', input, limits)).toMatchObject(rules())
@@ -755,6 +830,17 @@ describe.concurrent('random documents', { timeout: 120_000 }, () => {
       expect(
         await run('builderProperties', { seed, runs: 150 }, { ms: 60_000 }),
       ).toMatchObject(returned([]))
+    },
+  )
+})
+
+describe('documents built in memory', () => {
+  it.for([Number.NaN, undefined, () => 1])(
+    'reports values JSON cannot hold, such as %s',
+    async value => {
+      const doc = withRecords(definedAt({ values: [value], column: '000' }))
+      const problems = await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)
+      expect(problems.map(({ rule }) => rule)).toEqual(['O3'])
     },
   )
 })
@@ -820,6 +906,10 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
       'W3c',
     ],
     ['repeated set entries', changed(4, 'dependsOn', [3, 3]), 'W4'],
+    ['an empty set', changed(4, 'dependsOn', []), 'W5'],
+    ['an empty ordered list', changed(5, 'direct', []), 'W5'],
+    ['an empty list of members', changed(9, 'members', []), 'W5'],
+    ['a module dependency on a member of another workspace', W3B, 'W3b'],
     [
       'a producer with no workspace',
       changed(10, 'workspaces', undefined),
@@ -846,6 +936,27 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     expect(await run('loadOverlays', doc)).toMatchObject(
       threw('RichSBOMRecordError', rule),
     )
+  })
+
+  it('refuses an empty list in a document added in any order', async ({
+    expect,
+  }) => {
+    expect(await run('addDocument', base())).toMatchObject(
+      returned({ size: 10 }),
+    )
+    expect(await run('addDocument', changed(4, 'dependsOn', []))).toMatchObject(
+      threw('RichSBOMRecordError', 'W5'),
+    )
+  })
+
+  it('refuses to compose or add a module dependency on another workspace', async ({
+    expect,
+  }) => {
+    for (const scenario of ['compose', 'addDocument'] as const) {
+      expect(await run(scenario, W3B)).toMatchObject(
+        threw('RichSBOMRecordError', 'W3b'),
+      )
+    }
   })
 
   it.for([

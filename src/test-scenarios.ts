@@ -183,6 +183,142 @@ const SHAPES = {
     oneMember(doc, [inner[0] ?? 0, outer[0] ?? 0])
     return doc
   },
+  // n workspaces sharing one member, whose group's tree is a chain of n
+  // dependencies down to a module dependency on that member, and one more
+  // workspace without it.
+  sharedMember(n: number): unknown[] {
+    const doc: unknown[] = [HEADER]
+    const first = packages(doc, n)
+    // After the module dependency, the chain and the group.
+    const shared = first + n + 1 + n + 1
+    doc.push({ type: 'dependency', member: shared })
+    for (let at = 0; at < n; at++) {
+      doc.push({
+        type: 'dependency',
+        package: first + at,
+        dependsOn: [doc.length - 1],
+      })
+    }
+    const group = push(doc, {
+      type: 'dependencyGroup',
+      name: 'main',
+      direct: [doc.length - 1],
+    })
+    push(doc, { type: 'member', key: 'shared', dependencyGroups: [group] })
+    const own = doc.length
+    for (let at = 0; at <= n; at++) {
+      doc.push({ type: 'member', key: name('member-', at) })
+    }
+    const workspaces = doc.length
+    for (let at = 0; at <= n; at++) {
+      doc.push({
+        type: 'workspace',
+        root: own + at,
+        members: at < n ? [shared, own + at] : [own + at],
+      })
+    }
+    doc.push({
+      type: 'producer',
+      tool: 'example',
+      workspaces: Array.from({ length: n + 1 }, (_, at) => workspaces + at),
+    })
+    return doc
+  },
+  // A chain of n dependencies, each also on a module dependency on a member of
+  // its own, all in one workspace, and one more workspace without them.
+  distinctModules(n: number): unknown[] {
+    const doc: unknown[] = [HEADER]
+    const first = packages(doc, n)
+    // After the module dependencies, the chain and the group.
+    const members = first + 3 * n + 1
+    for (let at = 0; at < n; at++) {
+      doc.push({ type: 'dependency', member: members + at })
+    }
+    for (let at = n - 1; at >= 0; at--) {
+      const next = doc.length - 1
+      doc.push({
+        type: 'dependency',
+        package: first + at,
+        dependsOn: at < n - 1 ? [first + n + at, next] : [first + n + at],
+      })
+    }
+    const group = push(doc, {
+      type: 'dependencyGroup',
+      name: 'main',
+      direct: [doc.length - 1],
+    })
+    for (let at = 0; at <= n; at++) {
+      doc.push({
+        type: 'member',
+        key: name('member-', at),
+        ...(at === 0 ? { dependencyGroups: [group] } : {}),
+      })
+    }
+    const workspaces = push(doc, {
+      type: 'workspace',
+      root: members,
+      members: Array.from({ length: n }, (_, at) => members + at),
+    })
+    push(doc, { type: 'workspace', root: members + n, members: [members + n] })
+    doc.push({
+      type: 'producer',
+      tool: 'example',
+      workspaces: [workspaces, workspaces + 1],
+    })
+    return doc
+  },
+  // n workspaces, each with a member of its own and one they share, whose
+  // groups all lead to a chain of n dependencies down to a module dependency
+  // on the shared member, and one more workspace without it.
+  sharedTree(n: number): unknown[] {
+    const doc: unknown[] = [HEADER]
+    const first = packages(doc, n)
+    // After the module dependency, the chain and the groups.
+    const shared = first + n + 1 + n + n
+    doc.push({ type: 'dependency', member: shared })
+    for (let at = n - 1; at >= 0; at--) {
+      doc.push({
+        type: 'dependency',
+        package: first + at,
+        dependsOn: [doc.length - 1],
+      })
+    }
+    const head = doc.length - 1
+    const groups = doc.length
+    for (let at = 0; at < n; at++) {
+      doc.push({
+        type: 'dependencyGroup',
+        name: name('group-', at),
+        direct: [head],
+      })
+    }
+    doc.push({ type: 'member', key: 'shared' }, { type: 'member', key: 'lone' })
+    for (let at = 0; at < n; at++) {
+      doc.push({
+        type: 'member',
+        key: name('member-', at),
+        dependencyGroups: [groups + at],
+      })
+    }
+    const workspaces = push(doc, {
+      type: 'workspace',
+      root: shared + 1,
+      members: [shared + 1],
+    })
+    for (let at = 0; at < n; at++) {
+      doc.push({
+        type: 'workspace',
+        root: shared + 2 + at,
+        members: [shared, shared + 2 + at],
+      })
+    }
+    doc.push({
+      type: 'producer',
+      tool: 'example',
+      workspaces: Array.from({ length: n + 1 }, (_, at) => workspaces + at),
+    })
+    return doc
+  },
   // n members, each labelled with one shared body of `chars` characters.
   sharedBody(n: number, chars = 0): unknown[] {
     const doc: unknown[] = [HEADER]
@@ -268,9 +404,9 @@ async function text(written: {
   return parts.join('')
 }
 
-type Random = () => number
+export type Random = () => number
 
-function random(seed: number): Random {
+export function random(seed: number): Random {
   let state = seed >>> 0 || 1
   return () => {
     state ^= state << 13
@@ -280,7 +416,7 @@ function random(seed: number): Random {
   }
 }
 
-function below(next: Random, n: number): number {
+export function below(next: Random, n: number): number {
   return Math.floor(next() * n)
 }
 
@@ -452,6 +588,11 @@ export const SCENARIOS = {
   },
   async load(input: unknown) {
     const { store } = await RichSBOMStore.load(documentOf(input), identity)
+    return { size: store.size }
+  },
+  async addDocument(input: unknown) {
+    const store = new RichSBOMStore(identity)
+    await store.addDocument(documentOf(input))
     return { size: store.size }
   },
   async loadOverlays(input: unknown) {

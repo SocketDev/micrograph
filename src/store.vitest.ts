@@ -298,6 +298,14 @@ describe('RichSBOMStore', () => {
     expect(pieces.join('')).toBe(await text(reactor))
   })
 
+  it.for([1, 2.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    'refuses pieces of %s code units',
+    async size => {
+      const store = await storeOf(reactor)
+      await expect(store.chunks(size).next()).rejects.toThrow(RangeError)
+    },
+  )
+
   it('never cuts a piece inside a surrogate pair', async () => {
     const { store, workspace } = reactor(newStore())
     store.add({
