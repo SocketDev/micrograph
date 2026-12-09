@@ -43,14 +43,9 @@
   - Commits are signed.
   - Commit subjects ≤50 chars; bodies wrap at 72 columns; describe the
     effect, not jargon.
-  - Agent commits: `Assisted-by: AGENT_NAME:MODEL_VERSION` per model,
-    never `Co-Authored-By`.
-  - Non-draft agent PR bodies begin with
-    `LLM Description written by HARNESS:MODEL`, then `-----`.
-  - On edits, keep human text above the marker verbatim; rewrite only the
-    marker and below.
-  - Agent GitHub comments and review replies begin with `[agent]`, unless
-    the message was pre-reviewed in-thread or the user requested no
-    prefix.
-  - Pure automation triggers are attribution-exempt.
+  - NEVER add Claude co-authorship or Claude signatures to commits.
+  - Do NOT include "Generated with Claude Code" or similar AI attribution
+    in commit messages.
+  - Commit messages should be written as if by a human developer,
+    focusing on the what and why of changes.
   - Changes reach `main` through pull requests.
