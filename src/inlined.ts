@@ -1,4 +1,8 @@
-import { canonicalJson, compareCodeUnits } from './canonical-json.js'
+import {
+  RECURSION_DEPTH,
+  canonicalJson,
+  compareCodeUnits,
+} from './canonical-json.js'
 import { richSBOMSlot } from './document.js'
 import { forEachRichSBOMSubject, storeSubjectGraph } from './overlay.js'
 import { richSBOMScopedSpec } from './overlay-registry.js'
@@ -407,13 +411,13 @@ class InlinedWriter<P> {
 const WIDTH = 80
 
 /**
- * JSON, each object and list on one line where it fits in 80 columns.
- * Overlay values have their members in code-unit order, whatever order the
- * host gave them in.
+ * JSON, each object and list on one line where it fits in 80 columns or is
+ * nested too deep to indent. Overlay values have their members in code-unit
+ * order, whatever order the host gave them in.
  */
 export function inlinedRichSBOMText(inlined: RichSBOMInlined): string {
   const out: string[] = []
-  layOut(inlined, false, '', 0, 0, out)
+  layOut(inlined, false, '', 0, 0, 0, out)
   out.push('\n')
   return out.join('')
 }
@@ -431,10 +435,15 @@ function layOut(
   indent: string,
   before: number,
   after: number,
+  depth: number,
   out: string[],
 ): void {
   if (typeof value !== 'object' || value === null) {
     out.push(canonicalJson(value))
+    return
+  }
+  if (depth === RECURSION_DEPTH) {
+    out.push(deepLine(value, sorted))
     return
   }
   const flat = oneLine(value, sorted, WIDTH - indent.length - before - after)
@@ -445,12 +454,17 @@ function layOut(
   const inner = `${indent}  `
   const entries = membersOf(value, sorted)
   const isList = Array.isArray(value)
+  if (!entries.length) {
+    out.push(isList ? '[]' : '{}')
+    return
+  }
   out.push(isList ? '[' : '{')
   for (const [at, [name, member]] of entries.entries()) {
     const key = name === undefined ? '' : `${canonicalJson(name)}: `
     const comma = at < entries.length - 1 ? 1 : 0
     out.push(at ? ',\n' : '\n', inner, key)
-    layOut(member, sortsBelow(sorted, name), inner, key.length, comma, out)
+    const below = sortsBelow(sorted, name)
+    layOut(member, below, inner, key.length, comma, depth + 1, out)
   }
   out.push('\n', indent, isList ? ']' : '}')
 }
@@ -479,6 +493,9 @@ function oneLine(
   if (typeof value !== 'object' || value === null) {
     const text = canonicalJson(value)
     return text.length <= room ? text : undefined
+  }
+  if (room < 2) {
+    return undefined
   }
   const isList = Array.isArray(value)
   let text = ''
@@ -510,4 +527,54 @@ function oneLine(
     }
   }
   return text ? `{ ${text} }` : '{}'
+}
+
+type LineFrame = {
+  readonly value: object
+  readonly entries: readonly [string | undefined, unknown][]
+  readonly sorted: boolean
+  readonly isList: boolean
+  at: number
+}
+
+// The one-line form `oneLine` writes, however long.
+function deepLine(root: object, sorted: boolean): string {
+  const out: string[] = []
+  const stack: LineFrame[] = []
+  const onPath = new Set<object>()
+  const open = (value: object, sorted: boolean) => {
+    if (onPath.has(value)) {
+      throw new TypeError('A JSON value contains itself')
+    }
+    const entries = membersOf(value, sorted)
+    const isList = Array.isArray(value)
+    if (!entries.length) {
+      out.push(isList ? '[]' : '{}')
+      return
+    }
+    out.push(isList ? '[' : '{ ')
+    onPath.add(value)
+    stack.push({ value, entries, sorted, isList, at: 0 })
+  }
+  open(root, sorted)
+  for (let frame = stack.at(-1); frame; frame = stack.at(-1)) {
+    const entry = frame.entries[frame.at]
+    if (!entry) {
+      stack.pop()
+      onPath.delete(frame.value)
+      out.push(frame.isList ? ']' : ' }')
+      continue
+    }
+    const [name, member] = entry
+    out.push(frame.at++ ? ', ' : '')
+    if (name !== undefined) {
+      out.push(`${canonicalJson(name)}: `)
+    }
+    if (typeof member === 'object' && member !== null) {
+      open(member, sortsBelow(frame.sorted, name))
+    } else {
+      out.push(canonicalJson(member))
+    }
+  }
+  return out.join('')
 }

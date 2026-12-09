@@ -67,6 +67,17 @@ const HOST: RichSBOMRegistry<HostValues> = {
   'example.paths': { subject: 'use', repeatable: true, isValue: isString },
 }
 
+type AnyValues = RichSBOMOverlayValues & { 'example.any': unknown }
+
+const ANY: RichSBOMRegistry<AnyValues> = {
+  ...RICH_SBOM_OVERLAYS,
+  'example.any': {
+    subject: 'producer',
+    repeatable: false,
+    isValue: (value: unknown): value is unknown => value !== undefined,
+  },
+}
+
 function inline(store: RichSBOMStore<string>): Promise<RichSBOMInlined> {
   return inlineRichSBOM(new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS))
 }
@@ -368,6 +379,38 @@ describe('inlinedRichSBOMText', () => {
     expect(inlinedRichSBOMText(inlined)).toContain(
       '"overlays": { "__proto__": "prototype", "constructor": "made" }',
     )
+  })
+
+  it('writes a value nested far past the call stack', async () => {
+    const { store, producer } = replaced(newStore())
+    const overlays = new RichSBOMOverlays(store, ANY)
+    const depth = 200_000
+    let deep: unknown = 1
+    for (let level = 0; level < depth; level++) {
+      deep = level % 2 ? { a: deep } : [deep]
+    }
+    overlays.set('example.any', [producer], deep)
+    const text = inlinedRichSBOMText(await inlineRichSBOM(overlays))
+    const parsed: RichSBOMInlined = JSON.parse(text)
+    let read = parsed.producers[0]?.overlays?.['example.any']
+    for (let level = 0; level < depth; level++) {
+      read = Array.isArray(read) ? read[0] : isObject(read) ? read['a'] : read
+    }
+    expect(read).toBe(1)
+    expect(text).toContain('[{ "a": [{ "a": [{ "a": [')
+  })
+
+  it('writes an empty list or object as one, however deep', async () => {
+    const { store, producer } = replaced(newStore())
+    const overlays = new RichSBOMOverlays(store, ANY)
+    let deep: unknown = { list: [], object: {} }
+    for (let level = 0; level < 40; level++) {
+      deep = { a: deep }
+    }
+    overlays.set('example.any', [producer], deep)
+    const text = inlinedRichSBOMText(await inlineRichSBOM(overlays))
+    expect(text).toMatch(/"list": \[\]/)
+    expect(text).toMatch(/"object": \{\}/)
   })
 
   it('counts the comma after a value in its line', () => {
