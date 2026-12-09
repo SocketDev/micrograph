@@ -8,8 +8,7 @@ let hook: YieldHook = {
   yield: () => Promise.resolve(),
 }
 
-// Long walks call this so a host can keep its event loop turning; hosts that
-// need it install their own scheduler once at startup.
+// Lets a host keep its event loop turning during long walks.
 export function setYieldHook(next: YieldHook): void {
   hook = next
 }

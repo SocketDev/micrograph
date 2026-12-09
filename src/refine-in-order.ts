@@ -3,40 +3,29 @@ import { IntColumn } from './int-column.js'
 
 export type RankableNodes = {
   readonly size: number
-  // The first round's order (§6): kind, then identity fields.
   compareFirst(a: number, b: number): number
   // Node n's edge lists are lists listsAt[n] to listsAt[n + 1] - 1, and list
   // l's targets are targets[targetsAt[l]] to targets[targetsAt[l + 1] - 1].
   readonly listsAt: Int32Array
   readonly ordered: Uint8Array
   readonly targetsAt: Int32Array
-  // A node being ranked, or the complement of a fixed value, which ranks
-  // before every ranked node.
+  // `~value` for a fixed value, which ranks before every ranked node.
   readonly targets: Int32Array
 }
 
 const FIXED = 1
 const RANKED = 2 ** 31 + 1
 
-/**
- * §6's rank: the first round sorts by `compareFirst`; each later round keeps
- * the previous order and splits a class by its edges' distinct target ranks,
- * ordered edges in order and sets sorted. A node's rank is the position of its
- * class's first node, so alike nodes share one.
- *
- * A round compares only the nodes with a target in a part split off in the
- * round before, against one node of the rest, and a split requeues the
- * dependents of every part but the largest. Parts of one class were alike
- * before it split, so a class the largest part's dependents form splits no
- * differently, and each node is requeued O(log n) times.
- */
+// A split requeues the dependents of every part but the largest: the parts were
+// alike before, so those dependents split no differently, and each node is
+// requeued O(log n) times.
 export async function rankInOrder(nodes: RankableNodes): Promise<Int32Array> {
   const { size, listsAt, ordered, targetsAt, targets } = nodes
   const classOf = new Int32Array(size)
   const classAt = new Int32Array(size)
   const classSize = new Int32Array(size)
-  // Each class's members are members[memberFrom] to the class's size later,
-  // in no order; a member compared this round is in the slice's tail.
+  // A class's members are a slice of `members`, those compared this round at
+  // its tail.
   const memberFrom = new Int32Array(size)
   const members = new Int32Array(size)
   const memberAt = new Int32Array(size)
@@ -133,7 +122,6 @@ export async function rankInOrder(nodes: RankableNodes): Promise<Int32Array> {
 
   type Split = {
     id: number
-    // The compared members by part, the parts in order.
     parts: number[][]
     // The part of the members not compared, or -1 when all were.
     rest: number
@@ -144,7 +132,7 @@ export async function rankInOrder(nodes: RankableNodes): Promise<Int32Array> {
     const touched = comparedCount[id] ?? 0
     const from = memberFrom[id] ?? 0
     const untouched = count - touched
-    // The compared members, then one member of the rest.
+    // Members not compared are alike, so one stands for all of them.
     const keyed = touched + (untouched ? 1 : 0)
     const nodeOf = (at: number) =>
       at < touched
@@ -281,8 +269,7 @@ export async function rankInOrder(nodes: RankableNodes): Promise<Int32Array> {
   }
 }
 
-// Alike targets are one node once refinement ends, so a list keeps each value
-// once: the first in an ordered list, a set sorted.
+// Alike targets end as one node, so a list keeps each value once.
 function distinctInOrder(keys: Float64Array, from: number, to: number): number {
   let write = from
   if (to - from > 16) {
@@ -323,7 +310,6 @@ function distinctSorted(keys: Float64Array, from: number, to: number): number {
   return write
 }
 
-// The ranked nodes with an edge to each, as compressed rows.
 async function dependentsOf(
   nodes: RankableNodes,
 ): Promise<{ start: Int32Array; of: Int32Array }> {
@@ -365,7 +351,6 @@ async function dependentsOf(
   return { start, of }
 }
 
-/** Collects RankableNodes' edge arrays, node by node and list by list. */
 export class RankableEdges {
   private readonly listsAt = new IntColumn()
   private readonly ordered = new IntColumn()
