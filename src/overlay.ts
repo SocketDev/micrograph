@@ -1,0 +1,1293 @@
+import { canonicalJson } from './canonical-json.js'
+import { isObject, richSBOMSlot } from './document.js'
+import {
+  layOutRichSBOMOverlay,
+  readRichSBOMOverlayForm,
+} from './overlay-forms.js'
+import {
+  isRichSBOMOverlayName,
+  richSBOMOverlayNames,
+} from './overlay-registry.js'
+import { RichSBOMStore, richSBOMChunks, richSBOMNodeOf } from './store.js'
+import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
+
+import type {
+  RichSBOM,
+  RichSBOMKind,
+  RichSBOMOverlayRecord,
+} from './document.js'
+import type {
+  RichSBOMOverlayName,
+  RichSBOMRegistry,
+  RichSBOMSubjectKind,
+} from './overlay-registry.js'
+import type { RichSBOMNodeInput, RichSBOMNumbering } from './store.js'
+
+export const RICH_SBOM_SUBJECT_PATHS: {
+  readonly [Kind in RichSBOMSubjectKind]: readonly RichSBOMKind[]
+} = {
+  producer: ['producer'],
+  workspace: ['producer', 'workspace'],
+  member: ['producer', 'workspace', 'member'],
+  group: ['producer', 'workspace', 'member', 'dependencyGroup'],
+  use: ['producer', 'workspace', 'member', 'dependencyGroup', 'dependency'],
+  memberDependency: ['producer', 'workspace', 'member', 'dependency'],
+  package: ['package'],
+  producerPackage: ['producer', 'package'],
+}
+
+/** Each edge list is in document order. */
+export type RichSBOMSubjectGraph = {
+  readonly size: number
+  readonly producers: readonly number[]
+  readonly packages: readonly number[]
+  workspaces(producer: number): ArrayLike<number>
+  members(workspace: number): ArrayLike<number>
+  unreached(workspace: number): ArrayLike<number>
+  memberPackage(member: number): number | undefined
+  groups(member: number): ArrayLike<number>
+  direct(group: number): ArrayLike<number>
+  replacements(group: number): ReadonlyMap<number, number>
+  dependsOn(dependency: number): ArrayLike<number>
+  dependencyPackage(dependency: number): number | undefined
+}
+
+export function documentSubjectGraph(
+  doc: readonly unknown[],
+  nodes: readonly (RichSBOMNodeInput<string> | undefined)[] = doc.map(
+    (record, at) => richSBOMNodeOf(record, at),
+  ),
+): RichSBOMSubjectGraph {
+  const at = <Kind extends RichSBOMKind>(
+    position: number,
+    kind: Kind,
+  ): Extract<RichSBOMNodeInput<string>, { kind: Kind }> => {
+    const node = nodes[position]
+    if (!node || !isNodeOf(node, kind)) {
+      throw new Error(`The document has no ${kind} at ${position}`)
+    }
+    return node
+  }
+  const positions = (kind: RichSBOMKind) =>
+    nodes.flatMap((node, position) => (node?.kind === kind ? [position] : []))
+  const replacements = new Map<number, ReadonlyMap<number, number>>()
+  return {
+    size: doc.length,
+    producers: positions('producer'),
+    packages: positions('package'),
+    workspaces: producer => at(producer, 'producer').workspaces,
+    members: workspace => at(workspace, 'workspace').members,
+    unreached: workspace => at(workspace, 'workspace').unreached ?? [],
+    memberPackage: member => at(member, 'member').package,
+    groups: member => at(member, 'member').dependencyGroups ?? [],
+    direct: group => at(group, 'dependencyGroup').direct ?? [],
+    replacements: group => {
+      let found = replacements.get(group)
+      if (!found) {
+        found = new Map(
+          (at(group, 'dependencyGroup').replacements ?? []).map(replacement => {
+            const { from, to } = at(replacement, 'replacement')
+            return [from, to]
+          }),
+        )
+        replacements.set(group, found)
+      }
+      return found
+    },
+    dependsOn: dependency => at(dependency, 'dependency').dependsOn ?? [],
+    dependencyPackage: dependency => {
+      const node = at(dependency, 'dependency')
+      return 'package' in node ? node.package : undefined
+    },
+  }
+}
+
+const PRODUCER_WORKSPACES = richSBOMSlot('producer', 'workspaces')
+const WORKSPACE_MEMBERS = richSBOMSlot('workspace', 'members')
+const WORKSPACE_UNREACHED = richSBOMSlot('workspace', 'unreached')
+const MEMBER_PACKAGE = richSBOMSlot('member', 'package')
+const MEMBER_GROUPS = richSBOMSlot('member', 'dependencyGroups')
+const GROUP_DIRECT = richSBOMSlot('dependencyGroup', 'direct')
+const GROUP_REPLACEMENTS = richSBOMSlot('dependencyGroup', 'replacements')
+// Both dependency forms keep their subject in this slot.
+const DEPENDENCY_SUBJECT = richSBOMSlot('dependency', 'package')
+const DEPENDENCY_DEPENDS_ON = richSBOMSlot('dependency', 'dependsOn')
+const REPLACEMENT_FROM = richSBOMSlot('replacement', 'from')
+const REPLACEMENT_TO = richSBOMSlot('replacement', 'to')
+
+/** Numbered as `chunks` would write it, without writing it. */
+export function storeSubjectGraph<P>(
+  store: RichSBOMStore<P>,
+  numbering: RichSBOMNumbering,
+): RichSBOMSubjectGraph {
+  const node = (kind: RichSBOMKind, position: number) => {
+    const found = numbering.nodeAt(position)
+    if (found === undefined || store.kindOf(found) !== kind) {
+      throw new Error(`The store numbers no ${kind} at ${position}`)
+    }
+    return found
+  }
+  const ordered = (targets: Int32Array) =>
+    Array.from(targets, target => numbering.position(target))
+  const set = (targets: Int32Array) => ordered(targets).sort((x, y) => x - y)
+  const one = (of: number, slot: number) => {
+    const [target] = store.targetsOf(of, slot)
+    if (target === undefined) {
+      throw new Error(`Node ${of} has no edge in slot ${slot}`)
+    }
+    return target
+  }
+  const dependsOn = new Map<number, number[]>()
+  const replacements = new Map<number, ReadonlyMap<number, number>>()
+  return {
+    size: numbering.end,
+    producers: numbering.table('producer').map(producer =>
+      numbering.position(producer),
+    ),
+    packages: numbering.table('package').map(pkg => numbering.position(pkg)),
+    workspaces: producer =>
+      set(store.targetsOf(node('producer', producer), PRODUCER_WORKSPACES)),
+    members: workspace =>
+      ordered(store.targetsOf(node('workspace', workspace), WORKSPACE_MEMBERS)),
+    unreached: workspace =>
+      set(store.targetsOf(node('workspace', workspace), WORKSPACE_UNREACHED)),
+    memberPackage: member => {
+      const [pkg] = store.targetsOf(node('member', member), MEMBER_PACKAGE)
+      return pkg === undefined ? undefined : numbering.position(pkg)
+    },
+    groups: member =>
+      ordered(store.targetsOf(node('member', member), MEMBER_GROUPS)),
+    direct: group =>
+      ordered(store.targetsOf(node('dependencyGroup', group), GROUP_DIRECT)),
+    replacements: group => {
+      let found = replacements.get(group)
+      if (!found) {
+        found = new Map(
+          Array.from(
+            store.targetsOf(node('dependencyGroup', group), GROUP_REPLACEMENTS),
+            replacement => [
+              numbering.position(one(replacement, REPLACEMENT_FROM)),
+              numbering.position(one(replacement, REPLACEMENT_TO)),
+            ],
+          ),
+        )
+        replacements.set(group, found)
+      }
+      return found
+    },
+    dependsOn: dependency => {
+      let found = dependsOn.get(dependency)
+      if (!found) {
+        found = set(
+          store.targetsOf(
+            node('dependency', dependency),
+            DEPENDENCY_DEPENDS_ON,
+          ),
+        )
+        dependsOn.set(dependency, found)
+      }
+      return found
+    },
+    dependencyPackage: dependency => {
+      const subject = one(node('dependency', dependency), DEPENDENCY_SUBJECT)
+      return store.kindOf(subject) === 'package'
+        ? numbering.position(subject)
+        : undefined
+    },
+  }
+}
+
+/** `path` is reused: it is valid during its visit only. */
+export async function forEachRichSBOMSubject(
+  graph: RichSBOMSubjectGraph,
+  kind: RichSBOMSubjectKind,
+  visit: (path: readonly number[]) => void,
+): Promise<number> {
+  let count = 0
+  const path: number[] = []
+  const emit = () => {
+    count++
+    visit(path)
+  }
+  const seen = new Uint32Array(graph.size)
+  const listed = new Uint32Array(graph.size)
+  let turn = 0
+  let listing = 0
+  const NONE: ReadonlyMap<number, number> = new Map()
+  const walk = async (
+    roots: ArrayLike<number>,
+    replaced: ReadonlyMap<number, number>,
+    visitUse: (dependency: number) => void,
+  ) => {
+    const mark = ++turn
+    const stack: { children: ArrayLike<number>; next: number }[] = []
+    const reach = (dependency: number) => {
+      if (seen[dependency] === mark) {
+        return
+      }
+      seen[dependency] = mark
+      visitUse(dependency)
+      stack.push({ children: graph.dependsOn(dependency), next: 0 })
+    }
+    for (const dependency of Array.from(roots)) {
+      reach(dependency)
+      for (let top = stack.at(-1); top; top = stack.at(-1)) {
+        if (shouldYieldEventLoop()) {
+          await yieldEventLoop()
+        }
+        if (top.next === top.children.length) {
+          stack.pop()
+          continue
+        }
+        const child = top.children[top.next++] ?? -1
+        reach(replaced.get(child) ?? child)
+      }
+    }
+  }
+  const uses = (group: number, visitUse: (dependency: number) => void) =>
+    walk(graph.direct(group), graph.replacements(group), visitUse)
+  const members = async (
+    inMember: (member: number) => Promise<void>,
+  ): Promise<void> => {
+    for (const producer of graph.producers) {
+      path[0] = producer
+      for (const workspace of Array.from(graph.workspaces(producer))) {
+        path[1] = workspace
+        for (const member of Array.from(graph.members(workspace))) {
+          if (shouldYieldEventLoop()) {
+            await yieldEventLoop()
+          }
+          path[2] = member
+          await inMember(member)
+        }
+      }
+    }
+  }
+  switch (kind) {
+    case 'producer':
+      for (const producer of graph.producers) {
+        path[0] = producer
+        emit()
+      }
+      break
+    case 'workspace':
+      for (const producer of graph.producers) {
+        path[0] = producer
+        for (const workspace of Array.from(graph.workspaces(producer))) {
+          path[1] = workspace
+          emit()
+        }
+      }
+      break
+    case 'member':
+      await members(async () => emit())
+      break
+    case 'group':
+      await members(async member => {
+        for (const group of Array.from(graph.groups(member))) {
+          path[3] = group
+          emit()
+        }
+      })
+      break
+    case 'use':
+      await members(async member => {
+        for (const group of Array.from(graph.groups(member))) {
+          path[3] = group
+          await uses(group, dependency => {
+            path[4] = dependency
+            emit()
+          })
+        }
+      })
+      break
+    case 'memberDependency':
+      await members(async member => {
+        const mark = ++listing
+        const list = (dependency: number) => {
+          if (listed[dependency] !== mark) {
+            listed[dependency] = mark
+            path[3] = dependency
+            emit()
+          }
+        }
+        for (const group of Array.from(graph.groups(member))) {
+          await uses(group, list)
+        }
+        await walk(graph.unreached(path[1] ?? -1), NONE, list)
+      })
+      break
+    case 'package':
+      for (const pkg of graph.packages) {
+        path[0] = pkg
+        emit()
+      }
+      break
+    case 'producerPackage':
+      for (const producer of graph.producers) {
+        path[0] = producer
+        for (const pkg of await producerPackages(graph, producer)) {
+          path[1] = pkg
+          emit()
+        }
+      }
+      break
+  }
+  path.length = RICH_SBOM_SUBJECT_PATHS[kind].length
+  return count
+}
+
+async function producerPackages(
+  graph: RichSBOMSubjectGraph,
+  producer: number,
+): Promise<number[]> {
+  const packages = new Set<number>()
+  const reached = new Uint8Array(graph.size)
+  const pending: number[] = []
+  const reach = (dependencies: ArrayLike<number>) => {
+    for (const dependency of Array.from(dependencies)) {
+      if (!reached[dependency]) {
+        reached[dependency] = 1
+        pending.push(dependency)
+      }
+    }
+  }
+  for (const workspace of Array.from(graph.workspaces(producer))) {
+    reach(graph.unreached(workspace))
+    for (const member of Array.from(graph.members(workspace))) {
+      const pkg = graph.memberPackage(member)
+      if (pkg !== undefined) {
+        packages.add(pkg)
+      }
+      for (const group of Array.from(graph.groups(member))) {
+        reach(graph.direct(group))
+        for (const [from, to] of graph.replacements(group)) {
+          reach([from, to])
+        }
+      }
+    }
+  }
+  for (let dependency = pending.pop(); dependency !== undefined; ) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    const pkg = graph.dependencyPackage(dependency)
+    if (pkg !== undefined) {
+      packages.add(pkg)
+    }
+    reach(graph.dependsOn(dependency))
+    dependency = pending.pop()
+  }
+  return [...packages].sort((x, y) => x - y)
+}
+
+export type RichSBOMOverlayRule = 'O1' | 'O2' | 'O3'
+
+export class RichSBOMOverlayError extends Error {
+  constructor(
+    readonly rule: RichSBOMOverlayRule,
+    readonly overlay: string,
+    detail: string,
+  ) {
+    super(`${rule}: overlay ${overlay} ${detail}`)
+  }
+}
+
+function isPosition(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+export function richSBOMOverlayRecords(
+  doc: readonly unknown[],
+): Map<string, Record<string, unknown>[]> {
+  const byName = new Map<string, Record<string, unknown>[]>()
+  for (const record of doc) {
+    if (!isObject(record) || record['type'] !== 'overlay') {
+      continue
+    }
+    const name = record['name']
+    if (typeof name !== 'string') {
+      throw new RichSBOMOverlayError('O1', '', 'has no name')
+    }
+    byName.set(name, [...(byName.get(name) ?? []), record])
+  }
+  return byName
+}
+
+/** Every record is checked against the walk before any value is visited. */
+export async function forEachRichSBOMOverlayValue(
+  graph: RichSBOMSubjectGraph,
+  name: string,
+  subject: RichSBOMSubjectKind,
+  records: readonly Record<string, unknown>[],
+  visit: (path: readonly number[], value: unknown) => void,
+): Promise<void> {
+  const depth = RICH_SBOM_SUBJECT_PATHS[subject].length
+  const scoped: {
+    subjects: number
+    valueAt: (position: number) => unknown
+    count: number
+    reached: boolean
+  }[] = []
+  const scopes = new Map<string, number>()
+  for (const record of records) {
+    const { scope, subjects } = record
+    if (
+      !Array.isArray(scope) ||
+      scope.length > depth ||
+      !scope.every(isPosition)
+    ) {
+      throw new RichSBOMOverlayError('O1', name, 'has no scope')
+    }
+    const positions: number[] = scope
+    const key = positions.join(',')
+    if (scopes.has(key)) {
+      throw new RichSBOMOverlayError('O1', name, `has two records of scope [${key}]`)
+    }
+    if (!isPosition(subjects)) {
+      throw new RichSBOMOverlayError('O2', name, 'has no subject count')
+    }
+    let valueAt: (position: number) => unknown
+    try {
+      valueAt = await readRichSBOMOverlayForm(name, record, subjects)
+    } catch (error) {
+      throw new RichSBOMOverlayError(
+        'O2',
+        name,
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+    scopes.set(
+      key,
+      scoped.push({ subjects, valueAt, count: 0, reached: false }) - 1,
+    )
+  }
+  for (const key of scopes.keys()) {
+    const positions = key === '' ? [] : key.split(',')
+    for (let length = 0; length < positions.length; length++) {
+      if (scopes.has(positions.slice(0, length).join(','))) {
+        throw new RichSBOMOverlayError(
+          'O1',
+          name,
+          `has records of scope [${key}] and of a scope over it`,
+        )
+      }
+    }
+  }
+  let deepest = 0
+  for (const key of scopes.keys()) {
+    deepest = Math.max(deepest, scopeDepth(key))
+  }
+  const found: { path: number[]; value: unknown }[] = []
+  await forEachRichSBOMSubject(graph, subject, path => {
+    let key = ''
+    for (let length = 0; length <= Math.min(deepest, path.length); length++) {
+      if (length) {
+        key += `${length > 1 ? ',' : ''}${path[length - 1]}`
+      }
+      const at = scopes.get(key)
+      const record = at === undefined ? undefined : scoped[at]
+      if (record) {
+        record.reached = true
+        const value = record.valueAt(record.count++)
+        if (value !== undefined) {
+          found.push({ path: [...path], value })
+        }
+        return
+      }
+    }
+  })
+  for (const [key, at] of scopes) {
+    const record = scoped[at]
+    if (record && !record.reached) {
+      throw new RichSBOMOverlayError(
+        'O1',
+        name,
+        `has scope [${key}], over no subject of its kind`,
+      )
+    }
+    if (record && record.count !== record.subjects) {
+      throw new RichSBOMOverlayError(
+        'O2',
+        name,
+        `has ${record.subjects} subjects where scope [${key}] has ${record.count}`,
+      )
+    }
+  }
+  for (const { path, value } of found) {
+    visit(path, value)
+  }
+}
+
+function scopeDepth(key: string): number {
+  return key === '' ? 0 : key.split(',').length
+}
+
+type Stated = { text: string; value: unknown }
+
+export class RichSBOMOverlays<P, Values> {
+  private readonly single = new Map<
+    RichSBOMOverlayName<Values>,
+    Map<string, Stated>
+  >()
+  private readonly repeated = new Map<
+    RichSBOMOverlayName<Values>,
+    Map<string, Map<string, unknown>>
+  >()
+  private readonly lastNodes = new Map<
+    RichSBOMOverlayName<Values>,
+    Map<string, number[]>
+  >()
+  // Bumped by every value added, so an index built across yields is not
+  // kept once a value it missed arrives.
+  private generation = 0
+
+  constructor(
+    readonly store: RichSBOMStore<P>,
+    readonly registry: RichSBOMRegistry<Values>,
+  ) {}
+
+  /**
+   * Skips records of names `registry` lacks, and throws for the first record
+   * §8's checks refuse.
+   */
+  static async load<P, Values>(
+    doc: readonly unknown[],
+    idOf: (id: P) => string,
+    registry: RichSBOMRegistry<Values>,
+  ): Promise<RichSBOMOverlays<P, Values>> {
+    const { store, numbering } = await RichSBOMStore.load(doc, idOf)
+    const overlays = new RichSBOMOverlays(store, registry)
+    const graph = storeSubjectGraph(store, numbering)
+    for (const [name, records] of richSBOMOverlayRecords(doc)) {
+      if (!isRichSBOMOverlayName(registry, name)) {
+        continue
+      }
+      const spec = registry[name]
+      const kinds = RICH_SBOM_SUBJECT_PATHS[spec.subject]
+      const found: { path: number[]; value: unknown }[] = []
+      await forEachRichSBOMOverlayValue(
+        graph,
+        name,
+        spec.subject,
+        records,
+        (path, value) => {
+          found.push({
+            path: path.map((position, at) => {
+              const node = numbering.nodeAt(position)
+              if (node === undefined) {
+                throw new Error(`No ${kinds[at]} at ${position}`)
+              }
+              return node
+            }),
+            value,
+          })
+        },
+      )
+      for (const { path, value } of found) {
+        if (spec.repeatable) {
+          if (!Array.isArray(value) || !value.length) {
+            throw new RichSBOMOverlayError('O3', name, 'has a value that is no list')
+          }
+          const values: unknown[] = value
+          for (const element of values) {
+            overlays.add(name, path, element)
+          }
+        } else {
+          overlays.add(name, path, value)
+        }
+      }
+    }
+    return overlays
+  }
+
+  get names(): RichSBOMOverlayName<Values>[] {
+    return richSBOMOverlayNames(this.registry).filter(
+      name => this.size(name) > 0,
+    )
+  }
+
+  size(name: RichSBOMOverlayName<Values>): number {
+    return (
+      (this.single.get(name)?.size ?? 0) + (this.repeated.get(name)?.size ?? 0)
+    )
+  }
+
+  set<Name extends RichSBOMOverlayName<Values>>(
+    name: Name,
+    path: readonly number[],
+    value: Values[Name],
+  ): void {
+    this.add(name, path, value)
+  }
+
+  get<Name extends RichSBOMOverlayName<Values>>(
+    name: Name,
+    path: readonly number[],
+  ): Values[Name] | undefined {
+    const spec = this.registry[name]
+    const stated = this.single.get(name)?.get(path.join(','))
+    if (stated === undefined) {
+      return undefined
+    }
+    const { value } = stated
+    if (!spec.isValue(value)) {
+      throw new Error(`Overlay ${name} holds a value its spec refuses`)
+    }
+    return value
+  }
+
+  all<Name extends RichSBOMOverlayName<Values>>(
+    name: Name,
+    path: readonly number[],
+  ): Values[Name][] {
+    const spec = this.registry[name]
+    const values = this.repeated.get(name)?.get(path.join(','))
+    if (!values) {
+      return []
+    }
+    return [...values.entries()]
+      .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
+      .map(([, value]) => {
+        if (!spec.isValue(value)) {
+          throw new Error(`Overlay ${name} holds a value its spec refuses`)
+        }
+        return value
+      })
+  }
+
+  async under<Name extends RichSBOMOverlayName<Values>>(
+    name: Name,
+    prefix: readonly number[],
+  ): Promise<Map<number, Values[Name][]>> {
+    let index = this.lastNodes.get(name)
+    if (!index) {
+      const generation = this.generation
+      index = new Map()
+      for (const path of this.subjects(name)) {
+        if (shouldYieldEventLoop()) {
+          await yieldEventLoop()
+        }
+        const key = path.slice(0, -1).join(',')
+        const lasts = index.get(key) ?? []
+        lasts.push(path.at(-1) ?? -1)
+        index.set(key, lasts)
+      }
+      if (generation === this.generation) {
+        this.lastNodes.set(name, index)
+      }
+    }
+    const found = new Map<number, Values[Name][]>()
+    for (const last of index.get(prefix.join(',')) ?? []) {
+      const path = [...prefix, last]
+      if (this.registry[name].repeatable) {
+        found.set(last, this.all(name, path))
+      } else {
+        const value = this.get(name, path)
+        found.set(last, value === undefined ? [] : [value])
+      }
+    }
+    return found
+  }
+
+  *subjects(name: RichSBOMOverlayName<Values>): Generator<number[]> {
+    for (const key of [
+      ...(this.single.get(name)?.keys() ?? []),
+      ...(this.repeated.get(name)?.keys() ?? []),
+    ]) {
+      yield key.split(',').map(Number)
+    }
+  }
+
+  copyTo<Q>(
+    target: RichSBOMOverlays<Q, Values>,
+    nodeOf: (node: number) => number,
+  ): void {
+    const mapped = (key: string) =>
+      key.split(',').map(node => nodeOf(Number(node)))
+    for (const [name, values] of this.single) {
+      for (const [key, { value }] of values) {
+        target.state(name, mapped(key), value)
+      }
+    }
+    for (const [name, values] of this.repeated) {
+      for (const [key, stated] of values) {
+        for (const value of stated.values()) {
+          target.state(name, mapped(key), value)
+        }
+      }
+    }
+  }
+
+  async encode(): Promise<RichSBOMOverlayRecord[]> {
+    const numbering = await this.store.numbering()
+    const graph = storeSubjectGraph(this.store, numbering)
+    const records: RichSBOMOverlayRecord[] = []
+    for (const name of this.names) {
+      const spec = this.registry[name]
+      const single = this.single.get(name)
+      const repeated = this.repeated.get(name)
+      const scopes = new Map<
+        string,
+        {
+          scope: number[]
+          texts: (string | undefined)[]
+          valueOf: Map<string, unknown>
+        }
+      >()
+      let matched = 0
+      await forEachRichSBOMSubject(graph, spec.subject, path => {
+        const scope = path.slice(0, -1)
+        const scopeKey = scope.join(',')
+        let laidOut = scopes.get(scopeKey)
+        if (!laidOut) {
+          laidOut = { scope, texts: [], valueOf: new Map() }
+          scopes.set(scopeKey, laidOut)
+        }
+        const key = path
+          .map(position => {
+            const found = numbering.nodeAt(position)
+            if (found === undefined) {
+              throw new Error(`No node at ${position}`)
+            }
+            return found
+          })
+          .join(',')
+        const stated = single?.get(key)
+        if (stated) {
+          matched++
+          laidOut.valueOf.set(stated.text, stated.value)
+          laidOut.texts.push(stated.text)
+          return
+        }
+        const values = repeated?.get(key)
+        if (values) {
+          matched++
+          const sorted = [...values.entries()].sort(([x], [y]) =>
+            x < y ? -1 : x > y ? 1 : 0,
+          )
+          const text = `[${sorted.map(([text]) => text).join(',')}]`
+          laidOut.valueOf.set(
+            text,
+            sorted.map(([, value]) => value),
+          )
+          laidOut.texts.push(text)
+          return
+        }
+        laidOut.texts.push(undefined)
+      })
+      if (matched !== this.size(name)) {
+        throw new Error(
+          `Overlay ${name} has ${this.size(name) - matched} values for subjects the document has no ${spec.subject} for`,
+        )
+      }
+      for (const { scope, texts, valueOf } of scopes.values()) {
+        const form = await layOutRichSBOMOverlay(texts, valueOf)
+        if (form) {
+          records.push({
+            type: 'overlay',
+            name,
+            scope,
+            subjects: texts.length,
+            ...form,
+          })
+        }
+      }
+    }
+    return records
+  }
+
+  async *records(): AsyncGenerator<string> {
+    yield* this.store.records()
+    for (const record of await this.encode()) {
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
+      }
+      yield canonicalJson(record)
+    }
+  }
+
+  chunks(size = 1 << 16): AsyncGenerator<string> {
+    return richSBOMChunks(this.records(), size)
+  }
+
+  async document(): Promise<RichSBOM> {
+    const doc: RichSBOM = []
+    for await (const text of this.records()) {
+      doc.push(JSON.parse(text))
+    }
+    return doc
+  }
+
+  /** Takes a value of unknown type, which its spec checks. */
+  state(
+    name: RichSBOMOverlayName<Values>,
+    path: readonly number[],
+    value: unknown,
+  ): void {
+    this.add(name, path, value)
+  }
+
+  private add(
+    name: RichSBOMOverlayName<Values>,
+    path: readonly number[],
+    value: unknown,
+  ): void {
+    const spec = this.registry[name]
+    const kinds = RICH_SBOM_SUBJECT_PATHS[spec.subject]
+    if (path.length !== kinds.length) {
+      throw new Error(`Overlay ${name} names a subject by ${path.length} nodes`)
+    }
+    this.lastNodes.delete(name)
+    this.generation++
+    for (const [at, node] of path.entries()) {
+      if (
+        !Number.isInteger(node) ||
+        node < 0 ||
+        node >= this.store.size ||
+        this.store.kindOf(node) !== kinds[at]
+      ) {
+        throw new Error(`Overlay ${name} names ${node} as a ${kinds[at]}`)
+      }
+    }
+    if (!spec.isValue(value)) {
+      throw new Error(
+        `Overlay ${name} refuses the value ${canonicalJson(value)}`,
+      )
+    }
+    const key = path.join(',')
+    const text = canonicalJson(value)
+    if (spec.repeatable) {
+      let byName = this.repeated.get(name)
+      if (!byName) {
+        byName = new Map()
+        this.repeated.set(name, byName)
+      }
+      let values = byName.get(key)
+      if (!values) {
+        values = new Map()
+        byName.set(key, values)
+      }
+      values.set(text, value)
+      return
+    }
+    let byName = this.single.get(name)
+    if (!byName) {
+      byName = new Map()
+      this.single.set(name, byName)
+    }
+    const before = byName.get(key)
+    if (before && before.text !== text) {
+      const merged = spec.merge?.([before.value, value])
+      if (merged === undefined) {
+        throw new Error(
+          `Overlay ${name} has two values for one ${spec.subject}`,
+        )
+      }
+      if (!spec.isValue(merged)) {
+        throw new Error(
+          `Overlay ${name} merges to ${canonicalJson(merged)}, which its ` +
+            'spec refuses',
+        )
+      }
+      byName.set(key, { text: canonicalJson(merged), value: merged })
+      return
+    }
+    byName.set(key, { text, value })
+  }
+}
+
+export async function composeRichSBOMOverlays<P, Values>(
+  registry: RichSBOMRegistry<Values>,
+  idOf: (id: P) => string,
+  ...parts: RichSBOMOverlays<P, Values>[]
+): Promise<RichSBOMOverlays<P, Values>> {
+  const composed = new RichSBOMOverlays(new RichSBOMStore(idOf), registry)
+  for (const part of parts) {
+    part.copyTo(composed, await composed.store.addStore(part.store))
+  }
+  return composed
+}
+/** `to`'s store must be `from`'s graph with some dependencies cut out. */
+export async function rebindRichSBOMOverlays<P, Q, Values>(
+  from: RichSBOMOverlays<P, Values>,
+  to: RichSBOMOverlays<Q, Values>,
+): Promise<void> {
+  const before = await bindingSide(from.store)
+  const after = await bindingSide(to.store)
+  // Keyed by path prefix, not node: a shared node may rebind differently in
+  // each context.
+  const nodes = new Map<string, number>()
+  const unreachedOf = new Map<string, Map<number, number>>()
+  const memberDependencies = new Map<string, number[]>()
+  const producers = new Map<string, number>()
+  for (const producer of after.numbering.table('producer')) {
+    producers.set(after.producerKey(producer), producer)
+  }
+  for (const producer of before.numbering.table('producer')) {
+    const now = producers.get(before.producerKey(producer))
+    if (now === undefined) {
+      continue
+    }
+    nodes.set(`${producer}`, now)
+    const workspaces = new Map<string, number>()
+    for (const workspace of after.workspaces(now)) {
+      workspaces.set(after.rootKey(workspace), workspace)
+    }
+    for (const workspace of before.workspaces(producer)) {
+      const nowWorkspace = workspaces.get(before.rootKey(workspace))
+      if (nowWorkspace === undefined) {
+        continue
+      }
+      const workspacePath = `${producer},${workspace}`
+      nodes.set(workspacePath, nowWorkspace)
+      unreachedOf.set(
+        workspacePath,
+        await sideBySide(
+          before,
+          { roots: before.unreached(workspace), replaced: new Map() },
+          after,
+          { roots: after.unreached(nowWorkspace), replaced: new Map() },
+        ),
+      )
+      const members = new Map<string, number>()
+      for (const member of after.members(nowWorkspace)) {
+        members.set(after.memberKey(member), member)
+      }
+      for (const member of before.members(workspace)) {
+        const nowMember = members.get(before.memberKey(member))
+        if (nowMember === undefined) {
+          continue
+        }
+        const memberPath = `${workspacePath},${member}`
+        nodes.set(memberPath, nowMember)
+        const groups = before.groups(member)
+        const nowGroups = after.groups(nowMember)
+        for (const [at, group] of groups.entries()) {
+          const nowGroup = nowGroups[at]
+          if (nowGroup === undefined) {
+            continue
+          }
+          const groupPath = `${memberPath},${group}`
+          nodes.set(groupPath, nowGroup)
+          for (const [old, now] of await sideBySide(
+            before,
+            {
+              roots: before.direct(group),
+              replaced: before.replacements(group),
+            },
+            after,
+            {
+              roots: after.direct(nowGroup),
+              replaced: after.replacements(nowGroup),
+            },
+          )) {
+            nodes.set(`${groupPath}|${old}`, now)
+            // Groups reading one dependency differently make it several.
+            const key = `${memberPath}|${old}`
+            const bound = memberDependencies.get(key) ?? []
+            if (!bound.includes(now)) {
+              bound.push(now)
+              memberDependencies.set(key, bound)
+            }
+          }
+        }
+      }
+    }
+  }
+  const packages = new Map<string, number>()
+  for (const pkg of after.numbering.table('package')) {
+    packages.set(after.packageId(pkg), pkg)
+  }
+  const nowPackages = new Map<number, number>()
+  for (const pkg of before.numbering.table('package')) {
+    const now = packages.get(before.packageId(pkg))
+    if (now !== undefined) {
+      nowPackages.set(pkg, now)
+    }
+  }
+  const nodeAt = (path: readonly number[], kinds: readonly RichSBOMKind[]) =>
+    path.map((node, at) => {
+      switch (kinds[at]) {
+        case 'package':
+          return nowPackages.get(node)
+        case 'dependency':
+          return kinds === RICH_SBOM_SUBJECT_PATHS.memberDependency
+            ? (memberDependencies.get(
+                `${path.slice(0, at).join(',')}|${node}`,
+              )?.[0] ?? unreachedOf.get(path.slice(0, 2).join(','))?.get(node))
+            : nodes.get(`${path.slice(0, at).join(',')}|${node}`)
+        default:
+          return nodes.get(path.slice(0, at + 1).join(','))
+      }
+    })
+  for (const name of from.names) {
+    const spec = from.registry[name]
+    const kinds = RICH_SBOM_SUBJECT_PATHS[spec.subject]
+    for (const path of from.subjects(name)) {
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
+      }
+      const mapped = nodeAt(path, kinds)
+      if (mapped.some(node => node === undefined)) {
+        continue
+      }
+      const now = mapped.map(node => node ?? -1)
+      const values = spec.repeatable
+        ? from.all(name, path)
+        : [from.get(name, path)]
+      const targets =
+        kinds === RICH_SBOM_SUBJECT_PATHS.memberDependency
+          ? (memberDependencies.get(
+              `${path.slice(0, -1).join(',')}|${path.at(-1)}`,
+            ) ?? [now.at(-1) ?? -1])
+          : [now.at(-1) ?? -1]
+      for (const target of targets) {
+        for (const value of values) {
+          to.state(name, [...now.slice(0, -1), target], value)
+        }
+      }
+    }
+  }
+}
+
+async function bindingSide<P>(store: RichSBOMStore<P>) {
+  const numbering = await store.numbering()
+  const read = <Kind extends RichSBOMKind>(node: number, kind: Kind) => {
+    const found = store.readStored(node)
+    if (!isNodeOf(found, kind)) {
+      throw new Error(`Node ${node} is not a ${kind}`)
+    }
+    return found
+  }
+  // Rebinding reads each dependency once per tree reaching it.
+  const dependsOn = new Map<number, readonly number[]>()
+  const subjectKeys = new Map<number, string>()
+  const memberKey = (member: number) => read(member, 'member').key
+  const packageId = (pkg: number) => read(pkg, 'package').id
+  return {
+    numbering,
+    producerKey: (producer: number) => {
+      const { tool, source } = read(producer, 'producer')
+      return canonicalJson([tool, source ?? null])
+    },
+    workspaces: (producer: number) => read(producer, 'producer').workspaces,
+    rootKey: (workspace: number) =>
+      memberKey(read(workspace, 'workspace').root),
+    members: (workspace: number) => read(workspace, 'workspace').members,
+    unreached: (workspace: number) =>
+      read(workspace, 'workspace').unreached ?? [],
+    memberKey,
+    groups: (member: number) => read(member, 'member').dependencyGroups ?? [],
+    direct: (group: number) => read(group, 'dependencyGroup').direct ?? [],
+    replacements: (group: number) =>
+      new Map(
+        (read(group, 'dependencyGroup').replacements ?? []).map(replacement => {
+          const { from, to } = read(replacement, 'replacement')
+          return [from, to]
+        }),
+      ),
+    dependsOn: (dependency: number) => {
+      let targets = dependsOn.get(dependency)
+      if (!targets) {
+        targets = read(dependency, 'dependency').dependsOn ?? []
+        dependsOn.set(dependency, targets)
+      }
+      return targets
+    },
+    subjectKey: (dependency: number) => {
+      let key = subjectKeys.get(dependency)
+      if (key === undefined) {
+        const found = read(dependency, 'dependency')
+        key =
+          'member' in found
+            ? `member:${memberKey(found.member)}`
+            : `package:${packageId(found.package)}`
+        subjectKeys.set(dependency, key)
+      }
+      return key
+    },
+    packageId,
+  }
+}
+
+type BindingSide = Awaited<ReturnType<typeof bindingSide<unknown>>>
+
+type Trees = {
+  roots: readonly number[]
+  replaced: ReadonlyMap<number, number>
+}
+
+async function sideBySide(
+  before: BindingSide,
+  { roots, replaced }: Trees,
+  after: BindingSide,
+  { roots: nowRoots, replaced: nowReplaced }: Trees,
+): Promise<Map<number, number>> {
+  const bound = new Map<number, number>()
+  const shapes = new Map<string, number>()
+  const known = {
+    before: new Map<number, number>(),
+    after: new Map<number, number>(),
+  }
+  const pairs: [number, number][] = []
+  // Edges go through the trees' replacements; roots are read as they are.
+  const readOld = (node: number) => replaced.get(node) ?? node
+  const readNow = (node: number) => nowReplaced.get(node) ?? node
+  const match = async (
+    old: readonly number[],
+    now: readonly number[],
+    oldRead: (node: number) => number,
+    nowRead: (node: number) => number,
+  ) => {
+    const bySubject = new Map<string, number[]>()
+    for (const node of now) {
+      const read = nowRead(node)
+      const key = after.subjectKey(read)
+      bySubject.set(key, [...(bySubject.get(key) ?? []), read])
+    }
+    for (const node of old) {
+      const read = oldRead(node)
+      let candidates = bySubject.get(before.subjectKey(read)) ?? []
+      if (candidates.length > 1) {
+        const shape = await shapeOf(before, read, readOld, known.before, shapes)
+        const alike: number[] = []
+        for (const candidate of candidates) {
+          if (
+            (await shapeOf(after, candidate, readNow, known.after, shapes)) ===
+            shape
+          ) {
+            alike.push(candidate)
+          }
+        }
+        candidates = alike
+      }
+      if (candidates.length > 1) {
+        throw new Error(
+          `Dependency ${read} has ${candidates.length} counterparts to rebind to`,
+        )
+      }
+      const [counterpart] = candidates
+      if (counterpart !== undefined) {
+        pairs.push([read, counterpart])
+      }
+    }
+  }
+  const identity = (node: number) => node
+  await match(roots, nowRoots, identity, identity)
+  for (let pair = pairs.pop(); pair; pair = pairs.pop()) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    const [old, now] = pair
+    const known = bound.get(old)
+    if (known !== undefined) {
+      if (known !== now) {
+        throw new Error(`Dependency ${old} is two dependencies after the cut`)
+      }
+      continue
+    }
+    bound.set(old, now)
+    await match(before.dependsOn(old), after.dependsOn(now), readOld, readNow)
+  }
+  return bound
+}
+
+type ShapeFrame = {
+  node: number
+  parent?: ShapeFrame
+  started: boolean
+  ids: number[]
+  backToPath: boolean
+}
+
+// A tree that goes back to the path depends on where its cycle is entered,
+// so only trees that do not are kept in `known`.
+async function shapeOf(
+  side: BindingSide,
+  dependency: number,
+  read: (node: number) => number,
+  known: Map<number, number>,
+  shapes: Map<string, number>,
+): Promise<number> {
+  const intern = (text: string) => {
+    let id = shapes.get(text)
+    if (id === undefined) {
+      id = shapes.size
+      shapes.set(text, id)
+    }
+    return id
+  }
+  const found = known.get(dependency)
+  if (found !== undefined) {
+    return found
+  }
+  const onPath = new Set<number>()
+  const root: ShapeFrame = {
+    node: dependency,
+    started: false,
+    ids: [],
+    backToPath: false,
+  }
+  let shape: number | undefined
+  const stack = [root]
+  for (let top = stack.at(-1); top; top = stack.at(-1)) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    const { parent } = top
+    if (!top.started) {
+      const memo = known.get(top.node)
+      if (memo !== undefined && parent) {
+        parent.ids.push(memo)
+        stack.pop()
+        continue
+      }
+      top.started = true
+      onPath.add(top.node)
+      for (const child of side.dependsOn(top.node).map(read)) {
+        const childShape = known.get(child)
+        if (childShape !== undefined) {
+          top.ids.push(childShape)
+        } else if (onPath.has(child)) {
+          top.ids.push(intern(canonicalJson([side.subjectKey(child)])))
+          top.backToPath = true
+        } else {
+          stack.push({
+            node: child,
+            parent: top,
+            started: false,
+            ids: [],
+            backToPath: false,
+          })
+        }
+      }
+      continue
+    }
+    stack.pop()
+    onPath.delete(top.node)
+    const id = intern(
+      canonicalJson([side.subjectKey(top.node), top.ids.sort((x, y) => x - y)]),
+    )
+    if (!top.backToPath) {
+      known.set(top.node, id)
+    }
+    if (parent) {
+      parent.ids.push(id)
+      parent.backToPath ||= top.backToPath
+    } else {
+      shape = id
+    }
+  }
+  if (shape === undefined) {
+    throw new Error(`Dependency ${dependency} has no shape`)
+  }
+  return shape
+}
+
+function isNodeOf<Q, Kind extends RichSBOMKind>(
+  node: RichSBOMNodeInput<Q>,
+  kind: Kind,
+): node is Extract<RichSBOMNodeInput<Q>, { kind: Kind }> {
+  return node.kind === kind
+}

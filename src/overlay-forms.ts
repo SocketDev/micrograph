@@ -1,0 +1,289 @@
+import { compareCodeUnits } from './canonical-json.js'
+import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
+
+export type RichSBOMColumnForm = {
+  values: unknown[]
+  column: string
+  lengths?: number[]
+}
+
+export type RichSBOMSparseForm =
+  | { at: number[]; entries: unknown[] }
+  | { at: number[]; values: unknown[]; column: string }
+
+export type RichSBOMOverlayForm = RichSBOMColumnForm | RichSBOMSparseForm
+
+const DIGITS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+const BASE = DIGITS.length
+const DIGIT_OF = (() => {
+  const of = new Int8Array(128).fill(-1)
+  for (let index = 0; index < BASE; index++) {
+    of[DIGITS.charCodeAt(index)] = index
+  }
+  return of
+})()
+
+function widthOf(symbols: number): number {
+  let width = 1
+  for (let reach = BASE; reach < symbols; reach *= BASE) {
+    width++
+  }
+  return width
+}
+
+function decimalDigits(x: number): number {
+  return String(Math.floor(x)).length
+}
+
+async function symbolsOf(
+  indices: ArrayLike<number>,
+  symbols: number,
+): Promise<string> {
+  const width = widthOf(symbols)
+  const parts: string[] = []
+  for (let at = 0; at < indices.length; at++) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    let index = indices[at] ?? 0
+    let symbol = ''
+    for (let digit = 0; digit < width; digit++) {
+      symbol = DIGITS.charAt(index % BASE) + symbol
+      index = Math.floor(index / BASE)
+    }
+    parts.push(symbol)
+  }
+  return parts.join('')
+}
+
+export async function layOutRichSBOMOverlay(
+  texts: readonly (string | undefined)[],
+  valueOf: ReadonlyMap<string, unknown>,
+): Promise<RichSBOMOverlayForm | undefined> {
+  const sorted = [...valueOf.keys()].sort(compareCodeUnits)
+  const indexOf = new Map(sorted.map((text, index) => [text, index]))
+  const n = texts.length
+  const none = sorted.length
+  const indices = new Int32Array(n)
+  const at: number[] = []
+  const stated: number[] = []
+  const runSymbols: number[] = []
+  const lengths: number[] = []
+  let last = -1
+  for (const [position, text] of texts.entries()) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    const index = text === undefined ? none : (indexOf.get(text) ?? -1)
+    if (index < 0) {
+      throw new Error('A value laid out without its text')
+    }
+    indices[position] = index
+    if (index !== none) {
+      at.push(last < 0 ? position : position - last)
+      stated.push(index)
+      last = position
+    }
+    const run = lengths.length - 1
+    if (runSymbols[run] === index) {
+      lengths[run] = (lengths[run] ?? 0) + 1
+    } else {
+      runSymbols.push(index)
+      lengths.push(1)
+    }
+  }
+  const s = stated.length
+  const k = sorted.length
+  if (s === 0) {
+    return undefined
+  }
+  const values = () => sorted.map(text => valueOf.get(text))
+  if (3 * k > s) {
+    return {
+      at,
+      entries: stated.map(index => valueOf.get(sorted[index] ?? '')),
+    }
+  }
+  const r = runSymbols.length
+  const columnWidth = widthOf(k + 1)
+  const sizes = [
+    n * columnWidth,
+    r * (columnWidth + decimalDigits(n / r) + 1),
+    s * (widthOf(k) + decimalDigits(n / s) + 1),
+  ]
+  const smallest = sizes.indexOf(Math.min(...sizes))
+  if (smallest === 0) {
+    return { values: values(), column: await symbolsOf(indices, k + 1) }
+  }
+  if (smallest === 1) {
+    return {
+      values: values(),
+      column: await symbolsOf(runSymbols, k + 1),
+      lengths,
+    }
+  }
+  return { values: values(), at, column: await symbolsOf(stated, k) }
+}
+
+async function readSymbols(
+  name: string,
+  column: unknown,
+  count: number,
+  symbols: number,
+): Promise<Int32Array> {
+  const width = widthOf(symbols)
+  if (typeof column !== 'string' || column.length !== count * width) {
+    throw new Error(
+      `Overlay ${name} has a column that is not ${count} symbols of ${width}`,
+    )
+  }
+  const read = new Int32Array(count)
+  for (let at = 0, offset = 0; at < count; at++) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    let index = 0
+    for (let digit = 0; digit < width; digit++) {
+      const value = DIGIT_OF[column.charCodeAt(offset++)] ?? -1
+      if (value < 0) {
+        throw new Error(`Overlay ${name} has a column with a non-digit`)
+      }
+      index = index * BASE + value
+    }
+    if (index >= symbols) {
+      throw new Error(`Overlay ${name} has no value ${index}`)
+    }
+    read[at] = index
+  }
+  return read
+}
+
+async function readPositions(
+  name: string,
+  at: unknown,
+  subjects: number,
+): Promise<Int32Array> {
+  if (!Array.isArray(at)) {
+    throw new Error(`Overlay ${name} has no positions`)
+  }
+  const gaps: unknown[] = at
+  const positions = new Int32Array(gaps.length)
+  let position = -1
+  for (const [k, gap] of gaps.entries()) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    if (
+      typeof gap !== 'number' ||
+      !Number.isInteger(gap) ||
+      gap < (k ? 1 : 0)
+    ) {
+      throw new Error(`Overlay ${name} has a gap ${String(gap)}`)
+    }
+    position = k ? position + gap : gap
+    if (position >= subjects) {
+      throw new Error(
+        `Overlay ${name} names subject ${position} of ${subjects}`,
+      )
+    }
+    positions[k] = position
+  }
+  return positions
+}
+
+export async function readRichSBOMOverlayForm(
+  name: string,
+  overlay: Record<string, unknown>,
+  subjects: number,
+): Promise<(position: number) => unknown> {
+  const { values, column, lengths, at, entries } = overlay
+  if (at !== undefined) {
+    if (lengths !== undefined) {
+      throw new Error(`Overlay ${name} is in no form`)
+    }
+    const positions = await readPositions(name, at, subjects)
+    let valueOf: (k: number) => unknown
+    if (entries !== undefined) {
+      if (
+        !Array.isArray(entries) ||
+        values !== undefined ||
+        column !== undefined ||
+        entries.length !== positions.length
+      ) {
+        throw new Error(`Overlay ${name} is in no form`)
+      }
+      const listed: unknown[] = entries
+      valueOf = k => listed[k]
+    } else {
+      if (!Array.isArray(values)) {
+        throw new Error(`Overlay ${name} is in no form`)
+      }
+      const listed: unknown[] = values
+      const read = await readSymbols(
+        name,
+        column,
+        positions.length,
+        listed.length,
+      )
+      valueOf = k => listed[read[k] ?? -1]
+    }
+    // Readers walk subjects in order, so a cursor finds each in turn.
+    let k = 0
+    return position => {
+      if (k > 0 && (positions[k - 1] ?? 0) >= position) {
+        k = 0
+      }
+      while (k < positions.length && (positions[k] ?? 0) < position) {
+        k++
+      }
+      return positions[k] === position ? valueOf(k++) : undefined
+    }
+  }
+  if (!Array.isArray(values) || entries !== undefined) {
+    throw new Error(`Overlay ${name} is in no form`)
+  }
+  const listed: unknown[] = values
+  const none = listed.length
+  if (lengths === undefined) {
+    const read = await readSymbols(name, column, subjects, none + 1)
+    return position => listed[read[position] ?? none]
+  }
+  if (!Array.isArray(lengths)) {
+    throw new Error(`Overlay ${name} has no run lengths`)
+  }
+  const runs: unknown[] = lengths
+  const read = await readSymbols(name, column, runs.length, none + 1)
+  const starts = new Float64Array(runs.length)
+  let position = 0
+  for (const [run, length] of runs.entries()) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    if (
+      typeof length !== 'number' ||
+      !Number.isInteger(length) ||
+      length < 1 ||
+      position + length > subjects ||
+      (run > 0 && read[run - 1] === read[run])
+    ) {
+      throw new Error(`Overlay ${name} has a run ${String(length)}`)
+    }
+    starts[run] = position
+    position += length
+  }
+  if (position !== subjects) {
+    throw new Error(
+      `Overlay ${name} has runs over ${position} of ${subjects} subjects`,
+    )
+  }
+  let run = 0
+  return position => {
+    if ((starts[run] ?? 0) > position) {
+      run = 0
+    }
+    while (run + 1 < starts.length && (starts[run + 1] ?? 0) <= position) {
+      run++
+    }
+    return listed[read[run] ?? none]
+  }
+}

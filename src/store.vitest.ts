@@ -1,0 +1,933 @@
+import { describe, expect, it } from 'vitest'
+
+import { canonicalJson } from './canonical-json.js'
+import { RICH_SBOM_BLOCKS, RICH_SBOM_KINDS } from './document.js'
+import { RICH_SBOM_OVERLAYS } from './overlay-registry.js'
+import { RichSBOMStore, composeRichSBOMs } from './store.js'
+import {
+  FAILUREACCESS,
+  GUAVA,
+  MODULE_A,
+  app,
+  dep,
+  guavaUser,
+  identity,
+  moduleDep,
+  mutualModules,
+  mutualWorkspace,
+  newStore,
+  pkg,
+  reactor,
+  reactorRecords,
+  replaced,
+  replacedRecords,
+} from './test-utils.js'
+import { validateRichSBOM } from './validate.js'
+
+import type { RichSBOM } from './document.js'
+import type { RichSBOMNumbering } from './store.js'
+
+type Fixture = (store: RichSBOMStore<string>) => unknown
+
+async function storeOf(...fixtures: Fixture[]): Promise<RichSBOMStore<string>> {
+  const store = newStore()
+  for (const fixture of fixtures) {
+    await fixture(store)
+  }
+  return store
+}
+
+async function text(...fixtures: Fixture[]): Promise<string> {
+  return textOf(await storeOf(...fixtures))
+}
+
+async function textOfDocs(...docs: RichSBOM[]): Promise<string> {
+  const store = newStore()
+  for (const doc of docs) {
+    await store.addDocument(doc)
+  }
+  return textOf(store)
+}
+
+async function textOf<P>(store: RichSBOMStore<P>): Promise<string> {
+  let out = ''
+  for await (const chunk of store.chunks()) {
+    out += chunk
+  }
+  return out
+}
+
+async function writtenDoc(...fixtures: Fixture[]): Promise<RichSBOM> {
+  const parsed: RichSBOM = JSON.parse(await text(...fixtures))
+  return parsed
+}
+
+function count(doc: RichSBOM, type: string): number {
+  return doc.filter(record => record.type === type).length
+}
+
+function withRecord(
+  doc: readonly unknown[],
+  at: number,
+  record: unknown,
+): unknown[] {
+  const changed = [...doc]
+  changed[at] = record
+  return changed
+}
+
+function check(doc: RichSBOM) {
+  return validateRichSBOM(doc, RICH_SBOM_OVERLAYS)
+}
+
+function mutualA(store: RichSBOMStore<string>) {
+  return mutualModules(store, 'a')
+}
+
+// The reactor, each kind's nodes added in reverse.
+async function reactorBackwards(store: RichSBOMStore<string>) {
+  const batch = store.batch()
+  const aPackage = batch.add(pkg(MODULE_A))
+  const guava = batch.add(pkg(GUAVA))
+  const failureaccess = batch.add(pkg(FAILUREACCESS))
+  const a = batch.reserve()
+  const usesA = batch.add(moduleDep(a))
+  const usesFailureaccess = batch.reserve()
+  const usesGuava = batch.add(dep(guava, usesFailureaccess))
+  batch.define(usesFailureaccess, dep(failureaccess))
+  const bMain = batch.add({
+    kind: 'dependencyGroup',
+    name: 'main',
+    direct: [usesGuava, usesA],
+  })
+  const aTest = batch.add({
+    kind: 'dependencyGroup',
+    name: 'test',
+    direct: [usesGuava],
+  })
+  const aMain = batch.add({
+    kind: 'dependencyGroup',
+    name: 'main',
+    direct: [usesGuava],
+  })
+  const b = batch.add({
+    kind: 'member',
+    key: 'org.example:b',
+    dependencyGroups: [bMain],
+  })
+  batch.define(a, {
+    kind: 'member',
+    key: 'org.example:a',
+    package: aPackage,
+    dependencyGroups: [aMain, aTest],
+  })
+  const parent = batch.add({ kind: 'member', key: 'org.example:parent' })
+  const workspace = batch.add({
+    kind: 'workspace',
+    root: parent,
+    members: [parent, a, b],
+  })
+  batch.add({
+    kind: 'producer',
+    tool: 'maven',
+    source: 'pom.xml',
+    workspaces: [workspace],
+  })
+  await batch.commit()
+}
+
+// replaced(), each kind's nodes added in reverse.
+async function replacedBackwards(store: RichSBOMStore<string>) {
+  const batch = store.batch()
+  const c2 = batch.add(pkg('pkg:maven/x/c@2'))
+  const c1 = batch.add(pkg('pkg:maven/x/c@1'))
+  const b = batch.add(pkg('pkg:maven/x/b'))
+  const a = batch.add(pkg('pkg:maven/x/a'))
+  const bOnC2 = batch.reserve()
+  const usesC2 = batch.reserve()
+  const usesA = batch.reserve()
+  const bOnC1 = batch.reserve()
+  const usesC1 = batch.reserve()
+  batch.define(bOnC2, dep(b, usesC2))
+  batch.define(usesC2, dep(c2))
+  batch.define(usesA, dep(a, bOnC1))
+  batch.define(bOnC1, dep(b, usesC1))
+  batch.define(usesC1, dep(c1))
+  const replacement = batch.add({
+    kind: 'replacement',
+    from: bOnC1,
+    to: bOnC2,
+  })
+  const libMain = batch.add({
+    kind: 'dependencyGroup',
+    name: 'main',
+    direct: [usesA],
+    replacements: [replacement],
+  })
+  const appMain = batch.add({
+    kind: 'dependencyGroup',
+    name: 'main',
+    direct: [usesA],
+  })
+  const lib = batch.add({
+    kind: 'member',
+    key: 'lib',
+    dependencyGroups: [libMain],
+  })
+  const appMember = batch.add({
+    kind: 'member',
+    key: 'app',
+    dependencyGroups: [appMain],
+  })
+  const workspace = batch.add({
+    kind: 'workspace',
+    root: appMember,
+    members: [appMember, lib],
+  })
+  batch.add({
+    kind: 'producer',
+    tool: 'maven',
+    source: '.',
+    workspaces: [workspace],
+  })
+  await batch.commit()
+}
+
+// mutualModules(store, 'a'), each kind's nodes added in reverse.
+async function mutualBackwards(store: RichSBOMStore<string>) {
+  const batch = store.batch()
+  const b = batch.reserve()
+  const a = batch.reserve()
+  const usesA = batch.add(moduleDep(a))
+  const usesB = batch.add(moduleDep(b))
+  const bMain = batch.add({
+    kind: 'dependencyGroup',
+    name: 'main',
+    direct: [usesA],
+  })
+  const aMain = batch.add({
+    kind: 'dependencyGroup',
+    name: 'main',
+    direct: [usesB],
+  })
+  batch.define(b, { kind: 'member', key: 'b', dependencyGroups: [bMain] })
+  batch.define(a, { kind: 'member', key: 'a', dependencyGroups: [aMain] })
+  const workspace = batch.add({ kind: 'workspace', root: a, members: [a, b] })
+  batch.add({
+    kind: 'producer',
+    tool: 'maven',
+    source: 'a',
+    workspaces: [workspace],
+  })
+  await batch.commit()
+}
+
+// a and b depend on each other; app uses a in its main and test groups.
+async function pair(store: RichSBOMStore<string>) {
+  const a = store.add(pkg('pkg:maven/x/a'))
+  const b = store.add(pkg('pkg:maven/x/b'))
+  const batch = store.batch()
+  const onA = batch.reserve()
+  const onB = batch.reserve()
+  batch.define(onA, dep(a, onB))
+  batch.define(onB, dep(b, onA))
+  app(batch, [onA], { test: [onA] })
+  await batch.commit()
+}
+
+// a depends on itself; app uses it.
+async function selfLoop(store: RichSBOMStore<string>): Promise<number> {
+  const a = store.add(pkg('pkg:maven/x/a'))
+  const batch = store.batch()
+  const loop = batch.reserve()
+  batch.define(loop, dep(a, loop))
+  app(batch, [loop])
+  return (await batch.commit())(loop)
+}
+
+// app uses a loop of a on itself and on a loop alike it.
+async function loopOnLoop(store: RichSBOMStore<string>, source = '.') {
+  const a = store.add(pkg('pkg:maven/x/a'))
+  const batch = store.batch()
+  const loop = batch.reserve()
+  const outer = batch.reserve()
+  batch.define(loop, dep(a, loop))
+  batch.define(outer, dep(a, loop, outer))
+  app(batch, [outer], { source })
+  await batch.commit()
+}
+
+describe('RichSBOMStore', () => {
+  it('writes a well-formed document as canonical JSON', async () => {
+    const out = await text(reactor)
+    const doc: RichSBOM = JSON.parse(out)
+    expect(out).toBe(canonicalJson(doc))
+    expect(await check(doc)).toEqual([])
+    for (const kind of RICH_SBOM_KINDS) {
+      expect(count(doc, kind)).toBe(count(reactorRecords(), kind))
+    }
+  })
+
+  it('writes the header, then each kind in its block', async () => {
+    const doc = await writtenDoc(reactor, replaced)
+    expect(doc[0]).toEqual({ type: 'header', format: 'rich-sbom-v1' })
+    const blocks = doc.slice(1).map(({ type }) => type)
+    expect(blocks).toEqual(
+      RICH_SBOM_BLOCKS.flatMap(kind => blocks.filter(type => type === kind)),
+    )
+  })
+
+  it('writes replacements, numbering their to with the group', async () => {
+    expect(await writtenDoc(replaced)).toEqual(replacedRecords())
+    expect(await writtenDoc(replacedBackwards)).toEqual(replacedRecords())
+    expect(await check(replacedRecords())).toEqual([])
+  })
+
+  it('writes the same text again from what it wrote', async () => {
+    const out = await text(reactor)
+    expect(await textOfDocs(JSON.parse(out))).toBe(out)
+  })
+
+  it('cuts the text into pieces of one size', async () => {
+    const store = await storeOf(reactor)
+    const pieces: string[] = []
+    for await (const piece of store.chunks(7)) {
+      pieces.push(piece)
+    }
+    expect(pieces.slice(0, -1).every(piece => piece.length === 7)).toBe(true)
+    expect(pieces.join('')).toBe(await text(reactor))
+  })
+
+  it('never cuts a piece inside a surrogate pair', async () => {
+    const { store, workspace } = reactor(newStore())
+    store.add({
+      kind: 'producer',
+      tool: 'maven',
+      source: '\u{1F600}\u{1F600}/pom.xml',
+      workspaces: [workspace],
+    })
+    const whole = await textOf(store)
+    for (let size = 2; size <= 8; size++) {
+      const pieces: Buffer[] = []
+      for await (const piece of store.chunks(size)) {
+        expect(piece.length).toBeGreaterThan(0)
+        expect(piece.length).toBeLessThanOrEqual(size)
+        pieces.push(Buffer.from(piece))
+      }
+      expect(Buffer.concat(pieces).toString()).toBe(whole)
+    }
+  })
+
+  it('writes each record of the document on its own, in order', async () => {
+    const store = await storeOf(reactor)
+    const doc: unknown = JSON.parse(await textOf(store))
+    const records: unknown[] = []
+    for await (const record of store.records()) {
+      records.push(JSON.parse(record))
+    }
+    expect(records).toEqual(doc)
+  })
+
+  it('orders by content, not by the order nodes are added', async () => {
+    expect(await text(reactorBackwards)).toBe(await text(reactor))
+    expect(await text(mutualBackwards)).toBe(await text(mutualA))
+  })
+
+  it('writes the same text whatever order a producer lists things in', async () => {
+    const stated =
+      (order: (a: number, b: number, c: number) => number[]): Fixture =>
+      store => {
+        const a = store.add(dep(store.add(pkg('pkg:npm/a'))))
+        const b = store.add(dep(store.add(pkg('pkg:npm/b'))))
+        const c = store.add(dep(store.add(pkg('pkg:npm/c'))))
+        const member = store.add({ kind: 'member', key: 'm' })
+        const workspace = store.add({
+          kind: 'workspace',
+          root: member,
+          members: [member],
+          unreached: order(a, b, c),
+        })
+        store.add({
+          kind: 'producer',
+          tool: 'maven',
+          source: 'f',
+          workspaces: [workspace],
+        })
+      }
+    expect(await text(stated((a, b, c) => [c, a, b]))).toBe(
+      await text(stated((a, b, c) => [a, b, c])),
+    )
+  })
+
+  it('puts tables in rank order', async () => {
+    const doc = await writtenDoc(reactor)
+    expect(
+      doc.flatMap(record => (record.type === 'member' ? [record.key] : [])),
+    ).toEqual(['org.example:a', 'org.example:b', 'org.example:parent'])
+    // W10: a dependency's dependsOn point at earlier dependencies.
+    expect(
+      doc.every(
+        (record, at) =>
+          record.type !== 'dependency' ||
+          (record.dependsOn ?? []).every(target => target < at),
+      ),
+    ).toBe(true)
+  })
+
+  it('orders packages by their strings in code-unit order', async () => {
+    const doc = await writtenDoc(store => {
+      const unreached = ['b', 'B', 'a'].map(id =>
+        store.add(dep(store.add(pkg(id)))),
+      )
+      const member = store.add({ kind: 'member', key: 'm' })
+      const workspace = store.add({
+        kind: 'workspace',
+        root: member,
+        members: [member],
+        unreached,
+      })
+      store.add({ kind: 'producer', tool: 'npm', workspaces: [workspace] })
+    })
+    expect(
+      doc.flatMap(record => (record.type === 'package' ? [record.id] : [])),
+    ).toEqual(['B', 'a', 'b'])
+  })
+
+  it('shares alike nodes', async () => {
+    const { store, a, aMain, aTest, aPackage, usesGuava } = reactor(newStore())
+    const again = store.add({
+      kind: 'dependencyGroup',
+      name: 'test',
+      direct: [usesGuava],
+    })
+    expect(again).toBe(aTest)
+    expect(
+      store.add({
+        kind: 'member',
+        key: 'org.example:a',
+        package: aPackage,
+        dependencyGroups: [aMain, again],
+      }),
+    ).toBe(a)
+    expect(await textOf(store)).toBe(await text(reactor))
+  })
+
+  it('leaves out nodes no start reaches', async () => {
+    const store = await storeOf(reactor)
+    store.add({ kind: 'member', key: 'org.example:c' })
+    expect(await textOf(store)).toBe(await text(reactor))
+  })
+
+  it('shares a cycle with its unrolling', async () => {
+    const unrolled: Fixture = async store => {
+      const a = store.add(pkg('pkg:maven/x/a'))
+      const b = store.add(pkg('pkg:maven/x/b'))
+      const batch = store.batch()
+      const onA = batch.reserve()
+      const onB = batch.reserve()
+      const onAAgain = batch.reserve()
+      const onBAgain = batch.reserve()
+      batch.define(onA, dep(a, onB))
+      batch.define(onB, dep(b, onAAgain))
+      batch.define(onAAgain, dep(a, onBAgain))
+      batch.define(onBAgain, dep(b, onA))
+      app(batch, [onA], { test: [onAAgain] })
+      await batch.commit()
+    }
+    const doc = await writtenDoc(unrolled)
+    expect(count(doc, 'dependency')).toBe(2)
+    const directs = doc.flatMap(record =>
+      record.type === 'dependencyGroup' ? [record.direct] : [],
+    )
+    expect(directs).toEqual([directs[0], directs[0]])
+    expect(await text(unrolled)).toBe(await text(pair))
+    expect(await text(pair, unrolled)).toBe(await text(pair))
+    expect(await check(doc)).toEqual([])
+  })
+
+  it('keeps cycles apart that differ further along', async () => {
+    const doc = await writtenDoc(async store => {
+      const a = store.add(pkg('pkg:maven/x/a'))
+      const b = store.add(pkg('pkg:maven/x/b'))
+      const c = store.add(pkg('pkg:maven/x/c'))
+      const batch = store.batch()
+      const onA = batch.reserve()
+      const onB = batch.reserve()
+      const onAOverC = batch.reserve()
+      const onBOverC = batch.reserve()
+      batch.define(onA, dep(a, onB))
+      batch.define(onB, dep(b, onA))
+      batch.define(onAOverC, dep(a, onBOverC))
+      batch.define(onBOverC, dep(b, onAOverC, batch.add(dep(c))))
+      app(batch, [onA, onAOverC])
+      await batch.commit()
+    })
+    expect(count(doc, 'dependency')).toBe(5)
+    expect(await check(doc)).toEqual([])
+  })
+
+  it('shares a cycle with an alike cycle it reaches', async () => {
+    const doc = await writtenDoc(loopOnLoop)
+    expect(doc.filter(record => record.type === 'dependency')).toEqual([
+      { type: 'dependency', package: 1, dependsOn: [2] },
+    ])
+    expect(await check(doc)).toEqual([])
+  })
+
+  it('shares a cycle with an alike cycle the store holds', async () => {
+    const store = newStore()
+    const loop = await selfLoop(store)
+    const node = store.read(loop, identity)
+    if (node.kind !== 'dependency') {
+      throw new Error('The store holds a dependency')
+    }
+    const batch = store.batch()
+    const ref = batch.reserve()
+    batch.define(ref, { ...node, dependsOn: [loop, ref] })
+    expect((await batch.commit())(ref)).toBe(loop)
+  })
+
+  it('shares alike cycles of composed stores', async () => {
+    const doc: RichSBOM = JSON.parse(
+      await textOf(
+        await composeRichSBOMs(
+          identity,
+          await storeOf(selfLoop),
+          await storeOf(store => loopOnLoop(store, 'b')),
+        ),
+      ),
+    )
+    expect(doc.filter(record => record.type === 'dependency')).toEqual([
+      { type: 'dependency', package: 1, dependsOn: [2] },
+    ])
+    expect(await check(doc)).toEqual([])
+  })
+
+  it('shares a cycle through members with an alike cycle it reaches', async () => {
+    const doc = await writtenDoc(async store => {
+      const batch = store.batch()
+      const inner = batch.reserve()
+      const outer = batch.reserve()
+      const onInner = batch.reserve()
+      const onOuter = batch.reserve()
+      batch.define(onInner, moduleDep(inner, onInner))
+      batch.define(onOuter, moduleDep(outer, onInner, onOuter))
+      const defineA = (member: number, direct: number) =>
+        batch.define(member, {
+          kind: 'member',
+          key: 'a',
+          dependencyGroups: [
+            batch.add({ kind: 'dependencyGroup', name: 'main', direct: [direct] }),
+          ],
+        })
+      defineA(inner, onInner)
+      defineA(outer, onOuter)
+      batch.add({
+        kind: 'producer',
+        tool: 'maven',
+        source: '.',
+        workspaces: [
+          batch.add({ kind: 'workspace', root: inner, members: [inner] }),
+          batch.add({ kind: 'workspace', root: outer, members: [outer] }),
+        ],
+      })
+      await batch.commit()
+    })
+    expect(
+      ['workspace', 'member', 'dependency'].map(type => count(doc, type)),
+    ).toEqual([1, 1, 1])
+  })
+
+  it('shares alike cycles committed at once', async () => {
+    const store = newStore()
+    const a = store.add(pkg('pkg:maven/x/a'))
+    const batches = ['.', 'b'].map(source => {
+      const batch = store.batch()
+      const onA = batch.reserve()
+      const back = batch.reserve()
+      batch.define(onA, dep(a, back))
+      batch.define(back, dep(a, onA))
+      app(batch, [onA], { source })
+      return batch
+    })
+    await Promise.all(batches.map(batch => batch.commit()))
+    const doc: RichSBOM = JSON.parse(await textOf(store))
+    expect(count(doc, 'dependency')).toBe(1)
+    expect(await check(doc)).toEqual([])
+  })
+
+  it('refuses a batch changed after its commit began', async () => {
+    const batch = newStore().batch()
+    const pending = batch.commit()
+    expect(() => batch.reserve()).toThrow(/committed/)
+    await pending
+  })
+
+  it('shares alike workspaces whose members depend on each other', async () => {
+    const twice: Fixture = async store => {
+      const batch = store.batch()
+      batch.add({
+        kind: 'producer',
+        tool: 'maven',
+        source: 'a',
+        workspaces: [
+          mutualWorkspace(batch).workspace,
+          mutualWorkspace(batch).workspace,
+        ],
+      })
+      await batch.commit()
+    }
+    expect(await text(twice)).toBe(await text(mutualA))
+  })
+
+  it('composes in any order, and with itself to no change', async () => {
+    const graphs: Fixture[] = [
+      reactor,
+      mutualA,
+      store => mutualModules(store, 'b'),
+      store => guavaUser(store, ['x', 'y']),
+    ]
+    const forward = await text(...graphs)
+    expect(await text(...graphs.toReversed())).toBe(forward)
+    expect(await text(...graphs, ...graphs)).toBe(forward)
+    const doc: RichSBOM = JSON.parse(forward)
+    expect(count(doc, 'producer')).toBe(4)
+    expect(count(doc, 'member')).toBe(6)
+    expect(await check(doc)).toEqual([])
+  })
+
+  it('composes stores as one store of all their documents', async () => {
+    const graphs: Fixture[] = [
+      reactor,
+      mutualA,
+      store => guavaUser(store, ['x']),
+    ]
+    const [a, b, c] = await Promise.all(graphs.map(graph => storeOf(graph)))
+    if (!a || !b || !c) {
+      throw new Error('Three stores')
+    }
+    const expected = await text(...graphs)
+    expect(await textOf(await composeRichSBOMs(identity, a, b, c))).toBe(
+      expected,
+    )
+    expect(await textOf(await composeRichSBOMs(identity, c, b, a))).toBe(
+      expected,
+    )
+    expect(
+      await textOf(
+        await composeRichSBOMs(
+          identity,
+          await composeRichSBOMs(identity, a, b),
+          c,
+        ),
+      ),
+    ).toBe(expected)
+    expect(
+      await textOf(await composeRichSBOMs(identity, a, b, c, b, a)),
+    ).toBe(expected)
+    expect(await textOf(a)).toBe(await text(reactor))
+  })
+
+  it('composes only what its producers reach', async () => {
+    const store = await storeOf(reactor)
+    store.add({ kind: 'member', key: 'unreached' })
+    const composed = await composeRichSBOMs(identity, store)
+    expect(composed.size).toBe(store.size - 1)
+    expect(await textOf(composed)).toBe(await textOf(store))
+  })
+
+  it('composes cycles', async () => {
+    const graphs: Fixture[] = [
+      async store => {
+        const a = store.add(pkg('pkg:maven/x/a'))
+        const b = store.add(pkg('pkg:maven/x/b'))
+        const batch = store.batch()
+        const onA = batch.reserve()
+        const onB = batch.reserve()
+        batch.define(onA, dep(a, onB))
+        batch.define(onB, dep(b, onA))
+        app(batch, [onA])
+        await batch.commit()
+      },
+      reactor,
+    ]
+    const stores = await Promise.all(graphs.map(graph => storeOf(graph)))
+    expect(await textOf(await composeRichSBOMs(identity, ...stores))).toBe(
+      await text(...graphs),
+    )
+  })
+
+  it('shares one package among producers naming it', async () => {
+    const doc = await writtenDoc(
+      reactor,
+      store => guavaUser(store, ['main']),
+      store => guavaUser(store, ['main']),
+      store => guavaUser(store, ['dev']),
+    )
+    expect(count(doc, 'package')).toBe(3)
+    expect(count(doc, 'producer')).toBe(3)
+    expect(await check(doc)).toEqual([])
+  })
+
+  it('stores a package by the string the host gives, and reads it back by parse', async () => {
+    type Coordinate = { name: string; version: string }
+    const store = new RichSBOMStore(
+      ({ name, version }: Coordinate) => `pkg:npm/${name}@${version}`,
+    )
+    const pkg = store.add({ kind: 'package', id: { name: 'p', version: '1' } })
+    expect(
+      store.add({ kind: 'package', id: { name: 'p', version: '1' } }),
+    ).toBe(pkg)
+    expect(store.readStored(pkg)).toEqual({
+      kind: 'package',
+      id: 'pkg:npm/p@1',
+    })
+    expect(
+      store.read(pkg, id => {
+        const [name = '', version = ''] = id.slice('pkg:npm/'.length).split('@')
+        return { name, version }
+      }),
+    ).toEqual({ kind: 'package', id: { name: 'p', version: '1' } })
+  })
+
+  it('numbers the producers it had when asked, whatever is added meanwhile', async () => {
+    const { store, workspace } = reactor(newStore())
+    const pending = store.numbering()
+    store.add({ kind: 'producer', tool: 'npm', workspaces: [workspace] })
+    const before = await pending
+    const first = before.end - 1
+    const producers = (numbering: RichSBOMNumbering) =>
+      numbering.table('producer').map(producer => numbering.position(producer))
+    expect(producers(before)).toEqual([first])
+    const after = await store.numbering()
+    expect(after).not.toBe(before)
+    expect(producers(after)).toEqual([first, first + 1])
+  })
+
+  it('composes the producers a store had when composing began', async () => {
+    const { store: other, workspace } = reactor(newStore())
+    const store = newStore()
+    const pending = store.addStore(other)
+    other.add({ kind: 'producer', tool: 'npm', workspaces: [workspace] })
+    await pending
+    expect(await textOf(store)).toBe(await text(reactor))
+  })
+
+  it('refuses a producer with no workspace', () => {
+    expect(() =>
+      newStore().add({
+        kind: 'producer',
+        tool: 'npm',
+        workspaces: [],
+      }),
+    ).toThrow('W14')
+  })
+
+  it('refuses a workspace whose root is no member, or two members of one key', () => {
+    const store = newStore()
+    const a = store.add({ kind: 'member', key: 'a' })
+    const b = store.add({ kind: 'member', key: 'b' })
+    expect(() =>
+      store.add({ kind: 'workspace', root: a, members: [b] }),
+    ).toThrow('W3:')
+    const pkg = store.add({ kind: 'package', id: 'pkg:npm/a@1' })
+    const alsoA = store.add({ kind: 'member', key: 'a', package: pkg })
+    expect(() =>
+      store.add({ kind: 'workspace', root: a, members: [a, alsoA] }),
+    ).toThrow('W3c:')
+    expect(store.add({ kind: 'workspace', root: a, members: [a, b] })).toBe(
+      store.size - 1,
+    )
+  })
+
+  it('refuses a replacement but of two dependencies of one package or member', () => {
+    const store = newStore()
+    const one = store.add(pkg('pkg:npm/x@1'))
+    const two = store.add(pkg('pkg:npm/y@1'))
+    const leaf = store.add(dep(one))
+    const other = store.add(dep(two))
+    const deep = store.add(dep(one, other))
+    expect(() =>
+      store.add({ kind: 'replacement', from: leaf, to: leaf }),
+    ).toThrow('W12:')
+    expect(() =>
+      store.add({ kind: 'replacement', from: leaf, to: other }),
+    ).toThrow('W12:')
+    const forward = store.add({ kind: 'replacement', from: leaf, to: deep })
+    const back = store.add({ kind: 'replacement', from: deep, to: leaf })
+    expect(() =>
+      store.add({
+        kind: 'dependencyGroup',
+        name: 'main',
+        replacements: [forward, back],
+      }),
+    ).toThrow('W12:')
+  })
+
+  it('refuses in a batch, and on load, what it refuses node by node', async () => {
+    const batch = newStore().batch()
+    const member = batch.add({ kind: 'member', key: 'a' })
+    const other = batch.add({ kind: 'member', key: 'b' })
+    batch.add({ kind: 'workspace', root: member, members: [other] })
+    await expect(batch.commit()).rejects.toThrow('W3:')
+    const rootless = withRecord(reactorRecords(), 13, {
+      type: 'workspace',
+      root: 10,
+      members: [11, 12],
+    })
+    await expect(RichSBOMStore.load(rootless, identity)).rejects.toThrow('W3:')
+  })
+
+  it('reads back each node as it is added', async () => {
+    const store = await storeOf(reactor)
+    for (let node = 0; node < store.size; node++) {
+      expect(store.add(store.read(node, identity))).toBe(node)
+    }
+  })
+
+  it('loads a document it wrote numbered as it would number it', async () => {
+    const doc = await writtenDoc(
+      reactor,
+      store => guavaUser(store, ['a', 'b']),
+      mutualA,
+    )
+    const { store, numbering } = await RichSBOMStore.load(doc, identity)
+    expect(await store.numbering()).toBe(numbering)
+    expect(await textOf(store)).toBe(canonicalJson(doc))
+    expect(await textOf(await composeRichSBOMs(identity, store))).toBe(
+      canonicalJson(doc),
+    )
+  })
+
+  it('merges what is added to a loaded store with what it holds', async () => {
+    const doc = await writtenDoc(reactor)
+    const { store } = await RichSBOMStore.load(doc, identity)
+    const size = store.size
+    await store.addDocument(doc)
+    expect(store.size).toBe(size)
+    const consumer: Fixture = to => guavaUser(to, ['z'])
+    await store.addDocument(await writtenDoc(consumer))
+    expect(await textOf(store)).toBe(
+      canonicalJson(await writtenDoc(reactor, consumer)),
+    )
+  })
+
+  it('refuses a cycle added to a loaded store', async () => {
+    const { store } = await RichSBOMStore.load(await writtenDoc(pair), identity)
+    await expect(store.addDocument(await writtenDoc(pair))).rejects.toThrow(
+      /takes no cycles/,
+    )
+  })
+
+  it('refuses to load a document that states one node twice', async () => {
+    const doc = withRecord(reactorRecords(), 2, {
+      type: 'package',
+      id: FAILUREACCESS,
+    })
+    await expect(RichSBOMStore.load(doc, identity)).rejects.toThrow(/repeats/)
+  })
+
+  it('refuses to load a document with a reference to no record of its type', async () => {
+    const doc = withRecord(reactorRecords(), 4, {
+      type: 'dependency',
+      package: 0,
+    })
+    await expect(RichSBOMStore.load(doc, identity)).rejects.toThrow(/W1/)
+  })
+
+  it('refuses to load a document whose sets are out of order', async () => {
+    const doc = withRecord(reactorRecords(), 13, {
+      type: 'workspace',
+      root: 10,
+      members: [10, 11, 12],
+      unreached: [5, 4],
+    })
+    await expect(RichSBOMStore.load(doc, identity)).rejects.toThrow(/W4/)
+  })
+
+  it('refuses to load a document whose records are out of their blocks', async () => {
+    const [header, first, ...rest] = reactorRecords()
+    await expect(
+      RichSBOMStore.load([header, ...rest, first], identity),
+    ).rejects.toThrow(/W11/)
+  })
+
+  it('refuses an edge to a node of the wrong kind', () => {
+    const store = newStore()
+    const member = store.add({ kind: 'member', key: 'm' })
+    expect(() => store.add({ kind: 'dependency', package: member })).toThrow()
+  })
+
+  it('adds a document as its records say, whatever else they claim', async () => {
+    const hostile = (change: (doc: Record<string, unknown>[]) => void) => {
+      const doc: Record<string, unknown>[] = JSON.parse(
+        JSON.stringify(reactorRecords()),
+      )
+      change(doc)
+      return doc
+    }
+    const store = newStore()
+    await store.addDocument(
+      hostile(doc => {
+        doc.push({
+          type: 'package',
+          kind: 'producer',
+          tool: 'stray',
+          id: 'pkg:npm/stray',
+        })
+      }),
+    )
+    expect(count(await store.document(), 'producer')).toBe(1)
+    await expect(
+      newStore().addDocument(
+        hostile(doc => {
+          const at = doc.findIndex(({ type }) => type === 'workspace')
+          doc[at] = { type: 'workspace', root: 'length', members: [] }
+        }),
+      ),
+    ).rejects.toThrow(/no root/)
+    await expect(
+      newStore().addDocument(
+        hostile(doc => {
+          doc[0] = { type: 'header', format: ['rich-sbom-v9'] }
+        }),
+      ),
+    ).rejects.toThrow(/E5/)
+  })
+
+  it('refuses to number a dependency no workspace walk reaches', async () => {
+    const store = newStore()
+    const p = store.add(pkg('pkg:npm/p@1'))
+    const q = store.add(pkg('pkg:npm/q@1'))
+    const usesP = store.add(dep(p))
+    const replacement = store.add({
+      kind: 'replacement',
+      from: store.add(dep(q)),
+      to: store.add(dep(q, usesP)),
+    })
+    const member = store.add({
+      kind: 'member',
+      key: 'a',
+      dependencyGroups: [
+        store.add({
+          kind: 'dependencyGroup',
+          name: 'main',
+          direct: [usesP],
+          replacements: [replacement],
+        }),
+      ],
+    })
+    const workspace = store.add({
+      kind: 'workspace',
+      root: member,
+      members: [member],
+    })
+    store.add({
+      kind: 'producer',
+      tool: 'maven',
+      source: 'pom.xml',
+      workspaces: [workspace],
+    })
+    await expect(store.numbering()).rejects.toThrow(/W3b, W13: dependency/)
+  })
+})
