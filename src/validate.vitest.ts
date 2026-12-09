@@ -1,0 +1,374 @@
+import { describe, expect, it } from 'vitest'
+
+import { RICH_SBOM_OVERLAYS } from './overlay-registry.js'
+import { RichSBOMOverlays } from './overlay.js'
+import {
+  FAILUREACCESS,
+  GUAVA,
+  MODULE_A,
+  newStore,
+  reactor,
+  reactorRecords,
+} from './test-utils.js'
+import { validateRichSBOM } from './validate.js'
+
+import type { RichSBOM } from './document.js'
+import type { RichSBOMRegistry } from './overlay-registry.js'
+import type { RichSBOMRule } from './validate.js'
+
+function withRecord(
+  doc: readonly unknown[],
+  at: number,
+  record: unknown,
+): unknown[] {
+  const changed = [...doc]
+  changed[at] = record
+  return changed
+}
+
+async function rulesBroken(doc: readonly unknown[]): Promise<RichSBOMRule[]> {
+  return [
+    ...new Set(
+      (await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)).map(({ rule }) => rule),
+    ),
+  ]
+}
+
+function check(doc: readonly unknown[]) {
+  return validateRichSBOM(doc, RICH_SBOM_OVERLAYS)
+}
+
+// A workspace whose members a and b depend on each other as modules.
+function mutualRecords(source: string): RichSBOM {
+  return [
+    { type: 'header', format: 'rich-sbom-v1' },
+    { type: 'dependency', member: 6 },
+    { type: 'dependency', member: 5 },
+    { type: 'dependencyGroup', name: 'main', direct: [1] },
+    { type: 'dependencyGroup', name: 'main', direct: [2] },
+    { type: 'member', key: 'a', dependencyGroups: [3] },
+    { type: 'member', key: 'b', dependencyGroups: [4] },
+    { type: 'workspace', root: 5, members: [5, 6] },
+    { type: 'producer', tool: 'maven', source, workspaces: [7] },
+  ]
+}
+
+describe('validateRichSBOM', () => {
+  it('accepts the reactor of the spec', async () => {
+    expect(await check(reactorRecords())).toEqual([])
+  })
+
+  // §1's edge kinds leave no cycle W6 forbids: every other edge leads to a
+  // kind nearer package and file.
+  it('accepts cycles through member edges', async () => {
+    expect(await check(mutualRecords('a/pom.xml'))).toEqual([])
+  })
+
+  it('accepts cycles through dependsOn', async () => {
+    const doc = withRecord(
+      withRecord(reactorRecords(), 4, {
+        type: 'dependency',
+        package: 1,
+        dependsOn: [5],
+      }),
+      5,
+      { type: 'dependency', package: 2, dependsOn: [4] },
+    )
+    expect(await check(doc)).toEqual([])
+  })
+
+  it.for<{
+    rule: RichSBOMRule
+    title: string
+    broken: (doc: RichSBOM) => unknown[]
+  }>([
+    {
+      rule: 'W1',
+      title: 'an index past its table',
+      broken: doc =>
+        withRecord(doc, 5, { type: 'dependency', package: 2, dependsOn: [11] }),
+    },
+    {
+      rule: 'W3',
+      title: 'a root that is not a member',
+      broken: doc =>
+        withRecord(doc, 13, { type: 'workspace', root: 12, members: [10, 11] }),
+    },
+    {
+      rule: 'W14',
+      title: 'a producer with no workspace',
+      broken: doc => [...doc, { type: 'producer', tool: 'gradle', workspaces: [] }],
+    },
+    {
+      rule: 'W3c',
+      title: 'two members of one key in a workspace',
+      broken: doc =>
+        withRecord(doc, 12, {
+          type: 'member',
+          key: 'org.example:a',
+          dependencyGroups: [9],
+        }),
+    },
+    {
+      rule: 'W4',
+      title: 'a set out of order',
+      broken: doc =>
+        withRecord(doc, 5, { type: 'dependency', package: 2, dependsOn: [6, 4] }),
+    },
+    {
+      rule: 'W4',
+      title: 'an ordered list with a repeat',
+      broken: doc =>
+        withRecord(doc, 13, {
+          type: 'workspace',
+          root: 10,
+          members: [10, 11, 12, 11],
+        }),
+    },
+    {
+      rule: 'W5',
+      title: 'an empty edge list',
+      broken: doc =>
+        withRecord(doc, 10, {
+          type: 'member',
+          key: 'org.example:parent',
+          dependencyGroups: [],
+        }),
+    },
+    {
+      rule: 'W5',
+      title: 'an empty direct',
+      broken: doc =>
+        withRecord(doc, 7, { type: 'dependencyGroup', name: 'main', direct: [] }),
+    },
+    {
+      rule: 'W7',
+      title: 'a node no start reaches',
+      broken: doc => [
+        ...doc.slice(0, 13),
+        { type: 'member', key: 'org.example:c' },
+        { type: 'workspace', root: 10, members: [10, 11, 12] },
+        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [14] },
+      ],
+    },
+    {
+      rule: 'W8',
+      title: 'two equal nodes',
+      broken: doc => [
+        ...doc.slice(0, 6),
+        { type: 'dependency', member: 12 },
+        ...doc.slice(7, 10),
+        { type: 'dependencyGroup', name: 'main', direct: [5] },
+        { type: 'member', key: 'org.example:parent' },
+        { type: 'member', key: 'org.example:a', package: 3, dependencyGroups: [10, 8] },
+        { type: 'member', key: 'org.example:b', dependencyGroups: [9] },
+        { type: 'workspace', root: 11, members: [11, 12, 13] },
+        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [14] },
+      ],
+    },
+    {
+      rule: 'W8',
+      title: 'two packages of one id',
+      broken: () => [
+        { type: 'header', format: 'rich-sbom-v1' },
+        { type: 'package', id: FAILUREACCESS },
+        { type: 'package', id: GUAVA },
+        { type: 'package', id: MODULE_A },
+        { type: 'package', id: GUAVA },
+        { type: 'dependency', package: 1 },
+        { type: 'dependency', package: 2, dependsOn: [5] },
+        { type: 'dependency', member: 13 },
+        { type: 'dependency', package: 4 },
+        { type: 'dependencyGroup', name: 'main', direct: [6] },
+        { type: 'dependencyGroup', name: 'test', direct: [6] },
+        { type: 'dependencyGroup', name: 'main', direct: [6, 7] },
+        { type: 'member', key: 'org.example:parent' },
+        { type: 'member', key: 'org.example:a', package: 3, dependencyGroups: [9, 10] },
+        { type: 'member', key: 'org.example:b', dependencyGroups: [11] },
+        { type: 'workspace', root: 12, members: [12, 13, 14], unreached: [8] },
+        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [15] },
+      ],
+    },
+    {
+      rule: 'W12',
+      title: 'a replacement between two packages',
+      broken: doc => [
+        ...doc.slice(0, 6),
+        { type: 'dependency', member: 12 },
+        { type: 'replacement', from: 4, to: 5 },
+        { type: 'dependencyGroup', name: 'main', direct: [5], replacements: [7] },
+        { type: 'dependencyGroup', name: 'test', direct: [5] },
+        { type: 'dependencyGroup', name: 'main', direct: [5, 6] },
+        { type: 'member', key: 'org.example:parent' },
+        { type: 'member', key: 'org.example:a', package: 3, dependencyGroups: [8, 9] },
+        { type: 'member', key: 'org.example:b', dependencyGroups: [10] },
+        { type: 'workspace', root: 11, members: [11, 12, 13] },
+        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [14] },
+      ],
+    },
+    {
+      rule: 'W3b',
+      title: 'a module dependency on a member of another workspace',
+      broken: doc => [
+        ...doc.slice(0, 6),
+        { type: 'dependency', member: 13 },
+        { type: 'dependency', member: 13 },
+        { type: 'dependencyGroup', name: 'main', direct: [5] },
+        { type: 'dependencyGroup', name: 'test', direct: [5] },
+        { type: 'dependencyGroup', name: 'main', direct: [5, 6] },
+        { type: 'dependencyGroup', name: 'main', direct: [7] },
+        { type: 'member', key: 'org.example:parent' },
+        { type: 'member', key: 'org.example:a', package: 3, dependencyGroups: [8, 9] },
+        { type: 'member', key: 'org.example:b', dependencyGroups: [10] },
+        { type: 'member', key: 'org.example:d', dependencyGroups: [11] },
+        { type: 'workspace', root: 12, members: [12, 13, 14] },
+        { type: 'workspace', root: 15, members: [15] },
+        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [16, 17] },
+      ],
+    },
+  ])('reports $title as $rule', async ({ rule, broken }) => {
+    expect(await rulesBroken(broken(reactorRecords()))).toContain(rule)
+  })
+
+  it('reports a dependency of both forms as W2', async () => {
+    const both: Record<string, unknown> = { type: 'dependency', package: 1, member: 8 }
+    const broken: unknown[] = withRecord(reactorRecords(), 4, both)
+    expect(
+      (await validateRichSBOM(broken, RICH_SBOM_OVERLAYS)).map(({ rule }) => rule),
+    ).toContain('W2')
+  })
+
+  it('reports a second header or none as W0, another format as E5', async () => {
+    const doc = reactorRecords()
+    expect(
+      await rulesBroken([{ type: 'header', format: 'rich-sbom-v1' }, ...doc]),
+    ).toContain('W0')
+    const other: unknown[] = withRecord(doc, 0, { type: 'header', format: 'rich-sbom-v9' })
+    expect(await validateRichSBOM(other, RICH_SBOM_OVERLAYS)).toMatchObject([
+      { rule: 'E5', at: 0 },
+    ])
+    expect(await rulesBroken(doc.slice(1))).toEqual(['W0'])
+  })
+
+  it('reports a record out of its block as W11', async () => {
+    const [header, first, ...rest] = reactorRecords()
+    expect(await rulesBroken([header, ...rest, first])).toContain('W11')
+  })
+
+  it('reports a reference to a later record as W10, but for the two edges that may', async () => {
+    expect(await check(mutualRecords('.'))).toEqual([])
+    const doc: RichSBOM = [
+      { type: 'header', format: 'rich-sbom-v1' },
+      { type: 'package', id: 'pkg:npm/a' },
+      { type: 'package', id: 'pkg:npm/b' },
+      { type: 'dependency', package: 1, dependsOn: [4] },
+      { type: 'dependency', package: 2 },
+      { type: 'dependencyGroup', name: 'main', direct: [3] },
+      { type: 'member', key: 'm', dependencyGroups: [5] },
+      { type: 'workspace', root: 6, members: [6] },
+      { type: 'producer', tool: 'npm', workspaces: [7] },
+    ]
+    expect(await rulesBroken(doc)).toEqual(['W10'])
+  })
+})
+
+type Flag = true
+
+const FLAGGED: RichSBOMRegistry<{ flag: Flag; locations: { file: string } }> = {
+  flag: {
+    subject: 'group',
+    repeatable: false,
+    isValue: (value: unknown): value is Flag => value === true,
+  },
+  locations: {
+    subject: 'member',
+    repeatable: true,
+    isValue: (value: unknown): value is { file: string } =>
+      typeof value === 'object' && value !== null && 'file' in value,
+  },
+}
+
+async function withOverlays(): Promise<RichSBOM> {
+  const { store } = reactor(newStore())
+  const overlays = new RichSBOMOverlays(store, FLAGGED)
+  const numbering = await store.numbering()
+  const [producer = -1] = numbering.table('producer')
+  const [workspace = -1] = numbering.table('workspace')
+  for (const member of numbering.table('member')) {
+    overlays.set('locations', [producer, workspace, member], { file: 'pom.xml' })
+    const read = store.readStored(member)
+    for (const group of read.kind === 'member' ? (read.dependencyGroups ?? []) : []) {
+      overlays.set('flag', [producer, workspace, member, group], true)
+    }
+  }
+  return overlays.document()
+}
+
+describe('validateRichSBOM on overlays', () => {
+  it('accepts the overlays a store writes', async () => {
+    expect(await validateRichSBOM(await withOverlays(), FLAGGED)).toEqual([])
+  })
+
+  it('skips overlays of names the registry lacks', async () => {
+    const doc = await withOverlays()
+    expect(await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)).toEqual([])
+  })
+
+  it('reports a scope that is no subject path, or two over one subject, as O1', async () => {
+    const doc = await withOverlays()
+    const at = doc.findIndex(
+      record => record.type === 'overlay' && record.name === 'flag',
+    )
+    const record = doc[at]
+    if (record?.type !== 'overlay') {
+      throw new Error('A flag overlay')
+    }
+    const strayed: unknown[] = withRecord(doc, at, { ...record, scope: [0] })
+    expect(
+      (await validateRichSBOM(strayed, FLAGGED)).map(({ rule }) => rule),
+    ).toEqual(['O1'])
+    const over: unknown[] = [...doc, { ...record, scope: record.scope.slice(0, 2) }]
+    expect(
+      (await validateRichSBOM(over, FLAGGED)).map(({ rule }) => rule),
+    ).toEqual(['O1'])
+  })
+
+  it('reports a subject count other than its scope has as O2', async () => {
+    const doc = await withOverlays()
+    const at = doc.findIndex(record => record.type === 'overlay')
+    const record = doc[at]
+    if (record?.type !== 'overlay') {
+      throw new Error('An overlay')
+    }
+    const miscounted: unknown[] = withRecord(doc, at, {
+      ...record,
+      subjects: record.subjects + 1,
+    })
+    expect(
+      (await validateRichSBOM(miscounted, FLAGGED)).map(({ rule }) => rule),
+    ).toEqual(['O2'])
+  })
+
+  it('reports a value its spec refuses as O3', async () => {
+    const doc = await withOverlays()
+    const at = doc.findIndex(
+      record => record.type === 'overlay' && record.name === 'flag',
+    )
+    const record = doc[at]
+    if (record?.type !== 'overlay') {
+      throw new Error('A flag overlay')
+    }
+    const { scope, subjects } = record
+    const refused: unknown[] = withRecord(doc, at, {
+      type: 'overlay',
+      name: 'flag',
+      scope,
+      subjects,
+      at: [0],
+      entries: ['yes'],
+    })
+    expect(
+      (await validateRichSBOM(refused, FLAGGED)).map(({ rule }) => rule),
+    ).toEqual(['O3'])
+  })
+})

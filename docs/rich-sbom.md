@@ -1,0 +1,337 @@
+# Rich SBOM
+
+Rich SBOM is one directed graph whose nodes have kinds. Producers each record a Rich SBOM graph through the builder (`RichSBOMStore`). Graphs compose by union. An assembler projects a graph into another format.
+
+- **In Rich SBOM:** identity and structure.
+- **In overlays:** everything stated about it, each kind of statement in records of its own (§8).
+- **In the assemblers:** every format-specific join and calculation (§7).
+
+## 0. Names
+
+| Rich SBOM name | Meaning |
+|---|---|
+| `package` | a resolved package, identified by an opaque string the host chooses |
+| `dependency` | one package or one member (a module) with the dependencies it brings in, read through a dependency group |
+| `dependsOn` | an edge from a dependency to the dependencies it brings in, each the usual one of its package or member (§5) |
+| `member` | a first-party unit of a workspace that declares its own dependencies; may itself be a package |
+| `dependencyGroup` | a named set of direct dependencies of a member that are resolved together, such as those it builds and runs with, or those only its tests use |
+| `workspace` | a root member and the members resolved with it; a single-package repository is a workspace of one |
+| `declarations` | the overlay of where a member declares a dependency |
+| `replacement` | in one dependency group, the dependency used where `dependsOn` names another of the same package or member |
+| location | an overlay value: a file, and a place in it, the whole file or a region |
+| `producer` | one tool run on one input, which recorded the graph |
+| `overlay` | one kind of statement about a Rich SBOM's subjects, which it addresses by their position in an order the core fixes |
+
+## 1. Model
+
+- **Graph:** a Rich SBOM graph is a set of nodes. Nothing points at a producer, so its producers are where it is read from.
+- **Node:** a node has a kind, identity fields, and outgoing edges. Each edge kind has a fixed target kind.
+  - **Identity fields** are what make it that node: a producer's tool and source, a package's `id`, a member's key.
+  - A node has no data outside its identity and edges. Everything else known about the graph, such as where a file defines a member, is in an overlay (§8). An overlay is about subjects, not nodes: a node is shared by every group, member and producer that reaches it alike (§5), and a subject is one place it occurs.
+- **Edge:** an edge carries no data. A relation with its own data, or with more than two parties, is a node.
+- **What a projection sees:** only nodes reachable from a producer.
+
+| Kind | Identity fields | Outgoing edges (→ target kind) |
+|---|---|---|
+| `producer` | `tool`, `source` | `workspaces` → workspace (set) |
+| `workspace` | — | `root` → member (one), `members` → member (ordered, root included), `unreached` → dependency (set) |
+| `member` | `key` | `package` → package (one, optional), `dependencyGroups` → dependencyGroup (ordered) |
+| `dependencyGroup` | `name` | `direct` → dependency (ordered), `replacements` → replacement (set) |
+| `replacement` | — | `from` → dependency (one), `to` → dependency (one) |
+| `dependency` | — | either `package` → package (one) or `member` → member (one); `dependsOn` → dependency (set) |
+| `package` | `id` | — |
+
+- **dependency:** a package (a `package` edge) or a module (a `member` edge, which brings that member in), with what it brings in. Its subtree is read through a dependency group: each `dependsOn` edge points at the usual dependency of its package or member, and a group whose resolution uses another says so with a replacement (§5).
+- **replacement:** two dependencies of one package or member. Reading a group that lists it, every `dependsOn` edge to `from` goes to `to`, in one step.
+- **producer:** one tool run on one input. Two runs of one tool on one input are one producer, so composing a graph with itself changes nothing; two inputs that happen to say the same stay two producers.
+- **package:** a resolved package, identified by its `id` string as the producer gives it. Each package appears once, however many producers and dependencies name it.
+- **member:** a first-party unit of the workspace, with its dependency groups. A member that is itself a package (a published module, a workspace package) has a `package` edge. One output is one member: a module's published artifact and its test artifact are two members.
+- **Locations** are overlays (§8): where a file defines a member (`definedAt`), where a member declares or constrains a dependency (`declarations`), and where the package manager writes a member's dependency, such as a lockfile entry (`writtenAt`).
+
+## 2. Notation
+
+This is a context-free grammar in EBNF, over JSON values instead of characters.
+
+| Form | Meaning |
+|---|---|
+| `A ::= …` | a production |
+| `X \| Y` | either form; a record's members tell which |
+| `{ k: T, k?: T }` | a JSON object with exactly these members, in any order; `?` marks an optional member |
+| `[A, B*, …]` | a JSON array of these elements, in this order; `*` marks zero or more |
+| `[T*]`, `[T+]` | a JSON array of zero or more, or one or more, `T` |
+| `k?: [T+]` | absent, or one or more `T`: an empty list is written by leaving the member out (W5) |
+| `Nat` | a JSON integer ≥ 0, written without fraction or exponent |
+| `String`, `Json` | any JSON string; any JSON value |
+| `-- …` | a comment |
+
+A context-free grammar cannot say that a position holds a record of some type or that two records differ. §4 states those rules.
+
+## 3. Grammar (encoding)
+
+A document is one JSON array of records. Each record is an object whose `type` names what it is. A reference is a position in the whole array, so every document has one numbering, and the stored form is the served form.
+
+The grammar names version 1's members exactly; it has no placeholders for extensions. A later grammar is a superset (§9), and readers parse leniently.
+
+```ebnf
+RichSBOM         ::= [ Header, Package*, Dependency*, Replacement*, DependencyGroup*,
+                       Member*, Workspace*, Producer*, Overlay* ]
+
+Header           ::= { type: "header", format: "rich-sbom-v1" }
+
+Package          ::= { type: "package", id: String }
+Dependency       ::= MemberDependency | PackageDependency
+MemberDependency ::= { type: "dependency", member: MemberAt,
+                       dependsOn?: [DependencyAt+] }                    -- a module
+PackageDependency
+                 ::= { type: "dependency", package: PackageAt,
+                       dependsOn?: [DependencyAt+] }                    -- a package
+Replacement      ::= { type: "replacement", from: DependencyAt, to: DependencyAt }
+DependencyGroup  ::= { type: "dependencyGroup", name: String,
+                       direct?: [DependencyAt+], replacements?: [ReplacementAt+] }
+Member           ::= { type: "member", key: String, package?: PackageAt,
+                       dependencyGroups?: [DependencyGroupAt+] }
+Workspace        ::= { type: "workspace", root: MemberAt, members: [MemberAt+],
+                       unreached?: [DependencyAt+] }
+Producer         ::= { type: "producer", tool: String, source?: Path,
+                       workspaces: [WorkspaceAt+] }
+
+Overlay          ::= { type: "overlay", name: String, scope: [Nat*], subjects: Nat,
+                       (Column | Sparse) }                              -- §8
+
+PackageAt        ::= Nat   -- the position of a package record; likewise DependencyAt,
+                           -- ReplacementAt, DependencyGroupAt, MemberAt, WorkspaceAt
+Path             ::= String                             -- relative to the producer's input
+```
+
+- Position 0 is the header. `format` names the format and its version; a reader matches the whole string and refuses one it does not know (E5).
+- After the header come the blocks, one per record type, in the order above. Within a block, records are in §6's order.
+- A package's `id` is an opaque string the host chooses. The format only compares these strings; it never parses or canonicalizes them. A host gives the builder a function from its own package type to that string, and readers a function back.
+
+## 4. Well-formedness
+
+The builder only writes well-formed documents. A reader may rely on these rules without checking them. `validateRichSBOM` checks them all but W10's rank order and W13.
+
+**Header and order**
+
+- **W0.** The first record is the header, and no other record is one.
+- **W11.** Records are in the block order of §3: packages, dependencies, replacements, dependency groups, members, workspaces, producers, then overlays.
+- **W10.** Every reference points at an earlier record, with two exceptions: a module dependency's `member` edge, and `dependsOn` edges between the dependencies of one cycle. The dependency block is numbered children first; a cycle's dependencies are numbered together. Every other block is in rank order (§6). The builder numbers the records; producers record and compose in any order.
+
+**References and edges**
+
+- **W1.** Every reference is the position of a record of the type its edge targets.
+- **W2.** A dependency has the members of exactly one of its forms (`MemberDependency`, `PackageDependency`).
+- **W3.** A workspace's `root` is one of its `members`.
+- **W3b.** A module dependency reached from a workspace names one of that workspace's members.
+- **W3c.** Within a workspace, member keys are distinct.
+
+**Lists**
+
+- **W4.** Lists that §1 marks as sets are sorted ascending with no duplicates. Ordered lists have no duplicates either.
+- **W5.** Writers leave empty edge lists out, and readers read an absent edge list as empty.
+
+**Replacements**
+
+- **W12.** A replacement's `from` and `to` are different dependencies of one package or member. In one group, no two replacements have the same `from`, and no `to` is another replacement's `from`.
+
+**Cycles**
+
+- **W6.** Every cycle passes through a `dependsOn` edge or a module dependency's `member` edge, as when workspace members depend on each other.
+
+**Reachability**
+
+- **W7.** Every node is reachable from a producer.
+- **W14.** Every producer has a workspace. A run that records none writes no producer.
+
+**Canonical form**
+
+- **W8.** No two records of a type are equal under §5. Every graph the builder writes is fully shared.
+- **W13.** Every workspace's dependencies are in lockfile form (§5).
+
+## 5. Identity and sharing
+
+**One rule:** two nodes are the same node when they have the same kind, equal identity fields, and outgoing edges to the same nodes.
+
+- **How it is computed:** the graph can be cyclic (W6), so "the same nodes" is computed by partition refinement over the whole graph, which is the coarsest such equivalence. Nodes off every cycle can be merged bottom-up as they are recorded.
+- **Order of edges:** ordered edges compare in order, and set edges compare as sets.
+- **Packages:** a package's identity is its `id` string. Two strings that differ are two packages; a host that wants them to be one package gives the builder one string for both.
+- **Keys:** a producer's `tool` and `source` and a member's `key` are identity fields, so producers and members merge only when they really are the same.
+- **Locations are no identity:** they are overlays, so two dependencies a lockfile writes in different places, or two members different files define, are one node when their structure is the same.
+- **This rule is part of Rich SBOM's meaning.** Changing it is a new version (§9).
+
+**Lockfile form.** How a workspace's dependency groups' trees are recorded, so that a difference deep in one group's tree is stated once, not by a copy of every dependency above it.
+- **Reading a tree.** A group's tree starts at its `direct` dependencies and follows `dependsOn`, where an edge to one of the group's replacements' `from` goes to its `to`. A module dependency's `member` edge leads to that member, whose own groups are read with their own replacements. A workspace's `unreached` are read with no replacements. A dependency a member declares (`declarations`, §8) is read through each of its member's groups that reach it, or as unreached when none does.
+- **Exact edges.** A group's tree reaches a package or member *twice* when it reaches it with two different trees, each written out in full. In that group the edges to it are exact. Every edge of a workspace's `unreached` dependencies, which no group reads, is exact. Both follow from the trees alone.
+- **Readings.** A group reads each dependency its tree reaches as a reading: its package or member, and for each edge the package or member it leads to, or, for an exact edge, the reading it leads to. Alike readings are one reading, by §5's one rule.
+- **The usual dependency.** Of the readings of one package or member that a workspace's groups have, the usual one is the one most of those groups have. Two readings that stand for one dependency still count apart. A tie goes to the reading that sorts first: by its children's packages and members (packages before members, a package by its `id` in code-unit order, a member by its key), then by its edges as §6 ranks nodes, an edge to a package or member before any exact edge, and an exact edge by the rank of its reading. No choice depends on another, so all are made at once.
+- **Edges.** Each reading stands for a dependency: an edge to a package or member points at its usual dependency, and an exact edge at the dependency its reading stands for. §5's one rule then makes alike dependencies one, so a dependency is what it brings in, whatever lies below.
+- **Replacements.** A group has one replacement for each package or member its tree reaches through an edge to a usual dependency it does not use: from that usual dependency to the one it uses. It has none for a package or member its tree reaches as two different dependencies.
+- **Unreached.** A workspace lists as `unreached` every dependency its members record, unless a group of the workspace reads it with no replacement in its tree, and every dependency a member declares that no group of that member reaches.
+- **The usual dependency is per workspace**, so lockfile form never depends on another workspace, and composition (§6) keeps it.
+
+## 6. Composition
+
+To combine graphs G₁ … Gₙ:
+1. Take the union of their nodes.
+2. Apply §5 to the union.
+
+Each workspace's dependencies stay in lockfile form (§5): it depends on that workspace alone.
+
+**Determinism.** A document's order depends only on its content, so composition is associative and commutative: the same graphs in any order give the same document.
+- **Rank:** §5's refinement numbers its classes in order.
+  - The first round sorts nodes by kind, in §1's table order (producer, workspace, member, dependencyGroup, dependency, replacement, package), then by identity fields in §1's order: strings, a package's `id` included, in code-unit order; an absent field before any value.
+  - Each later round keeps the previous order and splits a class by its edges' distinct target ranks, edge by edge in §1's order: ordered edges in order, set edges sorted; a shorter list first where one is a prefix of the other. A dependency's `package` or `member` edge is one edge.
+  - Once nothing splits, every node has its own rank (W8).
+- Every block but the dependency block is in rank order. Set edges are ascending (W4).
+- The dependency block is numbered children first (W10), by a walk that goes through each producer in rank order, its `workspaces` in rank order, each workspace's `members` in order, each member's `dependencyGroups` in order with each group's `direct` in order and then its replacements in rank order, each followed by its `to`, then each workspace's `unreached`, and follows each dependency's `dependsOn` in rank order. A cycle's dependencies are numbered together, in rank order.
+- Records are written as canonical JSON, so the same graph gives the same document, byte for byte. Canonical JSON is JSON with object members sorted by name in code-unit order, members with no value left out, no whitespace, and numbers and strings each in one fixed spelling, the one `canonicalJson` writes.
+
+**Overlays.** Each input's overlays are mapped onto the composed document: a subject's path of nodes becomes the path of the nodes they merged into, and its values are laid out again in the composed document's order (§8). Two inputs that give one subject different values of a single-valued overlay are refused, unless its spec merges them.
+
+**Renumbering.** Composing, or cutting dependencies out of a workspace, renumbers every record through one map from old positions to new, overlay scopes and subjects included.
+- Cutting rebinds each overlay value to the new document (`rebindRichSBOMOverlays`): uses and member dependencies are matched by walking each group's old and new readings side by side, and the workspace's old and new `unreached`. A new subject takes the values of the old subjects it stands for. Values of removed subjects are dropped.
+
+**What composition does not do: anything beyond identity.** Every other join and calculation belongs to an assembler (§7). Composition never joins what overlays state of one package, and never derives anything from overlay values.
+
+## 7. Projections (informative)
+
+An assembler reads the graph from its producers and owns its format's joins and calculations.
+
+- A flat SBOM has one record per package a dependency group's tree reaches, and per member's `package` (its first-party record).
+- Each dependency group's tree is read as §5 reads it, so a package's dependencies are the union over every tree that uses it.
+- Whether a dependency is direct follows from the groups' `direct`. Whether it is for development, or anything else a host states of groups, follows from that host's overlays.
+- What several producers state of one package stays apart in the graph, as producer-package subjects (§8); the assembler joins them by its format's rules.
+
+## 8. Overlays
+
+An overlay is one kind of statement about a Rich SBOM: what one producer, or a host, says beside the structure. A reader asks for the overlays it needs by name. Each overlay depends only on the core, so a writer adds one without touching another.
+
+### Subjects and their order
+
+An overlay's spec names one subject kind. A subject is an occurrence, not a node: workspaces, members and groups are shared when alike (§5), so a group two members list is two subjects. The core alone fixes each kind's order. A subject is written as its **path**, the positions of the records that lead to it:
+
+| Subject kind | Path | Order |
+|---|---|---|
+| `producer` | `[p]` | the producer block |
+| `workspace` | `[p, w]` | each producer, then its `workspaces` in order |
+| `member` | `[p, w, m]` | each workspace subject, then its `members` in order |
+| `group` | `[p, w, m, g]` | each member subject, then its `dependencyGroups` in order |
+| `use` | `[p, w, m, g, d]` | each group subject, then its uses in walk order |
+| `memberDependency` | `[p, w, m, d]` | each member subject, then the uses of its groups in group order, then the walk of its workspace's `unreached`, each dependency the first time it occurs |
+| `package` | `[k]` | the package block |
+| `producerPackage` | `[p, k]` | each producer, then the packages it reaches, ascending |
+
+- **A group's walk:** depth first from `direct`, in order, following each dependency's `dependsOn` in order, where an edge to one of the group's replacements' `from` goes to its `to` (§5). A dependency is listed the first time it is reached. A module dependency is listed, and what it brings in is followed; its `member` edge is not.
+- **A use** is a group subject and a dependency the group's tree reaches. A group that reaches one package as two dependencies has two uses.
+- **A member's dependencies** are what its groups use, and what the workspace's `unreached` bring in: the walk goes through `unreached` in order, depth first through `dependsOn` with no replacements, as a group's walk does. So a dependency the member declares, or writes, that no group of it reaches has a subject.
+- **The packages a producer reaches** are its members' `package` and the `package` of every dependency its workspaces reach: through groups' `direct` and replacements, `unreached`, then `dependsOn`.
+
+### Records
+
+```ebnf
+Overlay     ::= { type: "overlay", name: String,
+                  scope: [Nat*],        -- a prefix of subject paths
+                  subjects: Nat,        -- how many subjects of its kind the scope has
+                  (Column | Sparse) }
+Column      ::= values: [Json+], column: Symbols, lengths?: [Nat+]
+Sparse      ::= at: [Nat+], (entries: [Json+] | values: [Json+], column: Symbols)
+Symbols     ::= String                  -- indices into values, in base 62, of one width
+```
+
+- **Scope.** A record covers the subjects of its overlay's kind whose paths start with `scope`, in walk order; its positions count from the first of them. The scope `[]` covers every subject; a full path covers one subject.
+- **One record per subject.** An overlay's records have distinct scopes, and no scope is a prefix of another, so no subject is covered twice. A subject no record covers has no value.
+- **Writing.** The builder writes one record per subject's parent scope (its path without the last position) that has a value: an overlay's records in name order, each name's in the order the walk first reaches their scopes. Another writer starts from the parent scope too, and has a reason for any other.
+
+### Forms
+
+- **`values`** holds each distinct value once, sorted by canonical JSON (§6) in code-unit order.
+- **Symbols:** each index is written in base 62 (`0`–`9`, `a`–`z`, `A`–`Z`, most significant digit first), every index of a column in as many digits as the largest index the form allows needs: `values.length` in a Column, `values.length − 1` in a Sparse.
+- **Column:** without `lengths`, the *i*-th symbol is subject *i*'s index. With `lengths`, the *j*-th symbol is the index of the next `lengths[j]` subjects; adjacent symbols differ, and the lengths sum to `subjects`. The index `values.length` means no value.
+- **Sparse:** `at` gives the subjects that have a value: the first entry is a position, each later one the gap (at least 1) from the previous position. The *k*-th of them has `entries[k]`, or `values[column[k]]`.
+- **Choosing a form**, per record. With *n* subjects, *s* of them with a value, *k* distinct values, and *r* runs (maximal stretches of consecutive subjects with the same value, or with none):
+  - a writer writes no record when *s* = 0, and a Sparse with `entries` when 3*k* > *s*;
+  - otherwise it writes the smallest of a Column, *n*·*w*; a Column with `lengths`, *r*·(*w* + *d*(*n*/*r*) + 1); and a Sparse with `values`, *s*·(*w*′ + *d*(*n*/*s*) + 1). A tie goes to the earlier.
+  - *w* and *w*′ are the symbol widths of a Column and of a Sparse with `values`, and *d*(*x*) is the number of decimal digits of ⌊*x*⌋.
+  - The estimates are the forms' sizes in characters, less what they share, and track their compressed sizes. So the same values give the same bytes, and a composed or re-encoded overlay chooses again, whatever its inputs' forms were.
+- A reader reads every form.
+- **Repeatable overlays:** a subject's value is the list of its values, sorted by canonical JSON, without repeats.
+
+### Checking
+
+- **O1.** A record's scope is a prefix of at least one subject path of its overlay's kind; no two records of one name have the same scope, or scopes where one is a prefix of the other.
+- **O2.** A record's `subjects` is the number of subjects its scope covers, and its form fits that count: every position in range, `lengths` summing to it.
+- **O3.** Every value is one its spec accepts; a repeatable overlay's value is a non-empty list, sorted by canonical JSON, without repeats.
+- A reader skips records whose overlay name its registry does not have (E3).
+
+### Registry
+
+The registry is open: a host registers each overlay it writes or reads, with its name, subject kind, whether it is repeatable, a check of its values, and optionally how to merge values. Builders and readers take the registry as a parameter. The package registers these (`RICH_SBOM_OVERLAYS`, `src/overlay-registry.ts`):
+
+| Overlay | Subject | Repeatable | Value |
+|---|---|---|---|
+| `producer` | producer | no | `{ name, version? }`: the program that generated the producer's data |
+| `environment` | workspace | no | toolchain name to version, as in §10 |
+| `definedAt` | member | yes | `Location`: a file that defines the member, such as its manifest, or a region of it |
+| `declarations` | memberDependency | yes | `Location`: where the member declares, or constrains, the dependency |
+| `writtenAt` | memberDependency | yes | `Location`: where the package manager writes the dependency for the member, such as a lockfile entry |
+
+- **`Location`** is `{ file: Path, start?: Nat, end?: Nat }`: the whole file, or the region from `start` to `end`, in a unit the producer states.
+- **Host overlays** take a namespaced name (`example.source`), so they cannot collide with one the package adds later.
+- **Positions that become one subject.** Several dependencies a producer records can become one node (§5), so one subject. A repeatable overlay's subject then lists every value they had. A single-valued overlay's must agree, unless its spec says how to merge them.
+- An absent value means the writer did not state one; it never means "anything".
+- `writtenAt` is about a member's dependency, not a use: a lockfile writes an entry once for the member, whichever groups use it.
+- Statements a producer makes of a package belong on producer-package subjects, so two producers' statements stay apart and the assembler joins them (§7).
+
+## 9. Versions and extension
+
+- **E1. New overlays.** A new kind of statement is a new overlay in a registry (§8). No new version.
+- **E2. A later grammar is a superset.** It may add members to any record (an edge, an optional field) and add record types, with no new version. Writers include new edges in a node's identity (§5).
+- **E3. Readers parse leniently.** A reader ignores any object member, record type and overlay name it doesn't know.
+- **E4. Closed core.** A change to an existing kind's identity fields or required edges, to §5, or to the block order is a new `format`, e.g. `rich-sbom-v2`. A change to an overlay's subject kind or the meaning of its values is a new overlay name; a change to §8's orders or forms is a new `format`.
+- **E5. Converting older versions.** One reader takes the current version as is, converts older versions to it, and refuses an unknown one. So assemblers see only the current version. A conversion is never edited after it is written.
+- **E6. Rolling out a new version.** A reader of version n+1 is deployed before any writer of n+1.
+- **E7. Referenced types.** A change to a type an overlay names for its values is a change to that overlay. One that a reader of the old type cannot read is a new overlay name (E4). One it can, such as a new optional member, is not (E2).
+
+## 10. Example
+
+A Maven reactor: modules `a` and `b` share a parent. `a` uses guava, which uses failureaccess 1.0.2, and declares guava in `a/pom.xml`. `b` depends on module `a` and on jimfs, which uses guava, and `b` manages failureaccess to 1.0.1.
+
+```json
+[
+  {"format":"rich-sbom-v1","type":"header"},
+  {"id":"pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar","type":"package"},
+  {"id":"pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar","type":"package"},
+  {"id":"pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar","type":"package"},
+  {"id":"pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar","type":"package"},
+  {"id":"pkg:maven/org.example/a@1.0","type":"package"},
+  {"package":2,"type":"dependency"},
+  {"dependsOn":[6],"package":3,"type":"dependency"},
+  {"dependsOn":[7],"package":4,"type":"dependency"},
+  {"member":16,"type":"dependency"},
+  {"package":1,"type":"dependency"},
+  {"dependsOn":[10],"package":3,"type":"dependency"},
+  {"from":7,"to":11,"type":"replacement"},
+  {"direct":[7],"name":"main","type":"dependencyGroup"},
+  {"direct":[8,9],"name":"main","replacements":[12],"type":"dependencyGroup"},
+  {"direct":[7],"name":"test","type":"dependencyGroup"},
+  {"dependencyGroups":[13,15],"key":"org.example:a","package":5,"type":"member"},
+  {"dependencyGroups":[14],"key":"org.example:b","type":"member"},
+  {"key":"org.example:parent","type":"member"},
+  {"members":[18,16,17],"root":18,"type":"workspace"},
+  {"source":"pom.xml","tool":"maven","type":"producer","workspaces":[19]},
+  {"at":[0],"entries":[[{"end":961,"file":"a/pom.xml","start":812}]],"name":"declarations","scope":[20,19,16],"subjects":2,"type":"overlay"},
+  {"at":[0,1,1],"entries":[[{"file":"pom.xml"}],[{"file":"a/pom.xml"}],[{"file":"b/pom.xml"}]],"name":"definedAt","scope":[20,19],"subjects":3,"type":"overlay"},
+  {"at":[0],"entries":[{"java":"21.0.3","maven":"3.9.9"}],"name":"environment","scope":[20],"subjects":1,"type":"overlay"},
+  {"at":[0],"entries":[{"name":"example-tool","version":"1.0.0"}],"name":"producer","scope":[],"subjects":1,"type":"overlay"}
+]
+```
+
+- Every reference points back, but module `a`'s dependency (9), whose `member` edge points at member 16.
+- The same guava dependency (7) serves both of `a`'s dependency groups.
+- jimfs's `dependsOn` points at guava's usual dependency (7): two groups use it, one uses the other. `b`'s group replaces it with guava on failureaccess 1.0.1 (11), so a difference below guava is stated once, not by a copy of jimfs.
+- guava is direct in `a`'s groups, and a group's `direct` points at the dependency it uses, so those need no replacement.
+- Packages sort by `id` in code-unit order; members sort by key, so the root is member 18.
+- `a`'s two groups are one `main` and one `test` node: nothing in the core says `test` is for development. A host that needs that registers an overlay on groups.
+- Each overlay has one record, at its subjects' parent scope, and few mostly distinct values (3*k* > *s*), so each is a Sparse with `entries`.
+- The member subjects of workspace `[20, 19]` are the parent, `a` and `b`, in the workspace's order, so `definedAt` lists `pom.xml` first.
+- `a`'s member dependencies, under scope `[20, 19, 16]`, are guava (7) then failureaccess 1.0.2 (6); guava, the first, is declared in a region of `a/pom.xml`.

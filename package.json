@@ -13,6 +13,18 @@
       "types": "./dist/arrays.d.ts",
       "default": "./dist/arrays.js"
     },
+    "./canonical-json": {
+      "types": "./dist/canonical-json.d.ts",
+      "default": "./dist/canonical-json.js"
+    },
+    "./core-rules": {
+      "types": "./dist/core-rules.d.ts",
+      "default": "./dist/core-rules.js"
+    },
+    "./document": {
+      "types": "./dist/document.d.ts",
+      "default": "./dist/document.js"
+    },
     "./int-column": {
       "types": "./dist/int-column.d.ts",
       "default": "./dist/int-column.js"
@@ -21,9 +33,25 @@
       "types": "./dist/int-list-index.d.ts",
       "default": "./dist/int-list-index.js"
     },
+    "./lockfile": {
+      "types": "./dist/lockfile.d.ts",
+      "default": "./dist/lockfile.js"
+    },
     "./lockfile-encoding": {
       "types": "./dist/lockfile-encoding.d.ts",
       "default": "./dist/lockfile-encoding.js"
+    },
+    "./overlay": {
+      "types": "./dist/overlay.d.ts",
+      "default": "./dist/overlay.js"
+    },
+    "./overlay-forms": {
+      "types": "./dist/overlay-forms.d.ts",
+      "default": "./dist/overlay-forms.js"
+    },
+    "./overlay-registry": {
+      "types": "./dist/overlay-registry.d.ts",
+      "default": "./dist/overlay-registry.js"
     },
     "./refine-in-order": {
       "types": "./dist/refine-in-order.d.ts",
@@ -32,6 +60,14 @@
     "./sharing": {
       "types": "./dist/sharing.d.ts",
       "default": "./dist/sharing.js"
+    },
+    "./store": {
+      "types": "./dist/store.d.ts",
+      "default": "./dist/store.js"
+    },
+    "./validate": {
+      "types": "./dist/validate.d.ts",
+      "default": "./dist/validate.js"
     },
     "./yield": {
       "types": "./dist/yield.d.ts",

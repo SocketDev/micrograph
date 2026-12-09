@@ -1,0 +1,45 @@
+import { describe, expect, it } from 'vitest'
+
+import { canonicalJson } from './canonical-json.js'
+
+describe('canonicalJson', () => {
+  it('writes nesting as deep as JSON.parse reads', () => {
+    const depth = 100_000
+    const text = `${'['.repeat(depth)}1${']'.repeat(depth)}`
+    expect(canonicalJson(JSON.parse(text))).toBe(text)
+  })
+
+  it('refuses an array with a hole', () => {
+    const holed: number[] = []
+    holed[1] = 2
+    expect(() => canonicalJson(holed)).toThrow(/undefined/)
+  })
+
+  it('refuses a value that contains itself', () => {
+    const list: unknown[] = []
+    list.push(list)
+    expect(() => canonicalJson(list)).toThrow(/contains itself/)
+  })
+
+  it('writes a value reached twice, but not on one path, each time', () => {
+    const shared = { a: 1 }
+    expect(canonicalJson([shared, { b: shared }])).toBe(
+      '[{"a":1},{"b":{"a":1}}]',
+    )
+  })
+
+  it('ignores member order and keeps array order', () => {
+    expect(canonicalJson({ b: [2, 1], a: { y: 1, x: null } })).toBe(
+      '{"a":{"x":null,"y":1},"b":[2,1]}',
+    )
+  })
+
+  it('reads an undefined member as absent', () => {
+    expect(canonicalJson({ a: undefined })).toBe('{}')
+  })
+
+  it('refuses what JSON cannot hold', () => {
+    expect(() => canonicalJson({ a: Number.NaN })).toThrow()
+    expect(() => canonicalJson([undefined])).toThrow()
+  })
+})
