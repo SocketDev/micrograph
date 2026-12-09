@@ -1,0 +1,20 @@
+# Examples
+
+Each directory shows one idea of the format:
+
+- `build.ts` builds it through the package's API.
+- `compact.json` is the document, one record per line, so a record's position is its line number less two. The writer writes the same records without line breaks.
+- `inlined.json` is the same document in the inlined form (§3a of [the spec](../docs/rich-sbom.md)), for reading.
+- `README.md` says what to look at.
+
+| Example | Shows |
+|---|---|
+| [single-project](single-project) | one project with a few packages |
+| [workspace-modules](workspace-modules) | a workspace whose member depends on another as a module |
+| [dependency-groups](dependency-groups) | two dependency groups of one member, and an overlay on a use |
+| [replacement](replacement) | one member resolving a package differently from the rest |
+| [cycle](cycle) | two packages that depend on each other |
+| [shared-body](shared-body) | one overlay value shared by several packages |
+| [composition](composition) | two producers' documents composed into one |
+
+`pnpm run examples` rewrites the `.json` files from the scripts; `pnpm test` fails when they differ.

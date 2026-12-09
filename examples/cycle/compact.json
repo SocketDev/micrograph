@@ -1,0 +1,11 @@
+[
+  {"format":"rich-sbom-v1","type":"header"},
+  {"id":"alpha@1.0.0","type":"package"},
+  {"id":"beta@2.0.0","type":"package"},
+  {"dependsOn":[4],"package":1,"type":"dependency"},
+  {"dependsOn":[3],"package":2,"type":"dependency"},
+  {"direct":[3],"name":"main","type":"dependencyGroup"},
+  {"dependencyGroups":[5],"key":".","type":"member"},
+  {"members":[6],"root":6,"type":"workspace"},
+  {"tool":"example-tool","type":"producer","workspaces":[7]}
+]

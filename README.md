@@ -12,6 +12,8 @@ A minimal, lightweight format for recording how software was resolved: which pac
 
 The format is specified in [docs/rich-sbom.md](docs/rich-sbom.md).
 
+[examples/](examples) shows each idea of the format in a small document, in both the compact and the inlined form.
+
 ## Example
 
 ```ts

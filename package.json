@@ -89,7 +89,8 @@
   "scripts": {
     "build": "tsc -b",
     "typecheck": "tsc -b && tsc -p tsconfig.test.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "examples": "vitest run examples --update"
   },
   "devDependencies": {
     "@types/node": "=24.3.1",

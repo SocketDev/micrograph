@@ -4,8 +4,11 @@
     "composite": false,
     "declaration": false,
     "noEmit": true,
-    "rootDir": "."
+    "rootDir": ".",
+    "paths": {
+      "@socketsecurity/rich-sbom/*": ["./src/*.ts"]
+    }
   },
-  "include": ["src", "vitest.config.ts"],
+  "include": ["src", "examples", "vitest.config.ts"],
   "exclude": []
 }
