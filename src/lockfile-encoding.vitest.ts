@@ -352,6 +352,26 @@ describe('LockfileWorkspace', () => {
     ])
   })
 
+  it('reads a package alike whatever the order of its dependencies', async () => {
+    for (const count of [3, 12, 40]) {
+      const labels = Array.from({ length: count }, (_, index) => index + 1)
+      const fan = (order: readonly number[]): Member => ({
+        contents: [0, ...order.map(label => label * VARIANTS)],
+        children: [order.map((_, index) => index + 1), ...order.map(() => [])],
+        groups: [[0]],
+      })
+      const encoding = await expectFaithful([
+        fan(labels),
+        fan([...labels].reverse()),
+        fan([
+          ...labels.filter(label => label % 2),
+          ...labels.filter(label => !(label % 2)),
+        ]),
+      ])
+      expect(encoding.contents).toHaveLength(count + 1)
+    }
+  })
+
   it('chooses the usual dependencies whatever the member order', async () => {
     for (let seed = 1; seed <= 400; seed++) {
       const next = random(seed)

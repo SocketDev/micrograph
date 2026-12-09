@@ -70,6 +70,8 @@ export class LockfileWorkspace {
   private readonly unreached: { id: number; listed: boolean }[] = []
   private readonly declared: number[] = []
   private exact = false
+  private readonly marks = new LabelMarks()
+  private readonly idMarks = new Marks()
 
   constructor(private readonly order: LockfileOrder) {}
 
@@ -100,51 +102,70 @@ export class LockfileWorkspace {
     for (const position of declarations) {
       read.set(classAt(position), [])
     }
+    const declared = read.size > 0
     const groupIds: number[] = []
     const asks: number[][] = []
-    const inGroup = asked.length
-      ? new Uint8Array(graph.contents.length)
-      : undefined
+    // A position's slot is only trusted where `reached` holds it there, so
+    // groups need not clear it.
+    const slotIn = new Int32Array(graph.contents.length)
+    const { childStart, children } = graph
     for (const { direct, reached } of groupsReached) {
-      const idAt = await this.readGroup(reading, reached)
-      if (inGroup) {
-        inGroup.fill(0)
-        for (const position of reached) {
-          inGroup[position] = 1
-        }
-        asks.push(
-          asked.map(position => (inGroup[position] ? idAt(position) : -1)),
-        )
-      } else {
-        asks.push([])
-      }
-      const uses = new Map<number, number>()
-      const twice = new Set<number>()
-      const throughEdge = new Set<number>()
-      for (const position of reached) {
+      const ids = await this.readGroup(reading, reached)
+      const marks = this.marks.next(reading.labelCount)
+      const seenIds = this.idMarks.next(this.keys.size)
+      const labels: number[] = []
+      const reachedIds = new Int32Array(reached.length)
+      let distinct = 0
+      for (let slot = 0; slot < reached.length; slot++) {
+        const position = at(reached, slot)
         const label = reading.labelAt(position)
-        const id = idAt(position)
-        const before = uses.get(label)
-        if (before !== undefined && before !== id) {
-          twice.add(label)
+        const id = at(ids, slot)
+        slotIn[position] = slot
+        if (!seenIds.has(id)) {
+          seenIds.add(id)
+          reachedIds[distinct++] = id
         }
-        uses.set(label, id)
-        for (const child of reading.childrenOf(position)) {
-          throughEdge.add(reading.labelAt(child))
+        if (!marks.seen(label)) {
+          marks.see(label, id)
+          labels.push(label)
+        } else if (marks.idOf(label) !== id) {
+          marks.markTwice(label)
         }
-        read.get(classAt(position))?.push(id)
+        const from = at(childStart, position)
+        const end = at(childStart, position + 1)
+        for (let edge = from; edge < end; edge++) {
+          marks.markThrough(reading.labelAt(at(children, edge)))
+        }
+        if (declared) {
+          read.get(classAt(position))?.push(id)
+        }
       }
+      const slotOf = (position: number) => {
+        const slot = slotIn[position] ?? -1
+        return slot >= 0 && reached[slot] === position ? slot : -1
+      }
+      const idAt = (position: number) => {
+        const slot = slotOf(position)
+        if (slot < 0) {
+          throw new Error(`Position ${position} is not reached`)
+        }
+        return at(ids, slot)
+      }
+      asks.push(
+        asked.map(position => {
+          const slot = slotOf(position)
+          return slot < 0 ? -1 : at(ids, slot)
+        }),
+      )
       const usedLabels: number[] = []
       const usedIds: number[] = []
-      for (const [label, id] of uses) {
-        if (!twice.has(label) && throughEdge.has(label)) {
+      for (const label of labels) {
+        if (!marks.isTwice(label) && marks.isThrough(label)) {
           usedLabels.push(label)
-          usedIds.push(id)
+          usedIds.push(marks.idOf(label))
         }
       }
-      const reachedList = this.lists.intern(
-        Int32Array.from(arrayUniq(reached.map(idAt))),
-      )
+      const reachedList = this.lists.intern(reachedIds.subarray(0, distinct))
       groupIds.push(
         this.groups.push({
           direct: arrayUniq(direct.map(idAt)),
@@ -188,14 +209,14 @@ export class LockfileWorkspace {
     const classOf = this.exact
       ? await this.resolvedClasses(usual)
       : identity(this.keys.size)
-    const targetsOf = (id: number) =>
-      [...this.keys.at(id).subarray(1)].map(ref => {
-        const target = ref < 0 ? ~ref : usual.get(ref)
-        if (target === undefined) {
-          throw new Error(`No group reaches package or member ${ref}`)
-        }
-        return target
-      })
+    const targetsOf = (id: number) => {
+      const key = this.keys.at(id)
+      const targets = new Array<number>(key.length - 1)
+      for (let slot = 1; slot < key.length; slot++) {
+        targets[slot - 1] = targetOf(at(key, slot), usual)
+      }
+      return targets
+    }
 
     const dependencyOfClass = new Map<number, number>()
     const representatives: { id: number; targets: number[] }[] = []
@@ -371,26 +392,30 @@ export class LockfileWorkspace {
     const compare = rank
       ? (a: number, b: number) => at(rank, a) - at(rank, b)
       : (a: number, b: number) => this.compareFirst(a, b)
-    const count = new Map<number, number>()
-    const representative = new Map<number, number>()
-    for (const { reached } of this.groups) {
-      for (const found of new Set(Array.from(reached, id => at(classOf, id)))) {
-        count.set(found, (count.get(found) ?? 0) + 1)
-      }
+    // Classes are ids or ranks, both below the number of keys.
+    const size = this.keys.size
+    const count = new Int32Array(size)
+    const counted = new Uint32Array(size)
+    const representatives: number[] = []
+    for (const [index, { reached }] of this.groups.entries()) {
       for (const id of reached) {
         const found = at(classOf, id)
-        if (!representative.has(found)) {
-          representative.set(found, id)
+        if (counted[found] !== index + 1) {
+          counted[found] = index + 1
+          if (!count[found]) {
+            representatives.push(id)
+          }
+          count[found] = at(count, found) + 1
         }
       }
     }
     const usual = new Map<number, number>()
-    for (const [found, id] of representative) {
+    for (const id of representatives) {
+      const found = at(classOf, id)
       const label = this.labelOf(id)
       const best = usual.get(label)
-      const times = count.get(found) ?? 0
-      const bestTimes =
-        best === undefined ? -1 : (count.get(at(classOf, best)) ?? 0)
+      const times = at(count, found)
+      const bestTimes = best === undefined ? -1 : at(count, at(classOf, best))
       if (
         best === undefined ||
         times > bestTimes ||
@@ -502,12 +527,9 @@ export class LockfileWorkspace {
   ): Promise<Int32Array> {
     const edges = new RankableEdges()
     for (let id = 0; id < this.keys.size; id++) {
-      for (const ref of this.keys.at(id).subarray(1)) {
-        const target = ref < 0 ? ~ref : usual.get(ref)
-        if (target === undefined) {
-          throw new Error(`No group reaches package or member ${ref}`)
-        }
-        edges.target(target)
+      const key = this.keys.at(id)
+      for (let slot = 1; slot < key.length; slot++) {
+        edges.target(targetOf(at(key, slot), usual))
       }
       edges.endList(false)
       edges.endNode()
@@ -520,29 +542,21 @@ export class LockfileWorkspace {
   }
 
   // A package or member the group reaches as two dependencies gets exact
-  // refs.
+  // refs. The ids are in the order of `reached`.
   private async readGroup(
     reading: MemberReading,
     reached: readonly number[],
-  ): Promise<(position: number) => number> {
-    const plainIds = Int32Array.from(reached, position =>
-      reading.plainId(position, key => this.keys.intern(key)),
-    )
-    if (!labelsTwice(reached, reading, plainIds).size) {
-      const idOf = new Map<number, number>()
-      for (const [index, position] of reached.entries()) {
-        idOf.set(position, at(plainIds, index))
-      }
-      return position => {
-        const id = idOf.get(position)
-        if (id === undefined) {
-          throw new Error(`Position ${position} is not reached`)
-        }
-        return id
-      }
+  ): Promise<Int32Array> {
+    const plainIds = new Int32Array(reached.length)
+    const intern = (key: Key) => this.keys.intern(key)
+    for (let slot = 0; slot < reached.length; slot++) {
+      plainIds[slot] = reading.plainId(at(reached, slot), intern)
+    }
+    if (!this.labelsTwice(reached, reading, plainIds).size) {
+      return plainIds
     }
     const alike = await reading.alike()
-    const twice = labelsTwice(
+    const twice = this.labelsTwice(
       reached,
       reading,
       Int32Array.from(reached, position => at(alike, position)),
@@ -578,7 +592,7 @@ export class LockfileWorkspace {
         idOf[index] = id
       },
     )
-    return position => at(idOf, slot(position))
+    return Int32Array.from(reached, position => at(idOf, slot(position)))
   }
 
   private async readExact(
@@ -650,6 +664,92 @@ export class LockfileWorkspace {
   private labelOf(id: number): number {
     return this.order.labelOf(at(this.keys.at(id), 0))
   }
+
+  private labelsTwice(
+    reached: readonly number[],
+    reading: MemberReading,
+    classes: Int32Array,
+  ): Set<number> {
+    const marks = this.marks.next(reading.labelCount)
+    const twice = new Set<number>()
+    for (let index = 0; index < reached.length; index++) {
+      const label = reading.labelAt(at(reached, index))
+      const id = at(classes, index)
+      if (!marks.seen(label)) {
+        marks.see(label, id)
+      } else if (marks.idOf(label) !== id) {
+        twice.add(label)
+      }
+    }
+    return twice
+  }
+}
+
+// Starting a pass clears the last one's marks, so a pass must not await.
+class Marks {
+  private stamps = new Uint32Array(0)
+  private turn = 0
+
+  next(size: number): this {
+    if (size > this.stamps.length) {
+      this.stamps = new Uint32Array(Math.max(size, this.stamps.length * 2))
+    }
+    this.turn++
+    return this
+  }
+
+  has(index: number): boolean {
+    return this.stamps[index] === this.turn
+  }
+
+  add(index: number): void {
+    this.stamps[index] = this.turn
+  }
+}
+
+class LabelMarks {
+  private readonly seenLabels = new Marks()
+  private readonly through = new Marks()
+  private ids = new Int32Array(0)
+
+  next(labels: number): this {
+    this.seenLabels.next(labels)
+    this.through.next(labels)
+    if (labels > this.ids.length) {
+      this.ids = new Int32Array(Math.max(labels, this.ids.length * 2))
+    }
+    return this
+  }
+
+  seen(label: number): boolean {
+    return this.seenLabels.has(label)
+  }
+
+  see(label: number, id: number): void {
+    this.seenLabels.add(label)
+    this.ids[label] = id
+  }
+
+  idOf(label: number): number {
+    return at(this.ids, label)
+  }
+
+  // Ids are never negative.
+  markTwice(label: number): void {
+    this.ids[label] = -1
+  }
+
+  isTwice(label: number): boolean {
+    return at(this.ids, label) < 0
+  }
+
+  markThrough(label: number): void {
+    this.through.add(label)
+  }
+
+  isThrough(label: number): boolean {
+    return this.through.has(label)
+  }
 }
 
 class MemberReading {
@@ -658,12 +758,24 @@ class MemberReading {
   private readonly plainIds: Int32Array
   private turn = 0
 
+  private readonly labels: Int32Array
+  readonly labelCount: number
+
   constructor(
     private readonly graph: LockfileGraph,
-    private readonly order: LockfileOrder,
+    order: LockfileOrder,
   ) {
-    this.stamp = new Uint32Array(graph.contents.length)
-    this.plainIds = new Int32Array(graph.contents.length).fill(-1)
+    const { contents } = graph
+    this.stamp = new Uint32Array(contents.length)
+    this.plainIds = new Int32Array(contents.length).fill(-1)
+    this.labels = new Int32Array(contents.length)
+    let top = -1
+    for (let position = 0; position < contents.length; position++) {
+      const label = order.labelOf(at(contents, position))
+      this.labels[position] = label
+      top = Math.max(top, label)
+    }
+    this.labelCount = top + 1
   }
 
   plainId(position: number, intern: (key: Key) => number): number {
@@ -676,7 +788,7 @@ class MemberReading {
   }
 
   labelAt(position: number): number {
-    return this.order.labelOf(at(this.graph.contents, position))
+    return at(this.labels, position)
   }
 
   private alikeClasses: Promise<Int32Array> | undefined
@@ -706,6 +818,7 @@ class MemberReading {
 
   async reach(starts: readonly number[]): Promise<number[]> {
     const turn = ++this.turn
+    const { childStart, children } = this.graph
     const reached: number[] = []
     const pending = [...starts]
     for (
@@ -721,19 +834,24 @@ class MemberReading {
       }
       this.stamp[position] = turn
       reached.push(position)
-      for (const child of this.childrenOf(position)) {
-        pending.push(child)
+      const from = at(childStart, position)
+      const end = at(childStart, position + 1)
+      for (let edge = from; edge < end; edge++) {
+        pending.push(at(children, edge))
       }
     }
     return reached
   }
 
   key(position: number, refOf: (child: number, label: number) => number): Key {
-    const refs: number[] = []
-    for (const child of this.childrenOf(position)) {
-      refs.push(refOf(child, this.labelAt(child)))
+    const { childStart, children } = this.graph
+    const from = at(childStart, position)
+    const key = new Int32Array(at(childStart, position + 1) - from + 1)
+    for (let slot = 1; slot < key.length; slot++) {
+      const child = at(children, from + slot - 1)
+      key[slot] = refOf(child, this.labelAt(child))
     }
-    return keyOf(at(this.graph.contents, position), refs)
+    return keyOf(at(this.graph.contents, position), key)
   }
 
   plainKey(position: number): Key {
@@ -741,10 +859,20 @@ class MemberReading {
   }
 }
 
-function keyOf(content: number, refs: readonly number[]): Key {
-  const key = new Int32Array(refs.length + 1)
-  key.set(refs, 1)
-  key.subarray(1).sort()
+// Sorts the refs from slot 1 on in place, and may return `key` itself.
+function keyOf(content: number, key: Int32Array): Key {
+  if (key.length > 16) {
+    key.subarray(1).sort()
+  } else {
+    for (let slot = 2; slot < key.length; slot++) {
+      const ref = at(key, slot)
+      let into = slot
+      for (; into > 1 && at(key, into - 1) > ref; into--) {
+        key[into] = at(key, into - 1)
+      }
+      key[into] = ref
+    }
+  }
   let length = 1
   for (let index = 1; index < key.length; index++) {
     if (length === 1 || key[length - 1] !== key[index]) {
@@ -755,28 +883,20 @@ function keyOf(content: number, refs: readonly number[]): Key {
   return length === key.length ? key : key.slice(0, length)
 }
 
-function labelsTwice(
-  reached: readonly number[],
-  reading: MemberReading,
-  classes: Int32Array,
-): Set<number> {
-  const first = new Map<number, number>()
-  const twice = new Set<number>()
-  for (const [index, position] of reached.entries()) {
-    const label = reading.labelAt(position)
-    const id = at(classes, index)
-    const before = first.get(label)
-    if (before === undefined) {
-      first.set(label, id)
-    } else if (before !== id) {
-      twice.add(label)
-    }
+function targetOf(ref: number, usual: ReadonlyMap<number, number>): number {
+  const target = ref < 0 ? ~ref : usual.get(ref)
+  if (target === undefined) {
+    throw new Error(`No group reaches package or member ${ref}`)
   }
-  return twice
+  return target
 }
 
 function identity(size: number): Int32Array {
-  return Int32Array.from({ length: size }, (_, id) => id)
+  const ids = new Int32Array(size)
+  for (let id = 0; id < size; id++) {
+    ids[id] = id
+  }
+  return ids
 }
 
 function compareLists(
