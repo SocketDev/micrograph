@@ -1741,7 +1741,7 @@ async function bindingSide<P>(
         const key =
           store.kindOf(subject) === 'member'
             ? `member:${memberKey(subject)}`
-            : `package:${packageId(subject)}`
+            : `${store.isUnresolved(dependency) ? 'unresolved' : 'package'}:${packageId(subject)}`
         found = subjects.get(key) ?? subjects.size
         subjects.set(key, found)
         subjectOfDependency.set(dependency, found)

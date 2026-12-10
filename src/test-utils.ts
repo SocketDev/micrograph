@@ -30,6 +30,10 @@ export function dep(pkg: number, ...dependsOn: number[]): Node {
     : { kind: 'dependency', package: pkg }
 }
 
+export function unresolvedDep(pkg: number): Node {
+  return { kind: 'dependency', package: pkg, unresolved: true }
+}
+
 export function moduleDep(member: number, ...dependsOn: number[]): Node {
   return dependsOn.length
     ? { kind: 'dependency', member, dependsOn }

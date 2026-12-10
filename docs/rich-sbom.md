@@ -10,8 +10,8 @@ Rich SBOM is one directed graph whose nodes have kinds. Producers each record a 
 
 | Rich SBOM name | Meaning |
 |---|---|
-| `package` | a resolved package, identified by an opaque string the host chooses |
-| `dependency` | one package or one member (a module) with the dependencies it brings in, read through a dependency group |
+| `package` | a package the resolution chose, identified by an opaque string the host chooses |
+| `dependency` | one package or one member (a module) with the dependencies it brings in, read through a dependency group; an unresolved one states none |
 | `dependsOn` | an edge from a dependency to the dependencies it brings in, each the usual one of its package or member (§5) |
 | `member` | a first-party unit of a workspace that declares its own dependencies; may itself be a package |
 | `dependencyGroup` | a named set of direct dependencies of a member that are resolved together, such as those it builds and runs with, or those only its tests use |
@@ -26,7 +26,7 @@ Rich SBOM is one directed graph whose nodes have kinds. Producers each record a 
 
 - **Graph:** a Rich SBOM graph is a set of nodes. Nothing points at a producer, so its producers are where it is read from.
 - **Node:** a node has a kind, identity fields, and outgoing edges. Each edge kind has a fixed target kind.
-  - **Identity fields** are what make it that node: a producer's tool and source, a package's `id`, a member's key.
+  - **Identity fields** are what make it that node: a producer's tool and source, a package's `id`, a member's key, a dependency's `unresolved`.
   - A node has no data outside its identity and edges. Everything else known about the graph, such as where a file defines a member, is in an overlay (§8). An overlay is about subjects, not nodes: a node is shared by every group, member and producer that reaches it alike (§5), and a subject is one place it occurs.
 - **Edge:** an edge carries no data. A relation with its own data, or with more than two parties, is a node.
 - **What a projection sees:** only nodes reachable from a producer.
@@ -38,13 +38,13 @@ Rich SBOM is one directed graph whose nodes have kinds. Producers each record a 
 | `member` | `key` | `package` → package (one, optional), `dependencyGroups` → dependencyGroup (ordered) |
 | `dependencyGroup` | `name` | `direct` → dependency (ordered), `replacements` → replacement (set) |
 | `replacement` | — | `from` → dependency (one), `to` → dependency (one) |
-| `dependency` | — | either `package` → package (one) or `member` → member (one); `dependsOn` → dependency (set) |
+| `dependency` | `unresolved` (a package dependency's) | either `package` → package (one) or `member` → member (one); `dependsOn` → dependency (set) |
 | `package` | `id` | — |
 
-- **dependency:** a package (a `package` edge) or a module (a `member` edge, which brings that member in), with what it brings in. Its subtree is read through a dependency group: each `dependsOn` edge points at the usual dependency of its package or member, and a group whose resolution uses another says so with a replacement (§5). Its `dependsOn` may be incomplete under a producer that marks its package `missingMetadata` (§8).
+- **dependency:** a package (a `package` edge) or a module (a `member` edge, which brings that member in), with what it brings in. Its subtree is read through a dependency group: each `dependsOn` edge points at the usual dependency of its package or member, and a group whose resolution uses another says so with a replacement (§5). A package dependency marked `unresolved` names a package the producer knows only because a dependency names it, and could not resolve. It states nothing else of it: it has no `dependsOn`, and what it brings in is unknown.
 - **replacement:** two dependencies of one package or member. Reading a group that lists it, every `dependsOn` edge to `from` goes to `to`, in one step.
 - **producer:** one tool run on one input. Two runs of one tool on one input are one producer, so composing a graph with itself changes nothing; two inputs that happen to say the same stay two producers.
-- **package:** a resolved package, identified by its `id` string as the producer gives it. Each package appears once, however many producers and dependencies name it.
+- **package:** a package the resolution chose, identified by its `id` string as the producer gives it. Each package appears once, however many producers and dependencies name it.
 - **member:** a first-party unit of the workspace, with its dependency groups. A member that is itself a package (a published module, a workspace package) has a `package` edge. One output is one member: a module's published artifact and its test artifact are two members.
 - **Locations** are overlays (§8): where a file defines a member (`definedAt`), where a member declares or constrains a dependency (`declarations`), and where the package manager writes a member's dependency, such as a lockfile entry (`writtenAt`).
 
@@ -79,12 +79,15 @@ RichSBOM         ::= [ Header, Package*, Dependency*, Replacement*, DependencyGr
 Header           ::= { type: "header", format: "rich-sbom", version: 1 }
 
 Package          ::= { type: "package", id: String }
-Dependency       ::= MemberDependency | PackageDependency
+Dependency       ::= MemberDependency | PackageDependency | UnresolvedDependency
 MemberDependency ::= { type: "dependency", member: MemberAt,
                        dependsOn?: [DependencyAt+] }                    -- a module
 PackageDependency
                  ::= { type: "dependency", package: PackageAt,
                        dependsOn?: [DependencyAt+] }                    -- a package
+UnresolvedDependency
+                 ::= { type: "dependency", package: PackageAt,
+                       unresolved: true }                               -- a package not resolved
 Replacement      ::= { type: "replacement", from: DependencyAt, to: DependencyAt }
 DependencyGroup  ::= { type: "dependencyGroup", name: String,
                        direct?: [DependencyAt+], replacements?: [ReplacementAt+] }
@@ -134,9 +137,11 @@ IDependencyGroup   ::= { name: String, direct?: [Index+], replacements?: [IRepla
                          overlays?: IOverlays,
                          uses?: [IDependencyValues+] }         -- `use` subjects
 IReplacement       ::= { from: Index, to: Index }
-IDependency        ::= IMemberDependency | IPackageDependency
+IDependency        ::= IMemberDependency | IPackageDependency | IUnresolvedDependency
 IMemberDependency  ::= { member: String, dependsOn?: [Index+] }   -- a module, by its key
 IPackageDependency ::= { package: IPackage, dependsOn?: [Index+] }
+IUnresolvedDependency
+                   ::= { package: IPackage, unresolved: true }
 IPackage           ::= { id: String }
 IPackageValues     ::= { package: IPackage, overlays: IOverlays }
 IDependencyValues  ::= { dependency: Index, overlays: IOverlays }
@@ -173,7 +178,7 @@ A reader may rely on these rules without checking them. The builder writes well-
 **References and edges**
 
 - **W1.** Every reference is the position of a record of the type its edge targets.
-- **W2.** A dependency has the members of exactly one of its forms (`MemberDependency`, `PackageDependency`).
+- **W2.** A dependency has the members of exactly one of its forms (`MemberDependency`, `PackageDependency`, `UnresolvedDependency`). So only a package dependency is `unresolved`, and an unresolved one has no `dependsOn`.
 - **W3.** A workspace's `root` is one of its `members`.
 - **W3b.** A module dependency reached from a workspace names one of that workspace's members.
 - **W3c.** Within a workspace, member keys are distinct.
@@ -182,7 +187,7 @@ A reader may rely on these rules without checking them. The builder writes well-
 **Lists**
 
 - **W4.** Lists that §1 marks as sets are sorted ascending with no duplicates. Ordered lists have no duplicates either.
-- **W5.** No edge list is empty: writers leave an empty one out, and readers read an absent edge list as empty. Read under a producer that marks a dependency's package `missingMetadata` (§8), its absent or partial `dependsOn` is unknown, not none.
+- **W5.** No edge list is empty: writers leave an empty one out, and readers read an absent edge list as empty. The one exception is an unresolved dependency's absent `dependsOn`, which is unknown, not none.
 
 **Replacements**
 
@@ -210,14 +215,15 @@ A reader may rely on these rules without checking them. The builder writes well-
 - **Order of edges:** ordered edges compare in order, and set edges compare as sets.
 - **Packages:** a package's identity is its `id` string. Two strings that differ are two packages; a host that wants them to be one package gives the builder one string for both.
 - **Keys:** a producer's `tool` and `source` and a member's `key` are identity fields, so producers and members merge only when they really are the same.
+- **Unresolved:** a dependency's `unresolved` is an identity field, so an unresolved dependency is never the same node as a resolved dependency of its package that brings in nothing.
 - **Locations are no identity:** they are overlays, so two dependencies a lockfile writes in different places, or two members different files define, are one node when their structure is the same.
 - **This rule is part of Rich SBOM's meaning.** Changing it is a new version (§9).
 
 **Lockfile form.** How a workspace's dependency groups' trees are recorded, so that a difference deep in one group's tree is stated once, not by a copy of every dependency above it.
 - **Reading a tree.** A group's tree starts at its `direct` dependencies and follows `dependsOn`, where an edge to one of the group's replacements' `from` goes to its `to`. A module dependency's `member` edge leads to that member, whose own groups are read with their own replacements. A workspace's `unreached` are read with no replacements. A dependency a member declares (`declarations`, §8) is read through each of its member's groups that reach it, whatever they read below it, or as unreached when none does.
 - **Exact edges.** A group's tree reaches a package or member *twice* when it reaches it with two different trees, each written out in full. In that group the edges to it are exact. Every edge of a workspace's `unreached` dependencies, which no group reads, is exact. Both follow from the trees alone.
-- **Readings.** A group reads each dependency its tree reaches as a reading: its package or member, and for each edge the package or member it leads to, or, for an exact edge, the reading it leads to. Alike readings are one reading, by §5's one rule.
-- **The usual dependency.** Of the readings of one package or member that a workspace's groups have, the usual one is the one most of those groups have. Two readings that stand for one dependency still count apart. A tie goes to the reading that sorts first: by its children's packages and members (packages before members, a package by its `id` in code-unit order, a member by its key), then by its edges as §6 ranks nodes, an edge to a package or member before any exact edge, and an exact edge by the rank of its reading. No choice depends on another, so all are made at once.
+- **Readings.** A group reads each dependency its tree reaches as a reading: its package or member, whether it is unresolved, and for each edge the package or member it leads to, or, for an exact edge, the reading it leads to. Alike readings are one reading, by §5's one rule.
+- **The usual dependency.** Of the readings of one package or member that a workspace's groups have, the usual one is the one most of those groups have. Two readings that stand for one dependency still count apart. A tie goes to the reading that sorts first: by its children's packages and members (packages before members, a package by its `id` in code-unit order, a member by its key), a resolved reading before an unresolved one, then by its edges as §6 ranks nodes, an edge to a package or member before any exact edge, and an exact edge by the rank of its reading. No choice depends on another, so all are made at once.
 - **Edges.** Each reading stands for a dependency: an edge to a package or member points at its usual dependency, and an exact edge at the dependency its reading stands for. §5's one rule then makes alike dependencies one, so a dependency is what it brings in, whatever lies below.
 - **Replacements.** A group has one replacement for each package or member its tree reaches through an edge to a usual dependency it does not use: from that usual dependency to the one it uses. It has none for a package or member its tree reaches as two different dependencies.
 - **Unreached.** A workspace lists as `unreached` every dependency its members record, unless a group of the workspace reads it with no replacement in its tree, and every dependency a member declares that no group of that member reaches.
@@ -254,7 +260,7 @@ Each workspace's dependencies stay in lockfile form (§5): it depends on that wo
 An assembler reads the graph from its producers and owns its format's joins and calculations.
 
 - A flat SBOM has one record per package a dependency group's tree reaches, and per member's `package` (its first-party record).
-- Each dependency group's tree is read as §5 reads it, so a package's dependencies are the union over every tree that uses it. When any producer that reaches the package marks it `missingMetadata` (§8), that union may be incomplete.
+- Each dependency group's tree is read as §5 reads it, so a package's dependencies are the union over every tree that uses it. An unresolved dependency of the package adds nothing to that union, which may then be incomplete.
 - Whether a dependency is direct follows from the groups' `direct`. Whether it is for development, or anything else a host states of groups, follows from that host's overlays.
 - What several producers state of one package stays apart in the graph, as producer-package subjects (§8); the assembler joins them by its format's rules.
 
@@ -344,7 +350,6 @@ The registry is open: a host registers each overlay it writes or reads, with its
 | `definedAt` | member | yes | `Location`: a file that defines the member, such as its manifest, or a region of it |
 | `declarations` | memberDependency | yes | `Location`: where the member declares, or constrains, the dependency |
 | `writtenAt` | memberDependency | yes | `Location`: where the package manager writes the dependency for the member, such as a lockfile entry |
-| `missingMetadata` | producerPackage | no | `true`: the producer could not read the package's metadata, such as its manifest, so its dependencies of the package may have incomplete `dependsOn` |
 
 - **`Location`** is `{ file: Path, start?: Nat, end?: Nat }`: the whole file, or the region from `start` to `end`, in a unit the producer states.
 - **Host overlays** take a namespaced name (`example.source`), so they cannot collide with one the package adds later.
@@ -362,6 +367,7 @@ The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, 
 | `maven.scope` | use | no | the Maven scope the use was resolved in: one of `compile`, `provided`, `runtime`, `test`, `system` |
 | `socket.dev` | use | no | `true`: the use is for development |
 | `socket.tooling` | use | no | `true`: the use is for build tooling |
+| `socket.unknown` | package | no | `true`: Socket has no data for the package, which may be private |
 
 - `socket.dev` and `socket.tooling` are for producers with no native fact to state instead. A producer that has one, such as a Maven scope, states that.
 - Equal values of one subject agree; different ones are refused.

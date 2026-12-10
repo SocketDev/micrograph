@@ -85,7 +85,9 @@ function labelOf(node: Node): string {
     ...RICH_SBOM_IDENTITY_FIELDS[node.kind].map(name => fields[name] ?? null),
   ]
   if (node.kind === 'dependency') {
-    label.push('member' in node ? 'member' : 'package')
+    label.push(
+      'member' in node ? 'member' : node.unresolved ? 'unresolved' : 'package',
+    )
   }
   return canonicalJson(label)
 }
@@ -423,7 +425,9 @@ export async function validateRichSBOM<Values>(
       return { member: target.key }
     }
     if (target?.kind === 'package') {
-      return { package: target.id }
+      return node?.kind === 'dependency' && node.unresolved
+        ? { package: target.id, unresolved: true }
+        : { package: target.id }
     }
     throw new Error(`Record ${dependency} is no dependency`)
   }
