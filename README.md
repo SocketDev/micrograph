@@ -74,6 +74,7 @@ Subpaths of `@socketsecurity/micrograph`.
 - `sbom-projection`: a workspace as a flat SBOM, one record per package (spec §7).
 - `cyclonedx-export`: a producer as CycloneDX BOMs: one read from CycloneDX as read, any other as 1.6 (spec §7, §8).
 - `spdx-read`, `spdx-write`, `spdx-equivalence`: SPDX 2.3 JSON in, out, and compared (spec §8).
+- `spdx-export`: a producer as SPDX documents: one read from SPDX as read, any other as 2.3 (spec §7, §8).
 
 ## Native engine
 
