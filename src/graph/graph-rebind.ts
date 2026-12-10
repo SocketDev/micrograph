@@ -331,9 +331,11 @@ class Pairing {
   // classes over a larger graph closed under its edges are the same.
   async readTrees(): Promise<number> {
     const plain = new Map<string, TreePair[]>()
+    const replaced: TreePair[] = []
     const cutIds = new Map<ReadonlySet<number>, number>()
     for (const tree of this.trees.values()) {
       if (tree.old.replaced.size || tree.now.replaced.size) {
+        replaced.push(tree)
         continue
       }
       let cutId = cutIds.get(tree.cut)
@@ -346,13 +348,13 @@ class Pairing {
       group.push(tree)
       plain.set(key, group)
     }
-    const shared = new Map<TreePair, Promise<AlikeReadings>>()
+    let ambiguous = 0
     for (const group of plain.values()) {
       const [first] = group
       if (!first) {
         continue
       }
-      const readings = alikeReadings(
+      const readings = await alikeReadings(
         first.walk,
         this.before,
         {
@@ -367,33 +369,40 @@ class Pairing {
         first.cut,
       )
       for (const tree of group) {
-        shared.set(tree, readings)
+        ambiguous += await this.readTree(tree, readings)
       }
     }
-    let ambiguous = 0
-    for (const tree of this.trees.values()) {
-      const readings = await (shared.get(tree) ??
-        alikeReadings(
+    for (const tree of replaced) {
+      ambiguous += await this.readTree(
+        tree,
+        await alikeReadings(
           tree.walk,
           this.before,
           tree.old,
           this.after,
           tree.now,
           tree.cut,
-        ))
-      const read = await sideBySide(
-        tree.walk,
-        this.before,
-        tree.old,
-        this.after,
-        tree.now,
-        tree.cut,
-        readings,
+        ),
       )
-      tree.bound = read.bound
-      ambiguous += read.ambiguous
     }
     return ambiguous
+  }
+
+  private async readTree(
+    tree: TreePair,
+    readings: AlikeReadings,
+  ): Promise<number> {
+    const read = await sideBySide(
+      tree.walk,
+      this.before,
+      tree.old,
+      this.after,
+      tree.now,
+      tree.cut,
+      readings,
+    )
+    tree.bound = read.bound
+    return read.ambiguous
   }
 
   /** The new paths a subject's old path stands for, or none it keeps. */
