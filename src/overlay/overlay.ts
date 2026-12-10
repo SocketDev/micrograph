@@ -598,7 +598,7 @@ export type GraphOverlayLoadOptions =
       /**
        * The most dependencies the loader may read to list the document's
        * distinct trees (`GraphTreeMeter`), past which it throws a
-       * `GraphBudgetError`. A host limit, not a rule of the format.
+       * `GraphBudgetError`. A host limit, not a rule of the spec.
        */
       treeBudget?: number
       meter?: never

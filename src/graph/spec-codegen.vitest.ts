@@ -23,7 +23,7 @@ describe('the generated files', () => {
     ).toMatchFileSnapshot('../format/rich-sbom.generated.ts')
   })
 
-  it('have the format’s overlays', async () => {
+  it('have Rich SBOM’s overlays', async () => {
     await expect(
       overlayTypesSource(
         compileOverlaySet(richSBOMOverlays, SUBJECTS),

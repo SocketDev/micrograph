@@ -1,12 +1,15 @@
 # Socket μgraph
 
-A spec language, engine and document format for lightweight, information-rich graphs. A spec declares node kinds, edges, walks and overlays; μgraph builds, composes, validates and queries documents of any spec.
+A spec language and engine for lightweight, information-rich graphs. A spec declares node kinds, edges, walks and overlays; the engine builds, composes, validates and queries graphs of any spec.
+
+- **Micrograph** (μgraph): a graph's document, one flat JSON array; its header names the spec.
+- **Macrograph**: the same graph expanded for reading; never parsed back.
 
 Its SBOM spec is Rich SBOM.
 
 ## Rich SBOM
 
-Records how software was resolved: which packages, through which dependencies, for which parts of a project, plus anything else a tool knows.
+A spec for how software was resolved: which packages, through which dependencies, for which parts of a project, plus anything else a tool knows.
 
 - **Minimal core:** packages, dependencies, dependency groups, members, workspaces, producers.
 - **Overlays:** everything else, named and optional. Readers skip ones they don't know; hosts add their own.
@@ -16,7 +19,7 @@ Records how software was resolved: which packages, through which dependencies, f
 - **Composes by union:** commutative, associative, idempotent.
 - **Host-chosen identity:** a package id is an opaque string.
 
-Spec: [docs/rich-sbom.md](docs/rich-sbom.md). Examples: [examples/](examples), in compact and inlined form.
+Spec: [docs/rich-sbom.md](docs/rich-sbom.md). Examples: [examples/](examples), as micrographs and macrographs.
 
 ## Example
 
@@ -48,7 +51,7 @@ writes:
 
 - `RichSBOMOverlays.load` reads a document back.
 - `validateRichSBOM` checks it against the spec.
-- `inlineRichSBOM` (`inlined`) writes the inlined form: larger, for reading, not parsed back.
+- `richSBOMMacrograph` (`macrograph`) writes the macrograph; `macrographText` lays it out.
 
 ## Use
 
