@@ -35,7 +35,8 @@ export type GraphCut = ReadonlyMap<number, readonly number[]>
 
 export type GraphRebound = {
   // Nodes left unbound, with what lies below them, because two new nodes
-  // read alike to them, each once per tree, or share their key.
+  // read alike to them, each once per tree, or because their key is shared
+  // by two new nodes, not exactly one of them with their skeleton.
   ambiguous: number
 }
 
@@ -77,7 +78,7 @@ export async function rebindGraphOverlays<
     }
     return { name, repeatable: scoped.repeatable, subject }
   })
-  const plan = new Pairing(spec, before, after, cutOf)
+  const plan = new Pairing(spec, rebinding, before, after, cutOf)
   for (const subject of new Set(named.map(({ subject }) => subject))) {
     await plan.pair(subject)
   }
@@ -169,12 +170,14 @@ class Pairing {
   private readonly trees = new Map<string, TreePair>()
   private readonly byKind = new Map<number, Map<number, number>>()
   private readonly sharedKeys = new Set<string>()
+  private skeletons: Promise<AlikeReadings> | undefined
   private each:
     | { key: string; bound: ReadonlyMap<number, readonly number[]> }
     | undefined
 
   constructor(
     private readonly spec: GraphSpec,
+    private readonly rebinding: GraphRebinding,
     private readonly before: BindingSide,
     private readonly after: BindingSide,
     private readonly cutOf: ReadonlyMap<number, ReadonlySet<number>>,
@@ -216,7 +219,7 @@ class Pairing {
     const next: Prefix[][] = []
     switch (level.type) {
       case 'block': {
-        const matched = this.matchKind(level.kind)
+        const matched = await this.matchKind(level.kind)
         for (const old of this.before.numbering.tableOf(level.kind)) {
           const now = matched.get(old)
           if (now !== undefined) {
@@ -231,7 +234,7 @@ class Pairing {
           if (!parent) {
             throw new Error('A slot level has no level above it')
           }
-          for (const [old, now] of this.matchSlot(parent, level)) {
+          for (const [old, now] of await this.matchSlot(parent, level)) {
             next.push([...chain, this.prefixOf(parent, old, now)])
           }
         }
@@ -253,7 +256,7 @@ class Pairing {
           for (const part of level.parts) {
             if ('each' in part) {
               const slot = { slot: part.each, kind: part.walk.from }
-              for (const [old, now] of this.matchSlot(parent, slot)) {
+              for (const [old, now] of await this.matchSlot(parent, slot)) {
                 this.treeAt(part.walk, this.prefixOf(parent, old, now))
               }
             } else {
@@ -280,7 +283,8 @@ class Pairing {
             subject.name,
             chain.map(({ now }) => now),
           )
-          for (const [old, now] of this.pairByKey(olds, nows, parent.key)) {
+          const pairs = await this.pairByKey(olds, nows, parent.key)
+          for (const [old, now] of pairs) {
             next.push([...chain, this.prefixOf(parent, old, now)])
           }
         }
@@ -303,10 +307,10 @@ class Pairing {
     return { key, old, now, cut }
   }
 
-  private matchSlot(
+  private async matchSlot(
     parent: Prefix,
     { slot, kind }: { slot: number; kind: number },
-  ): [number, number][] {
+  ): Promise<[number, number][]> {
     const olds = this.before.targets(parent.old, slot)
     const nows = this.after.targets(parent.now, slot)
     const match = matchOf(this.spec, kind)
@@ -323,20 +327,46 @@ class Pairing {
     return this.pairByKey(olds, nows, parent.key)
   }
 
-  private pairByKey(
+  private async pairByKey(
     olds: readonly number[],
     nows: readonly number[],
     above: string | undefined,
-  ): [number, number][] {
+  ): Promise<[number, number][]> {
     // A key's one new node, or -1 where two share it.
     const byKey = new Map<string, number>()
     for (const now of nows) {
       const key = this.after.keyOf(now)
       byKey.set(key, byKey.has(key) ? -1 : now)
     }
+    // Of a shared key, each skeleton's one new node, or -1.
+    let bySkeleton: Map<string, number> | undefined
     const pairs: [number, number][] = []
     for (const old of olds) {
-      const now = byKey.get(this.before.keyOf(old))
+      const key = this.before.keyOf(old)
+      let now = byKey.get(key)
+      if (now === -1) {
+        this.skeletons ??= skeletonClasses(
+          this.spec,
+          this.rebinding,
+          this.before,
+          this.after,
+        )
+        const { oldClass, nowClass } = await this.skeletons
+        if (!bySkeleton) {
+          bySkeleton = new Map()
+          for (const candidate of nows) {
+            const shared = this.after.keyOf(candidate)
+            if (byKey.get(shared) === -1) {
+              const skeleton = `${nowClass(candidate)} ${shared}`
+              bySkeleton.set(
+                skeleton,
+                bySkeleton.has(skeleton) ? -1 : candidate,
+              )
+            }
+          }
+        }
+        now = bySkeleton.get(`${oldClass(old)} ${key}`) ?? -1
+      }
       if (now === -1) {
         this.sharedKeys.add(prefixKey(above, old))
       } else if (now !== undefined) {
@@ -346,11 +376,11 @@ class Pairing {
     return pairs
   }
 
-  private matchKind(kind: number): Map<number, number> {
+  private async matchKind(kind: number): Promise<Map<number, number>> {
     let matched = this.byKind.get(kind)
     if (!matched) {
       matched = new Map(
-        this.pairByKey(
+        await this.pairByKey(
           this.before.numbering.tableOf(kind),
           this.after.numbering.tableOf(kind),
           undefined,
@@ -804,15 +834,80 @@ async function alikeReadings(
   }
   const oldIndex = await indexed(before, old, readerOf(old), cut)
   const nowIndex = await indexed(after, now, readerOf(now), NOTHING_CUT)
+  return classesOfBoth(readingOf, edges, oldIndex, nowIndex)
+}
+
+async function classesOfBoth(
+  labelOf: readonly number[],
+  edges: RankableEdges,
+  oldIndex: (node: number) => number,
+  nowIndex: (node: number) => number,
+): Promise<AlikeReadings> {
   const classes = await rankInOrder({
-    size: readingOf.length,
-    compareFirst: (a, b) => (readingOf[a] ?? -1) - (readingOf[b] ?? -1),
+    size: labelOf.length,
+    compareFirst: (a, b) => (labelOf[a] ?? -1) - (labelOf[b] ?? -1),
     ...edges.arrays(),
   })
   return {
     oldClass: node => classes[oldIndex(node)] ?? -1,
     nowClass: node => classes[nowIndex(node)] ?? -1,
   }
+}
+
+// A node's skeleton is the identity fields of it and all below it that the
+// rebinding matches by identity or position, which no cut changes.
+async function skeletonClasses(
+  spec: GraphSpec,
+  { match }: GraphRebinding,
+  before: BindingSide,
+  after: BindingSide,
+): Promise<AlikeReadings> {
+  const slotsOf = spec.kinds.map(kind =>
+    kind.roles.flatMap((_, slot) =>
+      kind.forms.every(form => match.has(form.slots[slot]?.targetKind ?? -1))
+        ? [slot]
+        : [],
+    ),
+  )
+  const labels = new Map<string, number>()
+  const labelOf: number[] = []
+  const edges = new RankableEdges()
+  const indexed = async ({ store, numbering, targets }: BindingSide) => {
+    const nodes = Array.from(match.keys(), kind => numbering.tableOf(kind))
+    const index = new Map<number, number>()
+    for (const node of nodes.flat()) {
+      index.set(node, labelOf.length + index.size)
+    }
+    const at = readIndex(index)
+    for (const node of index.keys()) {
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
+      }
+      const kind = spec.kinds[store.kindIndexOf(node)]
+      if (!kind) {
+        throw new Error(`No kind of node ${node}`)
+      }
+      for (const slot of slotsOf[kind.index] ?? []) {
+        edges.list(kind.arities[slot] !== 'set', targets(node, slot).map(at))
+      }
+      edges.endNode()
+      const flags = store.flagsOf(node)
+      const fields = kind.identity.map(field =>
+        'string' in field
+          ? (store.identity(node, kind.strings[field.string]?.name ?? '') ??
+            null)
+          : flags.includes(kind.flagNames[field.flag] ?? ''),
+      )
+      const label = canonicalJson([kind.index, fields])
+      const known = labels.get(label) ?? labels.size
+      labels.set(label, known)
+      labelOf.push(known)
+    }
+    return at
+  }
+  const oldIndex = await indexed(before)
+  const nowIndex = await indexed(after)
+  return classesOfBoth(labelOf, edges, oldIndex, nowIndex)
 }
 
 function readIndex(index: ReadonlyMap<number, number>) {
