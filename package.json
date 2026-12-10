@@ -30,6 +30,10 @@
       "types": "./dist/cyclonedx/cyclonedx-equivalence.d.ts",
       "default": "./dist/cyclonedx/cyclonedx-equivalence.js"
     },
+    "./cyclonedx-export": {
+      "types": "./dist/cyclonedx/cyclonedx-export.d.ts",
+      "default": "./dist/cyclonedx/cyclonedx-export.js"
+    },
     "./cyclonedx-overlays": {
       "types": "./dist/cyclonedx/cyclonedx-overlays.d.ts",
       "default": "./dist/cyclonedx/cyclonedx-overlays.js"
@@ -158,6 +162,10 @@
       "types": "./dist/query/rich-sbom-query.d.ts",
       "default": "./dist/query/rich-sbom-query.js"
     },
+    "./sbom-projection": {
+      "types": "./dist/projection/sbom-projection.d.ts",
+      "default": "./dist/projection/sbom-projection.js"
+    },
     "./sharing": {
       "types": "./dist/util/sharing.d.ts",
       "default": "./dist/util/sharing.js"
@@ -199,6 +207,8 @@
   },
   "devDependencies": {
     "@types/node": "=24.3.1",
+    "ajv": "8.20.0",
+    "ajv-formats": "3.0.1",
     "typescript": "7.0.2",
     "vitest": "5.0.3"
   }

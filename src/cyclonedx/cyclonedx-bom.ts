@@ -19,6 +19,7 @@ export type CycloneDXRule =
   | 'noRootComponent'
   | 'noBomRef'
   | 'duplicateBomRef'
+  | 'invalidRef'
   | 'unknownRef'
   | 'serviceDependency'
   | 'duplicateDependency'

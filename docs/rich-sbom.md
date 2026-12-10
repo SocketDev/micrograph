@@ -263,14 +263,19 @@ Each workspace's dependencies stay in lockfile form (§5): it depends on that wo
 
 **What composition does not do: anything beyond identity.** Every other join and calculation belongs to an assembler (§7). Composition never joins what overlays state of one package, and never derives anything from overlay values.
 
-## 7. Projections (informative)
+## 7. Projections
 
-An assembler reads the graph from its producers and owns its format's joins and calculations.
+An assembler reads the graph from its producers and owns its format's joins and calculations. `projectSBOMs` (`src/projection/sbom-projection.ts`) projects each workspace by these rules, and the package's exporters (§8) write its projection.
 
-- A flat SBOM has one record per package a dependency group's tree reaches, and per member's `package` (its first-party record).
-- Each dependency group's tree is read as §5 reads it, so a package's dependencies are the union over every tree that uses it. An unresolved dependency of the package adds nothing to that union, which may then be incomplete.
-- Whether a dependency is direct follows from the groups' `direct`. Whether it is for development, or anything else a host states of groups, follows from that host's overlays.
-- What several producers state of one package stays apart in the graph, as producer-package subjects (§8); the assembler joins them by its format's rules.
+- **Records.** A flat SBOM of a workspace has one record per package and per member that is no package: its members, and what its groups' trees (§5) and its `unreached` reach. A member that is a package is its package's record.
+- **Dependencies.** A record's dependencies are the union over the workspace's readings of it: a member's groups' `direct`, and each reached dependency's `dependsOn`, by package or member. Groups, replacements and exact edges collapse into the union.
+- **Unresolved.** An unresolved reading adds nothing to the union. A record with one has unknown dependencies; one without has complete ones.
+- **Groups.** Whether a dependency is direct follows from the groups' `direct`. Whether it is for development, or anything else a host states of groups, follows from that host's overlays, never from a group's name.
+- **Producers.** What several producers state of one package stays apart, as producer-package subjects (§8); the assembler joins them by its format's rules.
+- **Files.** A record lists the `file` of its member's `definedAt` and of its dependencies' `writtenAt`.
+- **One record per package**, not per dependency: a flat graph cannot carry a group's replacement without a copy of every dependency above it.
+- **Refused:** a module dependency on a member outside its workspace (W3b), as `RichSBOMRecordError`.
+- **Cost.** The trees are walked under `treeBudget` or `meter`, as loading does (§8); past it, `GraphBudgetError`.
 
 ## 8. Overlays
 
@@ -382,7 +387,7 @@ The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, 
 
 ### CycloneDX overlays
 
-What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYCLONEDX_OVERLAYS`, `src/cyclonedx/cyclonedx-overlays.ts`). `addCycloneDX` reads a BOM of CycloneDX 1.5, 1.6 or 1.7 as one producer; `writeCycloneDX` writes that producer back. Rich SBOM's core does not depend on them.
+What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYCLONEDX_OVERLAYS`, `src/cyclonedx/cyclonedx-overlays.ts`). `addCycloneDX` reads a BOM of CycloneDX 1.5, 1.6 or 1.7 as one producer; `writeCycloneDX` writes that producer back; `exportCycloneDX` writes any producer. Rich SBOM's core does not depend on them.
 
 | Overlay | Subject | Repeatable | Value |
 |---|---|---|---|
@@ -398,6 +403,28 @@ What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYC
 - **Values.** Members are kept as the BOM gives them. The reader checks what the core reads and the value types the registry declares, not the rest of the schema.
 - **Refused**, by a `CycloneDXError` naming the rule: a document that is not a CycloneDX 1.5–1.7 JSON BOM; no `metadata.component`; a component without a bom-ref, which the core could not name; a bom-ref that a component or service shares with another object; a component member no schema defines; a dependencies entry or `dependsOn` naming a service, or anything but a component; two entries for one ref; a signed BOM, or a signed component with a `components` member, as a JSF signature covers the order of their arrays (RFC 8785, section 3.2.3), which the writer does not keep; a second BOM with the source of one the store holds.
 - **Equivalence** (`cycloneDXDifference`). Two BOMs are equivalent when they are equal as JSON values but for the order of `components` (top-level, `metadata.component`'s and each component's), of `dependencies` and of each entry's `dependsOn`, and for any of those lists being empty or absent. The schema gives those lists unique items and no order, and an empty `dependsOn` states no dependencies, as an absent one does. Every other list keeps its order. A BOM `writeCycloneDX` writes is equivalent to the one read; it lists components and entries by bom-ref, and leaves those lists out when empty.
+
+#### Export
+
+`exportCycloneDX` writes a producer `addCycloneDX` read as `writeCycloneDX` does. Any other producer gives one CycloneDX 1.6 BOM per workspace, its projection (§7). 1.7 changes only the wording of what it writes. Wording quoted is the 1.6 JSON schema's (`bom-1.6.schema.json`, CycloneDX specification tag 1.6.2).
+
+| Rich SBOM | CycloneDX | Schema |
+|---|---|---|
+| workspace | one BOM | `metadata.component`: "The component that the BOM describes" |
+| root member | `metadata.component` | |
+| other member, package | a component in `components` | |
+| package `id`; member's package's `id`, or its key | `bom-ref` | as `addCycloneDX` reads it |
+| host's `package` or `member` function | the component's other members; `type` and `name` required | "required": ["type", "name"] |
+| a record's dependencies (§7) | its `dependencies` entry's `dependsOn` | |
+| a package no reading resolves | no entry | "Components or services that are not represented in the dependency graph may have unknown dependencies." |
+| complete, unknown dependencies | `compositions` of `aggregate` `complete`, `unknown`, by ref in `dependencies` | "No further relationships … are known to exist"; "may be complete or incomplete"; "It is recommended to leverage compositions to indicate unknown dependency graphs." |
+| `producer` | `metadata.tools.components`, `type` `application` | "The tool(s) used in the creation, enrichment, and validation of the BOM"; "classify as application if no more specific appropriate classification is available or cannot be determined" |
+| a record's files (§7) | the component's `evidence.occurrences`, `location` | "The location or path to where the component was found." |
+
+- **Lost:** groups and their names; replacements and exact edges; non-root members' membership; a member's key where it has a package; producer `tool` and `source`; `environment`; `declarations`, which say where a dependency is declared or constrained, not where the component is; a `Location`'s region, in a unit only the producer states; host overlays, but through the host's functions.
+- **Scope** is written only by the host's functions. Without one, "'required' scope SHOULD be assumed by the consumer".
+- **Refused,** by a `CycloneDXError`: `invalidRef`, an id or key that is empty or starts with `urn:cdx:` (a bom-ref has "minLength": 1 and "SHOULD not start with the BOM-Link intro 'urn:cdx:'"); `duplicateBomRef`, a member's key that is a package's `id` in its workspace.
+- **Read back.** `addCycloneDX` reads the BOM as its root member, one package per component, and a dependency per component: resolved with its entry's `dependsOn`, or unresolved without one. `compositions` stay in `cyclonedx.bom`, so a component with an entry and `unknown` reads as resolved.
 
 ## 9. Versions and extension
 
