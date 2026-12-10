@@ -380,9 +380,20 @@ export type GraphNodes = {
   readonly nodes: readonly number[]
   // Every node of `universe` but `nodes`.
   readonly complemented?: true
-  readonly universe?: () => Promise<readonly number[]>
+  readonly universe?: GraphUniverse
   // `nodes` are known to lie in the universe of the set they meet.
   readonly within?: true
+}
+
+// Keyed by how it is derived, so the engine lists each universe once.
+export type GraphUniverse = {
+  readonly key: string
+  readonly list: () => Promise<readonly number[]>
+}
+
+export type GraphUniverseNodes = {
+  readonly nodes: readonly number[]
+  readonly has: ReadonlySet<number>
 }
 
 export type GraphRewriteUse = {
@@ -678,6 +689,9 @@ export class GraphQueryEngine {
   private readonly models = new Map<string, Promise<GraphQueryModel>>()
   private readonly crossings = new Map<string, Promise<GraphCrossings>>()
   private readonly ends = new Map<string, Promise<readonly number[]>>()
+  private readonly universes = new Map<string, Promise<GraphUniverseNodes>>()
+  // Per subject kind, how many subjects end in each end node asked about.
+  readonly endTotals = new Map<string, Map<number, number>>()
   // Per slot name, the nodes that list each node in it; built on first use.
   readonly listersBySlot = new Map<string, Map<number, number[]>>()
   private readonly unresolved = new Map<string, Promise<GraphUnresolved>>()
@@ -763,6 +777,13 @@ export class GraphQueryEngine {
     const caveat = new GraphCaveat(walk => this.unresolvedOf(walk, work))
     const value = await new Evaluation(this, params, work, caveat).run(plan.node, new Map())
     return { value, caveat: caveat.nodes, steps: work.spent }
+  }
+
+  universeNodes(universe: GraphUniverse): Promise<GraphUniverseNodes> {
+    return remembered(this.universes, universe.key, async () => {
+      const nodes = await universe.list()
+      return { nodes, has: new Set(nodes) }
+    })
   }
 
   /** The nodes some subject of the kind ends in; listed once. */
@@ -1091,9 +1112,9 @@ class Evaluation {
     if (!value.complemented) {
       return value.nodes
     }
-    const universe = (await value.universe?.()) ?? []
-    this.work.step(universe.length)
-    return sortedSet('except', universe, value.nodes)
+    const { nodes } = await this.universeNodes(value)
+    this.work.step(nodes.length)
+    return sortedSet('except', nodes, value.nodes)
   }
 
   private async followed(
@@ -1134,20 +1155,18 @@ class Evaluation {
       return { sort: 'nodes', nodes: step(input.nodes) }
     }
     // All but A: the nodes whose every counterpart in the universe is in A.
-    const universe = (await input.universe?.()) ?? []
-    const inUniverse = new Set(universe)
+    const inUniverse = (await this.universeNodes(input)).has
     const left = new Set(input.nodes)
     const candidates = step(input.nodes)
     const covered = candidates.filter(candidate => {
       const back = at.op === 'follow' ? this.backOf(candidate, at.slot) : this.forwardOf(candidate, at.slot)
       return back.every(node => !inUniverse.has(node) || left.has(node))
     })
-    return {
-      sort: 'nodes',
-      nodes: covered,
-      complemented: true,
-      universe: async () => step(universe),
+    const universe: GraphUniverse = {
+      key: `${input.universe?.key ?? ''} ${at.op} ${at.slot} ${at.kind}`,
+      list: async () => step((await this.universeNodes(input)).nodes),
     }
+    return { sort: 'nodes', nodes: covered, complemented: true, universe }
   }
 
   private backOf(node: number, slot: string): readonly number[] {
@@ -1221,7 +1240,7 @@ class Evaluation {
     const { paired } = space.shape(set.kind)
     const plainEnds = (cells: GraphSubjectSet) =>
       sortedUnique([...cells.cells.values()].map(cell => (paired ? cell.b : cell.a)))
-    const universe = () => this.engine.endsOf(set.kind)
+    const universe: GraphUniverse = { key: `ends ${set.kind}`, list: () => this.engine.endsOf(set.kind) }
     if (!set.complemented) {
       return { sort: 'nodes', nodes: plainEnds(set), within: true }
     }
@@ -1231,27 +1250,52 @@ class Evaluation {
       left.set(end, (left.get(end) ?? 0) + space.count(set.kind, cell))
     }
     const candidates = [...left.keys()].sort((a, b) => a - b)
-    const totals = new Map<number, number>()
-    if (paired) {
-      const walk = this.engine.walkEnding(set.kind)
-      await this.caveat.passedEverything(walk.name)
-      const model = await this.engine.model(walk.name)
-      const hits = await model.identityHits(candidates, work)
-      for (const [identity, reached] of hits) {
-        for (const source of model.sourcesOf(identity)) {
-          const total = space.total(set.kind, source)
-          for (const node of reached) {
-            totals.set(node, (totals.get(node) ?? 0) + total)
-          }
-        }
-      }
-    } else {
-      for (const node of candidates) {
-        totals.set(node, space.total(set.kind, node))
-      }
-    }
+    const totals = await this.endTotals(set.kind, candidates)
     const covered = candidates.filter(node => (left.get(node) ?? 0) >= (totals.get(node) ?? 0))
     return { sort: 'nodes', nodes: covered, complemented: true, universe }
+  }
+
+  private async endTotals(kind: string, ends: readonly number[]): Promise<ReadonlyMap<number, number>> {
+    const { space, work, engine } = this
+    let totals = engine.endTotals.get(kind)
+    if (!totals) {
+      totals = new Map()
+      engine.endTotals.set(kind, totals)
+    }
+    const known = totals
+    const missing = ends.filter(node => !known.has(node))
+    work.step(ends.length)
+    if (!space.shape(kind).paired) {
+      for (const node of missing) {
+        known.set(node, space.total(kind, node))
+      }
+      return known
+    }
+    const walk = engine.walkEnding(kind)
+    await this.caveat.passedEverything(walk.name)
+    if (!missing.length) {
+      return known
+    }
+    const found = new Map<number, number>(missing.map(node => [node, 0]))
+    const model = await engine.model(walk.name)
+    for (const [identity, reached] of await model.identityHits(missing, work)) {
+      for (const source of model.sourcesOf(identity)) {
+        const total = space.total(kind, source)
+        for (const node of reached) {
+          found.set(node, (found.get(node) ?? 0) + total)
+        }
+      }
+    }
+    for (const [node, total] of found) {
+      known.set(node, total)
+    }
+    return known
+  }
+
+  private universeNodes(value: GraphNodes): Promise<GraphUniverseNodes> {
+    return value.universe
+      ? this.engine.universeNodes(value.universe)
+      : Promise.resolve({ nodes: [], has: new Set() })
   }
 
   // Complemented values are relative to their universe, so a listed node not
@@ -1293,7 +1337,7 @@ class Evaluation {
       if (listed.within) {
         return { inside: list, outside: [] }
       }
-      const marks = new Set((await all.universe?.()) ?? [])
+      const marks = (await this.universeNodes(all)).has
       return { inside: list.filter(at => marks.has(at)), outside: list.filter(at => !marks.has(at)) }
     }
     switch (operation) {

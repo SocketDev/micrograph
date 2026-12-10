@@ -147,6 +147,9 @@ describe('subject sets over a spec of another format', () => {
       [17, 15, 13],
       [17, 16, 11],
     ])
+    expect(
+      await pathsOf(space, await liftTo(space, notAlt, 'route', work())),
+    ).toEqual(await pathsOf(space, routes))
     const notD = combineSets(
       space,
       GraphSubjectSet.universe(space, 'leg'),

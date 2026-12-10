@@ -164,6 +164,7 @@ export class GraphSubjectSpace {
   private readonly prefixes = new Map<string, Map<number, Prefixes>>()
   private readonly listers = new Map<string, Map<number, number[]>>()
   private readonly ranks = new Map<string, Map<number, Map<number, number>>>()
+  private readonly below = new Map<string, Map<number, Int32Array>>()
   readonly lifts: readonly GraphLift[]
 
   constructor(
@@ -315,6 +316,30 @@ export class GraphSubjectSpace {
   prefixAt(kind: string, a: number, index: number): number[] {
     const { flat, width } = this.prefixesOf(kind, a)
     return Array.from(flat.subarray(index * width, (index + 1) * width))
+  }
+
+  /** How many subjects of `from` lie under the `index`th path of `to` at `a`. */
+  async countBelow(from: string, to: string, a: number, index: number): Promise<number> {
+    let byAnchor = this.below.get(`${from} ${to}`)
+    if (!byAnchor) {
+      byAnchor = new Map()
+      this.below.set(`${from} ${to}`, byAnchor)
+    }
+    let counts = byAnchor.get(a)
+    if (!counts) {
+      counts = new Int32Array(this.total(to, a)).fill(-1)
+      byAnchor.set(a, counts)
+    }
+    const known = counts[index] ?? -1
+    if (known >= 0) {
+      return known
+    }
+    const prefix = this.prefixAt(to, a, index)
+    const count = this.shape(from).paired
+      ? (await this.ends(from, a, prefix)).length
+      : (await this.index.listBelow(from, [...prefix, a])).length
+    counts[index] = count
+    return count
   }
 
   /** -1 when `prefix` is no path above `a`. */
@@ -1121,12 +1146,8 @@ async function liftComplement(
       `Lifting every ${set.kind} but some to ${lift.to}`,
     )
   }
-  const from = space.shape(set.kind)
-  const sameAnchor = from.paired
-  const under = async (target: number, prefix: readonly number[]) =>
-    sameAnchor
-      ? (await space.ends(set.kind, target, prefix)).length
-      : (await space.index.listBelow(set.kind, [...prefix, target])).length
+  const sameAnchor = space.shape(set.kind).paired
+  const under = (target: number, index: number) => space.countBelow(set.kind, lift.to, target, index)
   const tallies = new Map<number, { all: number; at: Map<number, number> }>()
   const tally = (target: number) => {
     let found = tallies.get(target)
@@ -1163,8 +1184,7 @@ async function liftComplement(
     work.step(total)
     const full: number[] = []
     for (let index = 0; index < total; index++) {
-      const prefix = space.prefixAt(lift.to, target, index)
-      if (all + (at.get(index) ?? 0) >= (await under(target, prefix))) {
+      if (all + (at.get(index) ?? 0) >= (await under(target, index))) {
         full.push(index)
       }
     }
@@ -1176,7 +1196,7 @@ async function liftComplement(
     if (
       !tallies.has(target) &&
       space.total(lift.to, target) &&
-      !(await under(target, space.prefixAt(lift.to, target, 0)))
+      !(await under(target, 0))
     ) {
       covered.add(target, -1, ALL, [])
     }
