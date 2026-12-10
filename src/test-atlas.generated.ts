@@ -29,6 +29,7 @@ export type AtlasVisitStop = {
   place: number
   next?: number[]
   unmapped?: never
+  region?: never
 }
 
 export type AtlasTransferStop = {
@@ -36,6 +37,7 @@ export type AtlasTransferStop = {
   region: number
   next?: number[]
   unmapped?: never
+  place?: never
 }
 
 export type AtlasUnmappedStop = {
@@ -43,6 +45,7 @@ export type AtlasUnmappedStop = {
   place: number
   unmapped: true
   next?: never
+  region?: never
 }
 
 export type AtlasStop =
@@ -85,9 +88,9 @@ export type AtlasNode =
 
 export type AtlasNodeInput<P> =
   | { of: 'place'; code: string }
-  | { of: 'stop'; place: number; next?: number[]; unmapped?: never }
-  | { of: 'stop'; region: number; next?: number[]; unmapped?: never }
-  | { of: 'stop'; place: number; unmapped: true; next?: never }
+  | { of: 'stop'; place: number; next?: number[]; unmapped?: never; region?: never }
+  | { of: 'stop'; region: number; next?: number[]; unmapped?: never; place?: never }
+  | { of: 'stop'; place: number; unmapped: true; next?: never; region?: never }
   | { of: 'detour'; skip: number; take: number }
   | { of: 'route'; label: string; starts?: number[]; detours?: number[] }
   | { of: 'region'; name: string; routes?: number[] }

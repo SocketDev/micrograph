@@ -31,6 +31,7 @@ export type RichSBOMModuleDependency = {
   member: number
   dependsOn?: number[]
   unresolved?: never
+  package?: never
 }
 
 export type RichSBOMPackageDependency = {
@@ -38,6 +39,7 @@ export type RichSBOMPackageDependency = {
   package: number
   dependsOn?: number[]
   unresolved?: never
+  member?: never
 }
 
 export type RichSBOMUnresolvedDependency = {
@@ -45,6 +47,7 @@ export type RichSBOMUnresolvedDependency = {
   package: number
   unresolved: true
   dependsOn?: never
+  member?: never
 }
 
 export type RichSBOMDependency =
@@ -100,9 +103,9 @@ export type RichSBOMNodeInput<P> =
   | { kind: 'workspace'; root: number; members: number[]; unreached?: number[] }
   | { kind: 'member'; key: string; package?: number; dependencyGroups?: number[] }
   | { kind: 'dependencyGroup'; name: string; direct?: number[]; replacements?: number[] }
-  | { kind: 'dependency'; member: number; dependsOn?: number[]; unresolved?: never }
-  | { kind: 'dependency'; package: number; dependsOn?: number[]; unresolved?: never }
-  | { kind: 'dependency'; package: number; unresolved: true; dependsOn?: never }
+  | { kind: 'dependency'; member: number; dependsOn?: number[]; unresolved?: never; package?: never }
+  | { kind: 'dependency'; package: number; dependsOn?: number[]; unresolved?: never; member?: never }
+  | { kind: 'dependency'; package: number; unresolved: true; dependsOn?: never; member?: never }
   | { kind: 'replacement'; from: number; to: number }
   | { kind: 'package'; id: P }
 

@@ -87,8 +87,18 @@ function formFields(
       fields.push(`${key(flag)}?: never`)
     }
   })
-  for (const slot of form.slots.filter(slot => !present(slot))) {
-    fields.push(`${key(slot.name)}?: never`)
+  const absent = new Set(
+    form.slots.filter(slot => !present(slot)).map(slot => slot.name),
+  )
+  for (const other of kind.forms) {
+    for (const slot of other.slots) {
+      if (other.allowed.has(slot.name) && !form.allowed.has(slot.name)) {
+        absent.add(slot.name)
+      }
+    }
+  }
+  for (const name of absent) {
+    fields.push(`${key(name)}?: never`)
   }
   return fields
 }
