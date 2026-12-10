@@ -340,7 +340,12 @@ impl Engine {
         universe: &Universe,
         meter: &Meter,
     ) -> Done<Listing<Arc<UniverseNodes>>> {
-        self.listing(meter, |engine, work| engine.universe_nodes(universe, work))
+        self.listing(meter, |engine, work| {
+            let nodes = engine.universe_nodes(universe, work)?;
+            work.steps(nodes.nodes.len())?;
+            work.hold(nodes.nodes.len() as f64)?;
+            Ok(nodes)
+        })
     }
 
     fn listing<T>(

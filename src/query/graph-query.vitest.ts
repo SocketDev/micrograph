@@ -652,6 +652,11 @@ describe('query results', () => {
     const { nodes, steps, held } = await universeNodes(value.universe)
     expect(steps).toBeGreaterThan(0)
     expect(held).toBeGreaterThanOrEqual(2 * nodes.length)
+    const again = await universeNodes(value.universe)
+    expect(again.steps).toBeGreaterThanOrEqual(nodes.length)
+    expect(again.held).toBeGreaterThanOrEqual(nodes.length)
+    expect(await value.universe.nodes({ budget: 0 })).toMatchObject({ ok: false, error: { kind: 'steps' } })
+    expect(await value.universe.nodes({ memoryLimit: 0 })).toMatchObject({ ok: false, error: { kind: 'memory' } })
   })
 
   it('charge the overlay index to the run that inverts it', async () => {
