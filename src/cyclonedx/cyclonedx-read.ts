@@ -1,5 +1,6 @@
 import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.js'
 import { LockfileContents, defineLockfile } from '../lockfile/lockfile.js'
+import { readOncePerSource } from '../store/source-reads.js'
 import { compareCodeUnits } from '../util/canonical-json.js'
 import { CycloneDXError, parseCycloneDX } from './cyclonedx-bom.js'
 import { cycloneDXComponentOverlay } from './cyclonedx-overlays.js'
@@ -7,10 +8,6 @@ import { cycloneDXComponentOverlay } from './cyclonedx-overlays.js'
 import type { RichSBOMOverlays } from '../overlay/overlay.js'
 import type { CycloneDXBom } from './cyclonedx-bom.js'
 import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
-
-// Sources a read in progress holds: its scan of the store runs before it
-// commits, so two reads of one source must not both pass it.
-const reading = new WeakMap<object, Set<string | undefined>>()
 
 export const CYCLONEDX_TOOL = 'cyclonedx'
 export const CYCLONEDX_GROUP = 'dependencies'
@@ -30,38 +27,17 @@ export async function addCycloneDX<Values extends CycloneDXOverlayValues>(
   options: CycloneDXReadOptions = {},
 ): Promise<number> {
   const bom = parseCycloneDX(json)
-  const { store } = overlays
-  const sources = reading.get(store) ?? new Set<string | undefined>()
-  reading.set(store, sources)
-  if (sources.has(options.source) || holdsSource(overlays, options.source)) {
-    throw new CycloneDXError(
-      'sameProducer',
-      `The store holds a BOM read from ${options.source ?? 'no source'}: two BOMs need sources of their own`,
-    )
-  }
-  sources.add(options.source)
-  try {
-    return await read(overlays, bom, options)
-  } finally {
-    sources.delete(options.source)
-  }
-}
-
-function holdsSource<Values extends CycloneDXOverlayValues>(
-  overlays: RichSBOMOverlays<string, Values>,
-  source: string | undefined,
-): boolean {
-  const { store } = overlays
-  for (let node = 0; node < store.size; node++) {
-    if (store.kindOf(node) !== 'producer') {
-      continue
-    }
-    const stored = store.readStored(node)
-    if (stored.kind === 'producer' && stored.tool === CYCLONEDX_TOOL && stored.source === source) {
-      return true
-    }
-  }
-  return false
+  return readOncePerSource(
+    overlays.store,
+    CYCLONEDX_TOOL,
+    options.source,
+    () =>
+      new CycloneDXError(
+        'sameProducer',
+        `The store holds a BOM read from ${options.source ?? 'no source'}: two BOMs need sources of their own`,
+      ),
+    () => read(overlays, bom, options),
+  )
 }
 
 async function read<Values extends CycloneDXOverlayValues>(

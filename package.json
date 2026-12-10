@@ -94,6 +94,10 @@
       "types": "./dist/util/int-list-index.d.ts",
       "default": "./dist/util/int-list-index.js"
     },
+    "./json-difference": {
+      "types": "./dist/util/json-difference.d.ts",
+      "default": "./dist/util/json-difference.js"
+    },
     "./lockfile": {
       "types": "./dist/lockfile/lockfile.d.ts",
       "default": "./dist/lockfile/lockfile.js"
@@ -141,6 +145,30 @@
     "./socket-overlays": {
       "types": "./dist/socket/socket-overlays.d.ts",
       "default": "./dist/socket/socket-overlays.js"
+    },
+    "./source-reads": {
+      "types": "./dist/store/source-reads.d.ts",
+      "default": "./dist/store/source-reads.js"
+    },
+    "./spdx-document": {
+      "types": "./dist/spdx/spdx-document.d.ts",
+      "default": "./dist/spdx/spdx-document.js"
+    },
+    "./spdx-equivalence": {
+      "types": "./dist/spdx/spdx-equivalence.d.ts",
+      "default": "./dist/spdx/spdx-equivalence.js"
+    },
+    "./spdx-overlays": {
+      "types": "./dist/spdx/spdx-overlays.d.ts",
+      "default": "./dist/spdx/spdx-overlays.js"
+    },
+    "./spdx-read": {
+      "types": "./dist/spdx/spdx-read.d.ts",
+      "default": "./dist/spdx/spdx-read.js"
+    },
+    "./spdx-write": {
+      "types": "./dist/spdx/spdx-write.d.ts",
+      "default": "./dist/spdx/spdx-write.js"
     },
     "./spec-codegen": {
       "types": "./dist/graph/spec-codegen.d.ts",

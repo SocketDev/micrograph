@@ -426,6 +426,24 @@ What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYC
 - **Refused,** by a `CycloneDXError`: `invalidRef`, an id or key that is empty or starts with `urn:cdx:` (a bom-ref has "minLength": 1 and "SHOULD not start with the BOM-Link intro 'urn:cdx:'"); `duplicateBomRef`, a member's key that is a package's `id` in its workspace.
 - **Read back.** `addCycloneDX` reads the BOM as its root member, one package per component, and a dependency per component: resolved with its entry's `dependsOn`, or unresolved without one. `compositions` stay in `cyclonedx.bom`, so a component with an entry and `unknown` reads as resolved.
 
+### SPDX overlays
+
+What an SPDX 2.3 JSON document states beyond the core (`SPDX_OVERLAYS`, `src/spdx/spdx-overlays.ts`). `addSPDX` reads one as a producer; `writeSPDX` writes it back.
+
+| Overlay | Subject | Repeatable | Value |
+|---|---|---|---|
+| `spdx.document` | producer | no | the document's members but `packages` and `relationships` |
+| `spdx.relationships` | producer | no | the relationships that state no package's dependencies |
+| `spdx.package` | producerPackage | no | the package's members but `SPDXID` |
+| `spdx.dependencies` | producerPackage | no | the relationships stating the package's dependencies |
+
+- **Producer.** Tool `spdx` and the host's source; one document per source. One workspace, one member: the package `DESCRIBES`, `DESCRIBED_BY` or `documentDescribes` names, keyed by its `id`.
+- **Packages.** `id` is `documentNamespace#SPDXID`, the element's URI (SPDX 2.3, 6.5).
+- **Dependencies.** The relationships stated are the graph. For a package A, `A DEPENDS_ON B` and `B DEPENDENCY_OF A`, `BUILD_`, `DEV_`, `OPTIONAL_`, `PROVIDED_`, `TEST_` or `RUNTIME_DEPENDENCY_OF A` are an edge A → B. `A DEPENDS_ON NOASSERTION` makes A `unresolved`; `A DEPENDS_ON NONE`, or no relationship, gives no edges. Other types, `HAS_PREREQUISITE` and the links included, and dependencies of elements that are not packages, are not edges. So a missing path means the document states none: "If no relationship of a particular type is specified, then the document author is not presumed to be asserting whether or not there are relationships of that type" (11.1.1).
+- **The member's group.** `dependencies`, the root's edges; none when the root is `unresolved`. Packages it does not reach are `unreached`.
+- **Refused**, by an `SPDXError` naming the rule: not SPDX 2.3 JSON; `NONE` or `NOASSERTION` as an `spdxElementId`, which 11.1.1 allows only on the right; a member the schema does not define on the document, a package or a relationship; two elements with one SPDXID; no described package, several, or a described element that is not a package; a package depending on an element of another document, or on anything but a package; `NOASSERTION` or `NONE` on a package with edges, or both; a second document with the source of one the store holds. `writeSPDX` refuses a graph its overlays would not read back as.
+- **Equivalence** (`spdxDifference`). Equal as JSON values but for the order of every list, and an empty list being absent. Translation to RDF must be lossless (4.4) and an RDF graph is a set of triples (RDF 1.1 Concepts, 3); the ontology's JSON-LD context makes each list a `@set`. Repeats count. The reader stores lists in one canonical order, so equivalent documents read alike.
+
 ## 9. Versions and extension
 
 - **E1. New overlays.** A new kind of statement is a new overlay in a registry (§8). No new version.
