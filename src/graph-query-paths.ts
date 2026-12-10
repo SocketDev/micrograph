@@ -441,7 +441,7 @@ export async function* allPaths(
 ): AsyncGenerator<number[]> {
   const { count, longest } = await countPaths(graph, work)
   const bound = listingBound(count, longest)
-  if (bound > BigInt(work.left)) {
+  if (!work.affords(bound)) {
     throw new GraphPathsError(graph.source, count, bound, work.left)
   }
   yield* pathsWith(
