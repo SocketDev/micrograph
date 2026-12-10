@@ -168,6 +168,8 @@ export type GraphRebinding = {
   readonly match: ReadonlyMap<number, GraphMatch>
   // By the kind of node a walk reads: the slot its reading stands for.
   readonly via: ReadonlyMap<number, number>
+  // The kinds subject paths pass through, which a cut may sit beneath.
+  readonly prefixes: ReadonlySet<number>
 }
 
 export type GraphValueType =
@@ -1113,6 +1115,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     const readings = object(rebound['readings'], 'rebinding.readings')
     const viaRole = text(readings['via'], 'rebinding.readings.via')
     const via = new Map<number, number>()
+    const prefixes = new Set<number>()
     const read = (walk: GraphWalk) => {
       if (!via.has(walk.node)) {
         via.set(walk.node, role(kinds, walk.node, viaRole, 'rebinding'))
@@ -1120,14 +1123,21 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     }
     for (const { levels } of subjects.values()) {
       for (const level of levels) {
-        if (level.type === 'walk') {
+        if (level.type === 'block' || level.type === 'slot') {
+          prefixes.add(level.kind)
+        } else if (level.type === 'walk') {
           read(level.walk)
         } else if (level.type === 'union') {
-          level.parts.forEach(part => read(part.walk))
+          for (const part of level.parts) {
+            read(part.walk)
+            if ('each' in part) {
+              prefixes.add(part.walk.from)
+            }
+          }
         }
       }
     }
-    return { match, via }
+    return { match, via, prefixes }
   }
   const rebinding =
     spec['rebinding'] === undefined ? undefined : compileRebinding()

@@ -1,5 +1,6 @@
 import { canonicalJson } from '../util/canonical-json.js'
 import { graphScopedSpec } from '../overlay/overlay-registry.js'
+import { memoIn } from '../overlay/subject-index.js'
 import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
@@ -60,27 +61,23 @@ export async function rebindGraphOverlays<
   const readings = new Map<string, number>()
   const before = await bindingSide(from.store, rebinding, readings)
   const after = await bindingSide(to.store, rebinding, readings)
-  const cutOf = cutNodes(spec, before, cut)
-  const subjects = new Map<string, GraphSubject>()
-  for (const name of from.names) {
-    const subject = graphScopedSpec(from.registry, name).subject
-    const found = spec.subjects.get(subject)
-    if (!found) {
-      throw new Error(`The ${spec.format} spec has no subject kind ${subject}`)
+  const cutOf = cutNodes(rebinding, before, cut)
+  const named = Array.from(from.names, name => {
+    const scoped = graphScopedSpec(from.registry, name)
+    const subject = spec.subjects.get(scoped.subject)
+    if (!subject) {
+      throw new Error(
+        `The ${spec.format} spec has no subject kind ${scoped.subject}`,
+      )
     }
-    subjects.set(subject, found)
-  }
+    return { name, repeatable: scoped.repeatable, subject }
+  })
   const plan = new Pairing(spec, before, after, cutOf)
-  for (const subject of subjects.values()) {
+  for (const subject of new Set(named.map(({ subject }) => subject))) {
     await plan.pair(subject)
   }
   const ambiguous = await plan.readTrees()
-  for (const name of from.names) {
-    const spec = graphScopedSpec(from.registry, name)
-    const subject = subjects.get(spec.subject)
-    if (!subject) {
-      continue
-    }
+  for (const { name, repeatable, subject } of named) {
     for (const path of from.subjects(name)) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
@@ -89,7 +86,7 @@ export async function rebindGraphOverlays<
       if (!targets) {
         continue
       }
-      const values = spec.repeatable
+      const values = repeatable
         ? from.all(name, path)
         : [from.get(name, path)]
       for (const target of targets) {
@@ -103,35 +100,20 @@ export async function rebindGraphOverlays<
 }
 
 function cutNodes(
-  spec: GraphSpec,
+  { via, prefixes }: GraphRebinding,
   side: BindingSide,
   cut: GraphCut,
 ): Map<number, Set<number>> {
-  const walked = new Set(Array.from(spec.walks.values(), walk => walk.node))
-  const prefixed = new Set<number>()
-  for (const { levels } of spec.subjects.values()) {
-    for (const level of levels) {
-      if (level.type === 'block' || level.type === 'slot') {
-        prefixed.add(level.kind)
-      } else if (level.type === 'union') {
-        for (const part of level.parts) {
-          if ('each' in part) {
-            prefixed.add(part.walk.from)
-          }
-        }
-      }
-    }
-  }
   const cutOf = new Map<number, Set<number>>()
   for (const [position, positions] of cut) {
     const beneath = side.numbering.node(position)
-    if (!prefixed.has(side.store.kindIndexOf(beneath))) {
+    if (!prefixes.has(side.store.kindIndexOf(beneath))) {
       throw new Error(`Position ${position} is no node subject paths pass`)
     }
     const nodes = new Set<number>()
     for (const at of positions) {
       const node = side.numbering.node(at)
-      if (!walked.has(side.store.kindIndexOf(node))) {
+      if (!via.has(side.store.kindIndexOf(node))) {
         throw new Error(`Position ${at} is no node a walk of the spec reads`)
       }
       nodes.add(node)
@@ -163,6 +145,14 @@ type Prefix = {
   cut: ReadonlySet<number>
 }
 
+function prefixKey(above: string | undefined, node: number): string {
+  return above === undefined ? `${node}` : `${above},${node}`
+}
+
+function treeKey(walk: GraphWalk, start: string): string {
+  return `${walk.name}|${start}`
+}
+
 const NOTHING_CUT: ReadonlySet<number> = new Set()
 const NOTHING_REPLACED: ReadonlyMap<number, number> = new Map()
 
@@ -173,6 +163,9 @@ class Pairing {
   private readonly prefixes = new Map<string, Prefix[][]>()
   private readonly trees = new Map<string, TreePair>()
   private readonly byKind = new Map<number, Map<number, number>>()
+  private each:
+    | { key: string; bound: ReadonlyMap<number, readonly number[]> }
+    | undefined
 
   constructor(
     private readonly spec: GraphSpec,
@@ -273,7 +266,7 @@ class Pairing {
     old: number,
     now: number,
   ): Prefix {
-    const key = parent ? `${parent.key},${old}` : `${old}`
+    const key = prefixKey(parent?.key, old)
     this.nodes.set(key, now)
     const own = this.cutOf.get(old)
     let cut = parent?.cut ?? NOTHING_CUT
@@ -300,10 +293,18 @@ class Pairing {
       }
       return pairs
     }
+    return this.pairByKey(olds, nows)
+  }
+
+  private pairByKey(
+    olds: readonly number[],
+    nows: readonly number[],
+  ): [number, number][] {
     const byKey = new Map<string, number>()
     for (const now of nows) {
       byKey.set(this.after.keyOf(now), now)
     }
+    const pairs: [number, number][] = []
     for (const old of olds) {
       const now = byKey.get(this.before.keyOf(old))
       if (now !== undefined) {
@@ -316,24 +317,19 @@ class Pairing {
   private matchKind(kind: number): Map<number, number> {
     let matched = this.byKind.get(kind)
     if (!matched) {
-      matched = new Map()
-      const byKey = new Map<string, number>()
-      for (const now of this.after.numbering.tableOf(kind)) {
-        byKey.set(this.after.keyOf(now), now)
-      }
-      for (const old of this.before.numbering.tableOf(kind)) {
-        const now = byKey.get(this.before.keyOf(old))
-        if (now !== undefined) {
-          matched.set(old, now)
-        }
-      }
+      matched = new Map(
+        this.pairByKey(
+          this.before.numbering.tableOf(kind),
+          this.after.numbering.tableOf(kind),
+        ),
+      )
       this.byKind.set(kind, matched)
     }
     return matched
   }
 
   private treeAt(walk: GraphWalk, start: Prefix): void {
-    const key = `${walk.name}|${start.key}`
+    const key = treeKey(walk, start.key)
     if (this.trees.has(key)) {
       return
     }
@@ -438,7 +434,7 @@ class Pairing {
         return undefined
       }
       const above = key
-      key = depth ? `${key},${node}` : `${node}`
+      key = prefixKey(depth ? key : undefined, node)
       keys.push(key)
       let now: number | undefined
       switch (level.type) {
@@ -447,7 +443,7 @@ class Pairing {
           now = this.nodes.get(key)
           break
         case 'walk':
-          now = this.trees.get(`${level.walk.name}|${above}`)?.bound?.get(node)
+          now = this.trees.get(treeKey(level.walk, above))?.bound?.get(node)
           break
         case 'reach':
           now = this.byKind.get(level.kind)?.get(node)
@@ -480,17 +476,10 @@ class Pairing {
         if (parent === undefined || !this.nodes.has(above)) {
           return []
         }
-        for (const old of this.before.targets(parent, part.each)) {
-          const now = this.trees
-            .get(`${part.walk.name}|${above},${old}`)
-            ?.bound?.get(node)
-          if (now !== undefined && !bound.includes(now)) {
-            bound.push(now)
-          }
-        }
+        bound.push(...(this.eachBound(part, above, parent).get(node) ?? []))
       } else {
         const now = this.trees
-          .get(`${part.walk.name}|${keys[part.level] ?? ''}`)
+          .get(treeKey(part.walk, keys[part.level] ?? ''))
           ?.bound?.get(node)
         if (now !== undefined) {
           bound.push(now)
@@ -501,6 +490,32 @@ class Pairing {
       }
     }
     return []
+  }
+
+  // Subject paths come grouped by prefix, so one is kept at a time.
+  private eachBound(
+    part: { readonly each: number; readonly walk: GraphWalk },
+    above: string,
+    parent: number,
+  ): ReadonlyMap<number, readonly number[]> {
+    const key = `${part.each}:${treeKey(part.walk, above)}`
+    if (this.each?.key === key) {
+      return this.each.bound
+    }
+    const bound = new Map<number, number[]>()
+    for (const old of this.before.targets(parent, part.each)) {
+      const tree = this.trees.get(treeKey(part.walk, prefixKey(above, old)))
+      for (const [node, now] of tree?.bound ?? []) {
+        const nows = bound.get(node)
+        if (!nows) {
+          bound.set(node, [now])
+        } else if (!nows.includes(now)) {
+          nows.push(now)
+        }
+      }
+    }
+    this.each = { key, bound }
+    return bound
   }
 }
 
@@ -524,14 +539,19 @@ async function bindingSide(
   const targets = (node: number, slot: number) =>
     Array.from(store.targetsOf(node, slot))
   const one = (node: number, slot: number) => {
-    const [target] = targets(node, slot)
+    const target = store.targetsOf(node, slot)[0]
     if (target === undefined) {
       throw new Error(`Node ${node} has no edge in slot ${slot}`)
     }
     return target
   }
+  const keys = new Map<number, string>()
   // Identity fields as the spec matches them; an absent one is null.
   const keyOf = (node: number): string => {
+    const known = keys.get(node)
+    if (known !== undefined) {
+      return known
+    }
     const kind = store.kindIndexOf(node)
     const match = matchOf(spec, kind)
     if ('position' in match) {
@@ -542,9 +562,12 @@ async function bindingSide(
     const values = match.identity.map(
       column => store.identity(of, fields[column]?.name ?? '') ?? null,
     )
-    return values.length === 1 && typeof values[0] === 'string'
-      ? values[0]
-      : canonicalJson(values)
+    const key =
+      values.length === 1 && typeof values[0] === 'string'
+        ? values[0]
+        : canonicalJson(values)
+    keys.set(node, key)
+    return key
   }
   // Rebinding reads each walk node once per tree reaching it.
   const steps = new Map<number, Map<number, readonly number[]>>()
@@ -569,11 +592,7 @@ async function bindingSide(
       }
     },
     step: (node: number, step: number) => {
-      let byNode = steps.get(step)
-      if (!byNode) {
-        byNode = new Map()
-        steps.set(step, byNode)
-      }
+      const byNode = memoIn(steps, step)
       let found = byNode.get(node)
       if (!found) {
         found = targets(node, step)

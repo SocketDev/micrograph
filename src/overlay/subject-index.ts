@@ -145,7 +145,10 @@ function subjectOf(spec: GraphSpec, kind: string): GraphSubject {
   return subject
 }
 
-function memoIn<K, V>(memos: Map<K, Map<number, V>>, key: K): Map<number, V> {
+export function memoIn<K, V>(
+  memos: Map<K, Map<number, V>>,
+  key: K,
+): Map<number, V> {
   let memo = memos.get(key)
   if (!memo) {
     memo = new Map()

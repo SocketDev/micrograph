@@ -35,6 +35,7 @@ import {
   GraphTreeMeter,
   forEachGraphSubject,
   graphSubjectGraph,
+  memoIn,
 } from './subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
@@ -88,6 +89,17 @@ export type GraphOverlayStore = {
 
 /** An overlay record as written, its members named by the spec. */
 export type GraphOverlayRecord = Readonly<Record<string, unknown>>
+
+/** The overlay records a store's overlays write, before the spec names them. */
+export type GraphEncodedOverlays = {
+  readonly bodies: { readonly name: string; readonly value: unknown }[]
+  readonly scoped: {
+    readonly name: string
+    readonly scope: number[]
+    readonly subjects: number
+    readonly form: GraphOverlayForm
+  }[]
+}
 
 function subjectKinds(spec: GraphSpec, subject: string): readonly string[] {
   const found = spec.subjects.get(subject)
@@ -156,11 +168,7 @@ export function storeSubjectGraph(
       return found
     },
     rewrites: (position, { name, rewrite }) => {
-      let byPosition = rewrites.get(name)
-      if (!byPosition) {
-        byPosition = new Map()
-        rewrites.set(name, byPosition)
-      }
+      const byPosition = memoIn(rewrites, name)
       let found = byPosition.get(position)
       if (!found) {
         found = new Map(
@@ -1187,22 +1195,9 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     ]
   }
 
-  protected async encoded(): Promise<{
-    bodies: { readonly name: string; readonly value: unknown }[]
-    scoped: {
-      readonly name: string
-      readonly scope: number[]
-      readonly subjects: number
-      readonly form: GraphOverlayForm
-    }[]
-  }> {
+  protected async encoded(): Promise<GraphEncodedOverlays> {
     const { bodies, scoped } = await this.laidOut()
-    const encoded: {
-      name: string
-      scope: number[]
-      subjects: number
-      form: GraphOverlayForm
-    }[] = []
+    const encoded: GraphEncodedOverlays['scoped'][number][] = []
     for (const { name, scope, texts, valueOf } of scoped) {
       const form = await layOutGraphOverlay(texts, valueOf)
       if (form) {
