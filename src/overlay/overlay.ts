@@ -90,7 +90,7 @@ export type GraphOverlayStore = {
 /** An overlay record as written, its members named by the spec. */
 export type GraphOverlayRecord = Readonly<Record<string, unknown>>
 
-/** The overlay records a store's overlays write, before the spec names them. */
+/** A store's overlays as records, before the spec's record type is added. */
 export type GraphEncodedOverlays = {
   readonly bodies: { readonly name: string; readonly value: unknown }[]
   readonly scoped: {

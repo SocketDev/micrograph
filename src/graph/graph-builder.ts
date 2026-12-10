@@ -122,7 +122,6 @@ function slotsOfRow(
   return formAt(spec, kind, form).slots
 }
 
-// What the builder derives once per spec.
 class BuilderTables {
   readonly stepIsSet: boolean
   readonly unresolved: readonly number[][]

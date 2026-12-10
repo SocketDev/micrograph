@@ -492,7 +492,7 @@ class Pairing {
     return []
   }
 
-  // Subject paths come grouped by prefix, so one is kept at a time.
+  // Loaded subject paths come grouped by prefix, so one is kept at a time.
   private eachBound(
     part: { readonly each: number; readonly walk: GraphWalk },
     above: string,
@@ -569,7 +569,7 @@ async function bindingSide(
     keys.set(node, key)
     return key
   }
-  // Rebinding reads each walk node once per tree reaching it.
+  // Each walk node is read once, however many trees reach it.
   const steps = new Map<number, Map<number, readonly number[]>>()
   const readingOf = new Map<number, number>()
   return {

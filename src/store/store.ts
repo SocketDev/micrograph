@@ -102,7 +102,7 @@ export type RichSBOMBatch<P> = GraphBuilderBatch<
   StoredInput
 >
 
-/** The builder of §6, over Rich SBOM's spec. */
+/** The builder, over Rich SBOM's spec. */
 export class RichSBOMStore<P> extends GraphBuilder<
   RichSBOMKind,
   RichSBOMNodeInput<P>,
