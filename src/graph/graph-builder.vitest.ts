@@ -126,6 +126,55 @@ describe('a builder over another spec', () => {
     )
   })
 
+  it('checks rules on later records once they are loaded', async () => {
+    const named = compileGraphSpec({
+      ...atlasJson,
+      kinds: atlasJson.kinds.map(kind =>
+        kind.name === 'stop'
+          ? {
+              ...kind,
+              identity: [
+                ...kind.identity,
+                { name: 'name', type: 'string', optional: true },
+              ],
+            }
+          : kind,
+      ),
+      nodeRules: [
+        ...atlasJson.nodeRules,
+        {
+          rule: 'A14',
+          check: 'distinctBy',
+          kind: 'stop',
+          slot: 'next',
+          field: 'name',
+          detail: 'two next stops share a name',
+        },
+      ],
+    })
+    // Stop 4 runs to the later stops 5 and 6, which run back to it.
+    const doc = (second: string) => [
+      { is: 'atlas-header', format: 'atlas', version: 1 },
+      { is: 'place', code: 'A' },
+      { is: 'place', code: 'B' },
+      { is: 'place', code: 'C' },
+      { is: 'stop', place: 1, name: 'a', next: [5, 6] },
+      { is: 'stop', place: 2, name: 'b', next: [4] },
+      { is: 'stop', place: 3, name: second, next: [4] },
+      { is: 'route', label: 'main', starts: [4] },
+      { is: 'region', name: 'north', routes: [7] },
+      { is: 'map', title: 't', regions: [8] },
+    ]
+    const load = (second: string) =>
+      new GraphBuilder(
+        { ...ATLAS_BUILDER, spec: named },
+        (node: AtlasNodeInput<string>) => node,
+      ).loadWritten(doc(second))
+
+    await expect(load('c')).resolves.toBeDefined()
+    await expect(load('b')).rejects.toMatchObject({ rule: 'A14' })
+  })
+
   it('takes no store of another spec', async () => {
     const foreign = new GraphBuilder<
       RichSBOMKind,
