@@ -86,7 +86,7 @@ function macrographOf(store: RichSBOMStore<string>): Promise<RichSBOMMacrograph>
 describe('richSBOMMacrograph', () => {
   it('writes each node in place and numbers each workspace its own dependencies', async () => {
     expect(await macrographOf(reactor(newStore()).store)).toEqual({
-      format: 'rich-sbom',
+      spec: 'rich-sbom',
       encoding: 'macrograph',
       version: 1,
       producers: [
@@ -456,7 +456,7 @@ describe('macrographText', () => {
   it('counts the comma after a value in its line', () => {
     const id = 'a'.repeat(41)
     const lines = macrographText({
-      format: 'rich-sbom',
+      spec: 'rich-sbom',
       encoding: 'macrograph',
       version: 1,
       producers: [
@@ -477,7 +477,7 @@ describe('macrographText', () => {
 
   it('writes each object and list on one line where it fits', () => {
     const text = macrographText({
-      format: 'rich-sbom',
+      spec: 'rich-sbom',
       encoding: 'macrograph',
       version: 1,
       producers: [
@@ -498,7 +498,7 @@ describe('macrographText', () => {
     expect(text).toBe(
       [
         '{',
-        '  "format": "rich-sbom",',
+        '  "spec": "rich-sbom",',
         '  "encoding": "macrograph",',
         '  "version": 1,',
         '  "producers": [',

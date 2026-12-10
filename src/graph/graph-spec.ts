@@ -219,7 +219,7 @@ export type GraphDeclaredOverlay = {
 }
 
 export type GraphSpec = {
-  readonly format: string
+  readonly name: string
   readonly version: number
   readonly typeMember: string
   // The member naming a builder input's kind.
@@ -1339,7 +1339,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
   )
 
   return {
-    format: text(spec['format'], 'format'),
+    name: text(spec['name'], 'name'),
     version:
       typeof spec['version'] === 'number'
         ? spec['version']

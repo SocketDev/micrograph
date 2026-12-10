@@ -62,7 +62,7 @@ function emptyTables(spec: GraphSpec): Tables {
 export function graphKindAt(spec: GraphSpec, kind: number): GraphKind {
   const found = spec.kinds[kind]
   if (!found) {
-    throw new Error(`No ${spec.format} kind ${kind}`)
+    throw new Error(`No ${spec.name} kind ${kind}`)
   }
   return found
 }
@@ -70,7 +70,7 @@ export function graphKindAt(spec: GraphSpec, kind: number): GraphKind {
 export function graphKindNamed(spec: GraphSpec, name: string): GraphKind {
   const index = spec.kindIndex.get(name)
   if (index === undefined) {
-    throw new Error(`No ${spec.format} kind ${name}`)
+    throw new Error(`No ${spec.name} kind ${name}`)
   }
   return graphKindAt(spec, index)
 }
@@ -136,7 +136,7 @@ class BuilderTables {
     this.unresolved = graphUnresolvedFlags(spec)
     this.header = canonicalJson({
       [spec.typeMember]: spec.headerType,
-      format: spec.format,
+      spec: spec.name,
       version: spec.version,
     })
     this.fields = fieldTables(spec)
@@ -1194,8 +1194,8 @@ export class GraphBuilder<
   ): Promise<(node: number) => number> {
     if (other.spec !== this.spec) {
       throw new Error(
-        `A store of ${other.spec.format} adds to no store of ` +
-          this.spec.format,
+        `A store of ${other.spec.name} adds to no store of ` +
+          this.spec.name,
       )
     }
     const { reached, local } = await other.reachable([...other.rootSet])

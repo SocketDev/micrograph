@@ -15,7 +15,7 @@ const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
 // One route from A to B, listed by regions north and south.
 function atlas(): unknown[] {
   return [
-    { is: 'atlas-header', format: 'atlas', version: 1 },
+    { is: 'atlas-header', spec: 'atlas', version: 1 },
     { is: 'place', code: 'A' },
     { is: 'place', code: 'B' },
     { is: 'stop', place: 2 },

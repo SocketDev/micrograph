@@ -532,10 +532,10 @@ export function graphHeaderBreak(
       detail: 'the first record is no header',
     }
   }
-  if (first['format'] !== spec.format) {
+  if (first['spec'] !== spec.name) {
     return {
       rule: header,
-      detail: `the header's format is not ${spec.format}`,
+      detail: `the header's spec is not ${spec.name}`,
     }
   }
   if (!('version' in first)) {

@@ -6,7 +6,7 @@ import { validateGraph } from './graph-validate.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
 
-const HEADER = { is: 'atlas-header', format: 'atlas', version: 1 }
+const HEADER = { is: 'atlas-header', spec: 'atlas', version: 1 }
 
 // Two routes of one region from A through B; the second detours from B to
 // a stop at C, past which nothing is mapped.
@@ -44,9 +44,9 @@ describe('validating a document against a spec of its own', () => {
 
   it.each([
     [
-      'a header of another format',
-      changed(0, { ...HEADER, format: 'other' }),
-      [{ rule: 'A0', at: 0, detail: "the header's format is not atlas" }],
+      'a header of another spec',
+      changed(0, { ...HEADER, spec: 'other' }),
+      [{ rule: 'A0', at: 0, detail: "the header's spec is not atlas" }],
     ],
     [
       'an unmapped stop that goes on',

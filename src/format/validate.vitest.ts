@@ -249,7 +249,7 @@ describe('validateRichSBOM', () => {
     ).rejects.toMatchObject({ rule: 'W0' })
   })
 
-  it('reports a second header, none or another format as W0, another version as E5', async () => {
+  it('reports a second header, none or another spec as W0, another version as E5', async () => {
     const doc = reactorRecords()
     expect(
       await rulesBroken([RICH_SBOM_HEADER, ...doc]),
@@ -257,10 +257,10 @@ describe('validateRichSBOM', () => {
     expect(await rulesBroken(doc.slice(1))).toEqual(['W0'])
     const bare: object = Object.create(null)
     for (const [header, rule] of [
-      [{ type: 'header', format: 'rich-sbom-v1' }, 'W0'],
-      [{ ...RICH_SBOM_HEADER, format: 'other' }, 'W0'],
+      [{ type: 'header', spec: 'rich-sbom-v1' }, 'W0'],
+      [{ ...RICH_SBOM_HEADER, spec: 'other' }, 'W0'],
       [{ ...RICH_SBOM_HEADER, version: 2 }, 'E5'],
-      [{ type: 'header', format: 'rich-sbom' }, 'E5'],
+      [{ type: 'header', spec: 'rich-sbom' }, 'E5'],
       [{ ...RICH_SBOM_HEADER, version: Symbol('1') }, 'E5'],
       [{ ...RICH_SBOM_HEADER, version: bare }, 'E5'],
     ] as const) {

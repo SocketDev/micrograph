@@ -444,7 +444,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     ['a document of no header', base().slice(1)],
     ['a header of an unknown version', [{ ...RICH_SBOM_HEADER, version: 2 }]],
     ['a header of a version given as text', [{ ...RICH_SBOM_HEADER, version: '1' }]],
-    ['a header of no format', [{ type: 'header' }]],
+    ['a header of no spec', [{ type: 'header' }]],
   ] as const)('refuses %s', async ([, doc], { expect }) => {
     const outcome = await run('validate', doc)
     expect(outcome).toMatchObject(returned({ rules: [expect.any(String)] }))
@@ -1058,18 +1058,23 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     ['no header', base().slice(1), 'W0'],
     [
       'a header of another spec',
-      [{ ...RICH_SBOM_HEADER, format: 'example' }],
+      [{ ...RICH_SBOM_HEADER, spec: 'example' }],
       'W0',
     ],
     [
-      'a header of the unreleased versioned format',
-      [{ type: 'header', format: 'rich-sbom-v1' }],
+      'a header of the unreleased versioned spec',
+      [{ type: 'header', spec: 'rich-sbom-v1' }],
+      'W0',
+    ],
+    [
+      'a header that names its spec as a format',
+      [{ type: 'header', format: 'rich-sbom', version: 1 }],
       'W0',
     ],
     ['an unknown version', [{ ...RICH_SBOM_HEADER, version: 2 }], 'E5'],
     ['a version that is no integer', [{ ...RICH_SBOM_HEADER, version: 1.5 }], 'E5'],
     ['a version given as text', [{ ...RICH_SBOM_HEADER, version: '1' }], 'E5'],
-    ['a header of no version', [{ type: 'header', format: 'rich-sbom' }], 'E5'],
+    ['a header of no version', [{ type: 'header', spec: 'rich-sbom' }], 'E5'],
     [
       'a body after a scoped record',
       withRecords(definedAt({ at: [0], entries: [[FILE]] }), {
