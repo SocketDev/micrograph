@@ -939,11 +939,11 @@ describe('universes of all-but answers, held without listing them', () => {
               kept.add(node)
             }
           }
-          const only = (await answer(Q.subjects(kind, field, dropped).ends())).nodes.filter(node => !kept.has(node))
-          expect(await answer(all.except(Q.subjects(kind, field, dropped)).ends())).toMatchObject({
-            complemented: true,
-            nodes: only,
-          })
+          const dropping = (await answer(Q.subjects(kind, field, dropped).ends())).nodes
+          const allBut = await answer(all.except(Q.subjects(kind, field, dropped)).ends())
+          expect(allBut).toMatchObject({ complemented: true, nodes: dropping.filter(node => !kept.has(node)) })
+          const every = [...new Set([...kept, ...dropping])].sort((a, b) => a - b)
+          expect(await allBut.universe?.list(new GraphQueryWork('test', Infinity))).toEqual(every)
         }
       }
     },

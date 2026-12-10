@@ -970,19 +970,38 @@ export class GraphQueryEngine {
   /** The nodes some subject of the kind ends in; listed once. */
   endsOf(kind: string, work: GraphQueryWork): Promise<readonly number[]> {
     return remembered(this.ends, kind, async () => {
-      const ends = await this.listEnds(kind)
+      const ends = await this.listEnds(kind, work)
       work.hold(ends.length)
       return ends
     })
   }
 
-  private async listEnds(kind: string): Promise<readonly number[]> {
-    const { paired } = this.space.shape(kind)
+  private async listEnds(kind: string, work: GraphQueryWork): Promise<readonly number[]> {
     const found = new Set<number>()
-    for await (const cell of this.space.allBut(GraphSubjectSet.universe(this.space, kind))) {
-      found.add(paired ? cell.b : cell.a)
+    if (this.space.shape(kind).paired) {
+      await this.eachEnd(kind, work, end => found.add(end))
+    } else {
+      for await (const cell of this.space.allBut(GraphSubjectSet.universe(this.space, kind))) {
+        found.add(cell.a)
+      }
     }
     return [...found].sort((a, b) => a - b)
+  }
+
+  /** Visits each end once per anchor or prefix reaching it, with the subjects that adds. */
+  async eachEnd(kind: string, work: GraphQueryWork, visit: (end: number, subjects: number) => void) {
+    const { space } = this
+    const { fixedEnds } = space.shape(kind)
+    for (const a of space.graph.block(space.cellKinds(kind).a)) {
+      const prefixes = space.total(kind, a)
+      for (let index = 0; index < (fixedEnds ? Math.min(prefixes, 1) : prefixes); index++) {
+        const ends = await space.ends(kind, a, space.prefixAt(kind, a, index))
+        work.step(ends.length + 1)
+        for (const end of ends) {
+          visit(end, fixedEnds ? prefixes : 1)
+        }
+      }
+    }
   }
 
   walkEnding(kind: string): GraphWalk {
@@ -1586,20 +1605,12 @@ class Evaluation {
         }
       }
     } else {
-      const { fixedEnds } = space.shape(kind)
-      for (const a of space.graph.block(space.cellKinds(kind).a)) {
-        const prefixes = space.total(kind, a)
-        for (let index = 0; index < (fixedEnds ? Math.min(prefixes, 1) : prefixes); index++) {
-          const ends = await space.ends(kind, a, space.prefixAt(kind, a, index))
-          work.step(ends.length + 1)
-          for (const end of ends) {
-            const total = found.get(end)
-            if (total !== undefined) {
-              found.set(end, total + (fixedEnds ? prefixes : 1))
-            }
-          }
+      await engine.eachEnd(kind, work, (end, subjects) => {
+        const total = found.get(end)
+        if (total !== undefined) {
+          found.set(end, total + subjects)
         }
-      }
+      })
     }
     work.hold(2 * found.size)
     for (const [node, total] of found) {
