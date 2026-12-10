@@ -1,13 +1,11 @@
-import { canonicalJson, compareCodeUnits } from './canonical-json.js'
+import { canonicalJson } from './canonical-json.js'
+import { RICH_SBOM_SPEC } from './document.js'
+import { bindGraphExtensions } from './graph-extensions.js'
 import {
-  breaksW10,
-  breaksW4,
-  classifyGraphRecords,
-  richSBOMHeaderBreak,
-  richSBOMNodeBreaks,
-  richSBOMW3bBreaks,
-} from './core-rules.js'
-import { RICH_SBOM_SPEC, isObject } from './document.js'
+  graphCoreProblems,
+  graphExtensionProblems,
+} from './graph-validate.js'
+import { LOCKFILE_FORM } from './lockfile-form.js'
 import {
   RichSBOMOverlayError,
   documentSubjectGraph,
@@ -21,16 +19,8 @@ import {
   isRichSBOMBodySpec,
   isRichSBOMOverlayName,
 } from './overlay-registry.js'
-import { bindGraphExtensions } from './graph-extensions.js'
-import { LOCKFILE_FORM } from './lockfile-form.js'
-import { RankableEdges, rankInOrder } from './refine-in-order.js'
-import { forEachStronglyConnected } from './sharing.js'
-import { RichSBOMRecordError, richSBOMRecordOf } from './store.js'
-import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
+import { RichSBOMRecordError } from './store.js'
 
-import type { GraphNodeAccess } from './graph-spec.js'
-import type { GraphRecord } from './graph-records.js'
-import type { GraphExtensionInput } from './graph-extensions.js'
 import type { RichSBOMRegistry } from './overlay-registry.js'
 
 const SPEC = RICH_SBOM_SPEC
@@ -71,33 +61,6 @@ export type RichSBOMProblem = {
   detail: string
 }
 
-// Edges are compared by refinement, not here.
-function labelOf({ kind, form, strings }: GraphRecord): string {
-  return canonicalJson([
-    kind.name,
-    ...strings.map(value => value ?? null),
-    form.name,
-  ])
-}
-
-function recordAccess(
-  records: readonly (GraphRecord | undefined)[],
-): GraphNodeAccess {
-  const at = (node: number) => {
-    const record = records[node]
-    if (!record) {
-      throw new Error(`No node at ${node}`)
-    }
-    return record
-  }
-  return {
-    kindOf: node => at(node).kind.index,
-    formOf: node => at(node).form,
-    targetsOf: (node, slot) => records[node]?.lists[slot] ?? [],
-    stringOf: (node, column) => records[node]?.strings[column],
-  }
-}
-
 export type RichSBOMValidateOptions = {
   // W13 costs the size of every group's tree, which an untrusted document can
   // make far larger than itself.
@@ -114,229 +77,15 @@ export async function validateRichSBOM<Values>(
   { lockfileForm = true }: RichSBOMValidateOptions = {},
 ): Promise<RichSBOMProblem[]> {
   defineRichSBOMRegistry(registry)
-  const problems: RichSBOMProblem[] = []
-  const header = richSBOMHeaderBreak(doc)
-  if (header) {
-    return [{ ...header, at: 0 }]
-  }
-
-  const { outOfBlock } = classifyGraphRecords(doc)
-  for (const { at, detail } of outOfBlock) {
-    problems.push({ rule: rule(SPEC.rules.blocks), at, detail })
-  }
-  const nodes: (GraphRecord | undefined)[] = []
-  for (const [at, record] of doc.entries()) {
-    if (shouldYieldEventLoop()) {
-      await yieldEventLoop()
-    }
-    if (
-      at > 0 &&
-      isObject(record) &&
-      record[SPEC.typeMember] === SPEC.headerType
-    ) {
-      problems.push({
-        rule: rule(SPEC.rules.header),
-        at,
-        detail: 'a second header',
-      })
-    }
-    try {
-      nodes.push(richSBOMRecordOf(record, at))
-    } catch (error) {
-      if (!(error instanceof RichSBOMRecordError)) {
-        throw error
-      }
-      nodes.push(undefined)
-      problems.push({ rule: error.rule, at, detail: error.message })
-    }
-  }
-  const access = recordAccess(nodes)
-
-  for (const [at, node] of nodes.entries()) {
-    for (const [slot, { name, target, targetKind }] of (
-      node?.form.slots ?? []
-    ).entries()) {
-      for (const to of access.targetsOf(at, slot)) {
-        if (nodes[to]?.kind.index !== targetKind) {
-          problems.push({
-            rule: rule(SPEC.rules.target),
-            at,
-            detail: `${name} names no ${target} at ${to}`,
-          })
-        }
-      }
-    }
-  }
-  const stopping = new Set([SPEC.rules.target, SPEC.rules.form])
-  if (problems.some(problem => stopping.has(problem.rule))) {
+  const core = await graphCoreProblems(SPEC, doc)
+  const problems: RichSBOMProblem[] = core.problems.map(problem => ({
+    ...problem,
+    rule: rule(problem.rule),
+  }))
+  if (!core.graph) {
     return problems
   }
-  const present = nodes.flatMap((node, at) => (node ? [{ node, at }] : []))
-
-  for (const { node, at } of present) {
-    for (const broken of richSBOMNodeBreaks(access, at)) {
-      problems.push({ ...broken, at })
-    }
-    const unordered = breaksW4(access, at)
-    if (unordered) {
-      problems.push({ ...unordered, at })
-    }
-    const record = doc[at]
-    for (const { name } of node.form.slots) {
-      const value = isObject(record) ? record[name] : undefined
-      if (Array.isArray(value) && value.length === 0) {
-        problems.push({
-          rule: rule(SPEC.rules.emptyList),
-          at,
-          detail: `${name} is empty`,
-        })
-      }
-    }
-  }
-
-  const ofKind = (kind: number) =>
-    present.flatMap(({ node, at }) => (node.kind.index === kind ? [at] : []))
-  const within = SPEC.reachedWithin
-  for (const { workspace, member } of await richSBOMW3bBreaks(
-    access,
-    nodes.length,
-    ofKind(within.kind),
-    ofKind(within.scope),
-  )) {
-    problems.push({
-      rule: rule(within.rule),
-      at: workspace,
-      detail: `a module dependency names member ${member} of no member here`,
-    })
-  }
-
-  const through = (record: GraphRecord, slot: number) =>
-    SPEC.cycles.edges.some(
-      edge =>
-        edge.kind === record.kind.index &&
-        edge.slot === slot &&
-        (edge.form === undefined || edge.form === record.form.index),
-    )
-  const inCycle = SPEC.references.edges.find(edge => edge.withinCycle)
-  const acyclic: number[][] = []
-  const all: number[][] = []
-  const cycleEdges: (readonly number[])[] = []
-  for (const [at, node] of nodes.entries()) {
-    const kept: number[] = []
-    const every: number[] = []
-    for (const slot of (node?.form.slots ?? []).keys()) {
-      const cyclic = node !== undefined && through(node, slot)
-      for (const to of access.targetsOf(at, slot)) {
-        every.push(to)
-        if (!cyclic) {
-          kept.push(to)
-        }
-      }
-    }
-    acyclic.push(kept)
-    all.push(every)
-    cycleEdges.push(
-      node && inCycle && node.kind.index === inCycle.kind
-        ? (node.lists[inCycle.slot] ?? [])
-        : [],
-    )
-  }
-  await forEachStronglyConnected(acyclic, members => {
-    const [first] = members
-    if (
-      first !== undefined &&
-      (members.length > 1 || acyclic[first]?.includes(first))
-    ) {
-      problems.push({
-        rule: rule(SPEC.cycles.rule),
-        at: first,
-        detail: `a cycle of ${members.length} records passes through none of the edges a cycle may pass through`,
-      })
-    }
-  })
-
-  const component = new Int32Array(nodes.length).fill(-1)
-  let components = 0
-  await forEachStronglyConnected(cycleEdges, members => {
-    for (const member of members) {
-      component[member] = components
-    }
-    components++
-  })
-  for (const { at } of present) {
-    const later = breaksW10(
-      access,
-      at,
-      (from, to) => component[from] === component[to],
-    )
-    if (later) {
-      problems.push({ ...later, at })
-    }
-  }
-
-  const reached = new Uint8Array(nodes.length)
-  const pending = present.flatMap(({ node, at }) =>
-    node.kind.index === SPEC.roots ? [at] : [],
-  )
-  for (let at = pending.pop(); at !== undefined; at = pending.pop()) {
-    if (shouldYieldEventLoop()) {
-      await yieldEventLoop()
-    }
-    if (reached[at]) {
-      continue
-    }
-    reached[at] = 1
-    for (const to of all[at] ?? []) {
-      pending.push(to)
-    }
-  }
-  for (const { at } of present) {
-    if (!reached[at]) {
-      problems.push({
-        rule: rule(SPEC.rules.reachable),
-        at,
-        detail: 'not reachable from a producer',
-      })
-    }
-  }
-
-  const indexOf = new Int32Array(nodes.length).fill(-1)
-  for (const [index, { at }] of present.entries()) {
-    indexOf[at] = index
-  }
-  const edges = new RankableEdges()
-  for (const { node, at } of present) {
-    for (const [slot, { arity }] of node.form.slots.entries()) {
-      for (const to of access.targetsOf(at, slot)) {
-        edges.target(indexOf[to] ?? -1)
-      }
-      edges.endList(arity !== 'set')
-    }
-    edges.endNode()
-  }
-  const labels = present.map(({ node }) => labelOf(node))
-  const classes = await rankInOrder({
-    size: present.length,
-    ...edges.arrays(),
-    compareFirst: (a, b) => compareCodeUnits(labels[a] ?? '', labels[b] ?? ''),
-  })
-  const firstOfClass = new Map<number, number>()
-  for (const [index, id] of classes.entries()) {
-    const at = present[index]?.at ?? -1
-    const first = firstOfClass.get(id)
-    if (first === undefined) {
-      firstOfClass.set(id, at)
-      continue
-    }
-    problems.push({
-      rule: rule(SPEC.rules.shared),
-      at,
-      detail: `equal to record ${first}`,
-    })
-  }
-  if (problems.length) {
-    return problems
-  }
+  const { records: nodes } = core.graph
 
   let overlays: ReturnType<typeof richSBOMOverlayRecords>
   try {
@@ -427,11 +176,10 @@ export async function validateRichSBOM<Values>(
   if (!lockfileForm) {
     return problems
   }
-  const input: GraphExtensionInput = {
-    nodes: access,
-    size: nodes.length,
-    ofKind,
-    overlayPaths: name => {
+  for (const problem of await graphExtensionProblems(
+    EXTENSIONS,
+    core.graph,
+    name => {
       if (!isRichSBOMOverlayName(registry, name)) {
         return undefined
       }
@@ -446,11 +194,8 @@ export async function validateRichSBOM<Values>(
         ? { subject, paths: values.map(({ path }) => path) }
         : undefined
     },
-  }
-  for (const { rule: name, check } of EXTENSIONS) {
-    for (const { at, detail } of await check(input)) {
-      problems.push({ rule: rule(name), at, detail })
-    }
+  )) {
+    problems.push({ ...problem, rule: rule(problem.rule) })
   }
   return problems
 }

@@ -38,6 +38,10 @@
       "types": "./dist/graph-spec.d.ts",
       "default": "./dist/graph-spec.js"
     },
+    "./graph-validate": {
+      "types": "./dist/graph-validate.d.ts",
+      "default": "./dist/graph-validate.js"
+    },
     "./inlined": {
       "types": "./dist/inlined.d.ts",
       "default": "./dist/inlined.js"

@@ -198,11 +198,11 @@ export type GraphSpec = {
   readonly nodeRules: readonly (readonly GraphNodeRule[])[]
   readonly cycles: GraphEdgeSet
   readonly references: GraphEdgeSet
-  readonly reachedWithin: GraphReachedWithin
-  readonly numbering: GraphNumbering
+  readonly reachedWithin: GraphReachedWithin | undefined
+  readonly numbering: GraphNumbering | undefined
   readonly walks: ReadonlyMap<string, GraphWalk>
   readonly subjects: ReadonlyMap<string, GraphSubject>
-  readonly rebinding: GraphRebinding
+  readonly rebinding: GraphRebinding | undefined
   readonly extensions: readonly GraphExtensionUse[]
 }
 
@@ -940,102 +940,116 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     })
   }
 
-  const within = object(spec['reachedWithin'], 'reachedWithin')
-  const scope = kindNamed(within['scope'], 'reachedWithin.scope')
-  const withinSlot = role(
-    kinds,
-    scope,
-    text(within['within'], 'reachedWithin.within'),
-    'reachedWithin',
-  )
-  const withinRoots = paths(within['roots'], 'reachedWithin.roots')
-  const withinNode = object(within['node'], 'reachedWithin.node')
-  const withinKind = kindNamed(withinNode['kind'], 'reachedWithin.node.kind')
-  const withinSlotName = kinds[scope]?.roles[withinSlot]
-  const listedPaths = withinRoots
-    .filter(path => path[0] === withinSlotName)
-    .map(path => path.slice(1))
-  const memberKind = targetOf(kinds, scope, withinSlot)
-  const reachedWithin: GraphReachedWithin = {
-    rule: text(within['rule'], 'reachedWithin.rule'),
-    scope,
-    within: withinSlot,
-    listed: trie(kinds, memberKind, listedPaths, 'reachedWithin.roots'),
-    own: trie(
+  const compileReachedWithin = (): GraphReachedWithin => {
+    const within = object(spec['reachedWithin'], 'reachedWithin')
+    const scope = kindNamed(within['scope'], 'reachedWithin.scope')
+    const withinSlot = role(
       kinds,
       scope,
-      withinRoots.filter(path => path[0] !== withinSlotName),
-      'reachedWithin.roots',
-    ),
-    step: role(
-      kinds,
-      withinKind,
-      text(within['step'], 'reachedWithin.step'),
+      text(within['within'], 'reachedWithin.within'),
       'reachedWithin',
-    ),
-    kind: withinKind,
-    form:
-      kinds[withinKind]?.forms.findIndex(
-        form => form.name === withinNode['form'],
-      ) ?? -1,
-    target: role(
-      kinds,
-      withinKind,
-      text(within['target'], 'reachedWithin.target'),
-      'reachedWithin',
-    ),
-  }
-
-  const numbered = object(spec['numbering'], 'numbering')
-  const roots = kindNamed(spec['roots'], 'roots')
-  const numberingKindIndex = kindNamed(numbered['kind'], 'numbering.kind')
-  const numbering: GraphNumbering = {
-    kind: numberingKindIndex,
-    step: role(
-      kinds,
-      numberingKindIndex,
-      text(numbered['step'], 'numbering.step'),
-      'numbering',
-    ),
-    roots: trie(
-      kinds,
-      roots,
-      paths(numbered['roots'], 'numbering.roots'),
-      'numbering.roots',
-    ),
-  }
-
-  const rebound = object(spec['rebinding'], 'rebinding')
-  const match = new Map<number, GraphMatch>()
-  for (const [name, entry] of entries(rebound['match'], 'rebinding.match')) {
-    const kind = kindNamed(name, `rebinding.match.${name}`)
-    const rule = object(entry, `rebinding.match.${name}`)
-    if (rule['position'] === true) {
-      match.set(kind, { position: true })
-      continue
-    }
-    const via =
-      rule['via'] === undefined
-        ? undefined
-        : role(kinds, kind, text(rule['via'], 'via'), name)
-    const of = via === undefined ? kind : targetOf(kinds, kind, via)
-    match.set(kind, {
-      identity: texts(rule['identity'], `rebinding.match.${name}.identity`).map(
-        field => column(of, field, name),
+    )
+    const withinRoots = paths(within['roots'], 'reachedWithin.roots')
+    const withinNode = object(within['node'], 'reachedWithin.node')
+    const withinKind = kindNamed(withinNode['kind'], 'reachedWithin.node.kind')
+    const withinSlotName = kinds[scope]?.roles[withinSlot]
+    const listedPaths = withinRoots
+      .filter(path => path[0] === withinSlotName)
+      .map(path => path.slice(1))
+    const memberKind = targetOf(kinds, scope, withinSlot)
+    return {
+      rule: text(within['rule'], 'reachedWithin.rule'),
+      scope,
+      within: withinSlot,
+      listed: trie(kinds, memberKind, listedPaths, 'reachedWithin.roots'),
+      own: trie(
+        kinds,
+        scope,
+        withinRoots.filter(path => path[0] !== withinSlotName),
+        'reachedWithin.roots',
       ),
-      via,
-    })
+      step: role(
+        kinds,
+        withinKind,
+        text(within['step'], 'reachedWithin.step'),
+        'reachedWithin',
+      ),
+      kind: withinKind,
+      form:
+        kinds[withinKind]?.forms.findIndex(
+          form => form.name === withinNode['form'],
+        ) ?? -1,
+      target: role(
+        kinds,
+        withinKind,
+        text(within['target'], 'reachedWithin.target'),
+        'reachedWithin',
+      ),
+    }
   }
-  const readings = object(rebound['readings'], 'rebinding.readings')
-  const rebinding: GraphRebinding = {
-    match,
-    via: role(
-      kinds,
-      numberingKindIndex,
-      text(readings['via'], 'rebinding.readings.via'),
-      'rebinding',
-    ),
+  const reachedWithin =
+    spec['reachedWithin'] === undefined ? undefined : compileReachedWithin()
+
+  const roots = kindNamed(spec['roots'], 'roots')
+  const compileNumbering = (): {
+    numbering: GraphNumbering
+    rebinding: GraphRebinding
+  } => {
+    const numbered = object(spec['numbering'], 'numbering')
+    const numberingKindIndex = kindNamed(numbered['kind'], 'numbering.kind')
+    const numbering: GraphNumbering = {
+      kind: numberingKindIndex,
+      step: role(
+        kinds,
+        numberingKindIndex,
+        text(numbered['step'], 'numbering.step'),
+        'numbering',
+      ),
+      roots: trie(
+        kinds,
+        roots,
+        paths(numbered['roots'], 'numbering.roots'),
+        'numbering.roots',
+      ),
+    }
+
+    const rebound = object(spec['rebinding'], 'rebinding')
+    const match = new Map<number, GraphMatch>()
+    for (const [name, entry] of entries(rebound['match'], 'rebinding.match')) {
+      const kind = kindNamed(name, `rebinding.match.${name}`)
+      const rule = object(entry, `rebinding.match.${name}`)
+      if (rule['position'] === true) {
+        match.set(kind, { position: true })
+        continue
+      }
+      const via =
+        rule['via'] === undefined
+          ? undefined
+          : role(kinds, kind, text(rule['via'], 'via'), name)
+      const of = via === undefined ? kind : targetOf(kinds, kind, via)
+      match.set(kind, {
+        identity: texts(rule['identity'], `rebinding.match.${name}.identity`).map(
+          field => column(of, field, name),
+        ),
+        via,
+      })
+    }
+    const readings = object(rebound['readings'], 'rebinding.readings')
+    const rebinding: GraphRebinding = {
+      match,
+      via: role(
+        kinds,
+        numberingKindIndex,
+        text(readings['via'], 'rebinding.readings.via'),
+        'rebinding',
+      ),
+    }
+    return { numbering, rebinding }
   }
+  const { numbering, rebinding } =
+    spec['numbering'] === undefined
+      ? { numbering: undefined, rebinding: undefined }
+      : compileNumbering()
 
   const extensions = list(spec['extensions'], 'extensions').map(
     (entry, at): GraphExtensionUse => {

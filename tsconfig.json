@@ -17,5 +17,5 @@
     "resolveJsonModule": true
   },
   "include": ["src", "src/**/*.json"],
-  "exclude": ["src/**/*.vitest.ts", "src/test-*.ts"]
+  "exclude": ["src/**/*.vitest.ts", "src/test-*.ts", "src/test-*.json"]
 }

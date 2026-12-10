@@ -8,6 +8,7 @@ import type {
   GraphBreak,
   GraphNodeAccess,
   GraphPathTrie,
+  GraphReachedWithin,
   GraphSpec,
   GraphTargets,
 } from './graph-spec.js'
@@ -77,40 +78,52 @@ export function richSBOMLoaderBreak(
   return undefined
 }
 
-export function richSBOMNodeBreaks(
+export function graphNodeBreaks(
+  spec: GraphSpec,
   nodes: GraphNodeAccess,
   node: number,
-  spec: GraphSpec = SPEC,
-): RichSBOMBreak[] {
-  const breaks: RichSBOMBreak[] = []
+): GraphBreak[] {
+  const breaks: GraphBreak[] = []
   for (const rule of spec.nodeRules[nodes.kindOf(node)] ?? []) {
     const broken = rule.check(nodes, node)
     if (broken) {
-      breaks.push(richSBOMBreak(broken))
+      breaks.push(broken)
     }
   }
   return breaks
 }
 
+export function richSBOMNodeBreaks(
+  nodes: GraphNodeAccess,
+  node: number,
+): RichSBOMBreak[] {
+  return graphNodeBreaks(SPEC, nodes, node).map(richSBOMBreak)
+}
+
 export function breaksW4(
   nodes: GraphNodeAccess,
   node: number,
-  spec: GraphSpec = SPEC,
 ): RichSBOMBreak | undefined {
+  const broken = graphListBreak(SPEC, nodes, node)
+  return broken && richSBOMBreak(broken)
+}
+
+export function graphListBreak(
+  spec: GraphSpec,
+  nodes: GraphNodeAccess,
+  node: number,
+): GraphBreak | undefined {
   const rule = spec.rules.lists
   for (const [slot, { name, arity }] of nodes.formOf(node).slots.entries()) {
     const targets = nodes.targetsOf(node, slot)
     if (arity === 'set') {
       for (let at = 1; at < targets.length; at++) {
         if ((targets[at - 1] ?? 0) >= (targets[at] ?? 0)) {
-          return richSBOMBreak({
-            rule,
-            detail: `${name} is not ascending without repeats`,
-          })
+          return { rule, detail: `${name} is not ascending without repeats` }
         }
       }
     } else if (targets.length > 1 && new Set(targets).size < targets.length) {
-      return richSBOMBreak({ rule, detail: `${name} repeats an entry` })
+      return { rule, detail: `${name} repeats an entry` }
     }
   }
   return undefined
@@ -120,8 +133,17 @@ export function breaksW10(
   nodes: GraphNodeAccess,
   node: number,
   inOneCycle: (from: number, to: number) => boolean,
-  spec: GraphSpec = SPEC,
 ): RichSBOMBreak | undefined {
+  const broken = graphForwardBreak(SPEC, nodes, node, inOneCycle)
+  return broken && richSBOMBreak(broken)
+}
+
+export function graphForwardBreak(
+  spec: GraphSpec,
+  nodes: GraphNodeAccess,
+  node: number,
+  inOneCycle: (from: number, to: number) => boolean,
+): GraphBreak | undefined {
   const kind = nodes.kindOf(node)
   const form = nodes.formOf(node)
   for (const [slot, { name }] of form.slots.entries()) {
@@ -136,10 +158,10 @@ export function breaksW10(
     }
     for (const to of nodes.targetsOf(node, slot)) {
       if (to >= node && !(forward && inOneCycle(node, to))) {
-        return richSBOMBreak({
+        return {
           rule: spec.references.rule,
           detail: `${name} names the later record ${to}`,
-        })
+        }
       }
     }
   }
@@ -165,15 +187,31 @@ function eachTrieLeaf(
   }
 }
 
-export async function richSBOMW3bBreaks(
+export function richSBOMW3bBreaks(
   nodes: GraphNodeAccess,
   size: number,
   dependencies: readonly number[],
   workspaces: readonly number[],
   limit = Infinity,
-  spec: GraphSpec = SPEC,
 ): Promise<{ workspace: number; member: number }[]> {
-  const within = spec.reachedWithin
+  return graphReachedWithinBreaks(
+    SPEC.reachedWithin,
+    nodes,
+    size,
+    dependencies,
+    workspaces,
+    limit,
+  )
+}
+
+export async function graphReachedWithinBreaks(
+  within: GraphReachedWithin,
+  nodes: GraphNodeAccess,
+  size: number,
+  dependencies: readonly number[],
+  workspaces: readonly number[],
+  limit = Infinity,
+): Promise<{ workspace: number; member: number }[]> {
   const MEMBERS = within.within
   const DEPENDS_ON = within.step
   const isModule = (dependency: number) =>
@@ -474,39 +512,46 @@ function includes(sorted: readonly number[], member: number): boolean {
 
 export function richSBOMHeaderBreak(
   doc: readonly unknown[],
-  spec: GraphSpec = SPEC,
 ): RichSBOMBreak | undefined {
+  const broken = graphHeaderBreak(SPEC, doc)
+  return broken && richSBOMBreak(broken)
+}
+
+export function graphHeaderBreak(
+  spec: GraphSpec,
+  doc: readonly unknown[],
+): GraphBreak | undefined {
   const { header, version: versionRule } = spec.rules
   const [first] = doc
   if (!isObject(first) || first[spec.typeMember] !== spec.headerType) {
-    return richSBOMBreak({
+    return {
       rule: header,
       detail: 'the first record is no header',
-    })
+    }
   }
   if (first['format'] !== spec.format) {
-    return richSBOMBreak({
+    return {
       rule: header,
       detail: `the header's format is not ${spec.format}`,
-    })
+    }
   }
   if (!('version' in first)) {
-    return richSBOMBreak({
+    return {
       rule: versionRule,
       detail: 'the header has no version',
-    })
+    }
   }
   const version = first['version']
   if (version === spec.version) {
     return undefined
   }
-  return richSBOMBreak({
+  return {
     rule: versionRule,
     detail:
       typeof version === 'number'
         ? `no reader for version ${version}`
         : `the header's version is ${jsonTypeOf(version)}, not a number`,
-  })
+  }
 }
 
 function jsonTypeOf(value: unknown): string {

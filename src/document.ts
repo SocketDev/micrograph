@@ -2,7 +2,13 @@ import { compileGraphSpec, graphKindSlot } from './graph-spec.js'
 import { RICH_SBOM_KIND_NAMES } from './rich-sbom.generated.js'
 import specJson from './rich-sbom-spec.json' with { type: 'json' }
 
-import type { GraphForm, GraphSpec } from './graph-spec.js'
+import type {
+  GraphForm,
+  GraphNumbering,
+  GraphReachedWithin,
+  GraphRebinding,
+  GraphSpec,
+} from './graph-spec.js'
 import type { RichSBOMOverlayForm } from './overlay-forms.js'
 import type {
   RichSBOMKind,
@@ -31,7 +37,23 @@ export type {
 
 export type RichSBOMMemberDependency = RichSBOMModuleDependency
 
-export const RICH_SBOM_SPEC: GraphSpec = compileGraphSpec(specJson)
+export type RichSBOMGraphSpec = GraphSpec & {
+  readonly reachedWithin: GraphReachedWithin
+  readonly numbering: GraphNumbering
+  readonly rebinding: GraphRebinding
+}
+
+function composable(spec: GraphSpec): RichSBOMGraphSpec {
+  const { reachedWithin, numbering, rebinding } = spec
+  if (!reachedWithin || !numbering || !rebinding) {
+    throw new Error('The spec does not say how documents compose')
+  }
+  return { ...spec, reachedWithin, numbering, rebinding }
+}
+
+export const RICH_SBOM_SPEC: RichSBOMGraphSpec = composable(
+  compileGraphSpec(specJson),
+)
 
 export const RICH_SBOM_FORMAT = 'rich-sbom'
 export const RICH_SBOM_VERSION = 1
