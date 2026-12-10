@@ -19,7 +19,6 @@ impl Budget {
     }
 }
 
-/// What ends a run early; `Failure` lists the kinds a run reports as its result.
 #[derive(Debug)]
 pub enum Fail {
     Budget { budget: Budget, message: String },

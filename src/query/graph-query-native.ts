@@ -247,7 +247,7 @@ function overlaysIn(node: GraphQueryNode, found: Set<string>): Set<string> {
   return found
 }
 
-// JSON holds no big integers, so the native build writes one as `{ $bigint }`.
+// JSON.parse reads every number as a double, so the native build writes a bigint as `{ $bigint }`.
 function revived(_: string, value: unknown): unknown {
   if (typeof value === 'object' && value !== null && '$bigint' in value && typeof value.$bigint === 'string') {
     return BigInt(value.$bigint)

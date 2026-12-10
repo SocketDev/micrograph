@@ -56,7 +56,6 @@ impl IdentityHits {
     }
 }
 
-/// A crossing node one walk identity reaches.
 #[derive(Clone, Copy)]
 pub struct CrossingUse {
     pub identity: i32,
@@ -305,7 +304,6 @@ pub struct IntoPaths {
     pub roots: Vec<i64>,
 }
 
-/// A run of one walk source's walk, entered from `into`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
     pub into: i32,

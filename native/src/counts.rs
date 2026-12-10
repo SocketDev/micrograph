@@ -59,7 +59,6 @@ impl fmt::Display for Count {
     }
 }
 
-/// `work.affords` for a bigint bound.
 pub fn affords(work: &Work, steps: &BigUint) -> bool {
     let left = work.left();
     left == f64::INFINITY || *steps <= BigUint::from(left.floor() as u128)

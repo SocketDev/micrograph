@@ -43,7 +43,7 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-// The wrapper tells failures apart by the code: `query:<rule>`, `record:<rule>`.
+// The wrapper reads the kind from the first line: `query:<rule>`, `record:<rule>` or `error:`.
 fn thrown(fail: Fail) -> Error {
     match fail {
         Fail::Query { rule, message } => {

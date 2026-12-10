@@ -52,7 +52,7 @@ fn occurrences(value: &Occurrences) -> Json {
     })
 }
 
-// JSON holds no big integers; the wrapper revives this shape as a bigint.
+// JSON.parse reads every number as a double; the wrapper revives this shape as a bigint.
 fn bigint(value: &BigUint) -> Json {
     json!({ "$bigint": value.to_string() })
 }

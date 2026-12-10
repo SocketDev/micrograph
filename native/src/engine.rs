@@ -466,7 +466,6 @@ impl Engine {
     }
 }
 
-/// The run-wide state an evaluation step needs alongside the engine.
 struct Scope<'a> {
     params: &'a Params,
     work: &'a mut Work,

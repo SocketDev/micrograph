@@ -316,7 +316,6 @@ pub enum Operation {
 
 impl Operation {}
 
-/// The subjects a spec declares, held as cells.
 pub struct Space {
     pub spec: Arc<Spec>,
     pub graph: Graph,
@@ -1370,7 +1369,6 @@ pub fn lower_one(
     Ok(out.done(false))
 }
 
-/// The subjects of `to` below a set, level by level.
 pub fn lower_to(
     space: &mut Space,
     set: &SubjectSet,
