@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::fmt;
 
 use num_bigint::BigUint;
@@ -50,11 +48,6 @@ impl Count {
             Count::Big(value) => value.bits() == 0,
         }
     }
-
-    /// Whether JavaScript holds it as a bigint rather than a number.
-    pub fn is_big(&self) -> bool {
-        matches!(self, Count::Big(_))
-    }
 }
 
 impl fmt::Display for Count {
@@ -82,8 +75,8 @@ mod tests {
         let edge = Count::Small(MAX_SAFE_INTEGER).add(&Count::Small(0));
         assert_eq!(edge, Count::Small(MAX_SAFE_INTEGER));
         let past = Count::Small(MAX_SAFE_INTEGER).add(&Count::Small(1));
-        assert!(past.is_big());
+        assert!(matches!(past, Count::Big(_)));
         assert_eq!(past.to_string(), "9007199254740992");
-        assert!(past.add(&Count::zero()).is_big());
+        assert!(matches!(past.add(&Count::zero()), Count::Big(_)));
     }
 }

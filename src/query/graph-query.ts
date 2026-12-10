@@ -145,9 +145,17 @@ export type GraphQuerySort =
   | `subjects:${string}`
   | `occurrences:${string}`
 
+export const GRAPH_QUERY_RULES = ['sort', 'overlay', 'ref', 'limit', 'param', 'spec'] as const
+
+export type GraphQueryRule = (typeof GRAPH_QUERY_RULES)[number]
+
+export function isGraphQueryRule(rule: string): rule is GraphQueryRule {
+  return GRAPH_QUERY_RULES.some(known => known === rule)
+}
+
 export class GraphQueryError extends Error {
   constructor(
-    readonly rule: 'sort' | 'overlay' | 'ref' | 'limit' | 'param' | 'spec',
+    readonly rule: GraphQueryRule,
     message: string,
   ) {
     super(message)
@@ -159,6 +167,8 @@ export type GraphQueryLimits = {
   readonly maxNodes: number
   readonly maxParamValues: number
 }
+
+export const GRAPH_QUERY_BUDGET = 100_000_000
 
 export const GRAPH_QUERY_LIMITS: GraphQueryLimits = {
   maxDepth: 64,
@@ -900,7 +910,7 @@ export class GraphQueryEngine {
   async run(plan: GraphQueryPlan, options: GraphRunOptions = {}): Promise<GraphQueryResult> {
     const work = new GraphQueryWork(
       'query',
-      options.budget ?? 100_000_000,
+      options.budget ?? GRAPH_QUERY_BUDGET,
       options.timeLimitMs,
       options.memoryLimit,
     )

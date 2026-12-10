@@ -2,7 +2,7 @@ import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 
 import { GraphRecordError } from '../graph/graph-validate.js'
-import { GRAPH_QUERY_LIMITS, GraphQueryError, GraphQueryPlan } from './graph-query.js'
+import { GRAPH_QUERY_BUDGET, GRAPH_QUERY_LIMITS, GraphQueryError, GraphQueryPlan, isGraphQueryRule } from './graph-query.js'
 
 import type { GraphPathTrie, GraphSpec, GraphSubjectLevel } from '../graph/graph-spec.js'
 import type { GraphQueryBudget } from './graph-query-model.js'
@@ -217,17 +217,8 @@ function rethrown(error: unknown): unknown {
   const split = error.message.indexOf('\n')
   const [kind, rule] = error.message.slice(0, split).split(':')
   const message = error.message.slice(split + 1)
-  if (kind === 'query' && rule !== undefined) {
-    if (
-      rule === 'sort' ||
-      rule === 'overlay' ||
-      rule === 'ref' ||
-      rule === 'limit' ||
-      rule === 'param' ||
-      rule === 'spec'
-    ) {
-      return new GraphQueryError(rule, message)
-    }
+  if (kind === 'query' && rule !== undefined && isGraphQueryRule(rule)) {
+    return new GraphQueryError(rule, message)
   }
   if (kind === 'record' && rule !== undefined) {
     return new GraphRecordError(rule, message)
@@ -364,7 +355,7 @@ export class GraphQueryNativeEngine {
     const params: GraphQueryParams = options.params ?? {}
     const sent = {
       params,
-      budget: options.budget ?? 100_000_000,
+      budget: options.budget ?? GRAPH_QUERY_BUDGET,
       timeLimitMs: options.timeLimitMs,
       memoryLimit: options.memoryLimit,
       limits: options.limits ?? GRAPH_QUERY_LIMITS,
@@ -372,7 +363,7 @@ export class GraphQueryNativeEngine {
     }
     try {
       const text = await this.engine.run(written(plan.node), [...plan.params], written(sent))
-      const parsed: NativeQueryResult = JSON.parse(text, revived)
+      const parsed: NativeQueryResult = text.includes('"$bigint"') ? JSON.parse(text, revived) : JSON.parse(text)
       return parsed
     } catch (error) {
       throw rethrown(error)

@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -13,7 +11,6 @@ use crate::spec::Walk;
 use crate::work::{Done, Fail, Work};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
-/// Listing the first paths could cost more than the budget left.
 pub fn shortest_paths_error(bound: &BigUint, budget: f64) -> Fail {
     Fail::Steps(format!(
         "The first paths need up to {bound} steps; {} are left",
@@ -39,32 +36,6 @@ struct Item {
     times: u128,
     done: bool,
     order: u64,
-}
-
-/// Canonical path order: fewer nodes first, then the lower `into`, then by
-/// the path read from it, a segment's walk source before its nodes.
-pub fn compare_shortest(a: &[Segment], b: &[Segment]) -> Ordering {
-    node_count(a)
-        .cmp(&node_count(b))
-        .then_with(|| first_into(a).cmp(&first_into(b)))
-        .then_with(|| compare_tokens(&tokens_of(a), &tokens_of(b)))
-}
-
-fn first_into(path: &[Segment]) -> i64 {
-    path.first().map_or(-1, |segment| i64::from(segment.into))
-}
-
-fn node_count(path: &[Segment]) -> usize {
-    path.iter().map(|segment| segment.nodes.len()).sum()
-}
-
-fn tokens_of(path: &[Segment]) -> Vec<i64> {
-    path.iter()
-        .flat_map(|segment| {
-            std::iter::once(-1 - i64::from(segment.source))
-                .chain(segment.nodes.iter().map(|&node| i64::from(node)))
-        })
-        .collect()
 }
 
 fn compare_tokens(x: &[i64], y: &[i64]) -> Ordering {
@@ -193,7 +164,6 @@ impl ShortestPaths {
             .map_or(&[], |&at| self.starts[at].1.as_slice())
     }
 
-    /// The intos with a path to the target, in order.
     pub fn intos(&self) -> Vec<i32> {
         let mut found: Vec<i32> = self
             .starts
@@ -205,7 +175,6 @@ impl ShortestPaths {
         found
     }
 
-    /// The exact number of the `into`'s paths, when built to count them.
     pub fn total(&self, into: i32) -> Option<BigUint> {
         if !self.counted {
             return None;
@@ -229,7 +198,6 @@ impl ShortestPaths {
         BigUint::from(k as u128) * BigUint::from(most as u128) * BigUint::from(widened as u128)
     }
 
-    /// The first `k` paths from any of `intos`, in canonical order.
     pub fn paths(
         &mut self,
         model: &Model,

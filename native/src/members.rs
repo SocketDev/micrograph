@@ -1,19 +1,11 @@
-#![allow(dead_code)]
-
 use std::rc::Rc;
 
-use num_bigint::BigUint;
-
-use crate::counts::{Count, affords};
+use crate::counts::Count;
 use crate::hits::{Hits, Lists};
-use crate::js::number;
 use crate::model::{Model, for_each_strongly_connected};
-use crate::paths::{
-    Condensed, Cone, Subgraph, condense, listing_bound, paths_with, sized, unrewritten_cone,
-    walk_cone,
-};
+use crate::paths::{Condensed, Cone, Subgraph, condense, unrewritten_cone, walk_cone};
 use crate::spec::Walk;
-use crate::work::{Done, Fail, Work, error};
+use crate::work::{Done, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 /// Which walk sources a crossing continues from: every one its `into`
@@ -24,15 +16,7 @@ pub enum Entry {
     Matching,
 }
 
-impl Entry {
-    pub fn named(name: &str) -> Option<Entry> {
-        match name {
-            "all" => Some(Entry::All),
-            "matching" => Some(Entry::Matching),
-            _ => None,
-        }
-    }
-}
+impl Entry {}
 
 /// An identity's hit nodes by identity, in the order the hits list them.
 pub struct IdentityHits {
@@ -63,28 +47,12 @@ impl IdentityHits {
             .map_or(&[], |&at| self.nodes_at(at))
     }
 
-    pub fn has(&self, identity: i32) -> bool {
-        self.index.contains_key(&identity)
-    }
-
-    pub fn identities(&self) -> &[i32] {
-        &self.hits.identities
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = (i32, &[i32])> {
         self.hits
             .identities
             .iter()
             .enumerate()
             .map(|(at, &identity)| (identity, self.nodes_at(at)))
-    }
-
-    pub fn len(&self) -> usize {
-        self.hits.identities.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.hits.identities.is_empty()
     }
 }
 
@@ -332,21 +300,9 @@ pub fn passed_from(
     Ok(passed)
 }
 
-/// An `into`'s paths to the targets: its count is exact, or 0 when not
-/// counted.
 pub struct IntoPaths {
     pub into: i32,
-    pub count: Count,
     pub roots: Vec<i64>,
-}
-
-pub fn into_paths_error(into: i32, count: &Count, bound: &BigUint, budget: f64) -> Fail {
-    Fail::Steps(format!(
-        "Record {into} has {} paths, which need up to {} steps; {} are left",
-        sized(&count.big()),
-        sized(bound),
-        number(budget)
-    ))
 }
 
 /// A run of one walk source's walk, entered from `into`.
@@ -382,11 +338,8 @@ pub struct IntoPathsIndex {
     pub condensed: Condensed,
     // In the order of the intos' positions.
     pub answers: Vec<IntoPaths>,
-    pub sources: usize,
     pub entry_base: i64,
     pub entry_sources: Vec<i32>,
-    pub counted: bool,
-    size: i64,
 }
 
 impl IntoPathsIndex {
@@ -654,76 +607,15 @@ impl IntoPathsIndex {
             } else {
                 !roots.is_empty()
             } {
-                answers.push(IntoPaths { into, count, roots });
+                answers.push(IntoPaths { into, roots });
             }
         }
         Ok(IntoPathsIndex {
             graph,
             condensed,
             answers,
-            sources: leading.len(),
             entry_base,
             entry_sources,
-            counted,
-            size,
         })
-    }
-
-    pub fn answer(&self, into: i32) -> Option<&IntoPaths> {
-        self.answers.iter().find(|answer| answer.into == into)
-    }
-
-    /// Every path of the `into`, as segments; refused up front, with the
-    /// exact count, past the budget.
-    pub fn paths(
-        &self,
-        model: &Model,
-        into: i32,
-        work: &mut Work,
-        visit: &mut dyn FnMut(Vec<Segment>) -> Done<()>,
-    ) -> Done<()> {
-        if !self.counted {
-            return error("Listing every path needs the counts this index was built without");
-        }
-        let Some(answer) = self.answer(into) else {
-            return Ok(());
-        };
-        let mut longest = 0;
-        for &root in &answer.roots {
-            longest = longest.max(self.condensed.longest_of(root).unwrap_or(1) as i64 - 1);
-        }
-        let longest = longest.max(0) as usize;
-        let bound = listing_bound(&answer.count, longest);
-        if !affords(work, &bound) {
-            return Err(into_paths_error(into, &answer.count, &bound, work.left()));
-        }
-        let size = self.size;
-        paths_with(
-            &self.graph,
-            &self.condensed,
-            &answer.roots,
-            f64::INFINITY,
-            work,
-            &mut |path| {
-                let mut segments: Vec<Segment> = Vec::new();
-                for node in path {
-                    if node >= self.entry_base {
-                        let through = segments.last().and_then(|last| last.nodes.last()).copied();
-                        segments.push(Segment {
-                            into: through.map_or(into, |through| subject_of(model, through)),
-                            source: self
-                                .entry_sources
-                                .get((node - self.entry_base) as usize)
-                                .copied()
-                                .unwrap_or(-1),
-                            nodes: Vec::new(),
-                        });
-                    } else if let Some(last) = segments.last_mut() {
-                        last.nodes.push((node % size) as i32);
-                    }
-                }
-                visit(segments)
-            },
-        )
     }
 }

@@ -38,6 +38,10 @@ pub fn error<T>(message: impl Into<String>) -> Done<T> {
     Err(Fail::Error(message.into()))
 }
 
+pub fn query_error<T>(rule: &'static str, message: String) -> Done<T> {
+    Err(Fail::Query { rule, message })
+}
+
 pub fn budget_error(operator: &str, limit: f64, budget: Budget) -> Fail {
     let over = match budget {
         Budget::Steps => format!("needs more than {} steps", number(limit)),

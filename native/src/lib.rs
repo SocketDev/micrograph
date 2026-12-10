@@ -93,7 +93,7 @@ pub struct NativeCompiled {
 #[napi]
 pub struct NativeEngine {
     spec: Arc<Spec>,
-    overlays: Arc<Mutex<Overlays>>,
+    overlays: Mutex<Overlays>,
     engine: Arc<Mutex<Engine>>,
 }
 
@@ -123,7 +123,7 @@ impl NativeEngine {
         };
         Ok(NativeEngine {
             spec,
-            overlays: Arc::new(Mutex::new(overlays)),
+            overlays: Mutex::new(overlays),
             engine: Arc::new(Mutex::new(engine)),
         })
     }
@@ -191,7 +191,7 @@ impl NativeEngine {
     pub fn run(&self, node: String, params: Vec<String>, options: String) -> AsyncTask<RunTask> {
         AsyncTask::new(RunTask {
             engine: self.engine.clone(),
-            overlays: Some(locked(&self.overlays).clone()),
+            overlays: locked(&self.overlays).clone(),
             node,
             params,
             options,
@@ -202,7 +202,7 @@ impl NativeEngine {
 
 pub struct RunTask {
     engine: Arc<Mutex<Engine>>,
-    overlays: Option<Overlays>,
+    overlays: Overlays,
     node: String,
     params: Vec<String>,
     options: String,
@@ -247,7 +247,7 @@ impl Task for RunTask {
             sort: String::new(),
             params: std::mem::take(&mut self.params),
         };
-        let overlays = self.overlays.take().unwrap_or_default();
+        let overlays = std::mem::take(&mut self.overlays);
         let mut engine = locked(&self.engine);
         let ran = panic::catch_unwind(AssertUnwindSafe(|| {
             engine.run(&node, &plan, &run, overlays)

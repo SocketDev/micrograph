@@ -3,9 +3,10 @@ use rustc_hash::FxHashMap as HashMap;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::counts::MAX_SAFE_INTEGER;
 use crate::js::{compare_code_units, number, read_number, read_optional_number};
 use crate::spec::Spec;
-use crate::work::{Done, Fail};
+use crate::work::{Done, Fail, query_error};
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "arg", rename_all = "lowercase")]
@@ -219,12 +220,8 @@ pub const LIMITS: Limits = Limits {
     max_param_values: 100_000.0,
 };
 
-fn query_error<T>(rule: &'static str, message: String) -> Done<T> {
-    Err(Fail::Query { rule, message })
-}
-
 fn is_safe_integer(value: f64) -> bool {
-    value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0
+    value.fract() == 0.0 && value.abs() <= MAX_SAFE_INTEGER as f64
 }
 
 /// Each node's sort and the params a query reads, as `compileGraphQuery` decides them.

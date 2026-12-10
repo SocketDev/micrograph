@@ -9,7 +9,7 @@ use crate::subject_index::SubjectIndex;
 use crate::work::{Done, Fail, Work};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
-pub type List = Arc<[i32]>;
+pub use crate::subject_index::List;
 
 pub fn no_list() -> List {
     Arc::from([])
@@ -68,7 +68,7 @@ pub struct Lift {
     pub to: String,
 }
 
-fn sorted_unique(values: impl IntoIterator<Item = i32>) -> Vec<i32> {
+pub fn sorted_unique(values: impl IntoIterator<Item = i32>) -> Vec<i32> {
     let mut sorted: Vec<i32> = values.into_iter().collect();
     sorted.sort_unstable();
     sorted.dedup();

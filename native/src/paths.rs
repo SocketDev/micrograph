@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::rc::Rc;
 
 use num_bigint::BigUint;
@@ -43,10 +41,6 @@ impl Subgraph {
             .map_or(&[], |&at| self.edges[at].1.as_slice())
     }
 
-    pub fn has_edges(&self, node: i64) -> bool {
-        self.edge_at.contains_key(&node)
-    }
-
     pub fn set_edges(&mut self, node: i64, out: Vec<i64>) {
         match self.edge_at.get(&node) {
             Some(&at) => self.edges[at].1 = out,
@@ -77,7 +71,6 @@ pub fn listing_bound(count: &Count, longest: usize) -> BigUint {
     count.big() * BigUint::from(2 * longest as u128 + 1)
 }
 
-/// Listing every path could cost more than the budget left.
 pub fn paths_error(from: i64, count: &Count, bound: &BigUint, budget: f64) -> Fail {
     Fail::Steps(format!(
         "Record {from} has {} paths, which need up to {} steps; {} are left",
@@ -90,7 +83,6 @@ pub fn paths_error(from: i64, count: &Count, bound: &BigUint, budget: f64) -> Fa
 /// Sub-graphs of one query share the cone of each context.
 pub type ConeCache = FxMap<Option<usize>, Rc<FxSet<i32>>>;
 
-/// A context's `to` and `from` maps, filled from its pairs in order.
 fn context_maps(model: &Model, context: Option<usize>) -> (FxMap<i32, i32>, FxMap<i32, i32>) {
     let mut to = FxMap::default();
     let mut from = FxMap::default();
@@ -103,7 +95,6 @@ fn context_maps(model: &Model, context: Option<usize>) -> (FxMap<i32, i32>, FxMa
     (to, from)
 }
 
-/// The nodes that reach a target under the context.
 pub fn context_cone(
     model: &Model,
     context: Option<usize>,
@@ -136,7 +127,6 @@ pub fn context_cone(
     Ok(cone)
 }
 
-/// The nodes that reach an end, unrewritten.
 pub fn unrewritten_cone(
     model: &Model,
     ends: impl IntoIterator<Item = i32>,
@@ -495,7 +485,6 @@ pub fn condense(
     })
 }
 
-/// The exact number of paths, and the most nodes one of them crosses.
 pub fn count_paths(graph: &Subgraph, work: &mut Work) -> Done<PathCount> {
     let condensed = condense(graph, work, None, true)?;
     let mut count = Count::zero();

@@ -110,7 +110,9 @@ export function reverseOf(size: number, forward: Adjacency): Adjacency {
   const start = new Int32Array(size + 1)
   const { targets } = forward
   for (const target of targets) {
-    start[target + 1] = (start[target + 1] ?? 0) + 1
+    if (target >= 0 && target < size) {
+      start[target + 1] = (start[target + 1] ?? 0) + 1
+    }
   }
   for (let at = 0; at < size; at++) {
     start[at + 1] = (start[at + 1] ?? 0) + (start[at] ?? 0)
@@ -121,8 +123,10 @@ export function reverseOf(size: number, forward: Adjacency): Adjacency {
     const end = forward.start[from + 1] ?? 0
     for (let edge = forward.start[from] ?? 0; edge < end; edge++) {
       const target = targets[edge] ?? 0
-      sources[fill[target] ?? 0] = from
-      fill[target] = (fill[target] ?? 0) + 1
+      if (target >= 0 && target < size) {
+        sources[fill[target] ?? 0] = from
+        fill[target] = (fill[target] ?? 0) + 1
+      }
     }
   }
   return { start, targets: sources }

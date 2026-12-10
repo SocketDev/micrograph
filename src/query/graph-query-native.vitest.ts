@@ -285,7 +285,12 @@ describe.skipIf(!native)('the native engine on edge cases', () => {
     doc[at] = record
     const expected = new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, doc))
     const found = new GraphQueryNativeEngine(native, ATLAS, new TextEncoder().encode(JSON.stringify(doc)))
-    for (const query of [Q.subjects('route').under('leg'), Q.subjects('leg').ends().follow('at', 'place')]) {
+    for (const query of [
+      Q.subjects('route').under('leg'),
+      Q.subjects('leg').ends().follow('at', 'place'),
+      Q.reverseSteps('route', Q.nodes('stop')),
+      Q.occurrences('leg', atP0).reaching(),
+    ]) {
       const reference = await expected.run(expected.compile(query))
       const answer = await found.run(found.compile(query))
       expect(comparedNative(answer)).toEqual(compared(reference))

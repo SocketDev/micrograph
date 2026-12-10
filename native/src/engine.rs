@@ -21,9 +21,9 @@ use crate::shortest::{ShortestPaths, shortest_paths_error};
 use crate::spec::{Level, Spec};
 use crate::subjects::{
     Cell, Lift, LiftType, Mode, Operation, SetBuilder, Space, SubjectSet, combine_sets, covers,
-    lift_to, lower_to, no_list,
+    lift_to, lower_to, no_list, sorted_unique,
 };
-use crate::work::{Done, Fail, Work, error};
+use crate::work::{Done, Fail, Work, error, query_error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 pub type Params = HashMap<String, ParamValue>;
@@ -145,17 +145,6 @@ impl Value {
             Value::Chains(_) => "chains",
         }
     }
-}
-
-fn query_error<T>(rule: &'static str, message: String) -> Done<T> {
-    Err(Fail::Query { rule, message })
-}
-
-fn sorted_unique(values: impl IntoIterator<Item = i32>) -> Vec<i32> {
-    let mut sorted: Vec<i32> = values.into_iter().collect();
-    sorted.sort_unstable();
-    sorted.dedup();
-    sorted
 }
 
 fn sorted_set(operation: SetOperation, left: &[i32], right: &[i32]) -> Vec<i32> {
