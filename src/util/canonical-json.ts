@@ -156,13 +156,22 @@ export type JsonValue =
   | readonly JsonValue[]
   | { readonly [name: string]: JsonValue }
 
+export function isJsonObject(
+  value: JsonValue | undefined,
+): value is { readonly [name: string]: JsonValue } {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 /** A value JSON.parse could give: plain objects and arrays, finite numbers. */
 export function isJsonValue(value: unknown): value is JsonValue {
   const onPath = new Set<object>()
   const stack: { container: object; members: readonly unknown[]; at: number }[] = []
   let next: unknown = value
   for (;;) {
-    if (typeof next === 'number' ? !Number.isFinite(next) : !isJsonScalar(next)) {
+    if (typeof next === 'number' && !Number.isFinite(next)) {
+      return false
+    }
+    if (!isJsonScalar(next)) {
       const members = jsonMembers(next)
       if (!members || typeof next !== 'object' || next === null || onPath.has(next)) {
         return false
@@ -194,15 +203,13 @@ function isJsonScalar(value: unknown): boolean {
 
 function jsonMembers(value: unknown): readonly unknown[] | undefined {
   if (Array.isArray(value)) {
-    const members: unknown[] = []
-    for (let at = 0; at < value.length; at++) {
-      if (!(at in value)) {
+    const elements: readonly unknown[] = value
+    for (let at = 0; at < elements.length; at++) {
+      if (!(at in elements)) {
         return undefined
       }
-      const member: unknown = value[at]
-      members.push(member)
     }
-    return members
+    return elements
   }
   if (typeof value !== 'object' || value === null) {
     return undefined

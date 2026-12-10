@@ -58,7 +58,11 @@ export async function cycloneDXBomOf<P, Values extends CycloneDXOverlayValues>(
   ) {
     return unwritable('A CycloneDX BOM is one member, its root component')
   }
-  const rootRef = idOf(read(rootNode.package))
+  const idOf = (pkg: number) => {
+    const id = store.kindOf(pkg) === 'package' ? store.identity(pkg, 'id') : undefined
+    return id ?? unwritable(`Node ${pkg} is not a package`)
+  }
+  const rootRef = idOf(rootNode.package)
   if (rootRef !== rootNode.key) {
     return unwritable(`The root member ${rootNode.key} is not component ${rootRef}`)
   }
@@ -73,88 +77,72 @@ export async function cycloneDXBomOf<P, Values extends CycloneDXOverlayValues>(
   ) {
     return unwritable(`The root member has one group, ${CYCLONEDX_GROUP}, with no replacements`)
   }
+  const direct = groupNode?.kind === 'dependencyGroup' ? (groupNode.direct ?? []) : undefined
 
-  const refOf = (dependency: number) => {
-    const node = read(dependency)
-    if (node.kind !== 'dependency') {
-      return unwritable(`Node ${dependency} is not a dependency`)
-    }
-    return node.member === undefined ? idOf(read(node.package)) : rootRef
+  const values = await componentValues(overlays, producer)
+  const dependencyOf = (node: number) => {
+    const stored = read(node)
+    return stored.kind === 'dependency' ? stored : unwritable(`Node ${node} is not a dependency`)
+  }
+  const refOf = (node: number) => {
+    const dependency = dependencyOf(node)
+    return dependency.member === undefined ? idOf(dependency.package) : rootRef
   }
   const dependencies = new Map<string, CycloneDXDependency>()
-  if (groupNode?.kind === 'dependencyGroup') {
-    dependencies.set(rootRef, {
-      dependsOn: (groupNode.direct ?? []).map(refOf),
-      provides: undefined,
-    })
+  const entry = (ref: string, pkg: number, dependsOn: readonly number[]) => {
+    dependencies.set(ref, { dependsOn: dependsOn.map(refOf), provides: values.provides.get(pkg) })
+  }
+  if (direct) {
+    entry(rootRef, rootNode.package, direct)
   }
   const packageOf = new Map<string, number>([[rootRef, rootNode.package]])
   const seen = new Set<number>()
-  const pending = [
-    ...(groupNode?.kind === 'dependencyGroup' ? (groupNode.direct ?? []) : []),
-    ...(workspaceNode.unreached ?? []),
-  ]
-  for (let dependency = pending.pop(); dependency !== undefined; dependency = pending.pop()) {
-    if (seen.has(dependency)) {
+  const pending = [...(direct ?? []), ...(workspaceNode.unreached ?? [])]
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (seen.has(node)) {
       continue
     }
-    seen.add(dependency)
-    const node = read(dependency)
-    if (node.kind !== 'dependency') {
-      return unwritable(`Node ${dependency} is not a dependency`)
-    }
-    if (node.member !== undefined) {
-      if (node.member !== root || node.dependsOn?.length) {
+    seen.add(node)
+    const dependency = dependencyOf(node)
+    if (dependency.member !== undefined) {
+      if (dependency.member !== root || dependency.dependsOn?.length) {
         return unwritable('A module dependency names the root member, and nothing else')
       }
       continue
     }
-    const ref = idOf(read(node.package))
+    const ref = idOf(dependency.package)
     if (packageOf.has(ref)) {
       return unwritable(`Component ${ref} has two dependencies`)
     }
-    packageOf.set(ref, node.package)
-    if (node.unresolved !== true) {
-      const dependsOn = node.dependsOn ?? []
-      dependencies.set(ref, { dependsOn: dependsOn.map(refOf), provides: undefined })
-      pending.push(...dependsOn)
+    packageOf.set(ref, dependency.package)
+    if (dependency.unresolved !== true) {
+      const dependsOn = dependency.dependsOn ?? []
+      entry(ref, dependency.package, dependsOn)
+      for (const target of dependsOn) {
+        pending.push(target)
+      }
     }
   }
 
-  const values = await componentValues(overlays, producer)
   const components: CycloneDXComponent[] = []
   for (const [ref, pkg] of packageOf) {
-    const members = new Map<CycloneDXComponentMember, JsonValue>()
-    for (const member of CYCLONEDX_COMPONENT_MEMBERS) {
-      const value = values.members.get(member)?.get(pkg)
-      if (value !== undefined) {
-        members.set(member, value)
-      }
+    if (values.provides.has(pkg) && !dependencies.has(ref)) {
+      return unwritable(`Component ${ref} provides components but has no dependencies entry`)
     }
-    const provides = values.provides.get(pkg)
-    if (provides !== undefined) {
-      const entry = dependencies.get(ref)
-      if (!entry) {
-        return unwritable(`Component ${ref} provides components but has no dependencies entry`)
-      }
-      dependencies.set(ref, { ...entry, provides })
-    }
-    components.push({ bomRef: ref, members, parent: values.parent.get(pkg) })
+    components.push({
+      bomRef: ref,
+      members: values.members.get(pkg) ?? new Map(),
+      parent: values.parent.get(pkg),
+    })
   }
   return { rest, root: rootRef, components, dependencies }
-}
-
-function idOf(node: { kind: string; id?: string }): string {
-  return node.kind === 'package' && node.id !== undefined
-    ? node.id
-    : unwritable('A dependency names no package')
 }
 
 async function componentValues<P, Values extends CycloneDXOverlayValues>(
   overlays: RichSBOMOverlays<P, Values>,
   producer: number,
 ): Promise<{
-  members: Map<CycloneDXComponentMember, Map<number, JsonValue>>
+  members: Map<number, Map<CycloneDXComponentMember, JsonValue>>
   parent: Map<number, string>
   provides: Map<number, readonly string[]>
 }> {
@@ -167,13 +155,20 @@ async function componentValues<P, Values extends CycloneDXOverlayValues>(
     }
     return values
   }
-  const members = new Map<CycloneDXComponentMember, Map<number, JsonValue>>()
+  const members = new Map<number, Map<CycloneDXComponentMember, JsonValue>>()
   for (const member of CYCLONEDX_COMPONENT_MEMBERS) {
     const found: Map<number, JsonValue[]> = await overlays.under(
       cycloneDXComponentOverlay(member),
       [producer],
     )
-    members.set(member, one(found))
+    for (const [pkg, value] of one(found)) {
+      const held = members.get(pkg)
+      if (held) {
+        held.set(member, value)
+      } else {
+        members.set(pkg, new Map([[member, value]]))
+      }
+    }
   }
   return {
     members,

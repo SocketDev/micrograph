@@ -1,3 +1,5 @@
+import { isJsonObject } from '../util/canonical-json.js'
+
 import type { CycloneDXJsonObject } from '../cyclonedx/cyclonedx-bom.js'
 import type { JsonValue } from '../util/canonical-json.js'
 
@@ -209,16 +211,16 @@ export const CYCLONEDX_DOCUMENTS: readonly (readonly [string, CycloneDXJsonObjec
  */
 export function reorderedCycloneDX(bom: CycloneDXJsonObject): CycloneDXJsonObject {
   const component = (json: JsonValue): JsonValue =>
-    isObject(json) && json['signature'] === undefined
+    isJsonObject(json) && json['signature'] === undefined
       ? withList(json, 'components', component)
       : json
   const metadata = bom['metadata']
   const reordered = withList(
     withList(bom, 'components', component),
     'dependencies',
-    entry => (isObject(entry) ? withList(entry, 'dependsOn', ref => ref) : entry),
+    entry => (isJsonObject(entry) ? withList(entry, 'dependsOn', ref => ref) : entry),
   )
-  return isObject(metadata) && metadata['component'] !== undefined
+  return isJsonObject(metadata) && metadata['component'] !== undefined
     ? { ...reordered, metadata: { ...metadata, component: component(metadata['component']) } }
     : reordered
 }
@@ -236,8 +238,4 @@ function withList(
   return Array.isArray(list) && list.length
     ? { ...rest, [name]: list.map(each).reverse() }
     : rest
-}
-
-function isObject(value: JsonValue | undefined): value is CycloneDXJsonObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

@@ -1,3 +1,4 @@
+import { isObject } from '../format/document.js'
 import { canonicalJson, compareCodeUnits, isJsonValue } from '../util/canonical-json.js'
 
 /**
@@ -11,7 +12,7 @@ export function cycloneDXDifference(a: unknown, b: unknown): string | undefined 
   if (!isJsonValue(a) || !isJsonValue(b)) {
     throw new TypeError('A BOM holds a value JSON cannot')
   }
-  const keys = new Map<string, number>()
+  const keys: Keys = new Map()
   return firstDifference(inventoryInOrder(a, keys), inventoryInOrder(b, keys))
 }
 
@@ -64,7 +65,13 @@ function componentsInOrder(list: readonly unknown[], keys: Keys): unknown[] {
   const done = new Map<unknown, { ordered: unknown; key: number }>()
   const sorted = (elements: readonly unknown[]) =>
     elements
-      .map(element => done.get(element) ?? { ordered: element, key: -1 })
+      .map(element => {
+        const found = done.get(element)
+        if (!found) {
+          throw new Error('A component is ordered before what it lists')
+        }
+        return found
+      })
       .sort((x, y) => x.key - y.key)
   for (const element of order.reverse()) {
     if (!isObject(element)) {
@@ -118,10 +125,6 @@ function withMembers(
     ...Object.entries(object).filter(([name]) => !Object.hasOwn(members, name)),
     ...Object.entries(members).filter(([, value]) => value !== undefined),
   ])
-}
-
-function isObject(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function firstDifference(a: unknown, b: unknown): string | undefined {

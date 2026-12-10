@@ -14,10 +14,11 @@ export { CYCLONEDX_OVERLAY_SPECS }
 export const CYCLONEDX_OVERLAYS: RichSBOMRegistry<CycloneDXOverlayValues> =
   defineRichSBOMRegistry(CYCLONEDX_OVERLAY_SPECS)
 
-/** A component's members other than `bom-ref` and `components`, in the schema's order. */
-export const CYCLONEDX_COMPONENT_MEMBERS = [
+/** A component's members, in the schemas' order. */
+export const CYCLONEDX_COMPONENT_ORDER = [
   'type',
   'mime-type',
+  'bom-ref',
   'supplier',
   'manufacturer',
   'authors',
@@ -42,6 +43,7 @@ export const CYCLONEDX_COMPONENT_MEMBERS = [
   'modified',
   'pedigree',
   'externalReferences',
+  'components',
   'evidence',
   'releaseNotes',
   'modelCard',
@@ -52,14 +54,29 @@ export const CYCLONEDX_COMPONENT_MEMBERS = [
   'signature',
 ] as const
 
-export type CycloneDXComponentMember = (typeof CYCLONEDX_COMPONENT_MEMBERS)[number]
+// The core holds these two; every other member has an overlay.
+export type CycloneDXComponentMember = Exclude<
+  (typeof CYCLONEDX_COMPONENT_ORDER)[number],
+  'bom-ref' | 'components'
+>
 
 export type CycloneDXComponentOverlay = `cyclonedx.${CycloneDXComponentMember}`
+
+function isComponentMember(name: string): name is CycloneDXComponentMember {
+  return name !== 'bom-ref' && name !== 'components'
+}
+
+export const CYCLONEDX_COMPONENT_MEMBERS: readonly CycloneDXComponentMember[] =
+  CYCLONEDX_COMPONENT_ORDER.filter(isComponentMember)
+
+const MEMBERS: ReadonlyMap<string, CycloneDXComponentMember> = new Map(
+  CYCLONEDX_COMPONENT_MEMBERS.map(member => [member, member]),
+)
 
 export function cycloneDXComponentMember(
   name: string,
 ): CycloneDXComponentMember | undefined {
-  return CYCLONEDX_COMPONENT_MEMBERS.find(member => member === name)
+  return MEMBERS.get(name)
 }
 
 export function cycloneDXComponentOverlay(

@@ -27,6 +27,9 @@ export async function addCycloneDX<Values extends CycloneDXOverlayValues>(
   const bom = parseCycloneDX(json)
   const { store } = overlays
   for (let node = 0; node < store.size; node++) {
+    if (store.kindOf(node) !== 'producer') {
+      continue
+    }
     const stored = store.readStored(node)
     if (
       stored.kind === 'producer' &&
@@ -80,12 +83,10 @@ export async function addCycloneDX<Values extends CycloneDXOverlayValues>(
   // CycloneDX gives `dependsOn` no order; a group's `direct` has one.
   const direct = rootEntry && [...rootEntry.dependsOn].sort(compareCodeUnits).map(position)
   const children: number[][] = []
+  // Visits the root's position too when a dependsOn adds it.
   for (const [ref, at] of positions) {
     const entry = ref === bom.root ? undefined : bom.dependencies.get(ref)
     children[at] = entry ? entry.dependsOn.map(position) : []
-  }
-  for (let at = 0; at < subjects.length; at++) {
-    children[at] ??= []
   }
 
   const encoder = new LockfileWorkspace(contents)

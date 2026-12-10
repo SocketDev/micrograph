@@ -1,6 +1,6 @@
-import { compareCodeUnits, isJsonValue } from '../util/canonical-json.js'
+import { compareCodeUnits, isJsonObject, isJsonValue } from '../util/canonical-json.js'
 import {
-  CYCLONEDX_COMPONENT_MEMBERS,
+  CYCLONEDX_COMPONENT_ORDER,
   CYCLONEDX_OVERLAYS,
   cycloneDXComponentMember,
   cycloneDXComponentOverlay,
@@ -67,7 +67,7 @@ export type CycloneDXBom = {
   readonly dependencies: ReadonlyMap<string, CycloneDXDependency>
 }
 
-const BOM_MEMBERS = [
+const BOM_ORDER = [
   '$schema',
   'bomFormat',
   'specVersion',
@@ -89,17 +89,12 @@ const BOM_MEMBERS = [
   'signature',
 ]
 
-const COMPONENT_MEMBERS: readonly string[] = [
-  ...CYCLONEDX_COMPONENT_MEMBERS.slice(0, 2),
-  'bom-ref',
-  ...CYCLONEDX_COMPONENT_MEMBERS.slice(2, 26),
-  'components',
-  ...CYCLONEDX_COMPONENT_MEMBERS.slice(26),
-]
-
-function isJsonObject(value: JsonValue | undefined): value is CycloneDXJsonObject {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
+function ranks(order: readonly string[]): ReadonlyMap<string, number> {
+  return new Map(order.map((name, at) => [name, at]))
 }
+
+const BOM_RANKS = ranks(BOM_ORDER)
+const COMPONENT_RANKS = ranks(CYCLONEDX_COMPONENT_ORDER)
 
 function isJsonArray(value: JsonValue | undefined): value is readonly JsonValue[] {
   return Array.isArray(value)
@@ -134,68 +129,68 @@ function refsOf(value: JsonValue | undefined, where: string): string[] {
   return refs
 }
 
+type Pending = { json: JsonValue; where: string; parent: string | undefined }
+
+// Reversed, so popping the stack reads the list in order.
+function pendingOf(list: readonly JsonValue[], where: string, parent: string | undefined): Pending[] {
+  return list.map((json, at) => ({ json, where: `${where}[${at}]`, parent })).reverse()
+}
+
+function isCycloneDXFormat(json: unknown): boolean {
+  return (
+    typeof json === 'object' &&
+    json !== null &&
+    !Array.isArray(json) &&
+    'bomFormat' in json &&
+    json.bomFormat === 'CycloneDX'
+  )
+}
+
 /** Checks what the core holds; every other member is kept as the BOM gives it. */
 export function parseCycloneDX(json: unknown): CycloneDXBom {
-  if (
-    typeof json !== 'object' ||
-    json === null ||
-    Array.isArray(json) ||
-    !('bomFormat' in json) ||
-    json.bomFormat !== 'CycloneDX'
-  ) {
+  if (!isCycloneDXFormat(json)) {
     return refuse('notCycloneDX', 'The document is not a CycloneDX JSON BOM')
   }
   if (!isJsonValue(json) || !isJsonObject(json)) {
     return refuse('malformed', 'The BOM holds a value JSON cannot')
   }
-  const bom = json
-  const specVersion = bom['specVersion']
+  const { components: topLevel, dependencies: entries, ...rest } = json
+  const specVersion = rest['specVersion']
   if (typeof specVersion !== 'string' || !CYCLONEDX_SPEC_VERSIONS.includes(specVersion)) {
     return refuse('specVersion', `CycloneDX ${String(specVersion)} is not read`)
   }
-  if (bom['signature'] !== undefined) {
+  if (rest['signature'] !== undefined) {
     return refuse(
       'signedOrder',
       'The BOM is signed, and its signature covers the order of its components and dependencies',
     )
   }
-  const metadata = bom['metadata']
-  if (metadata === undefined) {
-    return refuse('noRootComponent', 'The BOM has no metadata.component')
-  }
-  const metadataObject = objectOf(metadata, 'metadata')
-  const root = metadataObject['component']
-  if (root === undefined) {
+  const { component: rootJson, ...metadata } = objectOf(rest['metadata'] ?? {}, 'metadata')
+  if (rootJson === undefined) {
     return refuse('noRootComponent', 'The BOM has no metadata.component')
   }
 
   const kinds = new Map<string, 'component' | 'service'>()
-  const components: CycloneDXComponent[] = []
-  const pending: { json: JsonValue; where: string; parent: string | undefined }[] = []
-  const topLevel = arrayOf(bom['components'], 'components')
-  for (let at = topLevel.length - 1; at >= 0; at--) {
-    const json = topLevel[at]
-    if (json !== undefined) {
-      pending.push({ json, where: `components[${at}]`, parent: undefined })
-    }
-  }
-  pending.push({ json: root, where: 'metadata.component', parent: undefined })
+  const root = parseComponent(rootJson, 'metadata.component', undefined)
+  const components: CycloneDXComponent[] = [root.component]
+  kinds.set(root.component.bomRef, 'component')
+  const pending = [
+    ...pendingOf(arrayOf(topLevel, 'components'), 'components', undefined),
+    ...pendingOf(root.nested, 'metadata.component.components', root.component.bomRef),
+  ]
   for (let next = pending.pop(); next; next = pending.pop()) {
     const { component, nested } = parseComponent(next.json, next.where, next.parent)
     kinds.set(component.bomRef, 'component')
     components.push(component)
-    for (let at = nested.length - 1; at >= 0; at--) {
-      const json = nested[at]
-      if (json !== undefined) {
-        pending.push({ json, where: `${next.where}.components[${at}]`, parent: component.bomRef })
-      }
+    for (const child of pendingOf(nested, `${next.where}.components`, component.bomRef)) {
+      pending.push(child)
     }
   }
-  addServices(bom['services'], kinds)
-  const holders = bomRefHolders(bom)
-  for (const ref of kinds.keys()) {
+  addServices(rest['services'], kinds)
+  const holders = bomRefHolders(json)
+  for (const [ref, kind] of kinds) {
     if ((holders.get(ref) ?? 0) > 1) {
-      refuse('duplicateBomRef', `Bom-ref ${ref} names a ${kinds.get(ref)} and another object`)
+      refuse('duplicateBomRef', `Bom-ref ${ref} names a ${kind} and another object`)
     }
   }
 
@@ -210,7 +205,7 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
     }
     return ref
   }
-  for (const [at, entry] of arrayOf(bom['dependencies'], 'dependencies').entries()) {
+  for (const [at, entry] of arrayOf(entries, 'dependencies').entries()) {
     const where = `dependencies[${at}]`
     const object = objectOf(entry, where)
     for (const name of Object.keys(object)) {
@@ -231,18 +226,9 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
     }
     dependencies.set(ref, { dependsOn, provides })
   }
-
-  const rest = Object.fromEntries(
-    Object.entries(bom).filter(([name]) => name !== 'components' && name !== 'dependencies'),
-  )
   return {
-    rest: {
-      ...rest,
-      metadata: Object.fromEntries(
-        Object.entries(metadataObject).filter(([name]) => name !== 'component'),
-      ),
-    },
-    root: components[0]?.bomRef ?? refuse('noRootComponent', 'The BOM has no metadata.component'),
+    rest: { ...rest, metadata },
+    root: root.component.bomRef,
     components,
     dependencies,
   }
@@ -251,21 +237,22 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
 // How many objects of the BOM have each bom-ref, wherever they are.
 function bomRefHolders(bom: CycloneDXJsonObject): Map<string, number> {
   const holders = new Map<string, number>()
-  const pending: JsonValue[] = [bom]
+  const pending: (CycloneDXJsonObject | readonly JsonValue[])[] = [bom]
+  const push = (value: JsonValue) => {
+    if (isJsonArray(value) || isJsonObject(value)) {
+      pending.push(value)
+    }
+  }
   for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
     if (isJsonArray(next)) {
-      for (const element of next) {
-        pending.push(element)
-      }
-    } else if (isJsonObject(next)) {
-      const ref = next['bom-ref']
-      if (typeof ref === 'string') {
-        holders.set(ref, (holders.get(ref) ?? 0) + 1)
-      }
-      for (const member of Object.values(next)) {
-        pending.push(member)
-      }
+      next.forEach(push)
+      continue
     }
+    const ref = next['bom-ref']
+    if (typeof ref === 'string') {
+      holders.set(ref, (holders.get(ref) ?? 0) + 1)
+    }
+    Object.values(next).forEach(push)
   }
   return holders
 }
@@ -275,16 +262,12 @@ function parseComponent(
   where: string,
   parent: string | undefined,
 ): { component: CycloneDXComponent; nested: readonly JsonValue[] } {
-  const object = objectOf(json, where)
-  const bomRef = object['bom-ref']
+  const { 'bom-ref': bomRef, components, ...rest } = objectOf(json, where)
   if (bomRef === undefined) {
     refuse('noBomRef', `${where} has no bom-ref, so the core cannot name it`)
   }
   const members = new Map<CycloneDXComponentMember, JsonValue>()
-  for (const [name, value] of Object.entries(object)) {
-    if (name === 'bom-ref' || name === 'components') {
-      continue
-    }
+  for (const [name, value] of Object.entries(rest)) {
     const member = cycloneDXComponentMember(name)
     if (member === undefined) {
       return refuse('unknownMember', `${where} has member ${name}`)
@@ -294,7 +277,7 @@ function parseComponent(
     }
     members.set(member, value)
   }
-  if (members.has('signature') && object['components'] !== undefined) {
+  if (members.has('signature') && components !== undefined) {
     refuse(
       'signedOrder',
       `${where} is signed, and its signature covers its components as the BOM lists them`,
@@ -302,7 +285,7 @@ function parseComponent(
   }
   return {
     component: { bomRef: refOf(bomRef, `${where}.bom-ref`), members, parent },
-    nested: arrayOf(object['components'], `${where}.components`),
+    nested: arrayOf(components, `${where}.components`),
   }
 }
 
@@ -310,19 +293,15 @@ function addServices(
   json: JsonValue | undefined,
   kinds: Map<string, 'component' | 'service'>,
 ): void {
-  const pending = arrayOf(json, 'services').map((service, at) => ({
-    service,
-    where: `services[${at}]`,
-  }))
+  const pending = pendingOf(arrayOf(json, 'services'), 'services', undefined)
   for (let next = pending.pop(); next; next = pending.pop()) {
-    const { service, where } = next
-    const object = objectOf(service, where)
+    const object = objectOf(next.json, next.where)
     const bomRef = object['bom-ref']
     if (bomRef !== undefined) {
-      kinds.set(refOf(bomRef, `${where}.bom-ref`), 'service')
+      kinds.set(refOf(bomRef, `${next.where}.bom-ref`), 'service')
     }
-    for (const [at, nested] of arrayOf(object['services'], `${where}.services`).entries()) {
-      pending.push({ service: nested, where: `${where}.services[${at}]` })
+    for (const nested of pendingOf(arrayOf(object['services'], `${next.where}.services`), `${next.where}.services`, undefined)) {
+      pending.push(nested)
     }
   }
 }
@@ -334,9 +313,7 @@ function addServices(
  */
 export function cycloneDXJson(bom: CycloneDXBom): CycloneDXJsonObject {
   const children = new Map<string | undefined, CycloneDXComponent[]>()
-  const byRef = new Map<string, CycloneDXComponent>()
   for (const component of bom.components) {
-    byRef.set(component.bomRef, component)
     const listed = children.get(component.parent)
     if (listed) {
       listed.push(component)
@@ -348,93 +325,87 @@ export function cycloneDXJson(bom: CycloneDXBom): CycloneDXJsonObject {
     listed.sort((a, b) => compareCodeUnits(a.bomRef, b.bomRef))
   }
   const written = new Map<string, CycloneDXJsonObject>()
-  for (const component of nestedFirst(bom.components, byRef, children)) {
-    const listed = (children.get(component.bomRef) ?? []).map(
-      child =>
-        written.get(child.bomRef) ??
-        refuse('unwritable', `Component ${child.bomRef} is listed under itself`),
-    )
+  const writtenAt = (ref: string) => {
+    const json = written.get(ref)
+    if (!json) {
+      throw new Error(`Component ${ref} is not written yet`)
+    }
+    return json
+  }
+  for (const component of nestedFirst(bom, children)) {
+    const listed = (children.get(component.bomRef) ?? []).map(({ bomRef }) => writtenAt(bomRef))
     written.set(
       component.bomRef,
-      inOrder(COMPONENT_MEMBERS, [
-        ...component.members,
-        ['bom-ref', component.bomRef],
-        ...(listed.length ? [['components', listed] as const] : []),
-      ]),
+      inOrder(COMPONENT_RANKS, {
+        ...Object.fromEntries(component.members),
+        'bom-ref': component.bomRef,
+        components: listed.length ? listed : undefined,
+      }),
     )
   }
-  const rootJson =
-    written.get(bom.root) ?? refuse('unwritable', `The BOM has no root component ${bom.root}`)
-  if (bom.components.find(({ bomRef }) => bomRef === bom.root)?.parent !== undefined) {
-    refuse('unwritable', `Root component ${bom.root} is listed under another`)
+  const metadata = bom.rest['metadata'] ?? {}
+  if (!isJsonObject(metadata)) {
+    return refuse('unwritable', 'The BOM keeps metadata that is not an object')
   }
   const topLevel = (children.get(undefined) ?? [])
     .filter(({ bomRef }) => bomRef !== bom.root)
-    .map(({ bomRef }) => written.get(bomRef) ?? refuse('unwritable', `No component ${bomRef}`))
-  const kept = bom.rest['metadata'] ?? {}
-  const metadata = isJsonObject(kept)
-    ? kept
-    : refuse('unwritable', 'The BOM keeps metadata that is not an object')
+    .map(({ bomRef }) => writtenAt(bomRef))
   const dependencies = [...bom.dependencies]
     .sort(([a], [b]) => compareCodeUnits(a, b))
     .map(([ref, { dependsOn, provides }]) =>
-      Object.fromEntries([
-        ['ref', ref],
-        ...(dependsOn.length ? [['dependsOn', [...dependsOn].sort(compareCodeUnits)] as const] : []),
-        ...(provides === undefined ? [] : [['provides', provides] as const]),
-      ]),
+      inOrder(new Map(), {
+        ref,
+        dependsOn: dependsOn.length ? [...dependsOn].sort(compareCodeUnits) : undefined,
+        provides,
+      }),
     )
-  return inOrder(BOM_MEMBERS, [
-    ...Object.entries(bom.rest),
-    ['metadata', { ...metadata, component: rootJson }],
-    ...(topLevel.length ? [['components', topLevel] as const] : []),
-    ...(dependencies.length ? [['dependencies', dependencies] as const] : []),
-  ])
+  return inOrder(BOM_RANKS, {
+    ...bom.rest,
+    metadata: { ...metadata, component: writtenAt(bom.root) },
+    components: topLevel.length ? topLevel : undefined,
+    dependencies: dependencies.length ? dependencies : undefined,
+  })
 }
 
+// Children before the component listing them.
 function nestedFirst(
-  components: readonly CycloneDXComponent[],
-  byRef: ReadonlyMap<string, CycloneDXComponent>,
+  bom: CycloneDXBom,
   children: ReadonlyMap<string | undefined, readonly CycloneDXComponent[]>,
 ): CycloneDXComponent[] {
+  const root = children.get(undefined)?.find(({ bomRef }) => bomRef === bom.root)
+  if (!root) {
+    return refuse('unwritable', `Root component ${bom.root} is missing or listed under another`)
+  }
   const order: CycloneDXComponent[] = []
-  const tops = children.get(undefined) ?? []
-  const stack = tops.map(component => ({ component, expanded: false }))
-  while (stack.length) {
-    const top = stack.pop()
-    if (!top) {
-      break
-    }
-    if (top.expanded) {
-      order.push(top.component)
-      continue
-    }
-    stack.push({ component: top.component, expanded: true })
-    for (const child of children.get(top.component.bomRef) ?? []) {
-      stack.push({ component: child, expanded: false })
+  const stack = [...(children.get(undefined) ?? [])]
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    order.push(next)
+    for (const child of children.get(next.bomRef) ?? []) {
+      stack.push(child)
     }
   }
-  if (order.length !== components.length) {
-    const missing = components.find(({ parent }) => parent !== undefined && !byRef.has(parent))
+  if (order.length !== bom.components.length) {
     return refuse(
       'unwritable',
-      missing
-        ? `Component ${missing.bomRef} is listed under ${missing.parent}, which the BOM does not have`
-        : 'A component is listed under itself',
+      'A component is listed under one the BOM does not have, or under itself',
     )
   }
-  return order
+  return order.reverse()
 }
 
+// Members the schema orders first, in its order, then the rest by name.
 function inOrder(
-  order: readonly string[],
-  members: readonly (readonly [string, JsonValue])[],
+  ranks: ReadonlyMap<string, number>,
+  members: { readonly [name: string]: JsonValue | undefined },
 ): CycloneDXJsonObject {
-  const rank = (name: string) => {
-    const at = order.indexOf(name)
-    return at < 0 ? order.length : at
+  const present: [string, JsonValue][] = []
+  for (const [name, value] of Object.entries(members)) {
+    if (value !== undefined) {
+      present.push([name, value])
+    }
   }
+  const rank = (name: string) => ranks.get(name) ?? ranks.size
   return Object.fromEntries(
-    [...members].sort(([a], [b]) => rank(a) - rank(b) || compareCodeUnits(a, b)),
+    present.sort(([a], [b]) => rank(a) - rank(b) || compareCodeUnits(a, b)),
   )
 }
