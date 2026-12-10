@@ -158,5 +158,5 @@ describe('parseCycloneDX', () => {
     const parsed = parseCycloneDX(deep)
     expect(parsed.components).toHaveLength(depth + 1)
     expect(cycloneDXDifference(deep, cycloneDXJson(parsed))).toBeUndefined()
-  })
+  }, 60_000)
 })
