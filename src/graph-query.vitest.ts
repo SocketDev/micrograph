@@ -675,6 +675,34 @@ describe('the query language over a spec of another format', () => {
     expect(caveat).toEqual([5])
   })
 
+  it('answers alike after runs that ran out of budget', async () => {
+    const engine = await engineOf(atlas())
+    const alt = Q.subjects('route', 'label', 'alt').under('leg')
+    const query = Q.nodes('place').except(
+      Q.subjects('leg').except(alt).ends().follow('at', 'place'),
+    )
+    const plan = engine.compile(query)
+    let budget = 1
+    while (
+      !(await engine.run(plan, { budget }).then(
+        () => true,
+        (error: unknown) => {
+          expect(error).toBeInstanceOf(GraphQueryBudgetError)
+          return budget > 10_000
+        },
+      ))
+    ) {
+      budget++
+    }
+    expect(budget).toBeGreaterThan(1)
+    expect(budget).toBeLessThan(10_000)
+    const first = await engine.run(plan)
+    const again = await engine.run(plan)
+    expect(again.value).toEqual(first.value)
+    expect(again.caveat).toEqual(first.caveat)
+    expect(first.value).toMatchObject({ sort: 'nodes', nodes: [3] })
+  })
+
   it('counts and lists paths, and answers per region', async () => {
     const engine = await engineOf(atlas())
     const graphs = Q.subgraph('route', Q.subjects('route'), AT_D)

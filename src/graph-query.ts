@@ -654,6 +654,23 @@ export type GraphQueryHost = {
   readonly unresolvedOverlays?: readonly string[]
 }
 
+// A run that fails, out of budget say, leaves nothing behind for the next.
+function remembered<T>(
+  cache: Map<string, Promise<T>>,
+  key: string,
+  compute: () => Promise<T>,
+): Promise<T> {
+  let found = cache.get(key)
+  if (!found) {
+    found = compute().catch((error: unknown) => {
+      cache.delete(key)
+      throw error
+    })
+    cache.set(key, found)
+  }
+  return found
+}
+
 /** Queries over a document of any spec: its subjects, walks and overlays. */
 export class GraphQueryEngine {
   readonly space: GraphSubjectSpace
@@ -663,10 +680,8 @@ export class GraphQueryEngine {
   private readonly ends = new Map<string, Promise<readonly number[]>>()
   // Per slot name, the nodes that list each node in it; built on first use.
   readonly listersBySlot = new Map<string, Map<number, number[]>>()
-  private readonly unresolved = new Map<
-    string,
-    { revision: number; found: Promise<GraphUnresolved> }
-  >()
+  private readonly unresolved = new Map<string, Promise<GraphUnresolved>>()
+  private unresolvedRevision = 0
 
   constructor(
     readonly spec: GraphSpec,
@@ -685,37 +700,26 @@ export class GraphQueryEngine {
   }
 
   model(walk: string): Promise<GraphQueryModel> {
-    let found = this.models.get(walk)
-    if (!found) {
-      found = GraphQueryModel.load(this.spec, walk, this.records)
-      this.models.set(walk, found)
-    }
-    return found
+    return remembered(this.models, walk, () => GraphQueryModel.load(this.spec, walk, this.records))
   }
 
   private crossingsOf(walk: string, work: GraphQueryWork): Promise<GraphCrossings> {
-    let found = this.crossings.get(walk)
-    if (!found) {
-      found = this.model(walk).then(model => GraphCrossings.build(model, work))
-      this.crossings.set(walk, found)
-    }
-    return found
+    return remembered(this.crossings, walk, async () =>
+      GraphCrossings.build(await this.model(walk), work),
+    )
   }
 
   private async unresolvedOf(walk: string, work: GraphQueryWork) {
     const model = await this.model(walk)
     const revision = this.host.overlays?.revision ?? 0
-    let known = this.unresolved.get(walk)
-    if (known?.revision !== revision) {
-      known = {
-        revision,
-        found: this.unresolvedMarks(model).then(marked =>
-          GraphUnresolved.load(model, work, marked),
-        ),
-      }
-      this.unresolved.set(walk, known)
+    if (revision !== this.unresolvedRevision) {
+      this.unresolved.clear()
+      this.unresolvedRevision = revision
     }
-    return { model, unresolved: await known.found }
+    const unresolved = await remembered(this.unresolved, walk, async () =>
+      GraphUnresolved.load(model, work, await this.unresolvedMarks(model)),
+    )
+    return { model, unresolved }
   }
 
   private async unresolvedMarks(model: GraphQueryModel): Promise<number[]> {
@@ -763,12 +767,7 @@ export class GraphQueryEngine {
 
   /** The nodes some subject of the kind ends in; listed once. */
   endsOf(kind: string): Promise<readonly number[]> {
-    let found = this.ends.get(kind)
-    if (!found) {
-      found = this.listEnds(kind)
-      this.ends.set(kind, found)
-    }
-    return found
+    return remembered(this.ends, kind, () => this.listEnds(kind))
   }
 
   private async listEnds(kind: string): Promise<readonly number[]> {
