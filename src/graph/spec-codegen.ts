@@ -34,6 +34,7 @@ function pascal(name: string): string {
 
 function constant(name: string): string {
   return name
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .replace(/[^A-Za-z0-9]+/g, '_')
     .toUpperCase()
@@ -338,12 +339,18 @@ function valueTypeSource(
       return 'number'
     case 'true':
       return 'true'
+    case 'boolean':
+      return 'boolean'
     case 'enum':
       return top
         ? union(type.values.map(quoted))
         : type.values.map(quoted).join(' | ')
     case 'map':
       return `Readonly<Record<string, ${valueTypeSource(type.values, prefix)}>>`
+    case 'list':
+      return `readonly (${valueTypeSource(type.items, prefix)})[]`
+    case 'json':
+      return 'JsonValue'
     case 'object': {
       const fields = [...type.properties].map(
         ([name, property]) =>
@@ -369,6 +376,9 @@ export function overlayTypesSource(
       `import json from './${source}' with { type: 'json' }`,
       '',
       `import type { GraphOverlaySpec } from '${moduleFrom(names.folder, 'overlay', 'overlay-registry')}'`,
+      ...(usesJson(set)
+        ? [`import type { JsonValue } from '${moduleFrom(names.folder, 'util', 'canonical-json')}'`]
+        : []),
       '',
     ].join('\n'),
   ]
@@ -417,6 +427,29 @@ export function overlayTypesSource(
     `export const ${specs}: {\n${typed.join('')}} = {\n${entries.join('')}}\n`,
   )
   return parts.join('\n')
+}
+
+function usesJson(set: GraphOverlaySet): boolean {
+  const pending = [
+    ...set.types.map(({ value }) => value),
+    ...set.overlays.map(({ value }) => value),
+  ]
+  for (let type = pending.pop(); type; type = pending.pop()) {
+    switch (type.type) {
+      case 'json':
+        return true
+      case 'map':
+        pending.push(type.values)
+        break
+      case 'list':
+        pending.push(type.items)
+        break
+      case 'object':
+        pending.push(...type.properties.values())
+        break
+    }
+  }
+  return false
 }
 
 function spaced(source: string): string {

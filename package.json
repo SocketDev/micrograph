@@ -22,6 +22,26 @@
       "types": "./dist/format/core-rules.d.ts",
       "default": "./dist/format/core-rules.js"
     },
+    "./cyclonedx-bom": {
+      "types": "./dist/cyclonedx/cyclonedx-bom.d.ts",
+      "default": "./dist/cyclonedx/cyclonedx-bom.js"
+    },
+    "./cyclonedx-equivalence": {
+      "types": "./dist/cyclonedx/cyclonedx-equivalence.d.ts",
+      "default": "./dist/cyclonedx/cyclonedx-equivalence.js"
+    },
+    "./cyclonedx-overlays": {
+      "types": "./dist/cyclonedx/cyclonedx-overlays.d.ts",
+      "default": "./dist/cyclonedx/cyclonedx-overlays.js"
+    },
+    "./cyclonedx-read": {
+      "types": "./dist/cyclonedx/cyclonedx-read.d.ts",
+      "default": "./dist/cyclonedx/cyclonedx-read.js"
+    },
+    "./cyclonedx-write": {
+      "types": "./dist/cyclonedx/cyclonedx-write.d.ts",
+      "default": "./dist/cyclonedx/cyclonedx-write.js"
+    },
     "./document": {
       "types": "./dist/format/document.d.ts",
       "default": "./dist/format/document.js"
@@ -50,17 +70,13 @@
       "types": "./dist/query/graph-query-members.d.ts",
       "default": "./dist/query/graph-query-members.js"
     },
-    "./graph-query-shortest": {
-      "types": "./dist/query/graph-query-shortest.d.ts",
-      "default": "./dist/query/graph-query-shortest.js"
+    "./graph-query-model": {
+      "types": "./dist/query/graph-query-model.d.ts",
+      "default": "./dist/query/graph-query-model.js"
     },
     "./graph-query-native": {
       "types": "./dist/query/graph-query-native.d.ts",
       "default": "./dist/query/graph-query-native.js"
-    },
-    "./graph-query-model": {
-      "types": "./dist/query/graph-query-model.d.ts",
-      "default": "./dist/query/graph-query-model.js"
     },
     "./graph-query-overlays": {
       "types": "./dist/query/graph-query-overlays.d.ts",
@@ -69,6 +85,10 @@
     "./graph-query-paths": {
       "types": "./dist/query/graph-query-paths.d.ts",
       "default": "./dist/query/graph-query-paths.js"
+    },
+    "./graph-query-shortest": {
+      "types": "./dist/query/graph-query-shortest.d.ts",
+      "default": "./dist/query/graph-query-shortest.js"
     },
     "./graph-query-subjects": {
       "types": "./dist/query/graph-query-subjects.d.ts",

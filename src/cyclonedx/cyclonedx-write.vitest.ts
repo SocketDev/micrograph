@@ -1,0 +1,199 @@
+import { describe, expect, it } from 'vitest'
+
+import { RichSBOMOverlays } from '../overlay/overlay.js'
+import {
+  RICH_SBOM_OVERLAYS,
+  defineGraphOverlayRegistry,
+} from '../overlay/overlay-registry.js'
+import { RichSBOMStore } from '../store/store.js'
+import {
+  CYCLONEDX_DOCUMENTS,
+  CYCLONEDX_FULL,
+} from '../testing/test-cyclonedx.js'
+import { identity, newStore, reactor } from '../testing/test-utils.js'
+import { CycloneDXError } from './cyclonedx-bom.js'
+import { cycloneDXDifference } from './cyclonedx-equivalence.js'
+import { CYCLONEDX_OVERLAYS } from './cyclonedx-overlays.js'
+import { addCycloneDX } from './cyclonedx-read.js'
+import { writeCycloneDX } from './cyclonedx-write.js'
+
+import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
+import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
+
+type Values = RichSBOMOverlayValues & CycloneDXOverlayValues
+
+const REGISTRY = defineGraphOverlayRegistry<Values>({
+  ...RICH_SBOM_OVERLAYS,
+  ...CYCLONEDX_OVERLAYS,
+})
+
+function emptyOverlays() {
+  return new RichSBOMOverlays(new RichSBOMStore(identity), REGISTRY)
+}
+
+async function read(json: unknown) {
+  const overlays = emptyOverlays()
+  const producer = await addCycloneDX(overlays, json)
+  return { overlays, producer }
+}
+
+async function reloaded(overlays: RichSBOMOverlays<string, Values>) {
+  const loaded = await RichSBOMOverlays.load(
+    JSON.parse(JSON.stringify(await overlays.document())),
+    identity,
+    REGISTRY,
+  )
+  const [producer] = (await loaded.store.numbering()).table('producer')
+  if (producer === undefined) {
+    throw new Error('No producer')
+  }
+  return { overlays: loaded, producer }
+}
+
+describe('writeCycloneDX', () => {
+  it('writes back a BOM equivalent to the one read, held or loaded', async () => {
+    for (const [name, json] of CYCLONEDX_DOCUMENTS) {
+      const { overlays, producer } = await read(json)
+      expect([name, cycloneDXDifference(json, await writeCycloneDX(overlays, producer))]).toEqual([
+        name,
+        undefined,
+      ])
+      const loaded = await reloaded(overlays)
+      expect([
+        name,
+        cycloneDXDifference(json, await writeCycloneDX(loaded.overlays, loaded.producer)),
+      ]).toEqual([name, undefined])
+    }
+  })
+
+  it('writes a BOM that reads as the same document', async () => {
+    for (const [, json] of CYCLONEDX_DOCUMENTS) {
+      const { overlays, producer } = await read(json)
+      const again = await read(await writeCycloneDX(overlays, producer))
+      expect(JSON.stringify(await again.overlays.document())).toBe(
+        JSON.stringify(await overlays.document()),
+      )
+    }
+  })
+
+  it('writes components and entries by bom-ref, members in the schema’s order', async () => {
+    const { overlays, producer } = await read(CYCLONEDX_FULL)
+    const written = await writeCycloneDX(overlays, producer)
+    expect(Object.keys(written)).toEqual([
+      '$schema',
+      'bomFormat',
+      'specVersion',
+      'serialNumber',
+      'version',
+      'metadata',
+      'components',
+      'services',
+      'externalReferences',
+      'dependencies',
+      'compositions',
+      'vulnerabilities',
+      'annotations',
+      'properties',
+    ])
+    const components = written['components']
+    const refs = Array.isArray(components)
+      ? components.map(component =>
+          typeof component === 'object' && component && !Array.isArray(component)
+            ? component['bom-ref']
+            : undefined,
+        )
+      : []
+    expect(refs).toEqual([
+      'eta',
+      'iota',
+      'kappa',
+      'pkg:npm/alpha@1.0.0',
+      'pkg:npm/beta@2.0.0',
+      'pkg:npm/epsilon@1.0.0',
+      'pkg:npm/zeta@1.0.0',
+      'theta',
+    ])
+    const beta = Array.isArray(components) ? components[4] : undefined
+    expect(Object.keys(beta ?? {})).toEqual([
+      'type',
+      'bom-ref',
+      'name',
+      'version',
+      'scope',
+      'components',
+    ])
+    expect(written['dependencies']).toContainEqual({ ref: 'theta' })
+    expect(written['dependencies']).toContainEqual({
+      ref: 'pkg:npm/beta@2.0.0',
+      dependsOn: ['pkg:npm/alpha@1.0.0', 'pkg:npm/gamma@3.0.0'],
+      provides: ['kappa', 'svc'],
+    })
+  })
+
+  it('refuses a producer not read from a CycloneDX BOM', async () => {
+    const { store, producer } = reactor(newStore())
+    const overlays = new RichSBOMOverlays(store, REGISTRY)
+    await expect(writeCycloneDX(overlays, producer)).rejects.toEqual(
+      new CycloneDXError('notRead', `Producer ${producer} was not read from a CycloneDX BOM`),
+    )
+  })
+
+  it('refuses a graph a BOM cannot give', async () => {
+    const bom = { bomFormat: 'CycloneDX', specVersion: '1.6' }
+    const cases = [
+      (store: RichSBOMStore<string>) => {
+        const pkg = store.add({ kind: 'package', id: 'one' })
+        const member = store.add({ kind: 'member', key: 'other', package: pkg })
+        return store.add({ kind: 'workspace', root: member, members: [member] })
+      },
+      (store: RichSBOMStore<string>) => {
+        const pkg = store.add({ kind: 'package', id: 'one' })
+        const group = store.add({ kind: 'dependencyGroup', name: 'main' })
+        const member = store.add({
+          kind: 'member',
+          key: 'one',
+          package: pkg,
+          dependencyGroups: [group],
+        })
+        return store.add({ kind: 'workspace', root: member, members: [member] })
+      },
+      (store: RichSBOMStore<string>) => {
+        const root = store.add({ kind: 'package', id: 'root' })
+        const two = store.add({ kind: 'package', id: 'two' })
+        const leaf = store.add({ kind: 'dependency', package: two })
+        const other = store.add({ kind: 'dependency', package: two, unresolved: true })
+        const group = store.add({
+          kind: 'dependencyGroup',
+          name: 'dependencies',
+          direct: [leaf],
+        })
+        const member = store.add({
+          kind: 'member',
+          key: 'root',
+          package: root,
+          dependencyGroups: [group],
+        })
+        return store.add({
+          kind: 'workspace',
+          root: member,
+          members: [member],
+          unreached: [other],
+        })
+      },
+    ]
+    for (const workspaceOf of cases) {
+      const overlays = emptyOverlays()
+      const workspace = workspaceOf(overlays.store)
+      const producer = overlays.store.add({
+        kind: 'producer',
+        tool: 'cyclonedx',
+        workspaces: [workspace],
+      })
+      overlays.set('cyclonedx.bom', [producer], bom)
+      await expect(writeCycloneDX(overlays, producer)).rejects.toHaveProperty(
+        'rule',
+        'unwritable',
+      )
+    }
+  })
+})

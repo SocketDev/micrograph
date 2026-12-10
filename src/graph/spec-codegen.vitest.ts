@@ -4,6 +4,7 @@ import { RICH_SBOM_SPEC } from '../format/document.js'
 import { compileGraphSpec, compileOverlaySet } from './graph-spec.js'
 import richSBOMOverlays from '../overlay/rich-sbom-overlays.json' with { type: 'json' }
 import socketOverlays from '../socket/socket-overlays.json' with { type: 'json' }
+import cycloneDXOverlays from '../cyclonedx/cyclonedx-overlays.json' with { type: 'json' }
 import { graphTypesSource, overlayTypesSource } from './spec-codegen.js'
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import atlasOverlays from '../testing/test-atlas-overlays.json' with { type: 'json' }
@@ -54,6 +55,23 @@ describe('the generated files', () => {
         },
       ),
     ).toMatchFileSnapshot('../socket/socket-overlays.generated.ts')
+  })
+
+  it('have the CycloneDX overlays', async () => {
+    await expect(
+      overlayTypesSource(
+        compileOverlaySet(cycloneDXOverlays, SUBJECTS),
+        'cyclonedx-overlays.json',
+        {
+          prefix: 'CycloneDX',
+          values: 'CycloneDXOverlayValues',
+          specs: 'CYCLONEDX_OVERLAY_SPECS',
+          subjectKinds: 'RICH_SBOM_SUBJECT_KINDS',
+          subjectKindsFrom: '../format/rich-sbom.generated.js',
+          folder: 'cyclonedx',
+        },
+      ),
+    ).toMatchFileSnapshot('../cyclonedx/cyclonedx-overlays.generated.ts')
   })
 
   it('have the types of a spec of another format', async () => {

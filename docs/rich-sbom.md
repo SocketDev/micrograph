@@ -41,7 +41,7 @@ Rich SBOM is one directed graph whose nodes have kinds. Producers each record a 
 | `dependency` | `unresolved` (a package dependency's) | either `package` → package (one) or `member` → member (one); `dependsOn` → dependency (set) |
 | `package` | `id` | — |
 
-- **dependency:** a package (a `package` edge) or a module (a `member` edge, which brings that member in), with what it brings in. Its subtree is read through a dependency group: each `dependsOn` edge points at the usual dependency of its package or member, and a group whose resolution uses another says so with a replacement (§5). A package dependency marked `unresolved` names a package the producer knows only because a dependency names it, and could not resolve. It states nothing else of it: it has no `dependsOn`, and what it brings in is unknown.
+- **dependency:** a package (a `package` edge) or a module (a `member` edge, which brings that member in), with what it brings in. Its subtree is read through a dependency group: each `dependsOn` edge points at the usual dependency of its package or member, and a group whose resolution uses another says so with a replacement (§5). A package dependency marked `unresolved` names a package whose dependencies the producer does not know: it knows the package only because a dependency names it and could not resolve it, or its input lists the package without stating what it brings in. It states nothing else of it: it has no `dependsOn`, and what it brings in is unknown.
 - **replacement:** two dependencies of one package or member. Reading a group that lists it, every `dependsOn` edge to `from` goes to `to`, in one step.
 - **producer:** one tool run on one input. Two runs of one tool on one input are one producer, so composing a graph with itself changes nothing; two inputs that happen to say the same stay two producers.
 - **package:** a package the resolution chose, identified by its `id` string as the producer gives it. Each package appears once, however many producers and dependencies name it.
@@ -371,6 +371,25 @@ The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, 
 
 - `socket.dev` and `socket.tooling` are for producers with no native fact to state instead. A producer that has one, such as a Maven scope, states that.
 - Equal values of one subject agree; different ones are refused.
+
+### CycloneDX overlays
+
+What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYCLONEDX_OVERLAYS`, `src/cyclonedx/cyclonedx-overlays.ts`). `addCycloneDX` reads a BOM of CycloneDX 1.5, 1.6 or 1.7 as one producer; `writeCycloneDX` writes that producer back. The format's core does not depend on them.
+
+| Overlay | Subject | Repeatable | Value |
+|---|---|---|---|
+| `cyclonedx.bom` | producer | no | the BOM's members but `components` and `dependencies`, with `metadata` but its `component` |
+| `cyclonedx.<member>` | producerPackage | no | the component's member of that name; one overlay for each member the schemas define but `bom-ref` and `components` |
+| `cyclonedx.parent` | producerPackage | no | the bom-ref of the component whose `components` lists it |
+| `cyclonedx.provides` | producerPackage | no | its dependencies entry's `provides` |
+
+- **Producer.** Tool `cyclonedx`, and the source the host gives; a store takes one BOM per source. Its one workspace has one member, `metadata.component`, keyed by its bom-ref.
+- **Packages.** Every component, `metadata.component` and nested ones included, is a package whose `id` is its bom-ref, which the schema makes unique within a BOM. Nesting is "not a dependency tree", so it is `cyclonedx.parent`, not an edge. A bom-ref is unique in its BOM only, so packages of two BOMs that use one bom-ref are one package.
+- **Dependencies.** A component with a dependencies entry is a dependency whose `dependsOn` are the entry's. One without is `unresolved`: the schema says a component the graph does not represent "may have unknown dependencies". A component that depends on `metadata.component` brings in the member, as a module dependency.
+- **The member's group.** `metadata.component`'s entry is the member's one group, `dependencies`; with no entry, the member has no group. Components the group does not reach are the workspace's `unreached`.
+- **Values.** Members are kept as the BOM gives them. The reader checks what the core reads and the value types the registry declares, not the rest of the schema.
+- **Refused**, by a `CycloneDXError` naming the rule: a document that is not a CycloneDX 1.5–1.7 JSON BOM; no `metadata.component`; a component without a bom-ref, which the core could not name; a bom-ref that a component or service shares with another object; a component member no schema defines; a dependencies entry or `dependsOn` naming a service, or anything but a component; two entries for one ref; a signed BOM, or a signed component with a `components` member, as a JSF signature covers the order of their arrays (RFC 8785, section 3.2.3), which the writer does not keep; a second BOM with the source of one the store holds.
+- **Equivalence** (`cycloneDXDifference`). Two BOMs are equivalent when they are equal as JSON values but for the order of `components` (top-level, `metadata.component`'s and each component's), of `dependencies` and of each entry's `dependsOn`, and for any of those lists being empty or absent. The schema gives those lists unique items and no order, and an empty `dependsOn` states no dependencies, as an absent one does. Every other list keeps its order. A BOM `writeCycloneDX` writes is equivalent to the one read; it lists components and entries by bom-ref, and leaves those lists out when empty.
 
 ## 9. Versions and extension
 
