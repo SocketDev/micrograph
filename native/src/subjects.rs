@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use crate::graph::Graph;
 use crate::spec::{Level, PathTrie, Spec, Subject, UnionPart};
@@ -12,7 +12,8 @@ use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 pub use crate::subject_index::List;
 
 pub fn no_list() -> List {
-    Arc::from([])
+    static EMPTY: LazyLock<List> = LazyLock::new(|| Arc::from([]));
+    EMPTY.clone()
 }
 
 // A cell is the nodes a subject path ends in; its subjects are those nodes
@@ -42,7 +43,7 @@ pub struct Shape {
     pub subject: usize,
     pub paired: bool,
     pub at: usize,
-    pub anchor: String,
+    anchor: usize,
     pub fixed_ends: bool,
 }
 
@@ -155,13 +156,54 @@ fn but_last(levels: &[Level], count: usize) -> &[Level] {
 type Ranks = FxMap<i32, i32>;
 type Listers = FxMap<i32, Vec<i32>>;
 
+const CHUNK: usize = 1 << 12;
+
+// A growing set copies at most one chunk of its cells, never all of them,
+// which for a large set would briefly hold them twice.
+#[derive(Clone, Default)]
+struct Rows {
+    chunks: Vec<Vec<Option<Cell>>>,
+    len: usize,
+}
+
+impl Rows {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn push(&mut self, cell: Cell) {
+        match self.chunks.last_mut() {
+            Some(last) if last.len() < CHUNK => last.push(Some(cell)),
+            _ => {
+                let mut chunk = Vec::with_capacity(if self.chunks.is_empty() { 1 } else { CHUNK });
+                chunk.push(Some(cell));
+                self.chunks.push(chunk);
+            }
+        }
+        self.len += 1;
+    }
+
+    fn at(&mut self, row: usize) -> &mut Option<Cell> {
+        &mut self.chunks[row / CHUNK][row % CHUNK]
+    }
+
+    fn get(&self, row: usize) -> Option<&Cell> {
+        self.chunks[row / CHUNK][row % CHUNK].as_ref()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Option<Cell>> {
+        self.chunks.iter().flatten()
+    }
+}
+
 /// Cells by key, iterated in the order they were first set, as a Map would.
 #[derive(Clone)]
 pub struct Cells {
     paired: bool,
     width: i64,
-    rows: Vec<Option<Cell>>,
-    index: FxMap<i64, u32>,
+    rows: Rows,
+    // Built on first lookup, so a set that is only iterated never pays for it.
+    index: OnceLock<FxMap<i64, u32>>,
 }
 
 impl Cells {
@@ -169,18 +211,9 @@ impl Cells {
         Cells {
             paired,
             width: width as i64,
-            rows: Vec::new(),
-            index: FxMap::default(),
+            rows: Rows::default(),
+            index: OnceLock::new(),
         }
-    }
-
-    pub fn size(&self) -> usize {
-        self.index.len()
-    }
-
-    pub fn reserve(&mut self, count: usize) {
-        self.rows.reserve(count);
-        self.index.reserve(count);
     }
 
     pub fn key_of(&self, cell: &Cell) -> i64 {
@@ -191,31 +224,67 @@ impl Cells {
         }
     }
 
+    fn indexed(&self) -> bool {
+        self.index.get().is_some()
+    }
+
+    fn index(&self) -> &FxMap<i64, u32> {
+        self.index.get_or_init(|| {
+            let mut index = FxMap::default();
+            index.reserve(self.rows.len());
+            for (row, cell) in self.rows.iter().enumerate() {
+                if let Some(cell) = cell {
+                    index.insert(self.key_of(cell), row as u32);
+                }
+            }
+            index
+        })
+    }
+
+    fn index_mut(&mut self) -> &mut FxMap<i64, u32> {
+        self.index();
+        self.index.get_mut().expect("built above")
+    }
+
     pub fn get(&self, key: i64) -> Option<&Cell> {
-        self.index
+        self.index()
             .get(&key)
-            .and_then(|&row| self.rows[row as usize].as_ref())
+            .and_then(|&row| self.rows.get(row as usize))
     }
 
     pub fn has(&self, key: i64) -> bool {
-        self.index.contains_key(&key)
+        self.index().contains_key(&key)
     }
 
     pub fn set(&mut self, key: i64, cell: Cell) {
-        if let Some(&row) = self.index.get(&key) {
-            if let Some(known) = self.rows[row as usize].as_mut() {
-                known.mode = cell.mode;
-                known.list = cell.list;
+        let next = self.rows.len() as u32;
+        match self.index_mut().entry(key) {
+            Entry::Occupied(found) => {
+                let row = *found.get() as usize;
+                if let Some(known) = self.rows.at(row).as_mut() {
+                    known.mode = cell.mode;
+                    known.list = cell.list;
+                }
             }
-            return;
+            Entry::Vacant(vacant) => {
+                vacant.insert(next);
+                self.rows.push(cell);
+            }
         }
-        self.index.insert(key, self.rows.len() as u32);
-        self.rows.push(Some(cell));
+    }
+
+    fn push_new(&mut self, key: i64, cell: Cell) {
+        debug_assert!(!self.indexed() || !self.has(key));
+        let next = self.rows.len() as u32;
+        if let Some(index) = self.index.get_mut() {
+            index.insert(key, next);
+        }
+        self.rows.push(cell);
     }
 
     pub fn delete(&mut self, key: i64) {
-        if let Some(row) = self.index.remove(&key) {
-            self.rows[row as usize] = None;
+        if let Some(row) = self.index_mut().remove(&key) {
+            *self.rows.at(row as usize) = None;
         }
     }
 
@@ -270,26 +339,100 @@ impl SubjectSet {
 
 pub struct SetBuilder {
     pub kind: String,
+    shape: usize,
     cells: Cells,
+    fresh: Fresh,
+}
+
+fn bit(bits: &[u64], node: usize) -> bool {
+    bits.get(node / 64)
+        .is_some_and(|word| word & (1 << (node % 64)) != 0)
+}
+
+fn set_bit(bits: &mut Vec<u64>, node: usize, on: bool) {
+    if node / 64 >= bits.len() {
+        if !on {
+            return;
+        }
+        bits.resize(node / 64 + 1, 0);
+    }
+    if on {
+        bits[node / 64] |= 1 << (node % 64);
+    } else {
+        bits[node / 64] &= !(1 << (node % 64));
+    }
+}
+
+// While each anchor's adds come in one run, each end once, no key repeats
+// and cells are appended without an index; keys of nodes past the graph can
+// meet other anchors'.
+#[derive(Default)]
+struct Fresh {
+    anchor: Option<usize>,
+    ended: Vec<u64>,
+    ends: Vec<u64>,
+    taken: Vec<usize>,
+}
+
+impl Fresh {
+    fn admits(&mut self, size: usize, paired: bool, a: i32, b: i32) -> bool {
+        let node = |at: i32| usize::try_from(at).ok().filter(|&at| at < size);
+        let Some(a) = node(a) else {
+            return false;
+        };
+        if self.anchor != Some(a) {
+            if let Some(last) = self.anchor {
+                set_bit(&mut self.ended, last, true);
+            }
+            if bit(&self.ended, a) {
+                return false;
+            }
+            for &end in &self.taken {
+                set_bit(&mut self.ends, end, false);
+            }
+            self.taken.clear();
+            self.anchor = Some(a);
+        } else if !paired {
+            return false;
+        }
+        if paired {
+            let Some(b) = node(b).filter(|&b| !bit(&self.ends, b)) else {
+                return false;
+            };
+            set_bit(&mut self.ends, b, true);
+            self.taken.push(b);
+        }
+        true
+    }
 }
 
 impl SetBuilder {
     pub fn new(space: &Space, kind: &str) -> Done<SetBuilder> {
+        let shape = space.shape_at(kind)?;
         Ok(SetBuilder {
             kind: kind.to_string(),
-            cells: space.cells(kind)?,
+            shape,
+            cells: space.cells_by(shape),
+            fresh: Fresh::default(),
         })
     }
 
     pub fn add(&mut self, space: &mut Space, a: i32, b: i32, mode: Mode, list: List) -> Done<()> {
-        let key = space.key(&self.kind, a, b)?;
+        let key = space.key_by(self.shape, a, b);
         let fresh = Cell { a, b, mode, list };
+        let paired = space.shapes[self.shape].paired;
+        if !self.cells.indexed() && self.fresh.admits(space.graph.size(), paired, a, b) {
+            if let Some(cell) = normal(space, self.shape, fresh)? {
+                self.cells.push_new(key, cell);
+            }
+            return Ok(());
+        }
         let cell = match self.cells.get(key) {
             Some(known) => {
                 let known = known.clone();
-                combine(space, &self.kind, &known, &fresh, Operation::Union)?
+                combine(space, self.shape, &known, &fresh, Operation::Union)?
             }
-            None => normal(space, &self.kind, fresh)?,
+            None => normal(space, self.shape, fresh)?,
         };
         match cell {
             Some(cell) => self.cells.set(key, cell),
@@ -322,7 +465,8 @@ pub struct Space {
     pub index: SubjectIndex,
     shapes: Vec<Shape>,
     shape_index: HashMap<String, usize>,
-    prefixes: HashMap<String, FxMap<i32, Arc<Prefixes>>>,
+    // Kinds sharing an anchor share its prefixes.
+    prefixes: Vec<FxMap<i32, Arc<Prefixes>>>,
     listers: HashMap<(i32, usize), Arc<Listers>>,
     ranks: HashMap<(i32, usize), FxMap<i32, Ranks>>,
     below: HashMap<(usize, usize), FxMap<i32, Vec<i32>>>,
@@ -332,8 +476,9 @@ pub struct Space {
 impl Space {
     pub fn new(spec: Arc<Spec>, graph: Graph) -> Done<Space> {
         let mut shapes = Vec::new();
+        let mut anchors = Vec::new();
         for (at, subject) in spec.subjects.iter().enumerate() {
-            shapes.push(shape_of(at, subject)?);
+            shapes.push(shape_of(at, subject, &mut anchors)?);
         }
         let shape_index = shapes
             .iter()
@@ -349,7 +494,7 @@ impl Space {
             index: SubjectIndex::new(size),
             shapes,
             shape_index,
-            prefixes: HashMap::default(),
+            prefixes: vec![FxMap::default(); anchors.len()],
             listers: HashMap::default(),
             ranks: HashMap::default(),
             below: HashMap::default(),
@@ -378,15 +523,23 @@ impl Space {
     }
 
     pub fn key(&self, kind: &str, a: i32, b: i32) -> Done<i64> {
-        Ok(if self.shape(kind)?.paired {
+        Ok(self.key_by(self.shape_at(kind)?, a, b))
+    }
+
+    fn key_by(&self, shape: usize, a: i32, b: i32) -> i64 {
+        if self.shapes[shape].paired {
             i64::from(a) * self.graph.size() as i64 + i64::from(b)
         } else {
             i64::from(a)
-        })
+        }
     }
 
     pub fn cells(&self, kind: &str) -> Done<Cells> {
-        Ok(Cells::new(self.is_paired(kind)?, self.graph.size()))
+        Ok(self.cells_by(self.shape_at(kind)?))
+    }
+
+    fn cells_by(&self, shape: usize) -> Cells {
+        Cells::new(self.shapes[shape].paired, self.graph.size())
     }
 
     /// The kind of node a subject kind's cells name as `a`, and as `b`.
@@ -403,7 +556,14 @@ impl Space {
     }
 
     pub fn total(&mut self, kind: &str, a: i32) -> Done<usize> {
-        Ok(self.prefixes_of(kind, a)?.count)
+        self.total_by(self.shape_at(kind)?, a)
+    }
+
+    fn total_by(&mut self, shape: usize, a: i32) -> Done<usize> {
+        if let Some(known) = self.prefixes[self.shapes[shape].anchor].get(&a) {
+            return Ok(known.count);
+        }
+        Ok(self.prefixes_by(shape, a)?.count)
     }
 
     fn listers_of(&mut self, level: &Level, above: &Level) -> Done<Arc<Listers>> {
@@ -443,12 +603,16 @@ impl Space {
     }
 
     // Subject order: the first block's nodes, then each one's lists in order.
-    pub fn prefixes_of(&mut self, kind: &str, a: i32) -> Done<Arc<Prefixes>> {
-        let shape = self.shape(kind)?;
-        if let Some(known) = self.prefixes.get(&shape.anchor).and_then(|by| by.get(&a)) {
+    fn prefixes_by(&mut self, shape: usize, a: i32) -> Done<Arc<Prefixes>> {
+        let Shape {
+            anchor,
+            at,
+            subject,
+            ..
+        } = self.shapes[shape];
+        if let Some(known) = self.prefixes[anchor].get(&a) {
             return Ok(known.clone());
         }
-        let (anchor, at, subject) = (shape.anchor.clone(), shape.at, shape.subject);
         let spec = self.spec.clone();
         let levels = &spec.subjects[subject].levels;
         let mut rows = self.rows_above(levels, at, a)?;
@@ -463,10 +627,7 @@ impl Space {
             count: rows.len(),
             by_last: OnceLock::new(),
         });
-        self.prefixes
-            .entry(anchor)
-            .or_default()
-            .insert(a, found.clone());
+        self.prefixes[anchor].insert(a, found.clone());
         Ok(found)
     }
 
@@ -508,7 +669,11 @@ impl Space {
     }
 
     pub fn prefix_at(&mut self, kind: &str, a: i32, index: usize) -> Done<Vec<i32>> {
-        let prefixes = self.prefixes_of(kind, a)?;
+        self.prefix_by(self.shape_at(kind)?, a, index)
+    }
+
+    fn prefix_by(&mut self, shape: usize, a: i32, index: usize) -> Done<Vec<i32>> {
+        let prefixes = self.prefixes_by(shape, a)?;
         let width = prefixes.width;
         let start = (index * width).min(prefixes.flat.len());
         let end = ((index + 1) * width).min(prefixes.flat.len());
@@ -555,7 +720,11 @@ impl Space {
 
     /// -1 when `prefix` is no path above `a`.
     pub fn prefix_index(&mut self, kind: &str, a: i32, prefix: &[i32]) -> Done<i32> {
-        let prefixes = self.prefixes_of(kind, a)?;
+        self.prefix_index_by(self.shape_at(kind)?, a, prefix)
+    }
+
+    fn prefix_index_by(&mut self, shape: usize, a: i32, prefix: &[i32]) -> Done<i32> {
+        let prefixes = self.prefixes_by(shape, a)?;
         let Prefixes {
             flat, width, count, ..
         } = &*prefixes;
@@ -616,7 +785,14 @@ impl Space {
         if cell.mode == Mode::Only {
             return Ok(cell.list.to_vec());
         }
-        let all: Vec<i32> = (0..self.total(kind, cell.a)? as i32).collect();
+        self.indices_by(self.shape_at(kind)?, cell)
+    }
+
+    fn indices_by(&mut self, shape: usize, cell: &Cell) -> Done<Vec<i32>> {
+        if cell.mode == Mode::Only {
+            return Ok(cell.list.to_vec());
+        }
+        let all: Vec<i32> = (0..self.total_by(shape, cell.a)? as i32).collect();
         Ok(if cell.mode == Mode::All {
             all
         } else {
@@ -625,9 +801,13 @@ impl Space {
     }
 
     pub fn path_of(&mut self, kind: &str, cell: &Cell, index: i32) -> Done<Vec<i32>> {
-        let mut path = self.prefix_at(kind, cell.a, index.max(0) as usize)?;
+        self.path_by(self.shape_at(kind)?, cell, index)
+    }
+
+    fn path_by(&mut self, shape: usize, cell: &Cell, index: i32) -> Done<Vec<i32>> {
+        let mut path = self.prefix_by(shape, cell.a, index.max(0) as usize)?;
         path.push(cell.a);
-        if self.shape(kind)?.paired {
+        if self.shapes[shape].paired {
             path.push(cell.b);
         }
         Ok(path)
@@ -640,10 +820,11 @@ impl Space {
         visit: &mut dyn FnMut(&mut Space, &Cell) -> Done<()>,
     ) -> Done<()> {
         let kind = set.kind.as_str();
-        let paired = self.shape(kind)?.paired;
+        let shape = self.shape_at(kind)?;
+        let paired = self.shapes[shape].paired;
         let (anchor, _) = self.cell_kinds(kind)?;
         for a in self.graph.block(anchor).to_vec() {
-            if self.total(kind, a)? == 0 {
+            if self.total_by(shape, a)? == 0 {
                 continue;
             }
             let ends: Vec<i32> = if paired {
@@ -652,7 +833,7 @@ impl Space {
                 vec![-1]
             };
             for b in ends {
-                let own = set.cells.get(self.key(kind, a, b)?);
+                let own = set.cells.get(self.key_by(shape, a, b));
                 let cell = match own {
                     Some(own) => complement(own),
                     None => Cell {
@@ -662,7 +843,7 @@ impl Space {
                         list: no_list(),
                     },
                 };
-                if let Some(cell) = normal(self, kind, cell)? {
+                if let Some(cell) = normal(self, shape, cell)? {
                     visit(self, &cell)?;
                 }
             }
@@ -744,7 +925,7 @@ impl Space {
     }
 }
 
-fn shape_of(at: usize, subject: &Subject) -> Done<Shape> {
+fn shape_of(at: usize, subject: &Subject, anchors: &mut Vec<String>) -> Done<Shape> {
     let kind = &subject.name;
     let levels = &subject.levels;
     let last = levels.last();
@@ -777,12 +958,20 @@ fn shape_of(at: usize, subject: &Subject) -> Done<Shape> {
         .iter()
         .map(|level| level_key(Some(level)).unwrap_or_default())
         .collect();
+    let key = keys.join("/");
+    let anchor_id = anchors
+        .iter()
+        .position(|known| *known == key)
+        .unwrap_or_else(|| {
+            anchors.push(key);
+            anchors.len() - 1
+        });
     Ok(Shape {
         kind: kind.clone(),
         subject: at,
         paired,
         at: anchor,
-        anchor: keys.join("/"),
+        anchor: anchor_id,
         fixed_ends,
     })
 }
@@ -914,8 +1103,8 @@ fn lifts_of(spec: &Spec, shapes: &[Shape]) -> Vec<Lift> {
     lifts
 }
 
-fn normal(space: &mut Space, kind: &str, cell: Cell) -> Done<Option<Cell>> {
-    let total = space.total(kind, cell.a)?;
+fn normal(space: &mut Space, shape: usize, cell: Cell) -> Done<Option<Cell>> {
+    let total = space.total_by(shape, cell.a)?;
     let all = |cell: Cell| Cell {
         mode: Mode::All,
         list: no_list(),
@@ -958,19 +1147,19 @@ pub fn covers(cell: &Cell, index: i32) -> bool {
 
 fn combine(
     space: &mut Space,
-    kind: &str,
+    shape: usize,
     x: &Cell,
     y: &Cell,
     operation: Operation,
 ) -> Done<Option<Cell>> {
     if operation == Operation::Except {
-        return combine(space, kind, x, &complement(y), Operation::Intersect);
+        return combine(space, shape, x, &complement(y), Operation::Intersect);
     }
     let (a, b) = (x.a, x.b);
     let mut made = |mode: Mode, list: Vec<i32>| {
         normal(
             space,
-            kind,
+            shape,
             Cell {
                 a,
                 b,
@@ -1064,25 +1253,25 @@ fn combine_cells(
     operation: Operation,
     work: &mut Work,
 ) -> Done<SubjectSet> {
-    let mut cells = space.cells(&x.kind)?;
-    cells.reserve(x.cells.size());
+    let shape = space.shape_at(&x.kind)?;
+    let mut cells = space.cells_by(shape);
     for (key, cell) in x.cells.entries() {
         work.step(1.0 + cell.list.len() as f64)?;
         let Some(other) = y.cells.get(key) else {
             if operation != Operation::Intersect {
-                cells.set(key, cell.clone());
+                cells.push_new(key, cell.clone());
             }
             continue;
         };
-        if let Some(made) = combine(space, &x.kind, cell, other, operation)? {
-            cells.set(key, made);
+        if let Some(made) = combine(space, shape, cell, other, operation)? {
+            cells.push_new(key, made);
         }
     }
     if operation == Operation::Union {
         for (key, cell) in y.cells.entries() {
             work.one()?;
             if !x.cells.has(key) {
-                cells.set(key, cell.clone());
+                cells.push_new(key, cell.clone());
             }
         }
     }
@@ -1095,8 +1284,9 @@ fn combine_cells(
 
 /// The nodes that list `a` in the anchor's own slot, a level up.
 fn parents_of(space: &mut Space, kind: &str, a: i32) -> Done<Vec<i32>> {
-    let at = space.shape(kind)?.at;
-    let prefixes = space.prefixes_of(kind, a)?;
+    let shape = space.shape_at(kind)?;
+    let at = space.shapes[shape].at;
+    let prefixes = space.prefixes_by(shape, a)?;
     let mut found = Vec::with_capacity(prefixes.count);
     for index in 0..prefixes.count {
         let column = (index * prefixes.width + at) as i64 - 1;
@@ -1123,8 +1313,10 @@ fn lift_by_paths(
     work: &mut Work,
 ) -> Done<SubjectSet> {
     let mut out = SetBuilder::new(space, &lift.to)?;
+    let from = space.shape_at(&set.kind)?;
+    let to = out.shape;
     let (at, paired) = {
-        let shape = space.shape(&lift.to)?;
+        let shape = &space.shapes[to];
         (shape.at, shape.paired)
     };
     for cell in set.cells.values() {
@@ -1135,12 +1327,12 @@ fn lift_by_paths(
             }
             continue;
         }
-        let indices = space.indices(&set.kind, cell)?;
+        let indices = space.indices_by(from, cell)?;
         work.step(indices.len() as f64)?;
         let mut by_target: Vec<(i32, i32, Vec<i32>)> = Vec::new();
         let mut keys: FxMap<i64, usize> = FxMap::default();
         for index in indices {
-            let path = space.path_of(&set.kind, cell, index)?;
+            let path = space.path_by(from, cell, index)?;
             for lifted in space.lifted_paths(lift, &path)? {
                 let a = lifted.get(at).copied().unwrap_or(-1);
                 let b = if paired {
@@ -1148,13 +1340,12 @@ fn lift_by_paths(
                 } else {
                     -1
                 };
-                let key = space.key(&lift.to, a, b)?;
+                let key = space.key_by(to, a, b);
                 let entry = *keys.entry(key).or_insert_with(|| {
                     by_target.push((a, b, Vec::new()));
                     by_target.len() - 1
                 });
-                let prefix_index =
-                    space.prefix_index(&lift.to, a, &lifted[..at.min(lifted.len())])?;
+                let prefix_index = space.prefix_index_by(to, a, &lifted[..at.min(lifted.len())])?;
                 by_target[entry].2.push(prefix_index);
             }
         }
@@ -1330,15 +1521,17 @@ pub fn lower_one(
         return unanswerable(format!("{to} is no level below {}", set.kind));
     }
     let mut out = SetBuilder::new(space, to)?;
-    if space.is_paired(to)? {
-        if !space.shape(to)?.fixed_ends {
+    let from = space.shape_at(&set.kind)?;
+    let below = out.shape;
+    if space.shapes[below].paired {
+        if !space.shapes[below].fixed_ends {
             return unanswerable(format!(
                 "What a {to} pairs with its anchor depends on the path above it"
             ));
         }
         for cell in set.cells.values() {
             passed(cell.a);
-            let prefix = space.prefix_at(&set.kind, cell.a, 0)?;
+            let prefix = space.prefix_by(from, cell.a, 0)?;
             let ends = space.ends(to, cell.a, &prefix)?;
             work.step(ends.len() as f64)?;
             for &end in ends.iter() {
@@ -1348,10 +1541,10 @@ pub fn lower_one(
         return Ok(out.done(false));
     }
     for cell in set.cells.values() {
-        let indices = space.indices(&set.kind, cell)?;
+        let indices = space.indices_by(from, cell)?;
         let mut prefixes = Vec::with_capacity(indices.len());
         for &index in &indices {
-            let mut prefix = space.prefix_at(&set.kind, cell.a, index.max(0) as usize)?;
+            let mut prefix = space.prefix_by(from, cell.a, index.max(0) as usize)?;
             prefix.push(cell.a);
             prefixes.push(prefix);
         }
@@ -1360,7 +1553,7 @@ pub fn lower_one(
             work.step(1.0 + indices.len() as f64)?;
             let mut list = Vec::with_capacity(prefixes.len());
             for prefix in &prefixes {
-                list.push(space.prefix_index(to, child, prefix)?);
+                list.push(space.prefix_index_by(below, child, prefix)?);
             }
             let list = sorted_unique(list.into_iter().filter(|&index| index >= 0));
             out.add(space, child, -1, Mode::Only, list.into())?;
@@ -1386,4 +1579,118 @@ pub fn lower_to(
         lowered = lower_one(space, &lowered, &step.from, work, passed)?;
     }
     Ok(lowered)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{CHUNK, Cell, Cells, List, Mode, SetBuilder, Space, SubjectSet, no_list};
+    use crate::graph::Graph;
+    use crate::records::Records;
+    use crate::spec::Spec;
+
+    const SPEC: &str = r#"{
+        "typeMember": "type",
+        "rules": { "record": "R1", "form": "R2", "member": "R3" },
+        "kinds": [{
+            "index": 0, "name": "item", "strings": [], "flagNames": [], "roles": ["next"],
+            "forms": [{
+                "index": 0, "name": "item",
+                "slots": [{ "role": "next", "name": "next", "arity": "set", "targetKind": 0 }],
+                "flags": [], "parse": [{ "slot": 0 }], "required": [], "allowed": ["type", "next"]
+            }],
+            "defaultForm": 0, "discriminators": []
+        }],
+        "walks": [{
+            "name": "onward", "from": 0, "roots": 0, "step": 0, "node": 0,
+            "rewrite": null, "cross": null, "unresolved": null
+        }],
+        "subjects": [
+            { "name": "item", "levels": [{ "type": "block", "kind": 0 }], "keys": [""] },
+            {
+                "name": "reached",
+                "levels": [{ "type": "block", "kind": 0 }, { "type": "walk", "walk": "onward", "kind": 0 }],
+                "keys": ["", ""]
+            }
+        ]
+    }"#;
+
+    fn cells(set: &SubjectSet) -> Vec<(i64, i32, i32, Mode, Vec<i32>)> {
+        set.cells
+            .entries()
+            .map(|(key, cell)| (key, cell.a, cell.b, cell.mode, cell.list.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn appends_without_an_index_only_what_add_with_one_keeps() {
+        let spec = Arc::new(Spec::parse(SPEC).unwrap());
+        let document = br#"[{ "type": "header" }, { "type": "item", "next": [2] }, { "type": "item" }, { "type": "item" }]"#;
+        let records = Arc::new(Records::parse(&spec, document).unwrap());
+        let mut space = Space::new(spec.clone(), Graph::new(&spec, records)).unwrap();
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        let lists: [&[i32]; 3] = [&[], &[0], &[1]];
+        let mut unindexed = 0;
+        for kind in ["item", "reached"] {
+            for _ in 0..2000 {
+                let mut appended = SetBuilder::new(&space, kind).unwrap();
+                let mut indexed = SetBuilder::new(&space, kind).unwrap();
+                indexed.cells.has(0);
+                let mut a = 1;
+                for _ in 0..next(12) {
+                    if next(4) == 0 {
+                        a = next(6) as i32 - 1;
+                    }
+                    let b = next(8) as i32 - 2;
+                    let mode = [Mode::All, Mode::Only, Mode::Except][next(3) as usize];
+                    let list: List = lists[next(3) as usize].into();
+                    appended.add(&mut space, a, b, mode, list.clone()).unwrap();
+                    indexed.add(&mut space, a, b, mode, list).unwrap();
+                }
+                unindexed += usize::from(!appended.cells.indexed());
+                assert_eq!(cells(&appended.done(false)), cells(&indexed.done(false)));
+            }
+        }
+        assert!(unindexed > 0);
+    }
+
+    #[test]
+    fn keeps_cells_in_order_across_chunks() {
+        let cell = |a: i32| Cell {
+            a,
+            b: -1,
+            mode: Mode::All,
+            list: no_list(),
+        };
+        let mut cells = Cells::new(false, 0);
+        let count = 2 * CHUNK as i32 + 3;
+        for a in 0..count {
+            cells.push_new(a.into(), cell(a));
+        }
+        cells.delete(CHUNK as i64);
+        cells.set(
+            1,
+            Cell {
+                mode: Mode::Only,
+                ..cell(1)
+            },
+        );
+        cells.set(count.into(), cell(count));
+        let kept: Vec<i32> = cells.values().map(|cell| cell.a).collect();
+        let expected: Vec<i32> = (0..=count).filter(|&a| a != CHUNK as i32).collect();
+        assert_eq!(kept, expected);
+        assert!(cells.get(CHUNK as i64).is_none());
+        assert_eq!(
+            cells.get(CHUNK as i64 + 1).map(|cell| cell.a),
+            Some(CHUNK as i32 + 1)
+        );
+        assert_eq!(cells.get(1).map(|cell| cell.mode), Some(Mode::Only));
+    }
 }
