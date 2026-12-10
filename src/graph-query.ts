@@ -437,8 +437,8 @@ export type GraphNodes = {
 export type GraphUniverse = {
   readonly key: string
   readonly kind: number
-  readonly list: () => Promise<readonly number[]>
-  readonly holding: (nodes: readonly number[]) => Promise<ReadonlySet<number>>
+  readonly list: (work: GraphQueryWork) => Promise<readonly number[]>
+  readonly holding: (nodes: readonly number[], work: GraphQueryWork) => Promise<ReadonlySet<number>>
 }
 
 export type GraphUniverseNodes = {
@@ -930,7 +930,7 @@ export class GraphQueryEngine {
 
   universeNodes(universe: GraphUniverse, work: GraphQueryWork): Promise<GraphUniverseNodes> {
     return remembered(this.universes, universe.key, async () => {
-      const nodes = await universe.list()
+      const nodes = await universe.list(work)
       work.hold(2 * nodes.length)
       return { nodes, has: new Set(nodes) }
     })
@@ -945,7 +945,10 @@ export class GraphQueryEngine {
       return this.listedHolding(universe, nodes, work)
     }
     const { graph } = this.space
-    return universe.holding(nodes.filter(node => graph.kindOf(node) === universe.kind))
+    return universe.holding(
+      nodes.filter(node => graph.kindOf(node) === universe.kind),
+      work,
+    )
   }
 
   async listedHolding(
@@ -1357,12 +1360,12 @@ class Evaluation {
   ): Promise<GraphNodes> {
     const { graph } = this.space
     const kind = this.kindIndex(at.kind)
-    const step = (nodes: readonly number[]) => {
+    const step = (nodes: readonly number[], work: GraphQueryWork) => {
       const found = new Set<number>()
       if (at.op === 'follow') {
         for (const node of nodes) {
           const targets = graph.targets(node, this.slotOf(graph.kindOf(node), at.slot))
-          this.work.step(targets.length + 1)
+          work.step(targets.length + 1)
           for (let index = 0; index < targets.length; index++) {
             const target = targets[index] ?? -1
             if (graph.kindOf(target) === kind) {
@@ -1375,7 +1378,7 @@ class Evaluation {
         const slot = this.slotOf(kind, at.slot)
         for (const lister of graph.block(kind)) {
           const targets = graph.targets(lister, slot)
-          this.work.step(targets.length + 1)
+          work.step(targets.length + 1)
           for (let index = 0; index < targets.length; index++) {
             if (wanted.has(targets[index] ?? -1)) {
               found.add(lister)
@@ -1386,17 +1389,17 @@ class Evaluation {
       return [...found].sort((a, b) => a - b)
     }
     if (!input.complemented) {
-      return { sort: 'nodes', nodes: step(input.nodes) }
+      return { sort: 'nodes', nodes: step(input.nodes, this.work) }
     }
-    const counterparts = (node: number) => {
-      const found = at.op === 'follow' ? this.backOf(node, at.slot) : this.forwardOf(node, at.slot)
-      this.work.step(found.length + 1)
+    const counterparts = (node: number, work: GraphQueryWork) => {
+      const found = at.op === 'follow' ? this.backOf(node, at.slot, work) : this.forwardOf(node, at.slot)
+      work.step(found.length + 1)
       return found
     }
     // All but A: the nodes whose every counterpart in the universe is in A.
     const left = new Set(input.nodes)
-    const candidates = step(input.nodes)
-    const around = candidates.map(counterparts)
+    const candidates = step(input.nodes, this.work)
+    const around = candidates.map(node => counterparts(node, this.work))
     const unlisted = sortedUnique(around.flat().filter(node => !left.has(node)))
     const inUniverse = await this.holding(input, unlisted)
     const covered = candidates.filter((_, index) =>
@@ -1405,25 +1408,26 @@ class Evaluation {
     const universe: GraphUniverse = {
       key: `${input.universe?.key ?? ''} ${at.op} ${at.slot} ${at.kind}`,
       kind,
-      list: async () => step((await this.universeNodes(input)).nodes),
-      holding: async nodes => {
+      list: async work =>
+        step(input.universe ? (await this.engine.universeNodes(input.universe, work)).nodes : [], work),
+      holding: async (nodes, work) => {
         const above = input.universe
         if (!above) {
           return new Set()
         }
         // Listing fails on a kind without the slot, so let it decide.
         if (at.op === 'follow' && this.roleOf(above.kind, at.slot) < 0) {
-          return this.engine.listedHolding(universe, nodes, this.work)
+          return this.engine.listedHolding(universe, nodes, work)
         }
-        const from = nodes.map(counterparts)
-        const held = await this.engine.holding(above, sortedUnique(from.flat()), this.work)
+        const from = nodes.map(node => counterparts(node, work))
+        const held = await this.engine.holding(above, sortedUnique(from.flat()), work)
         return new Set(nodes.filter((_, index) => from[index]?.some(node => held.has(node))))
       },
     }
     return { sort: 'nodes', nodes: covered, complemented: true, universe }
   }
 
-  private backOf(node: number, slot: string): readonly number[] {
+  private backOf(node: number, slot: string, work: GraphQueryWork): readonly number[] {
     let index = this.engine.listersBySlot.get(slot)
     if (!index) {
       const { graph } = this.space
@@ -1445,12 +1449,12 @@ class Evaluation {
           }
         }
       }
-      this.work.step(graph.size)
+      work.step(graph.size)
       let values = index.size
       for (const listers of index.values()) {
         values += listers.length
       }
-      this.work.hold(values)
+      work.hold(values)
       this.engine.listersBySlot.set(slot, index)
     }
     return index.get(node) ?? []
@@ -1507,8 +1511,8 @@ class Evaluation {
     const universe: GraphUniverse = {
       key: `ends ${kind}`,
       kind: paired ? kinds.b : kinds.a,
-      list: () => this.engine.endsOf(kind, this.work),
-      holding: nodes => this.endsHolding(kind, nodes),
+      list: work => this.engine.endsOf(kind, work),
+      holding: (nodes, work) => this.endsHolding(kind, nodes, work),
     }
     const left = new Map<number, number>()
     for (const cell of set.cells.values()) {
@@ -1516,18 +1520,26 @@ class Evaluation {
       left.set(end, (left.get(end) ?? 0) + space.count(set.kind, cell))
     }
     const candidates = [...left.keys()].sort((a, b) => a - b)
-    const totals = await this.endTotals(set.kind, candidates)
+    const totals = await this.endTotals(set.kind, candidates, this.work)
     const covered = candidates.filter(node => (left.get(node) ?? 0) >= (totals.get(node) ?? 0))
     return { sort: 'nodes', nodes: covered, complemented: true, universe }
   }
 
-  private async endsHolding(kind: string, nodes: readonly number[]): Promise<ReadonlySet<number>> {
-    const totals = await this.endTotals(kind, nodes)
+  private async endsHolding(
+    kind: string,
+    nodes: readonly number[],
+    work: GraphQueryWork,
+  ): Promise<ReadonlySet<number>> {
+    const totals = await this.endTotals(kind, nodes, work)
     return new Set(nodes.filter(node => (totals.get(node) ?? 0) > 0))
   }
 
-  private async endTotals(kind: string, ends: readonly number[]): Promise<ReadonlyMap<number, number>> {
-    const { space, work, engine } = this
+  private async endTotals(
+    kind: string,
+    ends: readonly number[],
+    work: GraphQueryWork,
+  ): Promise<ReadonlyMap<number, number>> {
+    const { space, engine } = this
     let totals = engine.endTotals.get(kind)
     if (!totals) {
       totals = new Map()
@@ -1549,7 +1561,7 @@ class Evaluation {
       return known
     }
     const found = new Map<number, number>(missing.map(node => [node, 0]))
-    const model = await engine.model(walk.name, this.work)
+    const model = await engine.model(walk.name, work)
     for (const [identity, reached] of await model.identityHits(missing, work)) {
       for (const source of model.sourcesOf(identity)) {
         const total = space.total(kind, source)
@@ -1833,7 +1845,7 @@ class Evaluation {
     const ends = sortedUnique([...middleSet.cells.values()].map(cell => (paired ? cell.b : cell.a)))
     const targets =
       first?.type === 'reach' || first?.type === 'name'
-        ? sortedUnique(ends.flatMap(end => this.backOf(end, this.slotName(first))))
+        ? sortedUnique(ends.flatMap(end => this.backOf(end, this.slotName(first), this.work)))
         : ends
     if (!space.isPaired(kind)) {
       const out = new GraphSubjectSetBuilder(space, kind)

@@ -257,16 +257,16 @@ export class GraphQueryModel {
   frontiers: (readonly number[])[] = []
   private readonly shadows: (Int32Array | undefined)[] = []
 
-  /** The values its load built; shadows count as each is built. */
+  /** The values its load built, each shared array once; shadows count as each is built. */
   get held(): number {
-    const adjacencies = [
+    const adjacencies = new Set([
       ...[this.step, this.reverseStep, this.roots, this.rootListers, this.rewrites, this.enter],
       ...[this.owners, this.bySubject, this.byInto, this.full.members, this.cut.members],
-    ]
-    const flat: readonly { readonly length: number }[] = [
+    ])
+    const flat = new Set<{ readonly length: number }>([
       ...[this.kinds, this.pairFrom, this.pairTo, this.subjectOf, this.crossing, this.unresolved],
       ...[this.identityOf, this.isFrom, this.full.of, this.cut.of, this.names],
-    ]
+    ])
     let held = 0
     for (const { start, targets } of adjacencies) {
       held += start.length + targets.length
@@ -283,7 +283,10 @@ export class GraphQueryModel {
     for (const replacing of this.identitiesReplacingTo.values()) {
       held += replacing.length + 1
     }
-    return this.frontiers.reduce((sum, frontier) => sum + frontier.length + 1, held)
+    for (const frontier of new Set(this.frontiers)) {
+      held += frontier.length
+    }
+    return held + this.frontiers.length
   }
 
   private constructor(

@@ -866,7 +866,7 @@ describe('universes of all-but answers, held without listing them', () => {
         if (first.value.sort === 'nodes' && first.value.universe) {
           const { universe } = first.value
           const all = Array.from({ length: listed.space.graph.size }, (_, node) => node)
-          expect(await listed.holding(universe, all, new GraphQueryWork('test', Infinity))).toEqual(new Set(await universe.list()))
+          expect(await listed.holding(universe, all, new GraphQueryWork('test', Infinity))).toEqual(new Set(await universe.list(new GraphQueryWork('test', Infinity))))
           await listed.universeNodes(universe, new GraphQueryWork('test', Infinity))
         }
         const again = answered(await listed.run(plan))
@@ -942,6 +942,31 @@ describe('query results', () => {
     const retried = await limited.run(limited.compile(query))
     expect(retried.stats.held).toBe(first.stats.held)
     expect(withoutUniverse(answered(retried).value)).toEqual(withoutUniverse(answered(first).value))
+  })
+
+  it('count an array the model shares once', async () => {
+    const engine = new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, memberLayers(4)))
+    const model = await engine.model('unreached', new GraphQueryWork('test', Infinity))
+    expect(model.cut).toBe(model.full)
+    const shared = model.held
+    const { of, members } = model.full
+    model.cut = { of: Int32Array.from(of), members: { start: Int32Array.from(members.start), targets: Int32Array.from(members.targets) } }
+    expect(model.held - shared).toBe(of.length + members.start.length + members.targets.length)
+  })
+
+  it('charge a universe listed after its run to the work listing it', async () => {
+    const doc = memberLayers(4)
+    const engine = new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, doc))
+    const uses = Q.subjects('group').under('use')
+    const plan = engine.compile(uses.except(Q.subjects('group', 'name', 'test').under('use')).ends().follow('subject', 'package'))
+    const { value } = answered(await engine.run(plan))
+    if (value.sort !== 'nodes' || !value.universe) {
+      throw new Error('Expected an all-but answer')
+    }
+    const work = new GraphQueryWork('host', Infinity)
+    const { nodes } = await engine.universeNodes(value.universe, work)
+    expect(work.spent).toBeGreaterThan(0)
+    expect(work.held).toBeGreaterThanOrEqual(2 * nodes.length)
   })
 
   it('charge the overlay index to the run that inverts it', async () => {
