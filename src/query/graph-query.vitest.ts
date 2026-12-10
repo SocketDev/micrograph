@@ -45,7 +45,7 @@ import { GraphDocumentStore } from '../graph/graph-store.js'
 import { GraphOverlays } from '../overlay/overlay.js'
 import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS_OVERLAY_SPECS } from '../testing/test-atlas-overlays.generated.js'
-import { answered } from '../testing/test-utils.js'
+import { answered, modelOf, randomModules, withoutUniverse } from '../testing/test-utils.js'
 
 import type { GraphCount } from './graph-query-counts.js'
 import type {
@@ -63,14 +63,6 @@ const ATLAS_HEADER = { is: 'atlas-header', format: 'atlas', version: 1 }
 
 function work(limit = 1e7): GraphQueryWork {
   return new GraphQueryWork('test', limit)
-}
-
-async function modelOf(
-  spec: GraphSpec,
-  walk: string,
-  doc: readonly unknown[],
-): Promise<GraphQueryModel> {
-  return GraphQueryModel.load(spec, walk, graphQueryRecords(spec, doc), new GraphQueryWork('test', Infinity))
 }
 
 // A brings in B and C, both bring in D, and C also x itself. D reaches x
@@ -229,72 +221,6 @@ function memberKeys(doc: readonly unknown[]): string[] {
       ? [record.key]
       : [],
   )
-}
-
-function randomModules(seed: number): unknown[] {
-  let state = seed
-  const random = (below: number) => {
-    state = (state + 0x6d2b79f5) | 0
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)
-    return ((mixed ^ (mixed >>> 14)) >>> 0) % below
-  }
-  const pick = (from: number, count: number, most: number) => {
-    const found = new Set<number>()
-    for (let left = random(most + 1); left > 0; left--) {
-      found.add(from + random(count))
-    }
-    return [...found].sort((a, b) => a - b)
-  }
-  const doc: unknown[] = [RICH_SBOM_HEADER]
-  const packages = 3
-  for (let at = 0; at < packages; at++) {
-    doc.push({ type: 'package', id: `p${at}@1` })
-  }
-  const members = 2 + random(4)
-  const deps = 6 + random(10)
-  const firstDep = doc.length
-  const firstReplacement = firstDep + deps
-  const replacements = random(3)
-  const firstGroup = firstReplacement + replacements
-  const groups = members + random(members)
-  const firstMember = firstGroup + groups
-  for (let at = 0; at < deps; at++) {
-    const dependsOn = pick(firstDep, deps, 2).filter(next => next !== firstDep + at)
-    const rest = dependsOn.length ? { dependsOn } : {}
-    doc.push(
-      random(3) === 0
-        ? { type: 'dependency', member: firstMember + random(members), ...rest }
-        : { type: 'dependency', package: 1 + random(packages), ...rest },
-    )
-  }
-  for (let at = 0; at < replacements; at++) {
-    const from = firstDep + random(deps)
-    doc.push({ type: 'replacement', from, to: firstDep + ((from - firstDep + 1 + random(deps - 1)) % deps) })
-  }
-  for (let at = 0; at < groups; at++) {
-    const direct = pick(firstDep, deps, 3)
-    const replaced = pick(firstReplacement, replacements, replacements)
-    doc.push({
-      type: 'dependencyGroup',
-      name: random(2) ? 'main' : 'test',
-      ...(direct.length ? { direct } : {}),
-      ...(replaced.length ? { replacements: replaced } : {}),
-    })
-  }
-  for (let at = 0; at < members; at++) {
-    doc.push({
-      type: 'member',
-      key: `m${at}`,
-      dependencyGroups: [firstGroup + (at % groups), ...pick(firstGroup, groups, 1)].filter(
-        (group, index, all) => all.indexOf(group) === index,
-      ).sort((a, b) => a - b),
-    })
-  }
-  const all = Array.from({ length: members }, (_, at) => firstMember + at)
-  const workspace = doc.push({ type: 'workspace', root: all[0], members: all }) - 1
-  doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
-  return doc
 }
 
 // Each walk source's own copy of its walk, every crossing an end.
@@ -868,14 +794,6 @@ describe('the query language over a spec of another format', () => {
     expect(() => engine.compile(graphs.paths(limit))).toThrow('paths takes a positive whole limit')
   })
 })
-
-function withoutUniverse(value: GraphQueryValue): GraphQueryValue {
-  if (value.sort !== 'nodes') {
-    return value
-  }
-  const { universe: _, ...rest } = value
-  return rest
-}
 
 describe('universes of all-but answers, held without listing them', () => {
   const uses = Q.subjects('group').under('use')
