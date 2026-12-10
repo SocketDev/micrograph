@@ -1,17 +1,35 @@
 import atlasJson from './test-atlas-spec.json' with { type: 'json' }
+import { GraphBuilder } from '../graph/graph-builder.js'
 import { compileGraphSpec } from '../graph/graph-spec.js'
 import { GraphDocumentStore } from '../graph/graph-store.js'
+import { GraphRecordError } from '../graph/graph-validate.js'
 import { GraphOverlays } from '../overlay/overlay.js'
 import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS_OVERLAY_SPECS } from './test-atlas-overlays.generated.js'
+import { ATLAS_KIND_NAMES, atlasNodeInputOf } from './test-atlas.generated.js'
 
+import type { GraphSpec } from '../graph/graph-spec.js'
 import type { AtlasOverlayValues } from './test-atlas-overlays.generated.js'
+import type { AtlasNodeInput } from './test-atlas.generated.js'
 
 export const ATLAS = compileGraphSpec(atlasJson)
 export const ATLAS_HEADER = { is: 'atlas-header', format: 'atlas', version: 1 }
 export const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
 
 export type AtlasOverlays = GraphOverlays<GraphDocumentStore, AtlasOverlayValues>
+
+/** A builder of atlas nodes, under the atlas spec or one extending it. */
+export function atlasStore(spec: GraphSpec = ATLAS) {
+  return new GraphBuilder(
+    {
+      spec,
+      kinds: ATLAS_KIND_NAMES,
+      inputOf: atlasNodeInputOf,
+      refuse: (rule, message) => new GraphRecordError(rule, message),
+    },
+    (node: AtlasNodeInput<string>) => node,
+  )
+}
 
 // Region north has routes main and alt from A through B, alt detouring at
 // B to C, past which nothing is mapped. Region south's route transfers into
