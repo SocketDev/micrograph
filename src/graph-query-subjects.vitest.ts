@@ -90,6 +90,7 @@ describe('subject sets over a spec of another format', () => {
       ['end', 'region', 'map'],
       ['end', 'route', 'region'],
       ['end', 'leg', 'route'],
+      ['name', 'leg', 'place'],
     ])
   })
 
@@ -214,7 +215,7 @@ describe('overlay filters over a spec of another format', () => {
 })
 
 describe('subject sets over the Rich SBOM spec', () => {
-  it('derives prefix, level and reach lifts from its declarations', () => {
+  it('derives its lifts from its declarations', () => {
     const graph = graphSubjectGraph(RICH_SBOM_SPEC, [undefined])
     const space = new GraphSubjectSpace(
       RICH_SBOM_SPEC,
@@ -231,6 +232,9 @@ describe('subject sets over the Rich SBOM spec', () => {
       'end use→group',
       'end workspace→producer',
       'level use→memberDependency',
+      'name memberDependency→package',
+      'name member→package',
+      'name use→package',
       'reach use→producerPackage',
     ])
   })

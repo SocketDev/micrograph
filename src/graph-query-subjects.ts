@@ -58,6 +58,13 @@ export type GraphLift =
       readonly slot: number
       readonly kind: number
     }
+  | {
+      readonly type: 'name'
+      readonly from: string
+      readonly to: string
+      readonly slot: number
+      readonly kind: number
+    }
 
 const NO_LIST: readonly number[] = []
 
@@ -167,7 +174,10 @@ export class GraphSubjectSpace {
     for (const [kind, subject] of spec.subjects) {
       this.shapes.set(kind, shapeOf(kind, subject))
     }
-    this.lifts = liftsOf([...this.shapes.values()])
+    this.lifts = [
+      ...liftsOf([...this.shapes.values()]),
+      ...namingLifts(spec, [...this.shapes.values()]),
+    ]
   }
 
   get kinds(): readonly string[] {
@@ -447,6 +457,17 @@ export class GraphSubjectSpace {
 
   /** The lifts that take `from` subjects to `to` subjects, shortest first. */
   liftPath(from: string, to: string): GraphLift[] | undefined {
+    return (
+      this.liftPathOver(from, to, lift => lift.type === 'end') ??
+      this.liftPathOver(from, to, () => true)
+    )
+  }
+
+  private liftPathOver(
+    from: string,
+    to: string,
+    allowed: (lift: GraphLift) => boolean,
+  ): GraphLift[] | undefined {
     const pending: { kind: string; path: GraphLift[] }[] = [
       { kind: from, path: [] },
     ]
@@ -460,7 +481,7 @@ export class GraphSubjectSpace {
       }
       seen.add(next.kind)
       for (const lift of this.lifts) {
-        if (lift.from === next.kind) {
+        if (lift.from === next.kind && allowed(lift)) {
           pending.push({ kind: lift.to, path: [...next.path, lift] })
         }
       }
@@ -480,6 +501,12 @@ export class GraphSubjectSpace {
         return Array.from(this.graph.targets(end, lift.slot))
           .filter(node => this.graph.kindOf(node) === lift.kind)
           .map(node => [path[0] ?? -1, node])
+      }
+      case 'name': {
+        const end = path[path.length - 1] ?? -1
+        return Array.from(this.graph.targets(end, lift.slot))
+          .filter(node => this.graph.kindOf(node) === lift.kind)
+          .map(node => [node])
       }
     }
   }
@@ -518,6 +545,40 @@ function shapeOf(kind: string, subject: GraphSubject): Shape {
       .join('/'),
     fixedEnds,
   }
+}
+
+// A subject names a node of a kind that is a subject on its own when its
+// end node's kind has one slot that can hold that kind.
+function namingLifts(spec: GraphSpec, shapes: readonly Shape[]): GraphLift[] {
+  const lifts: GraphLift[] = []
+  for (const from of shapes) {
+    const end = from.levels[from.levels.length - 1]?.kind ?? -1
+    const kind = spec.kinds[end]
+    for (const to of shapes) {
+      const [only, ...rest] = to.levels
+      if (to === from || only?.type !== 'block' || rest.length || !kind) {
+        continue
+      }
+      const roles = new Set(
+        kind.forms.flatMap(form =>
+          form.slots.flatMap(slot =>
+            slot.targetKind === only.kind ? [slot.role] : [],
+          ),
+        ),
+      )
+      const [role] = roles
+      if (roles.size === 1 && role !== undefined) {
+        lifts.push({
+          type: 'name',
+          from: from.kind,
+          to: to.kind,
+          slot: kind.roles.indexOf(role),
+          kind: only.kind,
+        })
+      }
+    }
+  }
+  return lifts
 }
 
 function liftsOf(shapes: readonly Shape[]): GraphLift[] {
@@ -1162,6 +1223,7 @@ export async function lift(
         work,
       )
     case 'reach':
+    case 'name':
       return liftByPaths(space, set, step, undefined, work)
   }
 }
