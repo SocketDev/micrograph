@@ -609,13 +609,6 @@ export class GraphBuilder<
         continue
       }
       const node = this.writeRecord(this.rows, record, nodeOf)
-      const broken =
-        graphNodeBreak(this.spec, this.rows, node, true) ??
-        graphListBreak(this.spec, this.rows, node) ??
-        graphNodeBreak(this.spec, this.rows, node, false)
-      if (broken) {
-        this.refuseBreak(broken, ` (record ${at})`)
-      }
       const hash = this.rows.hash(node)
       const same = this.findNode(node, hash)
       if (same !== undefined) {
@@ -628,6 +621,19 @@ export class GraphBuilder<
       this.indexAdd(node, hash)
       tables[record.kind.index]?.push(node)
       reachedWithin ||= this.tables.isReachedWithin(record.kind.index, record.form)
+    }
+    // Rules read their targets, which forward references load later.
+    for (const [node, position] of positions.entries()) {
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
+      }
+      const broken =
+        graphNodeBreak(this.spec, this.rows, node, true) ??
+        graphListBreak(this.spec, this.rows, node) ??
+        graphNodeBreak(this.spec, this.rows, node, false)
+      if (broken) {
+        this.refuseBreak(broken, ` (record ${position})`)
+      }
     }
     if (reachedWithin) {
       await this.checkReachedWithin(
