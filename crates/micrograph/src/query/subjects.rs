@@ -7,7 +7,7 @@ use crate::graph::spec::{Level, PathTrie, Spec, Subject, UnionPart};
 use crate::overlay::subject_graph::Graph;
 use crate::overlay::subject_index::SubjectIndex;
 use crate::util::order::NodeOrder;
-use crate::work::{Done, Fail, Work};
+use crate::work::{Done, Fail, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 pub use crate::overlay::subject_index::List;
@@ -322,6 +322,32 @@ impl SubjectSet {
             cells: Arc::new(space.cells(kind)?),
             complemented: false,
         })
+    }
+
+    pub fn each_path(
+        &self,
+        space: &mut Space,
+        work: &mut Work,
+        visit: &mut dyn FnMut(&mut Work, Vec<i32>) -> Done<()>,
+    ) -> Done<()> {
+        let kind = self.kind.as_str();
+        let mut each_cell = |space: &mut Space, work: &mut Work, cell: &Cell| -> Done<()> {
+            for index in space.indices(kind, cell)? {
+                let path = space.path_of(kind, cell, index)?;
+                work.steps(path.len())?;
+                visit(work, path)?;
+            }
+            Ok(())
+        };
+        if self.complemented {
+            space.all_but(self, work, &mut each_cell)
+        } else {
+            for cell in self.cells.values() {
+                work.one()?;
+                each_cell(space, work, cell)?;
+            }
+            Ok(())
+        }
     }
 
     pub fn universe(space: &Space, kind: &str) -> Done<SubjectSet> {
@@ -751,6 +777,43 @@ impl Space {
         self.index.list_below(&spec, &mut self.graph, kind, prefix)
     }
 
+    /// Subjects ranked at each level by where the level above lists them.
+    pub fn in_subject_order(
+        &mut self,
+        kind: &str,
+        paths: Vec<Vec<i32>>,
+        work: &mut Work,
+    ) -> Done<Vec<Vec<i32>>> {
+        let mut ranks: HashMap<Vec<i32>, HashMap<i32, usize>> = HashMap::default();
+        let mut ranked = Vec::with_capacity(paths.len());
+        for path in paths {
+            let mut key = Vec::with_capacity(path.len());
+            for (level, node) in path.iter().enumerate() {
+                let above = &path[..level];
+                work.one()?;
+                if !ranks.contains_key(above) {
+                    let listed = self.list_below(kind, above)?;
+                    work.steps(listed.len())?;
+                    work.hold(listed.len() as f64)?;
+                    let mut rank = HashMap::default();
+                    for (at, &listed) in listed.iter().enumerate() {
+                        rank.entry(listed).or_insert(at);
+                    }
+                    ranks.insert(above.to_vec(), rank);
+                }
+                match ranks.get(above).and_then(|rank| rank.get(node)) {
+                    Some(&at) => key.push(at),
+                    None => return error(format!("{kind} lists no subject {path:?}")),
+                }
+            }
+            ranked.push((key, path));
+        }
+        let count = ranked.len() as f64;
+        work.step(count * count.max(1.0).log2())?;
+        ranked.sort_unstable();
+        Ok(ranked.into_iter().map(|(_, path)| path).collect())
+    }
+
     /// -1 when `prefix` is no path above `a`.
     pub fn prefix_index(&mut self, kind: &str, a: i32, prefix: &[i32]) -> Done<i32> {
         self.prefix_index_by(self.shape_at(kind)?, a, prefix)
@@ -842,13 +905,15 @@ impl Space {
     pub fn all_but(
         &mut self,
         set: &SubjectSet,
-        visit: &mut dyn FnMut(&mut Space, &Cell) -> Done<()>,
+        work: &mut Work,
+        visit: &mut dyn FnMut(&mut Space, &mut Work, &Cell) -> Done<()>,
     ) -> Done<()> {
         let kind = set.kind.as_str();
         let shape = self.shape_at(kind)?;
         let paired = self.shapes[shape].paired;
         let (anchor, _) = self.cell_kinds(kind)?;
         for a in self.graph.block(anchor).to_vec() {
+            work.one()?;
             if self.total_by(shape, a)? == 0 {
                 continue;
             }
@@ -857,6 +922,7 @@ impl Space {
             } else {
                 vec![-1]
             };
+            work.steps(ends.len())?;
             for b in ends {
                 let own = set.cells.get(self.key_by(shape, a, b));
                 let cell = match own {
@@ -869,7 +935,7 @@ impl Space {
                     },
                 };
                 if let Some(cell) = normal(self, shape, cell)? {
-                    visit(self, &cell)?;
+                    visit(self, work, &cell)?;
                 }
             }
         }
@@ -882,7 +948,7 @@ impl Space {
             return Ok(set.clone());
         }
         let mut out = SetBuilder::new(self, &set.kind)?;
-        self.all_but(set, &mut |space, cell| {
+        self.all_but(set, work, &mut |space, work, cell| {
             work.step(1.0 + cell.list.len() as f64)?;
             out.add(space, cell.a, cell.b, cell.mode, cell.list.clone())
         })?;

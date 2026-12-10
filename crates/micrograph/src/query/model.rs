@@ -224,8 +224,7 @@ fn first_seen(values: impl Iterator<Item = i32>) -> Vec<i32> {
     values.filter(|&value| seen.insert(value)).collect()
 }
 
-/// One declared walk of a document, laid out for queries, as
-/// `GraphQueryModel` lays it out.
+/// One declared walk of a document, laid out for queries.
 pub struct Model {
     pub size: usize,
     pub walk: usize,
@@ -253,7 +252,7 @@ pub struct Model {
     pub is_from: Vec<u8>,
     pub replace: Vec<Replace>,
     pub replacing_to: Lists,
-    // The values `identitiesReplacingTo` holds, keys a pair leaves unset included.
+    // Each key `replacing_to` lists and its identities, as `held` counts them.
     replacing_held: usize,
     pub full: Components,
     // Empty when the walk rewrites nothing, and the cut graph is the full one.
@@ -386,7 +385,7 @@ impl Model {
         }
     }
 
-    /// The values `GraphQueryModel.held` counts at the same point of a load.
+    /// The values the model holds at a point of its load.
     fn held(&self, loaded: Loaded) -> f64 {
         let adjacency = |lists: &Lists| lists.start.len() + lists.targets.len();
         let size = self.size;

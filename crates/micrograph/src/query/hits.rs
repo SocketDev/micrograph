@@ -207,7 +207,6 @@ impl Hits {
 }
 
 impl Model {
-    /// Mirrors `GraphQueryModel.identityHits`, step for step.
     pub fn hits(&self, targets: &[i32], work: &mut Work) -> Done<Hits> {
         let mut hits = Hits {
             identities: Vec::new(),

@@ -6,7 +6,7 @@ use cap::Cap;
 use mimalloc::MiMalloc;
 use serde::Deserialize;
 
-use micrograph::{Engine, LIMITS, Node, Overlays, Records, RunOptions, Spec, compile};
+use micrograph::{Engine, LIMITS, Meter, Node, Overlays, Records, RunOptions, Spec, compile};
 
 #[global_allocator]
 static ALLOCATOR: Cap<MiMalloc> = Cap::new(MiMalloc, usize::MAX);
@@ -97,11 +97,13 @@ fn measure(spec: &str, document: &str, queries: &str, name: &str) -> Result<(), 
     let mut engine = Engine::new(spec, records, Vec::new()).map_err(failed)?;
     let options = RunOptions {
         params: Default::default(),
-        budget: f64::INFINITY,
-        time_limit_ms: f64::INFINITY,
-        memory_limit: f64::INFINITY,
         limits: LIMITS,
-        asked: Instant::now(),
+        meter: Meter {
+            budget: f64::INFINITY,
+            time_limit_ms: f64::INFINITY,
+            memory_limit: f64::INFINITY,
+            asked: Instant::now(),
+        },
     };
     let started = Instant::now();
     let answer = engine

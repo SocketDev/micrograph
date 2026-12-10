@@ -76,14 +76,15 @@ Subpaths of `@socketsecurity/micrograph`.
 
 ## Native engine
 
-- Cargo workspace in `crates/`: `micrograph` (Rust library), `micrograph-node` (Node addon).
-- `loadGraphQueryNative` (`graph-query-native`) loads a build of the same version; `GraphQueryNativeEngine` runs queries with the TypeScript engine's answers.
+- Queries run in Rust. Cargo workspace in `crates/`: `micrograph` (engine), `micrograph-node` (Node addon).
+- `loadGraphQueryNative` (`graph-query-native`) loads a build of the same version; `GraphQueryEngine` takes it and the document's bytes.
+- An answer's subject sets and universes keep their engine alive; subjects list in their kind's order (spec §8).
 - Releases tagged `native-v<version>`: Linux (glibc) and macOS, x64 and arm64, with SHA-256 sums.
-- Build: `cargo build --release`, copy `micrograph-node`'s library to a `.node` file. `MICROGRAPH_NATIVE=<path> pnpm test` checks parity.
-- One query per engine at a time on libuv's pool; raise `UV_THREADPOOL_SIZE` for many engines.
+- `pnpm run build:native` (needs Rust) builds `target/micrograph-native.node` for the tests; `MICROGRAPH_NATIVE=<path>` picks another.
+- One query or listing per engine at a time on libuv's pool; raise `UV_THREADPOOL_SIZE` for many engines.
 - `micrograph-bench`: a query's peak heap and each engine part's share. `cargo run --release -p micrograph-bench -- <spec> <document> <queries> <name>`; spec from `nativeSpec`, queries `[{ name, node }]`.
 
 ## Development
 
-- `pnpm install`, `pnpm run typecheck`, `pnpm test`.
+- `pnpm install`, `pnpm run build:native`, `pnpm run typecheck`, `pnpm test`.
 - Specs: `src/format/rich-sbom-spec.json` plus one per overlay set; `pnpm run generate` rewrites the generated types.

@@ -21,6 +21,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: rustup toolchain install
+      - run: pnpm run build:native
       - run: pnpm run typecheck
       - run: pnpm test
 
@@ -45,10 +47,7 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --release --all-targets -- -D warnings
           cargo test --locked --release -p micrograph
-          cargo build --locked --release
-          library=libmicrograph_node.so
-          if [ "$RUNNER_OS" = macOS ]; then library=libmicrograph_node.dylib; fi
-          cp "target/release/$library" target/micrograph-native.node
-      - run: pnpm vitest run src/query/graph-query-native.vitest.ts
-        env:
-          MICROGRAPH_NATIVE: target/micrograph-native.node
+      - if: runner.os == 'macOS'
+        run: |
+          pnpm run build:native
+          pnpm test

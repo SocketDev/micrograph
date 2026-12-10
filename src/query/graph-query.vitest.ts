@@ -1,10 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { RICH_SBOM_HEADER, RICH_SBOM_SPEC } from '../format/document.js'
-import { GraphQueryBudgetError } from './graph-query-model.js'
-import { GraphShortestPathsError } from './graph-query-shortest.js'
-import { GraphComplementError, GraphSubjectsError } from './graph-query-subjects.js'
-import { GraphQueryError, Q, graphQueryFailureOf } from './graph-query.js'
+import { GraphQueryError, Q } from './graph-query.js'
 import { ATLAS, atlas, atlasOverlaid, randomAtlas } from '../testing/test-atlas-docs.js'
 import { listedNodes, queryEngine, subjectPaths, universeNodes, valueOf } from '../testing/test-query.js'
 import { answered, memberLayers, randomModules, withoutUniverse } from '../testing/test-utils.js'
@@ -16,10 +13,10 @@ import type {
   GraphQuerySort,
   GraphQueryValue,
   GraphRunOptions,
+  GraphSetOperation,
   NodesExpr,
   QueryExpr,
 } from './graph-query.js'
-import type { GraphSetOperation } from './graph-query-subjects.js'
 
 // A brings in B and C, both bring in D, and C also x itself. D reaches x
 // through y in its main group, and directly in its test group.
@@ -308,7 +305,7 @@ describe('the query language over a spec of another format', () => {
   it('finds subjects by their anchor’s identity', async () => {
     const engine = await engineOf(atlas())
     const { value } = await answer(engine, Q.subjects('route', 'label', 'main'))
-    expect(await subjectPaths(engine, value)).toEqual([
+    expect(await subjectPaths(value)).toEqual([
       [16, 14, 11],
       [16, 15, 13],
     ])
@@ -318,14 +315,14 @@ describe('the query language over a spec of another format', () => {
     const engine = await engineOf(atlas())
     const reaching = Q.occurrences('leg', AT_D).reaching()
     const { value, caveat } = await answer(engine, reaching)
-    expect(await subjectPaths(engine, value)).toEqual([
+    expect(await subjectPaths(value)).toEqual([
       [16, 14, 11, 6],
-      [16, 15, 13, 6],
       [16, 15, 13, 9],
+      [16, 15, 13, 6],
     ])
     expect(caveat).toEqual([5])
     const regions = await answer(engine, reaching.up('region'))
-    expect(await subjectPaths(engine, regions.value)).toEqual([
+    expect(await subjectPaths(regions.value)).toEqual([
       [16, 14],
       [16, 15],
     ])
@@ -344,14 +341,14 @@ describe('the query language over a spec of another format', () => {
     const engine = await engineOf(atlas())
     const scenic = Q.overlay('atlas.scenic').exists().on('route')
     const legs = await answer(engine, Q.subjects('leg').where(scenic))
-    expect(await subjectPaths(engine, legs.value)).toEqual([
-      [16, 14, 12, 5],
+    expect(await subjectPaths(legs.value)).toEqual([
       [16, 14, 12, 8],
+      [16, 14, 12, 5],
     ])
     const others = await answer(engine, Q.subjects('leg').where(scenic.not()))
     expect(others.value.sort === 'subjects' && others.value.set.complemented)
       .toBe(true)
-    expect((await subjectPaths(engine, others.value)).length).toBe(5)
+    expect((await subjectPaths(others.value)).length).toBe(5)
     const places = await answer(
       engine,
       Q.subjects('leg').where(scenic).ends().follow('at', 'place'),
@@ -452,7 +449,7 @@ describe('the query language over a spec of another format', () => {
     const query = Q.let('alt', Q.subjects('route', 'label', 'alt'), alt =>
       alt.under('leg').up('route').intersect(alt),
     )
-    expect(await subjectPaths(engine, (await answer(engine, query)).value)).toEqual([
+    expect(await subjectPaths((await answer(engine, query)).value)).toEqual([
       [16, 14, 12],
     ])
   })
@@ -517,7 +514,7 @@ describe('universes of all-but answers, held without listing them', () => {
         const first = answered(await listed.run(plan))
         const expected = (await valueOf(listed, plain, 'nodes')).value
         expect(expected.complemented).toBeUndefined()
-        const nodes = await listedNodes(listed, first.value)
+        const nodes = await listedNodes(first.value)
         expect(nodes.sort((a, b) => a - b)).toEqual([...expected.nodes].sort((a, b) => a - b))
         const again = answered(await listed.run(plan))
         expect(withoutUniverse(probed.value)).toEqual(withoutUniverse(again.value))
@@ -548,7 +545,7 @@ describe('universes of all-but answers, held without listing them', () => {
           const allBut = await answer(all.except(Q.subjects(kind, field, dropped)).ends())
           expect(allBut).toMatchObject({ complemented: true, nodes: dropping.filter(node => !kept.has(node)) })
           const every = [...new Set([...kept, ...dropping])].sort((a, b) => a - b)
-          expect(allBut.universe && (await universeNodes(engine, allBut.universe)).nodes).toEqual(every)
+          expect(allBut.universe && (await universeNodes(allBut.universe)).nodes).toEqual(every)
         }
       }
     },
@@ -561,7 +558,7 @@ describe('universes of all-but answers, held without listing them', () => {
     async seed => {
       const doc = randomModules(seed)
       const engine = queryEngine(RICH_SBOM_SPEC, doc)
-      const listed = async (query: NodesExpr) => listedNodes(engine, (await valueOf(engine, query, 'nodes')).value)
+      const listed = async (query: NodesExpr) => listedNodes((await valueOf(engine, query, 'nodes')).value)
       const first = Q.subjects('package', 'id', 'p1@1')
       const allBut = Q.subjects('package').except(first).ends()
       const pairs: [NodesExpr, NodesExpr][] = [
@@ -602,22 +599,6 @@ describe('query results', () => {
     const engine = await engineOf(atlas())
     const unbound = await engine.run(engine.compile(Q.nodes('place', 'code', Q.param('code'))))
     expect(unbound).toMatchObject({ ok: false, error: { kind: 'query', message: 'No value for $code' } })
-  })
-
-  it.each([
-    [new GraphQueryBudgetError('q', 5), 'steps'],
-    [new GraphQueryBudgetError('q', 5, 'time'), 'time'],
-    [new GraphQueryBudgetError('q', 5, 'memory'), 'memory'],
-    [new GraphShortestPathsError(10n, 5), 'steps'],
-    [new GraphComplementError('no'), 'unanswerable'],
-    [new GraphSubjectsError('no'), 'unanswerable'],
-    [new GraphQueryError('spec', 'no'), 'query'],
-  ])('report %s as a %s failure', (error, kind) => {
-    expect(graphQueryFailureOf(error)).toMatchObject({ kind })
-  })
-
-  it('rethrow what is not a failure of the run', () => {
-    expect(graphQueryFailureOf(new TypeError('a bug'))).toBeUndefined()
   })
 
   it('fail once the clock passes the time limit', async () => {
@@ -668,9 +649,14 @@ describe('query results', () => {
     if (value.sort !== 'nodes' || !value.universe) {
       throw new Error('Expected an all-but answer')
     }
-    const { nodes, steps, held } = await universeNodes(engine, value.universe)
+    const { nodes, steps, held } = await universeNodes(value.universe)
     expect(steps).toBeGreaterThan(0)
     expect(held).toBeGreaterThanOrEqual(2 * nodes.length)
+    const again = await universeNodes(value.universe)
+    expect(again.steps).toBeGreaterThanOrEqual(nodes.length)
+    expect(again.held).toBeGreaterThanOrEqual(nodes.length)
+    expect(await value.universe.nodes({ budget: 0 })).toMatchObject({ ok: false, error: { kind: 'steps' } })
+    expect(await value.universe.nodes({ memoryLimit: 0 })).toMatchObject({ ok: false, error: { kind: 'memory' } })
   })
 
   it('charge the overlay index to the run that inverts it', async () => {

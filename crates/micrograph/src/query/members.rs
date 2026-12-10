@@ -423,8 +423,8 @@ impl IntoPathsIndex {
             targets: Vec::new(),
         };
         for edges in &crossing_edges {
-            // A source outside the leading ones cannot be met; the TS walk
-            // skips such an edge as a node it never opens.
+            // A source outside the leading ones cannot be met: such an edge
+            // leads to a node the walk never opens.
             lists
                 .targets
                 .extend(edges.iter().copied().filter(|&local| local >= 0));

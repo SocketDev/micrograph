@@ -1,25 +1,29 @@
 import { RICH_SBOM_HEADER } from '../format/document.js'
-import { GraphQueryModel, GraphQueryWork, graphQueryRecords } from '../query/graph-query-model.js'
 import { RichSBOMStore } from '../store/store.js'
 
 import type { RichSBOM } from '../format/document.js'
-import type { GraphSpec } from '../graph/graph-spec.js'
-import type { GraphQueryResult, GraphQueryValue } from '../query/graph-query.js'
+import type { GraphQueryFailure, GraphQueryResult, GraphQueryValue } from '../query/graph-query.js'
 import type { RichSBOMBatch, RichSBOMNodeInput } from '../store/store.js'
 
 type Node = RichSBOMNodeInput<string>
 
 export type Adder = { add(node: Node): number }
 
+export function unwrapped<T>(
+  outcome: { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: GraphQueryFailure },
+): T {
+  if (!outcome.ok) {
+    throw new Error(`${outcome.error.kind}: ${outcome.error.message}`)
+  }
+  return outcome.value
+}
+
 export function answered(result: GraphQueryResult): {
   value: GraphQueryValue
   caveat: readonly number[]
 } {
-  if (!result.ok) {
-    throw new Error(`${result.error.kind}: ${result.error.message}`)
-  }
   return {
-    value: result.value,
+    value: unwrapped(result),
     caveat: result.problems.flatMap(problem => problem.nodes),
   }
 }
@@ -436,12 +440,4 @@ export function randomModules(seed: number, scale = 1): unknown[] {
   const workspace = doc.push({ type: 'workspace', root: all[0], members: all }) - 1
   doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
   return doc
-}
-
-export function modelOf(
-  spec: GraphSpec,
-  walk: string,
-  doc: readonly unknown[],
-): Promise<GraphQueryModel> {
-  return GraphQueryModel.load(spec, walk, graphQueryRecords(spec, doc), new GraphQueryWork('test', Infinity))
 }

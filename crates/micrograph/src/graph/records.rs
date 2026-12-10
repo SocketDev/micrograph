@@ -7,8 +7,8 @@ use crate::graph::spec::{Arity, ParseStep, Spec};
 use crate::util::interner::{Interner, Symbol};
 use crate::work::{Done, Fail};
 
-/// A document's records by position, flat: what `graphQueryRecords` reads,
-/// the header and records of no node kind left as no record.
+/// A document's records by position, flat: the header and records of no
+/// node kind left as no record.
 pub struct Records {
     pub size: usize,
     kinds: Vec<i32>,

@@ -82,7 +82,7 @@ jobs:
       - if: matrix.test
         run: |
           pnpm install --frozen-lockfile
-          pnpm vitest run src/query/graph-query-native.vitest.ts
+          pnpm test
         env:
           MICROGRAPH_NATIVE: out/micrograph-native-${{ matrix.target }}.node
 
