@@ -39,8 +39,10 @@ import type { GraphCount } from './graph-query-counts.js'
 import type {
   GraphQuerySort,
   GraphQueryValue,
+  NodesExpr,
   QueryExpr,
 } from './graph-query.js'
+import type { GraphSetOperation } from './graph-query-subjects.js'
 import type { GraphCrossingEntry, GraphSegment } from './graph-query-members.js'
 import type { GraphSpec } from './graph-spec.js'
 
@@ -872,6 +874,52 @@ describe('universes of all-but answers, held without listing them', () => {
         const again = answered(await listed.run(plan))
         expect(withoutUniverse(probed.value)).toEqual(withoutUniverse(again.value))
         expect(probed.caveat).toEqual(again.caveat)
+      }
+    },
+  )
+
+  const operations: readonly GraphSetOperation[] = ['union', 'intersect', 'except']
+
+  it.each(Array.from({ length: 30 }, (_, seed) => seed + 1))(
+    'combine all-but answers of different universes as their lists, seed %i',
+    async seed => {
+      const doc = randomModules(seed)
+      const engine = new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, doc))
+      const listed = async (query: NodesExpr): Promise<number[]> => {
+        const { value } = answered(await engine.run(engine.compile(query)))
+        if (value.sort !== 'nodes') {
+          throw new Error(`Not nodes: ${value.sort}`)
+        }
+        if (!value.complemented) {
+          return [...value.nodes]
+        }
+        const out = new Set(value.nodes)
+        return [...((await value.universe?.list(new GraphQueryWork('test', Infinity))) ?? [])].filter(
+          node => !out.has(node),
+        )
+      }
+      const first = Q.subjects('package', 'id', 'p1@1')
+      const allBut = Q.subjects('package').except(first).ends()
+      const pairs: [NodesExpr, NodesExpr][] = [
+        [queries.follow, allBut],
+        [Q.subjects('package').ends(), queries.follow],
+        [first.ends(), queries.follow],
+        [queries.follow, first.ends()],
+      ]
+      for (const [left, right] of pairs) {
+        const lefts = new Set(await listed(left))
+        const rights = new Set(await listed(right))
+        const expected: Record<GraphSetOperation, number[]> = {
+          union: [...new Set([...lefts, ...rights])],
+          intersect: [...lefts].filter(node => rights.has(node)),
+          except: [...lefts].filter(node => !rights.has(node)),
+        }
+        for (const operation of operations) {
+          const combined = await listed(left[operation](right))
+          expect(combined.sort((a, b) => a - b), operation).toEqual(expected[operation].sort((a, b) => a - b))
+        }
+        const twice = await listed(left.except(left.except(right)))
+        expect(twice.sort((a, b) => a - b), 'except twice').toEqual(expected.intersect.sort((a, b) => a - b))
       }
     },
   )

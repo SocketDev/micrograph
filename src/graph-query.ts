@@ -426,11 +426,11 @@ export type GraphOccurrences = {
 export type GraphNodes = {
   readonly sort: 'nodes'
   readonly nodes: readonly number[]
-  // Every node of `universe` but `nodes`.
+  // Every node of `universe` but `nodes`, which lie in it.
   readonly complemented?: true
   readonly universe?: GraphUniverse
-  // `nodes` are known to lie in the universe of the set they meet.
-  readonly within?: true
+  // The key of a universe `nodes` are known to lie in.
+  readonly within?: string
 }
 
 // Keyed by how it is derived, so the engine lists each universe once.
@@ -1504,12 +1504,12 @@ class Evaluation {
     const plainEnds = (cells: GraphSubjectSet) =>
       sortedUnique([...cells.cells.values()].map(cell => (paired ? cell.b : cell.a)))
     if (!set.complemented) {
-      return { sort: 'nodes', nodes: plainEnds(set), within: true }
+      return { sort: 'nodes', nodes: plainEnds(set), within: endsKey(set.kind) }
     }
     const { kind } = set
     const kinds = space.cellKinds(kind)
     const universe: GraphUniverse = {
-      key: `ends ${kind}`,
+      key: endsKey(kind),
       kind: paired ? kinds.b : kinds.a,
       list: work => this.engine.endsOf(kind, work),
       holding: (nodes, work) => this.endsHolding(kind, nodes, work),
@@ -1602,13 +1602,19 @@ class Evaluation {
     if (!left.complemented && !right.complemented) {
       const within =
         operation === 'union'
-          ? left.within && right.within
+          ? left.within === right.within
+            ? left.within
+            : undefined
           : operation === 'intersect'
-            ? left.within || right.within
+            ? (left.within ?? right.within)
             : left.within
-      return nodes(sortedSet(operation, left.nodes, right.nodes), within ? { within } : {})
+      return nodes(sortedSet(operation, left.nodes, right.nodes), within === undefined ? {} : { within })
+    }
+    if (left.complemented && right.complemented && left.universe?.key !== right.universe?.key) {
+      return this.combineNodes(operation, left, nodes(await this.explicitNodes(right)))
     }
     const universe = left.universe ?? right.universe
+    const inUniverse = universe ? { within: universe.key } : {}
     const flipped = (list: readonly number[]) =>
       nodes(list, { complemented: true, ...(universe ? { universe } : {}) })
     if (left.complemented && right.complemented) {
@@ -1618,12 +1624,12 @@ class Evaluation {
         case 'intersect':
           return flipped(sortedSet('union', left.nodes, right.nodes))
         case 'except':
-          return nodes(sortedSet('except', right.nodes, left.nodes), { within: true })
+          return nodes(sortedSet('except', right.nodes, left.nodes), inUniverse)
       }
     }
     const [all, listed] = left.complemented ? [left, right] : [right, left]
     const split = async (list: readonly number[]) => {
-      if (listed.within) {
+      if (listed.within !== undefined && listed.within === all.universe?.key) {
         return { inside: list, outside: [] }
       }
       const marks = await this.holding(all, list)
@@ -1638,14 +1644,14 @@ class Evaluation {
         return flipped(sortedSet('except', all.nodes, listed.nodes))
       }
       case 'intersect':
-        return nodes(sortedSet('except', (await split(listed.nodes)).inside, all.nodes), { within: true })
+        return nodes(sortedSet('except', (await split(listed.nodes)).inside, all.nodes), inUniverse)
       case 'except': {
         if (left.complemented) {
-          return flipped(sortedSet('union', all.nodes, listed.nodes))
+          return flipped(sortedSet('union', all.nodes, (await split(listed.nodes)).inside))
         }
         const { inside, outside } = await split(listed.nodes)
         const kept = sortedSet('union', sortedSet('intersect', inside, all.nodes), outside)
-        return nodes(kept, outside.length ? {} : { within: true })
+        return nodes(kept, outside.length ? {} : inUniverse)
       }
     }
   }
@@ -1877,6 +1883,10 @@ class Evaluation {
     const end = levels[levels.length - 1]?.kind ?? -1
     return this.engine.spec.kinds[end]?.roles[lift.slot] ?? ''
   }
+}
+
+function endsKey(kind: string): string {
+  return `ends ${kind}`
 }
 
 function sortedUnique(values: Iterable<number>): number[] {
