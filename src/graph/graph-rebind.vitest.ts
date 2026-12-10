@@ -1,0 +1,153 @@
+import { describe, expect, it } from 'vitest'
+
+import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
+import { GraphBuilder } from './graph-builder.js'
+import { rebindGraphOverlays } from './graph-rebind.js'
+import { compileGraphSpec } from './graph-spec.js'
+import { GraphRecordError } from './graph-validate.js'
+import { GraphOverlays } from '../overlay/overlay.js'
+import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
+import { ATLAS_OVERLAY_SPECS } from '../testing/test-atlas-overlays.generated.js'
+import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../testing/test-atlas.generated.js'
+
+import type { GraphBuilderSpec } from './graph-builder.js'
+import type { AtlasOverlayValues } from '../testing/test-atlas-overlays.generated.js'
+import type { AtlasKind, AtlasNodeInput } from '../testing/test-atlas.generated.js'
+
+const ATLAS = compileGraphSpec(atlasJson)
+const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
+
+function builderOf(spec = ATLAS) {
+  const bound: GraphBuilderSpec<AtlasKind, AtlasNodeInput<string>> = {
+    spec,
+    kinds: ATLAS_KIND_NAMES,
+    inputOf: atlasNodeInputOf,
+    refuse: (rule, message) => new GraphRecordError(rule, message),
+  }
+  return new GraphBuilder(bound, (node: AtlasNodeInput<string>) => node)
+}
+
+type Built = {
+  overlays: GraphOverlays<ReturnType<typeof builderOf>, AtlasOverlayValues>
+  map: number
+  north: number
+  south: number
+  main: number
+  detoured: number
+  stops: ReadonlyMap<string, number>
+}
+
+// Route main runs A to B and C; route detoured runs A too, reading C as D.
+// With `cutB`, A no longer runs to B.
+function build(cutB: boolean, spec = ATLAS): Built {
+  const store = builderOf(spec)
+  const place = (code: string) => store.add({ of: 'place', code })
+  const stops = new Map<string, number>()
+  const at = (code: string) => stopIn(stops, code)
+  for (const code of ['B', 'C', 'D']) {
+    stops.set(code, store.add({ of: 'stop', place: place(code) }))
+  }
+  const next = ['B', 'C'].filter(code => !cutB || code !== 'B').map(at)
+  stops.set('A', store.add({ of: 'stop', place: place('A'), next }))
+  const starts = [at('A')]
+  const main = store.add({ of: 'route', label: 'main', starts })
+  const detour = store.add({
+    of: 'detour',
+    skip: at('C'),
+    take: at('D'),
+  })
+  const detoured = store.add({
+    of: 'route',
+    label: 'detoured',
+    starts,
+    detours: [detour],
+  })
+  const north = store.add({ of: 'region', name: 'north', routes: [main] })
+  const south = store.add({
+    of: 'region',
+    name: 'south',
+    routes: [main, detoured],
+  })
+  const map = store.add({ of: 'map', title: 't', regions: [north, south] })
+  return {
+    overlays: new GraphOverlays(store, ATLAS_OVERLAYS),
+    map,
+    north,
+    south,
+    main,
+    detoured,
+    stops,
+  }
+}
+
+function stop(built: Built, code: string): number {
+  return stopIn(built.stops, code)
+}
+
+function stopIn(stops: ReadonlyMap<string, number>, code: string): number {
+  const found = stops.get(code)
+  if (found === undefined) {
+    throw new Error(`No stop ${code}`)
+  }
+  return found
+}
+
+describe('rebindGraphOverlays', () => {
+  it('rebinds each subject level as the spec matches it', async () => {
+    const old = build(false)
+    const now = build(true)
+    const legs = (built: Built, route: number, region: number) =>
+      (code: string) => [built.map, region, route, stop(built, code)]
+    const oldNorth = legs(old, old.main, old.north)
+    const oldDetoured = legs(old, old.detoured, old.south)
+    old.overlays.set('atlas.toll', oldNorth('A'), 1)
+    old.overlays.set('atlas.toll', oldNorth('B'), 2)
+    old.overlays.set('atlas.toll', oldNorth('C'), 3)
+    old.overlays.set('atlas.toll', oldDetoured('D'), 4)
+    old.overlays.set('atlas.scenic', [old.map, old.south, old.detoured], true)
+    old.overlays.set('atlas.open', [old.map, old.north], 'winter')
+    const numbering = await old.overlays.store.numbering()
+    const cut = new Map([
+      [numbering.position(old.map), [numbering.position(stop(old, 'B'))]],
+    ])
+
+    expect(await rebindGraphOverlays(old.overlays, now.overlays, cut)).toEqual({
+      ambiguous: 0,
+    })
+
+    const nowNorth = legs(now, now.main, now.north)
+    const nowDetoured = legs(now, now.detoured, now.south)
+    expect(now.overlays.get('atlas.toll', nowNorth('A'))).toBe(1)
+    expect(now.overlays.get('atlas.toll', nowNorth('C'))).toBe(3)
+    expect(now.overlays.get('atlas.toll', nowDetoured('D'))).toBe(4)
+    expect(now.overlays.size('atlas.toll')).toBe(3)
+    expect(
+      now.overlays.get('atlas.scenic', [now.map, now.south, now.detoured]),
+    ).toBe(true)
+    expect(now.overlays.all('atlas.open', [now.map, now.north])).toEqual([
+      'winter',
+    ])
+  })
+
+  it('binds no walk node whose reading the cut leaves changed', async () => {
+    const old = build(false)
+    const now = build(true)
+    old.overlays.set(
+      'atlas.toll',
+      [old.map, old.north, old.main, stop(old, 'A')],
+      1,
+    )
+    await rebindGraphOverlays(old.overlays, now.overlays, new Map())
+    expect(now.overlays.size('atlas.toll')).toBe(0)
+  })
+
+  it('refuses a spec with no rebinding', async () => {
+    const { rebinding, ...rest } = atlasJson
+    expect(rebinding).toBeDefined()
+    const plain = compileGraphSpec(rest)
+    const old = build(false, plain)
+    await expect(
+      rebindGraphOverlays(old.overlays, build(true, plain).overlays, new Map()),
+    ).rejects.toThrow('The atlas spec declares no rebinding')
+  })
+})

@@ -52,7 +52,7 @@ writes:
 ## Development
 
 - `pnpm install`, then `pnpm run typecheck` and `pnpm test`.
-- The graph and its overlays are declared in `src/rich-sbom-spec.json` and one spec file per overlay set; `pnpm run generate` rewrites the types generated from them.
+- The graph and its overlays are declared in `src/format/rich-sbom-spec.json` and one spec file per overlay set; `pnpm run generate` rewrites the types generated from them.
 - The engine reads any spec in the same grammar: `validateGraph` checks a document against a spec's own rules and extensions.
 - `GraphBuilder` (`@socketsecurity/rich-sbom/graph-builder`) builds, loads, composes and writes documents of any spec; `RichSBOMStore` is it over Rich SBOM's spec. A spec with no `numbering` keeps every block in rank order. `rebindGraphOverlays` (`@socketsecurity/rich-sbom/graph-rebind`) rebinds overlays across a cut by a spec's `rebinding`.
 - Queries run over a spec's declared walks: a walk may declare a crossing, where it continues from the walk sources another node lists, and the flag of nodes whose steps are unknown. Path counts are exact; listings and searches past their budget fail.

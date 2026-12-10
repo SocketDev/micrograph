@@ -1,10 +1,10 @@
-import { RichSBOMOverlays } from '../src/overlay.js'
+import { RichSBOMOverlays } from '../src/overlay/overlay.js'
 import {
   RICH_SBOM_OVERLAYS,
   RICH_SBOM_OVERLAY_SPECS,
-} from '../src/overlay-registry.js'
-import { SOCKET_OVERLAYS, SOCKET_OVERLAY_SPECS } from '../src/socket-overlays.js'
-import { RichSBOMStore } from '../src/store.js'
+} from '../src/overlay/overlay-registry.js'
+import { SOCKET_OVERLAYS, SOCKET_OVERLAY_SPECS } from '../src/socket/socket-overlays.js'
+import { RichSBOMStore } from '../src/store/store.js'
 
 const store = new RichSBOMStore((id: string) => id)
 const format = new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS)

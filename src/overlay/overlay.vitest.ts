@@ -1,0 +1,1948 @@
+import { describe, expect, it } from 'vitest'
+
+import { canonicalJson } from '../util/canonical-json.js'
+import { RICH_SBOM_SPEC, isObject } from '../format/document.js'
+import {
+  RICH_SBOM_OVERLAYS,
+  defineGraphOverlayRegistry,
+  isGraphOverlayName,
+  graphScopedSpec,
+} from './overlay-registry.js'
+import {
+  layOutGraphOverlay,
+  readGraphOverlayForm,
+} from './overlay-forms.js'
+import {
+  RichSBOMOverlays,
+  composeRichSBOMOverlays,
+  documentSubjectGraph,
+  rebindRichSBOMOverlays,
+  storeSubjectGraph,
+} from './overlay.js'
+import { RichSBOMStore } from '../store/store.js'
+import {
+  RICH_SBOM_SUBJECT_PATHS,
+  GraphBudgetError,
+  GraphTreeMeter,
+  forEachGraphSubject,
+  forEachRichSBOMSubject,
+} from './subject-index.js'
+import { below, random } from '../testing/test-scenarios.js'
+import {
+  GUAVA,
+  app,
+  dep,
+  guavaUser,
+  identity,
+  moduleDep,
+  mutualModules,
+  nameOf,
+  newStore,
+  pkg,
+  reactor,
+  replaced,
+  unresolvedDep,
+} from '../testing/test-utils.js'
+import { validateRichSBOM } from '../format/validate.js'
+
+import type {
+  RichSBOM,
+  RichSBOMKind,
+  RichSBOMOverlayRecord,
+} from '../format/document.js'
+import type {
+  RichSBOMOverlayValues,
+  GraphOverlayRegistry,
+  RichSBOMSubjectKind,
+} from './overlay-registry.js'
+import type { RichSBOMCut } from './overlay.js'
+import type { Adder } from '../testing/test-utils.js'
+import type { RichSBOMNodeInput } from '../store/store.js'
+import type { Random } from '../testing/test-scenarios.js'
+
+// Overlays a host would register, for these tests only.
+type Choice = { pick: string } | { conflict: true }
+
+type HostValues = RichSBOMOverlayValues & {
+  'test.dev': true
+  'test.notes': string
+  'test.labels': { type: number; key: string }
+  'test.paths': { path: string }
+  'test.choices': Choice
+  'example.advisory': Advisory
+  'example.affects': Advisory
+  'example.fixedBy': Advisory
+}
+
+type Advisory = { id: string; summary: string }
+
+function isAdvisory(value: unknown): value is Advisory {
+  return (
+    isObject(value) &&
+    typeof value['id'] === 'string' &&
+    typeof value['summary'] === 'string'
+  )
+}
+
+function isChoice(value: unknown): value is Choice {
+  return (
+    isObject(value) &&
+    (typeof value['pick'] === 'string' || value['conflict'] === true)
+  )
+}
+
+const HOST: GraphOverlayRegistry<HostValues> = {
+  ...RICH_SBOM_OVERLAYS,
+  'example.advisory': { body: true, isValue: isAdvisory },
+  'example.affects': {
+    subject: 'package',
+    repeatable: true,
+    isValue: isAdvisory,
+    references: 'example.advisory',
+  },
+  'example.fixedBy': {
+    subject: 'use',
+    repeatable: false,
+    isValue: isAdvisory,
+    references: 'example.advisory',
+  },
+  'test.dev': {
+    subject: 'group',
+    repeatable: false,
+    isValue: (value: unknown): value is true => value === true,
+  },
+  'test.notes': {
+    subject: 'producerPackage',
+    repeatable: false,
+    isValue: (value: unknown): value is string => typeof value === 'string',
+  },
+  'test.labels': {
+    subject: 'package',
+    repeatable: true,
+    isValue: (value: unknown): value is { type: number; key: string } =>
+      isObject(value) &&
+      typeof value['type'] === 'number' &&
+      typeof value['key'] === 'string',
+  },
+  'test.paths': {
+    subject: 'use',
+    repeatable: true,
+    isValue: (value: unknown): value is { path: string } =>
+      isObject(value) && typeof value['path'] === 'string',
+  },
+  'test.choices': {
+    subject: 'use',
+    repeatable: false,
+    isValue: isChoice,
+    merge: values => {
+      const [first] = values
+      return isChoice(first) &&
+        values.every(
+          value => isChoice(value) && JSON.stringify(value) === JSON.stringify(first),
+        )
+        ? first
+        : { conflict: true }
+    },
+  },
+}
+
+type Overlays = RichSBOMOverlays<string, HostValues>
+
+function overlaysOf(store: RichSBOMStore<string>): Overlays {
+  return new RichSBOMOverlays(store, HOST)
+}
+
+type Fixture = (store: RichSBOMStore<string>) => unknown
+
+async function storeOf(fixture: Fixture): Promise<RichSBOMStore<string>> {
+  const store = newStore()
+  await fixture(store)
+  return store
+}
+
+async function subjects(
+  store: RichSBOMStore<string>,
+  kind: RichSBOMSubjectKind,
+): Promise<number[][]> {
+  const numbering = await store.numbering()
+  const paths: number[][] = []
+  await forEachRichSBOMSubject(
+    documentSubjectGraph(await store.document()),
+    kind,
+    path => {
+      paths.push(path.map(position => numbering.nodeAt(position) ?? -1))
+    },
+  )
+  return paths
+}
+
+async function positionPaths(
+  doc: RichSBOM,
+  kind: RichSBOMSubjectKind,
+): Promise<number[][]> {
+  const paths: number[][] = []
+  await forEachRichSBOMSubject(documentSubjectGraph(doc), kind, path => {
+    paths.push([...path])
+  })
+  return paths
+}
+
+function workspaceOf(
+  store: Adder,
+  root: number,
+  members: number[],
+) {
+  const workspace = store.add({ kind: 'workspace', root, members })
+  const producer = store.add({
+    kind: 'producer',
+    tool: 'maven',
+    source: '.',
+    workspaces: [workspace],
+  })
+  return { producer, workspace }
+}
+
+// Members x and y list one group node.
+function sharedGroup(store: RichSBOMStore<string>) {
+  const usesA = store.add(dep(store.add(pkg('pkg:maven/x/a'))))
+  const usesB = store.add(dep(store.add(pkg('pkg:maven/x/b')), usesA))
+  const main = store.add({
+    kind: 'dependencyGroup',
+    name: 'main',
+    direct: [usesB],
+  })
+  const x = store.add({ kind: 'member', key: 'x', dependencyGroups: [main] })
+  const y = store.add({ kind: 'member', key: 'y', dependencyGroups: [main] })
+  return { store, ...workspaceOf(store, x, [x, y]), x, y, main, usesA, usesB }
+}
+
+// sharedGroup() with b alone left of its group.
+function sharedGroupCut(store: RichSBOMStore<string>) {
+  const main = store.add({
+    kind: 'dependencyGroup',
+    name: 'main',
+    direct: [store.add(dep(store.add(pkg('pkg:maven/x/b'))))],
+  })
+  const x = store.add({ kind: 'member', key: 'x', dependencyGroups: [main] })
+  const y = store.add({ kind: 'member', key: 'y', dependencyGroups: [main] })
+  workspaceOf(store, x, [x, y])
+}
+
+// Member b depends on module a, which brings in package c here.
+function moduleBringingIn(store: RichSBOMStore<string>) {
+  const a = store.add({ kind: 'member', key: 'a' })
+  const usesC = store.add(dep(store.add(pkg('pkg:maven/x/c'))))
+  const usesA = store.add(moduleDep(a, usesC))
+  const main = store.add({
+    kind: 'dependencyGroup',
+    name: 'main',
+    direct: [usesA],
+  })
+  const b = store.add({ kind: 'member', key: 'b', dependencyGroups: [main] })
+  return { store, ...workspaceOf(store, a, [a, b]), a, b, main, usesA, usesC }
+}
+
+// a and b depend on each other; app's main group uses a, its test group b.
+async function cyclePair(store: RichSBOMStore<string>) {
+  const a = store.add(pkg('pkg:maven/x/a'))
+  const b = store.add(pkg('pkg:maven/x/b'))
+  const batch = store.batch()
+  const onA = batch.reserve()
+  const onB = batch.reserve()
+  batch.define(onA, dep(a, onB))
+  batch.define(onB, dep(b, onA))
+  const main = batch.add({ kind: 'dependencyGroup', name: 'main', direct: [onA] })
+  const test = batch.add({ kind: 'dependencyGroup', name: 'test', direct: [onB] })
+  const member = batch.add({
+    kind: 'member',
+    key: 'app',
+    dependencyGroups: [main, test],
+  })
+  const workspace = batch.add({
+    kind: 'workspace',
+    root: member,
+    members: [member],
+  })
+  const producer = batch.add({
+    kind: 'producer',
+    tool: 'maven',
+    source: '.',
+    workspaces: [workspace],
+  })
+  const node = await batch.commit()
+  return {
+    store,
+    producer: node(producer),
+    workspace: node(workspace),
+    member: node(member),
+    main: node(main),
+    test: node(test),
+    onA: node(onA),
+    onB: node(onB),
+  }
+}
+
+// Two dependencies of b under a, one in a cycle back to a.
+async function twoCopies(store: RichSBOMStore<string>) {
+  const a = store.add(pkg('pkg:maven/x/a'))
+  const b = store.add(pkg('pkg:maven/x/b'))
+  const c = store.add(pkg('pkg:maven/x/c'))
+  const batch = store.batch()
+  const onA = batch.reserve()
+  const cOnA = batch.reserve()
+  batch.define(onA, dep(a, batch.add(dep(b, cOnA)), batch.add(dep(b))))
+  batch.define(cOnA, dep(c, onA))
+  app(batch, [onA])
+  await batch.commit()
+}
+
+// Two copies of p0 under the root, one over 30 levels of two packages that
+// each depend on both of the next level.
+function diamondLadder(store: RichSBOMStore<string>) {
+  const p = (at: number) => store.add(pkg(`pkg:maven/x/p${at}`))
+  let level: number[] = []
+  for (let at = 58; at >= 0; at -= 2) {
+    level = [store.add(dep(p(at), ...level)), store.add(dep(p(at + 1), ...level))]
+  }
+  const [overLadder = -1] = level
+  app(store, [store.add(dep(p(60), overLadder, store.add(dep(p(0)))))])
+}
+
+// Every path round the cycle meets two copies at each level.
+async function cyclicLadder(store: RichSBOMStore<string>) {
+  const leaf = store.add(dep(store.add(pkg('pkg:maven/x/leaf'))))
+  const batch = store.batch()
+  const root = batch.reserve()
+  let next = [root]
+  for (let at = 15; at >= 0; at--) {
+    const q = store.add(pkg(`pkg:maven/x/q${at}`))
+    next = [batch.add(dep(q, ...next, leaf)), batch.add(dep(q, ...next))]
+  }
+  batch.define(root, dep(store.add(pkg('pkg:maven/x/r')), ...next))
+  app(batch, [root])
+  await batch.commit()
+}
+
+// A replacement makes the two copies of a read alike; each named package
+// depends on both.
+function copiesReadAlike(parents: readonly string[]): Fixture {
+  return store => {
+    const p = (name: string) => store.add(pkg(`pkg:maven/x/${name}`))
+    const cOnNothing = store.add(dep(p('c')))
+    const cOnA = store.add(dep(p('c'), store.add(dep(p('a')))))
+    const copies = [
+      store.add(dep(p('a'), cOnNothing)),
+      store.add(dep(p('a'), cOnA)),
+    ]
+    const member = store.add({
+      kind: 'member',
+      key: 'app',
+      dependencyGroups: [
+        store.add({
+          kind: 'dependencyGroup',
+          name: 'main',
+          direct: parents.map(parent => store.add(dep(p(parent), ...copies))),
+          replacements: [
+            store.add({ kind: 'replacement', from: cOnA, to: cOnNothing }),
+          ],
+        }),
+      ],
+    })
+    workspaceOf(store, member, [member])
+  }
+}
+
+describe('Rich SBOM subjects', () => {
+  it("lists a group's uses through its replacements, each the first time", async () => {
+    const { store, producer, workspace, ...node } = replaced(newStore())
+    const inApp = [producer, workspace, node.app, node.appMain]
+    const inLib = [producer, workspace, node.lib, node.libMain]
+    expect(await subjects(store, 'use')).toEqual([
+      [...inApp, node.usesA],
+      [...inApp, node.bOnC1],
+      [...inApp, node.usesC1],
+      [...inLib, node.usesA],
+      [...inLib, node.bOnC2],
+      [...inLib, node.usesC2],
+    ])
+  })
+
+  it('lists each dependency of a cycle once', async () => {
+    const { store, producer, workspace, member, main, test, onA, onB } =
+      await cyclePair(newStore())
+    expect(await subjects(store, 'use')).toEqual([
+      [producer, workspace, member, main, onA],
+      [producer, workspace, member, main, onB],
+      [producer, workspace, member, test, onB],
+      [producer, workspace, member, test, onA],
+    ])
+  })
+
+  it('lists a module dependency and what it brings in, not its member', async () => {
+    const mutual = await mutualModules(newStore(), 'a')
+    const { producer, workspace } = mutual
+    expect(await subjects(mutual.store, 'use')).toEqual([
+      [producer, workspace, mutual.a, mutual.aMain, mutual.usesB],
+      [producer, workspace, mutual.b, mutual.bMain, mutual.usesA],
+    ])
+    const module = moduleBringingIn(newStore())
+    const inB = [module.producer, module.workspace, module.b, module.main]
+    expect(await subjects(module.store, 'use')).toEqual([
+      [...inB, module.usesA],
+      [...inB, module.usesC],
+    ])
+  })
+
+  it('lists a group shared by two members once in each', async () => {
+    const { store, producer, workspace, x, y, main, usesA, usesB } =
+      sharedGroup(newStore())
+    expect(await subjects(store, 'group')).toEqual([
+      [producer, workspace, x, main],
+      [producer, workspace, y, main],
+    ])
+    expect(await subjects(store, 'use')).toEqual([
+      [producer, workspace, x, main, usesB],
+      [producer, workspace, x, main, usesA],
+      [producer, workspace, y, main, usesB],
+      [producer, workspace, y, main, usesA],
+    ])
+  })
+
+  it("lists a member's dependencies across its groups, each once", async () => {
+    const { store, producer, workspace, a, b, ...uses } = reactor(newStore())
+    expect(await subjects(store, 'memberDependency')).toEqual([
+      [producer, workspace, a, uses.usesGuava],
+      [producer, workspace, a, uses.usesFailureaccess],
+      [producer, workspace, b, uses.usesGuava],
+      [producer, workspace, b, uses.usesFailureaccess],
+      [producer, workspace, b, uses.usesA],
+    ])
+  })
+
+  it("lists the packages each producer reaches, members' among them", async () => {
+    const { store, producer, failureaccess, guava, aPackage } = reactor(
+      newStore(),
+    )
+    expect(await subjects(store, 'producerPackage')).toEqual([
+      [producer, failureaccess],
+      [producer, guava],
+      [producer, aPackage],
+    ])
+    expect(await subjects(store, 'package')).toEqual([
+      [failureaccess],
+      [guava],
+      [aPackage],
+    ])
+  })
+
+  it('lists producers, workspaces and members by occurrence', async () => {
+    const { store, producer, workspace, parent, a, b } = reactor(newStore())
+    expect(await subjects(store, 'producer')).toEqual([[producer]])
+    expect(await subjects(store, 'workspace')).toEqual([[producer, workspace]])
+    expect(await subjects(store, 'member')).toEqual([
+      [producer, workspace, parent],
+      [producer, workspace, a],
+      [producer, workspace, b],
+    ])
+  })
+
+  it("lists a stored document's subjects as its written document does", async () => {
+    const fixtures: Fixture[] = [
+      reactor,
+      replaced,
+      sharedGroup,
+      moduleBringingIn,
+    ]
+    for (const fixture of fixtures) {
+      const store = await storeOf(fixture)
+      const graph = storeSubjectGraph(store, await store.numbering())
+      const written = await store.document()
+      const kinds: RichSBOMSubjectKind[] = [
+        'use',
+        'memberDependency',
+        'producerPackage',
+        'group',
+      ]
+      for (const kind of kinds) {
+        const paths: number[][] = []
+        await forEachRichSBOMSubject(graph, kind, path => {
+          paths.push([...path])
+        })
+        expect(paths).toEqual(await positionPaths(written, kind))
+      }
+    }
+  })
+})
+
+function groupsOf(store: RichSBOMStore<string>, member: number): number[] {
+  const read = store.readStored(member)
+  if (read.kind !== 'member') {
+    throw new Error(`Node ${member} is not a member`)
+  }
+  return read.dependencyGroups ?? []
+}
+
+describe('RichSBOMOverlays', () => {
+  it('lays each overlay out over the subjects of its scopes, and reads it back', async () => {
+    const { store, producer, workspace, a, aTest, failureaccess, guava } =
+      reactor(newStore())
+    const numbering = await store.numbering()
+    const overlays = overlaysOf(store)
+    overlays.set('producer', [producer], { name: 'example-tool' })
+    overlays.set('test.dev', [producer, workspace, a, aTest], true)
+    for (const [at, subject] of [failureaccess, guava].entries()) {
+      overlays.set('test.notes', [producer, subject], `C${at}`)
+    }
+    const encoded = await overlays.encode()
+    const at = (nodes: number[]) => nodes.map(n => numbering.position(n))
+    expect(encoded).toEqual([
+      {
+        type: 'overlay',
+        name: 'producer',
+        scope: [],
+        subjects: 1,
+        at: [0],
+        entries: [{ name: 'example-tool' }],
+      },
+      {
+        type: 'overlay',
+        name: 'test.dev',
+        scope: at([producer, workspace, a]),
+        subjects: 2,
+        at: [1],
+        entries: [true],
+      },
+      {
+        type: 'overlay',
+        name: 'test.notes',
+        scope: at([producer]),
+        subjects: 3,
+        at: [0, 1],
+        entries: ['C0', 'C1'],
+      },
+    ])
+    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    expect(doc.slice(-3)).toEqual(encoded)
+    const read = await RichSBOMOverlays.load(doc, identity, HOST)
+    expect(await read.encode()).toEqual(encoded)
+    const loaded = await read.store.numbering()
+    const nodeAt = (kind: RichSBOMKind, index: number) =>
+      loaded.table(kind)[index] ?? -1
+    const [loadedMain, loadedTest] = groupsOf(read.store, nodeAt('member', 0))
+    const loadedA = [
+      nodeAt('producer', 0),
+      nodeAt('workspace', 0),
+      nodeAt('member', 0),
+    ]
+    expect(read.get('test.dev', [...loadedA, loadedTest ?? -1])).toBe(true)
+    expect(read.get('test.dev', [...loadedA, loadedMain ?? -1])).toBeUndefined()
+  })
+
+  it('lays out each value on what it describes', async () => {
+    const { store, producer, workspace, lib, libMain, usesC2, a, c2 } =
+      replaced(newStore())
+    const numbering = await store.numbering()
+    const overlays = overlaysOf(store)
+    overlays.set('producer', [producer], { name: 'example-tool' })
+    overlays.set('environment', [producer, workspace], { java: '21' })
+    overlays.set('definedAt', [producer, workspace, lib], {
+      file: 'lib/pom.xml',
+    })
+    overlays.set('test.dev', [producer, workspace, lib, libMain], true)
+    overlays.set('test.paths', [producer, workspace, lib, libMain, usesC2], {
+      path: 'c@2',
+    })
+    overlays.set('writtenAt', [producer, workspace, lib, usesC2], {
+      file: 'lib/pom.xml',
+      start: 1,
+    })
+    overlays.set('test.notes', [producer, a], 'files of a')
+    overlays.set('test.labels', [a], { type: 1, key: 'k' })
+    const doc = await overlays.document()
+    const encoded = (await overlays.encode()).flatMap(record =>
+      'scope' in record ? [record] : [],
+    )
+    const at = (nodes: number[]) => nodes.map(n => numbering.position(n))
+    expect(
+      encoded.map(({ name, scope, subjects }) => [name, scope, subjects]),
+    ).toEqual([
+      ['definedAt', at([producer, workspace]), 2],
+      ['environment', at([producer]), 1],
+      ['producer', [], 1],
+      ['test.dev', at([producer, workspace, lib]), 1],
+      ['test.labels', [], 4],
+      ['test.notes', at([producer]), 4],
+      ['test.paths', at([producer, workspace, lib, libMain]), 3],
+      ['writtenAt', at([producer, workspace, lib]), 3],
+    ])
+    const scopes = encoded.flatMap(({ scope }) =>
+      Array.isArray(scope) ? scope : [],
+    )
+    expect(scopes.every(at => at < numbering.end)).toBe(true)
+    const read = await RichSBOMOverlays.load(doc, identity, HOST)
+    expect(await read.encode()).toEqual(encoded)
+  })
+
+  it("keeps a repeatable overlay's values of a subject as a sorted set", async () => {
+    const { store, guava } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('test.labels', [guava], { type: 2, key: 'b' })
+    overlays.set('test.labels', [guava], { type: 1, key: 'a' })
+    overlays.set('test.labels', [guava], { type: 1, key: 'a' })
+    const [encoded] = await overlays.encode()
+    expect(encoded).toMatchObject({
+      scope: [],
+      subjects: 3,
+      at: [1],
+      entries: [
+        [
+          { key: 'a', type: 1 },
+          { key: 'b', type: 2 },
+        ],
+      ],
+    })
+  })
+
+  it('refuses to load a repeatable value out of order or repeated (O3)', async () => {
+    const { store, guava } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('test.labels', [guava], { type: 2, key: 'b' })
+    overlays.set('test.labels', [guava], { type: 1, key: 'a' })
+    const doc = await overlays.document()
+    const last = doc.length - 1
+    const listed = (entries: unknown[]): unknown[] => {
+      const copy: unknown[] = [...doc]
+      copy[last] = { ...doc[last], entries: [entries] }
+      return copy
+    }
+    const [a, b] = overlays.all('test.labels', [guava])
+    await expect(
+      RichSBOMOverlays.load(listed([b, a]), identity, HOST),
+    ).rejects.toThrow(/O3/)
+    await expect(
+      RichSBOMOverlays.load(listed([a, a]), identity, HOST),
+    ).rejects.toThrow(/O3/)
+    expect(
+      (await RichSBOMOverlays.load(listed([a, b]), identity, HOST)).all(
+        'test.labels',
+        [guava],
+      ),
+    ).toEqual([a, b])
+  })
+
+  it('refuses a second value of a single-valued subject, and a bad value', async () => {
+    const { store, producer, failureaccess } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('producer', [producer], { name: 'example-tool' })
+    overlays.set('producer', [producer], { name: 'example-tool' })
+    expect(() =>
+      overlays.set('producer', [producer], { name: 'other-tool' }),
+    ).toThrow(/two values/)
+    expect(() =>
+      overlays.set('producer', [failureaccess], { name: 'example-tool' }),
+    ).toThrow(/as a producer/)
+    for (const value of [false, 'true', 1, null]) {
+      expect(() =>
+        overlays.state('producer', [producer], value),
+      ).toThrow(/refuses/)
+    }
+  })
+
+  it('refuses records whose scope or subject count do not fit, and skips an unknown name', async () => {
+    const { store, producer } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('producer', [producer], { name: 'example-tool' })
+    const doc = await overlays.document()
+    const last = doc.length - 1
+    const changed = (change: Record<string, unknown>): unknown[] => {
+      const copy: unknown[] = [...doc]
+      copy[last] = { ...doc[last], ...change }
+      return copy
+    }
+    await expect(
+      RichSBOMOverlays.load(changed({ subjects: 2 }), identity, HOST),
+    ).rejects.toThrow(/2 subjects/)
+    await expect(
+      RichSBOMOverlays.load(changed({ scope: [0] }), identity, HOST),
+    ).rejects.toThrow(/O1/)
+    const unknown = await RichSBOMOverlays.load(
+      changed({ name: 'x.unknown' }),
+      identity,
+      HOST,
+    )
+    expect(unknown.names).toEqual([])
+  })
+
+  it('maps values to another store through a node map', async () => {
+    const { store, producer } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('producer', [producer], { name: 'example-tool' })
+    const composed = new RichSBOMStore(identity)
+    const nodeOf = await composed.addStore(store)
+    const mapped = overlaysOf(composed)
+    overlays.copyTo(mapped, nodeOf)
+    expect(await mapped.encode()).toEqual(await overlays.encode())
+  })
+
+  it('refuses a value for a subject the document lacks', async () => {
+    const { store, producer, workspace, parent, aMain } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('test.dev', [producer, workspace, parent, aMain], true)
+    await expect(overlays.encode()).rejects.toThrow(/no group for/)
+  })
+})
+
+const REFERENCES = new Set([
+  'workspaces',
+  'root',
+  'members',
+  'unreached',
+  'package',
+  'dependencyGroups',
+  'direct',
+  'replacements',
+  'from',
+  'to',
+  'member',
+  'dependsOn',
+  'scope',
+])
+
+function withRecordAt(doc: RichSBOM, at: number, record: unknown): unknown[] {
+  const shift = (value: unknown): unknown =>
+    typeof value === 'number'
+      ? value >= at
+        ? value + 1
+        : value
+      : Array.isArray(value)
+        ? value.map(shift)
+        : value
+  const shifted = doc.map(each =>
+    Object.fromEntries(
+      Object.entries(each).map(([key, value]) => [
+        key,
+        REFERENCES.has(key) ? shift(value) : value,
+      ]),
+    ),
+  )
+  return [...shifted.slice(0, at), record, ...shifted.slice(at)]
+}
+
+describe('Reading a document with records of unknown types', () => {
+  it('binds overlays by the document positions, skipped records included', async () => {
+    const { store, producer, workspace, a, aTest } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('test.dev', [producer, workspace, a, aTest], true)
+    overlays.set('definedAt', [producer, workspace, a], { file: 'a/pom.xml' })
+    const doc = await overlays.document()
+    const between = doc.findIndex(({ type }) => type === 'dependency')
+    const later: unknown[] = withRecordAt(doc, between, {
+      type: 'example.future',
+      note: 'a record type from a later version',
+    })
+    expect(await validateRichSBOM(later, HOST)).toEqual([])
+    const read = await RichSBOMOverlays.load(later, identity, HOST)
+    expect(await read.encode()).toEqual(await overlays.encode())
+    expect(await read.document()).toEqual(doc)
+  })
+})
+
+async function textsOf(written: {
+  records(): AsyncIterable<string>
+}): Promise<string[]> {
+  const texts: string[] = []
+  for await (const text of written.records()) {
+    texts.push(text)
+  }
+  return texts
+}
+
+describe('Writing overlay records', () => {
+  it('writes the canonical JSON of the records it encodes', async () => {
+    const { store } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    const numbering = await store.numbering()
+    const uses = await storeSubjects(store, 'use')
+    for (const [at, pkg] of numbering.table('package').entries()) {
+      overlays.set('example.affects', [pkg], advisory(`EX-${at % 2}`))
+      overlays.set('example.affects', [pkg], advisory('EX-9'))
+      overlays.set('test.labels', [pkg], { type: at, key: 'é\u2028"' })
+    }
+    for (const [at, use] of uses.entries()) {
+      overlays.set('test.choices', use, { pick: 'one' })
+      overlays.set('test.choices', use, { pick: at % 2 ? 'two' : 'one' })
+      overlays.set('example.fixedBy', use, advisory('EX-1'))
+    }
+    const read = await RichSBOMOverlays.load(
+      await overlays.document(),
+      identity,
+      HOST,
+    )
+    const composed = await composeRichSBOMOverlays(
+      HOST,
+      identity,
+      overlays,
+      read,
+    )
+    for (const written of [overlays, read, composed]) {
+      expect(await textsOf(written)).toEqual([
+        ...(await textsOf(written.store)),
+        ...(await written.encode()).map(record => canonicalJson(record)),
+      ])
+    }
+  })
+
+  it('keeps the values of an overlay that is not written', async () => {
+    const isString = (value: unknown): value is string =>
+      typeof value === 'string'
+    const registry = defineGraphOverlayRegistry({
+      'test.unwritten': {
+        subject: 'package',
+        repeatable: false,
+        written: false,
+        isValue: isString,
+      },
+      'test.written': {
+        subject: 'package',
+        repeatable: false,
+        isValue: isString,
+      },
+    })
+    const { store } = reactor(newStore())
+    const overlays = new RichSBOMOverlays(store, registry)
+    const [pkg = -1] = (await store.numbering()).table('package')
+    overlays.set('test.unwritten', [pkg], 'kept')
+    overlays.set('test.written', [pkg], 'written')
+    expect(overlays.get('test.unwritten', [pkg])).toBe('kept')
+    expect((await overlays.encode()).map(record => record.name)).toEqual([
+      'test.written',
+    ])
+  })
+})
+
+describe('Merging the values of positions one use stands for', () => {
+  it('merges a second value set on one use by its spec', async () => {
+    const { store } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    const [use] = await storeSubjects(store, 'use')
+    if (!use) {
+      throw new Error('The reactor has uses')
+    }
+    overlays.set('test.choices', use, { pick: 'one' })
+    overlays.set('test.choices', use, { pick: 'two' })
+    expect(overlays.get('test.choices', use)).toEqual({ conflict: true })
+  })
+
+  it('refuses a merged value its spec refuses', async () => {
+    const { store } = reactor(newStore())
+    const digits: GraphOverlayRegistry<{ 'test.digit': number }> = {
+      'test.digit': {
+        subject: 'use',
+        repeatable: false,
+        isValue: (value: unknown): value is number =>
+          typeof value === 'number' && value >= 0 && value < 10,
+        merge: values =>
+          values.reduce<number>(
+            (sum, value) => sum + (typeof value === 'number' ? value : 0),
+            0,
+          ),
+      },
+    }
+    const overlays = new RichSBOMOverlays(store, digits)
+    const [use] = await storeSubjects(store, 'use')
+    if (!use) {
+      throw new Error('The reactor has uses')
+    }
+    overlays.set('test.digit', use, 4)
+    overlays.set('test.digit', use, 5)
+    expect(overlays.get('test.digit', use)).toBe(9)
+    expect(() => overlays.set('test.digit', use, 6)).toThrow(
+      /merges to 15, which its spec refuses/,
+    )
+    expect(overlays.get('test.digit', use)).toBe(9)
+  })
+})
+
+async function storeSubjects(
+  store: RichSBOMStore<string>,
+  kind: RichSBOMSubjectKind,
+): Promise<number[][]> {
+  const numbering = await store.numbering()
+  const kinds = RICH_SBOM_SUBJECT_PATHS[kind]
+  const paths: number[][] = []
+  await forEachRichSBOMSubject(
+    storeSubjectGraph(store, numbering),
+    kind,
+    path => {
+      paths.push(
+        path.map((position, at) => {
+          const found = numbering.nodeAt(position)
+          if (found === undefined || store.kindOf(found) !== kinds[at]) {
+            throw new Error(`No ${kinds[at]} at ${position}`)
+          }
+          return found
+        }),
+      )
+    },
+  )
+  return paths
+}
+
+// A use as `member group dependency -> its dependencies`.
+function labelOfUse(
+  store: RichSBOMStore<string>,
+  path: readonly number[],
+): string {
+  const [, , member, group, dependency] = path
+  const name = (node: number): string => {
+    const read = store.readStored(node)
+    if (read.kind === 'member') {
+      return `member ${read.key}`
+    }
+    if (read.kind === 'package') {
+      return nameOf(read.id)
+    }
+    if (read.kind === 'dependency') {
+      return 'member' in read ? name(read.member) : name(read.package)
+    }
+    if (read.kind === 'dependencyGroup') {
+      return read.name
+    }
+    throw new Error(`Node ${node} is a ${read.kind}`)
+  }
+  const read = store.readStored(dependency ?? -1)
+  const below =
+    read.kind === 'dependency' ? (read.dependsOn ?? []).map(name) : []
+  return `${name(member ?? -1)} ${name(group ?? -1)} ${name(dependency ?? -1)} -> ${below.join(', ')}`
+}
+
+// Every workspace's dependencies on the named packages, or named as
+// `package -> packages below`.
+async function cutOf(
+  store: RichSBOMStore<string>,
+  names: readonly string[],
+): Promise<RichSBOMCut> {
+  const doc = await store.document()
+  const packageOf = (at: number) => {
+    const record = doc[at]
+    const read =
+      record?.type === 'dependency' && 'package' in record
+        ? doc[record.package]
+        : undefined
+    return read?.type === 'package' ? nameOf(read.id) : undefined
+  }
+  const cut = doc.flatMap((record, at) => {
+    const name = packageOf(at)
+    if (record.type !== 'dependency' || name === undefined) {
+      return []
+    }
+    const below = (record.dependsOn ?? []).map(packageOf).join(', ')
+    return names.includes(name) || names.includes(`${name} -> ${below}`)
+      ? [at]
+      : []
+  })
+  return new Map(
+    doc.flatMap((record, at) =>
+      record.type === 'workspace' ? [[at, cut] as const] : [],
+    ),
+  )
+}
+
+async function rebound(
+  from: Fixture,
+  to: Fixture,
+  cut: readonly string[] = [],
+): Promise<string[]> {
+  return (await rebinding(from, to, cut)).uses
+}
+
+async function rebinding(
+  from: Fixture,
+  to: Fixture,
+  cut: readonly string[] = [],
+): Promise<{ uses: string[]; ambiguous: number }> {
+  const before = await storeOf(from)
+  const after = await storeOf(to)
+  const values = overlaysOf(before)
+  for (const path of await storeSubjects(before, 'use')) {
+    values.set('test.paths', path, { path: labelOfUse(before, path) })
+  }
+  const target = overlaysOf(after)
+  const { ambiguous } = await rebindRichSBOMOverlays(
+    values,
+    target,
+    await cutOf(before, cut),
+  )
+  const uses = (await storeSubjects(after, 'use')).map(
+    path =>
+      `${labelOfUse(after, path)}: ${target
+        .all('test.paths', path)
+        .map(record => record.path)
+        .join(' | ')}`,
+  )
+  return { uses, ambiguous }
+}
+
+async function boundToItself(fixture: Fixture): Promise<string[]> {
+  const store = await storeOf(fixture)
+  return (await storeSubjects(store, 'use')).map(path => {
+    const label = labelOfUse(store, path)
+    return `${label}: ${label}`
+  })
+}
+
+describe('rebindRichSBOMOverlays', () => {
+  const vectors: [string, Fixture][] = [
+    ['a cycle', cyclePair],
+    ['a replacement', replaced],
+    ['module dependencies', store => mutualModules(store, '.')],
+    ['a shared group', sharedGroup],
+    ['a module bringing in a package', moduleBringingIn],
+    ['two copies of a package under one, one in a cycle', twoCopies],
+    ['two copies of a package over a deep diamond ladder', diamondLadder],
+    ['two copies of each package of a ladder in a cycle', cyclicLadder],
+  ]
+  for (const [name, fixture] of vectors) {
+    it(`gives each use of ${name} its own value again`, async () => {
+      expect(await rebound(fixture, fixture)).toEqual(
+        await boundToItself(fixture),
+      )
+    })
+  }
+
+  it('binds no use of a resolved package to an unresolved one', async () => {
+    const usingK =
+      (unresolved: boolean): Fixture =>
+      store => {
+        const k = store.add(pkg('pkg:npm/k@1'))
+        const usesK = store.add(unresolved ? unresolvedDep(k) : dep(k))
+        app(store, [usesK])
+      }
+    expect(await rebound(usingK(false), usingK(true))).toEqual([
+      'member app main k@1 -> : ',
+    ])
+    expect(await rebound(usingK(true), usingK(true))).toEqual(
+      await boundToItself(usingK(true)),
+    )
+  })
+
+  it('binds a cycle to one that reads the same around fewer dependencies', async () => {
+    // Before, the cycle goes round twice: a replacement makes its second a
+    // read as the first.
+    const cycle =
+      (twice: boolean): Fixture =>
+      async store => {
+        const p = (name: string) => store.add(pkg(`pkg:maven/x/${name}`))
+        const cOnNothing = store.add(dep(p('c')))
+        const cOnE = store.add(dep(p('c'), store.add(dep(p('e')))))
+        const batch = store.batch()
+        const first = batch.reserve()
+        const second = twice ? batch.reserve() : first
+        batch.define(first, dep(p('a'), batch.add(dep(p('b'), second)), cOnNothing))
+        if (twice) {
+          batch.define(second, dep(p('a'), batch.add(dep(p('b'), first)), cOnE))
+        }
+        const main = batch.add({
+          kind: 'dependencyGroup',
+          name: 'main',
+          direct: [batch.add(dep(p('q'), first, batch.add(dep(p('a')))))],
+          ...(twice && {
+            replacements: [
+              batch.add({ kind: 'replacement', from: cOnE, to: cOnNothing }),
+            ],
+          }),
+        })
+        const member = batch.add({
+          kind: 'member',
+          key: 'app',
+          dependencyGroups: [main],
+        })
+        workspaceOf(batch, member, [member])
+        await batch.commit()
+      }
+    expect(await rebound(cycle(true), cycle(false))).toEqual([
+      'member app main q -> a, a: member app main q -> a, a',
+      'member app main a -> : member app main a -> ',
+      'member app main a -> c, b: member app main a -> c, b',
+      'member app main c -> : member app main c -> ',
+      'member app main b -> a: member app main b -> a',
+    ])
+  })
+
+  it('counts and drops the values of a use two counterparts read alike to', async () => {
+    const copies = copiesReadAlike(['q'])
+    expect(await rebinding(copies, copies)).toEqual({
+      uses: [
+        'member app main q -> a, a: member app main q -> a, a',
+        'member app main a -> c: ',
+        'member app main c -> : ',
+        'member app main a -> c: ',
+      ],
+      ambiguous: 2,
+    })
+  })
+
+  it('counts a use two counterparts read alike to once, however many lead to it', async () => {
+    const both = copiesReadAlike(['q', 'r'])
+    expect((await rebinding(both, both)).ambiguous).toBe(2)
+  })
+
+  it('drops the values of uses a cut takes out', async () => {
+    expect(await rebound(sharedGroup, sharedGroupCut, ['a'])).toEqual([
+      'member x main b -> : member x main b -> a',
+      'member y main b -> : member y main b -> a',
+    ])
+  })
+
+  it('keeps a use whose edge a replacement leads away from the cut', async () => {
+    // lib's group replaces b on c@1, which the cut takes out, with b on c@2.
+    const cut: Fixture = store => {
+      const p = (name: string) => store.add(pkg(`pkg:maven/x/${name}`))
+      const onC2 = store.add(dep(p('b'), store.add(dep(p('c@2')))))
+      const group = (direct: number) =>
+        store.add({ kind: 'dependencyGroup', name: 'main', direct: [direct] })
+      const app = store.add({
+        kind: 'member',
+        key: 'app',
+        dependencyGroups: [group(store.add(dep(p('a'))))],
+      })
+      const lib = store.add({
+        kind: 'member',
+        key: 'lib',
+        dependencyGroups: [group(store.add(dep(p('a'), onC2)))],
+      })
+      workspaceOf(store, app, [app, lib])
+    }
+    expect(await rebound(replaced, cut, ['b -> c@1'])).toEqual([
+      'member app main a -> : member app main a -> b',
+      'member lib main a -> b: member lib main a -> b',
+      'member lib main b -> c@2: member lib main b -> c@2',
+      'member lib main c@2 -> : member lib main c@2 -> ',
+    ])
+  })
+
+  it('drops a use whose edge a replacement leads into the cut', async () => {
+    // lib's group reads b on c@1 as b on c@2, which the cut takes out.
+    const cut: Fixture = store => {
+      const p = (name: string) => store.add(pkg(`pkg:maven/x/${name}`))
+      const onC1 = store.add(dep(p('b'), store.add(dep(p('c@1')))))
+      const group = (direct: number) =>
+        store.add({ kind: 'dependencyGroup', name: 'main', direct: [direct] })
+      const app = store.add({
+        kind: 'member',
+        key: 'app',
+        dependencyGroups: [group(store.add(dep(p('a'), onC1)))],
+      })
+      const lib = store.add({
+        kind: 'member',
+        key: 'lib',
+        dependencyGroups: [group(store.add(dep(p('a'))))],
+      })
+      workspaceOf(store, app, [app, lib])
+    }
+    expect(await rebound(replaced, cut, ['b -> c@2'])).toEqual([
+      'member app main a -> b: member app main a -> b',
+      'member app main b -> c@1: member app main b -> c@1',
+      'member app main c@1 -> : member app main c@1 -> ',
+      'member lib main a -> : member lib main a -> b',
+    ])
+  })
+
+  it('binds a dependency two others share to the one it became', async () => {
+    const shared =
+      (withA: boolean): Fixture =>
+      store => {
+        const p = (name: string) => store.add(pkg(`pkg:maven/x/${name}`))
+        const below = withA ? [store.add(dep(p('a')))] : []
+        const onX = store.add(dep(p('x'), ...below))
+        const onB = store.add(dep(p('b'), onX))
+        const onC = store.add(dep(p('c'), onX))
+        app(store, [store.add(dep(p('p'), onB, onC))])
+      }
+    expect(await rebound(shared(true), shared(false), ['a'])).toEqual([
+      'member app main p -> b, c: member app main p -> b, c',
+      'member app main b -> x: member app main b -> x',
+      'member app main x -> : member app main x -> a',
+      'member app main c -> x: member app main c -> x',
+    ])
+  })
+
+  it('binds nothing a cut it is not told of changed', async () => {
+    expect(await rebound(sharedGroup, sharedGroupCut)).toEqual([
+      'member x main b -> : ',
+      'member y main b -> : ',
+    ])
+  })
+
+  it('binds a member two workspaces share to what each workspace made of it', async () => {
+    // y's workspace lists x, or a member x of its own.
+    const sharing =
+      (ownX: boolean): Fixture =>
+      store => {
+        const usesA = store.add(dep(store.add(pkg('pkg:maven/x/a'))))
+        const usesB = store.add(dep(store.add(pkg('pkg:maven/x/b')), usesA))
+        const x = store.add({
+          kind: 'member',
+          key: 'x',
+          dependencyGroups: [
+            store.add({ kind: 'dependencyGroup', name: 'main', direct: [usesB] }),
+          ],
+        })
+        const y = store.add({ kind: 'member', key: 'y' })
+        const xOfY = ownX
+          ? store.add({
+              kind: 'member',
+              key: 'x',
+              dependencyGroups: [
+                store.add({
+                  kind: 'dependencyGroup',
+                  name: 'main',
+                  direct: [usesA],
+                }),
+              ],
+            })
+          : x
+        store.add({
+          kind: 'producer',
+          tool: 'maven',
+          source: '.',
+          workspaces: [
+            store.add({ kind: 'workspace', root: x, members: [x] }),
+            store.add({ kind: 'workspace', root: y, members: [y, xOfY] }),
+          ],
+        })
+      }
+    const rootOf = (store: RichSBOMStore<string>, workspace: number) => {
+      const read = store.readStored(workspace)
+      const root = read.kind === 'workspace' ? store.readStored(read.root) : read
+      return root.kind === 'member' ? root.key : ''
+    }
+    const before = await storeOf(sharing(false))
+    const after = await storeOf(sharing(true))
+    const values = overlaysOf(before)
+    for (const path of await storeSubjects(before, 'member')) {
+      values.set('definedAt', path, {
+        file: `${rootOf(before, path[1] ?? -1)}.xml`,
+      })
+    }
+    const target = overlaysOf(after)
+    await rebindRichSBOMOverlays(values, target, new Map())
+    const bound = (await storeSubjects(after, 'member')).map(path => [
+      rootOf(after, path[1] ?? -1),
+      target.all('definedAt', path),
+    ])
+    expect(bound).toEqual([
+      ['x', [{ file: 'x.xml' }]],
+      ['y', [{ file: 'y.xml' }]],
+      ['y', [{ file: 'y.xml' }]],
+    ])
+  })
+
+  it("binds a member's dependency to each node its groups' readings became", async () => {
+    // app's test group reads a over b on c@2 by a replacement, or directly.
+    const readings =
+      (replacing: boolean): Fixture =>
+      store => {
+        const a = store.add(pkg('pkg:maven/x/a'))
+        const b = store.add(pkg('pkg:maven/x/b'))
+        const bOnC1 = store.add(dep(b, store.add(dep(store.add(pkg('pkg:maven/x/c@1'))))))
+        const bOnC2 = store.add(dep(b, store.add(dep(store.add(pkg('pkg:maven/x/c@2'))))))
+        const usesA = store.add(dep(a, bOnC1))
+        const test: RichSBOMNodeInput<string> = replacing
+          ? {
+              kind: 'dependencyGroup',
+              name: 'test',
+              direct: [usesA],
+              replacements: [
+                store.add({ kind: 'replacement', from: bOnC1, to: bOnC2 }),
+              ],
+            }
+          : {
+              kind: 'dependencyGroup',
+              name: 'test',
+              direct: [store.add(dep(a, bOnC2))],
+            }
+        const member = store.add({
+          kind: 'member',
+          key: 'app',
+          dependencyGroups: [
+            store.add({ kind: 'dependencyGroup', name: 'main', direct: [usesA] }),
+            store.add(test),
+          ],
+        })
+        workspaceOf(store, member, [member])
+      }
+    const label = (store: RichSBOMStore<string>, path: readonly number[]) => {
+      const dependency = store.readStored(path.at(-1) ?? -1)
+      const read =
+        dependency.kind === 'dependency' && 'package' in dependency
+          ? store.readStored(dependency.package)
+          : dependency
+      return read.kind === 'package' ? nameOf(read.id) : ''
+    }
+    const before = await storeOf(readings(true))
+    const after = await storeOf(readings(false))
+    const values = overlaysOf(before)
+    for (const path of await storeSubjects(before, 'memberDependency')) {
+      values.set('declarations', path, { file: label(before, path) })
+    }
+    const target = overlaysOf(after)
+    await rebindRichSBOMOverlays(values, target, new Map())
+    expect(
+      (await storeSubjects(after, 'memberDependency')).map(path => [
+        label(after, path),
+        target.all('declarations', path).map(({ file }) => file),
+      ]),
+    ).toEqual([
+      ['a', ['a']],
+      ['b', ['b']],
+      ['c@1', ['c@1']],
+      ['a', ['a']],
+      ['b', ['b']],
+      ['c@2', ['c@2']],
+    ])
+  })
+
+  it('binds a replaced use to the use it replaced', async () => {
+    // lib's group replaces b on c@1 with b on nothing.
+    const cut: Fixture = store => {
+      const b = store.add(pkg('pkg:maven/x/b'))
+      const bOnC1 = store.add(dep(b, store.add(dep(store.add(pkg('pkg:maven/x/c@1'))))))
+      const usesA = store.add(dep(store.add(pkg('pkg:maven/x/a')), bOnC1))
+      const appMember = store.add({
+        kind: 'member',
+        key: 'app',
+        dependencyGroups: [
+          store.add({ kind: 'dependencyGroup', name: 'main', direct: [usesA] }),
+        ],
+      })
+      const lib = store.add({
+        kind: 'member',
+        key: 'lib',
+        dependencyGroups: [
+          store.add({
+            kind: 'dependencyGroup',
+            name: 'main',
+            direct: [usesA],
+            replacements: [
+              store.add({ kind: 'replacement', from: bOnC1, to: store.add(dep(b)) }),
+            ],
+          }),
+        ],
+      })
+      workspaceOf(store, appMember, [appMember, lib])
+    }
+    expect(await rebound(replaced, cut, ['c@2'])).toEqual([
+      'member app main a -> b: member app main a -> b',
+      'member app main b -> c@1: member app main b -> c@1',
+      'member app main c@1 -> : member app main c@1 -> ',
+      'member lib main a -> b: member lib main a -> b',
+      'member lib main b -> : member lib main b -> c@2',
+    ])
+  })
+})
+
+async function packageIn(
+  store: RichSBOMStore<string>,
+  id: string,
+): Promise<number> {
+  const doc = await store.document()
+  const at = doc.findIndex(record => record.type === 'package' && record.id === id)
+  return (await store.numbering()).nodeAt(at) ?? -1
+}
+
+// Members, workspaces and producers sharing what they list, groups that
+// replace, and workspaces with unreached dependencies; each overlay of HOST
+// on some of its subjects.
+async function randomShared(next: Random): Promise<Overlays> {
+  const pick = (n: number) => below(next, n)
+  const some = <T>(items: readonly T[], least: number) => {
+    const kept = items.filter(() => next() < 0.5)
+    return kept.length < least ? items.slice(0, least) : kept
+  }
+  const store = newStore()
+  const batch = store.batch()
+  const pkgs = Array.from({ length: 1 + pick(4) }, (_, at) =>
+    batch.add({ kind: 'package', id: `p${at}` }),
+  )
+  const dependencies = Array.from({ length: 2 + pick(10) }, () =>
+    batch.reserve(),
+  )
+  const anyDependency = () => dependencies[pick(dependencies.length)] ?? 0
+  // The first dependency is the one groups replace; workspaces list it
+  // unreached, so it is numbered whatever replaces it.
+  const replaceable = batch.add({ kind: 'package', id: 'replaceable' })
+  for (const [at, dependency] of dependencies.entries()) {
+    batch.define(
+      dependency,
+      at
+        ? {
+            kind: 'dependency',
+            package: pkgs[pick(pkgs.length)] ?? 0,
+            dependsOn: Array.from({ length: pick(3) }, anyDependency),
+          }
+        : { kind: 'dependency', package: replaceable },
+    )
+  }
+  const replacement = () => [
+    batch.add({
+      kind: 'replacement',
+      from: dependencies[0] ?? 0,
+      to: batch.add({
+        kind: 'dependency',
+        package: replaceable,
+        dependsOn: [anyDependency()],
+      }),
+    }),
+  ]
+  const groups = Array.from({ length: 1 + pick(4) }, (_, at) => {
+    const replaces = next() < 0.4
+    const direct = Array.from({ length: 1 + pick(2) }, anyDependency)
+    return batch.add({
+      kind: 'dependencyGroup',
+      name: `g${at}`,
+      direct: replaces ? [dependencies[0] ?? 0, ...direct] : direct,
+      replacements: replaces ? replacement() : [],
+    })
+  })
+  const members = Array.from({ length: 1 + pick(5) }, (_, at) =>
+    batch.add({
+      kind: 'member',
+      key: `m${at}`,
+      dependencyGroups: some(groups, 0),
+    }),
+  )
+  const workspaces = Array.from({ length: 1 + pick(3) }, () => {
+    const listed = some(members, 1)
+    return batch.add({
+      kind: 'workspace',
+      root: listed[0] ?? 0,
+      members: listed,
+      unreached: [
+        dependencies[0] ?? 0,
+        ...(next() < 0.5 ? [anyDependency()] : []),
+      ],
+    })
+  })
+  Array.from({ length: 1 + pick(2) }, (_, at) =>
+    batch.add({
+      kind: 'producer',
+      tool: `t${at}`,
+      workspaces: some(workspaces, 1),
+    }),
+  )
+  await batch.commit()
+  const overlays = overlaysOf(store)
+  const numbering = await store.numbering()
+  const graph = storeSubjectGraph(store, numbering)
+  const valueOf = (name: OverlayName, at: number): unknown => {
+    switch (name) {
+      case 'producer':
+        return { name: `tool ${at}` }
+      case 'environment':
+        return { java: `${at}` }
+      case 'test.dev':
+        return true
+      case 'test.paths':
+        return { path: `${at}` }
+      case 'test.choices':
+        return { pick: `${at}` }
+      case 'test.notes':
+        return `${at}`
+      case 'test.labels':
+        return { type: at, key: 'k' }
+      case 'example.affects':
+      case 'example.fixedBy':
+        return advisory(`A${at}`)
+      default:
+        return { file: `f${at}` }
+    }
+  }
+  for (const name of OVERLAY_NAMES) {
+    const { subject, repeatable } = graphScopedSpec(HOST, name)
+    const density = [0.1, 0.6, 1][pick(3)] ?? 1
+    const paths: number[][] = []
+    await forEachGraphSubject(RICH_SBOM_SPEC, graph, subject, path => {
+      if (next() < density) {
+        paths.push(path.map(position => numbering.nodeAt(position) ?? -1))
+      }
+    })
+    for (const path of paths) {
+      const value = pick(3)
+      for (let more = repeatable ? pick(3) : 0; more >= 0; more--) {
+        overlays.state(name, path, valueOf(name, value + more))
+      }
+    }
+  }
+  return overlays
+}
+
+type OverlayName = Exclude<keyof HostValues, 'example.advisory'>
+
+const OVERLAY_NAMES: readonly OverlayName[] = [
+  'producer',
+  'environment',
+  'definedAt',
+  'test.dev',
+  'test.paths',
+  'test.choices',
+  'example.fixedBy',
+  'declarations',
+  'writtenAt',
+  'test.notes',
+  'test.labels',
+  'example.affects',
+]
+
+// What `overlays` holds, read through every subject of its document.
+async function readings(overlays: Overlays) {
+  const numbering = await overlays.store.numbering()
+  const graph = storeSubjectGraph(overlays.store, numbering)
+  const positionsOf = (nodes: readonly number[]) =>
+    nodes.map(node => numbering.position(node)).join()
+  const read: Record<string, unknown> = {}
+  for (const name of OVERLAY_NAMES) {
+    const { subject, repeatable } = graphScopedSpec(HOST, name)
+    const values: unknown[] = []
+    const parents = new Map<string, number[]>()
+    await forEachGraphSubject(RICH_SBOM_SPEC, graph, subject, path => {
+      const nodes = path.map(position => numbering.nodeAt(position) ?? -1)
+      values.push(
+        repeatable ? overlays.all(name, nodes) : overlays.get(name, nodes),
+      )
+      parents.set(path.slice(0, -1).join(), nodes.slice(0, -1))
+    })
+    const under: unknown[] = []
+    for (const parent of parents.values()) {
+      const found = await overlays.under(name, parent)
+      under.push(
+        [...found]
+          .map(([node, listed]) => [numbering.position(node), listed] as const)
+          .sort(([x], [y]) => x - y),
+      )
+    }
+    read[name] = {
+      size: overlays.size(name),
+      values,
+      under,
+      subjects: [...overlays.subjects(name)].map(positionsOf).sort(),
+    }
+  }
+  return read
+}
+
+// The document with each overlay's records merged under scopes of one
+// random length, from the empty scope to full paths.
+async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
+  const graph = documentSubjectGraph(doc)
+  const kept: RichSBOM = []
+  const byName = new Map<string, RichSBOMOverlayRecord[]>()
+  for (const record of doc) {
+    if (record.type === 'overlay' && 'scope' in record) {
+      byName.set(record.name, [...(byName.get(record.name) ?? []), record])
+    } else {
+      kept.push(record)
+    }
+  }
+  for (const [name, records] of byName) {
+    if (!isGraphOverlayName(HOST, name)) {
+      continue
+    }
+    const { subject } = graphScopedSpec(HOST, name)
+    const levels = RICH_SBOM_SPEC.subjects.get(subject)?.kinds.length ?? 0
+    const length = below(next, levels + 1)
+    const readers = new Map<
+      string,
+      { valueAt: (at: number) => unknown; at: number }
+    >()
+    for (const record of records) {
+      readers.set(record.scope.join(), {
+        valueAt: await readGraphOverlayForm(
+          name,
+          { ...record },
+          record.subjects,
+        ),
+        at: 0,
+      })
+    }
+    type Laid = {
+      scope: number[]
+      texts: (string | undefined)[]
+      valueOf: Map<string, unknown>
+    }
+    const laid = new Map<string, Laid>()
+    await forEachGraphSubject(RICH_SBOM_SPEC, graph, subject, path => {
+      const reader = readers.get(path.slice(0, -1).join())
+      const value = reader?.valueAt(reader.at++)
+      const scope = path.slice(0, length)
+      let into = laid.get(scope.join())
+      if (!into) {
+        into = { scope, texts: [], valueOf: new Map() }
+        laid.set(scope.join(), into)
+      }
+      const text = value === undefined ? undefined : canonicalJson(value)
+      into.texts.push(text)
+      if (text !== undefined) {
+        into.valueOf.set(text, value)
+      }
+    })
+    for (const { scope, texts, valueOf } of laid.values()) {
+      const form = await layOutGraphOverlay(texts, valueOf)
+      if (form) {
+        kept.push({
+          type: 'overlay',
+          name,
+          scope,
+          subjects: texts.length,
+          ...form,
+        })
+      }
+    }
+  }
+  return kept
+}
+
+describe('Loading overlays in their forms', () => {
+  it.for([1, 2, 3, 4, 5, 6, 7, 8])(
+    'answers as the overlays it was written from, seed %i',
+    async seed => {
+      const next = random(seed)
+      for (let run = 0; run < 25; run++) {
+        const built = await randomShared(next)
+        const doc = await rescoped(
+          JSON.parse(JSON.stringify(await built.document())),
+          next,
+        )
+        const loaded = await RichSBOMOverlays.load(doc, identity, HOST)
+        expect(await readings(loaded)).toEqual(await readings(built))
+        const numbering = await loaded.store.numbering()
+        for (const name of OVERLAY_NAMES) {
+          const { subject } = graphScopedSpec(HOST, name)
+          const order: string[] = []
+          await forEachGraphSubject(
+            RICH_SBOM_SPEC,
+            storeSubjectGraph(loaded.store, numbering),
+            subject,
+            path => {
+              const nodes = path.map(at => numbering.nodeAt(at) ?? -1)
+              if (
+                loaded.get(name, nodes) !== undefined ||
+                loaded.all(name, nodes).length
+              ) {
+                order.push(nodes.join())
+              }
+            },
+          )
+          expect([...loaded.subjects(name)].map(path => path.join())).toEqual(
+            order,
+          )
+        }
+        const [first] = loaded.subjects('test.paths')
+        const [chosen] = loaded.subjects('test.choices')
+        const builtNumbering = await built.store.numbering()
+        const builtPath = (path: readonly number[]) =>
+          path.map(
+            node => builtNumbering.nodeAt(numbering.position(node)) ?? -1,
+          )
+        for (const overlays of [loaded, built]) {
+          const own = overlays === loaded ? (path: number[]) => path : builtPath
+          if (first) {
+            overlays.set('test.paths', own(first), { path: 'added' })
+          }
+          if (chosen) {
+            overlays.set('test.choices', own(chosen), { pick: 'other' })
+          }
+        }
+        expect(await readings(loaded)).toEqual(await readings(built))
+        expect(JSON.stringify(await loaded.document())).toBe(
+          JSON.stringify(await built.document()),
+        )
+      }
+    },
+  )
+
+  it('reads equal bodies a subject lists as one value', async () => {
+    const { store, guava } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('example.affects', [guava], advisory('EX-1'))
+    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    const body = doc.findIndex(
+      record => record.type === 'overlay' && 'value' in record,
+    )
+    const record = doc[body]
+    const affects = doc.at(-1)
+    if (!record || !affects || !('entries' in affects)) {
+      throw new Error('No body to repeat')
+    }
+    doc.splice(body + 1, 0, { ...record })
+    doc[doc.length - 1] = { ...affects, entries: [[body, body + 1]] }
+    const loaded = await RichSBOMOverlays.load(doc, identity, HOST)
+    const loadedGuava = await packageIn(loaded.store, GUAVA)
+    expect(loaded.all('example.affects', [loadedGuava])).toEqual([
+      advisory('EX-1'),
+    ])
+    const again = await RichSBOMOverlays.load(
+      JSON.parse(JSON.stringify(await loaded.document())),
+      identity,
+      HOST,
+    )
+    expect(again.size('example.affects')).toBe(1)
+  })
+
+  it('fails at the host budget for walking distinct trees, naming it', async () => {
+    const { store, producer, workspace, a, aMain, usesGuava } =
+      reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('test.paths', [producer, workspace, a, aMain, usesGuava], {
+      path: 'x',
+    })
+    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    const refused = RichSBOMOverlays.load(doc, identity, HOST, {
+      treeBudget: 1,
+    })
+    await expect(refused).rejects.toThrow(GraphBudgetError)
+    await expect(refused).rejects.toMatchObject({
+      budget: 'treeBudget',
+      limit: 1,
+    })
+    const loaded = await RichSBOMOverlays.load(doc, identity, HOST)
+    expect(loaded.size('test.paths')).toBe(1)
+  })
+
+  it('charges the host’s meter, so one budget bounds both reads', async () => {
+    const { store, producer, workspace, a, aMain, usesGuava } =
+      reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('test.paths', [producer, workspace, a, aMain, usesGuava], {
+      path: 'x',
+    })
+    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    const alone = new GraphTreeMeter()
+    await RichSBOMOverlays.load(doc, identity, HOST, { meter: alone })
+    expect(alone.used).toBeGreaterThan(0)
+    const shared = (limit: number) => {
+      const meter = new GraphTreeMeter(limit)
+      meter.charge(alone.used)
+      return meter
+    }
+    await expect(
+      RichSBOMOverlays.load(doc, identity, HOST, {
+        meter: shared(2 * alone.used - 1),
+      }),
+    ).rejects.toThrow(GraphBudgetError)
+    const enough = shared(2 * alone.used)
+    await RichSBOMOverlays.load(doc, identity, HOST, { meter: enough })
+    expect(enough.used).toBe(2 * alone.used)
+  })
+})
+
+describe('composeRichSBOMOverlays', () => {
+  it("keeps each part's values, a shared subject's repeatable values together", async () => {
+    const parts = [reactor(newStore()), guavaUser(newStore(), ['main'])].map(
+      ({ store, producer, guava }, at) => {
+        const overlays = overlaysOf(store)
+        overlays.set('producer', [producer], { name: `part ${at}` })
+        overlays.set('test.labels', [guava], { type: at, key: 'k' })
+        return overlays
+      },
+    )
+    const composed = await composeRichSBOMOverlays(HOST, identity, ...parts)
+    const numbering = await composed.store.numbering()
+    const guava = await packageIn(composed.store, GUAVA)
+    expect(composed.all('test.labels', [guava])).toEqual([
+      { type: 0, key: 'k' },
+      { type: 1, key: 'k' },
+    ])
+    expect(
+      numbering.table('producer')
+        .map(producer => composed.get('producer', [producer])?.name)
+        .sort(),
+    ).toEqual(['part 0', 'part 1'])
+  })
+})
+
+function advisory(id: string): Advisory {
+  return { id, summary: `About ${id}` }
+}
+
+function bodiesOf(doc: RichSBOM): unknown[] {
+  return doc.flatMap(record =>
+    record.type === 'overlay' && 'value' in record ? [record.value] : [],
+  )
+}
+
+describe('Shared bodies', () => {
+  it('writes each body once, before the overlays whose values are its position', async () => {
+    const { store, a, b, c1 } = replaced(newStore())
+    const numbering = await store.numbering()
+    const overlays = overlaysOf(store)
+    for (const subject of [a, b, c1]) {
+      overlays.set('example.affects', [subject], advisory('EX-1'))
+    }
+    overlays.set('example.affects', [b], advisory('EX-2'))
+    const first = numbering.end
+    expect(await overlays.encode()).toEqual([
+      { type: 'overlay', name: 'example.advisory', value: advisory('EX-1') },
+      { type: 'overlay', name: 'example.advisory', value: advisory('EX-2') },
+      {
+        type: 'overlay',
+        name: 'example.affects',
+        scope: [],
+        subjects: 4,
+        at: [0, 1, 1],
+        entries: [[first], [first, first + 1], [first]],
+      },
+    ])
+    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    expect(await validateRichSBOM(doc, HOST)).toEqual([])
+    const read = await RichSBOMOverlays.load(doc, identity, HOST)
+    const loaded = await read.store.numbering()
+    expect(
+      [0, 1, 2, 3].map(index =>
+        read.all('example.affects', [loaded.table('package')[index] ?? -1]),
+      ),
+    ).toEqual([
+      [advisory('EX-1')],
+      [advisory('EX-1'), advisory('EX-2')],
+      [advisory('EX-1')],
+      [],
+    ])
+  })
+
+  it("orders a subject's positions by their canonical JSON", async () => {
+    const { store, a } = replaced(newStore())
+    const numbering = await store.numbering()
+    const overlays = overlaysOf(store)
+    const ids = Array.from(
+      { length: 120 },
+      (_, at) => `EX-${String(at).padStart(3, '0')}`,
+    )
+    for (const id of ids) {
+      overlays.set('example.affects', [a], advisory(id))
+    }
+    const encoded = await overlays.encode()
+    const record = encoded.at(-1)
+    const positions = ids.map((_, at) => numbering.end + at)
+    expect(record && 'entries' in record ? record.entries : []).toEqual([
+      positions.toSorted((x, y) => (String(x) < String(y) ? -1 : 1)),
+    ])
+  })
+
+  it('composes documents that carry one body into a document with it once', async () => {
+    const parts = await Promise.all(
+      [reactor(newStore()), guavaUser(newStore(), ['main'])].map(
+        async ({ store }, at) => {
+          const overlays = overlaysOf(store)
+          const numbering = await store.numbering()
+          for (const subject of numbering.table('package')) {
+            overlays.set('example.affects', [subject], advisory('EX-5'))
+          }
+          if (at === 1) {
+            const [first = -1] = numbering.table('package')
+            overlays.set('example.affects', [first], advisory('EX-0'))
+          }
+          return overlays
+        },
+      ),
+    )
+    const composed = await composeRichSBOMOverlays(HOST, identity, ...parts)
+    const doc = await composed.document()
+    expect(bodiesOf(doc)).toEqual([advisory('EX-0'), advisory('EX-5')])
+    expect(await validateRichSBOM(doc, HOST)).toEqual([])
+    const read = await RichSBOMOverlays.load(doc, identity, HOST)
+    expect(
+      read.all('example.affects', [await packageIn(read.store, GUAVA)]),
+    ).toEqual([advisory('EX-0'), advisory('EX-5')])
+  })
+
+  it('keeps only the bodies of subjects a cut leaves', async () => {
+    const before = await storeOf(sharedGroup)
+    const values = overlaysOf(before)
+    for (const path of await storeSubjects(before, 'use')) {
+      const label = labelOfUse(before, path)
+      values.set('example.fixedBy', path, advisory(label))
+    }
+    const target = overlaysOf(await storeOf(sharedGroupCut))
+    await rebindRichSBOMOverlays(values, target, await cutOf(before, ['a']))
+    const doc = await target.document()
+    expect(bodiesOf(doc)).toEqual([
+      advisory('member x main b -> a'),
+      advisory('member y main b -> a'),
+    ])
+    expect(await validateRichSBOM(doc, HOST)).toEqual([])
+  })
+
+  it("refuses a merged value its body's spec refuses", async () => {
+    const { store } = reactor(newStore())
+    const isNumber = (value: unknown): value is number =>
+      typeof value === 'number'
+    const levels: GraphOverlayRegistry<{
+      'example.level': number
+      'example.levelOf': number
+    }> = {
+      'example.level': {
+        body: true,
+        isValue: (value: unknown): value is number =>
+          isNumber(value) && value < 10,
+      },
+      'example.levelOf': {
+        subject: 'use',
+        repeatable: false,
+        isValue: isNumber,
+        references: 'example.level',
+        merge: values =>
+          values.reduce<number>(
+            (sum, value) => sum + (isNumber(value) ? value : 0),
+            0,
+          ),
+      },
+    }
+    const overlays = new RichSBOMOverlays(store, levels)
+    const [use] = await storeSubjects(store, 'use')
+    if (!use) {
+      throw new Error('The reactor has uses')
+    }
+    overlays.set('example.levelOf', use, 4)
+    expect(() => overlays.set('example.levelOf', use, 6)).toThrow(
+      /merges to 10, which its spec refuses/,
+    )
+  })
+
+  it('refuses a value for a body name, and a reference to no body of its name', async () => {
+    const { store, a } = replaced(newStore())
+    const overlays = overlaysOf(store)
+    expect(() =>
+      overlays.set('example.advisory', [a], advisory('EX-1')),
+    ).toThrow(/holds bodies/)
+    overlays.set('example.affects', [a], advisory('EX-1'))
+    const doc: unknown[] = JSON.parse(JSON.stringify(await overlays.document()))
+    const record = doc.at(-1)
+    doc[doc.length - 1] = isObject(record)
+      ? { ...record, entries: [[1]] }
+      : record
+    await expect(RichSBOMOverlays.load(doc, identity, HOST)).rejects.toThrow(
+      /O4: overlay example.affects names 1, no body of example.advisory/,
+    )
+  })
+})
+
+describe('defineGraphOverlayRegistry', () => {
+  it('refuses an overlay that references no registered body name', () => {
+    const dangling: GraphOverlayRegistry<{ 'example.affects': Advisory }> = {
+      'example.affects': {
+        subject: 'package',
+        repeatable: true,
+        isValue: isAdvisory,
+        references: 'example.advisory',
+      },
+    }
+    expect(() => defineGraphOverlayRegistry(dangling)).toThrow(
+      /references example.advisory, which holds no bodies/,
+    )
+    const store = new RichSBOMStore(identity)
+    expect(() => new RichSBOMOverlays(store, dangling)).toThrow(
+      /holds no bodies/,
+    )
+    expect(defineGraphOverlayRegistry(HOST)).toBe(HOST)
+  })
+})

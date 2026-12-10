@@ -1,0 +1,527 @@
+import { readFileSync } from 'node:fs'
+
+import { describe, expect, it } from 'vitest'
+
+import { isObject } from './document.js'
+import { inlineRichSBOM, inlinedRichSBOMText } from './inlined.js'
+import { RichSBOMOverlays } from '../overlay/overlay.js'
+import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
+import {
+  FAILUREACCESS,
+  app,
+  GUAVA,
+  MODULE_A,
+  dep,
+  identity,
+  mutualModules,
+  newStore,
+  pkg,
+  reactor,
+  unresolvedDep,
+  replaced,
+} from '../testing/test-utils.js'
+
+import type { RichSBOMInlined } from './inlined.js'
+import type {
+  RichSBOMOverlayValues,
+  GraphOverlayRegistry,
+} from '../overlay/overlay-registry.js'
+import type { RichSBOMStore } from '../store/store.js'
+
+type Advisory = { id: string }
+
+type HostValues = RichSBOMOverlayValues & {
+  'example.advisory': Advisory
+  'example.affects': Advisory
+  'example.dev': true
+  'example.notes': string
+  'example.paths': string
+}
+
+function isAdvisory(value: unknown): value is Advisory {
+  return isObject(value) && typeof value['id'] === 'string'
+}
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string'
+}
+
+const HOST: GraphOverlayRegistry<HostValues> = {
+  ...RICH_SBOM_OVERLAYS,
+  'example.advisory': { body: true, isValue: isAdvisory },
+  'example.affects': {
+    subject: 'package',
+    repeatable: true,
+    isValue: isAdvisory,
+    references: 'example.advisory',
+  },
+  'example.dev': {
+    subject: 'group',
+    repeatable: false,
+    isValue: (value: unknown): value is true => value === true,
+  },
+  'example.notes': {
+    subject: 'producerPackage',
+    repeatable: false,
+    isValue: isString,
+  },
+  'example.paths': { subject: 'use', repeatable: true, isValue: isString },
+}
+
+type AnyValues = RichSBOMOverlayValues & { 'example.any': unknown }
+
+const ANY: GraphOverlayRegistry<AnyValues> = {
+  ...RICH_SBOM_OVERLAYS,
+  'example.any': {
+    subject: 'producer',
+    repeatable: false,
+    isValue: (value: unknown): value is unknown => value !== undefined,
+  },
+}
+
+function inline(store: RichSBOMStore<string>): Promise<RichSBOMInlined> {
+  return inlineRichSBOM(new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS))
+}
+
+describe('inlineRichSBOM', () => {
+  it('writes each node in place and numbers each workspace its own dependencies', async () => {
+    expect(await inline(reactor(newStore()).store)).toEqual({
+      format: 'rich-sbom-inlined',
+      version: 1,
+      producers: [
+        {
+          tool: 'maven',
+          source: 'pom.xml',
+          workspaces: [
+            {
+              root: 'org.example:parent',
+              members: [
+                { key: 'org.example:parent' },
+                {
+                  key: 'org.example:a',
+                  package: { id: MODULE_A },
+                  dependencyGroups: [
+                    { name: 'main', direct: [1] },
+                    { name: 'test', direct: [1] },
+                  ],
+                },
+                {
+                  key: 'org.example:b',
+                  dependencyGroups: [{ name: 'main', direct: [1, 2] }],
+                },
+              ],
+              dependencies: [
+                { package: { id: FAILUREACCESS } },
+                { package: { id: GUAVA }, dependsOn: [0] },
+                { member: 'org.example:a' },
+              ],
+            },
+          ],
+        },
+      ],
+    })
+  })
+
+  it('writes a workspace under every producer that has it', async () => {
+    const store = newStore()
+    const { workspace } = reactor(store)
+    store.add({
+      kind: 'producer',
+      tool: 'maven',
+      source: 'other/pom.xml',
+      workspaces: [workspace],
+    })
+    const { producers } = await inline(store)
+    expect(producers.map(({ source }) => source)).toEqual([
+      'other/pom.xml',
+      'pom.xml',
+    ])
+    expect(producers[0]?.workspaces).toEqual(producers[1]?.workspaces)
+  })
+
+  it('writes a replacement by the workspace numbers of its dependencies', async () => {
+    const [producer] = (await inline(replaced(newStore()).store)).producers
+    expect(producer?.workspaces).toEqual([
+      {
+        root: 'app',
+        members: [
+          { key: 'app', dependencyGroups: [{ name: 'main', direct: [2] }] },
+          {
+            key: 'lib',
+            dependencyGroups: [
+              {
+                name: 'main',
+                direct: [2],
+                replacements: [{ from: 1, to: 4 }],
+              },
+            ],
+          },
+        ],
+        dependencies: [
+          { package: { id: 'pkg:maven/x/c@1' } },
+          { package: { id: 'pkg:maven/x/b' }, dependsOn: [0] },
+          { package: { id: 'pkg:maven/x/a' }, dependsOn: [1] },
+          { package: { id: 'pkg:maven/x/c@2' } },
+          { package: { id: 'pkg:maven/x/b' }, dependsOn: [3] },
+        ],
+      },
+    ])
+  })
+
+  it('writes a cycle of module dependencies by member keys', async () => {
+    const { store } = await mutualModules(newStore(), '.')
+    const [workspace] = (await inline(store)).producers[0]?.workspaces ?? []
+    expect(workspace).toEqual({
+      root: 'a',
+      members: [
+        { key: 'a', dependencyGroups: [{ name: 'main', direct: [0] }] },
+        { key: 'b', dependencyGroups: [{ name: 'main', direct: [1] }] },
+      ],
+      dependencies: [{ member: 'b' }, { member: 'a' }],
+    })
+  })
+
+  it('writes an unresolved dependency apart from a resolved one', async () => {
+    const store = newStore()
+    const k = store.add(pkg('k'))
+    app(store, [store.add(dep(k))], {
+      test: [store.add(unresolvedDep(k))],
+    })
+    const [written] = (await inline(store)).producers[0]?.workspaces ?? []
+    expect(written?.dependencies).toEqual([
+      { package: { id: 'k' } },
+      { package: { id: 'k' }, unresolved: true },
+    ])
+  })
+
+  it('writes a cycle of package dependencies by their numbers', async () => {
+    const store = newStore()
+    const x = store.add(pkg('x'))
+    const y = store.add(pkg('y'))
+    const batch = store.batch()
+    const onX = batch.reserve()
+    const onY = batch.reserve()
+    batch.define(onX, dep(x, onY))
+    batch.define(onY, dep(y, onX))
+    app(batch, [onX])
+    await batch.commit()
+    const [written] = (await inline(store)).producers[0]?.workspaces ?? []
+    expect(written?.dependencies).toEqual([
+      { package: { id: 'x' }, dependsOn: [1] },
+      { package: { id: 'y' }, dependsOn: [0] },
+    ])
+    expect(written?.members[0]?.dependencyGroups).toEqual([
+      { name: 'main', direct: [0] },
+    ])
+  })
+
+  it('writes each value on the object of its subject', async () => {
+    const nodes = replaced(newStore())
+    const { store, producer, workspace, lib, libMain, bOnC2, a, c2 } = nodes
+    const overlays = new RichSBOMOverlays(store, HOST)
+    overlays.set('producer', [producer], { name: 'example-tool' })
+    overlays.set('environment', [producer, workspace], { runtime: '1' })
+    overlays.set('definedAt', [producer, workspace, lib], { file: 'lib/b' })
+    overlays.set('definedAt', [producer, workspace, lib], { file: 'lib/a' })
+    overlays.set('example.dev', [producer, workspace, lib, libMain], true)
+    const use = [producer, workspace, lib, libMain, bOnC2]
+    overlays.set('example.paths', use, 'z')
+    overlays.set('example.paths', use, 'y')
+    overlays.set('writtenAt', [producer, workspace, lib, bOnC2], {
+      file: 'lock',
+      start: 1,
+    })
+    overlays.set('example.notes', [producer, c2], 'pinned')
+    overlays.set('example.affects', [a], { id: 'EX-1' })
+    const inlined = await inlineRichSBOM(overlays)
+    const [written] = inlined.producers
+    const [writtenWorkspace] = written?.workspaces ?? []
+    expect(written?.overlays).toEqual({ producer: { name: 'example-tool' } })
+    expect(written?.packages).toEqual([
+      {
+        package: { id: 'pkg:maven/x/c@2' },
+        overlays: { 'example.notes': 'pinned' },
+      },
+    ])
+    expect(inlined.packages).toEqual([
+      {
+        package: { id: 'pkg:maven/x/a' },
+        overlays: { 'example.affects': [{ id: 'EX-1' }] },
+      },
+    ])
+    expect(writtenWorkspace?.overlays).toEqual({
+      environment: { runtime: '1' },
+    })
+    expect(writtenWorkspace?.members[1]).toEqual({
+      key: 'lib',
+      dependencyGroups: [
+        {
+          name: 'main',
+          direct: [2],
+          replacements: [{ from: 1, to: 4 }],
+          overlays: { 'example.dev': true },
+          uses: [
+            { dependency: 4, overlays: { 'example.paths': ['y', 'z'] } },
+          ],
+        },
+      ],
+      overlays: { definedAt: [{ file: 'lib/a' }, { file: 'lib/b' }] },
+      dependencies: [
+        {
+          dependency: 4,
+          overlays: { writtenAt: [{ file: 'lock', start: 1 }] },
+        },
+      ],
+    })
+  })
+
+  it('leaves out the values of an overlay that is not written', async () => {
+    const registry: GraphOverlayRegistry<
+      RichSBOMOverlayValues & { 'example.hidden': string }
+    > = {
+      ...RICH_SBOM_OVERLAYS,
+      'example.hidden': {
+        subject: 'package',
+        repeatable: false,
+        written: false,
+        isValue: isString,
+      },
+    }
+    const { store } = reactor(newStore())
+    const overlays = new RichSBOMOverlays(store, registry)
+    const [first = -1] = (await store.numbering()).table('package')
+    overlays.set('example.hidden', [first], 'kept in memory')
+    const inlined = await inlineRichSBOM(overlays)
+    expect(overlays.get('example.hidden', [first])).toBe('kept in memory')
+    expect(inlined.packages).toBeUndefined()
+    expect(inlinedRichSBOMText(inlined)).not.toContain('kept in memory')
+  })
+
+  it('writes a shared body in full in every value that references it', async () => {
+    const { store, a, b, c1 } = replaced(newStore())
+    const overlays = new RichSBOMOverlays(store, HOST)
+    for (const node of [a, b, c1]) {
+      overlays.set('example.affects', [node], { id: 'EX-1' })
+    }
+    overlays.set('example.affects', [b], { id: 'EX-2' })
+    const doc = await overlays.document()
+    expect(doc.filter(record => 'value' in record)).toHaveLength(2)
+    const loaded = await RichSBOMOverlays.load(doc, identity, HOST)
+    expect((await inlineRichSBOM(loaded)).packages).toEqual([
+      {
+        package: { id: 'pkg:maven/x/a' },
+        overlays: { 'example.affects': [{ id: 'EX-1' }] },
+      },
+      {
+        package: { id: 'pkg:maven/x/b' },
+        overlays: { 'example.affects': [{ id: 'EX-1' }, { id: 'EX-2' }] },
+      },
+      {
+        package: { id: 'pkg:maven/x/c@1' },
+        overlays: { 'example.affects': [{ id: 'EX-1' }] },
+      },
+    ])
+  })
+
+  it('inlines a loaded document as the store that wrote it', async () => {
+    const { store, producer, workspace } = reactor(newStore())
+    const overlays = new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS)
+    overlays.set('environment', [producer, workspace], { runtime: '1' })
+    const loaded = await RichSBOMOverlays.load(
+      await overlays.document(),
+      identity,
+      RICH_SBOM_OVERLAYS,
+    )
+    expect(await inlineRichSBOM(loaded)).toEqual(await inlineRichSBOM(overlays))
+  })
+
+  it('refuses a value of a subject the document does not have', async () => {
+    const { store, producer, workspace, app, appMain, bOnC2 } = replaced(
+      newStore(),
+    )
+    const overlays = new RichSBOMOverlays(store, HOST)
+    const use = [producer, workspace, app, appMain, bOnC2]
+    overlays.set('example.paths', use, 'x')
+    await expect(inlineRichSBOM(overlays)).rejects.toThrow(
+      /example.paths has 1 values for subjects the document has no use for/,
+    )
+  })
+})
+
+describe('the spec', () => {
+  it('gives §10 in the inlined form its document has', async () => {
+    const spec = readFileSync(
+      new URL('../../docs/rich-sbom.md', import.meta.url),
+      'utf8',
+    )
+    const example = spec.slice(spec.indexOf('## 10. Example'))
+    const [compact, inlined] = [...example.matchAll(/```json\n(.*?)```/gs)].map(
+      ([, text]) => text ?? '',
+    )
+    const overlays = await RichSBOMOverlays.load(
+      JSON.parse(compact ?? ''),
+      identity,
+      RICH_SBOM_OVERLAYS,
+    )
+    expect(inlinedRichSBOMText(await inlineRichSBOM(overlays))).toBe(inlined)
+  })
+})
+
+describe('inlinedRichSBOMText', () => {
+  it('writes values with their members in code-unit order', async () => {
+    const { store, producer, workspace, app } = replaced(newStore())
+    const overlays = new RichSBOMOverlays(store, {
+      ...RICH_SBOM_OVERLAYS,
+      '9': { subject: 'producer', repeatable: false, isValue: isString },
+      '10': { subject: 'producer', repeatable: false, isValue: isString },
+    })
+    overlays.set('9', [producer], 'nine')
+    overlays.set('10', [producer], 'ten')
+    overlays.set('environment', [producer, workspace], { zeta: '1', alpha: '2' })
+    overlays.set('definedAt', [producer, workspace, app], {
+      start: 1,
+      file: 'app',
+    })
+    const text = inlinedRichSBOMText(await inlineRichSBOM(overlays))
+    expect(text).toContain('"overlays": { "10": "ten", "9": "nine" }')
+    expect(text).toContain('{ "environment": { "alpha": "2", "zeta": "1" } }')
+    expect(text).toContain('[{ "file": "app", "start": 1 }]')
+    const loaded = await RichSBOMOverlays.load(
+      await overlays.document(),
+      identity,
+      overlays.registry,
+    )
+    expect(inlinedRichSBOMText(await inlineRichSBOM(loaded))).toBe(text)
+  })
+
+  it('writes overlays named like object members', async () => {
+    const { store, producer } = replaced(newStore())
+    const overlays = new RichSBOMOverlays(store, {
+      ...RICH_SBOM_OVERLAYS,
+      ['__proto__']: {
+        subject: 'producer',
+        repeatable: false,
+        isValue: isString,
+      },
+      constructor: { subject: 'producer', repeatable: false, isValue: isString },
+    })
+    overlays.set('__proto__', [producer], 'prototype')
+    overlays.set('constructor', [producer], 'made')
+    const inlined = await inlineRichSBOM(overlays)
+    const written = inlined.producers[0]?.overlays ?? {}
+    expect(Object.entries(written)).toEqual([
+      ['__proto__', 'prototype'],
+      ['constructor', 'made'],
+    ])
+    expect(inlinedRichSBOMText(inlined)).toContain(
+      '"overlays": { "__proto__": "prototype", "constructor": "made" }',
+    )
+  })
+
+  it('writes a value nested far past the call stack', async () => {
+    const { store, producer } = replaced(newStore())
+    const overlays = new RichSBOMOverlays(store, ANY)
+    const depth = 200_000
+    let deep: unknown = 1
+    for (let level = 0; level < depth; level++) {
+      deep = level % 2 ? { a: deep } : [deep]
+    }
+    overlays.set('example.any', [producer], deep)
+    const text = inlinedRichSBOMText(await inlineRichSBOM(overlays))
+    const parsed: RichSBOMInlined = JSON.parse(text)
+    let read = parsed.producers[0]?.overlays?.['example.any']
+    for (let level = 0; level < depth; level++) {
+      read = Array.isArray(read) ? read[0] : isObject(read) ? read['a'] : read
+    }
+    expect(read).toBe(1)
+    expect(text).toContain('[{ "a": [{ "a": [{ "a": [')
+  })
+
+  it('writes an empty list or object as one, however deep', async () => {
+    const { store, producer } = replaced(newStore())
+    const overlays = new RichSBOMOverlays(store, ANY)
+    let deep: unknown = { list: [], object: {} }
+    for (let level = 0; level < 40; level++) {
+      deep = { a: deep }
+    }
+    overlays.set('example.any', [producer], deep)
+    const text = inlinedRichSBOMText(await inlineRichSBOM(overlays))
+    expect(text).toMatch(/"list": \[\]/)
+    expect(text).toMatch(/"object": \{\}/)
+  })
+
+  it('counts the comma after a value in its line', () => {
+    const id = 'a'.repeat(41)
+    const lines = inlinedRichSBOMText({
+      format: 'rich-sbom-inlined',
+      version: 1,
+      producers: [
+        {
+          tool: 'example',
+          workspaces: [
+            {
+              root: 'app',
+              members: [{ key: 'app' }],
+              dependencies: [{ package: { id } }, { package: { id: 'b' } }],
+            },
+          ],
+        },
+      ],
+    }).split('\n')
+    expect(Math.max(...lines.map(line => line.length))).toBeLessThanOrEqual(80)
+  })
+
+  it('writes each object and list on one line where it fits', () => {
+    const text = inlinedRichSBOMText({
+      format: 'rich-sbom-inlined',
+      version: 1,
+      producers: [
+        {
+          tool: 'example',
+          workspaces: [
+            {
+              root: 'app',
+              members: [
+                { key: 'app', dependencyGroups: [{ name: 'main', direct: [0] }] },
+              ],
+              dependencies: [{ package: { id: 'a'.repeat(80) } }],
+            },
+          ],
+        },
+      ],
+    })
+    expect(text).toBe(
+      [
+        '{',
+        '  "format": "rich-sbom-inlined",',
+        '  "version": 1,',
+        '  "producers": [',
+        '    {',
+        '      "tool": "example",',
+        '      "workspaces": [',
+        '        {',
+        '          "root": "app",',
+        '          "members": [',
+        '            {',
+        '              "key": "app",',
+        '              "dependencyGroups": [{ "name": "main", "direct": [0] }]',
+        '            }',
+        '          ],',
+        '          "dependencies": [',
+        '            {',
+        '              "package": {',
+        `                "id": "${'a'.repeat(80)}"`,
+        '              }',
+        '            }',
+        '          ]',
+        '        }',
+        '      ]',
+        '    }',
+        '  ]',
+        '}',
+        '',
+      ].join('\n'),
+    )
+    expect(JSON.parse(text)).toBeTruthy()
+  })
+})

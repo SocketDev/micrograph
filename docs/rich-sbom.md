@@ -341,7 +341,7 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
 
 ### Registry
 
-The registry is open: a host registers each overlay it writes or reads, with its name, subject kind, whether it is repeatable, a check of its values, optionally how to merge values, and optionally the body name its values reference. A host registers a body name with a check of its values and no subject. A registry is built with `defineGraphOverlayRegistry`, which refuses one where an overlay references a body name it does not register. Builders and readers take the registry as a parameter. The package registers these (`RICH_SBOM_OVERLAYS`, `src/overlay-registry.ts`):
+The registry is open: a host registers each overlay it writes or reads, with its name, subject kind, whether it is repeatable, a check of its values, optionally how to merge values, and optionally the body name its values reference. A host registers a body name with a check of its values and no subject. A registry is built with `defineGraphOverlayRegistry`, which refuses one where an overlay references a body name it does not register. Builders and readers take the registry as a parameter. The package registers these (`RICH_SBOM_OVERLAYS`, `src/overlay/overlay-registry.ts`):
 
 | Overlay | Subject | Repeatable | Value |
 |---|---|---|---|
@@ -360,7 +360,7 @@ The registry is open: a host registers each overlay it writes or reads, with its
 
 ### Socket overlays
 
-The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, `src/socket-overlays.ts`). A host registers them beside the format's own. The format's core does not depend on them.
+The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, `src/socket/socket-overlays.ts`). A host registers them beside the format's own. The format's core does not depend on them.
 
 | Overlay | Subject | Repeatable | Value |
 |---|---|---|---|

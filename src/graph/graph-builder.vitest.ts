@@ -1,0 +1,149 @@
+import { describe, expect, it } from 'vitest'
+
+import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
+import { RICH_SBOM_KINDS, RICH_SBOM_SPEC } from '../format/document.js'
+import { GraphBuilder } from './graph-builder.js'
+import { compileGraphSpec } from './graph-spec.js'
+import { GraphRecordError, validateGraph } from './graph-validate.js'
+import { richSBOMNodeInputOf } from '../format/rich-sbom.generated.js'
+import { RichSBOMStore } from '../store/store.js'
+import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../testing/test-atlas.generated.js'
+
+import type { RichSBOMKind } from '../format/document.js'
+import type { GraphBuilderSpec } from './graph-builder.js'
+import type { RichSBOMNodeInput } from '../format/rich-sbom.generated.js'
+import type { AtlasKind, AtlasNodeInput } from '../testing/test-atlas.generated.js'
+
+const ATLAS = compileGraphSpec(atlasJson)
+
+const ATLAS_BUILDER: GraphBuilderSpec<AtlasKind, AtlasNodeInput<string>> = {
+  spec: ATLAS,
+  kinds: ATLAS_KIND_NAMES,
+  inputOf: atlasNodeInputOf,
+  refuse: (rule, message) => new GraphRecordError(rule, message),
+}
+
+type AtlasBuilder = GraphBuilder<
+  AtlasKind,
+  AtlasNodeInput<string>,
+  AtlasNodeInput<string>
+>
+
+function builder(): AtlasBuilder {
+  return new GraphBuilder(ATLAS_BUILDER, node => node)
+}
+
+async function textOf(store: AtlasBuilder): Promise<string[]> {
+  const texts: string[] = []
+  for await (const text of store.records()) {
+    texts.push(text)
+  }
+  return texts
+}
+
+function documentOf(texts: readonly string[]): unknown[] {
+  return texts.map(text => JSON.parse(text))
+}
+
+// A map whose regions share one route, the route's stops a cycle.
+async function addMap(
+  store: AtlasBuilder,
+  title: string,
+  places: string[],
+): Promise<number> {
+  const ats = places.map(code => store.add({ of: 'place', code }))
+  const batch = store.batch()
+  const stops = ats.map(() => batch.reserve())
+  for (const [at, stop] of stops.entries()) {
+    batch.define(stop, {
+      of: 'stop',
+      place: ats[at] ?? 0,
+      next: [stops[(at + 1) % stops.length] ?? 0],
+    })
+  }
+  const resolve = await batch.commit()
+  const route = store.add({
+    of: 'route',
+    label: 'loop',
+    starts: [resolve(stops[0] ?? 0)],
+  })
+  const north = store.add({ of: 'region', name: 'north', routes: [route] })
+  const south = store.add({ of: 'region', name: 'south', routes: [route] })
+  return store.add({ of: 'map', title, regions: [north, south] })
+}
+
+describe('a builder over another spec', () => {
+  it('writes a document its spec accepts, and reads it back', async () => {
+    const store = builder()
+    await addMap(store, 't', ['A', 'B', 'C'])
+    const doc = documentOf(await textOf(store))
+    expect(doc[0]).toEqual({ is: 'atlas-header', format: 'atlas', version: 1 })
+    expect(await validateGraph(ATLAS, doc)).toEqual([])
+    const loaded = builder()
+    const numbering = await loaded.loadWritten(doc)
+    expect(numbering.table('map')).toHaveLength(1)
+    expect(await textOf(loaded)).toEqual(await textOf(store))
+  })
+
+  it('merges alike nodes and alike cycles', async () => {
+    const store = builder()
+    expect(store.add({ of: 'place', code: 'A' })).toBe(
+      store.add({ of: 'place', code: 'A' }),
+    )
+    const first = await addMap(store, 't', ['A', 'B'])
+    const size = store.size
+    expect(await addMap(store, 't', ['A', 'B'])).toBe(first)
+    expect(store.size).toBe(size)
+  })
+
+  it('composes by union, in any order', async () => {
+    const left = builder()
+    await addMap(left, 'one', ['A', 'B'])
+    const right = builder()
+    await addMap(right, 'two', ['B', 'C', 'D'])
+    const leftFirst = builder()
+    await leftFirst.addStore(left)
+    await leftFirst.addStore(right)
+    const rightFirst = builder()
+    await rightFirst.addStore(right)
+    await rightFirst.addStore(left)
+    expect(await textOf(leftFirst)).toEqual(await textOf(rightFirst))
+    const doubled = builder()
+    await doubled.addStore(left)
+    await doubled.addStore(left)
+    expect(await textOf(doubled)).toEqual(await textOf(left))
+  })
+
+  it("refuses by the spec's own rule names", async () => {
+    await expect(
+      builder().loadWritten([{ is: 'header', format: 'atlas', version: 1 }]),
+    ).rejects.toMatchObject({ rule: 'A0' })
+    const store = builder()
+    await addMap(store, 't', ['A'])
+    const doc = documentOf(await textOf(store))
+    await expect(builder().loadWritten([...doc, doc[1]])).rejects.toThrow(
+      GraphRecordError,
+    )
+  })
+
+  it('takes no store of another spec', async () => {
+    const foreign = new GraphBuilder<
+      RichSBOMKind,
+      never,
+      RichSBOMNodeInput<string>
+    >(
+      {
+        spec: ATLAS,
+        kinds: RICH_SBOM_KINDS,
+        inputOf: richSBOMNodeInputOf,
+        refuse: (rule, message) => new GraphRecordError(rule, message),
+      },
+      node => node,
+    )
+    const rich = new RichSBOMStore((id: string) => id)
+    expect(rich.spec).toBe(RICH_SBOM_SPEC)
+    await expect(rich.addStore(foreign)).rejects.toThrow(
+      'A store of atlas adds to no store of rich-sbom',
+    )
+  })
+})

@@ -1,7 +1,7 @@
-import { richSBOMRole, richSBOMSlot } from '../src/document.js'
-import { forEachRichSBOMSubject } from '../src/subject-index.js'
+import { richSBOMRole, richSBOMSlot } from '../src/format/document.js'
+import { forEachRichSBOMSubject } from '../src/overlay/subject-index.js'
 
-import type { GraphSubjectGraph } from '../src/subject-index.js'
+import type { GraphSubjectGraph } from '../src/overlay/subject-index.js'
 
 declare const graph: GraphSubjectGraph
 

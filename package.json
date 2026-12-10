@@ -11,156 +11,156 @@
   },
   "exports": {
     "./arrays": {
-      "types": "./dist/arrays.d.ts",
-      "default": "./dist/arrays.js"
+      "types": "./dist/util/arrays.d.ts",
+      "default": "./dist/util/arrays.js"
     },
     "./canonical-json": {
-      "types": "./dist/canonical-json.d.ts",
-      "default": "./dist/canonical-json.js"
+      "types": "./dist/util/canonical-json.d.ts",
+      "default": "./dist/util/canonical-json.js"
     },
     "./core-rules": {
-      "types": "./dist/core-rules.d.ts",
-      "default": "./dist/core-rules.js"
+      "types": "./dist/format/core-rules.d.ts",
+      "default": "./dist/format/core-rules.js"
     },
     "./document": {
-      "types": "./dist/document.d.ts",
-      "default": "./dist/document.js"
+      "types": "./dist/format/document.d.ts",
+      "default": "./dist/format/document.js"
     },
     "./graph-builder": {
-      "types": "./dist/graph-builder.d.ts",
-      "default": "./dist/graph-builder.js"
+      "types": "./dist/graph/graph-builder.d.ts",
+      "default": "./dist/graph/graph-builder.js"
     },
     "./graph-extensions": {
-      "types": "./dist/graph-extensions.d.ts",
-      "default": "./dist/graph-extensions.js"
+      "types": "./dist/graph/graph-extensions.d.ts",
+      "default": "./dist/graph/graph-extensions.js"
     },
     "./graph-query": {
-      "types": "./dist/graph-query.d.ts",
-      "default": "./dist/graph-query.js"
+      "types": "./dist/query/graph-query.d.ts",
+      "default": "./dist/query/graph-query.js"
     },
     "./graph-query-attribution": {
-      "types": "./dist/graph-query-attribution.d.ts",
-      "default": "./dist/graph-query-attribution.js"
+      "types": "./dist/query/graph-query-attribution.d.ts",
+      "default": "./dist/query/graph-query-attribution.js"
     },
     "./graph-query-counts": {
-      "types": "./dist/graph-query-counts.d.ts",
-      "default": "./dist/graph-query-counts.js"
+      "types": "./dist/query/graph-query-counts.d.ts",
+      "default": "./dist/query/graph-query-counts.js"
     },
     "./graph-query-members": {
-      "types": "./dist/graph-query-members.d.ts",
-      "default": "./dist/graph-query-members.js"
+      "types": "./dist/query/graph-query-members.d.ts",
+      "default": "./dist/query/graph-query-members.js"
     },
     "./graph-query-shortest": {
-      "types": "./dist/graph-query-shortest.d.ts",
-      "default": "./dist/graph-query-shortest.js"
+      "types": "./dist/query/graph-query-shortest.d.ts",
+      "default": "./dist/query/graph-query-shortest.js"
     },
     "./graph-query-model": {
-      "types": "./dist/graph-query-model.d.ts",
-      "default": "./dist/graph-query-model.js"
+      "types": "./dist/query/graph-query-model.d.ts",
+      "default": "./dist/query/graph-query-model.js"
     },
     "./graph-query-overlays": {
-      "types": "./dist/graph-query-overlays.d.ts",
-      "default": "./dist/graph-query-overlays.js"
+      "types": "./dist/query/graph-query-overlays.d.ts",
+      "default": "./dist/query/graph-query-overlays.js"
     },
     "./graph-query-paths": {
-      "types": "./dist/graph-query-paths.d.ts",
-      "default": "./dist/graph-query-paths.js"
+      "types": "./dist/query/graph-query-paths.d.ts",
+      "default": "./dist/query/graph-query-paths.js"
     },
     "./graph-query-subjects": {
-      "types": "./dist/graph-query-subjects.d.ts",
-      "default": "./dist/graph-query-subjects.js"
+      "types": "./dist/query/graph-query-subjects.d.ts",
+      "default": "./dist/query/graph-query-subjects.js"
     },
     "./graph-rebind": {
-      "types": "./dist/graph-rebind.d.ts",
-      "default": "./dist/graph-rebind.js"
+      "types": "./dist/graph/graph-rebind.d.ts",
+      "default": "./dist/graph/graph-rebind.js"
     },
     "./graph-records": {
-      "types": "./dist/graph-records.d.ts",
-      "default": "./dist/graph-records.js"
+      "types": "./dist/graph/graph-records.d.ts",
+      "default": "./dist/graph/graph-records.js"
     },
     "./graph-spec": {
-      "types": "./dist/graph-spec.d.ts",
-      "default": "./dist/graph-spec.js"
+      "types": "./dist/graph/graph-spec.d.ts",
+      "default": "./dist/graph/graph-spec.js"
     },
     "./graph-store": {
-      "types": "./dist/graph-store.d.ts",
-      "default": "./dist/graph-store.js"
+      "types": "./dist/graph/graph-store.d.ts",
+      "default": "./dist/graph/graph-store.js"
     },
     "./graph-validate": {
-      "types": "./dist/graph-validate.d.ts",
-      "default": "./dist/graph-validate.js"
+      "types": "./dist/graph/graph-validate.d.ts",
+      "default": "./dist/graph/graph-validate.js"
     },
     "./inlined": {
-      "types": "./dist/inlined.d.ts",
-      "default": "./dist/inlined.js"
+      "types": "./dist/format/inlined.d.ts",
+      "default": "./dist/format/inlined.js"
     },
     "./int-column": {
-      "types": "./dist/int-column.d.ts",
-      "default": "./dist/int-column.js"
+      "types": "./dist/util/int-column.d.ts",
+      "default": "./dist/util/int-column.js"
     },
     "./int-list-index": {
-      "types": "./dist/int-list-index.d.ts",
-      "default": "./dist/int-list-index.js"
+      "types": "./dist/util/int-list-index.d.ts",
+      "default": "./dist/util/int-list-index.js"
     },
     "./lockfile": {
-      "types": "./dist/lockfile.d.ts",
-      "default": "./dist/lockfile.js"
+      "types": "./dist/lockfile/lockfile.d.ts",
+      "default": "./dist/lockfile/lockfile.js"
     },
     "./lockfile-encoding": {
-      "types": "./dist/lockfile-encoding.d.ts",
-      "default": "./dist/lockfile-encoding.js"
+      "types": "./dist/lockfile/lockfile-encoding.d.ts",
+      "default": "./dist/lockfile/lockfile-encoding.js"
     },
     "./lockfile-form": {
-      "types": "./dist/lockfile-form.d.ts",
-      "default": "./dist/lockfile-form.js"
+      "types": "./dist/lockfile/lockfile-form.d.ts",
+      "default": "./dist/lockfile/lockfile-form.js"
     },
     "./overlay": {
-      "types": "./dist/overlay.d.ts",
-      "default": "./dist/overlay.js"
+      "types": "./dist/overlay/overlay.d.ts",
+      "default": "./dist/overlay/overlay.js"
     },
     "./overlay-forms": {
-      "types": "./dist/overlay-forms.d.ts",
-      "default": "./dist/overlay-forms.js"
+      "types": "./dist/overlay/overlay-forms.d.ts",
+      "default": "./dist/overlay/overlay-forms.js"
     },
     "./overlay-registry": {
-      "types": "./dist/overlay-registry.d.ts",
-      "default": "./dist/overlay-registry.js"
+      "types": "./dist/overlay/overlay-registry.d.ts",
+      "default": "./dist/overlay/overlay-registry.js"
     },
     "./refine-in-order": {
-      "types": "./dist/refine-in-order.d.ts",
-      "default": "./dist/refine-in-order.js"
+      "types": "./dist/util/refine-in-order.d.ts",
+      "default": "./dist/util/refine-in-order.js"
     },
     "./rich-sbom-query": {
-      "types": "./dist/rich-sbom-query.d.ts",
-      "default": "./dist/rich-sbom-query.js"
+      "types": "./dist/query/rich-sbom-query.d.ts",
+      "default": "./dist/query/rich-sbom-query.js"
     },
     "./sharing": {
-      "types": "./dist/sharing.d.ts",
-      "default": "./dist/sharing.js"
+      "types": "./dist/util/sharing.d.ts",
+      "default": "./dist/util/sharing.js"
     },
     "./socket-overlays": {
-      "types": "./dist/socket-overlays.d.ts",
-      "default": "./dist/socket-overlays.js"
+      "types": "./dist/socket/socket-overlays.d.ts",
+      "default": "./dist/socket/socket-overlays.js"
     },
     "./spec-codegen": {
-      "types": "./dist/spec-codegen.d.ts",
-      "default": "./dist/spec-codegen.js"
+      "types": "./dist/graph/spec-codegen.d.ts",
+      "default": "./dist/graph/spec-codegen.js"
     },
     "./store": {
-      "types": "./dist/store.d.ts",
-      "default": "./dist/store.js"
+      "types": "./dist/store/store.d.ts",
+      "default": "./dist/store/store.js"
     },
     "./subject-index": {
-      "types": "./dist/subject-index.d.ts",
-      "default": "./dist/subject-index.js"
+      "types": "./dist/overlay/subject-index.d.ts",
+      "default": "./dist/overlay/subject-index.js"
     },
     "./validate": {
-      "types": "./dist/validate.d.ts",
-      "default": "./dist/validate.js"
+      "types": "./dist/format/validate.d.ts",
+      "default": "./dist/format/validate.js"
     },
     "./yield": {
-      "types": "./dist/yield.d.ts",
-      "default": "./dist/yield.js"
+      "types": "./dist/util/yield.d.ts",
+      "default": "./dist/util/yield.js"
     }
   },
   "files": [
@@ -171,7 +171,7 @@
     "typecheck": "tsc -b && tsc -p tsconfig.test.json",
     "test": "vitest run",
     "examples": "vitest run examples --update",
-    "generate": "vitest run src/spec-codegen --update"
+    "generate": "vitest run src/graph/spec-codegen --update"
   },
   "devDependencies": {
     "@types/node": "=24.3.1",

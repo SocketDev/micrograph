@@ -1,4 +1,4 @@
-import { RichSBOMStore } from '../src/store.js'
+import { RichSBOMStore } from '../src/store/store.js'
 
 const store = new RichSBOMStore((id: string) => id)
 const pkg = store.add({ kind: 'package', id: 'p' })

@@ -24,6 +24,8 @@
   - No inline dynamic imports.
   - Never create barrel-only `index.ts` files; add one `exports` subpath
     per module in `package.json`.
+  - Each module lives in the `src/` folder of its area; test helpers in
+    `src/testing`.
   - ES modules with `.js` import suffixes; modules import nothing from a
     host.
   - Zero comments by default; any comment is a terse non-obvious why,

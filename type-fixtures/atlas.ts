@@ -1,11 +1,11 @@
-import { atlasNodeInputOf } from '../src/test-atlas.generated.js'
+import { atlasNodeInputOf } from '../src/testing/test-atlas.generated.js'
 
 import type {
   AtlasKind,
   AtlasNode,
   AtlasNodeInput,
   AtlasRoles,
-} from '../src/test-atlas.generated.js'
+} from '../src/testing/test-atlas.generated.js'
 
 export const records: AtlasNode[] = [
   { is: 'place', code: 'A' },
