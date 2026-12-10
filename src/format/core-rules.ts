@@ -50,15 +50,8 @@ export function richSBOMNodeBreak(
   node: number,
   spec: GraphSpec = SPEC,
 ): RichSBOMBreak | undefined {
-  for (const rule of spec.nodeRules[nodes.kindOf(node)] ?? []) {
-    if (rule.builder) {
-      const broken = rule.check(nodes, node)
-      if (broken) {
-        return richSBOMBreak(broken)
-      }
-    }
-  }
-  return undefined
+  const broken = graphNodeBreak(spec, nodes, node, true)
+  return broken && richSBOMBreak(broken)
 }
 
 // The builder trusts its host for these (§4).
@@ -67,11 +60,22 @@ export function richSBOMLoaderBreak(
   node: number,
   spec: GraphSpec = SPEC,
 ): RichSBOMBreak | undefined {
+  const broken = graphNodeBreak(spec, nodes, node, false)
+  return broken && richSBOMBreak(broken)
+}
+
+/** The first break of the node rules a builder checks, or of the rest. */
+export function graphNodeBreak(
+  spec: GraphSpec,
+  nodes: GraphNodeAccess,
+  node: number,
+  builder: boolean,
+): GraphBreak | undefined {
   for (const rule of spec.nodeRules[nodes.kindOf(node)] ?? []) {
-    if (!rule.builder) {
+    if (rule.builder === builder) {
       const broken = rule.check(nodes, node)
       if (broken) {
-        return richSBOMBreak(broken)
+        return broken
       }
     }
   }

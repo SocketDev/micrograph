@@ -3,6 +3,7 @@ import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import {
   classifyGraphRecords,
   graphHeaderBreak,
+  graphNodeBreak,
   graphListBreak,
   graphReachedWithinBreaks,
 } from '../format/core-rules.js'
@@ -12,6 +13,7 @@ import {
   graphUnresolvedFlags,
 } from './graph-spec.js'
 import { graphRecordReader, parseGraphRecord } from './graph-records.js'
+import { graphRecordAccess } from './graph-validate.js'
 import { IdTable, finishHash, hashInt, hashSeed } from '../util/int-list-index.js'
 import { IntColumn } from '../util/int-column.js'
 import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
@@ -149,16 +151,6 @@ class BuilderTables {
     return fields
   }
 
-  within(tables: Tables): {
-    nodes: readonly number[]
-    scopes: readonly number[]
-  } {
-    const within = this.spec.reachedWithin
-    return within
-      ? { nodes: tables[within.kind] ?? [], scopes: tables[within.scope] ?? [] }
-      : { nodes: [], scopes: [] }
-  }
-
   isReachedWithin(kind: number, form: GraphForm): boolean {
     const within = this.spec.reachedWithin
     return (
@@ -168,22 +160,6 @@ class BuilderTables {
     )
   }
 
-  // The builder trusts its host for the rules the spec leaves the loader.
-  nodeBreak(
-    nodes: GraphNodeAccess,
-    node: number,
-    builder: boolean,
-  ): GraphBreak | undefined {
-    for (const rule of this.spec.nodeRules[nodes.kindOf(node)] ?? []) {
-      if (rule.builder === builder) {
-        const broken = rule.check(nodes, node)
-        if (broken) {
-          return broken
-        }
-      }
-    }
-    return undefined
-  }
 }
 
 const BUILDER_TABLES = new WeakMap<GraphSpec, BuilderTables>()
@@ -195,24 +171,6 @@ function builderTables(spec: GraphSpec): BuilderTables {
     BUILDER_TABLES.set(spec, found)
   }
   return found
-}
-
-function graphRecordAccess(
-  records: readonly (GraphRecord | undefined)[],
-): GraphNodeAccess {
-  const at = (node: number) => {
-    const record = records[node]
-    if (!record) {
-      throw new Error(`No node at ${node}`)
-    }
-    return record
-  }
-  return {
-    kindOf: node => at(node).kind.index,
-    formOf: node => at(node).form,
-    targetsOf: (node, slot) => at(node).lists[slot] ?? [],
-    stringOf: (node, column) => records[node]?.strings[column],
-  }
 }
 
 // The pool holds each edge list as its length, then its targets.
@@ -275,6 +233,22 @@ class Rows implements GraphNodeAccess {
         this.pool.push(target)
       }
     }
+    return at
+  }
+
+  copy(
+    rows: Rows,
+    row: number,
+    strings: ArrayLike<number>,
+    to: (target: number) => number,
+  ): number {
+    const at = this.begin(rows.kindOf(row), rows.forms.at(row), strings)
+    rows.forEachList(row, (_, from, end, pool) => {
+      this.pool.push(end - from)
+      for (let edge = from; edge < end; edge++) {
+        this.pool.push(to(pool[edge] ?? 0))
+      }
+    })
     return at
   }
 
@@ -482,7 +456,7 @@ export class GraphBuilder<
   >()
   // Cycles of the nodes `load` added are not in `cycles`.
   private loaded = 0
-  private readonly producerSet = new Set<number>()
+  private readonly rootSet = new Set<number>()
   private numbered: Promise<GraphBuilderNumbering<Kind>> | undefined
   private readNumbering: GraphBuilderNumbering<Kind> | undefined
 
@@ -538,6 +512,10 @@ export class GraphBuilder<
 
   private readonly refuser = (rule: string, message: string): never =>
     this.refuse(rule, message)
+
+  private refuseBreak({ rule, detail }: GraphBreak, at = ''): never {
+    return this.refuse(rule, `${rule}: ${detail}${at}`)
+  }
 
   add(node: Input): number {
     return this.addStored(this.stored(node))
@@ -616,7 +594,7 @@ export class GraphBuilder<
       return nodeOfPosition[target] ?? -1
     }
     const tables = emptyTables(this.spec)
-    let modules = false
+    let reachedWithin = false
     for (at = 0; at < doc.length; at++) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
@@ -633,14 +611,11 @@ export class GraphBuilder<
       }
       const node = this.writeRecord(this.rows, record, nodeOf)
       const broken =
-        this.tables.nodeBreak(this.rows, node, true) ??
+        graphNodeBreak(this.spec, this.rows, node, true) ??
         graphListBreak(this.spec, this.rows, node) ??
-        this.tables.nodeBreak(this.rows, node, false)
+        graphNodeBreak(this.spec, this.rows, node, false)
       if (broken) {
-        this.refuse(
-          broken.rule,
-          `${broken.rule}: ${broken.detail} (record ${at})`,
-        )
+        this.refuseBreak(broken, ` (record ${at})`)
       }
       const hash = this.rows.hash(node)
       const same = this.findNode(node, hash)
@@ -653,13 +628,13 @@ export class GraphBuilder<
       }
       this.indexAdd(node, hash)
       tables[record.kind.index]?.push(node)
-      modules ||= this.tables.isReachedWithin(record.kind.index, record.form)
+      reachedWithin ||= this.tables.isReachedWithin(record.kind.index, record.form)
     }
-    if (modules) {
+    if (reachedWithin) {
       await this.checkReachedWithin(
         this.rows,
         positions.length,
-        this.tables.within(tables),
+        tables,
         node => positions[node],
       )
     }
@@ -705,7 +680,7 @@ export class GraphBuilder<
     }
     const records: (GraphRecord | undefined)[] = []
     const found = emptyTables(this.spec)
-    let modules = false
+    let reachedWithin = false
     for (const [at, entry] of doc.entries()) {
       const record = parseGraphRecord(
         this.spec,
@@ -720,26 +695,23 @@ export class GraphBuilder<
         continue
       }
       found[record.kind.index]?.push(at)
-      modules ||= this.tables.isReachedWithin(record.kind.index, record.form)
+      reachedWithin ||= this.tables.isReachedWithin(record.kind.index, record.form)
       batch.defineRecord(own, record, ref)
     }
     const access = graphRecordAccess(records)
     for (const [at, record] of records.entries()) {
       const broken = record
-        ? this.tables.nodeBreak(access, at, false)
+        ? graphNodeBreak(this.spec, access, at, false)
         : undefined
       if (broken) {
-        this.refuse(
-          broken.rule,
-          `${broken.rule}: ${broken.detail} (record ${at})`,
-        )
+        this.refuseBreak(broken, ` (record ${at})`)
       }
     }
-    if (modules) {
+    if (reachedWithin) {
       await this.checkReachedWithin(
         access,
         doc.length,
-        this.tables.within(found),
+        found,
         position => position,
       )
     }
@@ -749,14 +721,14 @@ export class GraphBuilder<
   private checkHeader(doc: readonly unknown[]): void {
     const broken = graphHeaderBreak(this.spec, doc)
     if (broken) {
-      this.refuse(broken.rule, `${broken.rule}: ${broken.detail}`)
+      this.refuseBreak(broken)
     }
   }
 
   private async checkReachedWithin(
     nodes: GraphNodeAccess,
     size: number,
-    tables: { nodes: readonly number[]; scopes: readonly number[] },
+    tables: Tables,
     positionOf: (node: number) => number | undefined,
   ): Promise<void> {
     const within = this.spec.reachedWithin
@@ -767,8 +739,8 @@ export class GraphBuilder<
       within,
       nodes,
       size,
-      tables.nodes,
-      tables.scopes,
+      tables[within.kind] ?? [],
+      tables[within.scope] ?? [],
       1,
     )
     if (broken) {
@@ -897,18 +869,9 @@ export class GraphBuilder<
   }
 
   internRow(rows: Rows, row: number, to: (target: number) => number): number {
-    const node = this.rows.begin(
-      rows.kindOf(row),
-      rows.forms.at(row),
-      rows.stringsAt(row),
-    )
+    const node = this.rows.size
     try {
-      rows.forEachList(row, (_, from, end, pool) => {
-        this.rows.pool.push(end - from)
-        for (let at = from; at < end; at++) {
-          this.rows.pool.push(to(pool[at] ?? 0))
-        }
-      })
+      this.rows.copy(rows, row, rows.stringsAt(row), to)
     } catch (error) {
       this.rows.truncate(node)
       throw error
@@ -918,10 +881,10 @@ export class GraphBuilder<
 
   // Drops the last row when an alike node exists.
   private internLast(node: number): number {
-    const broken = this.tables.nodeBreak(this.rows, node, true)
+    const broken = graphNodeBreak(this.spec, this.rows, node, true)
     if (broken) {
       this.rows.truncate(node)
-      this.refuse(broken.rule, `${broken.rule}: ${broken.detail}`)
+      this.refuseBreak(broken)
     }
     this.canonicalize(node)
     const hash = this.rows.hash(node)
@@ -930,8 +893,7 @@ export class GraphBuilder<
       this.rows.truncate(node)
       return found
     }
-    this.numbered = undefined
-    this.readNumbering = undefined
+    this.changed()
     this.indexAdd(node, hash)
     return node
   }
@@ -960,9 +922,9 @@ export class GraphBuilder<
     }
     const access = cycleAccess(this.rows, rows)
     for (const at of rows.keys()) {
-      const broken = this.tables.nodeBreak(access, ~at, true)
+      const broken = graphNodeBreak(this.spec, access, ~at, true)
       if (broken) {
-        this.refuse(broken.rule, `${broken.rule}: ${broken.detail}`)
+        this.refuseBreak(broken)
       }
     }
     const found = this.cycles.get(text) ?? (await this.alikeCycle(rows))
@@ -996,8 +958,7 @@ export class GraphBuilder<
       }
     }
     this.cycleKeys.set(nodes, keys)
-    this.numbered = undefined
-    this.readNumbering = undefined
+    this.changed()
     this.cycles.set(text, nodes)
     return nodes
   }
@@ -1145,7 +1106,7 @@ export class GraphBuilder<
 
   private indexAdd(node: number, hash: number): void {
     if (this.rows.kindOf(node) === this.spec.roots) {
-      this.producerSet.add(node)
+      this.rootSet.add(node)
     }
     this.index.insert(node, hash)
   }
@@ -1153,6 +1114,11 @@ export class GraphBuilder<
   numbering(): Promise<GraphBuilderNumbering<Kind>> {
     this.numbered ??= this.number()
     return this.numbered
+  }
+
+  private changed(): void {
+    this.numbered = undefined
+    this.readNumbering = undefined
   }
 
   documentNumbering(): Promise<GraphBuilderNumbering<Kind>> {
@@ -1193,7 +1159,7 @@ export class GraphBuilder<
           this.spec.format,
       )
     }
-    const { reached, local } = await other.reachable([...other.producerSet])
+    const { reached, local } = await other.reachable([...other.rootSet])
     const batch = this.batch()
     const refs = reached.map(() => batch.reserve())
     const ref = (node: number) => {
@@ -1232,8 +1198,7 @@ export class GraphBuilder<
   }
 
   private async number(): Promise<GraphBuilderNumbering<Kind>> {
-    const producers = [...this.producerSet]
-    const { reached, local } = await this.reachable(producers)
+    const { reached, local } = await this.reachable([...this.rootSet])
     const edges = new RankableEdges()
     for (const node of reached) {
       if (shouldYieldEventLoop()) {
@@ -1346,8 +1311,8 @@ export class GraphBuilder<
     for (const root of tables[this.spec.roots] ?? []) {
       visit(root, numbering.roots)
     }
-    // Vertex 0 points at the roots; vertex v > 0 is dependency v - 1.
-    const dependencies: number[] = []
+    // Vertex 0 points at the roots; vertex v > 0 is node stepped[v - 1].
+    const stepped: number[] = []
     const vertexOf = new Int32Array(this.size).fill(-1)
     const start = new IntColumn()
     const targets = new IntColumn()
@@ -1355,7 +1320,7 @@ export class GraphBuilder<
       for (const node of nodes) {
         let vertex = vertexOf[node] ?? -1
         if (vertex < 0) {
-          vertex = dependencies.push(node)
+          vertex = stepped.push(node)
           vertexOf[node] = vertex
         }
         targets.push(vertex)
@@ -1364,11 +1329,11 @@ export class GraphBuilder<
     }
     start.push(0)
     point(roots)
-    for (let at = 0; at < dependencies.length; at++) {
+    for (let at = 0; at < stepped.length; at++) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }
-      const targets = this.targetsOf(dependencies[at] ?? 0, numbering.step)
+      const targets = this.targetsOf(stepped[at] ?? 0, numbering.step)
       point(this.tables.stepIsSet ? inRank(targets) : Array.from(targets))
     }
     const numbered: number[] = []
@@ -1380,7 +1345,7 @@ export class GraphBuilder<
       members => {
         const nodes = members
           .filter(member => member !== 0)
-          .map(member => dependencies[member - 1] ?? 0)
+          .map(member => stepped[member - 1] ?? 0)
         for (const entry of inRank(nodes)) {
           numbered.push(entry)
         }
@@ -1641,20 +1606,7 @@ export class GraphBuilderBatch<
     strings: readonly number[],
     to: (target: number) => number,
   ): void {
-    this.defineRow(ref, () => {
-      const copy = this.rows.begin(
-        rows.kindOf(row),
-        rows.forms.at(row),
-        strings,
-      )
-      rows.forEachList(row, (_, from, end, pool) => {
-        this.rows.pool.push(end - from)
-        for (let at = from; at < end; at++) {
-          this.rows.pool.push(to(pool[at] ?? 0))
-        }
-      })
-      return copy
-    })
+    this.defineRow(ref, () => this.rows.copy(rows, row, strings, to))
   }
 
   private defineRow(ref: number, write: () => number): void {
