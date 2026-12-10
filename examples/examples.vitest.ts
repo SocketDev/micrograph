@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest'
 import {
   inlineRichSBOM,
   inlinedRichSBOMText,
-} from '@socketsecurity/rich-sbom/inlined'
-import { RichSBOMOverlays } from '@socketsecurity/rich-sbom/overlay'
-import { validateRichSBOM } from '@socketsecurity/rich-sbom/validate'
+} from '@socketsecurity/micrograph/inlined'
+import { RichSBOMOverlays } from '@socketsecurity/micrograph/overlay'
+import { validateRichSBOM } from '@socketsecurity/micrograph/validate'
 
 import { build as composition } from './composition/build.js'
 import { build as cycle } from './cycle/build.js'
