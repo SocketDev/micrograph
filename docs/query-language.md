@@ -1,0 +1,361 @@
+# micrograph query language
+
+One query language for documents of any spec. A query is a JSON tree (§2) that `Q` builds. It is compiled against a spec and a host's overlay registry, then run over one document. Rich SBOM (`docs/rich-sbom.md`, here "the format") is the worked example.
+
+## 0. Foundations
+
+- **Sets:** relational algebra under set semantics (Codd, CACM 1970, §2.1; Abiteboul, Hull, Vianu, *Foundations of Databases*, 1995, ch. 4–5). `at`, `under` and `where` are semi-joins (ibid. §6.4).
+- **Reachability:** regular path queries with non-counting `*`/`+`, as in SPARQL 1.1 property paths (W3C Recommendation 2013, §9.4, §18.4). Polynomial by the product construction (Mendelzon, Wood, SIAM J. Comput. 1995, Lemma 1).
+- **Fixpoints:** crossings, `reaches`, `dependents` and `introducedBy` are least fixpoints of positive Datalog (AHV Thm 12.3.4). Negation (`except`, `where … not`) applies only to finished operands, so every query is stratified (AHV §15.2).
+- **Paths:** path modes and selectors from GQL and SQL/PGQ (Deutsch et al., SIGMOD 2022, §5, §5.1). An unbounded repetition needs a restrictor or a selector, and a selector partitions paths by their endpoints.
+- **Counts:** the counting semiring ℕ (Green, Karvounarakis, Tannen, PODS 2007, §3).
+  - Walk counts are infinite on cycles (ibid. §5, ℕ∞).
+  - Counting simple paths is #P-complete (Valiant, SIAM J. Comput. 1979, Thm 1; Arenas, Conca, Pérez, WWW 2012, Thm 6.3).
+  - So paths are *condensed* (§4.5): finite, and counted exactly by dynamic programming over the strongly connected components (Tarjan, SIAM J. Comput. 1972).
+- **Domain operators** answer what `npm explain`, `pnpm why`, `cargo tree -i`/`-d`, `mvn dependency:tree`, Gradle `dependencyInsight`, `go mod why`, GUAC, Dependency-Track and Snyk's paths API answer (§5).
+
+## 1. Model
+
+A spec declares node kinds with identity fields and slots, subject kinds (format §8), and walks. A document numbers its records; a node is a record's position.
+
+- **Walk** `W`: `from` (source kind), `roots` (a slot of `from`), `step` (a slot of the node kind `N`, the target kind of `roots`), and optionally:
+  - `rewrite {slot, from, to}`;
+  - `cross {via, into, enter, match}`;
+  - `unresolved` (a flag of `N`).
+- **Reading** of a source `s` (format §5): start at `roots(s)`, in order and not rewritten. A node `n` has an edge to `ρₛ(m)` for each `m` in `step(n)`, where `ρₛ` maps the `from` of each of `s`'s rewrite pairs to its `to`.
+  - Edges are counted per list entry, so two entries that `ρₛ` maps to one node are two edges.
+- **Crossing:** a node `n` of `N` whose `via` slot names a node `c` of kind `into` crosses into `c`. Under an entry rule it enters these sources:
+  - `all`: every source in `enter(c)`;
+  - `matching`: those whose `match` field equals the crossing source's.
+- **Crossed reading graph** of `W` under entry rule `e`:
+  - Its states are pairs `(s, n)` with `n` in `s`'s reading.
+  - Edges are `s`'s reading edges, plus `(s, n) → (s′, r)` for each source `s′` that `n` enters and each `r` in `roots(s′)`.
+  - A crossing node's own steps are still followed.
+  - Without `e`, crossing nodes are ordinary nodes and states are `(s, n)` of one source.
+- **Subjects:** a subject of kind `K` is a path of positions, one per level of `K` (format §8). Subjects of `K` are ordered as format §8 orders them.
+- **Lifts** take a subject to one subject of another kind, or to none. They are derived from the spec's subject declarations:
+  - **end:** drop the last position, where `K′`'s levels are `K`'s without the last;
+  - **level:** drop the second-to-last position, where `K′` replaces a slot level and the walk below it with a union that walks each entry of that slot;
+  - **reach:** go to `[first position, node]` for the node the last node names, where `K′` is a block level and a `reach` over `K`'s walk;
+  - **name:** go to `[node]`, where `K′` is a single block level of kind `k` and `K`'s last node kind has exactly one slot that can hold `k`.
+  - The lift from `K` to `K′` is the shortest chain of these. A chain of end lifts alone is preferred. A spec in which two distinct shortest chains join one pair of kinds is refused (`spec`).
+- **Unresolved nodes** of `W` (§7): nodes of `N` with `W`'s `unresolved` flag, and those a host marks.
+
+## 2. Grammar
+
+Notation as format §2.
+
+```ebnf
+Query    ::= Nodes | Subjects | Answer
+Nodes    ::= { op: "nodes", kind: Name, field?: Name, match?: Arg, exact?: true }
+           | { op: "follow", input: Nodes, slot: Name }
+           | { op: "listers", input: Nodes, kind: Name, slot: Name }
+           | { op: "steps" | "reverseSteps", walk: Name, input: Nodes, depth?: Pos }
+           | { op: "ends", input: Subjects }
+           | { op: "sources", input: Paths }
+           | { op: "dependents", packages: Nodes, depth?: Pos, cross?: Entry }   -- §5
+           | Set<Nodes> | Let<Nodes> | Ref
+Subjects ::= { op: "subjects", kind: Name }
+           | { op: "at", input: Subjects, nodes: Nodes }
+           | { op: "direct", input: Subjects }
+           | { op: "up" | "under", input: Subjects, kind: Name }
+           | { op: "where", input: Subjects, overlay: Name, test: "exists", negate: Bool }
+           | { op: "where", input: Subjects, overlay: Name, test: "eq", equals: Json,
+               negate: Bool }
+           | { op: "introducedBy", packages: Nodes, cross?: Entry }            -- §5
+           | Set<Subjects> | Let<Subjects> | Ref
+Paths    ::= { op: "paths", walk: Name, cross?: Entry, sources: Nodes, targets: Nodes }
+           | Let<Paths> | Ref
+Answer   ::= { op: "count" | "all" | "reaches" | "graph", input: Paths }
+           | { op: "shortest", input: Paths, k: Pos }
+           | { op: "why", packages: Nodes, k: Pos, sources?: Nodes, cross?: Entry,
+               total: Bool, bySource: Bool }                                  -- §5
+           | { op: "variants", workspaces?: Subjects }                         -- §5
+           | Let<Answer>
+Set<S>   ::= { op: "set", operation: "union" | "intersect" | "except", left: S, right: S }
+Let<S>   ::= { op: "let", name: Name, value: Nodes | Subjects | Paths, body: S }
+Ref      ::= { op: "ref", name: Name }
+Arg      ::= { arg: "literal", value: String } | { arg: "param", name: Name }
+Entry    ::= "all" | "matching"
+Pos      ::= Nat   -- ≥ 1
+Name     ::= String
+Bool     ::= true | false
+```
+
+## 3. Compilation
+
+Compilation decides each node's sort and its static kinds, and refuses what the AST, the spec and the host's registry rule out. Only params and budgets fail a run.
+
+**Sorts and static kinds**
+
+| Node | Sort | Kinds |
+|---|---|---|
+| `nodes` | nodes | `{kind}` |
+| `follow` | nodes | the target kinds of `slot` on the input's kinds |
+| `listers` | nodes | `{kind}` |
+| `steps`, `reverseSteps` | nodes | `{N}` of the walk |
+| `ends` | nodes | the node kinds of `K`'s last level |
+| `sources` | nodes | the input's source kinds |
+| `set` | operands' sort | union: both; intersect: common; except: left |
+| `subjects`, `up`, `under` | subjects of `kind` | — |
+| `at`, `direct`, `where`, `set` | input's sort | — |
+| `paths` | paths of the walk | — |
+
+**Refused at compile**, with the error's rule:
+
+- **C1 `spec`:** a kind, subject kind, walk, field or slot the spec lacks.
+  - `field` on a kind without it, or a slot on none of the input's kinds.
+  - `cross` on a walk without `cross`.
+  - `up`/`under` with no lift between the kinds.
+  - `direct` on a kind whose last level is not a walk.
+- **C2 `sort`:** an operand of the wrong sort.
+  - A set operation over two sorts, or over subjects of two kinds.
+  - `at` whose nodes' kinds are not each at exactly one level of `K`.
+  - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` kinds are not `N`.
+- **C3 `overlay`:** `where` naming an overlay the registry lacks or whose subject kind is not `K`. Also a host with no overlays.
+- **C4 `value`:** an `equals` that is not a JSON value, such as a non-finite number.
+- **C5 `ref`:** a `ref` no enclosing `let` binds. An inner `let` shadows an outer one.
+- **C6 `limit`:** a `Pos` that is not a whole number ≥ 1; nesting deeper, or more nodes, than the host's limits.
+
+## 4. Operators
+
+`⟦e⟧` is the value of `e`. Nodes are sets of positions; subjects are sets of subject paths.
+
+### 4.1 Nodes
+
+- **`nodes`:** every node of `kind`. With `field` and `match`, those whose `field` matches one of `match`'s values.
+  - With `exact`, a match is string equality.
+  - Otherwise it is a glob: `*` matches any run of code points, `?` one code point, and every other character itself.
+  - A node without the field matches nothing. An empty param list matches nothing.
+  - Matching takes time linear in glob × text.
+- **`follow`:** every node that a node of `⟦input⟧` lists in `slot`. Nodes whose kind lacks `slot` add nothing.
+- **`listers`:** every node of `kind` that lists a node of `⟦input⟧` in `slot`.
+- **`steps`:** every node reached from `⟦input⟧` by 1 to `depth` `step` edges (∞ without `depth`), not rewritten. A seed is in the answer when some seed reaches it. Set semantics.
+- **`reverseSteps`:** the same against `step` edges.
+- **`ends`:** the last position of each subject.
+- **`set`:** ∪, ∩, −.
+
+### 4.2 Subjects
+
+- **`subjects`:** every subject of `kind`.
+- **`at`:** the subjects of `⟦input⟧` whose position, at the level of one of the nodes' kinds, is in `⟦nodes⟧`.
+- **`direct`:** the subjects whose last node is in `roots` of the second-to-last node.
+- **`up`:** `{ lift(t) | t ∈ ⟦input⟧ }`.
+- **`under`:** `{ t ∈ subjects(kind) | lift(t) ∈ ⟦input⟧ }`, the preimage of the lift from `kind`.
+- **`where`:** the subjects of `⟦input⟧` with a value of `overlay`.
+  - With `eq`, the value must have canonical JSON (format §6) equal to `equals`'s. For a repeatable overlay, any one of its values counts. A value that references a body is compared as the body's value.
+  - `negate` gives `⟦input⟧` minus the matches.
+  - To test a lifted subject `V`: `input ∩ under(where(subjects(V), …), K)`.
+- **`set`:** ∪, ∩, −, over subjects of one kind.
+
+### 4.3 Let and params
+
+- **`let`** binds `name` to `⟦value⟧` in `body`. It is evaluated once.
+- A **param** is a string or a list of strings the run supplies.
+  - A run first checks every param the plan reads. A missing one fails with `param`; one with more values than the host's limit fails with `limit`.
+  - Any string is a valid param name.
+
+### 4.4 Paths
+
+`paths` denotes the relation `P = {(s, t, p)}` over the crossed reading graph under `cross`, or the reading graph without it:
+
+- `s ∈ ⟦sources⟧`;
+- `t ∈ ⟦targets⟧`;
+- `p` is a condensed path (§4.5) from a root state of `s` to a state `(·, t)`.
+
+Root states of a source `s` of kind `from` are `(s, r)` for `r ∈ roots(s)`. A source `c` of kind `into` stands for every source in `enter(c)`. A path may pass through other targets.
+
+A path is written as its **segments**, the maximal runs of states of one source: `[{source, nodes}]`.
+
+**Selectors**, per partition:
+
+| Selector | Partition | Answer per partition | Cost |
+|---|---|---|---|
+| `count` | `(s, t)` | the number of paths, exact | linear in the graph per target |
+| `shortest k` | `(s, t)` | the first `k` paths in path order | bounded before listing (§6) |
+| `all` | `(s, t)` | every path, in path order | count × length, bounded before listing |
+| `reaches` | `s` | whether any path exists, and the caveat from `s` (§7) | linear |
+| `graph` | `s` | the states and edges on some walk from a root state to a target | linear |
+| `sources` | — | the sources with a path, as nodes | linear |
+
+**Path order:** fewer states first, then the lexicographically lesser sequence of `(source, node)` positions.
+
+### 4.5 Condensed paths
+
+A path is **condensed** when, in each strongly connected component of the graph it lies in, the states it visits form that component's canonical route between its first and last state there. The canonical route is the shortest, and the lexicographically least among the shortest.
+
+- Condensed paths are simple, since a simple path visits each component in one run.
+- The first simple path in path order is condensed: swapping in a component's canonical route never makes a path later. So `shortest 1` is GQL's `ANY SHORTEST`, made deterministic.
+- The count from a component depends only on that component. Counts are a sum over the acyclic condensation, linear per target and exact at any size.
+- Two paths differ when their edges differ (§1).
+
+## 5. Rich SBOM
+
+In Rich SBOM:
+
+- **Walks:** `group` runs from `dependencyGroup` through `direct`, steps `dependsOn`, and rewrites through `replacements`. It crosses via a dependency's `subject` into `member`, entering `dependencyGroups` matched by `name`, and has an `unresolved` flag. `unreached` runs from `workspace` through `unreached`.
+- **Lifts:**
+  - end: `use`→`group`→`member`→`workspace`→`producer` and `memberDependency`→`member`;
+  - level: `use`→`memberDependency`;
+  - reach: `use`→`producerPackage`;
+  - name: `use`, `memberDependency` and `member` → `package`.
+- `deps(x)` = `listers(x, "dependency", "subject")`: the dependencies naming a package.
+
+**Direct operators.** These are not compositions of the core: each defines its answer, cost and budget behaviour, and its definition is the test oracle.
+
+- **`why(packages, k, sources, cross, total, bySource)`:** why each package is present.
+  - Per package `x` and source `s`, it gives the first `k` paths, in path order, of `⋃ₜ P(s, t)` for `t ∈ deps(x)`, and with `total`, their exact count.
+  - `sources` are members or groups; the default is every member.
+  - Without `bySource`, one partition per `x`.
+  - Ordered by `x`, then `s`. Partitions with no path are left out.
+  - Cost: as `count` and `shortest k`.
+- **`introducedBy(packages, cross)`:** the direct dependencies that bring a package in.
+  - It gives the `use` subjects `(…, g, r)` with `r ∈ direct(g)` such that some path of `P(g, ·, ⋃ deps(x))` starts at `r`. The case `r ∈ deps(x)` counts.
+  - Composing it from `all` would list paths. It is answered by one backward reachability per reading graph, at linear cost.
+- **`dependents(packages, depth, cross)`:** packages that bring a package in.
+  - It gives the packages named by a node `a` in some source's reading, or in a workspace's `unreached` walk, with a path of 1 to `depth` edges from `a` to `deps(x)` in that reading.
+  - Reachability is per reading, because two dependencies of one package differ below (format §5). So it is not `reverseSteps` lifted to packages.
+  - Cost: linear in the reading graphs.
+- **`variants(workspaces)`:** packages that one workspace reads in several ways.
+  - Per workspace subject (default: all), it lists each package that the workspace's `memberDependency` subjects end in through two or more distinct dependencies, with those dependencies.
+  - These are the packages the workspace reads in two ways (format §5, "twice").
+  - Cost: linear in the member-dependency walks.
+
+**Compositions.** These need no direct operator:
+
+- Members affected by `x`: `at(subjects("member"), sources(paths("group", e, nodes("member"), deps(x))))`.
+- Packages `U` uses only through `S` (dev or test only, `S` from a host overlay): `ends(up(U ∩ S, "package")) − ends(up(U − S, "package"))`.
+- Uses reaching `D` through crossings: `at(subjects("use"), D ∪ listers(sources(paths("group", "all", nodes("member"), D)), "dependency", "subject"))`.
+- Direct dependents: `dependents(…, depth: 1)`.
+
+## 6. Answers
+
+A run returns its value or a failure, never both, with its caveat and stats:
+
+```ebnf
+Result  ::= { ok: true, value: Value, problems: [Problem*], stats: Stats }
+          | { ok: false, error: { kind: Failure, message: String },
+              problems: [Problem*], stats: Stats }
+Problem ::= { kind: "unresolved", nodes: [Nat+] }          -- §7, ascending
+Stats   ::= { ms: Number, steps: Nat, held: Nat }          -- held in bytes
+Failure ::= "steps" | "time" | "memory" | "query"
+```
+
+| Sort | Value | Order |
+|---|---|---|
+| nodes | positions | ascending |
+| subjects | subject paths | format §8 order of the kind |
+| `count` | `{source, target, count}`, count exact | source, then target |
+| `shortest`, `all` | `{source, target, paths: [[Segment+]+]}` | source, target; paths in path order |
+| `reaches` | `{source, reaches, unresolved: [Nat*]}`, every source | source |
+| `graph` | `{source, states, edges}` | source; states, then edges, in position order |
+| `why` | `{package, source?, paths, total?}` | package, then source |
+| `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in §8 order, then package |
+
+- Walk answers are keyed by node, not subject: a reading depends only on its source node (format §5). `at(subjects(K), …)` maps nodes to subjects.
+- Counts are natural numbers of any size.
+
+## 7. Unresolved nodes and the caveat
+
+- **Host marks.** A host names overlays whose subjects it could not resolve. A node of `N` is marked when it is such a subject, or when its `via` slot names one.
+  - Every name must be in the host's registry; a misspelt name is refused when the engine is built (`overlay`).
+- **What a node hides.** An unresolved node's steps are unknown. An answer is exact for the document as stated, and the caveat lists the unresolved nodes that could change it.
+- **Caveat.** An operator that reads walks adds the unresolved nodes reachable from the sources its answer considers, through crossings when it crosses.
+  - An operator that asks what reaches a node (`reverseSteps`, `dependents`) adds every unresolved node of the walk, since any of them may hide a step to it.
+  - `reaches` also gives each source's own caveat.
+- **Problems.** The run's caveat is its `problems`, kept on failure too.
+
+## 8. Budgets
+
+- **B1 Steps bound all work.** Every unit of work is charged:
+  - a node, edge, state or subject visited or written;
+  - a row and a bitset word in a set operation;
+  - a node of a listed path;
+  - a machine word of a count added.
+
+  Every loop proportional to subjects, writing answers and expanding sets included, is charged per subject it touches. An engine's work in a run is at most a constant times its steps.
+- **B2 Past the step budget,** the run fails `steps`.
+- **B3 Listings check first.** `shortest k`, `all` and `why` bound their listing's steps before listing and fail if the budget left cannot pay.
+- **B4 Time limit:** wall-clock milliseconds from the run's start, checked at least once per fixed number of steps. Past it, the run fails `time`.
+- **B5 Memory limit:** the bytes of the cache entries the run builds, plus the bytes of the subject sets it holds at once. Past it, the run fails `memory`.
+- **B6 Cache.** A run reuses entries earlier runs built, without charge, and a failed run's entries are dropped. A run's steps and memory depend on the cache; its value does not.
+- **B7 Fails whole.** A failed run returns no part of an answer.
+
+## 9. Failures
+
+| Where | Kind | Rule | Cause |
+|---|---|---|---|
+| compile | — (thrown) | `spec`, `sort`, `overlay`, `value`, `ref`, `limit` | C1–C6 |
+| engine build | — (thrown) | `overlay` | §7 host marks |
+| run | `query` | `param` | a missing param |
+| run | `query` | `limit` | too many param values |
+| run | `steps`, `time`, `memory` | — | B2, B4, B5 |
+
+No well-sorted query is refused for its shape. An engine that cannot answer a shape efficiently answers it at the cost of listing, within budget.
+
+## 10. Example
+
+Format §10's document.
+
+- `at(subjects("use"), nodes("dependencyGroup", "name", "test"))` is `[[20,19,16,15,7], [20,19,16,15,6]]`: `a`'s `test` group reads guava, then failureaccess 1.0.2.
+- `why(named("package", "id", "pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar"), k: 3, cross: "all", total: true, bySource: true)` gives:
+
+  ```json
+  [{"package":2,"source":16,"paths":[[{"source":13,"nodes":[7,6]}],[{"source":15,"nodes":[7,6]}]],"total":2},
+   {"package":2,"source":17,"paths":[[{"source":14,"nodes":[9]},{"source":13,"nodes":[7,6]}],
+                                     [{"source":14,"nodes":[9]},{"source":15,"nodes":[7,6]}]],"total":2}]
+  ```
+
+  - `b` reaches 1.0.2 only by crossing into module `a`. Its own reading rewrites jimfs's guava (7) to 11, which brings in 1.0.1.
+  - With `cross: "matching"`, `b`'s `main` enters only `a`'s `main` (13), and `b`'s total is 1.
+- `introducedBy` of the same package with `cross: "all"` is `[[20,19,16,13,7], [20,19,16,15,7], [20,19,17,14,9]]`.
+- `variants()` is `[{"workspace":[20,19],"package":3,"dependencies":[7,11]}]`: guava is read with failureaccess 1.0.2 and with 1.0.1.
+
+## 11. Open choices
+
+Each has a recommendation.
+
+1. **Path mode.** The options:
+   - condensed paths: exact count, linear;
+   - `ACYCLIC`: counting is #P-complete;
+   - `WALK`: counts are infinite on cycles.
+
+   Recommended: condensed.
+2. **Paths through targets.** Paths may pass other targets (§4.4), or stop at the first. Recommended: pass through, partitioned by `(source, target)` as GQL's selectors partition by endpoints.
+3. **Targets.** Recommended: always walk nodes. Package targets go through `deps(x)` or §5.
+4. **`paths` sources.** Recommended: refused at compile unless of kind `from`, or `into` with `cross`.
+5. **`follow` slot.** Recommended: refused at compile only when none of the input's static kinds has the slot. Nodes whose kind lacks it add nothing.
+6. **Lifts.** Derived (§1), or declared in the spec. Recommended: declared, so a spec author sees them and ambiguity cannot arise.
+7. **Memory unit.** Recommended: bytes, with sets counted at their peak. `held` then differs between engines.
+8. **Version conflicts by name.** Package ids are opaque (format §3), so "one name, several versions" needs a host overlay that names packages. Recommended: `variants` now; a name-grouping operator once such an overlay is registered.
+9. **Entry rule.** Recommended: no default; `cross` names `all` or `matching`.
+10. **No shape refusals (§9).** Recommended: keep.
+
+## 12. Earlier operators
+
+| Earlier | Here | Why |
+|---|---|---|
+| `nodes`, `named` | kept | |
+| `follow(slot, kind)` | `follow(slot)` | the slot fixes the target kind |
+| `listers(slot, kind)` | kept | |
+| set operations, `let`, `ref`, params | kept | |
+| `subjects(kind)` | kept | |
+| `subjects(kind, field, glob)` | `at(subjects(kind), nodes(anchor, field, glob))` | selection on any level; defined on paths |
+| `up`, `under` | kept; `under` is any lift's preimage | relational image and semi-join |
+| `where` | kept | |
+| `where(test.on(via))` | `∩ under(where(subjects(via), test), kind)` | redundant |
+| `ends` | kept | |
+| `occurrences(kind, D)` | `at(subjects(kind), D)` | a semi-join on the last level |
+| `.direct()` | `direct` | |
+| `.reaching()` | composition (§5) | |
+| `steps`, `reverseSteps` | kept | seeds reached from seeds included; `depth` checked |
+| `rewrites` | `listers(D, "replacement", "from")` | redundant |
+| `subgraph` | `paths` | a path relation with selectors |
+| `count` | `count` | per `(source, target)`, through other targets |
+| `shortest` | `shortest 1` | path order |
+| `paths(limit)` | `shortest k` | deterministic order |
+| `allPaths` | `all` | path order |
+| `into` | `reaches` over `paths` with `cross` | |
+| `chains` | `why`, or `shortest k` over `paths` with `cross` | packages as targets via `deps` |
+| `GraphAttribution`, `identityCounts` | dropped | |
+| — | `graph`, `sources`, `introducedBy`, `dependents`, `variants` | §4.4, §5 |
