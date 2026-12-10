@@ -228,7 +228,14 @@
         "slot": "detours",
         "from": "skip",
         "to": "take"
-      }
+      },
+      "cross": {
+        "via": "at",
+        "into": "region",
+        "enter": "routes",
+        "match": "label"
+      },
+      "unresolved": "unmapped"
     }
   },
   "subjects": {

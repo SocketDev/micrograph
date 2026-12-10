@@ -1,0 +1,363 @@
+import { describe, expect, it } from 'vitest'
+
+import atlasJson from './test-atlas-spec.json' with { type: 'json' }
+import { RICH_SBOM_HEADER, RICH_SBOM_SPEC } from './document.js'
+import { GraphAttribution } from './graph-query-attribution.js'
+import { identityCounts } from './graph-query-counts.js'
+import {
+  GraphCrossings,
+  GraphIntoPathsError,
+  GraphIntoPathsIndex,
+  GraphUnresolved,
+  intoAnswers,
+} from './graph-query-members.js'
+import {
+  GraphQueryBudgetError,
+  GraphQueryModel,
+  GraphQueryWork,
+  graphQueryRecords,
+} from './graph-query-model.js'
+import { countPaths, subgraph } from './graph-query-paths.js'
+import { compileGraphSpec } from './graph-spec.js'
+
+import type { GraphCount } from './graph-query-counts.js'
+import type { GraphCrossingEntry, GraphSegment } from './graph-query-members.js'
+import type { GraphSpec } from './graph-spec.js'
+
+const ATLAS = compileGraphSpec(atlasJson)
+const ATLAS_HEADER = { is: 'atlas-header', format: 'atlas', version: 1 }
+
+function work(limit = 1e7): GraphQueryWork {
+  return new GraphQueryWork('test', limit)
+}
+
+async function modelOf(
+  spec: GraphSpec,
+  walk: string,
+  doc: readonly unknown[],
+): Promise<GraphQueryModel> {
+  return GraphQueryModel.load(spec, walk, graphQueryRecords(spec, doc))
+}
+
+// A brings in B and C, both bring in D, and C also x itself. D reaches x
+// through y in its main group, and directly in its test group.
+const MODULES: unknown[] = [
+  RICH_SBOM_HEADER,
+  { type: 'package', id: 'x@1' },
+  { type: 'package', id: 'y@1' },
+  { type: 'dependency', package: 1 },
+  { type: 'dependency', package: 2, dependsOn: [3] },
+  { type: 'dependency', member: 16 },
+  { type: 'dependency', member: 14 },
+  { type: 'dependency', member: 15 },
+  { type: 'dependencyGroup', name: 'main', direct: [4] },
+  { type: 'dependencyGroup', name: 'test', direct: [3] },
+  { type: 'dependencyGroup', name: 'main', direct: [5] },
+  { type: 'dependencyGroup', name: 'main', direct: [5, 3] },
+  { type: 'dependencyGroup', name: 'main', direct: [6, 7] },
+  { type: 'member', key: 'A', dependencyGroups: [12] },
+  { type: 'member', key: 'B', dependencyGroups: [10] },
+  { type: 'member', key: 'C', dependencyGroups: [11] },
+  { type: 'member', key: 'D', dependencyGroups: [8, 9] },
+  { type: 'workspace', root: 13, members: [13, 14, 15, 16] },
+  { type: 'producer', tool: 't', workspaces: [17] },
+]
+
+async function intoPaths(
+  doc: readonly unknown[],
+  subject: number,
+  entry: GraphCrossingEntry = 'all',
+): Promise<GraphIntoPathsIndex> {
+  const model = await modelOf(RICH_SBOM_SPEC, 'group', doc)
+  const budget = work()
+  const crossings = await GraphCrossings.build(model, budget)
+  return GraphIntoPathsIndex.build(
+    model,
+    crossings,
+    model.naming([subject]),
+    budget,
+    entry,
+  )
+}
+
+function counts(index: GraphIntoPathsIndex): [number, GraphCount][] {
+  return [...index.answers.values()]
+    .map(({ into, count }): [number, GraphCount] => [into, count])
+    .sort(([a], [b]) => a - b)
+}
+
+async function listed(
+  index: GraphIntoPathsIndex,
+  into: number,
+  budget = 1e7,
+): Promise<GraphSegment[][]> {
+  const found: GraphSegment[][] = []
+  for await (const path of index.paths(into, work(budget))) {
+    found.push(path)
+  }
+  return found
+}
+
+// Two members per layer, each bringing in both of the layer below; the
+// bottom two depend on x.
+function memberLayers(layers: number): unknown[] {
+  const doc: unknown[] = [
+    RICH_SBOM_HEADER,
+    { type: 'package', id: 'x@1' },
+    { type: 'dependency', package: 1 },
+  ]
+  const firstModule = doc.length
+  const members = 2 * layers
+  const firstGroup = firstModule + members
+  const firstMember = firstGroup + members
+  for (let at = 0; at < members; at++) {
+    doc.push({ type: 'dependency', member: firstMember + at })
+  }
+  for (let at = 0; at < members; at++) {
+    const layer = Math.floor(at / 2)
+    const below = layer
+      ? [firstModule + 2 * (layer - 1), firstModule + 2 * (layer - 1) + 1]
+      : [2]
+    doc.push({ type: 'dependencyGroup', name: `g${at}`, direct: below })
+  }
+  for (let at = 0; at < members; at++) {
+    doc.push({
+      type: 'member',
+      key: `m${String(at).padStart(4, '0')}`,
+      dependencyGroups: [firstGroup + at],
+    })
+  }
+  const all = Array.from({ length: members }, (_, at) => firstMember + at)
+  const workspace =
+    doc.push({ type: 'workspace', root: all[0], members: all }) - 1
+  doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
+  return doc
+}
+
+describe('paths per crossing target', () => {
+  it('counts each member’s paths through the members it brings in, into all their groups', async () => {
+    expect(counts(await intoPaths(MODULES, 1))).toEqual([
+      [13, 5],
+      [14, 2],
+      [15, 3],
+      [16, 2],
+    ])
+  })
+
+  it('enters only the group of the same name under the other entry rule', async () => {
+    expect(counts(await intoPaths(MODULES, 1, 'matching'))).toEqual([
+      [13, 3],
+      [14, 1],
+      [15, 2],
+      [16, 2],
+    ])
+  })
+
+  it('lists every path once, as segments per member', async () => {
+    const found = await listed(await intoPaths(MODULES, 1), 13)
+    expect(found).toHaveLength(5)
+    expect(new Set(found.map(path => JSON.stringify(path))).size).toBe(5)
+    expect(found).toContainEqual([
+      { into: 13, source: 12, nodes: [6] },
+      { into: 14, source: 10, nodes: [5] },
+      { into: 16, source: 8, nodes: [4, 3] },
+    ])
+    expect(found).toContainEqual([
+      { into: 13, source: 12, nodes: [7] },
+      { into: 15, source: 11, nodes: [3] },
+    ])
+  })
+
+  it('counts exactly past 2^53, and refuses to list them past the budget', async () => {
+    const index = await intoPaths(memberLayers(80), 1)
+    const top = Math.max(...index.answers.keys())
+    expect(index.answers.get(top)?.count).toBe(2n ** 79n)
+    await expect(listed(index, top, 1e6)).rejects.toThrow(GraphIntoPathsError)
+    await expect(listed(index, top, 1e6)).rejects.toMatchObject({
+      count: 2n ** 79n,
+    })
+  })
+
+  it('lists paths across members in time linear in their size', async () => {
+    const index = await intoPaths(memberLayers(8), 1)
+    const top = Math.max(...index.answers.keys())
+    const found = await listed(index, top, 20_000)
+    expect(found).toHaveLength(2 ** 7)
+    expect(found.every(path => path.length === 8)).toBe(true)
+  })
+})
+
+// Region north has routes main and alt from A through B, alt detouring at
+// B to C, past which nothing is mapped. Region south's route transfers into
+// north, then reaches D.
+function atlas(): unknown[] {
+  return [
+    ATLAS_HEADER,
+    { is: 'place', code: 'A' },
+    { is: 'place', code: 'B' },
+    { is: 'place', code: 'C' },
+    { is: 'place', code: 'D' },
+    { is: 'stop', place: 3, unmapped: true },
+    { is: 'stop', place: 4 },
+    { is: 'stop', place: 2, next: [6] },
+    { is: 'stop', place: 1, next: [7] },
+    { is: 'detour', skip: 7, take: 5 },
+    { is: 'route', label: 'main', starts: [8] },
+    { is: 'route', label: 'alt', starts: [8], detours: [9] },
+    { is: 'region', name: 'north', routes: [10, 11] },
+    { is: 'stop', region: 12, next: [6] },
+    { is: 'route', label: 'main', starts: [13] },
+    { is: 'region', name: 'south', routes: [14] },
+    { is: 'map', title: 't', regions: [12, 15] },
+  ]
+}
+
+describe('queries over a spec of another format', () => {
+  it('counts each route’s paths under its detours', async () => {
+    const model = await modelOf(ATLAS, 'route', atlas())
+    const toD = await identityCounts(model, model.naming([4]), work())
+    const byRoute = (route: number) => toD.count(model.identityOf[route] ?? -1)
+    expect([byRoute(10), byRoute(11), byRoute(14)]).toEqual([1, 0, 1])
+    const toC = await identityCounts(model, model.naming([3]), work())
+    expect(toC.count(model.identityOf[11] ?? -1)).toBe(1)
+    expect(toC.count(model.identityOf[10] ?? -1)).toBe(0)
+  })
+
+  it('answers per region, through transfers, with the unmapped stops passed', async () => {
+    const model = await modelOf(ATLAS, 'route', atlas())
+    const budget = work()
+    const crossings = await GraphCrossings.build(model, budget)
+    const unresolved = await GraphUnresolved.load(model, budget)
+    const answers = await intoAnswers(
+      model,
+      crossings,
+      unresolved,
+      model.naming([4]),
+      budget,
+      'all',
+    )
+    expect(
+      answers.map(({ into, reaches, unresolved }) => [
+        into,
+        reaches,
+        [...unresolved],
+      ]),
+    ).toEqual([
+      [12, true, [5]],
+      [15, true, [5]],
+    ])
+    const matching = await intoAnswers(
+      model,
+      crossings,
+      unresolved,
+      model.naming([3]),
+      budget,
+      'matching',
+    )
+    expect(matching.map(({ reaches }) => reaches)).toEqual([true, false])
+  })
+
+  it('takes the nodes a host marks unresolved as well', async () => {
+    const model = await modelOf(ATLAS, 'route', atlas())
+    const unresolved = await GraphUnresolved.load(model, work(), [6])
+    expect([...unresolved.nodes]).toEqual([5, 6])
+  })
+
+  it('attributes many subjects at once, through transfers', async () => {
+    const model = await modelOf(ATLAS, 'route', atlas())
+    const budget = work()
+    const crossings = await GraphCrossings.build(model, budget)
+    const attribution = await GraphAttribution.build(model, [3, 4], budget)
+    expect([...attribution.reachersOf(4).sources]).toEqual([10, 14])
+    expect([...attribution.reachersOf(3).sources]).toEqual([11])
+    expect([...attribution.intosOf(3, crossings, budget)]).toEqual([12, 15])
+  })
+
+  it('fails loudly past its budget', async () => {
+    const model = await modelOf(ATLAS, 'route', atlas())
+    await expect(
+      identityCounts(model, model.naming([4]), work(3)),
+    ).rejects.toThrow(GraphQueryBudgetError)
+  })
+})
+
+// Random walks with cycles and detours: the shadow delta counts what a
+// sub-graph per walk source counts.
+function randomAtlas(seed: number): unknown[] {
+  let state = seed
+  const random = (below: number) => {
+    state = (state + 0x6d2b79f5) | 0
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)
+    return ((mixed ^ (mixed >>> 14)) >>> 0) % below
+  }
+  const doc: unknown[] = [ATLAS_HEADER]
+  const places = 4
+  for (let at = 0; at < places; at++) {
+    doc.push({ is: 'place', code: `p${at}` })
+  }
+  const firstStop = doc.length
+  const stops = 12 + random(12)
+  for (let at = 0; at < stops; at++) {
+    const next = new Set<number>()
+    for (let edge = random(4); edge > 0; edge--) {
+      next.add(firstStop + random(stops))
+    }
+    doc.push({
+      is: 'stop',
+      place: 1 + random(places),
+      next: [...next].sort((a, b) => a - b),
+    })
+  }
+  const firstDetour = doc.length
+  for (let at = 0; at < 4; at++) {
+    doc.push({
+      is: 'detour',
+      skip: firstStop + 2 * at,
+      take: firstStop + 2 * at + 1 + random(stops - 2 * at - 1),
+    })
+  }
+  const firstRoute = doc.length
+  const routes = 6
+  for (let at = 0; at < routes; at++) {
+    const detours = new Set<number>()
+    for (let pick = random(3); pick > 0; pick--) {
+      detours.add(firstDetour + random(4))
+    }
+    doc.push({
+      is: 'route',
+      label: `r${at}`,
+      starts: [firstStop + random(stops)],
+      detours: [...detours].sort((a, b) => a - b),
+    })
+  }
+  const region = doc.push({
+    is: 'region',
+    name: 'all',
+    routes: Array.from({ length: routes }, (_, at) => firstRoute + at),
+  })
+  doc.push({ is: 'map', title: 't', regions: [region - 1] })
+  return doc
+}
+
+describe('counting by shadow delta', () => {
+  it.each(Array.from({ length: 40 }, (_, seed) => seed + 1))(
+    'counts what each walk source’s sub-graph counts, seed %i',
+    async seed => {
+      const model = await modelOf(ATLAS, 'route', randomAtlas(seed))
+      for (const place of [1, 2, 3, 4]) {
+        const targets = model.naming([place])
+        const delta = await identityCounts(model, targets, work())
+        for (const route of model.positionsOf(
+          ATLAS.kindIndex.get('route') ?? -1,
+        )) {
+          const graph = subgraph(model, route, targets, work())
+          const { count } = await countPaths(graph, work())
+          expect(BigInt(delta.count(model.identityOf[route] ?? -1))).toBe(
+            BigInt(count),
+          )
+        }
+      }
+    },
+  )
+})

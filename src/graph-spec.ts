@@ -89,6 +89,18 @@ export type GraphWalk = {
   readonly rewrite:
     | { readonly slot: number; readonly from: number; readonly to: number }
     | undefined
+  // A node whose `via` names an `into` continues the walk from every walk
+  // source the `into` lists in `enter`, or from those `match` names alike.
+  readonly cross: GraphCrossing | undefined
+  // The flag of a node whose steps are not known.
+  readonly unresolved: number | undefined
+}
+
+export type GraphCrossing = {
+  readonly via: number
+  readonly into: number
+  readonly enter: number
+  readonly match: number
 }
 
 export type GraphSubjectLevel =
@@ -813,6 +825,33 @@ export function compileGraphSpec(json: unknown): GraphSpec {
       role(kinds, from, text(rewrite['slot'], `${where}.rewrite.slot`), where)
     const pair =
       rewriteSlot === undefined ? -1 : targetOf(kinds, from, rewriteSlot)
+    const cross =
+      walk['cross'] === undefined
+        ? undefined
+        : object(walk['cross'], `${where}.cross`)
+    const into =
+      cross && kindNamed(cross['into'], `${where}.cross.into`)
+    const enter =
+      cross &&
+      into !== undefined &&
+      role(kinds, into, text(cross['enter'], `${where}.cross.enter`), where)
+    if (
+      into !== undefined &&
+      typeof enter === 'number' &&
+      targetOf(kinds, into, enter) !== from
+    ) {
+      fail(`${where}.cross.enter`, `lists no ${kinds[from]?.name}`)
+    }
+    const flagName = walk['unresolved']
+    const unresolved =
+      flagName === undefined
+        ? undefined
+        : (kinds[node]?.flagNames.indexOf(
+            text(flagName, `${where}.unresolved`),
+          ) ?? -1)
+    if (unresolved === -1) {
+      fail(`${where}.unresolved`, `names no flag of ${kinds[node]?.name}`)
+    }
     walks.set(name, {
       name,
       from,
@@ -837,6 +876,25 @@ export function compileGraphSpec(json: unknown): GraphSpec {
               ),
             }
           : undefined,
+      cross:
+        cross && into !== undefined && typeof enter === 'number'
+          ? {
+              via: role(
+                kinds,
+                node,
+                text(cross['via'], `${where}.cross.via`),
+                where,
+              ),
+              into,
+              enter,
+              match: column(
+                from,
+                text(cross['match'], `${where}.cross.match`),
+                `${where}.cross.match`,
+              ),
+            }
+          : undefined,
+      unresolved,
     })
   }
   const walkNamed = (name: unknown, where: string) =>
