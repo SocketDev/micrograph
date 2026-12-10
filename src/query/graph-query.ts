@@ -629,11 +629,13 @@ export function compileGraphQuery(
       case 'where': {
         const sort = child(at.input)
         expect(sort, 'subjects', 'where')
-        if (overlayKind(at.overlay) === undefined) {
+        const kind = overlayKind(at.overlay)
+        if (kind === undefined) {
           throw new GraphQueryError('overlay', `No overlay ${at.overlay} names subjects`)
         }
-        if (at.via !== undefined) {
-          subjectKind(at.via)
+        const tested = at.via === undefined ? sort.slice('subjects:'.length) : subjectKind(at.via)
+        if (kind !== tested) {
+          throw new GraphQueryError('overlay', `Overlay ${at.overlay} names ${kind} subjects, not ${tested}`)
         }
         return sort
       }
@@ -691,8 +693,13 @@ export function compileGraphQuery(
         expect(child(at.sources), 'subjects', at.op)
         expect(child(at.targets), 'nodes', at.op)
         return 'subgraphs'
-      case 'shortest':
       case 'paths':
+        if (!Number.isSafeInteger(at.limit) || at.limit < 1) {
+          throw new GraphQueryError('limit', `paths takes a positive whole limit, not ${at.limit}`)
+        }
+        expect(child(at.input), 'subgraphs', at.op)
+        return 'paths'
+      case 'shortest':
       case 'allPaths':
         expect(child(at.input), 'subgraphs', at.op)
         return 'paths'
