@@ -769,6 +769,11 @@ export class RichSBOMOverlays<P, Values> {
     this.state(name, path, value)
   }
 
+  /** Changes whenever a value is added. */
+  get revision(): number {
+    return this.generation
+  }
+
   get<Name extends RichSBOMOverlayName<Values>>(
     name: Name,
     path: readonly number[],
