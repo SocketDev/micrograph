@@ -308,6 +308,20 @@ describe('lifts', () => {
     expect(spec.lifts.at(-1)).toEqual({ from: 'dependencyNext', to: 'memberDependency', form: 'end' })
   })
 
+  it('lifts across a reach level the two kinds share, whatever order it lists its paths in', () => {
+    const reach = (roots: string[][]) => ({ reach: { roots, step: 'next', collect: [['reached', 'at']], kind: 'region' } })
+    const spec = compileGraphSpec({
+      ...atlasJson,
+      subjects: {
+        ...atlasJson.subjects,
+        reachedRegion: [{ block: 'map' }, reach(walkRoots)],
+        reachedRoute: [{ block: 'map' }, reach([...walkRoots].reverse()), { slot: 'routes' }],
+      },
+      lifts: [{ from: 'reachedRoute', to: 'reachedRegion', form: 'end' }],
+    })
+    expect(spec.lifts).toEqual([{ from: 'reachedRoute', to: 'reachedRegion', form: 'end' }])
+  })
+
   refuses([
     ['an end lift past one level', lifting('use', 'member', 'end'), 'lifts[0]: cannot lift use to member by end'],
     ['a level lift with no slot to skip', lifting('group', 'member', 'level'), 'lifts[0]: cannot lift group to member by level'],

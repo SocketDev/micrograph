@@ -1454,9 +1454,18 @@ function levelKey(level: GraphSubjectLevel | undefined): string {
         'union',
         level.parts.map(part => ('each' in part ? ['each', part.each] : ['level', part.level]).concat(part.walk.name)),
       ])
+    case 'reach':
+      return JSON.stringify(['reach', trieKey(level.roots), level.step, trieKey(level.collect), level.reached, level.kind])
     default:
       return JSON.stringify(level)
   }
+}
+
+// A reach lists what its paths reach in node order, so their order is no part of it.
+function trieKey(tries: readonly GraphPathTrie[]): string {
+  return JSON.stringify(
+    tries.map(trie => [trie.slot, trie.leaf, trieKey(trie.below)]).sort(([x], [y]) => Number(x) - Number(y)),
+  )
 }
 
 function hasPath(tries: readonly GraphPathTrie[], path: readonly number[]): boolean {
