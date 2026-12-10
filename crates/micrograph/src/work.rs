@@ -98,7 +98,8 @@ pub struct Meter {
     pub asked: Instant,
 }
 
-/// What a run took: its time, steps and the values its new cache entries hold.
+/// What a run took: its time, steps and the values it holds: its new cache
+/// entries, and for a listing what it returns and ranks it by.
 #[derive(Serialize)]
 pub struct Stats {
     pub ms: f64,
@@ -107,7 +108,7 @@ pub struct Stats {
 }
 
 /// A run's meter: steps, wall time from when the run was asked for, and the
-/// values its new cache entries hold.
+/// values it holds.
 pub struct Work {
     pub operator: String,
     pub limit: f64,

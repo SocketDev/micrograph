@@ -317,7 +317,7 @@ impl Engine {
         })
     }
 
-    /// Every path of a set's subjects, in order; metered like a run.
+    /// Every path of a set's subjects, in the spec's subject order; metered like a run.
     pub fn subject_paths(
         &mut self,
         set: &SubjectSet,
@@ -325,13 +325,12 @@ impl Engine {
     ) -> Done<Listing<Vec<Vec<i32>>>> {
         self.listing(meter, |engine, work| {
             let mut paths = Vec::new();
-            set.each_path(&mut engine.space, &mut |path| {
-                work.steps(path.len())?;
+            set.each_path(&mut engine.space, work, &mut |work, path| {
+                work.hold(path.len() as f64)?;
                 paths.push(path);
                 Ok(())
             })?;
-            paths.sort_unstable();
-            Ok(paths)
+            engine.space.in_subject_order(&set.kind, paths, work)
         })
     }
 
@@ -388,7 +387,7 @@ impl Engine {
             })?;
         } else {
             let universe = SubjectSet::universe(&self.space, kind)?;
-            self.space.all_but(&universe, &mut |_, cell| {
+            self.space.all_but(&universe, work, &mut |_, _, cell| {
                 found.insert(cell.a);
                 Ok(())
             })?;

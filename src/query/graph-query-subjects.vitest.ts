@@ -1,18 +1,19 @@
 import { describe, expect, it } from 'vitest'
 
-import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import { RICH_SBOM_SPEC } from '../format/document.js'
 import { Q } from './graph-query.js'
-import { compileGraphSpec } from '../graph/graph-spec.js'
 import { GraphDocumentStore } from '../graph/graph-store.js'
 import { GraphOverlays } from '../overlay/overlay.js'
 import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS_OVERLAY_SPECS } from '../testing/test-atlas-overlays.generated.js'
 import { queryEngine, queryPaths, subjectPaths, valueOf } from '../testing/test-query.js'
-import { reactorRecords } from '../testing/test-utils.js'
+import { randomModules, reactorRecords } from '../testing/test-utils.js'
+import { ATLAS, ATLAS_HEADER, randomAtlas } from '../testing/test-atlas-docs.js'
+import { graphRecordOf } from '../graph/graph-validate.js'
+import { forEachGraphSubject, graphSubjectGraph } from '../overlay/subject-index.js'
 
-const ATLAS = compileGraphSpec(atlasJson)
-const ATLAS_HEADER = { is: 'atlas-header', format: 'atlas', version: 1 }
+import type { GraphSpec } from '../graph/graph-spec.js'
+
 
 // Route 11 runs A, B, D; route 12 detours at B to C. Regions north and east
 // both list route 11; south's route 13 transfers into north, then reaches D.
@@ -65,8 +66,8 @@ describe('subject sets over a spec of another format', () => {
     const engine = queryEngine(ATLAS, atlas())
     expect(await queryPaths(engine, LEGS_AT_D)).toEqual([
       [17, 14, 11, 6],
-      [17, 15, 13, 6],
       [17, 15, 13, 9],
+      [17, 15, 13, 6],
       [17, 16, 11, 6],
     ])
     expect(await queryPaths(engine, LEGS_AT_D.up('region'))).toEqual([
@@ -99,23 +100,23 @@ describe('subject sets over a spec of another format', () => {
     const legs = (await valueOf(engine, allButAlt.under('leg'), 'subjects')).value
     expect(legs.set.complemented).toBe(true)
     expect(await subjectPaths(legs)).toEqual([
-      [17, 14, 11, 6],
-      [17, 14, 11, 7],
       [17, 14, 11, 8],
-      [17, 15, 13, 6],
+      [17, 14, 11, 7],
+      [17, 14, 11, 6],
       [17, 15, 13, 9],
-      [17, 16, 11, 6],
-      [17, 16, 11, 7],
+      [17, 15, 13, 6],
       [17, 16, 11, 8],
+      [17, 16, 11, 7],
+      [17, 16, 11, 6],
     ])
   })
 
   it('lowers regions to the legs of their routes', async () => {
     const engine = queryEngine(ATLAS, atlas())
     expect(await queryPaths(engine, Q.subjects('region', 'name', 'east').under('leg'))).toEqual([
-      [17, 16, 11, 6],
-      [17, 16, 11, 7],
       [17, 16, 11, 8],
+      [17, 16, 11, 7],
+      [17, 16, 11, 6],
     ])
   })
 })
@@ -152,8 +153,8 @@ describe('subject sets over the Rich SBOM spec', () => {
     expect(await queryPaths(engine, tests.up('member'))).toEqual([[14, 13, 11]])
     expect(await queryPaths(engine, uses.up('group'))).toEqual([[14, 13, 11, 8]])
     expect(await queryPaths(engine, uses.up('memberDependency'))).toEqual([
-      [14, 13, 11, 4],
       [14, 13, 11, 5],
+      [14, 13, 11, 4],
     ])
     expect(await queryPaths(engine, uses.up('memberDependency').up('member'))).toEqual([[14, 13, 11]])
     expect(await queryPaths(engine, uses.up('memberDependency').up('package'))).toEqual([[1], [2]])
@@ -166,5 +167,46 @@ describe('subject sets over the Rich SBOM spec', () => {
     expect(await queryPaths(engine, a.up('workspace'))).toEqual([[14, 13]])
     expect(await queryPaths(engine, a.up('package'))).toEqual([[3]])
     expect(await queryPaths(engine, Q.subjects('workspace').up('producer'))).toEqual([[14]])
+  })
+})
+
+async function inSpecOrder(spec: GraphSpec, doc: readonly unknown[], kind: string): Promise<number[][]> {
+  const records = doc.map((record, at) => (at === 0 ? undefined : graphRecordOf(spec, record, at)))
+  const found: number[][] = []
+  await forEachGraphSubject(spec, graphSubjectGraph(spec, records), kind, path => found.push([...path]))
+  return found
+}
+
+describe('subject listings', () => {
+  const docs: [string, GraphSpec, unknown[]][] = [
+    ...[1, 2, 3, 4].map((seed): [string, GraphSpec, unknown[]] => [`modules ${seed}`, RICH_SBOM_SPEC, randomModules(seed)]),
+    ['reactor', RICH_SBOM_SPEC, reactorRecords()],
+    ...[1, 2, 3].map((seed): [string, GraphSpec, unknown[]] => [`atlas ${seed}`, ATLAS, randomAtlas(seed)]),
+  ]
+
+  it.each(docs)('follow the spec’s subject order, %s', async (_, spec, doc) => {
+    const engine = queryEngine(spec, doc)
+    for (const kind of spec.subjects.keys()) {
+      const { value } = await valueOf(engine, Q.subjects(kind), 'subjects')
+      const listing = await value.set.paths()
+      if (!listing.ok && kind === 'memberDependency') {
+        expect(listing.error.kind).toBe('unanswerable')
+        continue
+      }
+      expect(listing, kind).toMatchObject({ ok: true, value: await inSpecOrder(spec, doc, kind) })
+    }
+  })
+
+  it.each([1, 2, 3])('keep that order for a subset, modules %i', async seed => {
+    const doc = randomModules(seed)
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const { value } = await valueOf(engine, Q.subjects('group', 'name', 'test').under('use'), 'subjects')
+    const named = (at: number | undefined) => {
+      const record = at === undefined ? undefined : doc[at]
+      return typeof record === 'object' && record !== null && 'name' in record ? record.name : undefined
+    }
+    const expected = (await inSpecOrder(RICH_SBOM_SPEC, doc, 'use')).filter(path => named(path[3]) === 'test')
+    expect(expected.length).toBeGreaterThan(0)
+    expect(await subjectPaths(value)).toEqual(expected)
   })
 })

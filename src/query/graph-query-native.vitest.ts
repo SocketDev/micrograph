@@ -7,7 +7,7 @@ import { RICH_SBOM_SPEC } from '../format/document.js'
 import { GRAPH_QUERY_NATIVE_VERSION, loadGraphQueryNative } from './graph-query-native.js'
 import { GRAPH_QUERY_RULES, Q } from './graph-query.js'
 import { ATLAS, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
-import { NATIVE, listedNodes, queryEngine, subjectPaths } from '../testing/test-query.js'
+import { NATIVE, listedNodes, queryEngine, subjectPaths, valueOf } from '../testing/test-query.js'
 import { randomModules } from '../testing/test-utils.js'
 
 import type {
@@ -125,6 +125,28 @@ describe('runs within limits', () => {
         })
       }
     }
+  })
+
+  it('stop a listing at its limits', async () => {
+    const engine = queryEngine(ATLAS, randomAtlas(5))
+    const { value } = await valueOf(engine, Q.subjects('leg'), 'subjects')
+    const full = await value.set.paths()
+    expect(full.ok).toBe(true)
+    expect(full.stats.held).toBeGreaterThan(0)
+    expect(await value.set.paths({ memoryLimit: full.stats.held - 1 })).toMatchObject({
+      ok: false,
+      error: { kind: 'memory' },
+    })
+    expect(await value.set.paths({ budget: full.stats.steps - 1 })).toMatchObject({ ok: false, error: { kind: 'steps' } })
+  })
+
+  it('charge a listing for the subjects it passes over', async () => {
+    const engine = queryEngine(ATLAS, randomAtlas(5))
+    const query = Q.subjects('route').except(Q.subjects('route', 'label', '*'))
+    const { value } = await valueOf(engine, query, 'subjects')
+    expect(value.set.complemented).toBe(true)
+    expect(await value.set.paths()).toMatchObject({ ok: true, value: [] })
+    expect(await value.set.paths({ budget: 0 })).toMatchObject({ ok: false, error: { kind: 'steps' } })
   })
 
   it('reads limits past any number, and a budget below any', async () => {

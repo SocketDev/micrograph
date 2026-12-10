@@ -317,8 +317,8 @@ describe('the query language over a spec of another format', () => {
     const { value, caveat } = await answer(engine, reaching)
     expect(await subjectPaths(value)).toEqual([
       [16, 14, 11, 6],
-      [16, 15, 13, 6],
       [16, 15, 13, 9],
+      [16, 15, 13, 6],
     ])
     expect(caveat).toEqual([5])
     const regions = await answer(engine, reaching.up('region'))
@@ -342,8 +342,8 @@ describe('the query language over a spec of another format', () => {
     const scenic = Q.overlay('atlas.scenic').exists().on('route')
     const legs = await answer(engine, Q.subjects('leg').where(scenic))
     expect(await subjectPaths(legs.value)).toEqual([
-      [16, 14, 12, 5],
       [16, 14, 12, 8],
+      [16, 14, 12, 5],
     ])
     const others = await answer(engine, Q.subjects('leg').where(scenic.not()))
     expect(others.value.sort === 'subjects' && others.value.set.complemented)

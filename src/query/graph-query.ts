@@ -413,7 +413,7 @@ export type GraphQueryFailure = {
   readonly message: string
 }
 
-// `held`: the values the run's new cache entries hold.
+// `held`: the values a run's new cache entries hold, and for a listing what it returns and ranks it by.
 export type GraphQueryStats = { readonly ms: number; readonly steps: number; readonly held: number }
 
 export type GraphListOptions = {
@@ -442,7 +442,7 @@ export class GraphSubjectSet {
     this.#list = list
   }
 
-  /** Every subject's path, in order. */
+  /** Every subject's path, in the spec's subject order. */
   async paths(options: GraphListOptions = {}): Promise<GraphListing<readonly (readonly number[])[]>> {
     return JSON.parse(await this.#list(options))
   }
