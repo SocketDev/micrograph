@@ -456,6 +456,7 @@ export class GraphBuilder<
   // Cycles of the nodes `load` added are not in `cycles`.
   private loaded = 0
   private loading = false
+  private failedLoads = 0
   private readonly rootSet = new Set<number>()
   private numbered: Promise<GraphBuilderNumbering<Kind>> | undefined
   private readNumbering: GraphBuilderNumbering<Kind> | undefined
@@ -471,6 +472,11 @@ export class GraphBuilder<
 
   get size(): number {
     return this.rows.size
+  }
+
+  /** Counts the loads that failed, each dropping the nodes it had added. */
+  get resets(): number {
+    return this.failedLoads
   }
 
   kindOf(node: number): Kind {
@@ -585,6 +591,7 @@ export class GraphBuilder<
       return await this.loadInto(doc)
     } catch (error) {
       this.rows.truncate(0)
+      this.failedLoads++
       this.index = new IdTable()
       this.rootSet.clear()
       this.changed()
