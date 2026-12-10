@@ -1,0 +1,56 @@
+{
+  "overlays": [
+    {
+      "name": "spdx.document",
+      "subject": "producer",
+      "repeatable": false,
+      "value": {
+        "type": "map",
+        "values": {
+          "type": "json"
+        }
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.relationships",
+      "subject": "producer",
+      "repeatable": false,
+      "value": {
+        "type": "list",
+        "items": {
+          "type": "json"
+        }
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.package",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "map",
+        "values": {
+          "type": "json"
+        }
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.dependencies",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "list",
+        "items": {
+          "type": "json"
+        }
+      },
+      "merge": "agree",
+      "written": true
+    }
+  ]
+}

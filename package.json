@@ -182,6 +182,26 @@
       "types": "./dist/store/source-reads.d.ts",
       "default": "./dist/store/source-reads.js"
     },
+    "./spdx-document": {
+      "types": "./dist/spdx/spdx-document.d.ts",
+      "default": "./dist/spdx/spdx-document.js"
+    },
+    "./spdx-equivalence": {
+      "types": "./dist/spdx/spdx-equivalence.d.ts",
+      "default": "./dist/spdx/spdx-equivalence.js"
+    },
+    "./spdx-overlays": {
+      "types": "./dist/spdx/spdx-overlays.d.ts",
+      "default": "./dist/spdx/spdx-overlays.js"
+    },
+    "./spdx-read": {
+      "types": "./dist/spdx/spdx-read.d.ts",
+      "default": "./dist/spdx/spdx-read.js"
+    },
+    "./spdx-write": {
+      "types": "./dist/spdx/spdx-write.d.ts",
+      "default": "./dist/spdx/spdx-write.js"
+    },
     "./spec-codegen": {
       "types": "./dist/graph/spec-codegen.d.ts",
       "default": "./dist/graph/spec-codegen.js"
