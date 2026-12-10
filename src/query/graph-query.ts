@@ -44,7 +44,6 @@ import {
 import type { GraphCount } from './graph-query-counts.js'
 import { GraphShortestPaths, GraphShortestPathsError } from './graph-query-shortest.js'
 import type { GraphCrossingEntry, GraphIntoAnswer, GraphSegment } from './graph-query-members.js'
-import type { GraphQueryNative } from './graph-query-native.js'
 import type { GraphOverlayView } from './graph-query-overlays.js'
 import type { GraphConeCache, GraphSubgraph } from './graph-query-paths.js'
 import type {
@@ -782,7 +781,6 @@ export type GraphQueryHost = {
   // Overlays naming what the host could not resolve: a walk node that is
   // such a subject, or names one, counts as unresolved beside the spec's flag.
   readonly unresolvedOverlays?: readonly string[]
-  readonly native?: GraphQueryNative
 }
 
 function charged<T extends { readonly held: number }>(built: T, work: GraphQueryWork): T {
@@ -850,7 +848,7 @@ export class GraphQueryEngine {
   // run cannot hold it, so a retry pays for it again.
   model(walk: string, work: GraphQueryWork): Promise<GraphQueryModel> {
     return remembered(this.models, walk, () =>
-      GraphQueryModel.load(this.spec, walk, this.records, work, this.host.native),
+      GraphQueryModel.load(this.spec, walk, this.records, work),
     )
   }
 
