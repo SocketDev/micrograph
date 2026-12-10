@@ -1,4 +1,4 @@
-import { isObject, isPosition } from './document.js'
+import { isObject, isPosition } from '../format/document.js'
 
 export type RichSBOMSubjectKind =
   | 'producer'

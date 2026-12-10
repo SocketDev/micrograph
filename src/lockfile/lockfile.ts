@@ -1,6 +1,6 @@
-import { compareCodeUnits } from './canonical-json.js'
+import { compareCodeUnits } from '../util/canonical-json.js'
 import type { LockfileEncoding, LockfileOrder } from './lockfile-encoding.js'
-import type { RichSBOMBatch, RichSBOMStore } from './store.js'
+import type { RichSBOMBatch, RichSBOMStore } from '../store/store.js'
 
 export type LockfileSubject =
   | { package: number; unresolved?: true }

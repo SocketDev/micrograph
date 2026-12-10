@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { canonicalJson } from './canonical-json.js'
-import { isObject } from './document.js'
+import { canonicalJson } from '../util/canonical-json.js'
+import { isObject } from '../format/document.js'
 import {
   RICH_SBOM_OVERLAYS,
   defineRichSBOMRegistry,
@@ -19,14 +19,14 @@ import {
   rebindRichSBOMOverlays,
   storeSubjectGraph,
 } from './overlay.js'
-import { RichSBOMStore } from './store.js'
+import { RichSBOMStore } from '../store/store.js'
 import {
   RICH_SBOM_SUBJECT_PATHS,
   RichSBOMBudgetError,
   RichSBOMTreeMeter,
   forEachRichSBOMSubject,
 } from './subject-index.js'
-import { below, random } from './test-scenarios.js'
+import { below, random } from '../testing/test-scenarios.js'
 import {
   GUAVA,
   app,
@@ -41,23 +41,23 @@ import {
   reactor,
   replaced,
   unresolvedDep,
-} from './test-utils.js'
-import { validateRichSBOM } from './validate.js'
+} from '../testing/test-utils.js'
+import { validateRichSBOM } from '../format/validate.js'
 
 import type {
   RichSBOM,
   RichSBOMKind,
   RichSBOMOverlayRecord,
-} from './document.js'
+} from '../format/document.js'
 import type {
   RichSBOMOverlayValues,
   RichSBOMRegistry,
   RichSBOMSubjectKind,
 } from './overlay-registry.js'
 import type { RichSBOMCut } from './overlay.js'
-import type { Adder } from './test-utils.js'
-import type { RichSBOMNodeInput } from './store.js'
-import type { Random } from './test-scenarios.js'
+import type { Adder } from '../testing/test-utils.js'
+import type { RichSBOMNodeInput } from '../store/store.js'
+import type { Random } from '../testing/test-scenarios.js'
 
 // Overlays a host would register, for these tests only.
 type Choice = { pick: string } | { conflict: true }

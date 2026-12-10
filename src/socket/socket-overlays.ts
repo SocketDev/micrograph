@@ -1,6 +1,6 @@
-import { defineRichSBOMRegistry } from './overlay-registry.js'
+import { defineRichSBOMRegistry } from '../overlay/overlay-registry.js'
 
-import type { RichSBOMRegistry } from './overlay-registry.js'
+import type { RichSBOMRegistry } from '../overlay/overlay-registry.js'
 
 export type MavenScope = 'compile' | 'provided' | 'runtime' | 'test' | 'system'
 

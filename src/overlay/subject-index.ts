@@ -1,7 +1,7 @@
-import { lastAtMost } from './arrays.js'
-import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
+import { lastAtMost } from '../util/arrays.js'
+import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
-import type { RichSBOMKind } from './document.js'
+import type { RichSBOMKind } from '../format/document.js'
 import type { RichSBOMSubjectKind } from './overlay-registry.js'
 
 export const RICH_SBOM_SUBJECT_PATHS: {

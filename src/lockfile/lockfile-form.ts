@@ -1,12 +1,12 @@
-import { arrayUniq } from './arrays.js'
-import { compareCodeUnits } from './canonical-json.js'
-import { richSBOMSlot } from './document.js'
-import { equalInts } from './int-list-index.js'
+import { arrayUniq } from '../util/arrays.js'
+import { compareCodeUnits } from '../util/canonical-json.js'
+import { richSBOMSlot } from '../format/document.js'
+import { equalInts } from '../util/int-list-index.js'
 import { LockfileWorkspace, lockfileGraph } from './lockfile-encoding.js'
-import { RankableEdges, rankInOrder } from './refine-in-order.js'
-import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
+import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
+import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
-import type { RichSBOMNodeAccess } from './core-rules.js'
+import type { RichSBOMNodeAccess } from '../format/core-rules.js'
 import type {
   LockfileEncoding,
   LockfileGraph,

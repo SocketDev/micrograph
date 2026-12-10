@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { RICH_SBOM_HEADER } from './document.js'
-import { RICH_SBOM_OVERLAYS } from './overlay-registry.js'
-import { RichSBOMOverlays } from './overlay.js'
+import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
+import { RichSBOMOverlays } from '../overlay/overlay.js'
 import {
   FAILUREACCESS,
   GUAVA,
@@ -10,11 +10,11 @@ import {
   newStore,
   reactor,
   reactorRecords,
-} from './test-utils.js'
+} from '../testing/test-utils.js'
 import { validateRichSBOM } from './validate.js'
 
 import type { RichSBOM } from './document.js'
-import type { RichSBOMRegistry } from './overlay-registry.js'
+import type { RichSBOMRegistry } from '../overlay/overlay-registry.js'
 import type { RichSBOMRule } from './validate.js'
 
 function withRecord(

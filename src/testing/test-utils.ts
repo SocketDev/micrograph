@@ -1,8 +1,8 @@
-import { RICH_SBOM_HEADER } from './document.js'
-import { RichSBOMStore } from './store.js'
+import { RICH_SBOM_HEADER } from '../format/document.js'
+import { RichSBOMStore } from '../store/store.js'
 
-import type { RichSBOM } from './document.js'
-import type { RichSBOMBatch, RichSBOMNodeInput } from './store.js'
+import type { RichSBOM } from '../format/document.js'
+import type { RichSBOMBatch, RichSBOMNodeInput } from '../store/store.js'
 
 type Node = RichSBOMNodeInput<string>
 

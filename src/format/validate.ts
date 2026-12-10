@@ -1,4 +1,4 @@
-import { canonicalJson, compareCodeUnits } from './canonical-json.js'
+import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import {
   RICH_SBOM_NODE_RULES,
   breaksW10,
@@ -20,27 +20,27 @@ import {
   richSBOMOverlayRecords,
   richSBOMOverlayValueCheck,
   richSBOMOverlayValues,
-} from './overlay.js'
+} from '../overlay/overlay.js'
 import {
   defineRichSBOMRegistry,
   isRichSBOMBodySpec,
   isRichSBOMOverlayName,
-} from './overlay-registry.js'
-import { richSBOMW13Breaks } from './lockfile-form.js'
-import { RankableEdges, rankInOrder } from './refine-in-order.js'
-import { forEachStronglyConnected } from './sharing.js'
+} from '../overlay/overlay-registry.js'
+import { richSBOMW13Breaks } from '../lockfile/lockfile-form.js'
+import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
+import { forEachStronglyConnected } from '../util/sharing.js'
 import {
   RichSBOMRecordError,
   richSBOMInputAccess,
   richSBOMInputSlots,
   richSBOMNodeOf,
-} from './store.js'
-import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
+} from '../store/store.js'
+import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
 import type { RichSBOMKind } from './document.js'
-import type { RichSBOMLockfileSubject } from './lockfile-form.js'
-import type { RichSBOMRegistry } from './overlay-registry.js'
-import type { RichSBOMNodeInput } from './store.js'
+import type { RichSBOMLockfileSubject } from '../lockfile/lockfile-form.js'
+import type { RichSBOMRegistry } from '../overlay/overlay-registry.js'
+import type { RichSBOMNodeInput } from '../store/store.js'
 
 const DEPENDS_ON = richSBOMSlot('dependency', 'dependsOn')
 

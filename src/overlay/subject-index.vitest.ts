@@ -7,7 +7,7 @@ import {
   RichSBOMSubjectIndex,
   RichSBOMTreeMeter,
 } from './subject-index.js'
-import { newStore, reactor, replaced } from './test-utils.js'
+import { newStore, reactor, replaced } from '../testing/test-utils.js'
 
 import type { RichSBOMSubjectKind } from './overlay-registry.js'
 

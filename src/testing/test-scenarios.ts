@@ -1,30 +1,30 @@
-import { canonicalJson } from './canonical-json.js'
-import { RICH_SBOM_HEADER, isObject } from './document.js'
+import { canonicalJson } from '../util/canonical-json.js'
+import { RICH_SBOM_HEADER, isObject } from '../format/document.js'
 import {
   RichSBOMOverlayError,
   RichSBOMOverlays,
   composeRichSBOMOverlays,
-} from './overlay.js'
-import { readRichSBOMOverlayForm } from './overlay-forms.js'
+} from '../overlay/overlay.js'
+import { readRichSBOMOverlayForm } from '../overlay/overlay-forms.js'
 import {
   RICH_SBOM_OVERLAYS,
   defineRichSBOMRegistry,
-} from './overlay-registry.js'
+} from '../overlay/overlay-registry.js'
 import {
   RichSBOMRecordError,
   RichSBOMStore,
   composeRichSBOMs,
-} from './store.js'
-import { LockfileWorkspace, lockfileGraph } from './lockfile-encoding.js'
-import { LockfileContents, defineLockfile } from './lockfile.js'
+} from '../store/store.js'
+import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.js'
+import { LockfileContents, defineLockfile } from '../lockfile/lockfile.js'
 import { identity } from './test-utils.js'
-import { validateRichSBOM } from './validate.js'
+import { validateRichSBOM } from '../format/validate.js'
 
-import type { LockfileSubject } from './lockfile.js'
+import type { LockfileSubject } from '../lockfile/lockfile.js'
 import type {
   RichSBOMOverlayValues,
   RichSBOMRegistry,
-} from './overlay-registry.js'
+} from '../overlay/overlay-registry.js'
 
 type HostValues = RichSBOMOverlayValues & {
   'example.advisory': Readonly<Record<string, unknown>>

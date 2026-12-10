@@ -1,5 +1,5 @@
-import { arrayUniq, sortedUniq } from './arrays.js'
-import { canonicalJson, compareCodeUnits } from './canonical-json.js'
+import { arrayUniq, sortedUniq } from '../util/arrays.js'
+import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import {
   breaksW3d,
   breaksW4,
@@ -8,7 +8,7 @@ import {
   richSBOMNodeBreak,
   richSBOMW3dBreak,
   richSBOMW3bBreaks,
-} from './core-rules.js'
+} from '../format/core-rules.js'
 import {
   RICH_SBOM_BLOCKS,
   RICH_SBOM_HEADER,
@@ -18,20 +18,20 @@ import {
   isRichSBOMKind,
   richSBOMSlot,
   richSBOMSlots,
-} from './document.js'
-import { IdTable, finishHash, hashInt, hashSeed } from './int-list-index.js'
-import { IntColumn } from './int-column.js'
-import { RankableEdges, rankInOrder } from './refine-in-order.js'
-import { forEachStronglyConnected } from './sharing.js'
-import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
+} from '../format/document.js'
+import { IdTable, finishHash, hashInt, hashSeed } from '../util/int-list-index.js'
+import { IntColumn } from '../util/int-column.js'
+import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
+import { forEachStronglyConnected } from '../util/sharing.js'
+import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
-import type { RichSBOMBreak, RichSBOMNodeAccess } from './core-rules.js'
+import type { RichSBOMBreak, RichSBOMNodeAccess } from '../format/core-rules.js'
 import type {
   RichSBOM,
   RichSBOMArity,
   RichSBOMKind,
   RichSBOMSlot,
-} from './document.js'
+} from '../format/document.js'
 
 // Edges are store nodes or, in a batch, refs it reserved.
 export type RichSBOMNodeInput<P> =
