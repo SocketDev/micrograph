@@ -5,6 +5,11 @@ import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 import type { GraphRecord } from '../graph/graph-records.js'
 import type { GraphSpec, GraphWalk } from '../graph/graph-spec.js'
 import type { Adjacency } from '../util/sharing.js'
+import type {
+  GraphQueryNative,
+  GraphQueryNativeArrays,
+  GraphQueryNativeModel,
+} from './graph-query-native.js'
 
 export type GraphQueryBudget = 'steps' | 'time' | 'memory'
 
@@ -86,7 +91,7 @@ export const NO_LISTS: Adjacency = {
 
 function lists(
   size: number,
-  of: (at: number) => readonly number[] | undefined,
+  of: (at: number) => ArrayLike<number> | undefined,
 ): Adjacency {
   const start = new Int32Array(size + 1)
   for (let at = 0; at < size; at++) {
@@ -256,25 +261,18 @@ export class GraphQueryModel {
   cut: GraphComponents = { of: new Int32Array(0), members: NO_LISTS }
   frontiers: (readonly number[])[] = []
   private readonly shadows: (Int32Array | undefined)[] = []
+  private native: { readonly model: GraphQueryNativeModel; readonly held: number } | undefined
 
   /** The values its load built, each shared array once; shadows count as each is built. */
   get held(): number {
-    const adjacencies = new Set([
+    const arrays = new Set<HeldValues>([
       ...[this.step, this.reverseStep, this.roots, this.rootListers, this.rewrites, this.enter],
       ...[this.owners, this.bySubject, this.byInto, this.full.members, this.cut.members],
-    ])
-    adjacencies.delete(NO_LISTS)
-    const flat = new Set<{ readonly length: number }>([
       ...[this.kinds, this.pairFrom, this.pairTo, this.subjectOf, this.crossing, this.unresolved],
       ...[this.identityOf, this.isFrom, this.full.of, this.cut.of, this.names],
     ])
-    let held = 0
-    for (const { start, targets } of adjacencies) {
-      held += start.length + targets.length
-    }
-    for (const array of flat) {
-      held += array.length
-    }
+    arrays.delete(NO_LISTS)
+    let held = valuesIn(arrays)
     for (const { pairs, to, from } of this.contexts) {
       held += pairs.length + 2 * (to.size + from.size)
     }
@@ -287,7 +285,7 @@ export class GraphQueryModel {
     for (const frontier of new Set(this.frontiers)) {
       held += frontier.length
     }
-    return held + this.frontiers.length
+    return held + this.frontiers.length + (this.native?.held ?? 0)
   }
 
   private constructor(
@@ -370,6 +368,7 @@ export class GraphQueryModel {
     walkName: string,
     records: readonly (GraphRecord | undefined)[],
     work: GraphQueryWork,
+    native?: GraphQueryNative,
   ): Promise<GraphQueryModel> {
     const walk = spec.walks.get(walkName)
     if (!walk) {
@@ -397,7 +396,37 @@ export class GraphQueryModel {
       model.cut = model.full
     }
     phase(model.contexts.length > 1 ? linear : 0)
+    if (native) {
+      // Charged as memory alone, so a run spends the same steps either way.
+      const arrays = model.nativeArrays()
+      model.native = {
+        model: new native.NativeModel(arrays),
+        held: valuesIn(Object.values(arrays)),
+      }
+      phase(0)
+    }
     return model
+  }
+
+  private nativeArrays(): GraphQueryNativeArrays {
+    const { identities, contexts, frontiers } = this
+    return {
+      step: this.step,
+      reverseStep: this.reverseStep,
+      rootListers: this.rootListers,
+      identityOf: this.identityOf,
+      identityRoots: lists(identities.length, at => identities[at]?.roots),
+      identityContext: Int32Array.from(identities, ({ context }) => context),
+      full: this.full,
+      cut: this.hasRewrites ? this.cut : { of: new Int32Array(0), members: NO_LISTS },
+      isFrom: this.isFrom,
+      frontiers: lists(frontiers.length, at =>
+        frontiers[at] === MANY ? undefined : frontiers[at],
+      ),
+      frontierMany: Uint8Array.from(frontiers, set => (set === MANY ? 1 : 0)),
+      contexts: lists(contexts.length, at => contexts[at]?.pairs),
+      replacingTo: lists(this.size, at => this.identitiesReplacingTo.get(at)),
+    }
   }
 
   get hasRewrites(): boolean {
@@ -614,12 +643,42 @@ export class GraphQueryModel {
     if (!targets.length) {
       return hits
     }
+    if (this.native) {
+      return this.nativeHits(this.native.model, targets, work)
+    }
     const pooled = [0, 1, 2, 3].map(() => this.scratch.take())
     const visited = new Uint32Array(this.cut.members.start.length)
     try {
       await this.hitsWith(pooled, visited, targets, work, hits)
     } finally {
       pooled.forEach(each => this.scratch.give(each))
+    }
+    return hits
+  }
+
+  private async nativeHits(
+    native: GraphQueryNativeModel,
+    targets: ArrayLike<number>,
+    work: GraphQueryWork,
+  ): Promise<Map<number, number[]>> {
+    const answer = await native.hits(
+      targets instanceof Int32Array ? targets : Int32Array.from(targets),
+      work.left,
+      work.timeLimitMs - work.ms,
+    )
+    work.step(answer.steps)
+    if (answer.over === 'steps') {
+      throw new GraphQueryBudgetError(work.operator, work.limit)
+    }
+    if (answer.over === 'time') {
+      throw new GraphQueryBudgetError(work.operator, work.timeLimitMs, 'time')
+    }
+    const hits = new Map<number, number[]>()
+    for (const [at, identity] of answer.identities.entries()) {
+      hits.set(
+        identity,
+        Array.from(listOf(answer, at)),
+      )
     }
     return hits
   }
@@ -895,6 +954,22 @@ type Cone = Marks & { readonly nodes: number[] }
 
 export const MANY: readonly number[] = []
 const NONE: readonly number[] = []
+
+type HeldValues = Adjacency | GraphComponents | { readonly length: number }
+
+function valuesIn(parts: Iterable<HeldValues>): number {
+  let held = 0
+  for (const part of parts) {
+    if ('length' in part) {
+      held += part.length
+    } else if ('members' in part) {
+      held += valuesIn([part.of, part.members])
+    } else {
+      held += part.start.length + part.targets.length
+    }
+  }
+  return held
+}
 
 function includes(sorted: readonly number[], value: number): boolean {
   let low = 0

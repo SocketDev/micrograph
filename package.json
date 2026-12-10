@@ -54,6 +54,10 @@
       "types": "./dist/query/graph-query-shortest.d.ts",
       "default": "./dist/query/graph-query-shortest.js"
     },
+    "./graph-query-native": {
+      "types": "./dist/query/graph-query-native.d.ts",
+      "default": "./dist/query/graph-query-native.js"
+    },
     "./graph-query-model": {
       "types": "./dist/query/graph-query-model.d.ts",
       "default": "./dist/query/graph-query-model.js"

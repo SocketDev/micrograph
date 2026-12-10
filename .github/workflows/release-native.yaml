@@ -1,0 +1,116 @@
+name: Release native
+
+on:
+  push:
+    tags:
+      - "native-v*"
+  pull_request:
+    paths:
+      - "native/**"
+      - ".github/workflows/release-native.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            test: true
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            test: true
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            test: false
+          - target: aarch64-apple-darwin
+            os: macos-latest
+            test: true
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Check the tag names the crate's version
+        if: github.event_name == 'push'
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -n 1)
+          if [ "native-v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match native/Cargo.toml version $version"
+            exit 1
+          fi
+
+      - name: Set up rust
+        run: |
+          rustup update --no-self-update stable
+          rustup default stable
+          rustup target add "$TARGET"
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        if: runner.os == 'Linux'
+        with:
+          use-cache: false
+
+      # glibc 2.28 is the floor of Node 22's Linux platforms (nodejs/node BUILDING.md, v22.x).
+      - name: Build
+        working-directory: native
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            cargo install --locked --version 0.24.1 cargo-zigbuild
+            cargo zigbuild --locked --release --target "$TARGET.2.28"
+            library="target/$TARGET/release/librich_sbom_native.so"
+          else
+            cargo build --locked --release --target "$TARGET"
+            library="target/$TARGET/release/librich_sbom_native.dylib"
+          fi
+          mkdir out
+          cp "$library" "out/rich-sbom-native-$TARGET.node"
+
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
+        if: matrix.test
+        with:
+          run_install: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        if: matrix.test
+        with:
+          node-version: 24
+          cache: pnpm
+      - if: matrix.test
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm vitest run src/query/graph-query-native.vitest.ts
+        env:
+          RICH_SBOM_NATIVE: native/out/rich-sbom-native-${{ matrix.target }}.node
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-${{ matrix.target }}
+          path: native/out/*
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          path: out
+          pattern: native-*
+          merge-multiple: true
+
+      - name: Checksums
+        working-directory: out
+        run: sha256sum *.node > SHA256SUMS
+
+      - uses: softprops/action-gh-release@153bb8e04406b158c6c84fc1615b65b24149a1fe
+        with:
+          files: out/*
+          generate_release_notes: true
