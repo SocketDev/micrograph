@@ -6,6 +6,8 @@ import {
 import { lastAtMost } from './arrays.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
+import type { GraphSpec } from './graph-spec.js'
+
 export type GraphOverlayRule = 'O1' | 'O2' | 'O3' | 'O4'
 
 export class GraphOverlayError extends Error {
@@ -191,7 +193,10 @@ async function layOut<Value>(
   return { values: values(), at, column: await symbolsOf(stated, k) }
 }
 
+export type GraphOverlayType = Pick<GraphSpec, 'typeMember' | 'overlayType'>
+
 export function graphOverlayRecordText(
+  type: GraphOverlayType,
   name: string,
   scope: readonly number[],
   subjects: number,
@@ -199,7 +204,7 @@ export function graphOverlayRecordText(
 ): string {
   const list = (texts: readonly (number | string)[]) => `[${texts.join(',')}]`
   return canonicalJsonOfTexts({
-    type: '"overlay"',
+    [type.typeMember]: JSON.stringify(type.overlayType),
     name: JSON.stringify(name),
     scope: list(scope),
     subjects: String(subjects),
@@ -211,9 +216,13 @@ export function graphOverlayRecordText(
   })
 }
 
-export function graphOverlayBodyText(name: string, text: string): string {
+export function graphOverlayBodyText(
+  type: GraphOverlayType,
+  name: string,
+  text: string,
+): string {
   return canonicalJsonOfTexts({
-    type: '"overlay"',
+    [type.typeMember]: JSON.stringify(type.overlayType),
     name: JSON.stringify(name),
     value: text,
   })

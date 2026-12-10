@@ -6,7 +6,7 @@ import {
 import { RICH_SBOM_SPEC, richSBOMRole, richSBOMSlot } from './document.js'
 import { storeSubjectGraph } from './overlay.js'
 import { graphScopedSpec } from './overlay-registry.js'
-import { forEachRichSBOMSubject } from './subject-index.js'
+import { forEachGraphSubject } from './subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
 import type { RichSBOMKind, RichSBOMRoles } from './document.js'
@@ -111,7 +111,7 @@ export async function inlineRichSBOM<P, Values>(
 // By subject kind, by the subject's path without its last position, by that
 // position.
 type SubjectValues = Map<
-  RichSBOMSubjectKind,
+  string,
   Map<string, Map<number, RichSBOMInlinedOverlays>>
 >
 
@@ -121,7 +121,7 @@ async function subjectValues<P, Values>(
   numbering: RichSBOMNumbering,
 ): Promise<SubjectValues> {
   type Named = { name: GraphOverlayName<Values>; repeatable: boolean }
-  const names = new Map<RichSBOMSubjectKind, Named[]>()
+  const names = new Map<string, Named[]>()
   for (const name of overlays.writtenNames) {
     const { subject, repeatable } = graphScopedSpec(overlays.registry, name)
     const ofKind = names.get(subject) ?? []
@@ -133,7 +133,7 @@ async function subjectValues<P, Values>(
     const byPrefix = new Map<string, Map<number, RichSBOMInlinedOverlays>>()
     values.set(kind, byPrefix)
     const written = new Map(ofKind.map(({ name }) => [name, 0]))
-    await forEachRichSBOMSubject(graph, kind, path => {
+    await forEachGraphSubject(RICH_SBOM_SPEC, graph, kind, path => {
       const nodes = path.map(position => numbering.node(position))
       const found: RichSBOMInlinedOverlays = {}
       for (const { name, repeatable } of ofKind) {

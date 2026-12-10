@@ -1,61 +1,89 @@
 import { canonicalJson, compareCodeUnits } from './canonical-json.js'
-import { classifyRichSBOMRecords } from './core-rules.js'
+import {
+  RECORD_BODY,
+  RECORD_SCOPED,
+  classifyGraphRecords,
+} from './core-rules.js'
 import { RICH_SBOM_SPEC, isObject, isPosition } from './document.js'
 import { FixedListIndex } from './int-list-index.js'
 import { RankableEdges, rankInOrder } from './refine-in-order.js'
 import {
   GraphOverlayError,
+  graphOverlayBodyText,
+  graphOverlayRecordText,
   layOutGraphOverlay,
   layOutGraphOverlayTexts,
   readGraphOverlay,
-  graphOverlayBodyText,
-  graphOverlayRecordText,
 } from './overlay-forms.js'
 import {
   defineGraphOverlayRegistry,
-  isGraphBodySpec,
-  isGraphOverlayName,
   graphOverlayNames,
   graphReferencedSpec,
   graphScopedSpec,
+  isGraphBodySpec,
+  isGraphOverlayName,
 } from './overlay-registry.js'
 import {
   RichSBOMRecordError,
   RichSBOMStore,
   richSBOMChunks,
   richSBOMRecordOf,
+  richSBOMRecordRule,
 } from './store.js'
 import {
-  RICH_SBOM_SUBJECT_PATHS,
   GraphSubjectIndex,
   GraphTreeMeter,
-  forEachRichSBOMSubject,
+  forEachGraphSubject,
   graphSubjectGraph,
 } from './subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
-import type {
-  RichSBOM,
-  RichSBOMOverlayBody,
-  RichSBOMOverlayRecord,
-} from './document.js'
-import type {
-  GraphOverlayReading,
-  GraphOverlayRule,
-} from './overlay-forms.js'
+import type { RichSBOM } from './document.js'
+import type { GraphRecord } from './graph-records.js'
+import type { GraphMatch, GraphSpec, GraphWalk } from './graph-spec.js'
+import type { GraphOverlayReading, GraphOverlayRule } from './overlay-forms.js'
 import type {
   GraphBodySpec,
   GraphOverlayName,
-  GraphOverlaySpec,
   GraphOverlayRegistry,
-  RichSBOMSubjectKind,
+  GraphOverlaySpec,
 } from './overlay-registry.js'
-import type { GraphMatch, GraphWalk } from './graph-spec.js'
-import type { GraphRecord } from './graph-records.js'
-import type { RichSBOMNumbering } from './store.js'
 import type { GraphSubjectGraph } from './subject-index.js'
 
 const SPEC = RICH_SBOM_SPEC
+
+/** Where each node of a store falls in the document it writes. */
+export type GraphOverlayNumbering = {
+  readonly end: number
+  nodeAt(position: number): number | undefined
+  node(position: number): number
+  position(node: number): number
+  positionsOf(nodes: readonly number[], positions: number[]): boolean
+  tableOf(kind: number): readonly number[]
+}
+
+/** The nodes overlays name, as a store of any spec holds them. */
+export type GraphOverlayStore = {
+  readonly spec: GraphSpec
+  readonly size: number
+  kindOf(node: number): string
+  kindIndexOf(node: number): number
+  targetsOf(node: number, slot: number): ArrayLike<number>
+  numbering(): Promise<GraphOverlayNumbering>
+  records(): AsyncIterable<string>
+  refuse(rule: string, message: string): never
+}
+
+/** An overlay record as written, its members named by the spec. */
+export type GraphOverlayRecord = Readonly<Record<string, unknown>>
+
+function subjectKinds(spec: GraphSpec, subject: string): readonly string[] {
+  const found = spec.subjects.get(subject)
+  if (!found) {
+    throw new Error(`The spec has no subject kind ${subject}`)
+  }
+  return found.kinds
+}
 
 export function documentSubjectGraph(
   doc: readonly unknown[],
@@ -67,9 +95,9 @@ export function documentSubjectGraph(
 }
 
 /** Numbered as `chunks` would write it, without writing it. */
-export function storeSubjectGraph<P>(
-  store: RichSBOMStore<P>,
-  numbering: RichSBOMNumbering,
+export function storeSubjectGraph(
+  store: Pick<GraphOverlayStore, 'spec' | 'kindIndexOf' | 'targetsOf'>,
+  numbering: Pick<GraphOverlayNumbering, 'end' | 'nodeAt' | 'position' | 'tableOf'>,
 ): GraphSubjectGraph {
   const node = (position: number) => {
     const found = numbering.nodeAt(position)
@@ -78,15 +106,15 @@ export function storeSubjectGraph<P>(
     }
     return found
   }
-  const blocks = SPEC.kinds.map(kind =>
+  const blocks = store.spec.kinds.map(kind =>
     numbering.tableOf(kind.index).map(found => numbering.position(found)),
   )
-  const lists = SPEC.kinds.map(kind =>
+  const lists = store.spec.kinds.map(kind =>
     kind.roles.map(() => new Map<number, number[]>()),
   )
   const rewrites = new Map<number, ReadonlyMap<number, number>>()
   const one = (of: number, slot: number) => {
-    const [target] = store.targetsOf(of, slot)
+    const target = store.targetsOf(of, slot)[0]
     if (target === undefined) {
       throw new Error(`Node ${of} has no edge in slot ${slot}`)
     }
@@ -108,7 +136,7 @@ export function storeSubjectGraph<P>(
         found = Array.from(store.targetsOf(of, slot), target =>
           numbering.position(target),
         )
-        if (SPEC.kinds[kind]?.arities[slot] === 'set') {
+        if (store.spec.kinds[kind]?.arities[slot] === 'set') {
           found.sort((x, y) => x - y)
         }
         memo?.set(position, found)
@@ -148,13 +176,28 @@ export function richSBOMOverlayRecords(doc: readonly unknown[]): {
   scoped: Map<string, Record<string, unknown>[]>
   bodies: RichSBOMBodies
 } {
+  return graphOverlayRecords(SPEC, doc, (rule, message) => {
+    throw new RichSBOMRecordError(richSBOMRecordRule(rule), message)
+  })
+}
+
+export function graphOverlayRecords(
+  spec: GraphSpec,
+  doc: readonly unknown[],
+  refuse: (rule: string, message: string) => never,
+): {
+  scoped: Map<string, Record<string, unknown>[]>
+  bodies: RichSBOMBodies
+} {
   const scoped = new Map<string, Record<string, unknown>[]>()
   const bodies = new Map<number, { name: string; value: unknown }>()
-  const { classes, outOfBlock } = classifyRichSBOMRecords(doc)
+  const { codes, outOfBlock } = classifyGraphRecords(doc, spec)
   const late = new Set(outOfBlock.map(({ at }) => at))
   for (const [at, record] of doc.entries()) {
-    const kind = classes[at]
-    if ((kind !== 'body' && kind !== 'scoped') || !isObject(record)) {
+    const code = codes[at]
+    const kind =
+      code === RECORD_BODY ? 'body' : code === RECORD_SCOPED ? 'scoped' : ''
+    if (!kind || !isObject(record)) {
       continue
     }
     const name = record['name']
@@ -169,9 +212,9 @@ export function richSBOMOverlayRecords(doc: readonly unknown[]): {
         scoped.set(name, [record])
       }
     } else if (late.has(at)) {
-      throw new RichSBOMRecordError(
-        'W11',
-        `W11: record ${at}, a body, follows a scoped overlay`,
+      refuse(
+        spec.rules.blocks,
+        `${spec.rules.blocks}: record ${at}, a body, follows a scoped overlay`,
       )
     } else if ('subjects' in record) {
       throw new GraphOverlayError(
@@ -330,14 +373,26 @@ type Walked = {
 
 // One walk per subject kind serves every overlay; one whose records do not
 // fit the walk gives its error in place of values.
-export async function richSBOMOverlayValues(
+export function richSBOMOverlayValues(
+  graph: GraphSubjectGraph,
+  overlays: readonly Omit<RichSBOMRegisteredOverlay, 'bodySpec'>[],
+): Promise<(OverlayValues | GraphOverlayError)[]> {
+  return graphOverlayValues(SPEC, graph, overlays)
+}
+
+export async function graphOverlayValues(
+  graphSpec: GraphSpec,
   graph: GraphSubjectGraph,
   overlays: readonly Omit<RichSBOMRegisteredOverlay, 'bodySpec'>[],
 ): Promise<(OverlayValues | GraphOverlayError)[]> {
   const walks: (Walked | GraphOverlayError)[] = []
-  const bySubject = new Map<RichSBOMSubjectKind, Walked[]>()
+  const bySubject = new Map<string, Walked[]>()
   for (const { name, records, spec } of overlays) {
-    const read = await scopesOf(name, spec.subject, records)
+    const read = await scopesOf(
+      name,
+      subjectKinds(graphSpec, spec.subject).length,
+      records,
+    )
     if (read instanceof GraphOverlayError) {
       walks.push(read)
       continue
@@ -362,7 +417,7 @@ export async function richSBOMOverlayValues(
   for (const [subject, ofSubject] of bySubject) {
     const keys = new PrefixKeys()
     const deepest = Math.max(...ofSubject.map(walk => walk.deepest))
-    await forEachRichSBOMSubject(graph, subject, path => {
+    await forEachGraphSubject(graphSpec, graph, subject, path => {
       const prefixes = keys.of(path, Math.min(deepest, path.length))
       for (const walk of ofSubject) {
         const depth = Math.min(walk.deepest, path.length)
@@ -421,10 +476,9 @@ function scopeCountError(
 
 async function scopesOf(
   name: string,
-  subject: RichSBOMSubjectKind,
+  depth: number,
   records: readonly Record<string, unknown>[],
 ): Promise<Map<string, ReadScope> | GraphOverlayError> {
-  const depth = RICH_SBOM_SUBJECT_PATHS[subject].length
   const scopes = new Map<string, ReadScope>()
   for (const record of records) {
     const { scope, subjects } = record
@@ -521,7 +575,7 @@ type LoadedRecord = {
 // A loaded overlay in its records' forms. A subject the host adds to moves to
 // the held values; `pulled` counts those.
 type Loaded = {
-  readonly kind: RichSBOMSubjectKind
+  readonly kind: string
   readonly records: readonly LoadedRecord[]
   readonly scopes: ScopeTrie
   readonly valued: number
@@ -565,7 +619,7 @@ function startsWith(path: readonly number[], prefix: readonly number[]) {
 
 type LoadedDocument<Values> = {
   readonly index: GraphSubjectIndex
-  readonly numbering: RichSBOMNumbering
+  readonly numbering: GraphOverlayNumbering
   readonly overlays: Map<GraphOverlayName<Values>, Loaded>
 }
 
@@ -587,7 +641,7 @@ export type RichSBOMLoadOptions = {
   treeBudget?: number
 }
 
-export class RichSBOMOverlays<P, Values> {
+export class GraphOverlays<S extends GraphOverlayStore, Values> {
   private readonly values = new Map<GraphOverlayName<Values>, HeldValues>()
   private loaded: LoadedDocument<Values> | undefined
   private readonly scopeIndex = new Map<
@@ -602,29 +656,42 @@ export class RichSBOMOverlays<P, Values> {
   private readonly bodyTexts = new Map<string, string>()
 
   constructor(
-    readonly store: RichSBOMStore<P>,
+    readonly store: S,
     readonly registry: GraphOverlayRegistry<Values>,
   ) {
     defineGraphOverlayRegistry(registry)
   }
 
   /**
-   * Skips records of names `registry` lacks, and throws for the first record
-   * §8's checks refuse. Keeps each record in its form, so its cost follows the
-   * document and its distinct trees, not its subjects.
+   * Reads a document's overlays for the nodes `store` loaded from it. Skips
+   * records of names the registry lacks, and throws for the first record the
+   * overlay checks refuse. Keeps each record in its form, so its cost follows
+   * the document and its distinct trees, not its subjects.
    */
-  static async load<P, Values>(
+  static async read<S extends GraphOverlayStore, Values>(
+    store: S,
     doc: readonly unknown[],
-    idOf: (id: P) => string,
     registry: GraphOverlayRegistry<Values>,
-    { treeBudget }: RichSBOMLoadOptions = {},
-  ): Promise<RichSBOMOverlays<P, Values>> {
-    const { store, numbering } = await RichSBOMStore.load(doc, idOf)
-    const overlays = new RichSBOMOverlays(store, registry)
-    const { scoped, bodies } = richSBOMOverlayRecords(doc)
+    options: RichSBOMLoadOptions = {},
+  ): Promise<GraphOverlays<S, Values>> {
+    const overlays = new GraphOverlays(store, registry)
+    await overlays.readDocument(doc, await store.numbering(), options)
+    return overlays
+  }
+
+  protected async readDocument(
+    doc: readonly unknown[],
+    numbering: GraphOverlayNumbering,
+    { treeBudget }: RichSBOMLoadOptions,
+  ): Promise<void> {
+    const { registry, store } = this
+    const { scoped, bodies } = graphOverlayRecords(store.spec, doc, (rule, message) =>
+      store.refuse(rule, message),
+    )
     const index = new GraphSubjectIndex(
       storeSubjectGraph(store, numbering),
       new GraphTreeMeter(treeBudget),
+      store.spec,
     )
     const loaded = new Map<GraphOverlayName<Values>, Loaded>()
     // Subjects referencing one body share its value, so its text too.
@@ -635,11 +702,10 @@ export class RichSBOMOverlays<P, Values> {
       }
       loaded.set(
         overlay.name,
-        await overlays.loadOverlay(overlay, bodies, index, textOfBody),
+        await this.loadOverlay(overlay, bodies, index, textOfBody),
       )
     }
-    overlays.loaded = { index, numbering, overlays: loaded }
-    return overlays
+    this.loaded = { index, numbering, overlays: loaded }
   }
 
   private async loadOverlay(
@@ -650,7 +716,11 @@ export class RichSBOMOverlays<P, Values> {
   ): Promise<Loaded> {
     const { name, spec, records } = overlay
     const kind = spec.subject
-    const scopes = await scopesOf(name, kind, records)
+    const scopes = await scopesOf(
+      name,
+      subjectKinds(this.store.spec, kind).length,
+      records,
+    )
     if (scopes instanceof GraphOverlayError) {
       throw scopes
     }
@@ -735,7 +805,7 @@ export class RichSBOMOverlays<P, Values> {
       scopes: scopeTrie,
       valued,
       pulled: 0,
-      positions: Array(RICH_SBOM_SUBJECT_PATHS[kind].length).fill(0),
+      positions: Array(subjectKinds(this.store.spec, kind).length).fill(0),
     }
   }
 
@@ -811,7 +881,7 @@ export class RichSBOMOverlays<P, Values> {
     if (
       !loaded ||
       !overlay ||
-      path.length !== RICH_SBOM_SUBJECT_PATHS[overlay.kind].length
+      path.length !== subjectKinds(this.store.spec, overlay.kind).length
     ) {
       return undefined
     }
@@ -933,7 +1003,7 @@ export class RichSBOMOverlays<P, Values> {
     if (
       !loaded ||
       !overlay ||
-      prefix.length + 1 !== RICH_SBOM_SUBJECT_PATHS[overlay.kind].length
+      prefix.length + 1 !== subjectKinds(this.store.spec, overlay.kind).length
     ) {
       return
     }
@@ -966,6 +1036,40 @@ export class RichSBOMOverlays<P, Values> {
       const k = covering.reading.indexAt(base + at)
       if (k >= 0) {
         found.set(numbering.node(child), this.answer(name, covering.entries[k]))
+      }
+    }
+  }
+
+  subjectOf(name: string): string | undefined {
+    if (!isGraphOverlayName(this.registry, name)) {
+      return undefined
+    }
+    const spec = this.registry[name]
+    return isGraphBodySpec(spec) ? undefined : spec.subject
+  }
+
+  /** `positions` is reused: it is valid during its visit only. */
+  async forEachText(
+    name: string,
+    visit: (positions: readonly number[], text: string) => void,
+  ): Promise<void> {
+    if (
+      !isGraphOverlayName(this.registry, name) ||
+      this.subjectOf(name) === undefined
+    ) {
+      return
+    }
+    const numbering = await this.store.numbering()
+    const positions: number[] = []
+    for (const [path, entries] of this.subjectEntries(name)) {
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
+      }
+      positions.length = path.length
+      if (numbering.positionsOf(path, positions)) {
+        for (const [text] of entries) {
+          visit(positions, text)
+        }
       }
     }
   }
@@ -1008,8 +1112,8 @@ export class RichSBOMOverlays<P, Values> {
     }
   }
 
-  copyTo<Q>(
-    target: RichSBOMOverlays<Q, Values>,
+  copyTo(
+    target: GraphOverlays<GraphOverlayStore, Values>,
     nodeOf: (node: number) => number,
   ): void {
     const checked = target.registry === this.registry
@@ -1036,17 +1140,18 @@ export class RichSBOMOverlays<P, Values> {
   }
 
   /** Bodies first, so every reference to one points back (W10). */
-  async encode(): Promise<(RichSBOMOverlayBody | RichSBOMOverlayRecord)[]> {
+  async encode(): Promise<GraphOverlayRecord[]> {
     const { bodies, scoped } = await this.laidOut()
-    const records: (RichSBOMOverlayBody | RichSBOMOverlayRecord)[] = []
+    const { typeMember, overlayType } = this.store.spec
+    const records: GraphOverlayRecord[] = []
     for (const { name, value } of bodies) {
-      records.push({ type: 'overlay', name, value })
+      records.push({ [typeMember]: overlayType, name, value })
     }
     for (const { name, scope, texts, valueOf } of scoped) {
       const form = await layOutGraphOverlay(texts, valueOf)
       if (form) {
         records.push({
-          type: 'overlay',
+          [typeMember]: overlayType,
           name,
           scope,
           subjects: texts.length,
@@ -1068,7 +1173,7 @@ export class RichSBOMOverlays<P, Values> {
       matched: number
     }
     const encodings: Encoding[] = []
-    const bySubject = new Map<RichSBOMSubjectKind, Encoding[]>()
+    const bySubject = new Map<string, Encoding[]>()
     for (const name of this.writtenNames) {
       const spec = graphScopedSpec(this.registry, name)
       const encoding = {
@@ -1088,7 +1193,7 @@ export class RichSBOMOverlays<P, Values> {
     for (const [subject, ofSubject] of bySubject) {
       const scopeKeys = new PrefixKeys()
       const nodes: number[] = []
-      await forEachRichSBOMSubject(graph, subject, path => {
+      await forEachGraphSubject(this.store.spec, graph, subject, path => {
         const scopeKey = scopeKeys.of(path, path.length - 1)[path.length - 1]
         nodes.length = path.length
         for (let at = 0; at < path.length; at++) {
@@ -1202,7 +1307,7 @@ export class RichSBOMOverlays<P, Values> {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }
-      yield graphOverlayBodyText(name, text)
+      yield graphOverlayBodyText(this.store.spec, name, text)
     }
     for (let layout = scoped.shift(); layout; layout = scoped.shift()) {
       if (shouldYieldEventLoop()) {
@@ -1211,7 +1316,13 @@ export class RichSBOMOverlays<P, Values> {
       const { name, scope, texts, valueOf } = layout
       const form = await layOutGraphOverlayTexts(texts, valueOf.keys())
       if (form) {
-        yield graphOverlayRecordText(name, scope, texts.length, form)
+        yield graphOverlayRecordText(
+          this.store.spec,
+          name,
+          scope,
+          texts.length,
+          form,
+        )
       }
     }
   }
@@ -1220,8 +1331,8 @@ export class RichSBOMOverlays<P, Values> {
     return richSBOMChunks(this.records(), size)
   }
 
-  async document(): Promise<RichSBOM> {
-    const doc: RichSBOM = []
+  async document(): Promise<unknown[]> {
+    const doc: unknown[] = []
     for await (const text of this.records()) {
       doc.push(JSON.parse(text))
     }
@@ -1274,7 +1385,7 @@ export class RichSBOMOverlays<P, Values> {
     checked = false,
   ): void {
     const spec = graphScopedSpec(this.registry, name)
-    const kinds = RICH_SBOM_SUBJECT_PATHS[spec.subject]
+    const kinds = subjectKinds(this.store.spec, spec.subject)
     if (path.length !== kinds.length) {
       throw new Error(`Overlay ${name} names a subject by ${path.length} nodes`)
     }
@@ -1364,6 +1475,32 @@ export class RichSBOMOverlays<P, Values> {
     }
     held.texts[id] = this.heldText(spec.references, canonicalJson(merged))
     held.values[id] = merged
+  }
+}
+
+/** The overlays of a Rich SBOM store. */
+export class RichSBOMOverlays<P, Values> extends GraphOverlays<
+  RichSBOMStore<P>,
+  Values
+> {
+  static async load<P, Values>(
+    doc: readonly unknown[],
+    idOf: (id: P) => string,
+    registry: GraphOverlayRegistry<Values>,
+    options: RichSBOMLoadOptions = {},
+  ): Promise<RichSBOMOverlays<P, Values>> {
+    const { store, numbering } = await RichSBOMStore.load(doc, idOf)
+    const overlays = new RichSBOMOverlays(store, registry)
+    await overlays.readDocument(doc, numbering, options)
+    return overlays
+  }
+
+  override async document(): Promise<RichSBOM> {
+    const doc: RichSBOM = []
+    for await (const text of this.records()) {
+      doc.push(JSON.parse(text))
+    }
+    return doc
   }
 }
 

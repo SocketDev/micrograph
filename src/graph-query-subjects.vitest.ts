@@ -15,19 +15,22 @@ import {
   lowerTo,
 } from './graph-query-subjects.js'
 import { compileGraphSpec } from './graph-spec.js'
+import { GraphDocumentStore } from './graph-store.js'
+import { GraphOverlays } from './overlay.js'
+import { defineGraphOverlayRegistry } from './overlay-registry.js'
 
-import type { GraphOverlayEntry } from './graph-query-overlays.js'
 import {
   GraphSubjectIndex,
   GraphTreeMeter,
   graphSubjectGraph,
 } from './subject-index.js'
+import { ATLAS_OVERLAY_SPECS } from './test-atlas-overlays.generated.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
 const ATLAS_HEADER = { is: 'atlas-header', format: 'atlas', version: 1 }
 
-// Route 10 runs A, B, D; route 11 detours at B to C. Regions north and east
-// both list route 10; south's route 14 transfers into north, then reaches D.
+// Route 11 runs A, B, D; route 12 detours at B to C. Regions north and east
+// both list route 11; south's route 13 transfers into north, then reaches D.
 function atlas(): unknown[] {
   return [
     ATLAS_HEADER,
@@ -39,15 +42,15 @@ function atlas(): unknown[] {
     { is: 'stop', place: 4 },
     { is: 'stop', place: 2, next: [6] },
     { is: 'stop', place: 1, next: [7] },
+    { is: 'stop', region: 14, next: [6] },
     { is: 'detour', skip: 7, take: 5 },
     { is: 'route', label: 'main', starts: [8] },
-    { is: 'route', label: 'alt', starts: [8], detours: [9] },
-    { is: 'region', name: 'north', routes: [10, 11] },
-    { is: 'stop', region: 12, next: [6] },
-    { is: 'route', label: 'main', starts: [13] },
-    { is: 'region', name: 'south', routes: [14] },
-    { is: 'region', name: 'east', routes: [10] },
-    { is: 'map', title: 't', regions: [12, 15, 16] },
+    { is: 'route', label: 'alt', starts: [8], detours: [10] },
+    { is: 'route', label: 'main', starts: [9] },
+    { is: 'region', name: 'north', routes: [11, 12] },
+    { is: 'region', name: 'south', routes: [13] },
+    { is: 'region', name: 'east', routes: [11] },
+    { is: 'map', title: 't', regions: [14, 15, 16] },
   ]
 }
 
@@ -77,7 +80,7 @@ async function pathsOf(
 
 function legsAt(space: GraphSubjectSpace, stop: number): GraphSubjectSet {
   const out = new GraphSubjectSetBuilder(space, 'leg')
-  for (const route of [10, 14]) {
+  for (const route of [11, 13]) {
     out.add(route, stop, ALL, [])
   }
   return out.done()
@@ -96,9 +99,9 @@ describe('subject sets over a spec of another format', () => {
 
   it('holds a route under each region that lists it', async () => {
     const space = spaceOf(atlas())
-    expect(space.prefixAt('route', 10, 0)).toEqual([17, 12])
-    expect(space.prefixAt('route', 10, 1)).toEqual([17, 16])
-    expect(space.prefixIndex('route', 10, [17, 16])).toBe(1)
+    expect(space.prefixAt('route', 11, 0)).toEqual([17, 14])
+    expect(space.prefixAt('route', 11, 1)).toEqual([17, 16])
+    expect(space.prefixIndex('route', 11, [17, 16])).toBe(1)
     expect(await GraphSubjectSet.universe(space, 'leg').size(space, work()))
       .toBe(10)
   })
@@ -107,13 +110,13 @@ describe('subject sets over a spec of another format', () => {
     const space = spaceOf(atlas())
     const atD = legsAt(space, 6)
     expect(await pathsOf(space, atD)).toEqual([
-      [17, 12, 10, 6],
-      [17, 15, 14, 6],
-      [17, 16, 10, 6],
+      [17, 14, 11, 6],
+      [17, 15, 13, 6],
+      [17, 16, 11, 6],
     ])
     const regions = await liftTo(space, atD, 'region', work())
     expect(await pathsOf(space, regions)).toEqual([
-      [17, 12],
+      [17, 14],
       [17, 15],
       [17, 16],
     ])
@@ -128,7 +131,7 @@ describe('subject sets over a spec of another format', () => {
         space,
         (() => {
           const out = new GraphSubjectSetBuilder(space, 'route')
-          out.add(11, -1, ALL, [])
+          out.add(12, -1, ALL, [])
           return out.done()
         })(),
         'leg',
@@ -140,9 +143,9 @@ describe('subject sets over a spec of another format', () => {
     const routes = await liftTo(space, notAlt, 'route', work())
     expect(routes.complemented).toBe(true)
     expect(await pathsOf(space, routes)).toEqual([
-      [17, 12, 10],
-      [17, 15, 14],
-      [17, 16, 10],
+      [17, 14, 11],
+      [17, 15, 13],
+      [17, 16, 11],
     ])
     const notD = combineSets(
       space,
@@ -165,11 +168,11 @@ describe('subject sets over a spec of another format', () => {
       passed.push(route)
     })
     expect(await pathsOf(space, legs)).toEqual([
-      [17, 16, 10, 6],
-      [17, 16, 10, 7],
-      [17, 16, 10, 8],
+      [17, 16, 11, 6],
+      [17, 16, 11, 7],
+      [17, 16, 11, 8],
     ])
-    expect(passed).toEqual([10])
+    expect(passed).toEqual([11])
   })
 
   it('refuses to lower all but some subjects cell by cell', async () => {
@@ -180,34 +183,31 @@ describe('subject sets over a spec of another format', () => {
   })
 })
 
-// Tolls on legs, as a host might hold them beside an atlas.
-const TOLLS: Readonly<Record<string, readonly GraphOverlayEntry[]>> = {
-  'atlas.toll': [
-    { path: [17, 12, 10, 7], values: [2] },
-    { path: [17, 16, 10, 7], values: [3] },
-    { path: [17, 15, 14, 13], values: [2] },
-  ],
-}
+const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
 
 describe('overlay filters over a spec of another format', () => {
   it('finds the subjects an overlay value holds for', async () => {
-    const space = spaceOf(atlas())
-    const index = new GraphOverlayIndex(space, {
-      revision: 0,
-      subjectOf: name => (name in TOLLS ? 'leg' : undefined),
-      entries: name => TOLLS[name] ?? [],
-    })
+    const doc = atlas()
+    const space = spaceOf(doc)
+    const overlays = new GraphOverlays(
+      await GraphDocumentStore.read(ATLAS, doc),
+      ATLAS_OVERLAYS,
+    )
+    overlays.set('atlas.toll', [17, 14, 11, 7], 2)
+    overlays.set('atlas.toll', [17, 16, 11, 7], 3)
+    overlays.set('atlas.toll', [17, 15, 13, 9], 2)
+    const index = new GraphOverlayIndex(space, overlays)
     expect(index.kindOf('atlas.toll')).toBe('leg')
     const two = await index.matching('atlas.toll', { test: 'eq', value: 2 })
     expect(await pathsOf(space, two)).toEqual([
-      [17, 12, 10, 7],
-      [17, 15, 14, 13],
+      [17, 14, 11, 7],
+      [17, 15, 13, 9],
     ])
     const any = await index.matching('atlas.toll', { test: 'exists' })
     expect(
       await pathsOf(space, await liftTo(space, any, 'region', work())),
     ).toEqual([
-      [17, 12],
+      [17, 14],
       [17, 15],
       [17, 16],
     ])

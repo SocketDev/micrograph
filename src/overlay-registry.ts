@@ -1,7 +1,6 @@
 import { RICH_SBOM_OVERLAY_SPECS } from './rich-sbom-overlays.generated.js'
 
 import type { RichSBOMOverlayValues } from './rich-sbom-overlays.generated.js'
-import type { RichSBOMSubjectKind } from './rich-sbom.generated.js'
 
 export type {
   RichSBOMGeneratedBy,
@@ -12,7 +11,7 @@ export type { RichSBOMSubjectKind } from './rich-sbom.generated.js'
 export { RICH_SBOM_OVERLAY_SPECS }
 
 export type GraphOverlaySpec<Value> = {
-  readonly subject: RichSBOMSubjectKind
+  readonly subject: string
   readonly repeatable: boolean
   readonly isValue: (value: unknown) => value is Value
   // Absent, the positions' values must agree.

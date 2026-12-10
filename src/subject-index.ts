@@ -11,7 +11,7 @@ import type {
   GraphWalk,
 } from './graph-spec.js'
 import type { GraphRecord } from './graph-records.js'
-import type { RichSBOMSubjectKind } from './overlay-registry.js'
+import type { RichSBOMSubjectKind } from './rich-sbom.generated.js'
 
 const SPEC = RICH_SBOM_SPEC
 
@@ -177,7 +177,7 @@ export class GraphSubjectIndex {
   constructor(
     private readonly graph: GraphSubjectGraph,
     readonly meter = new GraphTreeMeter(),
-    private readonly spec: GraphSpec = SPEC,
+    private readonly spec: GraphSpec,
   ) {}
 
   private levels(kind: string): readonly GraphSubjectLevel[] {
@@ -189,7 +189,7 @@ export class GraphSubjectIndex {
    * starts with it.
    */
   async count(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     scope: readonly number[],
   ): Promise<number | undefined> {
     const depth = this.levels(kind).length
@@ -207,7 +207,7 @@ export class GraphSubjectIndex {
 
   /** `path` is reused: it is valid during its visit only. */
   async forEach(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     visit: (path: readonly number[]) => void,
   ): Promise<number> {
     const depth = this.levels(kind).length
@@ -238,7 +238,7 @@ export class GraphSubjectIndex {
    * counted.
    */
   offset(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     scope: readonly number[],
     path: readonly number[],
   ): number {
@@ -259,7 +259,7 @@ export class GraphSubjectIndex {
 
   /** The path of the subject at `position` under a counted `scope`. */
   pathAt(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     scope: readonly number[],
     position: number,
   ): number[] {
@@ -284,7 +284,7 @@ export class GraphSubjectIndex {
   }
 
   /** Where each of a counted `path`'s positions falls among its siblings. */
-  ranks(kind: RichSBOMSubjectKind, path: readonly number[]): number[] {
+  ranks(kind: string, path: readonly number[]): number[] {
     return path.map(
       (node, level) =>
         this.indexIn(this.listed(kind, level, path)).get(node) ?? -1,
@@ -292,7 +292,7 @@ export class GraphSubjectIndex {
   }
 
   /** The last positions of the subjects whose path is `prefix` and one more. */
-  children(kind: RichSBOMSubjectKind, prefix: readonly number[]): List {
+  children(kind: string, prefix: readonly number[]): List {
     return this.listed(kind, prefix.length, prefix)
   }
 
@@ -302,14 +302,14 @@ export class GraphSubjectIndex {
   }
 
   childIndex(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     prefix: readonly number[],
   ): ReadonlyMap<number, number> {
     return this.indexIn(this.children(kind, prefix))
   }
 
   private async total(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     level: number,
     prefix: readonly number[],
   ): Promise<number> {
@@ -327,7 +327,7 @@ export class GraphSubjectIndex {
   // Under a prefix, the subjects before each child; keyed by the prefix's
   // last position, which alone fixes them.
   private async sumsOf(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     level: number,
     prefix: readonly number[],
   ): Promise<Float64Array> {
@@ -355,7 +355,7 @@ export class GraphSubjectIndex {
   }
 
   private summed(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     level: number,
     prefix: readonly number[],
   ): Float64Array {
@@ -367,7 +367,7 @@ export class GraphSubjectIndex {
   }
 
   private sumsMemo(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     level: number,
   ): Map<number, Float64Array> {
     let byLevel = this.sums.get(kind)
@@ -639,5 +639,17 @@ export function forEachRichSBOMSubject(
   kind: RichSBOMSubjectKind,
   visit: (path: readonly number[]) => void,
 ): Promise<number> {
-  return new GraphSubjectIndex(graph).forEach(kind, visit)
+  return forEachGraphSubject(SPEC, graph, kind, visit)
+}
+
+export function forEachGraphSubject(
+  spec: GraphSpec,
+  graph: GraphSubjectGraph,
+  kind: string,
+  visit: (path: readonly number[]) => void,
+): Promise<number> {
+  return new GraphSubjectIndex(graph, new GraphTreeMeter(), spec).forEach(
+    kind,
+    visit,
+  )
 }

@@ -70,6 +70,10 @@
       "types": "./dist/graph-spec.d.ts",
       "default": "./dist/graph-spec.js"
     },
+    "./graph-store": {
+      "types": "./dist/graph-store.d.ts",
+      "default": "./dist/graph-store.js"
+    },
     "./graph-validate": {
       "types": "./dist/graph-validate.d.ts",
       "default": "./dist/graph-validate.js"

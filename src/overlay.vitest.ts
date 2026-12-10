@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { canonicalJson } from './canonical-json.js'
-import { isObject } from './document.js'
+import { RICH_SBOM_SPEC, isObject } from './document.js'
 import {
   RICH_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
@@ -23,6 +23,7 @@ import { RichSBOMStore } from './store.js'
 import {
   RICH_SBOM_SUBJECT_PATHS,
   GraphBudgetError,
+  forEachGraphSubject,
   forEachRichSBOMSubject,
 } from './subject-index.js'
 import { below, random } from './test-scenarios.js'
@@ -573,9 +574,10 @@ describe('RichSBOMOverlays', () => {
       ['test.paths', at([producer, workspace, lib, libMain]), 3],
       ['writtenAt', at([producer, workspace, lib]), 3],
     ])
-    expect(encoded.every(({ scope }) => scope.every(at => at < numbering.end))).toBe(
-      true,
+    const scopes = encoded.flatMap(({ scope }) =>
+      Array.isArray(scope) ? scope : [],
     )
+    expect(scopes.every(at => at < numbering.end)).toBe(true)
     const read = await RichSBOMOverlays.load(doc, identity, HOST)
     expect(await read.encode()).toEqual(encoded)
   })
@@ -1459,7 +1461,7 @@ async function randomShared(next: Random): Promise<Overlays> {
     const { subject, repeatable } = graphScopedSpec(HOST, name)
     const density = [0.1, 0.6, 1][pick(3)] ?? 1
     const paths: number[][] = []
-    await forEachRichSBOMSubject(graph, subject, path => {
+    await forEachGraphSubject(RICH_SBOM_SPEC, graph, subject, path => {
       if (next() < density) {
         paths.push(path.map(position => numbering.nodeAt(position) ?? -1))
       }
@@ -1502,7 +1504,7 @@ async function readings(overlays: Overlays) {
     const { subject, repeatable } = graphScopedSpec(HOST, name)
     const values: unknown[] = []
     const parents = new Map<string, number[]>()
-    await forEachRichSBOMSubject(graph, subject, path => {
+    await forEachGraphSubject(RICH_SBOM_SPEC, graph, subject, path => {
       const nodes = path.map(position => numbering.nodeAt(position) ?? -1)
       values.push(
         repeatable ? overlays.all(name, nodes) : overlays.get(name, nodes),
@@ -1546,7 +1548,8 @@ async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
       continue
     }
     const { subject } = graphScopedSpec(HOST, name)
-    const length = below(next, RICH_SBOM_SUBJECT_PATHS[subject].length + 1)
+    const levels = RICH_SBOM_SPEC.subjects.get(subject)?.kinds.length ?? 0
+    const length = below(next, levels + 1)
     const readers = new Map<
       string,
       { valueAt: (at: number) => unknown; at: number }
@@ -1567,7 +1570,7 @@ async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
       valueOf: Map<string, unknown>
     }
     const laid = new Map<string, Laid>()
-    await forEachRichSBOMSubject(graph, subject, path => {
+    await forEachGraphSubject(RICH_SBOM_SPEC, graph, subject, path => {
       const reader = readers.get(path.slice(0, -1).join())
       const value = reader?.valueAt(reader.at++)
       const scope = path.slice(0, length)
@@ -1615,7 +1618,8 @@ describe('Loading overlays in their forms', () => {
         for (const name of OVERLAY_NAMES) {
           const { subject } = graphScopedSpec(HOST, name)
           const order: string[] = []
-          await forEachRichSBOMSubject(
+          await forEachGraphSubject(
+            RICH_SBOM_SPEC,
             storeSubjectGraph(loaded.store, numbering),
             subject,
             path => {

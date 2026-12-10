@@ -1,6 +1,5 @@
 import { canonicalJson } from './canonical-json.js'
 import { ONLY, GraphSubjectSetBuilder } from './graph-query-subjects.js'
-import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
 import type {
   GraphSubjectSet,
@@ -11,22 +10,18 @@ export type GraphOverlayPredicate =
   | { readonly test: 'eq'; readonly value: unknown }
   | { readonly test: 'exists' }
 
-/** One subject an overlay holds values for, as positions per level. */
-export type GraphOverlayEntry = {
-  readonly path: readonly number[]
-  readonly values: readonly unknown[]
-}
-
 /**
- * The overlays a host holds for a document: each one's subject kind, and its
- * entries. `revision` changes whenever an entry does.
+ * A document's overlays as the engine reads them: each one's subject kind,
+ * and the canonical text of every value each subject holds, by position.
+ * `revision` changes whenever a value does.
  */
-export type GraphOverlaySource = {
+export type GraphOverlayView = {
   readonly revision: number
   subjectOf(name: string): string | undefined
-  entries(
+  forEachText(
     name: string,
-  ): AsyncIterable<GraphOverlayEntry> | Iterable<GraphOverlayEntry>
+    visit: (positions: readonly number[], text: string) => void,
+  ): Promise<void>
 }
 
 type Cell = { a: number; b: number; list: number[] }
@@ -59,7 +54,7 @@ export class GraphOverlayIndex {
 
   constructor(
     readonly space: GraphSubjectSpace,
-    readonly source: GraphOverlaySource,
+    readonly source: GraphOverlayView,
   ) {}
 
   kindOf(name: string): string | undefined {
@@ -91,19 +86,12 @@ export class GraphOverlayIndex {
       }
       cell.list.push(index)
     }
-    for await (const { path, values } of this.source.entries(name)) {
-      if (shouldYieldEventLoop()) {
-        await yieldEventLoop()
-      }
+    await this.source.forEachText(name, (path, text) => {
       const { a, b, prefix } = cellOfPath(this.space, kind, path)
       const index = this.space.prefixIndex(kind, a, prefix)
-      for (const value of values) {
-        if (value !== undefined) {
-          record(canonicalJson(value), a, b, index)
-        }
-      }
+      record(text, a, b, index)
       record(EXISTS, a, b, index)
-    }
+    })
     const built = { revision, kind, byText, sets: new Map() }
     this.indexes.set(name, built)
     return built

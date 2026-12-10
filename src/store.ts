@@ -14,7 +14,11 @@ import {
   RICH_SBOM_SPEC,
   richSBOMSlotsOfForm,
 } from './document.js'
-import { graphFormFailure, graphFormOf } from './graph-spec.js'
+import {
+  graphFormFailure,
+  graphFormOf,
+  graphUnresolvedFlags,
+} from './graph-spec.js'
 import { graphRecordReader, parseGraphRecord } from './graph-records.js'
 import { IdTable, finishHash, hashInt, hashSeed } from './int-list-index.js'
 import { IntColumn } from './int-column.js'
@@ -39,6 +43,7 @@ import type {
   GraphNodeAccess,
   GraphPathTrie,
   GraphSlot,
+  GraphSpec,
 } from './graph-spec.js'
 import type { GraphRecord } from './graph-records.js'
 import type { RichSBOMNodeInput } from './rich-sbom.generated.js'
@@ -383,6 +388,8 @@ export class RichSBOMRecordError extends Error {
   }
 }
 
+const UNRESOLVED_FLAGS = graphUnresolvedFlags(SPEC)
+
 function refuse(rule: string, message: string): never {
   throw new RichSBOMRecordError(richSBOMRecordRule(rule), message)
 }
@@ -532,6 +539,7 @@ export async function* richSBOMChunks(
 
 /** Only a batch adds cycles, and merges each whole. */
 export class RichSBOMStore<P> {
+  readonly spec: GraphSpec = SPEC
   private readonly rows = new Rows()
   private readonly strings: string[] = []
   private readonly stringIds = new Map<string, number>()
@@ -577,7 +585,14 @@ export class RichSBOMStore<P> {
   }
 
   isUnresolved(node: number): boolean {
-    return this.flag(node, 'unresolved')
+    const { flags } = this.rows.formOf(node)
+    return (UNRESOLVED_FLAGS[this.rows.kindOf(node)] ?? []).some(
+      flag => flags[flag] === true,
+    )
+  }
+
+  refuse(rule: string, message: string): never {
+    return refuse(rule, message)
   }
 
   add(node: RichSBOMNodeInput<P>): number {

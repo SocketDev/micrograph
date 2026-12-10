@@ -20,9 +20,12 @@ import {
 import { countPaths, subgraph } from './graph-query-paths.js'
 import { GraphQueryEngine, GraphQueryError, Q } from './graph-query.js'
 import { compileGraphSpec } from './graph-spec.js'
+import { GraphDocumentStore } from './graph-store.js'
+import { GraphOverlays } from './overlay.js'
+import { defineGraphOverlayRegistry } from './overlay-registry.js'
+import { ATLAS_OVERLAY_SPECS } from './test-atlas-overlays.generated.js'
 
 import type { GraphCount } from './graph-query-counts.js'
-import type { GraphOverlayEntry } from './graph-query-overlays.js'
 import type {
   GraphQuerySort,
   GraphQueryValue,
@@ -208,14 +211,14 @@ function atlas(): unknown[] {
     { is: 'stop', place: 4 },
     { is: 'stop', place: 2, next: [6] },
     { is: 'stop', place: 1, next: [7] },
+    { is: 'stop', region: 14, next: [6] },
     { is: 'detour', skip: 7, take: 5 },
     { is: 'route', label: 'main', starts: [8] },
-    { is: 'route', label: 'alt', starts: [8], detours: [9] },
-    { is: 'region', name: 'north', routes: [10, 11] },
-    { is: 'stop', region: 12, next: [6] },
-    { is: 'route', label: 'main', starts: [13] },
-    { is: 'region', name: 'south', routes: [14] },
-    { is: 'map', title: 't', regions: [12, 15] },
+    { is: 'route', label: 'alt', starts: [8], detours: [10] },
+    { is: 'route', label: 'main', starts: [9] },
+    { is: 'region', name: 'north', routes: [11, 12] },
+    { is: 'region', name: 'south', routes: [13] },
+    { is: 'map', title: 't', regions: [14, 15] },
   ]
 }
 
@@ -224,10 +227,10 @@ describe('queries over a spec of another format', () => {
     const model = await modelOf(ATLAS, 'route', atlas())
     const toD = await identityCounts(model, model.naming([4]), work())
     const byRoute = (route: number) => toD.count(model.identityOf[route] ?? -1)
-    expect([byRoute(10), byRoute(11), byRoute(14)]).toEqual([1, 0, 1])
+    expect([byRoute(11), byRoute(12), byRoute(13)]).toEqual([1, 0, 1])
     const toC = await identityCounts(model, model.naming([3]), work())
-    expect(toC.count(model.identityOf[11] ?? -1)).toBe(1)
-    expect(toC.count(model.identityOf[10] ?? -1)).toBe(0)
+    expect(toC.count(model.identityOf[12] ?? -1)).toBe(1)
+    expect(toC.count(model.identityOf[11] ?? -1)).toBe(0)
   })
 
   it('answers per region, through transfers, with the unmapped stops passed', async () => {
@@ -250,7 +253,7 @@ describe('queries over a spec of another format', () => {
         [...unresolved],
       ]),
     ).toEqual([
-      [12, true, [5]],
+      [14, true, [5]],
       [15, true, [5]],
     ])
     const matching = await intoAnswers(
@@ -275,9 +278,9 @@ describe('queries over a spec of another format', () => {
     const budget = work()
     const crossings = await GraphCrossings.build(model, budget)
     const attribution = await GraphAttribution.build(model, [3, 4], budget)
-    expect([...attribution.reachersOf(4).sources]).toEqual([10, 14])
-    expect([...attribution.reachersOf(3).sources]).toEqual([11])
-    expect([...attribution.intosOf(3, crossings, budget)]).toEqual([12, 15])
+    expect([...attribution.reachersOf(4).sources]).toEqual([11, 13])
+    expect([...attribution.reachersOf(3).sources]).toEqual([12])
+    expect([...attribution.intosOf(3, crossings, budget)]).toEqual([14, 15])
   })
 
   it('fails loudly past its budget', async () => {
@@ -369,17 +372,28 @@ describe('counting by shadow delta', () => {
   )
 })
 
-const SCENIC: Readonly<Record<string, readonly GraphOverlayEntry[]>> = {
-  'atlas.scenic': [{ path: [16, 12, 11], values: [true] }],
-}
+const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
 
-function engineOf(doc: readonly unknown[]): GraphQueryEngine {
-  return new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, doc), {
-    overlays: {
-      revision: 0,
-      subjectOf: name => (name in SCENIC ? 'route' : undefined),
-      entries: name => SCENIC[name] ?? [],
-    },
+async function engineOf(
+  doc: readonly unknown[],
+  closed: readonly number[] = [],
+): Promise<GraphQueryEngine> {
+  const overlays = new GraphOverlays(
+    await GraphDocumentStore.read(ATLAS, doc),
+    ATLAS_OVERLAYS,
+  )
+  overlays.set('atlas.scenic', [16, 14, 12], true)
+  for (const place of closed) {
+    overlays.set('atlas.closed', [place], true)
+  }
+  const written = await overlays.document()
+  return new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, written), {
+    overlays: await GraphOverlays.read(
+      await GraphDocumentStore.read(ATLAS, written),
+      written,
+      ATLAS_OVERLAYS,
+    ),
+    unresolvedOverlays: ['atlas.closed'],
   })
 }
 
@@ -408,38 +422,47 @@ const AT_D = Q.nodes('place', 'code', 'D').listers('at', 'stop')
 
 describe('the query language over a spec of another format', () => {
   it('finds subjects by their anchor’s identity', async () => {
-    const engine = engineOf(atlas())
+    const engine = await engineOf(atlas())
     const { value } = await answer(engine, Q.subjects('route', 'label', 'main'))
     expect(await pathsIn(engine, value)).toEqual([
-      [16, 12, 10],
-      [16, 15, 14],
+      [16, 14, 11],
+      [16, 15, 13],
     ])
   })
 
   it('finds where walks reach nodes, through transfers', async () => {
-    const engine = engineOf(atlas())
+    const engine = await engineOf(atlas())
     const reaching = Q.occurrences('leg', AT_D).reaching()
     const { value, caveat } = await answer(engine, reaching)
     expect(await pathsIn(engine, value)).toEqual([
-      [16, 12, 10, 6],
-      [16, 15, 14, 13],
-      [16, 15, 14, 6],
+      [16, 14, 11, 6],
+      [16, 15, 13, 6],
+      [16, 15, 13, 9],
     ])
     expect(caveat).toEqual([5])
     const regions = await answer(engine, reaching.up('region'))
     expect(await pathsIn(engine, regions.value)).toEqual([
-      [16, 12],
+      [16, 14],
       [16, 15],
     ])
   })
 
+  it('counts the stops at a place the host closed as unresolved', async () => {
+    const engine = await engineOf(atlas(), [2])
+    const { caveat } = await answer(
+      engine,
+      Q.occurrences('leg', AT_D).reaching(),
+    )
+    expect(caveat).toEqual([5, 7])
+  })
+
   it('filters by an overlay on the subjects above', async () => {
-    const engine = engineOf(atlas())
+    const engine = await engineOf(atlas())
     const scenic = Q.overlay('atlas.scenic').exists().on('route')
     const legs = await answer(engine, Q.subjects('leg').where(scenic))
     expect(await pathsIn(engine, legs.value)).toEqual([
-      [16, 12, 11, 5],
-      [16, 12, 11, 8],
+      [16, 14, 12, 5],
+      [16, 14, 12, 8],
     ])
     const others = await answer(engine, Q.subjects('leg').where(scenic.not()))
     expect(others.value.sort === 'subjects' && others.value.set.complemented)
@@ -453,7 +476,7 @@ describe('the query language over a spec of another format', () => {
   })
 
   it('names the nodes only some subjects end in, from all but them', async () => {
-    const engine = engineOf(atlas())
+    const engine = await engineOf(atlas())
     const alt = Q.subjects('route', 'label', 'alt').under('leg')
     const onlyAlt = Q.subjects('leg').except(alt).ends().follow('at', 'place')
     const { value, caveat } = await answer(
@@ -465,46 +488,46 @@ describe('the query language over a spec of another format', () => {
   })
 
   it('counts and lists paths, and answers per region', async () => {
-    const engine = engineOf(atlas())
+    const engine = await engineOf(atlas())
     const graphs = Q.subgraph('route', Q.subjects('route'), AT_D)
     expect((await answer(engine, graphs.count())).value).toEqual({
       sort: 'counts',
       counts: [
-        { source: 10, count: 1 },
-        { source: 14, count: 1 },
+        { source: 11, count: 1 },
+        { source: 13, count: 1 },
       ],
     })
     expect((await answer(engine, graphs.paths(5))).value).toEqual({
       sort: 'paths',
       paths: [
-        { source: 10, path: [8, 7, 6] },
-        { source: 14, path: [13, 6] },
+        { source: 11, path: [8, 7, 6] },
+        { source: 13, path: [9, 6] },
       ],
     })
     const intos = (await answer(engine, Q.into('route', AT_D))).value
     expect(
       intos.sort === 'intos' && intos.intos.map(({ into, reaches }) => [into, reaches]),
     ).toEqual([
-      [12, true],
+      [14, true],
       [15, true],
     ])
   })
 
   it('binds a value once for a query to reuse', async () => {
-    const engine = engineOf(atlas())
+    const engine = await engineOf(atlas())
     const query = Q.let('alt', Q.subjects('route', 'label', 'alt'), alt =>
       alt.under('leg').up('route').intersect(alt),
     )
     expect(await pathsIn(engine, (await answer(engine, query)).value)).toEqual([
-      [16, 12, 11],
+      [16, 14, 12],
     ])
   })
 
-  it('refuses a query the spec cannot answer', () => {
-    const engine = engineOf(atlas())
+  it('refuses a query the spec cannot answer', async () => {
+    const engine = await engineOf(atlas())
     expect(() => engine.compile(Q.subjects('package'))).toThrow(GraphQueryError)
     expect(() =>
-      engine.compile(Q.subjects('leg').where(Q.overlay('atlas.toll').exists())),
+      engine.compile(Q.subjects('leg').where(Q.overlay('atlas.fare').exists())),
     ).toThrow(GraphQueryError)
   })
 })

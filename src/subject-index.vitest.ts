@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { RICH_SBOM_SPEC } from './document.js'
 import { storeSubjectGraph } from './overlay.js'
 import {
   RICH_SBOM_SUBJECT_PATHS,
@@ -29,7 +30,7 @@ describe('GraphSubjectIndex', () => {
       const { store } = fixture(newStore())
       const graph = storeSubjectGraph(store, await store.numbering())
       for (const kind of KINDS) {
-        const index = new GraphSubjectIndex(graph)
+        const index = new GraphSubjectIndex(graph, new GraphTreeMeter(), RICH_SBOM_SPEC)
         const paths: number[][] = []
         await index.forEach(kind, path => {
           paths.push([...path])
@@ -57,11 +58,12 @@ describe('GraphSubjectIndex', () => {
     const numbering = await store.numbering()
     const graph = storeSubjectGraph(store, numbering)
     const meter = new GraphTreeMeter()
-    await new GraphSubjectIndex(graph, meter).count('use', [])
+    await new GraphSubjectIndex(graph, meter, RICH_SBOM_SPEC).count('use', [])
     expect(meter.used).toBeGreaterThan(0)
     const limited = new GraphSubjectIndex(
       graph,
       new GraphTreeMeter(meter.used - 1),
+      RICH_SBOM_SPEC,
     )
     await expect(
       limited.count('use', [numbering.position(producer)]),

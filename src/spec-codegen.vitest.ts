@@ -6,6 +6,7 @@ import richSBOMOverlays from './rich-sbom-overlays.json' with { type: 'json' }
 import socketOverlays from './socket-overlays.json' with { type: 'json' }
 import { graphTypesSource, overlayTypesSource } from './spec-codegen.js'
 import atlasJson from './test-atlas-spec.json' with { type: 'json' }
+import atlasOverlays from './test-atlas-overlays.json' with { type: 'json' }
 
 const SUBJECTS = [...RICH_SBOM_SPEC.subjects.keys()]
 
@@ -59,5 +60,23 @@ describe('the generated files', () => {
         subjectKinds: 'ATLAS_SUBJECT_KINDS',
       }),
     ).toMatchFileSnapshot('./test-atlas.generated.ts')
+  })
+
+  it('have the overlays of a spec of another format', async () => {
+    await expect(
+      overlayTypesSource(
+        compileOverlaySet(atlasOverlays, [
+          ...compileGraphSpec(atlasJson).subjects.keys(),
+        ]),
+        'test-atlas-overlays.json',
+        {
+          prefix: 'Atlas',
+          values: 'AtlasOverlayValues',
+          specs: 'ATLAS_OVERLAY_SPECS',
+          subjectKinds: 'ATLAS_SUBJECT_KINDS',
+          subjectKindsFrom: './test-atlas.generated.js',
+        },
+      ),
+    ).toMatchFileSnapshot('./test-atlas-overlays.generated.ts')
   })
 })

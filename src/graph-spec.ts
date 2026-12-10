@@ -1412,3 +1412,15 @@ export function graphKindSlot(
   }
   return found
 }
+
+/** Per kind, the flags that mark a node of a walk over it as unresolved. */
+export function graphUnresolvedFlags(spec: GraphSpec): readonly number[][] {
+  const flags = spec.kinds.map((): number[] => [])
+  for (const { node, unresolved } of spec.walks.values()) {
+    const ofKind = flags[node]
+    if (unresolved !== undefined && ofKind && !ofKind.includes(unresolved)) {
+      ofKind.push(unresolved)
+    }
+  }
+  return flags
+}

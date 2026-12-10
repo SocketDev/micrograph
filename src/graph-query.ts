@@ -29,7 +29,7 @@ import {
 
 import type { GraphCount } from './graph-query-counts.js'
 import type { GraphCrossingEntry, GraphIntoAnswer } from './graph-query-members.js'
-import type { GraphOverlaySource } from './graph-query-overlays.js'
+import type { GraphOverlayView } from './graph-query-overlays.js'
 import type { GraphConeCache, GraphSubgraph } from './graph-query-paths.js'
 import type {
   GraphLift,
@@ -648,9 +648,10 @@ export class GraphCaveat {
 }
 
 export type GraphQueryHost = {
-  readonly overlays?: GraphOverlaySource
-  // Nodes of a walk the host knows to be unresolved, beside the spec's own flag.
-  readonly unresolved?: (model: GraphQueryModel) => Promise<ArrayLike<number>> | ArrayLike<number>
+  readonly overlays?: GraphOverlayView
+  // Overlays naming what the host could not resolve: a walk node that is
+  // such a subject, or names one, counts as unresolved beside the spec's flag.
+  readonly unresolvedOverlays?: readonly string[]
 }
 
 /** Queries over a document of any spec: its subjects, walks and overlays. */
@@ -706,16 +707,28 @@ export class GraphQueryEngine {
     const revision = this.host.overlays?.revision ?? 0
     let known = this.unresolved.get(walk)
     if (known?.revision !== revision) {
-      const marks = this.host.unresolved
       known = {
         revision,
-        found: Promise.resolve(marks ? marks(model) : []).then(marked =>
+        found: this.unresolvedMarks(model).then(marked =>
           GraphUnresolved.load(model, work, marked),
         ),
       }
       this.unresolved.set(walk, known)
     }
     return { model, unresolved: await known.found }
+  }
+
+  private async unresolvedMarks(model: GraphQueryModel): Promise<number[]> {
+    const { overlays, unresolvedOverlays = [] } = this.host
+    const subjects = new Set<number>()
+    for (const name of unresolvedOverlays) {
+      await overlays?.forEachText(name, positions => {
+        subjects.add(positions[positions.length - 1] ?? -1)
+      })
+    }
+    const sorted = [...subjects].sort((a, b) => a - b)
+    const marked = sorted.filter(at => model.kinds[at] === model.walk.node)
+    return [...marked, ...model.naming(sorted)]
   }
 
   compile(
