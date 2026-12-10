@@ -78,7 +78,7 @@ describe('a builder over another spec', () => {
     const store = builder()
     await addMap(store, 't', ['A', 'B', 'C'])
     const doc = documentOf(await textOf(store))
-    expect(doc[0]).toEqual({ is: 'atlas-header', format: 'atlas', version: 1 })
+    expect(doc[0]).toEqual({ is: 'atlas-header', spec: 'atlas', version: 1 })
     expect(await validateGraph(ATLAS, doc)).toEqual([])
     const loaded = builder()
     const numbering = await loaded.loadWritten(doc)
@@ -117,7 +117,7 @@ describe('a builder over another spec', () => {
 
   it("refuses by the spec's own rule names", async () => {
     await expect(
-      builder().loadWritten([{ is: 'header', format: 'atlas', version: 1 }]),
+      builder().loadWritten([{ is: 'header', spec: 'atlas', version: 1 }]),
     ).rejects.toMatchObject({ rule: 'A0' })
     const store = builder()
     await addMap(store, 't', ['A'])
@@ -203,7 +203,7 @@ describe('a builder over another spec', () => {
     })
     // Stop 4 runs to the later stops 5 and 6, which run back to it.
     const doc = (second: string) => [
-      { is: 'atlas-header', format: 'atlas', version: 1 },
+      { is: 'atlas-header', spec: 'atlas', version: 1 },
       { is: 'place', code: 'A' },
       { is: 'place', code: 'B' },
       { is: 'place', code: 'C' },

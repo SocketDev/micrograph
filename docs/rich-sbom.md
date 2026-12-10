@@ -76,7 +76,7 @@ The grammar names version 1's members exactly; it has no placeholders for extens
 Micrograph       ::= [ Header, Package*, Dependency*, Replacement*, DependencyGroup*,
                        Member*, Workspace*, Producer*, Body*, Overlay* ]
 
-Header           ::= { type: "header", format: "rich-sbom", version: 1 }
+Header           ::= { type: "header", spec: "rich-sbom", version: 1 }
 
 Package          ::= { type: "package", id: String }
 Dependency       ::= MemberDependency | PackageDependency | UnresolvedDependency
@@ -107,7 +107,7 @@ PackageAt        ::= Nat   -- the position of a package record; likewise Depende
 Path             ::= String                             -- relative to the producer's input
 ```
 
-- Position 0 is the header. Its `format` names the spec the document is written in: a document whose header's `format` is not exactly `rich-sbom` is not a Rich SBOM (W0). `version` is a positive integer, the version of Rich SBOM the document is written in; a reader takes, converts or refuses it as E5 says.
+- Position 0 is the header. Its `spec` names the spec the document is written in: a document whose header's `spec` is not exactly `rich-sbom` is not a Rich SBOM (W0). `version` is a positive integer, the version of Rich SBOM the document is written in; a reader takes, converts or refuses it as E5 says.
 - After the header come the blocks, one per record type, in the order above. Within a block, records are in §6's order.
 - A package's `id` is an opaque string the host chooses. Rich SBOM only compares these strings; it never parses or canonicalizes them. A host gives the builder a function from its own package type to that string, and readers a function back.
 
@@ -121,7 +121,7 @@ A macrograph is a view of a document for people to read: examples, test expectat
 - **Values on their subjects:** each overlay value (§8) is written on the object of its subject, under `overlays`. A value that references a body is written as the body's value, in full, wherever it occurs.
 
 ```ebnf
-Macrograph         ::= { format: "rich-sbom", encoding: "macrograph", version: 1,
+Macrograph         ::= { spec: "rich-sbom", encoding: "macrograph", version: 1,
                          producers: [MacroProducer*],
                          packages?: [MacroPackageValues+] }   -- `package` subjects
 MacroProducer      ::= { tool: String, source?: Path, workspaces: [MacroWorkspace+],
@@ -156,7 +156,7 @@ MacroOverlays      ::= Json   -- an object: each overlay the subject has a value
 Index              ::= Nat    -- a position in the enclosing workspace's dependencies
 ```
 
-- **Header.** `format` and `version` are the micrograph header's.
+- **Header.** `spec` and `version` are the micrograph header's.
 - **A workspace's dependencies** are those its members' groups reach through `direct` and their replacements' `from` and `to`, and its `unreached`, then everything their `dependsOn` reach, in document order: children first, except within a cycle. A dependency two workspaces reach is written in each.
 - **Order.** Producers are in block order and a producer's `workspaces` ascending; ordered lists keep their order. `dependsOn` and `unreached` are ascending, and `replacements` are by `from`.
 - **Subjects.** A producer, workspace, member or group has its values on its own object. A use is listed in its group's `uses`, and a member dependency in its member's `dependencies`, by its dependency's index, ascending. A producer package is listed in its producer's `packages`, and a package in the top-level `packages`, in the order of the package block. Only subjects with a value are listed.
@@ -179,7 +179,7 @@ A reader may rely on these rules without checking them. The builder writes well-
 
 **Header and order**
 
-- **W0.** The first record is the header, its `format` is `rich-sbom`, and no other record is a header.
+- **W0.** The first record is the header, its `spec` is `rich-sbom`, and no other record is a header.
 - **W11.** Records are in the block order of §3: packages, dependencies, replacements, dependency groups, members, workspaces, producers, then overlays, those without a scope (bodies) before those with one.
 - **W10.** Every reference points at an earlier record, with two exceptions: a module dependency's `member` edge, and `dependsOn` edges between the dependencies of one cycle. A value that references a body (§8) points at an earlier record too, as bodies precede scoped overlays (W11). The dependency block is numbered children first; a cycle's dependencies are numbered together. Every other block is in rank order (§6). The builder numbers the records; producers record and compose in any order.
 
@@ -484,7 +484,7 @@ A Maven reactor: modules `a` and `b` share a parent. `a` uses guava, which uses 
 
 ```json
 [
-  {"format":"rich-sbom","type":"header","version":1},
+  {"spec":"rich-sbom","type":"header","version":1},
   {"id":"pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar","type":"package"},
   {"id":"pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar","type":"package"},
   {"id":"pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar","type":"package"},
@@ -526,7 +526,7 @@ The same document as a macrograph (§3a):
 
 ```json
 {
-  "format": "rich-sbom",
+  "spec": "rich-sbom",
   "encoding": "macrograph",
   "version": 1,
   "producers": [

@@ -1,5 +1,5 @@
 {
-  "format": "atlas",
+  "name": "atlas",
   "version": 1,
   "typeMember": "is",
   "inputTypeMember": "of",

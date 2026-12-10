@@ -59,12 +59,12 @@ export async function rebindGraphOverlays<
   const { spec } = from.store
   if (to.store.spec !== spec) {
     throw new Error(
-      `Overlays of ${spec.format} rebind to no store of ${to.store.spec.format}`,
+      `Overlays of ${spec.name} rebind to no store of ${to.store.spec.name}`,
     )
   }
   const { rebinding } = spec
   if (!rebinding) {
-    throw new Error(`The ${spec.format} spec declares no rebinding`)
+    throw new Error(`The ${spec.name} spec declares no rebinding`)
   }
   const readings = new Map<string, number>()
   const charged = meter ?? new GraphTreeMeter(treeBudget)
@@ -76,7 +76,7 @@ export async function rebindGraphOverlays<
     const subject = spec.subjects.get(scoped.subject)
     if (!subject) {
       throw new Error(
-        `The ${spec.format} spec has no subject kind ${scoped.subject}`,
+        `The ${spec.name} spec has no subject kind ${scoped.subject}`,
       )
     }
     return { name, repeatable: scoped.repeatable, subject }

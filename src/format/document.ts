@@ -55,7 +55,7 @@ export const RICH_SBOM_SPEC: RichSBOMGraphSpec = composable(
   compileGraphSpec(specJson),
 )
 
-export const RICH_SBOM_FORMAT = 'rich-sbom'
+export const RICH_SBOM_NAME = 'rich-sbom'
 export const RICH_SBOM_VERSION = 1
 
 const KIND_NAMES = RICH_SBOM_KIND_NAMES
@@ -69,7 +69,7 @@ function kindNamed(name: string): RichSBOMKind {
 }
 
 if (
-  RICH_SBOM_SPEC.format !== RICH_SBOM_FORMAT ||
+  RICH_SBOM_SPEC.name !== RICH_SBOM_NAME ||
   RICH_SBOM_SPEC.version !== RICH_SBOM_VERSION ||
   RICH_SBOM_SPEC.kinds.length !== KIND_NAMES.length
 ) {
@@ -192,7 +192,7 @@ function stringFields(kind: RichSBOMKind): readonly string[] {
 
 export type RichSBOMHeader = {
   type: 'header'
-  format: typeof RICH_SBOM_FORMAT
+  spec: typeof RICH_SBOM_NAME
   version: typeof RICH_SBOM_VERSION
 }
 
@@ -216,7 +216,7 @@ export type RichSBOM = RichSBOMRecord[]
 
 export const RICH_SBOM_HEADER: RichSBOMHeader = {
   type: 'header',
-  format: RICH_SBOM_FORMAT,
+  spec: RICH_SBOM_NAME,
   version: RICH_SBOM_VERSION,
 }
 

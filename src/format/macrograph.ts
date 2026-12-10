@@ -4,7 +4,7 @@ import {
   compareCodeUnits,
 } from '../util/canonical-json.js'
 import {
-  RICH_SBOM_FORMAT,
+  RICH_SBOM_NAME,
   RICH_SBOM_SPEC,
   RICH_SBOM_VERSION,
   richSBOMRole,
@@ -82,7 +82,7 @@ export type RichSBOMMacrographProducer = {
 }
 
 export type RichSBOMMacrograph = {
-  format: typeof RICH_SBOM_FORMAT
+  spec: typeof RICH_SBOM_NAME
   encoding: typeof MACROGRAPH_ENCODING
   version: typeof RICH_SBOM_VERSION
   producers: RichSBOMMacrographProducer[]
@@ -109,7 +109,7 @@ export async function richSBOMMacrograph<P, Values>(
   }
   const packages = writer.packageValues('package', [])
   return {
-    format: RICH_SBOM_FORMAT,
+    spec: RICH_SBOM_NAME,
     encoding: MACROGRAPH_ENCODING,
     version: RICH_SBOM_VERSION,
     producers,
