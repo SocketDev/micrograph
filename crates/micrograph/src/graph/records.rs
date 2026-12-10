@@ -65,6 +65,11 @@ impl Records {
         self.strings[first + column]
     }
 
+    #[cfg(feature = "measure")]
+    pub fn into_interner(self) -> Interner {
+        self.interner
+    }
+
     pub fn resolve(&self, symbol: Symbol) -> &str {
         self.interner.resolve(symbol)
     }

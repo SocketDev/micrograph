@@ -79,6 +79,7 @@ Subpaths of `@socketsecurity/micrograph`.
 - Releases tagged `native-v<version>`: Linux (glibc) and macOS, x64 and arm64, with SHA-256 sums.
 - Build: `cargo build --release`, copy `micrograph-node`'s library to a `.node` file. `MICROGRAPH_NATIVE=<path> pnpm test` checks parity.
 - One query per engine at a time on libuv's pool; raise `UV_THREADPOOL_SIZE` for many engines.
+- `micrograph-bench`: a query's peak heap and each engine part's share. `cargo run --release -p micrograph-bench -- <spec> <document> <queries> <name>`; spec from `nativeSpec`, queries `[{ name, node }]`.
 
 ## Development
 
