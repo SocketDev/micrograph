@@ -284,6 +284,16 @@ function flag(value: unknown, where: string, absent: boolean): boolean {
   return typeof value === 'boolean' ? value : fail(where, 'is no boolean')
 }
 
+function named(
+  names: readonly string[],
+  name: string,
+  what: string,
+  where: string,
+): number {
+  const found = names.indexOf(name)
+  return found >= 0 ? found : fail(where, `names no ${what} ${name}`)
+}
+
 function arity(value: unknown, where: string): GraphArity {
   switch (value) {
     case 'one':
@@ -394,6 +404,10 @@ function compileKinds(raw: readonly RawKind[], blocks: readonly string[]) {
         form['members'] === undefined
           ? {}
           : object(form['members'], `${where}.${name}.members`)
+      const roles = kind.slots.map(({ role }) => role)
+      for (const member of Object.keys(members)) {
+        named(roles, member, 'slot', `${where}.${name}.members`)
+      }
       const slots = kind.slots.map((slot): GraphSlot => {
         const member = members[slot.role]
         const named =
@@ -419,12 +433,17 @@ function compileKinds(raw: readonly RawKind[], blocks: readonly string[]) {
           ? []
           : texts(form['flags'], `${where}.${name}.flags`),
       )
+      for (const flagName of set) {
+        named(kind.flagNames, flagName, 'flag', `${where}.${name}.flags`)
+      }
       const absent = new Set(
         form['absent'] === undefined
           ? []
           : texts(form['absent'], `${where}.${name}.absent`),
       )
-      const roles = kind.slots.map(({ role }) => role)
+      for (const role of absent) {
+        named(roles, role, 'slot', `${where}.${name}.absent`)
+      }
       const parseRoles =
         form['parse'] === undefined
           ? roles
@@ -433,10 +452,7 @@ function compileKinds(raw: readonly RawKind[], blocks: readonly string[]) {
         string,
       }))
       for (const role of parseRoles) {
-        const slot = roles.indexOf(role)
-        if (slot < 0) {
-          fail(`${where}.${name}.parse`, `names no slot ${role}`)
-        }
+        const slot = named(roles, role, 'slot', `${where}.${name}.parse`)
         if (!absent.has(role)) {
           parse.push({ slot })
         }
@@ -541,8 +557,18 @@ function targetOf(
   kinds: readonly GraphKind[],
   kind: number,
   slot: number,
+  where: string,
 ): number {
-  return kinds[kind]?.defaultForm.slots[slot]?.targetKind ?? -1
+  const targets = new Set(
+    kinds[kind]?.forms.map(form => form.slots[slot]?.targetKind ?? -1),
+  )
+  const [target] = targets
+  return targets.size === 1 && target !== undefined
+    ? target
+    : fail(
+        where,
+        `steps through ${kinds[kind]?.roles[slot]} of ${kinds[kind]?.name} to more than one kind`,
+      )
 }
 
 function trie(
@@ -550,6 +576,7 @@ function trie(
   from: number,
   paths: readonly (readonly string[])[],
   where: string,
+  ends = new Set<number>(),
 ): GraphPathTrie[] {
   const branches = new Map<string, string[][]>()
   const leaves = new Set<string>()
@@ -569,12 +596,81 @@ function trie(
   }
   return [...branches].map(([name, below]) => {
     const slot = role(kinds, from, name, where)
+    const target = targetOf(kinds, from, slot, where)
+    if (leaves.has(name)) {
+      ends.add(target)
+    }
     return {
       slot,
       leaf: leaves.has(name),
-      below: trie(kinds, targetOf(kinds, from, slot), below, where),
+      below: trie(kinds, target, below, where, ends),
     }
   })
+}
+
+// Paths read as one list of nodes, so they all end at one kind.
+function rooted(
+  kinds: readonly GraphKind[],
+  from: number,
+  paths: readonly (readonly string[])[],
+  where: string,
+  end?: number,
+): { tries: GraphPathTrie[]; end: number } {
+  const ends = new Set<number>()
+  const tries = trie(kinds, from, paths, where, ends)
+  const [only] = ends
+  if (only === undefined) {
+    return fail(where, 'is empty')
+  }
+  if (ends.size > 1) {
+    fail(where, 'end at more than one kind')
+  }
+  if (end !== undefined && only !== end) {
+    fail(where, `end at no ${kinds[end]?.name}`)
+  }
+  return { tries, end: only }
+}
+
+function slotTo(
+  kinds: readonly GraphKind[],
+  kind: number,
+  name: unknown,
+  target: number,
+  where: string,
+): number {
+  const slot = role(kinds, kind, text(name, where), where)
+  return targetOf(kinds, kind, slot, where) === target
+    ? slot
+    : fail(where, `leads to no ${kinds[target]?.name}`)
+}
+
+function formNamed(
+  kinds: readonly GraphKind[],
+  kind: number,
+  name: unknown,
+  where: string,
+): number {
+  return named(
+    kinds[kind]?.forms.map(form => form.name) ?? [],
+    text(name, where),
+    'form',
+    where,
+  )
+}
+
+// A slot whose target differs between forms leads to `target` in some.
+function leadsTo(
+  kinds: readonly GraphKind[],
+  kind: number,
+  slot: number,
+  target: number,
+  where: string,
+): number {
+  return kinds[kind]?.forms.some(
+    form => form.slots[slot]?.targetKind === target,
+  )
+    ? slot
+    : fail(where, `leads to no ${kinds[target]?.name}`)
 }
 
 function paths(value: unknown, where: string): string[][] {
@@ -592,25 +688,24 @@ function edgeSet(
   return {
     rule: text(spec['rule'], `${where}.rule`),
     edges: list(spec[member], `${where}.${member}`).map((entry, at) => {
-      const edge = object(entry, `${where}[${at}]`)
+      const here = `${where}.${member}[${at}]`
+      const edge = object(entry, here)
       const kind =
-        kindIndex.get(text(edge['kind'], `${where}[${at}].kind`)) ??
-        fail(where, 'names no kind')
+        kindIndex.get(text(edge['kind'], `${here}.kind`)) ??
+        fail(`${here}.kind`, 'names no kind')
       const form = edge['form']
+      const within = edge['within']
+      if (within !== undefined && within !== 'cycle') {
+        fail(`${here}.within`, 'is no cycle')
+      }
       return {
         kind,
-        slot: role(
-          kinds,
-          kind,
-          text(edge['slot'], `${where}[${at}].slot`),
-          where,
-        ),
+        slot: role(kinds, kind, text(edge['slot'], `${here}.slot`), here),
         form:
           form === undefined
             ? undefined
-            : (kinds[kind]?.forms.findIndex(found => found.name === form) ??
-              -1),
-        withinCycle: edge['within'] === 'cycle',
+            : formNamed(kinds, kind, form, `${here}.form`),
+        withinCycle: within === 'cycle',
       }
     }),
   }
@@ -655,19 +750,23 @@ function valueType(
       return { type: 'map', values: below(spec['values'], `${where}.values`) }
     case 'list':
       return { type: 'list', items: below(spec['items'], `${where}.items`) }
-    case 'object':
-      return {
-        type: 'object',
-        properties: new Map(
-          entries(spec['properties'], `${where}.properties`).map(
-            ([name, property]) => [name, below(property, `${where}.${name}`)],
-          ),
+    case 'object': {
+      const properties = new Map(
+        entries(spec['properties'], `${where}.properties`).map(
+          ([name, property]) => [name, below(property, `${where}.${name}`)],
         ),
-        required:
-          spec['required'] === undefined
-            ? []
-            : texts(spec['required'], `${where}.required`),
+      )
+      const required =
+        spec['required'] === undefined
+          ? []
+          : texts(spec['required'], `${where}.required`)
+      for (const name of required) {
+        if (!properties.has(name)) {
+          fail(`${where}.required`, `names no property ${name}`)
+        }
       }
+      return { type: 'object', properties, required }
+    }
     default:
       return fail(where, 'has no value type')
   }
@@ -740,7 +839,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
       case 'distinctBy': {
         const of = slot('slot')
         const by = column(
-          targetOf(kinds, kind, of),
+          targetOf(kinds, kind, of, where),
           text(rule['field'], `${where}.field`),
           where,
         )
@@ -756,21 +855,14 @@ export function compileGraphSpec(json: unknown): GraphSpec {
       }
       case 'distinctByUnlessAlike': {
         const of = slot('slot')
-        const by = column(
-          targetOf(kinds, kind, of),
-          text(rule['field'], `${where}.field`),
-          where,
-        )
+        const target = targetOf(kinds, kind, of, where)
+        const by = column(target, text(rule['field'], `${where}.field`), where)
+        const width = kinds[target]?.strings.length ?? 0
         check = (nodes, node) =>
           distinctUnlessAlike(
             nodes.targetsOf(node, of),
             target => nodes.stringOf(target, by),
-            (a, b) =>
-              nodes
-                .formOf(a)
-                .slots.every((_, at) =>
-                  equalTargets(nodes.targetsOf(a, at), nodes.targetsOf(b, at)),
-                ),
+            (a, b) => alikeRecords(nodes, width, a, b),
           )
             ? undefined
             : broken
@@ -778,7 +870,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
       }
       case 'functionalPairs': {
         const of = slot('slot')
-        const pair = targetOf(kinds, kind, of)
+        const pair = targetOf(kinds, kind, of, where)
         const from = role(
           kinds,
           pair,
@@ -806,7 +898,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
         const to = slot('to')
         const via = role(
           kinds,
-          targetOf(kinds, kind, from),
+          targetOf(kinds, kind, from, where),
           text(rule['via'], `${where}.via`),
           where,
         )
@@ -841,7 +933,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
       text(walk['roots'], `${where}.roots`),
       where,
     )
-    const node = targetOf(kinds, from, roots)
+    const node = targetOf(kinds, from, roots, where)
     const rewrite =
       walk['rewrite'] === undefined
         ? undefined
@@ -850,7 +942,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
       rewrite &&
       role(kinds, from, text(rewrite['slot'], `${where}.rewrite.slot`), where)
     const pair =
-      rewriteSlot === undefined ? -1 : targetOf(kinds, from, rewriteSlot)
+      rewriteSlot === undefined ? -1 : targetOf(kinds, from, rewriteSlot, where)
     const cross =
       walk['cross'] === undefined
         ? undefined
@@ -864,7 +956,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     if (
       into !== undefined &&
       typeof enter === 'number' &&
-      targetOf(kinds, into, enter) !== from
+      targetOf(kinds, into, enter, where) !== from
     ) {
       fail(`${where}.cross.enter`, `lists no ${kinds[from]?.name}`)
     }
@@ -872,44 +964,52 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     const unresolved =
       flagName === undefined
         ? undefined
-        : (kinds[node]?.flagNames.indexOf(
+        : named(
+            kinds[node]?.flagNames ?? [],
             text(flagName, `${where}.unresolved`),
-          ) ?? -1)
-    if (unresolved === -1) {
-      fail(`${where}.unresolved`, `names no flag of ${kinds[node]?.name}`)
-    }
+            'flag',
+            `${where}.unresolved`,
+          )
     walks.set(name, {
       name,
       from,
       roots,
-      step: role(kinds, node, text(walk['step'], `${where}.step`), where),
+      step: slotTo(kinds, node, walk['step'], node, `${where}.step`),
       node,
       rewrite:
         rewrite && rewriteSlot !== undefined
           ? {
               slot: rewriteSlot,
-              from: role(
+              from: slotTo(
                 kinds,
                 pair,
-                text(rewrite['from'], `${where}.rewrite.from`),
-                where,
+                rewrite['from'],
+                node,
+                `${where}.rewrite.from`,
               ),
-              to: role(
+              to: slotTo(
                 kinds,
                 pair,
-                text(rewrite['to'], `${where}.rewrite.to`),
-                where,
+                rewrite['to'],
+                node,
+                `${where}.rewrite.to`,
               ),
             }
           : undefined,
       cross:
         cross && into !== undefined && typeof enter === 'number'
           ? {
-              via: role(
+              via: leadsTo(
                 kinds,
                 node,
-                text(cross['via'], `${where}.cross.via`),
-                where,
+                role(
+                  kinds,
+                  node,
+                  text(cross['via'], `${where}.cross.via`),
+                  where,
+                ),
+                into,
+                `${where}.cross.via`,
               ),
               into,
               enter,
@@ -942,7 +1042,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
       } else if (level['slot'] !== undefined) {
         const slot = role(kinds, kind, text(level['slot'], here), here)
         keys.push(`slot:${kind}:${slot}`)
-        kind = targetOf(kinds, kind, slot)
+        kind = targetOf(kinds, kind, slot, here)
         levels.push({ type: 'slot', slot, kind })
       } else if (level['walk'] !== undefined) {
         const walk = walkNamed(level['walk'], here)
@@ -956,11 +1056,20 @@ export function compileGraphSpec(json: unknown): GraphSpec {
         const parts = list(level['union'], here).map((part, index) => {
           const spec = object(part, `${here}.union[${index}]`)
           const walk = walkNamed(spec['walk'], `${here}.union[${index}].walk`)
+          const startsAt = (start: number | undefined) => {
+            if (start !== walk.from) {
+              fail(
+                `${here}.union[${index}]`,
+                `walks from no ${kinds[start ?? -1]?.name}`,
+              )
+            }
+          }
           if (spec['level'] !== undefined) {
             const of = spec['level']
             if (typeof of !== 'number' || of !== at - 2) {
               fail(here, "unions a walk of no level but its parent's parent")
             }
+            startsAt(levels[of]?.kind)
             return { level: of, walk }
           }
           const each = role(
@@ -969,27 +1078,24 @@ export function compileGraphSpec(json: unknown): GraphSpec {
             text(spec['each'], `${here}.each`),
             here,
           )
+          startsAt(targetOf(kinds, kind, each, here))
           return { each, walk }
         })
         kind = parts[0]?.walk.node ?? fail(here, 'unions nothing')
+        if (parts.some(part => part.walk.node !== kind)) {
+          fail(here, 'unions walks of more than one kind')
+        }
         levels.push({ type: 'union', parts, kind })
         keys.push(`union:${at}:${name}`)
       } else if (level['reach'] !== undefined) {
         const reach = object(level['reach'], `${here}.reach`)
-        const step = text(reach['step'], `${here}.step`)
         const collected = paths(reach['collect'], `${here}.collect`)
-        const roots = trie(
+        const { tries: roots, end: reachedKind } = rooted(
           kinds,
           kind,
           paths(reach['roots'], `${here}.roots`),
-          here,
+          `${here}.roots`,
         )
-        const reachedKind = numberingKind(
-          kinds,
-          kind,
-          paths(reach['roots'], `${here}.roots`),
-        )
-        const stepSlot = role(kinds, reachedKind, step, here)
         const fromReached = collected
           .filter(path => path[0] === 'reached')
           .map(path => path.slice(1))
@@ -997,20 +1103,31 @@ export function compileGraphSpec(json: unknown): GraphSpec {
         if (fromReached.length !== 1 || via?.length !== 1) {
           fail(here, 'collects no one slot of what it reaches')
         }
+        const reachKind = kindNamed(reach['kind'], `${here}.kind`)
+        const own = collected.filter(path => path[0] !== 'reached')
         levels.push({
           type: 'reach',
           roots,
-          step: stepSlot,
-          collect: trie(
+          step: slotTo(
             kinds,
-            kind,
-            collected.filter(path => path[0] !== 'reached'),
-            here,
+            reachedKind,
+            reach['step'],
+            reachedKind,
+            `${here}.step`,
           ),
-          reached: role(kinds, reachedKind, via?.[0] ?? '', here),
-          kind: kindNamed(reach['kind'], `${here}.kind`),
+          collect: own.length
+            ? rooted(kinds, kind, own, `${here}.collect`, reachKind).tries
+            : [],
+          reached: leadsTo(
+            kinds,
+            reachedKind,
+            role(kinds, reachedKind, via?.[0] ?? '', here),
+            reachKind,
+            `${here}.collect`,
+          ),
+          kind: reachKind,
         })
-        kind = kindNamed(reach['kind'], `${here}.kind`)
+        kind = reachKind
         keys.push(`reach:${at}:${name}`)
       } else {
         fail(here, 'is no level')
@@ -1040,35 +1157,48 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     const listedPaths = withinRoots
       .filter(path => path[0] === withinSlotName)
       .map(path => path.slice(1))
-    const memberKind = targetOf(kinds, scope, withinSlot)
+    const ownPaths = withinRoots.filter(path => path[0] !== withinSlotName)
+    const memberKind = targetOf(kinds, scope, withinSlot, 'reachedWithin')
+    if (!withinRoots.length) {
+      fail('reachedWithin.roots', 'is empty')
+    }
+    const rootsFrom = (from: number, of: readonly string[][]) =>
+      of.length
+        ? rooted(kinds, from, of, 'reachedWithin.roots', withinKind).tries
+        : []
+    const form = formNamed(
+      kinds,
+      withinKind,
+      withinNode['form'],
+      'reachedWithin.node.form',
+    )
+    const target = role(
+      kinds,
+      withinKind,
+      text(within['target'], 'reachedWithin.target'),
+      'reachedWithin',
+    )
+    if (
+      kinds[withinKind]?.forms[form]?.slots[target]?.targetKind !== memberKind
+    ) {
+      fail('reachedWithin.target', `leads to no ${kinds[memberKind]?.name}`)
+    }
     return {
       rule: text(within['rule'], 'reachedWithin.rule'),
       scope,
       within: withinSlot,
-      listed: trie(kinds, memberKind, listedPaths, 'reachedWithin.roots'),
-      own: trie(
-        kinds,
-        scope,
-        withinRoots.filter(path => path[0] !== withinSlotName),
-        'reachedWithin.roots',
-      ),
-      step: role(
+      listed: rootsFrom(memberKind, listedPaths),
+      own: rootsFrom(scope, ownPaths),
+      step: slotTo(
         kinds,
         withinKind,
-        text(within['step'], 'reachedWithin.step'),
-        'reachedWithin',
+        within['step'],
+        withinKind,
+        'reachedWithin.step',
       ),
       kind: withinKind,
-      form:
-        kinds[withinKind]?.forms.findIndex(
-          form => form.name === withinNode['form'],
-        ) ?? -1,
-      target: role(
-        kinds,
-        withinKind,
-        text(within['target'], 'reachedWithin.target'),
-        'reachedWithin',
-      ),
+      form,
+      target,
     }
   }
   const reachedWithin =
@@ -1078,23 +1208,24 @@ export function compileGraphSpec(json: unknown): GraphSpec {
   const compileNumbering = (): GraphNumbering => {
     const numbered = object(spec['numbering'], 'numbering')
     const numberingKindIndex = kindNamed(numbered['kind'], 'numbering.kind')
-    const numbering: GraphNumbering = {
+    return {
       rule: text(numbered['rule'], 'numbering.rule'),
       kind: numberingKindIndex,
-      step: role(
+      step: slotTo(
         kinds,
         numberingKindIndex,
-        text(numbered['step'], 'numbering.step'),
-        'numbering',
+        numbered['step'],
+        numberingKindIndex,
+        'numbering.step',
       ),
-      roots: trie(
+      roots: rooted(
         kinds,
         roots,
         paths(numbered['roots'], 'numbering.roots'),
         'numbering.roots',
-      ),
+        numberingKindIndex,
+      ).tries,
     }
-    return numbering
   }
   const numbering =
     spec['numbering'] === undefined ? undefined : compileNumbering()
@@ -1113,7 +1244,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
         rule['via'] === undefined
           ? undefined
           : role(kinds, kind, text(rule['via'], 'via'), name)
-      const of = via === undefined ? kind : targetOf(kinds, kind, via)
+      const of = via === undefined ? kind : targetOf(kinds, kind, via, name)
       match.set(kind, {
         identity: texts(rule['identity'], `rebinding.match.${name}.identity`).map(
           field => column(of, field, name),
@@ -1363,19 +1494,6 @@ function ruleNames(value: unknown): GraphRuleNames {
   }
 }
 
-function numberingKind(
-  kinds: readonly GraphKind[],
-  from: number,
-  roots: readonly (readonly string[])[],
-): number {
-  const [path] = roots
-  let kind = from
-  for (const name of path ?? []) {
-    kind = targetOf(kinds, kind, role(kinds, kind, name, 'path'))
-  }
-  return kind
-}
-
 export function distinctUnlessAlike(
   targets: Iterable<number>,
   nameOf: (target: number) => unknown,
@@ -1392,6 +1510,28 @@ export function distinctUnlessAlike(
     }
   }
   return true
+}
+
+// §5's one rule, edges compared by target: records of one kind alike in
+// form (which fixes the flags), identity strings and targets.
+function alikeRecords(
+  nodes: GraphNodeAccess,
+  strings: number,
+  a: number,
+  b: number,
+): boolean {
+  const form = nodes.formOf(a)
+  if (form.index !== nodes.formOf(b).index) {
+    return false
+  }
+  for (let column = 0; column < strings; column++) {
+    if (nodes.stringOf(a, column) !== nodes.stringOf(b, column)) {
+      return false
+    }
+  }
+  return form.slots.every((_, at) =>
+    equalTargets(nodes.targetsOf(a, at), nodes.targetsOf(b, at)),
+  )
 }
 
 export function equalTargets(a: GraphTargets, b: GraphTargets): boolean {
