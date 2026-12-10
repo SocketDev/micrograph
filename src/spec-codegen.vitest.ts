@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import { RICH_SBOM_SPEC } from './document.js'
-import { compileOverlaySet } from './graph-spec.js'
+import { compileGraphSpec, compileOverlaySet } from './graph-spec.js'
 import richSBOMOverlays from './rich-sbom-overlays.json' with { type: 'json' }
 import socketOverlays from './socket-overlays.json' with { type: 'json' }
 import { graphTypesSource, overlayTypesSource } from './spec-codegen.js'
+import atlasJson from './test-atlas-spec.json' with { type: 'json' }
 
 const SUBJECTS = [...RICH_SBOM_SPEC.subjects.keys()]
 
@@ -49,5 +50,14 @@ describe('the generated files', () => {
         },
       ),
     ).toMatchFileSnapshot('./socket-overlays.generated.ts')
+  })
+
+  it('have the types of a spec of another format', async () => {
+    await expect(
+      graphTypesSource(compileGraphSpec(atlasJson), 'test-atlas-spec.json', {
+        prefix: 'Atlas',
+        subjectKinds: 'ATLAS_SUBJECT_KINDS',
+      }),
+    ).toMatchFileSnapshot('./test-atlas.generated.ts')
   })
 })
