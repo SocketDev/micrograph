@@ -1,14 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
 import { RICH_SBOM_SPEC } from '../format/document.js'
-import { GraphBuilder } from '../graph/graph-builder.js'
 import { compileGraphSpec } from '../graph/graph-spec.js'
-import { GraphRecordError } from '../graph/graph-validate.js'
+import { ATLAS, atlasRandom, atlasStore } from '../testing/test-atlas-docs.js'
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
-import {
-  ATLAS_KIND_NAMES,
-  atlasNodeInputOf,
-} from '../testing/test-atlas.generated.js'
 import { storeSubjectGraph } from './overlay.js'
 import {
   RICH_SBOM_SUBJECT_PATHS,
@@ -20,7 +15,7 @@ import {
 } from './subject-index.js'
 import { newStore, reactor, replaced } from '../testing/test-utils.js'
 
-import type { AtlasNodeInput } from '../testing/test-atlas.generated.js'
+import type { GraphSubjectGraph } from './subject-index.js'
 import type { RichSBOMSubjectKind } from './overlay-registry.js'
 
 const KINDS: readonly RichSBOMSubjectKind[] = [
@@ -81,6 +76,134 @@ describe('GraphSubjectIndex', () => {
   })
 })
 
+describe('GraphSubjectIndex over walks', () => {
+  const walk = ATLAS.walks.get('route')
+  if (!walk) {
+    throw new Error('The atlas spec has no route walk')
+  }
+
+  const network = async () => {
+    const store = atlasStore()
+    const random = atlasRandom(7)
+    const stops: number[] = []
+    for (let at = 0; at < 400; at++) {
+      const next = stops.length
+        ? Array.from({ length: random(4) }, () => stops[random(stops.length)] ?? -1)
+        : []
+      const place = store.add({ of: 'place', code: `P${at}` })
+      stops.push(store.add({ of: 'stop', place, next: [...new Set(next)] }))
+    }
+    const pick = () => stops[random(stops.length)] ?? -1
+    const routes = Array.from({ length: 60 }, (_, at) =>
+      store.add({
+        of: 'route',
+        label: `r${at}`,
+        starts: [...new Set([pick(), pick(), pick()])],
+        detours: [
+          store.add({
+            of: 'detour',
+            skip: stops[random(200)] ?? -1,
+            take: stops[200 + random(200)] ?? -1,
+          }),
+        ],
+      }),
+    )
+    const region = store.add({ of: 'region', name: 'n', routes })
+    store.add({ of: 'map', title: 't', regions: [region] })
+    const numbering = await store.numbering()
+    const graph = storeSubjectGraph(store, numbering)
+    const stop = ATLAS.kinds.find(kind => kind.name === 'stop')?.index ?? -1
+    return {
+      graph,
+      stops: graph.block(stop),
+      routes: routes.map(route => numbering.position(route)),
+    }
+  }
+
+  const leading = (
+    graph: GraphSubjectGraph,
+    from: readonly number[],
+    to: number,
+    known: boolean,
+  ): GraphSubjectGraph => ({
+    size: graph.size,
+    block: kind => graph.block(kind),
+    kindOf: position => graph.kindOf(position),
+    rewrites: (position, through) => graph.rewrites(position, through),
+    targets: (position, slot) => {
+      if (known && position === to) {
+        return []
+      }
+      const targets = graph.targets(position, slot)
+      return slot === walk.step && from.includes(position)
+        ? [...Array.from(targets), to]
+        : targets
+    },
+  })
+
+  const legs = async (graph: GraphSubjectGraph) => {
+    const byRoute = new Map<number, number[]>()
+    await new GraphSubjectIndex(graph, new GraphTreeMeter(), ATLAS).forEach(
+      'leg',
+      path => {
+        const route = path[2] ?? -1
+        byRoute.set(route, [...(byRoute.get(route) ?? []), path[3] ?? -1])
+      },
+    )
+    return byRoute
+  }
+
+  // Positions outside the graph are never marked, so each reach lists them.
+  const reference = (graph: GraphSubjectGraph, route: number) => {
+    const listed: number[] = []
+    const seen = new Set<number>()
+    const rewrites = graph.rewrites(route, walk)
+    const visit = (node: number) => {
+      if (node >= 0 && node < graph.size) {
+        if (seen.has(node)) {
+          return
+        }
+        seen.add(node)
+      }
+      listed.push(node)
+      for (const child of Array.from(graph.targets(node, walk.step))) {
+        visit(rewrites.get(child) ?? child)
+      }
+    }
+    for (const root of Array.from(graph.targets(route, walk.roots))) {
+      visit(root)
+    }
+    return listed
+  }
+
+  it('lists each walk from routes sharing their stops as a plain search does', async () => {
+    const { graph, stops, routes } = await network()
+    const outside = leading(graph, stops.slice(0, 2), graph.size + 1, true)
+    const listed = await legs(outside)
+    expect(listed.size).toBe(routes.length)
+    for (const route of routes) {
+      expect(listed.get(route)).toEqual(reference(outside, route))
+    }
+    expect([...listed.values()].flat()).toContain(graph.size + 1)
+  })
+
+  it('fails as the graph does on reaching a position it lacks', async () => {
+    const { graph, stops } = await network()
+    const missing = graph.size + 9
+    const expected = (() => {
+      try {
+        graph.targets(missing, walk.step)
+      } catch (error) {
+        return error
+      }
+      throw new Error('The graph has targets for a position it lacks')
+    })()
+    await expect(legs(leading(graph, stops, missing, false))).rejects.toEqual(
+      expected,
+    )
+  })
+})
+
 describe('GraphSubjectIndex over unions', () => {
   it('lists each union level by its own walks', async () => {
     const regionsUnion = (walk: string) => [
@@ -107,15 +230,7 @@ describe('GraphSubjectIndex over unions', () => {
         reversed: regionsUnion('reversed'),
       },
     })
-    const store = new GraphBuilder(
-      {
-        spec,
-        kinds: ATLAS_KIND_NAMES,
-        inputOf: atlasNodeInputOf,
-        refuse: (rule, message) => new GraphRecordError(rule, message),
-      },
-      (node: AtlasNodeInput<string>) => node,
-    )
+    const store = atlasStore(spec)
     const place = (code: string) => store.add({ of: 'place', code })
     const c = store.add({ of: 'stop', place: place('C') })
     const d = store.add({ of: 'stop', place: place('D') })

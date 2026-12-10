@@ -157,6 +157,56 @@ export function memoIn<K, V>(
   return memo
 }
 
+type WalkFrame = { children: ArrayLike<number>; next: number; end: number }
+
+// Walks from many roots reread the same nodes; one flat copy of their
+// targets keeps those reads close together.
+class StepTargets {
+  private readonly start: Float64Array
+  private readonly end: Float64Array
+  private flat = new Float64Array(0)
+  private used = 0
+
+  constructor(
+    private readonly graph: GraphSubjectGraph,
+    private readonly step: number,
+  ) {
+    this.start = new Float64Array(graph.size).fill(-1)
+    this.end = new Float64Array(graph.size)
+  }
+
+  frame(node: number): WalkFrame {
+    const start = this.start[node]
+    const end = this.end[node]
+    if (start === undefined || end === undefined) {
+      const children = this.graph.targets(node, this.step)
+      return { children, next: 0, end: children.length }
+    }
+    if (start === -1) {
+      return this.copy(node)
+    }
+    return { children: this.flat, next: start, end }
+  }
+
+  private copy(node: number): WalkFrame {
+    const targets = this.graph.targets(node, this.step)
+    const from = this.used
+    const to = from + targets.length
+    if (to > this.flat.length) {
+      const grown = new Float64Array(Math.max(to, 2 * this.flat.length))
+      grown.set(this.flat)
+      this.flat = grown
+    }
+    for (let at = 0; at < targets.length; at++) {
+      this.flat[from + at] = targets[at] ?? -1
+    }
+    this.used = to
+    this.start[node] = from
+    this.end[node] = to
+    return { children: this.flat, next: from, end: to }
+  }
+}
+
 /**
  * Lists each distinct tree once and counts subjects from the lists, so a
  * group many members share is walked once whatever its subjects number.
@@ -177,6 +227,7 @@ export class GraphSubjectIndex {
   private lastIndex = new Map<number, number>()
   private readonly marks: Uint32Array[] = []
   private turn = 0
+  private readonly steps = new Map<number, StepTargets>()
 
   constructor(
     private readonly graph: GraphSubjectGraph,
@@ -550,22 +601,29 @@ export class GraphSubjectIndex {
     }
   }
 
+  private stepTargets(step: number): StepTargets {
+    let targets = this.steps.get(step)
+    if (!targets) {
+      targets = new StepTargets(this.graph, step)
+      this.steps.set(step, targets)
+    }
+    return targets
+  }
+
   private walk(
     roots: ArrayLike<number>,
     replaced: ReadonlyMap<number, number>,
     step: number,
   ): Promise<List> {
+    const targets = this.stepTargets(step)
     return this.marked(async seen => {
       const listed: number[] = []
-      const stack: { children: ArrayLike<number>; next: number }[] = []
+      const stack: WalkFrame[] = []
       const reach = (dependency: number) => {
         this.meter.charge(1)
         if (seen.mark(dependency)) {
           listed.push(dependency)
-          stack.push({
-            children: this.graph.targets(dependency, step),
-            next: 0,
-          })
+          stack.push(targets.frame(dependency))
         }
       }
       for (const dependency of Array.from(roots)) {
@@ -574,7 +632,7 @@ export class GraphSubjectIndex {
           if (shouldYieldEventLoop()) {
             await yieldEventLoop()
           }
-          if (top.next === top.children.length) {
+          if (top.next === top.end) {
             stack.pop()
             continue
           }
