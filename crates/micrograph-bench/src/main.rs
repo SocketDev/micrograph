@@ -134,7 +134,9 @@ fn measure(spec: &str, document: &str, queries: &str, name: &str) -> Result<(), 
     })?;
     replaced("other caches, over fresh", &mut engine, std::mem::swap)?;
     let records = engine.records.clone();
+    let spec = engine.spec.clone();
     freed("fresh engine", || drop(engine));
+    drop(spec);
     let records = Arc::try_unwrap(records).map_err(|_| "The records are still shared")?;
     let mut interner = None;
     freed("records but the interner", || {
