@@ -137,6 +137,40 @@ describe('paths per crossing target', () => {
 })
 
 describe('paths per crossing target, against brute force', () => {
+  // Two members' groups walk the same roots; one crosses into the other.
+  const sharedRoots: unknown[] = [
+    RICH_SBOM_HEADER,
+    { type: 'package', id: 'x@1' },
+    { type: 'package', id: 't@1' },
+    { type: 'package', id: 'y@1' },
+    { type: 'dependency', package: 1, dependsOn: [5, 6, 8] },
+    { type: 'dependency', package: 1, dependsOn: [7] },
+    { type: 'dependency', package: 3, dependsOn: [7] },
+    { type: 'dependency', member: 12 },
+    { type: 'dependency', package: 2 },
+    { type: 'dependencyGroup', name: 'main', direct: [4] },
+    { type: 'dependencyGroup', name: 'main', direct: [4] },
+    { type: 'member', key: 'a', dependencyGroups: [9] },
+    { type: 'member', key: 'b', dependencyGroups: [10] },
+    { type: 'workspace', root: 11, members: [11, 12] },
+    { type: 'producer', tool: 't', workspaces: [13] },
+  ]
+
+  it.each(['all', 'matching'] as const)('keeps each source apart across a crossing, entering %s', async entry => {
+    const walk = groupWalk(sharedRoots)
+    const engine = queryEngine(RICH_SBOM_SPEC, sharedRoots)
+    const expected = crossingPaths(walk, walk.naming(2), entry)
+    expect([...expected.counts]).toEqual([
+      [11, 3n],
+      [12, 1n],
+    ])
+    const { chains } = await chainsOf(engine, Q.chains('group', Q.named('package', 'id', 't@1'), 10, { entry, total: true }))
+    expect(totals(chains)).toEqual([...expected.counts])
+    for (const [into] of expected.counts) {
+      expect(chains.find(chain => chain.into === into)?.paths).toEqual(expected.list(into, 10).sort(compareChains))
+    }
+  })
+
   it.each(Array.from({ length: 150 }, (_, seed) => seed + 1))(
     'counts them, and lists the first k in canonical order, seed %i',
     async seed => {
