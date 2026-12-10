@@ -80,6 +80,8 @@ export type GraphOverlayStore = {
   kindIndexOf(node: number): number
   targetsOf(node: number, slot: number): ArrayLike<number>
   numbering(): Promise<GraphOverlayNumbering>
+  /** The numbering of the document read, until the store changes. */
+  documentNumbering(): Promise<GraphOverlayNumbering>
   records(): AsyncIterable<string>
   refuse(rule: string, message: string): never
 }
@@ -701,15 +703,15 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     options: GraphOverlayLoadOptions = {},
   ): Promise<GraphOverlays<S, Values>> {
     const overlays = new GraphOverlays(store, registry)
-    await overlays.readDocument(doc, await store.numbering(), options)
+    await overlays.readDocument(doc, options)
     return overlays
   }
 
   protected async readDocument(
     doc: readonly unknown[],
-    numbering: GraphOverlayNumbering,
     { treeBudget, meter }: GraphOverlayLoadOptions,
   ): Promise<void> {
+    const numbering = await this.store.documentNumbering()
     const { registry, store } = this
     const { scoped, bodies } = graphOverlayRecords(store.spec, doc, (rule, message) =>
       store.refuse(rule, message),
@@ -1085,7 +1087,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     ) {
       return
     }
-    const numbering = this.loaded?.numbering ?? (await this.store.numbering())
+    const numbering = await this.store.documentNumbering()
     const positions: number[] = []
     for (const [path, entries] of this.subjectEntries(name)) {
       if (shouldYieldEventLoop()) {
@@ -1537,9 +1539,9 @@ export class RichSBOMOverlays<P, Values> extends GraphOverlays<
     registry: GraphOverlayRegistry<Values>,
     options: GraphOverlayLoadOptions = {},
   ): Promise<RichSBOMOverlays<P, Values>> {
-    const { store, numbering } = await RichSBOMStore.load(doc, idOf)
+    const { store } = await RichSBOMStore.load(doc, idOf)
     const overlays = new RichSBOMOverlays(store, registry)
-    await overlays.readDocument(doc, numbering, options)
+    await overlays.readDocument(doc, options)
     return overlays
   }
 
@@ -1599,7 +1601,7 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
   to: RichSBOMOverlays<Q, Values>,
   cut: RichSBOMCut,
 ): Promise<RichSBOMRebinding> {
-  const numbering = await from.store.numbering()
+  const numbering = await from.store.documentNumbering()
   const kindAt = (at: number) => {
     const node = numbering.nodeAt(at)
     return node === undefined ? undefined : from.store.kindOf(node)

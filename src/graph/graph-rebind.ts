@@ -493,7 +493,7 @@ async function bindingSide(
   readings: Map<string, number>,
 ) {
   const { spec } = store
-  const numbering: GraphOverlayNumbering = await store.numbering()
+  const numbering: GraphOverlayNumbering = await store.documentNumbering()
   const targets = (node: number, slot: number) =>
     Array.from(store.targetsOf(node, slot))
   const one = (node: number, slot: number) => {

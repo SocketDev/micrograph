@@ -104,6 +104,10 @@ export class GraphDocumentStore implements GraphOverlayStore {
     })
   }
 
+  documentNumbering(): Promise<GraphOverlayNumbering> {
+    return this.numbering()
+  }
+
   async *records(): AsyncGenerator<string> {
     for (let at = 0; at < this.size; at++) {
       yield canonicalJson(this.doc[at])

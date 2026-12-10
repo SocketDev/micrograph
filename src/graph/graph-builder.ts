@@ -484,6 +484,7 @@ export class GraphBuilder<
   private loaded = 0
   private readonly producerSet = new Set<number>()
   private numbered: Promise<GraphBuilderNumbering<Kind>> | undefined
+  private readNumbering: GraphBuilderNumbering<Kind> | undefined
 
   constructor(
     readonly bound: GraphBuilderSpec<Kind, Stored>,
@@ -672,7 +673,7 @@ export class GraphBuilder<
     const gapless = positions.every(
       (position, node) => position === dense.position(node),
     )
-    return gapless
+    this.readNumbering = gapless
       ? dense
       : new GraphBuilderNumbering(
           this.bound,
@@ -680,6 +681,7 @@ export class GraphBuilder<
           positions.length,
           Int32Array.from(positions),
         )
+    return this.readNumbering
   }
 
   /** Unlike `load`, takes records in any order. */
@@ -929,6 +931,7 @@ export class GraphBuilder<
       return found
     }
     this.numbered = undefined
+    this.readNumbering = undefined
     this.indexAdd(node, hash)
     return node
   }
@@ -994,6 +997,7 @@ export class GraphBuilder<
     }
     this.cycleKeys.set(nodes, keys)
     this.numbered = undefined
+    this.readNumbering = undefined
     this.cycles.set(text, nodes)
     return nodes
   }
@@ -1149,6 +1153,12 @@ export class GraphBuilder<
   numbering(): Promise<GraphBuilderNumbering<Kind>> {
     this.numbered ??= this.number()
     return this.numbered
+  }
+
+  documentNumbering(): Promise<GraphBuilderNumbering<Kind>> {
+    return this.readNumbering
+      ? Promise.resolve(this.readNumbering)
+      : this.numbering()
   }
 
   private async reachable(

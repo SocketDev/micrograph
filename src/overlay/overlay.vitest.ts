@@ -13,6 +13,7 @@ import {
   readGraphOverlayForm,
 } from './overlay-forms.js'
 import {
+  GraphOverlays,
   RichSBOMOverlays,
   composeRichSBOMOverlays,
   documentSubjectGraph,
@@ -747,31 +748,88 @@ describe('Reading a document with records of unknown types', () => {
   })
 
   it('lists values at the positions of the document they were read from', async () => {
-    const { store, producer, workspace, a } = reactor(newStore())
-    const overlays = overlaysOf(store)
-    overlays.set('definedAt', [producer, workspace, a], { file: 'a/pom.xml' })
-    const later: unknown[] = withRecordAt(await overlays.document(), 1, {
-      type: 'example.future',
-    })
+    const later = await definedAtLater()
     const read = await RichSBOMOverlays.load(later, identity, HOST)
-    const listed: unknown[] = []
-    await read.forEachText('definedAt', positions => {
-      for (const position of positions) {
-        const record = later[position]
-        listed.push(
-          isObject(record)
-            ? [record['type'], record['tool'] ?? record['key']]
-            : record,
-        )
-      }
+    expect(await listedIn(read, 'definedAt', later)).toEqual(DEFINED_AT)
+  })
+
+  it('reads a document at the positions a builder loaded it at', async () => {
+    const later = await definedAtLater()
+    const store = newStore()
+    await store.loadWritten(later)
+    const read = await GraphOverlays.read(store, later, HOST)
+    expect(await listedIn(read, 'definedAt', later)).toEqual(DEFINED_AT)
+  })
+
+  it('lists values at the written positions once the store changes', async () => {
+    const read = await RichSBOMOverlays.load(
+      await definedAtLater(),
+      identity,
+      HOST,
+    )
+    const added = read.store.add(pkg('org.example:added'))
+    const member = read.store.add({
+      kind: 'member',
+      key: 'org.example:added',
+      package: added,
     })
-    expect(listed).toEqual([
-      ['producer', 'maven'],
+    const workspace = read.store.add({
+      kind: 'workspace',
+      root: member,
+      members: [member],
+    })
+    const gradle = read.store.add({
+      kind: 'producer',
+      tool: 'gradle',
+      source: 'build.gradle',
+      workspaces: [workspace],
+    })
+    read.set('example.affects', [added], advisory('EX-1'))
+    read.set('definedAt', [gradle, workspace, member], { file: 'build.gradle' })
+    const written: unknown[] = await read.document()
+    expect(await listedIn(read, 'example.affects', written)).toEqual([
+      ['package', 'org.example:added'],
+    ])
+    expect(await listedIn(read, 'definedAt', written)).toEqual([
+      ...DEFINED_AT,
+      ['producer', 'gradle'],
       ['workspace', undefined],
-      ['member', 'org.example:a'],
+      ['member', 'org.example:added'],
     ])
   })
 })
+
+const DEFINED_AT = [
+  ['producer', 'maven'],
+  ['workspace', undefined],
+  ['member', 'org.example:a'],
+]
+
+async function definedAtLater(): Promise<unknown[]> {
+  const { store, producer, workspace, a } = reactor(newStore())
+  const overlays = overlaysOf(store)
+  overlays.set('definedAt', [producer, workspace, a], { file: 'a/pom.xml' })
+  return withRecordAt(await overlays.document(), 1, { type: 'example.future' })
+}
+
+async function listedIn(
+  overlays: GraphOverlays<RichSBOMStore<string>, HostValues>,
+  name: string,
+  doc: readonly unknown[],
+): Promise<unknown[]> {
+  const listed: unknown[] = []
+  await overlays.forEachText(name, positions => {
+    for (const position of positions) {
+      const record = doc[position]
+      listed.push(
+        isObject(record)
+          ? [record['type'], record['tool'] ?? record['key'] ?? record['id']]
+          : record,
+      )
+    }
+  })
+  return listed
+}
 
 async function textsOf(written: {
   records(): AsyncIterable<string>
@@ -978,14 +1036,16 @@ async function rebound(
   from: Fixture,
   to: Fixture,
   cut: readonly string[] = [],
+  gap = false,
 ): Promise<string[]> {
-  return (await rebinding(from, to, cut)).uses
+  return (await rebinding(from, to, cut, gap)).uses
 }
 
 async function rebinding(
   from: Fixture,
   to: Fixture,
   cut: readonly string[] = [],
+  gap = false,
 ): Promise<{ uses: string[]; ambiguous: number }> {
   const before = await storeOf(from)
   const after = await storeOf(to)
@@ -994,11 +1054,20 @@ async function rebinding(
     values.set('test.paths', path, { path: labelOfUse(before, path) })
   }
   const target = overlaysOf(after)
-  const { ambiguous } = await rebindRichSBOMOverlays(
-    values,
-    target,
-    await cutOf(before, cut),
-  )
+  const cutAt = await cutOf(before, cut)
+  const { ambiguous } = gap
+    ? await rebindRichSBOMOverlays(
+        await RichSBOMOverlays.load(
+          withRecordAt(await values.document(), 1, { type: 'example.future' }),
+          identity,
+          HOST,
+        ),
+        target,
+        new Map(
+          Array.from(cutAt, ([at, nodes]) => [at + 1, nodes.map(n => n + 1)]),
+        ),
+      )
+    : await rebindRichSBOMOverlays(values, target, cutAt)
   const uses = (await storeSubjects(after, 'use')).map(
     path =>
       `${labelOfUse(after, path)}: ${target
@@ -1114,10 +1183,14 @@ describe('rebindRichSBOMOverlays', () => {
   })
 
   it('drops the values of uses a cut takes out', async () => {
-    expect(await rebound(sharedGroup, sharedGroupCut, ['a'])).toEqual([
+    const kept = [
       'member x main b -> : member x main b -> a',
       'member y main b -> : member y main b -> a',
-    ])
+    ]
+    expect(await rebound(sharedGroup, sharedGroupCut, ['a'])).toEqual(kept)
+    expect(await rebound(sharedGroup, sharedGroupCut, ['a'], true)).toEqual(
+      kept,
+    )
   })
 
   it('keeps a use whose edge a replacement leads away from the cut', async () => {
