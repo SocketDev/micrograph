@@ -454,15 +454,19 @@ export class GraphQueryModel {
           found.push(node)
         }
       }
+      const { start, targets } = this.reverseStep
+      const addParents = (node: number) => {
+        const end = start[node + 1] ?? 0
+        for (let edge = start[node] ?? 0; edge < end; edge++) {
+          add(targets[edge] ?? 0)
+        }
+        return end - (start[node] ?? 0)
+      }
       for (const from of this.contexts[context]?.to.keys() ?? []) {
-        const parents = listOf(this.reverseStep, from)
-        work.step(parents.length)
-        parents.forEach(add)
+        work.step(addParents(from))
       }
       for (let at = 0; at < found.length; at++) {
-        const parents = listOf(this.reverseStep, found[at] ?? 0)
-        work.step(parents.length + 1)
-        parents.forEach(add)
+        work.step(addParents(found[at] ?? 0) + 1)
       }
       const shadow = Int32Array.from(found).sort()
       this.shadows[context] = shadow

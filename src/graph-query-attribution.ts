@@ -1,4 +1,4 @@
-import { listOf } from './graph-query-model.js'
+import { listOf, nextTag } from './graph-query-model.js'
 import { forEachStronglyConnected } from './sharing.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
@@ -61,6 +61,10 @@ export class GraphAttribution {
     const plainOf = (dependency: number) =>
       plain.bits[full.of[dependency] ?? -1]
     const rootBits: (ReadonlyMap<number, Bits | undefined> | undefined)[] = []
+    const rootsByContext: number[][] = model.contexts.map(() => [])
+    for (const { context, roots } of model.identities) {
+      rootsByContext[context]?.push(...roots)
+    }
     for (const [index, context] of model.contexts.entries()) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
@@ -68,7 +72,15 @@ export class GraphAttribution {
       if (index === 0 || !context.to.size) {
         continue
       }
-      const found = await classReach(model, index, plainOf, bitOf, words, work)
+      const found = await classReach(
+        model,
+        index,
+        rootsByContext[index] ?? [],
+        plainOf,
+        bitOf,
+        words,
+        work,
+      )
       reachBytes += found.bytes
       rootBits[index] = found.roots
     }
@@ -255,17 +267,21 @@ async function plainReach(
   for (const sink of sinks) {
     marked[sink] = 1
   }
+  const reverse = model.reverseStep
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     inCone[full.of[node] ?? 0] = 1
-    const sources = listOf(model.reverseStep, node)
-    work.step(sources.length + 1)
-    for (const source of sources) {
+    const end = reverse.start[node + 1] ?? 0
+    const first = reverse.start[node] ?? 0
+    work.step(end - first + 1)
+    for (let edge = first; edge < end; edge++) {
+      const source = reverse.targets[edge] ?? 0
       if (!marked[source]) {
         marked[source] = 1
         pending.push(source)
       }
     }
   }
+  const { start, targets } = model.step
   const bits: (Bits | undefined)[] = new Array<Bits | undefined>(count)
   let bytes = 0
   for (let component = 0; component < count; component++) {
@@ -282,10 +298,11 @@ async function plainReach(
       if (bit >= 0) {
         own.push(bit)
       }
-      const children = listOf(model.step, at)
-      work.step(children.length)
-      for (const child of children) {
-        const below = full.of[child] ?? -1
+      const end = start[at + 1] ?? 0
+      const first = start[at] ?? 0
+      work.step(end - first)
+      for (let edge = first; edge < end; edge++) {
+        const below = full.of[targets[edge] ?? 0] ?? -1
         const known = below === component ? undefined : bits[below]
         if (known) {
           arrays.push(known)
@@ -306,114 +323,110 @@ async function plainReach(
 async function classReach(
   model: GraphQueryModel,
   context: number,
+  roots: readonly number[],
   plainOf: (dependency: number) => Bits | undefined,
   bitOf: Int32Array,
   words: number,
   work: GraphQueryWork,
 ): Promise<{ roots: Map<number, Bits | undefined>; bytes: number }> {
-  const { to: from } = model.contexts[context] ?? {
-    to: new Map<number, number>(),
-  }
-  const above = new Uint8Array(model.size)
-  const pending = [...from.keys()]
-  for (const source of pending) {
-    above[source] = 1
-  }
-  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    const sources = listOf(model.reverseStep, node)
-    work.step(sources.length + 1)
-    for (const source of sources) {
-      if (!above[source]) {
-        above[source] = 1
-        pending.push(source)
+  const from = model.contexts[context]?.to ?? new Map<number, number>()
+  const pooled = model.scratch.take()
+  try {
+    const tag = nextTag(pooled)
+    const above = pooled.marks
+    for (const node of model.shadow(context, work)) {
+      above[node] = tag
+    }
+    for (const node of from.keys()) {
+      above[node] = tag
+    }
+    const local = new Map<number, number>()
+    const nodes: number[] = []
+    const lists: number[][] = []
+    const outside: Bits[][] = []
+    const enter = (node: number) => {
+      let at = local.get(node)
+      if (at === undefined) {
+        at = nodes.length
+        local.set(node, at)
+        nodes.push(node)
+        lists.push([])
+        outside.push([])
+      }
+      return at
+    }
+    for (const root of roots) {
+      if (above[root] === tag) {
+        enter(root)
       }
     }
-  }
-  const roots: number[] = []
-  for (const identity of model.identities) {
-    if (identity.context === context) {
-      for (const root of identity.roots) {
-        roots.push(root)
-      }
-    }
-  }
-  const local = new Map<number, number>()
-  const nodes: number[] = []
-  const lists: number[][] = []
-  const outside: Bits[][] = []
-  const enter = (node: number) => {
-    let at = local.get(node)
-    if (at === undefined) {
-      at = nodes.length
-      local.set(node, at)
-      nodes.push(node)
-      lists.push([])
-      outside.push([])
-    }
-    return at
-  }
-  for (const root of roots) {
-    if (above[root]) {
-      enter(root)
-    }
-  }
-  for (let next = 0; next < nodes.length; next++) {
-    const node = nodes[next] ?? 0
-    const children = listOf(model.step, node)
-    work.step(children.length)
-    for (const child of children) {
-      const read = from.get(child) ?? child
-      if (above[read]) {
-        lists[next]?.push(enter(read))
-      } else {
-        const bits = plainOf(read)
-        if (bits) {
-          outside[next]?.push(bits)
+    const { start, targets } = model.step
+    for (let next = 0; next < nodes.length; next++) {
+      const node = nodes[next] ?? 0
+      const end = start[node + 1] ?? 0
+      const first = start[node] ?? 0
+      work.step(end - first)
+      const list = lists[next] ?? []
+      const plain = outside[next] ?? []
+      for (let edge = first; edge < end; edge++) {
+        const child = targets[edge] ?? 0
+        const read = from.get(child) ?? child
+        if (above[read] === tag) {
+          list.push(enter(read))
+        } else {
+          const bits = plainOf(read)
+          if (bits) {
+            plain.push(bits)
+          }
         }
       }
     }
-  }
-  const bitsOf: (Bits | undefined)[] = new Array<Bits | undefined>(nodes.length)
-  const made = new Set<Bits>()
-  await forEachStronglyConnected(lists, component => {
-    const inside = new Set(component)
-    const own: number[] = []
-    const arrays: Bits[] = []
-    for (const at of component) {
-      const bit = bitOf[nodes[at] ?? -1] ?? -1
-      if (bit >= 0) {
-        own.push(bit)
+    const bitsOf: (Bits | undefined)[] = new Array<Bits | undefined>(
+      nodes.length,
+    )
+    const made = new Set<Bits>()
+    await forEachStronglyConnected(lists, component => {
+      const inside = new Set(component)
+      const own: number[] = []
+      const arrays: Bits[] = []
+      for (const at of component) {
+        const bit = bitOf[nodes[at] ?? -1] ?? -1
+        if (bit >= 0) {
+          own.push(bit)
+        }
+        arrays.push(...(outside[at] ?? []))
+        for (const child of lists[at] ?? []) {
+          const known = inside.has(child) ? undefined : bitsOf[child]
+          if (known) {
+            arrays.push(known)
+          }
+        }
       }
-      arrays.push(...(outside[at] ?? []))
-      for (const child of lists[at] ?? []) {
-        const known = inside.has(child) ? undefined : bitsOf[child]
-        if (known) {
-          arrays.push(known)
+      const bits = union(arrays, own, words, work)
+      if (bits && !arrays.includes(bits)) {
+        made.add(bits)
+      }
+      for (const at of component) {
+        bitsOf[at] = bits
+      }
+    })
+    const found = new Map<number, Bits | undefined>()
+    const kept = new Set<Bits>()
+    for (const root of roots) {
+      const at = local.get(root)
+      if (at !== undefined) {
+        const bits = bitsOf[at]
+        found.set(root, bits)
+        if (bits && made.has(bits)) {
+          kept.add(bits)
         }
       }
     }
-    const bits = union(arrays, own, words, work)
-    if (bits && !arrays.includes(bits)) {
-      made.add(bits)
+    return {
+      roots: found,
+      bytes: [...kept].reduce((sum, bits) => sum + bits.byteLength, 0),
     }
-    for (const at of component) {
-      bitsOf[at] = bits
-    }
-  })
-  const found = new Map<number, Bits | undefined>()
-  const kept = new Set<Bits>()
-  for (const root of roots) {
-    const at = local.get(root)
-    if (at !== undefined) {
-      const bits = bitsOf[at]
-      found.set(root, bits)
-      if (bits && made.has(bits)) {
-        kept.add(bits)
-      }
-    }
-  }
-  return {
-    roots: found,
-    bytes: [...kept].reduce((sum, bits) => sum + bits.byteLength, 0),
+  } finally {
+    model.scratch.give(pooled)
   }
 }
