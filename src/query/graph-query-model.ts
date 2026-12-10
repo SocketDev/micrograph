@@ -6,32 +6,72 @@ import type { GraphRecord } from '../graph/graph-records.js'
 import type { GraphSpec, GraphWalk } from '../graph/graph-spec.js'
 import type { Adjacency } from '../util/sharing.js'
 
+export type GraphQueryBudget = 'steps' | 'time' | 'memory'
+
+const OVER: Record<GraphQueryBudget, (limit: number) => string> = {
+  steps: limit => `needs more than ${limit} steps`,
+  time: limit => `takes more than ${limit} ms`,
+  memory: limit => `keeps more than ${limit} values`,
+}
+
 export class GraphQueryBudgetError extends Error {
   constructor(
     readonly operator: string,
     readonly limit: number,
+    readonly budget: GraphQueryBudget = 'steps',
   ) {
-    super(`${operator} needs more than ${limit} steps`)
+    super(`${operator} ${OVER[budget](limit)}`)
   }
 }
 
+const STEPS_PER_CLOCK = 4096
+
 export class GraphQueryWork {
   spent = 0
+  held = 0
+  private readonly started = performance.now()
+  private clockAt: number
 
   constructor(
     readonly operator: string,
     readonly limit: number,
-  ) {}
+    readonly timeLimitMs = Infinity,
+    readonly memoryLimit = Infinity,
+  ) {
+    this.clockAt = timeLimitMs === Infinity ? Infinity : STEPS_PER_CLOCK
+  }
+
+  hold(values: number): void {
+    this.held += values
+    if (this.held > this.memoryLimit) {
+      throw new GraphQueryBudgetError(this.operator, this.memoryLimit, 'memory')
+    }
+  }
 
   step(count = 1): void {
     this.spent += count
     if (this.spent > this.limit) {
       throw new GraphQueryBudgetError(this.operator, this.limit)
     }
+    if (this.spent >= this.clockAt) {
+      this.clockAt = this.spent + STEPS_PER_CLOCK
+      if (this.ms > this.timeLimitMs) {
+        throw new GraphQueryBudgetError(this.operator, this.timeLimitMs, 'time')
+      }
+    }
+  }
+
+  get ms(): number {
+    return performance.now() - this.started
   }
 
   get left(): number {
     return Math.max(0, this.limit - this.spent)
+  }
+
+  affords(steps: bigint): boolean {
+    const { left } = this
+    return left === Infinity || steps <= BigInt(Math.floor(left))
   }
 }
 
@@ -216,6 +256,38 @@ export class GraphQueryModel {
   cut: GraphComponents = { of: new Int32Array(0), members: NO_LISTS }
   frontiers: (readonly number[])[] = []
   private readonly shadows: (Int32Array | undefined)[] = []
+
+  /** The values its load built, each shared array once; shadows count as each is built. */
+  get held(): number {
+    const adjacencies = new Set([
+      ...[this.step, this.reverseStep, this.roots, this.rootListers, this.rewrites, this.enter],
+      ...[this.owners, this.bySubject, this.byInto, this.full.members, this.cut.members],
+    ])
+    const flat = new Set<{ readonly length: number }>([
+      ...[this.kinds, this.pairFrom, this.pairTo, this.subjectOf, this.crossing, this.unresolved],
+      ...[this.identityOf, this.isFrom, this.full.of, this.cut.of, this.names],
+    ])
+    let held = 0
+    for (const { start, targets } of adjacencies) {
+      held += start.length + targets.length
+    }
+    for (const array of flat) {
+      held += array.length
+    }
+    for (const { pairs, to, from } of this.contexts) {
+      held += pairs.length + 2 * (to.size + from.size)
+    }
+    for (const { roots, sources } of this.identities) {
+      held += roots.length + sources.length + 1
+    }
+    for (const replacing of this.identitiesReplacingTo.values()) {
+      held += replacing.length + 1
+    }
+    for (const frontier of new Set(this.frontiers)) {
+      held += frontier.length
+    }
+    return held + this.frontiers.length
+  }
 
   private constructor(
     readonly spec: GraphSpec,
@@ -469,6 +541,7 @@ export class GraphQueryModel {
         work.step(addParents(found[at] ?? 0) + 1)
       }
       const shadow = Int32Array.from(found).sort()
+      work.hold(shadow.length)
       this.shadows[context] = shadow
       return shadow
     } finally {

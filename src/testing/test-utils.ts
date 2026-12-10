@@ -2,11 +2,25 @@ import { RICH_SBOM_HEADER } from '../format/document.js'
 import { RichSBOMStore } from '../store/store.js'
 
 import type { RichSBOM } from '../format/document.js'
+import type { GraphQueryResult, GraphQueryValue } from '../query/graph-query.js'
 import type { RichSBOMBatch, RichSBOMNodeInput } from '../store/store.js'
 
 type Node = RichSBOMNodeInput<string>
 
 export type Adder = { add(node: Node): number }
+
+export function answered(result: GraphQueryResult): {
+  value: GraphQueryValue
+  caveat: readonly number[]
+} {
+  if (!result.ok) {
+    throw new Error(`${result.error.kind}: ${result.error.message}`)
+  }
+  return {
+    value: result.value,
+    caveat: result.problems.flatMap(problem => problem.nodes),
+  }
+}
 
 export function identity(id: string): string {
   return id

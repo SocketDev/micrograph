@@ -201,12 +201,12 @@ describe('overlay filters over a spec of another format', () => {
     overlays.set('atlas.toll', [17, 15, 13, 9], 2)
     const index = new GraphOverlayIndex(space, overlays)
     expect(index.kindOf('atlas.toll')).toBe('leg')
-    const two = await index.matching('atlas.toll', { test: 'eq', value: 2 })
+    const two = await index.matching('atlas.toll', { test: 'eq', value: 2 }, work())
     expect(await pathsOf(space, two)).toEqual([
       [17, 14, 11, 7],
       [17, 15, 13, 9],
     ])
-    const any = await index.matching('atlas.toll', { test: 'exists' })
+    const any = await index.matching('atlas.toll', { test: 'exists' }, work())
     expect(
       await pathsOf(space, await liftTo(space, any, 'region', work())),
     ).toEqual([
