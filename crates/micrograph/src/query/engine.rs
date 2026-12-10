@@ -191,6 +191,30 @@ pub fn glob_matches(glob: &str, text: &str) -> bool {
     glob[g..].iter().all(|&char| char == '*')
 }
 
+/// Overlays whose subjects a host could not resolve, each in its registry.
+#[derive(Clone, Default)]
+pub struct HostMarks(Vec<String>);
+
+impl HostMarks {
+    /// `registered` is the host's registry, if it has one.
+    pub fn new(names: Vec<String>, registered: Option<&dyn Fn(&str) -> bool>) -> Done<HostMarks> {
+        if let Some(name) = names.first()
+            && registered.is_none()
+        {
+            return query_error(
+                Rule::Overlay,
+                format!("The engine has no overlays, so none names {name}"),
+            );
+        }
+        if let Some(registered) = registered
+            && let Some(name) = names.iter().find(|name| !registered(name))
+        {
+            return query_error(Rule::Overlay, format!("No overlay {name} names subjects"));
+        }
+        Ok(HostMarks(names))
+    }
+}
+
 /// Queries over a document of any spec: its subjects, walks and overlays.
 pub struct Engine {
     pub spec: Arc<Spec>,
@@ -198,7 +222,7 @@ pub struct Engine {
     pub space: Space,
     pub overlays: Overlays,
     overlay_index: OverlayIndex,
-    unresolved_overlays: Vec<String>,
+    host_marks: HostMarks,
     models: HashMap<String, Arc<Model>>,
     ends: HashMap<String, Arc<Vec<i32>>>,
     universes: HashMap<String, Arc<UniverseNodes>>,
@@ -254,11 +278,7 @@ pub struct RunOptions {
 }
 
 impl Engine {
-    pub fn new(
-        spec: Arc<Spec>,
-        records: Arc<Records>,
-        unresolved_overlays: Vec<String>,
-    ) -> Done<Engine> {
+    pub fn new(spec: Arc<Spec>, records: Arc<Records>, host_marks: HostMarks) -> Done<Engine> {
         let graph = Graph::new(&spec, records.clone());
         let space = Space::new(spec.clone(), graph)?;
         Ok(Engine {
@@ -267,7 +287,7 @@ impl Engine {
             space,
             overlays: Overlays::default(),
             overlay_index: OverlayIndex::default(),
-            unresolved_overlays,
+            host_marks,
             models: HashMap::default(),
             ends: HashMap::default(),
             universes: HashMap::default(),
@@ -283,7 +303,7 @@ impl Engine {
         Engine::new(
             self.spec.clone(),
             self.records.clone(),
-            self.unresolved_overlays.clone(),
+            self.host_marks.clone(),
         )
     }
 
@@ -476,7 +496,7 @@ impl Engine {
 
     fn unresolved_marks(&self, model: &Model) -> Vec<i32> {
         let mut subjects = FxSet::default();
-        for name in &self.unresolved_overlays {
+        for name in &self.host_marks.0 {
             if let Some(values) = self.overlays.values.get(name) {
                 for (path, _) in values.each() {
                     subjects.insert(path.last().copied().unwrap_or(-1));
@@ -2205,4 +2225,31 @@ fn operation_of(operation: SetOperation) -> Operation {
 
 fn ends_key(kind: &str) -> String {
     format!("ends {kind}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HostMarks;
+    use crate::work::{Fail, Rule};
+
+    fn rule(found: Result<HostMarks, Fail>) -> Option<Rule> {
+        match found {
+            Err(Fail::Query { rule, .. }) => Some(rule),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn refuses_a_mark_outside_the_registry() {
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        let registry = |name: &str| name == "closed";
+        assert!(HostMarks::new(names(&["closed"]), Some(&registry)).is_ok());
+        assert!(HostMarks::new(names(&[]), None).is_ok());
+        let misspelt = HostMarks::new(names(&["closed", "closd"]), Some(&registry));
+        assert_eq!(rule(misspelt), Some(Rule::Overlay));
+        assert_eq!(
+            rule(HostMarks::new(names(&["closed"]), None)),
+            Some(Rule::Overlay)
+        );
+    }
 }

@@ -6,7 +6,9 @@ use cap::Cap;
 use mimalloc::MiMalloc;
 use serde::Deserialize;
 
-use micrograph::{Engine, LIMITS, Meter, Node, Overlays, Records, RunOptions, Spec, compile};
+use micrograph::{
+    Engine, HostMarks, LIMITS, Meter, Node, Overlays, Records, RunOptions, Spec, compile,
+};
 
 #[global_allocator]
 static ALLOCATOR: Cap<MiMalloc> = Cap::new(MiMalloc, usize::MAX);
@@ -94,7 +96,7 @@ fn measure(spec: &str, document: &str, queries: &str, name: &str) -> Result<(), 
     let bytes = read(document, std::fs::read)?;
     let records = Arc::new(Records::parse(&spec, &bytes).map_err(failed)?);
     drop(bytes);
-    let mut engine = Engine::new(spec, records, Vec::new()).map_err(failed)?;
+    let mut engine = Engine::new(spec, records, HostMarks::default()).map_err(failed)?;
     let options = RunOptions {
         params: Default::default(),
         limits: LIMITS,

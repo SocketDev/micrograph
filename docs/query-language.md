@@ -260,7 +260,7 @@ Rule    ::= "param" | "limit"                              -- §9
 
 ## 7. Unresolved nodes and the caveat
 
-- **Host marks.** A host names overlays whose subjects it could not resolve. A node of `N` is marked when it is such a subject, or when its `via` slot names one.
+- **Host marks.** A host names overlays whose subjects it could not resolve. A node of `N` is marked when such a subject ends in it, or when its `via` slot names a node one ends in.
   - Every name must be in the host's registry; a misspelt name is refused when the engine is built (`overlay`).
 - **What a node hides.** An unresolved node's steps are unknown. An answer is exact for the micrograph as stated, and the caveat lists the unresolved nodes that could change it.
 - **Caveat.** An operator that reads walks adds the unresolved nodes reachable from the sources its answer considers, through crossings when it crosses.
