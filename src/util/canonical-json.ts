@@ -147,3 +147,68 @@ export function canonicalJsonOfTexts(
 export function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
 }
+
+export type JsonValue =
+  | null
+  | boolean
+  | number
+  | string
+  | readonly JsonValue[]
+  | { readonly [name: string]: JsonValue }
+
+/** A value JSON.parse could give: plain objects and arrays, finite numbers. */
+export function isJsonValue(value: unknown): value is JsonValue {
+  const onPath = new Set<object>()
+  const stack: { container: object; members: readonly unknown[]; at: number }[] = []
+  let next: unknown = value
+  for (;;) {
+    if (typeof next === 'number' ? !Number.isFinite(next) : !isJsonScalar(next)) {
+      const members = jsonMembers(next)
+      if (!members || typeof next !== 'object' || next === null || onPath.has(next)) {
+        return false
+      }
+      onPath.add(next)
+      stack.push({ container: next, members, at: 0 })
+    }
+    let frame = stack.at(-1)
+    while (frame && frame.at === frame.members.length) {
+      onPath.delete(frame.container)
+      stack.pop()
+      frame = stack.at(-1)
+    }
+    if (!frame) {
+      return true
+    }
+    next = frame.members[frame.at++]
+  }
+}
+
+function isJsonScalar(value: unknown): boolean {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    typeof value === 'number'
+  )
+}
+
+function jsonMembers(value: unknown): readonly unknown[] | undefined {
+  if (Array.isArray(value)) {
+    const members: unknown[] = []
+    for (let at = 0; at < value.length; at++) {
+      if (!(at in value)) {
+        return undefined
+      }
+      const member: unknown = value[at]
+      members.push(member)
+    }
+    return members
+  }
+  if (typeof value !== 'object' || value === null) {
+    return undefined
+  }
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+    ? Object.values(value)
+    : undefined
+}

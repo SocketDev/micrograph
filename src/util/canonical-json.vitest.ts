@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { canonicalJson } from './canonical-json.js'
+import { canonicalJson, isJsonValue } from './canonical-json.js'
 
 describe('canonicalJson', () => {
   it('writes nesting as deep as JSON.parse reads', () => {
@@ -41,5 +41,38 @@ describe('canonicalJson', () => {
   it('refuses what JSON cannot hold', () => {
     expect(() => canonicalJson({ a: Number.NaN })).toThrow()
     expect(() => canonicalJson([undefined])).toThrow()
+  })
+})
+
+describe('isJsonValue', () => {
+  it('takes what JSON.parse gives, however deep, and a value reached twice', () => {
+    const depth = 100_000
+    expect(isJsonValue(JSON.parse(`${'['.repeat(depth)}{"a":[null,true,-0.5,"x"]}${']'.repeat(depth)}`))).toBe(true)
+    const shared = { a: 1 }
+    expect(isJsonValue([shared, { b: shared }, Object.create(null)])).toBe(true)
+  })
+
+  it('refuses what JSON cannot hold', () => {
+    const holed: number[] = []
+    holed[1] = 2
+    const cyclic: unknown[] = []
+    cyclic.push([cyclic])
+    for (const value of [
+      undefined,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      1n,
+      Symbol('s'),
+      () => 1,
+      new Map(),
+      new Date(0),
+      holed,
+      [undefined],
+      { a: undefined },
+      { a: [1, { b: Number.NaN }] },
+      cyclic,
+    ]) {
+      expect(isJsonValue(value)).toBe(false)
+    }
   })
 })

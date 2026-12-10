@@ -1,3 +1,5 @@
+import { isJsonValue } from '../util/canonical-json.js'
+
 export type GraphArity = 'one' | 'optional' | 'ordered' | 'set'
 
 export type GraphSlot = {
@@ -181,8 +183,11 @@ export type GraphValueType =
   | { readonly type: 'string' }
   | { readonly type: 'natural' }
   | { readonly type: 'true' }
+  | { readonly type: 'boolean' }
   | { readonly type: 'enum'; readonly values: readonly string[] }
   | { readonly type: 'map'; readonly values: GraphValueType }
+  | { readonly type: 'list'; readonly items: GraphValueType }
+  | { readonly type: 'json' }
   | {
       readonly type: 'object'
       readonly properties: ReadonlyMap<string, GraphValueType>
@@ -641,11 +646,15 @@ function valueType(
     case 'string':
     case 'natural':
     case 'true':
+    case 'boolean':
+    case 'json':
       return { type: spec['type'] }
     case 'enum':
       return { type: 'enum', values: texts(spec['values'], `${where}.values`) }
     case 'map':
       return { type: 'map', values: below(spec['values'], `${where}.values`) }
+    case 'list':
+      return { type: 'list', items: below(spec['items'], `${where}.items`) }
     case 'object':
       return {
         type: 'object',
@@ -1281,6 +1290,8 @@ export function graphValueCheck(
         typeof value === 'number' && Number.isInteger(value) && value >= 0
     case 'true':
       return value => value === true
+    case 'boolean':
+      return value => typeof value === 'boolean'
     case 'enum': {
       const values = type.values
       return value => values.some(allowed => allowed === value)
@@ -1289,6 +1300,12 @@ export function graphValueCheck(
       const check = graphValueCheck(type.values)
       return value => isJson(value) && Object.values(value).every(check)
     }
+    case 'list': {
+      const check = graphValueCheck(type.items)
+      return value => Array.isArray(value) && value.every(check)
+    }
+    case 'json':
+      return isJsonValue
     case 'object': {
       const checks = new Map(
         [...type.properties].map(([name, property]) => [
