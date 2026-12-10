@@ -151,14 +151,15 @@ fn leading_sources(
 ) -> Done<FxSet<i32>> {
     let mut leading: FxSet<i32> = FxSet::default();
     let mut pending = Vec::new();
-    let hits = model.hits(targets, work)?;
-    for &identity in &hits.identities {
+    model.each_hit(targets, work, &mut |work, identity, _| {
+        work.steps(model.sources_of(identity).len())?;
         for &source in model.sources_of(identity) {
             if leading.insert(source) {
                 pending.push(source);
             }
         }
-    }
+        Ok(())
+    })?;
     while let Some(source) = pending.pop() {
         let owners = model
             .owners

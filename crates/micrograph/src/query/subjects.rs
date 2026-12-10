@@ -8,7 +8,7 @@ use crate::graph::spec::{Level, LiftForm, Spec, SpecLift, Subject, UnionPart};
 use crate::overlay::subject_graph::Graph;
 use crate::overlay::subject_index::SubjectIndex;
 use crate::query::ends::{Ends, Positions, words_for};
-use crate::util::order::NodeOrder;
+use crate::util::order::sort_cost;
 use crate::work::{Done, Fail, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
@@ -64,14 +64,6 @@ pub fn sorted_unique(values: impl IntoIterator<Item = i32>) -> Vec<i32> {
     sorted
 }
 
-/// `sorted_unique` for values that are mostly nodes of a graph of `size`.
-pub fn sorted_nodes(values: impl IntoIterator<Item = i32>, size: usize) -> Vec<i32> {
-    let mut sorted: Vec<i32> = values.into_iter().collect();
-    NodeOrder::new(size).sort(&mut sorted);
-    sorted.dedup();
-    sorted
-}
-
 fn level_key(level: Option<&Level>) -> Option<String> {
     match level? {
         Level::Block { kind } => Some(format!("block:{kind}")),
@@ -82,8 +74,7 @@ fn level_key(level: Option<&Level>) -> Option<String> {
 }
 
 pub fn charge_sort(len: usize, work: &mut Work) -> Done<()> {
-    let len = len as f64;
-    work.step(len * len.max(2.0).log2())
+    work.step(sort_cost(len))
 }
 
 type Ranks = FxMap<i32, i32>;
@@ -1280,10 +1271,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Instant;
 
-    use super::{
-        Operation, SetBuilder, Space, SubjectSet, combine_sets, lift_to, lower_to, sorted_nodes,
-        sorted_unique,
-    };
+    use super::{Operation, SetBuilder, Space, SubjectSet, combine_sets, lift_to, lower_to};
     use crate::graph::records::Records;
     use crate::graph::spec::Spec;
     use crate::overlay::subject_graph::Graph;
@@ -1510,19 +1498,5 @@ mod tests {
         let only = set_of(&mut space, "child", &Paths::from([vec![1, 3]]), true);
         let lifted = lift_to(&mut space, &only, "item", &mut work()).expect("lift");
         assert!(paths(&mut space, &lifted).is_empty());
-    }
-
-    #[test]
-    fn sorts_nodes_as_sorted_unique_does() {
-        let values = [5, -3, 300, 5, 0, 63, 64, 127, -1, 299, 300, 1000, 2, -3];
-        for size in [0, 64, 128, 1000, 4096] {
-            let many: Vec<i32> = values.iter().copied().cycle().take(200).collect();
-            for input in [&values[..], &many[..]] {
-                assert_eq!(
-                    sorted_nodes(input.iter().copied(), size),
-                    sorted_unique(input.iter().copied())
-                );
-            }
-        }
     }
 }

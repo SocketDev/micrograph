@@ -23,9 +23,10 @@ use crate::query::paths::{
 use crate::query::shortest::{ShortestPaths, shortest_paths_error};
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Operation, SetBuilder, Space, SubjectSet, charge_sort,
-    combine_sets, lift_to, lower_one, lower_to, sorted_nodes, sorted_unique,
+    combine_sets, lift_to, lower_one, lower_to, sorted_unique,
 };
 use crate::util::interner::Symbol;
+use crate::util::order::NodeSet;
 use crate::work::{Done, Fail, Meter, Rule, Stats, Work, error, query_error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
@@ -1412,14 +1413,14 @@ impl Scope<'_> {
     fn ends(&mut self, engine: &mut Engine, set: &SubjectSet) -> Done<Nodes> {
         let shape_at = engine.space.shape_at(&set.kind)?;
         let paired = engine.space.shape_by(shape_at).paired;
-        let mut ends = Vec::new();
-        let mut order = Vec::new();
+        let mut ends = NodeSet::new(engine.space.graph.size());
+        let mut order = NodeSet::new(engine.space.graph.size());
         let mut left: FxMap<i32, f64> = FxMap::default();
         let mut add = |end: i32| match set.complemented {
-            false => ends.push(end),
+            false => ends.add(end),
             true => {
                 *left.entry(end).or_insert_with(|| {
-                    order.push(end);
+                    order.add(end);
                     0.0
                 }) += 1.0
             }
@@ -1445,10 +1446,9 @@ impl Scope<'_> {
             last = Some((list, &row.ends));
         }
         if !set.complemented {
-            let size = engine.space.graph.size();
-            charge_sort(ends.len(), self.work)?;
+            self.work.step(ends.cost())?;
             return Ok(Nodes {
-                nodes: Arc::new(sorted_nodes(ends, size)),
+                nodes: Arc::new(ends.sorted()),
                 complemented: false,
                 universe: None,
                 within: Some(ends_key(&set.kind)),
@@ -1461,8 +1461,8 @@ impl Scope<'_> {
             kind: if paired { b } else { a },
             source: UniverseSource::Ends { kind: kind.clone() },
         };
-        charge_sort(order.len(), self.work)?;
-        let candidates = sorted_nodes(order, engine.space.graph.size());
+        self.work.step(order.cost())?;
+        let candidates = order.sorted();
         let totals = self.end_totals(engine, kind, &candidates)?;
         let covered = candidates
             .into_iter()
@@ -1519,28 +1519,27 @@ impl Scope<'_> {
             .collect();
         if let Some(Level::Walk { walk, .. }) = last {
             let model = engine.model(walk, self.work)?;
-            let hits = model.hits(&missing, self.work)?;
-            for (at, &identity) in hits.identities.iter().enumerate() {
-                let reached = &hits.targets[hits.start[at] as usize..hits.start[at + 1] as usize];
+            let space = &mut engine.space;
+            model.each_hit(&missing, self.work, &mut |work, identity, reached| {
+                let mut total = 0.0;
+                work.steps(model.sources_of(identity).len())?;
                 for &source in model.sources_of(identity) {
-                    let total = engine.space.total_by(shape_at, source, self.work)? as f64;
-                    for node in reached {
-                        if let Some(&slot) = slot_of.get(node) {
-                            found[slot].1 += total;
-                        }
+                    total += space.total_by(shape_at, source, work)? as f64;
+                }
+                work.steps(reached.len())?;
+                for node in reached {
+                    if let Some(&slot) = slot_of.get(node) {
+                        found[slot].1 += total;
                     }
                 }
-            }
-        } else {
-            let mut adds: Vec<(i32, usize)> = Vec::new();
-            engine.each_end(kind, self.work, &mut |end, subjects| {
-                adds.push((end, subjects))
+                Ok(())
             })?;
-            for (end, subjects) in adds {
+        } else {
+            engine.each_end(kind, self.work, &mut |end, subjects| {
                 if let Some(&slot) = slot_of.get(&end) {
                     found[slot].1 += subjects as f64;
                 }
-            }
+            })?;
         }
         self.work.hold(2.0 * found.len() as f64)?;
         let known = engine.end_totals.get_mut(kind).expect("made above");
@@ -1770,71 +1769,64 @@ impl Scope<'_> {
     ) -> Done<Occurrences> {
         let walk_name = engine.walk_ending(kind)?;
         let model = engine.model(&walk_name, self.work)?;
-        let hits = model.hits(&targets, self.work)?;
-        let mut reached = SetBuilder::new(&engine.space, kind)?;
-        let mut by_source: Vec<(i32, usize)> = Vec::new();
-        for (at, &identity) in hits.identities.iter().enumerate() {
-            for &source in model.sources_of(identity) {
-                by_source.push((source, at));
-            }
-        }
-        for (source, at) in by_source {
-            for &node in &hits.targets[hits.start[at] as usize..hits.start[at + 1] as usize] {
-                self.work.one()?;
-                reached.end_at_every(source, node);
-            }
-        }
-        let mut crossed = SetBuilder::new(&engine.space, kind)?;
-        let mut into: FxSet<i32> = FxSet::default();
         let crosses = engine
             .spec
             .walk(&walk_name)
             .is_some_and(|walk| walk.cross.is_some());
-        let owners = |source: i32| {
-            model
-                .owners
-                .as_ref()
-                .map_or(&[][..], |owners| owners.of(source))
+        let crossings = match crosses {
+            true => Some(engine.crossings_of(&walk_name, self.work)?),
+            false => None,
         };
-        if crosses {
-            let crossings = engine.crossings_of(&walk_name, self.work)?;
-            let mut reaching: FxSet<i32> = hits.identities.iter().copied().collect();
-            let mut pending: Vec<i32> = Vec::new();
-            let owned = |identity: i32, pending: &mut Vec<i32>| {
-                for &source in model.sources_of(identity) {
-                    pending.extend_from_slice(owners(source));
-                }
-            };
-            for &identity in &hits.identities {
-                owned(identity, &mut pending);
+        let owned = |identity: i32, pending: &mut Vec<i32>, work: &mut Work| -> Done<()> {
+            for &source in model.sources_of(identity) {
+                let owners = model
+                    .owners
+                    .as_ref()
+                    .map_or(&[][..], |owners| owners.of(source));
+                work.steps(1 + owners.len())?;
+                pending.extend_from_slice(owners);
             }
-            let mut uses: Vec<(i32, i32)> = Vec::new();
-            while let Some(next) = pending.pop() {
-                if !into.insert(next) {
-                    continue;
+            Ok(())
+        };
+        let mut reached = SetBuilder::new(&engine.space, kind)?;
+        let mut reaching: FxSet<i32> = FxSet::default();
+        let mut pending: Vec<i32> = Vec::new();
+        model.each_hit(&targets, self.work, &mut |work, identity, found| {
+            for &source in model.sources_of(identity) {
+                for &node in found {
+                    work.one()?;
+                    reached.end_at_every(source, node);
                 }
+            }
+            reaching.insert(identity);
+            owned(identity, &mut pending, work)
+        })?;
+        let mut crossed = SetBuilder::new(&engine.space, kind)?;
+        let mut into: FxSet<i32> = FxSet::default();
+        let mut uses: Vec<(i32, i32)> = Vec::new();
+        while let Some(next) = pending.pop() {
+            if !into.insert(next) {
+                continue;
+            }
+            self.work.one()?;
+            for crossing in crossings
+                .iter()
+                .flat_map(|crossings| crossings.by_into(next))
+            {
                 self.work.one()?;
-                for crossing in crossings.by_into(next) {
-                    self.work.one()?;
-                    for &source in model.sources_of(crossing.identity) {
-                        uses.push((source, crossing.node));
-                    }
-                    if reaching.insert(crossing.identity) {
-                        owned(crossing.identity, &mut pending);
-                    }
+                for &source in model.sources_of(crossing.identity) {
+                    uses.push((source, crossing.node));
                 }
-            }
-            for (source, node) in uses {
-                self.work.one()?;
-                crossed.end_at_every(source, node);
-            }
-        } else {
-            for &identity in &hits.identities {
-                for &source in model.sources_of(identity) {
-                    into.extend(owners(source).iter().copied());
+                if reaching.insert(crossing.identity) {
+                    owned(crossing.identity, &mut pending, self.work)?;
                 }
             }
         }
+        for (source, node) in uses {
+            self.work.one()?;
+            crossed.end_at_every(source, node);
+        }
+        charge_sort(into.len(), self.work)?;
         Ok(Occurrences {
             kind: kind.to_string(),
             targets,
