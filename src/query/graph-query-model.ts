@@ -263,6 +263,7 @@ export class GraphQueryModel {
       ...[this.step, this.reverseStep, this.roots, this.rootListers, this.rewrites, this.enter],
       ...[this.owners, this.bySubject, this.byInto, this.full.members, this.cut.members],
     ])
+    adjacencies.delete(NO_LISTS)
     const flat = new Set<{ readonly length: number }>([
       ...[this.kinds, this.pairFrom, this.pairTo, this.subjectOf, this.crossing, this.unresolved],
       ...[this.identityOf, this.isFrom, this.full.of, this.cut.of, this.names],

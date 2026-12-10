@@ -1084,6 +1084,7 @@ describe('query results', () => {
     await expect(load(new GraphQueryWork('test', Infinity, Infinity, model.held - 1))).rejects.toMatchObject({
       budget: 'memory',
     })
+    await load(new GraphQueryWork('test', Infinity, Infinity, model.held))
     const timed = new GraphQueryWork('test', Infinity, 0)
     const after = performance.now() + 1
     while (performance.now() < after) {
