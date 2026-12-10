@@ -122,7 +122,7 @@ export function storeSubjectGraph(
   const lists = store.spec.kinds.map(kind =>
     kind.roles.map(() => new Map<number, number[]>()),
   )
-  const rewrites = new Map<number, ReadonlyMap<number, number>>()
+  const rewrites = new Map<string, Map<number, ReadonlyMap<number, number>>>()
   const one = (of: number, slot: number) => {
     const target = store.targetsOf(of, slot)[0]
     if (target === undefined) {
@@ -153,19 +153,26 @@ export function storeSubjectGraph(
       }
       return found
     },
-    rewrites: (position, { rewrite }) => {
-      let found = rewrites.get(position)
+    rewrites: (position, { name, rewrite }) => {
+      let byPosition = rewrites.get(name)
+      if (!byPosition) {
+        byPosition = new Map()
+        rewrites.set(name, byPosition)
+      }
+      let found = byPosition.get(position)
       if (!found) {
         found = new Map(
-          Array.from(
-            rewrite ? store.targetsOf(node(position), rewrite.slot) : [],
-            pair => [
-              numbering.position(one(pair, rewrite?.from ?? 0)),
-              numbering.position(one(pair, rewrite?.to ?? 0)),
-            ],
-          ),
+          rewrite
+            ? Array.from(
+                store.targetsOf(node(position), rewrite.slot),
+                pair => [
+                  numbering.position(one(pair, rewrite.from)),
+                  numbering.position(one(pair, rewrite.to)),
+                ],
+              )
+            : [],
         )
-        rewrites.set(position, found)
+        byPosition.set(position, found)
       }
       return found
     },

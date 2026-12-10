@@ -70,14 +70,15 @@ export function graphSubjectGraph(
       node?.kind.index === kind.index ? [position] : [],
     ),
   )
-  const rewrites = new Map<number, ReadonlyMap<number, number>>()
+  const rewrites = new Map<string, Map<number, ReadonlyMap<number, number>>>()
   return {
     size: nodes.length,
     block: kind => blocks[kind] ?? [],
     kindOf: position => nodes[position]?.kind.index ?? -1,
     targets: (position, slot) => at(position).lists[slot] ?? [],
-    rewrites: (position, { rewrite }) => {
-      let found = rewrites.get(position)
+    rewrites: (position, { name, rewrite }) => {
+      const byPosition = memoIn(rewrites, name)
+      let found = byPosition.get(position)
       if (!found) {
         found = new Map(
           (rewrite ? (at(position).lists[rewrite.slot] ?? []) : []).map(
@@ -87,7 +88,7 @@ export function graphSubjectGraph(
             ],
           ),
         )
-        rewrites.set(position, found)
+        byPosition.set(position, found)
       }
       return found
     },
@@ -484,7 +485,10 @@ export class GraphSubjectIndex {
     const keys: string[] = [`${above}`]
     for (const part of spec.parts) {
       if ('each' in part) {
-        keys.push(Array.from(this.graph.targets(node, part.each)).join())
+        const each = Array.from(this.graph.targets(node, part.each))
+        keys.push(`${part.walk.name}:${each.join()}`)
+      } else {
+        keys.push(part.walk.name)
       }
     }
     const key = keys.join('|')
