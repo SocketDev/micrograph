@@ -204,7 +204,8 @@
     "typecheck": "tsc -b && tsc -p tsconfig.test.json",
     "test": "vitest run",
     "examples": "vitest run examples --update",
-    "generate": "vitest run src/graph/spec-codegen --update"
+    "generate": "vitest run src/graph/spec-codegen --update",
+    "sizes": "MICROGRAPH_SIZES=1 vitest run scripts/sizes"
   },
   "devDependencies": {
     "@types/node": "=24.3.1",

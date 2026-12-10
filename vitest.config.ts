@@ -20,6 +20,6 @@ export default defineConfig({
     })),
   },
   test: {
-    include: ['src/**/*.vitest.ts', 'examples/**/*.vitest.ts'],
+    include: ['src/**/*.vitest.ts', 'examples/**/*.vitest.ts', 'scripts/**/*.vitest.ts'],
   },
 })
