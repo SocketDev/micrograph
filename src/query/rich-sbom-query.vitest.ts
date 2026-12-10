@@ -8,7 +8,7 @@ import {
 } from '../overlay/overlay-registry.js'
 import { RichSBOMOverlays } from '../overlay/overlay.js'
 import { richSBOMQueryEngine } from './rich-sbom-query.js'
-import { SOCKET_OVERLAYS } from '../socket/socket-overlays.js'
+import { SOCKET_OVERLAYS, SOCKET_UNRESOLVED_OVERLAYS } from '../socket/socket-overlays.js'
 import { answered, identity } from '../testing/test-utils.js'
 
 import type { GraphQueryEngine, GraphQueryValue } from './graph-query.js'
@@ -39,13 +39,15 @@ const DOC: unknown[] = [
   { type: 'producer', tool: 't', workspaces: [13] },
 ]
 
-async function engine(): Promise<GraphQueryEngine> {
+async function engine(
+  unresolvedOverlays: readonly string[] = SOCKET_UNRESOLVED_OVERLAYS,
+): Promise<GraphQueryEngine> {
   const overlays = await RichSBOMOverlays.load(DOC, identity, REGISTRY)
   const numbering = await overlays.store.numbering()
   const node = (position: number) => numbering.nodeAt(position) ?? -1
   overlays.set('socket.unknown', [node(1)], true)
   overlays.set('maven.scope', [14, 13, 12, 7, 3].map(node), 'test')
-  return richSBOMQueryEngine(DOC, overlays)
+  return richSBOMQueryEngine(DOC, overlays, { unresolvedOverlays })
 }
 
 async function pathsOf(
@@ -92,5 +94,11 @@ describe('Rich SBOM queries through the generic engine', () => {
       [14, 13, 12],
     ])
     expect(members.caveat).toEqual([3])
+  })
+
+  it('reads no overlay as unresolved unless the host names it', async () => {
+    const found = await engine([])
+    const result = await found.run(found.compile(USES.up('member')))
+    expect(result.problems).toEqual([])
   })
 })
