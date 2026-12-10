@@ -326,7 +326,8 @@ async function cyclicLadder(store: RichSBOMStore<string>) {
 
 // A replacement makes the two copies of a read alike; each named package
 // depends on both.
-function copiesReadAlike(parents: readonly string[]): Fixture {
+// Members after the first, `app`, share its group.
+function copiesReadAlike(parents: readonly string[], members = 1): Fixture {
   return store => {
     const p = (name: string) => store.add(pkg(`pkg:maven/x/${name}`))
     const cOnNothing = store.add(dep(p('c')))
@@ -335,21 +336,21 @@ function copiesReadAlike(parents: readonly string[]): Fixture {
       store.add(dep(p('a'), cOnNothing)),
       store.add(dep(p('a'), cOnA)),
     ]
-    const member = store.add({
-      kind: 'member',
-      key: 'app',
-      dependencyGroups: [
-        store.add({
-          kind: 'dependencyGroup',
-          name: 'main',
-          direct: parents.map(parent => store.add(dep(p(parent), ...copies))),
-          replacements: [
-            store.add({ kind: 'replacement', from: cOnA, to: cOnNothing }),
-          ],
-        }),
+    const main = store.add({
+      kind: 'dependencyGroup',
+      name: 'main',
+      direct: parents.map(parent => store.add(dep(p(parent), ...copies))),
+      replacements: [
+        store.add({ kind: 'replacement', from: cOnA, to: cOnNothing }),
       ],
     })
-    workspaceOf(store, member, [member])
+    const member = (key: string) =>
+      store.add({ kind: 'member', key, dependencyGroups: [main] })
+    const first = member('app')
+    const rest = Array.from({ length: members - 1 }, (_, at) =>
+      member(`app${at + 1}`),
+    )
+    workspaceOf(store, first, [first, ...rest])
   }
 }
 
@@ -1179,6 +1180,11 @@ describe('rebindRichSBOMOverlays', () => {
     })
   })
 
+  it('counts a use two counterparts read alike to once for each member', async () => {
+    const shared = copiesReadAlike(['q'], 3)
+    expect((await rebinding(shared, shared)).ambiguous).toBe(3 * 2)
+  })
+
   it('counts a use two counterparts read alike to once, however many lead to it', async () => {
     const both = copiesReadAlike(['q', 'r'])
     expect((await rebinding(both, both)).ambiguous).toBe(2)
@@ -1366,6 +1372,33 @@ describe('rebindRichSBOMOverlays', () => {
       ).toEqual(unbounded)
       expect(await rebinding(from, to, cut)).toEqual(unbounded)
     }
+  })
+
+  it('reads a group many members share as one', async () => {
+    const sharing =
+      (members: number): Fixture =>
+      store => {
+        const p = (name: string) => store.add(pkg(`pkg:maven/x/${name}`))
+        const usesA = store.add(dep(p('a'), store.add(dep(p('b')))))
+        const main = store.add({
+          kind: 'dependencyGroup',
+          name: 'main',
+          direct: [usesA],
+        })
+        const member = (key: string) =>
+          store.add({ kind: 'member', key, dependencyGroups: [main] })
+        const first = member('m0')
+        const rest = Array.from({ length: members - 1 }, (_, at) =>
+          member(`m${at + 1}`),
+        )
+        workspaceOf(store, first, [first, ...rest])
+      }
+    const used = async (members: number) => {
+      const meter = new GraphTreeMeter()
+      await rebinding(sharing(members), sharing(members), [], false, { meter })
+      return meter.used
+    }
+    expect(await used(4)).toBe(await used(1))
   })
 
   it('keeps a use whose edge a replacement leads away from the cut', async () => {

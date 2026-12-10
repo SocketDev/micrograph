@@ -171,6 +171,16 @@ class Pairing {
   private readonly nodes = new Map<string, number>()
   private readonly prefixes = new Map<string, Prefix[][]>()
   private readonly trees = new Map<string, TreePair>()
+  // A pair depends on its walk, starts and cut alone, so subject paths
+  // sharing those share it.
+  private readonly pairs = new Map<string, TreePair>()
+  private readonly cutIds = new Map<ReadonlySet<number>, number>()
+  // Merged cuts by the cut above and the node, so prefixes alike in both
+  // share one set.
+  private readonly mergedCuts = new Map<
+    ReadonlySet<number>,
+    Map<number, ReadonlySet<number>>
+  >()
   private readonly byKind = new Map<number, Map<number, number>>()
   private readonly sharedKeys = new Set<string>()
   private skeletons: Promise<AlikeReadings> | undefined
@@ -304,8 +314,13 @@ class Pairing {
     this.nodes.set(key, now)
     const own = this.cutOf.get(old)
     let cut = parent?.cut ?? NOTHING_CUT
-    if (own) {
-      cut = cut.size ? new Set([...cut, ...own]) : own
+    if (own && cut.size) {
+      const merged = memoIn(this.mergedCuts, cut)
+      const known = merged.get(old)
+      cut = known ?? new Set([...cut, ...own])
+      merged.set(old, cut)
+    } else if (own) {
+      cut = own
     }
     return { key, old, now, cut }
   }
@@ -399,12 +414,28 @@ class Pairing {
     if (this.trees.has(key)) {
       return
     }
-    this.trees.set(key, {
-      walk,
-      old: this.before.trees(walk, start.old),
-      now: this.after.trees(walk, start.now),
-      cut: start.cut,
-    })
+    const cut = this.cutId(start.cut)
+    const shared = `${walk.name}|${start.old}|${start.now}|${cut}`
+    let pair = this.pairs.get(shared)
+    if (!pair) {
+      pair = {
+        walk,
+        old: this.before.trees(walk, start.old),
+        now: this.after.trees(walk, start.now),
+        cut: start.cut,
+      }
+      this.pairs.set(shared, pair)
+    }
+    this.trees.set(key, pair)
+  }
+
+  private cutId(cut: ReadonlySet<number>): number {
+    let id = this.cutIds.get(cut)
+    if (id === undefined) {
+      id = this.cutIds.size
+      this.cutIds.set(cut, id)
+    }
+    return id
   }
 
   // Trees read with no replacements share one refinement per walk and cut:
@@ -412,23 +443,17 @@ class Pairing {
   async readTrees(): Promise<number> {
     const plain = new Map<string, TreePair[]>()
     const replaced: TreePair[] = []
-    const cutIds = new Map<ReadonlySet<number>, number>()
-    for (const tree of this.trees.values()) {
+    for (const tree of this.pairs.values()) {
       if (tree.old.replaced.size || tree.now.replaced.size) {
         replaced.push(tree)
         continue
       }
-      let cutId = cutIds.get(tree.cut)
-      if (cutId === undefined) {
-        cutId = cutIds.size
-        cutIds.set(tree.cut, cutId)
-      }
-      const key = `${tree.walk.node}:${tree.walk.step}:${cutId}`
+      const key = `${tree.walk.node}:${tree.walk.step}:${this.cutId(tree.cut)}`
       const group = plain.get(key) ?? []
       group.push(tree)
       plain.set(key, group)
     }
-    let ambiguous = 0
+    const unbound = new Map<TreePair, number>()
     for (const group of plain.values()) {
       const [first] = group
       if (!first) {
@@ -449,21 +474,23 @@ class Pairing {
         first.cut,
       )
       for (const tree of group) {
-        ambiguous += await this.readTree(tree, readings)
+        unbound.set(tree, await this.readTree(tree, readings))
       }
     }
     for (const tree of replaced) {
-      ambiguous += await this.readTree(
-        tree,
-        await alikeReadings(
-          tree.walk,
-          this.before,
-          tree.old,
-          this.after,
-          tree.now,
-          tree.cut,
-        ),
+      const readings = await alikeReadings(
+        tree.walk,
+        this.before,
+        tree.old,
+        this.after,
+        tree.now,
+        tree.cut,
       )
+      unbound.set(tree, await this.readTree(tree, readings))
+    }
+    let ambiguous = 0
+    for (const tree of this.trees.values()) {
+      ambiguous += unbound.get(tree) ?? 0
     }
     return ambiguous
   }
@@ -635,7 +662,8 @@ async function bindingSide(
     return key
   }
   let index: GraphSubjectIndex | undefined
-  // Each walk node is read once, however many trees reach it.
+  // A walk node's targets are copied once, however many trees reach it; each
+  // walk over them is charged.
   const steps = new Map<number, Map<number, readonly number[]>>()
   const readingOf = new Map<number, number>()
   return {
