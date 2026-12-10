@@ -2,11 +2,17 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use num_bigint::BigUint;
+
+use crate::counts::{Count, affords};
 use crate::fx::{FxMap, FxSet};
+use crate::members::{Crossings, Entry, IntoAnswer, Segment, Unresolved, into_answers, passed_from};
 use crate::graph::Graph;
 use crate::model::Model;
 use crate::overlays::{OverlayIndex, Overlays, Predicate, cell_of_path};
-use crate::query::{Arg, Limits, Node, Plan, SetOperation, Test};
+use crate::paths::{ConeCache, Subgraph, all_paths, condense, count_paths, paths_with, shortest, subgraph};
+use crate::query::{self, Arg, Limits, Node, Plan, SetOperation, Test};
+use crate::shortest::{ShortestPaths, shortest_paths_error};
 use crate::records::Records;
 use crate::spec::{Level, Spec};
 use crate::subjects::{
@@ -99,12 +105,25 @@ pub struct RewriteUse {
     pub sources: Vec<i32>,
 }
 
+/// One target's first paths, from one `into` or, when absent, from all together.
+pub struct Chains {
+    pub target: i32,
+    pub into: Option<i32>,
+    pub paths: Vec<Vec<Segment>>,
+    pub total: Option<BigUint>,
+}
+
 #[derive(Clone)]
 pub enum Value {
     Nodes(Nodes),
     Subjects(SubjectSet),
     Occurrences(Occurrences),
     Rewrites(Arc<Vec<RewriteUse>>),
+    Subgraphs(Arc<Vec<Subgraph>>),
+    Paths(Arc<Vec<(i64, Vec<i64>)>>),
+    Counts(Arc<Vec<(i64, Count)>>),
+    Intos(Arc<Vec<IntoAnswer>>),
+    Chains(Arc<Vec<Chains>>),
 }
 
 impl Value {
@@ -114,6 +133,11 @@ impl Value {
             Value::Subjects(_) => "subjects",
             Value::Occurrences(_) => "occurrences",
             Value::Rewrites(_) => "rewrites",
+            Value::Subgraphs(_) => "subgraphs",
+            Value::Paths(_) => "paths",
+            Value::Counts(_) => "counts",
+            Value::Intos(_) => "intos",
+            Value::Chains(_) => "chains",
         }
     }
 }
@@ -177,6 +201,9 @@ pub struct Engine {
     end_totals: HashMap<String, FxMap<i32, f64>>,
     // Per slot name, the nodes that list each node in it; built on first use.
     listers_by_slot: HashMap<String, FxMap<i32, Vec<i32>>>,
+    crossings: HashMap<String, Arc<Crossings>>,
+    unresolved: HashMap<String, Arc<Unresolved>>,
+    unresolved_revision: f64,
 }
 
 pub struct Failure {
@@ -217,6 +244,9 @@ impl Engine {
             universes: HashMap::new(),
             end_totals: HashMap::new(),
             listers_by_slot: HashMap::new(),
+            crossings: HashMap::new(),
+            unresolved: HashMap::new(),
+            unresolved_revision: 0.0,
         })
     }
 
@@ -337,6 +367,56 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    fn crossings_of(&mut self, walk: &str, work: &mut Work) -> Done<Arc<Crossings>> {
+        if let Some(known) = self.crossings.get(walk) {
+            return Ok(known.clone());
+        }
+        let model = self.model(walk, work)?;
+        let built = Crossings::build(&model, work)?;
+        work.hold(built.held())?;
+        let built = Arc::new(built);
+        self.crossings.insert(walk.to_string(), built.clone());
+        Ok(built)
+    }
+
+    fn unresolved_of(&mut self, walk: &str, work: &mut Work) -> Done<(Arc<Model>, Arc<Unresolved>)> {
+        let model = self.model(walk, work)?;
+        let revision = if self.overlays.present { self.overlays.revision } else { 0.0 };
+        if revision != self.unresolved_revision {
+            self.unresolved.clear();
+            self.unresolved_revision = revision;
+        }
+        if let Some(known) = self.unresolved.get(walk) {
+            return Ok((model, known.clone()));
+        }
+        let marks = self.unresolved_marks(&model);
+        let built = Unresolved::load(&model, work, &marks)?;
+        work.hold(built.held())?;
+        let built = Arc::new(built);
+        self.unresolved.insert(walk.to_string(), built.clone());
+        Ok((model, built))
+    }
+
+    fn unresolved_marks(&self, model: &Model) -> Vec<i32> {
+        let mut subjects = FxSet::default();
+        for name in &self.unresolved_overlays {
+            if let Some(values) = self.overlays.values.get(name) {
+                for (path, _) in values.each() {
+                    subjects.insert(path.last().copied().unwrap_or(-1));
+                }
+            }
+        }
+        let sorted = sorted_unique(subjects);
+        let node = self.spec.walks[model.walk].node;
+        let mut marks: Vec<i32> = sorted
+            .iter()
+            .copied()
+            .filter(|&at| usize::try_from(at).ok().and_then(|at| model.kinds.get(at)) == Some(&node))
+            .collect();
+        marks.extend(model.naming(&sorted));
+        marks
     }
 
     fn walk_ending(&self, kind: &str) -> Done<String> {
@@ -620,14 +700,171 @@ impl Scope<'_> {
                 let nodes = self.nodes_of(engine, input, scope)?;
                 self.rewrites(engine, walk, &nodes).map(|uses| Value::Rewrites(Arc::new(uses)))
             }
-            Node::Subgraph { .. }
-            | Node::Shortest { .. }
-            | Node::Count { .. }
-            | Node::AllPaths { .. }
-            | Node::Paths { .. }
-            | Node::Into { .. }
-            | Node::Chains { .. } => error(format!("{} is not ported yet", at.name())),
+            Node::Subgraph {
+                walk,
+                sources,
+                targets,
+            } => {
+                let model = engine.model(walk, self.work)?;
+                let set = self.set_of(engine, sources, scope)?;
+                let sources = engine.space.explicit(&set, self.work)?;
+                let targets = self.nodes_of(engine, targets, scope)?;
+                let anchors = sorted_unique(sources.cells.values().map(|cell| cell.a));
+                self.passed_from(engine, walk, &anchors)?;
+                let mut cones = ConeCache::default();
+                let mut found = Vec::new();
+                for anchor in anchors {
+                    let graph = subgraph(&model, anchor, &targets, self.work, &mut cones)?;
+                    if !graph.targets.is_empty() {
+                        found.push(graph);
+                    }
+                }
+                Ok(Value::Subgraphs(Arc::new(found)))
+            }
+            Node::Shortest { input } => {
+                let graphs = self.subgraphs_of(engine, input, scope)?;
+                let mut found = Vec::new();
+                for graph in graphs.iter() {
+                    if let Some(path) = shortest(graph, self.work)? {
+                        found.push((graph.source, path));
+                    }
+                }
+                Ok(Value::Paths(Arc::new(found)))
+            }
+            Node::Count { input } => {
+                let graphs = self.subgraphs_of(engine, input, scope)?;
+                let mut found = Vec::new();
+                for graph in graphs.iter() {
+                    found.push((graph.source, count_paths(graph, self.work)?.count));
+                }
+                Ok(Value::Counts(Arc::new(found)))
+            }
+            Node::Paths { input, limit } => {
+                let graphs = self.subgraphs_of(engine, input, scope)?;
+                let mut found = Vec::new();
+                let mut left = *limit;
+                for graph in graphs.iter() {
+                    if left <= 0.0 {
+                        break;
+                    }
+                    let condensed = condense(graph, self.work, None, true)?;
+                    paths_with(graph, &condensed, &graph.roots, left, self.work, &mut |path| {
+                        found.push((graph.source, path));
+                        left -= 1.0;
+                        Ok(())
+                    })?;
+                }
+                Ok(Value::Paths(Arc::new(found)))
+            }
+            Node::AllPaths { input } => {
+                let graphs = self.subgraphs_of(engine, input, scope)?;
+                let mut found = Vec::new();
+                for graph in graphs.iter() {
+                    all_paths(graph, self.work, &mut |path| {
+                        found.push((graph.source, path));
+                        Ok(())
+                    })?;
+                }
+                Ok(Value::Paths(Arc::new(found)))
+            }
+            Node::Chains {
+                walk,
+                targets,
+                k,
+                entry,
+                total,
+                together,
+            } => {
+                let targets = self.nodes_of(engine, targets, scope)?;
+                self.chains(engine, walk, &targets, *k, entry_of(*entry), *total, *together)
+                    .map(|chains| Value::Chains(Arc::new(chains)))
+            }
+            Node::Into { walk, targets, entry } => {
+                let (model, unresolved) = engine.unresolved_of(walk, self.work)?;
+                let crossings = engine.crossings_of(walk, self.work)?;
+                let targets = self.nodes_of(engine, targets, scope)?;
+                let spec = engine.spec.clone();
+                let Some(walk) = spec.walk(walk) else {
+                    return error(format!("The spec has no walk {walk}"));
+                };
+                let answers = into_answers(&model, walk, &crossings, &unresolved, &targets, self.work, entry_of(*entry))?;
+                Ok(Value::Intos(Arc::new(answers)))
+            }
         }
+    }
+
+    fn subgraphs_of(&mut self, engine: &mut Engine, at: &Node, scope: &mut HashMap<String, Value>) -> Done<Arc<Vec<Subgraph>>> {
+        match self.run(engine, at, scope)? {
+            Value::Subgraphs(graphs) => Ok(graphs),
+            other => query_error("sort", format!("Expected subgraphs, not {}", other.sort())),
+        }
+    }
+
+    // Every target's paths are bounded before any is listed, so a listing is
+    // never cut short.
+    #[allow(clippy::too_many_arguments)]
+    fn chains(
+        &mut self,
+        engine: &mut Engine,
+        walk_name: &str,
+        targets: &[i32],
+        k: f64,
+        entry: Entry,
+        total: bool,
+        together: bool,
+    ) -> Done<Vec<Chains>> {
+        let (model, unresolved) = engine.unresolved_of(walk_name, self.work)?;
+        let crossings = engine.crossings_of(walk_name, self.work)?;
+        let spec = engine.spec.clone();
+        let Some(walk) = spec.walk(walk_name) else {
+            return error(format!("The spec has no walk {walk_name}"));
+        };
+        let mut built: Vec<(i32, ShortestPaths, Vec<Vec<i32>>)> = Vec::new();
+        let mut bound = BigUint::from(0u8);
+        for &target in targets {
+            let nodes = model.naming(&[target]);
+            if nodes.is_empty() {
+                continue;
+            }
+            let shortest = ShortestPaths::build(&model, walk, &crossings, &nodes, self.work, entry, total)?;
+            let intos = shortest.intos();
+            let groups: Vec<Vec<i32>> = if together {
+                if intos.is_empty() { Vec::new() } else { vec![intos] }
+            } else {
+                intos.into_iter().map(|into| vec![into]).collect()
+            };
+            for group in &groups {
+                bound += shortest.bound(group, k);
+            }
+            built.push((target, shortest, groups));
+        }
+        if !affords(self.work, &bound) {
+            return Err(shortest_paths_error(&bound, self.work.left()));
+        }
+        let mut found = Vec::new();
+        for (target, mut shortest, groups) in built {
+            for group in groups {
+                let mut paths = Vec::new();
+                shortest.paths(&model, &group, k, self.work, &mut |path| {
+                    paths.push(path);
+                    Ok(())
+                })?;
+                let mut sum: Option<BigUint> = None;
+                for &into in &group {
+                    let entered = model.enter.as_ref().map_or(&[][..], |enter| enter.of(into)).to_vec();
+                    let passed = passed_from(&model, &crossings, &unresolved, &entered, self.work, entry)?;
+                    self.caveat.extend(passed);
+                    sum = shortest.total(into).map(|each| sum.unwrap_or_default() + each);
+                }
+                found.push(Chains {
+                    target,
+                    into: (!together).then(|| group.first().copied().unwrap_or(-1)),
+                    paths,
+                    total: sum,
+                });
+            }
+        }
+        Ok(found)
     }
 
     fn node_value(&mut self, engine: &mut Engine, at: &Node, scope: &mut HashMap<String, Value>) -> Done<Nodes> {
@@ -1174,16 +1411,46 @@ impl Scope<'_> {
                 reached.add(&mut engine.space, source, node, Mode::All, no_list())?;
             }
         }
-        let crossed = SetBuilder::new(&engine.space, kind)?;
+        let mut crossed = SetBuilder::new(&engine.space, kind)?;
         let mut into: FxSet<i32> = FxSet::default();
-        let walk = engine.spec.walk(&walk_name).map(|walk| walk.cross.is_some()).unwrap_or(false);
-        if walk {
-            return error("occurrences through crossings are not ported yet");
-        }
-        for &identity in &hits.identities {
-            for &source in model.sources_of(identity) {
-                if let Some(owners) = &model.owners {
-                    into.extend(owners.of(source).iter().copied());
+        let crosses = engine.spec.walk(&walk_name).is_some_and(|walk| walk.cross.is_some());
+        let owners = |source: i32| model.owners.as_ref().map_or(&[][..], |owners| owners.of(source));
+        if crosses {
+            let crossings = engine.crossings_of(&walk_name, self.work)?;
+            let mut reaching: FxSet<i32> = hits.identities.iter().copied().collect();
+            let mut pending: Vec<i32> = Vec::new();
+            let owned = |identity: i32, pending: &mut Vec<i32>| {
+                for &source in model.sources_of(identity) {
+                    pending.extend_from_slice(owners(source));
+                }
+            };
+            for &identity in &hits.identities {
+                owned(identity, &mut pending);
+            }
+            let mut uses: Vec<(i32, i32)> = Vec::new();
+            while let Some(next) = pending.pop() {
+                if !into.insert(next) {
+                    continue;
+                }
+                self.work.one()?;
+                for crossing in crossings.by_into(next) {
+                    self.work.one()?;
+                    for &source in model.sources_of(crossing.identity) {
+                        uses.push((source, crossing.node));
+                    }
+                    if reaching.insert(crossing.identity) {
+                        owned(crossing.identity, &mut pending);
+                    }
+                }
+            }
+            uses.sort_unstable();
+            for (source, node) in uses {
+                crossed.add(&mut engine.space, source, node, Mode::All, no_list())?;
+            }
+        } else {
+            for &identity in &hits.identities {
+                for &source in model.sources_of(identity) {
+                    into.extend(owners(source).iter().copied());
                 }
             }
         }
@@ -1384,15 +1651,25 @@ impl Scope<'_> {
             .unwrap_or_default())
     }
 
-    fn passed_everything(&mut self, _engine: &mut Engine, _walk: &str) -> Done<()> {
+    fn passed_everything(&mut self, engine: &mut Engine, walk: &str) -> Done<()> {
+        let (_, unresolved) = engine.unresolved_of(walk, self.work)?;
+        self.caveat.extend(unresolved.nodes.iter().copied());
         Ok(())
     }
 
-    fn passed_from(&mut self, _engine: &mut Engine, _walk: &str, _sources: &[i32]) -> Done<()> {
+    fn passed_from(&mut self, engine: &mut Engine, walk: &str, sources: &[i32]) -> Done<()> {
+        let (model, unresolved) = engine.unresolved_of(walk, self.work)?;
+        for &source in sources {
+            let identity = usize::try_from(source).ok().and_then(|at| model.identity_of.get(at)).copied().unwrap_or(-1);
+            self.caveat.extend(unresolved.hits.get(identity).iter().copied());
+        }
         Ok(())
     }
 
-    fn passed_nodes(&mut self, _engine: &mut Engine, _walk: &str, _nodes: &[i32]) -> Done<()> {
+    fn passed_nodes(&mut self, engine: &mut Engine, walk: &str, nodes: &[i32]) -> Done<()> {
+        let (_, unresolved) = engine.unresolved_of(walk, self.work)?;
+        let marked: FxSet<i32> = unresolved.nodes.iter().copied().collect();
+        self.caveat.extend(nodes.iter().copied().filter(|node| marked.contains(node)));
         Ok(())
     }
 }
@@ -1409,6 +1686,13 @@ impl Engine {
                 scope.follow_step(self, *op, slot, *kind, &listed)
             }
         }
+    }
+}
+
+fn entry_of(entry: query::Entry) -> Entry {
+    match entry {
+        query::Entry::All => Entry::All,
+        query::Entry::Matching => Entry::Matching,
     }
 }
 

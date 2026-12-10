@@ -1,6 +1,10 @@
 use serde_json::{Map, Value as Json, json};
 
+use num_bigint::BigUint;
+
+use crate::counts::Count;
 use crate::engine::{Answer, Nodes, Occurrences, Value};
+use crate::members::Segment;
 use crate::subjects::{Mode, SubjectSet};
 
 pub fn set(set: &SubjectSet) -> Json {
@@ -45,6 +49,22 @@ fn occurrences(value: &Occurrences) -> Json {
     })
 }
 
+// JSON holds no big integers; the wrapper revives this shape as a bigint.
+fn bigint(value: &BigUint) -> Json {
+    json!({ "$bigint": value.to_string() })
+}
+
+fn count(value: &Count) -> Json {
+    match value {
+        Count::Small(small) => json!(small),
+        Count::Big(big) => bigint(big),
+    }
+}
+
+fn segment(value: &Segment) -> Json {
+    json!({ "into": value.into, "source": value.source, "nodes": value.nodes })
+}
+
 pub fn value(value: &Value) -> Json {
     match value {
         Value::Nodes(value) => nodes(value),
@@ -55,6 +75,56 @@ pub fn value(value: &Value) -> Json {
             "rewrites": uses
                 .iter()
                 .map(|each| json!({ "pair": each.pair, "from": each.from, "to": each.to, "sources": each.sources }))
+                .collect::<Vec<_>>(),
+        }),
+        Value::Subgraphs(graphs) => json!({
+            "sort": "subgraphs",
+            "subgraphs": graphs
+                .iter()
+                .map(|graph| json!({
+                    "source": graph.source,
+                    "roots": graph.roots,
+                    "nodes": graph.nodes,
+                    "targets": graph.targets,
+                    "edges": graph.edges,
+                }))
+                .collect::<Vec<_>>(),
+        }),
+        Value::Paths(paths) => json!({
+            "sort": "paths",
+            "paths": paths.iter().map(|(source, path)| json!({ "source": source, "path": path })).collect::<Vec<_>>(),
+        }),
+        Value::Counts(counts) => json!({
+            "sort": "counts",
+            "counts": counts
+                .iter()
+                .map(|(source, found)| json!({ "source": source, "count": count(found) }))
+                .collect::<Vec<_>>(),
+        }),
+        Value::Intos(intos) => json!({
+            "sort": "intos",
+            "intos": intos
+                .iter()
+                .map(|answer| json!({ "into": answer.into, "reaches": answer.reaches, "unresolved": answer.unresolved }))
+                .collect::<Vec<_>>(),
+        }),
+        Value::Chains(chains) => json!({
+            "sort": "chains",
+            "chains": chains
+                .iter()
+                .map(|chain| {
+                    let mut out = Map::new();
+                    out.insert("target".into(), json!(chain.target));
+                    if let Some(into) = chain.into {
+                        out.insert("into".into(), json!(into));
+                    }
+                    let paths: Vec<Json> = chain.paths.iter().map(|path| Json::Array(path.iter().map(segment).collect())).collect();
+                    out.insert("paths".into(), Json::Array(paths));
+                    if let Some(total) = &chain.total {
+                        out.insert("total".into(), bigint(total));
+                    }
+                    Json::Object(out)
+                })
                 .collect::<Vec<_>>(),
         }),
     }

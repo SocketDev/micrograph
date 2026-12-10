@@ -137,6 +137,8 @@ export type NativeSubjectSet = {
   readonly cells: readonly NativeCell[]
 }
 
+export type NativeSegment = { readonly into: number; readonly source: number; readonly nodes: readonly number[] }
+
 export type NativeQueryValue =
   | {
       readonly sort: 'nodes'
@@ -163,6 +165,31 @@ export type NativeQueryValue =
         readonly from: number
         readonly to: number
         readonly sources: readonly number[]
+      }[]
+    }
+  | {
+      readonly sort: 'subgraphs'
+      readonly subgraphs: readonly {
+        readonly source: number
+        readonly roots: readonly number[]
+        readonly nodes: readonly number[]
+        readonly targets: readonly number[]
+        readonly edges: readonly (readonly [node: number, targets: readonly number[]])[]
+      }[]
+    }
+  | { readonly sort: 'paths'; readonly paths: readonly { readonly source: number; readonly path: readonly number[] }[] }
+  | { readonly sort: 'counts'; readonly counts: readonly { readonly source: number; readonly count: number | bigint }[] }
+  | {
+      readonly sort: 'intos'
+      readonly intos: readonly { readonly into: number; readonly reaches: boolean; readonly unresolved: readonly number[] }[]
+    }
+  | {
+      readonly sort: 'chains'
+      readonly chains: readonly {
+        readonly target: number
+        readonly into?: number
+        readonly paths: readonly (readonly NativeSegment[])[]
+        readonly total?: bigint
       }[]
     }
 
@@ -212,12 +239,29 @@ function overlaysIn(node: GraphQueryNode, found: Set<string>): Set<string> {
   if (node.op === 'where') {
     found.add(node.overlay)
   }
-  for (const child of Object.values(node)) {
-    if (typeof child === 'object' && child !== null && 'op' in child) {
+  const children = [
+    'input' in node ? node.input : undefined,
+    'left' in node ? node.left : undefined,
+    'right' in node ? node.right : undefined,
+    'value' in node ? node.value : undefined,
+    'body' in node ? node.body : undefined,
+    'sources' in node ? node.sources : undefined,
+    'targets' in node ? node.targets : undefined,
+  ]
+  for (const child of children) {
+    if (child) {
       overlaysIn(child, found)
     }
   }
   return found
+}
+
+// JSON holds no big integers, so the native build writes one as `{ $bigint }`.
+function revived(_: string, value: unknown): unknown {
+  if (typeof value === 'object' && value !== null && '$bigint' in value && typeof value.$bigint === 'string') {
+    return BigInt(value.$bigint)
+  }
+  return value
 }
 
 function finite(value: number | undefined): number | null {
@@ -312,7 +356,7 @@ export class GraphQueryNativeEngine {
     }
     try {
       const text = await this.engine.run(JSON.stringify(plan.node), [...plan.params], JSON.stringify(sent))
-      const parsed: NativeQueryResult = JSON.parse(text)
+      const parsed: NativeQueryResult = JSON.parse(text, revived)
       return parsed
     } catch (error) {
       throw rethrown(error)

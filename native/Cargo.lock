@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "rich-sbom-native"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "napi",
  "napi-build",
