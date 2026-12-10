@@ -76,7 +76,9 @@ impl Records {
         };
         let mut failed = None;
         let mut deserializer = serde_json::Deserializer::from_slice(json);
-        let read = deserializer
+        // JSON.parse takes any depth; the stack grows on the heap to match.
+        deserializer.disable_recursion_limit();
+        let read = serde_stacker::Deserializer::new(&mut deserializer)
             .deserialize_seq(Document {
                 spec,
                 records: &mut records,

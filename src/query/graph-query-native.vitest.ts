@@ -268,3 +268,73 @@ describe.skipIf(!native)('the native engine against the TypeScript one, with ove
     await compare()
   })
 })
+
+describe.skipIf(!native)('the native engine on edge cases', () => {
+  const nested = (depth: number): unknown => (depth ? { inner: nested(depth - 1) } : 'leaf')
+
+  it.each([
+    ['a dangling step', [12, { is: 'stop', place: 3, next: [99] }]],
+    ['a negative step', [12, { is: 'stop', place: 3, next: [-1] }]],
+    ['a dangling place', [12, { is: 'stop', place: 99 }]],
+    ['a deeply nested extra member', [1, { is: 'place', code: 'A', extra: nested(300) }]],
+  ] as const)('answers alike over %s', async (_, [at, record]) => {
+    if (!native) {
+      return
+    }
+    const doc = randomAtlas(5)
+    doc[at] = record
+    const expected = new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, doc))
+    const found = new GraphQueryNativeEngine(native, ATLAS, new TextEncoder().encode(JSON.stringify(doc)))
+    for (const query of [Q.subjects('route').under('leg'), Q.subjects('leg').ends().follow('at', 'place')]) {
+      const reference = await expected.run(expected.compile(query))
+      const answer = await found.run(found.compile(query))
+      expect(comparedNative(answer)).toEqual(compared(reference))
+    }
+  })
+
+  it('reads limits past any number, and a budget below any', async () => {
+    if (!native) {
+      return
+    }
+    const doc = randomAtlas(5)
+    const expected = new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, doc))
+    const found = new GraphQueryNativeEngine(native, ATLAS, new TextEncoder().encode(JSON.stringify(doc)))
+    const limits = { maxDepth: Infinity, maxNodes: Infinity, maxParamValues: Infinity }
+    const query = Q.subjects('leg').ends()
+    for (const options of [{ limits }, { budget: -Infinity }, { memoryLimit: -Infinity }, { budget: Number.NaN }]) {
+      const reference = await expected.run(expected.compile(query, limits), options)
+      const answer = await found.run(found.compile(query, limits), options)
+      expect(comparedNative(answer)).toEqual(compared(reference))
+    }
+  })
+
+  it('answers over the overlays as they stand after runs asked together', async () => {
+    if (!native) {
+      return
+    }
+    const doc = randomAtlas(7, true)
+    const { written, overlays } = await overlaid(doc, 7)
+    const found = new GraphQueryNativeEngine(native, ATLAS, new TextEncoder().encode(JSON.stringify(written)), {
+      overlays,
+    })
+    const expected = new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, written), { overlays })
+    const scenicRoutes = Q.subjects('route').where(scenic)
+    const tolled = Q.subjects('leg').where(toll.exists())
+    const [route, ...routes] = await subjectPaths(doc, 'route')
+    const askedNative = [found.run(found.compile(scenicRoutes))]
+    const askedTs = [expected.run(expected.compile(scenicRoutes))]
+    for (const path of routes) {
+      overlays.set('atlas.scenic', path, true)
+    }
+    askedNative.push(found.run(found.compile(tolled)))
+    askedTs.push(expected.run(expected.compile(tolled)))
+    const answers = await Promise.all(askedNative)
+    const references = await Promise.all(askedTs)
+    expect(answers.map(comparedNative)).toEqual(references.map(compared))
+    if (route) {
+      overlays.set('atlas.scenic', route, true)
+    }
+    const reference = await expected.run(expected.compile(scenicRoutes))
+    expect(comparedNative(await found.run(found.compile(scenicRoutes)))).toEqual(compared(reference))
+  })
+})

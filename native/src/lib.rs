@@ -21,8 +21,9 @@ mod subjects;
 mod work;
 
 use std::collections::HashMap;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use napi::bindgen_prelude::{AsyncTask, Buffer, Int32Array, Uint32Array};
 use napi::{Env, Error, Status, Task};
@@ -30,6 +31,7 @@ use napi_derive::napi;
 use serde::Deserialize;
 
 use engine::{Engine, ParamValue, RunOptions};
+use js::read_optional_number;
 use overlays::{OverlayValues, Overlays};
 use query::{LIMITS, Limits, Node};
 use records::Records;
@@ -69,10 +71,15 @@ enum Param {
 struct Options {
     #[serde(default)]
     params: HashMap<String, Param>,
+    #[serde(default, deserialize_with = "read_optional_number")]
     budget: Option<f64>,
+    #[serde(default, deserialize_with = "read_optional_number")]
     time_limit_ms: Option<f64>,
+    #[serde(default, deserialize_with = "read_optional_number")]
     memory_limit: Option<f64>,
     limits: Option<Limits>,
+    #[serde(default, deserialize_with = "read_optional_number")]
+    waited_ms: Option<f64>,
 }
 
 #[napi(object)]
@@ -100,7 +107,7 @@ fn locked<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl NativeEngine {
     /// A document's engine: the spec as the wrapper compiles it, and the
     /// document's JSON text.
-    #[napi(constructor)]
+    #[napi(constructor, catch_unwind)]
     pub fn new(
         spec: String,
         document: Buffer,
@@ -140,16 +147,28 @@ impl NativeEngine {
         starts: Uint32Array,
         paths: Int32Array,
         texts: Vec<String>,
-    ) {
+    ) -> napi::Result<()> {
+        let starts = starts.to_vec();
+        let ordered = starts.first() == Some(&0)
+            && starts.windows(2).all(|pair| pair[0] <= pair[1])
+            && starts.len() == texts.len() + 1
+            && starts.last().copied() == u32::try_from(paths.len()).ok();
+        if !ordered {
+            return Err(Error::new(
+                Status::InvalidArg,
+                format!("The values of {name} do not start where their paths do"),
+            ));
+        }
         let values = OverlayValues {
-            starts: starts.to_vec(),
+            starts,
             paths: paths.to_vec(),
             texts,
         };
         locked(&self.overlays).values.insert(name, Arc::new(values));
+        Ok(())
     }
 
-    #[napi]
+    #[napi(catch_unwind)]
     pub fn compile(&self, node: String, limits: Option<String>) -> napi::Result<NativeCompiled> {
         let node = Node::parse(&node).map_err(thrown)?;
         let limits = match limits {
@@ -166,12 +185,13 @@ impl NativeEngine {
         })
     }
 
-    /// Runs on the threadpool, one run at a time; the result is JSON.
+    /// Runs on the threadpool over the overlays as sent so far; the wrapper
+    /// asks for one run at a time. The result is JSON.
     #[napi(ts_return_type = "Promise<string>")]
     pub fn run(&self, node: String, params: Vec<String>, options: String) -> AsyncTask<RunTask> {
         AsyncTask::new(RunTask {
             engine: self.engine.clone(),
-            overlays: self.overlays.clone(),
+            overlays: Some(locked(&self.overlays).clone()),
             node,
             params,
             options,
@@ -182,7 +202,7 @@ impl NativeEngine {
 
 pub struct RunTask {
     engine: Arc<Mutex<Engine>>,
-    overlays: Arc<Mutex<Overlays>>,
+    overlays: Option<Overlays>,
     node: String,
     params: Vec<String>,
     options: String,
@@ -214,17 +234,41 @@ impl Task for RunTask {
             time_limit_ms: options.time_limit_ms.unwrap_or(f64::INFINITY),
             memory_limit: options.memory_limit.unwrap_or(f64::INFINITY),
             limits: options.limits.unwrap_or(LIMITS),
-            asked: self.asked,
+            asked: options
+                .waited_ms
+                .filter(|waited| waited.is_finite() && *waited > 0.0)
+                .and_then(|waited| {
+                    self.asked
+                        .checked_sub(Duration::from_secs_f64(waited / 1000.0))
+                })
+                .unwrap_or(self.asked),
         };
         let plan = query::Plan {
             sort: String::new(),
             params: std::mem::take(&mut self.params),
         };
-        let overlays = locked(&self.overlays).clone();
-        let answer = locked(&self.engine)
-            .run(&node, &plan, &run, overlays)
-            .map_err(thrown)?;
-        Ok(encode::answer(&answer))
+        let overlays = self.overlays.take().unwrap_or_default();
+        let mut engine = locked(&self.engine);
+        let ran = panic::catch_unwind(AssertUnwindSafe(|| {
+            engine.run(&node, &plan, &run, overlays)
+        }));
+        match ran {
+            Ok(answer) => Ok(encode::answer(&answer.map_err(thrown)?)),
+            Err(cause) => {
+                // Caches a panic left half built must not answer a later run.
+                if let Ok(fresh) = engine.fresh() {
+                    *engine = fresh;
+                }
+                let cause = cause
+                    .downcast_ref::<&str>()
+                    .map(|cause| cause.to_string())
+                    .or_else(|| cause.downcast_ref::<String>().cloned())
+                    .unwrap_or_default();
+                Err(thrown(Fail::Error(format!(
+                    "The native engine failed: {cause}"
+                ))))
+            }
+        }
     }
 
     fn resolve(&mut self, _: Env, output: String) -> napi::Result<String> {

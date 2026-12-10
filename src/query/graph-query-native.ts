@@ -264,8 +264,13 @@ function revived(_: string, value: unknown): unknown {
   return value
 }
 
-function finite(value: number | undefined): number | null {
-  return value === undefined || value === Infinity ? null : value
+const NUMBERS = new Set(['depth', 'limit', 'k', 'budget', 'timeLimitMs', 'memoryLimit', 'waitedMs', 'maxDepth', 'maxNodes', 'maxParamValues'])
+
+// JSON has no text for a non-finite number; the native build reads String(number).
+function written(value: unknown): string {
+  return JSON.stringify(value, (key, at: unknown) =>
+    typeof at === 'number' && !Number.isFinite(at) && NUMBERS.has(key) ? String(at) : at,
+  )
 }
 
 /** The query engine in its native build, over a document's JSON text. */
@@ -273,6 +278,7 @@ export class GraphQueryNativeEngine {
   private readonly engine: NativeEngineHandle
   private readonly sent = new Map<string, number>()
   private readonly kinds = new Set<string>()
+  private turn: Promise<unknown> = Promise.resolve()
 
   constructor(
     native: GraphQueryNative,
@@ -308,7 +314,7 @@ export class GraphQueryNativeEngine {
     const at = 'node' in node ? node.node : node
     this.learnKinds(overlaysIn(at, new Set()))
     try {
-      const { sort, params } = this.engine.compile(JSON.stringify(at), limits ? JSON.stringify(limits) : null)
+      const { sort, params } = this.engine.compile(written(at), limits ? written(limits) : null)
       return new GraphQueryPlan(at, sortOf(sort), params)
     } catch (error) {
       throw rethrown(error)
@@ -325,8 +331,7 @@ export class GraphQueryNativeEngine {
     this.learnKinds(names)
     const { revision } = overlays
     for (const name of names) {
-      const kind = overlays.subjectOf(name)
-      if (kind === undefined || this.sent.get(name) === revision) {
+      if (this.sent.get(name) === revision) {
         continue
       }
       const starts = [0]
@@ -343,19 +348,30 @@ export class GraphQueryNativeEngine {
     this.engine.overlayRevision(revision)
   }
 
-  /** Fails with a result, not a throw, for what the query or the data rule out. */
-  async run(plan: GraphQueryPlan, options: GraphRunOptions = {}): Promise<NativeQueryResult> {
+  /**
+   * Fails with a result, not a throw, for what the query or the data rule
+   * out. Runs go one at a time, each timed from when it was asked.
+   */
+  run(plan: GraphQueryPlan, options: GraphRunOptions = {}): Promise<NativeQueryResult> {
+    const asked = performance.now()
+    const turn = this.turn.then(() => this.runNow(plan, options, asked))
+    this.turn = turn.catch(() => undefined)
+    return turn
+  }
+
+  private async runNow(plan: GraphQueryPlan, options: GraphRunOptions, asked: number): Promise<NativeQueryResult> {
     await this.sendOverlays(plan.node)
     const params: GraphQueryParams = options.params ?? {}
     const sent = {
       params,
-      budget: finite(options.budget ?? 100_000_000),
-      timeLimitMs: finite(options.timeLimitMs),
-      memoryLimit: finite(options.memoryLimit),
+      budget: options.budget ?? 100_000_000,
+      timeLimitMs: options.timeLimitMs,
+      memoryLimit: options.memoryLimit,
       limits: options.limits ?? GRAPH_QUERY_LIMITS,
+      waitedMs: performance.now() - asked,
     }
     try {
-      const text = await this.engine.run(JSON.stringify(plan.node), [...plan.params], JSON.stringify(sent))
+      const text = await this.engine.run(written(plan.node), [...plan.params], written(sent))
       const parsed: NativeQueryResult = JSON.parse(text, revived)
       return parsed
     } catch (error) {

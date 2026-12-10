@@ -1,3 +1,5 @@
+use serde::Deserialize;
+
 /// A number as JavaScript's `String(number)` writes it.
 pub fn number(value: f64) -> String {
     if value.is_nan() {
@@ -69,6 +71,32 @@ fn write_canonical(value: &serde_json::Value, out: &mut String) {
             out.push('}');
         }
     }
+}
+
+/// A number the wrapper wrote; JSON has no text for the non-finite ones, so
+/// those come as the text `String(number)` gives them.
+pub fn read_number<'de, D: serde::Deserializer<'de>>(from: D) -> Result<f64, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Number(f64),
+        Text(String),
+    }
+    match Written::deserialize(from)? {
+        Written::Number(value) => Ok(value),
+        Written::Text(text) => match text.as_str() {
+            "Infinity" => Ok(f64::INFINITY),
+            "-Infinity" => Ok(f64::NEG_INFINITY),
+            "NaN" => Ok(f64::NAN),
+            _ => Err(serde::de::Error::custom(format!("{text} is no number"))),
+        },
+    }
+}
+
+pub fn read_optional_number<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Option<f64>, D::Error> {
+    read_number(from).map(Some)
 }
 
 #[cfg(test)]

@@ -75,9 +75,10 @@ pub fn reverse_of(size: usize, forward: &Lists) -> Lists {
 
 fn keyed(size: usize, keys: &[i32]) -> Lists {
     let mut start = vec![0i32; size + 1];
+    let keys_in = |key: i32| usize::try_from(key).ok().filter(|&key| key < size);
     for &key in keys {
-        if key >= 0 {
-            start[key as usize + 1] += 1;
+        if let Some(key) = keys_in(key) {
+            start[key + 1] += 1;
         }
     }
     for at in 0..size {
@@ -86,9 +87,9 @@ fn keyed(size: usize, keys: &[i32]) -> Lists {
     let mut fill: Vec<i32> = start[..size].to_vec();
     let mut values = vec![0i32; start[size] as usize];
     for (at, &key) in keys.iter().enumerate() {
-        if key >= 0 {
-            values[fill[key as usize] as usize] = at as i32;
-            fill[key as usize] += 1;
+        if let Some(key) = keys_in(key) {
+            values[fill[key] as usize] = at as i32;
+            fill[key] += 1;
         }
     }
     Lists {
@@ -145,7 +146,11 @@ pub fn for_each_strongly_connected(edges: &Lists, visit: &mut dyn FnMut(&mut Vec
             if edge < edges.start[node as usize + 1] {
                 next_edge[depth] = edge + 1;
                 let target = edges.targets[edge as usize];
-                if order[target as usize] == -1 {
+                // A dangling target names no node of the walk.
+                let Some(&seen) = usize::try_from(target).ok().and_then(|at| order.get(at)) else {
+                    continue;
+                };
+                if seen == -1 {
                     enter(
                         target,
                         &mut order,

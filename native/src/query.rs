@@ -3,7 +3,7 @@ use rustc_hash::FxHashMap as HashMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::js::{compare_code_units, number};
+use crate::js::{compare_code_units, number, read_number, read_optional_number};
 use crate::spec::Spec;
 use crate::work::{Done, Fail};
 
@@ -118,11 +118,13 @@ pub enum Node {
     Steps {
         walk: String,
         input: Box<Node>,
+        #[serde(default, deserialize_with = "read_optional_number")]
         depth: Option<f64>,
     },
     ReverseSteps {
         walk: String,
         input: Box<Node>,
+        #[serde(default, deserialize_with = "read_optional_number")]
         depth: Option<f64>,
     },
     Rewrites {
@@ -145,6 +147,7 @@ pub enum Node {
     },
     Paths {
         input: Box<Node>,
+        #[serde(deserialize_with = "read_number")]
         limit: f64,
     },
     Into {
@@ -155,6 +158,7 @@ pub enum Node {
     Chains {
         walk: String,
         targets: Box<Node>,
+        #[serde(deserialize_with = "read_number")]
         k: f64,
         entry: Entry,
         total: bool,
@@ -201,8 +205,11 @@ impl Node {
 #[derive(Deserialize, Clone, Copy)]
 #[serde(rename_all = "camelCase")]
 pub struct Limits {
+    #[serde(deserialize_with = "read_number")]
     pub max_depth: f64,
+    #[serde(deserialize_with = "read_number")]
     pub max_nodes: f64,
+    #[serde(deserialize_with = "read_number")]
     pub max_param_values: f64,
 }
 

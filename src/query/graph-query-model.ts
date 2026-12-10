@@ -131,7 +131,7 @@ export function reverseOf(size: number, forward: Adjacency): Adjacency {
 function keyed(size: number, keys: Int32Array): Adjacency {
   const start = new Int32Array(size + 1)
   for (const key of keys) {
-    if (key >= 0) {
+    if (key >= 0 && key < size) {
       start[key + 1] = (start[key + 1] ?? 0) + 1
     }
   }
@@ -141,7 +141,7 @@ function keyed(size: number, keys: Int32Array): Adjacency {
   const fill = start.slice(0, size)
   const values = new Int32Array(start[size] ?? 0)
   for (const [at, key] of keys.entries()) {
-    if (key >= 0) {
+    if (key >= 0 && key < size) {
       values[fill[key] ?? 0] = at
       fill[key] = (fill[key] ?? 0) + 1
     }

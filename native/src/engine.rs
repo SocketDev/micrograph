@@ -267,6 +267,14 @@ impl Engine {
         })
     }
 
+    pub fn fresh(&self) -> Done<Engine> {
+        Engine::new(
+            self.spec.clone(),
+            self.records.clone(),
+            self.unresolved_overlays.clone(),
+        )
+    }
+
     // A cache entry is charged to the run that builds it, and dropped if that
     // run cannot hold it, so a retry pays for it again.
     pub fn model(&mut self, walk: &str, work: &mut Work) -> Done<Arc<Model>> {
