@@ -40,9 +40,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: |
-          rustup update --no-self-update stable
-          rustup default stable
-          rustup component add clippy rustfmt
+          rustup toolchain install
       - run: |
           cargo fmt --check
           cargo clippy --locked --release --all-targets -- -D warnings
