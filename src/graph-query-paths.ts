@@ -336,8 +336,28 @@ export async function* pathsWith(
   let left = limit
   type Choice = { exit: number; next: number | undefined }
   type Frame = { base: number; choices: Choice[]; at: number }
+  // Each component's exits, and each route inside one, are found once.
+  const exits = new Map<number, Choice[]>()
+  const routes = new Map<number, Map<number, number[]>>()
+  const routeOf = (entry: number, exit: number) => {
+    let byExit = routes.get(entry)
+    if (!byExit) {
+      byExit = new Map()
+      routes.set(entry, byExit)
+    }
+    let route = byExit.get(exit)
+    if (!route) {
+      route = inside(graph, componentOf, entry, exit, work)
+      byExit.set(exit, route)
+    }
+    return route
+  }
   const choicesOf = (entry: number) => {
     const component = componentOf.get(entry) ?? -1
+    const known = exits.get(component)
+    if (known) {
+      return known
+    }
     const choices: Choice[] = []
     for (const node of members[component] ?? []) {
       if (targets.has(node)) {
@@ -349,6 +369,7 @@ export async function* pathsWith(
         }
       }
     }
+    exits.set(component, choices)
     return choices
   }
   for (const root of roots) {
@@ -368,7 +389,7 @@ export async function* pathsWith(
         continue
       }
       path.length = frame.base
-      for (const node of inside(graph, componentOf, entry, choice.exit, work)) {
+      for (const node of routeOf(entry, choice.exit)) {
         path.push(node)
       }
       if (choice.next === undefined) {
