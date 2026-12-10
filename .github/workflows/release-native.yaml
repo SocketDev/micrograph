@@ -77,7 +77,7 @@ jobs:
         if: matrix.test
         with:
           node-version: 24
-          cache: pnpm
+          package-manager-cache: false
       - if: matrix.test
         run: |
           pnpm install --frozen-lockfile
