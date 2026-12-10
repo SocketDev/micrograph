@@ -158,6 +158,10 @@
       "types": "./dist/spdx/spdx-equivalence.d.ts",
       "default": "./dist/spdx/spdx-equivalence.js"
     },
+    "./spdx-export": {
+      "types": "./dist/spdx/spdx-export.d.ts",
+      "default": "./dist/spdx/spdx-export.js"
+    },
     "./spdx-overlays": {
       "types": "./dist/spdx/spdx-overlays.d.ts",
       "default": "./dist/spdx/spdx-overlays.js"

@@ -428,7 +428,7 @@ What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYC
 
 ### SPDX overlays
 
-What an SPDX 2.3 JSON document states beyond the core (`SPDX_OVERLAYS`, `src/spdx/spdx-overlays.ts`). `addSPDX` reads one as a producer; `writeSPDX` writes it back.
+What an SPDX 2.3 JSON document states beyond the core (`SPDX_OVERLAYS`, `src/spdx/spdx-overlays.ts`). `addSPDX` reads one as a producer; `writeSPDX` writes it back; `exportSPDX` writes any producer.
 
 | Overlay | Subject | Repeatable | Value |
 |---|---|---|---|
@@ -443,6 +443,30 @@ What an SPDX 2.3 JSON document states beyond the core (`SPDX_OVERLAYS`, `src/spd
 - **The member's group.** `dependencies`, the root's edges; none when the root is `unresolved`. Packages it does not reach are `unreached`.
 - **Refused**, by an `SPDXError` naming the rule: not SPDX 2.3 JSON; `NONE` or `NOASSERTION` as an `spdxElementId`, which 11.1.1 allows only on the right; a member the schema does not define on the document, a package or a relationship; two elements with one SPDXID; no described package, several, or a described element that is not a package; a package depending on an element of another document, or on anything but a package; `NOASSERTION` or `NONE` on a package with edges, or both; a second document with the source of one the store holds. `writeSPDX` refuses a graph its overlays would not read back as.
 - **Equivalence** (`spdxDifference`). Equal as JSON values but for the order of every list, and an empty list being absent. Translation to RDF must be lossless (4.4) and an RDF graph is a set of triples (RDF 1.1 Concepts, 3); the ontology's JSON-LD context makes each list a `@set`. Repeats count. The reader stores lists in one canonical order, so equivalent documents read alike.
+
+#### Export
+
+`exportSPDX` writes a producer `addSPDX` read as `writeSPDX` does. Any other producer gives one SPDX 2.3 document per workspace, its projection (§7). Sections cited are SPDX 2.3's (`spdx/spdx-spec` tag `v2.3.1`).
+
+| Rich SBOM | SPDX 2.3 | Spec |
+|---|---|---|
+| workspace | one document | |
+| root member | the package `SPDXRef-DOCUMENT DESCRIBES` | 11.1: "Is to be used when SPDXRef-DOCUMENT describes SPDXRef-A." |
+| other member, package | a package | |
+| — | `spdxVersion` `SPDX-2.3`, `dataLicense` `CC0-1.0`, `SPDXID` `SPDXRef-DOCUMENT` | 6.1–6.3 fix them |
+| host's `document` function | `name`, `documentNamespace`, `creationInfo` | required (6.4, 6.5, 6.8, 6.9) |
+| host's `package` or `member` function | `SPDXID`, `name` and other package members, none about files | required (7.1, 7.2) |
+| no `downloadLocation` from the host | `NOASSERTION` | 7.7: "the SPDX Document creator has made no attempt to determine this field" |
+| — | `filesAnalyzed` `false` | 7.8: "If `false`, indicates packages that represent metadata or URI references to a project, product, artifact, distribution or a component. If `false`, the package shall not contain any files." |
+| a record's dependencies (§7) | `A DEPENDS_ON B` | 11.1: "Is to be used when SPDXRef-A depends on SPDXRef-B." |
+| complete and empty | `A DEPENDS_ON NONE` | 11.1: "`NONE` can be used to indicate that an SPDX element … has no other elements connected by some relationship to it." |
+| unknown | `A DEPENDS_ON NOASSERTION`, beside the known | 11.1: "the author is not asserting whether there are other SPDX elements … connected by relationships or not" |
+| `producer` with a `version` | a creator `Tool: name-version` | 6.8: "If multiple participants or tools were involved, use multiple instances of this field."; "`Tool: toolidentifier-version`" |
+
+- **Lost:** that a non-empty record's dependencies are complete: "If some relationships of a particular type are specified, then the document author is not presumed to be asserting whether there are more possible relationships of that type" (11.1); groups, replacements and exact edges; non-root members' membership; package ids and member keys, but through the host's `SPDXID` and `name`; a `producer` without `version`; producer `tool` and `source`; `environment`; `definedAt`, `declarations` and `writtenAt`, as a package has no location and a file needs a SHA1 checksum (8.4).
+- **Scopes:** `DEPENDS_ON` only; a group's name states no scope (§7).
+- **Refused,** by an `SPDXError`: `malformed`, an `SPDXID` that is not `SPDXRef-` and letters, numbers, `.` or `-` (7.2), or a namespace with no scheme or with a `#` (6.5); `duplicateSpdxId`, two packages with one `SPDXID`, or one with `SPDXRef-DOCUMENT`.
+- **Read back.** `addSPDX` reads the document as its root member and one package per package, `id` `documentNamespace#SPDXID`, with the `DEPENDS_ON` edges; `NOASSERTION` alone reads as `unresolved`. It refuses a package with edges and `NOASSERTION` (`unknownWithDependencies`).
 
 ## 9. Versions and extension
 
