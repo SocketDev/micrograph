@@ -1002,6 +1002,16 @@ describe('query results', () => {
     expect(answered(await engine.run(plan, { budget: 1e6 + 0.5 })).value.sort).toBe('chains')
   })
 
+  it('answer a run within its limits while another run on the same build fails', async () => {
+    const doc = memberLayers(12)
+    const engine = new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, doc))
+    const plan = engine.compile(Q.chains('group', Q.nodes('package'), 10))
+    const [small, large] = await Promise.all([engine.run(plan, { memoryLimit: 0 }), engine.run(plan)])
+    expect(small).toMatchObject({ ok: false, error: { kind: 'memory' } })
+    expect(large.ok).toBe(true)
+    expect(answered(await engine.run(plan)).value).toEqual(answered(large).value)
+  })
+
   it('charge what a run keeps to the run that builds it', async () => {
     const doc = memberLayers(12)
     const fresh = () => new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, doc))
