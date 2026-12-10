@@ -38,16 +38,25 @@ import {
 } from './subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
-import type { RichSBOM } from '../format/document.js'
+import type {
+  RichSBOM,
+  RichSBOMOverlayBody,
+  RichSBOMOverlayRecord,
+} from '../format/document.js'
 import type { GraphRebound } from '../graph/graph-rebind.js'
 import type { GraphRecord } from '../graph/graph-records.js'
 import type { GraphMatch, GraphSpec, GraphWalk } from '../graph/graph-spec.js'
-import type { GraphOverlayReading, GraphOverlayRule } from './overlay-forms.js'
+import type {
+  GraphOverlayForm,
+  GraphOverlayReading,
+  GraphOverlayRule,
+} from './overlay-forms.js'
 import type {
   GraphBodySpec,
   GraphOverlayName,
   GraphOverlayRegistry,
   GraphOverlaySpec,
+  RichSBOMRegistry,
 } from './overlay-registry.js'
 import type { GraphSubjectGraph } from './subject-index.js'
 
@@ -165,7 +174,9 @@ export function storeSubjectGraph(
 
 export {
   GraphOverlayError,
+  GraphOverlayError as RichSBOMOverlayError,
   type GraphOverlayRule,
+  type GraphOverlayRule as RichSBOMOverlayRule,
 } from './overlay-forms.js'
 
 export type GraphOverlayBodies = ReadonlyMap<
@@ -1149,25 +1160,47 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
 
   /** Bodies first, so every reference to one points back (W10). */
   async encode(): Promise<GraphOverlayRecord[]> {
-    const { bodies, scoped } = await this.laidOut()
     const { typeMember, overlayType } = this.store.spec
-    const records: GraphOverlayRecord[] = []
-    for (const { name, value } of bodies) {
-      records.push({ [typeMember]: overlayType, name, value })
-    }
+    const { bodies, scoped } = await this.encoded()
+    return [
+      ...bodies.map(({ name, value }) => ({
+        [typeMember]: overlayType,
+        name,
+        value,
+      })),
+      ...scoped.map(({ name, scope, subjects, form }) => ({
+        [typeMember]: overlayType,
+        name,
+        scope,
+        subjects,
+        ...form,
+      })),
+    ]
+  }
+
+  protected async encoded(): Promise<{
+    bodies: { readonly name: string; readonly value: unknown }[]
+    scoped: {
+      readonly name: string
+      readonly scope: number[]
+      readonly subjects: number
+      readonly form: GraphOverlayForm
+    }[]
+  }> {
+    const { bodies, scoped } = await this.laidOut()
+    const encoded: {
+      name: string
+      scope: number[]
+      subjects: number
+      form: GraphOverlayForm
+    }[] = []
     for (const { name, scope, texts, valueOf } of scoped) {
       const form = await layOutGraphOverlay(texts, valueOf)
       if (form) {
-        records.push({
-          [typeMember]: overlayType,
-          name,
-          scope,
-          subjects: texts.length,
-          ...form,
-        })
+        encoded.push({ name, scope, subjects: texts.length, form })
       }
     }
-    return records
+    return { bodies, scoped: encoded }
   }
 
   private async laidOut(): Promise<{ bodies: Body[]; scoped: Layout[] }> {
@@ -1503,6 +1536,30 @@ export class RichSBOMOverlays<P, Values> extends GraphOverlays<
     return overlays
   }
 
+  override async encode(): Promise<
+    (RichSBOMOverlayBody | RichSBOMOverlayRecord)[]
+  > {
+    const { bodies, scoped } = await this.encoded()
+    return [
+      ...bodies.map(
+        ({ name, value }): RichSBOMOverlayBody => ({
+          type: 'overlay',
+          name,
+          value,
+        }),
+      ),
+      ...scoped.map(
+        ({ name, scope, subjects, form }): RichSBOMOverlayRecord => ({
+          type: 'overlay',
+          name,
+          scope,
+          subjects,
+          ...form,
+        }),
+      ),
+    ]
+  }
+
   override async document(): Promise<RichSBOM> {
     const doc: RichSBOM = []
     for await (const text of this.records()) {
@@ -1552,3 +1609,20 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
   }
   return rebindGraphOverlays(from, to, cut)
 }
+
+export type RichSBOMBodies = GraphOverlayBodies
+export type RichSBOMLoadOptions = GraphOverlayLoadOptions
+
+export type RichSBOMRegisteredOverlay<Name extends string = string> =
+  GraphRegisteredOverlay<Name>
+
+export const registeredRichSBOMOverlays: <Values>(
+  registry: RichSBOMRegistry<Values>,
+  scoped: ReadonlyMap<string, readonly Record<string, unknown>[]>,
+) => (GraphRegisteredOverlay<GraphOverlayName<Values>> | GraphOverlayError)[] =
+  registeredGraphOverlays
+
+export const richSBOMOverlayValueCheck: (
+  overlay: Omit<RichSBOMRegisteredOverlay, 'records'>,
+  bodies: RichSBOMBodies,
+) => (raw: unknown) => unknown[] | GraphOverlayError = graphOverlayValueCheck

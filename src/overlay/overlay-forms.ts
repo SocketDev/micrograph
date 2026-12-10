@@ -4,6 +4,7 @@ import {
   compareCodeUnits,
 } from '../util/canonical-json.js'
 import { lastAtMost } from '../util/arrays.js'
+import { RICH_SBOM_SPEC } from '../format/document.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
@@ -467,4 +468,31 @@ export async function readGraphOverlayForm(
 ): Promise<(position: number) => unknown> {
   const { listed, indexAt } = await readGraphOverlay(name, overlay, subjects)
   return position => listed[indexAt(position)]
+}
+
+export type RichSBOMOverlayRule = GraphOverlayRule
+export type RichSBOMColumnForm<Value = unknown> = GraphColumnForm<Value>
+export type RichSBOMSparseForm<Value = unknown> = GraphSparseForm<Value>
+export type RichSBOMOverlayForm<Value = unknown> = GraphOverlayForm<Value>
+export type RichSBOMOverlayReading = GraphOverlayReading
+
+export {
+  GraphOverlayError as RichSBOMOverlayError,
+  layOutGraphOverlay as layOutRichSBOMOverlay,
+  layOutGraphOverlayTexts as layOutRichSBOMOverlayTexts,
+  readGraphOverlay as readRichSBOMOverlay,
+  readGraphOverlayForm as readRichSBOMOverlayForm,
+}
+
+export function richSBOMOverlayRecordText(
+  name: string,
+  scope: readonly number[],
+  subjects: number,
+  form: GraphOverlayForm<string>,
+): string {
+  return graphOverlayRecordText(RICH_SBOM_SPEC, name, scope, subjects, form)
+}
+
+export function richSBOMOverlayBodyText(name: string, text: string): string {
+  return graphOverlayBodyText(RICH_SBOM_SPEC, name, text)
 }

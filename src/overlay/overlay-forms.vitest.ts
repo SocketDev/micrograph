@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import { canonicalJson } from '../util/canonical-json.js'
-import { RICH_SBOM_SPEC } from '../format/document.js'
 import {
-  graphOverlayRecordText,
   layOutGraphOverlay,
   layOutGraphOverlayTexts,
   readGraphOverlayForm,
+  richSBOMOverlayRecordText,
 } from './overlay-forms.js'
 
 async function laidOut(values: readonly unknown[]) {
@@ -27,13 +26,7 @@ async function laidOut(values: readonly unknown[]) {
   }
   const record = { type: 'overlay', name: 'dev', scope: [1, 2] }
   expect(
-    graphOverlayRecordText(
-      RICH_SBOM_SPEC,
-      'dev',
-      record.scope,
-      values.length,
-      textForm,
-    ),
+    richSBOMOverlayRecordText('dev', record.scope, values.length, textForm),
   ).toBe(canonicalJson({ ...record, subjects: values.length, ...form }))
   const valueAt = await readGraphOverlayForm(
     'dev',

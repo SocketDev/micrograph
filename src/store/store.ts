@@ -27,7 +27,10 @@ import type { GraphRecord } from '../graph/graph-records.js'
 import type { GraphForm, GraphNodeAccess } from '../graph/graph-spec.js'
 import type { RichSBOMNodeInput } from '../format/rich-sbom.generated.js'
 
-export { documentChunks } from '../graph/graph-builder.js'
+export {
+  documentChunks,
+  documentChunks as richSBOMChunks,
+} from '../graph/graph-builder.js'
 export type { RichSBOMNodeInput } from '../format/rich-sbom.generated.js'
 
 type StoredInput = RichSBOMNodeInput<string>

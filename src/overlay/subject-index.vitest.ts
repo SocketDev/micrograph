@@ -4,9 +4,11 @@ import { RICH_SBOM_SPEC } from '../format/document.js'
 import { storeSubjectGraph } from './overlay.js'
 import {
   RICH_SBOM_SUBJECT_PATHS,
-  GraphBudgetError,
   GraphSubjectIndex,
   GraphTreeMeter,
+  RichSBOMBudgetError,
+  RichSBOMSubjectIndex,
+  RichSBOMTreeMeter,
 } from './subject-index.js'
 import { newStore, reactor, replaced } from '../testing/test-utils.js'
 
@@ -57,16 +59,15 @@ describe('GraphSubjectIndex', () => {
     const { store, producer } = reactor(newStore())
     const numbering = await store.numbering()
     const graph = storeSubjectGraph(store, numbering)
-    const meter = new GraphTreeMeter()
-    await new GraphSubjectIndex(graph, meter, RICH_SBOM_SPEC).count('use', [])
+    const meter = new RichSBOMTreeMeter()
+    await new RichSBOMSubjectIndex(graph, meter).count('use', [])
     expect(meter.used).toBeGreaterThan(0)
-    const limited = new GraphSubjectIndex(
+    const limited = new RichSBOMSubjectIndex(
       graph,
-      new GraphTreeMeter(meter.used - 1),
-      RICH_SBOM_SPEC,
+      new RichSBOMTreeMeter(meter.used - 1),
     )
     await expect(
       limited.count('use', [numbering.position(producer)]),
-    ).rejects.toThrow(GraphBudgetError)
+    ).rejects.toThrow(RichSBOMBudgetError)
   })
 })

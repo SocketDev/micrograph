@@ -653,3 +653,16 @@ export function forEachGraphSubject(
     visit,
   )
 }
+
+export type RichSBOMSubjectGraph = GraphSubjectGraph
+
+export {
+  GraphBudgetError as RichSBOMBudgetError,
+  GraphTreeMeter as RichSBOMTreeMeter,
+}
+
+export class RichSBOMSubjectIndex extends GraphSubjectIndex {
+  constructor(graph: GraphSubjectGraph, meter = new GraphTreeMeter()) {
+    super(graph, meter, RICH_SBOM_SPEC)
+  }
+}
