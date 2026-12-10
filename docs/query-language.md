@@ -12,7 +12,7 @@ One query language for documents of any spec. A query is a JSON tree (§2) that 
   - Walk counts are infinite on cycles (ibid. §5, ℕ∞).
   - Counting simple paths is #P-complete (Valiant, SIAM J. Comput. 1979, Thm 1; Arenas, Conca, Pérez, WWW 2012, Thm 6.3).
   - So paths are *condensed* (§4.5): finite, and counted exactly by dynamic programming over the strongly connected components (Tarjan, SIAM J. Comput. 1972).
-- **Domain operators** answer what `npm explain`, `pnpm why`, `cargo tree -i`/`-d`, `mvn dependency:tree`, Gradle `dependencyInsight`, `go mod why`, GUAC, Dependency-Track and Snyk's paths API answer (§5).
+- **Domain operators** answer what `npm explain`, `pnpm why`, `cargo tree -i`/`-d`, `mvn dependency:tree`, Gradle `dependencyInsight`, `go mod why`, GUAC and Dependency-Track answer (§5).
 
 ## 1. Model
 
