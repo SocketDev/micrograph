@@ -1,16 +1,16 @@
 import { describe, expect, it } from 'vitest'
 
-import { canonicalJson } from './canonical-json.js'
+import { canonicalJson } from '../util/canonical-json.js'
 import { RICH_SBOM_HEADER } from './document.js'
 import {
   RICH_SBOM_OVERLAYS,
   defineRichSBOMRegistry,
-} from './overlay-registry.js'
-import { isolated } from './test-isolation.js'
+} from '../overlay/overlay-registry.js'
+import { isolated } from '../testing/test-isolation.js'
 import { validateRichSBOM } from './validate.js'
 
-import type { Isolated, Limits } from './test-isolation.js'
-import type { ScenarioName } from './test-scenarios.js'
+import type { Isolated, Limits } from '../testing/test-isolation.js'
+import type { ScenarioName } from '../testing/test-scenarios.js'
 
 type Doc = Record<string, unknown>[]
 

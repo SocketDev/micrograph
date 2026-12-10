@@ -1,8 +1,8 @@
-import { arrayUniq, sortedUniq } from './arrays.js'
-import { IntListIndex } from './int-list-index.js'
-import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
-import { RankableEdges, rankInOrder } from './refine-in-order.js'
-import { adjacencyOf, forEachStronglyConnected } from './sharing.js'
+import { arrayUniq, sortedUniq } from '../util/arrays.js'
+import { IntListIndex } from '../util/int-list-index.js'
+import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
+import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
+import { adjacencyOf, forEachStronglyConnected } from '../util/sharing.js'
 
 export type LockfileGraph = {
   readonly contents: Int32Array

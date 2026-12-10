@@ -1,4 +1,4 @@
-import { sortedUniq } from './arrays.js'
+import { sortedUniq } from '../util/arrays.js'
 import {
   RICH_SBOM_BLOCKS,
   RICH_SBOM_FORMAT,
@@ -8,8 +8,8 @@ import {
   isRichSBOMOverlayBody,
   richSBOMSlot,
 } from './document.js'
-import { forEachStronglyConnected } from './sharing.js'
-import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
+import { forEachStronglyConnected } from '../util/sharing.js'
+import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
 import type { RichSBOMKind, RichSBOMSlot } from './document.js'
 

@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { canonicalJson } from './canonical-json.js'
+import { canonicalJson } from '../util/canonical-json.js'
 import {
   RICH_SBOM_BLOCKS,
   RICH_SBOM_HEADER,
   RICH_SBOM_KINDS,
-} from './document.js'
-import { RICH_SBOM_OVERLAYS } from './overlay-registry.js'
+} from '../format/document.js'
+import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 import {
   RichSBOMRecordError,
   RichSBOMStore,
@@ -30,10 +30,10 @@ import {
   reactorRecords,
   replaced,
   replacedRecords,
-} from './test-utils.js'
-import { validateRichSBOM } from './validate.js'
+} from '../testing/test-utils.js'
+import { validateRichSBOM } from '../format/validate.js'
 
-import type { RichSBOM } from './document.js'
+import type { RichSBOM } from '../format/document.js'
 import type { RichSBOMNumbering } from './store.js'
 
 type Fixture = (store: RichSBOMStore<string>) => unknown

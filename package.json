@@ -11,84 +11,84 @@
   },
   "exports": {
     "./arrays": {
-      "types": "./dist/arrays.d.ts",
-      "default": "./dist/arrays.js"
+      "types": "./dist/util/arrays.d.ts",
+      "default": "./dist/util/arrays.js"
     },
     "./canonical-json": {
-      "types": "./dist/canonical-json.d.ts",
-      "default": "./dist/canonical-json.js"
+      "types": "./dist/util/canonical-json.d.ts",
+      "default": "./dist/util/canonical-json.js"
     },
     "./core-rules": {
-      "types": "./dist/core-rules.d.ts",
-      "default": "./dist/core-rules.js"
+      "types": "./dist/format/core-rules.d.ts",
+      "default": "./dist/format/core-rules.js"
     },
     "./document": {
-      "types": "./dist/document.d.ts",
-      "default": "./dist/document.js"
+      "types": "./dist/format/document.d.ts",
+      "default": "./dist/format/document.js"
     },
     "./inlined": {
-      "types": "./dist/inlined.d.ts",
-      "default": "./dist/inlined.js"
+      "types": "./dist/format/inlined.d.ts",
+      "default": "./dist/format/inlined.js"
     },
     "./int-column": {
-      "types": "./dist/int-column.d.ts",
-      "default": "./dist/int-column.js"
+      "types": "./dist/util/int-column.d.ts",
+      "default": "./dist/util/int-column.js"
     },
     "./int-list-index": {
-      "types": "./dist/int-list-index.d.ts",
-      "default": "./dist/int-list-index.js"
+      "types": "./dist/util/int-list-index.d.ts",
+      "default": "./dist/util/int-list-index.js"
     },
     "./lockfile": {
-      "types": "./dist/lockfile.d.ts",
-      "default": "./dist/lockfile.js"
+      "types": "./dist/lockfile/lockfile.d.ts",
+      "default": "./dist/lockfile/lockfile.js"
     },
     "./lockfile-encoding": {
-      "types": "./dist/lockfile-encoding.d.ts",
-      "default": "./dist/lockfile-encoding.js"
+      "types": "./dist/lockfile/lockfile-encoding.d.ts",
+      "default": "./dist/lockfile/lockfile-encoding.js"
     },
     "./lockfile-form": {
-      "types": "./dist/lockfile-form.d.ts",
-      "default": "./dist/lockfile-form.js"
+      "types": "./dist/lockfile/lockfile-form.d.ts",
+      "default": "./dist/lockfile/lockfile-form.js"
     },
     "./overlay": {
-      "types": "./dist/overlay.d.ts",
-      "default": "./dist/overlay.js"
+      "types": "./dist/overlay/overlay.d.ts",
+      "default": "./dist/overlay/overlay.js"
     },
     "./overlay-forms": {
-      "types": "./dist/overlay-forms.d.ts",
-      "default": "./dist/overlay-forms.js"
+      "types": "./dist/overlay/overlay-forms.d.ts",
+      "default": "./dist/overlay/overlay-forms.js"
     },
     "./overlay-registry": {
-      "types": "./dist/overlay-registry.d.ts",
-      "default": "./dist/overlay-registry.js"
+      "types": "./dist/overlay/overlay-registry.d.ts",
+      "default": "./dist/overlay/overlay-registry.js"
     },
     "./refine-in-order": {
-      "types": "./dist/refine-in-order.d.ts",
-      "default": "./dist/refine-in-order.js"
+      "types": "./dist/util/refine-in-order.d.ts",
+      "default": "./dist/util/refine-in-order.js"
     },
     "./sharing": {
-      "types": "./dist/sharing.d.ts",
-      "default": "./dist/sharing.js"
+      "types": "./dist/util/sharing.d.ts",
+      "default": "./dist/util/sharing.js"
     },
     "./socket-overlays": {
-      "types": "./dist/socket-overlays.d.ts",
-      "default": "./dist/socket-overlays.js"
+      "types": "./dist/socket/socket-overlays.d.ts",
+      "default": "./dist/socket/socket-overlays.js"
     },
     "./store": {
-      "types": "./dist/store.d.ts",
-      "default": "./dist/store.js"
+      "types": "./dist/store/store.d.ts",
+      "default": "./dist/store/store.js"
     },
     "./subject-index": {
-      "types": "./dist/subject-index.d.ts",
-      "default": "./dist/subject-index.js"
+      "types": "./dist/overlay/subject-index.d.ts",
+      "default": "./dist/overlay/subject-index.js"
     },
     "./validate": {
-      "types": "./dist/validate.d.ts",
-      "default": "./dist/validate.js"
+      "types": "./dist/format/validate.d.ts",
+      "default": "./dist/format/validate.js"
     },
     "./yield": {
-      "types": "./dist/yield.d.ts",
-      "default": "./dist/yield.js"
+      "types": "./dist/util/yield.d.ts",
+      "default": "./dist/util/yield.js"
     }
   },
   "files": [

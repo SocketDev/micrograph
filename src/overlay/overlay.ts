@@ -1,8 +1,8 @@
-import { canonicalJson, compareCodeUnits } from './canonical-json.js'
-import { classifyRichSBOMRecords } from './core-rules.js'
-import { isObject, isPosition, richSBOMSlot } from './document.js'
-import { FixedListIndex } from './int-list-index.js'
-import { RankableEdges, rankInOrder } from './refine-in-order.js'
+import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
+import { classifyRichSBOMRecords } from '../format/core-rules.js'
+import { isObject, isPosition, richSBOMSlot } from '../format/document.js'
+import { FixedListIndex } from '../util/int-list-index.js'
+import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
 import {
   RichSBOMOverlayError,
   layOutRichSBOMOverlay,
@@ -24,21 +24,21 @@ import {
   RichSBOMStore,
   richSBOMChunks,
   richSBOMNodeOf,
-} from './store.js'
+} from '../store/store.js'
 import {
   RICH_SBOM_SUBJECT_PATHS,
   RichSBOMSubjectIndex,
   RichSBOMTreeMeter,
   forEachRichSBOMSubject,
 } from './subject-index.js'
-import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
+import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
 import type {
   RichSBOM,
   RichSBOMKind,
   RichSBOMOverlayBody,
   RichSBOMOverlayRecord,
-} from './document.js'
+} from '../format/document.js'
 import type {
   RichSBOMOverlayReading,
   RichSBOMOverlayRule,
@@ -50,7 +50,7 @@ import type {
   RichSBOMRegistry,
   RichSBOMSubjectKind,
 } from './overlay-registry.js'
-import type { RichSBOMNodeInput, RichSBOMNumbering } from './store.js'
+import type { RichSBOMNodeInput, RichSBOMNumbering } from '../store/store.js'
 import type { RichSBOMSubjectGraph } from './subject-index.js'
 
 export function documentSubjectGraph(

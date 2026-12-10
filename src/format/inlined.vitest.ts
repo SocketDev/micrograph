@@ -4,8 +4,8 @@ import { describe, expect, it } from 'vitest'
 
 import { isObject } from './document.js'
 import { inlineRichSBOM, inlinedRichSBOMText } from './inlined.js'
-import { RichSBOMOverlays } from './overlay.js'
-import { RICH_SBOM_OVERLAYS } from './overlay-registry.js'
+import { RichSBOMOverlays } from '../overlay/overlay.js'
+import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 import {
   FAILUREACCESS,
   app,
@@ -19,14 +19,14 @@ import {
   reactor,
   unresolvedDep,
   replaced,
-} from './test-utils.js'
+} from '../testing/test-utils.js'
 
 import type { RichSBOMInlined } from './inlined.js'
 import type {
   RichSBOMOverlayValues,
   RichSBOMRegistry,
-} from './overlay-registry.js'
-import type { RichSBOMStore } from './store.js'
+} from '../overlay/overlay-registry.js'
+import type { RichSBOMStore } from '../store/store.js'
 
 type Advisory = { id: string }
 
@@ -329,7 +329,7 @@ describe('inlineRichSBOM', () => {
 describe('the spec', () => {
   it('gives §10 in the inlined form its document has', async () => {
     const spec = readFileSync(
-      new URL('../docs/rich-sbom.md', import.meta.url),
+      new URL('../../docs/rich-sbom.md', import.meta.url),
       'utf8',
     )
     const example = spec.slice(spec.indexOf('## 10. Example'))

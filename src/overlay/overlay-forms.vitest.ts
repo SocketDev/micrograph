@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { canonicalJson } from './canonical-json.js'
+import { canonicalJson } from '../util/canonical-json.js'
 import {
   layOutRichSBOMOverlay,
   layOutRichSBOMOverlayTexts,

@@ -2,9 +2,9 @@ import {
   canonicalJson,
   canonicalJsonOfTexts,
   compareCodeUnits,
-} from './canonical-json.js'
-import { lastAtMost } from './arrays.js'
-import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
+} from '../util/canonical-json.js'
+import { lastAtMost } from '../util/arrays.js'
+import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
 export type RichSBOMOverlayRule = 'O1' | 'O2' | 'O3' | 'O4'
 

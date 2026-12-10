@@ -2,20 +2,20 @@ import {
   RECURSION_DEPTH,
   canonicalJson,
   compareCodeUnits,
-} from './canonical-json.js'
+} from '../util/canonical-json.js'
 import { richSBOMSlot } from './document.js'
-import { storeSubjectGraph } from './overlay.js'
-import { richSBOMScopedSpec } from './overlay-registry.js'
-import { forEachRichSBOMSubject } from './subject-index.js'
-import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
+import { storeSubjectGraph } from '../overlay/overlay.js'
+import { richSBOMScopedSpec } from '../overlay/overlay-registry.js'
+import { forEachRichSBOMSubject } from '../overlay/subject-index.js'
+import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
-import type { RichSBOMOverlays } from './overlay.js'
+import type { RichSBOMOverlays } from '../overlay/overlay.js'
 import type {
   RichSBOMOverlayName,
   RichSBOMSubjectKind,
-} from './overlay-registry.js'
-import type { RichSBOMNumbering, RichSBOMStore } from './store.js'
-import type { RichSBOMSubjectGraph } from './subject-index.js'
+} from '../overlay/overlay-registry.js'
+import type { RichSBOMNumbering, RichSBOMStore } from '../store/store.js'
+import type { RichSBOMSubjectGraph } from '../overlay/subject-index.js'
 
 export const RICH_SBOM_INLINED_FORMAT = 'rich-sbom-inlined'
 export const RICH_SBOM_INLINED_VERSION = 1

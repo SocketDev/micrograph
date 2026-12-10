@@ -3,14 +3,14 @@ import { describe, expect, it } from 'vitest'
 import {
   RICH_SBOM_OVERLAYS,
   defineRichSBOMRegistry,
-} from './overlay-registry.js'
-import { RichSBOMOverlays, storeSubjectGraph } from './overlay.js'
+} from '../overlay/overlay-registry.js'
+import { RichSBOMOverlays, storeSubjectGraph } from '../overlay/overlay.js'
 import { SOCKET_OVERLAYS } from './socket-overlays.js'
-import { forEachRichSBOMSubject } from './subject-index.js'
-import { identity, newStore, reactor } from './test-utils.js'
-import { validateRichSBOM } from './validate.js'
+import { forEachRichSBOMSubject } from '../overlay/subject-index.js'
+import { identity, newStore, reactor } from '../testing/test-utils.js'
+import { validateRichSBOM } from '../format/validate.js'
 
-import type { RichSBOMOverlayValues } from './overlay-registry.js'
+import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { SocketOverlayValues } from './socket-overlays.js'
 
 const REGISTRY = defineRichSBOMRegistry<

@@ -2,8 +2,8 @@ import { describe, it } from 'vitest'
 
 import { richSBOMW3bBreaks } from './core-rules.js'
 import { isObject } from './document.js'
-import { richSBOMInputAccess, richSBOMNodeOf } from './store.js'
-import { below as within, random } from './test-scenarios.js'
+import { richSBOMInputAccess, richSBOMNodeOf } from '../store/store.js'
+import { below as within, random } from '../testing/test-scenarios.js'
 
 function randomRecords(seed: number): unknown[] {
   const next = random(Math.imul(seed, 0x9e3779b1))

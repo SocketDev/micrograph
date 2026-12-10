@@ -1,4 +1,4 @@
-import type { RichSBOMOverlayForm } from './overlay-forms.js'
+import type { RichSBOMOverlayForm } from '../overlay/overlay-forms.js'
 
 export const RICH_SBOM_FORMAT = 'rich-sbom'
 export const RICH_SBOM_VERSION = 1
