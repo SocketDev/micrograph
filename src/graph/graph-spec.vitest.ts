@@ -298,6 +298,16 @@ describe('lifts', () => {
     expect(spec.lifts).toEqual([{ from: 'leg', to: 'mapPlace', form: 'reach' }])
   })
 
+  it('lifts across a union level the two kinds share', () => {
+    const spec = compileGraphSpec(
+      richWith(json => {
+        Object.assign(json.subjects, { dependencyNext: [...json.subjects.memberDependency, { slot: 'dependsOn' }] })
+        json.lifts.push({ from: 'dependencyNext', to: 'memberDependency', form: 'end' })
+      }),
+    )
+    expect(spec.lifts.at(-1)).toEqual({ from: 'dependencyNext', to: 'memberDependency', form: 'end' })
+  })
+
   refuses([
     ['an end lift past one level', lifting('use', 'member', 'end'), 'lifts[0]: cannot lift use to member by end'],
     ['a level lift with no slot to skip', lifting('group', 'member', 'level'), 'lifts[0]: cannot lift group to member by level'],

@@ -1400,14 +1400,14 @@ function compileLift(
   const to = subjectNamed(entry['to'], `${where}.to`)
   const form = LIFT_FORMS.find(each => each === entry['form']) ?? fail(`${where}.form`, 'is no lift form')
   const unfit = (): never => fail(where, `cannot lift ${from.name} to ${to.name} by ${form}`)
-  const same = (x: readonly string[], y: readonly string[]) =>
-    x.length === y.length && x.every((key, at) => key === y[at])
+  const same = (x: readonly GraphSubjectLevel[], y: readonly GraphSubjectLevel[]) =>
+    x.length === y.length && x.every((level, at) => levelKey(level) === levelKey(y[at]))
   const last = from.levels.at(-1)
   if (from === to) {
     return unfit()
   }
   if (form === 'end') {
-    return same(from.keys.slice(0, -1), to.keys) ? { from: from.name, to: to.name, form } : unfit()
+    return same(from.levels.slice(0, -1), to.levels) ? { from: from.name, to: to.name, form } : unfit()
   }
   if (form === 'level') {
     const skipped = from.levels.at(-2)
@@ -1416,13 +1416,13 @@ function compileLift(
       last?.type === 'walk' &&
       skipped?.type === 'slot' &&
       union?.type === 'union' &&
-      same(from.keys.slice(0, -2), to.keys.slice(0, -1)) &&
+      same(from.levels.slice(0, -2), to.levels.slice(0, -1)) &&
       union.parts.some(part => 'each' in part && part.each === skipped.slot && part.walk.name === last.walk.name)
     return fits ? { from: from.name, to: to.name, form } : unfit()
   }
   if (form === 'reach') {
     const reach = to.levels.at(-1)
-    if (last?.type !== 'walk' || reach?.type !== 'reach' || to.levels.length !== 2 || to.keys[0] !== from.keys[0]) {
+    if (last?.type !== 'walk' || reach?.type !== 'reach' || to.levels.length !== 2 || levelKey(to.levels[0]) !== levelKey(from.levels[0])) {
       return unfit()
     }
     const inner = from.levels.slice(1, -1)
@@ -1443,6 +1443,20 @@ function compileLift(
   const slots = named.roles.flatMap((_, slot) => (canLead(named, slot, block.kind) ? [slot] : []))
   const [slot] = slots
   return slots.length === 1 && slot !== undefined ? { from: from.name, to: to.name, form, slot } : unfit()
+}
+
+function levelKey(level: GraphSubjectLevel | undefined): string {
+  switch (level?.type) {
+    case 'walk':
+      return JSON.stringify(['walk', level.walk.name])
+    case 'union':
+      return JSON.stringify([
+        'union',
+        level.parts.map(part => ('each' in part ? ['each', part.each] : ['level', part.level]).concat(part.walk.name)),
+      ])
+    default:
+      return JSON.stringify(level)
+  }
 }
 
 function hasPath(tries: readonly GraphPathTrie[], path: readonly number[]): boolean {
