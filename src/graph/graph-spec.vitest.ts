@@ -130,6 +130,40 @@ describe('a spec naming what it does not have', () => {
   ])
 })
 
+describe('a spec letting records name later ones', () => {
+  const dependsOn = { kind: 'dependency', slot: 'dependsOn' }
+  const module = { kind: 'dependency', slot: 'subject', form: 'module' }
+  const forward = (edges: unknown[]) => ({
+    ...richJson,
+    references: { rule: 'W10', forward: edges },
+  })
+  refuses([
+    [
+      'an edge within a cycle of one form',
+      forward([{ ...module, within: 'cycle' }]),
+      'references.forward[0].form: limits an edge within a cycle to one form',
+    ],
+    [
+      'an edge listed twice',
+      forward([{ ...dependsOn, within: 'cycle' }, dependsOn]),
+      'references.forward[1]: overlaps references.forward[0]',
+    ],
+    [
+      "an edge of every form after one of a form's",
+      forward([module, { kind: 'dependency', slot: 'subject' }]),
+      'references.forward[1]: overlaps references.forward[0]',
+    ],
+  ])
+
+  it('accepts one edge per form', () => {
+    expect(() =>
+      compileGraphSpec(
+        forward([module, { ...module, form: 'package' }, dependsOn]),
+      ),
+    ).not.toThrow()
+  })
+})
+
 describe('a spec whose paths meet the wrong kinds', () => {
   refuses([
     [

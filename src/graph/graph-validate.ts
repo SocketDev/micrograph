@@ -8,6 +8,7 @@ import {
   graphReachedWithinBreaks,
 } from '../format/core-rules.js'
 import { bindGraphExtensions } from './graph-extensions.js'
+import { graphEdgeIn } from './graph-spec.js'
 import { parseGraphRecord } from './graph-records.js'
 import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
 import { forEachStronglyConnected } from '../util/sharing.js'
@@ -200,36 +201,34 @@ export async function graphCoreProblems(
     }
   }
 
-  const through = (record: GraphRecord, slot: number) =>
-    spec.cycles.edges.some(
-      edge =>
-        edge.kind === record.kind.index &&
-        edge.slot === slot &&
-        (edge.form === undefined || edge.form === record.form.index),
-    )
-  const inCycle = spec.references.edges.find(edge => edge.withinCycle)
   const acyclic: number[][] = []
   const all: number[][] = []
   const cycleEdges: (readonly number[])[] = []
   for (const [at, node] of nodes.entries()) {
     const kept: number[] = []
     const every: number[] = []
-    for (const slot of (node?.form.slots ?? []).keys()) {
-      const cyclic = node !== undefined && through(node, slot)
-      for (const to of access.targetsOf(at, slot)) {
-        every.push(to)
-        if (!cyclic) {
-          kept.push(to)
+    const within: number[] = []
+    if (node) {
+      const kind = node.kind.index
+      const form = node.form.index
+      for (const slot of node.form.slots.keys()) {
+        const cyclic = graphEdgeIn(spec.cycles, kind, form, slot) !== undefined
+        const inCycle =
+          graphEdgeIn(spec.references, kind, form, slot)?.withinCycle === true
+        for (const to of access.targetsOf(at, slot)) {
+          every.push(to)
+          if (!cyclic) {
+            kept.push(to)
+          }
+          if (inCycle) {
+            within.push(to)
+          }
         }
       }
     }
     acyclic.push(kept)
     all.push(every)
-    cycleEdges.push(
-      node && inCycle && node.kind.index === inCycle.kind
-        ? (node.lists[inCycle.slot] ?? [])
-        : [],
-    )
+    cycleEdges.push(within)
   }
   await forEachStronglyConnected(acyclic, members => {
     const [first] = members
