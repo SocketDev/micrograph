@@ -23,6 +23,7 @@ use crate::query::subjects::{
     Cell, Lift, LiftType, Mode, Operation, SetBuilder, Space, SubjectSet, combine_sets, covers,
     lift_to, lower_to, no_list, sorted_nodes, sorted_unique,
 };
+use crate::util::interner::Symbol;
 use crate::work::{Done, Fail, Work, error, query_error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
@@ -595,21 +596,30 @@ impl Scope<'_> {
         };
         let at = Self::field_of(engine, kind, field)?;
         let globs = self.values(match_)?;
-        let text = |node: i32| engine.records.string(node, at).unwrap_or("");
+        let records = &engine.records;
+        let symbol = |node: i32| records.symbol(node, at).unwrap_or(Symbol::EMPTY);
         if exact {
-            let wanted: std::collections::HashSet<&str> =
-                globs.iter().map(String::as_str).collect();
+            let wanted: FxSet<Symbol> = globs
+                .iter()
+                .filter_map(|glob| records.symbol_of(glob))
+                .collect();
             self.work.steps(nodes.len())?;
             return Ok(nodes
                 .iter()
                 .copied()
-                .filter(|&node| wanted.contains(text(node)))
+                .filter(|&node| wanted.contains(&symbol(node)))
                 .collect());
         }
+        let mut matched: FxMap<Symbol, bool> = FxMap::default();
         let mut found = Vec::new();
         for &node in nodes {
             self.work.steps(globs.len())?;
-            if globs.iter().any(|glob| glob_matches(glob, text(node))) {
+            let symbol = symbol(node);
+            let matches = *matched.entry(symbol).or_insert_with(|| {
+                let text = records.resolve(symbol);
+                globs.iter().any(|glob| glob_matches(glob, text))
+            });
+            if matches {
                 found.push(node);
             }
         }

@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 use crate::graph::records::Records;
 use crate::graph::spec::{Spec, Walk};
 use crate::query::hits::{Components, Lists, Replace};
+use crate::util::interner::Symbol;
 use crate::work::{Done, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
@@ -241,7 +242,7 @@ pub struct Model {
     pub unresolved: Vec<u8>,
     pub enter: Option<Lists>,
     pub owners: Option<Lists>,
-    names: Vec<Option<Box<str>>>,
+    names: Vec<Option<Symbol>>,
     pub by_subject: Lists,
     pub by_into: Lists,
     pub contexts: Vec<Context>,
@@ -338,7 +339,7 @@ impl Model {
         let names = (0..size)
             .map(|at| match walk.cross {
                 Some(cross) if kinds[at] == walk.from && kinds[at] >= 0 => {
-                    records.string(at as i32, cross.match_).map(Box::from)
+                    records.symbol(at as i32, cross.match_)
                 }
                 _ => None,
             })
@@ -684,11 +685,14 @@ impl Model {
         found
     }
 
-    pub fn name(&self, at: i32) -> Option<&str> {
+    pub fn name(&self, at: i32) -> Option<Symbol> {
         usize::try_from(at)
             .ok()
-            .and_then(|at| self.names.get(at))
-            .and_then(|name| name.as_deref())
+            .and_then(|at| self.names.get(at).copied().flatten())
+    }
+
+    pub fn key_name(&self, at: i32) -> Symbol {
+        self.name(at).unwrap_or(Symbol::EMPTY)
     }
 
     pub fn sources_of(&self, identity: i32) -> &[i32] {

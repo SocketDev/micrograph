@@ -297,6 +297,42 @@ describe.skipIf(!native)('the native engine on edge cases', () => {
     }
   })
 
+  it.each([true, false])('answers alike over empty strings, with them: %s', async withEmpty => {
+    if (!native) {
+      return
+    }
+    const doc = randomAtlas(9)
+    let emptied = 0
+    for (const [at, record] of doc.entries()) {
+      if (withEmpty && record && typeof record === 'object' && 'is' in record && emptied++ % 2) {
+        if (record.is === 'place') {
+          doc[at] = { ...record, code: '' }
+        }
+        if (record.is === 'route') {
+          doc[at] = { ...record, label: '' }
+        }
+      }
+    }
+    const expected = new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, doc))
+    const found = new GraphQueryNativeEngine(native, ATLAS, new TextEncoder().encode(JSON.stringify(doc)))
+    for (const { query, params } of [
+      { query: Q.named('place', 'code', ''), params: {} },
+      { query: Q.named('place', 'code', Q.param('codes')), params: { codes: ['', 'p1', 'none'] } },
+      { query: Q.named('route', 'label', 'r1').listers('starts', 'stop'), params: {} },
+      { query: Q.nodes('place', 'code', '*'), params: {} },
+      { query: Q.nodes('place', 'code', '?*'), params: {} },
+      { query: Q.nodes('place', 'code', Q.param('codes')), params: { codes: ['', 'p1', 'none'] } },
+      { query: Q.subjects('route', 'label', Q.param('labels')).under('leg'), params: { labels: ['', 'r*'] } },
+      { query: Q.into('route', atP0, 'matching'), params: {} },
+      { query: Q.into('route', Q.nodes('place', 'code', '').listers('at', 'stop'), 'matching'), params: {} },
+      { query: Q.chains('route', Q.nodes('place'), 3, { together: true, entry: 'matching' }), params: {} },
+    ]) {
+      const reference = await expected.run(expected.compile(query), { params })
+      const answer = await found.run(found.compile(query), { params })
+      expect(comparedNative(answer), JSON.stringify(query.node)).toEqual(compared(reference))
+    }
+  })
+
   it('reads limits past any number, and a budget below any', async () => {
     if (!native) {
       return
