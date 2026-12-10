@@ -633,14 +633,21 @@ type Layout = {
   valueOf: Map<string, unknown>
 }
 
-export type GraphOverlayLoadOptions = {
-  /**
-   * The most dependencies the loader may read to list the document's
-   * distinct trees (`GraphTreeMeter`), past which it throws a
-   * `GraphBudgetError`. A host limit, not a rule of the format.
-   */
-  treeBudget?: number
-}
+export type GraphOverlayLoadOptions =
+  | {
+      /**
+       * The most dependencies the loader may read to list the document's
+       * distinct trees (`GraphTreeMeter`), past which it throws a
+       * `GraphBudgetError`. A host limit, not a rule of the format.
+       */
+      treeBudget?: number
+      meter?: never
+    }
+  | {
+      /** The host's meter, charged in place of one of the loader's own. */
+      meter: GraphTreeMeter
+      treeBudget?: never
+    }
 
 export class GraphOverlays<S extends GraphOverlayStore, Values> {
   private readonly values = new Map<GraphOverlayName<Values>, HeldValues>()
@@ -683,7 +690,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   protected async readDocument(
     doc: readonly unknown[],
     numbering: GraphOverlayNumbering,
-    { treeBudget }: GraphOverlayLoadOptions,
+    { treeBudget, meter }: GraphOverlayLoadOptions,
   ): Promise<void> {
     const { registry, store } = this
     const { scoped, bodies } = graphOverlayRecords(store.spec, doc, (rule, message) =>
@@ -691,7 +698,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     )
     const index = new GraphSubjectIndex(
       storeSubjectGraph(store, numbering),
-      new GraphTreeMeter(treeBudget),
+      meter ?? new GraphTreeMeter(treeBudget),
       store.spec,
     )
     const loaded = new Map<GraphOverlayName<Values>, Loaded>()

@@ -23,6 +23,7 @@ import { RichSBOMStore } from './store.js'
 import {
   RICH_SBOM_SUBJECT_PATHS,
   GraphBudgetError,
+  GraphTreeMeter,
   forEachGraphSubject,
   forEachRichSBOMSubject,
 } from './subject-index.js'
@@ -1706,6 +1707,32 @@ describe('Loading overlays in their forms', () => {
     })
     const loaded = await RichSBOMOverlays.load(doc, identity, HOST)
     expect(loaded.size('test.paths')).toBe(1)
+  })
+
+  it('charges the host’s meter, so one budget bounds both reads', async () => {
+    const { store, producer, workspace, a, aMain, usesGuava } =
+      reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('test.paths', [producer, workspace, a, aMain, usesGuava], {
+      path: 'x',
+    })
+    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    const alone = new GraphTreeMeter()
+    await RichSBOMOverlays.load(doc, identity, HOST, { meter: alone })
+    expect(alone.used).toBeGreaterThan(0)
+    const shared = (limit: number) => {
+      const meter = new GraphTreeMeter(limit)
+      meter.charge(alone.used)
+      return meter
+    }
+    await expect(
+      RichSBOMOverlays.load(doc, identity, HOST, {
+        meter: shared(2 * alone.used - 1),
+      }),
+    ).rejects.toThrow(GraphBudgetError)
+    const enough = shared(2 * alone.used)
+    await RichSBOMOverlays.load(doc, identity, HOST, { meter: enough })
+    expect(enough.used).toBe(2 * alone.used)
   })
 })
 
