@@ -41,6 +41,17 @@ export class GraphCrossings {
     readonly byIdentity: ReadonlyMap<number, readonly number[]>,
   ) {}
 
+  get held(): number {
+    let held = 0
+    for (const uses of this.byInto.values()) {
+      held += 2 * uses.length + 1
+    }
+    for (const nodes of this.byIdentity.values()) {
+      held += nodes.length + 1
+    }
+    return held
+  }
+
   static async build(
     model: GraphQueryModel,
     work: GraphQueryWork,
@@ -148,6 +159,14 @@ export class GraphUnresolved {
     readonly nodes: Int32Array,
     readonly hits: ReadonlyMap<number, readonly number[]>,
   ) {}
+
+  get held(): number {
+    let held = this.nodes.length
+    for (const hit of this.hits.values()) {
+      held += hit.length + 1
+    }
+    return held
+  }
 
   static async load(
     model: GraphQueryModel,

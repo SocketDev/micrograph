@@ -1,6 +1,7 @@
 import { canonicalJson } from './canonical-json.js'
 import { ONLY, GraphSubjectSetBuilder } from './graph-query-subjects.js'
 
+import type { GraphQueryWork } from './graph-query-model.js'
 import type {
   GraphSubjectSet,
   GraphSubjectSpace,
@@ -61,7 +62,7 @@ export class GraphOverlayIndex {
     return this.source.subjectOf(name)
   }
 
-  private async index(name: string): Promise<ValueIndex> {
+  private async index(name: string, work: GraphQueryWork): Promise<ValueIndex> {
     const { revision } = this.source
     const known = this.indexes.get(name)
     if (known?.revision === revision) {
@@ -72,19 +73,23 @@ export class GraphOverlayIndex {
       throw new Error(`No overlay ${name} names subjects`)
     }
     const byText = new Map<string, Map<number, Cell>>()
+    let values = 0
     const record = (text: string, a: number, b: number, index: number) => {
       let cells = byText.get(text)
       if (!cells) {
         cells = new Map()
         byText.set(text, cells)
+        values++
       }
       const key = this.space.key(kind, a, b)
       let cell = cells.get(key)
       if (!cell) {
         cell = { a, b, list: [] }
         cells.set(key, cell)
+        values += 3
       }
       cell.list.push(index)
+      values++
     }
     await this.source.forEachText(name, (path, text) => {
       const { a, b, prefix } = cellOfPath(this.space, kind, path)
@@ -92,6 +97,7 @@ export class GraphOverlayIndex {
       record(text, a, b, index)
       record(EXISTS, a, b, index)
     })
+    work.hold(values)
     const built = { revision, kind, byText, sets: new Map() }
     this.indexes.set(name, built)
     return built
@@ -101,8 +107,9 @@ export class GraphOverlayIndex {
   async matching(
     name: string,
     predicate: GraphOverlayPredicate,
+    work: GraphQueryWork,
   ): Promise<GraphSubjectSet> {
-    const index = await this.index(name)
+    const index = await this.index(name, work)
     const text =
       predicate.test === 'exists' ? EXISTS : canonicalJson(predicate.value)
     const known = index.sets.get(text)
@@ -110,9 +117,13 @@ export class GraphOverlayIndex {
       return known
     }
     const out = new GraphSubjectSetBuilder(this.space, index.kind)
+    let values = 0
     for (const { a, b, list } of index.byText.get(text)?.values() ?? []) {
-      out.add(a, b, ONLY, [...new Set(list)].sort((x, y) => x - y))
+      const prefixes = [...new Set(list)].sort((x, y) => x - y)
+      out.add(a, b, ONLY, prefixes)
+      values += 2 + prefixes.length
     }
+    work.hold(values)
     const set = out.done()
     index.sets.set(text, set)
     return set

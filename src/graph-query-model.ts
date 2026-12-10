@@ -6,7 +6,13 @@ import type { GraphRecord } from './graph-records.js'
 import type { GraphSpec, GraphWalk } from './graph-spec.js'
 import type { Adjacency } from './sharing.js'
 
-export type GraphQueryBudget = 'steps' | 'time'
+export type GraphQueryBudget = 'steps' | 'time' | 'memory'
+
+const OVER: Record<GraphQueryBudget, string> = {
+  steps: 'needs more than {} steps',
+  time: 'takes more than {} ms',
+  memory: 'keeps more than {} values',
+}
 
 export class GraphQueryBudgetError extends Error {
   constructor(
@@ -14,11 +20,7 @@ export class GraphQueryBudgetError extends Error {
     readonly limit: number,
     readonly budget: GraphQueryBudget = 'steps',
   ) {
-    super(
-      budget === 'steps'
-        ? `${operator} needs more than ${limit} steps`
-        : `${operator} takes more than ${limit} ms`,
-    )
+    super(`${operator} ${OVER[budget].replace('{}', `${limit}`)}`)
   }
 }
 
@@ -26,6 +28,7 @@ const STEPS_PER_CLOCK = 4096
 
 export class GraphQueryWork {
   spent = 0
+  held = 0
   private readonly started = performance.now()
   private clockAt = STEPS_PER_CLOCK
 
@@ -33,7 +36,16 @@ export class GraphQueryWork {
     readonly operator: string,
     readonly limit: number,
     readonly timeLimitMs = Infinity,
+    readonly memoryLimit = Infinity,
   ) {}
+
+  // What a run builds to keep past it, counted in the values it holds.
+  hold(values: number): void {
+    this.held += values
+    if (this.held > this.memoryLimit) {
+      throw new GraphQueryBudgetError(this.operator, this.memoryLimit, 'memory')
+    }
+  }
 
   step(count = 1): void {
     this.spent += count
@@ -238,6 +250,30 @@ export class GraphQueryModel {
   cut: GraphComponents = { of: new Int32Array(0), members: NO_LISTS }
   frontiers: (readonly number[])[] = []
   private readonly shadows: (Int32Array | undefined)[] = []
+
+  /** The values its load built; shadows count as each is built. */
+  get held(): number {
+    const lists = [this.step, this.reverseStep, this.roots, this.rootListers, this.rewrites]
+    const more = [this.enter, this.owners, this.bySubject, this.byInto, this.full.members, this.cut.members]
+    let held = [...lists, ...more].reduce((sum, { start, targets }) => sum + start.length + targets.length, 0)
+    for (const array of [this.kinds, this.pairFrom, this.pairTo, this.subjectOf, this.crossing]) {
+      held += array.length
+    }
+    for (const array of [this.unresolved, this.identityOf, this.isFrom, this.full.of, this.cut.of]) {
+      held += array.length
+    }
+    held += this.names.length
+    for (const { pairs, to, from } of this.contexts) {
+      held += pairs.length + 2 * (to.size + from.size)
+    }
+    for (const { roots, sources } of this.identities) {
+      held += roots.length + sources.length + 1
+    }
+    for (const replacing of this.identitiesReplacingTo.values()) {
+      held += replacing.length + 1
+    }
+    return this.frontiers.reduce((sum, frontier) => sum + frontier.length + 1, held)
+  }
 
   private constructor(
     readonly spec: GraphSpec,
@@ -491,6 +527,7 @@ export class GraphQueryModel {
         work.step(addParents(found[at] ?? 0) + 1)
       }
       const shadow = Int32Array.from(found).sort()
+      work.hold(shadow.length)
       this.shadows[context] = shadow
       return shadow
     } finally {

@@ -914,4 +914,36 @@ describe('query results', () => {
     expect(timed).toMatchObject({ ok: false, error: { kind: 'time' } })
     expect(answered(await engine.run(plan)).value.sort).toBe('chains')
   })
+
+  it('charge what a run keeps to the run that builds it', async () => {
+    const doc = memberLayers(12)
+    const fresh = () => new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, doc))
+    const query = Q.chains('group', Q.nodes('package'), 10)
+    const engine = fresh()
+    const plan = engine.compile(query)
+    const first = await engine.run(plan)
+    expect(first.stats.held).toBeGreaterThan(0)
+    expect((await engine.run(plan)).stats.held).toBe(0)
+
+    const limited = fresh()
+    const over = await limited.run(limited.compile(query), { memoryLimit: 0 })
+    expect(over).toMatchObject({ ok: false, error: { kind: 'memory' } })
+    const retried = await limited.run(limited.compile(query))
+    expect(retried.stats.held).toBe(first.stats.held)
+    expect(withoutUniverse(answered(retried).value)).toEqual(withoutUniverse(answered(first).value))
+    expect(graphQueryFailureOf(new GraphQueryBudgetError('q', 5, 'memory'))).toMatchObject({ kind: 'memory' })
+  })
+
+  it('charge the overlay index to the run that inverts it', async () => {
+    const engine = await engineOf(atlas())
+    const plan = engine.compile(Q.subjects('leg').where(Q.overlay('atlas.scenic').exists().on('route')))
+    const first = await engine.run(plan)
+    expect(first.stats.held).toBeGreaterThan(0)
+    expect((await engine.run(plan)).stats.held).toBe(0)
+    const limited = await engineOf(atlas())
+    const over = await limited.run(limited.compile(Q.subjects('route').where(Q.overlay('atlas.scenic').exists())), {
+      memoryLimit: 0,
+    })
+    expect(over).toMatchObject({ ok: false, error: { kind: 'memory' } })
+  })
 })

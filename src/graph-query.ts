@@ -481,11 +481,12 @@ export type GraphChains = {
 export type GraphQueryProblem = { readonly kind: 'unresolved'; readonly nodes: readonly number[] }
 
 export type GraphQueryFailure = {
-  readonly kind: 'steps' | 'time' | 'unanswerable' | 'query'
+  readonly kind: 'steps' | 'time' | 'memory' | 'unanswerable' | 'query'
   readonly message: string
 }
 
-export type GraphQueryStats = { readonly ms: number; readonly steps: number }
+// `held`: the values the run's new cache entries hold.
+export type GraphQueryStats = { readonly ms: number; readonly steps: number; readonly held: number }
 
 export type GraphQueryOutcome =
   | { readonly ok: true; readonly value: GraphQueryValue }
@@ -502,6 +503,7 @@ export type GraphRunOptions = {
   readonly params?: GraphQueryParams
   readonly budget?: number
   readonly timeLimitMs?: number
+  readonly memoryLimit?: number
   readonly limits?: GraphQueryLimits
 }
 
@@ -773,6 +775,11 @@ export type GraphQueryHost = {
   readonly unresolvedOverlays?: readonly string[]
 }
 
+function held<T extends { readonly held: number }>(built: T, work: GraphQueryWork | undefined): T {
+  work?.hold(built.held)
+  return built
+}
+
 // A run that fails, out of budget say, leaves nothing behind for the next.
 function remembered<T>(
   cache: Map<string, Promise<T>>,
@@ -821,25 +828,29 @@ export class GraphQueryEngine {
       : undefined
   }
 
-  model(walk: string): Promise<GraphQueryModel> {
-    return remembered(this.models, walk, () => GraphQueryModel.load(this.spec, walk, this.records))
+  // A cache entry is charged to the run that builds it, and dropped if that
+  // run cannot hold it, so a retry pays for it again.
+  model(walk: string, work?: GraphQueryWork): Promise<GraphQueryModel> {
+    return remembered(this.models, walk, async () =>
+      held(await GraphQueryModel.load(this.spec, walk, this.records), work),
+    )
   }
 
   private crossingsOf(walk: string, work: GraphQueryWork): Promise<GraphCrossings> {
     return remembered(this.crossings, walk, async () =>
-      GraphCrossings.build(await this.model(walk), work),
+      held(await GraphCrossings.build(await this.model(walk, work), work), work),
     )
   }
 
   private async unresolvedOf(walk: string, work: GraphQueryWork) {
-    const model = await this.model(walk)
+    const model = await this.model(walk, work)
     const revision = this.host.overlays?.revision ?? 0
     if (revision !== this.unresolvedRevision) {
       this.unresolved.clear()
       this.unresolvedRevision = revision
     }
     const unresolved = await remembered(this.unresolved, walk, async () =>
-      GraphUnresolved.load(model, work, await this.unresolvedMarks(model)),
+      held(await GraphUnresolved.load(model, work, await this.unresolvedMarks(model)), work),
     )
     return { model, unresolved }
   }
@@ -871,7 +882,12 @@ export class GraphQueryEngine {
 
   /** Fails with a result, not a throw, for what the query or the data rule out. */
   async run(plan: GraphQueryPlan, options: GraphRunOptions = {}): Promise<GraphQueryResult> {
-    const work = new GraphQueryWork('query', options.budget ?? 100_000_000, options.timeLimitMs)
+    const work = new GraphQueryWork(
+      'query',
+      options.budget ?? 100_000_000,
+      options.timeLimitMs,
+      options.memoryLimit,
+    )
     const caveat = new GraphCaveat(walk => this.unresolvedOf(walk, work))
     let outcome: GraphQueryOutcome
     try {
@@ -887,7 +903,7 @@ export class GraphQueryEngine {
     return {
       ...outcome,
       problems: unresolved.length ? [{ kind: 'unresolved', nodes: unresolved }] : [],
-      stats: { ms: work.ms, steps: work.spent },
+      stats: { ms: work.ms, steps: work.spent, held: work.held },
     }
   }
 
@@ -911,29 +927,42 @@ export class GraphQueryEngine {
     return new Evaluation(this, params, work, caveat).run(plan.node, new Map())
   }
 
-  universeNodes(universe: GraphUniverse): Promise<GraphUniverseNodes> {
+  universeNodes(universe: GraphUniverse, work?: GraphQueryWork): Promise<GraphUniverseNodes> {
     return remembered(this.universes, universe.key, async () => {
       const nodes = await universe.list()
+      work?.hold(2 * nodes.length)
       return { nodes, has: new Set(nodes) }
     })
   }
 
-  async holding(universe: GraphUniverse, nodes: readonly number[]): Promise<ReadonlySet<number>> {
+  async holding(
+    universe: GraphUniverse,
+    nodes: readonly number[],
+    work?: GraphQueryWork,
+  ): Promise<ReadonlySet<number>> {
     if (this.universes.has(universe.key)) {
-      return this.listedHolding(universe, nodes)
+      return this.listedHolding(universe, nodes, work)
     }
     const { graph } = this.space
     return universe.holding(nodes.filter(node => graph.kindOf(node) === universe.kind))
   }
 
-  async listedHolding(universe: GraphUniverse, nodes: readonly number[]): Promise<ReadonlySet<number>> {
-    const { has } = await this.universeNodes(universe)
+  async listedHolding(
+    universe: GraphUniverse,
+    nodes: readonly number[],
+    work?: GraphQueryWork,
+  ): Promise<ReadonlySet<number>> {
+    const { has } = await this.universeNodes(universe, work)
     return new Set(nodes.filter(node => has.has(node)))
   }
 
   /** The nodes some subject of the kind ends in; listed once. */
-  endsOf(kind: string): Promise<readonly number[]> {
-    return remembered(this.ends, kind, () => this.listEnds(kind))
+  endsOf(kind: string, work?: GraphQueryWork): Promise<readonly number[]> {
+    return remembered(this.ends, kind, async () => {
+      const ends = await this.listEnds(kind)
+      work?.hold(ends.length)
+      return ends
+    })
   }
 
   private async listEnds(kind: string): Promise<readonly number[]> {
@@ -1147,7 +1176,7 @@ class Evaluation {
       }
       case 'steps':
       case 'reverseSteps': {
-        const model = await engine.model(at.walk)
+        const model = await engine.model(at.walk, this.work)
         const seeds = await nodesOf(at.input)
         const edges = at.op === 'steps' ? model.step : model.reverseStep
         if (at.op === 'reverseSteps') {
@@ -1183,7 +1212,7 @@ class Evaluation {
       case 'rewrites':
         return { sort: 'rewrites', rewrites: await this.rewrites(at.walk, await nodesOf(at.input)) }
       case 'subgraph': {
-        const model = await engine.model(at.walk)
+        const model = await engine.model(at.walk, this.work)
         const sources = await space.explicit(await setOf(at.sources), work)
         const targets = await nodesOf(at.targets)
         const anchors = [...new Set([...sources.cells.values()].map(cell => cell.a))].sort((a, b) => a - b)
@@ -1383,10 +1412,10 @@ class Evaluation {
         }
         // Listing fails on a kind without the slot, so let it decide.
         if (at.op === 'follow' && this.roleOf(above.kind, at.slot) < 0) {
-          return this.engine.listedHolding(universe, nodes)
+          return this.engine.listedHolding(universe, nodes, this.work)
         }
         const from = nodes.map(counterparts)
-        const held = await this.engine.holding(above, sortedUnique(from.flat()))
+        const held = await this.engine.holding(above, sortedUnique(from.flat()), this.work)
         return new Set(nodes.filter((_, index) => from[index]?.some(node => held.has(node))))
       },
     }
@@ -1398,6 +1427,7 @@ class Evaluation {
     if (!index) {
       const { graph } = this.space
       index = new Map()
+      let values = 0
       for (let at = 0; at < graph.size; at++) {
         const kind = graph.kindOf(at)
         const role = kind < 0 ? -1 : this.roleOf(kind, slot)
@@ -1412,10 +1442,13 @@ class Evaluation {
             listers.push(at)
           } else {
             index.set(listed, [at])
+            values++
           }
+          values++
         }
       }
       this.work.step(graph.size)
+      this.work.hold(values)
       this.engine.listersBySlot.set(slot, index)
     }
     return index.get(node) ?? []
@@ -1472,7 +1505,7 @@ class Evaluation {
     const universe: GraphUniverse = {
       key: `ends ${kind}`,
       kind: paired ? kinds.b : kinds.a,
-      list: () => this.engine.endsOf(kind),
+      list: () => this.engine.endsOf(kind, this.work),
       holding: nodes => this.endsHolding(kind, nodes),
     }
     const left = new Map<number, number>()
@@ -1502,6 +1535,7 @@ class Evaluation {
     const missing = ends.filter(node => !known.has(node))
     work.step(ends.length)
     if (!space.shape(kind).paired) {
+      work.hold(2 * missing.length)
       for (const node of missing) {
         known.set(node, space.total(kind, node))
       }
@@ -1513,7 +1547,7 @@ class Evaluation {
       return known
     }
     const found = new Map<number, number>(missing.map(node => [node, 0]))
-    const model = await engine.model(walk.name)
+    const model = await engine.model(walk.name, this.work)
     for (const [identity, reached] of await model.identityHits(missing, work)) {
       for (const source of model.sourcesOf(identity)) {
         const total = space.total(kind, source)
@@ -1522,6 +1556,7 @@ class Evaluation {
         }
       }
     }
+    work.hold(2 * found.size)
     for (const [node, total] of found) {
       known.set(node, total)
     }
@@ -1530,12 +1565,12 @@ class Evaluation {
 
   private universeNodes(value: GraphNodes): Promise<GraphUniverseNodes> {
     return value.universe
-      ? this.engine.universeNodes(value.universe)
+      ? this.engine.universeNodes(value.universe, this.work)
       : Promise.resolve({ nodes: [], has: new Set() })
   }
 
   private holding(value: GraphNodes, nodes: readonly number[]): Promise<ReadonlySet<number>> {
-    return value.universe ? this.engine.holding(value.universe, nodes) : Promise.resolve(new Set())
+    return value.universe ? this.engine.holding(value.universe, nodes, this.work) : Promise.resolve(new Set())
   }
 
   // Complemented values are relative to their universe, so a listed node not
@@ -1606,7 +1641,7 @@ class Evaluation {
   async occurrences(kind: string, targets: readonly number[]): Promise<GraphOccurrences> {
     const { space, work, engine } = this
     const walk = engine.walkEnding(kind)
-    const model = await engine.model(walk.name)
+    const model = await engine.model(walk.name, this.work)
     const hits = await model.identityHits(targets, work)
     const reached = new GraphSubjectSetBuilder(space, kind)
     const bySource: [number, readonly number[]][] = []
@@ -1676,7 +1711,7 @@ class Evaluation {
 
   private async direct(occurrences: GraphOccurrences): Promise<GraphOccurrences> {
     const { space, work, engine } = this
-    const model = await engine.model(engine.walkEnding(occurrences.kind).name)
+    const model = await engine.model(engine.walkEnding(occurrences.kind).name, this.work)
     const out = new GraphSubjectSetBuilder(space, occurrences.kind)
     for (const cell of occurrences.reached.cells.values()) {
       work.step()
@@ -1693,7 +1728,7 @@ class Evaluation {
   }
 
   private async rewrites(walk: string, nodes: readonly number[]): Promise<GraphRewriteUse[]> {
-    const model = await this.engine.model(walk)
+    const model = await this.engine.model(walk, this.work)
     const wanted = new Set(nodes)
     const byPair = new Map<number, number[]>()
     for (let source = 0; source < model.size; source++) {
@@ -1730,6 +1765,7 @@ class Evaluation {
     const matched = await index.matching(
       at.overlay,
       at.test === 'eq' ? { test: 'eq', value: at.equals } : { test: 'exists' },
+      work,
     )
     const holding = !at.via
       ? combineSets(space, input, matched, 'intersect', work)
