@@ -26,7 +26,7 @@ import {
 import {
   RichSBOMRecordError,
   RichSBOMStore,
-  richSBOMChunks,
+  documentChunks,
   richSBOMRecordOf,
   richSBOMRecordRule,
 } from './store.js'
@@ -167,14 +167,14 @@ export {
   type GraphOverlayRule,
 } from './overlay-forms.js'
 
-export type RichSBOMBodies = ReadonlyMap<
+export type GraphOverlayBodies = ReadonlyMap<
   number,
   { readonly name: string; readonly value: unknown }
 >
 
 export function richSBOMOverlayRecords(doc: readonly unknown[]): {
   scoped: Map<string, Record<string, unknown>[]>
-  bodies: RichSBOMBodies
+  bodies: GraphOverlayBodies
 } {
   return graphOverlayRecords(SPEC, doc, (rule, message) => {
     throw new RichSBOMRecordError(richSBOMRecordRule(rule), message)
@@ -187,7 +187,7 @@ export function graphOverlayRecords(
   refuse: (rule: string, message: string) => never,
 ): {
   scoped: Map<string, Record<string, unknown>[]>
-  bodies: RichSBOMBodies
+  bodies: GraphOverlayBodies
 } {
   const scoped = new Map<string, Record<string, unknown>[]>()
   const bodies = new Map<number, { name: string; value: unknown }>()
@@ -229,17 +229,17 @@ export function graphOverlayRecords(
   return { scoped, bodies }
 }
 
-export type RichSBOMRegisteredOverlay<Name extends string = string> = {
+export type GraphRegisteredOverlay<Name extends string = string> = {
   readonly name: Name
   readonly records: readonly Record<string, unknown>[]
   readonly spec: GraphOverlaySpec<unknown>
   readonly bodySpec: GraphBodySpec<unknown> | undefined
 }
 
-type Registered<Values> = RichSBOMRegisteredOverlay<GraphOverlayName<Values>>
+type Registered<Values> = GraphRegisteredOverlay<GraphOverlayName<Values>>
 
 /** Records of a body's name are O1. */
-export function registeredRichSBOMOverlays<Values>(
+export function registeredGraphOverlays<Values>(
   registry: GraphOverlayRegistry<Values>,
   scoped: ReadonlyMap<string, readonly Record<string, unknown>[]>,
 ): (Registered<Values> | GraphOverlayError)[] {
@@ -269,9 +269,9 @@ export function registeredRichSBOMOverlays<Values>(
   return found
 }
 
-export function richSBOMOverlayValueCheck(
-  { name, spec, bodySpec }: Omit<RichSBOMRegisteredOverlay, 'records'>,
-  bodies: RichSBOMBodies,
+export function graphOverlayValueCheck(
+  { name, spec, bodySpec }: Omit<GraphRegisteredOverlay, 'records'>,
+  bodies: GraphOverlayBodies,
 ): (raw: unknown) => unknown[] | GraphOverlayError {
   const { references, repeatable } = spec
   const refused = (rule: GraphOverlayRule, detail: string) =>
@@ -375,7 +375,7 @@ type Walked = {
 // fit the walk gives its error in place of values.
 export function richSBOMOverlayValues(
   graph: GraphSubjectGraph,
-  overlays: readonly Omit<RichSBOMRegisteredOverlay, 'bodySpec'>[],
+  overlays: readonly Omit<GraphRegisteredOverlay, 'bodySpec'>[],
 ): Promise<(OverlayValues | GraphOverlayError)[]> {
   return graphOverlayValues(SPEC, graph, overlays)
 }
@@ -383,7 +383,7 @@ export function richSBOMOverlayValues(
 export async function graphOverlayValues(
   graphSpec: GraphSpec,
   graph: GraphSubjectGraph,
-  overlays: readonly Omit<RichSBOMRegisteredOverlay, 'bodySpec'>[],
+  overlays: readonly Omit<GraphRegisteredOverlay, 'bodySpec'>[],
 ): Promise<(OverlayValues | GraphOverlayError)[]> {
   const walks: (Walked | GraphOverlayError)[] = []
   const bySubject = new Map<string, Walked[]>()
@@ -632,7 +632,7 @@ type Layout = {
   valueOf: Map<string, unknown>
 }
 
-export type RichSBOMLoadOptions = {
+export type GraphOverlayLoadOptions = {
   /**
    * The most dependencies the loader may read to list the document's
    * distinct trees (`GraphTreeMeter`), past which it throws a
@@ -672,7 +672,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     store: S,
     doc: readonly unknown[],
     registry: GraphOverlayRegistry<Values>,
-    options: RichSBOMLoadOptions = {},
+    options: GraphOverlayLoadOptions = {},
   ): Promise<GraphOverlays<S, Values>> {
     const overlays = new GraphOverlays(store, registry)
     await overlays.readDocument(doc, await store.numbering(), options)
@@ -682,7 +682,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   protected async readDocument(
     doc: readonly unknown[],
     numbering: GraphOverlayNumbering,
-    { treeBudget }: RichSBOMLoadOptions,
+    { treeBudget }: GraphOverlayLoadOptions,
   ): Promise<void> {
     const { registry, store } = this
     const { scoped, bodies } = graphOverlayRecords(store.spec, doc, (rule, message) =>
@@ -696,7 +696,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     const loaded = new Map<GraphOverlayName<Values>, Loaded>()
     // Subjects referencing one body share its value, so its text too.
     const textOfBody = new Map<unknown, string>()
-    for (const overlay of registeredRichSBOMOverlays(registry, scoped)) {
+    for (const overlay of registeredGraphOverlays(registry, scoped)) {
       if (overlay instanceof GraphOverlayError) {
         throw overlay
       }
@@ -710,7 +710,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
 
   private async loadOverlay(
     overlay: Registered<Values>,
-    bodies: RichSBOMBodies,
+    bodies: GraphOverlayBodies,
     index: GraphSubjectIndex,
     textOfBody: Map<unknown, string>,
   ): Promise<Loaded> {
@@ -748,7 +748,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       }
       return 0
     })
-    const check = richSBOMOverlayValueCheck(overlay, bodies)
+    const check = graphOverlayValueCheck(overlay, bodies)
     const textOf = (element: unknown) => {
       if (spec.references === undefined) {
         return canonicalJson(element)
@@ -1328,7 +1328,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   }
 
   chunks(size = 1 << 16): AsyncGenerator<string> {
-    return richSBOMChunks(this.records(), size)
+    return documentChunks(this.records(), size)
   }
 
   async document(): Promise<unknown[]> {
@@ -1487,7 +1487,7 @@ export class RichSBOMOverlays<P, Values> extends GraphOverlays<
     doc: readonly unknown[],
     idOf: (id: P) => string,
     registry: GraphOverlayRegistry<Values>,
-    options: RichSBOMLoadOptions = {},
+    options: GraphOverlayLoadOptions = {},
   ): Promise<RichSBOMOverlays<P, Values>> {
     const { store, numbering } = await RichSBOMStore.load(doc, idOf)
     const overlays = new RichSBOMOverlays(store, registry)

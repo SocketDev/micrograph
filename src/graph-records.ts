@@ -75,7 +75,7 @@ export function parseGraphRecord(
     )
   }
   const missing = (member: string): never =>
-    fail(rules.member, `Record ${at} has no ${member} as §3 gives it`)
+    fail(rules.member, `Record ${at} has no ${member} as its form gives it`)
   const strings: (string | undefined)[] = []
   const lists: (readonly number[])[] = form.slots.map(() => [])
   for (const step of form.parse) {

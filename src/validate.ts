@@ -9,9 +9,9 @@ import { LOCKFILE_FORM } from './lockfile-form.js'
 import {
   GraphOverlayError,
   documentSubjectGraph,
-  registeredRichSBOMOverlays,
+  registeredGraphOverlays,
   richSBOMOverlayRecords,
-  richSBOMOverlayValueCheck,
+  graphOverlayValueCheck,
   richSBOMOverlayValues,
 } from './overlay.js'
 import {
@@ -140,7 +140,7 @@ export async function validateRichSBOM<Values>(
     }
   }
 
-  const registered = registeredRichSBOMOverlays(registry, scopedRecords)
+  const registered = registeredGraphOverlays(registry, scopedRecords)
   const known = registered.flatMap(overlay =>
     overlay instanceof GraphOverlayError ? [] : [overlay],
   )
@@ -161,7 +161,7 @@ export async function validateRichSBOM<Values>(
       problems.push({ rule: values.rule, detail: values.message })
       continue
     }
-    const check = richSBOMOverlayValueCheck(overlay, bodies)
+    const check = graphOverlayValueCheck(overlay, bodies)
     for (const { path, value } of values) {
       const refused = check(value)
       if (refused instanceof GraphOverlayError) {

@@ -504,7 +504,7 @@ function checkHeader(doc: readonly unknown[]): void {
 
 const HEADER_TEXT = canonicalJson(RICH_SBOM_HEADER)
 
-export async function* richSBOMChunks(
+export async function* documentChunks(
   records: AsyncIterable<string>,
   size: number,
 ): AsyncGenerator<string> {
@@ -781,7 +781,7 @@ export class RichSBOMStore<P> {
   }
 
   chunks(size = 1 << 16): AsyncGenerator<string> {
-    return richSBOMChunks(this.records(), size)
+    return documentChunks(this.records(), size)
   }
 
   async *records(): AsyncGenerator<string> {
