@@ -260,6 +260,82 @@ describe('a spec whose paths meet the wrong kinds', () => {
   ])
 })
 
+describe('lifts', () => {
+  const lifting = (from: string, to: string, form: string) =>
+    richWith(json => {
+      json.lifts = [{ from, to, form }]
+    })
+
+  it('reads what a reach or name lift follows', () => {
+    const spec = compileGraphSpec(richJson)
+    const subject = spec.kinds.find(kind => kind.name === 'dependency')?.roles.indexOf('subject')
+    expect(subject).toBeGreaterThanOrEqual(0)
+    const lift = (to: string) => spec.lifts.find(each => each.from === 'use' && each.to === to)
+    expect(lift('package')).toEqual({ from: 'use', to: 'package', form: 'name', slot: subject })
+    expect(lift('producerPackage')).toEqual({ from: 'use', to: 'producerPackage', form: 'reach' })
+    expect(compileGraphSpec({ ...richJson, lifts: undefined }).lifts).toEqual([])
+  })
+
+  const walkRoots = [
+    ['regions', 'routes', 'starts'],
+    ['regions', 'routes', 'detours', 'take'],
+  ]
+  const reachOver = (roots: string[][], step: string) => [
+    { block: 'map' },
+    { reach: { roots, step, collect: [['reached', 'at']], kind: 'place' } },
+  ]
+  const reaching = (step: string) => ({
+    ...atlasJson,
+    kinds: atlasJson.kinds.map(kind =>
+      kind.name === 'stop' ? { ...kind, slots: [...kind.slots, { role: 'shortcut', arity: 'set', target: 'stop' }] } : kind,
+    ),
+    subjects: { ...atlasJson.subjects, mapPlace: reachOver(walkRoots, step) },
+    lifts: [{ from: 'leg', to: 'mapPlace', form: 'reach' }],
+  })
+
+  it('lifts by a reach over the walk', () => {
+    const spec = compileGraphSpec(reaching('next'))
+    expect(spec.lifts).toEqual([{ from: 'leg', to: 'mapPlace', form: 'reach' }])
+  })
+
+  refuses([
+    ['an end lift past one level', lifting('use', 'member', 'end'), 'lifts[0]: cannot lift use to member by end'],
+    ['a level lift with no slot to skip', lifting('group', 'member', 'level'), 'lifts[0]: cannot lift group to member by level'],
+    ['a reach lift to no reach', lifting('use', 'group', 'reach'), 'lifts[0]: cannot lift use to group by reach'],
+    ['a name lift with no slot to name by', lifting('group', 'package', 'name'), 'lifts[0]: cannot lift group to package by name'],
+    ['a lift to itself', lifting('use', 'use', 'end'), 'lifts[0]: cannot lift use to use by end'],
+    ['a lift from no subject kind', lifting('usage', 'group', 'end'), 'lifts[0].from: names no subject kind usage'],
+    ['a lift of no form', lifting('use', 'group', 'up'), 'lifts[0].form: is no lift form'],
+    ['a reach by another step', reaching('shortcut'), 'lifts[0]: cannot lift leg to mapPlace by reach'],
+    [
+      'a reach missing a walk root',
+      richWith(json => {
+        reachLevel(json).roots.splice(1, 1)
+      }),
+      `lifts[${richJson.lifts.findIndex(lift => lift.to === 'producerPackage')}]: cannot lift use to producerPackage by reach`,
+    ],
+    [
+      'a lift declared twice',
+      richWith(json => {
+        json.lifts.push({ from: 'use', to: 'group', form: 'end' })
+      }),
+      `lifts[${richJson.lifts.length}]: lifts use to group again`,
+    ],
+    [
+      'two shortest chains between two kinds',
+      {
+        ...atlasJson,
+        subjects: { ...atlasJson.subjects, east: reachOver(walkRoots, 'next'), west: reachOver(walkRoots, 'next') },
+        lifts: ['east', 'west'].flatMap(via => [
+          { from: 'leg', to: via, form: 'reach' },
+          { from: via, to: 'map', form: 'end' },
+        ]),
+      },
+      'lifts: join leg to map by 2 shortest chains',
+    ],
+  ])
+})
+
 describe('distinctByUnlessAlike', () => {
   const labelled = compileGraphSpec({
     ...richJson,

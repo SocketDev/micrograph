@@ -284,6 +284,28 @@
       }
     ]
   },
+  "lifts": [
+    {
+      "from": "leg",
+      "to": "route",
+      "form": "end"
+    },
+    {
+      "from": "route",
+      "to": "region",
+      "form": "end"
+    },
+    {
+      "from": "region",
+      "to": "map",
+      "form": "end"
+    },
+    {
+      "from": "leg",
+      "to": "place",
+      "form": "name"
+    }
+  ],
   "rebinding": {
     "match": {
       "map": {

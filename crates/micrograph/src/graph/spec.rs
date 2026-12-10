@@ -147,6 +147,24 @@ pub struct Subject {
     pub keys: Vec<String>,
 }
 
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(tag = "form", rename_all = "camelCase")]
+pub enum LiftForm {
+    End,
+    Level,
+    Reach,
+    Name { slot: usize },
+}
+
+/// A name lift follows `slot` of the source's last node.
+#[derive(Deserialize)]
+pub struct SpecLift {
+    pub from: String,
+    pub to: String,
+    #[serde(flatten)]
+    pub form: LiftForm,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Rules {
@@ -165,6 +183,8 @@ pub struct Spec {
     pub kinds: Vec<Kind>,
     pub walks: Vec<Walk>,
     pub subjects: Vec<Subject>,
+    #[serde(default)]
+    pub lifts: Vec<SpecLift>,
     #[serde(skip)]
     kind_index: HashMap<String, usize>,
     #[serde(skip)]
