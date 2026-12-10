@@ -918,6 +918,8 @@ describe('universes of all-but answers, held without listing them', () => {
           const combined = await listed(left[operation](right))
           expect(combined.sort((a, b) => a - b), operation).toEqual(expected[operation].sort((a, b) => a - b))
         }
+        const twice = await listed(left.except(left.except(right)))
+        expect(twice.sort((a, b) => a - b), 'except twice').toEqual(expected.intersect.sort((a, b) => a - b))
       }
     },
   )

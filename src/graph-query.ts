@@ -426,7 +426,7 @@ export type GraphOccurrences = {
 export type GraphNodes = {
   readonly sort: 'nodes'
   readonly nodes: readonly number[]
-  // Every node of `universe` but `nodes`.
+  // Every node of `universe` but `nodes`, which lie in it.
   readonly complemented?: true
   readonly universe?: GraphUniverse
   // The key of a universe `nodes` are known to lie in.
@@ -1647,7 +1647,7 @@ class Evaluation {
         return nodes(sortedSet('except', (await split(listed.nodes)).inside, all.nodes), inUniverse)
       case 'except': {
         if (left.complemented) {
-          return flipped(sortedSet('union', all.nodes, listed.nodes))
+          return flipped(sortedSet('union', all.nodes, (await split(listed.nodes)).inside))
         }
         const { inside, outside } = await split(listed.nodes)
         const kept = sortedSet('union', sortedSet('intersect', inside, all.nodes), outside)
