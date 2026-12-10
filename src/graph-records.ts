@@ -12,6 +12,33 @@ export type GraphRecord = {
 
 export type GraphRecordFailure = (rule: string, message: string) => never
 
+export type GraphRecordReader = {
+  readonly kind: string
+  readonly form: string
+  string(column: number): string
+  optionalString(column: number): string | undefined
+  one(slot: number): number
+  optional(slot: number): number | undefined
+  list(slot: number): number[]
+}
+
+export function graphRecordReader({
+  kind,
+  form,
+  strings,
+  lists,
+}: GraphRecord): GraphRecordReader {
+  return {
+    kind: kind.name,
+    form: form.name,
+    string: column => strings[column] ?? '',
+    optionalString: column => strings[column],
+    one: slot => lists[slot]?.[0] ?? -1,
+    optional: slot => lists[slot]?.[0],
+    list: slot => [...(lists[slot] ?? [])],
+  }
+}
+
 function isRecord(
   value: unknown,
 ): value is { readonly [name: string]: unknown } {

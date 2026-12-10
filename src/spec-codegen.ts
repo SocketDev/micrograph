@@ -116,6 +116,132 @@ function nameMap(
   return `export type ${prefix}${name} = {\n${lines.join('')}}\n`
 }
 
+function present(form: GraphForm): GraphSlot[] {
+  return form.slots.filter(slot => form.allowed.has(slot.name))
+}
+
+// Members in the order the input types list them.
+function inputMembers(
+  kind: GraphKind,
+  form: GraphForm,
+  value: (member: string, read: string) => string,
+  read: {
+    string(column: number): string
+    optionalString(column: number): string
+    one(slot: number): string
+    optional(slot: number): string
+    list(slot: number): string
+  },
+): { locals: string[]; members: string[] } {
+  const locals: string[] = []
+  const members: string[] = []
+  const optional = (local: string, member: string, source: string) => {
+    locals.push(`const ${local} = ${source}`)
+    members.push(
+      `...(${local} === undefined ? {} : { ${key(member)}: ${value(member, local)} })`,
+    )
+  }
+  kind.strings.forEach((field, column) => {
+    if (field.optional) {
+      optional(`string${column}`, field.name, read.optionalString(column))
+    } else {
+      members.push(`${key(field.name)}: ${value(field.name, read.string(column))}`)
+    }
+  })
+  for (const slot of present(form)) {
+    const at = form.slots.indexOf(slot)
+    if (slot.arity === 'optional') {
+      optional(`slot${at}`, slot.name, read.optional(at))
+    } else {
+      const source = slot.arity === 'one' ? read.one(at) : read.list(at)
+      members.push(`${key(slot.name)}: ${value(slot.name, source)}`)
+    }
+  }
+  kind.flagNames.forEach((flag, at) => {
+    if (form.flags[at]) {
+      members.push(`${key(flag)}: true`)
+    }
+  })
+  return { locals, members }
+}
+
+function formReturn(
+  kind: GraphKind,
+  form: GraphForm,
+  indent: string,
+  value: (member: string, read: string) => string,
+  read: Parameters<typeof inputMembers>[3],
+): string {
+  const { locals, members } = inputMembers(kind, form, value, read)
+  return [
+    ...locals.map(local => `${indent}${local}\n`),
+    `${indent}return {\n`,
+    `${indent}  kind: ${quoted(kind.name)},\n`,
+    ...members.map(member => `${indent}  ${member},\n`),
+    `${indent}}\n`,
+  ].join('')
+}
+
+const RECORD_READ = {
+  string: (column: number) => `read.string(${column})`,
+  optionalString: (column: number) => `read.optionalString(${column})`,
+  one: (slot: number) => `read.one(${slot})`,
+  optional: (slot: number) => `read.optional(${slot})`,
+  list: (slot: number) => `read.list(${slot})`,
+}
+
+function inputOfSource(spec: GraphSpec, prefix: string): string {
+  const same = (_: string, read: string) => read
+  const cases = spec.kinds.map(kind => {
+    if (kind.forms.length === 1) {
+      return `    case ${quoted(kind.name)}: {\n${formReturn(kind, kind.defaultForm, '      ', same, RECORD_READ)}    }\n`
+    }
+    const forms = kind.forms
+      .map(
+        form =>
+          `        case ${quoted(form.name)}: {\n${formReturn(kind, form, '          ', same, RECORD_READ)}        }\n`,
+      )
+      .join('')
+    return `    case ${quoted(kind.name)}:\n      switch (read.form) {\n${forms}      }\n      break\n`
+  })
+  return (
+    `export function ${lowerFirst(prefix)}NodeInputOf(\n  read: GraphRecordReader,\n): ${prefix}NodeInput<string> {\n` +
+    `  switch (read.kind) {\n${cases.join('')}  }\n` +
+    `  throw new Error(\`No ${prefix} record of kind \${read.kind} and form \${read.form}\`)\n}\n`
+  )
+}
+
+function withHostSource(spec: GraphSpec, prefix: string): string {
+  const hosted = spec.kinds.filter(kind =>
+    kind.strings.some(field => field.host),
+  )
+  const branches = hosted.map(kind => {
+    if (kind.forms.length !== 1) {
+      throw new Error(`Kind ${kind.name} has host values in more than one form`)
+    }
+    const hostField = (member: string) =>
+      kind.strings.some(field => field.host && field.name === member)
+    const value = (member: string, read: string) =>
+      hostField(member) ? `host(${read})` : read
+    const read = {
+      string: (column: number) => `node.${kind.strings[column]?.name}`,
+      optionalString: (column: number) => `node.${kind.strings[column]?.name}`,
+      one: (slot: number) => `node.${kind.defaultForm.slots[slot]?.name}`,
+      optional: (slot: number) => `node.${kind.defaultForm.slots[slot]?.name}`,
+      list: (slot: number) => `node.${kind.defaultForm.slots[slot]?.name}`,
+    }
+    return `  if (node.kind === ${quoted(kind.name)}) {\n${formReturn(kind, kind.defaultForm, '    ', value, read)}  }\n`
+  })
+  return (
+    `export function ${lowerFirst(prefix)}NodeWithHost<P, Q>(\n  node: ${prefix}NodeInput<P>,\n  host: (value: P) => Q,\n): ${prefix}NodeInput<Q> {\n` +
+    `${branches.join('')}  return node\n}\n`
+  )
+}
+
+function lowerFirst(name: string): string {
+  return name.charAt(0).toLowerCase() + name.slice(1)
+}
+
 /** The record, builder input, kind, edge and subject types of a graph spec. */
 export function graphTypesSource(
   spec: GraphSpec,
@@ -125,7 +251,10 @@ export function graphTypesSource(
   const { prefix } = names
   const kindNames = spec.kinds.map(kind => kind.name)
   const blockKinds = spec.blocks.flatMap(block => spec.kinds[block] ?? [])
-  const parts: string[] = [header(source)]
+  const parts: string[] = [
+    header(source),
+    "import type { GraphRecordReader } from './graph-records.js'\n",
+  ]
   parts.push(
     `export type ${prefix}Kind =${union(kindNames.map(quoted))}\n`,
     `export const ${constant(prefix)}_KIND_NAMES: readonly ${prefix}Kind[] = [\n${kindNames.map(name => `  ${quoted(name)},\n`).join('')}]\n`,
@@ -169,6 +298,7 @@ export function graphTypesSource(
     `export type ${prefix}SubjectKind =${union(subjects.map(quoted))}\n`,
     `export const ${names.subjectKinds}: readonly ${prefix}SubjectKind[] = [\n${subjects.map(name => `  ${quoted(name)},\n`).join('')}]\n`,
   )
+  parts.push(inputOfSource(spec, prefix), withHostSource(spec, prefix))
   return parts.join('\n')
 }
 

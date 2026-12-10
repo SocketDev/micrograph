@@ -15,10 +15,14 @@ import {
   richSBOMSlotsOfForm,
 } from './document.js'
 import { graphFormFailure, graphFormOf } from './graph-spec.js'
-import { parseGraphRecord } from './graph-records.js'
+import { graphRecordReader, parseGraphRecord } from './graph-records.js'
 import { IdTable, finishHash, hashInt, hashSeed } from './int-list-index.js'
 import { IntColumn } from './int-column.js'
 import { RankableEdges, rankInOrder } from './refine-in-order.js'
+import {
+  richSBOMNodeInputOf,
+  richSBOMNodeWithHost,
+} from './rich-sbom.generated.js'
 import { forEachStronglyConnected } from './sharing.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
@@ -468,59 +472,7 @@ export function richSBOMRecordOf(
 }
 
 function richSBOMInput(record: GraphRecord): StoredInput {
-  const { kind, form, strings, lists } = record
-  const list = (slot: number) => [...(lists[slot] ?? [])]
-  const one = (slot: number) => lists[slot]?.[0] ?? -1
-  const string = (column: number) => strings[column] ?? ''
-  switch (kind.name) {
-    case 'producer': {
-      const source = strings[1]
-      return {
-        kind: 'producer',
-        tool: string(0),
-        ...(source === undefined ? {} : { source }),
-        workspaces: list(0),
-      }
-    }
-    case 'workspace':
-      return {
-        kind: 'workspace',
-        root: one(0),
-        members: list(1),
-        unreached: list(2),
-      }
-    case 'member': {
-      const [pkg] = lists[0] ?? []
-      return {
-        kind: 'member',
-        key: string(0),
-        ...(pkg === undefined ? {} : { package: pkg }),
-        dependencyGroups: list(1),
-      }
-    }
-    case 'dependencyGroup':
-      return {
-        kind: 'dependencyGroup',
-        name: string(0),
-        direct: list(0),
-        replacements: list(1),
-      }
-    case 'dependency': {
-      if (form.flags[0]) {
-        return { kind: 'dependency', package: one(0), unresolved: true }
-      }
-      const dependsOn = list(1)
-      return form.slots[0]?.target === 'member'
-        ? { kind: 'dependency', member: one(0), dependsOn }
-        : { kind: 'dependency', package: one(0), dependsOn }
-    }
-    case 'replacement':
-      return { kind: 'replacement', from: one(0), to: one(1) }
-    case 'package':
-      return { kind: 'package', id: string(0) }
-    default:
-      throw new Error(`No Rich SBOM kind ${kind.name}`)
-  }
+  return richSBOMNodeInputOf(graphRecordReader(record))
 }
 
 /** Only the members §3 names are read. */
@@ -634,9 +586,7 @@ export class RichSBOMStore<P> {
 
   /** @internal */
   stored(node: RichSBOMNodeInput<P>): StoredInput {
-    return node.kind === 'package'
-      ? { kind: 'package', id: this.idOf(node.id) }
-      : node
+    return richSBOMNodeWithHost(node, id => this.idOf(id))
   }
 
   private addStored(node: StoredInput): number {
@@ -1149,10 +1099,7 @@ export class RichSBOMStore<P> {
   }
 
   read<Q>(node: number, parse: (id: string) => Q): RichSBOMNodeInput<Q> {
-    const read = richSBOMInput(this.recordAt(node))
-    return read.kind === 'package'
-      ? { kind: 'package', id: parse(read.id) }
-      : read
+    return richSBOMNodeWithHost(richSBOMInput(this.recordAt(node)), parse)
   }
 
   private recordAt(node: number): GraphRecord {
