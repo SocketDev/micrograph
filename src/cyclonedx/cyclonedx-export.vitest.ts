@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import { build as composition } from '../../examples/composition/build.js'
-import { build as cycle } from '../../examples/cycle/build.js'
-import { build as dependencyGroups } from '../../examples/dependency-groups/build.js'
-import { build as replacement } from '../../examples/replacement/build.js'
-import { build as sharedBody } from '../../examples/shared-body/build.js'
-import { build as singleProject } from '../../examples/single-project/build.js'
-import { build as workspaceModules } from '../../examples/workspace-modules/build.js'
 import { RichSBOMOverlays } from '../overlay/overlay.js'
 import { isJsonObject } from '../util/canonical-json.js'
 import {
@@ -17,7 +10,13 @@ import { GraphBudgetError, GraphTreeMeter } from '../overlay/subject-index.js'
 import { RichSBOMStore } from '../store/store.js'
 import { CYCLONEDX_FULL } from '../testing/test-cyclonedx.js'
 import { cycloneDX16Errors } from '../testing/test-cyclonedx-schema.js'
-import { referenceProjection, workspaceSubjects } from '../testing/test-export-reference.js'
+import {
+  EXPORT_EXAMPLES,
+  dependenciesIn,
+  randomDocuments,
+  referenceProjection,
+  workspaceSubjects,
+} from '../testing/test-export-reference.js'
 import {
   dep,
   identity,
@@ -25,7 +24,6 @@ import {
   moduleDep,
   newStore,
   pkg,
-  randomModules,
   reactor,
   unresolvedDep,
 } from '../testing/test-utils.js'
@@ -54,15 +52,6 @@ const FIELDS: CycloneDXComponentsOf = {
   member: ({ key }) => ({ type: 'application', name: key }),
 }
 
-const EXAMPLES = {
-  'single-project': singleProject,
-  'workspace-modules': workspaceModules,
-  'dependency-groups': dependencyGroups,
-  replacement,
-  cycle,
-  'shared-body': sharedBody,
-  composition,
-}
 
 async function loaded(doc: readonly unknown[], options: RichSBOMLoadOptions = {}) {
   return RichSBOMOverlays.load(JSON.parse(JSON.stringify(doc)), identity, REGISTRY, options)
@@ -97,45 +86,7 @@ function statedBy(bom: CycloneDXJsonObject): ReferenceProjection {
 async function readBack(bom: CycloneDXJsonObject): Promise<Map<string, string[] | 'unresolved'>> {
   const overlays = new RichSBOMOverlays(new RichSBOMStore(identity), REGISTRY)
   await addCycloneDX(overlays, bom)
-  const { store } = overlays
-  const found = new Map<string, string[] | 'unresolved'>()
-  const graph = await store.document()
-  for (const record of graph) {
-    if (record.type === 'member') {
-      const groups = record.dependencyGroups ?? []
-      found.set(
-        record.key,
-        groups
-          .flatMap(group => {
-            const stored = graph[group]
-            return stored?.type === 'dependencyGroup' ? (stored.direct ?? []).map(at => refOfRecord(graph, at)) : []
-          })
-          .sort(),
-      )
-    }
-  }
-  for (const [at, record] of graph.entries()) {
-    if (record.type === 'dependency' && 'package' in record) {
-      const ref = refOfRecord(graph, at)
-      expect(found.has(ref)).toBe(false)
-      found.set(
-        ref,
-        'unresolved' in record ? 'unresolved' : (record.dependsOn ?? []).map(to => refOfRecord(graph, to)).sort(),
-      )
-    }
-  }
-  return found
-}
-
-function refOfRecord(graph: readonly { readonly [name: string]: unknown }[], at: number): string {
-  const record = graph[at]
-  const target = record?.['package'] ?? record?.['member']
-  const named = typeof target === 'number' ? graph[target] : undefined
-  const ref = named?.['id'] ?? named?.['key']
-  if (typeof ref !== 'string') {
-    throw new Error(`Record ${at} names no package or member`)
-  }
-  return ref
+  return dependenciesIn(await overlays.store.document(), ref => ref)
 }
 
 async function checked(doc: readonly unknown[]): Promise<CycloneDXJsonObject[]> {
@@ -159,30 +110,20 @@ async function checked(doc: readonly unknown[]): Promise<CycloneDXJsonObject[]> 
 }
 
 describe('exportCycloneDX', () => {
-  for (const [name, build] of Object.entries(EXAMPLES)) {
+  for (const [name, build] of Object.entries(EXPORT_EXAMPLES)) {
     it(`projects the ${name} example as the reference does`, async () => {
       await checked(await (await build()).document())
     })
   }
 
   it('projects random workspaces with cycles and replacements as the reference does', async () => {
-    let projected = 0
-    for (let seed = 1; seed <= 200 && projected < 20; seed++) {
-      const store = newStore()
-      const doc = await store
-        .addDocument(randomModules(seed, 1 + (seed % 2)))
-        .then(() => store.document())
-        .catch(() => undefined)
-      if (doc && store.size) {
-        await checked(doc)
-        projected++
-      }
+    for (const doc of await randomDocuments(20)) {
+      await checked(doc)
     }
-    expect(projected).toBe(20)
   })
 
   it('writes one component per package, the union of its dependencies, the root as metadata.component', async () => {
-    const [bom] = await checked(await (await replacement()).document())
+    const [bom] = await checked(await (await EXPORT_EXAMPLES.replacement()).document())
     expect(bom).toEqual({
       $schema: 'http://cyclonedx.org/schema/bom-1.6.schema.json',
       bomFormat: 'CycloneDX',

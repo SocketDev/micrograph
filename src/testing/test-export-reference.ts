@@ -1,3 +1,14 @@
+import { build as composition } from '../../examples/composition/build.js'
+import { build as cycle } from '../../examples/cycle/build.js'
+import { build as dependencyGroups } from '../../examples/dependency-groups/build.js'
+import { build as replacement } from '../../examples/replacement/build.js'
+import { build as sharedBody } from '../../examples/shared-body/build.js'
+import { build as singleProject } from '../../examples/single-project/build.js'
+import { build as workspaceModules } from '../../examples/workspace-modules/build.js'
+import { newStore, randomModules } from './test-utils.js'
+
+import type { RichSBOM } from '../format/document.js'
+
 type Fields = { readonly [name: string]: unknown }
 
 export type ReferenceComponent = {
@@ -118,4 +129,68 @@ export function workspaceSubjects(doc: readonly unknown[]): [number, number][] {
     }
   }
   return subjects
+}
+
+export async function randomDocuments(count: number): Promise<unknown[][]> {
+  const docs: unknown[][] = []
+  for (let seed = 1; seed <= 10 * count && docs.length < count; seed++) {
+    const store = newStore()
+    const doc = await store
+      .addDocument(randomModules(seed, 1 + (seed % 2)))
+      .then(() => store.document())
+      .catch(() => undefined)
+    if (doc && store.size) {
+      docs.push(doc)
+    }
+  }
+  if (docs.length < count) {
+    throw new Error(`Only ${docs.length} random documents load`)
+  }
+  return docs
+}
+
+export const EXPORT_EXAMPLES = {
+  'single-project': singleProject,
+  'workspace-modules': workspaceModules,
+  'dependency-groups': dependencyGroups,
+  replacement,
+  cycle,
+  'shared-body': sharedBody,
+  composition,
+}
+
+export function dependenciesIn(graph: RichSBOM, nameOf: (idOrKey: string) => string): Map<string, string[] | 'unresolved'> {
+  const fields: readonly Fields[] = graph
+  const nameAt = (at: number) => {
+    const record = fields[at]
+    const target = record?.['package'] ?? record?.['member']
+    const named = typeof target === 'number' ? fields[target] : undefined
+    const ref = named?.['id'] ?? named?.['key']
+    if (typeof ref !== 'string') {
+      throw new Error(`Record ${at} names no package or member`)
+    }
+    return nameOf(ref)
+  }
+  const found = new Map<string, string[] | 'unresolved'>()
+  const set = (name: string, dependencies: string[] | 'unresolved') => {
+    if (found.has(name)) {
+      throw new Error(`Two records are ${name}`)
+    }
+    found.set(name, dependencies)
+  }
+  for (const record of graph) {
+    if (record.type === 'member') {
+      const direct = (record.dependencyGroups ?? []).flatMap(group => {
+        const stored = graph[group]
+        return stored?.type === 'dependencyGroup' ? (stored.direct ?? []).map(nameAt) : []
+      })
+      set(nameOf(record.key), direct.sort())
+    }
+  }
+  for (const [at, record] of graph.entries()) {
+    if (record.type === 'dependency' && 'package' in record) {
+      set(nameAt(at), 'unresolved' in record ? 'unresolved' : (record.dependsOn ?? []).map(nameAt).sort())
+    }
+  }
+  return found
 }

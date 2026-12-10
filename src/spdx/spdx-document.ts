@@ -5,6 +5,7 @@ import type { JsonValue } from '../util/canonical-json.js'
 
 export const SPDX_VERSION = 'SPDX-2.3'
 export const SPDX_DOCUMENT_ID = 'SPDXRef-DOCUMENT'
+export const SPDX_ID_PATTERN = /^SPDXRef-[A-Za-z0-9.-]+$/
 export const SPDX_NONE = 'NONE'
 export const SPDX_NOASSERTION = 'NOASSERTION'
 
@@ -79,7 +80,7 @@ const DOCUMENT_MEMBERS: ReadonlySet<string> = new Set([
   'relationships',
 ])
 
-const PACKAGE_MEMBERS: ReadonlySet<string> = new Set([
+export const SPDX_PACKAGE_MEMBERS = [
   'SPDXID',
   'annotations',
   'attributionTexts',
@@ -108,7 +109,11 @@ const PACKAGE_MEMBERS: ReadonlySet<string> = new Set([
   'supplier',
   'validUntilDate',
   'versionInfo',
-])
+] as const
+
+export type SPDXPackageMember = (typeof SPDX_PACKAGE_MEMBERS)[number]
+
+const PACKAGE_MEMBERS: ReadonlySet<string> = new Set(SPDX_PACKAGE_MEMBERS)
 
 const RELATIONSHIP_MEMBERS: ReadonlySet<string> = new Set([
   'spdxElementId',
@@ -260,7 +265,7 @@ function structureOf(json: SPDXJsonObject): SPDXDocument {
 
   const ids = new Set<string>([SPDX_DOCUMENT_ID])
   const element = (id: string) => {
-    if (!/^SPDXRef-[A-Za-z0-9.-]+$/.test(id)) {
+    if (!SPDX_ID_PATTERN.test(id)) {
       return malformed(`${id} is not an SPDXID: "SPDXRef-" and letters, numbers, "." or "-" (7.2, 8.2, 9.2)`)
     }
     if (ids.has(id)) {
