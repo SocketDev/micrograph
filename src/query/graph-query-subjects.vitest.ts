@@ -2,29 +2,14 @@ import { describe, expect, it } from 'vitest'
 
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import { RICH_SBOM_SPEC } from '../format/document.js'
-import { GraphQueryWork, graphQueryRecords } from './graph-query-model.js'
-import { GraphOverlayIndex } from './graph-query-overlays.js'
-import {
-  ALL,
-  GraphComplementError,
-  GraphSubjectSet,
-  GraphSubjectSetBuilder,
-  GraphSubjectSpace,
-  combineSets,
-  liftTo,
-  lowerTo,
-} from './graph-query-subjects.js'
+import { Q } from './graph-query.js'
 import { compileGraphSpec } from '../graph/graph-spec.js'
 import { GraphDocumentStore } from '../graph/graph-store.js'
 import { GraphOverlays } from '../overlay/overlay.js'
 import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
-
-import {
-  GraphSubjectIndex,
-  GraphTreeMeter,
-  graphSubjectGraph,
-} from '../overlay/subject-index.js'
 import { ATLAS_OVERLAY_SPECS } from '../testing/test-atlas-overlays.generated.js'
+import { queryEngine, queryPaths, subjectPaths, valueOf } from '../testing/test-query.js'
+import { reactorRecords } from '../testing/test-utils.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
 const ATLAS_HEADER = { is: 'atlas-header', format: 'atlas', version: 1 }
@@ -54,68 +39,37 @@ function atlas(): unknown[] {
   ]
 }
 
-function work(): GraphQueryWork {
-  return new GraphQueryWork('test', 1e7)
-}
-
-function spaceOf(doc: readonly unknown[]): GraphSubjectSpace {
-  const graph = graphSubjectGraph(ATLAS, graphQueryRecords(ATLAS, doc))
-  return new GraphSubjectSpace(
-    ATLAS,
-    graph,
-    new GraphSubjectIndex(graph, new GraphTreeMeter(), ATLAS),
-  )
-}
-
-async function pathsOf(
-  space: GraphSubjectSpace,
-  set: GraphSubjectSet,
-): Promise<number[][]> {
-  const found: number[][] = []
-  for await (const path of set.paths(space)) {
-    found.push(path)
-  }
-  return found.sort((x, y) => x.join().localeCompare(y.join()))
-}
-
-function legsAt(space: GraphSubjectSpace, stop: number): GraphSubjectSet {
-  const out = new GraphSubjectSetBuilder(space, 'leg')
-  for (const route of [11, 13]) {
-    out.add(route, stop, ALL, [])
-  }
-  return out.done()
-}
+const AT_D = Q.nodes('place', 'code', 'D').listers('at', 'stop')
+const LEGS_AT_D = Q.occurrences('leg', AT_D).reaching()
 
 describe('subject sets over a spec of another format', () => {
-  it('derives its lifts from the subject declarations alone', () => {
-    const space = spaceOf(atlas())
-    expect(space.lifts.map(({ type, from, to }) => [type, from, to])).toEqual([
-      ['end', 'region', 'map'],
-      ['end', 'route', 'region'],
-      ['end', 'leg', 'route'],
-      ['name', 'leg', 'place'],
-    ])
+  it('lifts by the subject declarations alone', async () => {
+    const engine = queryEngine(ATLAS, atlas())
+    expect(await queryPaths(engine, Q.subjects('region', 'name', 'east').up('map'))).toEqual([[17]])
+    expect(await queryPaths(engine, Q.subjects('route', 'label', 'alt').up('region'))).toEqual([[17, 14]])
+    expect(await queryPaths(engine, Q.subjects('route', 'label', 'alt').under('leg').up('route'))).toEqual([[17, 14, 12]])
+    expect(await queryPaths(engine, LEGS_AT_D.up('place'))).toEqual([[4]])
+    const unlifted = await engine.run(engine.compile(Q.subjects('place').up('route')))
+    expect(unlifted).toMatchObject({ ok: false, error: { kind: 'unanswerable' } })
   })
 
   it('holds a route under each region that lists it', async () => {
-    const space = spaceOf(atlas())
-    expect(space.prefixAt('route', 11, 0)).toEqual([17, 14])
-    expect(space.prefixAt('route', 11, 1)).toEqual([17, 16])
-    expect(space.prefixIndex('route', 11, [17, 16])).toBe(1)
-    expect(await GraphSubjectSet.universe(space, 'leg').size(space, work()))
-      .toBe(10)
+    const engine = queryEngine(ATLAS, atlas())
+    const main = await queryPaths(engine, Q.subjects('route', 'label', 'main'))
+    expect(main).toContainEqual([17, 14, 11])
+    expect(main).toContainEqual([17, 16, 11])
+    expect(await queryPaths(engine, Q.subjects('leg'))).toHaveLength(10)
   })
 
   it('lifts legs to their routes and regions', async () => {
-    const space = spaceOf(atlas())
-    const atD = legsAt(space, 6)
-    expect(await pathsOf(space, atD)).toEqual([
+    const engine = queryEngine(ATLAS, atlas())
+    expect(await queryPaths(engine, LEGS_AT_D)).toEqual([
       [17, 14, 11, 6],
       [17, 15, 13, 6],
+      [17, 15, 13, 9],
       [17, 16, 11, 6],
     ])
-    const regions = await liftTo(space, atD, 'region', work())
-    expect(await pathsOf(space, regions)).toEqual([
+    expect(await queryPaths(engine, LEGS_AT_D.up('region'))).toEqual([
       [17, 14],
       [17, 15],
       [17, 16],
@@ -123,66 +77,46 @@ describe('subject sets over a spec of another format', () => {
   })
 
   it('lifts all but some legs to all but the routes they cover', async () => {
-    const space = spaceOf(atlas())
-    const notAlt = combineSets(
-      space,
-      GraphSubjectSet.universe(space, 'leg'),
-      (await lowerTo(
-        space,
-        (() => {
-          const out = new GraphSubjectSetBuilder(space, 'route')
-          out.add(12, -1, ALL, [])
-          return out.done()
-        })(),
-        'leg',
-        work(),
-      )),
-      'except',
-      work(),
-    )
-    const routes = await liftTo(space, notAlt, 'route', work())
-    expect(routes.complemented).toBe(true)
-    expect(await pathsOf(space, routes)).toEqual([
+    const engine = queryEngine(ATLAS, atlas())
+    const notAlt = Q.subjects('leg').except(Q.subjects('route', 'label', 'alt').under('leg'))
+    const routes = (await valueOf(engine, notAlt.up('route'), 'subjects')).value
+    expect(routes.set.complemented).toBe(true)
+    expect(await subjectPaths(engine, routes)).toEqual([
       [17, 14, 11],
       [17, 15, 13],
       [17, 16, 11],
     ])
-    expect(
-      await pathsOf(space, await liftTo(space, notAlt, 'route', work())),
-    ).toEqual(await pathsOf(space, routes))
-    const notD = combineSets(
-      space,
-      GraphSubjectSet.universe(space, 'leg'),
-      legsAt(space, 6),
-      'except',
-      work(),
-    )
-    expect(
-      (await pathsOf(space, await liftTo(space, notD, 'route', work()))).length,
-    ).toBe(4)
+    expect(await queryPaths(engine, Q.subjects('leg').except(LEGS_AT_D).up('route'))).toEqual([
+      [17, 14, 11],
+      [17, 14, 12],
+      [17, 16, 11],
+    ])
   })
 
-  it('lowers regions to the legs of their routes', async () => {
-    const space = spaceOf(atlas())
-    const east = new GraphSubjectSetBuilder(space, 'region')
-    east.add(16, -1, ALL, [])
-    const passed: number[] = []
-    const legs = await lowerTo(space, east.done(), 'leg', work(), route => {
-      passed.push(route)
-    })
-    expect(await pathsOf(space, legs)).toEqual([
+  it('lowers all but some routes to all but their legs', async () => {
+    const engine = queryEngine(ATLAS, atlas())
+    const allButAlt = Q.subjects('route').except(Q.subjects('route', 'label', 'alt'))
+    const legs = (await valueOf(engine, allButAlt.under('leg'), 'subjects')).value
+    expect(legs.set.complemented).toBe(true)
+    expect(await subjectPaths(engine, legs)).toEqual([
+      [17, 14, 11, 6],
+      [17, 14, 11, 7],
+      [17, 14, 11, 8],
+      [17, 15, 13, 6],
+      [17, 15, 13, 9],
       [17, 16, 11, 6],
       [17, 16, 11, 7],
       [17, 16, 11, 8],
     ])
-    expect(passed).toEqual([11])
   })
 
-  it('refuses to lower all but some subjects cell by cell', async () => {
-    const space = spaceOf(atlas())
-    await expect(
-      lowerTo(space, GraphSubjectSet.universe(space, 'route'), 'leg', work()),
-    ).rejects.toThrow(GraphComplementError)
+  it('lowers regions to the legs of their routes', async () => {
+    const engine = queryEngine(ATLAS, atlas())
+    expect(await queryPaths(engine, Q.subjects('region', 'name', 'east').under('leg'))).toEqual([
+      [17, 16, 11, 6],
+      [17, 16, 11, 7],
+      [17, 16, 11, 8],
+    ])
   })
 })
 
@@ -191,25 +125,17 @@ const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
 describe('overlay filters over a spec of another format', () => {
   it('finds the subjects an overlay value holds for', async () => {
     const doc = atlas()
-    const space = spaceOf(doc)
-    const overlays = new GraphOverlays(
-      await GraphDocumentStore.read(ATLAS, doc),
-      ATLAS_OVERLAYS,
-    )
+    const overlays = new GraphOverlays(await GraphDocumentStore.read(ATLAS, doc), ATLAS_OVERLAYS)
     overlays.set('atlas.toll', [17, 14, 11, 7], 2)
     overlays.set('atlas.toll', [17, 16, 11, 7], 3)
     overlays.set('atlas.toll', [17, 15, 13, 9], 2)
-    const index = new GraphOverlayIndex(space, overlays)
-    expect(index.kindOf('atlas.toll')).toBe('leg')
-    const two = await index.matching('atlas.toll', { test: 'eq', value: 2 }, work())
-    expect(await pathsOf(space, two)).toEqual([
+    const engine = queryEngine(ATLAS, doc, { overlays })
+    const toll = Q.overlay('atlas.toll')
+    expect(await queryPaths(engine, Q.subjects('leg').where(toll.eq(2)))).toEqual([
       [17, 14, 11, 7],
       [17, 15, 13, 9],
     ])
-    const any = await index.matching('atlas.toll', { test: 'exists' }, work())
-    expect(
-      await pathsOf(space, await liftTo(space, any, 'region', work())),
-    ).toEqual([
+    expect(await queryPaths(engine, Q.subjects('leg').where(toll.exists()).up('region'))).toEqual([
       [17, 14],
       [17, 15],
       [17, 16],
@@ -218,27 +144,27 @@ describe('overlay filters over a spec of another format', () => {
 })
 
 describe('subject sets over the Rich SBOM spec', () => {
-  it('derives its lifts from its declarations', () => {
-    const graph = graphSubjectGraph(RICH_SBOM_SPEC, [undefined])
-    const space = new GraphSubjectSpace(
-      RICH_SBOM_SPEC,
-      graph,
-      new GraphSubjectIndex(graph, new GraphTreeMeter(), RICH_SBOM_SPEC),
-    )
-    expect(
-      space.lifts.map(({ type, from, to }) => `${type} ${from}→${to}`).sort(),
-    ).toEqual([
-      'end group→member',
-      'end memberDependency→member',
-      'end member→workspace',
-      'end producerPackage→producer',
-      'end use→group',
-      'end workspace→producer',
-      'level use→memberDependency',
-      'name memberDependency→package',
-      'name member→package',
-      'name use→package',
-      'reach use→producerPackage',
+  it('lifts by its declarations', async () => {
+    const engine = queryEngine(RICH_SBOM_SPEC, reactorRecords())
+    const tests = Q.subjects('group', 'name', 'test')
+    const uses = tests.under('use')
+    const a = Q.subjects('member', 'key', 'org.example:a')
+    expect(await queryPaths(engine, tests.up('member'))).toEqual([[14, 13, 11]])
+    expect(await queryPaths(engine, uses.up('group'))).toEqual([[14, 13, 11, 8]])
+    expect(await queryPaths(engine, uses.up('memberDependency'))).toEqual([
+      [14, 13, 11, 4],
+      [14, 13, 11, 5],
     ])
+    expect(await queryPaths(engine, uses.up('memberDependency').up('member'))).toEqual([[14, 13, 11]])
+    expect(await queryPaths(engine, uses.up('memberDependency').up('package'))).toEqual([[1], [2]])
+    expect(await queryPaths(engine, uses.up('package'))).toEqual([[1], [2]])
+    expect(await queryPaths(engine, uses.up('producerPackage'))).toEqual([
+      [14, 1],
+      [14, 2],
+    ])
+    expect(await queryPaths(engine, uses.up('producerPackage').up('producer'))).toEqual([[14]])
+    expect(await queryPaths(engine, a.up('workspace'))).toEqual([[14, 13]])
+    expect(await queryPaths(engine, a.up('package'))).toEqual([[3]])
+    expect(await queryPaths(engine, Q.subjects('workspace').up('producer'))).toEqual([[14]])
   })
 })

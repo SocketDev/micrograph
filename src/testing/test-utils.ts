@@ -326,6 +326,42 @@ export function replacedRecords(): RichSBOM {
   ]
 }
 
+// Two members per layer, each bringing in both of the layer below; the
+// bottom two depend on x.
+export function memberLayers(layers: number): unknown[] {
+  const doc: unknown[] = [
+    RICH_SBOM_HEADER,
+    { type: 'package', id: 'x@1' },
+    { type: 'dependency', package: 1 },
+  ]
+  const firstModule = doc.length
+  const members = 2 * layers
+  const firstGroup = firstModule + members
+  const firstMember = firstGroup + members
+  for (let at = 0; at < members; at++) {
+    doc.push({ type: 'dependency', member: firstMember + at })
+  }
+  for (let at = 0; at < members; at++) {
+    const layer = Math.floor(at / 2)
+    const below = layer
+      ? [firstModule + 2 * (layer - 1), firstModule + 2 * (layer - 1) + 1]
+      : [2]
+    doc.push({ type: 'dependencyGroup', name: `g${at}`, direct: below })
+  }
+  for (let at = 0; at < members; at++) {
+    doc.push({
+      type: 'member',
+      key: `m${String(at).padStart(4, '0')}`,
+      dependencyGroups: [firstGroup + at],
+    })
+  }
+  const all = Array.from({ length: members }, (_, at) => firstMember + at)
+  const workspace =
+    doc.push({ type: 'workspace', root: all[0], members: all }) - 1
+  doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
+  return doc
+}
+
 export function withoutUniverse(value: GraphQueryValue): GraphQueryValue {
   if (value.sort !== 'nodes') {
     return value
