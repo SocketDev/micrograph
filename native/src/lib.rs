@@ -10,6 +10,7 @@ mod hits;
 mod js;
 mod members;
 mod model;
+mod order;
 mod overlays;
 mod paths;
 mod query;
