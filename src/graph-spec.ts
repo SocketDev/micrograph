@@ -203,7 +203,13 @@ export type GraphSpec = {
   readonly walks: ReadonlyMap<string, GraphWalk>
   readonly subjects: ReadonlyMap<string, GraphSubject>
   readonly rebinding: GraphRebinding
-  readonly builtins: ReadonlyMap<string, Readonly<Record<string, unknown>>>
+  readonly extensions: readonly GraphExtensionUse[]
+}
+
+export type GraphExtensionUse = {
+  readonly name: string
+  readonly rule: string
+  readonly params: ReadonlyMap<string, string | readonly string[]>
 }
 
 export type GraphRuleNames = {
@@ -1031,11 +1037,23 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     ),
   }
 
-  const builtins = new Map(
-    entries(spec['builtins'], 'builtins').map(([name, value]) => [
-      name,
-      object(value, `builtins.${name}`),
-    ]),
+  const extensions = list(spec['extensions'], 'extensions').map(
+    (entry, at): GraphExtensionUse => {
+      const where = `extensions[${at}]`
+      const use = object(entry, where)
+      return {
+        name: text(use['name'], `${where}.name`),
+        rule: text(use['rule'], `${where}.rule`),
+        params: new Map(
+          entries(use['params'], `${where}.params`).map(([name, value]) => [
+            name,
+            Array.isArray(value)
+              ? texts(value, `${where}.params.${name}`)
+              : text(value, `${where}.params.${name}`),
+          ]),
+        ),
+      }
+    },
   )
 
   return {
@@ -1067,7 +1085,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     walks,
     subjects,
     rebinding,
-    builtins,
+    extensions,
   }
 }
 

@@ -21,7 +21,8 @@ import {
   isRichSBOMBodySpec,
   isRichSBOMOverlayName,
 } from './overlay-registry.js'
-import { richSBOMW13Breaks } from './lockfile-form.js'
+import { bindGraphExtensions } from './graph-extensions.js'
+import { LOCKFILE_FORM } from './lockfile-form.js'
 import { RankableEdges, rankInOrder } from './refine-in-order.js'
 import { forEachStronglyConnected } from './sharing.js'
 import { RichSBOMRecordError, richSBOMRecordOf } from './store.js'
@@ -29,10 +30,12 @@ import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
 import type { GraphNodeAccess } from './graph-spec.js'
 import type { GraphRecord } from './graph-records.js'
-import type { RichSBOMLockfileSubject } from './lockfile-form.js'
+import type { GraphExtensionInput } from './graph-extensions.js'
 import type { RichSBOMRegistry } from './overlay-registry.js'
 
 const SPEC = RICH_SBOM_SPEC
+
+const EXTENSIONS = bindGraphExtensions(SPEC, [LOCKFILE_FORM])
 
 const RICH_SBOM_RULES = [
   'W0',
@@ -424,88 +427,32 @@ export async function validateRichSBOM<Values>(
   if (!lockfileForm) {
     return problems
   }
-  const builtin = lockfileFormBuiltin()
-  const declarations = known.findIndex(
-    ({ name }) => name === builtin.declarations,
-  )
-  const declared = scopedRecords.has(builtin.declarations)
-    ? walked[declarations]
-    : []
-  let declaredBy: Map<string, number[]> | undefined
-  if (
-    isRichSBOMOverlayName(registry, builtin.declarations) &&
-    Array.isArray(declared)
-  ) {
-    declaredBy = new Map()
-    for (const { path } of declared) {
-      const [, workspace, member, dependency] = path
-      const key = `${workspace} ${member}`
-      const list = declaredBy.get(key) ?? []
-      list.push(dependency ?? -1)
-      declaredBy.set(key, list)
-    }
-  }
-  const subjectOf = (dependency: number): RichSBOMLockfileSubject => {
-    const node = nodes[dependency]
-    const via = node?.kind.index === builtin.dependency ? builtin.via : -1
-    const target = nodes[node?.lists[via]?.[0] ?? -1]
-    const [string] = target?.strings ?? []
-    if (target?.kind.index === builtin.member && string !== undefined) {
-      return { member: string }
-    }
-    if (target?.kind.index === builtin.package && string !== undefined) {
-      const flag = node?.kind.flagNames.indexOf(builtin.flag) ?? -1
-      return node?.form.flags[flag]
-        ? { package: string, unresolved: true }
-        : { package: string }
-    }
-    throw new Error(`Record ${dependency} is no dependency`)
-  }
-  for (const { workspace, detail } of await richSBOMW13Breaks(
-    {
-      nodes: access,
-      subjectOf,
-      declaredBy:
-        declaredBy &&
-        ((workspace, member) =>
-          declaredBy?.get(`${workspace} ${member}`) ?? []),
+  const input: GraphExtensionInput = {
+    nodes: access,
+    size: nodes.length,
+    ofKind,
+    overlayPaths: name => {
+      if (!isRichSBOMOverlayName(registry, name)) {
+        return undefined
+      }
+      const spec = registry[name]
+      const subject = isRichSBOMBodySpec(spec)
+        ? undefined
+        : SPEC.subjects.get(spec.subject)
+      const values = scopedRecords.has(name)
+        ? walked[known.findIndex(overlay => overlay.name === name)]
+        : []
+      return subject && Array.isArray(values)
+        ? { subject, paths: values.map(({ path }) => path) }
+        : undefined
     },
-    ofKind(builtin.dependency),
-    ofKind(builtin.scope),
-  )) {
-    problems.push({ rule: rule(builtin.rule), at: workspace, detail })
+  }
+  for (const { rule: name, check } of EXTENSIONS) {
+    for (const { at, detail } of await check(input)) {
+      problems.push({ rule: rule(name), at, detail })
+    }
   }
   return problems
-}
-
-function lockfileFormBuiltin() {
-  const params = SPEC.builtins.get('lockfileForm')
-  const text = (name: string) => {
-    const value = params?.[name]
-    if (typeof value !== 'string') {
-      throw new Error(`The lockfileForm builtin has no ${name}`)
-    }
-    return value
-  }
-  const kind = (name: string) => {
-    const index = SPEC.kindIndex.get(text(name))
-    if (index === undefined) {
-      throw new Error(`The lockfileForm builtin names no kind ${name}`)
-    }
-    return index
-  }
-  const dependency = kind('dependency')
-  const via = SPEC.kinds[dependency]?.roles.indexOf(text('via')) ?? -1
-  return {
-    rule: text('rule'),
-    declarations: text('declarations'),
-    scope: kind('scope'),
-    dependency,
-    via,
-    flag: text('flag'),
-    package: kind('package'),
-    member: kind('member'),
-  }
 }
 
 function rule(name: string): RichSBOMRule {

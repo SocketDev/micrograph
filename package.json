@@ -26,6 +26,10 @@
       "types": "./dist/document.d.ts",
       "default": "./dist/document.js"
     },
+    "./graph-extensions": {
+      "types": "./dist/graph-extensions.d.ts",
+      "default": "./dist/graph-extensions.js"
+    },
     "./graph-records": {
       "types": "./dist/graph-records.d.ts",
       "default": "./dist/graph-records.js"

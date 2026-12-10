@@ -53,4 +53,5 @@ writes:
 
 - `pnpm install`, then `pnpm run typecheck` and `pnpm test`.
 - The graph and its overlays are declared in `src/rich-sbom-spec.json` and one spec file per overlay set; `pnpm run generate` rewrites the types generated from them.
+- A check a spec cannot state in its own terms, such as W13's lockfile form, is an extension: the spec names it with its parameters, and the host registers its code with `bindGraphExtensions`. A spec naming an extension no host registered is refused.
 - Requires Node 22.12 or later, so CommonJS hosts can `require()` the ES modules.

@@ -519,16 +519,21 @@
       "via": "subject"
     }
   },
-  "builtins": {
-    "lockfileForm": {
+  "extensions": [
+    {
+      "name": "lockfileForm",
       "rule": "W13",
-      "declarations": "declarations",
-      "scope": "workspace",
-      "dependency": "dependency",
-      "via": "subject",
-      "flag": "unresolved",
-      "package": "package",
-      "member": "member"
+      "params": {
+        "scope": "workspace",
+        "members": "members",
+        "groups": "dependencyGroups",
+        "walk": "group",
+        "unreached": "unreached",
+        "via": "subject",
+        "labels": ["package", "member"],
+        "flag": "unresolved",
+        "declarations": "declarations"
+      }
     }
-  }
+  ]
 }
