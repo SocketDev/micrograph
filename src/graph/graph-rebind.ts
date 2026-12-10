@@ -108,8 +108,26 @@ function cutNodes(
   cut: GraphCut,
 ): Map<number, Set<number>> {
   const walked = new Set(Array.from(spec.walks.values(), walk => walk.node))
+  const prefixed = new Set<number>()
+  for (const { levels } of spec.subjects.values()) {
+    for (const level of levels) {
+      if (level.type === 'block' || level.type === 'slot') {
+        prefixed.add(level.kind)
+      } else if (level.type === 'union') {
+        for (const part of level.parts) {
+          if ('each' in part) {
+            prefixed.add(part.walk.from)
+          }
+        }
+      }
+    }
+  }
   const cutOf = new Map<number, Set<number>>()
   for (const [position, positions] of cut) {
+    const beneath = side.numbering.node(position)
+    if (!prefixed.has(side.store.kindIndexOf(beneath))) {
+      throw new Error(`Position ${position} is no node subject paths pass`)
+    }
     const nodes = new Set<number>()
     for (const at of positions) {
       const node = side.numbering.node(at)
@@ -118,7 +136,7 @@ function cutNodes(
       }
       nodes.add(node)
     }
-    cutOf.set(side.numbering.node(position), nodes)
+    cutOf.set(beneath, nodes)
   }
   return cutOf
 }

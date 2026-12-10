@@ -141,6 +141,19 @@ describe('rebindGraphOverlays', () => {
     expect(now.overlays.size('atlas.toll')).toBe(0)
   })
 
+  it('refuses a cut beneath a node no subject path passes', async () => {
+    const old = build(false)
+    const numbering = await old.overlays.store.numbering()
+    const b = numbering.position(stop(old, 'B'))
+    await expect(
+      rebindGraphOverlays(
+        old.overlays,
+        build(true).overlays,
+        new Map([[b, [b]]]),
+      ),
+    ).rejects.toThrow(`Position ${b} is no node subject paths pass`)
+  })
+
   it('refuses a spec with no rebinding', async () => {
     const { rebinding, ...rest } = atlasJson
     expect(rebinding).toBeDefined()
