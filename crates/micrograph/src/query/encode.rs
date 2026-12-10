@@ -1,29 +1,38 @@
+use std::sync::Arc;
+
+use serde::Serialize;
 use serde_json::{Map, Value as Json, json};
 
 use num_bigint::BigUint;
 
 use crate::query::counts::Count;
-use crate::query::engine::{Answer, Nodes, Occurrences, Value};
+use crate::query::engine::{
+    Answer, Failure, Listing, Nodes, Occurrences, Universe, UniverseNodes, Value,
+};
 use crate::query::members::Segment;
-use crate::query::subjects::{Mode, SubjectSet};
+use crate::query::subjects::SubjectSet;
+use crate::work::Stats;
 
-pub fn set(set: &SubjectSet) -> Json {
-    let cells: Vec<Json> = set
-        .cells
-        .values()
-        .map(|cell| {
-            let mode = match cell.mode {
-                Mode::All => 0,
-                Mode::Only => 1,
-                Mode::Except => 2,
-            };
-            json!([cell.a, cell.b, mode, cell.list.as_ref()])
-        })
-        .collect();
-    json!({ "kind": set.kind, "complemented": set.complemented, "cells": cells })
+/// The sets and universes an answer names, each by its index here.
+#[derive(Default)]
+pub struct Handles {
+    pub sets: Vec<SubjectSet>,
+    pub universes: Vec<Arc<Universe>>,
 }
 
-fn nodes(value: &Nodes) -> Json {
+impl Handles {
+    fn set(&mut self, set: &SubjectSet) -> Json {
+        self.sets.push(set.clone());
+        json!({ "kind": set.kind, "complemented": set.complemented, "handle": self.sets.len() - 1 })
+    }
+
+    fn universe(&mut self, universe: &Arc<Universe>) -> Json {
+        self.universes.push(universe.clone());
+        json!({ "key": universe.key, "kind": universe.kind, "handle": self.universes.len() - 1 })
+    }
+}
+
+fn nodes(value: &Nodes, handles: &mut Handles) -> Json {
     let mut out = Map::new();
     out.insert("sort".into(), json!("nodes"));
     out.insert("nodes".into(), json!(value.nodes.as_slice()));
@@ -31,10 +40,7 @@ fn nodes(value: &Nodes) -> Json {
         out.insert("complemented".into(), json!(true));
     }
     if let Some(universe) = &value.universe {
-        out.insert(
-            "universe".into(),
-            json!({ "key": universe.key, "kind": universe.kind }),
-        );
+        out.insert("universe".into(), handles.universe(universe));
     }
     if let Some(within) = &value.within {
         out.insert("within".into(), json!(within));
@@ -42,12 +48,12 @@ fn nodes(value: &Nodes) -> Json {
     Json::Object(out)
 }
 
-fn occurrences(value: &Occurrences) -> Json {
+fn occurrences(value: &Occurrences, handles: &mut Handles) -> Json {
     json!({
         "kind": value.kind,
         "targets": value.targets.as_slice(),
-        "reached": set(&value.reached),
-        "crossed": set(&value.crossed),
+        "reached": handles.set(&value.reached),
+        "crossed": handles.set(&value.crossed),
         "into": value.into.as_slice(),
     })
 }
@@ -68,12 +74,12 @@ fn segment(value: &Segment) -> Json {
     json!({ "into": value.into, "source": value.source, "nodes": value.nodes })
 }
 
-pub fn value(value: &Value) -> Json {
+fn value(value: &Value, handles: &mut Handles) -> Json {
     match value {
-        Value::Nodes(value) => nodes(value),
-        Value::Subjects(value) => json!({ "sort": "subjects", "set": set(value) }),
+        Value::Nodes(value) => nodes(value, handles),
+        Value::Subjects(value) => json!({ "sort": "subjects", "set": handles.set(value) }),
         Value::Occurrences(value) => {
-            json!({ "sort": "occurrences", "occurrences": occurrences(value) })
+            json!({ "sort": "occurrences", "occurrences": occurrences(value, handles) })
         }
         Value::Rewrites(uses) => json!({
             "sort": "rewrites",
@@ -135,30 +141,55 @@ pub fn value(value: &Value) -> Json {
     }
 }
 
-pub fn answer(answer: &Answer) -> String {
-    let mut out = Map::new();
-    match &answer.outcome {
-        Ok(found) => {
-            out.insert("ok".into(), json!(true));
-            out.insert("value".into(), value(found));
-        }
-        Err(failure) => {
-            out.insert("ok".into(), json!(false));
-            out.insert(
-                "error".into(),
-                json!({ "kind": failure.kind, "message": failure.message }),
-            );
+#[derive(Serialize)]
+struct Written<'a, T> {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<&'a Failure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problems: Option<Json>,
+    stats: &'a Stats,
+}
+
+impl<'a, T> Written<'a, T> {
+    fn new(outcome: Result<T, &'a Failure>, stats: &'a Stats) -> Self {
+        let (value, error) = match outcome {
+            Ok(value) => (Some(value), None),
+            Err(error) => (None, Some(error)),
+        };
+        Written {
+            ok: value.is_some(),
+            value,
+            error,
+            problems: None,
+            stats,
         }
     }
+}
+
+pub fn answer(answer: &Answer, handles: &mut Handles) -> String {
+    let found = answer.outcome.as_ref().map(|found| value(found, handles));
     let problems = if answer.problems.is_empty() {
         json!([])
     } else {
         json!([{ "kind": "unresolved", "nodes": answer.problems }])
     };
-    out.insert("problems".into(), problems);
-    out.insert(
-        "stats".into(),
-        json!({ "ms": answer.ms, "steps": answer.steps, "held": answer.held }),
-    );
-    Json::Object(out).to_string()
+    let written = Written {
+        problems: Some(problems),
+        ..Written::new(found, &answer.stats)
+    };
+    serde_json::to_string(&written).expect("an answer is JSON")
+}
+
+pub fn listing<T: Serialize>(listing: &Listing<T>) -> String {
+    serde_json::to_string(&Written::new(listing.outcome.as_ref(), &listing.stats))
+        .expect("a listing is JSON")
+}
+
+/// A universe's nodes, without the set kept to look them up.
+pub fn universe(listing: &Listing<Arc<UniverseNodes>>) -> String {
+    let nodes = listing.outcome.as_ref().map(|found| &found.nodes);
+    serde_json::to_string(&Written::new(nodes, &listing.stats)).expect("a listing is JSON")
 }

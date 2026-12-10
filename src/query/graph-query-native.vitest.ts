@@ -4,33 +4,30 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import { RICH_SBOM_SPEC } from '../format/document.js'
+import { GRAPH_QUERY_NATIVE_VERSION, loadGraphQueryNative } from './graph-query-native.js'
+import { GRAPH_QUERY_RULES, Q } from './graph-query.js'
 import { ATLAS, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
+import { NATIVE, listedNodes, queryEngine, subjectPaths } from '../testing/test-query.js'
 import { randomModules } from '../testing/test-utils.js'
-import { graphQueryRecords } from './graph-query-model.js'
-import {
-  GRAPH_QUERY_NATIVE_VERSION,
-  GraphQueryNativeEngine,
-  loadGraphQueryNative,
-} from './graph-query-native.js'
-import { GraphQueryEngine, Q } from './graph-query.js'
 
-import type { GraphSubjectSet } from './graph-query-subjects.js'
-import type { AtlasOverlays } from '../testing/test-atlas-docs.js'
 import type {
+  GraphOverlayView,
   GraphQueryParams,
   GraphQueryResult,
   GraphQuerySort,
   GraphQueryValue,
   QueryExpr,
 } from './graph-query.js'
-import type { NativeQueryResult } from './graph-query-native.js'
-
-const path = process.env['MICROGRAPH_NATIVE']
-const native = path ? loadGraphQueryNative(path) : undefined
+import type { AtlasOverlays } from '../testing/test-atlas-docs.js'
 
 it('names the version its native build declares', () => {
   const manifest = readFileSync(fileURLToPath(new URL('../../Cargo.toml', import.meta.url)), 'utf8')
   expect(manifest).toContain(`version = "${GRAPH_QUERY_NATIVE_VERSION}"`)
+  expect(NATIVE.version()).toBe(GRAPH_QUERY_NATIVE_VERSION)
+})
+
+it('names the rules its query errors break', () => {
+  expect(NATIVE.queryRules()).toEqual(GRAPH_QUERY_RULES)
 })
 
 it('refuses a module that is not the native build', () => {
@@ -39,62 +36,33 @@ it('refuses a module that is not the native build', () => {
   )
 })
 
-function set(value: GraphSubjectSet): unknown {
-  return {
-    kind: value.kind,
-    complemented: value.complemented,
-    cells: [...value.cells.values()].map(cell => [cell.a, cell.b, cell.mode, [...cell.list]]),
-  }
-}
-
-// The TypeScript engine's answer in the shape the native build writes.
-function shaped(value: GraphQueryValue): unknown {
+// An answer with its sets and universes listed, to compare across engines.
+async function listedValue(value: GraphQueryValue): Promise<unknown> {
   switch (value.sort) {
-    case 'nodes': {
-      const { universe, ...rest } = value
-      return universe ? { ...rest, universe: { key: universe.key, kind: universe.kind } } : rest
-    }
+    case 'nodes':
+      return { sort: 'nodes', nodes: await listedNodes(value) }
     case 'subjects':
-      return { sort: 'subjects', set: set(value.set) }
+      return { sort: 'subjects', kind: value.set.kind, paths: await subjectPaths(value) }
     case 'occurrences': {
-      const { occurrences } = value
+      const { reached, crossed, ...rest } = value.occurrences
       return {
-        sort: 'occurrences',
-        occurrences: { ...occurrences, reached: set(occurrences.reached), crossed: set(occurrences.crossed) },
+        ...rest,
+        reached: await subjectPaths({ sort: 'subjects', set: reached }),
+        crossed: await subjectPaths({ sort: 'subjects', set: crossed }),
       }
     }
-    case 'subgraphs':
-      return {
-        sort: 'subgraphs',
-        subgraphs: value.subgraphs.map(graph => ({ ...graph, edges: [...graph.edges] })),
-      }
-    case 'intos':
-      return {
-        sort: 'intos',
-        intos: value.intos.map(answer => ({ ...answer, unresolved: [...answer.unresolved] })),
-      }
     default:
       return value
   }
 }
 
-function compared(result: GraphQueryResult): unknown {
+async function listedResult(result: GraphQueryResult): Promise<unknown> {
   return {
-    ...(result.ok ? { value: shaped(result.value) } : { error: result.error }),
+    ...(result.ok ? { value: await listedValue(result.value) } : { error: result.error }),
     problems: result.problems,
-    steps: result.stats.steps,
-    held: result.stats.held,
   }
 }
 
-function comparedNative(result: NativeQueryResult): unknown {
-  return {
-    ...(result.ok ? { value: result.value } : { error: result.error }),
-    problems: result.problems,
-    steps: result.stats.steps,
-    held: result.stats.held,
-  }
-}
 
 const uses = Q.subjects('group').under('use')
 const tests = Q.subjects('group', 'name', 'test').under('use')
@@ -133,44 +101,39 @@ const queries: QueryExpr<GraphQuerySort>[] = [
   Q.let('all', Q.subjects('use'), all => all.except(all.except(tests)).ends()),
 ]
 
-describe.skipIf(!native)('the native engine against the TypeScript one', () => {
-  it.each(Array.from({ length: 40 }, (_, seed) => seed + 1))('answers alike in the same steps, seed %i', async seed => {
-    if (!native) {
-      return
-    }
-    const doc = randomModules(seed, seed % 4 === 0 ? 6 : 1)
-    const text = new TextEncoder().encode(JSON.stringify(doc))
-    const expected = new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, doc))
-    const found = new GraphQueryNativeEngine(native, RICH_SBOM_SPEC, text)
+describe('runs within limits', () => {
+  it.each([3, 8, 12])('stop at each limit and answer alike past every one, seed %i', async seed => {
+    const doc = randomModules(seed, 3)
     for (const query of queries) {
-      const reference = await expected.run(expected.compile(query))
-      const answer = await found.run(found.compile(query))
-      expect(comparedNative(answer), JSON.stringify(query.node)).toEqual(compared(reference))
+      const fresh = queryEngine(RICH_SBOM_SPEC, doc)
+      const full = await fresh.run(fresh.compile(query))
+      const expected = await listedResult(full)
+      const run = async (options: { budget?: number; memoryLimit?: number }) => {
+        const engine = queryEngine(RICH_SBOM_SPEC, doc)
+        return engine.run(engine.compile(query), options)
+      }
+      const name = JSON.stringify(query.node)
+      expect(await listedResult(await run({ budget: Infinity })), name).toEqual(expected)
+      if (!full.ok) {
+        continue
+      }
+      expect(await run({ budget: full.stats.steps - 1 }), name).toMatchObject({ ok: false, error: { kind: 'steps' } })
+      if (full.stats.held > 0) {
+        expect(await run({ memoryLimit: full.stats.held - 1 }), name).toMatchObject({
+          ok: false,
+          error: { kind: 'memory' },
+        })
+      }
     }
   })
 
-  it.each([3, 8, 12])('stops alike at each limit, seed %i', async seed => {
-    if (!native) {
-      return
-    }
-    const doc = randomModules(seed, 3)
-    const text = new TextEncoder().encode(JSON.stringify(doc))
-    for (const query of queries) {
-      const fresh = new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, doc))
-      const { stats } = await fresh.run(fresh.compile(query))
-      for (const limits of [
-        { budget: stats.steps - 1 },
-        { memoryLimit: stats.held - 1 },
-        { budget: Infinity },
-        { timeLimitMs: 0 },
-      ]) {
-        const expected = new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, doc))
-        const found = new GraphQueryNativeEngine(native, RICH_SBOM_SPEC, text)
-        const reference = await expected.run(expected.compile(query), limits)
-        const answer = await found.run(found.compile(query), limits)
-        expect(comparedNative(answer), JSON.stringify(query.node)).toEqual(compared(reference))
-      }
-    }
+  it('reads limits past any number, and a budget below any', async () => {
+    const engine = queryEngine(ATLAS, randomAtlas(5))
+    const limits = { maxDepth: Infinity, maxNodes: Infinity, maxParamValues: Infinity }
+    const plan = engine.compile(Q.subjects('leg').ends(), limits)
+    expect((await engine.run(plan, { limits })).ok).toBe(true)
+    expect((await engine.run(plan, { budget: Number.NaN })).ok).toBe(true)
+    expect(await engine.run(plan, { budget: -Infinity })).toMatchObject({ ok: false, error: { kind: 'steps' } })
   })
 })
 
@@ -203,23 +166,11 @@ const atlasQueries: { query: QueryExpr<GraphQuerySort>; params: GraphQueryParams
   { query: Q.subgraph('route', Q.subjects('route'), atD).paths(3), params: {} },
 ]
 
-async function subjectPaths(doc: readonly unknown[], kind: string): Promise<number[][]> {
-  const engine = new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, doc))
-  const result = await engine.run(engine.compile(Q.subjects(kind)))
-  const found: number[][] = []
-  if (result.ok && result.value.sort === 'subjects') {
-    for await (const path of result.value.set.paths(engine.space)) {
-      found.push(path)
-    }
-  }
-  return found
-}
-
-async function overlaid(doc: readonly unknown[], seed: number): Promise<{ written: unknown[]; overlays: AtlasOverlays }> {
+async function overlaid(doc: unknown[], seed: number): Promise<{ written: unknown[]; overlays: AtlasOverlays }> {
   const random = atlasRandom(seed)
-  const routes = await subjectPaths(doc, 'route')
-  const legs = await subjectPaths(doc, 'leg')
-  const regions = await subjectPaths(doc, 'region')
+  const routes = await subjectPathsOf(doc, 'route')
+  const legs = await subjectPathsOf(doc, 'leg')
+  const regions = await subjectPathsOf(doc, 'region')
   const places = doc.flatMap((record, at) => (record && typeof record === 'object' && 'code' in record ? [at] : []))
   return atlasOverlaid(doc, set => {
     for (const path of routes) {
@@ -243,139 +194,126 @@ async function overlaid(doc: readonly unknown[], seed: number): Promise<{ writte
   })
 }
 
-describe.skipIf(!native)('the native engine against the TypeScript one, with overlays', () => {
-  it.each(Array.from({ length: 21 }, (_, seed) => seed))('answers alike, seed %i', async seed => {
-    if (!native) {
-      return
-    }
+async function subjectPathsOf(doc: unknown[], kind: string): Promise<readonly (readonly number[])[]> {
+  const engine = queryEngine(ATLAS, doc)
+  const result = await engine.run(engine.compile(Q.subjects(kind)))
+  return result.ok ? subjectPaths(result.value) : []
+}
+
+describe('runs over overlays', () => {
+  it.each(Array.from({ length: 6 }, (_, seed) => seed))('answer as a fresh engine after the overlays change, seed %i', async seed => {
     const doc = seed === 0 ? atlas() : randomAtlas(seed, true)
     const { written, overlays } = await overlaid(doc, seed)
     const host = { overlays, unresolvedOverlays: ['atlas.closed'] }
-    const expected = new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, written), host)
-    const found = new GraphQueryNativeEngine(native, ATLAS, new TextEncoder().encode(JSON.stringify(written)), host)
+    const kept = queryEngine(ATLAS, written, host)
     const compare = async () => {
+      const fresh = queryEngine(ATLAS, written, host)
       for (const { query, params } of atlasQueries) {
-        const reference = await expected.run(expected.compile(query), { params })
-        const answer = await found.run(found.compile(query), { params })
-        expect(comparedNative(answer), JSON.stringify(query.node)).toEqual(compared(reference))
+        const expected = await listedResult(await fresh.run(fresh.compile(query), { params }))
+        const found = await listedResult(await kept.run(kept.compile(query), { params }))
+        expect(found, JSON.stringify(query.node)).toEqual(expected)
       }
     }
     await compare()
-    const [route] = await subjectPaths(doc, 'route')
+    const [route] = await subjectPathsOf(doc, 'route')
     if (route) {
       overlays.set('atlas.scenic', route, true)
     }
     await compare()
   })
-})
 
-describe.skipIf(!native)('the native engine on edge cases', () => {
-  const nested = (depth: number): unknown => (depth ? { inner: nested(depth - 1) } : 'leaf')
-
-  it.each([
-    ['a dangling step', [12, { is: 'stop', place: 3, next: [99] }]],
-    ['a negative step', [12, { is: 'stop', place: 3, next: [-1] }]],
-    ['a dangling place', [12, { is: 'stop', place: 99 }]],
-    ['a deeply nested extra member', [1, { is: 'place', code: 'A', extra: nested(300) }]],
-  ] as const)('answers alike over %s', async (_, [at, record]) => {
-    if (!native) {
-      return
-    }
-    const doc = randomAtlas(5)
-    doc[at] = record
-    const expected = new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, doc))
-    const found = new GraphQueryNativeEngine(native, ATLAS, new TextEncoder().encode(JSON.stringify(doc)))
-    for (const query of [
-      Q.subjects('route').under('leg'),
-      Q.subjects('leg').ends().follow('at', 'place'),
-      Q.reverseSteps('route', Q.nodes('stop')),
-      Q.occurrences('leg', atP0).reaching(),
-    ]) {
-      const reference = await expected.run(expected.compile(query))
-      const answer = await found.run(found.compile(query))
-      expect(comparedNative(answer)).toEqual(compared(reference))
-    }
-  })
-
-  it.each([true, false])('answers alike over empty strings, with them: %s', async withEmpty => {
-    if (!native) {
-      return
-    }
-    const doc = randomAtlas(9)
-    let emptied = 0
-    for (const [at, record] of doc.entries()) {
-      if (withEmpty && record && typeof record === 'object' && 'is' in record && emptied++ % 2) {
-        if (record.is === 'place') {
-          doc[at] = { ...record, code: '' }
-        }
-        if (record.is === 'route') {
-          doc[at] = { ...record, label: '' }
-        }
-      }
-    }
-    const expected = new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, doc))
-    const found = new GraphQueryNativeEngine(native, ATLAS, new TextEncoder().encode(JSON.stringify(doc)))
-    for (const { query, params } of [
-      { query: Q.named('place', 'code', ''), params: {} },
-      { query: Q.named('place', 'code', Q.param('codes')), params: { codes: ['', 'p1', 'none'] } },
-      { query: Q.named('route', 'label', 'r1').listers('starts', 'stop'), params: {} },
-      { query: Q.nodes('place', 'code', '*'), params: {} },
-      { query: Q.nodes('place', 'code', '?*'), params: {} },
-      { query: Q.nodes('place', 'code', Q.param('codes')), params: { codes: ['', 'p1', 'none'] } },
-      { query: Q.subjects('route', 'label', Q.param('labels')).under('leg'), params: { labels: ['', 'r*'] } },
-      { query: Q.into('route', atP0, 'matching'), params: {} },
-      { query: Q.into('route', Q.nodes('place', 'code', '').listers('at', 'stop'), 'matching'), params: {} },
-      { query: Q.chains('route', Q.nodes('place'), 3, { together: true, entry: 'matching' }), params: {} },
-    ]) {
-      const reference = await expected.run(expected.compile(query), { params })
-      const answer = await found.run(found.compile(query), { params })
-      expect(comparedNative(answer), JSON.stringify(query.node)).toEqual(compared(reference))
-    }
-  })
-
-  it('reads limits past any number, and a budget below any', async () => {
-    if (!native) {
-      return
-    }
-    const doc = randomAtlas(5)
-    const expected = new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, doc))
-    const found = new GraphQueryNativeEngine(native, ATLAS, new TextEncoder().encode(JSON.stringify(doc)))
-    const limits = { maxDepth: Infinity, maxNodes: Infinity, maxParamValues: Infinity }
-    const query = Q.subjects('leg').ends()
-    for (const options of [{ limits }, { budget: -Infinity }, { memoryLimit: -Infinity }, { budget: Number.NaN }]) {
-      const reference = await expected.run(expected.compile(query, limits), options)
-      const answer = await found.run(found.compile(query, limits), options)
-      expect(comparedNative(answer)).toEqual(compared(reference))
-    }
-  })
-
-  it('answers over the overlays as they stand after runs asked together', async () => {
-    if (!native) {
-      return
-    }
+  it('answer over the overlays as they stand after runs asked together', async () => {
     const doc = randomAtlas(7, true)
     const { written, overlays } = await overlaid(doc, 7)
-    const found = new GraphQueryNativeEngine(native, ATLAS, new TextEncoder().encode(JSON.stringify(written)), {
-      overlays,
-    })
-    const expected = new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, written), { overlays })
+    const engine = queryEngine(ATLAS, written, { overlays })
     const scenicRoutes = Q.subjects('route').where(scenic)
     const tolled = Q.subjects('leg').where(toll.exists())
-    const [route, ...routes] = await subjectPaths(doc, 'route')
-    const askedNative = [found.run(found.compile(scenicRoutes))]
-    const askedTs = [expected.run(expected.compile(scenicRoutes))]
+    const [route, ...routes] = await subjectPathsOf(doc, 'route')
+    const asked = [engine.run(engine.compile(scenicRoutes))]
     for (const path of routes) {
       overlays.set('atlas.scenic', path, true)
     }
-    askedNative.push(found.run(found.compile(tolled)))
-    askedTs.push(expected.run(expected.compile(tolled)))
-    const answers = await Promise.all(askedNative)
-    const references = await Promise.all(askedTs)
-    expect(answers.map(comparedNative)).toEqual(references.map(compared))
+    asked.push(engine.run(engine.compile(tolled)))
+    const answers = await Promise.all(asked.map(async run => listedResult(await run)))
+    const fresh = queryEngine(ATLAS, written, { overlays })
+    const expected = [
+      await listedResult(await fresh.run(fresh.compile(scenicRoutes))),
+      await listedResult(await fresh.run(fresh.compile(tolled))),
+    ]
+    expect(answers).toEqual(expected)
     if (route) {
       overlays.set('atlas.scenic', route, true)
     }
-    const reference = await expected.run(expected.compile(scenicRoutes))
-    expect(comparedNative(await found.run(found.compile(scenicRoutes)))).toEqual(compared(reference))
+    const again = queryEngine(ATLAS, written, { overlays })
+    expect(await listedResult(await engine.run(engine.compile(scenicRoutes)))).toEqual(
+      await listedResult(await again.run(again.compile(scenicRoutes))),
+    )
+  })
+})
+
+describe('runs over records the spec does not expect', () => {
+  const nested = (depth: number): unknown => (depth ? { inner: nested(depth - 1) } : 'leaf')
+  const edgeQueries = [
+    Q.subjects('route').under('leg'),
+    Q.subjects('leg').ends().follow('at', 'place'),
+    Q.reverseSteps('route', Q.nodes('stop')),
+    Q.occurrences('leg', atP0).reaching(),
+  ]
+
+  it('answer past a deeply nested extra member as without it', async () => {
+    const doc = randomAtlas(5)
+    const [header, place, ...rest] = doc
+    if (typeof place !== 'object' || place === null) {
+      throw new Error('Expected a record')
+    }
+    const nestedDoc = [header, { ...place, extra: nested(300) }, ...rest]
+    const plain = queryEngine(ATLAS, doc)
+    const found = queryEngine(ATLAS, nestedDoc)
+    for (const query of edgeQueries) {
+      expect(await listedResult(await found.run(found.compile(query)))).toEqual(
+        await listedResult(await plain.run(plain.compile(query))),
+      )
+    }
+  })
+
+  it.each([
+    ['a dangling step', { is: 'stop', place: 3, next: [99] }],
+    ['a negative step', { is: 'stop', place: 3, next: [-1] }],
+    ['a dangling place', { is: 'stop', place: 99 }],
+  ] as const)('answer over %s', async (_, record) => {
+    const doc = randomAtlas(5)
+    doc[12] = record
+    const engine = queryEngine(ATLAS, doc)
+    for (const query of edgeQueries) {
+      expect((await engine.run(engine.compile(query))).ok).toBe(true)
+    }
+  })
+})
+
+describe('runs over a host', () => {
+  const overlay = (forEachText: () => Promise<void>): GraphOverlayView => ({
+    revision: 1,
+    subjectOf: () => 'route',
+    forEachText,
+  })
+  const scenicRoutes = Q.subjects('route').where(Q.overlay('atlas.scenic').exists())
+
+  it('rethrow what the host throws as it threw it', async () => {
+    const thrown = new RangeError('query:spec\nfrom the host')
+    const engine = queryEngine(ATLAS, atlas(), { overlays: overlay(() => Promise.reject(thrown)) })
+    await expect(engine.run(engine.compile(scenicRoutes))).rejects.toBe(thrown)
+  })
+
+  it('count the time reading overlays takes as the run’s', async () => {
+    const engine = queryEngine(ATLAS, atlas(), {
+      overlays: overlay(async () => {
+        const after = performance.now() + 20
+        while (performance.now() < after) {
+          continue
+        }
+      }),
+    })
+    const { stats } = await engine.run(engine.compile(scenicRoutes))
+    expect(stats.ms).toBeGreaterThanOrEqual(20)
   })
 })

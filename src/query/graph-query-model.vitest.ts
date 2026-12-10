@@ -2,8 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { RICH_SBOM_SPEC } from '../format/document.js'
 import { GraphQueryBudgetError, GraphQueryModel, GraphQueryWork, graphQueryRecords } from './graph-query-model.js'
-import { GraphQueryEngine } from './graph-query.js'
-import { memberLayers } from '../testing/test-utils.js'
+import { memberLayers, modelOf } from '../testing/test-utils.js'
 
 describe('query models', () => {
   it('fail a meter once the clock passes the time limit', () => {
@@ -40,8 +39,7 @@ describe('query models', () => {
   })
 
   it('count an array the model shares once', async () => {
-    const engine = new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, memberLayers(4)))
-    const model = await engine.model('unreached', new GraphQueryWork('test', Infinity))
+    const model = await modelOf(RICH_SBOM_SPEC, 'unreached', memberLayers(4))
     expect(model.cut).toBe(model.full)
     const shared = model.held
     const { of, members } = model.full

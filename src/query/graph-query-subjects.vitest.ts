@@ -81,7 +81,7 @@ describe('subject sets over a spec of another format', () => {
     const notAlt = Q.subjects('leg').except(Q.subjects('route', 'label', 'alt').under('leg'))
     const routes = (await valueOf(engine, notAlt.up('route'), 'subjects')).value
     expect(routes.set.complemented).toBe(true)
-    expect(await subjectPaths(engine, routes)).toEqual([
+    expect(await subjectPaths(routes)).toEqual([
       [17, 14, 11],
       [17, 15, 13],
       [17, 16, 11],
@@ -98,7 +98,7 @@ describe('subject sets over a spec of another format', () => {
     const allButAlt = Q.subjects('route').except(Q.subjects('route', 'label', 'alt'))
     const legs = (await valueOf(engine, allButAlt.under('leg'), 'subjects')).value
     expect(legs.set.complemented).toBe(true)
-    expect(await subjectPaths(engine, legs)).toEqual([
+    expect(await subjectPaths(legs)).toEqual([
       [17, 14, 11, 6],
       [17, 14, 11, 7],
       [17, 14, 11, 8],

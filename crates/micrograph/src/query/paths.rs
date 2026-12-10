@@ -673,7 +673,7 @@ mod tests {
 
     use super::{Subgraph, all_paths, count_paths};
     use crate::query::counts::Count;
-    use crate::work::Work;
+    use crate::work::{Meter, Work};
 
     #[test]
     fn crosses_a_cycle_once() {
@@ -682,7 +682,13 @@ mod tests {
         graph.set_edges(1, vec![2, 3]);
         graph.set_edges(2, vec![1]);
         let unlimited = f64::INFINITY;
-        let mut work = Work::new("query", unlimited, unlimited, unlimited, Instant::now());
+        let meter = Meter {
+            budget: unlimited,
+            time_limit_ms: unlimited,
+            memory_limit: unlimited,
+            asked: Instant::now(),
+        };
+        let mut work = Work::new("query", &meter);
         let counted = count_paths(&graph, &mut work).unwrap();
         assert_eq!(counted.count, Count::Small(1));
         assert_eq!(counted.longest, 4);

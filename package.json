@@ -82,21 +82,9 @@
       "types": "./dist/query/graph-query-native.d.ts",
       "default": "./dist/query/graph-query-native.js"
     },
-    "./graph-query-overlays": {
-      "types": "./dist/query/graph-query-overlays.d.ts",
-      "default": "./dist/query/graph-query-overlays.js"
-    },
     "./graph-query-paths": {
       "types": "./dist/query/graph-query-paths.d.ts",
       "default": "./dist/query/graph-query-paths.js"
-    },
-    "./graph-query-shortest": {
-      "types": "./dist/query/graph-query-shortest.d.ts",
-      "default": "./dist/query/graph-query-shortest.js"
-    },
-    "./graph-query-subjects": {
-      "types": "./dist/query/graph-query-subjects.d.ts",
-      "default": "./dist/query/graph-query-subjects.js"
     },
     "./graph-rebind": {
       "types": "./dist/graph/graph-rebind.d.ts",
@@ -200,6 +188,7 @@
   ],
   "scripts": {
     "build": "tsc -b",
+    "build:native": "node scripts/build-native.mjs",
     "typecheck": "tsc -b && tsc -p tsconfig.test.json",
     "test": "vitest run",
     "examples": "vitest run examples --update",

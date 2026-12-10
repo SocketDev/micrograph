@@ -253,7 +253,7 @@ pub struct Model {
     pub is_from: Vec<u8>,
     pub replace: Vec<Replace>,
     pub replacing_to: Lists,
-    // The values `identitiesReplacingTo` holds, keys a pair leaves unset included.
+    // Each key `replacing_to` lists and its identities, as `held` counts them.
     replacing_held: usize,
     pub full: Components,
     // Empty when the walk rewrites nothing, and the cut graph is the full one.

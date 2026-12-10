@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::graph::spec::Spec;
 use crate::query::counts::MAX_SAFE_INTEGER;
 use crate::util::js::{compare_code_units, number, read_number, read_optional_number};
-use crate::work::{Done, Fail, query_error};
+use crate::work::{Done, Fail, Rule, query_error};
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "arg", rename_all = "lowercase")]
@@ -224,7 +224,6 @@ fn is_safe_integer(value: f64) -> bool {
     value.fract() == 0.0 && value.abs() <= MAX_SAFE_INTEGER as f64
 }
 
-/// Each node's sort and the params a query reads, as `compileGraphQuery` decides them.
 pub struct Plan {
     pub sort: String,
     pub params: Vec<String>,
@@ -263,21 +262,21 @@ pub fn compile(
 impl Compiler<'_> {
     fn subject_kind(&self, kind: &str) -> Done<String> {
         if self.spec.subject(kind).is_none() {
-            return query_error("spec", format!("The spec has no subject kind {kind}"));
+            return query_error(Rule::Spec, format!("The spec has no subject kind {kind}"));
         }
         Ok(kind.to_string())
     }
 
     fn node_kind(&self, kind: &str) -> Done<()> {
         if self.spec.kind_named(kind).is_none() {
-            return query_error("spec", format!("The spec has no kind {kind}"));
+            return query_error(Rule::Spec, format!("The spec has no kind {kind}"));
         }
         Ok(())
     }
 
     fn walk_of(&self, name: &str) -> Done<()> {
         if self.spec.walk(name).is_none() {
-            return query_error("spec", format!("The spec has no walk {name}"));
+            return query_error(Rule::Spec, format!("The spec has no walk {name}"));
         }
         Ok(())
     }
@@ -295,7 +294,7 @@ impl Compiler<'_> {
             found == wanted
         };
         if !fits {
-            return query_error("sort", format!("{op} takes {wanted}, not {found}"));
+            return query_error(Rule::Sort, format!("{op} takes {wanted}, not {found}"));
         }
         Ok(())
     }
@@ -303,7 +302,7 @@ impl Compiler<'_> {
     fn sort_of(&mut self, at: &Node, depth: f64) -> Done<String> {
         if depth > self.limits.max_depth {
             return query_error(
-                "limit",
+                Rule::Limit,
                 format!(
                     "The query nests deeper than {}",
                     number(self.limits.max_depth)
@@ -313,7 +312,7 @@ impl Compiler<'_> {
         self.count += 1.0;
         if self.count > self.limits.max_nodes {
             return query_error(
-                "limit",
+                Rule::Limit,
                 format!(
                     "The query has more than {} nodes",
                     number(self.limits.max_nodes)
@@ -357,7 +356,10 @@ impl Compiler<'_> {
                 let sort = self.sort_of(input, deeper)?;
                 Self::expect(&sort, "subjects", "where")?;
                 let Some(kind) = (self.overlay_kind)(overlay) else {
-                    return query_error("overlay", format!("No overlay {overlay} names subjects"));
+                    return query_error(
+                        Rule::Overlay,
+                        format!("No overlay {overlay} names subjects"),
+                    );
                 };
                 let tested = match via {
                     None => sort["subjects:".len()..].to_string(),
@@ -365,7 +367,7 @@ impl Compiler<'_> {
                 };
                 if kind != tested {
                     return query_error(
-                        "overlay",
+                        Rule::Overlay,
                         format!("Overlay {overlay} names {kind} subjects, not {tested}"),
                     );
                 }
@@ -380,7 +382,7 @@ impl Compiler<'_> {
                 let right = self.sort_of(right, deeper)?;
                 if left != right || !(left == "nodes" || left.starts_with("subjects:")) {
                     return query_error(
-                        "sort",
+                        Rule::Sort,
                         format!("{} of {left} and {right}", operation.name()),
                     );
                 }
@@ -397,7 +399,7 @@ impl Compiler<'_> {
             }
             Node::Ref { name } => match self.scopes.last().and_then(|scope| scope.get(name)) {
                 Some(bound) => bound.clone(),
-                None => return query_error("ref", format!("{name} is not bound")),
+                None => return query_error(Rule::Ref, format!("{name} is not bound")),
             },
             Node::Occurrences { kind, input } => {
                 self.subject_kind(kind)?;
@@ -408,14 +410,20 @@ impl Compiler<'_> {
             Node::Direct { input } => {
                 let sort = self.sort_of(input, deeper)?;
                 if !sort.starts_with("occurrences:") {
-                    return query_error("sort", format!("direct takes occurrences, not {sort}"));
+                    return query_error(
+                        Rule::Sort,
+                        format!("direct takes occurrences, not {sort}"),
+                    );
                 }
                 sort
             }
             Node::Reaching { input } => {
                 let sort = self.sort_of(input, deeper)?;
                 if !sort.starts_with("occurrences:") {
-                    return query_error("sort", format!("reaching takes occurrences, not {sort}"));
+                    return query_error(
+                        Rule::Sort,
+                        format!("reaching takes occurrences, not {sort}"),
+                    );
                 }
                 format!("subjects:{}", &sort["occurrences:".len()..])
             }
@@ -446,7 +454,7 @@ impl Compiler<'_> {
             Node::Paths { input, limit } => {
                 if !is_safe_integer(*limit) || *limit < 1.0 {
                     return query_error(
-                        "limit",
+                        Rule::Limit,
                         format!("paths takes a positive whole limit, not {}", number(*limit)),
                     );
                 }
@@ -479,11 +487,11 @@ impl Compiler<'_> {
                     .walk(walk)
                     .is_some_and(|walk| walk.cross.is_none())
                 {
-                    return query_error("spec", format!("Walk {walk} crosses into nothing"));
+                    return query_error(Rule::Spec, format!("Walk {walk} crosses into nothing"));
                 }
                 if !is_safe_integer(*k) || *k < 1.0 {
                     return query_error(
-                        "limit",
+                        Rule::Limit,
                         format!("chains takes a positive whole k, not {}", number(*k)),
                     );
                 }

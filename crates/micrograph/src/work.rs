@@ -1,5 +1,7 @@
 use std::time::Instant;
 
+use serde::Serialize;
+
 use crate::util::js::number;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +27,7 @@ pub enum Fail {
     // A path search's own cap, reported as a steps failure.
     Steps(String),
     Unanswerable(String),
-    Query { rule: &'static str, message: String },
+    Query { rule: Rule, message: String },
     // Thrown, not reported: a document or spec the engine cannot read.
     Record { rule: String, message: String },
     Error(String),
@@ -37,7 +39,40 @@ pub fn error<T>(message: impl Into<String>) -> Done<T> {
     Err(Fail::Error(message.into()))
 }
 
-pub fn query_error<T>(rule: &'static str, message: String) -> Done<T> {
+/// The rule a query breaks; the wrapper names each one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rule {
+    Sort,
+    Overlay,
+    Ref,
+    Limit,
+    Param,
+    Spec,
+}
+
+impl Rule {
+    pub const ALL: [Rule; 6] = [
+        Rule::Sort,
+        Rule::Overlay,
+        Rule::Ref,
+        Rule::Limit,
+        Rule::Param,
+        Rule::Spec,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Rule::Sort => "sort",
+            Rule::Overlay => "overlay",
+            Rule::Ref => "ref",
+            Rule::Limit => "limit",
+            Rule::Param => "param",
+            Rule::Spec => "spec",
+        }
+    }
+}
+
+pub fn query_error<T>(rule: Rule, message: String) -> Done<T> {
     Err(Fail::Query { rule, message })
 }
 
@@ -55,6 +90,22 @@ pub fn budget_error(operator: &str, limit: f64, budget: Budget) -> Fail {
 
 const STEPS_PER_CLOCK: f64 = 4096.0;
 
+/// The limits a run is metered against, its time counted from when it was asked for.
+pub struct Meter {
+    pub budget: f64,
+    pub time_limit_ms: f64,
+    pub memory_limit: f64,
+    pub asked: Instant,
+}
+
+/// What a run took: its time, steps and the values its new cache entries hold.
+#[derive(Serialize)]
+pub struct Stats {
+    pub ms: f64,
+    pub steps: f64,
+    pub held: f64,
+}
+
 /// A run's meter: steps, wall time from when the run was asked for, and the
 /// values its new cache entries hold.
 pub struct Work {
@@ -69,26 +120,28 @@ pub struct Work {
 }
 
 impl Work {
-    pub fn new(
-        operator: &str,
-        limit: f64,
-        time_limit_ms: f64,
-        memory_limit: f64,
-        started: Instant,
-    ) -> Self {
+    pub fn new(operator: &str, meter: &Meter) -> Self {
         Work {
             operator: operator.to_string(),
-            limit,
-            time_limit_ms,
-            memory_limit,
+            limit: meter.budget,
+            time_limit_ms: meter.time_limit_ms,
+            memory_limit: meter.memory_limit,
             spent: 0.0,
             held: 0.0,
-            started,
-            clock_at: if time_limit_ms == f64::INFINITY {
+            started: meter.asked,
+            clock_at: if meter.time_limit_ms == f64::INFINITY {
                 f64::INFINITY
             } else {
                 STEPS_PER_CLOCK
             },
+        }
+    }
+
+    pub fn stats(&self) -> Stats {
+        Stats {
+            ms: self.ms(),
+            steps: self.spent,
+            held: self.held,
         }
     }
 

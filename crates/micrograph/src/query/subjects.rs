@@ -324,6 +324,28 @@ impl SubjectSet {
         })
     }
 
+    pub fn each_path(
+        &self,
+        space: &mut Space,
+        visit: &mut dyn FnMut(Vec<i32>) -> Done<()>,
+    ) -> Done<()> {
+        let kind = self.kind.as_str();
+        let mut each_cell = |space: &mut Space, cell: &Cell| -> Done<()> {
+            for index in space.indices(kind, cell)? {
+                visit(space.path_of(kind, cell, index)?)?;
+            }
+            Ok(())
+        };
+        if self.complemented {
+            space.all_but(self, &mut each_cell)
+        } else {
+            for cell in self.cells.values() {
+                each_cell(space, cell)?;
+            }
+            Ok(())
+        }
+    }
+
     pub fn universe(space: &Space, kind: &str) -> Done<SubjectSet> {
         Ok(SubjectSet {
             complemented: true,

@@ -12,9 +12,10 @@ use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 use serde::Deserialize;
 
+use micrograph::encode::Handles;
 use micrograph::{
-    Engine, Fail, LIMITS, Limits, Node, OverlayValues, Overlays, ParamValue, Plan, Records,
-    RunOptions, Spec, compile, encode, read_optional_number,
+    Done, Engine, Fail, LIMITS, Limits, Meter, Node, OverlayValues, Overlays, ParamValue, Plan,
+    Records, Rule, RunOptions, Spec, SubjectSet, Universe, compile, encode, read_optional_number,
 };
 
 #[napi]
@@ -22,12 +23,18 @@ pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+#[napi]
+pub fn query_rules() -> Vec<&'static str> {
+    Rule::ALL.iter().map(|rule| rule.name()).collect()
+}
+
 // The wrapper reads the kind from the first line: `query:<rule>`, `record:<rule>` or `error:`.
 fn thrown(fail: Fail) -> Error {
     match fail {
-        Fail::Query { rule, message } => {
-            Error::new(Status::GenericFailure, format!("query:{rule}\n{message}"))
-        }
+        Fail::Query { rule, message } => Error::new(
+            Status::GenericFailure,
+            format!("query:{}\n{message}", rule.name()),
+        ),
         Fail::Record { rule, message } => {
             Error::new(Status::GenericFailure, format!("record:{rule}\n{message}"))
         }
@@ -165,8 +172,9 @@ impl NativeEngine {
     }
 
     /// Runs on the threadpool over the overlays as sent so far; the wrapper
-    /// asks for one run at a time. The result is JSON.
-    #[napi(ts_return_type = "Promise<string>")]
+    /// asks for one run at a time. The answer is JSON naming its sets and
+    /// universes by their index in `sets` and `universes`.
+    #[napi(ts_return_type = "Promise<NativeRun>")]
     pub fn run(&self, node: String, params: Vec<String>, options: String) -> AsyncTask<RunTask> {
         AsyncTask::new(RunTask {
             engine: self.engine.clone(),
@@ -176,6 +184,85 @@ impl NativeEngine {
             options,
             asked: Instant::now(),
         })
+    }
+}
+
+#[napi(object, object_from_js = false)]
+pub struct NativeRun {
+    pub json: String,
+    pub sets: Vec<NativeSubjects>,
+    pub universes: Vec<NativeUniverse>,
+}
+
+/// A run's subject set, listed by the engine that found it.
+#[napi]
+pub struct NativeSubjects {
+    engine: Arc<Mutex<Engine>>,
+    set: SubjectSet,
+}
+
+#[napi]
+impl NativeSubjects {
+    /// Every subject's path, in order, as JSON.
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn paths(&self, options: NativeListOptions) -> AsyncTask<ListTask> {
+        ListTask::new(&self.engine, Listed::Paths(self.set.clone()), options)
+    }
+}
+
+/// A run's universe, listed by the engine that found it.
+#[napi]
+pub struct NativeUniverse {
+    engine: Arc<Mutex<Engine>>,
+    universe: Arc<Universe>,
+}
+
+#[napi]
+impl NativeUniverse {
+    /// Every node of the universe, as JSON.
+    #[napi(ts_return_type = "Promise<string>")]
+    pub fn nodes(&self, options: NativeListOptions) -> AsyncTask<ListTask> {
+        ListTask::new(&self.engine, Listed::Nodes(self.universe.clone()), options)
+    }
+}
+
+#[napi(object)]
+pub struct NativeListOptions {
+    pub budget: f64,
+    pub time_limit_ms: Option<f64>,
+    pub memory_limit: Option<f64>,
+    pub waited_ms: f64,
+}
+
+// Timed from when the wrapper was asked, not from when the engine was free.
+fn asked_before(now: Instant, waited_ms: f64) -> Instant {
+    Some(waited_ms)
+        .filter(|waited| waited.is_finite() && *waited > 0.0)
+        .and_then(|waited| now.checked_sub(Duration::from_secs_f64(waited / 1000.0)))
+        .unwrap_or(now)
+}
+
+// Caches a panic left half built must not answer a later call.
+fn guarded<T>(
+    engine: &Mutex<Engine>,
+    call: impl FnOnce(&mut Engine) -> Done<T>,
+) -> napi::Result<T> {
+    let mut engine = locked(engine);
+    match panic::catch_unwind(AssertUnwindSafe(|| call(&mut engine))) {
+        Ok(done) => done.map_err(thrown),
+        Err(cause) => {
+            if let Ok(fresh) = engine.fresh() {
+                *engine = fresh;
+            }
+            let cause = cause
+                .downcast_ref::<&str>()
+                .map(|cause| cause.to_string())
+                .or_else(|| cause.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            Err(thrown(Fail::Error(format!(
+                "The native engine failed: {cause}"
+            ))))
+        }
     }
 }
 
@@ -189,10 +276,10 @@ pub struct RunTask {
 }
 
 impl Task for RunTask {
-    type Output = String;
-    type JsValue = String;
+    type Output = (String, Handles);
+    type JsValue = NativeRun;
 
-    fn compute(&mut self) -> napi::Result<String> {
+    fn compute(&mut self) -> napi::Result<Self::Output> {
         let node = Node::parse(&self.node).map_err(thrown)?;
         let options: Options = serde_json::from_str(&self.options)
             .map_err(|problem| Error::new(Status::InvalidArg, problem.to_string()))?;
@@ -209,44 +296,94 @@ impl Task for RunTask {
             .collect();
         let run = RunOptions {
             params,
-            budget: options.budget.unwrap_or(f64::INFINITY),
-            time_limit_ms: options.time_limit_ms.unwrap_or(f64::INFINITY),
-            memory_limit: options.memory_limit.unwrap_or(f64::INFINITY),
             limits: options.limits.unwrap_or(LIMITS),
-            asked: options
-                .waited_ms
-                .filter(|waited| waited.is_finite() && *waited > 0.0)
-                .and_then(|waited| {
-                    self.asked
-                        .checked_sub(Duration::from_secs_f64(waited / 1000.0))
-                })
-                .unwrap_or(self.asked),
+            meter: Meter {
+                budget: options.budget.unwrap_or(f64::INFINITY),
+                time_limit_ms: options.time_limit_ms.unwrap_or(f64::INFINITY),
+                memory_limit: options.memory_limit.unwrap_or(f64::INFINITY),
+                asked: asked_before(self.asked, options.waited_ms.unwrap_or(0.0)),
+            },
         };
         let plan = Plan {
             sort: String::new(),
             params: std::mem::take(&mut self.params),
         };
         let overlays = std::mem::take(&mut self.overlays);
-        let mut engine = locked(&self.engine);
-        let ran = panic::catch_unwind(AssertUnwindSafe(|| {
+        let answer = guarded(&self.engine, |engine| {
             engine.run(&node, &plan, &run, overlays)
-        }));
-        match ran {
-            Ok(answer) => Ok(encode::answer(&answer.map_err(thrown)?)),
-            Err(cause) => {
-                // Caches a panic left half built must not answer a later run.
-                if let Ok(fresh) = engine.fresh() {
-                    *engine = fresh;
-                }
-                let cause = cause
-                    .downcast_ref::<&str>()
-                    .map(|cause| cause.to_string())
-                    .or_else(|| cause.downcast_ref::<String>().cloned())
-                    .unwrap_or_default();
-                Err(thrown(Fail::Error(format!(
-                    "The native engine failed: {cause}"
-                ))))
-            }
+        })?;
+        let mut handles = Handles::default();
+        let json = encode::answer(&answer, &mut handles);
+        Ok((json, handles))
+    }
+
+    fn resolve(&mut self, _: Env, (json, handles): Self::Output) -> napi::Result<NativeRun> {
+        let engine = &self.engine;
+        Ok(NativeRun {
+            json,
+            sets: handles
+                .sets
+                .into_iter()
+                .map(|set| NativeSubjects {
+                    engine: engine.clone(),
+                    set,
+                })
+                .collect(),
+            universes: handles
+                .universes
+                .into_iter()
+                .map(|universe| NativeUniverse {
+                    engine: engine.clone(),
+                    universe,
+                })
+                .collect(),
+        })
+    }
+}
+
+enum Listed {
+    Paths(SubjectSet),
+    Nodes(Arc<Universe>),
+}
+
+pub struct ListTask {
+    engine: Arc<Mutex<Engine>>,
+    listed: Listed,
+    meter: Meter,
+}
+
+impl ListTask {
+    fn new(
+        engine: &Arc<Mutex<Engine>>,
+        listed: Listed,
+        options: NativeListOptions,
+    ) -> AsyncTask<ListTask> {
+        AsyncTask::new(ListTask {
+            engine: engine.clone(),
+            listed,
+            meter: Meter {
+                budget: options.budget,
+                time_limit_ms: options.time_limit_ms.unwrap_or(f64::INFINITY),
+                memory_limit: options.memory_limit.unwrap_or(f64::INFINITY),
+                asked: asked_before(Instant::now(), options.waited_ms),
+            },
+        })
+    }
+}
+
+impl Task for ListTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<String> {
+        let meter = &self.meter;
+        match &self.listed {
+            Listed::Paths(set) => guarded(&self.engine, |engine| {
+                Ok(encode::listing(&engine.subject_paths(set, meter)?))
+            }),
+            Listed::Nodes(universe) => guarded(&self.engine, |engine| {
+                Ok(encode::universe(&engine.universe_listing(universe, meter)?))
+            }),
         }
     }
 

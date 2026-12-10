@@ -1,7 +1,8 @@
 use rustc_hash::FxHashMap as HashMap;
 use std::collections::hash_map::Entry as Slot;
 use std::sync::Arc;
-use std::time::Instant;
+
+use serde::Serialize;
 
 use num_bigint::BigUint;
 
@@ -24,7 +25,7 @@ use crate::query::subjects::{
     lift_to, lower_to, no_list, sorted_nodes, sorted_unique,
 };
 use crate::util::interner::Symbol;
-use crate::work::{Done, Fail, Work, error, query_error};
+use crate::work::{Done, Fail, Meter, Rule, Stats, Work, error, query_error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 pub type Params = HashMap<String, ParamValue>;
@@ -165,7 +166,7 @@ fn sorted_set(operation: SetOperation, left: &[i32], right: &[i32]) -> Vec<i32> 
     }
 }
 
-/// `globMatches`: `*` any code points, `?` one, the rest literal.
+/// `*` matches any code points, `?` one, the rest literally.
 pub fn glob_matches(glob: &str, text: &str) -> bool {
     let glob: Vec<char> = glob.chars().collect();
     let text: Vec<char> = text.chars().collect();
@@ -209,6 +210,7 @@ pub struct Engine {
     unresolved_revision: f64,
 }
 
+#[derive(Serialize)]
 pub struct Failure {
     pub kind: &'static str,
     pub message: String,
@@ -217,18 +219,31 @@ pub struct Failure {
 pub struct Answer {
     pub outcome: Result<Value, Failure>,
     pub problems: Vec<i32>,
-    pub ms: f64,
-    pub steps: f64,
-    pub held: f64,
+    pub stats: Stats,
+}
+
+pub struct Listing<T> {
+    pub outcome: Result<T, Failure>,
+    pub stats: Stats,
+}
+
+// A run reports what the query or the data rule out, and throws the rest.
+fn reported<T>(outcome: Done<T>) -> Done<Result<T, Failure>> {
+    let (kind, message) = match outcome {
+        Ok(value) => return Ok(Ok(value)),
+        Err(Fail::Budget { budget, message }) => (budget.name(), message),
+        Err(Fail::Steps(message)) => ("steps", message),
+        Err(Fail::Unanswerable(message)) => ("unanswerable", message),
+        Err(Fail::Query { message, .. }) => ("query", message),
+        Err(fail @ (Fail::Record { .. } | Fail::Error(_))) => return Err(fail),
+    };
+    Ok(Err(Failure { kind, message }))
 }
 
 pub struct RunOptions {
     pub params: Params,
-    pub budget: f64,
-    pub time_limit_ms: f64,
-    pub memory_limit: f64,
     pub limits: Limits,
-    pub asked: Instant,
+    pub meter: Meter,
 }
 
 impl Engine {
@@ -285,13 +300,7 @@ impl Engine {
         overlays: Overlays,
     ) -> Done<Answer> {
         self.overlays = overlays;
-        let mut work = Work::new(
-            "query",
-            options.budget,
-            options.time_limit_ms,
-            options.memory_limit,
-            options.asked,
-        );
+        let mut work = Work::new("query", &options.meter);
         let mut evaluation = Evaluation {
             engine: self,
             params: &options.params,
@@ -301,45 +310,59 @@ impl Engine {
         let outcome = evaluation.evaluate(node, plan, &options.limits);
         let mut problems: Vec<i32> = evaluation.caveat.into_iter().collect();
         problems.sort_unstable();
-        let outcome = match outcome {
-            Ok(value) => Ok(value),
-            Err(Fail::Budget { budget, message }) => Err(Failure {
-                kind: budget.name(),
-                message,
-            }),
-            Err(Fail::Steps(message)) => Err(Failure {
-                kind: "steps",
-                message,
-            }),
-            Err(Fail::Unanswerable(message)) => Err(Failure {
-                kind: "unanswerable",
-                message,
-            }),
-            Err(Fail::Query { message, .. }) => Err(Failure {
-                kind: "query",
-                message,
-            }),
-            Err(fail @ (Fail::Record { .. } | Fail::Error(_))) => return Err(fail),
-        };
         Ok(Answer {
-            outcome,
+            outcome: reported(outcome)?,
             problems,
-            ms: work.ms(),
-            steps: work.spent,
-            held: work.held,
+            stats: work.stats(),
         })
     }
 
-    fn universe_nodes(
+    /// Every path of a set's subjects, in order; metered like a run.
+    pub fn subject_paths(
+        &mut self,
+        set: &SubjectSet,
+        meter: &Meter,
+    ) -> Done<Listing<Vec<Vec<i32>>>> {
+        self.listing(meter, |engine, work| {
+            let mut paths = Vec::new();
+            set.each_path(&mut engine.space, &mut |path| {
+                work.steps(path.len())?;
+                paths.push(path);
+                Ok(())
+            })?;
+            paths.sort_unstable();
+            Ok(paths)
+        })
+    }
+
+    /// A universe's nodes, listed once and kept like a run's.
+    pub fn universe_listing(
         &mut self,
         universe: &Universe,
-        evaluation: &mut Scope,
-    ) -> Done<Arc<UniverseNodes>> {
+        meter: &Meter,
+    ) -> Done<Listing<Arc<UniverseNodes>>> {
+        self.listing(meter, |engine, work| engine.universe_nodes(universe, work))
+    }
+
+    fn listing<T>(
+        &mut self,
+        meter: &Meter,
+        list: impl FnOnce(&mut Engine, &mut Work) -> Done<T>,
+    ) -> Done<Listing<T>> {
+        let mut work = Work::new("listing", meter);
+        let outcome = reported(list(self, &mut work))?;
+        Ok(Listing {
+            outcome,
+            stats: work.stats(),
+        })
+    }
+
+    fn universe_nodes(&mut self, universe: &Universe, work: &mut Work) -> Done<Arc<UniverseNodes>> {
         if let Some(known) = self.universes.get(&universe.key) {
             return Ok(known.clone());
         }
-        let nodes = self.list_universe(universe, evaluation)?;
-        evaluation.work.hold(2.0 * nodes.len() as f64)?;
+        let nodes = self.list_universe(universe, work)?;
+        work.hold(2.0 * nodes.len() as f64)?;
         let has = nodes.iter().copied().collect();
         let built = Arc::new(UniverseNodes { nodes, has });
         self.universes.insert(universe.key.clone(), built.clone());
@@ -462,7 +485,7 @@ impl Engine {
         let subject = self.space.shape(kind)?.subject;
         match self.spec.subjects[subject].levels.last() {
             Some(Level::Walk { walk, .. }) => Ok(walk.clone()),
-            _ => query_error("spec", format!("No walk ends subject kind {kind}")),
+            _ => query_error(Rule::Spec, format!("No walk ends subject kind {kind}")),
         }
     }
 }
@@ -485,10 +508,10 @@ impl Evaluation<'_> {
     fn evaluate(&mut self, node: &Node, plan: &Plan, limits: &Limits) -> Done<Value> {
         for name in &plan.params {
             match self.params.get(name) {
-                None => return query_error("param", format!("No value for ${name}")),
+                None => return query_error(Rule::Param, format!("No value for ${name}")),
                 Some(ParamValue::Many(values)) if values.len() as f64 > limits.max_param_values => {
                     return query_error(
-                        "limit",
+                        Rule::Limit,
                         format!(
                             "${name} has more than {} values",
                             crate::util::js::number(limits.max_param_values)
@@ -524,7 +547,7 @@ impl Scope<'_> {
         match arg {
             Arg::Literal { value } => Ok(vec![value.clone()]),
             Arg::Param { name } => match self.params.get(name) {
-                None => query_error("param", format!("No value for ${name}")),
+                None => query_error(Rule::Param, format!("No value for ${name}")),
                 Some(ParamValue::One(value)) => Ok(vec![value.clone()]),
                 Some(ParamValue::Many(values)) => Ok(values.clone()),
             },
@@ -534,7 +557,7 @@ impl Scope<'_> {
     fn kind_index(engine: &Engine, kind: &str) -> Done<i32> {
         match engine.spec.kind_named(kind) {
             Some(index) => Ok(index as i32),
-            None => query_error("spec", format!("The spec has no kind {kind}")),
+            None => query_error(Rule::Spec, format!("The spec has no kind {kind}")),
         }
     }
 
@@ -553,7 +576,7 @@ impl Scope<'_> {
         match at {
             Some(at) => Ok(at),
             None => query_error(
-                "spec",
+                Rule::Spec,
                 format!(
                     "Kind {} has no field {field}",
                     Self::kind_name(engine, kind)
@@ -575,7 +598,7 @@ impl Scope<'_> {
         match Self::role_of(engine, kind, slot) {
             Some(at) => Ok(at),
             None => query_error(
-                "spec",
+                Rule::Spec,
                 format!("Kind {} has no slot {slot}", Self::kind_name(engine, kind)),
             ),
         }
@@ -754,7 +777,7 @@ impl Scope<'_> {
                             .map(Value::Nodes)
                     }
                     (left, right) => query_error(
-                        "sort",
+                        Rule::Sort,
                         format!(
                             "{} of {} and {}",
                             operation.name(),
@@ -772,7 +795,7 @@ impl Scope<'_> {
             }
             Node::Ref { name } => match scope.get(name) {
                 Some(value) => Ok(value.clone()),
-                None => query_error("ref", format!("{name} is not bound")),
+                None => query_error(Rule::Ref, format!("{name} is not bound")),
             },
             Node::Occurrences { kind, input } => {
                 let walk = engine.walk_ending(kind)?;
@@ -934,7 +957,10 @@ impl Scope<'_> {
     ) -> Done<Arc<Vec<Subgraph>>> {
         match self.run(engine, at, scope)? {
             Value::Subgraphs(graphs) => Ok(graphs),
-            other => query_error("sort", format!("Expected subgraphs, not {}", other.sort())),
+            other => query_error(
+                Rule::Sort,
+                format!("Expected subgraphs, not {}", other.sort()),
+            ),
         }
     }
 
@@ -1025,7 +1051,7 @@ impl Scope<'_> {
     ) -> Done<Nodes> {
         match self.run(engine, at, scope)? {
             Value::Nodes(nodes) => Ok(nodes),
-            other => query_error("sort", format!("Expected nodes, not {}", other.sort())),
+            other => query_error(Rule::Sort, format!("Expected nodes, not {}", other.sort())),
         }
     }
 
@@ -1047,7 +1073,10 @@ impl Scope<'_> {
     ) -> Done<SubjectSet> {
         match self.run(engine, at, scope)? {
             Value::Subjects(set) => Ok(set),
-            other => query_error("sort", format!("Expected subjects, not {}", other.sort())),
+            other => query_error(
+                Rule::Sort,
+                format!("Expected subjects, not {}", other.sort()),
+            ),
         }
     }
 
@@ -1060,7 +1089,7 @@ impl Scope<'_> {
         match self.run(engine, at, scope)? {
             Value::Occurrences(occurrences) => Ok(occurrences),
             other => query_error(
-                "sort",
+                Rule::Sort,
                 format!("Expected occurrences, not {}", other.sort()),
             ),
         }
@@ -1081,7 +1110,7 @@ impl Scope<'_> {
 
     fn universe_list(&mut self, engine: &mut Engine, value: &Nodes) -> Done<Vec<i32>> {
         match &value.universe {
-            Some(universe) => Ok(engine.universe_nodes(universe, self)?.nodes.clone()),
+            Some(universe) => Ok(engine.universe_nodes(universe, self.work)?.nodes.clone()),
             None => Ok(Vec::new()),
         }
     }
@@ -1116,7 +1145,7 @@ impl Scope<'_> {
         universe: &Universe,
         nodes: &[i32],
     ) -> Done<FxSet<i32>> {
-        let listed = engine.universe_nodes(universe, self)?;
+        let listed = engine.universe_nodes(universe, self.work)?;
         Ok(nodes
             .iter()
             .copied()
@@ -1166,44 +1195,6 @@ impl Scope<'_> {
         }
     }
 
-    fn follow_step(
-        &mut self,
-        engine: &mut Engine,
-        op: Follow,
-        slot: &str,
-        kind: i32,
-        nodes: &[i32],
-    ) -> Done<Vec<i32>> {
-        let mut found = FxSet::default();
-        let graph = &engine.space.graph;
-        match op {
-            Follow::Follow => {
-                for &node in nodes {
-                    let at = Self::slot_of(engine, graph.kind_of(node), slot)?;
-                    let targets = graph.targets(node, at)?;
-                    self.work.steps(targets.len() + 1)?;
-                    for &target in targets {
-                        if graph.kind_of(target) == kind {
-                            found.insert(target);
-                        }
-                    }
-                }
-            }
-            Follow::Listers => {
-                let wanted: FxSet<i32> = nodes.iter().copied().collect();
-                let at = Self::slot_of(engine, kind, slot)?;
-                for &lister in graph.block(kind) {
-                    let targets = graph.targets(lister, at)?;
-                    self.work.steps(targets.len() + 1)?;
-                    if targets.iter().any(|target| wanted.contains(target)) {
-                        found.insert(lister);
-                    }
-                }
-            }
-        }
-        Ok(sorted_unique(found))
-    }
-
     fn counterparts(
         &mut self,
         engine: &mut Engine,
@@ -1229,8 +1220,8 @@ impl Scope<'_> {
     ) -> Done<Nodes> {
         let kind_at = Self::kind_index(engine, kind)?;
         if !input.complemented {
-            return Ok(Nodes::plain(self.follow_step(
-                engine,
+            return Ok(Nodes::plain(engine.follow_step(
+                self.work,
                 op,
                 slot,
                 kind_at,
@@ -1239,7 +1230,7 @@ impl Scope<'_> {
         }
         // All but A: the nodes whose every counterpart in the universe is in A.
         let left: FxSet<i32> = input.nodes.iter().copied().collect();
-        let candidates = self.follow_step(engine, op, slot, kind_at, &input.nodes)?;
+        let candidates = engine.follow_step(self.work, op, slot, kind_at, &input.nodes)?;
         let mut around = Vec::with_capacity(candidates.len());
         for &node in &candidates {
             around.push(self.counterparts(engine, op, slot, node)?);
@@ -1812,7 +1803,7 @@ impl Scope<'_> {
         via: Option<&str>,
     ) -> Done<SubjectSet> {
         if !engine.overlays.present {
-            return query_error("overlay", "The engine has no overlays".to_string());
+            return query_error(Rule::Overlay, "The engine has no overlays".to_string());
         }
         let matched = engine.overlay_index.matching(
             &mut engine.space,
@@ -2048,9 +2039,9 @@ impl Scope<'_> {
 }
 
 impl Engine {
-    fn list_universe(&mut self, universe: &Universe, scope: &mut Scope) -> Done<Vec<i32>> {
+    fn list_universe(&mut self, universe: &Universe, work: &mut Work) -> Done<Vec<i32>> {
         match &universe.source {
-            UniverseSource::Ends { kind } => Ok(self.ends_of(kind, scope.work)?.to_vec()),
+            UniverseSource::Ends { kind } => Ok(self.ends_of(kind, work)?.to_vec()),
             UniverseSource::Followed {
                 op,
                 slot,
@@ -2058,12 +2049,50 @@ impl Engine {
                 above,
             } => {
                 let listed = match above {
-                    Some(above) => self.universe_nodes(above, scope)?.nodes.clone(),
+                    Some(above) => self.universe_nodes(above, work)?.nodes.clone(),
                     None => Vec::new(),
                 };
-                scope.follow_step(self, *op, slot, *kind, &listed)
+                self.follow_step(work, *op, slot, *kind, &listed)
             }
         }
+    }
+
+    fn follow_step(
+        &self,
+        work: &mut Work,
+        op: Follow,
+        slot: &str,
+        kind: i32,
+        nodes: &[i32],
+    ) -> Done<Vec<i32>> {
+        let mut found = FxSet::default();
+        let graph = &self.space.graph;
+        match op {
+            Follow::Follow => {
+                for &node in nodes {
+                    let at = Scope::slot_of(self, graph.kind_of(node), slot)?;
+                    let targets = graph.targets(node, at)?;
+                    work.steps(targets.len() + 1)?;
+                    for &target in targets {
+                        if graph.kind_of(target) == kind {
+                            found.insert(target);
+                        }
+                    }
+                }
+            }
+            Follow::Listers => {
+                let wanted: FxSet<i32> = nodes.iter().copied().collect();
+                let at = Scope::slot_of(self, kind, slot)?;
+                for &lister in graph.block(kind) {
+                    let targets = graph.targets(lister, at)?;
+                    work.steps(targets.len() + 1)?;
+                    if targets.iter().any(|target| wanted.contains(target)) {
+                        found.insert(lister);
+                    }
+                }
+            }
+        }
+        Ok(sorted_unique(found))
     }
 }
 
