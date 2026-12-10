@@ -89,3 +89,44 @@ describe('Rich SBOM queries through the generic engine', () => {
     expect(result.problems).toEqual([])
   })
 })
+
+// The main group reaches 5, which is unresolved; the workspace's unreached
+// lists 6, which the host marks as the end of a member dependency it names.
+const UNREACHED: unknown[] = [
+  RICH_SBOM_HEADER,
+  { type: 'package', id: 'x@1' },
+  { type: 'package', id: 'y@1' },
+  { type: 'package', id: 'z@1' },
+  { type: 'dependency', package: 1 },
+  { type: 'dependency', package: 2, unresolved: true },
+  { type: 'dependency', package: 3 },
+  { type: 'dependencyGroup', name: 'main', direct: [4, 5] },
+  { type: 'member', key: '.', dependencyGroups: [7] },
+  { type: 'workspace', root: 8, members: [8], unreached: [6] },
+  { type: 'producer', tool: 't', workspaces: [9] },
+]
+
+describe('the caveat of a lowering', () => {
+  async function unresolvedOf(query: Parameters<GraphQueryEngine['compile']>[0]): Promise<unknown> {
+    const overlays = await RichSBOMOverlays.load(UNREACHED, identity, REGISTRY)
+    const numbering = await overlays.store.numbering()
+    const node = (position: number) => numbering.nodeAt(position) ?? -1
+    overlays.state('writtenAt', [10, 9, 8, 6].map(node), { file: 'a.lock' })
+    const found = richSBOMQueryEngine(NATIVE, documentText(UNREACHED), overlays, {
+      unresolvedOverlays: ['writtenAt'],
+    })
+    return (await found.run(found.compile(query))).problems
+  }
+
+  it.each([
+    ['every member', Q.subjects('member')],
+    ['one member', Q.subjects('member', 'key', '.')],
+    ['every workspace', Q.subjects('workspace')],
+  ])('names what each walk of a member dependency passes, below %s', async (_, above) => {
+    expect(await unresolvedOf(above.under('memberDependency'))).toEqual([{ kind: 'unresolved', nodes: [5, 6] }])
+  })
+
+  it('names only what the group walk passes for uses', async () => {
+    expect(await unresolvedOf(Q.subjects('group').under('use'))).toEqual([{ kind: 'unresolved', nodes: [5] }])
+  })
+})

@@ -81,6 +81,8 @@ Subpaths of `@socketsecurity/micrograph`.
 - Queries run in Rust. Cargo workspace in `crates/`: `micrograph` (engine), `micrograph-node` (Node addon).
 - `loadGraphQueryNative` (`graph-query-native`) loads a build of the same version; `GraphQueryEngine` takes it and the document's bytes.
 - An answer's subject sets and universes keep their engine alive; subjects list in their kind's order (spec §8).
+- A subject set is rows per anchor and prefix, each a bitset over the ends listed there.
+- Steps: a set operation costs one per row and bitset word; every loop over subjects, one per subject; a list the subject index builds, one per node and edge it reads.
 - Releases tagged `native-v<version>`: Linux (glibc) and macOS, x64 and arm64, with SHA-256 sums.
 - `pnpm run build:native` (needs Rust) builds `target/micrograph-native.node` for the tests; `MICROGRAPH_NATIVE=<path>` picks another.
 - One query or listing per engine at a time on libuv's pool; raise `UV_THREADPOOL_SIZE` for many engines.
