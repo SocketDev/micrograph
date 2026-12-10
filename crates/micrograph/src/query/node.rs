@@ -89,6 +89,7 @@ pub enum Node {
         input: Box<Node>,
         overlay: String,
         test: Test,
+        #[serde(default, deserialize_with = "present")]
         equals: Option<Value>,
         negate: bool,
         via: Option<String>,
@@ -165,6 +166,11 @@ pub enum Node {
         total: bool,
         together: bool,
     },
+}
+
+// JSON null is a value to compare with, unlike an absent member.
+fn present<'de, D: serde::Deserializer<'de>>(read: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(read).map(Some)
 }
 
 impl Node {
@@ -350,9 +356,14 @@ impl Compiler<'_> {
             Node::Where {
                 input,
                 overlay,
+                test,
+                equals,
                 via,
                 ..
             } => {
+                if *test == Test::Eq && equals.is_none() {
+                    return query_error(Rule::Value, "eq takes a JSON value".into());
+                }
                 let sort = self.sort_of(input, deeper)?;
                 Self::expect(&sort, "subjects", "where")?;
                 let Some(kind) = (self.overlay_kind)(overlay) else {
