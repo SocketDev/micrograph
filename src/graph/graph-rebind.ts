@@ -18,6 +18,7 @@ import type {
   GraphWalk,
 } from './graph-spec.js'
 import type {
+  GraphOverlayLoadOptions,
   GraphOverlayNumbering,
   GraphOverlayStore,
   GraphOverlays,
@@ -53,6 +54,7 @@ export async function rebindGraphOverlays<
   from: GraphOverlays<S, Values>,
   to: GraphOverlays<T, Values>,
   cut: GraphCut,
+  { treeBudget, meter }: GraphOverlayLoadOptions = {},
 ): Promise<GraphRebound> {
   const { spec } = from.store
   if (to.store.spec !== spec) {
@@ -65,8 +67,9 @@ export async function rebindGraphOverlays<
     throw new Error(`The ${spec.format} spec declares no rebinding`)
   }
   const readings = new Map<string, number>()
-  const before = await bindingSide(from.store, rebinding, readings)
-  const after = await bindingSide(to.store, rebinding, readings)
+  const charged = meter ?? new GraphTreeMeter(treeBudget)
+  const before = await bindingSide(from.store, rebinding, readings, charged)
+  const after = await bindingSide(to.store, rebinding, readings, charged)
   const cutOf = cutNodes(rebinding, before, cut)
   const named = Array.from(from.names, name => {
     const scoped = graphScopedSpec(from.registry, name)
@@ -594,6 +597,7 @@ async function bindingSide(
   store: GraphRebindStore,
   rebinding: GraphRebinding,
   readings: Map<string, number>,
+  meter: GraphTreeMeter,
 ) {
   const { spec } = store
   const numbering: GraphOverlayNumbering = await store.documentNumbering()
@@ -642,7 +646,7 @@ async function bindingSide(
     below: async (subject: string, path: readonly number[]) => {
       index ??= new GraphSubjectIndex(
         storeSubjectGraph(store, numbering),
-        new GraphTreeMeter(),
+        meter,
         spec,
       )
       const listed = await index.listBelow(
@@ -654,10 +658,12 @@ async function bindingSide(
     trees: (walk: GraphWalk, start: number): Trees => {
       const { rewrite } = walk
       const roots = targets(start, walk.roots)
+      meter.charge(roots.length)
       if (!rewrite) {
         return { roots, replaced: NOTHING_REPLACED }
       }
       const pairs = targets(start, rewrite.slot)
+      meter.charge(2 * pairs.length)
       return {
         roots,
         replaced: new Map(
@@ -672,6 +678,7 @@ async function bindingSide(
         found = targets(node, step)
         byNode.set(node, found)
       }
+      meter.charge(found.length)
       return found
     },
     readingOf: (node: number) => {
