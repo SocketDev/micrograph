@@ -788,21 +788,29 @@ function charged<T extends { readonly held: number }>(built: T, work: GraphQuery
   return built
 }
 
-// A run that fails, out of budget say, leaves nothing behind for the next.
-function remembered<T>(
+// A run that fails, out of budget say, leaves nothing behind for the next;
+// a run that waited on its build builds again within its own limits.
+async function remembered<T>(
   cache: Map<string, Promise<T>>,
   key: string,
   compute: () => Promise<T>,
 ): Promise<T> {
-  let found = cache.get(key)
-  if (!found) {
-    found = compute().catch((error: unknown) => {
-      cache.delete(key)
-      throw error
-    })
-    cache.set(key, found)
+  const found = cache.get(key)
+  if (found) {
+    try {
+      return await found
+    } catch {
+      return remembered(cache, key, compute)
+    }
   }
-  return found
+  const built = compute().catch((error: unknown) => {
+    if (cache.get(key) === built) {
+      cache.delete(key)
+    }
+    throw error
+  })
+  cache.set(key, built)
+  return built
 }
 
 /** Queries over a document of any spec: its subjects, walks and overlays. */
