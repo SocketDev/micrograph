@@ -16,7 +16,7 @@ const USAGE: &str = "usage: micrograph-bench <spec.json> <document.json> <querie
 #[derive(Deserialize)]
 struct Query {
     name: String,
-    node: String,
+    node: serde_json::Value,
 }
 
 fn heap() -> usize {
@@ -82,7 +82,7 @@ fn measure(spec: &str, document: &str, queries: &str, name: &str) -> Result<(), 
         .into_iter()
         .find(|query| query.name == name)
         .ok_or_else(|| format!("{name} is not in the queries"))?;
-    let node = Node::parse(&query.node).map_err(failed)?;
+    let node = Node::parse(&query.node.to_string()).map_err(failed)?;
     let plan = compile(&spec, &node, &|_| None, LIMITS).map_err(failed)?;
     if !plan.params.is_empty() {
         return Err(format!(
