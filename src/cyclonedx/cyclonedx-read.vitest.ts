@@ -186,4 +186,16 @@ describe('addCycloneDX', () => {
     )
     expect(JSON.stringify(await overlays.document())).toBe(before)
   })
+
+  it('refuses one of two reads of one source that overlap', async () => {
+    const overlays = new RichSBOMOverlays(new RichSBOMStore((id: string) => id), REGISTRY)
+    const reads = await Promise.allSettled([
+      addCycloneDX(overlays, CYCLONEDX_FULL, { source: 'bom.json' }),
+      addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'bom.json' }),
+    ])
+    expect(reads.map(({ status }) => status)).toEqual(['fulfilled', 'rejected'])
+    const { producers } = await inlineRichSBOM(overlays)
+    expect(producers.map(({ source }) => source)).toEqual(['bom.json'])
+    await addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'other.json' })
+  })
 })

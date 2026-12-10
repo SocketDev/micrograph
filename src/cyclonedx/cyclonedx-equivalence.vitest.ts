@@ -69,6 +69,8 @@ describe('cycloneDXDifference', () => {
         '/metadata/component/components/0/hashes/0/content',
       ],
       [{ ...BASE, 'a/b~c': true }, '/a~1b~0c'],
+      [{ ...BASE, specVersion: '1.5', zz: true }, '/specVersion'],
+      [{ ...BASE, aa: true, zz: true }, '/aa'],
     ]
     for (const [changed, at] of cases) {
       expect(cycloneDXDifference(BASE, changed)).toBe(at)
