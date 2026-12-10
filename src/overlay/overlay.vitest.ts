@@ -1193,6 +1193,160 @@ describe('rebindRichSBOMOverlays', () => {
     )
   })
 
+  describe('nodes whose key two new ones share', () => {
+    // Runs of npm on one input, each with an app using a and its own, and a
+    // member of its own when it names one: one producer per run, or one
+    // workspace per run under one producer.
+    const runs =
+      (
+        libs: readonly (string | undefined)[],
+        usesA: boolean,
+        oneProducer: boolean,
+      ): Fixture =>
+      store => {
+        const p = (name: string) => store.add(pkg(`pkg:maven/x/${name}`))
+        const workspaces = libs.map((lib, at) => {
+          const own = store.add(dep(p(`own${at}`)))
+          const direct = usesA ? [store.add(dep(p('a'))), own] : [own]
+          const app = store.add({
+            kind: 'member',
+            key: 'app',
+            dependencyGroups: [
+              store.add({ kind: 'dependencyGroup', name: 'main', direct }),
+            ],
+          })
+          const members = lib
+            ? [app, store.add({ kind: 'member', key: lib })]
+            : [app]
+          return store.add({ kind: 'workspace', root: app, members })
+        })
+        const producer = (of: number[]) =>
+          store.add({
+            kind: 'producer',
+            tool: 'npm',
+            source: '.',
+            workspaces: of,
+          })
+        if (oneProducer) {
+          producer(workspaces)
+        } else {
+          workspaces.forEach(workspace => producer([workspace]))
+        }
+      }
+    // The key of the last member of a workspace, or of a producer's first.
+    const lastMember = (store: RichSBOMStore<string>, node: number) => {
+      const read = store.readStored(node)
+      const workspace =
+        read.kind === 'producer'
+          ? store.readStored(read.workspaces[0] ?? -1)
+          : read
+      const member =
+        workspace.kind === 'workspace'
+          ? store.readStored(workspace.members.at(-1) ?? -1)
+          : workspace
+      return member.kind === 'member' ? member.key : ''
+    }
+    const rebindRuns = async (
+      libs: readonly (string | undefined)[],
+      cut: readonly string[],
+      { nowLibs = libs, oneProducer = false } = {},
+    ) => {
+      const before = await storeOf(runs(libs, true, oneProducer))
+      const after = await storeOf(runs(nowLibs, cut.length === 0, oneProducer))
+      const values = overlaysOf(before)
+      const useLabel = (store: RichSBOMStore<string>, path: number[]) =>
+        `${lastMember(store, path[1] ?? -1)} ${labelOfUse(store, path)}`
+      for (const [producer = -1] of await storeSubjects(before, 'producer')) {
+        values.set('producer', [producer], {
+          name: lastMember(before, producer),
+        })
+      }
+      for (const path of await storeSubjects(before, 'workspace')) {
+        values.set('environment', path, {
+          lib: lastMember(before, path[1] ?? -1),
+        })
+      }
+      for (const path of await storeSubjects(before, 'use')) {
+        values.set('test.paths', path, { path: useLabel(before, path) })
+      }
+      const target = overlaysOf(after)
+      const { ambiguous } = await rebindRichSBOMOverlays(
+        values,
+        target,
+        await cutOf(before, cut),
+      )
+      const producers = (await storeSubjects(after, 'producer')).map(
+        ([producer = -1]) => target.get('producer', [producer])?.name,
+      )
+      const workspaces = (await storeSubjects(after, 'workspace')).map(
+        path => [
+          lastMember(after, path[1] ?? -1),
+          target.get('environment', path)?.['lib'],
+        ],
+      )
+      const uses = (await storeSubjects(after, 'use')).map(path => [
+        useLabel(after, path),
+        target.all('test.paths', path).map(value => value.path).join(),
+      ])
+      return { ambiguous, producers, workspaces, uses }
+    }
+    const kept = [
+      ['lib1', 'lib1'],
+      ['lib2', 'lib2'],
+    ]
+
+    it('binds each producer to the one with its members', async () => {
+      const { ambiguous, producers, workspaces, uses } = await rebindRuns(
+        ['lib1', 'lib2'],
+        ['a'],
+      )
+      expect(ambiguous).toBe(0)
+      expect(producers).toEqual(['lib1', 'lib2'])
+      expect(workspaces).toEqual(kept)
+      expect(uses).toHaveLength(2)
+      for (const [label, value] of uses) {
+        expect(value).toBe(label)
+      }
+    })
+
+    it('binds each workspace to the one with its members', async () => {
+      const { ambiguous, workspaces } = await rebindRuns(
+        ['lib1', 'lib2'],
+        ['a'],
+        { oneProducer: true },
+      )
+      expect(ambiguous).toBe(0)
+      expect(workspaces).toEqual(kept)
+    })
+
+    it('binds neither when their members are alike', async () => {
+      const { ambiguous, producers, uses } = await rebindRuns(
+        [undefined, undefined],
+        ['a'],
+      )
+      expect(ambiguous).toBe(2)
+      expect(producers).toEqual([undefined, undefined])
+      expect(uses.map(([, value]) => value)).toEqual(['', ''])
+    })
+
+    it('binds neither that differs in dependencies alone', async () => {
+      const { ambiguous, producers } = await rebindRuns(
+        [undefined, undefined],
+        [],
+      )
+      expect(ambiguous).toBe(2)
+      expect(producers).toEqual([undefined, undefined])
+    })
+
+    it('binds neither when none has its skeleton', async () => {
+      const { ambiguous, producers } = await rebindRuns(['lib1', 'lib2'], [], {
+        nowLibs: ['lib3', 'lib4'],
+      })
+      expect(ambiguous).toBe(2)
+      expect(producers).toEqual([undefined, undefined])
+    })
+  })
+
   it('keeps a use whose edge a replacement leads away from the cut', async () => {
     // lib's group replaces b on c@1, which the cut takes out, with b on c@2.
     const cut: Fixture = store => {
