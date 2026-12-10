@@ -166,7 +166,8 @@ export type GraphMatch =
 
 export type GraphRebinding = {
   readonly match: ReadonlyMap<number, GraphMatch>
-  readonly via: number
+  // By the kind of node a walk reads: the slot its reading stands for.
+  readonly via: ReadonlyMap<number, number>
 }
 
 export type GraphValueType =
@@ -1063,10 +1064,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     spec['reachedWithin'] === undefined ? undefined : compileReachedWithin()
 
   const roots = kindNamed(spec['roots'], 'roots')
-  const compileNumbering = (): {
-    numbering: GraphNumbering
-    rebinding: GraphRebinding
-  } => {
+  const compileNumbering = (): GraphNumbering => {
     const numbered = object(spec['numbering'], 'numbering')
     const numberingKindIndex = kindNamed(numbered['kind'], 'numbering.kind')
     const numbering: GraphNumbering = {
@@ -1085,7 +1083,12 @@ export function compileGraphSpec(json: unknown): GraphSpec {
         'numbering.roots',
       ),
     }
+    return numbering
+  }
+  const numbering =
+    spec['numbering'] === undefined ? undefined : compileNumbering()
 
+  const compileRebinding = (): GraphRebinding => {
     const rebound = object(spec['rebinding'], 'rebinding')
     const match = new Map<number, GraphMatch>()
     for (const [name, entry] of entries(rebound['match'], 'rebinding.match')) {
@@ -1108,21 +1111,17 @@ export function compileGraphSpec(json: unknown): GraphSpec {
       })
     }
     const readings = object(rebound['readings'], 'rebinding.readings')
-    const rebinding: GraphRebinding = {
-      match,
-      via: role(
-        kinds,
-        numberingKindIndex,
-        text(readings['via'], 'rebinding.readings.via'),
-        'rebinding',
-      ),
+    const viaRole = text(readings['via'], 'rebinding.readings.via')
+    const via = new Map<number, number>()
+    for (const walk of walks.values()) {
+      if (!via.has(walk.node)) {
+        via.set(walk.node, role(kinds, walk.node, viaRole, 'rebinding'))
+      }
     }
-    return { numbering, rebinding }
+    return { match, via }
   }
-  const { numbering, rebinding } =
-    spec['numbering'] === undefined
-      ? { numbering: undefined, rebinding: undefined }
-      : compileNumbering()
+  const rebinding =
+    spec['rebinding'] === undefined ? undefined : compileRebinding()
 
   const extensions = list(spec['extensions'], 'extensions').map(
     (entry, at): GraphExtensionUse => {

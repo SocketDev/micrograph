@@ -284,5 +284,30 @@
       }
     ]
   },
+  "rebinding": {
+    "match": {
+      "map": {
+        "identity": [
+          "title"
+        ]
+      },
+      "region": {
+        "identity": [
+          "name"
+        ]
+      },
+      "route": {
+        "position": true
+      },
+      "place": {
+        "identity": [
+          "code"
+        ]
+      }
+    },
+    "readings": {
+      "via": "at"
+    }
+  },
   "extensions": []
 }

@@ -70,6 +70,10 @@
       "types": "./dist/graph-query-subjects.d.ts",
       "default": "./dist/graph-query-subjects.js"
     },
+    "./graph-rebind": {
+      "types": "./dist/graph-rebind.d.ts",
+      "default": "./dist/graph-rebind.js"
+    },
     "./graph-records": {
       "types": "./dist/graph-records.d.ts",
       "default": "./dist/graph-records.js"
