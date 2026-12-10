@@ -263,6 +263,7 @@ export class GraphQueryModel {
       ...[this.step, this.reverseStep, this.roots, this.rootListers, this.rewrites, this.enter],
       ...[this.owners, this.bySubject, this.byInto, this.full.members, this.cut.members],
     ])
+    adjacencies.delete(NO_LISTS)
     const flat = new Set<{ readonly length: number }>([
       ...[this.kinds, this.pairFrom, this.pairTo, this.subjectOf, this.crossing, this.unresolved],
       ...[this.identityOf, this.isFrom, this.full.of, this.cut.of, this.names],
@@ -363,24 +364,39 @@ export class GraphQueryModel {
     this.scratch = new GraphScratch(size)
   }
 
+  // Each phase is charged as it ends, so a run's limits stop a load midway.
   static async load(
     spec: GraphSpec,
     walkName: string,
     records: readonly (GraphRecord | undefined)[],
+    work: GraphQueryWork,
   ): Promise<GraphQueryModel> {
     const walk = spec.walks.get(walkName)
     if (!walk) {
       throw new Error(`The spec has no walk ${walkName}`)
     }
     const model = new GraphQueryModel(spec, walk, records)
+    let charged = 0
+    const phase = (steps: number) => {
+      work.step(steps)
+      const { held } = model
+      work.hold(held - charged)
+      charged = held
+    }
+    const linear = model.size + model.step.targets.length
+    phase(linear + model.roots.targets.length + model.rewrites.targets.length)
     model.indexIdentities()
+    phase(model.size)
     model.full = await componentsOf(model.size, model.step)
+    phase(linear)
     if (model.contexts.length > 1) {
       model.cut = await componentsOf(model.size, model.cutEdges())
+      phase(linear)
       await model.indexFrontiers()
     } else {
       model.cut = model.full
     }
+    phase(model.contexts.length > 1 ? linear : 0)
     return model
   }
 
