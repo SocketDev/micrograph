@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  inlineRichSBOM,
-  inlinedRichSBOMText,
-} from '@socketsecurity/micrograph/inlined'
+  macrographText,
+  richSBOMMacrograph,
+} from '@socketsecurity/micrograph/macrograph'
 import { RichSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { validateRichSBOM } from '@socketsecurity/micrograph/validate'
 
@@ -16,7 +16,7 @@ import { build as singleProject } from './single-project/build.js'
 import { build as workspaceModules } from './workspace-modules/build.js'
 
 // One record per line, so a record's position is its line number less two.
-async function compactText<P, Values>(
+async function micrographText<P, Values>(
   overlays: RichSBOMOverlays<P, Values>,
 ): Promise<string> {
   const records: string[] = []
@@ -31,18 +31,18 @@ async function matches<Values>(
   name: string,
   overlays: RichSBOMOverlays<string, Values>,
 ): Promise<void> {
-  const compact = await compactText(overlays)
-  const inlined = inlinedRichSBOMText(await inlineRichSBOM(overlays))
-  await expect(compact).toMatchFileSnapshot(`./${name}/compact.json`)
-  await expect(inlined).toMatchFileSnapshot(`./${name}/inlined.json`)
-  const doc: unknown[] = JSON.parse(compact)
+  const micrograph = await micrographText(overlays)
+  const macrograph = macrographText(await richSBOMMacrograph(overlays))
+  await expect(micrograph).toMatchFileSnapshot(`./${name}/micrograph.json`)
+  await expect(macrograph).toMatchFileSnapshot(`./${name}/macrograph.json`)
+  const doc: unknown[] = JSON.parse(micrograph)
   expect(await validateRichSBOM(doc, overlays.registry)).toEqual([])
   const loaded = await RichSBOMOverlays.load(
     doc,
     (id: string) => id,
     overlays.registry,
   )
-  expect(inlinedRichSBOMText(await inlineRichSBOM(loaded))).toBe(inlined)
+  expect(macrographText(await richSBOMMacrograph(loaded))).toBe(macrograph)
 }
 
 function example<Values>(

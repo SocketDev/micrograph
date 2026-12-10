@@ -351,7 +351,7 @@ export async function graphExtensionProblems(
   return problems
 }
 
-/** A spec's own rules and extensions, for a format with no overlays. */
+/** A spec's own rules and extensions, for a spec with no overlays. */
 export async function validateGraph(
   spec: GraphSpec,
   doc: readonly unknown[],

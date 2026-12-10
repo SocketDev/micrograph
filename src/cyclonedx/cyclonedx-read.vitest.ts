@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { inlineRichSBOM } from '../format/inlined.js'
+import { richSBOMMacrograph } from '../format/macrograph.js'
 import { validateRichSBOM } from '../format/validate.js'
 import { RichSBOMOverlays } from '../overlay/overlay.js'
 import {
@@ -18,7 +18,7 @@ import {
 import { CYCLONEDX_OVERLAYS } from './cyclonedx-overlays.js'
 import { addCycloneDX } from './cyclonedx-read.js'
 
-import type { RichSBOMInlinedWorkspace } from '../format/inlined.js'
+import type { RichSBOMMacrographWorkspace } from '../format/macrograph.js'
 import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
 
@@ -46,7 +46,7 @@ function packageNode(overlays: RichSBOMOverlays<string, Values>, id: string): nu
 }
 
 // Each dependency by its package's id, `?` when unresolved, or `member:` its key.
-function graphOf(workspace: RichSBOMInlinedWorkspace | undefined) {
+function graphOf(workspace: RichSBOMMacrographWorkspace | undefined) {
   const dependencies = workspace?.dependencies ?? []
   const name = (index: number) => {
     const dependency = dependencies[index]
@@ -79,7 +79,7 @@ function graphOf(workspace: RichSBOMInlinedWorkspace | undefined) {
 describe('addCycloneDX', () => {
   it('reads a BOM as one producer, metadata.component as its one member', async () => {
     const { overlays } = await read(CYCLONEDX_FULL, 'bom.json')
-    const { producers } = await inlineRichSBOM(overlays)
+    const { producers } = await richSBOMMacrograph(overlays)
     expect(producers.map(({ tool, source }) => ({ tool, source }))).toEqual([
       { tool: 'cyclonedx', source: 'bom.json' },
     ])
@@ -119,7 +119,7 @@ describe('addCycloneDX', () => {
 
   it('gives a root with no dependencies entry no group', async () => {
     const { overlays } = await read(CYCLONEDX_ROOT_UNSTATED)
-    const { producers } = await inlineRichSBOM(overlays)
+    const { producers } = await richSBOMMacrograph(overlays)
     expect(graphOf(producers[0]?.workspaces[0])).toEqual({
       groups: [{ key: 'app', groups: [] }],
       dependsOn: { one: ['member:app'], 'member:app': [] },
@@ -172,7 +172,7 @@ describe('addCycloneDX', () => {
     const { overlays, producer } = await read(CYCLONEDX_FULL, 'full.json')
     const other = await addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'other.json' })
     expect(other).not.toBe(producer)
-    const { producers } = await inlineRichSBOM(overlays)
+    const { producers } = await richSBOMMacrograph(overlays)
     expect(producers.map(({ source }) => source)).toEqual(['full.json', 'other.json'])
     expect(await validateRichSBOM(await overlays.document(), REGISTRY)).toEqual([])
   })
@@ -194,7 +194,7 @@ describe('addCycloneDX', () => {
       addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'bom.json' }),
     ])
     expect(reads.map(({ status }) => status)).toEqual(['fulfilled', 'rejected'])
-    const { producers } = await inlineRichSBOM(overlays)
+    const { producers } = await richSBOMMacrograph(overlays)
     expect(producers.map(({ source }) => source)).toEqual(['bom.json'])
     await addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'other.json' })
   })

@@ -1,5 +1,6 @@
 {
-  "format": "rich-sbom-inlined",
+  "format": "rich-sbom",
+  "encoding": "macrograph",
   "version": 1,
   "producers": [
     {

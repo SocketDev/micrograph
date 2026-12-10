@@ -1,6 +1,6 @@
 # Rich SBOM
 
-Rich SBOM is one directed graph whose nodes have kinds. Producers each record a Rich SBOM graph through the builder (`RichSBOMStore`). Graphs compose by union. An assembler projects a graph into another format.
+Rich SBOM is a spec: one directed graph whose nodes have kinds. Producers each record a Rich SBOM graph through the builder (`RichSBOMStore`). Graphs compose by union. A graph is written as a micrograph (§3), the document, and shown to people as a macrograph (§3a). An assembler projects a graph into another format.
 
 - **In Rich SBOM:** identity and structure.
 - **In overlays:** everything stated about it, each kind of statement in records of its own (§8).
@@ -66,14 +66,14 @@ This is a context-free grammar in EBNF, over JSON values instead of characters.
 
 A context-free grammar cannot say that a position holds a record of some type or that two records differ. §4 states those rules.
 
-## 3. Grammar (encoding)
+## 3. Micrograph
 
-A document is one JSON array of records. Each record is an object whose `type` names what it is. A reference is a position in the whole array, so every document has one numbering, and the stored form is the served form.
+A micrograph, the document, is one JSON array of records. Each record is an object whose `type` names what it is. A reference is a position in the whole array, so every document has one numbering, and the stored form is the served form.
 
 The grammar names version 1's members exactly; it has no placeholders for extensions. A later grammar is a superset (§9), and readers parse leniently.
 
 ```ebnf
-RichSBOM         ::= [ Header, Package*, Dependency*, Replacement*, DependencyGroup*,
+Micrograph       ::= [ Header, Package*, Dependency*, Replacement*, DependencyGroup*,
                        Member*, Workspace*, Producer*, Body*, Overlay* ]
 
 Header           ::= { type: "header", format: "rich-sbom", version: 1 }
@@ -107,13 +107,13 @@ PackageAt        ::= Nat   -- the position of a package record; likewise Depende
 Path             ::= String                             -- relative to the producer's input
 ```
 
-- Position 0 is the header. A document whose header's `format` is not exactly `rich-sbom` is not a Rich SBOM (W0). `version` is a positive integer, the version of the format the document is written in; a reader takes, converts or refuses it as E5 says. The inlined form (§3a) has a `format` and `version` of its own, which no reader takes.
+- Position 0 is the header. Its `format` names the spec the document is written in: a document whose header's `format` is not exactly `rich-sbom` is not a Rich SBOM (W0). `version` is a positive integer, the version of Rich SBOM the document is written in; a reader takes, converts or refuses it as E5 says.
 - After the header come the blocks, one per record type, in the order above. Within a block, records are in §6's order.
-- A package's `id` is an opaque string the host chooses. The format only compares these strings; it never parses or canonicalizes them. A host gives the builder a function from its own package type to that string, and readers a function back.
+- A package's `id` is an opaque string the host chooses. Rich SBOM only compares these strings; it never parses or canonicalizes them. A host gives the builder a function from its own package type to that string, and readers a function back.
 
-## 3a. Inlined form
+## 3a. Macrograph
 
-The inlined form is a view of a document for people to read: examples, test expectations, debugging. It is much larger than the document, and no reader parses it back.
+A macrograph is a view of a document for people to read: examples, test expectations, debugging. It is much larger than the micrograph, and no reader parses it back.
 
 - **In place:** every node of a kind no cycle passes through is written where an edge leads to it, so a node two edges lead to is written twice.
 - **Numbered:** dependencies, the kind every cycle passes through (W6), are not. Each workspace lists the dependencies it reaches, and edges to them are indices into that list. So a dependency is written once per workspace, however many paths reach it, and a cycle is written as indices.
@@ -121,39 +121,47 @@ The inlined form is a view of a document for people to read: examples, test expe
 - **Values on their subjects:** each overlay value (§8) is written on the object of its subject, under `overlays`. A value that references a body is written as the body's value, in full, wherever it occurs.
 
 ```ebnf
-Inlined            ::= { format: "rich-sbom-inlined", version: 1,
-                         producers: [IProducer*],
-                         packages?: [IPackageValues+] }        -- `package` subjects
-IProducer          ::= { tool: String, source?: Path, workspaces: [IWorkspace+],
-                         overlays?: IOverlays,
-                         packages?: [IPackageValues+] }        -- `producerPackage` subjects
-IWorkspace         ::= { root: String, members: [IMember+],
-                         dependencies?: [IDependency+], unreached?: [Index+],
-                         overlays?: IOverlays }
-IMember            ::= { key: String, package?: IPackage,
-                         dependencyGroups?: [IDependencyGroup+], overlays?: IOverlays,
-                         dependencies?: [IDependencyValues+] } -- `memberDependency` subjects
-IDependencyGroup   ::= { name: String, direct?: [Index+], replacements?: [IReplacement+],
-                         overlays?: IOverlays,
-                         uses?: [IDependencyValues+] }         -- `use` subjects
-IReplacement       ::= { from: Index, to: Index }
-IDependency        ::= IMemberDependency | IPackageDependency | IUnresolvedDependency
-IMemberDependency  ::= { member: String, dependsOn?: [Index+] }   -- a module, by its key
-IPackageDependency ::= { package: IPackage, dependsOn?: [Index+] }
-IUnresolvedDependency
-                   ::= { package: IPackage, unresolved: true }
-IPackage           ::= { id: String }
-IPackageValues     ::= { package: IPackage, overlays: IOverlays }
-IDependencyValues  ::= { dependency: Index, overlays: IOverlays }
-IOverlays          ::= Json   -- an object: each overlay the subject has a value of, by name
+Macrograph         ::= { format: "rich-sbom", encoding: "macrograph", version: 1,
+                         producers: [MacroProducer*],
+                         packages?: [MacroPackageValues+] }   -- `package` subjects
+MacroProducer      ::= { tool: String, source?: Path, workspaces: [MacroWorkspace+],
+                         overlays?: MacroOverlays,
+                         packages?: [MacroPackageValues+] }   -- `producerPackage` subjects
+MacroWorkspace     ::= { root: String, members: [MacroMember+],
+                         dependencies?: [MacroDependency+], unreached?: [Index+],
+                         overlays?: MacroOverlays }
+MacroMember        ::= { key: String, package?: MacroPackage,
+                         dependencyGroups?: [MacroDependencyGroup+],
+                         overlays?: MacroOverlays,
+                         dependencies?: [MacroDependencyValues+] }
+                                                      -- `memberDependency` subjects
+MacroDependencyGroup
+                   ::= { name: String, direct?: [Index+],
+                         replacements?: [MacroReplacement+], overlays?: MacroOverlays,
+                         uses?: [MacroDependencyValues+] }    -- `use` subjects
+MacroReplacement   ::= { from: Index, to: Index }
+MacroDependency    ::= MacroMemberDependency | MacroPackageDependency
+                     | MacroUnresolvedDependency
+MacroMemberDependency
+                   ::= { member: String, dependsOn?: [Index+] }  -- a module, by its key
+MacroPackageDependency
+                   ::= { package: MacroPackage, dependsOn?: [Index+] }
+MacroUnresolvedDependency
+                   ::= { package: MacroPackage, unresolved: true }
+MacroPackage       ::= { id: String }
+MacroPackageValues ::= { package: MacroPackage, overlays: MacroOverlays }
+MacroDependencyValues
+                   ::= { dependency: Index, overlays: MacroOverlays }
+MacroOverlays      ::= Json   -- an object: each overlay the subject has a value of, by name
 Index              ::= Nat    -- a position in the enclosing workspace's dependencies
 ```
 
+- **Header.** `format` and `version` are the micrograph header's.
 - **A workspace's dependencies** are those its members' groups reach through `direct` and their replacements' `from` and `to`, and its `unreached`, then everything their `dependsOn` reach, in document order: children first, except within a cycle. A dependency two workspaces reach is written in each.
 - **Order.** Producers are in block order and a producer's `workspaces` ascending; ordered lists keep their order. `dependsOn` and `unreached` are ascending, and `replacements` are by `from`.
 - **Subjects.** A producer, workspace, member or group has its values on its own object. A use is listed in its group's `uses`, and a member dependency in its member's `dependencies`, by its dependency's index, ascending. A producer package is listed in its producer's `packages`, and a package in the top-level `packages`, in the order of the package block. Only subjects with a value are listed.
 - **Values.** A repeatable overlay's value is the list of its values, sorted by their canonical JSON (§6). `overlays` and every value in it have their object members in code-unit order, whatever order the writer gave them in.
-- **Writing.** `inlineRichSBOM` writes the inlined form of a loaded overlay set (`RichSBOMOverlays`): a builder inlines what it recorded without writing the document, and a reader loads a document first. It refuses a value of a subject the document does not have, as the document's writer does. `inlinedRichSBOMText` writes it as JSON, each object and list on one line where that fits in 80 columns or where it is nested 256 or more deep, and the rest of an object's members in the grammar's order.
+- **Writing.** `richSBOMMacrograph` writes the macrograph of a loaded overlay set (`RichSBOMOverlays`): of what a builder recorded without writing the micrograph, or of a micrograph a reader loaded. It refuses a value of a subject the document does not have, as the document's writer does. `macrographText` writes it as JSON, each object and list on one line where that fits in 80 columns or where it is nested 256 or more deep, and the rest of an object's members in the grammar's order.
 
 ## 4. Well-formedness
 
@@ -337,7 +345,7 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
 - **O4.** Every position an overlay that references bodies holds is the position of a body record of the name its spec references.
 - A reader skips records whose overlay name its registry does not have (E3).
 - A reader refuses a document whose scoped records of a name its registry has, or the bodies they reference, break O1 to O4.
-- **Reading cost.** `RichSBOMOverlays.load` keeps each record in its form and answers from it, so its cost follows the document, not its subjects: it walks each group once however many members list it, lists a member's dependencies at most once for each workspace that lists the member, and a producer's packages once. A host may pass `treeBudget`, the most dependencies the loader reads for those lists; past it, loading fails with a `GraphBudgetError` naming the budget. A host that meters its own reads too passes its `GraphTreeMeter` as `meter` instead, so one budget bounds both. The budget is the host's limit, not a rule of the format: a document past it is not broken.
+- **Reading cost.** `RichSBOMOverlays.load` keeps each record in its form and answers from it, so its cost follows the document, not its subjects: it walks each group once however many members list it, lists a member's dependencies at most once for each workspace that lists the member, and a producer's packages once. A host may pass `treeBudget`, the most dependencies the loader reads for those lists; past it, loading fails with a `GraphBudgetError` naming the budget. A host that meters its own reads too passes its `GraphTreeMeter` as `meter` instead, so one budget bounds both. The budget is the host's limit, not a rule of the spec: a document past it is not broken.
 
 ### Registry
 
@@ -360,7 +368,7 @@ The registry is open: a host registers each overlay it writes or reads, with its
 
 ### Socket overlays
 
-The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, `src/socket/socket-overlays.ts`). A host registers them beside the format's own. The format's core does not depend on them.
+The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, `src/socket/socket-overlays.ts`). A host registers them beside Rich SBOM's own. Rich SBOM's core does not depend on them.
 
 | Overlay | Subject | Repeatable | Value |
 |---|---|---|---|
@@ -374,7 +382,7 @@ The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, 
 
 ### CycloneDX overlays
 
-What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYCLONEDX_OVERLAYS`, `src/cyclonedx/cyclonedx-overlays.ts`). `addCycloneDX` reads a BOM of CycloneDX 1.5, 1.6 or 1.7 as one producer; `writeCycloneDX` writes that producer back. The format's core does not depend on them.
+What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYCLONEDX_OVERLAYS`, `src/cyclonedx/cyclonedx-overlays.ts`). `addCycloneDX` reads a BOM of CycloneDX 1.5, 1.6 or 1.7 as one producer; `writeCycloneDX` writes that producer back. Rich SBOM's core does not depend on them.
 
 | Overlay | Subject | Repeatable | Value |
 |---|---|---|---|
@@ -445,11 +453,12 @@ A Maven reactor: modules `a` and `b` share a parent. `a` uses guava, which uses 
 - The member subjects of workspace `[20, 19]` are the parent, `a` and `b`, in the workspace's order, so `definedAt` lists `pom.xml` first.
 - `a`'s member dependencies, under scope `[20, 19, 16]`, are guava (7) then failureaccess 1.0.2 (6); guava, the first, is declared in a region of `a/pom.xml`.
 
-The same document in the inlined form (§3a):
+The same document as a macrograph (§3a):
 
 ```json
 {
-  "format": "rich-sbom-inlined",
+  "format": "rich-sbom",
+  "encoding": "macrograph",
   "version": 1,
   "producers": [
     {

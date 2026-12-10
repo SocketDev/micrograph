@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 import { isObject } from './document.js'
-import { inlineRichSBOM, inlinedRichSBOMText } from './inlined.js'
+import { macrographText, richSBOMMacrograph } from './macrograph.js'
 import { RichSBOMOverlays } from '../overlay/overlay.js'
 import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 import {
@@ -21,7 +21,7 @@ import {
   replaced,
 } from '../testing/test-utils.js'
 
-import type { RichSBOMInlined } from './inlined.js'
+import type { RichSBOMMacrograph } from './macrograph.js'
 import type {
   RichSBOMOverlayValues,
   GraphOverlayRegistry,
@@ -79,14 +79,15 @@ const ANY: GraphOverlayRegistry<AnyValues> = {
   },
 }
 
-function inline(store: RichSBOMStore<string>): Promise<RichSBOMInlined> {
-  return inlineRichSBOM(new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS))
+function macrographOf(store: RichSBOMStore<string>): Promise<RichSBOMMacrograph> {
+  return richSBOMMacrograph(new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS))
 }
 
-describe('inlineRichSBOM', () => {
+describe('richSBOMMacrograph', () => {
   it('writes each node in place and numbers each workspace its own dependencies', async () => {
-    expect(await inline(reactor(newStore()).store)).toEqual({
-      format: 'rich-sbom-inlined',
+    expect(await macrographOf(reactor(newStore()).store)).toEqual({
+      format: 'rich-sbom',
+      encoding: 'macrograph',
       version: 1,
       producers: [
         {
@@ -131,7 +132,7 @@ describe('inlineRichSBOM', () => {
       source: 'other/pom.xml',
       workspaces: [workspace],
     })
-    const { producers } = await inline(store)
+    const { producers } = await macrographOf(store)
     expect(producers.map(({ source }) => source)).toEqual([
       'other/pom.xml',
       'pom.xml',
@@ -140,7 +141,7 @@ describe('inlineRichSBOM', () => {
   })
 
   it('writes a replacement by the workspace numbers of its dependencies', async () => {
-    const [producer] = (await inline(replaced(newStore()).store)).producers
+    const [producer] = (await macrographOf(replaced(newStore()).store)).producers
     expect(producer?.workspaces).toEqual([
       {
         root: 'app',
@@ -170,7 +171,7 @@ describe('inlineRichSBOM', () => {
 
   it('writes a cycle of module dependencies by member keys', async () => {
     const { store } = await mutualModules(newStore(), '.')
-    const [workspace] = (await inline(store)).producers[0]?.workspaces ?? []
+    const [workspace] = (await macrographOf(store)).producers[0]?.workspaces ?? []
     expect(workspace).toEqual({
       root: 'a',
       members: [
@@ -187,7 +188,7 @@ describe('inlineRichSBOM', () => {
     app(store, [store.add(dep(k))], {
       test: [store.add(unresolvedDep(k))],
     })
-    const [written] = (await inline(store)).producers[0]?.workspaces ?? []
+    const [written] = (await macrographOf(store)).producers[0]?.workspaces ?? []
     expect(written?.dependencies).toEqual([
       { package: { id: 'k' } },
       { package: { id: 'k' }, unresolved: true },
@@ -205,7 +206,7 @@ describe('inlineRichSBOM', () => {
     batch.define(onY, dep(y, onX))
     app(batch, [onX])
     await batch.commit()
-    const [written] = (await inline(store)).producers[0]?.workspaces ?? []
+    const [written] = (await macrographOf(store)).producers[0]?.workspaces ?? []
     expect(written?.dependencies).toEqual([
       { package: { id: 'x' }, dependsOn: [1] },
       { package: { id: 'y' }, dependsOn: [0] },
@@ -233,8 +234,8 @@ describe('inlineRichSBOM', () => {
     })
     overlays.set('example.notes', [producer, c2], 'pinned')
     overlays.set('example.affects', [a], { id: 'EX-1' })
-    const inlined = await inlineRichSBOM(overlays)
-    const [written] = inlined.producers
+    const macrograph = await richSBOMMacrograph(overlays)
+    const [written] = macrograph.producers
     const [writtenWorkspace] = written?.workspaces ?? []
     expect(written?.overlays).toEqual({ producer: { name: 'example-tool' } })
     expect(written?.packages).toEqual([
@@ -243,7 +244,7 @@ describe('inlineRichSBOM', () => {
         overlays: { 'example.notes': 'pinned' },
       },
     ])
-    expect(inlined.packages).toEqual([
+    expect(macrograph.packages).toEqual([
       {
         package: { id: 'pkg:maven/x/a' },
         overlays: { 'example.affects': [{ id: 'EX-1' }] },
@@ -291,10 +292,10 @@ describe('inlineRichSBOM', () => {
     const overlays = new RichSBOMOverlays(store, registry)
     const [first = -1] = (await store.numbering()).table('package')
     overlays.set('example.hidden', [first], 'kept in memory')
-    const inlined = await inlineRichSBOM(overlays)
+    const macrograph = await richSBOMMacrograph(overlays)
     expect(overlays.get('example.hidden', [first])).toBe('kept in memory')
-    expect(inlined.packages).toBeUndefined()
-    expect(inlinedRichSBOMText(inlined)).not.toContain('kept in memory')
+    expect(macrograph.packages).toBeUndefined()
+    expect(macrographText(macrograph)).not.toContain('kept in memory')
   })
 
   it('writes a shared body in full in every value that references it', async () => {
@@ -307,7 +308,7 @@ describe('inlineRichSBOM', () => {
     const doc = await overlays.document()
     expect(doc.filter(record => 'value' in record)).toHaveLength(2)
     const loaded = await RichSBOMOverlays.load(doc, identity, HOST)
-    expect((await inlineRichSBOM(loaded)).packages).toEqual([
+    expect((await richSBOMMacrograph(loaded)).packages).toEqual([
       {
         package: { id: 'pkg:maven/x/a' },
         overlays: { 'example.affects': [{ id: 'EX-1' }] },
@@ -323,7 +324,7 @@ describe('inlineRichSBOM', () => {
     ])
   })
 
-  it('inlines a loaded document as the store that wrote it', async () => {
+  it('writes a loaded document as the store that wrote it', async () => {
     const { store, producer, workspace } = reactor(newStore())
     const overlays = new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS)
     overlays.set('environment', [producer, workspace], { runtime: '1' })
@@ -332,7 +333,9 @@ describe('inlineRichSBOM', () => {
       identity,
       RICH_SBOM_OVERLAYS,
     )
-    expect(await inlineRichSBOM(loaded)).toEqual(await inlineRichSBOM(overlays))
+    expect(await richSBOMMacrograph(loaded)).toEqual(
+      await richSBOMMacrograph(overlays),
+    )
   })
 
   it('refuses a value of a subject the document does not have', async () => {
@@ -342,32 +345,32 @@ describe('inlineRichSBOM', () => {
     const overlays = new RichSBOMOverlays(store, HOST)
     const use = [producer, workspace, app, appMain, bOnC2]
     overlays.set('example.paths', use, 'x')
-    await expect(inlineRichSBOM(overlays)).rejects.toThrow(
+    await expect(richSBOMMacrograph(overlays)).rejects.toThrow(
       /example.paths has 1 values for subjects the document has no use for/,
     )
   })
 })
 
 describe('the spec', () => {
-  it('gives §10 in the inlined form its document has', async () => {
+  it('gives §10 the macrograph its micrograph has', async () => {
     const spec = readFileSync(
       new URL('../../docs/rich-sbom.md', import.meta.url),
       'utf8',
     )
     const example = spec.slice(spec.indexOf('## 10. Example'))
-    const [compact, inlined] = [...example.matchAll(/```json\n(.*?)```/gs)].map(
+    const [document, expected] = [...example.matchAll(/```json\n(.*?)```/gs)].map(
       ([, text]) => text ?? '',
     )
     const overlays = await RichSBOMOverlays.load(
-      JSON.parse(compact ?? ''),
+      JSON.parse(document ?? ''),
       identity,
       RICH_SBOM_OVERLAYS,
     )
-    expect(inlinedRichSBOMText(await inlineRichSBOM(overlays))).toBe(inlined)
+    expect(macrographText(await richSBOMMacrograph(overlays))).toBe(expected)
   })
 })
 
-describe('inlinedRichSBOMText', () => {
+describe('macrographText', () => {
   it('writes values with their members in code-unit order', async () => {
     const { store, producer, workspace, app } = replaced(newStore())
     const overlays = new RichSBOMOverlays(store, {
@@ -382,7 +385,7 @@ describe('inlinedRichSBOMText', () => {
       start: 1,
       file: 'app',
     })
-    const text = inlinedRichSBOMText(await inlineRichSBOM(overlays))
+    const text = macrographText(await richSBOMMacrograph(overlays))
     expect(text).toContain('"overlays": { "10": "ten", "9": "nine" }')
     expect(text).toContain('{ "environment": { "alpha": "2", "zeta": "1" } }')
     expect(text).toContain('[{ "file": "app", "start": 1 }]')
@@ -391,7 +394,7 @@ describe('inlinedRichSBOMText', () => {
       identity,
       overlays.registry,
     )
-    expect(inlinedRichSBOMText(await inlineRichSBOM(loaded))).toBe(text)
+    expect(macrographText(await richSBOMMacrograph(loaded))).toBe(text)
   })
 
   it('writes overlays named like object members', async () => {
@@ -407,13 +410,13 @@ describe('inlinedRichSBOMText', () => {
     })
     overlays.set('__proto__', [producer], 'prototype')
     overlays.set('constructor', [producer], 'made')
-    const inlined = await inlineRichSBOM(overlays)
-    const written = inlined.producers[0]?.overlays ?? {}
+    const macrograph = await richSBOMMacrograph(overlays)
+    const written = macrograph.producers[0]?.overlays ?? {}
     expect(Object.entries(written)).toEqual([
       ['__proto__', 'prototype'],
       ['constructor', 'made'],
     ])
-    expect(inlinedRichSBOMText(inlined)).toContain(
+    expect(macrographText(macrograph)).toContain(
       '"overlays": { "__proto__": "prototype", "constructor": "made" }',
     )
   })
@@ -427,8 +430,8 @@ describe('inlinedRichSBOMText', () => {
       deep = level % 2 ? { a: deep } : [deep]
     }
     overlays.set('example.any', [producer], deep)
-    const text = inlinedRichSBOMText(await inlineRichSBOM(overlays))
-    const parsed: RichSBOMInlined = JSON.parse(text)
+    const text = macrographText(await richSBOMMacrograph(overlays))
+    const parsed: RichSBOMMacrograph = JSON.parse(text)
     let read = parsed.producers[0]?.overlays?.['example.any']
     for (let level = 0; level < depth; level++) {
       read = Array.isArray(read) ? read[0] : isObject(read) ? read['a'] : read
@@ -445,15 +448,16 @@ describe('inlinedRichSBOMText', () => {
       deep = { a: deep }
     }
     overlays.set('example.any', [producer], deep)
-    const text = inlinedRichSBOMText(await inlineRichSBOM(overlays))
+    const text = macrographText(await richSBOMMacrograph(overlays))
     expect(text).toMatch(/"list": \[\]/)
     expect(text).toMatch(/"object": \{\}/)
   })
 
   it('counts the comma after a value in its line', () => {
     const id = 'a'.repeat(41)
-    const lines = inlinedRichSBOMText({
-      format: 'rich-sbom-inlined',
+    const lines = macrographText({
+      format: 'rich-sbom',
+      encoding: 'macrograph',
       version: 1,
       producers: [
         {
@@ -472,8 +476,9 @@ describe('inlinedRichSBOMText', () => {
   })
 
   it('writes each object and list on one line where it fits', () => {
-    const text = inlinedRichSBOMText({
-      format: 'rich-sbom-inlined',
+    const text = macrographText({
+      format: 'rich-sbom',
+      encoding: 'macrograph',
       version: 1,
       producers: [
         {
@@ -493,7 +498,8 @@ describe('inlinedRichSBOMText', () => {
     expect(text).toBe(
       [
         '{',
-        '  "format": "rich-sbom-inlined",',
+        '  "format": "rich-sbom",',
+        '  "encoding": "macrograph",',
         '  "version": 1,',
         '  "producers": [',
         '    {',

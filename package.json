@@ -2,7 +2,7 @@
   "name": "@socketsecurity/micrograph",
   "version": "0.0.0",
   "private": true,
-  "description": "Socket μgraph: a spec language, engine and format for lightweight, information-rich graphs such as SBOMs",
+  "description": "Socket μgraph: a spec language and engine for lightweight, information-rich graphs such as SBOMs",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@10.33.0",
@@ -114,10 +114,6 @@
       "types": "./dist/graph/graph-validate.d.ts",
       "default": "./dist/graph/graph-validate.js"
     },
-    "./inlined": {
-      "types": "./dist/format/inlined.d.ts",
-      "default": "./dist/format/inlined.js"
-    },
     "./int-column": {
       "types": "./dist/util/int-column.d.ts",
       "default": "./dist/util/int-column.js"
@@ -137,6 +133,10 @@
     "./lockfile-form": {
       "types": "./dist/lockfile/lockfile-form.d.ts",
       "default": "./dist/lockfile/lockfile-form.js"
+    },
+    "./macrograph": {
+      "types": "./dist/format/macrograph.d.ts",
+      "default": "./dist/format/macrograph.js"
     },
     "./overlay": {
       "types": "./dist/overlay/overlay.d.ts",

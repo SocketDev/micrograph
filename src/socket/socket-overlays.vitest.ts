@@ -29,7 +29,7 @@ async function withUses() {
 }
 
 describe('SOCKET_OVERLAYS', () => {
-  it("registers beside the format's own overlays, and reads back", async () => {
+  it("registers beside Rich SBOM's own overlays, and reads back", async () => {
     const { overlays, uses } = await withUses()
     const [first = [], second = []] = uses
     overlays.set('maven.scope', first, 'compile')

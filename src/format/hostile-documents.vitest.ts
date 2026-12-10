@@ -1057,8 +1057,8 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     ],
     ['no header', base().slice(1), 'W0'],
     [
-      'a header of another format',
-      [{ ...RICH_SBOM_HEADER, format: 'rich-sbom-inlined' }],
+      'a header of another spec',
+      [{ ...RICH_SBOM_HEADER, format: 'example' }],
       'W0',
     ],
     [

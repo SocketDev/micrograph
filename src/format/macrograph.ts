@@ -3,7 +3,13 @@ import {
   canonicalJson,
   compareCodeUnits,
 } from '../util/canonical-json.js'
-import { RICH_SBOM_SPEC, richSBOMRole, richSBOMSlot } from './document.js'
+import {
+  RICH_SBOM_FORMAT,
+  RICH_SBOM_SPEC,
+  RICH_SBOM_VERSION,
+  richSBOMRole,
+  richSBOMSlot,
+} from './document.js'
 import { graphScopedSpec } from '../overlay/overlay-registry.js'
 import {
   forEachGraphSubject,
@@ -20,91 +26,92 @@ import type {
 import type { RichSBOMNumbering, RichSBOMStore } from '../store/store.js'
 import type { GraphSubjectGraph } from '../overlay/subject-index.js'
 
-export const RICH_SBOM_INLINED_FORMAT = 'rich-sbom-inlined'
-export const RICH_SBOM_INLINED_VERSION = 1
+const MACROGRAPH_ENCODING = 'macrograph'
 
-export type RichSBOMInlinedOverlays = { [name: string]: unknown }
+export type RichSBOMMacrographOverlays = { [name: string]: unknown }
 
-export type RichSBOMInlinedPackage = { id: string }
+export type RichSBOMMacrographPackage = { id: string }
 
-export type RichSBOMInlinedPackageValues = {
-  package: RichSBOMInlinedPackage
-  overlays: RichSBOMInlinedOverlays
+export type RichSBOMMacrographPackageValues = {
+  package: RichSBOMMacrographPackage
+  overlays: RichSBOMMacrographOverlays
 }
 
-export type RichSBOMInlinedDependencyValues = {
+export type RichSBOMMacrographDependencyValues = {
   dependency: number
-  overlays: RichSBOMInlinedOverlays
+  overlays: RichSBOMMacrographOverlays
 }
 
-export type RichSBOMInlinedReplacement = { from: number; to: number }
+export type RichSBOMMacrographReplacement = { from: number; to: number }
 
-export type RichSBOMInlinedDependency =
+export type RichSBOMMacrographDependency =
   | { member: string; dependsOn?: number[] }
-  | { package: RichSBOMInlinedPackage; dependsOn?: number[] }
-  | { package: RichSBOMInlinedPackage; unresolved: true }
+  | { package: RichSBOMMacrographPackage; dependsOn?: number[] }
+  | { package: RichSBOMMacrographPackage; unresolved: true }
 
-export type RichSBOMInlinedDependencyGroup = {
+export type RichSBOMMacrographDependencyGroup = {
   name: string
   direct?: number[]
-  replacements?: RichSBOMInlinedReplacement[]
-  overlays?: RichSBOMInlinedOverlays
-  uses?: RichSBOMInlinedDependencyValues[]
+  replacements?: RichSBOMMacrographReplacement[]
+  overlays?: RichSBOMMacrographOverlays
+  uses?: RichSBOMMacrographDependencyValues[]
 }
 
-export type RichSBOMInlinedMember = {
+export type RichSBOMMacrographMember = {
   key: string
-  package?: RichSBOMInlinedPackage
-  dependencyGroups?: RichSBOMInlinedDependencyGroup[]
-  overlays?: RichSBOMInlinedOverlays
-  dependencies?: RichSBOMInlinedDependencyValues[]
+  package?: RichSBOMMacrographPackage
+  dependencyGroups?: RichSBOMMacrographDependencyGroup[]
+  overlays?: RichSBOMMacrographOverlays
+  dependencies?: RichSBOMMacrographDependencyValues[]
 }
 
-export type RichSBOMInlinedWorkspace = {
+export type RichSBOMMacrographWorkspace = {
   root: string
-  members: RichSBOMInlinedMember[]
-  dependencies?: RichSBOMInlinedDependency[]
+  members: RichSBOMMacrographMember[]
+  dependencies?: RichSBOMMacrographDependency[]
   unreached?: number[]
-  overlays?: RichSBOMInlinedOverlays
+  overlays?: RichSBOMMacrographOverlays
 }
 
-export type RichSBOMInlinedProducer = {
+export type RichSBOMMacrographProducer = {
   tool: string
   source?: string
-  workspaces: RichSBOMInlinedWorkspace[]
-  overlays?: RichSBOMInlinedOverlays
-  packages?: RichSBOMInlinedPackageValues[]
+  workspaces: RichSBOMMacrographWorkspace[]
+  overlays?: RichSBOMMacrographOverlays
+  packages?: RichSBOMMacrographPackageValues[]
 }
 
-export type RichSBOMInlined = {
-  format: typeof RICH_SBOM_INLINED_FORMAT
-  version: typeof RICH_SBOM_INLINED_VERSION
-  producers: RichSBOMInlinedProducer[]
-  packages?: RichSBOMInlinedPackageValues[]
+export type RichSBOMMacrograph = {
+  format: typeof RICH_SBOM_FORMAT
+  encoding: typeof MACROGRAPH_ENCODING
+  version: typeof RICH_SBOM_VERSION
+  producers: RichSBOMMacrographProducer[]
+  packages?: RichSBOMMacrographPackageValues[]
 }
 
-/** The inlined form of §3a, which no reader parses back. */
-export async function inlineRichSBOM<P, Values>(
+/** The macrograph of §3a, which no reader parses back. */
+export async function richSBOMMacrograph<P, Values>(
   overlays: RichSBOMOverlays<P, Values>,
-): Promise<RichSBOMInlined> {
+): Promise<RichSBOMMacrograph> {
   const { store } = overlays
   const numbering = await store.numbering()
   const graph = storeSubjectGraph(store, numbering)
   const view = treeView(graph)
-  const writer = new InlinedWriter(
+  const writer = new MacrographWriter(
     store,
     numbering,
     view,
     await subjectValues(overlays, graph, numbering),
   )
-  const producers: RichSBOMInlinedProducer[] = []
+  const producers: RichSBOMMacrographProducer[] = []
   for (const producer of view.producers) {
     producers.push(await writer.producer(producer))
   }
   const packages = writer.packageValues('package', [])
   return {
-    format: RICH_SBOM_INLINED_FORMAT,
-    version: RICH_SBOM_INLINED_VERSION,
+    format: RICH_SBOM_FORMAT,
+    encoding: MACROGRAPH_ENCODING,
+    version: RICH_SBOM_VERSION,
     producers,
     ...(packages.length ? { packages } : {}),
   }
@@ -114,7 +121,7 @@ export async function inlineRichSBOM<P, Values>(
 // position.
 type SubjectValues = Map<
   string,
-  Map<string, Map<number, RichSBOMInlinedOverlays>>
+  Map<string, Map<number, RichSBOMMacrographOverlays>>
 >
 
 async function subjectValues<P, Values>(
@@ -132,12 +139,12 @@ async function subjectValues<P, Values>(
   }
   const values: SubjectValues = new Map()
   for (const [kind, ofKind] of names) {
-    const byPrefix = new Map<string, Map<number, RichSBOMInlinedOverlays>>()
+    const byPrefix = new Map<string, Map<number, RichSBOMMacrographOverlays>>()
     values.set(kind, byPrefix)
     const written = new Map(ofKind.map(({ name }) => [name, 0]))
     await forEachGraphSubject(RICH_SBOM_SPEC, graph, kind, path => {
       const nodes = path.map(position => numbering.node(position))
-      const found: RichSBOMInlinedOverlays = {}
+      const found: RichSBOMMacrographOverlays = {}
       for (const { name, repeatable } of ofKind) {
         const value = repeatable
           ? overlays.all(name, nodes)
@@ -197,7 +204,7 @@ type TreeView = {
   dependencyPackage(dependency: number): number | undefined
 }
 
-// The inlined form is a view of Rich SBOM's own kinds, so it names them.
+// This macrograph is a view of Rich SBOM's own kinds, so it names them.
 function treeView(graph: GraphSubjectGraph): TreeView {
   const walk = SPEC.walks.get('group')
   if (!walk) {
@@ -236,7 +243,7 @@ function treeView(graph: GraphSubjectGraph): TreeView {
 // Both dependency forms keep their package or member in this slot.
 const DEPENDENCY_SUBJECT = richSBOMSlot('dependency', 'package')
 
-class InlinedWriter<P> {
+class MacrographWriter<P> {
   private readonly reachedIn: Uint32Array
   private turn = 0
 
@@ -249,10 +256,10 @@ class InlinedWriter<P> {
     this.reachedIn = new Uint32Array(graph.size)
   }
 
-  async producer(at: number): Promise<RichSBOMInlinedProducer> {
+  async producer(at: number): Promise<RichSBOMMacrographProducer> {
     const tool = this.required(at, 'tool')
     const source = this.identity(at, 'source')
-    const workspaces: RichSBOMInlinedWorkspace[] = []
+    const workspaces: RichSBOMMacrographWorkspace[] = []
     for (const workspace of Array.from(this.graph.workspaces(at))) {
       workspaces.push(await this.workspace([at], workspace))
     }
@@ -270,7 +277,7 @@ class InlinedWriter<P> {
   packageValues(
     kind: 'package' | 'producerPackage',
     prefix: readonly number[],
-  ): RichSBOMInlinedPackageValues[] {
+  ): RichSBOMMacrographPackageValues[] {
     return [...this.under(kind, prefix)]
       .sort(([x], [y]) => x - y)
       .map(([pkg, overlays]) => ({ package: this.package(pkg), overlays }))
@@ -279,7 +286,7 @@ class InlinedWriter<P> {
   private async workspace(
     prefix: readonly number[],
     at: number,
-  ): Promise<RichSBOMInlinedWorkspace> {
+  ): Promise<RichSBOMMacrographWorkspace> {
     const path = [...prefix, at]
     const members = Array.from(this.graph.members(at))
     const keys = new Map(
@@ -294,7 +301,7 @@ class InlinedWriter<P> {
       }
       return index
     }
-    const dependencies: RichSBOMInlinedDependency[] = []
+    const dependencies: RichSBOMMacrographDependency[] = []
     for (const dependency of order) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
@@ -373,7 +380,7 @@ class InlinedWriter<P> {
     prefix: readonly number[],
     at: number,
     localOf: (dependency: number) => number,
-  ): RichSBOMInlinedMember {
+  ): RichSBOMMacrographMember {
     const path = [...prefix, at]
     const pkg = this.graph.memberPackage(at)
     const dependencyGroups = Array.from(this.graph.groups(at), group =>
@@ -398,7 +405,7 @@ class InlinedWriter<P> {
     prefix: readonly number[],
     at: number,
     localOf: (dependency: number) => number,
-  ): RichSBOMInlinedDependencyGroup {
+  ): RichSBOMMacrographDependencyGroup {
     const path = [...prefix, at]
     const direct = Array.from(this.graph.direct(at), localOf)
     const replacements = Array.from(
@@ -420,7 +427,7 @@ class InlinedWriter<P> {
     kind: 'use' | 'memberDependency',
     prefix: readonly number[],
     localOf: (dependency: number) => number,
-  ): RichSBOMInlinedDependencyValues[] {
+  ): RichSBOMMacrographDependencyValues[] {
     return [...this.under(kind, prefix)]
       .map(([dependency, overlays]) => ({
         dependency: localOf(dependency),
@@ -429,7 +436,7 @@ class InlinedWriter<P> {
       .sort((x, y) => x.dependency - y.dependency)
   }
 
-  private package(at: number): RichSBOMInlinedPackage {
+  private package(at: number): RichSBOMMacrographPackage {
     return { id: this.required(at, 'id') }
   }
 
@@ -457,14 +464,14 @@ class InlinedWriter<P> {
     kind: RichSBOMSubjectKind,
     prefix: readonly number[],
     at: number,
-  ): RichSBOMInlinedOverlays | undefined {
+  ): RichSBOMMacrographOverlays | undefined {
     return this.under(kind, prefix).get(at)
   }
 
   private under(
     kind: RichSBOMSubjectKind,
     prefix: readonly number[],
-  ): ReadonlyMap<number, RichSBOMInlinedOverlays> {
+  ): ReadonlyMap<number, RichSBOMMacrographOverlays> {
     return this.values.get(kind)?.get(prefix.join(',')) ?? new Map()
   }
 }
@@ -476,9 +483,9 @@ const WIDTH = 80
  * nested too deep to indent. Overlay values have their members in code-unit
  * order, whatever order the host gave them in.
  */
-export function inlinedRichSBOMText(inlined: RichSBOMInlined): string {
+export function macrographText(macrograph: RichSBOMMacrograph): string {
   const out: string[] = []
-  layOut(inlined, false, '', 0, 0, 0, out)
+  layOut(macrograph, false, '', 0, 0, 0, out)
   out.push('\n')
   return out.join('')
 }
