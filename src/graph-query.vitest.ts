@@ -18,9 +18,16 @@ import {
   graphQueryRecords,
 } from './graph-query-model.js'
 import { countPaths, subgraph } from './graph-query-paths.js'
+import { GraphQueryEngine, GraphQueryError, Q } from './graph-query.js'
 import { compileGraphSpec } from './graph-spec.js'
 
 import type { GraphCount } from './graph-query-counts.js'
+import type { GraphOverlayEntry } from './graph-query-overlays.js'
+import type {
+  GraphQuerySort,
+  GraphQueryValue,
+  QueryExpr,
+} from './graph-query.js'
 import type { GraphCrossingEntry, GraphSegment } from './graph-query-members.js'
 import type { GraphSpec } from './graph-spec.js'
 
@@ -360,4 +367,144 @@ describe('counting by shadow delta', () => {
       }
     },
   )
+})
+
+const SCENIC: Readonly<Record<string, readonly GraphOverlayEntry[]>> = {
+  'atlas.scenic': [{ path: [16, 12, 11], values: [true] }],
+}
+
+function engineOf(doc: readonly unknown[]): GraphQueryEngine {
+  return new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, doc), {
+    overlays: {
+      revision: 0,
+      subjectOf: name => (name in SCENIC ? 'route' : undefined),
+      entries: name => SCENIC[name] ?? [],
+    },
+  })
+}
+
+async function answer(
+  engine: GraphQueryEngine,
+  query: QueryExpr<GraphQuerySort>,
+): Promise<{ value: GraphQueryValue; caveat: readonly number[] }> {
+  return engine.run(engine.compile(query))
+}
+
+async function pathsIn(
+  engine: GraphQueryEngine,
+  value: GraphQueryValue,
+): Promise<number[][]> {
+  if (value.sort !== 'subjects') {
+    throw new Error(`Expected subjects, not ${value.sort}`)
+  }
+  const found: number[][] = []
+  for await (const path of value.set.paths(engine.space)) {
+    found.push(path)
+  }
+  return found.sort((x, y) => x.join().localeCompare(y.join()))
+}
+
+const AT_D = Q.nodes('place', 'code', 'D').listers('at', 'stop')
+
+describe('the query language over a spec of another format', () => {
+  it('finds subjects by their anchor’s identity', async () => {
+    const engine = engineOf(atlas())
+    const { value } = await answer(engine, Q.subjects('route', 'label', 'main'))
+    expect(await pathsIn(engine, value)).toEqual([
+      [16, 12, 10],
+      [16, 15, 14],
+    ])
+  })
+
+  it('finds where walks reach nodes, through transfers', async () => {
+    const engine = engineOf(atlas())
+    const reaching = Q.occurrences('leg', AT_D).reaching()
+    const { value, caveat } = await answer(engine, reaching)
+    expect(await pathsIn(engine, value)).toEqual([
+      [16, 12, 10, 6],
+      [16, 15, 14, 13],
+      [16, 15, 14, 6],
+    ])
+    expect(caveat).toEqual([5])
+    const regions = await answer(engine, reaching.up('region'))
+    expect(await pathsIn(engine, regions.value)).toEqual([
+      [16, 12],
+      [16, 15],
+    ])
+  })
+
+  it('filters by an overlay on the subjects above', async () => {
+    const engine = engineOf(atlas())
+    const scenic = Q.overlay('atlas.scenic').exists().on('route')
+    const legs = await answer(engine, Q.subjects('leg').where(scenic))
+    expect(await pathsIn(engine, legs.value)).toEqual([
+      [16, 12, 11, 5],
+      [16, 12, 11, 8],
+    ])
+    const others = await answer(engine, Q.subjects('leg').where(scenic.not()))
+    expect(others.value.sort === 'subjects' && others.value.set.complemented)
+      .toBe(true)
+    expect((await pathsIn(engine, others.value)).length).toBe(5)
+    const places = await answer(
+      engine,
+      Q.subjects('leg').where(scenic).ends().follow('at', 'place'),
+    )
+    expect(places.value).toMatchObject({ sort: 'nodes', nodes: [1, 3] })
+  })
+
+  it('names the nodes only some subjects end in, from all but them', async () => {
+    const engine = engineOf(atlas())
+    const alt = Q.subjects('route', 'label', 'alt').under('leg')
+    const onlyAlt = Q.subjects('leg').except(alt).ends().follow('at', 'place')
+    const { value, caveat } = await answer(
+      engine,
+      Q.nodes('place').except(onlyAlt),
+    )
+    expect(value).toMatchObject({ sort: 'nodes', nodes: [3] })
+    expect(caveat).toEqual([5])
+  })
+
+  it('counts and lists paths, and answers per region', async () => {
+    const engine = engineOf(atlas())
+    const graphs = Q.subgraph('route', Q.subjects('route'), AT_D)
+    expect((await answer(engine, graphs.count())).value).toEqual({
+      sort: 'counts',
+      counts: [
+        { source: 10, count: 1 },
+        { source: 14, count: 1 },
+      ],
+    })
+    expect((await answer(engine, graphs.paths(5))).value).toEqual({
+      sort: 'paths',
+      paths: [
+        { source: 10, path: [8, 7, 6] },
+        { source: 14, path: [13, 6] },
+      ],
+    })
+    const intos = (await answer(engine, Q.into('route', AT_D))).value
+    expect(
+      intos.sort === 'intos' && intos.intos.map(({ into, reaches }) => [into, reaches]),
+    ).toEqual([
+      [12, true],
+      [15, true],
+    ])
+  })
+
+  it('binds a value once for a query to reuse', async () => {
+    const engine = engineOf(atlas())
+    const query = Q.let('alt', Q.subjects('route', 'label', 'alt'), alt =>
+      alt.under('leg').up('route').intersect(alt),
+    )
+    expect(await pathsIn(engine, (await answer(engine, query)).value)).toEqual([
+      [16, 12, 11],
+    ])
+  })
+
+  it('refuses a query the spec cannot answer', () => {
+    const engine = engineOf(atlas())
+    expect(() => engine.compile(Q.subjects('package'))).toThrow(GraphQueryError)
+    expect(() =>
+      engine.compile(Q.subjects('leg').where(Q.overlay('atlas.toll').exists())),
+    ).toThrow(GraphQueryError)
+  })
 })
