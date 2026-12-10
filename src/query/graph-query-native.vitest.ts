@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import { RICH_SBOM_SPEC } from '../format/document.js'
+import { ATLAS, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
 import { randomModules } from '../testing/test-utils.js'
 import { graphQueryRecords } from './graph-query-model.js'
 import {
@@ -14,7 +15,14 @@ import {
 import { GraphQueryEngine, Q } from './graph-query.js'
 
 import type { GraphSubjectSet } from './graph-query-subjects.js'
-import type { GraphQueryResult, GraphQuerySort, GraphQueryValue, QueryExpr } from './graph-query.js'
+import type { AtlasOverlays } from '../testing/test-atlas-docs.js'
+import type {
+  GraphQueryParams,
+  GraphQueryResult,
+  GraphQuerySort,
+  GraphQueryValue,
+  QueryExpr,
+} from './graph-query.js'
 import type { NativeQueryResult } from './graph-query-native.js'
 
 const path = process.env['RICH_SBOM_NATIVE']
@@ -163,5 +171,100 @@ describe.skipIf(!native)('the native engine against the TypeScript one', () => {
         expect(comparedNative(answer), JSON.stringify(query.node)).toEqual(compared(reference))
       }
     }
+  })
+})
+
+const scenic = Q.overlay('atlas.scenic').exists()
+const toll = Q.overlay('atlas.toll')
+const open = Q.overlay('atlas.open')
+const atP0 = Q.nodes('place', 'code', 'p0').listers('at', 'stop')
+const atD = Q.nodes('place', 'code', 'D').listers('at', 'stop')
+
+const atlasQueries: { query: QueryExpr<GraphQuerySort>; params: GraphQueryParams }[] = [
+  { query: Q.subjects('route').where(scenic), params: {} },
+  { query: Q.subjects('leg').where(scenic.on('route')), params: {} },
+  { query: Q.subjects('leg').where(scenic.on('route').not()), params: {} },
+  { query: Q.subjects('leg').where(toll.eq(2)), params: {} },
+  { query: Q.subjects('leg').where(toll.exists().not()).ends().follow('at', 'place'), params: {} },
+  { query: Q.subjects('region').where(open.eq('summer')).under('leg'), params: {} },
+  { query: Q.subjects('leg').where(open.eq('winter').on('region')), params: {} },
+  { query: Q.nodes('place').except(Q.subjects('leg').where(scenic.on('route')).ends().follow('at', 'place')), params: {} },
+  { query: Q.nodes('place', 'code', '*1'), params: {} },
+  { query: Q.nodes('place', 'code', '?'), params: {} },
+  { query: Q.nodes('place', 'code', Q.param('code')), params: { code: 'p2' } },
+  { query: Q.subjects('route', 'label', Q.param('labels')).under('leg'), params: { labels: ['r1', 'r3*', 'main'] } },
+  { query: Q.occurrences('leg', atP0).reaching(), params: {} },
+  { query: Q.occurrences('leg', atD).reaching().up('region'), params: {} },
+  { query: Q.occurrences('leg', atP0).direct(), params: {} },
+  { query: Q.into('route', atP0), params: {} },
+  { query: Q.into('route', atD, 'matching'), params: {} },
+  { query: Q.chains('route', Q.nodes('place', 'code', 'p3'), 2, { total: true }), params: {} },
+  { query: Q.subgraph('route', Q.subjects('route'), atP0).count(), params: {} },
+  { query: Q.subgraph('route', Q.subjects('route'), atD).paths(3), params: {} },
+]
+
+async function subjectPaths(doc: readonly unknown[], kind: string): Promise<number[][]> {
+  const engine = new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, doc))
+  const result = await engine.run(engine.compile(Q.subjects(kind)))
+  const found: number[][] = []
+  if (result.ok && result.value.sort === 'subjects') {
+    for await (const path of result.value.set.paths(engine.space)) {
+      found.push(path)
+    }
+  }
+  return found
+}
+
+async function overlaid(doc: readonly unknown[], seed: number): Promise<{ written: unknown[]; overlays: AtlasOverlays }> {
+  const random = atlasRandom(seed)
+  const routes = await subjectPaths(doc, 'route')
+  const legs = await subjectPaths(doc, 'leg')
+  const regions = await subjectPaths(doc, 'region')
+  const places = doc.flatMap((record, at) => (record && typeof record === 'object' && 'code' in record ? [at] : []))
+  return atlasOverlaid(doc, set => {
+    for (const path of routes) {
+      if (random(2)) {
+        set.set('atlas.scenic', path, true)
+      }
+    }
+    for (const path of legs) {
+      if (random(3)) {
+        set.set('atlas.toll', path, random(3))
+      }
+    }
+    for (const path of regions) {
+      set.set('atlas.open', path, random(2) ? 'summer' : 'winter')
+    }
+    for (const place of places) {
+      if (!random(3)) {
+        set.set('atlas.closed', [place], true)
+      }
+    }
+  })
+}
+
+describe.skipIf(!native)('the native engine against the TypeScript one, with overlays', () => {
+  it.each(Array.from({ length: 21 }, (_, seed) => seed))('answers alike, seed %i', async seed => {
+    if (!native) {
+      return
+    }
+    const doc = seed === 0 ? atlas() : randomAtlas(seed, true)
+    const { written, overlays } = await overlaid(doc, seed)
+    const host = { overlays, unresolvedOverlays: ['atlas.closed'] }
+    const expected = new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, written), host)
+    const found = new GraphQueryNativeEngine(native, ATLAS, new TextEncoder().encode(JSON.stringify(written)), host)
+    const compare = async () => {
+      for (const { query, params } of atlasQueries) {
+        const reference = await expected.run(expected.compile(query), { params })
+        const answer = await found.run(found.compile(query), { params })
+        expect(comparedNative(answer), JSON.stringify(query.node)).toEqual(compared(reference))
+      }
+    }
+    await compare()
+    const [route] = await subjectPaths(doc, 'route')
+    if (route) {
+      overlays.set('atlas.scenic', route, true)
+    }
+    await compare()
   })
 })
