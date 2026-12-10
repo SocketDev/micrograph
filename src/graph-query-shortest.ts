@@ -10,6 +10,16 @@ import type {
 import type { GraphQueryModel, GraphQueryWork } from './graph-query-model.js'
 import type { GraphCondensed, GraphSubgraph } from './graph-query-paths.js'
 
+/** Listing the first paths could cost more than the budget left. */
+export class GraphShortestPathsError extends Error {
+  constructor(
+    readonly bound: bigint,
+    readonly budget: number,
+  ) {
+    super(`The first paths need up to ${bound} steps; ${budget} are left`)
+  }
+}
+
 type Choice = { readonly exit: number; readonly next: number | undefined; readonly times: number }
 
 type Item = {

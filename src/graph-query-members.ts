@@ -185,50 +185,55 @@ export async function intoAnswers(
     throw new Error(`Walk ${model.walk.name} crosses into nothing`)
   }
   const leading = await leadingSources(model, crossings, targets, work, entry)
-  const pooled = model.scratch.take()
   const answers: GraphIntoAnswer[] = []
+  for (const into of model.positionsOf(cross.into)) {
+    const sources = listOf(model.enter, into)
+    answers.push({
+      into,
+      reaches: sources.some(source => leading.has(source)),
+      unresolved: passedFrom(model, crossings, unresolved, sources, work, entry),
+    })
+  }
+  return answers
+}
+
+/** The unresolved nodes the walks of `sources` pass, through crossings as entered. */
+export function passedFrom(
+  model: GraphQueryModel,
+  crossings: GraphCrossings,
+  unresolved: GraphUnresolved,
+  sources: ArrayLike<number>,
+  work: GraphQueryWork,
+  entry: GraphCrossingEntry,
+): Int32Array {
+  const pooled = model.scratch.take()
   try {
-    for (const into of model.positionsOf(cross.into)) {
-      const sources = listOf(model.enter, into)
-      const reaches = sources.some(source => leading.has(source))
-      const tag = nextTag(pooled)
-      const passed = new Set<number>()
-      const pending = Array.from(sources)
-      for (const source of pending) {
-        pooled.marks[source] = tag
+    const tag = nextTag(pooled)
+    const passed = new Set<number>()
+    const pending = Array.from(sources)
+    for (const source of pending) {
+      pooled.marks[source] = tag
+    }
+    for (let at = 0; at < pending.length; at++) {
+      const source = pending[at] ?? 0
+      const identity = model.identityOf[source] ?? -1
+      work.step()
+      for (const node of unresolved.hits.get(identity) ?? []) {
+        passed.add(node)
       }
-      for (let at = 0; at < pending.length; at++) {
-        const source = pending[at] ?? 0
-        const identity = model.identityOf[source] ?? -1
-        work.step()
-        for (const node of unresolved.hits.get(identity) ?? []) {
-          passed.add(node)
-        }
-        for (const node of crossings.byIdentity.get(identity) ?? []) {
-          const entered = enteredFrom(
-            model,
-            model.subjectOf[node] ?? -1,
-            source,
-            entry,
-          )
-          for (const next of entered) {
-            if (pooled.marks[next] !== tag) {
-              pooled.marks[next] = tag
-              pending.push(next)
-            }
+      for (const node of crossings.byIdentity.get(identity) ?? []) {
+        for (const next of enteredFrom(model, model.subjectOf[node] ?? -1, source, entry)) {
+          if (pooled.marks[next] !== tag) {
+            pooled.marks[next] = tag
+            pending.push(next)
           }
         }
       }
-      answers.push({
-        into,
-        reaches,
-        unresolved: Int32Array.from(passed).sort(),
-      })
     }
+    return Int32Array.from(passed).sort()
   } finally {
     model.scratch.give(pooled)
   }
-  return answers
 }
 
 /** An `into`'s paths to the targets: its count is exact, or 0 when not counted. */

@@ -1,4 +1,4 @@
-import { GraphCrossings, GraphUnresolved, intoAnswers } from './graph-query-members.js'
+import { GraphCrossings, GraphUnresolved, intoAnswers, passedFrom } from './graph-query-members.js'
 import { GraphQueryModel, GraphQueryWork, listOf } from './graph-query-model.js'
 import { GraphOverlayIndex, cellOfPath } from './graph-query-overlays.js'
 import {
@@ -28,7 +28,8 @@ import {
 } from './subject-index.js'
 
 import type { GraphCount } from './graph-query-counts.js'
-import type { GraphCrossingEntry, GraphIntoAnswer } from './graph-query-members.js'
+import { GraphShortestPaths, GraphShortestPathsError } from './graph-query-shortest.js'
+import type { GraphCrossingEntry, GraphIntoAnswer, GraphSegment } from './graph-query-members.js'
 import type { GraphOverlayView } from './graph-query-overlays.js'
 import type { GraphConeCache, GraphSubgraph } from './graph-query-paths.js'
 import type {
@@ -109,6 +110,15 @@ export type GraphQueryNode =
       readonly targets: GraphQueryNode
       readonly entry: GraphCrossingEntry
     }
+  | {
+      readonly op: 'chains'
+      readonly walk: string
+      readonly targets: GraphQueryNode
+      readonly k: number
+      readonly entry: GraphCrossingEntry
+      readonly total: boolean
+      readonly together: boolean
+    }
 
 export type GraphQuerySort =
   | 'nodes'
@@ -116,6 +126,7 @@ export type GraphQuerySort =
   | 'paths'
   | 'counts'
   | 'intos'
+  | 'chains'
   | 'rewrites'
   | `subjects:${string}`
   | `occurrences:${string}`
@@ -352,6 +363,29 @@ export const Q = {
   into(walk: string, targets: NodesExpr, entry: GraphCrossingEntry = 'all'): QueryExpr<'intos'> {
     return new QueryExpr({ op: 'into', walk, targets: targets.node, entry }, 'intos')
   },
+  /**
+   * Per target subject, the first `k` paths to it from each `into`, or from
+   * all intos together, shortest first; with the exact total when asked.
+   */
+  chains(
+    walk: string,
+    targets: NodesExpr,
+    k: number,
+    options: { entry?: GraphCrossingEntry; total?: boolean; together?: boolean } = {},
+  ): QueryExpr<'chains'> {
+    return new QueryExpr(
+      {
+        op: 'chains',
+        walk,
+        targets: targets.node,
+        k,
+        entry: options.entry ?? 'all',
+        total: options.total ?? false,
+        together: options.together ?? false,
+      },
+      'chains',
+    )
+  },
   overlay(name: string): { eq(value: unknown): OverlayTest; exists(): OverlayTest } {
     return {
       eq: value => new OverlayTest(name, 'eq', value, false, undefined),
@@ -417,7 +451,16 @@ export type GraphQueryValue =
       readonly counts: readonly { readonly source: number; readonly count: GraphCount }[]
     }
   | { readonly sort: 'intos'; readonly intos: readonly GraphIntoAnswer[] }
+  | { readonly sort: 'chains'; readonly chains: readonly GraphChains[] }
   | { readonly sort: 'rewrites'; readonly rewrites: readonly GraphRewriteUse[] }
+
+/** One target's first paths, from one `into` or, when absent, from all together. */
+export type GraphChains = {
+  readonly target: number
+  readonly into?: number
+  readonly paths: readonly (readonly GraphSegment[])[]
+  readonly total?: GraphCount
+}
 
 export type GraphQueryResult = {
   readonly value: GraphQueryValue
@@ -608,6 +651,16 @@ export function compileGraphQuery(
         walkOf(at.walk)
         expect(child(at.targets), 'nodes', at.op)
         return 'intos'
+      case 'chains':
+        walkOf(at.walk)
+        if (!spec.walks.get(at.walk)?.cross) {
+          throw new GraphQueryError('spec', `Walk ${at.walk} crosses into nothing`)
+        }
+        if (!Number.isSafeInteger(at.k) || at.k < 1) {
+          throw new GraphQueryError('limit', `chains takes a positive whole k, not ${at.k}`)
+        }
+        expect(child(at.targets), 'nodes', at.op)
+        return 'chains'
     }
   }
   const sort = sortOf(node, 0)
@@ -649,6 +702,12 @@ export class GraphCaveat {
 
   async passedEverything(walk: string): Promise<void> {
     for (const node of (await this.unresolved(walk)).unresolved.nodes) {
+      this.found.add(node)
+    }
+  }
+
+  add(nodes: Iterable<number>): void {
+    for (const node of nodes) {
       this.found.add(node)
     }
   }
@@ -1089,6 +1148,8 @@ class Evaluation {
         }
         return { sort: 'paths', paths: found }
       }
+      case 'chains':
+        return { sort: 'chains', chains: await this.chains(at, await nodesOf(at.targets)) }
       case 'into': {
         const { model, unresolved } = await engine.unresolvedFor(at.walk, work)
         const crossings = await engine.crossingsFor(at.walk, work)
@@ -1099,6 +1160,59 @@ class Evaluation {
         }
       }
     }
+  }
+
+  // Every target's paths are bounded before any is listed, so a listing is
+  // never cut short.
+  private async chains(
+    at: Extract<GraphQueryNode, { op: 'chains' }>,
+    targets: readonly number[],
+  ): Promise<GraphChains[]> {
+    const { engine, work, caveat } = this
+    const { model, unresolved } = await engine.unresolvedFor(at.walk, work)
+    const crossings = await engine.crossingsFor(at.walk, work)
+    const built: { target: number; shortest: GraphShortestPaths; groups: number[][] }[] = []
+    let bound = 0n
+    for (const target of targets) {
+      const nodes = model.naming([target])
+      if (!nodes.length) {
+        continue
+      }
+      const shortest = await GraphShortestPaths.build(model, crossings, nodes, work, at.entry, {
+        total: at.total,
+      })
+      const intos = shortest.intos()
+      const groups = at.together ? (intos.length ? [intos] : []) : intos.map(into => [into])
+      for (const group of groups) {
+        bound += shortest.bound(group, at.k)
+      }
+      built.push({ target, shortest, groups })
+    }
+    if (bound > BigInt(work.left)) {
+      throw new GraphShortestPathsError(bound, work.left)
+    }
+    const found: GraphChains[] = []
+    for (const { target, shortest, groups } of built) {
+      for (const group of groups) {
+        const paths: GraphSegment[][] = []
+        for await (const path of shortest.paths(group, at.k, work)) {
+          paths.push(path)
+        }
+        let total: bigint | undefined
+        for (const into of group) {
+          caveat.add(passedFrom(model, crossings, unresolved, listOf(model.enter, into), work, at.entry))
+          const each = shortest.total(into)
+          total = each === undefined ? undefined : (total ?? 0n) + BigInt(each)
+        }
+        found.push({
+          target,
+          ...(at.together ? {} : { into: group[0] ?? -1 }),
+          paths,
+          ...(total === undefined ? {} : { total }),
+        })
+      }
+    }
+    return found
   }
 
   private async nodeValue(value: GraphQueryValue): Promise<GraphNodes> {

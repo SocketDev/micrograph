@@ -753,6 +753,38 @@ describe('the query language over a spec of another format', () => {
     expect(first.value).toMatchObject({ sort: 'nodes', nodes: [3] })
   })
 
+  it('lists each region’s first paths to a place, shortest first', async () => {
+    const engine = await engineOf(atlas())
+    const D = Q.nodes('place', 'code', 'D')
+    const model = await engine.model('route')
+    const index = await GraphIntoPathsIndex.build(
+      model,
+      await GraphCrossings.build(model, work()),
+      model.naming([4]),
+      work(),
+      'all',
+    )
+    const perInto = (await answer(engine, Q.chains('route', D, 1, { total: true }))).value
+    const expected = await Promise.all(
+      [...index.answers.keys()].sort((a, b) => a - b).map(async into => ({
+        target: 4,
+        into,
+        paths: (await listed(index, into)).sort(compareShortest).slice(0, 1),
+        total: BigInt(index.answers.get(into)?.count ?? 0),
+      })),
+    )
+    expect(expected.length).toBeGreaterThan(0)
+    expect(perInto).toEqual({ sort: 'chains', chains: expected })
+    const together = (await answer(engine, Q.chains('route', D, 10, { together: true }))).value
+    expect(together.sort === 'chains' && together.chains.map(({ into, total }) => [into, total])).toEqual([
+      [undefined, undefined],
+    ])
+    await expect(engine.run(engine.compile(Q.chains('route', D, 10)), { budget: 60 })).rejects.toThrow(
+      /steps/,
+    )
+    expect(() => engine.compile(Q.chains('route', D, 0))).toThrow(GraphQueryError)
+  })
+
   it('counts and lists paths, and answers per region', async () => {
     const engine = await engineOf(atlas())
     const graphs = Q.subgraph('route', Q.subjects('route'), AT_D)
