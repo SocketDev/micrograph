@@ -9,6 +9,7 @@ on:
       - "crates/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".github/workflows/release-native.yaml"
   workflow_dispatch:
 
@@ -49,8 +50,7 @@ jobs:
 
       - name: Set up rust
         run: |
-          rustup update --no-self-update stable
-          rustup default stable
+          rustup toolchain install
           rustup target add "$TARGET"
 
       # glibc 2.28 is the floor of Node 22's Linux platforms (nodejs/node BUILDING.md, v22.x).
