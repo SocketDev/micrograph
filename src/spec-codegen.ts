@@ -44,6 +44,10 @@ function key(name: string): string {
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) ? name : quoted(name)
 }
 
+function access(name: string): string {
+  return key(name) === name ? `.${name}` : `[${quoted(name)}]`
+}
+
 function union(members: readonly string[], indent = ''): string {
   if (members.length === 0) {
     return 'never'
@@ -166,6 +170,7 @@ function inputMembers(
 }
 
 function formReturn(
+  member: string,
   kind: GraphKind,
   form: GraphForm,
   indent: string,
@@ -176,7 +181,7 @@ function formReturn(
   return [
     ...locals.map(local => `${indent}${local}\n`),
     `${indent}return {\n`,
-    `${indent}  kind: ${quoted(kind.name)},\n`,
+    `${indent}  ${key(member)}: ${quoted(kind.name)},\n`,
     ...members.map(member => `${indent}  ${member},\n`),
     `${indent}}\n`,
   ].join('')
@@ -194,12 +199,12 @@ function inputOfSource(spec: GraphSpec, prefix: string): string {
   const same = (_: string, read: string) => read
   const cases = spec.kinds.map(kind => {
     if (kind.forms.length === 1) {
-      return `    case ${quoted(kind.name)}: {\n${formReturn(kind, kind.defaultForm, '      ', same, RECORD_READ)}    }\n`
+      return `    case ${quoted(kind.name)}: {\n${formReturn(spec.inputTypeMember, kind, kind.defaultForm, '      ', same, RECORD_READ)}    }\n`
     }
     const forms = kind.forms
       .map(
         form =>
-          `        case ${quoted(form.name)}: {\n${formReturn(kind, form, '          ', same, RECORD_READ)}        }\n`,
+          `        case ${quoted(form.name)}: {\n${formReturn(spec.inputTypeMember, kind, form, '          ', same, RECORD_READ)}        }\n`,
       )
       .join('')
     return `    case ${quoted(kind.name)}:\n      switch (read.form) {\n${forms}      }\n      break\n`
@@ -230,7 +235,7 @@ function withHostSource(spec: GraphSpec, prefix: string): string {
       optional: (slot: number) => `node.${kind.defaultForm.slots[slot]?.name}`,
       list: (slot: number) => `node.${kind.defaultForm.slots[slot]?.name}`,
     }
-    return `  if (node.kind === ${quoted(kind.name)}) {\n${formReturn(kind, kind.defaultForm, '    ', value, read)}  }\n`
+    return `  if (node${access(spec.inputTypeMember)} === ${quoted(kind.name)}) {\n${formReturn(spec.inputTypeMember, kind, kind.defaultForm, '    ', value, read)}  }\n`
   })
   return (
     `export function ${lowerFirst(prefix)}NodeWithHost<P, Q>(\n  node: ${prefix}NodeInput<P>,\n  host: (value: P) => Q,\n): ${prefix}NodeInput<Q> {\n` +
@@ -281,7 +286,7 @@ export function graphTypesSource(
   const inputs = spec.kinds.flatMap(kind =>
     kind.forms.map(form =>
       inlineObject([
-        `kind: ${quoted(kind.name)}`,
+        `${key(spec.inputTypeMember)}: ${quoted(kind.name)}`,
         ...formFields(kind, form, 'P'),
       ]),
     ),

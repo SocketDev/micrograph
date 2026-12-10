@@ -2,6 +2,7 @@
   "format": "atlas",
   "version": 1,
   "typeMember": "is",
+  "inputTypeMember": "of",
   "headerType": "atlas-header",
   "overlayType": "note",
   "rules": {

@@ -84,14 +84,14 @@ export type AtlasNode =
   | AtlasMap
 
 export type AtlasNodeInput<P> =
-  | { kind: 'place'; code: string }
-  | { kind: 'stop'; place: number; next?: number[]; unmapped?: never }
-  | { kind: 'stop'; region: number; next?: number[]; unmapped?: never }
-  | { kind: 'stop'; place: number; unmapped: true; next?: never }
-  | { kind: 'detour'; skip: number; take: number }
-  | { kind: 'route'; label: string; starts?: number[]; detours?: number[] }
-  | { kind: 'region'; name: string; routes?: number[] }
-  | { kind: 'map'; title: string; regions: number[] }
+  | { of: 'place'; code: string }
+  | { of: 'stop'; place: number; next?: number[]; unmapped?: never }
+  | { of: 'stop'; region: number; next?: number[]; unmapped?: never }
+  | { of: 'stop'; place: number; unmapped: true; next?: never }
+  | { of: 'detour'; skip: number; take: number }
+  | { of: 'route'; label: string; starts?: number[]; detours?: number[] }
+  | { of: 'region'; name: string; routes?: number[] }
+  | { of: 'map'; title: string; regions: number[] }
 
 export type AtlasSlotNames = {
   place: never
@@ -132,7 +132,7 @@ export function atlasNodeInputOf(
   switch (read.kind) {
     case 'place': {
       return {
-        kind: 'place',
+        of: 'place',
         code: read.string(0),
       }
     }
@@ -140,21 +140,21 @@ export function atlasNodeInputOf(
       switch (read.form) {
         case 'visit': {
           return {
-            kind: 'stop',
+            of: 'stop',
             place: read.one(0),
             next: read.list(1),
           }
         }
         case 'transfer': {
           return {
-            kind: 'stop',
+            of: 'stop',
             region: read.one(0),
             next: read.list(1),
           }
         }
         case 'unmapped': {
           return {
-            kind: 'stop',
+            of: 'stop',
             place: read.one(0),
             unmapped: true,
           }
@@ -163,14 +163,14 @@ export function atlasNodeInputOf(
       break
     case 'detour': {
       return {
-        kind: 'detour',
+        of: 'detour',
         skip: read.one(0),
         take: read.one(1),
       }
     }
     case 'route': {
       return {
-        kind: 'route',
+        of: 'route',
         label: read.string(0),
         starts: read.list(0),
         detours: read.list(1),
@@ -178,14 +178,14 @@ export function atlasNodeInputOf(
     }
     case 'region': {
       return {
-        kind: 'region',
+        of: 'region',
         name: read.string(0),
         routes: read.list(0),
       }
     }
     case 'map': {
       return {
-        kind: 'map',
+        of: 'map',
         title: read.string(0),
         regions: read.list(0),
       }

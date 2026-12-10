@@ -2,6 +2,7 @@
   "format": "rich-sbom",
   "version": 1,
   "typeMember": "type",
+  "inputTypeMember": "kind",
   "headerType": "header",
   "overlayType": "overlay",
   "rules": {

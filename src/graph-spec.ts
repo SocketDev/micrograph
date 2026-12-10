@@ -199,6 +199,8 @@ export type GraphSpec = {
   readonly format: string
   readonly version: number
   readonly typeMember: string
+  // The member naming a builder input's kind.
+  readonly inputTypeMember: string
   readonly headerType: string
   readonly overlayType: string
   readonly rules: GraphRuleNames
@@ -665,6 +667,17 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     rawKind(kind, `kinds[${at}]`),
   )
   const { kinds, kindIndex } = compileKinds(raw, blockNames)
+  for (const name of ['typeMember', 'inputTypeMember']) {
+    const member = text(spec[name], name)
+    for (const kind of kinds) {
+      if (
+        kind.strings.some(field => field.name === member) ||
+        kind.forms.some(form => form.allowed.has(member))
+      ) {
+        fail(name, `is a member of ${kind.name}`)
+      }
+    }
+  }
   const kindNamed = (name: unknown, where: string) =>
     kindIndex.get(text(name, where)) ??
     fail(where, `names no kind ${String(name)}`)
@@ -1135,6 +1148,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
         ? spec['version']
         : fail('version', 'is no number'),
     typeMember: text(spec['typeMember'], 'typeMember'),
+    inputTypeMember: text(spec['inputTypeMember'], 'inputTypeMember'),
     headerType: text(spec['headerType'], 'headerType'),
     overlayType: text(spec['overlayType'], 'overlayType'),
     rules: ruleNames(spec['rules']),
