@@ -1,8 +1,8 @@
 {
-  "name": "@socketsecurity/rich-sbom",
+  "name": "@socketsecurity/micrograph",
   "version": "0.0.0",
   "private": true,
-  "description": "Rich SBOM format: types, builder and helpers",
+  "description": "Socket μgraph: a spec language, engine and format for lightweight, information-rich graphs such as SBOMs",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@10.33.0",

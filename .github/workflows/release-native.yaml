@@ -61,13 +61,13 @@ jobs:
             export CARGO_ZIGBUILD_PYTHON_PATH="$RUNNER_TEMP/zig/bin/python"
             cargo install --locked --version 0.24.1 cargo-zigbuild
             cargo zigbuild --locked --release --target "$TARGET.2.28"
-            library="target/$TARGET/release/librich_sbom_native.so"
+            library="target/$TARGET/release/libmicrograph_native.so"
           else
             cargo build --locked --release --target "$TARGET"
-            library="target/$TARGET/release/librich_sbom_native.dylib"
+            library="target/$TARGET/release/libmicrograph_native.dylib"
           fi
           mkdir out
-          cp "$library" "out/rich-sbom-native-$TARGET.node"
+          cp "$library" "out/micrograph-native-$TARGET.node"
 
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86
         if: matrix.test
@@ -83,7 +83,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm vitest run src/query/graph-query-native.vitest.ts
         env:
-          RICH_SBOM_NATIVE: native/out/rich-sbom-native-${{ matrix.target }}.node
+          MICROGRAPH_NATIVE: native/out/micrograph-native-${{ matrix.target }}.node
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:

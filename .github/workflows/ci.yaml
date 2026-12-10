@@ -48,9 +48,9 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --release -- -D warnings
           cargo build --locked --release
-          library=librich_sbom_native.so
-          if [ "$RUNNER_OS" = macOS ]; then library=librich_sbom_native.dylib; fi
-          cp "target/release/$library" rich-sbom-native.node
+          library=libmicrograph_native.so
+          if [ "$RUNNER_OS" = macOS ]; then library=libmicrograph_native.dylib; fi
+          cp "target/release/$library" micrograph-native.node
       - run: pnpm vitest run src/query/graph-query-native.vitest.ts
         env:
-          RICH_SBOM_NATIVE: native/rich-sbom-native.node
+          MICROGRAPH_NATIVE: native/micrograph-native.node

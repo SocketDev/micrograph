@@ -25,7 +25,7 @@ import type {
 } from './graph-query.js'
 import type { NativeQueryResult } from './graph-query-native.js'
 
-const path = process.env['RICH_SBOM_NATIVE']
+const path = process.env['MICROGRAPH_NATIVE']
 const native = path ? loadGraphQueryNative(path) : undefined
 
 it('names the version its native build declares', () => {

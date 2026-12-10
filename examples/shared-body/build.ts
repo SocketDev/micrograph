@@ -1,15 +1,15 @@
-import { isObject } from '@socketsecurity/rich-sbom/document'
-import { RichSBOMOverlays } from '@socketsecurity/rich-sbom/overlay'
+import { isObject } from '@socketsecurity/micrograph/document'
+import { RichSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import {
   RICH_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
-} from '@socketsecurity/rich-sbom/overlay-registry'
-import { RichSBOMStore } from '@socketsecurity/rich-sbom/store'
+} from '@socketsecurity/micrograph/overlay-registry'
+import { RichSBOMStore } from '@socketsecurity/micrograph/store'
 
 import type {
   RichSBOMOverlayValues,
   GraphOverlayRegistry,
-} from '@socketsecurity/rich-sbom/overlay-registry'
+} from '@socketsecurity/micrograph/overlay-registry'
 
 type Advisory = { id: string; summary: string }
 
