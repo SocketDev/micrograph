@@ -101,7 +101,7 @@ export class GraphBudgetError extends Error {
     readonly limit: number,
   ) {
     super(
-      `The dependency trees take more than the host's ${budget} of ${limit}`,
+      `The subject trees take more than the host's ${budget} of ${limit}`,
     )
   }
 }
