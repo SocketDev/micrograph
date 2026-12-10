@@ -745,6 +745,32 @@ describe('Reading a document with records of unknown types', () => {
     expect(await read.encode()).toEqual(await overlays.encode())
     expect(await read.document()).toEqual(doc)
   })
+
+  it('lists values at the positions of the document they were read from', async () => {
+    const { store, producer, workspace, a } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('definedAt', [producer, workspace, a], { file: 'a/pom.xml' })
+    const later: unknown[] = withRecordAt(await overlays.document(), 1, {
+      type: 'example.future',
+    })
+    const read = await RichSBOMOverlays.load(later, identity, HOST)
+    const listed: unknown[] = []
+    await read.forEachText('definedAt', positions => {
+      for (const position of positions) {
+        const record = later[position]
+        listed.push(
+          isObject(record)
+            ? [record['type'], record['tool'] ?? record['key']]
+            : record,
+        )
+      }
+    })
+    expect(listed).toEqual([
+      ['producer', 'maven'],
+      ['workspace', undefined],
+      ['member', 'org.example:a'],
+    ])
+  })
 })
 
 async function textsOf(written: {

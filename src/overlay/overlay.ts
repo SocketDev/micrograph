@@ -1078,7 +1078,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     ) {
       return
     }
-    const numbering = await this.store.numbering()
+    const numbering = this.loaded?.numbering ?? (await this.store.numbering())
     const positions: number[] = []
     for (const [path, entries] of this.subjectEntries(name)) {
       if (shouldYieldEventLoop()) {
