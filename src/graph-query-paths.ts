@@ -312,6 +312,7 @@ export async function condense(
   graph: GraphSubgraph,
   work: GraphQueryWork,
   keep: Iterable<number> = graph.roots,
+  counted = true,
 ): Promise<GraphCondensed> {
   const local = new Map<number, number>()
   graph.nodes.forEach((node, at) => local.set(node, at))
@@ -352,7 +353,7 @@ export async function condense(
     let count: GraphCount = 0
     let below = 0
     for (const node of component) {
-      if (targets.has(node)) {
+      if (counted && targets.has(node)) {
         count = addCounts(count, 1)
       }
       const edges = graph.edges.get(node) ?? []
@@ -360,7 +361,9 @@ export async function condense(
       for (const next of edges) {
         const child = componentOf.get(next) ?? index
         if (child !== index) {
-          count = addCounts(count, live[child] ?? 0)
+          if (counted) {
+            count = addCounts(count, live[child] ?? 0)
+          }
           below = Math.max(below, longest[child] ?? 0)
           waiting[child] = (waiting[child] ?? 1) - 1
           if (waiting[child] === 0) {

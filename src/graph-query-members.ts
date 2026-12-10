@@ -231,7 +231,7 @@ export async function intoAnswers(
   return answers
 }
 
-/** An `into`'s paths to the targets: its count is exact, its paths listed on request. */
+/** An `into`'s paths to the targets: its count is exact, or 0 when not counted. */
 export type GraphIntoPaths = {
   readonly into: number
   readonly count: GraphCount
@@ -274,8 +274,9 @@ export class GraphIntoPathsIndex {
     readonly condensed: GraphCondensed,
     readonly answers: ReadonlyMap<number, GraphIntoPaths>,
     readonly sources: number,
-    private readonly entryBase: number,
-    private readonly entrySources: readonly number[],
+    readonly entryBase: number,
+    readonly entrySources: readonly number[],
+    readonly counted: boolean,
   ) {}
 
   static async build(
@@ -284,6 +285,7 @@ export class GraphIntoPathsIndex {
     targets: readonly number[],
     work: GraphQueryWork,
     entry: GraphCrossingEntry,
+    counted = true,
   ): Promise<GraphIntoPathsIndex> {
     const cross = model.walk.cross
     if (!cross) {
@@ -464,7 +466,7 @@ export class GraphIntoPathsIndex {
       targets: hits,
       edges,
     }
-    const condensed = await condense(graph, work, [...entriesOf.values()].flat())
+    const condensed = await condense(graph, work, [...entriesOf.values()].flat(), counted)
     const answers = new Map<number, GraphIntoPaths>()
     for (const into of model.positionsOf(cross.into)) {
       const roots: number[] = []
@@ -478,7 +480,7 @@ export class GraphIntoPathsIndex {
           condensed.counts.get(condensed.componentOf.get(root) ?? -1) ?? 0,
         )
       }
-      if (!isZero(count)) {
+      if (counted ? !isZero(count) : roots.length) {
         answers.set(into, { into, count, roots })
       }
     }
@@ -490,6 +492,7 @@ export class GraphIntoPathsIndex {
       leading.size,
       entryBase,
       entrySources,
+      counted,
     )
   }
 
@@ -498,6 +501,9 @@ export class GraphIntoPathsIndex {
     into: number,
     work: GraphQueryWork,
   ): AsyncGenerator<GraphSegment[]> {
+    if (!this.counted) {
+      throw new Error('Listing every path needs the counts this index was built without')
+    }
     const answer = this.answers.get(into)
     if (!answer) {
       return

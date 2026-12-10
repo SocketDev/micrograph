@@ -25,6 +25,7 @@ import {
   countPaths,
   subgraph,
 } from './graph-query-paths.js'
+import { GraphShortestPaths, compareShortest } from './graph-query-shortest.js'
 import { GraphQueryEngine, GraphQueryError, Q } from './graph-query.js'
 import { compileGraphSpec } from './graph-spec.js'
 import { GraphDocumentStore } from './graph-store.js'
@@ -378,6 +379,55 @@ describe('paths per crossing target, against each walk source’s own copy', () 
               const last = path[path.length - 1]?.nodes
               expect(targets).toContain(last?.[last.length - 1])
             }
+          }
+        }
+      }
+    },
+  )
+})
+
+describe('the shortest paths per target, against the full listing', () => {
+  it.each(Array.from({ length: 150 }, (_, seed) => seed + 1))(
+    'lists the first k in canonical order, seed %i',
+    async seed => {
+      const doc = randomModules(seed)
+      const model = await modelOf(RICH_SBOM_SPEC, 'group', doc)
+      const crossings = await GraphCrossings.build(model, work())
+      for (const entry of ['all', 'matching'] as const) {
+        for (const pkg of [1, 2, 3]) {
+          const targets = model.naming([pkg])
+          const index = await GraphIntoPathsIndex.build(model, crossings, targets, work(), entry)
+          const shortest = await GraphShortestPaths.build(model, crossings, targets, work(), entry, {
+            total: true,
+          })
+          expect(shortest.intos()).toEqual([...index.answers.keys()].sort((a, b) => a - b))
+          for (const [into, { count }] of index.answers) {
+            expect(shortest.total(into)).toBe(BigInt(count))
+            if (BigInt(count) > 200n) {
+              continue
+            }
+            const all = (await listed(index, into)).sort(compareShortest)
+            for (const k of [1, 3, 10]) {
+              const found: GraphSegment[][] = []
+              const spent = work()
+              for await (const path of shortest.paths([into], k, spent)) {
+                found.push(path)
+              }
+              expect(found).toEqual(all.slice(0, k))
+              expect(BigInt(spent.spent)).toBeLessThanOrEqual(shortest.bound([into], k))
+            }
+          }
+          const intos = shortest.intos()
+          if (intos.every(into => BigInt(index.answers.get(into)?.count ?? 0) <= 200n)) {
+            const all: GraphSegment[][] = []
+            for (const into of intos) {
+              all.push(...(await listed(index, into)))
+            }
+            const found: GraphSegment[][] = []
+            for await (const path of shortest.paths(intos, 10, work())) {
+              found.push(path)
+            }
+            expect(found).toEqual(all.sort(compareShortest).slice(0, 10))
           }
         }
       }
