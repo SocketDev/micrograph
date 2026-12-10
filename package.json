@@ -62,29 +62,9 @@
       "types": "./dist/query/graph-query.d.ts",
       "default": "./dist/query/graph-query.js"
     },
-    "./graph-query-attribution": {
-      "types": "./dist/query/graph-query-attribution.d.ts",
-      "default": "./dist/query/graph-query-attribution.js"
-    },
-    "./graph-query-counts": {
-      "types": "./dist/query/graph-query-counts.d.ts",
-      "default": "./dist/query/graph-query-counts.js"
-    },
-    "./graph-query-members": {
-      "types": "./dist/query/graph-query-members.d.ts",
-      "default": "./dist/query/graph-query-members.js"
-    },
-    "./graph-query-model": {
-      "types": "./dist/query/graph-query-model.d.ts",
-      "default": "./dist/query/graph-query-model.js"
-    },
     "./graph-query-native": {
       "types": "./dist/query/graph-query-native.d.ts",
       "default": "./dist/query/graph-query-native.js"
-    },
-    "./graph-query-paths": {
-      "types": "./dist/query/graph-query-paths.d.ts",
-      "default": "./dist/query/graph-query-paths.js"
     },
     "./graph-rebind": {
       "types": "./dist/graph/graph-rebind.d.ts",

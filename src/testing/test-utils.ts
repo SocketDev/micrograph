@@ -1,9 +1,7 @@
 import { RICH_SBOM_HEADER } from '../format/document.js'
-import { GraphQueryModel, GraphQueryWork, graphQueryRecords } from '../query/graph-query-model.js'
 import { RichSBOMStore } from '../store/store.js'
 
 import type { RichSBOM } from '../format/document.js'
-import type { GraphSpec } from '../graph/graph-spec.js'
 import type { GraphQueryFailure, GraphQueryResult, GraphQueryValue } from '../query/graph-query.js'
 import type { RichSBOMBatch, RichSBOMNodeInput } from '../store/store.js'
 
@@ -442,12 +440,4 @@ export function randomModules(seed: number, scale = 1): unknown[] {
   const workspace = doc.push({ type: 'workspace', root: all[0], members: all }) - 1
   doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
   return doc
-}
-
-export function modelOf(
-  spec: GraphSpec,
-  walk: string,
-  doc: readonly unknown[],
-): Promise<GraphQueryModel> {
-  return GraphQueryModel.load(spec, walk, graphQueryRecords(spec, doc), new GraphQueryWork('test', Infinity))
 }

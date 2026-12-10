@@ -224,8 +224,7 @@ fn first_seen(values: impl Iterator<Item = i32>) -> Vec<i32> {
     values.filter(|&value| seen.insert(value)).collect()
 }
 
-/// One declared walk of a document, laid out for queries, as
-/// `GraphQueryModel` lays it out.
+/// One declared walk of a document, laid out for queries.
 pub struct Model {
     pub size: usize,
     pub walk: usize,
@@ -386,7 +385,7 @@ impl Model {
         }
     }
 
-    /// The values `GraphQueryModel.held` counts at the same point of a load.
+    /// The values the model holds at a point of its load.
     fn held(&self, loaded: Loaded) -> f64 {
         let adjacency = |lists: &Lists| lists.start.len() + lists.targets.len();
         let size = self.size;
