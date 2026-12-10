@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::query::subjects::{Mode, SetBuilder, Space, SubjectSet};
+use crate::query::ends::Ends;
+use crate::query::subjects::{SetBuilder, Space, SubjectSet};
 use crate::util::js::canonical_json;
 use crate::work::{Done, Work, error};
 use rustc_hash::FxHashMap as FxMap;
@@ -47,17 +48,11 @@ pub enum Predicate {
 
 const EXISTS: &str = "\u{0}exists";
 
-struct Cell {
-    a: i32,
-    b: i32,
-    list: Vec<i32>,
-}
-
 struct ValueIndex {
     revision: f64,
     kind: String,
     texts: FxMap<String, usize>,
-    by_text: Vec<(Vec<Cell>, FxMap<i64, usize>)>,
+    by_text: Vec<Vec<(i32, u32, i32)>>,
     sets: HashMap<String, SubjectSet>,
 }
 
@@ -105,48 +100,33 @@ impl OverlayIndex {
             by_text: Vec::new(),
             sets: HashMap::default(),
         };
-        let record = |built: &mut ValueIndex,
-                      space: &Space,
-                      text: &str,
-                      a: i32,
-                      b: i32,
-                      index: i32|
-         -> Done<()> {
+        let mut record = |text: &str, subject: (i32, u32, i32)| {
             let at = match built.texts.get(text) {
                 Some(&at) => at,
                 None => {
                     built.texts.insert(text.to_string(), built.by_text.len());
-                    built.by_text.push((Vec::new(), FxMap::default()));
+                    built.by_text.push(Vec::new());
                     built.by_text.len() - 1
                 }
             };
-            let key = space.key(kind, a, b)?;
-            let (cells, keys) = &mut built.by_text[at];
-            let cell = *keys.entry(key).or_insert_with(|| {
-                cells.push(Cell {
-                    a,
-                    b,
-                    list: Vec::new(),
-                });
-                cells.len() - 1
-            });
-            cells[cell].list.push(index);
-            Ok(())
+            built.by_text[at].push(subject);
         };
         if let Some(values) = overlays.values.get(name) {
             for (path, text) in values.each() {
+                work.steps(path.len())?;
                 let (a, b, prefix) = cell_of_path(space, kind, path)?;
-                let index = space.prefix_index(kind, a, &prefix)?;
-                record(&mut built, space, text, a, b, index)?;
-                record(&mut built, space, EXISTS, a, b, index)?;
+                if let Some(p) = space.prefix_index(kind, a, &prefix, work)? {
+                    record(text, (a, p, b));
+                    record(EXISTS, (a, p, b));
+                }
             }
         }
-        let mut values = built.by_text.len();
-        for (cells, _) in &built.by_text {
-            for cell in cells {
-                values += 3 + cell.list.len();
-            }
-        }
+        let values = built.by_text.len()
+            + built
+                .by_text
+                .iter()
+                .map(|subjects| 3 * subjects.len())
+                .sum::<usize>();
         work.hold(values as f64)?;
         self.indexes.insert(name.to_string(), built);
         Ok(self.indexes.get_mut(name).expect("indexed"))
@@ -170,18 +150,20 @@ impl OverlayIndex {
             return Ok(known.clone());
         }
         let mut out = SetBuilder::new(space, &index.kind)?;
-        let mut values = 0;
+        let paired = space.is_paired(&index.kind)?;
         if let Some(&at) = index.texts.get(&text) {
-            for cell in &index.by_text[at].0 {
-                let mut prefixes = cell.list.clone();
-                prefixes.sort_unstable();
-                prefixes.dedup();
-                values += 2 + prefixes.len();
-                out.add(space, cell.a, cell.b, Mode::Only, prefixes.into())?;
+            work.steps(index.by_text[at].len())?;
+            for &(a, p, b) in &index.by_text[at] {
+                if paired {
+                    out.end(a, p, b);
+                } else {
+                    out.row(a, p, Ends::Every);
+                }
             }
         }
+        let set = out.done(space, work)?;
+        let values: usize = set.rows.iter().map(|row| 3 + row.ends.words()).sum();
         work.hold(values as f64)?;
-        let set = out.done(false);
         index.sets.insert(text, set.clone());
         Ok(set)
     }

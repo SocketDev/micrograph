@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { RICH_SBOM_SPEC } from '../format/document.js'
+import { RICH_SBOM_HEADER, RICH_SBOM_SPEC } from '../format/document.js'
 import { Q } from './graph-query.js'
 import { GraphDocumentStore } from '../graph/graph-store.js'
 import { GraphOverlays } from '../overlay/overlay.js'
@@ -189,12 +189,78 @@ describe('subject listings', () => {
     for (const kind of spec.subjects.keys()) {
       const { value } = await valueOf(engine, Q.subjects(kind), 'subjects')
       const listing = await value.set.paths()
-      if (!listing.ok && kind === 'memberDependency') {
-        expect(listing.error.kind).toBe('unanswerable')
-        continue
-      }
       expect(listing, kind).toMatchObject({ ok: true, value: await inSpecOrder(spec, doc, kind) })
     }
+  })
+
+  const shared = (unreachedFirst: boolean): unknown[] => [
+    RICH_SBOM_HEADER,
+    { type: 'package', id: 'x@1' },
+    { type: 'dependency', package: 1 },
+    { type: 'member', key: 'm' },
+    unreachedFirst ? { type: 'workspace', root: 3, members: [3], unreached: [2] } : { type: 'workspace', root: 3, members: [3] },
+    unreachedFirst ? { type: 'workspace', root: 3, members: [3] } : { type: 'workspace', root: 3, members: [3], unreached: [2] },
+    { type: 'producer', tool: 't', source: 's', workspaces: [4, 5] },
+  ]
+
+  const pathDependent: [string, unknown[]][] = [
+    ...[1, 2, 3].map((seed): [string, unknown[]] => [`modules ${seed}`, randomModules(seed)]),
+    ['unreached under the first workspace', shared(true)],
+    ['unreached under the second workspace', shared(false)],
+  ]
+
+  async function membersAndTheirDependencies(doc: unknown[]) {
+    const keyOf = (at: number | undefined) => {
+      const record = at === undefined ? undefined : doc[at]
+      return typeof record === 'object' && record !== null && 'key' in record && typeof record.key === 'string'
+        ? record.key
+        : undefined
+    }
+    const dependencies = await inSpecOrder(RICH_SBOM_SPEC, doc, 'memberDependency')
+    const keys = [...new Set(dependencies.flatMap(path => keyOf(path[2]) ?? []))]
+    expect(keys.length).toBeGreaterThan(0)
+    const members = await inSpecOrder(RICH_SBOM_SPEC, doc, 'member')
+    const prefixOf = (path: readonly number[]) => path.slice(0, 3).join()
+    return {
+      dependencies,
+      keys,
+      members,
+      keyed: (key: string) => dependencies.filter(path => keyOf(path[2]) === key),
+      under: (paths: readonly (readonly number[])[]) => {
+        const prefixes = new Set(paths.map(prefixOf))
+        return members.filter(path => prefixes.has(prefixOf(path)))
+      },
+    }
+  }
+
+  it.each(pathDependent)('select subjects by their anchor under each path above it, %s', async (_, doc) => {
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const { keys, keyed } = await membersAndTheirDependencies(doc)
+    for (const key of keys) {
+      expect(await queryPaths(engine, Q.subjects('memberDependency', 'key', key)), key).toEqual(keyed(key))
+    }
+  })
+
+  it.each(pathDependent)('lower to subjects under each path above their anchor, %s', async (_, doc) => {
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const { keys, keyed } = await membersAndTheirDependencies(doc)
+    for (const key of keys) {
+      expect(await queryPaths(engine, Q.subjects('member', 'key', key).under('memberDependency')), key).toEqual(
+        keyed(key),
+      )
+    }
+  })
+
+  it.each(pathDependent)('complement subjects under each path above their anchor, %s', async (_, doc) => {
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const { dependencies, keys, keyed, under } = await membersAndTheirDependencies(doc)
+    for (const key of keys) {
+      const rest = dependencies.filter(path => !keyed(key).includes(path))
+      const others = Q.subjects('memberDependency').except(Q.subjects('memberDependency', 'key', key))
+      expect(await queryPaths(engine, others), key).toEqual(rest)
+      expect(await queryPaths(engine, others.up('member')), key).toEqual(under(rest))
+    }
+    expect(await queryPaths(engine, Q.subjects('memberDependency').up('member'))).toEqual(under(dependencies))
   })
 
   it.each([1, 2, 3])('keep that order for a subset, modules %i', async seed => {

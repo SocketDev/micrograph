@@ -1,5 +1,6 @@
 pub mod counts;
 pub mod encode;
+pub mod ends;
 pub mod engine;
 pub mod hits;
 pub mod members;

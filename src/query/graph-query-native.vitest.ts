@@ -128,16 +128,19 @@ describe('runs within limits', () => {
   })
 
   it('stop a listing at its limits', async () => {
-    const engine = queryEngine(ATLAS, randomAtlas(5))
-    const { value } = await valueOf(engine, Q.subjects('leg'), 'subjects')
-    const full = await value.set.paths()
+    const listing = async (limits: { budget?: number; memoryLimit?: number } = {}) => {
+      const engine = queryEngine(ATLAS, randomAtlas(5))
+      const { value } = await valueOf(engine, Q.subjects('leg'), 'subjects')
+      return value.set.paths(limits)
+    }
+    const full = await listing()
     expect(full.ok).toBe(true)
     expect(full.stats.held).toBeGreaterThan(0)
-    expect(await value.set.paths({ memoryLimit: full.stats.held - 1 })).toMatchObject({
+    expect(await listing({ memoryLimit: full.stats.held - 1 })).toMatchObject({
       ok: false,
       error: { kind: 'memory' },
     })
-    expect(await value.set.paths({ budget: full.stats.steps - 1 })).toMatchObject({ ok: false, error: { kind: 'steps' } })
+    expect(await listing({ budget: full.stats.steps - 1 })).toMatchObject({ ok: false, error: { kind: 'steps' } })
   })
 
   it('charge a listing for the subjects it passes over', async () => {
@@ -298,17 +301,22 @@ describe('runs over records the spec does not expect', () => {
     }
   })
 
-  it.each([
-    ['a dangling step', { is: 'stop', place: 3, next: [99] }],
-    ['a negative step', { is: 'stop', place: 3, next: [-1] }],
-    ['a dangling place', { is: 'stop', place: 99 }],
-  ] as const)('answer over %s', async (_, record) => {
+  it('answer over a dangling place', async () => {
     const doc = randomAtlas(5)
-    doc[12] = record
+    doc[12] = { is: 'stop', place: 99 }
     const engine = queryEngine(ATLAS, doc)
     for (const query of edgeQueries) {
       expect((await engine.run(engine.compile(query))).ok).toBe(true)
     }
+  })
+
+  it.each([99, -1])('refuse to list a walk through a step to %i, which is no node', async missing => {
+    const doc = randomAtlas(5)
+    doc[12] = { is: 'stop', place: 3, next: [missing] }
+    const engine = queryEngine(ATLAS, doc)
+    await expect(engine.run(engine.compile(Q.occurrences('leg', atP0).reaching()))).rejects.toThrow(
+      `The document has no node at ${missing}`,
+    )
   })
 })
 

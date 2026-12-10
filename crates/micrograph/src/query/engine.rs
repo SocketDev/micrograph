@@ -7,22 +7,23 @@ use serde::Serialize;
 use num_bigint::BigUint;
 
 use crate::graph::records::Records;
-use crate::graph::spec::{Level, Spec};
+use crate::graph::spec::{Level, Spec, UnionPart};
 use crate::overlay::subject_graph::Graph;
 use crate::query::counts::{Count, affords};
+use crate::query::ends::{Ends, Positions, words_for};
 use crate::query::members::{
     Crossings, Entry, IntoAnswer, Segment, Unresolved, into_answers, passed_from,
 };
 use crate::query::model::Model;
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
-use crate::query::overlays::{OverlayIndex, Overlays, Predicate, cell_of_path};
+use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
 use crate::query::paths::{
     ConeCache, Subgraph, all_paths, condense, count_paths, paths_with, shortest, subgraph,
 };
 use crate::query::shortest::{ShortestPaths, shortest_paths_error};
 use crate::query::subjects::{
-    Cell, Lift, LiftType, Mode, Operation, SetBuilder, Space, SubjectSet, combine_sets, covers,
-    lift_to, lower_to, no_list, sorted_nodes, sorted_unique,
+    EndPositions, Lift, LiftType, List, Operation, SetBuilder, Space, SubjectSet, charge_sort,
+    combine_sets, lift_to, lower_one, lower_to, sorted_nodes, sorted_unique,
 };
 use crate::util::interner::Symbol;
 use crate::work::{Done, Fail, Meter, Rule, Stats, Work, error, query_error};
@@ -327,7 +328,7 @@ impl Engine {
             let mut paths = Vec::new();
             set.each_path(&mut engine.space, work, &mut |work, path| {
                 work.hold(path.len() as f64)?;
-                paths.push(path);
+                paths.push(path.to_vec());
                 Ok(())
             })?;
             engine.space.in_subject_order(&set.kind, paths, work)
@@ -392,8 +393,8 @@ impl Engine {
             })?;
         } else {
             let universe = SubjectSet::universe(&self.space, kind)?;
-            self.space.all_but(&universe, work, &mut |_, _, cell| {
-                found.insert(cell.a);
+            self.space.all_but(&universe, work, &mut |_, _, row| {
+                found.insert(row.a);
                 Ok(())
             })?;
         }
@@ -408,14 +409,15 @@ impl Engine {
         visit: &mut dyn FnMut(i32, usize),
     ) -> Done<()> {
         let space = &mut self.space;
-        let fixed = space.shape(kind)?.fixed_ends;
+        let shape = space.shape_at(kind)?;
+        let fixed = space.shape_by(shape).fixed_ends;
         let (anchor, _) = space.cell_kinds(kind)?;
         for a in space.graph.block(anchor).to_vec() {
-            let prefixes = space.total(kind, a)?;
+            work.one()?;
+            let prefixes = space.total_by(shape, a, work)?;
             let rounds = if fixed { prefixes.min(1) } else { prefixes };
-            for index in 0..rounds {
-                let prefix = space.prefix_at(kind, a, index)?;
-                let ends = space.ends(kind, a, &prefix)?;
+            for p in 0..rounds as u32 {
+                let ends = space.end_list(shape, a, p, work)?;
                 work.steps(ends.len() + 1)?;
                 for &end in ends.iter() {
                     visit(end, if fixed { prefixes } else { 1 });
@@ -492,6 +494,15 @@ impl Engine {
             _ => query_error(Rule::Spec, format!("No walk ends subject kind {kind}")),
         }
     }
+}
+
+type Keep<'a> = dyn FnMut(&mut Engine, &mut Work, &[i32]) -> Done<bool> + 'a;
+
+#[derive(Clone, Copy)]
+enum Source {
+    Anchor,
+    Slot(usize),
+    Above,
 }
 
 struct Scope<'a> {
@@ -695,20 +706,14 @@ impl Scope<'_> {
                     return Ok(Value::Subjects(SubjectSet::universe(&engine.space, kind)?));
                 }
                 let mut out = SetBuilder::new(&engine.space, kind)?;
-                let (a, b) = engine.space.cell_kinds(kind)?;
+                let (a, _) = engine.space.cell_kinds(kind)?;
                 let anchors = self.matching(engine, a, field.as_deref(), match_.as_ref(), false)?;
                 let space = &mut engine.space;
                 for anchor in anchors {
-                    if b < 0 {
-                        out.add(space, anchor, -1, Mode::All, no_list())?;
-                    } else {
-                        let prefix = space.prefix_at(kind, anchor, 0)?;
-                        for &end in space.ends(kind, anchor, &prefix)?.iter() {
-                            out.add(space, anchor, end, Mode::All, no_list())?;
-                        }
-                    }
+                    self.work.one()?;
+                    out.every_at(space, anchor, self.work)?;
                 }
-                Ok(Value::Subjects(out.done(false)))
+                Ok(Value::Subjects(out.done(space, self.work)?))
             }
             Node::Up { input, kind } => {
                 let set = self.set_of(engine, input, scope)?;
@@ -724,18 +729,10 @@ impl Scope<'_> {
                 if !set.complemented {
                     return Ok(Value::Subjects(self.lowered(engine, &set, kind)?));
                 }
-                let lowered = lower_to(
-                    &mut engine.space,
-                    &set.plain(),
-                    kind,
-                    self.work,
-                    &mut |_| {},
-                )?;
-                self.passed_all_below(engine, &set, kind)?;
+                let lowered = self.lowered_all_but(engine, &set.plain(), kind)?;
                 Ok(Value::Subjects(SubjectSet {
-                    kind: kind.clone(),
-                    cells: lowered.cells,
                     complemented: true,
+                    ..lowered
                 }))
             }
             Node::Ends { input } => {
@@ -842,7 +839,9 @@ impl Scope<'_> {
                 let set = self.set_of(engine, sources, scope)?;
                 let sources = engine.space.explicit(&set, self.work)?;
                 let targets = self.nodes_of(engine, targets, scope)?;
-                let anchors = sorted_unique(sources.cells.values().map(|cell| cell.a));
+                self.work.steps(sources.rows.len())?;
+                let mut anchors: Vec<i32> = sources.rows.iter().map(|row| row.a).collect();
+                anchors.dedup();
                 self.passed_from(engine, walk, &anchors)?;
                 let mut cones = ConeCache::default();
                 let mut found = Vec::new();
@@ -1314,35 +1313,86 @@ impl Scope<'_> {
     }
 
     fn lowered(&mut self, engine: &mut Engine, set: &SubjectSet, kind: &str) -> Done<SubjectSet> {
-        let walk = self.walk_below(engine, &set.kind, kind)?;
-        let mut anchors = Vec::new();
-        let lowered = lower_to(&mut engine.space, set, kind, self.work, &mut |anchor| {
-            anchors.push(anchor)
+        let mut read = Vec::new();
+        let lowered = lower_to(&mut engine.space, set, kind, self.work, &mut |a, p| {
+            read.push((a, p))
         })?;
-        if let Some(walk) = walk {
-            self.passed_from(engine, &walk, &anchors)?;
-        }
+        self.passed_below(engine, kind, &read)?;
         Ok(lowered)
     }
 
-    fn walk_below(&self, engine: &Engine, from: &str, to: &str) -> Done<Option<String>> {
-        let subject = engine.space.shape(to)?.subject;
+    /// The walks a kind's last level reads, each with where its sources are.
+    fn walks_below(engine: &Engine, kind: &str) -> Done<Vec<(String, Source)>> {
+        let subject = engine.space.shape(kind)?.subject;
         Ok(match engine.spec.subjects[subject].levels.last() {
-            Some(Level::Walk { walk, .. }) if from != to => Some(walk.clone()),
-            _ => None,
+            Some(Level::Walk { walk, .. }) => vec![(walk.clone(), Source::Anchor)],
+            Some(Level::Union { parts, .. }) => parts
+                .iter()
+                .map(|part| match part {
+                    UnionPart::Each { each, walk } => (walk.clone(), Source::Slot(*each)),
+                    UnionPart::Level { walk } => (walk.clone(), Source::Above),
+                })
+                .collect(),
+            _ => Vec::new(),
         })
     }
 
-    fn passed_all_below(&mut self, engine: &mut Engine, set: &SubjectSet, kind: &str) -> Done<()> {
-        let Some(walk) = self.walk_below(engine, &set.kind, kind)? else {
+    // The sources of each walk that lists the ends of `kind`'s subjects at
+    // these anchors and prefixes.
+    fn passed_below(&mut self, engine: &mut Engine, kind: &str, read: &[(i32, u32)]) -> Done<()> {
+        let walks = Self::walks_below(engine, kind)?;
+        if walks.is_empty() || read.is_empty() {
             return Ok(());
-        };
-        if engine.space.cell_kinds(kind)?.0 != engine.space.cell_kinds(&set.kind)?.0 {
-            return self.passed_everything(engine, &walk);
         }
-        let explicit = engine.space.explicit(set, self.work)?;
-        let anchors: Vec<i32> = explicit.cells.values().map(|cell| cell.a).collect();
-        self.passed_from(engine, &walk, &anchors)
+        let at = engine.space.shape(kind)?.at;
+        for (walk, source) in walks {
+            let mut sources = Vec::new();
+            for &(a, p) in read {
+                self.work.one()?;
+                match source {
+                    Source::Anchor => sources.push(a),
+                    Source::Slot(slot) => {
+                        let targets = engine.space.graph.targets(a, slot)?;
+                        self.work.steps(targets.len())?;
+                        sources.extend_from_slice(targets);
+                    }
+                    Source::Above => {
+                        let prefix = engine.space.prefix(kind, a, p, self.work)?;
+                        sources.extend(at.checked_sub(1).and_then(|above| prefix.get(above)));
+                    }
+                }
+            }
+            let sources = sorted_unique(sources);
+            self.passed_from(engine, &walk, &sources)?;
+        }
+        Ok(())
+    }
+
+    // The lowering of a set whose complement is asked for: every anchor and
+    // prefix outside its lowering to the level above `kind` reads its ends.
+    fn lowered_all_but(
+        &mut self,
+        engine: &mut Engine,
+        set: &SubjectSet,
+        kind: &str,
+    ) -> Done<SubjectSet> {
+        let parent = engine.space.lift_path(kind, &set.kind).and_then(|path| {
+            path.first()
+                .filter(|step| matches!(step.lift, LiftType::End))
+                .map(|step| step.to.clone())
+        });
+        let walks = Self::walks_below(engine, kind)?;
+        let (Some(parent), false) = (parent, walks.is_empty()) else {
+            return lower_to(&mut engine.space, set, kind, self.work, &mut |_, _| {});
+        };
+        let above = lower_to(&mut engine.space, set, &parent, self.work, &mut |_, _| {})?;
+        let mut read = Vec::new();
+        engine.space.all_but(&above, self.work, &mut |_, _, row| {
+            read.push((row.a, row.p));
+            Ok(())
+        })?;
+        self.passed_below(engine, kind, &read)?;
+        lower_one(&mut engine.space, &above, kind, self.work, &mut |_, _| {})
     }
 
     // The nodes subjects end in; for all but A, every end node but those whose
@@ -1350,11 +1400,43 @@ impl Scope<'_> {
     fn ends(&mut self, engine: &mut Engine, set: &SubjectSet) -> Done<Nodes> {
         let shape_at = engine.space.shape_at(&set.kind)?;
         let paired = engine.space.shape_by(shape_at).paired;
-        let end_of = |cell: &Cell| if paired { cell.b } else { cell.a };
+        let mut ends = Vec::new();
+        let mut order = Vec::new();
+        let mut left: FxMap<i32, f64> = FxMap::default();
+        let mut add = |end: i32| match set.complemented {
+            false => ends.push(end),
+            true => {
+                *left.entry(end).or_insert_with(|| {
+                    order.push(end);
+                    0.0
+                }) += 1.0
+            }
+        };
+        let mut last: Option<(List, &Ends)> = None;
+        for row in set.rows.iter() {
+            self.work.one()?;
+            if !paired {
+                add(row.a);
+                continue;
+            }
+            let list = engine.space.end_list(shape_at, row.a, row.p, self.work)?;
+            let seen = last
+                .as_ref()
+                .is_some_and(|(known, ends)| Arc::ptr_eq(known, &list) && ends.shares(&row.ends));
+            if seen && !set.complemented {
+                continue;
+            }
+            for at in row.ends.each(list.len() as u32) {
+                self.work.one()?;
+                add(list[at as usize]);
+            }
+            last = Some((list, &row.ends));
+        }
         if !set.complemented {
             let size = engine.space.graph.size();
+            charge_sort(ends.len(), self.work)?;
             return Ok(Nodes {
-                nodes: Arc::new(sorted_nodes(set.cells.values().map(end_of), size)),
+                nodes: Arc::new(sorted_nodes(ends, size)),
                 complemented: false,
                 universe: None,
                 within: Some(ends_key(&set.kind)),
@@ -1367,16 +1449,7 @@ impl Scope<'_> {
             kind: if paired { b } else { a },
             source: UniverseSource::Ends { kind: kind.clone() },
         };
-        let mut order = Vec::new();
-        let mut left: FxMap<i32, f64> = FxMap::default();
-        for cell in set.cells.values() {
-            let end = end_of(cell);
-            let count = engine.space.count_by(shape_at, cell)? as f64;
-            *left.entry(end).or_insert_with(|| {
-                order.push(end);
-                0.0
-            }) += count;
-        }
+        charge_sort(order.len(), self.work)?;
         let candidates = sorted_nodes(order, engine.space.graph.size());
         let totals = self.end_totals(engine, kind, &candidates)?;
         let covered = candidates
@@ -1409,7 +1482,7 @@ impl Scope<'_> {
         if !paired {
             self.work.hold(2.0 * missing.len() as f64)?;
             for node in missing {
-                let total = engine.space.total_by(shape_at, node)? as f64;
+                let total = engine.space.total_by(shape_at, node, self.work)? as f64;
                 engine
                     .end_totals
                     .get_mut(kind)
@@ -1420,18 +1493,8 @@ impl Scope<'_> {
         }
         let spec = engine.spec.clone();
         let last = spec.subjects[subject].levels.last();
-        match last {
-            Some(Level::Union { parts, .. }) => {
-                for part in parts {
-                    let walk = match part {
-                        crate::graph::spec::UnionPart::Each { walk, .. }
-                        | crate::graph::spec::UnionPart::Level { walk, .. } => walk,
-                    };
-                    self.passed_everything(engine, walk)?;
-                }
-            }
-            Some(Level::Walk { walk, .. }) => self.passed_everything(engine, walk)?,
-            _ => {}
+        for (walk, _) in Self::walks_below(engine, kind)? {
+            self.passed_everything(engine, &walk)?;
         }
         if missing.is_empty() {
             return Ok(Self::totals_of(&engine.end_totals[kind], ends));
@@ -1448,7 +1511,7 @@ impl Scope<'_> {
             for (at, &identity) in hits.identities.iter().enumerate() {
                 let reached = &hits.targets[hits.start[at] as usize..hits.start[at + 1] as usize];
                 for &source in model.sources_of(identity) {
-                    let total = engine.space.total_by(shape_at, source)? as f64;
+                    let total = engine.space.total_by(shape_at, source, self.work)? as f64;
                     for node in reached {
                         if let Some(&slot) = slot_of.get(node) {
                             found[slot].1 += total;
@@ -1703,11 +1766,10 @@ impl Scope<'_> {
                 by_source.push((source, at));
             }
         }
-        by_source.sort_by_key(|&(source, _)| source);
         for (source, at) in by_source {
             for &node in &hits.targets[hits.start[at] as usize..hits.start[at + 1] as usize] {
                 self.work.one()?;
-                reached.add(&mut engine.space, source, node, Mode::All, no_list())?;
+                reached.end_at_every(source, node);
             }
         }
         let mut crossed = SetBuilder::new(&engine.space, kind)?;
@@ -1750,9 +1812,9 @@ impl Scope<'_> {
                     }
                 }
             }
-            uses.sort_unstable();
             for (source, node) in uses {
-                crossed.add(&mut engine.space, source, node, Mode::All, no_list())?;
+                self.work.one()?;
+                crossed.end_at_every(source, node);
             }
         } else {
             for &identity in &hits.identities {
@@ -1764,8 +1826,8 @@ impl Scope<'_> {
         Ok(Occurrences {
             kind: kind.to_string(),
             targets,
-            reached: reached.done(false),
-            crossed: crossed.done(false),
+            reached: reached.done(&mut engine.space, self.work)?,
+            crossed: crossed.done(&mut engine.space, self.work)?,
             into: Arc::new(sorted_unique(into)),
         })
     }
@@ -1773,21 +1835,13 @@ impl Scope<'_> {
     fn direct(&mut self, engine: &mut Engine, occurrences: &Occurrences) -> Done<Occurrences> {
         let walk = engine.walk_ending(&occurrences.kind)?;
         let model = engine.model(&walk, self.work)?;
-        let mut out = SetBuilder::new(&engine.space, &occurrences.kind)?;
-        for cell in occurrences.reached.cells.values() {
-            self.work.one()?;
-            if model.roots.of(cell.a).contains(&cell.b) {
-                out.add(
-                    &mut engine.space,
-                    cell.a,
-                    cell.b,
-                    cell.mode,
-                    cell.list.clone(),
-                )?;
-            }
-        }
+        let reached = self.filtered(engine, &occurrences.reached, &mut |_, work, path| {
+            work.one()?;
+            let (a, b) = (path[path.len() - 2], path[path.len() - 1]);
+            Ok(model.roots.of(a).contains(&b))
+        })?;
         Ok(Occurrences {
-            reached: out.done(false),
+            reached,
             crossed: SubjectSet::empty(&engine.space, &occurrences.kind)?,
             into: Arc::new(Vec::new()),
             ..occurrences.clone()
@@ -1870,17 +1924,65 @@ impl Scope<'_> {
         Ok(paths)
     }
 
-    fn holds(engine: &mut Engine, set: &SubjectSet, path: &[i32]) -> Done<bool> {
-        let (a, b, prefix) = cell_of_path(&engine.space, &set.kind, path)?;
-        let key = engine.space.key(&set.kind, a, b)?;
-        let Some(cell) = set.cells.get(key) else {
+    fn holds(
+        engine: &mut Engine,
+        work: &mut Work,
+        set: &SubjectSet,
+        path: &[i32],
+        positions: &mut EndPositions,
+    ) -> Done<bool> {
+        let shape = engine.space.shape_at(&set.kind)?;
+        let Some((a, p, end)) = engine.space.subject_at(shape, path, work)? else {
             return Ok(false);
         };
-        let cell = cell.clone();
-        Ok(covers(
-            &cell,
-            engine.space.prefix_index(&set.kind, a, &prefix)?,
-        ))
+        let held = match (set.row(a, p), end) {
+            (None, _) => false,
+            (Some(row), None) => {
+                debug_assert_eq!(row.ends, Ends::Every);
+                true
+            }
+            (Some(row), Some(b)) => positions
+                .in_row(&mut engine.space, shape, (a, p), b, work)?
+                .is_some_and(|at| row.ends.contains(at)),
+        };
+        Ok(held != set.complemented)
+    }
+
+    /// The subjects of a plain set that `keep` holds for.
+    fn filtered(
+        &mut self,
+        engine: &mut Engine,
+        set: &SubjectSet,
+        keep: &mut Keep,
+    ) -> Done<SubjectSet> {
+        let shape = engine.space.shape_at(&set.kind)?;
+        let mut out = SetBuilder::new(&engine.space, &set.kind)?;
+        for row in set.rows.iter() {
+            self.work.one()?;
+            let (mut path, list) = engine.space.row_path(shape, row, self.work)?;
+            let Some(list) = list else {
+                if keep(engine, self.work, &path)? {
+                    out.row(row.a, row.p, Ends::Every);
+                }
+                continue;
+            };
+            let len = list.len() as u32;
+            self.work.steps(words_for(list.len()))?;
+            path.push(0);
+            let last = path.len() - 1;
+            let mut kept = Vec::new();
+            for at in row.ends.each(len) {
+                self.work.one()?;
+                path[last] = list[at as usize];
+                if keep(engine, self.work, &path)? {
+                    kept.push(at);
+                }
+            }
+            if let Some(ends) = Positions::of(kept, len) {
+                out.row(row.a, row.p, ends);
+            }
+        }
+        out.done(&mut engine.space, self.work)
     }
 
     /// The input subjects whose lifted subject is in `matched`.
@@ -1892,27 +1994,16 @@ impl Scope<'_> {
         via: &str,
     ) -> Done<SubjectSet> {
         let steps = Self::lifts_to(engine, &input.kind, via)?;
-        let mut out = SetBuilder::new(&engine.space, &input.kind)?;
-        for cell in input.cells.values() {
-            let indices = engine.space.indices(&input.kind, cell)?;
-            self.work.steps(indices.len())?;
-            let mut kept = Vec::new();
-            for index in indices {
-                let path = engine.space.path_of(&input.kind, cell, index)?;
-                let mut any = false;
-                for lifted in Self::lifted_paths(engine, &steps, &path)? {
-                    if Self::holds(engine, matched, &lifted)? {
-                        any = true;
-                        break;
-                    }
-                }
-                if any {
-                    kept.push(index);
+        let mut positions = EndPositions::default();
+        self.filtered(engine, input, &mut |engine, work, path| {
+            for lifted in Self::lifted_paths(engine, &steps, path)? {
+                work.one()?;
+                if Self::holds(engine, work, matched, &lifted, &mut positions)? {
+                    return Ok(true);
                 }
             }
-            out.add(&mut engine.space, cell.a, cell.b, Mode::Only, kept.into())?;
-        }
-        Ok(out.done(false))
+            Ok(false)
+        })
     }
 
     /// Every subject of `kind` whose lift to `via` is in `matched`.
@@ -1944,13 +2035,8 @@ impl Scope<'_> {
         } else {
             self.lowered(engine, matched, &middle)?
         };
-        let paired = engine.space.shape(&middle)?.paired;
-        let ends = sorted_unique(
-            middle_set
-                .cells
-                .values()
-                .map(|cell| if paired { cell.b } else { cell.a }),
-        );
+        let ends = self.ends(engine, &middle_set.plain())?;
+        let ends = Arc::unwrap_or_clone(ends.nodes);
         let targets = match first.as_ref().map(|first| &first.lift) {
             Some(LiftType::Reach { slot, .. } | LiftType::Name { slot, .. }) => {
                 let name = self.slot_name(engine, first.as_ref().expect("first"), *slot)?;
@@ -1968,35 +2054,25 @@ impl Scope<'_> {
             for node in targets {
                 self.work.one()?;
                 if engine.space.graph.kind_of(node) == a {
-                    out.add(&mut engine.space, node, -1, Mode::All, no_list())?;
+                    out.every_at(&mut engine.space, node, self.work)?;
                 }
             }
-            return Ok(out.done(false));
+            return out.done(&mut engine.space, self.work);
         }
         let walk = engine.walk_ending(kind)?;
         self.passed_everything(engine, &walk)?;
         let found = self.occurrences(engine, kind, Arc::new(targets))?;
-        let mut out = SetBuilder::new(&engine.space, kind)?;
         let first_steps: Vec<Lift> = first.into_iter().collect();
-        for cell in found.reached.cells.values() {
-            let mut kept = Vec::new();
-            for index in engine.space.indices(kind, cell)? {
-                let path = engine.space.path_of(kind, cell, index)?;
-                let mut any = false;
-                for lifted in Self::lifted_paths(engine, &first_steps, &path)? {
-                    if Self::holds(engine, &middle_set, &lifted)? {
-                        any = true;
-                        break;
-                    }
-                }
-                if any {
-                    kept.push(index);
+        let mut positions = EndPositions::default();
+        self.filtered(engine, &found.reached, &mut |engine, work, path| {
+            for lifted in Self::lifted_paths(engine, &first_steps, path)? {
+                work.one()?;
+                if Self::holds(engine, work, &middle_set, &lifted, &mut positions)? {
+                    return Ok(true);
                 }
             }
-            self.work.steps(kept.len() + 1)?;
-            out.add(&mut engine.space, cell.a, cell.b, Mode::Only, kept.into())?;
-        }
-        Ok(out.done(false))
+            Ok(false)
+        })
     }
 
     fn slot_name(&self, engine: &Engine, lift: &Lift, slot: usize) -> Done<String> {
