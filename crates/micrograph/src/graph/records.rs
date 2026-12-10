@@ -4,6 +4,7 @@ use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde_json::Value;
 
 use crate::graph::spec::{Arity, ParseStep, Spec};
+use crate::util::interner::{Interner, Symbol};
 use crate::work::{Done, Fail};
 
 /// A document's records by position, flat: what `graphQueryRecords` reads,
@@ -16,7 +17,8 @@ pub struct Records {
     list_start: Vec<u32>,
     targets: Vec<i32>,
     string_at: Vec<u32>,
-    strings: Vec<Option<Box<str>>>,
+    strings: Vec<Option<Symbol>>,
+    interner: Interner,
 }
 
 impl Records {
@@ -53,14 +55,23 @@ impl Records {
         &self.targets[start..end]
     }
 
-    pub fn string(&self, at: i32, column: usize) -> Option<&str> {
+    pub fn symbol(&self, at: i32, column: usize) -> Option<Symbol> {
         let at = usize::try_from(at).ok().filter(|&at| at < self.size)?;
         let first = self.string_at[at] as usize;
         let count = self.string_at[at + 1] as usize - first;
         if column >= count {
             return None;
         }
-        self.strings[first + column].as_deref()
+        self.strings[first + column]
+    }
+
+    pub fn resolve(&self, symbol: Symbol) -> &str {
+        self.interner.resolve(symbol)
+    }
+
+    /// The symbol of a string; none for one no record holds, unless it is empty.
+    pub fn symbol_of(&self, text: &str) -> Option<Symbol> {
+        self.interner.get(text)
     }
 
     pub fn parse(spec: &Spec, json: &[u8]) -> Done<Records> {
@@ -73,6 +84,7 @@ impl Records {
             targets: Vec::new(),
             string_at: vec![0],
             strings: Vec::new(),
+            interner: Interner::default(),
         };
         let mut failed = None;
         let mut deserializer = serde_json::Deserializer::from_slice(json);
@@ -141,7 +153,7 @@ impl Records {
             rule: rules.member.clone(),
             message: format!("Record {at} has no {member} as its form gives it"),
         };
-        let mut strings: Vec<Option<Box<str>>> = vec![None; kind.strings.len()];
+        let mut strings: Vec<Option<Symbol>> = vec![None; kind.strings.len()];
         let mut lists: Vec<Vec<i32>> = vec![Vec::new(); form.slots.len()];
         for step in &form.parse {
             match *step {
@@ -151,7 +163,9 @@ impl Records {
                     };
                     match record.get(&field.name) {
                         None if field.optional => strings[string] = None,
-                        Some(Value::String(value)) => strings[string] = Some(value.as_str().into()),
+                        Some(Value::String(value)) => {
+                            strings[string] = Some(self.interner.intern(value)?);
+                        }
                         _ => return Err(missing(&field.name)),
                     }
                 }

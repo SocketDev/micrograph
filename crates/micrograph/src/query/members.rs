@@ -5,6 +5,7 @@ use crate::query::counts::Count;
 use crate::query::hits::{Hits, Lists};
 use crate::query::model::{Model, for_each_strongly_connected};
 use crate::query::paths::{Condensed, Cone, Subgraph, condense, unrewritten_cone, walk_cone};
+use crate::util::interner::Symbol;
 use crate::work::{Done, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
@@ -314,7 +315,7 @@ pub struct Segment {
 #[derive(PartialEq, Eq, Hash)]
 enum StateKey {
     Cyclic(i32),
-    Shared(i32, String),
+    Shared(i32, Symbol),
 }
 
 struct State {
@@ -357,13 +358,13 @@ impl IntoPathsIndex {
         let leading = leading_sources(model, crossings, targets, work, entry)?;
         let mut sorted: Vec<i32> = leading.iter().copied().collect();
         sorted.sort_unstable();
-        let key_of = |source: i32| -> String {
+        let key_of = |source: i32| -> Symbol {
             match entry {
-                Entry::Matching => model.name(source).unwrap_or("").to_string(),
-                Entry::All => String::new(),
+                Entry::Matching => model.key_name(source),
+                Entry::All => Symbol::EMPTY,
             }
         };
-        let mut portal_sets: FxMap<String, Rc<Portals>> = FxMap::default();
+        let mut portal_sets: FxMap<Symbol, Rc<Portals>> = FxMap::default();
         let mut portals_for = |source: i32| -> Rc<Portals> {
             let key = key_of(source);
             if let Some(found) = portal_sets.get(&key) {
@@ -478,7 +479,7 @@ impl IntoPathsIndex {
         let mut graph = Subgraph::new(-1, Vec::new(), Vec::new(), Vec::new());
         let mut nodes: Vec<i64> = Vec::new();
         let mut hits: Vec<i64> = Vec::new();
-        let mut plain_by_key: FxMap<String, PlainCone> = FxMap::default();
+        let mut plain_by_key: FxMap<Symbol, PlainCone> = FxMap::default();
         let mut cones: Vec<Cone> = Vec::with_capacity(states.len());
         for state in &states {
             let first = state.sources.first().copied().unwrap_or(-1);
