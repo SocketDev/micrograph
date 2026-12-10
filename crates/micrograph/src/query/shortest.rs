@@ -3,11 +3,11 @@ use std::rc::Rc;
 
 use num_bigint::BigUint;
 
-use crate::js::number;
-use crate::members::{Crossings, Entry, IntoPathsIndex, Segment};
-use crate::model::Model;
-use crate::paths::{Condensed, Subgraph};
-use crate::spec::Walk;
+use crate::graph::spec::Walk;
+use crate::query::members::{Crossings, Entry, IntoPathsIndex, Segment};
+use crate::query::model::Model;
+use crate::query::paths::{Condensed, Subgraph};
+use crate::util::js::number;
 use crate::work::{Done, Fail, Work};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 

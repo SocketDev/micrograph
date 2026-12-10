@@ -1,8 +1,8 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::Arc;
 
-use crate::graph::Graph;
-use crate::spec::{Level, PathTrie, Spec, UnionPart, Walk};
+use crate::graph::spec::{Level, PathTrie, Spec, UnionPart, Walk};
+use crate::overlay::subject_graph::Graph;
 use crate::work::{Done, error};
 
 pub type List = Arc<[i32]>;

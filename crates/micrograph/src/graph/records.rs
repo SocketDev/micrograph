@@ -3,7 +3,7 @@ use std::fmt;
 use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde_json::Value;
 
-use crate::spec::{Arity, ParseStep, Spec};
+use crate::graph::spec::{Arity, ParseStep, Spec};
 use crate::work::{Done, Fail};
 
 /// A document's records by position, flat: what `graphQueryRecords` reads,

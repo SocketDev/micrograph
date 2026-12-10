@@ -1,5 +1,5 @@
-use crate::model::{Model, NONE};
-use crate::order::NodeOrder;
+use crate::query::model::{Model, NONE};
+use crate::util::order::NodeOrder;
 use crate::work::{Done, Work};
 
 const ABSENT: i32 = -2;

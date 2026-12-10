@@ -1,10 +1,10 @@
 use std::rc::Rc;
 
-use crate::counts::Count;
-use crate::hits::{Hits, Lists};
-use crate::model::{Model, for_each_strongly_connected};
-use crate::paths::{Condensed, Cone, Subgraph, condense, unrewritten_cone, walk_cone};
-use crate::spec::Walk;
+use crate::graph::spec::Walk;
+use crate::query::counts::Count;
+use crate::query::hits::{Hits, Lists};
+use crate::query::model::{Model, for_each_strongly_connected};
+use crate::query::paths::{Condensed, Cone, Subgraph, condense, unrewritten_cone, walk_cone};
 use crate::work::{Done, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 

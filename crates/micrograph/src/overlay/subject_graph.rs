@@ -1,8 +1,8 @@
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 
-use crate::records::Records;
-use crate::spec::{Spec, Walk};
+use crate::graph::records::Records;
+use crate::graph::spec::{Spec, Walk};
 use crate::work::{Done, error};
 
 /// A document's nodes by position, as `graphSubjectGraph` reads them.

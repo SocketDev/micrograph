@@ -195,18 +195,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
-name = "micrograph-native"
+name = "micrograph"
 version = "0.2.0"
 dependencies = [
- "mimalloc",
- "napi",
- "napi-build",
- "napi-derive",
  "num-bigint",
  "rustc-hash",
  "serde",
  "serde_json",
  "serde_stacker",
+]
+
+[[package]]
+name = "micrograph-node"
+version = "0.2.0"
+dependencies = [
+ "micrograph",
+ "mimalloc",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

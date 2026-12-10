@@ -2,25 +2,6 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-mod counts;
-mod encode;
-mod engine;
-mod graph;
-mod hits;
-mod js;
-mod members;
-mod model;
-mod order;
-mod overlays;
-mod paths;
-mod query;
-mod records;
-mod shortest;
-mod spec;
-mod subject_index;
-mod subjects;
-mod work;
-
 use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
@@ -31,13 +12,10 @@ use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 use serde::Deserialize;
 
-use engine::{Engine, ParamValue, RunOptions};
-use js::read_optional_number;
-use overlays::{OverlayValues, Overlays};
-use query::{LIMITS, Limits, Node};
-use records::Records;
-use spec::Spec;
-use work::Fail;
+use micrograph::{
+    Engine, Fail, LIMITS, Limits, Node, OverlayValues, Overlays, ParamValue, Plan, Records,
+    RunOptions, Spec, compile, encode, read_optional_number,
+};
 
 #[napi]
 pub fn version() -> &'static str {
@@ -179,7 +157,7 @@ impl NativeEngine {
         };
         let overlays = locked(&self.overlays);
         let kind_of = |name: &str| overlays.kind_of(name).map(str::to_string);
-        let plan = query::compile(&self.spec, &node, &kind_of, limits).map_err(thrown)?;
+        let plan = compile(&self.spec, &node, &kind_of, limits).map_err(thrown)?;
         Ok(NativeCompiled {
             sort: plan.sort,
             params: plan.params,
@@ -244,7 +222,7 @@ impl Task for RunTask {
                 })
                 .unwrap_or(self.asked),
         };
-        let plan = query::Plan {
+        let plan = Plan {
             sort: String::new(),
             params: std::mem::take(&mut self.params),
         };

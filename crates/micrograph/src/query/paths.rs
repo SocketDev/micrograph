@@ -2,10 +2,10 @@ use std::rc::Rc;
 
 use num_bigint::BigUint;
 
-use crate::counts::{Count, affords};
-use crate::hits::Lists;
-use crate::js::number;
-use crate::model::{Model, for_each_strongly_connected};
+use crate::query::counts::{Count, affords};
+use crate::query::hits::Lists;
+use crate::query::model::{Model, for_each_strongly_connected};
+use crate::util::js::number;
 use crate::work::{Done, Fail, Work};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
@@ -672,7 +672,7 @@ mod tests {
     use std::time::Instant;
 
     use super::{Subgraph, all_paths, count_paths};
-    use crate::counts::Count;
+    use crate::query::counts::Count;
     use crate::work::Work;
 
     #[test]

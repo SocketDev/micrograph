@@ -29,7 +29,7 @@ const path = process.env['MICROGRAPH_NATIVE']
 const native = path ? loadGraphQueryNative(path) : undefined
 
 it('names the version its native build declares', () => {
-  const manifest = readFileSync(fileURLToPath(new URL('../../native/Cargo.toml', import.meta.url)), 'utf8')
+  const manifest = readFileSync(fileURLToPath(new URL('../../Cargo.toml', import.meta.url)), 'utf8')
   expect(manifest).toContain(`version = "${GRAPH_QUERY_NATIVE_VERSION}"`)
 })
 

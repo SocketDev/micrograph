@@ -3,14 +3,14 @@ use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 use std::sync::{Arc, LazyLock, OnceLock};
 
-use crate::graph::Graph;
-use crate::order::NodeOrder;
-use crate::spec::{Level, PathTrie, Spec, Subject, UnionPart};
-use crate::subject_index::SubjectIndex;
+use crate::graph::spec::{Level, PathTrie, Spec, Subject, UnionPart};
+use crate::overlay::subject_graph::Graph;
+use crate::overlay::subject_index::SubjectIndex;
+use crate::util::order::NodeOrder;
 use crate::work::{Done, Fail, Work};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
-pub use crate::subject_index::List;
+pub use crate::overlay::subject_index::List;
 
 pub fn no_list() -> List {
     static EMPTY: LazyLock<List> = LazyLock::new(|| Arc::from([]));
@@ -1614,9 +1614,9 @@ mod tests {
         CHUNK, Cell, Cells, List, Mode, SetBuilder, Space, SubjectSet, no_list, sorted_nodes,
         sorted_unique,
     };
-    use crate::graph::Graph;
-    use crate::records::Records;
-    use crate::spec::Spec;
+    use crate::graph::records::Records;
+    use crate::graph::spec::Spec;
+    use crate::overlay::subject_graph::Graph;
 
     const SPEC: &str = r#"{
         "typeMember": "type",

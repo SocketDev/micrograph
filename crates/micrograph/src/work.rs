@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use crate::js::number;
+use crate::util::js::number;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Budget {

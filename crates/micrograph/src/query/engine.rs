@@ -5,21 +5,21 @@ use std::time::Instant;
 
 use num_bigint::BigUint;
 
-use crate::counts::{Count, affords};
-use crate::graph::Graph;
-use crate::members::{
+use crate::graph::records::Records;
+use crate::graph::spec::{Level, Spec};
+use crate::overlay::subject_graph::Graph;
+use crate::query::counts::{Count, affords};
+use crate::query::members::{
     Crossings, Entry, IntoAnswer, Segment, Unresolved, into_answers, passed_from,
 };
-use crate::model::Model;
-use crate::overlays::{OverlayIndex, Overlays, Predicate, cell_of_path};
-use crate::paths::{
+use crate::query::model::Model;
+use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
+use crate::query::overlays::{OverlayIndex, Overlays, Predicate, cell_of_path};
+use crate::query::paths::{
     ConeCache, Subgraph, all_paths, condense, count_paths, paths_with, shortest, subgraph,
 };
-use crate::query::{self, Arg, Limits, Node, Plan, SetOperation, Test};
-use crate::records::Records;
-use crate::shortest::{ShortestPaths, shortest_paths_error};
-use crate::spec::{Level, Spec};
-use crate::subjects::{
+use crate::query::shortest::{ShortestPaths, shortest_paths_error};
+use crate::query::subjects::{
     Cell, Lift, LiftType, Mode, Operation, SetBuilder, Space, SubjectSet, combine_sets, covers,
     lift_to, lower_to, no_list, sorted_nodes, sorted_unique,
 };
@@ -490,7 +490,7 @@ impl Evaluation<'_> {
                         "limit",
                         format!(
                             "${name} has more than {} values",
-                            crate::js::number(limits.max_param_values)
+                            crate::util::js::number(limits.max_param_values)
                         ),
                     );
                 }
@@ -1419,8 +1419,8 @@ impl Scope<'_> {
             Some(Level::Union { parts, .. }) => {
                 for part in parts {
                     let walk = match part {
-                        crate::spec::UnionPart::Each { walk, .. }
-                        | crate::spec::UnionPart::Level { walk, .. } => walk,
+                        crate::graph::spec::UnionPart::Each { walk, .. }
+                        | crate::graph::spec::UnionPart::Level { walk, .. } => walk,
                     };
                     self.passed_everything(engine, walk)?;
                 }
@@ -2057,10 +2057,10 @@ impl Engine {
     }
 }
 
-fn entry_of(entry: query::Entry) -> Entry {
+fn entry_of(entry: node::Entry) -> Entry {
     match entry {
-        query::Entry::All => Entry::All,
-        query::Entry::Matching => Entry::Matching,
+        node::Entry::All => Entry::All,
+        node::Entry::Matching => Entry::Matching,
     }
 }
 
