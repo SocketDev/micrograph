@@ -829,3 +829,50 @@ describe('the query language over a spec of another format', () => {
     ).toThrow(GraphQueryError)
   })
 })
+
+function withoutUniverse(value: GraphQueryValue): GraphQueryValue {
+  if (value.sort !== 'nodes') {
+    return value
+  }
+  const { universe: _, ...rest } = value
+  return rest
+}
+
+describe('universes of all-but answers, held without listing them', () => {
+  const uses = Q.subjects('group').under('use')
+  const tests = Q.subjects('group', 'name', 'test').under('use')
+  const ends = uses.except(tests).ends()
+  const packages = (set: typeof uses) => set.ends().follow('subject', 'package')
+  const queries = {
+    ends,
+    follow: ends.follow('subject', 'package'),
+    listers: ends.listers('dependsOn', 'dependency'),
+    onlyTest: packages(tests).except(packages(uses.except(tests))),
+    neverTest: packages(uses.except(tests)).except(packages(tests)),
+  }
+
+  it.each(Array.from({ length: 100 }, (_, seed) => seed + 1))(
+    'hold what they list and answer as listed, seed %i',
+    async seed => {
+      const doc = randomModules(seed)
+      const fresh = () =>
+        new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, doc))
+      for (const query of Object.values(queries)) {
+        const held = fresh()
+        const plan = held.compile(query)
+        const probed = await held.run(plan)
+        const listed = fresh()
+        const first = await listed.run(plan)
+        if (first.value.sort === 'nodes' && first.value.universe) {
+          const { universe } = first.value
+          const all = Array.from({ length: listed.space.graph.size }, (_, node) => node)
+          expect(await listed.holding(universe, all)).toEqual(new Set(await universe.list()))
+          await listed.universeNodes(universe)
+        }
+        const again = await listed.run(plan)
+        expect(withoutUniverse(probed.value)).toEqual(withoutUniverse(again.value))
+        expect(probed.caveat).toEqual(again.caveat)
+      }
+    },
+  )
+})

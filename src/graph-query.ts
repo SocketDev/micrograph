@@ -422,7 +422,9 @@ export type GraphNodes = {
 // Keyed by how it is derived, so the engine lists each universe once.
 export type GraphUniverse = {
   readonly key: string
+  readonly kind: number
   readonly list: () => Promise<readonly number[]>
+  readonly holding: (nodes: readonly number[]) => Promise<ReadonlySet<number>>
 }
 
 export type GraphUniverseNodes = {
@@ -845,6 +847,19 @@ export class GraphQueryEngine {
     })
   }
 
+  async holding(universe: GraphUniverse, nodes: readonly number[]): Promise<ReadonlySet<number>> {
+    if (this.universes.has(universe.key)) {
+      return this.listedHolding(universe, nodes)
+    }
+    const { graph } = this.space
+    return universe.holding(nodes.filter(node => graph.kindOf(node) === universe.kind))
+  }
+
+  async listedHolding(universe: GraphUniverse, nodes: readonly number[]): Promise<ReadonlySet<number>> {
+    const { has } = await this.universeNodes(universe)
+    return new Set(nodes.filter(node => has.has(node)))
+  }
+
   /** The nodes some subject of the kind ends in; listed once. */
   endsOf(kind: string): Promise<readonly number[]> {
     return remembered(this.ends, kind, () => this.listEnds(kind))
@@ -916,8 +931,12 @@ class Evaluation {
     return at
   }
 
+  private roleOf(kind: number, slot: string): number {
+    return this.engine.spec.kinds[kind]?.roles.indexOf(slot) ?? -1
+  }
+
   private slotOf(kind: number, slot: string): number {
-    const at = this.engine.spec.kinds[kind]?.roles.indexOf(slot) ?? -1
+    const at = this.roleOf(kind, slot)
     if (at < 0) {
       throw new GraphQueryError('spec', `Kind ${this.engine.spec.kinds[kind]?.name} has no slot ${slot}`)
     }
@@ -1268,17 +1287,37 @@ class Evaluation {
     if (!input.complemented) {
       return { sort: 'nodes', nodes: step(input.nodes) }
     }
+    const counterparts = (node: number) => {
+      const found = at.op === 'follow' ? this.backOf(node, at.slot) : this.forwardOf(node, at.slot)
+      this.work.step(found.length + 1)
+      return found
+    }
     // All but A: the nodes whose every counterpart in the universe is in A.
-    const inUniverse = (await this.universeNodes(input)).has
     const left = new Set(input.nodes)
     const candidates = step(input.nodes)
-    const covered = candidates.filter(candidate => {
-      const back = at.op === 'follow' ? this.backOf(candidate, at.slot) : this.forwardOf(candidate, at.slot)
-      return back.every(node => !inUniverse.has(node) || left.has(node))
-    })
+    const around = candidates.map(counterparts)
+    const unlisted = sortedUnique(around.flat().filter(node => !left.has(node)))
+    const inUniverse = await this.holding(input, unlisted)
+    const covered = candidates.filter((_, index) =>
+      (around[index] ?? []).every(node => left.has(node) || !inUniverse.has(node)),
+    )
     const universe: GraphUniverse = {
       key: `${input.universe?.key ?? ''} ${at.op} ${at.slot} ${at.kind}`,
+      kind,
       list: async () => step((await this.universeNodes(input)).nodes),
+      holding: async nodes => {
+        const above = input.universe
+        if (!above) {
+          return new Set()
+        }
+        // Listing fails on a kind without the slot, so let it decide.
+        if (at.op === 'follow' && this.roleOf(above.kind, at.slot) < 0) {
+          return this.engine.listedHolding(universe, nodes)
+        }
+        const from = nodes.map(counterparts)
+        const held = await this.engine.holding(above, sortedUnique(from.flat()))
+        return new Set(nodes.filter((_, index) => from[index]?.some(node => held.has(node))))
+      },
     }
     return { sort: 'nodes', nodes: covered, complemented: true, universe }
   }
@@ -1290,7 +1329,7 @@ class Evaluation {
       index = new Map()
       for (let at = 0; at < graph.size; at++) {
         const kind = graph.kindOf(at)
-        const role = kind < 0 ? -1 : (this.engine.spec.kinds[kind]?.roles.indexOf(slot) ?? -1)
+        const role = kind < 0 ? -1 : this.roleOf(kind, slot)
         if (role < 0) {
           continue
         }
@@ -1354,9 +1393,16 @@ class Evaluation {
     const { paired } = space.shape(set.kind)
     const plainEnds = (cells: GraphSubjectSet) =>
       sortedUnique([...cells.cells.values()].map(cell => (paired ? cell.b : cell.a)))
-    const universe: GraphUniverse = { key: `ends ${set.kind}`, list: () => this.engine.endsOf(set.kind) }
     if (!set.complemented) {
       return { sort: 'nodes', nodes: plainEnds(set), within: true }
+    }
+    const { kind } = set
+    const kinds = space.cellKinds(kind)
+    const universe: GraphUniverse = {
+      key: `ends ${kind}`,
+      kind: paired ? kinds.b : kinds.a,
+      list: () => this.engine.endsOf(kind),
+      holding: nodes => this.endsHolding(kind, nodes),
     }
     const left = new Map<number, number>()
     for (const cell of set.cells.values()) {
@@ -1367,6 +1413,11 @@ class Evaluation {
     const totals = await this.endTotals(set.kind, candidates)
     const covered = candidates.filter(node => (left.get(node) ?? 0) >= (totals.get(node) ?? 0))
     return { sort: 'nodes', nodes: covered, complemented: true, universe }
+  }
+
+  private async endsHolding(kind: string, nodes: readonly number[]): Promise<ReadonlySet<number>> {
+    const totals = await this.endTotals(kind, nodes)
+    return new Set(nodes.filter(node => (totals.get(node) ?? 0) > 0))
   }
 
   private async endTotals(kind: string, ends: readonly number[]): Promise<ReadonlyMap<number, number>> {
@@ -1412,6 +1463,10 @@ class Evaluation {
       : Promise.resolve({ nodes: [], has: new Set() })
   }
 
+  private holding(value: GraphNodes, nodes: readonly number[]): Promise<ReadonlySet<number>> {
+    return value.universe ? this.engine.holding(value.universe, nodes) : Promise.resolve(new Set())
+  }
+
   // Complemented values are relative to their universe, so a listed node not
   // known to lie in it is tested against it.
   private async combineNodes(
@@ -1451,7 +1506,7 @@ class Evaluation {
       if (listed.within) {
         return { inside: list, outside: [] }
       }
-      const marks = (await this.universeNodes(all)).has
+      const marks = await this.holding(all, list)
       return { inside: list.filter(at => marks.has(at)), outside: list.filter(at => !marks.has(at)) }
     }
     switch (operation) {
