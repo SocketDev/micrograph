@@ -316,6 +316,7 @@
     "target": "subject"
   },
   "numbering": {
+    "rule": "W13",
     "kind": "dependency",
     "step": "dependsOn",
     "roots": [

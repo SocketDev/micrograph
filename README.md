@@ -53,7 +53,8 @@ writes:
 
 - `pnpm install`, then `pnpm run typecheck` and `pnpm test`.
 - The graph and its overlays are declared in `src/rich-sbom-spec.json` and one spec file per overlay set; `pnpm run generate` rewrites the types generated from them.
-- The engine reads any spec in the same grammar: `validateGraph` checks a document against a spec's own rules and extensions. Composition needs a spec's `numbering` and `rebinding`; checking needs neither.
+- The engine reads any spec in the same grammar: `validateGraph` checks a document against a spec's own rules and extensions.
+- `GraphBuilder` (`@socketsecurity/rich-sbom/graph-builder`) builds, loads, composes and writes documents of any spec; `RichSBOMStore` is it over Rich SBOM's spec. A spec with no `numbering` keeps every block in rank order. Rebinding overlays needs a spec's `rebinding`.
 - Queries run over a spec's declared walks: a walk may declare a crossing, where it continues from the walk sources another node lists, and the flag of nodes whose steps are unknown. Path counts are exact; listings and searches past their budget fail.
 - Overlays of any spec are read, held and written by one layer: `GraphDocumentStore` reads a document's graph records for `GraphOverlays`, which checks each overlay against its declaration. A spec's overlay set declares each overlay's subject kind and value type.
 - One query language serves every spec: node and subject sets of the spec's own kinds, lifts and lowerings its subject levels imply, filters by any overlay a host holds, and the walk queries above. A host may name overlays whose subjects it could not resolve: a walk node that is one, or names one, is unresolved too. Answers name the unresolved nodes their search passed.

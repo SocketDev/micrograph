@@ -154,6 +154,7 @@ export type GraphReachedWithin = {
 }
 
 export type GraphNumbering = {
+  readonly rule: string
   readonly kind: number
   readonly step: number
   readonly roots: readonly GraphPathTrie[]
@@ -1069,6 +1070,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     const numbered = object(spec['numbering'], 'numbering')
     const numberingKindIndex = kindNamed(numbered['kind'], 'numbering.kind')
     const numbering: GraphNumbering = {
+      rule: text(numbered['rule'], 'numbering.rule'),
       kind: numberingKindIndex,
       step: role(
         kinds,

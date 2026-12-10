@@ -26,6 +26,10 @@
       "types": "./dist/document.d.ts",
       "default": "./dist/document.js"
     },
+    "./graph-builder": {
+      "types": "./dist/graph-builder.d.ts",
+      "default": "./dist/graph-builder.js"
+    },
     "./graph-extensions": {
       "types": "./dist/graph-extensions.d.ts",
       "default": "./dist/graph-extensions.js"
