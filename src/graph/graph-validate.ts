@@ -147,7 +147,11 @@ export async function graphCoreProblems(
       }
     }
   }
-  const stopping = new Set([spec.rules.target, spec.rules.form])
+  const stopping = new Set([
+    spec.rules.target,
+    spec.rules.member,
+    spec.rules.form,
+  ])
   if (problems.some(problem => stopping.has(problem.rule))) {
     return failed()
   }

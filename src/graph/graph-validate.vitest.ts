@@ -126,6 +126,22 @@ describe('validating a document against a spec of its own', () => {
   ])('reports %s', async (_, doc, problems) => {
     expect(await validateGraph(ATLAS, doc)).toEqual(problems)
   })
+
+  it('stops at a record missing a member, under a rule of its own', async () => {
+    const spec = compileGraphSpec({
+      ...atlasJson,
+      rules: { ...atlasJson.rules, member: 'A14' },
+    })
+    expect(
+      await validateGraph(spec, changed(12, { is: 'map', regions: [11] })),
+    ).toEqual([
+      {
+        rule: 'A14',
+        at: 12,
+        detail: 'Record 12 has no title as its form gives it',
+      },
+    ])
+  })
 })
 
 function shifted(record: Record<string, unknown>): Record<string, unknown> {
