@@ -367,7 +367,6 @@ export function cycloneDXJson(bom: CycloneDXBom): CycloneDXJsonObject {
   })
 }
 
-// Children before the component listing them.
 function nestedFirst(
   bom: CycloneDXBom,
   children: ReadonlyMap<string | undefined, readonly CycloneDXComponent[]>,
