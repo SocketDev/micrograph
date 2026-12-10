@@ -88,6 +88,132 @@ export function contextCone(
   return cone
 }
 
+/** Whether a node reaches an end under one context. */
+export type GraphCone = { has(node: number): boolean }
+
+/** The nodes that reach an end, unrewritten. */
+export function unrewrittenCone(
+  model: GraphQueryModel,
+  ends: Iterable<number>,
+  work: GraphQueryWork,
+): Uint8Array {
+  const { start, targets } = model.reverseStep
+  const plain = new Uint8Array(model.size)
+  const pending: number[] = []
+  for (const end of ends) {
+    if (!plain[end]) {
+      plain[end] = 1
+      pending.push(end)
+    }
+  }
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    const last = start[node + 1] ?? 0
+    const first = start[node] ?? 0
+    work.step(last - first + 1)
+    for (let edge = first; edge < last; edge++) {
+      const parent = targets[edge] ?? 0
+      if (!plain[parent]) {
+        plain[parent] = 1
+        pending.push(parent)
+      }
+    }
+  }
+  return plain
+}
+
+function sortedHas(sorted: Int32Array, value: number): boolean {
+  let low = 0
+  let high = sorted.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    if ((sorted[middle] ?? 0) < value) {
+      low = middle + 1
+    } else {
+      high = middle
+    }
+  }
+  return sorted[low] === value
+}
+
+/**
+ * The cone under a context as walks from `roots` meet it, stopping at
+ * `stops`: outside the context's shadow it is the unrewritten cone, and
+ * inside only the nodes the walks reach are read again.
+ */
+export function walkCone(
+  model: GraphQueryModel,
+  plain: Uint8Array,
+  ends: ReadonlySet<number>,
+  context: number,
+  roots: Iterable<number>,
+  stops: ReadonlySet<number>,
+  work: GraphQueryWork,
+): GraphCone {
+  const to = model.contexts[context]?.to
+  if (!to?.size) {
+    return { has: node => plain[node] === 1 }
+  }
+  const shadow = model.shadow(context, work)
+  const inShadow = (node: number) => sortedHas(shadow, node)
+  const seen = new Set<number>()
+  const parents = new Map<number, number[]>()
+  const cone = new Set<number>()
+  const pending: number[] = []
+  const meet = (node: number) => {
+    if (!seen.has(node)) {
+      seen.add(node)
+      pending.push(node)
+    }
+  }
+  for (const root of roots) {
+    if (inShadow(root)) {
+      meet(root)
+    }
+  }
+  const { start, targets } = model.step
+  const marked: number[] = []
+  const mark = (node: number) => {
+    if (!cone.has(node)) {
+      cone.add(node)
+      marked.push(node)
+    }
+  }
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    if (ends.has(node)) {
+      mark(node)
+    }
+    if (stops.has(node)) {
+      continue
+    }
+    const last = start[node + 1] ?? 0
+    const first = start[node] ?? 0
+    work.step(last - first)
+    for (let edge = first; edge < last; edge++) {
+      const child = targets[edge] ?? 0
+      const read = to.get(child) ?? child
+      if (inShadow(read)) {
+        const known = parents.get(read)
+        if (known) {
+          known.push(node)
+        } else {
+          parents.set(read, [node])
+        }
+        meet(read)
+      } else if (plain[read]) {
+        mark(node)
+      }
+    }
+  }
+  for (let node = marked.pop(); node !== undefined; node = marked.pop()) {
+    for (const parent of parents.get(node) ?? []) {
+      mark(parent)
+    }
+  }
+  return {
+    has: node => (inShadow(node) ? cone.has(node) : plain[node] === 1),
+  }
+}
+
 export function subgraph(
   model: GraphQueryModel,
   source: number,

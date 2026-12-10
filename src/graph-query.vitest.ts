@@ -9,6 +9,7 @@ import {
   GraphIntoPathsError,
   GraphIntoPathsIndex,
   GraphUnresolved,
+  enteredFrom,
   intoAnswers,
 } from './graph-query-members.js'
 import {
@@ -16,8 +17,14 @@ import {
   GraphQueryModel,
   GraphQueryWork,
   graphQueryRecords,
+  listOf,
 } from './graph-query-model.js'
-import { countPaths, subgraph } from './graph-query-paths.js'
+import {
+  condense,
+  contextCone,
+  countPaths,
+  subgraph,
+} from './graph-query-paths.js'
 import { GraphQueryEngine, GraphQueryError, Q } from './graph-query.js'
 import { compileGraphSpec } from './graph-spec.js'
 import { GraphDocumentStore } from './graph-store.js'
@@ -195,6 +202,187 @@ describe('paths per crossing target', () => {
     expect(found).toHaveLength(2 ** 7)
     expect(found.every(path => path.length === 8)).toBe(true)
   })
+})
+
+// Members that bring each other in, cycles included, with replacements.
+function randomModules(seed: number): unknown[] {
+  let state = seed
+  const random = (below: number) => {
+    state = (state + 0x6d2b79f5) | 0
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)
+    return ((mixed ^ (mixed >>> 14)) >>> 0) % below
+  }
+  const pick = (from: number, count: number, most: number) => {
+    const found = new Set<number>()
+    for (let left = random(most + 1); left > 0; left--) {
+      found.add(from + random(count))
+    }
+    return [...found].sort((a, b) => a - b)
+  }
+  const doc: unknown[] = [RICH_SBOM_HEADER]
+  const packages = 3
+  for (let at = 0; at < packages; at++) {
+    doc.push({ type: 'package', id: `p${at}@1` })
+  }
+  const members = 2 + random(4)
+  const deps = 6 + random(10)
+  const firstDep = doc.length
+  const firstReplacement = firstDep + deps
+  const replacements = random(3)
+  const firstGroup = firstReplacement + replacements
+  const groups = members + random(members)
+  const firstMember = firstGroup + groups
+  for (let at = 0; at < deps; at++) {
+    const dependsOn = pick(firstDep, deps, 2).filter(next => next !== firstDep + at)
+    const rest = dependsOn.length ? { dependsOn } : {}
+    doc.push(
+      random(3) === 0
+        ? { type: 'dependency', member: firstMember + random(members), ...rest }
+        : { type: 'dependency', package: 1 + random(packages), ...rest },
+    )
+  }
+  for (let at = 0; at < replacements; at++) {
+    const from = firstDep + random(deps)
+    doc.push({ type: 'replacement', from, to: firstDep + ((from - firstDep + 1 + random(deps - 1)) % deps) })
+  }
+  for (let at = 0; at < groups; at++) {
+    const direct = pick(firstDep, deps, 3)
+    const replaced = pick(firstReplacement, replacements, replacements)
+    doc.push({
+      type: 'dependencyGroup',
+      name: random(2) ? 'main' : 'test',
+      ...(direct.length ? { direct } : {}),
+      ...(replaced.length ? { replacements: replaced } : {}),
+    })
+  }
+  for (let at = 0; at < members; at++) {
+    doc.push({
+      type: 'member',
+      key: `m${at}`,
+      dependencyGroups: [firstGroup + (at % groups), ...pick(firstGroup, groups, 1)].filter(
+        (group, index, all) => all.indexOf(group) === index,
+      ).sort((a, b) => a - b),
+    })
+  }
+  const all = Array.from({ length: members }, (_, at) => firstMember + at)
+  const workspace = doc.push({ type: 'workspace', root: all[0], members: all }) - 1
+  doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
+  return doc
+}
+
+// Each walk source's own copy of its walk, every crossing an end.
+async function referenceCounts(
+  model: GraphQueryModel,
+  targets: readonly number[],
+  entry: GraphCrossingEntry,
+): Promise<Map<number, bigint>> {
+  const budget = work()
+  const sinks = new Set(targets)
+  const crossingNodes: number[] = []
+  for (let node = 0; node < model.size; node++) {
+    if (model.crossing[node]) {
+      crossingNodes.push(node)
+    }
+  }
+  const sources = model.positionsOf(model.walk.from)
+  const { size } = model
+  const id = (source: number, node: number) => source * size + node
+  const edges = new Map<number, number[]>()
+  const nodes: number[] = []
+  const rootsOf = new Map<number, number[]>()
+  const links: [number, number][] = []
+  for (const source of sources) {
+    const context = model.contextOf(source)
+    const to = context?.to ?? new Map<number, number>()
+    const cone = contextCone(model, context, [...targets, ...crossingNodes], budget)
+    const roots = Array.from(listOf(model.roots, source)).filter(root => cone.has(root))
+    rootsOf.set(source, roots.map(root => id(source, root)))
+    const seen = new Set(roots)
+    const pending = [...roots]
+    for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+      nodes.push(id(source, node))
+      const out: number[] = []
+      edges.set(id(source, node), out)
+      if (sinks.has(node)) {
+        continue
+      }
+      for (const child of listOf(model.step, node)) {
+        const next = to.get(child) ?? child
+        if (cone.has(next)) {
+          out.push(id(source, next))
+          if (!seen.has(next)) {
+            seen.add(next)
+            pending.push(next)
+          }
+        }
+      }
+      if (model.crossing[node]) {
+        for (const other of enteredFrom(model, model.subjectOf[node] ?? -1, source, entry)) {
+          links.push([id(source, node), other])
+        }
+      }
+    }
+  }
+  for (const [from, other] of links) {
+    edges.get(from)?.push(...(rootsOf.get(other) ?? []))
+  }
+  const graph = {
+    source: -1,
+    roots: [],
+    nodes,
+    targets: nodes.filter(node => sinks.has(node % size)),
+    edges,
+  }
+  const condensed = await condense(graph, budget, [...rootsOf.values()].flat())
+  const found = new Map<number, bigint>()
+  for (const into of model.positionsOf(model.walk.cross?.into ?? -1)) {
+    let count = 0n
+    for (const source of listOf(model.enter, into)) {
+      for (const root of rootsOf.get(source) ?? []) {
+        count += BigInt(condensed.counts.get(condensed.componentOf.get(root) ?? -1) ?? 0)
+      }
+    }
+    if (count) {
+      found.set(into, count)
+    }
+  }
+  return found
+}
+
+describe('paths per crossing target, against each walk source’s own copy', () => {
+  it.each(Array.from({ length: 150 }, (_, seed) => seed + 1))(
+    'counts and lists alike, seed %i',
+    async seed => {
+      const doc = randomModules(seed)
+      const model = await modelOf(RICH_SBOM_SPEC, 'group', doc)
+      const crossings = await GraphCrossings.build(model, work())
+      for (const entry of ['all', 'matching'] as const) {
+        for (const pkg of [1, 2, 3]) {
+          const targets = model.naming([pkg])
+          const index = await GraphIntoPathsIndex.build(model, crossings, targets, work(), entry)
+          const expected = await referenceCounts(model, targets, entry)
+          expect(
+            new Map([...index.answers].map(([into, { count }]) => [into, BigInt(count)])),
+          ).toEqual(expected)
+          for (const [into, count] of expected) {
+            if (count > 200n) {
+              continue
+            }
+            const found = await listed(index, into)
+            expect(BigInt(found.length)).toBe(count)
+            for (const path of found) {
+              const [first] = path
+              expect(first?.into).toBe(into)
+              expect(Array.from(listOf(model.enter, into))).toContain(first?.source)
+              const last = path[path.length - 1]?.nodes
+              expect(targets).toContain(last?.[last.length - 1])
+            }
+          }
+        }
+      }
+    },
+  )
 })
 
 // Region north has routes main and alt from A through B, alt detouring at
