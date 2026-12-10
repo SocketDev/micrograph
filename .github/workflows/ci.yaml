@@ -45,7 +45,8 @@ jobs:
           rustup component add clippy rustfmt
       - run: |
           cargo fmt --check
-          cargo clippy --locked --release -- -D warnings
+          cargo clippy --locked --release --all-targets -- -D warnings
+          cargo test --locked --release -p micrograph
           cargo build --locked --release
           library=libmicrograph_node.so
           if [ "$RUNNER_OS" = macOS ]; then library=libmicrograph_node.dylib; fi
