@@ -43,14 +43,13 @@ jobs:
           rustup update --no-self-update stable
           rustup default stable
           rustup component add clippy rustfmt
-      - working-directory: native
-        run: |
+      - run: |
           cargo fmt --check
           cargo clippy --locked --release -- -D warnings
           cargo build --locked --release
-          library=libmicrograph_native.so
-          if [ "$RUNNER_OS" = macOS ]; then library=libmicrograph_native.dylib; fi
-          cp "target/release/$library" micrograph-native.node
+          library=libmicrograph_node.so
+          if [ "$RUNNER_OS" = macOS ]; then library=libmicrograph_node.dylib; fi
+          cp "target/release/$library" target/micrograph-native.node
       - run: pnpm vitest run src/query/graph-query-native.vitest.ts
         env:
-          MICROGRAPH_NATIVE: native/micrograph-native.node
+          MICROGRAPH_NATIVE: target/micrograph-native.node

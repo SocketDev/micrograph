@@ -2,10 +2,10 @@ use serde_json::{Map, Value as Json, json};
 
 use num_bigint::BigUint;
 
-use crate::counts::Count;
-use crate::engine::{Answer, Nodes, Occurrences, Value};
-use crate::members::Segment;
-use crate::subjects::{Mode, SubjectSet};
+use crate::query::counts::Count;
+use crate::query::engine::{Answer, Nodes, Occurrences, Value};
+use crate::query::members::Segment;
+use crate::query::subjects::{Mode, SubjectSet};
 
 pub fn set(set: &SubjectSet) -> Json {
     let cells: Vec<Json> = set

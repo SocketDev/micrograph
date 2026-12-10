@@ -6,7 +6,9 @@ on:
       - "native-v*"
   pull_request:
     paths:
-      - "native/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
       - ".github/workflows/release-native.yaml"
   workflow_dispatch:
 
@@ -39,9 +41,9 @@ jobs:
       - name: Check the tag names the crate's version
         if: github.event_name == 'push'
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' native/Cargo.toml | head -n 1)
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           if [ "native-v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match native/Cargo.toml version $version"
+            echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $version"
             exit 1
           fi
 
@@ -53,18 +55,17 @@ jobs:
 
       # glibc 2.28 is the floor of Node 22's Linux platforms (nodejs/node BUILDING.md, v22.x).
       - name: Build
-        working-directory: native
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
             python3 -m venv "$RUNNER_TEMP/zig"
             "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.17.0.post0
             export CARGO_ZIGBUILD_PYTHON_PATH="$RUNNER_TEMP/zig/bin/python"
             cargo install --locked --version 0.24.1 cargo-zigbuild
-            cargo zigbuild --locked --release --target "$TARGET.2.28"
-            library="target/$TARGET/release/libmicrograph_native.so"
+            cargo zigbuild --locked --release -p micrograph-node --target "$TARGET.2.28"
+            library="target/$TARGET/release/libmicrograph_node.so"
           else
-            cargo build --locked --release --target "$TARGET"
-            library="target/$TARGET/release/libmicrograph_native.dylib"
+            cargo build --locked --release -p micrograph-node --target "$TARGET"
+            library="target/$TARGET/release/libmicrograph_node.dylib"
           fi
           mkdir out
           cp "$library" "out/micrograph-native-$TARGET.node"
@@ -83,12 +84,12 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm vitest run src/query/graph-query-native.vitest.ts
         env:
-          MICROGRAPH_NATIVE: native/out/micrograph-native-${{ matrix.target }}.node
+          MICROGRAPH_NATIVE: out/micrograph-native-${{ matrix.target }}.node
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: native-${{ matrix.target }}
-          path: native/out/*
+          path: out/*
           if-no-files-found: error
 
   release:

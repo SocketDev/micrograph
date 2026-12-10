@@ -1,8 +1,8 @@
 use std::sync::OnceLock;
 
-use crate::hits::{Components, Lists, Replace};
-use crate::records::Records;
-use crate::spec::{Spec, Walk};
+use crate::graph::records::Records;
+use crate::graph::spec::{Spec, Walk};
+use crate::query::hits::{Components, Lists, Replace};
 use crate::work::{Done, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 

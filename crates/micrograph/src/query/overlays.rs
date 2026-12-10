@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::js::canonical_json;
-use crate::subjects::{Mode, SetBuilder, Space, SubjectSet};
+use crate::query::subjects::{Mode, SetBuilder, Space, SubjectSet};
+use crate::util::js::canonical_json;
 use crate::work::{Done, Work, error};
 use rustc_hash::FxHashMap as FxMap;
 

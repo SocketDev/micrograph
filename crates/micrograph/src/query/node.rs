@@ -3,9 +3,9 @@ use rustc_hash::FxHashMap as HashMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::counts::MAX_SAFE_INTEGER;
-use crate::js::{compare_code_units, number, read_number, read_optional_number};
-use crate::spec::Spec;
+use crate::graph::spec::Spec;
+use crate::query::counts::MAX_SAFE_INTEGER;
+use crate::util::js::{compare_code_units, number, read_number, read_optional_number};
 use crate::work::{Done, Fail, query_error};
 
 #[derive(Deserialize, Clone, Debug)]
