@@ -7,6 +7,7 @@ import { compileGraphSpec } from './graph-spec.js'
 import { GraphRecordError, validateGraph } from './graph-validate.js'
 import { richSBOMNodeInputOf } from '../format/rich-sbom.generated.js'
 import { RichSBOMStore } from '../store/store.js'
+import { setYieldHook } from '../util/yield.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../testing/test-atlas.generated.js'
 
 import type { RichSBOMKind } from '../format/document.js'
@@ -126,6 +127,54 @@ describe('a builder over another spec', () => {
     )
   })
 
+  it('leaves the store as it was when a load fails', async () => {
+    const source = builder()
+    await addMap(source, 't', ['A', 'B'])
+    const doc = documentOf(await textOf(source))
+    const store = builder()
+    await expect(store.loadWritten([...doc, doc.at(-1)])).rejects.toThrow(
+      /repeats/,
+    )
+    expect(store.size).toBe(0)
+    await store.loadWritten(doc)
+    expect(await textOf(store)).toEqual(await textOf(source))
+  })
+
+  it('takes no other write while it loads', async () => {
+    const source = builder()
+    await addMap(source, 't', ['A'])
+    const doc = documentOf(await textOf(source))
+    const store = builder()
+    let resume = () => {}
+    const paused = new Promise<void>(resolve => {
+      resume = resolve
+    })
+    let reached = () => {}
+    const yielded = new Promise<void>(resolve => {
+      reached = resolve
+    })
+    setYieldHook({
+      shouldYield: () => true,
+      yield: () => {
+        reached()
+        return paused
+      },
+    })
+    try {
+      const loading = store.loadWritten(doc)
+      await yielded
+      expect(() => store.add({ of: 'place', code: 'Z' })).toThrow(
+        'A store loading a document takes no other writes',
+      )
+      setYieldHook({ shouldYield: () => false, yield: () => Promise.resolve() })
+      resume()
+      await loading
+    } finally {
+      setYieldHook({ shouldYield: () => false, yield: () => Promise.resolve() })
+    }
+    expect(await textOf(store)).toEqual(await textOf(source))
+  })
+
   it('checks rules on later records once they are loaded', async () => {
     const named = compileGraphSpec({
       ...atlasJson,
@@ -165,14 +214,15 @@ describe('a builder over another spec', () => {
       { is: 'region', name: 'north', routes: [7] },
       { is: 'map', title: 't', regions: [8] },
     ]
-    const load = (second: string) =>
-      new GraphBuilder(
-        { ...ATLAS_BUILDER, spec: named },
-        (node: AtlasNodeInput<string>) => node,
-      ).loadWritten(doc(second))
+    const store = new GraphBuilder(
+      { ...ATLAS_BUILDER, spec: named },
+      (node: AtlasNodeInput<string>) => node,
+    )
 
-    await expect(load('c')).resolves.toBeDefined()
-    await expect(load('b')).rejects.toMatchObject({ rule: 'A14' })
+    await expect(store.loadWritten(doc('b'))).rejects.toMatchObject({
+      rule: 'A14',
+    })
+    await expect(store.loadWritten(doc('c'))).resolves.toBeDefined()
   })
 
   it('takes no store of another spec', async () => {

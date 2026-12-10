@@ -446,7 +446,7 @@ export class GraphBuilder<
   private readonly strings: string[] = []
   private readonly stringIds = new Map<string, number>()
   private readonly quoted: (string | undefined)[] = []
-  private readonly index = new IdTable()
+  private index = new IdTable()
   private readonly cycles = new Map<string, number[]>()
   private readonly cycleOf = new Map<number, readonly number[]>()
   private readonly cycleKeys = new Map<
@@ -455,6 +455,7 @@ export class GraphBuilder<
   >()
   // Cycles of the nodes `load` added are not in `cycles`.
   private loaded = 0
+  private loading = false
   private readonly rootSet = new Set<number>()
   private numbered: Promise<GraphBuilderNumbering<Kind>> | undefined
   private readNumbering: GraphBuilderNumbering<Kind> | undefined
@@ -526,6 +527,7 @@ export class GraphBuilder<
   }
 
   private addStored(node: Stored): number {
+    this.writable()
     const size = this.size
     const fields: GraphBuilderInput = node
     const from = String(fields[this.spec.inputTypeMember])
@@ -560,12 +562,41 @@ export class GraphBuilder<
    * Into an empty store, takes a document in the spec's order. The numbering
    * is `doc`'s own positions, skipped records included.
    */
-  async loadWritten(
+  loadWritten(doc: readonly unknown[]): Promise<GraphBuilderNumbering<Kind>> {
+    return this.serially(() => this.loadEmpty(doc))
+  }
+
+  // A failed load leaves the store as it was, so nothing else writes during
+  // one.
+  private writable(): void {
+    if (this.loading) {
+      throw new Error('A store loading a document takes no other writes')
+    }
+  }
+
+  private async loadEmpty(
     doc: readonly unknown[],
   ): Promise<GraphBuilderNumbering<Kind>> {
     if (this.size) {
       throw new Error('Only an empty store loads a written document')
     }
+    this.loading = true
+    try {
+      return await this.loadInto(doc)
+    } catch (error) {
+      this.rows.truncate(0)
+      this.index = new IdTable()
+      this.rootSet.clear()
+      this.changed()
+      throw error
+    } finally {
+      this.loading = false
+    }
+  }
+
+  private async loadInto(
+    doc: readonly unknown[],
+  ): Promise<GraphBuilderNumbering<Kind>> {
     this.checkHeader(doc)
     const { codes, outOfBlock } = classifyGraphRecords(doc, this.spec)
     // Overlay records are the overlays' to check.
@@ -643,17 +674,15 @@ export class GraphBuilder<
         node => positions[node],
       )
     }
-    this.loaded = positions.length
     const dense = new GraphBuilderNumbering(
       this.bound,
       tables,
       positions.length,
     )
-    this.numbered = Promise.resolve(dense)
     const gapless = positions.every(
       (position, node) => position === dense.position(node),
     )
-    this.readNumbering = gapless
+    const read = gapless
       ? dense
       : new GraphBuilderNumbering(
           this.bound,
@@ -661,7 +690,10 @@ export class GraphBuilder<
           positions.length,
           Int32Array.from(positions),
         )
-    return this.readNumbering
+    this.loaded = positions.length
+    this.numbered = Promise.resolve(dense)
+    this.readNumbering = read
+    return read
   }
 
   /** Unlike `load`, takes records in any order. */
@@ -874,6 +906,7 @@ export class GraphBuilder<
   }
 
   internRow(rows: Rows, row: number, to: (target: number) => number): number {
+    this.writable()
     const node = this.rows.size
     try {
       this.rows.copy(rows, row, rows.stringsAt(row), to)
@@ -922,6 +955,7 @@ export class GraphBuilder<
   }
 
   async internCycle(text: string, rows: readonly Row[]): Promise<number[]> {
+    this.writable()
     if (this.loaded > 0) {
       throw new Error('A loaded store takes no cycles')
     }
