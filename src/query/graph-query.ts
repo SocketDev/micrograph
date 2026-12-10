@@ -847,8 +847,8 @@ export class GraphQueryEngine {
   // A cache entry is charged to the run that builds it, and dropped if that
   // run cannot hold it, so a retry pays for it again.
   model(walk: string, work: GraphQueryWork): Promise<GraphQueryModel> {
-    return remembered(this.models, walk, async () =>
-      charged(await GraphQueryModel.load(this.spec, walk, this.records), work),
+    return remembered(this.models, walk, () =>
+      GraphQueryModel.load(this.spec, walk, this.records, work),
     )
   }
 

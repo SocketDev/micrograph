@@ -70,7 +70,7 @@ async function modelOf(
   walk: string,
   doc: readonly unknown[],
 ): Promise<GraphQueryModel> {
-  return GraphQueryModel.load(spec, walk, graphQueryRecords(spec, doc))
+  return GraphQueryModel.load(spec, walk, graphQueryRecords(spec, doc), new GraphQueryWork('test', Infinity))
 }
 
 // A brings in B and C, both bring in D, and C also x itself. D reaches x
@@ -1071,6 +1071,28 @@ describe('query results', () => {
     const retried = await limited.run(limited.compile(query))
     expect(retried.stats.held).toBe(first.stats.held)
     expect(withoutUniverse(answered(retried).value)).toEqual(withoutUniverse(answered(first).value))
+  })
+
+  it('stop a model load on the limits of the run loading it', async () => {
+    const records = graphQueryRecords(RICH_SBOM_SPEC, memberLayers(12))
+    const load = (work: GraphQueryWork) => GraphQueryModel.load(RICH_SBOM_SPEC, 'group', records, work)
+    const full = new GraphQueryWork('test', Infinity)
+    const model = await load(full)
+    expect(full.held).toBe(model.held)
+    const linear = model.size + model.step.targets.length
+    await expect(load(new GraphQueryWork('test', linear))).rejects.toMatchObject({ budget: 'steps' })
+    await expect(load(new GraphQueryWork('test', Infinity, Infinity, model.held - 1))).rejects.toMatchObject({
+      budget: 'memory',
+    })
+    const timed = new GraphQueryWork('test', Infinity, 0)
+    const after = performance.now() + 1
+    while (performance.now() < after) {
+      continue
+    }
+    const large = graphQueryRecords(RICH_SBOM_SPEC, memberLayers(2000))
+    await expect(GraphQueryModel.load(RICH_SBOM_SPEC, 'group', large, timed)).rejects.toMatchObject({
+      budget: 'time',
+    })
   })
 
   it('count an array the model shares once', async () => {
