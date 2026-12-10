@@ -1,0 +1,89 @@
+#![allow(dead_code)]
+
+use std::fmt;
+
+use num_bigint::BigUint;
+
+use crate::work::Work;
+
+pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+/// A path count as `GraphCount` holds it: a double while exact, a big
+/// integer from the first sum that would leave the doubles' exact range.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Count {
+    Small(u64),
+    Big(BigUint),
+}
+
+impl Default for Count {
+    fn default() -> Self {
+        Count::Small(0)
+    }
+}
+
+impl Count {
+    pub fn zero() -> Count {
+        Count::Small(0)
+    }
+
+    pub fn add(&self, other: &Count) -> Count {
+        if let (Count::Small(a), Count::Small(b)) = (self, other) {
+            let sum = a + b;
+            if sum <= MAX_SAFE_INTEGER {
+                return Count::Small(sum);
+            }
+        }
+        Count::Big(self.big() + other.big())
+    }
+
+    pub fn big(&self) -> BigUint {
+        match self {
+            Count::Small(value) => BigUint::from(*value),
+            Count::Big(value) => value.clone(),
+        }
+    }
+
+    pub fn is_zero(&self) -> bool {
+        match self {
+            Count::Small(value) => *value == 0,
+            Count::Big(value) => value.bits() == 0,
+        }
+    }
+
+    /// Whether JavaScript holds it as a bigint rather than a number.
+    pub fn is_big(&self) -> bool {
+        matches!(self, Count::Big(_))
+    }
+}
+
+impl fmt::Display for Count {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Count::Small(value) => write!(formatter, "{value}"),
+            Count::Big(value) => write!(formatter, "{value}"),
+        }
+    }
+}
+
+/// `work.affords` for a bigint bound.
+pub fn affords(work: &Work, steps: &BigUint) -> bool {
+    let left = work.left();
+    left == f64::INFINITY || *steps <= BigUint::from(left.floor() as u128)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Count, MAX_SAFE_INTEGER};
+
+    #[test]
+    fn adds_as_doubles_while_exact() {
+        assert_eq!(Count::Small(2).add(&Count::Small(3)), Count::Small(5));
+        let edge = Count::Small(MAX_SAFE_INTEGER).add(&Count::Small(0));
+        assert_eq!(edge, Count::Small(MAX_SAFE_INTEGER));
+        let past = Count::Small(MAX_SAFE_INTEGER).add(&Count::Small(1));
+        assert!(past.is_big());
+        assert_eq!(past.to_string(), "9007199254740992");
+        assert!(past.add(&Count::zero()).is_big());
+    }
+}
