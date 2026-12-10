@@ -1,6 +1,6 @@
 # micrograph query language
 
-One query language for documents of any spec. A query is a JSON tree (§2) that `Q` builds. It is compiled against a spec and a host's overlay registry, then run over one document. Rich SBOM (`docs/rich-sbom.md`, here "the format") is the worked example.
+One query language for graphs of any spec. A query is a JSON tree (§2) that `Q` builds. It is compiled against a spec and a host's overlay registry, then run over one micrograph. Rich SBOM (`docs/rich-sbom.md`, cited as RS) is the worked example.
 
 ## 0. Foundations
 
@@ -16,13 +16,13 @@ One query language for documents of any spec. A query is a JSON tree (§2) that 
 
 ## 1. Model
 
-A spec declares node kinds with identity fields and slots, subject kinds (format §8), and walks. A document numbers its records; a node is a record's position.
+A spec declares node kinds with identity fields and slots, subject kinds (RS §8), and walks. A micrograph numbers its records; a node is a record's position.
 
 - **Walk** `W`: `from` (source kind), `roots` (a slot of `from`), `step` (a slot of the node kind `N`, the target kind of `roots`), and optionally:
   - `rewrite {slot, from, to}`;
   - `cross {via, into, enter, match}`;
   - `unresolved` (a flag of `N`).
-- **Reading** of a source `s` (format §5): start at `roots(s)`, in order and not rewritten. A node `n` has an edge to `ρₛ(m)` for each `m` in `step(n)`, where `ρₛ` maps the `from` of each of `s`'s rewrite pairs to its `to`.
+- **Reading** of a source `s` (RS §5): start at `roots(s)`, in order and not rewritten. A node `n` has an edge to `ρₛ(m)` for each `m` in `step(n)`, where `ρₛ` maps the `from` of each of `s`'s rewrite pairs to its `to`.
   - Edges are counted per list entry, so two entries that `ρₛ` maps to one node are two edges.
 - **Crossing:** a node `n` of `N` whose `via` slot names a node `c` of kind `into` crosses into `c`. Under an entry rule it enters these sources:
   - `all`: every source in `enter(c)`;
@@ -32,18 +32,18 @@ A spec declares node kinds with identity fields and slots, subject kinds (format
   - Edges are `s`'s reading edges, plus `(s, n) → (s′, r)` for each source `s′` that `n` enters and each `r` in `roots(s′)`.
   - A crossing node's own steps are still followed.
   - Without `e`, crossing nodes are ordinary nodes and states are `(s, n)` of one source.
-- **Subjects:** a subject of kind `K` is a path of positions, one per level of `K` (format §8). Subjects of `K` are ordered as format §8 orders them.
-- **Lifts** take a subject to one subject of another kind, or to none. They are derived from the spec's subject declarations:
-  - **end:** drop the last position, where `K′`'s levels are `K`'s without the last;
-  - **level:** drop the second-to-last position, where `K′` replaces a slot level and the walk below it with a union that walks each entry of that slot;
-  - **reach:** go to `[first position, node]` for the node the last node names, where `K′` is a block level and a `reach` over `K`'s walk;
-  - **name:** go to `[node]`, where `K′` is a single block level of kind `k` and `K`'s last node kind has exactly one slot that can hold `k`.
-  - The lift from `K` to `K′` is the shortest chain of these. A chain of end lifts alone is preferred. A spec in which two distinct shortest chains join one pair of kinds is refused (`spec`).
+- **Subjects:** a subject of kind `K` is a path of positions, one per level of `K` (RS §8). Subjects of `K` are ordered as RS §8 orders them.
+- **Lifts** take a subject to one subject of another kind, or to none. A spec declares each lift as `from`, `to` and one of these forms, and is refused (`spec`) where a lift's kinds do not fit its form:
+  - **end:** drop the last position; `to`'s levels are `from`'s without the last.
+  - **level:** drop the second-to-last position; `to` replaces a slot level and the walk below it with a union that walks each entry of that slot.
+  - **reach:** go to `[first position, node]` for the node the last node names; `to` is a block level and a `reach` over `from`'s walk.
+  - **name:** go to `[node]`; `to` is a single block level of kind `k`, and `from`'s last node kind has exactly one slot that can hold `k`.
+  - The lift from `K` to `K′` is the shortest chain of declared lifts, a chain of end lifts alone first. A spec in which two distinct shortest chains join one pair of kinds is refused (`spec`).
 - **Unresolved nodes** of `W` (§7): nodes of `N` with `W`'s `unresolved` flag, and those a host marks.
 
 ## 2. Grammar
 
-Notation as format §2.
+Notation as RS §2.
 
 ```ebnf
 Query    ::= Nodes | Subjects | Answer
@@ -143,7 +143,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
 - **`up`:** `{ lift(t) | t ∈ ⟦input⟧ }`.
 - **`under`:** `{ t ∈ subjects(kind) | lift(t) ∈ ⟦input⟧ }`, the preimage of the lift from `kind`.
 - **`where`:** the subjects of `⟦input⟧` with a value of `overlay`.
-  - With `eq`, the value must have canonical JSON (format §6) equal to `equals`'s. For a repeatable overlay, any one of its values counts. A value that references a body is compared as the body's value.
+  - With `eq`, the value must have canonical JSON (RS §6) equal to `equals`'s. For a repeatable overlay, any one of its values counts. A value that references a body is compared as the body's value.
   - `negate` gives `⟦input⟧` minus the matches.
   - To test a lifted subject `V`: `input ∩ under(where(subjects(V), …), K)`.
 - **`set`:** ∪, ∩, −, over subjects of one kind.
@@ -162,6 +162,8 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
 - `s ∈ ⟦sources⟧`;
 - `t ∈ ⟦targets⟧`;
 - `p` is a condensed path (§4.5) from a root state of `s` to a state `(·, t)`.
+
+Targets are walk nodes; package targets go through `deps(x)` (§5). `cross` names the entry rule; without it, nothing is crossed.
 
 Root states of a source `s` of kind `from` are `(s, r)` for `r ∈ roots(s)`. A source `c` of kind `into` stands for every source in `enter(c)`. A path may pass through other targets.
 
@@ -214,11 +216,11 @@ In Rich SBOM:
   - Composing it from `all` would list paths. It is answered by one backward reachability per reading graph, at linear cost.
 - **`dependents(packages, depth, cross)`:** packages that bring a package in.
   - It gives the packages named by a node `a` in some source's reading, or in a workspace's `unreached` walk, with a path of 1 to `depth` edges from `a` to `deps(x)` in that reading.
-  - Reachability is per reading, because two dependencies of one package differ below (format §5). So it is not `reverseSteps` lifted to packages.
+  - Reachability is per reading, because two dependencies of one package differ below (RS §5). So it is not `reverseSteps` lifted to packages.
   - Cost: linear in the reading graphs.
 - **`variants(workspaces)`:** packages that one workspace reads in several ways.
   - Per workspace subject (default: all), it lists each package that the workspace's `memberDependency` subjects end in through two or more distinct dependencies, with those dependencies.
-  - These are the packages the workspace reads in two ways (format §5, "twice").
+  - These are the packages the workspace reads in two ways (RS §5, "twice"). Package ids are opaque (RS §3), so versions of one name are not compared.
   - Cost: linear in the member-dependency walks.
 
 **Compositions.** These need no direct operator:
@@ -244,7 +246,7 @@ Failure ::= "steps" | "time" | "memory" | "query"
 | Sort | Value | Order |
 |---|---|---|
 | nodes | positions | ascending |
-| subjects | subject paths | format §8 order of the kind |
+| subjects | subject paths | RS §8 order of the kind |
 | `count` | `{source, target, count}`, count exact | source, then target |
 | `shortest`, `all` | `{source, target, paths: [[Segment+]+]}` | source, target; paths in path order |
 | `reaches` | `{source, reaches, unresolved: [Nat*]}`, every source | source |
@@ -252,14 +254,14 @@ Failure ::= "steps" | "time" | "memory" | "query"
 | `why` | `{package, source?, paths, total?}` | package, then source |
 | `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in §8 order, then package |
 
-- Walk answers are keyed by node, not subject: a reading depends only on its source node (format §5). `at(subjects(K), …)` maps nodes to subjects.
+- Walk answers are keyed by node, not subject: a reading depends only on its source node (RS §5). `at(subjects(K), …)` maps nodes to subjects.
 - Counts are natural numbers of any size.
 
 ## 7. Unresolved nodes and the caveat
 
 - **Host marks.** A host names overlays whose subjects it could not resolve. A node of `N` is marked when it is such a subject, or when its `via` slot names one.
   - Every name must be in the host's registry; a misspelt name is refused when the engine is built (`overlay`).
-- **What a node hides.** An unresolved node's steps are unknown. An answer is exact for the document as stated, and the caveat lists the unresolved nodes that could change it.
+- **What a node hides.** An unresolved node's steps are unknown. An answer is exact for the micrograph as stated, and the caveat lists the unresolved nodes that could change it.
 - **Caveat.** An operator that reads walks adds the unresolved nodes reachable from the sources its answer considers, through crossings when it crosses.
   - An operator that asks what reaches a node (`reverseSteps`, `dependents`) adds every unresolved node of the walk, since any of them may hide a step to it.
   - `reaches` also gives each source's own caveat.
@@ -277,7 +279,7 @@ Failure ::= "steps" | "time" | "memory" | "query"
 - **B2 Past the step budget,** the run fails `steps`.
 - **B3 Listings check first.** `shortest k`, `all` and `why` bound their listing's steps before listing and fail if the budget left cannot pay.
 - **B4 Time limit:** wall-clock milliseconds from the run's start, checked at least once per fixed number of steps. Past it, the run fails `time`.
-- **B5 Memory limit:** the bytes of the cache entries the run builds, plus the bytes of the subject sets it holds at once. Past it, the run fails `memory`.
+- **B5 Memory limit:** the bytes of the cache entries the run builds, plus the bytes of the subject sets it holds at once. Past it, the run fails `memory`. Each engine counts its own bytes, so engines need not agree on `held`.
 - **B6 Cache.** A run reuses entries earlier runs built, without charge, and a failed run's entries are dropped. A run's steps and memory depend on the cache; its value does not.
 - **B7 Fails whole.** A failed run returns no part of an answer.
 
@@ -295,7 +297,7 @@ No well-sorted query is refused for its shape. An engine that cannot answer a sh
 
 ## 10. Example
 
-Format §10's document.
+RS §10's micrograph.
 
 - `at(subjects("use"), nodes("dependencyGroup", "name", "test"))` is `[[20,19,16,15,7], [20,19,16,15,6]]`: `a`'s `test` group reads guava, then failureaccess 1.0.2.
 - `why(named("package", "id", "pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar"), k: 3, cross: "all", total: true, bySource: true)` gives:
@@ -311,27 +313,7 @@ Format §10's document.
 - `introducedBy` of the same package with `cross: "all"` is `[[20,19,16,13,7], [20,19,16,15,7], [20,19,17,14,9]]`.
 - `variants()` is `[{"workspace":[20,19],"package":3,"dependencies":[7,11]}]`: guava is read with failureaccess 1.0.2 and with 1.0.1.
 
-## 11. Open choices
-
-Each has a recommendation.
-
-1. **Path mode.** The options:
-   - condensed paths: exact count, linear;
-   - `ACYCLIC`: counting is #P-complete;
-   - `WALK`: counts are infinite on cycles.
-
-   Recommended: condensed.
-2. **Paths through targets.** Paths may pass other targets (§4.4), or stop at the first. Recommended: pass through, partitioned by `(source, target)` as GQL's selectors partition by endpoints.
-3. **Targets.** Recommended: always walk nodes. Package targets go through `deps(x)` or §5.
-4. **`paths` sources.** Recommended: refused at compile unless of kind `from`, or `into` with `cross`.
-5. **`follow` slot.** Recommended: refused at compile only when none of the input's static kinds has the slot. Nodes whose kind lacks it add nothing.
-6. **Lifts.** Derived (§1), or declared in the spec. Recommended: declared, so a spec author sees them and ambiguity cannot arise.
-7. **Memory unit.** Recommended: bytes, with sets counted at their peak. `held` then differs between engines.
-8. **Version conflicts by name.** Package ids are opaque (format §3), so "one name, several versions" needs a host overlay that names packages. Recommended: `variants` now; a name-grouping operator once such an overlay is registered.
-9. **Entry rule.** Recommended: no default; `cross` names `all` or `matching`.
-10. **No shape refusals (§9).** Recommended: keep.
-
-## 12. Earlier operators
+## 11. Earlier operators
 
 | Earlier | Here | Why |
 |---|---|---|
