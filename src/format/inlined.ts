@@ -4,9 +4,11 @@ import {
   compareCodeUnits,
 } from '../util/canonical-json.js'
 import { RICH_SBOM_SPEC, richSBOMRole, richSBOMSlot } from './document.js'
-import { storeSubjectGraph } from '../overlay/overlay.js'
 import { graphScopedSpec } from '../overlay/overlay-registry.js'
-import { forEachGraphSubject } from '../overlay/subject-index.js'
+import {
+  forEachGraphSubject,
+  storeSubjectGraph,
+} from '../overlay/subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
 import type { RichSBOMKind, RichSBOMRoles } from './document.js'
