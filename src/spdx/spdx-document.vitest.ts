@@ -75,6 +75,8 @@ const REFUSED: readonly (readonly [SPDXRule, unknown])[] = [
     withRelationships({ spdxElementId: 'NOASSERTION', relationshipType: 'DEPENDENCY_OF', relatedSpdxElement: 'SPDXRef-one' }),
   ],
   ['malformed', withRelationships(dependsOn('NONE', 'SPDXRef-one'))],
+  ['malformed', { ...withRelationships(), packages: [{ SPDXID: 'NONE', name: 'none', downloadLocation: 'NOASSERTION' }] }],
+  ['malformed', { ...withRelationships(), files: [{ SPDXID: 'SPDXRef-a/b', fileName: './f', checksums: [] }] }],
 ]
 
 describe('parseSPDX', () => {

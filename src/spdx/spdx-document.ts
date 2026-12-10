@@ -260,6 +260,9 @@ function structureOf(json: SPDXJsonObject): SPDXDocument {
 
   const ids = new Set<string>([SPDX_DOCUMENT_ID])
   const element = (id: string) => {
+    if (!/^SPDXRef-[A-Za-z0-9.-]+$/.test(id)) {
+      return malformed(`${id} is not an SPDXID: "SPDXRef-" and letters, numbers, "." or "-" (7.2, 8.2, 9.2)`)
+    }
     if (ids.has(id)) {
       throw new SPDXError('duplicateSpdxId', `Two elements have SPDXID ${id}`)
     }

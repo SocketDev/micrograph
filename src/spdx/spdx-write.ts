@@ -1,4 +1,4 @@
-import { compareCodeUnits, isJsonObject } from '../util/canonical-json.js'
+import { isJsonObject } from '../util/canonical-json.js'
 import { SPDXError, parseSPDXUnranked, spdxJson } from './spdx-document.js'
 import { SPDX_GROUP, spdxPackageId } from './spdx-read.js'
 
@@ -146,10 +146,14 @@ function statingTheGraph(doc: SPDXDocument): SPDXJsonObject {
   if (read.root !== doc.root) {
     return unwritable(`The document would describe ${read.root}, not ${doc.root}`)
   }
-  const same = (x: Iterable<string>) => [...new Set(x)].sort(compareCodeUnits).join('\n')
+  const same = (x: readonly string[], y: readonly string[]) => {
+    const xs = new Set(x)
+    const ys = new Set(y)
+    return xs.size === ys.size && [...xs].every(id => ys.has(id))
+  }
   for (const [spdxId, { dependsOn, unresolved }] of doc.dependencies) {
     const stated = read.dependencies.get(spdxId)
-    if (stated?.unresolved !== unresolved || same(stated.dependsOn) !== same(dependsOn)) {
+    if (stated?.unresolved !== unresolved || !same(stated.dependsOn, dependsOn)) {
       return unwritable(`The relationships stated for ${spdxId} do not state its dependencies`)
     }
   }
