@@ -777,7 +777,7 @@ export class RichSBOMOverlays<P, Values> {
     )
   }
 
-  private get writtenNames(): RichSBOMOverlayName<Values>[] {
+  get writtenNames(): RichSBOMOverlayName<Values>[] {
     return this.names.filter(name => {
       const spec = this.registry[name]
       return isRichSBOMBodySpec(spec) || spec.written !== false

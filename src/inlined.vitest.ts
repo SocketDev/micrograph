@@ -275,6 +275,28 @@ describe('inlineRichSBOM', () => {
     })
   })
 
+  it('leaves out the values of an overlay that is not written', async () => {
+    const registry: RichSBOMRegistry<
+      RichSBOMOverlayValues & { 'example.hidden': string }
+    > = {
+      ...RICH_SBOM_OVERLAYS,
+      'example.hidden': {
+        subject: 'package',
+        repeatable: false,
+        written: false,
+        isValue: isString,
+      },
+    }
+    const { store } = reactor(newStore())
+    const overlays = new RichSBOMOverlays(store, registry)
+    const [first = -1] = (await store.numbering()).table('package')
+    overlays.set('example.hidden', [first], 'kept in memory')
+    const inlined = await inlineRichSBOM(overlays)
+    expect(overlays.get('example.hidden', [first])).toBe('kept in memory')
+    expect(inlined.packages).toBeUndefined()
+    expect(inlinedRichSBOMText(inlined)).not.toContain('kept in memory')
+  })
+
   it('writes a shared body in full in every value that references it', async () => {
     const { store, a, b, c1 } = replaced(newStore())
     const overlays = new RichSBOMOverlays(store, HOST)

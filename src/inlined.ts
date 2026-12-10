@@ -122,7 +122,7 @@ async function subjectValues<P, Values>(
 ): Promise<SubjectValues> {
   type Named = { name: RichSBOMOverlayName<Values>; repeatable: boolean }
   const names = new Map<RichSBOMSubjectKind, Named[]>()
-  for (const name of overlays.names) {
+  for (const name of overlays.writtenNames) {
     const { subject, repeatable } = richSBOMScopedSpec(overlays.registry, name)
     const ofKind = names.get(subject) ?? []
     ofKind.push({ name, repeatable })
