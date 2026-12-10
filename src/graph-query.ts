@@ -6,6 +6,7 @@ import {
   passedFrom,
 } from './graph-query-members.js'
 import {
+  type GraphQueryBudget,
   GraphQueryBudgetError,
   GraphQueryModel,
   GraphQueryWork,
@@ -481,7 +482,7 @@ export type GraphChains = {
 export type GraphQueryProblem = { readonly kind: 'unresolved'; readonly nodes: readonly number[] }
 
 export type GraphQueryFailure = {
-  readonly kind: 'steps' | 'time' | 'memory' | 'unanswerable' | 'query'
+  readonly kind: GraphQueryBudget | 'unanswerable' | 'query'
   readonly message: string
 }
 
@@ -775,8 +776,8 @@ export type GraphQueryHost = {
   readonly unresolvedOverlays?: readonly string[]
 }
 
-function held<T extends { readonly held: number }>(built: T, work: GraphQueryWork | undefined): T {
-  work?.hold(built.held)
+function charged<T extends { readonly held: number }>(built: T, work: GraphQueryWork): T {
+  work.hold(built.held)
   return built
 }
 
@@ -830,15 +831,15 @@ export class GraphQueryEngine {
 
   // A cache entry is charged to the run that builds it, and dropped if that
   // run cannot hold it, so a retry pays for it again.
-  model(walk: string, work?: GraphQueryWork): Promise<GraphQueryModel> {
+  model(walk: string, work: GraphQueryWork): Promise<GraphQueryModel> {
     return remembered(this.models, walk, async () =>
-      held(await GraphQueryModel.load(this.spec, walk, this.records), work),
+      charged(await GraphQueryModel.load(this.spec, walk, this.records), work),
     )
   }
 
   private crossingsOf(walk: string, work: GraphQueryWork): Promise<GraphCrossings> {
     return remembered(this.crossings, walk, async () =>
-      held(await GraphCrossings.build(await this.model(walk, work), work), work),
+      charged(await GraphCrossings.build(await this.model(walk, work), work), work),
     )
   }
 
@@ -850,7 +851,7 @@ export class GraphQueryEngine {
       this.unresolvedRevision = revision
     }
     const unresolved = await remembered(this.unresolved, walk, async () =>
-      held(await GraphUnresolved.load(model, work, await this.unresolvedMarks(model)), work),
+      charged(await GraphUnresolved.load(model, work, await this.unresolvedMarks(model)), work),
     )
     return { model, unresolved }
   }
@@ -927,10 +928,10 @@ export class GraphQueryEngine {
     return new Evaluation(this, params, work, caveat).run(plan.node, new Map())
   }
 
-  universeNodes(universe: GraphUniverse, work?: GraphQueryWork): Promise<GraphUniverseNodes> {
+  universeNodes(universe: GraphUniverse, work: GraphQueryWork): Promise<GraphUniverseNodes> {
     return remembered(this.universes, universe.key, async () => {
       const nodes = await universe.list()
-      work?.hold(2 * nodes.length)
+      work.hold(2 * nodes.length)
       return { nodes, has: new Set(nodes) }
     })
   }
@@ -938,7 +939,7 @@ export class GraphQueryEngine {
   async holding(
     universe: GraphUniverse,
     nodes: readonly number[],
-    work?: GraphQueryWork,
+    work: GraphQueryWork,
   ): Promise<ReadonlySet<number>> {
     if (this.universes.has(universe.key)) {
       return this.listedHolding(universe, nodes, work)
@@ -950,17 +951,17 @@ export class GraphQueryEngine {
   async listedHolding(
     universe: GraphUniverse,
     nodes: readonly number[],
-    work?: GraphQueryWork,
+    work: GraphQueryWork,
   ): Promise<ReadonlySet<number>> {
     const { has } = await this.universeNodes(universe, work)
     return new Set(nodes.filter(node => has.has(node)))
   }
 
   /** The nodes some subject of the kind ends in; listed once. */
-  endsOf(kind: string, work?: GraphQueryWork): Promise<readonly number[]> {
+  endsOf(kind: string, work: GraphQueryWork): Promise<readonly number[]> {
     return remembered(this.ends, kind, async () => {
       const ends = await this.listEnds(kind)
-      work?.hold(ends.length)
+      work.hold(ends.length)
       return ends
     })
   }
@@ -1427,7 +1428,6 @@ class Evaluation {
     if (!index) {
       const { graph } = this.space
       index = new Map()
-      let values = 0
       for (let at = 0; at < graph.size; at++) {
         const kind = graph.kindOf(at)
         const role = kind < 0 ? -1 : this.roleOf(kind, slot)
@@ -1442,12 +1442,14 @@ class Evaluation {
             listers.push(at)
           } else {
             index.set(listed, [at])
-            values++
           }
-          values++
         }
       }
       this.work.step(graph.size)
+      let values = index.size
+      for (const listers of index.values()) {
+        values += listers.length
+      }
       this.work.hold(values)
       this.engine.listersBySlot.set(slot, index)
     }

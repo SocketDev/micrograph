@@ -1,3 +1,4 @@
+import { sortedUniq } from './arrays.js'
 import { canonicalJson } from './canonical-json.js'
 import { ONLY, GraphSubjectSetBuilder } from './graph-query-subjects.js'
 
@@ -73,23 +74,19 @@ export class GraphOverlayIndex {
       throw new Error(`No overlay ${name} names subjects`)
     }
     const byText = new Map<string, Map<number, Cell>>()
-    let values = 0
     const record = (text: string, a: number, b: number, index: number) => {
       let cells = byText.get(text)
       if (!cells) {
         cells = new Map()
         byText.set(text, cells)
-        values++
       }
       const key = this.space.key(kind, a, b)
       let cell = cells.get(key)
       if (!cell) {
         cell = { a, b, list: [] }
         cells.set(key, cell)
-        values += 3
       }
       cell.list.push(index)
-      values++
     }
     await this.source.forEachText(name, (path, text) => {
       const { a, b, prefix } = cellOfPath(this.space, kind, path)
@@ -97,6 +94,12 @@ export class GraphOverlayIndex {
       record(text, a, b, index)
       record(EXISTS, a, b, index)
     })
+    let values = byText.size
+    for (const cells of byText.values()) {
+      for (const { list } of cells.values()) {
+        values += 3 + list.length
+      }
+    }
     work.hold(values)
     const built = { revision, kind, byText, sets: new Map() }
     this.indexes.set(name, built)
@@ -119,7 +122,7 @@ export class GraphOverlayIndex {
     const out = new GraphSubjectSetBuilder(this.space, index.kind)
     let values = 0
     for (const { a, b, list } of index.byText.get(text)?.values() ?? []) {
-      const prefixes = [...new Set(list)].sort((x, y) => x - y)
+      const prefixes = sortedUniq(list)
       out.add(a, b, ONLY, prefixes)
       values += 2 + prefixes.length
     }

@@ -755,7 +755,7 @@ describe('the query language over a spec of another format', () => {
   it('lists each region’s first paths to a place, shortest first', async () => {
     const engine = await engineOf(atlas())
     const D = Q.nodes('place', 'code', 'D')
-    const model = await engine.model('route')
+    const model = await engine.model('route', new GraphQueryWork('test', Infinity))
     const index = await GraphIntoPathsIndex.build(
       model,
       await GraphCrossings.build(model, work()),
@@ -866,8 +866,8 @@ describe('universes of all-but answers, held without listing them', () => {
         if (first.value.sort === 'nodes' && first.value.universe) {
           const { universe } = first.value
           const all = Array.from({ length: listed.space.graph.size }, (_, node) => node)
-          expect(await listed.holding(universe, all)).toEqual(new Set(await universe.list()))
-          await listed.universeNodes(universe)
+          expect(await listed.holding(universe, all, new GraphQueryWork('test', Infinity))).toEqual(new Set(await universe.list()))
+          await listed.universeNodes(universe, new GraphQueryWork('test', Infinity))
         }
         const again = answered(await listed.run(plan))
         expect(withoutUniverse(probed.value)).toEqual(withoutUniverse(again.value))
@@ -890,12 +890,21 @@ describe('query results', () => {
     const engine = await engineOf(atlas())
     const unbound = await engine.run(engine.compile(Q.nodes('place', 'code', Q.param('code'))))
     expect(unbound).toMatchObject({ ok: false, error: { kind: 'query', message: 'No value for $code' } })
-    expect(graphQueryFailureOf(new GraphQueryBudgetError('q', 5))).toMatchObject({ kind: 'steps' })
-    expect(graphQueryFailureOf(new GraphQueryBudgetError('q', 5, 'time'))).toMatchObject({ kind: 'time' })
-    expect(graphQueryFailureOf(new GraphShortestPathsError(10n, 5))).toMatchObject({ kind: 'steps' })
-    expect(graphQueryFailureOf(new GraphComplementError('no'))).toMatchObject({ kind: 'unanswerable' })
-    expect(graphQueryFailureOf(new GraphSubjectsError('no'))).toMatchObject({ kind: 'unanswerable' })
-    expect(graphQueryFailureOf(new GraphQueryError('spec', 'no'))).toMatchObject({ kind: 'query' })
+  })
+
+  it.each([
+    [new GraphQueryBudgetError('q', 5), 'steps'],
+    [new GraphQueryBudgetError('q', 5, 'time'), 'time'],
+    [new GraphQueryBudgetError('q', 5, 'memory'), 'memory'],
+    [new GraphShortestPathsError(10n, 5), 'steps'],
+    [new GraphComplementError('no'), 'unanswerable'],
+    [new GraphSubjectsError('no'), 'unanswerable'],
+    [new GraphQueryError('spec', 'no'), 'query'],
+  ])('report %s as a %s failure', (error, kind) => {
+    expect(graphQueryFailureOf(error)).toMatchObject({ kind })
+  })
+
+  it('rethrow what is not a failure of the run', () => {
     expect(graphQueryFailureOf(new TypeError('a bug'))).toBeUndefined()
   })
 
@@ -933,7 +942,6 @@ describe('query results', () => {
     const retried = await limited.run(limited.compile(query))
     expect(retried.stats.held).toBe(first.stats.held)
     expect(withoutUniverse(answered(retried).value)).toEqual(withoutUniverse(answered(first).value))
-    expect(graphQueryFailureOf(new GraphQueryBudgetError('q', 5, 'memory'))).toMatchObject({ kind: 'memory' })
   })
 
   it('charge the overlay index to the run that inverts it', async () => {

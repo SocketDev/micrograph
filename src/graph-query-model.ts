@@ -8,10 +8,10 @@ import type { Adjacency } from './sharing.js'
 
 export type GraphQueryBudget = 'steps' | 'time' | 'memory'
 
-const OVER: Record<GraphQueryBudget, string> = {
-  steps: 'needs more than {} steps',
-  time: 'takes more than {} ms',
-  memory: 'keeps more than {} values',
+const OVER: Record<GraphQueryBudget, (limit: number) => string> = {
+  steps: limit => `needs more than ${limit} steps`,
+  time: limit => `takes more than ${limit} ms`,
+  memory: limit => `keeps more than ${limit} values`,
 }
 
 export class GraphQueryBudgetError extends Error {
@@ -20,7 +20,7 @@ export class GraphQueryBudgetError extends Error {
     readonly limit: number,
     readonly budget: GraphQueryBudget = 'steps',
   ) {
-    super(`${operator} ${OVER[budget].replace('{}', `${limit}`)}`)
+    super(`${operator} ${OVER[budget](limit)}`)
   }
 }
 
@@ -30,14 +30,16 @@ export class GraphQueryWork {
   spent = 0
   held = 0
   private readonly started = performance.now()
-  private clockAt = STEPS_PER_CLOCK
+  private clockAt: number
 
   constructor(
     readonly operator: string,
     readonly limit: number,
     readonly timeLimitMs = Infinity,
     readonly memoryLimit = Infinity,
-  ) {}
+  ) {
+    this.clockAt = timeLimitMs === Infinity ? Infinity : STEPS_PER_CLOCK
+  }
 
   // What a run builds to keep past it, counted in the values it holds.
   hold(values: number): void {
@@ -258,16 +260,21 @@ export class GraphQueryModel {
 
   /** The values its load built; shadows count as each is built. */
   get held(): number {
-    const lists = [this.step, this.reverseStep, this.roots, this.rootListers, this.rewrites]
-    const more = [this.enter, this.owners, this.bySubject, this.byInto, this.full.members, this.cut.members]
-    let held = [...lists, ...more].reduce((sum, { start, targets }) => sum + start.length + targets.length, 0)
-    for (const array of [this.kinds, this.pairFrom, this.pairTo, this.subjectOf, this.crossing]) {
+    const adjacencies = [
+      ...[this.step, this.reverseStep, this.roots, this.rootListers, this.rewrites, this.enter],
+      ...[this.owners, this.bySubject, this.byInto, this.full.members, this.cut.members],
+    ]
+    const flat: readonly { readonly length: number }[] = [
+      ...[this.kinds, this.pairFrom, this.pairTo, this.subjectOf, this.crossing, this.unresolved],
+      ...[this.identityOf, this.isFrom, this.full.of, this.cut.of, this.names],
+    ]
+    let held = 0
+    for (const { start, targets } of adjacencies) {
+      held += start.length + targets.length
+    }
+    for (const array of flat) {
       held += array.length
     }
-    for (const array of [this.unresolved, this.identityOf, this.isFrom, this.full.of, this.cut.of]) {
-      held += array.length
-    }
-    held += this.names.length
     for (const { pairs, to, from } of this.contexts) {
       held += pairs.length + 2 * (to.size + from.size)
     }
