@@ -1,7 +1,19 @@
-import { GraphCrossings, GraphUnresolved, intoAnswers, passedFrom } from './graph-query-members.js'
-import { GraphQueryModel, GraphQueryWork, listOf } from './graph-query-model.js'
+import {
+  GraphCrossings,
+  GraphIntoPathsError,
+  GraphUnresolved,
+  intoAnswers,
+  passedFrom,
+} from './graph-query-members.js'
+import {
+  GraphQueryBudgetError,
+  GraphQueryModel,
+  GraphQueryWork,
+  listOf,
+} from './graph-query-model.js'
 import { GraphOverlayIndex, cellOfPath } from './graph-query-overlays.js'
 import {
+  GraphPathsError,
   allPaths,
   condense,
   countPaths,
@@ -12,6 +24,7 @@ import {
 import {
   ALL,
   ONLY,
+  GraphComplementError,
   GraphSubjectSet,
   GraphSubjectSetBuilder,
   GraphSubjectSpace,
@@ -464,11 +477,23 @@ export type GraphChains = {
   readonly total?: GraphCount
 }
 
-export type GraphQueryResult = {
-  readonly value: GraphQueryValue
-  // The unresolved nodes the search passed, each of which may hide matches.
-  readonly caveat: readonly number[]
-  readonly steps: number
+// The unresolved nodes the search passed, each of which may hide matches.
+export type GraphQueryProblem = { readonly kind: 'unresolved'; readonly nodes: readonly number[] }
+
+export type GraphQueryFailure = {
+  readonly kind: 'steps' | 'time' | 'unanswerable' | 'query'
+  readonly message: string
+}
+
+export type GraphQueryStats = { readonly ms: number; readonly steps: number }
+
+export type GraphQueryOutcome =
+  | { readonly ok: true; readonly value: GraphQueryValue }
+  | { readonly ok: false; readonly error: GraphQueryFailure }
+
+export type GraphQueryResult = GraphQueryOutcome & {
+  readonly problems: readonly GraphQueryProblem[]
+  readonly stats: GraphQueryStats
 }
 
 export type GraphQueryParams = Readonly<Record<string, string | readonly string[]>>
@@ -476,7 +501,29 @@ export type GraphQueryParams = Readonly<Record<string, string | readonly string[
 export type GraphRunOptions = {
   readonly params?: GraphQueryParams
   readonly budget?: number
+  readonly timeLimitMs?: number
   readonly limits?: GraphQueryLimits
+}
+
+/** The failure a run reports for an error, or none for one it rethrows. */
+export function graphQueryFailureOf(error: unknown): GraphQueryFailure | undefined {
+  if (error instanceof GraphQueryBudgetError) {
+    return { kind: error.budget, message: error.message }
+  }
+  if (
+    error instanceof GraphPathsError ||
+    error instanceof GraphIntoPathsError ||
+    error instanceof GraphShortestPathsError
+  ) {
+    return { kind: 'steps', message: error.message }
+  }
+  if (error instanceof GraphComplementError || error instanceof GraphSubjectsError) {
+    return { kind: 'unanswerable', message: error.message }
+  }
+  if (error instanceof GraphQueryError) {
+    return { kind: 'query', message: error.message }
+  }
+  return undefined
 }
 
 export class GraphQueryPlan {
@@ -822,7 +869,34 @@ export class GraphQueryEngine {
     )
   }
 
+  /** Fails with a result, not a throw, for what the query or the data rule out. */
   async run(plan: GraphQueryPlan, options: GraphRunOptions = {}): Promise<GraphQueryResult> {
+    const work = new GraphQueryWork('query', options.budget ?? 100_000_000, options.timeLimitMs)
+    const caveat = new GraphCaveat(walk => this.unresolvedOf(walk, work))
+    let outcome: GraphQueryOutcome
+    try {
+      outcome = { ok: true, value: await this.evaluate(plan, options, work, caveat) }
+    } catch (error) {
+      const failure = graphQueryFailureOf(error)
+      if (!failure) {
+        throw error
+      }
+      outcome = { ok: false, error: failure }
+    }
+    const unresolved = caveat.nodes
+    return {
+      ...outcome,
+      problems: unresolved.length ? [{ kind: 'unresolved', nodes: unresolved }] : [],
+      stats: { ms: work.ms, steps: work.spent },
+    }
+  }
+
+  private async evaluate(
+    plan: GraphQueryPlan,
+    options: GraphRunOptions,
+    work: GraphQueryWork,
+    caveat: GraphCaveat,
+  ): Promise<GraphQueryValue> {
     const limits = options.limits ?? GRAPH_QUERY_LIMITS
     const params = options.params ?? {}
     for (const name of plan.params) {
@@ -834,10 +908,7 @@ export class GraphQueryEngine {
         throw new GraphQueryError('limit', `$${name} has more than ${limits.maxParamValues} values`)
       }
     }
-    const work = new GraphQueryWork('query', options.budget ?? 100_000_000)
-    const caveat = new GraphCaveat(walk => this.unresolvedOf(walk, work))
-    const value = await new Evaluation(this, params, work, caveat).run(plan.node, new Map())
-    return { value, caveat: caveat.nodes, steps: work.spent }
+    return new Evaluation(this, params, work, caveat).run(plan.node, new Map())
   }
 
   universeNodes(universe: GraphUniverse): Promise<GraphUniverseNodes> {

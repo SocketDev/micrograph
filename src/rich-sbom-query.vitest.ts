@@ -9,7 +9,7 @@ import {
 import { RichSBOMOverlays } from './overlay.js'
 import { richSBOMQueryEngine } from './rich-sbom-query.js'
 import { SOCKET_OVERLAYS } from './socket-overlays.js'
-import { identity } from './test-utils.js'
+import { answered, identity } from './test-utils.js'
 
 import type { GraphQueryEngine, GraphQueryValue } from './graph-query.js'
 import type { RichSBOMOverlayValues } from './overlay-registry.js'
@@ -68,23 +68,25 @@ describe('Rich SBOM queries through the generic engine', () => {
   it('filters uses by a host overlay and names their packages', async () => {
     const found = await engine()
     const test = USES.where(Q.overlay('maven.scope').eq('test'))
-    const uses = await found.run(found.compile(test))
+    const uses = answered(await found.run(found.compile(test)))
     expect(await pathsOf(found, uses.value)).toEqual([[14, 13, 12, 7, 3]])
-    const packages = await found.run(
-      found.compile(test.ends().follow('subject', 'package')),
+    const packages = answered(
+      await found.run(found.compile(test.ends().follow('subject', 'package'))),
     )
     expect(packages.value).toMatchObject({ nodes: [1] })
   })
 
   it('reads the unknown overlay as unresolved packages', async () => {
     const found = await engine()
-    const members = await found.run(
+    const result = await found.run(
       found.compile(
         USES.where(Q.overlay('socket.unknown').exists().on('package')).up(
           'member',
         ),
       ),
     )
+    expect(result.problems).toEqual([{ kind: 'unresolved', nodes: [3] }])
+    const members = answered(result)
     expect(await pathsOf(found, members.value)).toEqual([
       [14, 13, 11],
       [14, 13, 12],

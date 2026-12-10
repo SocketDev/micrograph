@@ -6,21 +6,33 @@ import type { GraphRecord } from './graph-records.js'
 import type { GraphSpec, GraphWalk } from './graph-spec.js'
 import type { Adjacency } from './sharing.js'
 
+export type GraphQueryBudget = 'steps' | 'time'
+
 export class GraphQueryBudgetError extends Error {
   constructor(
     readonly operator: string,
     readonly limit: number,
+    readonly budget: GraphQueryBudget = 'steps',
   ) {
-    super(`${operator} needs more than ${limit} steps`)
+    super(
+      budget === 'steps'
+        ? `${operator} needs more than ${limit} steps`
+        : `${operator} takes more than ${limit} ms`,
+    )
   }
 }
 
+const STEPS_PER_CLOCK = 4096
+
 export class GraphQueryWork {
   spent = 0
+  private readonly started = performance.now()
+  private clockAt = STEPS_PER_CLOCK
 
   constructor(
     readonly operator: string,
     readonly limit: number,
+    readonly timeLimitMs = Infinity,
   ) {}
 
   step(count = 1): void {
@@ -28,6 +40,16 @@ export class GraphQueryWork {
     if (this.spent > this.limit) {
       throw new GraphQueryBudgetError(this.operator, this.limit)
     }
+    if (this.spent >= this.clockAt) {
+      this.clockAt = this.spent + STEPS_PER_CLOCK
+      if (this.ms > this.timeLimitMs) {
+        throw new GraphQueryBudgetError(this.operator, this.timeLimitMs, 'time')
+      }
+    }
+  }
+
+  get ms(): number {
+    return performance.now() - this.started
   }
 
   get left(): number {

@@ -25,13 +25,15 @@ import {
   countPaths,
   subgraph,
 } from './graph-query-paths.js'
-import { GraphShortestPaths, compareShortest } from './graph-query-shortest.js'
-import { GraphQueryEngine, GraphQueryError, Q } from './graph-query.js'
+import { GraphShortestPaths, GraphShortestPathsError, compareShortest } from './graph-query-shortest.js'
+import { GraphComplementError, GraphSubjectsError } from './graph-query-subjects.js'
+import { GraphQueryEngine, GraphQueryError, Q, graphQueryFailureOf } from './graph-query.js'
 import { compileGraphSpec } from './graph-spec.js'
 import { GraphDocumentStore } from './graph-store.js'
 import { GraphOverlays } from './overlay.js'
 import { defineGraphOverlayRegistry } from './overlay-registry.js'
 import { ATLAS_OVERLAY_SPECS } from './test-atlas-overlays.generated.js'
+import { answered } from './test-utils.js'
 
 import type { GraphCount } from './graph-query-counts.js'
 import type {
@@ -639,7 +641,7 @@ async function answer(
   engine: GraphQueryEngine,
   query: QueryExpr<GraphQuerySort>,
 ): Promise<{ value: GraphQueryValue; caveat: readonly number[] }> {
-  return engine.run(engine.compile(query))
+  return answered(await engine.run(engine.compile(query)))
 }
 
 async function pathsIn(
@@ -733,21 +735,18 @@ describe('the query language over a spec of another format', () => {
     )
     const plan = engine.compile(query)
     let budget = 1
-    while (
-      !(await engine.run(plan, { budget }).then(
-        () => true,
-        (error: unknown) => {
-          expect(error).toBeInstanceOf(GraphQueryBudgetError)
-          return budget > 10_000
-        },
-      ))
-    ) {
+    for (;;) {
+      const result = await engine.run(plan, { budget })
+      if (result.ok || budget > 10_000) {
+        break
+      }
+      expect(result.error.kind).toBe('steps')
       budget++
     }
     expect(budget).toBeGreaterThan(1)
     expect(budget).toBeLessThan(10_000)
-    const first = await engine.run(plan)
-    const again = await engine.run(plan)
+    const first = answered(await engine.run(plan))
+    const again = answered(await engine.run(plan))
     expect(again.value).toEqual(first.value)
     expect(again.caveat).toEqual(first.caveat)
     expect(first.value).toMatchObject({ sort: 'nodes', nodes: [3] })
@@ -779,9 +778,10 @@ describe('the query language over a spec of another format', () => {
     expect(together.sort === 'chains' && together.chains.map(({ into, total }) => [into, total])).toEqual([
       [undefined, undefined],
     ])
-    await expect(engine.run(engine.compile(Q.chains('route', D, 10)), { budget: 60 })).rejects.toThrow(
-      /steps/,
-    )
+    expect(await engine.run(engine.compile(Q.chains('route', D, 10)), { budget: 60 })).toMatchObject({
+      ok: false,
+      error: { kind: 'steps', message: expect.stringMatching(/steps/) },
+    })
     expect(() => engine.compile(Q.chains('route', D, 0))).toThrow(GraphQueryError)
   })
 
@@ -860,19 +860,58 @@ describe('universes of all-but answers, held without listing them', () => {
       for (const query of Object.values(queries)) {
         const held = fresh()
         const plan = held.compile(query)
-        const probed = await held.run(plan)
+        const probed = answered(await held.run(plan))
         const listed = fresh()
-        const first = await listed.run(plan)
+        const first = answered(await listed.run(plan))
         if (first.value.sort === 'nodes' && first.value.universe) {
           const { universe } = first.value
           const all = Array.from({ length: listed.space.graph.size }, (_, node) => node)
           expect(await listed.holding(universe, all)).toEqual(new Set(await universe.list()))
           await listed.universeNodes(universe)
         }
-        const again = await listed.run(plan)
+        const again = answered(await listed.run(plan))
         expect(withoutUniverse(probed.value)).toEqual(withoutUniverse(again.value))
         expect(probed.caveat).toEqual(again.caveat)
       }
     },
   )
+})
+
+describe('query results', () => {
+  it('answer with what the run spent', async () => {
+    const engine = await engineOf(atlas())
+    const result = await engine.run(engine.compile(Q.subjects('leg').ends().follow('at', 'place')))
+    expect(result.ok).toBe(true)
+    expect(result.stats.steps).toBeGreaterThan(0)
+    expect(result.stats.ms).toBeGreaterThanOrEqual(0)
+  })
+
+  it('fail with a result for what the query or the data rule out', async () => {
+    const engine = await engineOf(atlas())
+    const unbound = await engine.run(engine.compile(Q.nodes('place', 'code', Q.param('code'))))
+    expect(unbound).toMatchObject({ ok: false, error: { kind: 'query', message: 'No value for $code' } })
+    expect(graphQueryFailureOf(new GraphQueryBudgetError('q', 5))).toMatchObject({ kind: 'steps' })
+    expect(graphQueryFailureOf(new GraphQueryBudgetError('q', 5, 'time'))).toMatchObject({ kind: 'time' })
+    expect(graphQueryFailureOf(new GraphShortestPathsError(10n, 5))).toMatchObject({ kind: 'steps' })
+    expect(graphQueryFailureOf(new GraphComplementError('no'))).toMatchObject({ kind: 'unanswerable' })
+    expect(graphQueryFailureOf(new GraphSubjectsError('no'))).toMatchObject({ kind: 'unanswerable' })
+    expect(graphQueryFailureOf(new GraphQueryError('spec', 'no'))).toMatchObject({ kind: 'query' })
+    expect(graphQueryFailureOf(new TypeError('a bug'))).toBeUndefined()
+  })
+
+  it('fail once the clock passes the time limit', async () => {
+    const work = new GraphQueryWork('test', Infinity, 0)
+    const after = performance.now() + 1
+    while (performance.now() < after) {
+      continue
+    }
+    expect(() => work.step(4095)).not.toThrow()
+    expect(() => work.step()).toThrow(GraphQueryBudgetError)
+    const doc = memberLayers(12)
+    const engine = new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, doc))
+    const plan = engine.compile(Q.chains('group', Q.nodes('package'), 10))
+    const timed = await engine.run(plan, { timeLimitMs: 0 })
+    expect(timed).toMatchObject({ ok: false, error: { kind: 'time' } })
+    expect(answered(await engine.run(plan)).value.sort).toBe('chains')
+  })
 })
