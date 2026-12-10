@@ -52,7 +52,9 @@ describe('an overlay set', () => {
     expect([0, 'true', null].map(flag)).toEqual([false, false, false])
     const names = graphOverlayCheck(set, 'names')
     expect([[], ['a', 'b']].map(names)).toEqual([true, true])
-    expect([['a', 1], 'a', { 0: 'a' }].map(names)).toEqual([false, false, false])
+    const holed: string[] = []
+    holed[1] = 'a'
+    expect([['a', 1], 'a', { 0: 'a' }, holed].map(names)).toEqual([false, false, false, false])
     const raw = graphOverlayCheck(set, 'raw')
     expect([null, 1, 'a', [{ b: [false] }]].map(raw)).toEqual([true, true, true, true])
     expect([undefined, Number.NaN, new Map()].map(raw)).toEqual([false, false, false])

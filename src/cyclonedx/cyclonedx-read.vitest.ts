@@ -176,4 +176,14 @@ describe('addCycloneDX', () => {
     expect(producers.map(({ source }) => source)).toEqual(['full.json', 'other.json'])
     expect(await validateRichSBOM(await overlays.document(), REGISTRY)).toEqual([])
   })
+
+  it('refuses a second BOM with the source of one the store holds, before changing it', async () => {
+    const { overlays } = await read(CYCLONEDX_FULL, 'bom.json')
+    const before = JSON.stringify(await overlays.document())
+    await expect(addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'bom.json' })).rejects.toHaveProperty(
+      'rule',
+      'sameProducer',
+    )
+    expect(JSON.stringify(await overlays.document())).toBe(before)
+  })
 })

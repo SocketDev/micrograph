@@ -9,6 +9,7 @@ import type { JsonValue } from '../util/canonical-json.js'
 
 const APP = { type: 'application', 'bom-ref': 'app', name: 'app' }
 const ONE = { type: 'library', 'bom-ref': 'one', name: 'one' }
+const SIGNATURE = { algorithm: 'ES256', value: 'c2ln' }
 
 function bom(members: CycloneDXJsonObject): CycloneDXJsonObject {
   return {
@@ -64,8 +65,14 @@ const REFUSED: readonly (readonly [CycloneDXRule, JsonValue])[] = [
   ['signedOrder', bom({ signature: { algorithm: 'ES256', value: 'c2ln' } })],
   [
     'signedOrder',
-    bom({ components: [{ ...ONE, signature: { algorithm: 'ES256', value: 'c2ln' }, components: [APP] }] }),
+    bom({ components: [{ ...ONE, signature: SIGNATURE, components: [{ type: 'file', 'bom-ref': 'f', name: 'f' }] }] }),
   ],
+  ['signedOrder', bom({ components: [{ ...ONE, signature: SIGNATURE, components: [] }] })],
+  [
+    'duplicateBomRef',
+    bom({ metadata: { component: APP, tools: { components: [{ ...ONE, name: 'tool' }] } } }),
+  ],
+  ['duplicateBomRef', bom({ vulnerabilities: [{ 'bom-ref': 'one', id: 'EXAMPLE-1' }] })],
 ]
 
 describe('parseCycloneDX', () => {
@@ -84,10 +91,26 @@ describe('parseCycloneDX', () => {
     }
   })
 
-  it('takes a signed component that lists no components, and services outside the graph', () => {
-    const signed = bom({
-      components: [{ ...ONE, signature: { algorithm: 'ES256', value: 'c2ln' }, components: [] }],
+  it('refuses a BOM holding a value JSON cannot as malformed', () => {
+    expect(() => parseCycloneDX({ ...bom({}), version: Number.NaN })).toThrow(
+      expect.objectContaining({ rule: 'malformed' }),
+    )
+  })
+
+  it('keeps a bom-ref repeated by objects outside the inventory and its services', () => {
+    const tool = { type: 'application', 'bom-ref': 'tool', name: 'tool' }
+    const json = bom({
+      metadata: { component: APP, tools: { components: [tool] } },
+      annotations: [{ annotator: { component: tool }, subjects: ['one'], text: 'note' }],
     })
+    expect(cycloneDXDifference(json, cycloneDXJson(parseCycloneDX(json)))).toBeUndefined()
+    expect(() => parseCycloneDX({ ...json, dependencies: [{ ref: 'tool' }] })).toThrow(
+      expect.objectContaining({ rule: 'unknownRef' }),
+    )
+  })
+
+  it('takes a signed component with no components member, and services outside the graph', () => {
+    const signed = bom({ components: [{ ...ONE, signature: SIGNATURE }] })
     expect(parseCycloneDX(signed).components.map(({ bomRef }) => bomRef)).toEqual(['app', 'one'])
     expect(cycloneDXDifference(signed, cycloneDXJson(parseCycloneDX(signed)))).toBeUndefined()
   })
@@ -123,5 +146,17 @@ describe('parseCycloneDX', () => {
       ['iota', undefined],
       ['kappa', undefined],
     ])
+  })
+
+  it('reads components nested as deep as JSON.parse reads, in time linear in their number', () => {
+    const depth = 100_000
+    let nested: CycloneDXJsonObject = { type: 'file', 'bom-ref': `c${depth}`, name: 'leaf' }
+    for (let at = depth - 1; at > 0; at--) {
+      nested = { type: 'file', 'bom-ref': `c${at}`, name: 'part', components: [nested] }
+    }
+    const deep = bom({ components: [nested], dependencies: [] })
+    const parsed = parseCycloneDX(deep)
+    expect(parsed.components).toHaveLength(depth + 1)
+    expect(cycloneDXDifference(deep, cycloneDXJson(parsed))).toBeUndefined()
   })
 })

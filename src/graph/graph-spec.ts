@@ -1302,7 +1302,17 @@ export function graphValueCheck(
     }
     case 'list': {
       const check = graphValueCheck(type.items)
-      return value => Array.isArray(value) && value.every(check)
+      return value => {
+        if (!Array.isArray(value)) {
+          return false
+        }
+        for (let at = 0; at < value.length; at++) {
+          if (!(at in value) || !check(value[at])) {
+            return false
+          }
+        }
+        return true
+      }
     }
     case 'json':
       return isJsonValue

@@ -1,7 +1,7 @@
 import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.js'
 import { LockfileContents, defineLockfile } from '../lockfile/lockfile.js'
 import { compareCodeUnits } from '../util/canonical-json.js'
-import { parseCycloneDX } from './cyclonedx-bom.js'
+import { CycloneDXError, parseCycloneDX } from './cyclonedx-bom.js'
 import { cycloneDXComponentOverlay } from './cyclonedx-overlays.js'
 
 import type { RichSBOMOverlays } from '../overlay/overlay.js'
@@ -26,6 +26,19 @@ export async function addCycloneDX<Values extends CycloneDXOverlayValues>(
 ): Promise<number> {
   const bom = parseCycloneDX(json)
   const { store } = overlays
+  for (let node = 0; node < store.size; node++) {
+    const stored = store.readStored(node)
+    if (
+      stored.kind === 'producer' &&
+      stored.tool === CYCLONEDX_TOOL &&
+      stored.source === options.source
+    ) {
+      throw new CycloneDXError(
+        'sameProducer',
+        `The store holds a BOM read from ${options.source ?? 'no source'}: two BOMs need sources of their own`,
+      )
+    }
+  }
   const packageOf = new Map<string, number>()
   for (const { bomRef } of bom.components) {
     packageOf.set(bomRef, store.add({ kind: 'package', id: bomRef }))
@@ -89,7 +102,11 @@ export async function addCycloneDX<Values extends CycloneDXOverlayValues>(
     key: bom.root,
     package: packageAt(bom.root),
     dependencyGroups: groups.map(id => {
-      const { direct = [], replacements = [] } = lockfile.groups[id] ?? {}
+      const group = lockfile.groups[id]
+      if (!group) {
+        throw new Error(`The lockfile encoding has no group ${id}`)
+      }
+      const { direct, replacements } = group
       return batch.add({
         kind: 'dependencyGroup',
         name: CYCLONEDX_GROUP,

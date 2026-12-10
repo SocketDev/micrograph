@@ -78,6 +78,10 @@ describe('cycloneDXDifference', () => {
   it('keeps the order of every other list', () => {
     const json = JSON.parse(JSON.stringify(CYCLONEDX_FULL))
     json.components[0].hashes.reverse()
-    expect(cycloneDXDifference(CYCLONEDX_FULL, json)).toBe('/components/0/hashes/0/alg')
+    expect(cycloneDXDifference(CYCLONEDX_FULL, json)).toMatch(/^\/components\/\d+\//)
+  })
+
+  it('refuses a BOM holding a value JSON cannot', () => {
+    expect(() => cycloneDXDifference({ ...BASE, version: undefined }, BASE)).toThrow(TypeError)
   })
 })

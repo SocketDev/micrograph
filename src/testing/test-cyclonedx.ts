@@ -205,10 +205,13 @@ export const CYCLONEDX_DOCUMENTS: readonly (readonly [string, CycloneDXJsonObjec
 /**
  * `bom` with its inventory's `components`, its `dependencies` and each
  * `dependsOn` reversed, and each of them that is empty absent, and absent empty.
+ * A signed component's members are left as they are.
  */
 export function reorderedCycloneDX(bom: CycloneDXJsonObject): CycloneDXJsonObject {
   const component = (json: JsonValue): JsonValue =>
-    isObject(json) ? withList(json, 'components', component) : json
+    isObject(json) && json['signature'] === undefined
+      ? withList(json, 'components', component)
+      : json
   const metadata = bom['metadata']
   const reordered = withList(
     withList(bom, 'components', component),
