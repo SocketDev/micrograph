@@ -596,9 +596,9 @@ type Layout = {
 export type GraphOverlayLoadOptions =
   | {
       /**
-       * The most dependencies the loader may read to list the document's
-       * distinct trees (`GraphTreeMeter`), past which it throws a
-       * `GraphBudgetError`. A host limit, not a rule of the spec.
+       * The most dependencies loading or rebinding may read
+       * (`GraphTreeMeter`), past which it throws a `GraphBudgetError`. A host
+       * limit, not a rule of the spec.
        */
       treeBudget?: number
       meter?: never
@@ -1527,6 +1527,7 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
   from: RichSBOMOverlays<P, Values>,
   to: RichSBOMOverlays<Q, Values>,
   cut: RichSBOMCut,
+  options: GraphOverlayLoadOptions = {},
 ): Promise<RichSBOMRebinding> {
   const numbering = await from.store.documentNumbering()
   const kindAt = (at: number) => {
@@ -1543,7 +1544,7 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
       }
     }
   }
-  return rebindGraphOverlays(from, to, cut)
+  return rebindGraphOverlays(from, to, cut, options)
 }
 
 export type RichSBOMBodies = GraphOverlayBodies

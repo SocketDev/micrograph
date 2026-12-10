@@ -6,6 +6,7 @@ import { rebindGraphOverlays } from './graph-rebind.js'
 import { compileGraphSpec } from './graph-spec.js'
 import { GraphRecordError } from './graph-validate.js'
 import { GraphOverlays } from '../overlay/overlay.js'
+import { GraphTreeMeter } from '../overlay/subject-index.js'
 import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS_OVERLAY_SPECS } from '../testing/test-atlas-overlays.generated.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../testing/test-atlas.generated.js'
@@ -127,6 +128,36 @@ describe('rebindGraphOverlays', () => {
     expect(now.overlays.all('atlas.open', [now.map, now.north])).toEqual([
       'winter',
     ])
+  })
+
+  it('charges the detours a walk reads', async () => {
+    const built = () => {
+      const store = builderOf()
+      const stopAt = (code: string) =>
+        store.add({ of: 'stop', place: store.add({ of: 'place', code }) })
+      const start = stopAt('A')
+      const detours = ['B', 'C', 'D', 'E', 'F'].map(code =>
+        store.add({
+          of: 'detour',
+          skip: stopAt(code),
+          take: stopAt(`${code}2`),
+        }),
+      )
+      const route = store.add({
+        of: 'route',
+        label: 'main',
+        starts: [start],
+        detours,
+      })
+      const region = store.add({ of: 'region', name: 'north', routes: [route] })
+      const map = store.add({ of: 'map', title: 't', regions: [region] })
+      const overlays = new GraphOverlays(store, ATLAS_OVERLAYS)
+      overlays.set('atlas.toll', [map, region, route, start], 1)
+      return overlays
+    }
+    const meter = new GraphTreeMeter()
+    await rebindGraphOverlays(built(), built(), new Map(), { meter })
+    expect(meter.used).toBeGreaterThanOrEqual(2 * 2 * 5)
   })
 
   it('binds no walk node whose reading the cut leaves changed', async () => {

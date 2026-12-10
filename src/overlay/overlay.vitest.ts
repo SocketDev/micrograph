@@ -56,7 +56,7 @@ import type {
   GraphOverlayRegistry,
   RichSBOMSubjectKind,
 } from './overlay-registry.js'
-import type { RichSBOMCut } from './overlay.js'
+import type { RichSBOMCut, RichSBOMLoadOptions } from './overlay.js'
 import type { Adder } from '../testing/test-utils.js'
 import type { RichSBOMNodeInput } from '../store/store.js'
 import type { Random } from '../testing/test-scenarios.js'
@@ -1046,6 +1046,7 @@ async function rebinding(
   to: Fixture,
   cut: readonly string[] = [],
   gap = false,
+  options: RichSBOMLoadOptions = {},
 ): Promise<{ uses: string[]; ambiguous: number }> {
   const before = await storeOf(from)
   const after = await storeOf(to)
@@ -1066,8 +1067,9 @@ async function rebinding(
         new Map(
           Array.from(cutAt, ([at, nodes]) => [at + 1, nodes.map(n => n + 1)]),
         ),
+        options,
       )
-    : await rebindRichSBOMOverlays(values, target, cutAt)
+    : await rebindRichSBOMOverlays(values, target, cutAt, options)
   const uses = (await storeSubjects(after, 'use')).map(
     path =>
       `${labelOfUse(after, path)}: ${target
@@ -1345,6 +1347,25 @@ describe('rebindRichSBOMOverlays', () => {
       expect(ambiguous).toBe(2)
       expect(producers).toEqual([undefined, undefined])
     })
+  })
+
+  it('reads no more dependencies than its budget', async () => {
+    const pairs: [Fixture, Fixture, string[]][] = [
+      [sharedGroup, sharedGroupCut, ['a']],
+      [cyclePair, cyclePair, []],
+    ]
+    for (const [from, to, cut] of pairs) {
+      const meter = new GraphTreeMeter()
+      const unbounded = await rebinding(from, to, cut, false, { meter })
+      expect(meter.used).toBeGreaterThan(0)
+      await expect(
+        rebinding(from, to, cut, false, { treeBudget: meter.used - 1 }),
+      ).rejects.toEqual(new GraphBudgetError('treeBudget', meter.used - 1))
+      expect(
+        await rebinding(from, to, cut, false, { treeBudget: meter.used }),
+      ).toEqual(unbounded)
+      expect(await rebinding(from, to, cut)).toEqual(unbounded)
+    }
   })
 
   it('keeps a use whose edge a replacement leads away from the cut', async () => {
