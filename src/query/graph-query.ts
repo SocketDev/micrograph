@@ -1562,18 +1562,42 @@ class Evaluation {
       }
       return known
     }
-    const walk = engine.walkEnding(kind)
-    await this.caveat.passedEverything(walk.name)
+    const { levels } = space.shape(kind)
+    const last = levels[levels.length - 1]
+    if (last?.type === 'union') {
+      for (const part of last.parts) {
+        await this.caveat.passedEverything(part.walk.name)
+      }
+    } else if (last?.type === 'walk') {
+      await this.caveat.passedEverything(last.walk.name)
+    }
     if (!missing.length) {
       return known
     }
     const found = new Map<number, number>(missing.map(node => [node, 0]))
-    const model = await engine.model(walk.name, work)
-    for (const [identity, reached] of await model.identityHits(missing, work)) {
-      for (const source of model.sourcesOf(identity)) {
-        const total = space.total(kind, source)
-        for (const node of reached) {
-          found.set(node, (found.get(node) ?? 0) + total)
+    if (last?.type === 'walk') {
+      const model = await engine.model(last.walk.name, work)
+      for (const [identity, reached] of await model.identityHits(missing, work)) {
+        for (const source of model.sourcesOf(identity)) {
+          const total = space.total(kind, source)
+          for (const node of reached) {
+            found.set(node, (found.get(node) ?? 0) + total)
+          }
+        }
+      }
+    } else {
+      const { fixedEnds } = space.shape(kind)
+      for (const a of space.graph.block(space.cellKinds(kind).a)) {
+        const prefixes = space.total(kind, a)
+        for (let index = 0; index < (fixedEnds ? Math.min(prefixes, 1) : prefixes); index++) {
+          const ends = await space.ends(kind, a, space.prefixAt(kind, a, index))
+          work.step(ends.length + 1)
+          for (const end of ends) {
+            const total = found.get(end)
+            if (total !== undefined) {
+              found.set(end, total + (fixedEnds ? prefixes : 1))
+            }
+          }
         }
       }
     }

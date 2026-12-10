@@ -222,6 +222,15 @@ describe('paths per crossing target', () => {
 })
 
 // Members that bring each other in, cycles included, with replacements.
+function memberKeys(doc: readonly unknown[]): string[] {
+  return doc.flatMap(record =>
+    typeof record === 'object' && record !== null && 'type' in record && record.type === 'member' &&
+    'key' in record && typeof record.key === 'string'
+      ? [record.key]
+      : [],
+  )
+}
+
 function randomModules(seed: number): unknown[] {
   let state = seed
   const random = (below: number) => {
@@ -902,6 +911,40 @@ describe('universes of all-but answers, held without listing them', () => {
         const again = answered(await listed.run(plan))
         expect(withoutUniverse(probed.value)).toEqual(withoutUniverse(again.value))
         expect(probed.caveat).toEqual(again.caveat)
+      }
+    },
+  )
+
+  it.each(['producerPackage', 'memberDependency'])(
+    'end all but some %s subjects in all but the ends only those subjects reach',
+    async kind => {
+      const field = kind === 'producerPackage' ? 'tool' : 'key'
+      for (let seed = 1; seed <= 30; seed++) {
+        const doc = randomModules(seed)
+        const engine = new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, doc))
+        const answer = async (query: NodesExpr) => {
+          const { value } = answered(await engine.run(engine.compile(query)))
+          if (value.sort !== 'nodes') {
+            throw new Error(`Not nodes: ${value.sort}`)
+          }
+          return value
+        }
+        const all = Q.subjects(kind)
+        expect(await answer(all.except(all.except(all)).ends())).toMatchObject({ complemented: true, nodes: [] })
+        const values = kind === 'producerPackage' ? ['t'] : memberKeys(doc)
+        for (const dropped of values) {
+          const kept = new Set<number>()
+          for (const other of values.filter(value => value !== dropped)) {
+            for (const node of (await answer(Q.subjects(kind, field, other).ends())).nodes) {
+              kept.add(node)
+            }
+          }
+          const only = (await answer(Q.subjects(kind, field, dropped).ends())).nodes.filter(node => !kept.has(node))
+          expect(await answer(all.except(Q.subjects(kind, field, dropped)).ends())).toMatchObject({
+            complemented: true,
+            nodes: only,
+          })
+        }
       }
     },
   )
