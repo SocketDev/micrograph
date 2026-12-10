@@ -1307,7 +1307,7 @@ class Evaluation {
       }
       built.push({ target, shortest, groups })
     }
-    if (bound > BigInt(work.left)) {
+    if (!work.affords(bound)) {
       throw new GraphShortestPathsError(bound, work.left)
     }
     const found: GraphChains[] = []

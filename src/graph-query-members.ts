@@ -542,7 +542,7 @@ export class GraphIntoPathsIndex {
       )
     }
     const bound = listingBound(answer.count, longest)
-    if (bound > BigInt(work.left)) {
+    if (!work.affords(bound)) {
       throw new GraphIntoPathsError(into, answer.count, bound, work.left)
     }
     const { size } = this.model

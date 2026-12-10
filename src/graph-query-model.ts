@@ -67,6 +67,11 @@ export class GraphQueryWork {
   get left(): number {
     return Math.max(0, this.limit - this.spent)
   }
+
+  affords(steps: bigint): boolean {
+    const { left } = this
+    return left === Infinity || steps <= BigInt(Math.floor(left))
+  }
 }
 
 export function listOf(lists: Adjacency, at: number): Int32Array {

@@ -913,6 +913,8 @@ describe('query results', () => {
     const timed = await engine.run(plan, { timeLimitMs: 0 })
     expect(timed).toMatchObject({ ok: false, error: { kind: 'time' } })
     expect(answered(await engine.run(plan)).value.sort).toBe('chains')
+    expect(answered(await engine.run(plan, { budget: Infinity, timeLimitMs: 60_000 })).value.sort).toBe('chains')
+    expect(answered(await engine.run(plan, { budget: 1e6 + 0.5 })).value.sort).toBe('chains')
   })
 
   it('charge what a run keeps to the run that builds it', async () => {
