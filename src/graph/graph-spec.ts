@@ -133,6 +133,12 @@ export type GraphSubject = {
   readonly keys: readonly string[]
 }
 
+export type GraphLiftForm = 'end' | 'level' | 'reach' | 'name'
+
+export type GraphLift =
+  | { readonly from: string; readonly to: string; readonly form: 'end' | 'level' | 'reach' }
+  | { readonly from: string; readonly to: string; readonly form: 'name'; readonly slot: number }
+
 export type GraphEdgeSet = {
   readonly rule: string
   readonly edges: readonly {
@@ -239,6 +245,7 @@ export type GraphSpec = {
   readonly numbering: GraphNumbering | undefined
   readonly walks: ReadonlyMap<string, GraphWalk>
   readonly subjects: ReadonlyMap<string, GraphSubject>
+  readonly lifts: readonly GraphLift[]
   readonly rebinding: GraphRebinding | undefined
   readonly extensions: readonly GraphExtensionUse[]
 }
@@ -680,11 +687,13 @@ function leadsTo(
   target: number,
   where: string,
 ): number {
-  return kinds[kind]?.forms.some(
-    form => form.slots[slot]?.targetKind === target,
-  )
+  return canLead(kinds[kind], slot, target)
     ? slot
     : fail(where, `leads to no ${kinds[target]?.name}`)
+}
+
+function canLead(kind: GraphKind | undefined, slot: number, target: number): boolean {
+  return kind?.forms.some(form => form.slots[slot]?.targetKind === target) ?? false
 }
 
 function paths(value: unknown, where: string): string[][] {
@@ -1178,6 +1187,14 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     })
   }
 
+  const lifts =
+    spec['lifts'] === undefined
+      ? []
+      : list(spec['lifts'], 'lifts').map((entry, at) =>
+          compileLift(kinds, subjects, object(entry, `lifts[${at}]`), `lifts[${at}]`),
+        )
+  checkLiftChains(subjects, lifts)
+
   const compileReachedWithin = (): GraphReachedWithin => {
     const within = object(spec['reachedWithin'], 'reachedWithin')
     const scope = kindNamed(within['scope'], 'reachedWithin.scope')
@@ -1363,9 +1380,147 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     numbering,
     walks,
     subjects,
+    lifts,
     rebinding,
     extensions,
   }
+}
+
+const LIFT_FORMS: readonly GraphLiftForm[] = ['end', 'level', 'reach', 'name']
+
+function compileLift(
+  kinds: readonly GraphKind[],
+  subjects: ReadonlyMap<string, GraphSubject>,
+  entry: Json,
+  where: string,
+): GraphLift {
+  const subjectNamed = (name: unknown, at: string) =>
+    subjects.get(text(name, at)) ?? fail(at, `names no subject kind ${String(name)}`)
+  const from = subjectNamed(entry['from'], `${where}.from`)
+  const to = subjectNamed(entry['to'], `${where}.to`)
+  const form = LIFT_FORMS.find(each => each === entry['form']) ?? fail(`${where}.form`, 'is no lift form')
+  const unfit = (): never => fail(where, `cannot lift ${from.name} to ${to.name} by ${form}`)
+  const same = (x: readonly GraphSubjectLevel[], y: readonly GraphSubjectLevel[]) =>
+    x.length === y.length && x.every((level, at) => levelKey(level) === levelKey(y[at]))
+  const last = from.levels.at(-1)
+  if (from === to) {
+    return unfit()
+  }
+  if (form === 'end') {
+    return same(from.levels.slice(0, -1), to.levels) ? { from: from.name, to: to.name, form } : unfit()
+  }
+  if (form === 'level') {
+    const skipped = from.levels.at(-2)
+    const union = to.levels.at(-1)
+    const fits =
+      last?.type === 'walk' &&
+      skipped?.type === 'slot' &&
+      union?.type === 'union' &&
+      same(from.levels.slice(0, -2), to.levels.slice(0, -1)) &&
+      union.parts.some(part => 'each' in part && part.each === skipped.slot && part.walk.name === last.walk.name)
+    return fits ? { from: from.name, to: to.name, form } : unfit()
+  }
+  if (form === 'reach') {
+    const reach = to.levels.at(-1)
+    if (last?.type !== 'walk' || reach?.type !== 'reach' || to.levels.length !== 2 || levelKey(to.levels[0]) !== levelKey(from.levels[0])) {
+      return unfit()
+    }
+    const inner = from.levels.slice(1, -1)
+    const slots = inner.flatMap(level => (level.type === 'slot' ? [level.slot] : []))
+    const { walk } = last
+    const rooted =
+      slots.length === inner.length &&
+      reach.step === walk.step &&
+      hasPath(reach.roots, [...slots, walk.roots]) &&
+      (walk.rewrite === undefined || hasPath(reach.roots, [...slots, walk.rewrite.slot, walk.rewrite.to]))
+    return rooted ? { from: from.name, to: to.name, form } : unfit()
+  }
+  const block = to.levels[0]
+  const named = kinds[last?.kind ?? -1]
+  if (to.levels.length !== 1 || block?.type !== 'block' || named === undefined) {
+    return unfit()
+  }
+  const slots = named.roles.flatMap((_, slot) => (canLead(named, slot, block.kind) ? [slot] : []))
+  const [slot] = slots
+  return slots.length === 1 && slot !== undefined ? { from: from.name, to: to.name, form, slot } : unfit()
+}
+
+function levelKey(level: GraphSubjectLevel | undefined): string {
+  switch (level?.type) {
+    case 'walk':
+      return JSON.stringify(['walk', level.walk.name])
+    case 'union':
+      return JSON.stringify([
+        'union',
+        level.parts.map(part => ('each' in part ? ['each', part.each] : ['level', part.level]).concat(part.walk.name)),
+      ])
+    case 'reach':
+      return JSON.stringify(['reach', trieKey(level.roots), level.step, trieKey(level.collect), level.reached, level.kind])
+    default:
+      return JSON.stringify(level)
+  }
+}
+
+// A reach lists what its paths reach in node order, so their order is no part of it.
+function trieKey(tries: readonly GraphPathTrie[]): string {
+  return JSON.stringify(
+    tries.map(trie => [trie.slot, trie.leaf, trieKey(trie.below)]).sort(([x], [y]) => Number(x) - Number(y)),
+  )
+}
+
+function hasPath(tries: readonly GraphPathTrie[], path: readonly number[]): boolean {
+  let level = tries
+  for (const [at, slot] of path.entries()) {
+    const found = level.find(trie => trie.slot === slot)
+    if (found === undefined) {
+      return false
+    }
+    if (at === path.length - 1) {
+      return found.leaf
+    }
+    level = found.below
+  }
+  return false
+}
+
+function checkLiftChains(subjects: ReadonlyMap<string, GraphSubject>, lifts: readonly GraphLift[]): void {
+  const pairs = new Set<string>()
+  for (const [at, { from, to }] of lifts.entries()) {
+    if (pairs.has(`${from}\0${to}`)) {
+      fail(`lifts[${at}]`, `lifts ${from} to ${to} again`)
+    }
+    pairs.add(`${from}\0${to}`)
+  }
+  const ends = lifts.filter(lift => lift.form === 'end')
+  for (const from of subjects.keys()) {
+    const byEnds = shortestChains(from, ends)
+    for (const [to, count] of shortestChains(from, lifts)) {
+      const chosen = byEnds.get(to) ?? count
+      if (chosen > 1) {
+        fail('lifts', `join ${from} to ${to} by ${chosen} shortest chains`)
+      }
+    }
+  }
+}
+
+function shortestChains(from: string, lifts: readonly GraphLift[]): Map<string, number> {
+  const chains = new Map<string, number>([[from, 1]])
+  let frontier = [from]
+  while (frontier.length > 0) {
+    const next = new Map<string, number>()
+    for (const kind of frontier) {
+      for (const lift of lifts) {
+        if (lift.from === kind && !chains.has(lift.to)) {
+          next.set(lift.to, (next.get(lift.to) ?? 0) + (chains.get(kind) ?? 0))
+        }
+      }
+    }
+    for (const [kind, count] of next) {
+      chains.set(kind, count)
+    }
+    frontier = [...next.keys()]
+  }
+  return chains
 }
 
 export type GraphNamedType = {

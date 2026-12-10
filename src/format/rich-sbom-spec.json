@@ -496,6 +496,63 @@
       }
     ]
   },
+  "lifts": [
+    {
+      "from": "use",
+      "to": "group",
+      "form": "end"
+    },
+    {
+      "from": "group",
+      "to": "member",
+      "form": "end"
+    },
+    {
+      "from": "member",
+      "to": "workspace",
+      "form": "end"
+    },
+    {
+      "from": "workspace",
+      "to": "producer",
+      "form": "end"
+    },
+    {
+      "from": "memberDependency",
+      "to": "member",
+      "form": "end"
+    },
+    {
+      "from": "producerPackage",
+      "to": "producer",
+      "form": "end"
+    },
+    {
+      "from": "use",
+      "to": "memberDependency",
+      "form": "level"
+    },
+    {
+      "from": "use",
+      "to": "producerPackage",
+      "form": "reach"
+    },
+    {
+      "from": "use",
+      "to": "package",
+      "form": "name"
+    },
+    {
+      "from": "memberDependency",
+      "to": "package",
+      "form": "name"
+    },
+    {
+      "from": "member",
+      "to": "package",
+      "form": "name"
+    }
+  ],
   "rebinding": {
     "match": {
       "producer": {

@@ -33,10 +33,10 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
   - A crossing node's own steps are still followed.
   - Without `e`, crossing nodes are ordinary nodes and states are `(s, n)` of one source.
 - **Subjects:** a subject of kind `K` is a path of positions, one per level of `K` (RS §8). Subjects of `K` are ordered as RS §8 orders them.
-- **Lifts** take a subject to one subject of another kind, or to none. A spec declares each lift as `from`, `to` and one of these forms, and is refused (`spec`) where a lift's kinds do not fit its form:
+- **Lifts** take a subject to one subject of another kind, or to none. A spec declares each lift in `lifts` as `{from, to, form}`, and is refused (`spec`) where a lift's kinds do not fit its form:
   - **end:** drop the last position; `to`'s levels are `from`'s without the last.
   - **level:** drop the second-to-last position; `to` replaces a slot level and the walk below it with a union that walks each entry of that slot.
-  - **reach:** go to `[first position, node]` for the node the last node names; `to` is a block level and a `reach` over `from`'s walk.
+  - **reach:** go to `[first position, node]` for the node the last node names; `to` is a block level and a `reach` over `from`'s walk, whose step is the walk's and whose roots include the walk's roots and rewrite targets.
   - **name:** go to `[node]`; `to` is a single block level of kind `k`, and `from`'s last node kind has exactly one slot that can hold `k`.
   - The lift from `K` to `K′` is the shortest chain of declared lifts, a chain of end lifts alone first. A spec in which two distinct shortest chains join one pair of kinds is refused (`spec`).
 - **Unresolved nodes** of `W` (§7): nodes of `N` with `W`'s `unresolved` flag, and those a host marks.
@@ -197,7 +197,7 @@ In Rich SBOM:
 
 - **Walks:** `group` runs from `dependencyGroup` through `direct`, steps `dependsOn`, and rewrites through `replacements`. It crosses via a dependency's `subject` into `member`, entering `dependencyGroups` matched by `name`, and has an `unresolved` flag. `unreached` runs from `workspace` through `unreached`.
 - **Lifts:**
-  - end: `use`→`group`→`member`→`workspace`→`producer` and `memberDependency`→`member`;
+  - end: `use`→`group`→`member`→`workspace`→`producer`, `memberDependency`→`member` and `producerPackage`→`producer`;
   - level: `use`→`memberDependency`;
   - reach: `use`→`producerPackage`;
   - name: `use`, `memberDependency` and `member` → `package`.

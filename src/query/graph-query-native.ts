@@ -137,6 +137,7 @@ export function nativeSpec(spec: GraphSpec): string {
       kinds: subject.kinds,
       keys: subject.keys,
     })),
+    lifts: spec.lifts,
   })
 }
 
