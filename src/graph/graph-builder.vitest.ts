@@ -136,6 +136,7 @@ describe('a builder over another spec', () => {
       /repeats/,
     )
     expect(store.size).toBe(0)
+    expect(store.resets).toBe(1)
     await store.loadWritten(doc)
     expect(await textOf(store)).toEqual(await textOf(source))
   })
