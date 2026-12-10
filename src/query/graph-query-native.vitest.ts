@@ -118,10 +118,22 @@ describe.skipIf(!native)('walk identity hits, native against TypeScript', () => 
     }
   })
 
-  it('stops on the time limit', async () => {
-    const model = await modelOf(RICH_SBOM_SPEC, 'group', randomModules(1, 200), native)
-    const work = new GraphQueryWork('test', Infinity, 0)
-    await expect(model.identityHits(model.positionsOf(model.walk.node), work)).rejects.toThrow('takes more than 0 ms')
+  it('stops on the time limit at the step the run’s own clock reads it', async () => {
+    const doc = randomModules(1, 200)
+    const stopped = async (model: GraphQueryModel) => {
+      const work = new GraphQueryWork('test', Infinity, 0)
+      work.step(1000)
+      const after = performance.now() + 1
+      while (performance.now() < after) {
+        continue
+      }
+      await expect(model.identityHits(model.positionsOf(model.walk.node), work)).rejects.toThrow(
+        'takes more than 0 ms',
+      )
+      return work.spent
+    }
+    const fast = await stopped(await modelOf(RICH_SBOM_SPEC, 'group', doc, native))
+    expect(fast).toBe(await stopped(await modelOf(RICH_SBOM_SPEC, 'group', doc)))
   })
 
   it('charges the arrays it copies to the run loading the model', async () => {

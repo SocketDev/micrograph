@@ -37,6 +37,7 @@ export interface GraphQueryNativeModel {
     targets: Int32Array,
     stepsLeft: number,
     msLeft: number,
+    stepsToClock: number,
   ): Promise<GraphQueryNativeHits>
 }
 

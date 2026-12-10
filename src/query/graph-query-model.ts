@@ -70,6 +70,10 @@ export class GraphQueryWork {
     return performance.now() - this.started
   }
 
+  get stepsToClock(): number {
+    return this.clockAt - this.spent
+  }
+
   get left(): number {
     return Math.max(0, this.limit - this.spent)
   }
@@ -665,6 +669,7 @@ export class GraphQueryModel {
       targets instanceof Int32Array ? targets : Int32Array.from(targets),
       work.left,
       work.timeLimitMs - work.ms,
+      work.stepsToClock,
     )
     work.step(answer.steps)
     if (answer.over === 'steps') {

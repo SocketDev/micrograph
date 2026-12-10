@@ -99,14 +99,22 @@ impl NativeModel {
         }
     }
 
-    /// Runs off the main thread; `stepsLeft` and `msLeft` may be `Infinity`.
+    /// Runs off the main thread, checking the time where the run's own clock
+    /// would; `stepsLeft`, `msLeft` and `stepsToClock` may be `Infinity`.
     #[napi]
-    pub fn hits(&self, targets: Int32Array, steps_left: f64, ms_left: f64) -> AsyncTask<HitsTask> {
+    pub fn hits(
+        &self,
+        targets: Int32Array,
+        steps_left: f64,
+        ms_left: f64,
+        steps_to_clock: f64,
+    ) -> AsyncTask<HitsTask> {
         AsyncTask::new(HitsTask {
             model: Arc::clone(&self.model),
             targets: targets.to_vec(),
             steps_left,
             ms_left,
+            steps_to_clock,
             asked: Instant::now(),
         })
     }
@@ -118,6 +126,7 @@ pub struct HitsTask {
     targets: Vec<i32>,
     steps_left: f64,
     ms_left: f64,
+    steps_to_clock: f64,
     asked: Instant,
 }
 
@@ -131,7 +140,12 @@ impl Task for HitsTask {
     type JsValue = NativeHits;
 
     fn compute(&mut self) -> napi::Result<HitsOutput> {
-        let mut meter = Meter::new(self.steps_left, self.asked, self.ms_left);
+        let mut meter = Meter::new(
+            self.steps_left,
+            self.asked,
+            self.ms_left,
+            self.steps_to_clock,
+        );
         let answer = self.model.hits(&self.targets, &mut meter);
         Ok(HitsOutput {
             answer,

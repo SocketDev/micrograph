@@ -92,7 +92,7 @@ pub struct Meter {
 }
 
 impl Meter {
-    pub fn new(left: f64, started: Instant, time_left_ms: f64) -> Self {
+    pub fn new(left: f64, started: Instant, time_left_ms: f64, steps_to_clock: f64) -> Self {
         let time_left = time_left_ms
             .is_finite()
             .then(|| Duration::from_secs_f64(time_left_ms.max(0.0) / 1000.0));
@@ -102,7 +102,7 @@ impl Meter {
             started,
             time_left,
             clock_at: if time_left.is_some() {
-                STEPS_PER_CLOCK
+                steps_to_clock as u64
             } else {
                 u64::MAX
             },
