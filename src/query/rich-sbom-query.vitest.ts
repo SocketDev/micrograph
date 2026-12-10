@@ -9,9 +9,10 @@ import {
 import { RichSBOMOverlays } from '../overlay/overlay.js'
 import { richSBOMQueryEngine } from './rich-sbom-query.js'
 import { SOCKET_OVERLAYS, SOCKET_UNRESOLVED_OVERLAYS } from '../socket/socket-overlays.js'
+import { subjectPaths } from '../testing/test-query.js'
 import { answered, identity } from '../testing/test-utils.js'
 
-import type { GraphQueryEngine, GraphQueryValue } from './graph-query.js'
+import type { GraphQueryEngine } from './graph-query.js'
 import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { SocketOverlayValues } from '../socket/socket-overlays.js'
 
@@ -50,20 +51,6 @@ async function engine(
   return richSBOMQueryEngine(DOC, overlays, { unresolvedOverlays })
 }
 
-async function pathsOf(
-  found: GraphQueryEngine,
-  value: GraphQueryValue,
-): Promise<number[][]> {
-  if (value.sort !== 'subjects') {
-    throw new Error(`Expected subjects, not ${value.sort}`)
-  }
-  const paths: number[][] = []
-  for await (const path of value.set.paths(found.space)) {
-    paths.push(path)
-  }
-  return paths.sort((x, y) => x.join().localeCompare(y.join()))
-}
-
 const USES = Q.subjects('group').under('use')
 
 describe('Rich SBOM queries through the generic engine', () => {
@@ -71,7 +58,7 @@ describe('Rich SBOM queries through the generic engine', () => {
     const found = await engine()
     const test = USES.where(Q.overlay('maven.scope').eq('test'))
     const uses = answered(await found.run(found.compile(test)))
-    expect(await pathsOf(found, uses.value)).toEqual([[14, 13, 12, 7, 3]])
+    expect(await subjectPaths(found, uses.value)).toEqual([[14, 13, 12, 7, 3]])
     const packages = answered(
       await found.run(found.compile(test.ends().follow('subject', 'package'))),
     )
@@ -89,7 +76,7 @@ describe('Rich SBOM queries through the generic engine', () => {
     )
     expect(result.problems).toEqual([{ kind: 'unresolved', nodes: [3] }])
     const members = answered(result)
-    expect(await pathsOf(found, members.value)).toEqual([
+    expect(await subjectPaths(found, members.value)).toEqual([
       [14, 13, 11],
       [14, 13, 12],
     ])

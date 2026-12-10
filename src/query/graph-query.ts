@@ -53,6 +53,8 @@ import type {
 import type { GraphRecord } from '../graph/graph-records.js'
 import type { GraphSpec, GraphWalk } from '../graph/graph-spec.js'
 
+export type { GraphCrossingEntry, GraphSegment }
+
 export type GraphQueryArg =
   | { readonly arg: 'literal'; readonly value: string }
   | { readonly arg: 'param'; readonly name: string }
