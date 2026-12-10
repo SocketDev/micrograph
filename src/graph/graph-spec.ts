@@ -1113,9 +1113,18 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     const readings = object(rebound['readings'], 'rebinding.readings')
     const viaRole = text(readings['via'], 'rebinding.readings.via')
     const via = new Map<number, number>()
-    for (const walk of walks.values()) {
+    const read = (walk: GraphWalk) => {
       if (!via.has(walk.node)) {
         via.set(walk.node, role(kinds, walk.node, viaRole, 'rebinding'))
+      }
+    }
+    for (const { levels } of subjects.values()) {
+      for (const level of levels) {
+        if (level.type === 'walk') {
+          read(level.walk)
+        } else if (level.type === 'union') {
+          level.parts.forEach(part => read(part.walk))
+        }
       }
     }
     return { match, via }
