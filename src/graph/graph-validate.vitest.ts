@@ -144,6 +144,54 @@ describe('validating a document against a spec of its own', () => {
   })
 })
 
+describe('later records within a cycle', () => {
+  it('may be named over every edge the spec lets a cycle name', async () => {
+    const near = { kind: 'region', slot: 'near', within: 'cycle' }
+    const withNear = (forward: readonly unknown[]) =>
+      compileGraphSpec({
+        ...atlasJson,
+        kinds: atlasJson.kinds.map(kind =>
+          kind.name === 'region'
+            ? {
+                ...kind,
+                slots: [
+                  ...kind.slots,
+                  { role: 'near', arity: 'set', target: 'region' },
+                ],
+              }
+            : kind,
+        ),
+        cycles: {
+          ...atlasJson.cycles,
+          through: [
+            ...atlasJson.cycles.through,
+            { kind: 'region', slot: 'near' },
+          ],
+        },
+        references: { ...atlasJson.references, forward },
+      })
+    const doc = [
+      HEADER,
+      { is: 'place', code: 'A' },
+      { is: 'stop', place: 1 },
+      { is: 'route', label: 'main', starts: [2] },
+      { is: 'route', label: 'alt', starts: [2] },
+      { is: 'region', name: 'north', routes: [3], near: [6] },
+      { is: 'region', name: 'south', routes: [4], near: [5] },
+      { is: 'map', title: 't', regions: [5, 6] },
+    ]
+    const forward = atlasJson.references.forward
+    expect(await validateGraph(withNear([...forward, near]), doc)).toEqual([])
+    expect(await validateGraph(withNear([near, ...forward]), doc)).toEqual([])
+    const oneWay = doc.map((record, at) =>
+      at === 6 ? { is: 'region', name: 'south', routes: [4] } : record,
+    )
+    expect(await validateGraph(withNear([near, ...forward]), oneWay)).toEqual([
+      { rule: 'A13', at: 5, detail: 'near names the later record 6' },
+    ])
+  })
+})
+
 function shifted(record: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(record).map(([name, value]) => [

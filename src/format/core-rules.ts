@@ -1,5 +1,6 @@
 import { sortedUniq } from '../util/arrays.js'
 import { RICH_SBOM_KINDS, RICH_SBOM_SPEC, isObject } from './document.js'
+import { graphEdgeIn } from '../graph/graph-spec.js'
 import { forEachStronglyConnected } from '../util/sharing.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
@@ -151,12 +152,7 @@ export function graphForwardBreak(
   const kind = nodes.kindOf(node)
   const form = nodes.formOf(node)
   for (const [slot, { name }] of form.slots.entries()) {
-    const forward = spec.references.edges.find(
-      edge =>
-        edge.kind === kind &&
-        edge.slot === slot &&
-        (edge.form === undefined || edge.form === form.index),
-    )
+    const forward = graphEdgeIn(spec.references, kind, form.index, slot)
     if (forward && !forward.withinCycle) {
       continue
     }

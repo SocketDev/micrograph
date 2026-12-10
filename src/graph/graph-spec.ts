@@ -143,6 +143,20 @@ export type GraphEdgeSet = {
   }[]
 }
 
+export function graphEdgeIn(
+  set: GraphEdgeSet,
+  kind: number,
+  form: number,
+  slot: number,
+): GraphEdgeSet['edges'][number] | undefined {
+  return set.edges.find(
+    edge =>
+      edge.kind === kind &&
+      edge.slot === slot &&
+      (edge.form === undefined || edge.form === form),
+  )
+}
+
 export type GraphReachedWithin = {
   readonly rule: string
   readonly scope: number
@@ -709,6 +723,29 @@ function edgeSet(
       }
     }),
   }
+}
+
+// A builder writing blocks in rank order cannot keep a form's edges alone
+// within cycles, and overlapping entries would give one edge two rules.
+function forwardEdges(set: GraphEdgeSet): GraphEdgeSet {
+  for (const [at, edge] of set.edges.entries()) {
+    const here = `references.forward[${at}]`
+    if (edge.withinCycle && edge.form !== undefined) {
+      fail(`${here}.form`, 'limits an edge within a cycle to one form')
+    }
+    const overlapped = set.edges.slice(0, at).findIndex(
+      other =>
+        other.kind === edge.kind &&
+        other.slot === edge.slot &&
+        (other.form === undefined ||
+          edge.form === undefined ||
+          other.form === edge.form),
+    )
+    if (overlapped !== -1) {
+      fail(here, `overlaps references.forward[${overlapped}]`)
+    }
+  }
+  return set
 }
 
 function valueType(
@@ -1319,12 +1356,8 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     stringColumns: Math.max(0, ...kinds.map(kind => kind.strings.length)),
     nodeRules,
     cycles: edgeSet(kinds, kindIndex, spec['cycles'], 'through', 'cycles'),
-    references: edgeSet(
-      kinds,
-      kindIndex,
-      spec['references'],
-      'forward',
-      'references',
+    references: forwardEdges(
+      edgeSet(kinds, kindIndex, spec['references'], 'forward', 'references'),
     ),
     reachedWithin,
     numbering,
