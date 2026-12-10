@@ -1,0 +1,179 @@
+import { describe, expect, it } from 'vitest'
+
+import { inlineRichSBOM } from '../format/inlined.js'
+import { validateRichSBOM } from '../format/validate.js'
+import { RichSBOMOverlays } from '../overlay/overlay.js'
+import {
+  RICH_SBOM_OVERLAYS,
+  defineGraphOverlayRegistry,
+} from '../overlay/overlay-registry.js'
+import { RichSBOMStore } from '../store/store.js'
+import {
+  CYCLONEDX_1_5,
+  CYCLONEDX_DOCUMENTS,
+  CYCLONEDX_FULL,
+  CYCLONEDX_ROOT_UNSTATED,
+  reorderedCycloneDX,
+} from '../testing/test-cyclonedx.js'
+import { CYCLONEDX_OVERLAYS } from './cyclonedx-overlays.js'
+import { addCycloneDX } from './cyclonedx-read.js'
+
+import type { RichSBOMInlinedWorkspace } from '../format/inlined.js'
+import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
+import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
+
+type Values = RichSBOMOverlayValues & CycloneDXOverlayValues
+
+const REGISTRY = defineGraphOverlayRegistry<Values>({
+  ...RICH_SBOM_OVERLAYS,
+  ...CYCLONEDX_OVERLAYS,
+})
+
+async function read(json: unknown, source?: string) {
+  const overlays = new RichSBOMOverlays(new RichSBOMStore((id: string) => id), REGISTRY)
+  const producer = await addCycloneDX(overlays, json, source === undefined ? {} : { source })
+  return { overlays, producer }
+}
+
+function packageNode(overlays: RichSBOMOverlays<string, Values>, id: string): number {
+  for (let node = 0; node < overlays.store.size; node++) {
+    const stored = overlays.store.readStored(node)
+    if (stored.kind === 'package' && stored.id === id) {
+      return node
+    }
+  }
+  throw new Error(`No package ${id}`)
+}
+
+// Each dependency by its package's id, `?` when unresolved, or `member:` its key.
+function graphOf(workspace: RichSBOMInlinedWorkspace | undefined) {
+  const dependencies = workspace?.dependencies ?? []
+  const name = (index: number) => {
+    const dependency = dependencies[index]
+    if (!dependency) {
+      throw new Error(`No dependency ${index}`)
+    }
+    return 'member' in dependency
+      ? `member:${dependency.member}`
+      : `${dependency.package.id}${'unresolved' in dependency ? '?' : ''}`
+  }
+  return {
+    groups: workspace?.members.map(({ key, dependencyGroups = [] }) => ({
+      key,
+      groups: dependencyGroups.map(({ name: group, direct = [], replacements }) => ({
+        group,
+        direct: direct.map(name),
+        replacements,
+      })),
+    })),
+    dependsOn: Object.fromEntries(
+      dependencies.map((dependency, index) => [
+        name(index),
+        'dependsOn' in dependency ? (dependency.dependsOn ?? []).map(name).sort() : [],
+      ]),
+    ),
+    unreached: (workspace?.unreached ?? []).map(name).sort(),
+  }
+}
+
+describe('addCycloneDX', () => {
+  it('reads a BOM as one producer, metadata.component as its one member', async () => {
+    const { overlays } = await read(CYCLONEDX_FULL, 'bom.json')
+    const { producers } = await inlineRichSBOM(overlays)
+    expect(producers.map(({ tool, source }) => ({ tool, source }))).toEqual([
+      { tool: 'cyclonedx', source: 'bom.json' },
+    ])
+    const [workspace] = producers[0]?.workspaces ?? []
+    expect(workspace?.root).toBe('app')
+    expect(workspace?.members.map(member => member.package)).toEqual([{ id: 'app' }])
+    expect(graphOf(workspace)).toEqual({
+      groups: [
+        {
+          key: 'app',
+          groups: [
+            {
+              group: 'dependencies',
+              direct: ['app-module', 'pkg:npm/alpha@1.0.0', 'pkg:npm/beta@2.0.0'],
+              replacements: undefined,
+            },
+          ],
+        },
+      ],
+      dependsOn: {
+        'app-module': ['iota'],
+        iota: ['member:app'],
+        'member:app': [],
+        'pkg:npm/alpha@1.0.0': ['pkg:npm/beta@2.0.0', 'pkg:npm/epsilon@1.0.0?'],
+        'pkg:npm/beta@2.0.0': ['pkg:npm/alpha@1.0.0', 'pkg:npm/gamma@3.0.0'],
+        'pkg:npm/epsilon@1.0.0?': [],
+        'pkg:npm/gamma@3.0.0': ['delta.txt'],
+        'delta.txt': [],
+        eta: ['theta'],
+        theta: [],
+        kappa: [],
+        'pkg:npm/zeta@1.0.0?': [],
+      },
+      unreached: ['eta', 'kappa', 'pkg:npm/zeta@1.0.0?', 'theta'],
+    })
+  })
+
+  it('gives a root with no dependencies entry no group', async () => {
+    const { overlays } = await read(CYCLONEDX_ROOT_UNSTATED)
+    const { producers } = await inlineRichSBOM(overlays)
+    expect(graphOf(producers[0]?.workspaces[0])).toEqual({
+      groups: [{ key: 'app', groups: [] }],
+      dependsOn: { one: ['member:app'], 'member:app': [] },
+      unreached: ['member:app', 'one'],
+    })
+  })
+
+  it('keeps the BOM, each component’s members, nesting and provides in overlays', async () => {
+    const { overlays, producer } = await read(CYCLONEDX_FULL)
+    const at = (id: string) => [producer, packageNode(overlays, id)]
+    const { components: _, dependencies: __, metadata, ...rest } = CYCLONEDX_FULL
+    expect(overlays.get('cyclonedx.bom', [producer])).toEqual({
+      ...rest,
+      metadata: {
+        lifecycles: [{ phase: 'build' }],
+        tools: expect.anything(),
+        properties: [{ name: 'example:note', value: 'kept' }],
+      },
+    })
+    expect(metadata).toHaveProperty('component')
+    expect(overlays.get('cyclonedx.name', at('app'))).toBe('example-app')
+    expect(overlays.get('cyclonedx.tags', at('pkg:npm/alpha@1.0.0'))).toEqual(['second', 'first'])
+    expect(overlays.get('cyclonedx.modified', at('pkg:npm/alpha@1.0.0'))).toBe(false)
+    expect(overlays.get('cyclonedx.parent', at('app-module'))).toBe('app')
+    expect(overlays.get('cyclonedx.parent', at('delta.txt'))).toBe('pkg:npm/gamma@3.0.0')
+    expect(overlays.get('cyclonedx.parent', at('pkg:npm/beta@2.0.0'))).toBeUndefined()
+    expect(overlays.get('cyclonedx.provides', at('pkg:npm/beta@2.0.0'))).toEqual(['kappa', 'svc'])
+    expect(overlays.get('cyclonedx.provides', at('kappa'))).toEqual([])
+    expect(overlays.get('cyclonedx.provides', at('theta'))).toBeUndefined()
+  })
+
+  it('writes documents the validator accepts, lockfile form included', async () => {
+    for (const [, json] of CYCLONEDX_DOCUMENTS) {
+      const { overlays } = await read(json)
+      expect(await validateRichSBOM(await overlays.document(), REGISTRY)).toEqual([])
+    }
+  })
+
+  it('gives equivalent BOMs the same document', async () => {
+    for (const [, json] of CYCLONEDX_DOCUMENTS) {
+      const { overlays } = await read(json)
+      const { overlays: reordered } = await read(reorderedCycloneDX(json))
+      expect(JSON.stringify(await reordered.document())).toBe(
+        JSON.stringify(await overlays.document()),
+      )
+    }
+  })
+
+  it('reads BOMs into one store as producers of their own', async () => {
+    const { overlays, producer } = await read(CYCLONEDX_FULL, 'full.json')
+    const other = await addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'other.json' })
+    expect(other).not.toBe(producer)
+    const { producers } = await inlineRichSBOM(overlays)
+    expect(producers.map(({ source }) => source)).toEqual(['full.json', 'other.json'])
+    expect(await validateRichSBOM(await overlays.document(), REGISTRY)).toEqual([])
+  })
+})

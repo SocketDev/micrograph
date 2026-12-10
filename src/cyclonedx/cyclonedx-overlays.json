@@ -1,0 +1,417 @@
+{
+  "types": {
+    "componentType": {
+      "type": "enum",
+      "values": [
+        "application",
+        "framework",
+        "library",
+        "container",
+        "platform",
+        "operating-system",
+        "device",
+        "device-driver",
+        "firmware",
+        "file",
+        "machine-learning-model",
+        "data",
+        "cryptographic-asset"
+      ]
+    },
+    "componentScope": {
+      "type": "enum",
+      "values": [
+        "required",
+        "optional",
+        "excluded"
+      ]
+    }
+  },
+  "overlays": [
+    {
+      "name": "cyclonedx.bom",
+      "subject": "producer",
+      "repeatable": false,
+      "value": {
+        "type": "map",
+        "values": {
+          "type": "json"
+        }
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.type",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "ref": "componentType"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.mime-type",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.supplier",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.manufacturer",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.authors",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.author",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.publisher",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.group",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.name",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.version",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.versionRange",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.isExternal",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "boolean"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.description",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.scope",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "ref": "componentScope"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.hashes",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.licenses",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.copyright",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.patentAssertions",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.cpe",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.purl",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.omniborId",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "list",
+        "items": {
+          "type": "string"
+        }
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.swhid",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "list",
+        "items": {
+          "type": "string"
+        }
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.swid",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.modified",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "boolean"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.pedigree",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.externalReferences",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.evidence",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.releaseNotes",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.modelCard",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.data",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.cryptoProperties",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.properties",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.tags",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "list",
+        "items": {
+          "type": "string"
+        }
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.signature",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.parent",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "cyclonedx.provides",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "list",
+        "items": {
+          "type": "string"
+        }
+      },
+      "merge": "agree",
+      "written": true
+    }
+  ]
+}

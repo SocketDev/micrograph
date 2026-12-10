@@ -59,6 +59,7 @@ writes:
 
 - `pnpm install`, then `pnpm run typecheck` and `pnpm test`.
 - The graph and its overlays are declared in `src/format/rich-sbom-spec.json` and one spec file per overlay set; `pnpm run generate` rewrites the types generated from them.
+- `addCycloneDX` (`@socketsecurity/micrograph/cyclonedx-read`) reads a CycloneDX JSON BOM into a store as one producer, and `writeCycloneDX` (`cyclonedx-write`) writes it back; `cycloneDXDifference` (`cyclonedx-equivalence`) says where two BOMs differ, or that they are equivalent (spec §8).
 - The engine reads any spec in the same grammar: `validateGraph` checks a document against a spec's own rules and extensions.
 - `GraphBuilder` (`@socketsecurity/micrograph/graph-builder`) builds, loads, composes and writes documents of any spec; `RichSBOMStore` is it over Rich SBOM's spec. A spec with no `numbering` keeps every block in rank order. `rebindGraphOverlays` (`@socketsecurity/micrograph/graph-rebind`) rebinds overlays across a cut by a spec's `rebinding`.
 - Queries run over a spec's declared walks: a walk may declare a crossing, where it continues from the walk sources another node lists, and the flag of nodes whose steps are unknown. Path counts are exact; listings and searches past their budget fail.
