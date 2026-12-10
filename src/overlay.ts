@@ -643,14 +643,21 @@ type Layout = {
   valueOf: Map<string, unknown>
 }
 
-export type RichSBOMLoadOptions = {
-  /**
-   * The most dependencies the loader may read to list the document's
-   * distinct trees (`RichSBOMTreeMeter`), past which it throws a
-   * `RichSBOMBudgetError`. A host limit, not a rule of the format.
-   */
-  treeBudget?: number
-}
+export type RichSBOMLoadOptions =
+  | {
+      /**
+       * The most dependencies the loader may read to list the document's
+       * distinct trees (`RichSBOMTreeMeter`), past which it throws a
+       * `RichSBOMBudgetError`. A host limit, not a rule of the format.
+       */
+      treeBudget?: number
+      meter?: never
+    }
+  | {
+      /** The host's meter, charged in place of one of the loader's own. */
+      meter: RichSBOMTreeMeter
+      treeBudget?: never
+    }
 
 export class RichSBOMOverlays<P, Values> {
   private readonly values = new Map<RichSBOMOverlayName<Values>, HeldValues>()
@@ -682,14 +689,14 @@ export class RichSBOMOverlays<P, Values> {
     doc: readonly unknown[],
     idOf: (id: P) => string,
     registry: RichSBOMRegistry<Values>,
-    { treeBudget }: RichSBOMLoadOptions = {},
+    { treeBudget, meter }: RichSBOMLoadOptions = {},
   ): Promise<RichSBOMOverlays<P, Values>> {
     const { store, numbering } = await RichSBOMStore.load(doc, idOf)
     const overlays = new RichSBOMOverlays(store, registry)
     const { scoped, bodies } = richSBOMOverlayRecords(doc)
     const index = new RichSBOMSubjectIndex(
       storeSubjectGraph(store, numbering),
-      new RichSBOMTreeMeter(treeBudget),
+      meter ?? new RichSBOMTreeMeter(treeBudget),
     )
     const loaded = new Map<RichSBOMOverlayName<Values>, Loaded>()
     // Subjects referencing one body share its value, so its text too.
