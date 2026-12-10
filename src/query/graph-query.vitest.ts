@@ -842,6 +842,22 @@ describe('the query language over a spec of another format', () => {
       engine.compile(Q.subjects('leg').where(Q.overlay('atlas.fare').exists())),
     ).toThrow(GraphQueryError)
   })
+
+  it('refuses an overlay of another subject kind than it tests', async () => {
+    const engine = await engineOf(atlas())
+    const scenic = Q.overlay('atlas.scenic').exists()
+    expect(() => engine.compile(Q.subjects('route').where(scenic))).not.toThrow()
+    expect(() => engine.compile(Q.subjects('leg').where(scenic.on('route')))).not.toThrow()
+    expect(() => engine.compile(Q.subjects('leg').where(scenic))).toThrow('names route subjects, not leg')
+    expect(() => engine.compile(Q.subjects('leg').where(scenic.on('region')))).toThrow('not region')
+  })
+
+  it.each([0, -1, 1.5, Number.NaN, Infinity])('refuses paths with a limit of %s', async limit => {
+    const engine = await engineOf(atlas())
+    const graphs = Q.subgraph('route', Q.subjects('route'), AT_D)
+    expect(() => engine.compile(graphs.paths(1))).not.toThrow()
+    expect(() => engine.compile(graphs.paths(limit))).toThrow('paths takes a positive whole limit')
+  })
 })
 
 function withoutUniverse(value: GraphQueryValue): GraphQueryValue {
