@@ -1,0 +1,782 @@
+import { canonicalJson } from '../util/canonical-json.js'
+import { graphScopedSpec } from '../overlay/overlay-registry.js'
+import { memoIn } from '../overlay/subject-index.js'
+import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
+import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
+
+import type {
+  GraphMatch,
+  GraphRebinding,
+  GraphSpec,
+  GraphSubject,
+  GraphSubjectLevel,
+  GraphWalk,
+} from './graph-spec.js'
+import type {
+  GraphOverlayNumbering,
+  GraphOverlayStore,
+  GraphOverlays,
+} from '../overlay/overlay.js'
+
+/** A store rebinding reads: its nodes' identity and flags too. */
+export type GraphRebindStore = GraphOverlayStore & {
+  identity(node: number, name: string): string | undefined
+  flagsOf(node: number): string[]
+}
+
+// Positions in `from`'s document: walk nodes cut out beneath a node that
+// subject paths pass through, by that node's position.
+export type GraphCut = ReadonlyMap<number, readonly number[]>
+
+export type GraphRebound = {
+  // Walk nodes left unbound, with what lies below them, because two new
+  // nodes read alike to them: each once per tree.
+  ambiguous: number
+}
+
+/**
+ * `to`'s store must be `from`'s graph with `cut` cut out. Each subject level
+ * is matched as the spec declares: blocks, slots and collected nodes by the
+ * rebinding's match of their kind, walks by alike readings side by side.
+ */
+export async function rebindGraphOverlays<
+  S extends GraphRebindStore,
+  T extends GraphRebindStore,
+  Values,
+>(
+  from: GraphOverlays<S, Values>,
+  to: GraphOverlays<T, Values>,
+  cut: GraphCut,
+): Promise<GraphRebound> {
+  const { spec } = from.store
+  if (to.store.spec !== spec) {
+    throw new Error(
+      `Overlays of ${spec.format} rebind to no store of ${to.store.spec.format}`,
+    )
+  }
+  const { rebinding } = spec
+  if (!rebinding) {
+    throw new Error(`The ${spec.format} spec declares no rebinding`)
+  }
+  const readings = new Map<string, number>()
+  const before = await bindingSide(from.store, rebinding, readings)
+  const after = await bindingSide(to.store, rebinding, readings)
+  const cutOf = cutNodes(rebinding, before, cut)
+  const named = Array.from(from.names, name => {
+    const scoped = graphScopedSpec(from.registry, name)
+    const subject = spec.subjects.get(scoped.subject)
+    if (!subject) {
+      throw new Error(
+        `The ${spec.format} spec has no subject kind ${scoped.subject}`,
+      )
+    }
+    return { name, repeatable: scoped.repeatable, subject }
+  })
+  const plan = new Pairing(spec, before, after, cutOf)
+  for (const subject of new Set(named.map(({ subject }) => subject))) {
+    await plan.pair(subject)
+  }
+  const ambiguous = await plan.readTrees()
+  for (const { name, repeatable, subject } of named) {
+    for (const path of from.subjects(name)) {
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
+      }
+      const targets = plan.rebound(subject, path)
+      if (!targets) {
+        continue
+      }
+      const values = repeatable
+        ? from.all(name, path)
+        : [from.get(name, path)]
+      for (const target of targets) {
+        for (const value of values) {
+          to.state(name, target, value)
+        }
+      }
+    }
+  }
+  return { ambiguous }
+}
+
+function cutNodes(
+  { via, prefixes }: GraphRebinding,
+  side: BindingSide,
+  cut: GraphCut,
+): Map<number, Set<number>> {
+  const cutOf = new Map<number, Set<number>>()
+  for (const [position, positions] of cut) {
+    const beneath = side.numbering.node(position)
+    if (!prefixes.has(side.store.kindIndexOf(beneath))) {
+      throw new Error(`Position ${position} is no node subject paths pass`)
+    }
+    const nodes = new Set<number>()
+    for (const at of positions) {
+      const node = side.numbering.node(at)
+      if (!via.has(side.store.kindIndexOf(node))) {
+        throw new Error(`Position ${at} is no node a walk of the spec reads`)
+      }
+      nodes.add(node)
+    }
+    cutOf.set(beneath, nodes)
+  }
+  return cutOf
+}
+
+type Trees = {
+  roots: readonly number[]
+  replaced: ReadonlyMap<number, number>
+}
+
+type TreePair = {
+  walk: GraphWalk
+  old: Trees
+  now: Trees
+  cut: ReadonlySet<number>
+  bound?: Map<number, number>
+}
+
+// One subject level's pairs: each old path prefix, by its key, with its new
+// node and the cuts its nodes carry.
+type Prefix = {
+  key: string
+  old: number
+  now: number
+  cut: ReadonlySet<number>
+}
+
+function prefixKey(above: string | undefined, node: number): string {
+  return above === undefined ? `${node}` : `${above},${node}`
+}
+
+function treeKey(walk: GraphWalk, start: string): string {
+  return `${walk.name}|${start}`
+}
+
+const NOTHING_CUT: ReadonlySet<number> = new Set()
+const NOTHING_REPLACED: ReadonlyMap<number, number> = new Map()
+
+class Pairing {
+  // Keyed by path prefix, not node: a shared node may rebind differently in
+  // each context.
+  private readonly nodes = new Map<string, number>()
+  private readonly prefixes = new Map<string, Prefix[][]>()
+  private readonly trees = new Map<string, TreePair>()
+  private readonly byKind = new Map<number, Map<number, number>>()
+  private each:
+    | { key: string; bound: ReadonlyMap<number, readonly number[]> }
+    | undefined
+
+  constructor(
+    private readonly spec: GraphSpec,
+    private readonly before: BindingSide,
+    private readonly after: BindingSide,
+    private readonly cutOf: ReadonlyMap<number, ReadonlySet<number>>,
+  ) {}
+
+  async pair(subject: GraphSubject): Promise<void> {
+    let chains: Prefix[][] = [[]]
+    for (const [depth, level] of subject.levels.entries()) {
+      const key = subject.keys.slice(0, depth + 1).join('/')
+      const known = this.prefixes.get(key)
+      if (known) {
+        chains = known
+        continue
+      }
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
+      }
+      if (level.type !== 'block' && level.type !== 'slot') {
+        if (depth !== subject.levels.length - 1) {
+          throw new Error(
+            `A ${level.type} level ends subject ${subject.name}'s paths`,
+          )
+        }
+      }
+      chains = this.pairLevel(level, chains)
+      this.prefixes.set(key, chains)
+    }
+  }
+
+  private pairLevel(
+    level: GraphSubjectLevel,
+    chains: readonly Prefix[][],
+  ): Prefix[][] {
+    const next: Prefix[][] = []
+    switch (level.type) {
+      case 'block': {
+        const matched = this.matchKind(level.kind)
+        for (const old of this.before.numbering.tableOf(level.kind)) {
+          const now = matched.get(old)
+          if (now !== undefined) {
+            next.push([this.prefixOf(undefined, old, now)])
+          }
+        }
+        return next
+      }
+      case 'slot':
+        for (const chain of chains) {
+          const parent = chain.at(-1)
+          if (!parent) {
+            throw new Error('A slot level has no level above it')
+          }
+          for (const [old, now] of this.matchSlot(parent, level)) {
+            next.push([...chain, this.prefixOf(parent, old, now)])
+          }
+        }
+        return next
+      case 'walk':
+        for (const chain of chains) {
+          const parent = chain.at(-1)
+          if (parent) {
+            this.treeAt(level.walk, parent)
+          }
+        }
+        return [...chains]
+      case 'union':
+        for (const chain of chains) {
+          const parent = chain.at(-1)
+          if (!parent) {
+            throw new Error('A union level has no level above it')
+          }
+          for (const part of level.parts) {
+            if ('each' in part) {
+              const slot = { slot: part.each, kind: part.walk.from }
+              for (const [old, now] of this.matchSlot(parent, slot)) {
+                this.treeAt(part.walk, this.prefixOf(parent, old, now))
+              }
+            } else {
+              const above = chain[part.level]
+              if (!above) {
+                throw new Error(`A union names no level ${part.level}`)
+              }
+              this.treeAt(part.walk, above)
+            }
+          }
+        }
+        return [...chains]
+      case 'reach':
+        this.matchKind(level.kind)
+        return [...chains]
+    }
+  }
+
+  private prefixOf(
+    parent: Prefix | undefined,
+    old: number,
+    now: number,
+  ): Prefix {
+    const key = prefixKey(parent?.key, old)
+    this.nodes.set(key, now)
+    const own = this.cutOf.get(old)
+    let cut = parent?.cut ?? NOTHING_CUT
+    if (own) {
+      cut = cut.size ? new Set([...cut, ...own]) : own
+    }
+    return { key, old, now, cut }
+  }
+
+  private matchSlot(
+    parent: Prefix,
+    { slot, kind }: { slot: number; kind: number },
+  ): [number, number][] {
+    const olds = this.before.targets(parent.old, slot)
+    const nows = this.after.targets(parent.now, slot)
+    const match = matchOf(this.spec, kind)
+    const pairs: [number, number][] = []
+    if ('position' in match) {
+      for (const [at, old] of olds.entries()) {
+        const now = nows[at]
+        if (now !== undefined) {
+          pairs.push([old, now])
+        }
+      }
+      return pairs
+    }
+    return this.pairByKey(olds, nows)
+  }
+
+  private pairByKey(
+    olds: readonly number[],
+    nows: readonly number[],
+  ): [number, number][] {
+    const byKey = new Map<string, number>()
+    for (const now of nows) {
+      byKey.set(this.after.keyOf(now), now)
+    }
+    const pairs: [number, number][] = []
+    for (const old of olds) {
+      const now = byKey.get(this.before.keyOf(old))
+      if (now !== undefined) {
+        pairs.push([old, now])
+      }
+    }
+    return pairs
+  }
+
+  private matchKind(kind: number): Map<number, number> {
+    let matched = this.byKind.get(kind)
+    if (!matched) {
+      matched = new Map(
+        this.pairByKey(
+          this.before.numbering.tableOf(kind),
+          this.after.numbering.tableOf(kind),
+        ),
+      )
+      this.byKind.set(kind, matched)
+    }
+    return matched
+  }
+
+  private treeAt(walk: GraphWalk, start: Prefix): void {
+    const key = treeKey(walk, start.key)
+    if (this.trees.has(key)) {
+      return
+    }
+    this.trees.set(key, {
+      walk,
+      old: this.before.trees(walk, start.old),
+      now: this.after.trees(walk, start.now),
+      cut: start.cut,
+    })
+  }
+
+  // Trees read with no replacements share one refinement per walk and cut:
+  // classes over a larger graph closed under its edges are the same.
+  async readTrees(): Promise<number> {
+    const plain = new Map<string, TreePair[]>()
+    const replaced: TreePair[] = []
+    const cutIds = new Map<ReadonlySet<number>, number>()
+    for (const tree of this.trees.values()) {
+      if (tree.old.replaced.size || tree.now.replaced.size) {
+        replaced.push(tree)
+        continue
+      }
+      let cutId = cutIds.get(tree.cut)
+      if (cutId === undefined) {
+        cutId = cutIds.size
+        cutIds.set(tree.cut, cutId)
+      }
+      const key = `${tree.walk.node}:${tree.walk.step}:${cutId}`
+      const group = plain.get(key) ?? []
+      group.push(tree)
+      plain.set(key, group)
+    }
+    let ambiguous = 0
+    for (const group of plain.values()) {
+      const [first] = group
+      if (!first) {
+        continue
+      }
+      const readings = await alikeReadings(
+        first.walk,
+        this.before,
+        {
+          roots: group.flatMap(tree => tree.old.roots),
+          replaced: NOTHING_REPLACED,
+        },
+        this.after,
+        {
+          roots: group.flatMap(tree => tree.now.roots),
+          replaced: NOTHING_REPLACED,
+        },
+        first.cut,
+      )
+      for (const tree of group) {
+        ambiguous += await this.readTree(tree, readings)
+      }
+    }
+    for (const tree of replaced) {
+      ambiguous += await this.readTree(
+        tree,
+        await alikeReadings(
+          tree.walk,
+          this.before,
+          tree.old,
+          this.after,
+          tree.now,
+          tree.cut,
+        ),
+      )
+    }
+    return ambiguous
+  }
+
+  private async readTree(
+    tree: TreePair,
+    readings: AlikeReadings,
+  ): Promise<number> {
+    const read = await sideBySide(
+      tree.walk,
+      this.before,
+      tree.old,
+      this.after,
+      tree.now,
+      tree.cut,
+      readings,
+    )
+    tree.bound = read.bound
+    return read.ambiguous
+  }
+
+  /** The new paths a subject's old path stands for, or none it keeps. */
+  rebound(
+    subject: GraphSubject,
+    path: readonly number[],
+  ): number[][] | undefined {
+    const mapped: number[] = []
+    let key = ''
+    let last: number[] | undefined
+    const keys: string[] = []
+    for (const [depth, level] of subject.levels.entries()) {
+      const node = path[depth]
+      if (node === undefined) {
+        return undefined
+      }
+      const above = key
+      key = prefixKey(depth ? key : undefined, node)
+      keys.push(key)
+      let now: number | undefined
+      switch (level.type) {
+        case 'block':
+        case 'slot':
+          now = this.nodes.get(key)
+          break
+        case 'walk':
+          now = this.trees.get(treeKey(level.walk, above))?.bound?.get(node)
+          break
+        case 'reach':
+          now = this.byKind.get(level.kind)?.get(node)
+          break
+        case 'union': {
+          last = this.unionBound(level, keys, above, path[depth - 1], node)
+          now = last[0]
+          break
+        }
+      }
+      if (now === undefined) {
+        return undefined
+      }
+      mapped.push(now)
+    }
+    const prefix = mapped.slice(0, -1)
+    return (last ?? [mapped.at(-1) ?? -1]).map(target => [...prefix, target])
+  }
+
+  private unionBound(
+    level: Extract<GraphSubjectLevel, { type: 'union' }>,
+    keys: readonly string[],
+    above: string,
+    parent: number | undefined,
+    node: number,
+  ): number[] {
+    for (const part of level.parts) {
+      const bound: number[] = []
+      if ('each' in part) {
+        if (parent === undefined || !this.nodes.has(above)) {
+          return []
+        }
+        bound.push(...(this.eachBound(part, above, parent).get(node) ?? []))
+      } else {
+        const now = this.trees
+          .get(treeKey(part.walk, keys[part.level] ?? ''))
+          ?.bound?.get(node)
+        if (now !== undefined) {
+          bound.push(now)
+        }
+      }
+      if (bound.length) {
+        return bound
+      }
+    }
+    return []
+  }
+
+  // Loaded subject paths come grouped by prefix, so one is kept at a time.
+  private eachBound(
+    part: { readonly each: number; readonly walk: GraphWalk },
+    above: string,
+    parent: number,
+  ): ReadonlyMap<number, readonly number[]> {
+    const key = `${part.each}:${treeKey(part.walk, above)}`
+    if (this.each?.key === key) {
+      return this.each.bound
+    }
+    const bound = new Map<number, number[]>()
+    for (const old of this.before.targets(parent, part.each)) {
+      const tree = this.trees.get(treeKey(part.walk, prefixKey(above, old)))
+      for (const [node, now] of tree?.bound ?? []) {
+        const nows = bound.get(node)
+        if (!nows) {
+          bound.set(node, [now])
+        } else if (!nows.includes(now)) {
+          nows.push(now)
+        }
+      }
+    }
+    this.each = { key, bound }
+    return bound
+  }
+}
+
+function matchOf(spec: GraphSpec, kind: number): GraphMatch {
+  const match = spec.rebinding?.match.get(kind)
+  if (!match) {
+    throw new Error(`The spec matches no ${spec.kinds[kind]?.name} when rebinding`)
+  }
+  return match
+}
+
+// `readings` numbers what readings stand for by identity, shared by both
+// sides.
+async function bindingSide(
+  store: GraphRebindStore,
+  rebinding: GraphRebinding,
+  readings: Map<string, number>,
+) {
+  const { spec } = store
+  const numbering: GraphOverlayNumbering = await store.documentNumbering()
+  const targets = (node: number, slot: number) =>
+    Array.from(store.targetsOf(node, slot))
+  const one = (node: number, slot: number) => {
+    const target = store.targetsOf(node, slot)[0]
+    if (target === undefined) {
+      throw new Error(`Node ${node} has no edge in slot ${slot}`)
+    }
+    return target
+  }
+  const keys = new Map<number, string>()
+  // Identity fields as the spec matches them; an absent one is null.
+  const keyOf = (node: number): string => {
+    const known = keys.get(node)
+    if (known !== undefined) {
+      return known
+    }
+    const kind = store.kindIndexOf(node)
+    const match = matchOf(spec, kind)
+    if ('position' in match) {
+      throw new Error(`A ${spec.kinds[kind]?.name} is matched by position`)
+    }
+    const of = match.via === undefined ? node : one(node, match.via)
+    const fields = spec.kinds[store.kindIndexOf(of)]?.strings ?? []
+    const values = match.identity.map(
+      column => store.identity(of, fields[column]?.name ?? '') ?? null,
+    )
+    const key =
+      values.length === 1 && typeof values[0] === 'string'
+        ? values[0]
+        : canonicalJson(values)
+    keys.set(node, key)
+    return key
+  }
+  // Each walk node is read once, however many trees reach it.
+  const steps = new Map<number, Map<number, readonly number[]>>()
+  const readingOf = new Map<number, number>()
+  return {
+    store,
+    numbering,
+    targets,
+    keyOf,
+    trees: (walk: GraphWalk, start: number): Trees => {
+      const { rewrite } = walk
+      const roots = targets(start, walk.roots)
+      if (!rewrite) {
+        return { roots, replaced: NOTHING_REPLACED }
+      }
+      const pairs = targets(start, rewrite.slot)
+      return {
+        roots,
+        replaced: new Map(
+          pairs.map(pair => [one(pair, rewrite.from), one(pair, rewrite.to)]),
+        ),
+      }
+    },
+    step: (node: number, step: number) => {
+      const byNode = memoIn(steps, step)
+      let found = byNode.get(node)
+      if (!found) {
+        found = targets(node, step)
+        byNode.set(node, found)
+      }
+      return found
+    },
+    readingOf: (node: number) => {
+      let found = readingOf.get(node)
+      if (found === undefined) {
+        const via = rebinding.via.get(store.kindIndexOf(node))
+        if (via === undefined) {
+          throw new Error(`Rebinding reads no ${store.kindOf(node)}`)
+        }
+        const subject = one(node, via)
+        const kind = store.kindIndexOf(subject)
+        const flags = store.flagsOf(node).join()
+        const key = `${kind}:${flags}:${keyOf(subject)}`
+        found = readings.get(key) ?? readings.size
+        readings.set(key, found)
+        readingOf.set(node, found)
+      }
+      return found
+    },
+  }
+}
+
+type BindingSide = Awaited<ReturnType<typeof bindingSide>>
+
+// Edges go through the trees' replacements; roots are read as they are.
+function readerOf({ replaced }: Trees): (node: number) => number {
+  return node => replaced.get(node) ?? node
+}
+
+async function sideBySide(
+  walk: GraphWalk,
+  before: BindingSide,
+  old: Trees,
+  after: BindingSide,
+  now: Trees,
+  cut: ReadonlySet<number>,
+  { oldClass, nowClass }: AlikeReadings,
+): Promise<{ bound: Map<number, number>; ambiguous: number }> {
+  const bound = new Map<number, number>()
+  const pairs: [number, number][] = []
+  const readOld = readerOf(old)
+  const readNow = readerOf(now)
+  // A class's one new node, or -1 where it has two.
+  const byClass = new Map<number, number>()
+  const ambiguous = new Set<number>()
+  const match = (
+    oldNodes: readonly number[],
+    nowNodes: readonly number[],
+    oldRead: (node: number) => number,
+    nowRead: (node: number) => number,
+  ) => {
+    byClass.clear()
+    for (const node of nowNodes) {
+      const read = nowRead(node)
+      const found = nowClass(read)
+      const known = byClass.get(found)
+      byClass.set(found, known === undefined || known === read ? read : -1)
+    }
+    for (const node of oldNodes) {
+      const read = oldRead(node)
+      if (cut.has(read)) {
+        continue
+      }
+      const counterpart = byClass.get(oldClass(read))
+      if (counterpart === -1) {
+        ambiguous.add(read)
+      } else if (counterpart !== undefined) {
+        pairs.push([read, counterpart])
+      }
+    }
+  }
+  const identity = (node: number) => node
+  match(old.roots, now.roots, identity, identity)
+  for (let pair = pairs.pop(); pair; pair = pairs.pop()) {
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+    const [oldNode, nowNode] = pair
+    const known = bound.get(oldNode)
+    if (known !== undefined) {
+      if (known !== nowNode) {
+        throw new Error(
+          `${before.store.kindOf(oldNode)} ${oldNode} is two nodes after the cut`,
+        )
+      }
+      continue
+    }
+    bound.set(oldNode, nowNode)
+    match(
+      before.step(oldNode, walk.step),
+      after.step(nowNode, walk.step),
+      readOld,
+      readNow,
+    )
+  }
+  let unbound = 0
+  for (const read of ambiguous) {
+    if (!bound.has(read)) {
+      unbound++
+    }
+  }
+  return { bound, ambiguous: unbound }
+}
+
+type AlikeReadings = {
+  oldClass: (node: number) => number
+  nowClass: (node: number) => number
+}
+
+// Readings are alike by the identity rule over both sides' trees at once,
+// the old trees with the cut left out.
+async function alikeReadings(
+  walk: GraphWalk,
+  before: BindingSide,
+  old: Trees,
+  after: BindingSide,
+  now: Trees,
+  cut: ReadonlySet<number>,
+): Promise<AlikeReadings> {
+  const readingOf: number[] = []
+  const edges = new RankableEdges()
+  const indexed = async (
+    side: BindingSide,
+    { roots }: Trees,
+    read: (node: number) => number,
+    skip: ReadonlySet<number>,
+  ) => {
+    const base = readingOf.length
+    const index = new Map<number, number>()
+    const order: number[] = []
+    const visit = (node: number) => {
+      let at = index.get(node)
+      if (at === undefined) {
+        at = base + order.length
+        index.set(node, at)
+        order.push(node)
+      }
+      return at
+    }
+    for (const root of roots) {
+      if (!skip.has(root)) {
+        visit(root)
+      }
+    }
+    for (const node of order) {
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
+      }
+      for (const child of side.step(node, walk.step)) {
+        const target = read(child)
+        if (!skip.has(target)) {
+          edges.target(visit(target))
+        }
+      }
+      edges.endList(false)
+      edges.endNode()
+      readingOf.push(side.readingOf(node))
+    }
+    return readIndex(index)
+  }
+  const oldIndex = await indexed(before, old, readerOf(old), cut)
+  const nowIndex = await indexed(after, now, readerOf(now), NOTHING_CUT)
+  const classes = await rankInOrder({
+    size: readingOf.length,
+    compareFirst: (a, b) => (readingOf[a] ?? -1) - (readingOf[b] ?? -1),
+    ...edges.arrays(),
+  })
+  return {
+    oldClass: node => classes[oldIndex(node)] ?? -1,
+    nowClass: node => classes[nowIndex(node)] ?? -1,
+  }
+}
+
+function readIndex(index: ReadonlyMap<number, number>) {
+  return (node: number) => {
+    const at = index.get(node)
+    if (at === undefined) {
+      throw new Error(`Node ${node} is not read`)
+    }
+    return at
+  }
+}

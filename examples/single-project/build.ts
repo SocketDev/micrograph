@@ -1,6 +1,6 @@
-import { RichSBOMOverlays } from '@socketsecurity/rich-sbom/overlay'
-import { RICH_SBOM_OVERLAYS } from '@socketsecurity/rich-sbom/overlay-registry'
-import { RichSBOMStore } from '@socketsecurity/rich-sbom/store'
+import { RichSBOMOverlays } from '@socketsecurity/micrograph/overlay'
+import { RICH_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
+import { RichSBOMStore } from '@socketsecurity/micrograph/store'
 
 export async function build() {
   const store = new RichSBOMStore((id: string) => id)

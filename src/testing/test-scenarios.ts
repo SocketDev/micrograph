@@ -1,14 +1,14 @@
 import { canonicalJson } from '../util/canonical-json.js'
 import { RICH_SBOM_HEADER, isObject } from '../format/document.js'
 import {
-  RichSBOMOverlayError,
+  GraphOverlayError,
   RichSBOMOverlays,
   composeRichSBOMOverlays,
 } from '../overlay/overlay.js'
-import { readRichSBOMOverlayForm } from '../overlay/overlay-forms.js'
+import { readGraphOverlayForm } from '../overlay/overlay-forms.js'
 import {
   RICH_SBOM_OVERLAYS,
-  defineRichSBOMRegistry,
+  defineGraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
 import {
   RichSBOMRecordError,
@@ -23,7 +23,7 @@ import { validateRichSBOM } from '../format/validate.js'
 import type { LockfileSubject } from '../lockfile/lockfile.js'
 import type {
   RichSBOMOverlayValues,
-  RichSBOMRegistry,
+  GraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
 
 type HostValues = RichSBOMOverlayValues & {
@@ -37,7 +37,7 @@ function isString(value: unknown): value is string {
   return typeof value === 'string'
 }
 
-const HOST: RichSBOMRegistry<HostValues> = defineRichSBOMRegistry({
+const HOST: GraphOverlayRegistry<HostValues> = defineGraphOverlayRegistry({
   ...RICH_SBOM_OVERLAYS,
   'example.advisory': { body: true, isValue: isObject },
   'example.affects': {
@@ -835,7 +835,7 @@ const OVERLAY_RULES = new Set(['O1', 'O2', 'O3', 'O4'])
 
 export function ruleOf(error: unknown): string | undefined {
   return error instanceof RichSBOMRecordError ||
-    error instanceof RichSBOMOverlayError
+    error instanceof GraphOverlayError
     ? error.rule
     : undefined
 }
@@ -906,7 +906,7 @@ export const SCENARIOS = {
     if (!isObject(form) || !Array.isArray(positions)) {
       throw new TypeError('No form to read')
     }
-    const valueAt = await readRichSBOMOverlayForm('example', form, subjects)
+    const valueAt = await readGraphOverlayForm('example', form, subjects)
     const asked: unknown[] = positions
     return asked.map(position =>
       typeof position === 'number' ? (valueAt(position) ?? null) : null,

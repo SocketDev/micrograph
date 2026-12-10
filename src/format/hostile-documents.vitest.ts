@@ -4,7 +4,7 @@ import { canonicalJson } from '../util/canonical-json.js'
 import { RICH_SBOM_HEADER } from './document.js'
 import {
   RICH_SBOM_OVERLAYS,
-  defineRichSBOMRegistry,
+  defineGraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
 import { isolated } from '../testing/test-isolation.js'
 import { validateRichSBOM } from './validate.js'
@@ -245,7 +245,7 @@ describe.concurrent('a well-formed document', { timeout: 60_000 }, () => {
       })
     expect(
       await run('compose', { docs: [generatedBy('a'), generatedBy('b')] }),
-    ).toMatchObject(threw('RichSBOMOverlayError', 'O3'))
+    ).toMatchObject(threw('GraphOverlayError', 'O3'))
   })
 })
 
@@ -530,7 +530,7 @@ describe.concurrent('claimed sizes', { timeout: 60_000 }, () => {
     const limits = { ms: 5000 }
     expect(await run('validate', doc, limits)).toMatchObject(rules('O2'))
     expect(await run('loadOverlays', doc, limits)).toMatchObject(
-      threw('RichSBOMOverlayError', 'O2'),
+      threw('GraphOverlayError', 'O2'),
     )
   })
 
@@ -546,7 +546,7 @@ describe.concurrent('claimed sizes', { timeout: 60_000 }, () => {
     const doc = withRecords(definedAt({ scope, at: [0], entries: [[FILE]] }))
     expect(await run('validate', doc)).toMatchObject(rules('O1'))
     expect(await run('loadOverlays', doc)).toMatchObject(
-      threw('RichSBOMOverlayError', 'O1'),
+      threw('GraphOverlayError', 'O1'),
     )
   })
 })
@@ -593,7 +593,7 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
     const doc = withRecords(definedAt(form))
     expect(await run('validate', doc)).toMatchObject(rules('O2'))
     expect(await run('loadOverlays', doc)).toMatchObject(
-      threw('RichSBOMOverlayError', 'O2'),
+      threw('GraphOverlayError', 'O2'),
     )
   })
 
@@ -607,7 +607,7 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
     const doc = withRecords(definedAt({ at: [0], entries }))
     expect(await run('validate', doc)).toMatchObject(rules(rule))
     expect(await run('loadOverlays', doc)).toMatchObject(
-      threw('RichSBOMOverlayError', rule),
+      threw('GraphOverlayError', rule),
     )
   })
 
@@ -625,7 +625,7 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
     const doc = withRecords(definedAt(form))
     expect(await run('validate', doc)).toMatchObject(rules('O3'))
     expect(await run('loadOverlays', doc)).toMatchObject(
-      threw('RichSBOMOverlayError', 'O3'),
+      threw('GraphOverlayError', 'O3'),
     )
   })
 
@@ -669,7 +669,7 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
       )
       expect(await run('validate', doc)).toMatchObject(rules(rule))
       expect(await run('loadOverlays', doc)).toMatchObject(
-        threw('RichSBOMOverlayError', rule),
+        threw('GraphOverlayError', rule),
       )
     },
   )
@@ -678,7 +678,7 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
     const doc = withRecords(advisory('not an object'), affects(BODY))
     expect(await run('validate', doc)).toMatchObject(rules('O3'))
     expect(await run('loadOverlays', doc)).toMatchObject(
-      threw('RichSBOMOverlayError', 'O3'),
+      threw('GraphOverlayError', 'O3'),
     )
   })
 
@@ -983,12 +983,12 @@ describe('registries', () => {
 
   it('refuses a reference to a name with no bodies', () => {
     expect(() =>
-      defineRichSBOMRegistry({
+      defineGraphOverlayRegistry({
         affects: { ...location, references: 'missing' },
       }),
     ).toThrow('holds no bodies')
     expect(() =>
-      defineRichSBOMRegistry({
+      defineGraphOverlayRegistry({
         located: location,
         affects: { ...location, references: 'located' },
       }),
@@ -996,7 +996,7 @@ describe('registries', () => {
   })
 
   it('reads overlays named like object members', async () => {
-    const registry = defineRichSBOMRegistry({
+    const registry = defineGraphOverlayRegistry({
       ['__proto__']: location,
       constructor: location,
       hasOwnProperty: location,
@@ -1142,7 +1142,7 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     async ([, form, subjects], { expect }) => {
       expect(
         await run('readForm', { form, subjects, positions: [0] }, { ms: 5000 }),
-      ).toMatchObject(threw('RichSBOMOverlayError', 'O2'))
+      ).toMatchObject(threw('GraphOverlayError', 'O2'))
     },
   )
 
@@ -1238,6 +1238,6 @@ describe('subjects many paths share', { timeout: 120_000 }, () => {
         { shape: 'distinctReplacements', n: 20_000, treeBudget: 1_000_000 },
         { ms: 10_000, heapMb: 192 },
       ),
-    ).toMatchObject({ kind: 'threw', error: 'RichSBOMBudgetError' })
+    ).toMatchObject({ kind: 'threw', error: 'GraphBudgetError' })
   })
 })

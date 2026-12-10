@@ -1,0 +1,53 @@
+{
+  "types": {
+    "season": {
+      "type": "enum",
+      "values": [
+        "summer",
+        "winter"
+      ]
+    }
+  },
+  "overlays": [
+    {
+      "name": "atlas.scenic",
+      "subject": "route",
+      "repeatable": false,
+      "value": {
+        "type": "true"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "atlas.toll",
+      "subject": "leg",
+      "repeatable": false,
+      "value": {
+        "type": "natural"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "atlas.open",
+      "subject": "region",
+      "repeatable": true,
+      "value": {
+        "ref": "season"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "atlas.closed",
+      "subject": "place",
+      "repeatable": false,
+      "value": {
+        "type": "true"
+      },
+      "merge": "agree",
+      "written": true
+    }
+  ]
+}

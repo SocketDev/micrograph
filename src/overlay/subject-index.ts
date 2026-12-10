@@ -1,45 +1,107 @@
 import { lastAtMost } from '../util/arrays.js'
+import { RICH_SBOM_SPEC, isRichSBOMKind } from '../format/document.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
 import type { RichSBOMKind } from '../format/document.js'
-import type { RichSBOMSubjectKind } from './overlay-registry.js'
+import type {
+  GraphPathTrie,
+  GraphSpec,
+  GraphSubject,
+  GraphSubjectLevel,
+  GraphWalk,
+} from '../graph/graph-spec.js'
+import type { GraphRecord } from '../graph/graph-records.js'
+import type { RichSBOMSubjectKind } from '../format/rich-sbom.generated.js'
+
+const SPEC = RICH_SBOM_SPEC
+
+function subjectKinds(name: RichSBOMSubjectKind): readonly RichSBOMKind[] {
+  const subject = SPEC.subjects.get(name)
+  if (!subject) {
+    throw new Error(`The spec has no subject kind ${name}`)
+  }
+  return subject.kinds.map(kind => {
+    if (!isRichSBOMKind(kind)) {
+      throw new Error(`The spec has a kind ${kind} the types do not name`)
+    }
+    return kind
+  })
+}
 
 export const RICH_SBOM_SUBJECT_PATHS: {
   readonly [Kind in RichSBOMSubjectKind]: readonly RichSBOMKind[]
 } = {
-  producer: ['producer'],
-  workspace: ['producer', 'workspace'],
-  member: ['producer', 'workspace', 'member'],
-  group: ['producer', 'workspace', 'member', 'dependencyGroup'],
-  use: ['producer', 'workspace', 'member', 'dependencyGroup', 'dependency'],
-  memberDependency: ['producer', 'workspace', 'member', 'dependency'],
-  package: ['package'],
-  producerPackage: ['producer', 'package'],
+  producer: subjectKinds('producer'),
+  workspace: subjectKinds('workspace'),
+  member: subjectKinds('member'),
+  group: subjectKinds('group'),
+  use: subjectKinds('use'),
+  memberDependency: subjectKinds('memberDependency'),
+  package: subjectKinds('package'),
+  producerPackage: subjectKinds('producerPackage'),
 }
 
-/** Each edge list is in document order. */
-export type RichSBOMSubjectGraph = {
+/**
+ * A document's nodes by position. A set slot's targets ascend; every other
+ * list is in document order. `block` gives one array per kind.
+ */
+export type GraphSubjectGraph = {
   readonly size: number
-  readonly producers: readonly number[]
-  readonly packages: readonly number[]
-  workspaces(producer: number): ArrayLike<number>
-  members(workspace: number): ArrayLike<number>
-  unreached(workspace: number): ArrayLike<number>
-  memberPackage(member: number): number | undefined
-  groups(member: number): ArrayLike<number>
-  direct(group: number): ArrayLike<number>
-  replacements(group: number): ReadonlyMap<number, number>
-  dependsOn(dependency: number): ArrayLike<number>
-  dependencyPackage(dependency: number): number | undefined
+  block(kind: number): readonly number[]
+  kindOf(position: number): number
+  targets(position: number, slot: number): ArrayLike<number>
+  rewrites(position: number, walk: GraphWalk): ReadonlyMap<number, number>
 }
 
-export class RichSBOMBudgetError extends Error {
+/** The subject graph of a document's records, as any spec reads them. */
+export function graphSubjectGraph(
+  spec: GraphSpec,
+  nodes: readonly (GraphRecord | undefined)[],
+): GraphSubjectGraph {
+  const at = (position: number) => {
+    const node = nodes[position]
+    if (!node) {
+      throw new Error(`The document has no node at ${position}`)
+    }
+    return node
+  }
+  const blocks = spec.kinds.map(kind =>
+    nodes.flatMap((node, position) =>
+      node?.kind.index === kind.index ? [position] : [],
+    ),
+  )
+  const rewrites = new Map<string, Map<number, ReadonlyMap<number, number>>>()
+  return {
+    size: nodes.length,
+    block: kind => blocks[kind] ?? [],
+    kindOf: position => nodes[position]?.kind.index ?? -1,
+    targets: (position, slot) => at(position).lists[slot] ?? [],
+    rewrites: (position, { name, rewrite }) => {
+      const byPosition = memoIn(rewrites, name)
+      let found = byPosition.get(position)
+      if (!found) {
+        found = new Map(
+          (rewrite ? (at(position).lists[rewrite.slot] ?? []) : []).map(
+            pair => [
+              at(pair).lists[rewrite?.from ?? 0]?.[0] ?? -1,
+              at(pair).lists[rewrite?.to ?? 0]?.[0] ?? -1,
+            ],
+          ),
+        )
+        byPosition.set(position, found)
+      }
+      return found
+    },
+  }
+}
+
+export class GraphBudgetError extends Error {
   constructor(
     readonly budget: 'treeBudget',
     readonly limit: number,
   ) {
     super(
-      `The dependency trees take more than the host's ${budget} of ${limit}`,
+      `The subject trees take more than the host's ${budget} of ${limit}`,
     )
   }
 }
@@ -48,7 +110,7 @@ export class RichSBOMBudgetError extends Error {
  * Counts the dependencies read to list distinct trees: each group's walk,
  * each member's dependencies in its workspace, each producer's packages.
  */
-export class RichSBOMTreeMeter {
+export class GraphTreeMeter {
   used = 0
 
   constructor(readonly limit = Infinity) {}
@@ -56,12 +118,16 @@ export class RichSBOMTreeMeter {
   charge(reads: number): void {
     this.used += reads
     if (this.used > this.limit) {
-      throw new RichSBOMBudgetError('treeBudget', this.limit)
+      throw new GraphBudgetError('treeBudget', this.limit)
     }
   }
 }
 
 type List = readonly number[]
+
+type Union = Extract<GraphSubjectLevel, { type: 'union' }>
+
+type Reach = Extract<GraphSubjectLevel, { type: 'reach' }>
 
 const NONE: ReadonlyMap<number, number> = new Map()
 
@@ -71,23 +137,40 @@ function sum(x: number, y: number): number {
   return total > Number.MAX_SAFE_INTEGER ? Infinity : total
 }
 
+function subjectOf(spec: GraphSpec, kind: string): GraphSubject {
+  const subject = spec.subjects.get(kind)
+  if (!subject) {
+    throw new Error(`No subject kind ${kind}`)
+  }
+  return subject
+}
+
+export function memoIn<K, V>(
+  memos: Map<K, Map<number, V>>,
+  key: K,
+): Map<number, V> {
+  let memo = memos.get(key)
+  if (!memo) {
+    memo = new Map()
+    memos.set(key, memo)
+  }
+  return memo
+}
+
 /**
  * Lists each distinct tree once and counts subjects from the lists, so a
  * group many members share is walked once whatever its subjects number.
  */
-export class RichSBOMSubjectIndex {
-  private readonly workspaceLists = new Map<number, List>()
-  private readonly memberLists = new Map<number, List>()
-  private readonly groupLists = new Map<number, List>()
-  private readonly walks = new Map<number, List>()
-  private readonly unreachedWalks = new Map<number, List>()
-  private readonly producerPackageLists = new Map<number, List>()
-  private readonly memberDependencyLists = new Map<number, Map<number, List>>()
-  private readonly unions = new Map<string, List>()
-  private readonly sums = new Map<
-    RichSBOMSubjectKind,
-    Map<number, Float64Array>[]
+export class GraphSubjectIndex {
+  // By a level's list expression, then by the position it starts from.
+  private readonly lists = new Map<string, Map<number, List>>()
+  private readonly unionLists = new Map<
+    string,
+    Map<number, Map<number, List>>
   >()
+  private readonly walks = new Map<string, Map<number, List>>()
+  private readonly unions = new Map<string, List>()
+  private readonly sums = new Map<string, Map<number, Float64Array>[]>()
   private readonly indices = new WeakMap<List, Map<number, number>>()
   // Lookups in walk order ask for one list's index in turn.
   private lastList: List | undefined
@@ -96,19 +179,24 @@ export class RichSBOMSubjectIndex {
   private turn = 0
 
   constructor(
-    private readonly graph: RichSBOMSubjectGraph,
-    readonly meter = new RichSBOMTreeMeter(),
+    private readonly graph: GraphSubjectGraph,
+    readonly meter = new GraphTreeMeter(),
+    private readonly spec: GraphSpec,
   ) {}
+
+  private levels(kind: string): readonly GraphSubjectLevel[] {
+    return subjectOf(this.spec, kind).levels
+  }
 
   /**
    * How many subjects `scope` covers, or undefined when no subject path
    * starts with it.
    */
   async count(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     scope: readonly number[],
   ): Promise<number | undefined> {
-    const depth = RICH_SBOM_SUBJECT_PATHS[kind].length
+    const depth = this.levels(kind).length
     if (scope.length > depth) {
       return undefined
     }
@@ -123,10 +211,10 @@ export class RichSBOMSubjectIndex {
 
   /** `path` is reused: it is valid during its visit only. */
   async forEach(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     visit: (path: readonly number[]) => void,
   ): Promise<number> {
-    const depth = RICH_SBOM_SUBJECT_PATHS[kind].length
+    const depth = this.levels(kind).length
     const path: number[] = []
     let count = 0
     const descend = async (level: number): Promise<void> => {
@@ -154,11 +242,11 @@ export class RichSBOMSubjectIndex {
    * counted.
    */
   offset(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     scope: readonly number[],
     path: readonly number[],
   ): number {
-    const depth = RICH_SBOM_SUBJECT_PATHS[kind].length
+    const depth = this.levels(kind).length
     let offset = 0
     for (let level = scope.length; level < path.length; level++) {
       const at = this.indexIn(this.listed(kind, level, path)).get(
@@ -175,11 +263,11 @@ export class RichSBOMSubjectIndex {
 
   /** The path of the subject at `position` under a counted `scope`. */
   pathAt(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     scope: readonly number[],
     position: number,
   ): number[] {
-    const depth = RICH_SBOM_SUBJECT_PATHS[kind].length
+    const depth = this.levels(kind).length
     const path = [...scope]
     let left = position
     for (let level = scope.length; level < depth; level++) {
@@ -200,7 +288,7 @@ export class RichSBOMSubjectIndex {
   }
 
   /** Where each of a counted `path`'s positions falls among its siblings. */
-  ranks(kind: RichSBOMSubjectKind, path: readonly number[]): number[] {
+  ranks(kind: string, path: readonly number[]): number[] {
     return path.map(
       (node, level) =>
         this.indexIn(this.listed(kind, level, path)).get(node) ?? -1,
@@ -208,23 +296,28 @@ export class RichSBOMSubjectIndex {
   }
 
   /** The last positions of the subjects whose path is `prefix` and one more. */
-  children(kind: RichSBOMSubjectKind, prefix: readonly number[]): List {
+  children(kind: string, prefix: readonly number[]): List {
     return this.listed(kind, prefix.length, prefix)
   }
 
+  /** The positions one level below `prefix`, listed on first use. */
+  listBelow(kind: string, prefix: readonly number[]): Promise<List> {
+    return this.list(kind, prefix.length, prefix)
+  }
+
   childIndex(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     prefix: readonly number[],
   ): ReadonlyMap<number, number> {
     return this.indexIn(this.children(kind, prefix))
   }
 
   private async total(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     level: number,
     prefix: readonly number[],
   ): Promise<number> {
-    const depth = RICH_SBOM_SUBJECT_PATHS[kind].length
+    const depth = this.levels(kind).length
     if (level === depth) {
       return 1
     }
@@ -238,7 +331,7 @@ export class RichSBOMSubjectIndex {
   // Under a prefix, the subjects before each child; keyed by the prefix's
   // last position, which alone fixes them.
   private async sumsOf(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     level: number,
     prefix: readonly number[],
   ): Promise<Float64Array> {
@@ -266,7 +359,7 @@ export class RichSBOMSubjectIndex {
   }
 
   private summed(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     level: number,
     prefix: readonly number[],
   ): Float64Array {
@@ -278,7 +371,7 @@ export class RichSBOMSubjectIndex {
   }
 
   private sumsMemo(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     level: number,
   ): Map<number, Float64Array> {
     let byLevel = this.sums.get(kind)
@@ -311,81 +404,63 @@ export class RichSBOMSubjectIndex {
     return index
   }
 
-  // Lists below the top are kept by the prefix's last position, which alone
-  // fixes them, but a member's dependencies, which its workspace fixes too.
+  // A list below the top is kept by the prefix's last position, which alone
+  // fixes it, but a union's, which the level above fixes too.
   private memoOf(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     level: number,
     prefix: readonly number[],
   ): Map<number, List> {
-    switch (level) {
-      case 1:
-        return kind === 'producerPackage'
-          ? this.producerPackageLists
-          : this.workspaceLists
-      case 2:
-        return this.memberLists
-      case 3: {
-        if (kind !== 'memberDependency') {
-          return this.groupLists
-        }
-        const workspace = prefix[1] ?? -1
-        let byMember = this.memberDependencyLists.get(workspace)
-        if (!byMember) {
-          byMember = new Map()
-          this.memberDependencyLists.set(workspace, byMember)
-        }
-        return byMember
-      }
-      default:
-        return this.walks
+    const spec = this.levels(kind)[level]
+    if (spec?.type === 'walk') {
+      return memoIn(this.walks, spec.walk.name)
     }
+    const key = subjectOf(this.spec, kind).keys[level] ?? ''
+    if (spec?.type === 'union') {
+      return memoIn(memoIn(this.unionLists, key), prefix[level - 2] ?? -1)
+    }
+    return memoIn(this.lists, key)
   }
 
   private async list(
-    kind: RichSBOMSubjectKind,
+    kind: string,
     level: number,
     prefix: readonly number[],
   ): Promise<List> {
-    if (level === 0) {
-      return kind === 'package' ? this.graph.packages : this.graph.producers
+    const spec = this.levels(kind)[level]
+    if (!spec) {
+      throw new Error(`${kind} has no level ${level}`)
+    }
+    if (spec.type === 'block') {
+      return this.graph.block(spec.kind)
+    }
+    const key = prefix[level - 1] ?? -1
+    if (spec.type === 'walk') {
+      return this.walkOf(key, spec.walk)
     }
     const memo = this.memoOf(kind, level, prefix)
-    const key = prefix[level - 1] ?? -1
     let list = memo.get(key)
     if (!list) {
-      const graph = this.graph
-      switch (level) {
-        case 1:
-          list =
-            kind === 'producerPackage'
-              ? await this.producerPackages(key)
-              : Array.from(graph.workspaces(key))
+      switch (spec.type) {
+        case 'slot':
+          list = Array.from(this.graph.targets(key, spec.slot))
           break
-        case 2:
-          list = Array.from(graph.members(key))
+        case 'union':
+          list = await this.union(spec, prefix[level - 2] ?? -1, key)
           break
-        case 3:
-          list =
-            kind === 'memberDependency'
-              ? await this.memberDependencies(prefix[1] ?? -1, key)
-              : Array.from(graph.groups(key))
+        case 'reach':
+          list = await this.reach(spec, key)
           break
-        default:
-          return this.walkOf(key)
       }
       memo.set(key, list)
     }
     return list
   }
 
-  private listed(
-    kind: RichSBOMSubjectKind,
-    level: number,
-    prefix: readonly number[],
-  ): List {
-    if (level === 0) {
-      return kind === 'package' ? this.graph.packages : this.graph.producers
+  private listed(kind: string, level: number, prefix: readonly number[]): List {
+    const spec = this.levels(kind)[level]
+    if (spec?.type === 'block') {
+      return this.graph.block(spec.kind)
     }
     const list = this.memoOf(kind, level, prefix).get(prefix[level - 1] ?? -1)
     if (!list) {
@@ -394,37 +469,46 @@ export class RichSBOMSubjectIndex {
     return list
   }
 
-  private async walkOf(group: number): Promise<List> {
-    let walk = this.walks.get(group)
-    if (!walk) {
-      const { direct, replacements } = this.graph
-      walk = await this.walk(direct(group), replacements(group))
-      this.walks.set(group, walk)
+  private async walkOf(node: number, walk: GraphWalk): Promise<List> {
+    const memo = memoIn(this.walks, walk.name)
+    let found = memo.get(node)
+    if (!found) {
+      found = await this.walk(
+        this.graph.targets(node, walk.roots),
+        walk.rewrite ? this.graph.rewrites(node, walk) : NONE,
+        walk.step,
+      )
+      memo.set(node, found)
     }
-    return walk
+    return found
   }
 
-  // Members listing the same groups in one workspace share their list.
-  private async memberDependencies(
-    workspace: number,
-    member: number,
-  ): Promise<List> {
-    const groups = Array.from(this.graph.groups(member))
-    const key = `${workspace}|${groups.join()}`
+  // Parents that list the same nodes in every part share their union.
+  private async union(spec: Union, above: number, node: number): Promise<List> {
+    const keys: string[] = [`${above}`]
+    for (const part of spec.parts) {
+      if ('each' in part) {
+        const each = Array.from(this.graph.targets(node, part.each))
+        keys.push(`${part.walk.name}:${each.join()}`)
+      } else {
+        keys.push(part.walk.name)
+      }
+    }
+    const key = keys.join('|')
     const known = this.unions.get(key)
     if (known) {
       return known
     }
     const lists: List[] = []
-    for (const group of groups) {
-      lists.push(await this.walkOf(group))
+    for (const part of spec.parts) {
+      if ('each' in part) {
+        for (const each of Array.from(this.graph.targets(node, part.each))) {
+          lists.push(await this.walkOf(each, part.walk))
+        }
+      } else {
+        lists.push(await this.walkOf(above, part.walk))
+      }
     }
-    let unreached = this.unreachedWalks.get(workspace)
-    if (!unreached) {
-      unreached = await this.walk(this.graph.unreached(workspace), NONE)
-      this.unreachedWalks.set(workspace, unreached)
-    }
-    lists.push(unreached)
     const union = await this.marked(async listed => {
       const union: number[] = []
       for (const list of lists) {
@@ -469,6 +553,7 @@ export class RichSBOMSubjectIndex {
   private walk(
     roots: ArrayLike<number>,
     replaced: ReadonlyMap<number, number>,
+    step: number,
   ): Promise<List> {
     return this.marked(async seen => {
       const listed: number[] = []
@@ -477,7 +562,10 @@ export class RichSBOMSubjectIndex {
         this.meter.charge(1)
         if (seen.mark(dependency)) {
           listed.push(dependency)
-          stack.push({ children: this.graph.dependsOn(dependency), next: 0 })
+          stack.push({
+            children: this.graph.targets(dependency, step),
+            next: 0,
+          })
         }
       }
       for (const dependency of Array.from(roots)) {
@@ -498,55 +586,90 @@ export class RichSBOMSubjectIndex {
     })
   }
 
-  private producerPackages(producer: number): Promise<List> {
+  private eachLeaf(
+    from: number,
+    tries: readonly GraphPathTrie[],
+    visit: (targets: ArrayLike<number>) => void,
+  ): void {
+    for (const { slot, leaf, below } of tries) {
+      const targets = this.graph.targets(from, slot)
+      if (leaf) {
+        visit(targets)
+      }
+      if (below.length) {
+        for (const target of Array.from(targets)) {
+          this.eachLeaf(target, below, visit)
+        }
+      }
+    }
+  }
+
+  private reach(spec: Reach, from: number): Promise<List> {
     const graph = this.graph
     return this.marked(async reached => {
-      const packages = new Set<number>()
+      const found = new Set<number>()
       const pending: number[] = []
-      const reach = (dependencies: ArrayLike<number>) => {
-        this.meter.charge(dependencies.length)
-        for (const dependency of Array.from(dependencies)) {
-          if (reached.mark(dependency)) {
-            pending.push(dependency)
+      const reach = (nodes: ArrayLike<number>) => {
+        this.meter.charge(nodes.length)
+        for (const node of Array.from(nodes)) {
+          if (reached.mark(node)) {
+            pending.push(node)
           }
         }
       }
-      for (const workspace of Array.from(graph.workspaces(producer))) {
-        reach(graph.unreached(workspace))
-        for (const member of Array.from(graph.members(workspace))) {
-          const pkg = graph.memberPackage(member)
-          if (pkg !== undefined) {
-            packages.add(pkg)
-          }
-          for (const group of Array.from(graph.groups(member))) {
-            reach(graph.direct(group))
-            for (const [from, to] of graph.replacements(group)) {
-              reach([from, to])
-            }
-          }
+      this.eachLeaf(from, spec.roots, reach)
+      this.eachLeaf(from, spec.collect, nodes => {
+        for (const node of Array.from(nodes)) {
+          found.add(node)
         }
-      }
-      for (let dependency = pending.pop(); dependency !== undefined; ) {
+      })
+      for (let node = pending.pop(); node !== undefined;) {
         if (shouldYieldEventLoop()) {
           await yieldEventLoop()
         }
-        const pkg = graph.dependencyPackage(dependency)
-        if (pkg !== undefined) {
-          packages.add(pkg)
+        for (const target of Array.from(graph.targets(node, spec.reached))) {
+          if (graph.kindOf(target) === spec.kind) {
+            found.add(target)
+          }
         }
-        reach(graph.dependsOn(dependency))
-        dependency = pending.pop()
+        reach(graph.targets(node, spec.step))
+        node = pending.pop()
       }
-      return [...packages].sort((x, y) => x - y)
+      return [...found].sort((x, y) => x - y)
     })
   }
 }
 
 /** `path` is reused: it is valid during its visit only. */
 export function forEachRichSBOMSubject(
-  graph: RichSBOMSubjectGraph,
+  graph: GraphSubjectGraph,
   kind: RichSBOMSubjectKind,
   visit: (path: readonly number[]) => void,
 ): Promise<number> {
-  return new RichSBOMSubjectIndex(graph).forEach(kind, visit)
+  return forEachGraphSubject(SPEC, graph, kind, visit)
+}
+
+export function forEachGraphSubject(
+  spec: GraphSpec,
+  graph: GraphSubjectGraph,
+  kind: string,
+  visit: (path: readonly number[]) => void,
+): Promise<number> {
+  return new GraphSubjectIndex(graph, new GraphTreeMeter(), spec).forEach(
+    kind,
+    visit,
+  )
+}
+
+export type RichSBOMSubjectGraph = GraphSubjectGraph
+
+export {
+  GraphBudgetError as RichSBOMBudgetError,
+  GraphTreeMeter as RichSBOMTreeMeter,
+}
+
+export class RichSBOMSubjectIndex extends GraphSubjectIndex {
+  constructor(graph: GraphSubjectGraph, meter = new GraphTreeMeter()) {
+    super(graph, meter, RICH_SBOM_SPEC)
+  }
 }

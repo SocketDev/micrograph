@@ -4,13 +4,16 @@ import {
   compareCodeUnits,
 } from '../util/canonical-json.js'
 import { lastAtMost } from '../util/arrays.js'
+import { RICH_SBOM_SPEC } from '../format/document.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
-export type RichSBOMOverlayRule = 'O1' | 'O2' | 'O3' | 'O4'
+import type { GraphSpec } from '../graph/graph-spec.js'
 
-export class RichSBOMOverlayError extends Error {
+export type GraphOverlayRule = 'O1' | 'O2' | 'O3' | 'O4'
+
+export class GraphOverlayError extends Error {
   constructor(
-    readonly rule: RichSBOMOverlayRule,
+    readonly rule: GraphOverlayRule,
     readonly overlay: string,
     detail: string,
   ) {
@@ -18,8 +21,8 @@ export class RichSBOMOverlayError extends Error {
   }
 }
 
-function unfit(name: string, detail: string): RichSBOMOverlayError {
-  return new RichSBOMOverlayError('O2', name, detail)
+function unfit(name: string, detail: string): GraphOverlayError {
+  return new GraphOverlayError('O2', name, detail)
 }
 
 async function readValues(name: string, values: unknown): Promise<unknown[]> {
@@ -36,10 +39,10 @@ async function readValues(name: string, values: unknown): Promise<unknown[]> {
     try {
       text = canonicalJson(value)
     } catch {
-      throw new RichSBOMOverlayError('O3', name, 'has a value JSON cannot hold')
+      throw new GraphOverlayError('O3', name, 'has a value JSON cannot hold')
     }
     if (before !== undefined && compareCodeUnits(before, text) >= 0) {
-      throw new RichSBOMOverlayError(
+      throw new GraphOverlayError(
         'O3',
         name,
         'has values out of order or repeated',
@@ -50,19 +53,19 @@ async function readValues(name: string, values: unknown): Promise<unknown[]> {
   return listed
 }
 
-export type RichSBOMColumnForm<Value = unknown> = {
+export type GraphColumnForm<Value = unknown> = {
   values: Value[]
   column: string
   lengths?: number[]
 }
 
-export type RichSBOMSparseForm<Value = unknown> =
+export type GraphSparseForm<Value = unknown> =
   | { at: number[]; entries: Value[] }
   | { at: number[]; values: Value[]; column: string }
 
-export type RichSBOMOverlayForm<Value = unknown> =
-  | RichSBOMColumnForm<Value>
-  | RichSBOMSparseForm<Value>
+export type GraphOverlayForm<Value = unknown> =
+  | GraphColumnForm<Value>
+  | GraphSparseForm<Value>
 
 const DIGITS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
 const BASE = DIGITS.length
@@ -107,17 +110,17 @@ async function symbolsOf(
   return parts.join('')
 }
 
-export function layOutRichSBOMOverlay(
+export function layOutGraphOverlay(
   texts: readonly (string | undefined)[],
   valueOf: ReadonlyMap<string, unknown>,
-): Promise<RichSBOMOverlayForm | undefined> {
+): Promise<GraphOverlayForm | undefined> {
   return layOut(texts, valueOf.keys(), text => valueOf.get(text))
 }
 
-export function layOutRichSBOMOverlayTexts(
+export function layOutGraphOverlayTexts(
   texts: readonly (string | undefined)[],
   distinct: Iterable<string>,
-): Promise<RichSBOMOverlayForm<string> | undefined> {
+): Promise<GraphOverlayForm<string> | undefined> {
   return layOut(texts, distinct, text => text)
 }
 
@@ -125,7 +128,7 @@ async function layOut<Value>(
   texts: readonly (string | undefined)[],
   distinct: Iterable<string>,
   valueOf: (text: string) => Value,
-): Promise<RichSBOMOverlayForm<Value> | undefined> {
+): Promise<GraphOverlayForm<Value> | undefined> {
   const sorted = [...distinct].sort(compareCodeUnits)
   const indexOf = new Map(sorted.map((text, index) => [text, index]))
   const n = texts.length
@@ -191,15 +194,18 @@ async function layOut<Value>(
   return { values: values(), at, column: await symbolsOf(stated, k) }
 }
 
-export function richSBOMOverlayRecordText(
+export type GraphOverlayType = Pick<GraphSpec, 'typeMember' | 'overlayType'>
+
+export function graphOverlayRecordText(
+  type: GraphOverlayType,
   name: string,
   scope: readonly number[],
   subjects: number,
-  form: RichSBOMOverlayForm<string>,
+  form: GraphOverlayForm<string>,
 ): string {
   const list = (texts: readonly (number | string)[]) => `[${texts.join(',')}]`
   return canonicalJsonOfTexts({
-    type: '"overlay"',
+    [type.typeMember]: JSON.stringify(type.overlayType),
     name: JSON.stringify(name),
     scope: list(scope),
     subjects: String(subjects),
@@ -211,9 +217,13 @@ export function richSBOMOverlayRecordText(
   })
 }
 
-export function richSBOMOverlayBodyText(name: string, text: string): string {
+export function graphOverlayBodyText(
+  type: GraphOverlayType,
+  name: string,
+  text: string,
+): string {
   return canonicalJsonOfTexts({
-    type: '"overlay"',
+    [type.typeMember]: JSON.stringify(type.overlayType),
     name: JSON.stringify(name),
     value: text,
   })
@@ -287,7 +297,7 @@ async function readPositions(
 }
 
 /** A record's form as written, never expanded per subject. */
-export type RichSBOMOverlayReading = {
+export type GraphOverlayReading = {
   readonly listed: readonly unknown[]
   readonly valued: number
   /** Each index into `listed` some subject has, in the order subjects first have it. */
@@ -316,11 +326,11 @@ function firstUses(
   return { used, valued }
 }
 
-export async function readRichSBOMOverlay(
+export async function readGraphOverlay(
   name: string,
   overlay: Record<string, unknown>,
   subjects: number,
-): Promise<RichSBOMOverlayReading> {
+): Promise<GraphOverlayReading> {
   const { values, column, lengths, at, entries } = overlay
   if (at !== undefined) {
     if (lengths !== undefined) {
@@ -451,11 +461,38 @@ export async function readRichSBOMOverlay(
   }
 }
 
-export async function readRichSBOMOverlayForm(
+export async function readGraphOverlayForm(
   name: string,
   overlay: Record<string, unknown>,
   subjects: number,
 ): Promise<(position: number) => unknown> {
-  const { listed, indexAt } = await readRichSBOMOverlay(name, overlay, subjects)
+  const { listed, indexAt } = await readGraphOverlay(name, overlay, subjects)
   return position => listed[indexAt(position)]
+}
+
+export type RichSBOMOverlayRule = GraphOverlayRule
+export type RichSBOMColumnForm<Value = unknown> = GraphColumnForm<Value>
+export type RichSBOMSparseForm<Value = unknown> = GraphSparseForm<Value>
+export type RichSBOMOverlayForm<Value = unknown> = GraphOverlayForm<Value>
+export type RichSBOMOverlayReading = GraphOverlayReading
+
+export {
+  GraphOverlayError as RichSBOMOverlayError,
+  layOutGraphOverlay as layOutRichSBOMOverlay,
+  layOutGraphOverlayTexts as layOutRichSBOMOverlayTexts,
+  readGraphOverlay as readRichSBOMOverlay,
+  readGraphOverlayForm as readRichSBOMOverlayForm,
+}
+
+export function richSBOMOverlayRecordText(
+  name: string,
+  scope: readonly number[],
+  subjects: number,
+  form: GraphOverlayForm<string>,
+): string {
+  return graphOverlayRecordText(RICH_SBOM_SPEC, name, scope, subjects, form)
+}
+
+export function richSBOMOverlayBodyText(name: string, text: string): string {
+  return graphOverlayBodyText(RICH_SBOM_SPEC, name, text)
 }

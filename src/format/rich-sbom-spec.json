@@ -1,0 +1,551 @@
+{
+  "format": "rich-sbom",
+  "version": 1,
+  "typeMember": "type",
+  "inputTypeMember": "kind",
+  "headerType": "header",
+  "overlayType": "overlay",
+  "rules": {
+    "header": "W0",
+    "version": "E5",
+    "record": "E3",
+    "member": "W1",
+    "target": "W1",
+    "form": "W2",
+    "emptyList": "W5",
+    "lists": "W4",
+    "blocks": "W11",
+    "shared": "W8",
+    "reachable": "W7"
+  },
+  "kinds": [
+    {
+      "name": "producer",
+      "identity": [
+        {
+          "name": "tool",
+          "type": "string"
+        },
+        {
+          "name": "source",
+          "type": "string",
+          "optional": true
+        }
+      ],
+      "slots": [
+        {
+          "role": "workspaces",
+          "arity": "set",
+          "target": "workspace",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "workspace",
+      "identity": [],
+      "slots": [
+        {
+          "role": "root",
+          "arity": "one",
+          "target": "member"
+        },
+        {
+          "role": "members",
+          "arity": "ordered",
+          "target": "member",
+          "required": true
+        },
+        {
+          "role": "unreached",
+          "arity": "set",
+          "target": "dependency"
+        }
+      ]
+    },
+    {
+      "name": "member",
+      "identity": [
+        {
+          "name": "key",
+          "type": "string"
+        }
+      ],
+      "slots": [
+        {
+          "role": "package",
+          "arity": "optional",
+          "target": "package"
+        },
+        {
+          "role": "dependencyGroups",
+          "arity": "ordered",
+          "target": "dependencyGroup"
+        }
+      ]
+    },
+    {
+      "name": "dependencyGroup",
+      "identity": [
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "slots": [
+        {
+          "role": "direct",
+          "arity": "ordered",
+          "target": "dependency"
+        },
+        {
+          "role": "replacements",
+          "arity": "set",
+          "target": "replacement"
+        }
+      ]
+    },
+    {
+      "name": "dependency",
+      "identity": [
+        {
+          "name": "unresolved",
+          "type": "flag"
+        }
+      ],
+      "slots": [
+        {
+          "role": "subject",
+          "arity": "one"
+        },
+        {
+          "role": "dependsOn",
+          "arity": "set",
+          "target": "dependency"
+        }
+      ],
+      "forms": [
+        {
+          "name": "module",
+          "members": {
+            "subject": {
+              "name": "member",
+              "target": "member"
+            }
+          },
+          "parse": [
+            "dependsOn",
+            "subject"
+          ]
+        },
+        {
+          "name": "package",
+          "members": {
+            "subject": {
+              "name": "package",
+              "target": "package"
+            }
+          },
+          "parse": [
+            "dependsOn",
+            "subject"
+          ]
+        },
+        {
+          "name": "unresolved",
+          "members": {
+            "subject": {
+              "name": "package",
+              "target": "package"
+            }
+          },
+          "flags": [
+            "unresolved"
+          ],
+          "absent": [
+            "dependsOn"
+          ]
+        }
+      ],
+      "defaultForm": "package"
+    },
+    {
+      "name": "replacement",
+      "identity": [],
+      "slots": [
+        {
+          "role": "from",
+          "arity": "one",
+          "target": "dependency"
+        },
+        {
+          "role": "to",
+          "arity": "one",
+          "target": "dependency"
+        }
+      ]
+    },
+    {
+      "name": "package",
+      "identity": [
+        {
+          "name": "id",
+          "type": "string",
+          "host": true
+        }
+      ],
+      "slots": []
+    }
+  ],
+  "blocks": [
+    "package",
+    "dependency",
+    "replacement",
+    "dependencyGroup",
+    "member",
+    "workspace",
+    "producer"
+  ],
+  "roots": "producer",
+  "nodeRules": [
+    {
+      "rule": "W14",
+      "check": "nonEmpty",
+      "kind": "producer",
+      "slot": "workspaces",
+      "detail": "the producer has no workspace"
+    },
+    {
+      "rule": "W3",
+      "check": "listedIn",
+      "kind": "workspace",
+      "slot": "root",
+      "list": "members",
+      "detail": "the workspace root is none of its members"
+    },
+    {
+      "rule": "W3c",
+      "check": "distinctBy",
+      "kind": "workspace",
+      "slot": "members",
+      "field": "key",
+      "detail": "two members of the workspace have one key"
+    },
+    {
+      "rule": "W12",
+      "check": "functionalPairs",
+      "kind": "dependencyGroup",
+      "slot": "replacements",
+      "from": "from",
+      "to": "to",
+      "detail": "two replacements of the group share a from, or a to is a from"
+    },
+    {
+      "rule": "W12",
+      "check": "twoOfOne",
+      "kind": "replacement",
+      "from": "from",
+      "to": "to",
+      "via": "subject",
+      "detail": "from and to are not two dependencies of one package or member"
+    },
+    {
+      "rule": "W3d",
+      "check": "distinctByUnlessAlike",
+      "kind": "member",
+      "slot": "dependencyGroups",
+      "field": "name",
+      "detail": "two groups of the member have one name",
+      "builder": false
+    }
+  ],
+  "cycles": {
+    "rule": "W6",
+    "through": [
+      {
+        "kind": "dependency",
+        "slot": "dependsOn"
+      },
+      {
+        "kind": "dependency",
+        "slot": "subject",
+        "form": "module"
+      }
+    ]
+  },
+  "references": {
+    "rule": "W10",
+    "forward": [
+      {
+        "kind": "dependency",
+        "slot": "subject",
+        "form": "module"
+      },
+      {
+        "kind": "dependency",
+        "slot": "dependsOn",
+        "within": "cycle"
+      }
+    ]
+  },
+  "reachedWithin": {
+    "rule": "W3b",
+    "scope": "workspace",
+    "within": "members",
+    "roots": [
+      [
+        "members",
+        "dependencyGroups",
+        "direct"
+      ],
+      [
+        "members",
+        "dependencyGroups",
+        "replacements",
+        "to"
+      ],
+      [
+        "unreached"
+      ]
+    ],
+    "step": "dependsOn",
+    "node": {
+      "kind": "dependency",
+      "form": "module"
+    },
+    "target": "subject"
+  },
+  "numbering": {
+    "rule": "W13",
+    "kind": "dependency",
+    "step": "dependsOn",
+    "roots": [
+      [
+        "workspaces",
+        "members",
+        "dependencyGroups",
+        "direct"
+      ],
+      [
+        "workspaces",
+        "members",
+        "dependencyGroups",
+        "replacements",
+        "to"
+      ],
+      [
+        "workspaces",
+        "unreached"
+      ]
+    ]
+  },
+  "walks": {
+    "group": {
+      "from": "dependencyGroup",
+      "roots": "direct",
+      "step": "dependsOn",
+      "rewrite": {
+        "slot": "replacements",
+        "from": "from",
+        "to": "to"
+      },
+      "cross": {
+        "via": "subject",
+        "into": "member",
+        "enter": "dependencyGroups",
+        "match": "name"
+      },
+      "unresolved": "unresolved"
+    },
+    "unreached": {
+      "from": "workspace",
+      "roots": "unreached",
+      "step": "dependsOn"
+    }
+  },
+  "subjects": {
+    "producer": [
+      {
+        "block": "producer"
+      }
+    ],
+    "workspace": [
+      {
+        "block": "producer"
+      },
+      {
+        "slot": "workspaces"
+      }
+    ],
+    "member": [
+      {
+        "block": "producer"
+      },
+      {
+        "slot": "workspaces"
+      },
+      {
+        "slot": "members"
+      }
+    ],
+    "group": [
+      {
+        "block": "producer"
+      },
+      {
+        "slot": "workspaces"
+      },
+      {
+        "slot": "members"
+      },
+      {
+        "slot": "dependencyGroups"
+      }
+    ],
+    "use": [
+      {
+        "block": "producer"
+      },
+      {
+        "slot": "workspaces"
+      },
+      {
+        "slot": "members"
+      },
+      {
+        "slot": "dependencyGroups"
+      },
+      {
+        "walk": "group"
+      }
+    ],
+    "memberDependency": [
+      {
+        "block": "producer"
+      },
+      {
+        "slot": "workspaces"
+      },
+      {
+        "slot": "members"
+      },
+      {
+        "union": [
+          {
+            "each": "dependencyGroups",
+            "walk": "group"
+          },
+          {
+            "level": 1,
+            "walk": "unreached"
+          }
+        ]
+      }
+    ],
+    "package": [
+      {
+        "block": "package"
+      }
+    ],
+    "producerPackage": [
+      {
+        "block": "producer"
+      },
+      {
+        "reach": {
+          "roots": [
+            [
+              "workspaces",
+              "unreached"
+            ],
+            [
+              "workspaces",
+              "members",
+              "dependencyGroups",
+              "direct"
+            ],
+            [
+              "workspaces",
+              "members",
+              "dependencyGroups",
+              "replacements",
+              "from"
+            ],
+            [
+              "workspaces",
+              "members",
+              "dependencyGroups",
+              "replacements",
+              "to"
+            ]
+          ],
+          "step": "dependsOn",
+          "collect": [
+            [
+              "workspaces",
+              "members",
+              "package"
+            ],
+            [
+              "reached",
+              "subject"
+            ]
+          ],
+          "kind": "package"
+        }
+      }
+    ]
+  },
+  "rebinding": {
+    "match": {
+      "producer": {
+        "identity": [
+          "tool",
+          "source"
+        ]
+      },
+      "workspace": {
+        "via": "root",
+        "identity": [
+          "key"
+        ]
+      },
+      "member": {
+        "identity": [
+          "key"
+        ]
+      },
+      "dependencyGroup": {
+        "position": true
+      },
+      "package": {
+        "identity": [
+          "id"
+        ]
+      }
+    },
+    "readings": {
+      "via": "subject"
+    }
+  },
+  "extensions": [
+    {
+      "name": "lockfileForm",
+      "rule": "W13",
+      "params": {
+        "scope": "workspace",
+        "members": "members",
+        "groups": "dependencyGroups",
+        "walk": "group",
+        "unreached": "unreached",
+        "via": "subject",
+        "labels": [
+          "package",
+          "member"
+        ],
+        "flag": "unresolved",
+        "declarations": "declarations"
+      }
+    }
+  ]
+}

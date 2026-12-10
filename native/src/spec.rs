@@ -1,0 +1,294 @@
+use rustc_hash::FxHashMap as HashMap;
+
+use serde::Deserialize;
+
+use crate::work::{Done, error};
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Arity {
+    One,
+    Optional,
+    Ordered,
+    Set,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Slot {
+    pub role: String,
+    pub name: String,
+    pub arity: Arity,
+    pub target_kind: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum ParseStep {
+    String { string: usize },
+    Slot { slot: usize },
+}
+
+#[derive(Deserialize)]
+pub struct Form {
+    pub index: usize,
+    pub slots: Vec<Slot>,
+    pub flags: Vec<bool>,
+    pub parse: Vec<ParseStep>,
+    pub required: Vec<String>,
+    pub allowed: Vec<String>,
+}
+
+#[derive(Deserialize)]
+pub struct StringField {
+    pub name: String,
+    pub optional: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Kind {
+    pub index: usize,
+    pub name: String,
+    pub strings: Vec<StringField>,
+    pub flag_names: Vec<String>,
+    pub roles: Vec<String>,
+    pub forms: Vec<Form>,
+    pub default_form: usize,
+    pub discriminators: Vec<String>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+pub struct Rewrite {
+    pub slot: usize,
+    pub from: usize,
+    pub to: usize,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+pub struct Crossing {
+    pub via: usize,
+    pub into: i32,
+    pub enter: usize,
+    #[serde(rename = "match")]
+    pub match_: usize,
+}
+
+#[derive(Deserialize)]
+pub struct Walk {
+    pub name: String,
+    pub from: i32,
+    pub roots: usize,
+    pub step: usize,
+    pub node: i32,
+    pub rewrite: Option<Rewrite>,
+    pub cross: Option<Crossing>,
+    pub unresolved: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub struct PathTrie {
+    pub slot: usize,
+    pub leaf: bool,
+    pub below: Vec<PathTrie>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum UnionPart {
+    Each { each: usize, walk: String },
+    Level { walk: String },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum Level {
+    Block {
+        kind: i32,
+    },
+    Slot {
+        slot: usize,
+        kind: i32,
+    },
+    Walk {
+        walk: String,
+        kind: i32,
+    },
+    Union {
+        parts: Vec<UnionPart>,
+        kind: i32,
+    },
+    Reach {
+        roots: Vec<PathTrie>,
+        step: usize,
+        collect: Vec<PathTrie>,
+        reached: usize,
+        kind: i32,
+    },
+}
+
+impl Level {
+    pub fn kind(&self) -> i32 {
+        match self {
+            Level::Block { kind }
+            | Level::Slot { kind, .. }
+            | Level::Walk { kind, .. }
+            | Level::Union { kind, .. }
+            | Level::Reach { kind, .. } => *kind,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct Subject {
+    pub name: String,
+    pub levels: Vec<Level>,
+    pub keys: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rules {
+    pub record: String,
+    pub form: String,
+    pub member: String,
+}
+
+/// The parts of a compiled spec the engine reads, in the order the spec
+/// declares them.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spec {
+    pub type_member: String,
+    pub rules: Rules,
+    pub kinds: Vec<Kind>,
+    pub walks: Vec<Walk>,
+    pub subjects: Vec<Subject>,
+    #[serde(skip)]
+    kind_index: HashMap<String, usize>,
+    #[serde(skip)]
+    walk_index: HashMap<String, usize>,
+    #[serde(skip)]
+    subject_index: HashMap<String, usize>,
+}
+
+impl Spec {
+    pub fn parse(json: &str) -> Done<Spec> {
+        let mut spec: Spec = match serde_json::from_str(json) {
+            Ok(spec) => spec,
+            Err(problem) => return error(format!("The engine cannot read the spec: {problem}")),
+        };
+        spec.kind_index = spec
+            .kinds
+            .iter()
+            .enumerate()
+            .map(|(at, kind)| (kind.name.clone(), at))
+            .collect();
+        spec.walk_index = spec
+            .walks
+            .iter()
+            .enumerate()
+            .map(|(at, walk)| (walk.name.clone(), at))
+            .collect();
+        spec.subject_index = spec
+            .subjects
+            .iter()
+            .enumerate()
+            .map(|(at, subject)| (subject.name.clone(), at))
+            .collect();
+        Ok(spec)
+    }
+
+    pub fn kind_named(&self, name: &str) -> Option<usize> {
+        self.kind_index.get(name).copied()
+    }
+
+    pub fn walk(&self, name: &str) -> Option<&Walk> {
+        self.walk_index.get(name).map(|&at| &self.walks[at])
+    }
+
+    pub fn subject(&self, name: &str) -> Option<&Subject> {
+        self.subject_index.get(name).map(|&at| &self.subjects[at])
+    }
+
+    pub fn kind(&self, index: i32) -> Option<&Kind> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|at| self.kinds.get(at))
+    }
+}
+
+impl Kind {
+    /// The form a record's members choose, as `graphFormOf` picks it.
+    pub fn form_of(
+        &self,
+        has: impl Fn(&str) -> bool,
+        is_true: impl Fn(&str) -> bool,
+    ) -> Option<&Form> {
+        if self.forms.len() == 1 {
+            return self.forms.first();
+        }
+        for form in &self.forms {
+            if form.required.iter().all(|member| has(member))
+                && self
+                    .discriminators
+                    .iter()
+                    .all(|member| !has(member) || form.allowed.contains(member))
+            {
+                return self
+                    .flag_names
+                    .iter()
+                    .enumerate()
+                    .all(|(at, name)| {
+                        !form.flags.get(at).copied().unwrap_or(false) || is_true(name)
+                    })
+                    .then_some(form);
+            }
+        }
+        None
+    }
+
+    /// Why a record of this kind has none of its forms, as `graphFormFailure` says.
+    pub fn form_failure(&self, has: impl Fn(&str) -> bool) -> String {
+        let is_flag = |member: &str| self.flag_names.iter().any(|name| name == member);
+        let mut variants: Vec<&str> = Vec::new();
+        for form in &self.forms {
+            for member in &form.required {
+                if !is_flag(member) && !variants.contains(&member.as_str()) {
+                    variants.push(member);
+                }
+            }
+        }
+        if variants.iter().filter(|member| has(member)).count() != 1 {
+            return format!("names exactly one of {}", variants.join(" and "));
+        }
+        let flag = self.flag_names.iter().position(|name| has(name));
+        let form = self.forms.iter().find(|candidate| {
+            flag.and_then(|at| candidate.flags.get(at).copied())
+                .unwrap_or(false)
+        });
+        let (Some(flag), Some(form)) = (flag, form) else {
+            return "has none of its forms".to_string();
+        };
+        let others: Vec<&str> = self
+            .discriminators
+            .iter()
+            .filter(|member| !form.allowed.contains(member) && !variants.contains(&member.as_str()))
+            .map(String::as_str)
+            .collect();
+        let slots: Vec<&str> = form
+            .required
+            .iter()
+            .filter(|member| !is_flag(member))
+            .map(String::as_str)
+            .collect();
+        format!(
+            "is {} only as a {} {} with no {}",
+            self.flag_names[flag],
+            slots.join(" and "),
+            self.name,
+            others.join(" or ")
+        )
+    }
+}

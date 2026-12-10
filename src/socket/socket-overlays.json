@@ -1,0 +1,56 @@
+{
+  "types": {
+    "mavenScope": {
+      "type": "enum",
+      "values": [
+        "compile",
+        "provided",
+        "runtime",
+        "test",
+        "system"
+      ]
+    }
+  },
+  "overlays": [
+    {
+      "name": "maven.scope",
+      "subject": "use",
+      "repeatable": false,
+      "value": {
+        "ref": "mavenScope"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "socket.dev",
+      "subject": "use",
+      "repeatable": false,
+      "value": {
+        "type": "true"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "socket.tooling",
+      "subject": "use",
+      "repeatable": false,
+      "value": {
+        "type": "true"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "socket.unknown",
+      "subject": "package",
+      "repeatable": false,
+      "value": {
+        "type": "true"
+      },
+      "merge": "agree",
+      "written": true
+    }
+  ]
+}

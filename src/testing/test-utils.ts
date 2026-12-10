@@ -1,12 +1,28 @@
 import { RICH_SBOM_HEADER } from '../format/document.js'
+import { GraphQueryModel, GraphQueryWork, graphQueryRecords } from '../query/graph-query-model.js'
 import { RichSBOMStore } from '../store/store.js'
 
 import type { RichSBOM } from '../format/document.js'
+import type { GraphSpec } from '../graph/graph-spec.js'
+import type { GraphQueryResult, GraphQueryValue } from '../query/graph-query.js'
 import type { RichSBOMBatch, RichSBOMNodeInput } from '../store/store.js'
 
 type Node = RichSBOMNodeInput<string>
 
 export type Adder = { add(node: Node): number }
+
+export function answered(result: GraphQueryResult): {
+  value: GraphQueryValue
+  caveat: readonly number[]
+} {
+  if (!result.ok) {
+    throw new Error(`${result.error.kind}: ${result.error.message}`)
+  }
+  return {
+    value: result.value,
+    caveat: result.problems.flatMap(problem => problem.nodes),
+  }
+}
 
 export function identity(id: string): string {
   return id
@@ -308,4 +324,88 @@ export function replacedRecords(): RichSBOM {
     { type: 'workspace', root: 13, members: [13, 14] },
     { type: 'producer', tool: 'maven', source: '.', workspaces: [15] },
   ]
+}
+
+export function withoutUniverse(value: GraphQueryValue): GraphQueryValue {
+  if (value.sort !== 'nodes') {
+    return value
+  }
+  const { universe: _, ...rest } = value
+  return rest
+}
+
+// A workspace of members whose dependencies form random cyclic graphs, some
+// replaced in some groups; `scale` multiplies its members and dependencies.
+export function randomModules(seed: number, scale = 1): unknown[] {
+  let state = seed
+  const random = (below: number) => {
+    state = (state + 0x6d2b79f5) | 0
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)
+    return ((mixed ^ (mixed >>> 14)) >>> 0) % below
+  }
+  const pick = (from: number, count: number, most: number) => {
+    const found = new Set<number>()
+    for (let left = random(most + 1); left > 0; left--) {
+      found.add(from + random(count))
+    }
+    return [...found].sort((a, b) => a - b)
+  }
+  const doc: unknown[] = [RICH_SBOM_HEADER]
+  const packages = 3
+  for (let at = 0; at < packages; at++) {
+    doc.push({ type: 'package', id: `p${at}@1` })
+  }
+  const members = (2 + random(4)) * scale
+  const deps = (6 + random(10)) * scale
+  const firstDep = doc.length
+  const firstReplacement = firstDep + deps
+  const replacements = random(3) * scale
+  const firstGroup = firstReplacement + replacements
+  const groups = members + random(members)
+  const firstMember = firstGroup + groups
+  for (let at = 0; at < deps; at++) {
+    const dependsOn = pick(firstDep, deps, 2).filter(next => next !== firstDep + at)
+    const rest = dependsOn.length ? { dependsOn } : {}
+    doc.push(
+      random(3) === 0
+        ? { type: 'dependency', member: firstMember + random(members), ...rest }
+        : { type: 'dependency', package: 1 + random(packages), ...rest },
+    )
+  }
+  for (let at = 0; at < replacements; at++) {
+    const from = firstDep + random(deps)
+    doc.push({ type: 'replacement', from, to: firstDep + ((from - firstDep + 1 + random(deps - 1)) % deps) })
+  }
+  for (let at = 0; at < groups; at++) {
+    const direct = pick(firstDep, deps, 3)
+    const replaced = pick(firstReplacement, replacements, replacements)
+    doc.push({
+      type: 'dependencyGroup',
+      name: random(2) ? 'main' : 'test',
+      ...(direct.length ? { direct } : {}),
+      ...(replaced.length ? { replacements: replaced } : {}),
+    })
+  }
+  for (let at = 0; at < members; at++) {
+    doc.push({
+      type: 'member',
+      key: `m${at}`,
+      dependencyGroups: [firstGroup + (at % groups), ...pick(firstGroup, groups, 1)].filter(
+        (group, index, all) => all.indexOf(group) === index,
+      ).sort((a, b) => a - b),
+    })
+  }
+  const all = Array.from({ length: members }, (_, at) => firstMember + at)
+  const workspace = doc.push({ type: 'workspace', root: all[0], members: all }) - 1
+  doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
+  return doc
+}
+
+export function modelOf(
+  spec: GraphSpec,
+  walk: string,
+  doc: readonly unknown[],
+): Promise<GraphQueryModel> {
+  return GraphQueryModel.load(spec, walk, graphQueryRecords(spec, doc), new GraphQueryWork('test', Infinity))
 }

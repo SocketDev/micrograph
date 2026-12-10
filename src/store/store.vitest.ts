@@ -1022,6 +1022,8 @@ describe('RichSBOMStore', () => {
       source: 'pom.xml',
       workspaces: [workspace],
     })
-    await expect(store.numbering()).rejects.toThrow(/W3b, W13: dependency/)
+    await expect(store.numbering()).rejects.toThrow(
+      /W13: dependency \d+ is reached from none of the numbering's roots/,
+    )
   })
 })

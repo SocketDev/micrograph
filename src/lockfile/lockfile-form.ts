@@ -1,34 +1,82 @@
-import { arrayUniq } from '../util/arrays.js'
 import { compareCodeUnits } from '../util/canonical-json.js'
-import { richSBOMSlot } from '../format/document.js'
 import { equalInts } from '../util/int-list-index.js'
 import { LockfileWorkspace, lockfileGraph } from './lockfile-encoding.js'
 import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
-import type { RichSBOMNodeAccess } from '../format/core-rules.js'
+import type {
+  GraphExtension,
+  GraphExtensionBreak,
+  GraphExtensionInput,
+  GraphExtensionParams,
+} from '../graph/graph-extensions.js'
+import type { GraphNodeAccess } from '../graph/graph-spec.js'
 import type {
   LockfileEncoding,
   LockfileGraph,
   LockfileOrder,
 } from './lockfile-encoding.js'
 
-const MEMBERS = richSBOMSlot('workspace', 'members')
-const UNREACHED = richSBOMSlot('workspace', 'unreached')
-const GROUPS = richSBOMSlot('member', 'dependencyGroups')
-const DIRECT = richSBOMSlot('dependencyGroup', 'direct')
-const REPLACEMENTS = richSBOMSlot('dependencyGroup', 'replacements')
-const FROM = richSBOMSlot('replacement', 'from')
-const TO = richSBOMSlot('replacement', 'to')
-const DEPENDS_ON = richSBOMSlot('dependency', 'dependsOn')
+type Shape = {
+  readonly scope: number
+  readonly members: number
+  readonly member: number
+  readonly groups: number
+  readonly unreached: number
+  readonly direct: number
+  readonly replacements: number
+  readonly from: number
+  readonly to: number
+  readonly dependency: number
+  readonly dependsOn: number
+  readonly via: number
+  readonly flag: number
+  readonly labels: readonly number[]
+  readonly declarations: string
+}
 
-export type RichSBOMLockfileSubject =
-  | { package: string; unresolved?: true }
-  | { member: string }
+function shapeOf(params: GraphExtensionParams): Shape {
+  const scope = params.kind('scope')
+  const members = params.slot(scope, 'members')
+  const member = params.targetOf(scope, members)
+  const groups = params.slot(member, 'groups')
+  const walk = params.walk('walk')
+  const unreached = params.walk('unreached')
+  const { rewrite } = walk
+  params.expect(
+    walk.from === params.targetOf(member, groups),
+    'walks from no group its members list',
+  )
+  params.expect(rewrite !== undefined, 'walks with no replacements')
+  params.expect(
+    unreached.from === scope &&
+      unreached.node === walk.node &&
+      unreached.step === walk.step,
+    'reads its unreached otherwise than its groups',
+  )
+  const via = params.slot(walk.node, 'via')
+  return {
+    scope,
+    members,
+    member,
+    groups,
+    unreached: unreached.roots,
+    direct: walk.roots,
+    replacements: rewrite?.slot ?? -1,
+    from: rewrite?.from ?? -1,
+    to: rewrite?.to ?? -1,
+    dependency: walk.node,
+    dependsOn: walk.step,
+    via,
+    flag: params.flag(walk.node, 'flag'),
+    labels: params.kinds('labels'),
+    declarations: params.text('declarations'),
+  }
+}
 
-export type RichSBOMLockfileDocument = {
-  readonly nodes: RichSBOMNodeAccess
-  subjectOf(dependency: number): RichSBOMLockfileSubject
+type Document = {
+  readonly nodes: GraphNodeAccess
+  readonly shape: Shape
   // The dependencies a member of the workspace declares (§8); without them,
   // which unreached a workspace lists is not checked.
   readonly declaredBy:
@@ -36,29 +84,47 @@ export type RichSBOMLockfileDocument = {
     | undefined
 }
 
-// Labels are numbered in §5's order of packages and members, so they compare
-// as numbers. A content is its label, doubled, plus one when unresolved.
+// Labels are numbered in §5's order of the subjects' kinds, then their
+// identities, so they compare as numbers. A content is its label, doubled,
+// plus one when unresolved.
 class Labels implements LockfileOrder {
   private readonly contents: Int32Array
 
-  constructor(doc: RichSBOMLockfileDocument, dependencies: readonly number[]) {
-    const texts = dependencies.map((dependency): [number, string, boolean] => {
-      const subject = doc.subjectOf(dependency)
-      return 'package' in subject
-        ? [dependency, `0${subject.package}`, subject.unresolved === true]
-        : [dependency, `1${subject.member}`, false]
-    })
+  constructor({ nodes, shape }: Document, dependencies: readonly number[]) {
+    const texts = dependencies.map(
+      (dependency): [number, number, string, boolean] => {
+        const [subject] = nodes.targetsOf(dependency, shape.via)
+        const order = shape.labels.indexOf(
+          subject === undefined ? -1 : nodes.kindOf(subject),
+        )
+        const identity =
+          subject === undefined ? undefined : nodes.stringOf(subject, 0)
+        if (order < 0 || typeof identity !== 'string') {
+          throw new Error(`Record ${dependency} is no dependency`)
+        }
+        return [
+          dependency,
+          order,
+          identity,
+          nodes.formOf(dependency).flags[shape.flag] === true,
+        ]
+      },
+    )
+    const keyed = new Map<string, [number, string]>()
+    for (const [, order, identity] of texts) {
+      keyed.set(`${order} ${identity}`, [order, identity])
+    }
     const labelOf = new Map(
-      arrayUniq(texts.map(([, text]) => text))
-        .sort(compareCodeUnits)
-        .map((text, label) => [text, label]),
+      [...keyed.entries()]
+        .sort(([, [a, x]], [, [b, y]]) => a - b || compareCodeUnits(x, y))
+        .map(([key], label) => [key, label]),
     )
     this.contents = new Int32Array(
       dependencies.reduce((most, at) => Math.max(most, at + 1), 0),
     )
-    for (const [dependency, text, unresolved] of texts) {
+    for (const [dependency, order, identity, unresolved] of texts) {
       this.contents[dependency] =
-        (labelOf.get(text) ?? -1) * 2 + Number(unresolved)
+        (labelOf.get(`${order} ${identity}`) ?? -1) * 2 + Number(unresolved)
     }
   }
 
@@ -92,7 +158,8 @@ class MemberTrees {
   }[] = []
 
   constructor(
-    private readonly nodes: RichSBOMNodeAccess,
+    private readonly nodes: GraphNodeAccess,
+    private readonly dependsOn: number,
     private readonly labels: Labels,
     private readonly contexts: readonly ReadonlyMap<number, number>[],
   ) {}
@@ -121,7 +188,7 @@ class MemberTrees {
       const { position, dependency, context } = next
       const replaced = this.contexts[context] ?? new Map<number, number>()
       const children = this.children[position] ?? []
-      for (const child of this.nodes.targetsOf(dependency, DEPENDS_ON)) {
+      for (const child of this.nodes.targetsOf(dependency, this.dependsOn)) {
         children.push(this.position(context, replaced.get(child) ?? child))
       }
     }
@@ -139,46 +206,80 @@ type Group = {
   replacements: [number, number][]
 }
 
+export const LOCKFILE_FORM: GraphExtension = {
+  name: 'lockfileForm',
+  bind(params) {
+    const shape = shapeOf(params)
+    return input => lockfileFormBreaks(shape, input)
+  },
+}
+
+function declaredBy(
+  shape: Shape,
+  input: GraphExtensionInput,
+): Document['declaredBy'] {
+  const declared = input.overlayPaths(shape.declarations)
+  if (!declared) {
+    return undefined
+  }
+  const levels = declared.subject.levels.map(({ kind }) => kind)
+  const scope = levels.indexOf(shape.scope)
+  const member = levels.indexOf(shape.member)
+  const dependency = levels.indexOf(shape.dependency)
+  const byMember = new Map<string, number[]>()
+  for (const path of declared.paths) {
+    const key = `${path[scope]} ${path[member]}`
+    const list = byMember.get(key) ?? []
+    list.push(path[dependency] ?? -1)
+    byMember.set(key, list)
+  }
+  return (workspace, member) => byMember.get(`${workspace} ${member}`) ?? []
+}
+
 // Costs the size of every group's tree, not of the document.
-export async function richSBOMW13Breaks(
-  doc: RichSBOMLockfileDocument,
-  dependencies: readonly number[],
-  workspaces: readonly number[],
-): Promise<{ workspace: number; detail: string }[]> {
-  const labels = new Labels(doc, dependencies)
-  const breaks: { workspace: number; detail: string }[] = []
-  for (const workspace of workspaces) {
+async function lockfileFormBreaks(
+  shape: Shape,
+  input: GraphExtensionInput,
+): Promise<GraphExtensionBreak[]> {
+  const doc: Document = {
+    nodes: input.nodes,
+    shape,
+    declaredBy: declaredBy(shape, input),
+  }
+  const labels = new Labels(doc, input.ofKind(shape.dependency))
+  const breaks: GraphExtensionBreak[] = []
+  for (const workspace of input.ofKind(shape.scope)) {
     const detail = await lockfileFormBreak(doc, labels, workspace)
     if (detail !== undefined) {
-      breaks.push({ workspace, detail })
+      breaks.push({ at: workspace, detail })
     }
   }
   return breaks
 }
 
 async function lockfileFormBreak(
-  doc: RichSBOMLockfileDocument,
+  doc: Document,
   labels: Labels,
   workspace: number,
 ): Promise<string | undefined> {
-  const { nodes } = doc
+  const { nodes, shape } = doc
   const encoder = new LockfileWorkspace(labels)
   const contextIds = new Map([['', 0]])
   const contexts: ReadonlyMap<number, number>[] = [new Map()]
   const groups: Group[] = []
-  for (const member of nodes.targetsOf(workspace, MEMBERS)) {
-    const trees = new MemberTrees(nodes, labels, contexts)
+  for (const member of nodes.targetsOf(workspace, shape.members)) {
+    const trees = new MemberTrees(nodes, shape.dependsOn, labels, contexts)
     const memberContexts = new Set<number>()
     const directs: number[][] = []
-    for (const group of nodes.targetsOf(member, GROUPS)) {
+    for (const group of nodes.targetsOf(member, shape.groups)) {
       const replacements = Array.from(
-        nodes.targetsOf(group, REPLACEMENTS),
+        nodes.targetsOf(group, shape.replacements),
         (replacement): [number, number] => [
-          nodes.targetsOf(replacement, FROM)[0] ?? -1,
-          nodes.targetsOf(replacement, TO)[0] ?? -1,
+          nodes.targetsOf(replacement, shape.from)[0] ?? -1,
+          nodes.targetsOf(replacement, shape.to)[0] ?? -1,
         ],
       )
-      const direct = [...nodes.targetsOf(group, DIRECT)]
+      const direct = [...nodes.targetsOf(group, shape.direct)]
       groups.push({ at: group, direct, replacements })
       const key = replacements.map(pair => pair.join(':')).join()
       let context = contextIds.get(key)
@@ -202,8 +303,8 @@ async function lockfileFormBreak(
     )
     await encoder.addMember(await trees.graph(), directs, declared)
   }
-  const unread = new MemberTrees(nodes, labels, contexts)
-  const unreached = [...nodes.targetsOf(workspace, UNREACHED)]
+  const unread = new MemberTrees(nodes, shape.dependsOn, labels, contexts)
+  const unreached = [...nodes.targetsOf(workspace, shape.unreached)]
   for (const dependency of unreached) {
     unread.position(0, dependency)
   }
@@ -212,13 +313,13 @@ async function lockfileFormBreak(
 }
 
 async function differs(
-  doc: RichSBOMLockfileDocument,
+  doc: Document,
   labels: Labels,
   encoding: LockfileEncoding,
   groups: readonly Group[],
   unreached: readonly number[],
 ): Promise<string | undefined> {
-  const { nodes } = doc
+  const { nodes, shape } = doc
   const recorded: number[] = []
   const localOf = new Map<number, number>()
   const local = (dependency: number) => {
@@ -242,7 +343,7 @@ async function differs(
     if (shouldYieldEventLoop()) {
       await yieldEventLoop()
     }
-    for (const child of nodes.targetsOf(recorded[at] ?? -1, DEPENDS_ON)) {
+    for (const child of nodes.targetsOf(recorded[at] ?? -1, shape.dependsOn)) {
       edges.target(local(child))
     }
     edges.endList(false)

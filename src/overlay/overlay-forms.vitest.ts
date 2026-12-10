@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import { canonicalJson } from '../util/canonical-json.js'
 import {
-  layOutRichSBOMOverlay,
-  layOutRichSBOMOverlayTexts,
-  readRichSBOMOverlayForm,
+  layOutGraphOverlay,
+  layOutGraphOverlayTexts,
+  readGraphOverlayForm,
   richSBOMOverlayRecordText,
 } from './overlay-forms.js'
 
@@ -18,8 +18,8 @@ async function laidOut(values: readonly unknown[]) {
     valueOf.set(text, value)
     return text
   })
-  const form = await layOutRichSBOMOverlay(texts, valueOf)
-  const textForm = await layOutRichSBOMOverlayTexts(texts, valueOf.keys())
+  const form = await layOutGraphOverlay(texts, valueOf)
+  const textForm = await layOutGraphOverlayTexts(texts, valueOf.keys())
   if (form === undefined || textForm === undefined) {
     expect(textForm).toBe(form)
     return { form, read: [] }
@@ -28,7 +28,7 @@ async function laidOut(values: readonly unknown[]) {
   expect(
     richSBOMOverlayRecordText('dev', record.scope, values.length, textForm),
   ).toBe(canonicalJson({ ...record, subjects: values.length, ...form }))
-  const valueAt = await readRichSBOMOverlayForm(
+  const valueAt = await readGraphOverlayForm(
     'dev',
     JSON.parse(JSON.stringify(form)),
     values.length,
@@ -96,7 +96,7 @@ describe('Rich SBOM overlay forms', () => {
   it('refuses a form that does not fit its subjects', async () => {
     const refuses = (overlay: Record<string, unknown>, subjects: number) =>
       expect(
-        readRichSBOMOverlayForm('dev', overlay, subjects),
+        readGraphOverlayForm('dev', overlay, subjects),
       ).rejects.toThrow()
     await refuses({ values: [true], column: '01' }, 3)
     await refuses({ values: [true], column: '02' }, 2)

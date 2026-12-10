@@ -24,7 +24,7 @@ import {
 import type { RichSBOMInlined } from './inlined.js'
 import type {
   RichSBOMOverlayValues,
-  RichSBOMRegistry,
+  GraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
 import type { RichSBOMStore } from '../store/store.js'
 
@@ -46,7 +46,7 @@ function isString(value: unknown): value is string {
   return typeof value === 'string'
 }
 
-const HOST: RichSBOMRegistry<HostValues> = {
+const HOST: GraphOverlayRegistry<HostValues> = {
   ...RICH_SBOM_OVERLAYS,
   'example.advisory': { body: true, isValue: isAdvisory },
   'example.affects': {
@@ -70,7 +70,7 @@ const HOST: RichSBOMRegistry<HostValues> = {
 
 type AnyValues = RichSBOMOverlayValues & { 'example.any': unknown }
 
-const ANY: RichSBOMRegistry<AnyValues> = {
+const ANY: GraphOverlayRegistry<AnyValues> = {
   ...RICH_SBOM_OVERLAYS,
   'example.any': {
     subject: 'producer',
@@ -273,6 +273,28 @@ describe('inlineRichSBOM', () => {
         },
       ],
     })
+  })
+
+  it('leaves out the values of an overlay that is not written', async () => {
+    const registry: GraphOverlayRegistry<
+      RichSBOMOverlayValues & { 'example.hidden': string }
+    > = {
+      ...RICH_SBOM_OVERLAYS,
+      'example.hidden': {
+        subject: 'package',
+        repeatable: false,
+        written: false,
+        isValue: isString,
+      },
+    }
+    const { store } = reactor(newStore())
+    const overlays = new RichSBOMOverlays(store, registry)
+    const [first = -1] = (await store.numbering()).table('package')
+    overlays.set('example.hidden', [first], 'kept in memory')
+    const inlined = await inlineRichSBOM(overlays)
+    expect(overlays.get('example.hidden', [first])).toBe('kept in memory')
+    expect(inlined.packages).toBeUndefined()
+    expect(inlinedRichSBOMText(inlined)).not.toContain('kept in memory')
   })
 
   it('writes a shared body in full in every value that references it', async () => {

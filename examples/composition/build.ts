@@ -1,11 +1,11 @@
 import {
   RichSBOMOverlays,
   composeRichSBOMOverlays,
-} from '@socketsecurity/rich-sbom/overlay'
-import { RICH_SBOM_OVERLAYS } from '@socketsecurity/rich-sbom/overlay-registry'
-import { RichSBOMStore } from '@socketsecurity/rich-sbom/store'
+} from '@socketsecurity/micrograph/overlay'
+import { RICH_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
+import { RichSBOMStore } from '@socketsecurity/micrograph/store'
 
-import type { RichSBOM } from '@socketsecurity/rich-sbom/document'
+import type { RichSBOM } from '@socketsecurity/micrograph/document'
 
 function idOf(id: string): string {
   return id

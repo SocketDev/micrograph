@@ -1,8 +1,8 @@
 {
-  "name": "@socketsecurity/rich-sbom",
+  "name": "@socketsecurity/micrograph",
   "version": "0.0.0",
   "private": true,
-  "description": "Rich SBOM format: types, builder and helpers",
+  "description": "Socket μgraph: a spec language, engine and format for lightweight, information-rich graphs such as SBOMs",
   "license": "MIT",
   "type": "module",
   "packageManager": "pnpm@10.33.0",
@@ -25,6 +25,74 @@
     "./document": {
       "types": "./dist/format/document.d.ts",
       "default": "./dist/format/document.js"
+    },
+    "./graph-builder": {
+      "types": "./dist/graph/graph-builder.d.ts",
+      "default": "./dist/graph/graph-builder.js"
+    },
+    "./graph-extensions": {
+      "types": "./dist/graph/graph-extensions.d.ts",
+      "default": "./dist/graph/graph-extensions.js"
+    },
+    "./graph-query": {
+      "types": "./dist/query/graph-query.d.ts",
+      "default": "./dist/query/graph-query.js"
+    },
+    "./graph-query-attribution": {
+      "types": "./dist/query/graph-query-attribution.d.ts",
+      "default": "./dist/query/graph-query-attribution.js"
+    },
+    "./graph-query-counts": {
+      "types": "./dist/query/graph-query-counts.d.ts",
+      "default": "./dist/query/graph-query-counts.js"
+    },
+    "./graph-query-members": {
+      "types": "./dist/query/graph-query-members.d.ts",
+      "default": "./dist/query/graph-query-members.js"
+    },
+    "./graph-query-shortest": {
+      "types": "./dist/query/graph-query-shortest.d.ts",
+      "default": "./dist/query/graph-query-shortest.js"
+    },
+    "./graph-query-native": {
+      "types": "./dist/query/graph-query-native.d.ts",
+      "default": "./dist/query/graph-query-native.js"
+    },
+    "./graph-query-model": {
+      "types": "./dist/query/graph-query-model.d.ts",
+      "default": "./dist/query/graph-query-model.js"
+    },
+    "./graph-query-overlays": {
+      "types": "./dist/query/graph-query-overlays.d.ts",
+      "default": "./dist/query/graph-query-overlays.js"
+    },
+    "./graph-query-paths": {
+      "types": "./dist/query/graph-query-paths.d.ts",
+      "default": "./dist/query/graph-query-paths.js"
+    },
+    "./graph-query-subjects": {
+      "types": "./dist/query/graph-query-subjects.d.ts",
+      "default": "./dist/query/graph-query-subjects.js"
+    },
+    "./graph-rebind": {
+      "types": "./dist/graph/graph-rebind.d.ts",
+      "default": "./dist/graph/graph-rebind.js"
+    },
+    "./graph-records": {
+      "types": "./dist/graph/graph-records.d.ts",
+      "default": "./dist/graph/graph-records.js"
+    },
+    "./graph-spec": {
+      "types": "./dist/graph/graph-spec.d.ts",
+      "default": "./dist/graph/graph-spec.js"
+    },
+    "./graph-store": {
+      "types": "./dist/graph/graph-store.d.ts",
+      "default": "./dist/graph/graph-store.js"
+    },
+    "./graph-validate": {
+      "types": "./dist/graph/graph-validate.d.ts",
+      "default": "./dist/graph/graph-validate.js"
     },
     "./inlined": {
       "types": "./dist/format/inlined.d.ts",
@@ -66,6 +134,10 @@
       "types": "./dist/util/refine-in-order.d.ts",
       "default": "./dist/util/refine-in-order.js"
     },
+    "./rich-sbom-query": {
+      "types": "./dist/query/rich-sbom-query.d.ts",
+      "default": "./dist/query/rich-sbom-query.js"
+    },
     "./sharing": {
       "types": "./dist/util/sharing.d.ts",
       "default": "./dist/util/sharing.js"
@@ -73,6 +145,10 @@
     "./socket-overlays": {
       "types": "./dist/socket/socket-overlays.d.ts",
       "default": "./dist/socket/socket-overlays.js"
+    },
+    "./spec-codegen": {
+      "types": "./dist/graph/spec-codegen.d.ts",
+      "default": "./dist/graph/spec-codegen.js"
     },
     "./store": {
       "types": "./dist/store/store.d.ts",
@@ -98,7 +174,8 @@
     "build": "tsc -b",
     "typecheck": "tsc -b && tsc -p tsconfig.test.json",
     "test": "vitest run",
-    "examples": "vitest run examples --update"
+    "examples": "vitest run examples --update",
+    "generate": "vitest run src/graph/spec-codegen --update"
   },
   "devDependencies": {
     "@types/node": "=24.3.1",

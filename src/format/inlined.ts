@@ -3,19 +3,20 @@ import {
   canonicalJson,
   compareCodeUnits,
 } from '../util/canonical-json.js'
-import { richSBOMSlot } from './document.js'
+import { RICH_SBOM_SPEC, richSBOMRole, richSBOMSlot } from './document.js'
 import { storeSubjectGraph } from '../overlay/overlay.js'
-import { richSBOMScopedSpec } from '../overlay/overlay-registry.js'
-import { forEachRichSBOMSubject } from '../overlay/subject-index.js'
+import { graphScopedSpec } from '../overlay/overlay-registry.js'
+import { forEachGraphSubject } from '../overlay/subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
+import type { RichSBOMKind, RichSBOMRoles } from './document.js'
 import type { RichSBOMOverlays } from '../overlay/overlay.js'
 import type {
-  RichSBOMOverlayName,
+  GraphOverlayName,
   RichSBOMSubjectKind,
 } from '../overlay/overlay-registry.js'
 import type { RichSBOMNumbering, RichSBOMStore } from '../store/store.js'
-import type { RichSBOMSubjectGraph } from '../overlay/subject-index.js'
+import type { GraphSubjectGraph } from '../overlay/subject-index.js'
 
 export const RICH_SBOM_INLINED_FORMAT = 'rich-sbom-inlined'
 export const RICH_SBOM_INLINED_VERSION = 1
@@ -87,14 +88,15 @@ export async function inlineRichSBOM<P, Values>(
   const { store } = overlays
   const numbering = await store.numbering()
   const graph = storeSubjectGraph(store, numbering)
+  const view = treeView(graph)
   const writer = new InlinedWriter(
     store,
     numbering,
-    graph,
+    view,
     await subjectValues(overlays, graph, numbering),
   )
   const producers: RichSBOMInlinedProducer[] = []
-  for (const producer of graph.producers) {
+  for (const producer of view.producers) {
     producers.push(await writer.producer(producer))
   }
   const packages = writer.packageValues('package', [])
@@ -109,19 +111,19 @@ export async function inlineRichSBOM<P, Values>(
 // By subject kind, by the subject's path without its last position, by that
 // position.
 type SubjectValues = Map<
-  RichSBOMSubjectKind,
+  string,
   Map<string, Map<number, RichSBOMInlinedOverlays>>
 >
 
 async function subjectValues<P, Values>(
   overlays: RichSBOMOverlays<P, Values>,
-  graph: RichSBOMSubjectGraph,
+  graph: GraphSubjectGraph,
   numbering: RichSBOMNumbering,
 ): Promise<SubjectValues> {
-  type Named = { name: RichSBOMOverlayName<Values>; repeatable: boolean }
-  const names = new Map<RichSBOMSubjectKind, Named[]>()
-  for (const name of overlays.names) {
-    const { subject, repeatable } = richSBOMScopedSpec(overlays.registry, name)
+  type Named = { name: GraphOverlayName<Values>; repeatable: boolean }
+  const names = new Map<string, Named[]>()
+  for (const name of overlays.writtenNames) {
+    const { subject, repeatable } = graphScopedSpec(overlays.registry, name)
     const ofKind = names.get(subject) ?? []
     ofKind.push({ name, repeatable })
     names.set(subject, ofKind)
@@ -131,7 +133,7 @@ async function subjectValues<P, Values>(
     const byPrefix = new Map<string, Map<number, RichSBOMInlinedOverlays>>()
     values.set(kind, byPrefix)
     const written = new Map(ofKind.map(({ name }) => [name, 0]))
-    await forEachRichSBOMSubject(graph, kind, path => {
+    await forEachGraphSubject(RICH_SBOM_SPEC, graph, kind, path => {
       const nodes = path.map(position => numbering.node(position))
       const found: RichSBOMInlinedOverlays = {}
       for (const { name, repeatable } of ofKind) {
@@ -175,7 +177,60 @@ async function subjectValues<P, Values>(
   return values
 }
 
+const SPEC = RICH_SBOM_SPEC
+
 const WORKSPACE_ROOT = richSBOMSlot('workspace', 'root')
+
+type TreeView = {
+  readonly size: number
+  readonly producers: readonly number[]
+  workspaces(producer: number): ArrayLike<number>
+  members(workspace: number): ArrayLike<number>
+  unreached(workspace: number): ArrayLike<number>
+  memberPackage(member: number): number | undefined
+  groups(member: number): ArrayLike<number>
+  direct(group: number): ArrayLike<number>
+  replacements(group: number): ReadonlyMap<number, number>
+  dependsOn(dependency: number): ArrayLike<number>
+  dependencyPackage(dependency: number): number | undefined
+}
+
+// The inlined form is a view of Rich SBOM's own kinds, so it names them.
+function treeView(graph: GraphSubjectGraph): TreeView {
+  const walk = SPEC.walks.get('group')
+  if (!walk) {
+    throw new Error('The spec has no group walk')
+  }
+  const of = <Kind extends RichSBOMKind>(
+    kind: Kind,
+    role: RichSBOMRoles[Kind],
+  ) => {
+    const at = richSBOMRole(kind, role)
+    return (node: number) => graph.targets(node, at)
+  }
+  const kind = (name: RichSBOMKind) => SPEC.kindIndex.get(name) ?? -1
+  const memberPackage = of('member', 'package')
+  const subject = of('dependency', 'subject')
+  const pkg = kind('package')
+  return {
+    size: graph.size,
+    producers: graph.block(kind('producer')),
+    workspaces: of('producer', 'workspaces'),
+    members: of('workspace', 'members'),
+    unreached: of('workspace', 'unreached'),
+    memberPackage: member => memberPackage(member)[0],
+    groups: of('member', 'dependencyGroups'),
+    direct: of('dependencyGroup', 'direct'),
+    replacements: group => graph.rewrites(group, walk),
+    dependsOn: of('dependency', 'dependsOn'),
+    dependencyPackage: dependency => {
+      const [target] = Array.from(subject(dependency))
+      return target !== undefined && graph.kindOf(target) === pkg
+        ? target
+        : undefined
+    },
+  }
+}
 // Both dependency forms keep their package or member in this slot.
 const DEPENDENCY_SUBJECT = richSBOMSlot('dependency', 'package')
 
@@ -186,7 +241,7 @@ class InlinedWriter<P> {
   constructor(
     private readonly store: RichSBOMStore<P>,
     private readonly numbering: RichSBOMNumbering,
-    private readonly graph: RichSBOMSubjectGraph,
+    private readonly graph: TreeView,
     private readonly values: SubjectValues,
   ) {
     this.reachedIn = new Uint32Array(graph.size)
