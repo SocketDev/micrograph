@@ -4,7 +4,6 @@ import { RichSBOMStore } from '../store/store.js'
 
 import type { RichSBOM } from '../format/document.js'
 import type { GraphSpec } from '../graph/graph-spec.js'
-import type { GraphQueryNative } from '../query/graph-query-native.js'
 import type { GraphQueryResult, GraphQueryValue } from '../query/graph-query.js'
 import type { RichSBOMBatch, RichSBOMNodeInput } from '../store/store.js'
 
@@ -407,7 +406,6 @@ export function modelOf(
   spec: GraphSpec,
   walk: string,
   doc: readonly unknown[],
-  native?: GraphQueryNative,
 ): Promise<GraphQueryModel> {
-  return GraphQueryModel.load(spec, walk, graphQueryRecords(spec, doc), new GraphQueryWork('test', Infinity), native)
+  return GraphQueryModel.load(spec, walk, graphQueryRecords(spec, doc), new GraphQueryWork('test', Infinity))
 }

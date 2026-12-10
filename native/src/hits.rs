@@ -1,6 +1,6 @@
-use std::time::{Duration, Instant};
+use crate::model::{Model, NONE};
+use crate::work::{Done, Work};
 
-const STEPS_PER_CLOCK: u64 = 4096;
 const ABSENT: i32 = -2;
 const MANY: i32 = -1;
 
@@ -54,76 +54,10 @@ impl Replace {
         Replace(sorted)
     }
 
-    fn get(&self, node: i32) -> i32 {
+    pub fn get(&self, node: i32) -> i32 {
         self.0
             .binary_search_by_key(&node, |&(from, _)| from)
             .map_or(node, |at| self.0[at].1)
-    }
-}
-
-pub struct Model {
-    pub step: Lists,
-    pub reverse_step: Lists,
-    pub root_listers: Lists,
-    pub identity_of: Vec<i32>,
-    pub identity_roots: Lists,
-    pub identity_context: Vec<i32>,
-    pub full: Components,
-    pub cut: Components,
-    pub is_from: Vec<u8>,
-    pub frontiers: Lists,
-    pub frontier_many: Vec<u8>,
-    pub replace: Vec<Replace>,
-    pub replacing_to: Lists,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stop {
-    Steps,
-    Time,
-}
-
-pub struct Meter {
-    pub spent: u64,
-    left: f64,
-    started: Instant,
-    time_left: Option<Duration>,
-    clock_at: u64,
-}
-
-impl Meter {
-    pub fn new(left: f64, started: Instant, time_left_ms: f64, steps_to_clock: f64) -> Self {
-        let time_left = time_left_ms
-            .is_finite()
-            .then(|| Duration::from_secs_f64(time_left_ms.max(0.0) / 1000.0));
-        Meter {
-            spent: 0,
-            left,
-            started,
-            time_left,
-            clock_at: if time_left.is_some() {
-                steps_to_clock as u64
-            } else {
-                u64::MAX
-            },
-        }
-    }
-
-    fn step(&mut self, count: usize) -> Result<(), Stop> {
-        self.spent += count as u64;
-        if self.spent as f64 > self.left {
-            return Err(Stop::Steps);
-        }
-        if self.spent >= self.clock_at {
-            self.clock_at = self.spent + STEPS_PER_CLOCK;
-            if self
-                .time_left
-                .is_some_and(|limit| self.started.elapsed() > limit)
-            {
-                return Err(Stop::Time);
-            }
-        }
-        Ok(())
     }
 }
 
@@ -267,7 +201,7 @@ impl Hits {
 
 impl Model {
     /// Mirrors `GraphQueryModel.identityHits`, step for step.
-    pub fn hits(&self, targets: &[i32], meter: &mut Meter) -> Result<Hits, Stop> {
+    pub fn hits(&self, targets: &[i32], work: &mut Work) -> Done<Hits> {
         let mut hits = Hits {
             identities: Vec::new(),
             start: vec![0],
@@ -287,15 +221,15 @@ impl Model {
         for &target in targets {
             scratch.is_target.mark(target);
         }
-        let full = self.side(&self.full, None, targets, &scratch.is_target, meter)?;
+        let full = self.side(&self.full, None, targets, &scratch.is_target, work)?;
         let (plain, rewritten) = self.identities_reaching(&full.cone.list);
-        meter.step(plain.len() + rewritten.len())?;
+        work.steps(plain.len() + rewritten.len())?;
         for &identity in &plain {
             scratch.seen.next();
             scratch.found.begin();
             for &root in self.identity_roots.of(identity) {
                 if full.cone.marks.has(root) {
-                    self.collect(&full, root, &mut scratch, meter)?;
+                    self.collect(&full, root, &mut scratch, work)?;
                 }
             }
             hits.push(identity, &mut scratch.found);
@@ -304,7 +238,7 @@ impl Model {
             return Ok(hits);
         }
         let is_from = Some(self.is_from.as_slice());
-        let cut = self.side(&self.cut, is_from, targets, &scratch.is_target, meter)?;
+        let cut = self.side(&self.cut, is_from, targets, &scratch.is_target, work)?;
         let mut visited = Marks::new(self.cut.members.start.len());
         let mut pending = Vec::new();
         let unreplaced = Replace::default();
@@ -317,38 +251,40 @@ impl Model {
             scratch.seen.next();
             scratch.found.begin();
             visited.next();
-            let mut enter = |node: i32, pending: &mut Vec<i32>, meter: &mut Meter| {
+            let mut enter = |node: i32, pending: &mut Vec<i32>, work: &mut Work| {
                 if visited.mark(self.cut.of(node)) {
                     pending.push(node);
-                    return meter.step(1);
+                    return work.steps(1);
                 }
                 Ok(())
             };
             for &root in self.identity_roots.of(identity) {
-                enter(root, &mut pending, meter)?;
+                enter(root, &mut pending, work)?;
             }
             while let Some(node) = pending.pop() {
                 if cut.cone.marks.has(node) {
-                    self.collect(&cut, node, &mut scratch, meter)?;
+                    self.collect(&cut, node, &mut scratch, work)?;
                 }
                 let component = self.cut.of(node);
-                if at(&self.frontier_many, component) != Some(1) {
-                    let frontier = self.frontiers.of(component);
-                    meter.step(frontier.len())?;
+                if at(&self.frontier_of, component) != Some(MANY) {
+                    let frontier = self
+                        .frontiers
+                        .of(at(&self.frontier_of, component).unwrap_or(NONE));
+                    work.steps(frontier.len())?;
                     for &source in frontier {
-                        enter(replace.get(source), &mut pending, meter)?;
+                        enter(replace.get(source), &mut pending, work)?;
                     }
                     continue;
                 }
                 for &member in self.cut.members.of(component) {
                     for &child in self.step.of(member) {
-                        meter.step(1)?;
+                        work.steps(1)?;
                         let next = if cut_at(is_from, child) {
                             replace.get(child)
                         } else {
                             child
                         };
-                        enter(next, &mut pending, meter)?;
+                        enter(next, &mut pending, work)?;
                     }
                 }
             }
@@ -384,10 +320,10 @@ impl Model {
         cut: Option<&'a [u8]>,
         targets: &[i32],
         is_target: &Marks,
-        meter: &mut Meter,
-    ) -> Result<Side<'a>, Stop> {
-        let cone = self.cone(targets, cut, meter)?;
-        let below = self.below_sets(components, &cone, is_target, cut, meter)?;
+        work: &mut Work,
+    ) -> Done<Side<'a>> {
+        let cone = self.cone(targets, cut, work)?;
+        let below = self.below_sets(components, &cone, is_target, cut, work)?;
         Ok(Side {
             components,
             cut,
@@ -396,7 +332,7 @@ impl Model {
         })
     }
 
-    fn cone(&self, targets: &[i32], cut: Option<&[u8]>, meter: &mut Meter) -> Result<Marked, Stop> {
+    fn cone(&self, targets: &[i32], cut: Option<&[u8]>, work: &mut Work) -> Done<Marked> {
         let mut cone = Marked::new(self.step.count());
         cone.begin();
         for &target in targets {
@@ -409,7 +345,7 @@ impl Model {
                 continue;
             }
             let sources = self.reverse_step.of(node);
-            meter.step(sources.len() + 1)?;
+            work.steps(sources.len() + 1)?;
             for &source in sources {
                 cone.add(source);
             }
@@ -423,12 +359,12 @@ impl Model {
         cone: &Marked,
         is_target: &Marks,
         cut: Option<&[u8]>,
-        meter: &mut Meter,
-    ) -> Result<Below, Stop> {
+        work: &mut Work,
+    ) -> Done<Below> {
         let mut order: Vec<i32> = cone.list.iter().map(|&node| components.of(node)).collect();
         order.sort_unstable();
         order.dedup();
-        meter.step(order.len())?;
+        work.steps(order.len())?;
         let mut budget = 8 * (cone.list.len() as i64 + 1) + 64;
         let mut below = Below {
             of: vec![0; components.members.count()],
@@ -471,7 +407,7 @@ impl Model {
                         .iter()
                         .map(|&set| below.sets[set as usize].len())
                         .sum::<usize>();
-                meter.step(cost)?;
+                work.steps(cost)?;
                 if cost as i64 > budget {
                     MANY
                 } else {
@@ -494,13 +430,7 @@ impl Model {
         Ok(below)
     }
 
-    fn collect(
-        &self,
-        side: &Side,
-        root: i32,
-        scratch: &mut Scratch,
-        meter: &mut Meter,
-    ) -> Result<(), Stop> {
+    fn collect(&self, side: &Side, root: i32, scratch: &mut Scratch, work: &mut Work) -> Done<()> {
         let known = side.below.get(side.components.of(root));
         if known != MANY {
             side.below.add_to(known, &mut scratch.found);
@@ -513,7 +443,7 @@ impl Model {
                 continue;
             }
             scratch.seen.mark(node);
-            meter.step(1)?;
+            work.steps(1)?;
             if scratch.is_target.has(node) {
                 scratch.found.add(node);
             }

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 
-import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import { RICH_SBOM_HEADER, RICH_SBOM_SPEC } from '../format/document.js'
 import { GraphAttribution } from './graph-query-attribution.js'
 import { identityCounts } from './graph-query-counts.js'
@@ -40,11 +39,7 @@ import {
   Q,
   graphQueryFailureOf,
 } from './graph-query.js'
-import { compileGraphSpec } from '../graph/graph-spec.js'
-import { GraphDocumentStore } from '../graph/graph-store.js'
-import { GraphOverlays } from '../overlay/overlay.js'
-import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
-import { ATLAS_OVERLAY_SPECS } from '../testing/test-atlas-overlays.generated.js'
+import { ATLAS, atlas, atlasOverlaid, randomAtlas } from '../testing/test-atlas-docs.js'
 import { answered, modelOf, randomModules, withoutUniverse } from '../testing/test-utils.js'
 
 import type { GraphCount } from './graph-query-counts.js'
@@ -58,8 +53,6 @@ import type { GraphSetOperation } from './graph-query-subjects.js'
 import type { GraphCrossingEntry, GraphSegment } from './graph-query-members.js'
 import type { GraphSpec } from '../graph/graph-spec.js'
 
-const ATLAS = compileGraphSpec(atlasJson)
-const ATLAS_HEADER = { is: 'atlas-header', format: 'atlas', version: 1 }
 
 function work(limit = 1e7): GraphQueryWork {
   return new GraphQueryWork('test', limit)
@@ -386,31 +379,6 @@ describe('the shortest paths per target, against the full listing', () => {
   )
 })
 
-// Region north has routes main and alt from A through B, alt detouring at
-// B to C, past which nothing is mapped. Region south's route transfers into
-// north, then reaches D.
-function atlas(): unknown[] {
-  return [
-    ATLAS_HEADER,
-    { is: 'place', code: 'A' },
-    { is: 'place', code: 'B' },
-    { is: 'place', code: 'C' },
-    { is: 'place', code: 'D' },
-    { is: 'stop', place: 3, unmapped: true },
-    { is: 'stop', place: 4 },
-    { is: 'stop', place: 2, next: [6] },
-    { is: 'stop', place: 1, next: [7] },
-    { is: 'stop', region: 14, next: [6] },
-    { is: 'detour', skip: 7, take: 5 },
-    { is: 'route', label: 'main', starts: [8] },
-    { is: 'route', label: 'alt', starts: [8], detours: [10] },
-    { is: 'route', label: 'main', starts: [9] },
-    { is: 'region', name: 'north', routes: [11, 12] },
-    { is: 'region', name: 'south', routes: [13] },
-    { is: 'map', title: 't', regions: [14, 15] },
-  ]
-}
-
 describe('queries over a spec of another format', () => {
   it('counts each route’s paths under its detours', async () => {
     const model = await modelOf(ATLAS, 'route', atlas())
@@ -480,65 +448,6 @@ describe('queries over a spec of another format', () => {
   })
 })
 
-// Random walks with cycles and detours: the shadow delta counts what a
-// sub-graph per walk source counts.
-function randomAtlas(seed: number): unknown[] {
-  let state = seed
-  const random = (below: number) => {
-    state = (state + 0x6d2b79f5) | 0
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state)
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)
-    return ((mixed ^ (mixed >>> 14)) >>> 0) % below
-  }
-  const doc: unknown[] = [ATLAS_HEADER]
-  const places = 4
-  for (let at = 0; at < places; at++) {
-    doc.push({ is: 'place', code: `p${at}` })
-  }
-  const firstStop = doc.length
-  const stops = 12 + random(12)
-  for (let at = 0; at < stops; at++) {
-    const next = new Set<number>()
-    for (let edge = random(4); edge > 0; edge--) {
-      next.add(firstStop + random(stops))
-    }
-    doc.push({
-      is: 'stop',
-      place: 1 + random(places),
-      next: [...next].sort((a, b) => a - b),
-    })
-  }
-  const firstDetour = doc.length
-  for (let at = 0; at < 4; at++) {
-    doc.push({
-      is: 'detour',
-      skip: firstStop + 2 * at,
-      take: firstStop + 2 * at + 1 + random(stops - 2 * at - 1),
-    })
-  }
-  const firstRoute = doc.length
-  const routes = 6
-  for (let at = 0; at < routes; at++) {
-    const detours = new Set<number>()
-    for (let pick = random(3); pick > 0; pick--) {
-      detours.add(firstDetour + random(4))
-    }
-    doc.push({
-      is: 'route',
-      label: `r${at}`,
-      starts: [firstStop + random(stops)],
-      detours: [...detours].sort((a, b) => a - b),
-    })
-  }
-  const region = doc.push({
-    is: 'region',
-    name: 'all',
-    routes: Array.from({ length: routes }, (_, at) => firstRoute + at),
-  })
-  doc.push({ is: 'map', title: 't', regions: [region - 1] })
-  return doc
-}
-
 describe('counting by shadow delta', () => {
   it.each(Array.from({ length: 40 }, (_, seed) => seed + 1))(
     'counts what each walk source’s sub-graph counts, seed %i',
@@ -561,27 +470,18 @@ describe('counting by shadow delta', () => {
   )
 })
 
-const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
-
 async function engineOf(
   doc: readonly unknown[],
   closed: readonly number[] = [],
 ): Promise<GraphQueryEngine> {
-  const overlays = new GraphOverlays(
-    await GraphDocumentStore.read(ATLAS, doc),
-    ATLAS_OVERLAYS,
-  )
-  overlays.set('atlas.scenic', [16, 14, 12], true)
-  for (const place of closed) {
-    overlays.set('atlas.closed', [place], true)
-  }
-  const written = await overlays.document()
+  const { written, overlays } = await atlasOverlaid(doc, set => {
+    set.set('atlas.scenic', [16, 14, 12], true)
+    for (const place of closed) {
+      set.set('atlas.closed', [place], true)
+    }
+  })
   return new GraphQueryEngine(ATLAS, graphQueryRecords(ATLAS, written), {
-    overlays: await GraphOverlays.read(
-      await GraphDocumentStore.read(ATLAS, written),
-      written,
-      ATLAS_OVERLAYS,
-    ),
+    overlays,
     unresolvedOverlays: ['atlas.closed'],
   })
 }
