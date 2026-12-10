@@ -1,17 +1,16 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::fx::FxMap;
 use crate::js::canonical_json;
 use crate::subjects::{Mode, SetBuilder, Space, SubjectSet};
 use crate::work::{Done, Work, error};
+use rustc_hash::FxHashMap as FxMap;
 
 /// One overlay's values as the host holds them: each subject path with the
 /// canonical text of its value, in the host's order.
 pub struct OverlayValues {
-    pub kind: String,
     pub starts: Vec<u32>,
     pub paths: Vec<i32>,
     pub texts: Vec<String>,
@@ -89,7 +88,11 @@ impl OverlayIndex {
         work: &mut Work,
     ) -> Done<&mut ValueIndex> {
         let revision = overlays.revision;
-        if self.indexes.get(name).is_some_and(|known| known.revision == revision) {
+        if self
+            .indexes
+            .get(name)
+            .is_some_and(|known| known.revision == revision)
+        {
             return Ok(self.indexes.get_mut(name).expect("indexed"));
         }
         let Some(kind) = overlays.kind_of(name) else {
@@ -100,9 +103,15 @@ impl OverlayIndex {
             kind: kind.to_string(),
             texts: FxMap::default(),
             by_text: Vec::new(),
-            sets: HashMap::new(),
+            sets: HashMap::default(),
         };
-        let mut record = |built: &mut ValueIndex, space: &Space, text: &str, a: i32, b: i32, index: i32| -> Done<()> {
+        let record = |built: &mut ValueIndex,
+                      space: &Space,
+                      text: &str,
+                      a: i32,
+                      b: i32,
+                      index: i32|
+         -> Done<()> {
             let at = match built.texts.get(text) {
                 Some(&at) => at,
                 None => {
@@ -114,7 +123,11 @@ impl OverlayIndex {
             let key = space.key(kind, a, b)?;
             let (cells, keys) = &mut built.by_text[at];
             let cell = *keys.entry(key).or_insert_with(|| {
-                cells.push(Cell { a, b, list: Vec::new() });
+                cells.push(Cell {
+                    a,
+                    b,
+                    list: Vec::new(),
+                });
                 cells.len() - 1
             });
             cells[cell].list.push(index);

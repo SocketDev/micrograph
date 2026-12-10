@@ -5,11 +5,11 @@ use std::rc::Rc;
 use num_bigint::BigUint;
 
 use crate::counts::{Count, affords};
-use crate::fx::{FxMap, FxSet};
 use crate::hits::Lists;
 use crate::js::number;
 use crate::model::{Model, for_each_strongly_connected};
 use crate::work::{Done, Fail, Work};
+use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 /// The part of one walk source's walk on a path from its roots to a target:
 /// edges as its context reads them, and a path ends at the first target it

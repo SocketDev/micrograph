@@ -1,7 +1,10 @@
+// The system allocator may keep a run's freed buffers instead of reusing them.
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod counts;
 mod encode;
 mod engine;
-mod fx;
 mod graph;
 mod hits;
 mod js;
@@ -41,8 +44,12 @@ pub fn version() -> &'static str {
 // The wrapper tells failures apart by the code: `query:<rule>`, `record:<rule>`.
 fn thrown(fail: Fail) -> Error {
     match fail {
-        Fail::Query { rule, message } => Error::new(Status::GenericFailure, format!("query:{rule}\n{message}")),
-        Fail::Record { rule, message } => Error::new(Status::GenericFailure, format!("record:{rule}\n{message}")),
+        Fail::Query { rule, message } => {
+            Error::new(Status::GenericFailure, format!("query:{rule}\n{message}"))
+        }
+        Fail::Record { rule, message } => {
+            Error::new(Status::GenericFailure, format!("record:{rule}\n{message}"))
+        }
         Fail::Budget { message, .. }
         | Fail::Steps(message)
         | Fail::Unanswerable(message)
@@ -84,7 +91,9 @@ pub struct NativeEngine {
 }
 
 fn locked<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    value.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    value
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[napi]
@@ -92,7 +101,12 @@ impl NativeEngine {
     /// A document's engine: the spec as the wrapper compiles it, and the
     /// document's JSON text.
     #[napi(constructor)]
-    pub fn new(spec: String, document: Buffer, has_overlays: bool, unresolved_overlays: Vec<String>) -> napi::Result<Self> {
+    pub fn new(
+        spec: String,
+        document: Buffer,
+        has_overlays: bool,
+        unresolved_overlays: Vec<String>,
+    ) -> napi::Result<Self> {
         let spec = Arc::new(Spec::parse(&spec).map_err(thrown)?);
         let records = Arc::new(Records::parse(&spec, &document).map_err(thrown)?);
         let engine = Engine::new(spec.clone(), records, unresolved_overlays).map_err(thrown)?;
@@ -120,9 +134,14 @@ impl NativeEngine {
 
     /// One overlay's subject paths and canonical value texts, in the host's order.
     #[napi]
-    pub fn overlay_values(&self, name: String, kind: String, starts: Uint32Array, paths: Int32Array, texts: Vec<String>) {
+    pub fn overlay_values(
+        &self,
+        name: String,
+        starts: Uint32Array,
+        paths: Int32Array,
+        texts: Vec<String>,
+    ) {
         let values = OverlayValues {
-            kind,
             starts: starts.to_vec(),
             paths: paths.to_vec(),
             texts,
@@ -176,8 +195,8 @@ impl Task for RunTask {
 
     fn compute(&mut self) -> napi::Result<String> {
         let node = Node::parse(&self.node).map_err(thrown)?;
-        let options: Options =
-            serde_json::from_str(&self.options).map_err(|problem| Error::new(Status::InvalidArg, problem.to_string()))?;
+        let options: Options = serde_json::from_str(&self.options)
+            .map_err(|problem| Error::new(Status::InvalidArg, problem.to_string()))?;
         let params = options
             .params
             .into_iter()
@@ -191,7 +210,7 @@ impl Task for RunTask {
             .collect();
         let run = RunOptions {
             params,
-            budget: options.budget.unwrap_or(100_000_000.0),
+            budget: options.budget.unwrap_or(f64::INFINITY),
             time_limit_ms: options.time_limit_ms.unwrap_or(f64::INFINITY),
             memory_limit: options.memory_limit.unwrap_or(f64::INFINITY),
             limits: options.limits.unwrap_or(LIMITS),
@@ -202,7 +221,9 @@ impl Task for RunTask {
             params: std::mem::take(&mut self.params),
         };
         let overlays = locked(&self.overlays).clone();
-        let answer = locked(&self.engine).run(&node, &plan, &run, overlays).map_err(thrown)?;
+        let answer = locked(&self.engine)
+            .run(&node, &plan, &run, overlays)
+            .map_err(thrown)?;
         Ok(encode::answer(&answer))
     }
 

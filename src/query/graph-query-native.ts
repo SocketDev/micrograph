@@ -24,7 +24,7 @@ type NativeCompiled = { readonly sort: string; readonly params: string[] }
 type NativeEngineHandle = {
   overlayKinds(kinds: Record<string, string>): void
   overlayRevision(revision: number): void
-  overlayValues(name: string, kind: string, starts: Uint32Array, paths: Int32Array, texts: string[]): void
+  overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): void
   compile(node: string, limits: string | null): NativeCompiled
   run(node: string, params: string[], options: string): Promise<string>
 }
@@ -337,7 +337,7 @@ export class GraphQueryNativeEngine {
         starts.push(paths.length)
         texts.push(text)
       })
-      this.engine.overlayValues(name, kind, Uint32Array.from(starts), Int32Array.from(paths), texts)
+      this.engine.overlayValues(name, Uint32Array.from(starts), Int32Array.from(paths), texts)
       this.sent.set(name, revision)
     }
     this.engine.overlayRevision(revision)

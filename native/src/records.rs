@@ -63,17 +63,6 @@ impl Records {
         self.strings[first + column].as_deref()
     }
 
-    /// Values the flat arrays hold, as the engine charges memory.
-    pub fn values(&self) -> usize {
-        self.kinds.len()
-            + self.forms.len()
-            + self.list_at.len()
-            + self.list_start.len()
-            + self.targets.len()
-            + self.string_at.len()
-            + self.strings.len()
-    }
-
     pub fn parse(spec: &Spec, json: &[u8]) -> Done<Records> {
         let mut records = Records {
             size: 0,
@@ -99,7 +88,9 @@ impl Records {
             return Err(fail);
         }
         if let Err(problem) = read {
-            return Err(Fail::Error(format!("The document is no JSON array: {problem}")));
+            return Err(Fail::Error(format!(
+                "The document is no JSON array: {problem}"
+            )));
         }
         Ok(records)
     }

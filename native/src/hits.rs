@@ -61,7 +61,6 @@ impl Replace {
     }
 }
 
-
 fn at<T: Copy>(values: &[T], index: i32) -> Option<T> {
     usize::try_from(index)
         .ok()
@@ -268,7 +267,9 @@ impl Model {
                 }
                 let component = self.cut.of(node);
                 if at(&self.frontier_of, component) != Some(MANY) {
-                    let frontier = self.frontiers.of(at(&self.frontier_of, component).unwrap_or(NONE));
+                    let frontier = self
+                        .frontiers
+                        .of(at(&self.frontier_of, component).unwrap_or(NONE));
                     work.steps(frontier.len())?;
                     for &source in frontier {
                         enter(replace.get(source), &mut pending, work)?;
@@ -429,13 +430,7 @@ impl Model {
         Ok(below)
     }
 
-    fn collect(
-        &self,
-        side: &Side,
-        root: i32,
-        scratch: &mut Scratch,
-        work: &mut Work,
-    ) -> Done<()> {
+    fn collect(&self, side: &Side, root: i32, scratch: &mut Scratch, work: &mut Work) -> Done<()> {
         let known = side.below.get(side.components.of(root));
         if known != MANY {
             side.below.add_to(known, &mut scratch.found);

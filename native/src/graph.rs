@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 
 use crate::records::Records;
@@ -26,7 +26,7 @@ impl Graph {
         Graph {
             records,
             blocks,
-            rewrites: HashMap::new(),
+            rewrites: HashMap::default(),
         }
     }
 
@@ -55,14 +55,26 @@ impl Graph {
     /// What a walk source rewrites, each pair's `from` to its `to`, the last
     /// pair for a `from` winning.
     pub fn rewrites(&mut self, position: i32, walk: &Walk) -> Done<Arc<HashMap<i32, i32>>> {
-        if let Some(found) = self.rewrites.get(&walk.name).and_then(|memo| memo.get(&position)) {
+        if let Some(found) = self
+            .rewrites
+            .get(&walk.name)
+            .and_then(|memo| memo.get(&position))
+        {
             return Ok(found.clone());
         }
-        let mut found = HashMap::new();
+        let mut found = HashMap::default();
         if let Some(rewrite) = walk.rewrite {
             for &pair in self.targets(position, rewrite.slot)? {
-                let from = self.targets(pair, rewrite.from)?.first().copied().unwrap_or(-1);
-                let to = self.targets(pair, rewrite.to)?.first().copied().unwrap_or(-1);
+                let from = self
+                    .targets(pair, rewrite.from)?
+                    .first()
+                    .copied()
+                    .unwrap_or(-1);
+                let to = self
+                    .targets(pair, rewrite.to)?
+                    .first()
+                    .copied()
+                    .unwrap_or(-1);
                 found.insert(from, to);
             }
         }

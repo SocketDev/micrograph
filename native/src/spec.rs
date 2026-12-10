@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use serde::Deserialize;
 
@@ -32,7 +32,6 @@ pub enum ParseStep {
 #[derive(Deserialize)]
 pub struct Form {
     pub index: usize,
-    pub name: String,
     pub slots: Vec<Slot>,
     pub flags: Vec<bool>,
     pub parse: Vec<ParseStep>,
@@ -99,7 +98,7 @@ pub struct PathTrie {
 #[serde(untagged)]
 pub enum UnionPart {
     Each { each: usize, walk: String },
-    Level { level: usize, walk: String },
+    Level { walk: String },
 }
 
 #[derive(Deserialize)]
@@ -145,7 +144,6 @@ impl Level {
 pub struct Subject {
     pub name: String,
     pub levels: Vec<Level>,
-    pub kinds: Vec<String>,
     pub keys: Vec<String>,
 }
 
@@ -215,7 +213,9 @@ impl Spec {
     }
 
     pub fn kind(&self, index: i32) -> Option<&Kind> {
-        usize::try_from(index).ok().and_then(|at| self.kinds.get(at))
+        usize::try_from(index)
+            .ok()
+            .and_then(|at| self.kinds.get(at))
     }
 }
 
@@ -240,7 +240,9 @@ impl Kind {
                     .flag_names
                     .iter()
                     .enumerate()
-                    .all(|(at, name)| !form.flags.get(at).copied().unwrap_or(false) || is_true(name))
+                    .all(|(at, name)| {
+                        !form.flags.get(at).copied().unwrap_or(false) || is_true(name)
+                    })
                     .then_some(form);
             }
         }

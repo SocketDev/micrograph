@@ -1,10 +1,10 @@
 use std::sync::OnceLock;
 
-use crate::fx::{FxMap, FxSet};
 use crate::hits::{Components, Lists, Replace};
 use crate::records::Records;
 use crate::spec::{Spec, Walk};
 use crate::work::{Done, Work, error};
+use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 pub const MANY: i32 = -1;
 pub const NONE: i32 = -2;
@@ -45,7 +45,10 @@ fn no_lists() -> Lists {
 pub fn reverse_of(size: usize, forward: &Lists) -> Lists {
     let mut start = vec![0i32; size + 1];
     for &target in &forward.targets {
-        if let Some(slot) = usize::try_from(target).ok().and_then(|at| start.get_mut(at + 1)) {
+        if let Some(slot) = usize::try_from(target)
+            .ok()
+            .and_then(|at| start.get_mut(at + 1))
+        {
             *slot += 1;
         }
     }
@@ -126,7 +129,16 @@ pub fn for_each_strongly_connected(edges: &Lists, visit: &mut dyn FnMut(&mut Vec
         if order[root as usize] != -1 {
             continue;
         }
-        enter(root, &mut order, &mut low, &mut open, &mut stack, &mut path, &mut next_edge, &mut visited);
+        enter(
+            root,
+            &mut order,
+            &mut low,
+            &mut open,
+            &mut stack,
+            &mut path,
+            &mut next_edge,
+            &mut visited,
+        );
         while let Some(&node) = path.last() {
             let depth = path.len() - 1;
             let edge = next_edge[depth];
@@ -134,7 +146,16 @@ pub fn for_each_strongly_connected(edges: &Lists, visit: &mut dyn FnMut(&mut Vec
                 next_edge[depth] = edge + 1;
                 let target = edges.targets[edge as usize];
                 if order[target as usize] == -1 {
-                    enter(target, &mut order, &mut low, &mut open, &mut stack, &mut path, &mut next_edge, &mut visited);
+                    enter(
+                        target,
+                        &mut order,
+                        &mut low,
+                        &mut open,
+                        &mut stack,
+                        &mut path,
+                        &mut next_edge,
+                        &mut visited,
+                    );
                 } else if open[target as usize] {
                     low[node as usize] = low[node as usize].min(order[target as usize]);
                 }
@@ -250,7 +271,9 @@ impl Model {
         let roots = lists_of(size, |at| slot(walk.from, at, Some(walk.roots)));
         let root_listers = reverse_of(size, &roots);
         let rewrite = walk.rewrite;
-        let rewrites = lists_of(size, |at| slot(walk.from, at, rewrite.map(|rewrite| rewrite.slot)));
+        let rewrites = lists_of(size, |at| {
+            slot(walk.from, at, rewrite.map(|rewrite| rewrite.slot))
+        });
         let pair_kind = rewrite.map_or(-1, |rewrite| {
             spec.kind(walk.from)
                 .and_then(|kind| kind.forms.get(kind.default_form))
@@ -259,7 +282,11 @@ impl Model {
         });
         let pair = |of: Option<usize>| -> Vec<i32> {
             (0..size)
-                .map(|at| slot(pair_kind, at, of).and_then(|list| list.first().copied()).unwrap_or(-1))
+                .map(|at| {
+                    slot(pair_kind, at, of)
+                        .and_then(|list| list.first().copied())
+                        .unwrap_or(-1)
+                })
                 .collect()
         };
         let pair_from = pair(rewrite.map(|rewrite| rewrite.from));
@@ -377,7 +404,9 @@ impl Model {
         for context in &self.contexts {
             held += context.pairs.len() + 2 * (context.to_keys.len() + context.from_keys.len());
         }
-        held += self.identity_roots.targets.len() + self.identity_sources.targets.len() + self.identity_context.len();
+        held += self.identity_roots.targets.len()
+            + self.identity_sources.targets.len()
+            + self.identity_context.len();
         held += self.replacing_held;
         held += self.frontiers.targets.len() + self.frontier_of.len();
         held as f64
@@ -395,13 +424,14 @@ impl Model {
         let mut model = Model::new(spec, walk_at, records);
         let mut charged = 0.0;
         let mut loaded = Loaded::default();
-        let mut phase = |model: &Model, loaded: Loaded, steps: usize, work: &mut Work| -> Done<()> {
-            work.steps(steps)?;
-            let held = model.held(loaded);
-            work.hold(held - charged)?;
-            charged = held;
-            Ok(())
-        };
+        let mut phase =
+            |model: &Model, loaded: Loaded, steps: usize, work: &mut Work| -> Done<()> {
+                work.steps(steps)?;
+                let held = model.held(loaded);
+                work.hold(held - charged)?;
+                charged = held;
+                Ok(())
+            };
         let linear = model.size + model.step.targets.len();
         phase(
             &model,
@@ -420,7 +450,12 @@ impl Model {
             phase(&model, loaded, linear, work)?;
             model.index_frontiers();
         }
-        phase(&model, loaded, if model.has_rewrites() { linear } else { 0 }, work)?;
+        phase(
+            &model,
+            loaded,
+            if model.has_rewrites() { linear } else { 0 },
+            work,
+        )?;
         model.shadows = (0..model.contexts.len()).map(|_| OnceLock::new()).collect();
         Ok(model)
     }
@@ -450,14 +485,19 @@ impl Model {
                 Some(&context) => context,
                 None => {
                     let context = self.contexts.len();
-                    for chunk in pairs.chunks_exact(2) {
-                        if let Some(mark) = usize::try_from(chunk[0]).ok().and_then(|at| self.is_from.get_mut(at)) {
+                    for [to, _] in pairs.as_chunks::<2>().0 {
+                        if let Some(mark) = usize::try_from(*to)
+                            .ok()
+                            .and_then(|at| self.is_from.get_mut(at))
+                        {
                             *mark = 1;
                         }
                     }
                     self.contexts.push(Context {
-                        to_keys: first_seen(pairs.chunks_exact(2).map(|chunk| chunk[0])),
-                        from_keys: first_seen(pairs.chunks_exact(2).map(|chunk| chunk[1])),
+                        to_keys: first_seen(pairs.as_chunks::<2>().0.iter().map(|[to, _]| *to)),
+                        from_keys: first_seen(
+                            pairs.as_chunks::<2>().0.iter().map(|[_, from]| *from),
+                        ),
                         pairs: pairs.clone(),
                     });
                     context_of.insert(pairs, context);
@@ -466,12 +506,14 @@ impl Model {
             };
             let listed = self.roots.of(source as i32).to_vec();
             let next = roots.len();
-            let identity = *identity_of_key.entry((context, listed.clone())).or_insert_with(|| {
-                roots.push(listed);
-                contexts.push(context as i32);
-                sources.push(Vec::new());
-                next
-            });
+            let identity = *identity_of_key
+                .entry((context, listed.clone()))
+                .or_insert_with(|| {
+                    roots.push(listed);
+                    contexts.push(context as i32);
+                    sources.push(Vec::new());
+                    next
+                });
             sources[identity].push(source as i32);
             self.identity_of[source] = identity as i32;
         }
@@ -481,12 +523,21 @@ impl Model {
                 replacing.entry(to).or_default().push(identity as i32);
             }
         }
-        self.replacing_held = replacing.values().map(|identities| identities.len() + 1).sum();
-        self.replacing_to = lists_of(self.size, |at| replacing.get(&(at as i32)).map(Vec::as_slice));
+        self.replacing_held = replacing
+            .values()
+            .map(|identities| identities.len() + 1)
+            .sum();
+        self.replacing_to = lists_of(self.size, |at| {
+            replacing.get(&(at as i32)).map(Vec::as_slice)
+        });
         self.identity_roots = lists_of(roots.len(), |at| Some(&roots[at]));
         self.identity_sources = lists_of(sources.len(), |at| Some(&sources[at]));
         self.identity_context = contexts;
-        self.replace = self.contexts.iter().map(|context| Replace::new(&context.pairs)).collect();
+        self.replace = self
+            .contexts
+            .iter()
+            .map(|context| Replace::new(&context.pairs))
+            .collect();
     }
 
     fn cut_edges(&self) -> Lists {
@@ -513,7 +564,7 @@ impl Model {
             targets: Vec::new(),
         };
         let mut budget = 8 * (self.size + self.step.targets.len()) as i64;
-        let mut set_of = |sets: &mut Lists, values: Vec<i32>| -> i32 {
+        let set_of = |sets: &mut Lists, values: Vec<i32>| -> i32 {
             sets.targets.extend_from_slice(&values);
             sets.start.push(sets.targets.len() as i32);
             sets.start.len() as i32 - 2
@@ -529,7 +580,11 @@ impl Model {
                     }
                     let child = self.cut.of.get(target as usize).copied().unwrap_or(-1);
                     if child != component as i32 {
-                        let known = usize::try_from(child).ok().and_then(|at| frontier_of.get(at)).copied().unwrap_or(NONE);
+                        let known = usize::try_from(child)
+                            .ok()
+                            .and_then(|at| frontier_of.get(at))
+                            .copied()
+                            .unwrap_or(NONE);
                         let has = known == MANY || (known >= 0 && !sets.of(known).is_empty());
                         if has && !below.contains(&known) {
                             below.push(known);
@@ -539,12 +594,20 @@ impl Model {
             }
             frontier_of[component] = if below.contains(&MANY) {
                 MANY
-            } else if below.len() == 1 && own.iter().all(|node| sets.of(below[0]).binary_search(node).is_ok()) {
+            } else if below.len() == 1
+                && own
+                    .iter()
+                    .all(|node| sets.of(below[0]).binary_search(node).is_ok())
+            {
                 below[0]
             } else if own.is_empty() && below.is_empty() {
                 NONE
             } else {
-                let cost = own.len() as i64 + below.iter().map(|&set| sets.of(set).len() as i64).sum::<i64>();
+                let cost = own.len() as i64
+                    + below
+                        .iter()
+                        .map(|&set| sets.of(set).len() as i64)
+                        .sum::<i64>();
                 if cost > budget {
                     MANY
                 } else {
@@ -601,7 +664,9 @@ impl Model {
     }
 
     pub fn positions_of(&self, kind: i32) -> Vec<i32> {
-        (0..self.size as i32).filter(|&at| self.kinds[at as usize] == kind).collect()
+        (0..self.size as i32)
+            .filter(|&at| self.kinds[at as usize] == kind)
+            .collect()
     }
 
     /// The walk nodes whose subject is one of `subjects`, crossings left out.
@@ -615,19 +680,10 @@ impl Model {
     }
 
     pub fn name(&self, at: i32) -> Option<&str> {
-        usize::try_from(at).ok().and_then(|at| self.names.get(at)).and_then(|name| name.as_deref())
-    }
-
-    /// The subject of a walk node that crosses into nothing.
-    pub fn plain_subject_of(&self, node: i32) -> i32 {
-        let Ok(at) = usize::try_from(node) else {
-            return -1;
-        };
-        if self.crossing.get(at).copied().unwrap_or(0) != 0 {
-            -1
-        } else {
-            self.subject_of.get(at).copied().unwrap_or(-1)
-        }
+        usize::try_from(at)
+            .ok()
+            .and_then(|at| self.names.get(at))
+            .and_then(|name| name.as_deref())
     }
 
     pub fn sources_of(&self, identity: i32) -> &[i32] {
@@ -635,13 +691,23 @@ impl Model {
     }
 
     pub fn context_of(&self, source: i32) -> Option<usize> {
-        let identity = usize::try_from(source).ok().and_then(|at| self.identity_of.get(at)).copied()?;
-        let context = usize::try_from(identity).ok().and_then(|at| self.identity_context.get(at)).copied()?;
-        usize::try_from(context).ok().filter(|&context| context < self.contexts.len())
+        let identity = usize::try_from(source)
+            .ok()
+            .and_then(|at| self.identity_of.get(at))
+            .copied()?;
+        let context = usize::try_from(identity)
+            .ok()
+            .and_then(|at| self.identity_context.get(at))
+            .copied()?;
+        usize::try_from(context)
+            .ok()
+            .filter(|&context| context < self.contexts.len())
     }
 
     pub fn rewritten(&self, context: usize, node: i32) -> i32 {
-        self.replace.get(context).map_or(node, |replace| replace.get(node))
+        self.replace
+            .get(context)
+            .map_or(node, |replace| replace.get(node))
     }
 }
 

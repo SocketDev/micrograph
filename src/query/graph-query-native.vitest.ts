@@ -141,7 +141,7 @@ describe.skipIf(!native)('the native engine against the TypeScript one', () => {
     }
   })
 
-  it.each([3, 8, 12])('fails alike one step and one value short, seed %i', async seed => {
+  it.each([3, 8, 12])('stops alike at each limit, seed %i', async seed => {
     if (!native) {
       return
     }
@@ -150,7 +150,12 @@ describe.skipIf(!native)('the native engine against the TypeScript one', () => {
     for (const query of queries) {
       const fresh = new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, doc))
       const { stats } = await fresh.run(fresh.compile(query))
-      for (const limits of [{ budget: stats.steps - 1 }, { memoryLimit: stats.held - 1 }]) {
+      for (const limits of [
+        { budget: stats.steps - 1 },
+        { memoryLimit: stats.held - 1 },
+        { budget: Infinity },
+        { timeLimitMs: 0 },
+      ]) {
         const expected = new GraphQueryEngine(RICH_SBOM_SPEC, graphQueryRecords(RICH_SBOM_SPEC, doc))
         const found = new GraphQueryNativeEngine(native, RICH_SBOM_SPEC, text)
         const reference = await expected.run(expected.compile(query), limits)

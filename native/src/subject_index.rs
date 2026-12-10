@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::Arc;
 
 use crate::graph::Graph;
@@ -21,10 +21,10 @@ pub struct SubjectIndex {
 impl SubjectIndex {
     pub fn new(size: usize) -> SubjectIndex {
         SubjectIndex {
-            lists: HashMap::new(),
-            union_lists: HashMap::new(),
-            walks: HashMap::new(),
-            unions: HashMap::new(),
+            lists: HashMap::default(),
+            union_lists: HashMap::default(),
+            walks: HashMap::default(),
+            unions: HashMap::default(),
             marks: vec![0; size],
             turn: 0,
         }
@@ -58,14 +58,25 @@ impl SubjectIndex {
         if let Level::Block { kind } = at {
             return Ok(graph.block(*kind).into());
         }
-        let key = level.checked_sub(1).and_then(|above| prefix.get(above)).copied().unwrap_or(-1);
+        let key = level
+            .checked_sub(1)
+            .and_then(|above| prefix.get(above))
+            .copied()
+            .unwrap_or(-1);
         if let Level::Walk { walk, .. } = at {
             let walk = walk_named(spec, walk)?;
             return self.walk_of(graph, key, walk);
         }
         let memo_key = subject.keys.get(level).cloned().unwrap_or_default();
-        let above = level.checked_sub(2).and_then(|at| prefix.get(at)).copied().unwrap_or(-1);
-        if let Some(found) = self.memo(at, &memo_key, above).and_then(|memo| memo.get(&key)) {
+        let above = level
+            .checked_sub(2)
+            .and_then(|at| prefix.get(at))
+            .copied()
+            .unwrap_or(-1);
+        if let Some(found) = self
+            .memo(at, &memo_key, above)
+            .and_then(|memo| memo.get(&key))
+        {
             return Ok(found.clone());
         }
         let list: List = match at {
@@ -132,8 +143,11 @@ impl SubjectIndex {
         for part in parts {
             match part {
                 UnionPart::Each { each, walk } => {
-                    let listed: Vec<String> =
-                        graph.targets(node, *each)?.iter().map(i32::to_string).collect();
+                    let listed: Vec<String> = graph
+                        .targets(node, *each)?
+                        .iter()
+                        .map(i32::to_string)
+                        .collect();
                     keys.push(format!("{walk}:{}", listed.join(",")));
                 }
                 UnionPart::Level { walk, .. } => keys.push(walk.clone()),
@@ -183,7 +197,10 @@ impl SubjectIndex {
 
     // Out-of-range positions mark as the typed array would: never, so always new.
     fn mark(&mut self, node: i32, turn: u32) -> bool {
-        match usize::try_from(node).ok().and_then(|at| self.marks.get_mut(at)) {
+        match usize::try_from(node)
+            .ok()
+            .and_then(|at| self.marks.get_mut(at))
+        {
             Some(mark) if *mark == turn => false,
             Some(mark) => {
                 *mark = turn;
@@ -215,7 +232,10 @@ impl SubjectIndex {
                 }
                 let child = top.0[top.1];
                 top.1 += 1;
-                let child = replaced.and_then(|map| map.get(&child)).copied().unwrap_or(child);
+                let child = replaced
+                    .and_then(|map| map.get(&child))
+                    .copied()
+                    .unwrap_or(child);
                 if self.mark(child, turn) {
                     listed.push(child);
                     stack.push((graph.targets(child, step)?, 0));
@@ -237,16 +257,20 @@ impl SubjectIndex {
         from: i32,
     ) -> Done<List> {
         let turn = self.next_turn();
-        let mut found = HashSet::new();
+        let mut found = HashSet::default();
         let mut pending = Vec::new();
         let mut starts = Vec::new();
-        each_leaf(graph, from, roots, &mut |targets| starts.extend_from_slice(targets))?;
+        each_leaf(graph, from, roots, &mut |targets| {
+            starts.extend_from_slice(targets)
+        })?;
         for node in starts {
             if self.mark(node, turn) {
                 pending.push(node);
             }
         }
-        each_leaf(graph, from, collect, &mut |targets| found.extend(targets.iter().copied()))?;
+        each_leaf(graph, from, collect, &mut |targets| {
+            found.extend(targets.iter().copied())
+        })?;
         while let Some(node) = pending.pop() {
             for &target in graph.targets(node, reached)? {
                 if graph.kind_of(target) == kind {

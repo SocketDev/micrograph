@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -247,7 +247,7 @@ pub fn compile(
         limits,
         params: Vec::new(),
         count: 0.0,
-        scopes: vec![HashMap::new()],
+        scopes: vec![HashMap::default()],
     };
     let sort = compiler.sort_of(node, 0.0)?;
     let mut params = compiler.params;
@@ -300,14 +300,20 @@ impl Compiler<'_> {
         if depth > self.limits.max_depth {
             return query_error(
                 "limit",
-                format!("The query nests deeper than {}", number(self.limits.max_depth)),
+                format!(
+                    "The query nests deeper than {}",
+                    number(self.limits.max_depth)
+                ),
             );
         }
         self.count += 1.0;
         if self.count > self.limits.max_nodes {
             return query_error(
                 "limit",
-                format!("The query has more than {} nodes", number(self.limits.max_nodes)),
+                format!(
+                    "The query has more than {} nodes",
+                    number(self.limits.max_nodes)
+                ),
             );
         }
         let deeper = depth + 1.0;
@@ -339,7 +345,10 @@ impl Compiler<'_> {
                 "nodes".into()
             }
             Node::Where {
-                input, overlay, via, ..
+                input,
+                overlay,
+                via,
+                ..
             } => {
                 let sort = self.sort_of(input, deeper)?;
                 Self::expect(&sort, "subjects", "where")?;
@@ -366,7 +375,10 @@ impl Compiler<'_> {
                 let left = self.sort_of(left, deeper)?;
                 let right = self.sort_of(right, deeper)?;
                 if left != right || !(left == "nodes" || left.starts_with("subjects:")) {
-                    return query_error("sort", format!("{} of {left} and {right}", operation.name()));
+                    return query_error(
+                        "sort",
+                        format!("{} of {left} and {right}", operation.name()),
+                    );
                 }
                 left
             }
@@ -458,7 +470,11 @@ impl Compiler<'_> {
                 walk, targets, k, ..
             } => {
                 self.walk_of(walk)?;
-                if self.spec.walk(walk).is_some_and(|walk| walk.cross.is_none()) {
+                if self
+                    .spec
+                    .walk(walk)
+                    .is_some_and(|walk| walk.cross.is_none())
+                {
                     return query_error("spec", format!("Walk {walk} crosses into nothing"));
                 }
                 if !is_safe_integer(*k) || *k < 1.0 {

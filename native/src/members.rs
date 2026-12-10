@@ -5,7 +5,6 @@ use std::rc::Rc;
 use num_bigint::BigUint;
 
 use crate::counts::{Count, affords};
-use crate::fx::{FxMap, FxSet};
 use crate::hits::{Hits, Lists};
 use crate::js::number;
 use crate::model::{Model, for_each_strongly_connected};
@@ -15,6 +14,7 @@ use crate::paths::{
 };
 use crate::spec::Walk;
 use crate::work::{Done, Fail, Work, error};
+use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 /// Which walk sources a crossing continues from: every one its `into`
 /// lists, or only those whose `match` field equals the crossing source's.

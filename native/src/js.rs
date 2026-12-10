@@ -22,21 +22,6 @@ pub fn number(value: f64) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::number;
-
-    #[test]
-    fn writes_numbers_as_javascript_does() {
-        assert_eq!(number(100_000_000.0), "100000000");
-        assert_eq!(number(0.5), "0.5");
-        assert_eq!(number(1e-7), "1e-7");
-        assert_eq!(number(1.5e21), "1.5e+21");
-        assert_eq!(number(-3.0), "-3");
-        assert_eq!(number(f64::INFINITY), "Infinity");
-    }
-}
-
 /// Orders strings by UTF-16 code units, as JavaScript compares them.
 pub fn compare_code_units(a: &str, b: &str) -> std::cmp::Ordering {
     a.encode_utf16().cmp(b.encode_utf16())
@@ -83,5 +68,20 @@ fn write_canonical(value: &serde_json::Value, out: &mut String) {
             }
             out.push('}');
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::number;
+
+    #[test]
+    fn writes_numbers_as_javascript_does() {
+        assert_eq!(number(100_000_000.0), "100000000");
+        assert_eq!(number(0.5), "0.5");
+        assert_eq!(number(1e-7), "1e-7");
+        assert_eq!(number(1.5e21), "1.5e+21");
+        assert_eq!(number(-3.0), "-3");
+        assert_eq!(number(f64::INFINITY), "Infinity");
     }
 }

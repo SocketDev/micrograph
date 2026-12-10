@@ -31,7 +31,10 @@ fn nodes(value: &Nodes) -> Json {
         out.insert("complemented".into(), json!(true));
     }
     if let Some(universe) = &value.universe {
-        out.insert("universe".into(), json!({ "key": universe.key, "kind": universe.kind }));
+        out.insert(
+            "universe".into(),
+            json!({ "key": universe.key, "kind": universe.kind }),
+        );
     }
     if let Some(within) = &value.within {
         out.insert("within".into(), json!(within));
@@ -69,7 +72,9 @@ pub fn value(value: &Value) -> Json {
     match value {
         Value::Nodes(value) => nodes(value),
         Value::Subjects(value) => json!({ "sort": "subjects", "set": set(value) }),
-        Value::Occurrences(value) => json!({ "sort": "occurrences", "occurrences": occurrences(value) }),
+        Value::Occurrences(value) => {
+            json!({ "sort": "occurrences", "occurrences": occurrences(value) })
+        }
         Value::Rewrites(uses) => json!({
             "sort": "rewrites",
             "rewrites": uses
@@ -139,7 +144,10 @@ pub fn answer(answer: &Answer) -> String {
         }
         Err(failure) => {
             out.insert("ok".into(), json!(false));
-            out.insert("error".into(), json!({ "kind": failure.kind, "message": failure.message }));
+            out.insert(
+                "error".into(),
+                json!({ "kind": failure.kind, "message": failure.message }),
+            );
         }
     }
     let problems = if answer.problems.is_empty() {

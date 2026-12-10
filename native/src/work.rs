@@ -92,7 +92,11 @@ impl Work {
     pub fn hold(&mut self, values: f64) -> Done<()> {
         self.held += values;
         if self.held > self.memory_limit {
-            return Err(budget_error(&self.operator, self.memory_limit, Budget::Memory));
+            return Err(budget_error(
+                &self.operator,
+                self.memory_limit,
+                Budget::Memory,
+            ));
         }
         Ok(())
     }
@@ -105,7 +109,11 @@ impl Work {
         if self.spent >= self.clock_at {
             self.clock_at = self.spent + STEPS_PER_CLOCK;
             if self.ms() > self.time_limit_ms {
-                return Err(budget_error(&self.operator, self.time_limit_ms, Budget::Time));
+                return Err(budget_error(
+                    &self.operator,
+                    self.time_limit_ms,
+                    Budget::Time,
+                ));
             }
         }
         Ok(())
@@ -125,10 +133,5 @@ impl Work {
 
     pub fn left(&self) -> f64 {
         (self.limit - self.spent).max(0.0)
-    }
-
-    pub fn affords(&self, steps: u128) -> bool {
-        let left = self.left();
-        left == f64::INFINITY || steps <= left.floor() as u128
     }
 }
