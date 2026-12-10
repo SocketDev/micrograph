@@ -50,4 +50,7 @@
     in commit messages.
   - Commit messages should be written as if by a human developer,
     focusing on the what and why of changes.
+  - Commit messages, PR text and docs: fewest words that explain the
+    change; no filler, hedging, metaphor or narrative. A commit body is
+    a few short lines or none; a README bullet is one line.
   - Changes reach `main` through pull requests.
