@@ -67,13 +67,13 @@ async function listedResult(result: GraphQueryResult): Promise<unknown> {
 const uses = Q.subjects('group').under('use')
 const tests = Q.subjects('group', 'name', 'test').under('use')
 const ends = uses.except(tests).ends()
-const packages = (subjects: typeof uses) => subjects.ends().follow('subject', 'package')
+const packages = (subjects: typeof uses) => subjects.ends().follow('subject')
 const dependencies = Q.nodes('dependency')
 const graphs = Q.subgraph('group', Q.subjects('group'), dependencies)
 
 const queries: QueryExpr<GraphQuerySort>[] = [
   ends,
-  ends.follow('subject', 'package'),
+  ends.follow('subject'),
   packages(tests).except(packages(uses.except(tests))),
   Q.subjects('memberDependency').ends(),
   Q.subjects('producerPackage').ends(),
@@ -180,10 +180,10 @@ const atlasQueries: { query: QueryExpr<GraphQuerySort>; params: GraphQueryParams
   { query: Q.subjects('leg').where(scenic.on('route')), params: {} },
   { query: Q.subjects('leg').where(scenic.on('route').not()), params: {} },
   { query: Q.subjects('leg').where(toll.eq(2)), params: {} },
-  { query: Q.subjects('leg').where(toll.exists().not()).ends().follow('at', 'place'), params: {} },
+  { query: Q.subjects('leg').where(toll.exists().not()).ends().follow('at'), params: {} },
   { query: Q.subjects('region').where(open.eq('summer')).under('leg'), params: {} },
   { query: Q.subjects('leg').where(open.eq('winter').on('region')), params: {} },
-  { query: Q.nodes('place').except(Q.subjects('leg').where(scenic.on('route')).ends().follow('at', 'place')), params: {} },
+  { query: Q.nodes('place').except(Q.subjects('leg').where(scenic.on('route')).ends().follow('at')), params: {} },
   { query: Q.nodes('place', 'code', '*1'), params: {} },
   { query: Q.nodes('place', 'code', '?'), params: {} },
   { query: Q.nodes('place', 'code', Q.param('code')), params: { code: 'p2' } },
@@ -287,7 +287,7 @@ describe('runs over records the spec does not expect', () => {
   const nested = (depth: number): unknown => (depth ? { inner: nested(depth - 1) } : 'leaf')
   const edgeQueries = [
     Q.subjects('route').under('leg'),
-    Q.subjects('leg').ends().follow('at', 'place'),
+    Q.subjects('leg').ends().follow('at'),
     Q.reverseSteps('route', Q.nodes('stop')),
     Q.occurrences('leg', atP0).reaching(),
   ]

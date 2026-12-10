@@ -240,6 +240,24 @@ impl Spec {
 }
 
 impl Kind {
+    pub fn role(&self, slot: &str) -> Option<usize> {
+        self.roles.iter().position(|role| role == slot)
+    }
+
+    pub fn field(&self, name: &str) -> Option<usize> {
+        self.strings.iter().position(|string| string.name == name)
+    }
+
+    /// A form allows the members of the slots present in it.
+    pub fn targets(&self, role: usize) -> impl Iterator<Item = i32> + '_ {
+        self.forms.iter().filter_map(move |form| {
+            let slot = form.slots.get(role)?;
+            form.allowed
+                .contains(&slot.name)
+                .then_some(slot.target_kind)
+        })
+    }
+
     /// The form a record's members choose, as `graphFormOf` picks it.
     pub fn form_of(
         &self,

@@ -60,7 +60,7 @@ describe('Rich SBOM queries through the generic engine', () => {
     const uses = answered(await found.run(found.compile(test)))
     expect(await subjectPaths(uses.value)).toEqual([[14, 13, 12, 7, 3]])
     const packages = answered(
-      await found.run(found.compile(test.ends().follow('subject', 'package'))),
+      await found.run(found.compile(test.ends().follow('subject'))),
     )
     expect(packages.value).toMatchObject({ nodes: [1] })
   })

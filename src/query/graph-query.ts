@@ -30,8 +30,9 @@ export type GraphQueryNode =
       readonly match?: GraphQueryArg
       readonly exact?: true
     }
+  | { readonly op: 'follow'; readonly input: GraphQueryNode; readonly slot: string }
   | {
-      readonly op: 'follow' | 'listers'
+      readonly op: 'listers'
       readonly input: GraphQueryNode
       readonly slot: string
       readonly kind: string
@@ -159,9 +160,9 @@ export class NodesExpr extends QueryExpr<'nodes'> {
   override withNode(node: GraphQueryNode): NodesExpr {
     return new NodesExpr(node)
   }
-  /** The nodes of `kind` these list in `slot`. */
-  follow(slot: string, kind: string): NodesExpr {
-    return new NodesExpr({ op: 'follow', input: this.node, slot, kind })
+  /** The nodes these list in `slot`. */
+  follow(slot: string): NodesExpr {
+    return new NodesExpr({ op: 'follow', input: this.node, slot })
   }
   /** The nodes of `kind` that list these in `slot`. */
   listers(slot: string, kind: string): NodesExpr {
@@ -309,7 +310,8 @@ export const Q = {
     return { arg: 'param', name }
   },
   /** The nodes of a kind, or those whose identity field matches a glob. */
-  nodes(kind: string, field?: string, match?: string | GraphQueryArg): NodesExpr {
+  nodes(kind: string, ...matched: [] | [field: string, match: string | GraphQueryArg]): NodesExpr {
+    const [field, match] = matched
     return new NodesExpr({ op: 'nodes', kind, ...matchOf(field, match) })
   },
   /** The nodes of a kind whose identity field is one of the values given. */

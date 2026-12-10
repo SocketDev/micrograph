@@ -3,10 +3,11 @@ use rustc_hash::FxHashMap as HashMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::graph::spec::Spec;
+use crate::graph::spec::{Kind, Spec, Subject, Walk};
 use crate::query::counts::MAX_SAFE_INTEGER;
+use crate::query::subjects::sorted_unique;
 use crate::util::js::{compare_code_units, number, read_number, read_optional_number};
-use crate::work::{Done, Fail, Rule, query_error};
+use crate::work::{Done, Fail, Rule, error, query_error};
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "arg", rename_all = "lowercase")]
@@ -49,7 +50,7 @@ pub enum Test {
 
 /// `GraphQueryNode`, as the wrapper sends it.
 #[derive(Deserialize, Debug)]
-#[serde(tag = "op", rename_all = "camelCase")]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Node {
     Nodes {
         kind: String,
@@ -61,7 +62,6 @@ pub enum Node {
     Follow {
         input: Box<Node>,
         slot: String,
-        kind: String,
     },
     Listers {
         input: Box<Node>,
@@ -230,6 +230,52 @@ fn is_safe_integer(value: f64) -> bool {
     value.fract() == 0.0 && value.abs() <= MAX_SAFE_INTEGER as f64
 }
 
+#[derive(Clone, PartialEq, Eq)]
+enum Sort {
+    Nodes(Vec<i32>),
+    Subjects(String),
+    Occurrences(String),
+    Rewrites,
+    Subgraphs,
+    Paths,
+    Counts,
+    Intos,
+    Chains,
+}
+
+impl Sort {
+    fn name(&self) -> String {
+        match self {
+            Sort::Nodes(_) => "nodes".into(),
+            Sort::Subjects(kind) => format!("subjects:{kind}"),
+            Sort::Occurrences(kind) => format!("occurrences:{kind}"),
+            Sort::Rewrites => "rewrites".into(),
+            Sort::Subgraphs => "subgraphs".into(),
+            Sort::Paths => "paths".into(),
+            Sort::Counts => "counts".into(),
+            Sort::Intos => "intos".into(),
+            Sort::Chains => "chains".into(),
+        }
+    }
+}
+
+fn positive(value: f64, what: &str, op: &str) -> Done<()> {
+    if !is_safe_integer(value) || value < 1.0 {
+        return query_error(
+            Rule::Limit,
+            format!("{op} takes a positive whole {what}, not {}", number(value)),
+        );
+    }
+    Ok(())
+}
+
+fn takes<T>(op: &str, wanted: &str, found: &Sort) -> Done<T> {
+    query_error(
+        Rule::Sort,
+        format!("{op} takes {wanted}, not {}", found.name()),
+    )
+}
+
 pub struct Plan {
     pub sort: String,
     pub params: Vec<String>,
@@ -241,7 +287,7 @@ struct Compiler<'a> {
     limits: Limits,
     params: Vec<String>,
     count: f64,
-    scopes: Vec<HashMap<String, String>>,
+    scopes: Vec<HashMap<String, Sort>>,
 }
 
 pub fn compile(
@@ -262,29 +308,60 @@ pub fn compile(
     let mut params = compiler.params;
     params.sort_by(|a, b| compare_code_units(a, b));
     params.dedup();
-    Ok(Plan { sort, params })
+    Ok(Plan {
+        sort: sort.name(),
+        params,
+    })
 }
 
 impl Compiler<'_> {
-    fn subject_kind(&self, kind: &str) -> Done<String> {
-        if self.spec.subject(kind).is_none() {
-            return query_error(Rule::Spec, format!("The spec has no subject kind {kind}"));
+    fn subject(&self, kind: &str) -> Done<&Subject> {
+        match self.spec.subject(kind) {
+            Some(subject) => Ok(subject),
+            None => query_error(Rule::Spec, format!("The spec has no subject kind {kind}")),
         }
-        Ok(kind.to_string())
     }
 
-    fn node_kind(&self, kind: &str) -> Done<()> {
-        if self.spec.kind_named(kind).is_none() {
-            return query_error(Rule::Spec, format!("The spec has no kind {kind}"));
+    fn node_kind(&self, kind: &str) -> Done<(i32, &Kind)> {
+        match self.spec.kind_named(kind) {
+            Some(at) => Ok((at as i32, &self.spec.kinds[at])),
+            None => query_error(Rule::Spec, format!("The spec has no kind {kind}")),
         }
-        Ok(())
     }
 
-    fn walk_of(&self, name: &str) -> Done<()> {
-        if self.spec.walk(name).is_none() {
-            return query_error(Rule::Spec, format!("The spec has no walk {name}"));
+    fn walk_of(&self, name: &str) -> Done<&Walk> {
+        match self.spec.walk(name) {
+            Some(walk) => Ok(walk),
+            None => query_error(Rule::Spec, format!("The spec has no walk {name}")),
         }
-        Ok(())
+    }
+
+    fn nodes(&mut self, input: &Node, depth: f64, op: &str) -> Done<Vec<i32>> {
+        match self.sort_of(input, depth)? {
+            Sort::Nodes(kinds) => Ok(kinds),
+            found => takes(op, "nodes", &found),
+        }
+    }
+
+    fn subjects(&mut self, input: &Node, depth: f64, op: &str) -> Done<String> {
+        match self.sort_of(input, depth)? {
+            Sort::Subjects(kind) => Ok(kind),
+            found => takes(op, "subjects", &found),
+        }
+    }
+
+    fn occurrences(&mut self, input: &Node, depth: f64, op: &str) -> Done<String> {
+        match self.sort_of(input, depth)? {
+            Sort::Occurrences(kind) => Ok(kind),
+            found => takes(op, "occurrences", &found),
+        }
+    }
+
+    fn subgraphs(&mut self, input: &Node, depth: f64, op: &str) -> Done<()> {
+        match self.sort_of(input, depth)? {
+            Sort::Subgraphs => Ok(()),
+            found => takes(op, "subgraphs", &found),
+        }
     }
 
     fn arg(&mut self, value: &Option<Arg>) {
@@ -293,19 +370,7 @@ impl Compiler<'_> {
         }
     }
 
-    fn expect(found: &str, wanted: &str, op: &str) -> Done<()> {
-        let fits = if wanted == "subjects" {
-            found.starts_with("subjects:")
-        } else {
-            found == wanted
-        };
-        if !fits {
-            return query_error(Rule::Sort, format!("{op} takes {wanted}, not {found}"));
-        }
-        Ok(())
-    }
-
-    fn sort_of(&mut self, at: &Node, depth: f64) -> Done<String> {
+    fn sort_of(&mut self, at: &Node, depth: f64) -> Done<Sort> {
         if depth > self.limits.max_depth {
             return query_error(
                 Rule::Limit,
@@ -328,30 +393,81 @@ impl Compiler<'_> {
         let deeper = depth + 1.0;
         let op = at.name();
         Ok(match at {
-            Node::Nodes { kind, match_, .. } => {
-                self.node_kind(kind)?;
+            Node::Nodes {
+                kind,
+                field,
+                match_,
+                ..
+            } => {
+                let (at, spec_kind) = self.node_kind(kind)?;
+                match (field, match_) {
+                    (None, None) => {}
+                    (Some(field), Some(_)) => {
+                        if spec_kind.field(field).is_none() {
+                            return query_error(
+                                Rule::Spec,
+                                format!("Kind {kind} has no field {field}"),
+                            );
+                        }
+                    }
+                    _ => {
+                        return query_error(
+                            Rule::Sort,
+                            "nodes takes field and match together".into(),
+                        );
+                    }
+                }
                 self.arg(match_);
-                "nodes".into()
+                Sort::Nodes(vec![at])
             }
-            Node::Follow { input, kind, .. } | Node::Listers { input, kind, .. } => {
-                self.node_kind(kind)?;
-                let found = self.sort_of(input, deeper)?;
-                Self::expect(&found, "nodes", op)?;
-                "nodes".into()
+            Node::Follow { input, slot } => {
+                let kinds = self.nodes(input, deeper, op)?;
+                let having: Vec<(&Kind, usize)> = kinds
+                    .iter()
+                    .filter_map(|&kind| {
+                        let kind = self.spec.kind(kind)?;
+                        Some((kind, kind.role(slot)?))
+                    })
+                    .collect();
+                if having.is_empty() {
+                    let names: Vec<&str> = kinds
+                        .iter()
+                        .filter_map(|&kind| self.spec.kind(kind))
+                        .map(|kind| kind.name.as_str())
+                        .collect();
+                    return query_error(
+                        Rule::Spec,
+                        format!("No kind of {{{}}} has slot {slot}", names.join(", ")),
+                    );
+                }
+                Sort::Nodes(sorted_unique(
+                    having.iter().flat_map(|&(kind, role)| kind.targets(role)),
+                ))
+            }
+            Node::Listers { input, slot, kind } => {
+                let (at, spec_kind) = self.node_kind(kind)?;
+                if spec_kind.role(slot).is_none() {
+                    return query_error(Rule::Spec, format!("Kind {kind} has no slot {slot}"));
+                }
+                self.nodes(input, deeper, op)?;
+                Sort::Nodes(vec![at])
             }
             Node::Subjects { kind, match_, .. } => {
                 self.arg(match_);
-                format!("subjects:{}", self.subject_kind(kind)?)
+                self.subject(kind)?;
+                Sort::Subjects(kind.clone())
             }
             Node::Under { input, kind } | Node::Up { input, kind } => {
-                let found = self.sort_of(input, deeper)?;
-                Self::expect(&found, "subjects", op)?;
-                format!("subjects:{}", self.subject_kind(kind)?)
+                self.subjects(input, deeper, op)?;
+                self.subject(kind)?;
+                Sort::Subjects(kind.clone())
             }
             Node::Ends { input } => {
-                let found = self.sort_of(input, deeper)?;
-                Self::expect(&found, "subjects", op)?;
-                "nodes".into()
+                let kind = self.subjects(input, deeper, op)?;
+                let Some(last) = self.subject(&kind)?.levels.last() else {
+                    return error(format!("Subject kind {kind} has no levels"));
+                };
+                Sort::Nodes(vec![last.kind()])
             }
             Node::Where {
                 input,
@@ -364,8 +480,7 @@ impl Compiler<'_> {
                 if *test == Test::Eq && equals.is_none() {
                     return query_error(Rule::Value, "eq takes a JSON value".into());
                 }
-                let sort = self.sort_of(input, deeper)?;
-                Self::expect(&sort, "subjects", "where")?;
+                let input = self.subjects(input, deeper, op)?;
                 let Some(kind) = (self.overlay_kind)(overlay) else {
                     return query_error(
                         Rule::Overlay,
@@ -373,16 +488,19 @@ impl Compiler<'_> {
                     );
                 };
                 let tested = match via {
-                    None => sort["subjects:".len()..].to_string(),
-                    Some(via) => self.subject_kind(via)?,
+                    None => &input,
+                    Some(via) => {
+                        self.subject(via)?;
+                        via
+                    }
                 };
-                if kind != tested {
+                if &kind != tested {
                     return query_error(
                         Rule::Overlay,
                         format!("Overlay {overlay} names {kind} subjects, not {tested}"),
                     );
                 }
-                sort
+                Sort::Subjects(input)
             }
             Node::Set {
                 operation,
@@ -391,13 +509,30 @@ impl Compiler<'_> {
             } => {
                 let left = self.sort_of(left, deeper)?;
                 let right = self.sort_of(right, deeper)?;
-                if left != right || !(left == "nodes" || left.starts_with("subjects:")) {
-                    return query_error(
-                        Rule::Sort,
-                        format!("{} of {left} and {right}", operation.name()),
-                    );
+                match (left, right) {
+                    (Sort::Nodes(left), Sort::Nodes(right)) => Sort::Nodes(match operation {
+                        SetOperation::Union => sorted_unique(left.into_iter().chain(right)),
+                        SetOperation::Intersect => left
+                            .into_iter()
+                            .filter(|kind| right.contains(kind))
+                            .collect(),
+                        SetOperation::Except => left,
+                    }),
+                    (Sort::Subjects(left), Sort::Subjects(right)) if left == right => {
+                        Sort::Subjects(left)
+                    }
+                    (left, right) => {
+                        return query_error(
+                            Rule::Sort,
+                            format!(
+                                "{} of {} and {}",
+                                operation.name(),
+                                left.name(),
+                                right.name()
+                            ),
+                        );
+                    }
                 }
-                left
             }
             Node::Let { name, value, body } => {
                 let value = self.sort_of(value, deeper)?;
@@ -413,42 +548,24 @@ impl Compiler<'_> {
                 None => return query_error(Rule::Ref, format!("{name} is not bound")),
             },
             Node::Occurrences { kind, input } => {
-                self.subject_kind(kind)?;
-                let found = self.sort_of(input, deeper)?;
-                Self::expect(&found, "nodes", op)?;
-                format!("occurrences:{kind}")
+                self.subject(kind)?;
+                self.nodes(input, deeper, op)?;
+                Sort::Occurrences(kind.clone())
             }
-            Node::Direct { input } => {
-                let sort = self.sort_of(input, deeper)?;
-                if !sort.starts_with("occurrences:") {
-                    return query_error(
-                        Rule::Sort,
-                        format!("direct takes occurrences, not {sort}"),
-                    );
+            Node::Direct { input } => Sort::Occurrences(self.occurrences(input, deeper, op)?),
+            Node::Reaching { input } => Sort::Subjects(self.occurrences(input, deeper, op)?),
+            Node::Steps { walk, input, depth } | Node::ReverseSteps { walk, input, depth } => {
+                let node = self.walk_of(walk)?.node;
+                if let Some(depth) = depth {
+                    positive(*depth, "depth", op)?;
                 }
-                sort
-            }
-            Node::Reaching { input } => {
-                let sort = self.sort_of(input, deeper)?;
-                if !sort.starts_with("occurrences:") {
-                    return query_error(
-                        Rule::Sort,
-                        format!("reaching takes occurrences, not {sort}"),
-                    );
-                }
-                format!("subjects:{}", &sort["occurrences:".len()..])
-            }
-            Node::Steps { walk, input, .. } | Node::ReverseSteps { walk, input, .. } => {
-                self.walk_of(walk)?;
-                let found = self.sort_of(input, deeper)?;
-                Self::expect(&found, "nodes", op)?;
-                "nodes".into()
+                self.nodes(input, deeper, op)?;
+                Sort::Nodes(vec![node])
             }
             Node::Rewrites { walk, input } => {
                 self.walk_of(walk)?;
-                let found = self.sort_of(input, deeper)?;
-                Self::expect(&found, "nodes", op)?;
-                "rewrites".into()
+                self.nodes(input, deeper, op)?;
+                Sort::Rewrites
             }
             Node::Subgraph {
                 walk,
@@ -456,60 +573,51 @@ impl Compiler<'_> {
                 targets,
             } => {
                 self.walk_of(walk)?;
-                let found = self.sort_of(sources, deeper)?;
-                Self::expect(&found, "subjects", op)?;
-                let found = self.sort_of(targets, deeper)?;
-                Self::expect(&found, "nodes", op)?;
-                "subgraphs".into()
+                self.subjects(sources, deeper, op)?;
+                self.nodes(targets, deeper, op)?;
+                Sort::Subgraphs
             }
             Node::Paths { input, limit } => {
-                if !is_safe_integer(*limit) || *limit < 1.0 {
-                    return query_error(
-                        Rule::Limit,
-                        format!("paths takes a positive whole limit, not {}", number(*limit)),
-                    );
-                }
-                let found = self.sort_of(input, deeper)?;
-                Self::expect(&found, "subgraphs", op)?;
-                "paths".into()
+                positive(*limit, "limit", op)?;
+                self.subgraphs(input, deeper, op)?;
+                Sort::Paths
             }
             Node::Shortest { input } | Node::AllPaths { input } => {
-                let found = self.sort_of(input, deeper)?;
-                Self::expect(&found, "subgraphs", op)?;
-                "paths".into()
+                self.subgraphs(input, deeper, op)?;
+                Sort::Paths
             }
             Node::Count { input } => {
-                let found = self.sort_of(input, deeper)?;
-                Self::expect(&found, "subgraphs", op)?;
-                "counts".into()
+                self.subgraphs(input, deeper, op)?;
+                Sort::Counts
             }
             Node::Into { walk, targets, .. } => {
                 self.walk_of(walk)?;
-                let found = self.sort_of(targets, deeper)?;
-                Self::expect(&found, "nodes", op)?;
-                "intos".into()
+                self.nodes(targets, deeper, op)?;
+                Sort::Intos
             }
             Node::Chains {
                 walk, targets, k, ..
             } => {
-                self.walk_of(walk)?;
-                if self
-                    .spec
-                    .walk(walk)
-                    .is_some_and(|walk| walk.cross.is_none())
-                {
+                if self.walk_of(walk)?.cross.is_none() {
                     return query_error(Rule::Spec, format!("Walk {walk} crosses into nothing"));
                 }
-                if !is_safe_integer(*k) || *k < 1.0 {
-                    return query_error(
-                        Rule::Limit,
-                        format!("chains takes a positive whole k, not {}", number(*k)),
-                    );
-                }
-                let found = self.sort_of(targets, deeper)?;
-                Self::expect(&found, "nodes", op)?;
-                "chains".into()
+                positive(*k, "k", op)?;
+                self.nodes(targets, deeper, op)?;
+                Sort::Chains
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Node;
+
+    #[test]
+    fn refuses_an_operand_its_op_does_not_take() {
+        let stop = r#"{"op":"nodes","kind":"stop"}"#;
+        assert!(Node::parse(&format!(r#"{{"op":"follow","input":{stop},"slot":"at"}}"#)).is_ok());
+        let kinded = format!(r#"{{"op":"follow","input":{stop},"slot":"at","kind":"place"}}"#);
+        assert!(Node::parse(&kinded).is_err());
     }
 }

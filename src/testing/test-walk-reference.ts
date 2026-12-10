@@ -2,7 +2,7 @@ import type { GraphCrossingEntry, GraphSegment } from '../query/graph-query.js'
 
 type Fields = { readonly [name: string]: unknown }
 
-function fieldsAt(doc: readonly unknown[], at: number): Fields {
+export function fieldsAt(doc: readonly unknown[], at: number): Fields {
   const record = doc[at]
   return typeof record === 'object' && record !== null && !Array.isArray(record) ? { ...record } : {}
 }
@@ -394,4 +394,38 @@ export function compareChains(a: readonly GraphSegment[], b: readonly GraphSegme
     }
   }
   return x.length - y.length
+}
+
+export function stepEdges(doc: readonly unknown[], typeMember: string, kind: string, step: string): Map<number, number[]> {
+  const edges = new Map<number, number[]>()
+  doc.forEach((_, at) => {
+    const fields = fieldsAt(doc, at)
+    if (fields[typeMember] === kind) {
+      edges.set(at, numbers(fields[step]))
+    }
+  })
+  return edges
+}
+
+export function transposed(edges: Map<number, number[]>): Map<number, number[]> {
+  const back = new Map<number, number[]>()
+  for (const [from, targets] of edges) {
+    for (const to of targets) {
+      const into = back.get(to) ?? []
+      into.push(from)
+      back.set(to, into)
+    }
+  }
+  return back
+}
+
+// ⋃ Eᵏ(seeds) for k from 1 to depth; past as many steps as nodes, no walk reaches a node first.
+export function stepsReference(edges: Map<number, number[]>, seeds: readonly number[], depth: number, size: number): number[] {
+  const found = new Set<number>()
+  let image = new Set(seeds)
+  for (let k = 1; k <= Math.min(depth, size); k++) {
+    image = new Set([...image].flatMap(node => edges.get(node) ?? []))
+    image.forEach(node => found.add(node))
+  }
+  return [...found].sort((a, b) => a - b)
 }
