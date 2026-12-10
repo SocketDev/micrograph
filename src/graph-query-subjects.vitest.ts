@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import atlasJson from './test-atlas-spec.json' with { type: 'json' }
 import { RICH_SBOM_SPEC } from './document.js'
 import { GraphQueryWork, graphQueryRecords } from './graph-query-model.js'
+import { GraphOverlayIndex } from './graph-query-overlays.js'
 import {
   ALL,
   GraphComplementError,
@@ -14,6 +15,8 @@ import {
   lowerTo,
 } from './graph-query-subjects.js'
 import { compileGraphSpec } from './graph-spec.js'
+
+import type { GraphOverlayEntry } from './graph-query-overlays.js'
 import {
   RichSBOMSubjectIndex,
   RichSBOMTreeMeter,
@@ -173,6 +176,40 @@ describe('subject sets over a spec of another format', () => {
     await expect(
       lowerTo(space, GraphSubjectSet.universe(space, 'route'), 'leg', work()),
     ).rejects.toThrow(GraphComplementError)
+  })
+})
+
+// Tolls on legs, as a host might hold them beside an atlas.
+const TOLLS: Readonly<Record<string, readonly GraphOverlayEntry[]>> = {
+  'atlas.toll': [
+    { path: [17, 12, 10, 7], values: [2] },
+    { path: [17, 16, 10, 7], values: [3] },
+    { path: [17, 15, 14, 13], values: [2] },
+  ],
+}
+
+describe('overlay filters over a spec of another format', () => {
+  it('finds the subjects an overlay value holds for', async () => {
+    const space = spaceOf(atlas())
+    const index = new GraphOverlayIndex(space, {
+      revision: 0,
+      subjectOf: name => (name in TOLLS ? 'leg' : undefined),
+      entries: name => TOLLS[name] ?? [],
+    })
+    expect(index.kindOf('atlas.toll')).toBe('leg')
+    const two = await index.matching('atlas.toll', { test: 'eq', value: 2 })
+    expect(await pathsOf(space, two)).toEqual([
+      [17, 12, 10, 7],
+      [17, 15, 14, 13],
+    ])
+    const any = await index.matching('atlas.toll', { test: 'exists' })
+    expect(
+      await pathsOf(space, await liftTo(space, any, 'region', work())),
+    ).toEqual([
+      [17, 12],
+      [17, 15],
+      [17, 16],
+    ])
   })
 })
 
