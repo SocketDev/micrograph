@@ -41,7 +41,6 @@ export class GraphQueryWork {
     this.clockAt = timeLimitMs === Infinity ? Infinity : STEPS_PER_CLOCK
   }
 
-  // What a run builds to keep past it, counted in the values it holds.
   hold(values: number): void {
     this.held += values
     if (this.held > this.memoryLimit) {
