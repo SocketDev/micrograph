@@ -21,7 +21,7 @@ use crate::shortest::{ShortestPaths, shortest_paths_error};
 use crate::spec::{Level, Spec};
 use crate::subjects::{
     Cell, Lift, LiftType, Mode, Operation, SetBuilder, Space, SubjectSet, combine_sets, covers,
-    lift_to, lower_to, no_list, sorted_unique,
+    lift_to, lower_to, no_list, sorted_nodes, sorted_unique,
 };
 use crate::work::{Done, Fail, Work, error, query_error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
@@ -1125,8 +1125,9 @@ impl Scope<'_> {
                 let totals = self.end_totals(engine, kind, nodes)?;
                 Ok(nodes
                     .iter()
-                    .copied()
-                    .filter(|node| totals.get(node).copied().unwrap_or(0.0) > 0.0)
+                    .zip(totals)
+                    .filter(|&(_, total)| total > 0.0)
+                    .map(|(&node, _)| node)
                     .collect())
             }
             UniverseSource::Followed {
@@ -1342,11 +1343,13 @@ impl Scope<'_> {
     // The nodes subjects end in; for all but A, every end node but those whose
     // every subject is in A, which are among A's own.
     fn ends(&mut self, engine: &mut Engine, set: &SubjectSet) -> Done<Nodes> {
-        let paired = engine.space.shape(&set.kind)?.paired;
+        let shape_at = engine.space.shape_at(&set.kind)?;
+        let paired = engine.space.shape_by(shape_at).paired;
         let end_of = |cell: &Cell| if paired { cell.b } else { cell.a };
         if !set.complemented {
+            let size = engine.space.graph.size();
             return Ok(Nodes {
-                nodes: Arc::new(sorted_unique(set.cells.values().map(end_of))),
+                nodes: Arc::new(sorted_nodes(set.cells.values().map(end_of), size)),
                 complemented: false,
                 universe: None,
                 within: Some(ends_key(&set.kind)),
@@ -1363,19 +1366,19 @@ impl Scope<'_> {
         let mut left: FxMap<i32, f64> = FxMap::default();
         for cell in set.cells.values() {
             let end = end_of(cell);
-            let count = engine.space.count(kind, cell)? as f64;
+            let count = engine.space.count_by(shape_at, cell)? as f64;
             *left.entry(end).or_insert_with(|| {
                 order.push(end);
                 0.0
             }) += count;
         }
-        let candidates = sorted_unique(order);
+        let candidates = sorted_nodes(order, engine.space.graph.size());
         let totals = self.end_totals(engine, kind, &candidates)?;
         let covered = candidates
             .into_iter()
-            .filter(|node| {
-                left.get(node).copied().unwrap_or(0.0) >= totals.get(node).copied().unwrap_or(0.0)
-            })
+            .zip(totals)
+            .filter(|(node, total)| left.get(node).copied().unwrap_or(0.0) >= *total)
+            .map(|(node, _)| node)
             .collect();
         Ok(Nodes {
             nodes: Arc::new(covered),
@@ -1385,12 +1388,7 @@ impl Scope<'_> {
         })
     }
 
-    fn end_totals(
-        &mut self,
-        engine: &mut Engine,
-        kind: &str,
-        ends: &[i32],
-    ) -> Done<FxMap<i32, f64>> {
+    fn end_totals(&mut self, engine: &mut Engine, kind: &str, ends: &[i32]) -> Done<Vec<f64>> {
         let known = engine.end_totals.entry(kind.to_string()).or_default();
         let missing: Vec<i32> = ends
             .iter()
@@ -1398,21 +1396,22 @@ impl Scope<'_> {
             .filter(|node| !known.contains_key(node))
             .collect();
         self.work.steps(ends.len())?;
+        let shape_at = engine.space.shape_at(kind)?;
         let (paired, subject) = {
-            let shape = engine.space.shape(kind)?;
+            let shape = engine.space.shape_by(shape_at);
             (shape.paired, shape.subject)
         };
         if !paired {
             self.work.hold(2.0 * missing.len() as f64)?;
             for node in missing {
-                let total = engine.space.total(kind, node)? as f64;
+                let total = engine.space.total_by(shape_at, node)? as f64;
                 engine
                     .end_totals
                     .get_mut(kind)
                     .expect("made above")
                     .insert(node, total);
             }
-            return Ok(engine.end_totals[kind].clone());
+            return Ok(Self::totals_of(&engine.end_totals[kind], ends));
         }
         let spec = engine.spec.clone();
         let last = spec.subjects[subject].levels.last();
@@ -1430,7 +1429,7 @@ impl Scope<'_> {
             _ => {}
         }
         if missing.is_empty() {
-            return Ok(engine.end_totals[kind].clone());
+            return Ok(Self::totals_of(&engine.end_totals[kind], ends));
         }
         let mut found: Vec<(i32, f64)> = missing.iter().map(|&node| (node, 0.0)).collect();
         let slot_of: FxMap<i32, usize> = missing
@@ -1444,7 +1443,7 @@ impl Scope<'_> {
             for (at, &identity) in hits.identities.iter().enumerate() {
                 let reached = &hits.targets[hits.start[at] as usize..hits.start[at + 1] as usize];
                 for &source in model.sources_of(identity) {
-                    let total = engine.space.total(kind, source)? as f64;
+                    let total = engine.space.total_by(shape_at, source)? as f64;
                     for node in reached {
                         if let Some(&slot) = slot_of.get(node) {
                             found[slot].1 += total;
@@ -1468,7 +1467,13 @@ impl Scope<'_> {
         for (node, total) in found {
             known.insert(node, total);
         }
-        Ok(known.clone())
+        Ok(Self::totals_of(known, ends))
+    }
+
+    fn totals_of(known: &FxMap<i32, f64>, ends: &[i32]) -> Vec<f64> {
+        ends.iter()
+            .map(|node| known.get(node).copied().unwrap_or(0.0))
+            .collect()
     }
 
     // Complemented values are relative to their universe, so a listed node not

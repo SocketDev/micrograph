@@ -4,6 +4,7 @@ use std::collections::hash_map::Entry;
 use std::sync::{Arc, LazyLock, OnceLock};
 
 use crate::graph::Graph;
+use crate::order::NodeOrder;
 use crate::spec::{Level, PathTrie, Spec, Subject, UnionPart};
 use crate::subject_index::SubjectIndex;
 use crate::work::{Done, Fail, Work};
@@ -72,6 +73,14 @@ pub struct Lift {
 pub fn sorted_unique(values: impl IntoIterator<Item = i32>) -> Vec<i32> {
     let mut sorted: Vec<i32> = values.into_iter().collect();
     sorted.sort_unstable();
+    sorted.dedup();
+    sorted
+}
+
+/// `sorted_unique` for values that are mostly nodes of a graph of `size`.
+pub fn sorted_nodes(values: impl IntoIterator<Item = i32>, size: usize) -> Vec<i32> {
+    let mut sorted: Vec<i32> = values.into_iter().collect();
+    NodeOrder::new(size).sort(&mut sorted);
     sorted.dedup();
     sorted
 }
@@ -471,6 +480,8 @@ pub struct Space {
     ranks: HashMap<(i32, usize), FxMap<i32, Ranks>>,
     below: HashMap<(usize, usize), FxMap<i32, Vec<i32>>>,
     pub lifts: Vec<Lift>,
+    // Builders ask for one anchor's total once per end.
+    recent_total: Option<(usize, i32, usize)>,
 }
 
 impl Space {
@@ -499,6 +510,7 @@ impl Space {
             ranks: HashMap::default(),
             below: HashMap::default(),
             lifts,
+            recent_total: None,
         })
     }
 
@@ -506,7 +518,11 @@ impl Space {
         Ok(&self.shapes[self.shape_at(kind)?])
     }
 
-    fn shape_at(&self, kind: &str) -> Done<usize> {
+    pub fn shape_by(&self, at: usize) -> &Shape {
+        &self.shapes[at]
+    }
+
+    pub fn shape_at(&self, kind: &str) -> Done<usize> {
         match self.shape_index.get(kind) {
             Some(&at) => Ok(at),
             None => unanswerable(format!("The spec has no subject kind {kind}")),
@@ -559,11 +575,28 @@ impl Space {
         self.total_by(self.shape_at(kind)?, a)
     }
 
-    fn total_by(&mut self, shape: usize, a: i32) -> Done<usize> {
-        if let Some(known) = self.prefixes[self.shapes[shape].anchor].get(&a) {
-            return Ok(known.count);
+    pub fn total_by(&mut self, shape: usize, a: i32) -> Done<usize> {
+        let anchor = self.shapes[shape].anchor;
+        if let Some((known, at, count)) = self.recent_total
+            && known == anchor
+            && at == a
+        {
+            return Ok(count);
         }
-        Ok(self.prefixes_by(shape, a)?.count)
+        let count = match self.prefixes[anchor].get(&a) {
+            Some(known) => known.count,
+            None => self.prefixes_by(shape, a)?.count,
+        };
+        self.recent_total = Some((anchor, a, count));
+        Ok(count)
+    }
+
+    pub fn count_by(&mut self, shape: usize, cell: &Cell) -> Done<usize> {
+        Ok(match cell.mode {
+            Mode::All => self.total_by(shape, cell.a)?,
+            Mode::Only => cell.list.len(),
+            Mode::Except => self.total_by(shape, cell.a)? - cell.list.len(),
+        })
     }
 
     fn listers_of(&mut self, level: &Level, above: &Level) -> Done<Arc<Listers>> {
@@ -771,14 +804,6 @@ impl Space {
         }
         let prefix = self.prefix_at(kind, a, 0)?;
         self.ends(kind, a, &prefix)
-    }
-
-    pub fn count(&mut self, kind: &str, cell: &Cell) -> Done<usize> {
-        Ok(match cell.mode {
-            Mode::All => self.total(kind, cell.a)?,
-            Mode::Only => cell.list.len(),
-            Mode::Except => self.total(kind, cell.a)? - cell.list.len(),
-        })
     }
 
     pub fn indices(&mut self, kind: &str, cell: &Cell) -> Done<Vec<i32>> {
@@ -1585,7 +1610,10 @@ pub fn lower_to(
 mod tests {
     use std::sync::Arc;
 
-    use super::{CHUNK, Cell, Cells, List, Mode, SetBuilder, Space, SubjectSet, no_list};
+    use super::{
+        CHUNK, Cell, Cells, List, Mode, SetBuilder, Space, SubjectSet, no_list, sorted_nodes,
+        sorted_unique,
+    };
     use crate::graph::Graph;
     use crate::records::Records;
     use crate::spec::Spec;
@@ -1692,5 +1720,19 @@ mod tests {
             Some(CHUNK as i32 + 1)
         );
         assert_eq!(cells.get(1).map(|cell| cell.mode), Some(Mode::Only));
+    }
+
+    #[test]
+    fn sorts_nodes_as_sorted_unique_does() {
+        let values = [5, -3, 300, 5, 0, 63, 64, 127, -1, 299, 300, 1000, 2, -3];
+        for size in [0, 64, 128, 1000, 4096] {
+            let many: Vec<i32> = values.iter().copied().cycle().take(200).collect();
+            for input in [&values[..], &many[..]] {
+                assert_eq!(
+                    sorted_nodes(input.iter().copied(), size),
+                    sorted_unique(input.iter().copied())
+                );
+            }
+        }
     }
 }

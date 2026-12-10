@@ -1,4 +1,5 @@
 use crate::model::{Model, NONE};
+use crate::order::NodeOrder;
 use crate::work::{Done, Work};
 
 const ABSENT: i32 = -2;
@@ -116,6 +117,7 @@ impl Marks {
 struct Marked {
     marks: Marks,
     list: Vec<i32>,
+    order: NodeOrder,
 }
 
 impl Marked {
@@ -123,6 +125,7 @@ impl Marked {
         Marked {
             marks: Marks::new(size),
             list: Vec::new(),
+            order: NodeOrder::new(size),
         }
     }
 
@@ -135,6 +138,10 @@ impl Marked {
         if self.marks.mark(node) {
             self.list.push(node);
         }
+    }
+
+    fn sort(&mut self) {
+        self.order.sort(&mut self.list);
     }
 }
 
@@ -192,7 +199,7 @@ impl Hits {
         if found.list.is_empty() {
             return;
         }
-        found.list.sort_unstable();
+        found.sort();
         self.identities.push(identity);
         self.targets.extend_from_slice(&found.list);
         self.start.push(self.targets.len() as i32);
