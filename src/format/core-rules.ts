@@ -523,10 +523,13 @@ export function richSBOMHeaderBreak(
 
 export function graphHeaderBreak(
   spec: GraphSpec,
-  doc: readonly unknown[],
+  doc: unknown,
 ): GraphBreak | undefined {
   const { header, version: versionRule } = spec.rules
-  const [first] = doc
+  if (!Array.isArray(doc)) {
+    return { rule: header, detail: 'the document is no array of records' }
+  }
+  const [first]: unknown[] = doc
   if (!isObject(first) || first[spec.typeMember] !== spec.headerType) {
     return {
       rule: header,

@@ -239,6 +239,16 @@ describe('validateRichSBOM', () => {
     ).toContain('W2')
   })
 
+  it('reports a document that is no array as W0', async () => {
+    const parsed = JSON.parse(JSON.stringify({ header: RICH_SBOM_HEADER }))
+    expect(await validateRichSBOM(parsed, RICH_SBOM_OVERLAYS)).toEqual([
+      { rule: 'W0', at: 0, detail: 'the document is no array of records' },
+    ])
+    await expect(
+      RichSBOMOverlays.load(parsed, (id: string) => id, RICH_SBOM_OVERLAYS),
+    ).rejects.toMatchObject({ rule: 'W0' })
+  })
+
   it('reports a second header, none or another format as W0, another version as E5', async () => {
     const doc = reactorRecords()
     expect(
