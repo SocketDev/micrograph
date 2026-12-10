@@ -4,7 +4,6 @@ import { RICH_SBOM_SPEC } from '../format/document.js'
 import { compileGraphSpec } from '../graph/graph-spec.js'
 import { ATLAS, atlasRandom, atlasStore } from '../testing/test-atlas-docs.js'
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
-import { storeSubjectGraph } from './overlay.js'
 import {
   RICH_SBOM_SUBJECT_PATHS,
   GraphSubjectIndex,
@@ -12,6 +11,7 @@ import {
   RichSBOMBudgetError,
   RichSBOMSubjectIndex,
   RichSBOMTreeMeter,
+  storeSubjectGraph,
 } from './subject-index.js'
 import { newStore, reactor, replaced } from '../testing/test-utils.js'
 

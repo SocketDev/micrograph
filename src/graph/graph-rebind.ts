@@ -1,6 +1,11 @@
 import { canonicalJson } from '../util/canonical-json.js'
 import { graphScopedSpec } from '../overlay/overlay-registry.js'
-import { memoIn } from '../overlay/subject-index.js'
+import {
+  GraphSubjectIndex,
+  GraphTreeMeter,
+  memoIn,
+  storeSubjectGraph,
+} from '../overlay/subject-index.js'
 import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
@@ -29,8 +34,8 @@ export type GraphRebindStore = GraphOverlayStore & {
 export type GraphCut = ReadonlyMap<number, readonly number[]>
 
 export type GraphRebound = {
-  // Walk nodes left unbound, with what lies below them, because two new
-  // nodes read alike to them: each once per tree.
+  // Nodes left unbound, with what lies below them, because two new nodes
+  // read alike to them, each once per tree, or share their key.
   ambiguous: number
 }
 
@@ -76,7 +81,7 @@ export async function rebindGraphOverlays<
   for (const subject of new Set(named.map(({ subject }) => subject))) {
     await plan.pair(subject)
   }
-  const ambiguous = await plan.readTrees()
+  const ambiguous = (await plan.readTrees()) + plan.shared
   for (const { name, repeatable, subject } of named) {
     for (const path of from.subjects(name)) {
       if (shouldYieldEventLoop()) {
@@ -163,6 +168,7 @@ class Pairing {
   private readonly prefixes = new Map<string, Prefix[][]>()
   private readonly trees = new Map<string, TreePair>()
   private readonly byKind = new Map<number, Map<number, number>>()
+  private readonly sharedKeys = new Set<string>()
   private each:
     | { key: string; bound: ReadonlyMap<number, readonly number[]> }
     | undefined
@@ -193,15 +199,20 @@ class Pairing {
           )
         }
       }
-      chains = this.pairLevel(level, chains)
+      chains = await this.pairLevel(subject, level, chains)
       this.prefixes.set(key, chains)
     }
   }
 
-  private pairLevel(
+  get shared(): number {
+    return this.sharedKeys.size
+  }
+
+  private async pairLevel(
+    subject: GraphSubject,
     level: GraphSubjectLevel,
     chains: readonly Prefix[][],
-  ): Prefix[][] {
+  ): Promise<Prefix[][]> {
     const next: Prefix[][] = []
     switch (level.type) {
       case 'block': {
@@ -256,8 +267,24 @@ class Pairing {
         }
         return [...chains]
       case 'reach':
-        this.matchKind(level.kind)
-        return [...chains]
+        for (const chain of chains) {
+          const parent = chain.at(-1)
+          if (!parent) {
+            throw new Error('A reach level has no level above it')
+          }
+          const olds = await this.before.below(
+            subject.name,
+            chain.map(({ old }) => old),
+          )
+          const nows = await this.after.below(
+            subject.name,
+            chain.map(({ now }) => now),
+          )
+          for (const [old, now] of this.pairByKey(olds, nows, parent.key)) {
+            next.push([...chain, this.prefixOf(parent, old, now)])
+          }
+        }
+        return next
     }
   }
 
@@ -293,21 +320,26 @@ class Pairing {
       }
       return pairs
     }
-    return this.pairByKey(olds, nows)
+    return this.pairByKey(olds, nows, parent.key)
   }
 
   private pairByKey(
     olds: readonly number[],
     nows: readonly number[],
+    above: string | undefined,
   ): [number, number][] {
+    // A key's one new node, or -1 where two share it.
     const byKey = new Map<string, number>()
     for (const now of nows) {
-      byKey.set(this.after.keyOf(now), now)
+      const key = this.after.keyOf(now)
+      byKey.set(key, byKey.has(key) ? -1 : now)
     }
     const pairs: [number, number][] = []
     for (const old of olds) {
       const now = byKey.get(this.before.keyOf(old))
-      if (now !== undefined) {
+      if (now === -1) {
+        this.sharedKeys.add(prefixKey(above, old))
+      } else if (now !== undefined) {
         pairs.push([old, now])
       }
     }
@@ -321,6 +353,7 @@ class Pairing {
         this.pairByKey(
           this.before.numbering.tableOf(kind),
           this.after.numbering.tableOf(kind),
+          undefined,
         ),
       )
       this.byKind.set(kind, matched)
@@ -440,13 +473,11 @@ class Pairing {
       switch (level.type) {
         case 'block':
         case 'slot':
+        case 'reach':
           now = this.nodes.get(key)
           break
         case 'walk':
           now = this.trees.get(treeKey(level.walk, above))?.bound?.get(node)
-          break
-        case 'reach':
-          now = this.byKind.get(level.kind)?.get(node)
           break
         case 'union': {
           last = this.unionBound(level, keys, above, path[depth - 1], node)
@@ -569,6 +600,7 @@ async function bindingSide(
     keys.set(node, key)
     return key
   }
+  let index: GraphSubjectIndex | undefined
   // Each walk node is read once, however many trees reach it.
   const steps = new Map<number, Map<number, readonly number[]>>()
   const readingOf = new Map<number, number>()
@@ -577,6 +609,18 @@ async function bindingSide(
     numbering,
     targets,
     keyOf,
+    below: async (subject: string, path: readonly number[]) => {
+      index ??= new GraphSubjectIndex(
+        storeSubjectGraph(store, numbering),
+        new GraphTreeMeter(),
+        spec,
+      )
+      const listed = await index.listBelow(
+        subject,
+        path.map(node => numbering.position(node)),
+      )
+      return listed.map(at => numbering.node(at))
+    },
     trees: (walk: GraphWalk, start: number): Trees => {
       const { rewrite } = walk
       const roots = targets(start, walk.roots)

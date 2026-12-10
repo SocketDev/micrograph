@@ -1439,6 +1439,53 @@ describe('rebindRichSBOMOverlays', () => {
       'member lib main b -> : member lib main b -> c@2',
     ])
   })
+
+  it('drops the values of packages a producer no longer reaches', async () => {
+    const build = (cut: boolean) => {
+      const store = newStore()
+      const x = store.add(dep(store.add(pkg('pkg:maven/x/x'))))
+      const y = store.add(dep(store.add(pkg('pkg:maven/x/y'))))
+      const producer = (source: string, direct: number[]) => {
+        const group = store.add({ kind: 'dependencyGroup', name: 'main', direct })
+        const member = store.add({ kind: 'member', key: 'app', dependencyGroups: [group] })
+        const workspace = store.add({ kind: 'workspace', root: member, members: [member] })
+        store.add({ kind: 'producer', tool: 'maven', source, workspaces: [workspace] })
+        return workspace
+      }
+      return { store, x, a: producer('a', cut ? [y] : [x, y]), b: producer('b', [x]) }
+    }
+    const label = (store: RichSBOMStore<string>, path: readonly number[]) => {
+      const producer = store.readStored(path[0] ?? -1)
+      const read = store.readStored(path[1] ?? -1)
+      return `${producer.kind === 'producer' ? producer.source : ''} ${read.kind === 'package' ? nameOf(read.id) : ''}`
+    }
+    const before = build(false)
+    const after = build(true)
+    const values = overlaysOf(before.store)
+    for (const path of await storeSubjects(before.store, 'producerPackage')) {
+      values.set('test.notes', path, label(before.store, path))
+    }
+    const target = overlaysOf(after.store)
+    const numbering = await before.store.numbering()
+    const cut = new Map([
+      [numbering.position(before.a), [numbering.position(before.x)]],
+    ])
+
+    expect(await rebindRichSBOMOverlays(values, target, cut)).toEqual({
+      ambiguous: 0,
+    })
+
+    expect(
+      (await storeSubjects(after.store, 'producerPackage')).map(path => [
+        label(after.store, path),
+        target.get('test.notes', path),
+      ]),
+    ).toEqual([
+      ['a y', 'a y'],
+      ['b x', 'b x'],
+    ])
+    expect(await validateRichSBOM(await target.document(), HOST)).toEqual([])
+  })
 })
 
 async function packageIn(

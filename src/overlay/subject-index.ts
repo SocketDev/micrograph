@@ -11,6 +11,10 @@ import type {
   GraphWalk,
 } from '../graph/graph-spec.js'
 import type { GraphRecord } from '../graph/graph-records.js'
+import type {
+  GraphOverlayNumbering,
+  GraphOverlayStore,
+} from './overlay.js'
 import type { RichSBOMSubjectKind } from '../format/rich-sbom.generated.js'
 
 const SPEC = RICH_SBOM_SPEC
@@ -87,6 +91,77 @@ export function graphSubjectGraph(
               at(pair).lists[rewrite?.to ?? 0]?.[0] ?? -1,
             ],
           ),
+        )
+        byPosition.set(position, found)
+      }
+      return found
+    },
+  }
+}
+
+/** Numbered as `chunks` would write it, without writing it. */
+export function storeSubjectGraph(
+  store: Pick<GraphOverlayStore, 'spec' | 'kindIndexOf' | 'targetsOf'>,
+  numbering: Pick<GraphOverlayNumbering, 'end' | 'nodeAt' | 'position' | 'tableOf'>,
+): GraphSubjectGraph {
+  const node = (position: number) => {
+    const found = numbering.nodeAt(position)
+    if (found === undefined) {
+      throw new Error(`The store numbers no node at ${position}`)
+    }
+    return found
+  }
+  const blocks = store.spec.kinds.map(kind =>
+    numbering.tableOf(kind.index).map(found => numbering.position(found)),
+  )
+  const lists = store.spec.kinds.map(kind =>
+    kind.roles.map(() => new Map<number, number[]>()),
+  )
+  const rewrites = new Map<string, Map<number, ReadonlyMap<number, number>>>()
+  const one = (of: number, slot: number) => {
+    const target = store.targetsOf(of, slot)[0]
+    if (target === undefined) {
+      throw new Error(`Node ${of} has no edge in slot ${slot}`)
+    }
+    return target
+  }
+  return {
+    size: numbering.end,
+    block: kind => blocks[kind] ?? [],
+    kindOf: position => {
+      const found = numbering.nodeAt(position)
+      return found === undefined ? -1 : store.kindIndexOf(found)
+    },
+    targets: (position, slot) => {
+      const of = node(position)
+      const kind = store.kindIndexOf(of)
+      const memo = lists[kind]?.[slot]
+      let found = memo?.get(position)
+      if (!found) {
+        found = Array.from(store.targetsOf(of, slot), target =>
+          numbering.position(target),
+        )
+        if (store.spec.kinds[kind]?.arities[slot] === 'set') {
+          found.sort((x, y) => x - y)
+        }
+        memo?.set(position, found)
+      }
+      return found
+    },
+    rewrites: (position, { name, rewrite }) => {
+      const byPosition = memoIn(rewrites, name)
+      let found = byPosition.get(position)
+      if (!found) {
+        found = new Map(
+          rewrite
+            ? Array.from(
+                store.targetsOf(node(position), rewrite.slot),
+                pair => [
+                  numbering.position(one(pair, rewrite.from)),
+                  numbering.position(one(pair, rewrite.to)),
+                ],
+              )
+            : [],
         )
         byPosition.set(position, found)
       }

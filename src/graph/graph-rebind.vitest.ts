@@ -141,6 +141,40 @@ describe('rebindGraphOverlays', () => {
     expect(now.overlays.size('atlas.toll')).toBe(0)
   })
 
+  it('binds no node whose key two new nodes share', async () => {
+    const built = () => {
+      const store = builderOf()
+      const region = (name: string, code: string) => {
+        const place = store.add({ of: 'place', code })
+        const starts = [store.add({ of: 'stop', place })]
+        const route = store.add({ of: 'route', label: 'main', starts })
+        return store.add({ of: 'region', name, routes: [route] })
+      }
+      const regions = [
+        region('north', 'A'),
+        region('north', 'B'),
+        region('south', 'C'),
+      ]
+      const map = store.add({ of: 'map', title: 't', regions })
+      return { overlays: new GraphOverlays(store, ATLAS_OVERLAYS), map, regions }
+    }
+    const old = built()
+    const now = built()
+    const [northA = -1, northB = -1, south = -1] = old.regions
+    old.overlays.set('atlas.open', [old.map, northA], 'summer')
+    old.overlays.set('atlas.open', [old.map, northB], 'winter')
+    old.overlays.set('atlas.open', [old.map, south], 'winter')
+
+    expect(
+      await rebindGraphOverlays(old.overlays, now.overlays, new Map()),
+    ).toEqual({ ambiguous: 2 })
+
+    expect(now.overlays.size('atlas.open')).toBe(1)
+    expect(
+      now.overlays.all('atlas.open', [now.map, now.regions[2] ?? -1]),
+    ).toEqual(['winter'])
+  })
+
   it('refuses a cut beneath a node no subject path passes', async () => {
     const old = build(false)
     const numbering = await old.overlays.store.numbering()
