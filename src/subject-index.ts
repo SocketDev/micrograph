@@ -45,7 +45,7 @@ export const RICH_SBOM_SUBJECT_PATHS: {
  * A document's nodes by position. A set slot's targets ascend; every other
  * list is in document order. `block` gives one array per kind.
  */
-export type RichSBOMSubjectGraph = {
+export type GraphSubjectGraph = {
   readonly size: number
   block(kind: number): readonly number[]
   kindOf(position: number): number
@@ -57,7 +57,7 @@ export type RichSBOMSubjectGraph = {
 export function graphSubjectGraph(
   spec: GraphSpec,
   nodes: readonly (GraphRecord | undefined)[],
-): RichSBOMSubjectGraph {
+): GraphSubjectGraph {
   const at = (position: number) => {
     const node = nodes[position]
     if (!node) {
@@ -94,7 +94,7 @@ export function graphSubjectGraph(
   }
 }
 
-export class RichSBOMBudgetError extends Error {
+export class GraphBudgetError extends Error {
   constructor(
     readonly budget: 'treeBudget',
     readonly limit: number,
@@ -109,7 +109,7 @@ export class RichSBOMBudgetError extends Error {
  * Counts the dependencies read to list distinct trees: each group's walk,
  * each member's dependencies in its workspace, each producer's packages.
  */
-export class RichSBOMTreeMeter {
+export class GraphTreeMeter {
   used = 0
 
   constructor(readonly limit = Infinity) {}
@@ -117,7 +117,7 @@ export class RichSBOMTreeMeter {
   charge(reads: number): void {
     this.used += reads
     if (this.used > this.limit) {
-      throw new RichSBOMBudgetError('treeBudget', this.limit)
+      throw new GraphBudgetError('treeBudget', this.limit)
     }
   }
 }
@@ -157,7 +157,7 @@ function memoIn<K, V>(memos: Map<K, Map<number, V>>, key: K): Map<number, V> {
  * Lists each distinct tree once and counts subjects from the lists, so a
  * group many members share is walked once whatever its subjects number.
  */
-export class RichSBOMSubjectIndex {
+export class GraphSubjectIndex {
   // By a level's list expression, then by the position it starts from.
   private readonly lists = new Map<string, Map<number, List>>()
   private readonly unionLists = new Map<
@@ -175,8 +175,8 @@ export class RichSBOMSubjectIndex {
   private turn = 0
 
   constructor(
-    private readonly graph: RichSBOMSubjectGraph,
-    readonly meter = new RichSBOMTreeMeter(),
+    private readonly graph: GraphSubjectGraph,
+    readonly meter = new GraphTreeMeter(),
     private readonly spec: GraphSpec = SPEC,
   ) {}
 
@@ -635,9 +635,9 @@ export class RichSBOMSubjectIndex {
 
 /** `path` is reused: it is valid during its visit only. */
 export function forEachRichSBOMSubject(
-  graph: RichSBOMSubjectGraph,
+  graph: GraphSubjectGraph,
   kind: RichSBOMSubjectKind,
   visit: (path: readonly number[]) => void,
 ): Promise<number> {
-  return new RichSBOMSubjectIndex(graph).forEach(kind, visit)
+  return new GraphSubjectIndex(graph).forEach(kind, visit)
 }

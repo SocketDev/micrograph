@@ -1,10 +1,10 @@
-import { defineRichSBOMRegistry } from './overlay-registry.js'
+import { defineGraphOverlayRegistry } from './overlay-registry.js'
 import {
   MAVEN_SCOPE_VALUES,
   SOCKET_OVERLAY_SPECS,
 } from './socket-overlays.generated.js'
 
-import type { RichSBOMRegistry } from './overlay-registry.js'
+import type { GraphOverlayRegistry } from './overlay-registry.js'
 import type {
   MavenScope,
   SocketOverlayValues,
@@ -16,7 +16,7 @@ export type {
 } from './socket-overlays.generated.js'
 export { SOCKET_OVERLAY_SPECS }
 
-export const SOCKET_OVERLAYS: RichSBOMRegistry<SocketOverlayValues> =
-  defineRichSBOMRegistry(SOCKET_OVERLAY_SPECS)
+export const SOCKET_OVERLAYS: GraphOverlayRegistry<SocketOverlayValues> =
+  defineGraphOverlayRegistry(SOCKET_OVERLAY_SPECS)
 
 export const MAVEN_SCOPES: readonly MavenScope[] = MAVEN_SCOPE_VALUES

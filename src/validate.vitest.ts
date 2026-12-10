@@ -14,7 +14,7 @@ import {
 import { validateRichSBOM } from './validate.js'
 
 import type { RichSBOM } from './document.js'
-import type { RichSBOMRegistry } from './overlay-registry.js'
+import type { GraphOverlayRegistry } from './overlay-registry.js'
 import type { RichSBOMRule } from './validate.js'
 
 function withRecord(
@@ -285,7 +285,7 @@ describe('validateRichSBOM', () => {
 
 type Flag = true
 
-const FLAGGED: RichSBOMRegistry<{ flag: Flag; locations: { file: string } }> = {
+const FLAGGED: GraphOverlayRegistry<{ flag: Flag; locations: { file: string } }> = {
   flag: {
     subject: 'group',
     repeatable: false,
@@ -386,7 +386,7 @@ describe('validateRichSBOM on overlays', () => {
 
 type Advisory = { id: string }
 
-const SHARED: RichSBOMRegistry<{
+const SHARED: GraphOverlayRegistry<{
   'example.advisory': Advisory
   'example.note': Advisory
   'example.affects': Advisory

@@ -4,13 +4,13 @@ import { canonicalJson } from './canonical-json.js'
 import { isObject } from './document.js'
 import {
   RICH_SBOM_OVERLAYS,
-  defineRichSBOMRegistry,
-  isRichSBOMOverlayName,
-  richSBOMScopedSpec,
+  defineGraphOverlayRegistry,
+  isGraphOverlayName,
+  graphScopedSpec,
 } from './overlay-registry.js'
 import {
-  layOutRichSBOMOverlay,
-  readRichSBOMOverlayForm,
+  layOutGraphOverlay,
+  readGraphOverlayForm,
 } from './overlay-forms.js'
 import {
   RichSBOMOverlays,
@@ -22,7 +22,7 @@ import {
 import { RichSBOMStore } from './store.js'
 import {
   RICH_SBOM_SUBJECT_PATHS,
-  RichSBOMBudgetError,
+  GraphBudgetError,
   forEachRichSBOMSubject,
 } from './subject-index.js'
 import { below, random } from './test-scenarios.js'
@@ -50,7 +50,7 @@ import type {
 } from './document.js'
 import type {
   RichSBOMOverlayValues,
-  RichSBOMRegistry,
+  GraphOverlayRegistry,
   RichSBOMSubjectKind,
 } from './overlay-registry.js'
 import type { RichSBOMCut } from './overlay.js'
@@ -89,7 +89,7 @@ function isChoice(value: unknown): value is Choice {
   )
 }
 
-const HOST: RichSBOMRegistry<HostValues> = {
+const HOST: GraphOverlayRegistry<HostValues> = {
   ...RICH_SBOM_OVERLAYS,
   'example.advisory': { body: true, isValue: isAdvisory },
   'example.affects': {
@@ -792,7 +792,7 @@ describe('Writing overlay records', () => {
   it('keeps the values of an overlay that is not written', async () => {
     const isString = (value: unknown): value is string =>
       typeof value === 'string'
-    const registry = defineRichSBOMRegistry({
+    const registry = defineGraphOverlayRegistry({
       'test.unwritten': {
         subject: 'package',
         repeatable: false,
@@ -832,7 +832,7 @@ describe('Merging the values of positions one use stands for', () => {
 
   it('refuses a merged value its spec refuses', async () => {
     const { store } = reactor(newStore())
-    const digits: RichSBOMRegistry<{ 'test.digit': number }> = {
+    const digits: GraphOverlayRegistry<{ 'test.digit': number }> = {
       'test.digit': {
         subject: 'use',
         repeatable: false,
@@ -1456,7 +1456,7 @@ async function randomShared(next: Random): Promise<Overlays> {
     }
   }
   for (const name of OVERLAY_NAMES) {
-    const { subject, repeatable } = richSBOMScopedSpec(HOST, name)
+    const { subject, repeatable } = graphScopedSpec(HOST, name)
     const density = [0.1, 0.6, 1][pick(3)] ?? 1
     const paths: number[][] = []
     await forEachRichSBOMSubject(graph, subject, path => {
@@ -1499,7 +1499,7 @@ async function readings(overlays: Overlays) {
     nodes.map(node => numbering.position(node)).join()
   const read: Record<string, unknown> = {}
   for (const name of OVERLAY_NAMES) {
-    const { subject, repeatable } = richSBOMScopedSpec(HOST, name)
+    const { subject, repeatable } = graphScopedSpec(HOST, name)
     const values: unknown[] = []
     const parents = new Map<string, number[]>()
     await forEachRichSBOMSubject(graph, subject, path => {
@@ -1542,10 +1542,10 @@ async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
     }
   }
   for (const [name, records] of byName) {
-    if (!isRichSBOMOverlayName(HOST, name)) {
+    if (!isGraphOverlayName(HOST, name)) {
       continue
     }
-    const { subject } = richSBOMScopedSpec(HOST, name)
+    const { subject } = graphScopedSpec(HOST, name)
     const length = below(next, RICH_SBOM_SUBJECT_PATHS[subject].length + 1)
     const readers = new Map<
       string,
@@ -1553,7 +1553,7 @@ async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
     >()
     for (const record of records) {
       readers.set(record.scope.join(), {
-        valueAt: await readRichSBOMOverlayForm(
+        valueAt: await readGraphOverlayForm(
           name,
           { ...record },
           record.subjects,
@@ -1583,7 +1583,7 @@ async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
       }
     })
     for (const { scope, texts, valueOf } of laid.values()) {
-      const form = await layOutRichSBOMOverlay(texts, valueOf)
+      const form = await layOutGraphOverlay(texts, valueOf)
       if (form) {
         kept.push({
           type: 'overlay',
@@ -1613,7 +1613,7 @@ describe('Loading overlays in their forms', () => {
         expect(await readings(loaded)).toEqual(await readings(built))
         const numbering = await loaded.store.numbering()
         for (const name of OVERLAY_NAMES) {
-          const { subject } = richSBOMScopedSpec(HOST, name)
+          const { subject } = graphScopedSpec(HOST, name)
           const order: string[] = []
           await forEachRichSBOMSubject(
             storeSubjectGraph(loaded.store, numbering),
@@ -1695,7 +1695,7 @@ describe('Loading overlays in their forms', () => {
     const refused = RichSBOMOverlays.load(doc, identity, HOST, {
       treeBudget: 1,
     })
-    await expect(refused).rejects.toThrow(RichSBOMBudgetError)
+    await expect(refused).rejects.toThrow(GraphBudgetError)
     await expect(refused).rejects.toMatchObject({
       budget: 'treeBudget',
       limit: 1,
@@ -1845,7 +1845,7 @@ describe('Shared bodies', () => {
     const { store } = reactor(newStore())
     const isNumber = (value: unknown): value is number =>
       typeof value === 'number'
-    const levels: RichSBOMRegistry<{
+    const levels: GraphOverlayRegistry<{
       'example.level': number
       'example.levelOf': number
     }> = {
@@ -1895,9 +1895,9 @@ describe('Shared bodies', () => {
   })
 })
 
-describe('defineRichSBOMRegistry', () => {
+describe('defineGraphOverlayRegistry', () => {
   it('refuses an overlay that references no registered body name', () => {
-    const dangling: RichSBOMRegistry<{ 'example.affects': Advisory }> = {
+    const dangling: GraphOverlayRegistry<{ 'example.affects': Advisory }> = {
       'example.affects': {
         subject: 'package',
         repeatable: true,
@@ -1905,13 +1905,13 @@ describe('defineRichSBOMRegistry', () => {
         references: 'example.advisory',
       },
     }
-    expect(() => defineRichSBOMRegistry(dangling)).toThrow(
+    expect(() => defineGraphOverlayRegistry(dangling)).toThrow(
       /references example.advisory, which holds no bodies/,
     )
     const store = new RichSBOMStore(identity)
     expect(() => new RichSBOMOverlays(store, dangling)).toThrow(
       /holds no bodies/,
     )
-    expect(defineRichSBOMRegistry(HOST)).toBe(HOST)
+    expect(defineGraphOverlayRegistry(HOST)).toBe(HOST)
   })
 })

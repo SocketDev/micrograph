@@ -9,7 +9,7 @@ import type {
   GraphRebinding,
   GraphSpec,
 } from './graph-spec.js'
-import type { RichSBOMOverlayForm } from './overlay-forms.js'
+import type { GraphOverlayForm } from './overlay-forms.js'
 import type {
   RichSBOMKind,
   RichSBOMModuleDependency,
@@ -201,7 +201,7 @@ export type RichSBOMOverlayRecord = {
   name: string
   scope: number[]
   subjects: number
-} & RichSBOMOverlayForm
+} & GraphOverlayForm
 
 export type RichSBOMOverlayBody = {
   type: 'overlay'

@@ -4,7 +4,7 @@ import { compileOverlaySet, graphOverlayCheck } from './graph-spec.js'
 import { RICH_SBOM_SUBJECT_KINDS } from './rich-sbom.generated.js'
 import json from './rich-sbom-overlays.json' with { type: 'json' }
 
-import type { RichSBOMOverlaySpec } from './overlay-registry.js'
+import type { GraphOverlaySpec } from './overlay-registry.js'
 
 export type RichSBOMGeneratedBy = { name: string; version?: string }
 
@@ -28,19 +28,19 @@ const IS_DECLARATIONS = graphOverlayCheck(SET, 'declarations')
 const IS_WRITTEN_AT = graphOverlayCheck(SET, 'writtenAt')
 
 export const RICH_SBOM_OVERLAY_SPECS: {
-  readonly producer: RichSBOMOverlaySpec<RichSBOMOverlayValues['producer']> & {
+  readonly producer: GraphOverlaySpec<RichSBOMOverlayValues['producer']> & {
     readonly subject: 'producer'
   }
-  readonly environment: RichSBOMOverlaySpec<RichSBOMOverlayValues['environment']> & {
+  readonly environment: GraphOverlaySpec<RichSBOMOverlayValues['environment']> & {
     readonly subject: 'workspace'
   }
-  readonly definedAt: RichSBOMOverlaySpec<RichSBOMOverlayValues['definedAt']> & {
+  readonly definedAt: GraphOverlaySpec<RichSBOMOverlayValues['definedAt']> & {
     readonly subject: 'member'
   }
-  readonly declarations: RichSBOMOverlaySpec<RichSBOMOverlayValues['declarations']> & {
+  readonly declarations: GraphOverlaySpec<RichSBOMOverlayValues['declarations']> & {
     readonly subject: 'memberDependency'
   }
-  readonly writtenAt: RichSBOMOverlaySpec<RichSBOMOverlayValues['writtenAt']> & {
+  readonly writtenAt: GraphOverlaySpec<RichSBOMOverlayValues['writtenAt']> & {
     readonly subject: 'memberDependency'
   }
 } = {

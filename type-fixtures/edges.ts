@@ -1,9 +1,9 @@
 import { richSBOMRole, richSBOMSlot } from '../src/document.js'
 import { forEachRichSBOMSubject } from '../src/subject-index.js'
 
-import type { RichSBOMSubjectGraph } from '../src/subject-index.js'
+import type { GraphSubjectGraph } from '../src/subject-index.js'
 
-declare const graph: RichSBOMSubjectGraph
+declare const graph: GraphSubjectGraph
 
 richSBOMSlot('dependency', 'dependsOn')
 richSBOMRole('dependency', 'subject')

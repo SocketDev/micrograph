@@ -5,18 +5,18 @@ import {
 } from './canonical-json.js'
 import { RICH_SBOM_SPEC, richSBOMRole, richSBOMSlot } from './document.js'
 import { storeSubjectGraph } from './overlay.js'
-import { richSBOMScopedSpec } from './overlay-registry.js'
+import { graphScopedSpec } from './overlay-registry.js'
 import { forEachRichSBOMSubject } from './subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
 import type { RichSBOMKind, RichSBOMRoles } from './document.js'
 import type { RichSBOMOverlays } from './overlay.js'
 import type {
-  RichSBOMOverlayName,
+  GraphOverlayName,
   RichSBOMSubjectKind,
 } from './overlay-registry.js'
 import type { RichSBOMNumbering, RichSBOMStore } from './store.js'
-import type { RichSBOMSubjectGraph } from './subject-index.js'
+import type { GraphSubjectGraph } from './subject-index.js'
 
 export const RICH_SBOM_INLINED_FORMAT = 'rich-sbom-inlined'
 export const RICH_SBOM_INLINED_VERSION = 1
@@ -117,13 +117,13 @@ type SubjectValues = Map<
 
 async function subjectValues<P, Values>(
   overlays: RichSBOMOverlays<P, Values>,
-  graph: RichSBOMSubjectGraph,
+  graph: GraphSubjectGraph,
   numbering: RichSBOMNumbering,
 ): Promise<SubjectValues> {
-  type Named = { name: RichSBOMOverlayName<Values>; repeatable: boolean }
+  type Named = { name: GraphOverlayName<Values>; repeatable: boolean }
   const names = new Map<RichSBOMSubjectKind, Named[]>()
   for (const name of overlays.writtenNames) {
-    const { subject, repeatable } = richSBOMScopedSpec(overlays.registry, name)
+    const { subject, repeatable } = graphScopedSpec(overlays.registry, name)
     const ofKind = names.get(subject) ?? []
     ofKind.push({ name, repeatable })
     names.set(subject, ofKind)
@@ -196,7 +196,7 @@ type TreeView = {
 }
 
 // The inlined form is a view of Rich SBOM's own kinds, so it names them.
-function treeView(graph: RichSBOMSubjectGraph): TreeView {
+function treeView(graph: GraphSubjectGraph): TreeView {
   const walk = SPEC.walks.get('group')
   if (!walk) {
     throw new Error('The spec has no group walk')

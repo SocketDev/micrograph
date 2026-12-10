@@ -4,12 +4,12 @@ import { RichSBOMStore } from '@socketsecurity/rich-sbom/store'
 
 import type {
   RichSBOMOverlayValues,
-  RichSBOMRegistry,
+  GraphOverlayRegistry,
 } from '@socketsecurity/rich-sbom/overlay-registry'
 
 type Values = RichSBOMOverlayValues & { 'example.optional': true }
 
-const REGISTRY: RichSBOMRegistry<Values> = {
+const REGISTRY: GraphOverlayRegistry<Values> = {
   ...RICH_SBOM_OVERLAYS,
   'example.optional': {
     subject: 'use',

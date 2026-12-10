@@ -6,8 +6,8 @@ import type {
   GraphSubjectLevel,
 } from './graph-spec.js'
 import type {
-  RichSBOMSubjectGraph,
-  RichSBOMSubjectIndex,
+  GraphSubjectGraph,
+  GraphSubjectIndex,
 } from './subject-index.js'
 
 // A cell is the nodes a subject path ends in; its subjects are those nodes
@@ -168,8 +168,8 @@ export class GraphSubjectSpace {
 
   constructor(
     readonly spec: GraphSpec,
-    readonly graph: RichSBOMSubjectGraph,
-    readonly index: RichSBOMSubjectIndex,
+    readonly graph: GraphSubjectGraph,
+    readonly index: GraphSubjectIndex,
   ) {
     for (const [kind, subject] of spec.subjects) {
       this.shapes.set(kind, shapeOf(kind, subject))

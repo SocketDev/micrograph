@@ -24,7 +24,7 @@ import {
 import type { RichSBOMInlined } from './inlined.js'
 import type {
   RichSBOMOverlayValues,
-  RichSBOMRegistry,
+  GraphOverlayRegistry,
 } from './overlay-registry.js'
 import type { RichSBOMStore } from './store.js'
 
@@ -46,7 +46,7 @@ function isString(value: unknown): value is string {
   return typeof value === 'string'
 }
 
-const HOST: RichSBOMRegistry<HostValues> = {
+const HOST: GraphOverlayRegistry<HostValues> = {
   ...RICH_SBOM_OVERLAYS,
   'example.advisory': { body: true, isValue: isAdvisory },
   'example.affects': {
@@ -70,7 +70,7 @@ const HOST: RichSBOMRegistry<HostValues> = {
 
 type AnyValues = RichSBOMOverlayValues & { 'example.any': unknown }
 
-const ANY: RichSBOMRegistry<AnyValues> = {
+const ANY: GraphOverlayRegistry<AnyValues> = {
   ...RICH_SBOM_OVERLAYS,
   'example.any': {
     subject: 'producer',
@@ -276,7 +276,7 @@ describe('inlineRichSBOM', () => {
   })
 
   it('leaves out the values of an overlay that is not written', async () => {
-    const registry: RichSBOMRegistry<
+    const registry: GraphOverlayRegistry<
       RichSBOMOverlayValues & { 'example.hidden': string }
     > = {
       ...RICH_SBOM_OVERLAYS,

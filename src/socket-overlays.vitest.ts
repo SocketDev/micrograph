@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   RICH_SBOM_OVERLAYS,
-  defineRichSBOMRegistry,
+  defineGraphOverlayRegistry,
 } from './overlay-registry.js'
 import { RichSBOMOverlays, storeSubjectGraph } from './overlay.js'
 import { SOCKET_OVERLAYS } from './socket-overlays.js'
@@ -13,7 +13,7 @@ import { validateRichSBOM } from './validate.js'
 import type { RichSBOMOverlayValues } from './overlay-registry.js'
 import type { SocketOverlayValues } from './socket-overlays.js'
 
-const REGISTRY = defineRichSBOMRegistry<
+const REGISTRY = defineGraphOverlayRegistry<
   RichSBOMOverlayValues & SocketOverlayValues
 >({ ...RICH_SBOM_OVERLAYS, ...SOCKET_OVERLAYS })
 

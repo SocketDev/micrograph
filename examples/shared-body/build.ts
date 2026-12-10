@@ -2,13 +2,13 @@ import { isObject } from '@socketsecurity/rich-sbom/document'
 import { RichSBOMOverlays } from '@socketsecurity/rich-sbom/overlay'
 import {
   RICH_SBOM_OVERLAYS,
-  defineRichSBOMRegistry,
+  defineGraphOverlayRegistry,
 } from '@socketsecurity/rich-sbom/overlay-registry'
 import { RichSBOMStore } from '@socketsecurity/rich-sbom/store'
 
 import type {
   RichSBOMOverlayValues,
-  RichSBOMRegistry,
+  GraphOverlayRegistry,
 } from '@socketsecurity/rich-sbom/overlay-registry'
 
 type Advisory = { id: string; summary: string }
@@ -26,7 +26,7 @@ function isAdvisory(value: unknown): value is Advisory {
   )
 }
 
-const REGISTRY: RichSBOMRegistry<Values> = defineRichSBOMRegistry({
+const REGISTRY: GraphOverlayRegistry<Values> = defineGraphOverlayRegistry({
   ...RICH_SBOM_OVERLAYS,
   'example.advisory': { body: true, isValue: isAdvisory },
   'example.affects': {

@@ -4,7 +4,7 @@ import { compileOverlaySet, graphOverlayCheck } from './graph-spec.js'
 import { RICH_SBOM_SUBJECT_KINDS } from './rich-sbom.generated.js'
 import json from './socket-overlays.json' with { type: 'json' }
 
-import type { RichSBOMOverlaySpec } from './overlay-registry.js'
+import type { GraphOverlaySpec } from './overlay-registry.js'
 
 export type MavenScope =
   | 'compile'
@@ -36,16 +36,16 @@ const IS_SOCKET_TOOLING = graphOverlayCheck(SET, 'socket.tooling')
 const IS_SOCKET_UNKNOWN = graphOverlayCheck(SET, 'socket.unknown')
 
 export const SOCKET_OVERLAY_SPECS: {
-  readonly 'maven.scope': RichSBOMOverlaySpec<SocketOverlayValues['maven.scope']> & {
+  readonly 'maven.scope': GraphOverlaySpec<SocketOverlayValues['maven.scope']> & {
     readonly subject: 'use'
   }
-  readonly 'socket.dev': RichSBOMOverlaySpec<SocketOverlayValues['socket.dev']> & {
+  readonly 'socket.dev': GraphOverlaySpec<SocketOverlayValues['socket.dev']> & {
     readonly subject: 'use'
   }
-  readonly 'socket.tooling': RichSBOMOverlaySpec<SocketOverlayValues['socket.tooling']> & {
+  readonly 'socket.tooling': GraphOverlaySpec<SocketOverlayValues['socket.tooling']> & {
     readonly subject: 'use'
   }
-  readonly 'socket.unknown': RichSBOMOverlaySpec<SocketOverlayValues['socket.unknown']> & {
+  readonly 'socket.unknown': GraphOverlaySpec<SocketOverlayValues['socket.unknown']> & {
     readonly subject: 'package'
   }
 } = {

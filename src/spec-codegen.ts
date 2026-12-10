@@ -346,7 +346,7 @@ export function overlayTypesSource(
       `import { ${names.subjectKinds} } from '${names.subjectKindsFrom}'`,
       `import json from './${source}' with { type: 'json' }`,
       '',
-      `import type { RichSBOMOverlaySpec } from './overlay-registry.js'`,
+      `import type { GraphOverlaySpec } from './overlay-registry.js'`,
       '',
     ].join('\n'),
   ]
@@ -377,7 +377,7 @@ export function overlayTypesSource(
   )
   const typed = set.overlays.map(
     overlay =>
-      `  readonly ${key(overlay.name)}: RichSBOMOverlaySpec<${values}[${quoted(overlay.name)}]> & {\n    readonly subject: ${quoted(overlay.subject)}\n  }\n`,
+      `  readonly ${key(overlay.name)}: GraphOverlaySpec<${values}[${quoted(overlay.name)}]> & {\n    readonly subject: ${quoted(overlay.subject)}\n  }\n`,
   )
   const entries = set.overlays.map(overlay =>
     [

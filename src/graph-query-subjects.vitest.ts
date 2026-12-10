@@ -18,8 +18,8 @@ import { compileGraphSpec } from './graph-spec.js'
 
 import type { GraphOverlayEntry } from './graph-query-overlays.js'
 import {
-  RichSBOMSubjectIndex,
-  RichSBOMTreeMeter,
+  GraphSubjectIndex,
+  GraphTreeMeter,
   graphSubjectGraph,
 } from './subject-index.js'
 
@@ -60,7 +60,7 @@ function spaceOf(doc: readonly unknown[]): GraphSubjectSpace {
   return new GraphSubjectSpace(
     ATLAS,
     graph,
-    new RichSBOMSubjectIndex(graph, new RichSBOMTreeMeter(), ATLAS),
+    new GraphSubjectIndex(graph, new GraphTreeMeter(), ATLAS),
   )
 }
 
@@ -220,7 +220,7 @@ describe('subject sets over the Rich SBOM spec', () => {
     const space = new GraphSubjectSpace(
       RICH_SBOM_SPEC,
       graph,
-      new RichSBOMSubjectIndex(graph, new RichSBOMTreeMeter(), RICH_SBOM_SPEC),
+      new GraphSubjectIndex(graph, new GraphTreeMeter(), RICH_SBOM_SPEC),
     )
     expect(
       space.lifts.map(({ type, from, to }) => `${type} ${from}→${to}`).sort(),

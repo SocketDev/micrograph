@@ -4,7 +4,7 @@ import { RICH_SBOM_HEADER } from './document.js'
 import { Q } from './graph-query.js'
 import {
   RICH_SBOM_OVERLAYS,
-  defineRichSBOMRegistry,
+  defineGraphOverlayRegistry,
 } from './overlay-registry.js'
 import { RichSBOMOverlays } from './overlay.js'
 import { richSBOMQueryEngine } from './rich-sbom-query.js'
@@ -15,7 +15,7 @@ import type { GraphQueryEngine, GraphQueryValue } from './graph-query.js'
 import type { RichSBOMOverlayValues } from './overlay-registry.js'
 import type { SocketOverlayValues } from './socket-overlays.js'
 
-const REGISTRY = defineRichSBOMRegistry<
+const REGISTRY = defineGraphOverlayRegistry<
   RichSBOMOverlayValues & SocketOverlayValues
 >({ ...RICH_SBOM_OVERLAYS, ...SOCKET_OVERLAYS })
 

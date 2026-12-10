@@ -7,7 +7,7 @@ import {
 } from './graph-validate.js'
 import { LOCKFILE_FORM } from './lockfile-form.js'
 import {
-  RichSBOMOverlayError,
+  GraphOverlayError,
   documentSubjectGraph,
   registeredRichSBOMOverlays,
   richSBOMOverlayRecords,
@@ -15,13 +15,13 @@ import {
   richSBOMOverlayValues,
 } from './overlay.js'
 import {
-  defineRichSBOMRegistry,
-  isRichSBOMBodySpec,
-  isRichSBOMOverlayName,
+  defineGraphOverlayRegistry,
+  isGraphBodySpec,
+  isGraphOverlayName,
 } from './overlay-registry.js'
 import { RichSBOMRecordError } from './store.js'
 
-import type { RichSBOMRegistry } from './overlay-registry.js'
+import type { GraphOverlayRegistry } from './overlay-registry.js'
 
 const SPEC = RICH_SBOM_SPEC
 
@@ -73,10 +73,10 @@ export type RichSBOMValidateOptions = {
  */
 export async function validateRichSBOM<Values>(
   doc: readonly unknown[],
-  registry: RichSBOMRegistry<Values>,
+  registry: GraphOverlayRegistry<Values>,
   { lockfileForm = true }: RichSBOMValidateOptions = {},
 ): Promise<RichSBOMProblem[]> {
-  defineRichSBOMRegistry(registry)
+  defineGraphOverlayRegistry(registry)
   const core = await graphCoreProblems(SPEC, doc)
   const problems: RichSBOMProblem[] = core.problems.map(problem => ({
     ...problem,
@@ -92,7 +92,7 @@ export async function validateRichSBOM<Values>(
     overlays = richSBOMOverlayRecords(doc)
   } catch (error) {
     if (
-      !(error instanceof RichSBOMOverlayError) &&
+      !(error instanceof GraphOverlayError) &&
       !(error instanceof RichSBOMRecordError)
     ) {
       throw error
@@ -121,11 +121,11 @@ export async function validateRichSBOM<Values>(
       })
     }
     bodyAt.set(key, at)
-    if (!isRichSBOMOverlayName(registry, name)) {
+    if (!isGraphOverlayName(registry, name)) {
       continue
     }
     const spec = registry[name]
-    if (!isRichSBOMBodySpec(spec)) {
+    if (!isGraphBodySpec(spec)) {
       problems.push({
         rule: 'O1',
         at,
@@ -142,14 +142,14 @@ export async function validateRichSBOM<Values>(
 
   const registered = registeredRichSBOMOverlays(registry, scopedRecords)
   const known = registered.flatMap(overlay =>
-    overlay instanceof RichSBOMOverlayError ? [] : [overlay],
+    overlay instanceof GraphOverlayError ? [] : [overlay],
   )
   const walked = await richSBOMOverlayValues(
     documentSubjectGraph(doc, nodes),
     known,
   )
   for (const overlay of registered) {
-    if (overlay instanceof RichSBOMOverlayError) {
+    if (overlay instanceof GraphOverlayError) {
       problems.push({ rule: overlay.rule, detail: overlay.message })
       continue
     }
@@ -157,14 +157,14 @@ export async function validateRichSBOM<Values>(
     if (values === undefined) {
       throw new Error(`Overlay ${overlay.name} was not walked`)
     }
-    if (values instanceof RichSBOMOverlayError) {
+    if (values instanceof GraphOverlayError) {
       problems.push({ rule: values.rule, detail: values.message })
       continue
     }
     const check = richSBOMOverlayValueCheck(overlay, bodies)
     for (const { path, value } of values) {
       const refused = check(value)
-      if (refused instanceof RichSBOMOverlayError) {
+      if (refused instanceof GraphOverlayError) {
         problems.push({
           rule: refused.rule,
           detail: `${refused.message}, at [${path.join(',')}]`,
@@ -180,11 +180,11 @@ export async function validateRichSBOM<Values>(
     EXTENSIONS,
     core.graph,
     name => {
-      if (!isRichSBOMOverlayName(registry, name)) {
+      if (!isGraphOverlayName(registry, name)) {
         return undefined
       }
       const spec = registry[name]
-      const subject = isRichSBOMBodySpec(spec)
+      const subject = isGraphBodySpec(spec)
         ? undefined
         : SPEC.subjects.get(spec.subject)
       const values = scopedRecords.has(name)

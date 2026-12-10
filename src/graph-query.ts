@@ -22,8 +22,8 @@ import {
   lowerTo,
 } from './graph-query-subjects.js'
 import {
-  RichSBOMSubjectIndex,
-  RichSBOMTreeMeter,
+  GraphSubjectIndex,
+  GraphTreeMeter,
   graphSubjectGraph,
 } from './subject-index.js'
 
@@ -676,7 +676,7 @@ export class GraphQueryEngine {
     this.space = new GraphSubjectSpace(
       spec,
       graph,
-      new RichSBOMSubjectIndex(graph, new RichSBOMTreeMeter(), spec),
+      new GraphSubjectIndex(graph, new GraphTreeMeter(), spec),
     )
     this.overlayIndex = host.overlays
       ? new GraphOverlayIndex(this.space, host.overlays)

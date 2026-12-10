@@ -1,7 +1,7 @@
 import { RICH_SBOM_SPEC } from './document.js'
 import { GraphQueryEngine } from './graph-query.js'
 import { graphQueryRecords } from './graph-query-model.js'
-import { isRichSBOMBodySpec, isRichSBOMOverlayName } from './overlay-registry.js'
+import { isGraphBodySpec, isGraphOverlayName } from './overlay-registry.js'
 
 import type { GraphOverlayEntry, GraphOverlaySource } from './graph-query-overlays.js'
 import type { RichSBOMOverlays } from './overlay.js'
@@ -16,11 +16,11 @@ export async function richSBOMOverlaySource<P, Values>(
   const numbering = await overlays.store.numbering()
   const { registry } = overlays
   const specOf = (name: string) => {
-    if (!isRichSBOMOverlayName(registry, name)) {
+    if (!isGraphOverlayName(registry, name)) {
       return undefined
     }
     const spec = registry[name]
-    if (isRichSBOMBodySpec(spec)) {
+    if (isGraphBodySpec(spec)) {
       return undefined
     }
     return { name, subject: spec.subject, repeatable: spec.repeatable }

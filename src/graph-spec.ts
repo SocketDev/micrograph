@@ -185,7 +185,7 @@ export type GraphValueType =
       readonly required: readonly string[]
     }
 
-export type GraphOverlaySpec = {
+export type GraphDeclaredOverlay = {
   readonly name: string
   readonly subject: string
   readonly repeatable: boolean
@@ -1169,7 +1169,7 @@ export type GraphNamedType = {
 
 export type GraphOverlaySet = {
   readonly types: readonly GraphNamedType[]
-  readonly overlays: readonly GraphOverlaySpec[]
+  readonly overlays: readonly GraphDeclaredOverlay[]
 }
 
 /** `subjects` are the subject kinds of the graph spec the set is for. */
@@ -1195,7 +1195,7 @@ export function compileOverlaySet(
   })
   const names = new Set<string>()
   const overlays = list(set['overlays'], 'overlays').map(
-    (entry): GraphOverlaySpec => {
+    (entry): GraphDeclaredOverlay => {
       const spec = object(entry, 'overlay')
       const name = text(spec['name'], 'overlay.name')
       const where = `overlay ${name}`
