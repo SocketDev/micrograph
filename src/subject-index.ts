@@ -10,6 +10,7 @@ import type {
   GraphSubjectLevel,
   GraphWalk,
 } from './graph-spec.js'
+import type { GraphRecord } from './graph-records.js'
 import type { RichSBOMSubjectKind } from './overlay-registry.js'
 
 const SPEC = RICH_SBOM_SPEC
@@ -50,6 +51,47 @@ export type RichSBOMSubjectGraph = {
   kindOf(position: number): number
   targets(position: number, slot: number): ArrayLike<number>
   rewrites(position: number, walk: GraphWalk): ReadonlyMap<number, number>
+}
+
+/** The subject graph of a document's records, as any spec reads them. */
+export function graphSubjectGraph(
+  spec: GraphSpec,
+  nodes: readonly (GraphRecord | undefined)[],
+): RichSBOMSubjectGraph {
+  const at = (position: number) => {
+    const node = nodes[position]
+    if (!node) {
+      throw new Error(`The document has no node at ${position}`)
+    }
+    return node
+  }
+  const blocks = spec.kinds.map(kind =>
+    nodes.flatMap((node, position) =>
+      node?.kind.index === kind.index ? [position] : [],
+    ),
+  )
+  const rewrites = new Map<number, ReadonlyMap<number, number>>()
+  return {
+    size: nodes.length,
+    block: kind => blocks[kind] ?? [],
+    kindOf: position => nodes[position]?.kind.index ?? -1,
+    targets: (position, slot) => at(position).lists[slot] ?? [],
+    rewrites: (position, { rewrite }) => {
+      let found = rewrites.get(position)
+      if (!found) {
+        found = new Map(
+          (rewrite ? (at(position).lists[rewrite.slot] ?? []) : []).map(
+            pair => [
+              at(pair).lists[rewrite?.from ?? 0]?.[0] ?? -1,
+              at(pair).lists[rewrite?.to ?? 0]?.[0] ?? -1,
+            ],
+          ),
+        )
+        rewrites.set(position, found)
+      }
+      return found
+    },
+  }
 }
 
 export class RichSBOMBudgetError extends Error {
@@ -252,6 +294,11 @@ export class RichSBOMSubjectIndex {
   /** The last positions of the subjects whose path is `prefix` and one more. */
   children(kind: RichSBOMSubjectKind, prefix: readonly number[]): List {
     return this.listed(kind, prefix.length, prefix)
+  }
+
+  /** The positions one level below `prefix`, listed on first use. */
+  listBelow(kind: string, prefix: readonly number[]): Promise<List> {
+    return this.list(kind, prefix.length, prefix)
   }
 
   childIndex(

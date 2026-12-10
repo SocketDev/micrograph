@@ -30,6 +30,7 @@ import {
   RichSBOMSubjectIndex,
   RichSBOMTreeMeter,
   forEachRichSBOMSubject,
+  graphSubjectGraph,
 } from './subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
@@ -62,40 +63,7 @@ export function documentSubjectGraph(
     richSBOMRecordOf(record, at),
   ),
 ): RichSBOMSubjectGraph {
-  const at = (position: number) => {
-    const node = nodes[position]
-    if (!node) {
-      throw new Error(`The document has no node at ${position}`)
-    }
-    return node
-  }
-  const blocks = SPEC.kinds.map(kind =>
-    nodes.flatMap((node, position) =>
-      node?.kind.index === kind.index ? [position] : [],
-    ),
-  )
-  const rewrites = new Map<number, ReadonlyMap<number, number>>()
-  return {
-    size: doc.length,
-    block: kind => blocks[kind] ?? [],
-    kindOf: position => nodes[position]?.kind.index ?? -1,
-    targets: (position, slot) => at(position).lists[slot] ?? [],
-    rewrites: (position, { rewrite }) => {
-      let found = rewrites.get(position)
-      if (!found) {
-        found = new Map(
-          (rewrite ? (at(position).lists[rewrite.slot] ?? []) : []).map(
-            pair => [
-              at(pair).lists[rewrite?.from ?? 0]?.[0] ?? -1,
-              at(pair).lists[rewrite?.to ?? 0]?.[0] ?? -1,
-            ],
-          ),
-        )
-        rewrites.set(position, found)
-      }
-      return found
-    },
-  }
+  return graphSubjectGraph(SPEC, nodes)
 }
 
 /** Numbered as `chunks` would write it, without writing it. */
