@@ -1,4 +1,5 @@
 import { GraphRecordError } from '../graph/graph-validate.js'
+import { isJsonValue } from '../util/canonical-json.js'
 import { nativeSpec } from './graph-query-native.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
@@ -109,7 +110,7 @@ export type GraphQuerySort =
   | `subjects:${string}`
   | `occurrences:${string}`
 
-export const GRAPH_QUERY_RULES = ['sort', 'overlay', 'ref', 'limit', 'param', 'spec'] as const
+export const GRAPH_QUERY_RULES = ['sort', 'overlay', 'ref', 'limit', 'param', 'spec', 'value'] as const
 
 export type GraphQueryRule = (typeof GRAPH_QUERY_RULES)[number]
 
@@ -408,10 +409,9 @@ export type GraphQueryHost = {
 
 export type GraphQueryBudget = 'steps' | 'time' | 'memory'
 
-export type GraphQueryFailure = {
-  readonly kind: GraphQueryBudget | 'unanswerable' | 'query'
-  readonly message: string
-}
+export type GraphQueryFailure =
+  | { readonly kind: GraphQueryBudget | 'unanswerable'; readonly message: string }
+  | { readonly kind: 'query'; readonly rule: GraphQueryRule; readonly message: string }
 
 // `held`: the values a run's new cache entries hold, and for a listing what it returns and ranks it by.
 export type GraphQueryStats = { readonly ms: number; readonly steps: number; readonly held: number }
@@ -626,9 +626,16 @@ const NUMBERS = new Set(['depth', 'limit', 'k', 'budget', 'timeLimitMs', 'memory
 
 // JSON has no text for a non-finite number; the native build reads String(number).
 function written(value: unknown): string {
-  return JSON.stringify(value, (key, at: unknown) =>
-    typeof at === 'number' && !Number.isFinite(at) && NUMBERS.has(key) ? String(at) : at,
-  )
+  return JSON.stringify(value, function (this: unknown, key: string, at: unknown) {
+    if (key === 'equals' && isWhere(this) && !isJsonValue(this.equals)) {
+      throw new GraphQueryError('value', 'eq takes a JSON value')
+    }
+    return typeof at === 'number' && !Number.isFinite(at) && NUMBERS.has(key) ? String(at) : at
+  })
+}
+
+function isWhere(holder: unknown): holder is { readonly op: 'where'; readonly equals?: unknown } {
+  return typeof holder === 'object' && holder !== null && 'op' in holder && holder.op === 'where'
 }
 
 function sortOf(sort: string): GraphQuerySort {
@@ -694,9 +701,10 @@ export class GraphQueryEngine {
   /** Decides each node's sort and the params it reads, refusing what cannot run. */
   compile(node: GraphQueryNode | QueryExpr<GraphQuerySort>, limits?: GraphQueryLimits): GraphQueryPlan {
     const at = 'node' in node ? node.node : node
+    const text = written(at)
     this.learnKinds(overlaysIn(at, new Set()))
     try {
-      const { sort, params } = this.engine.compile(written(at), limits ? written(limits) : null)
+      const { sort, params } = this.engine.compile(text, limits ? written(limits) : null)
       return new GraphQueryPlan(at, sortOf(sort), params)
     } catch (error) {
       throw rethrown(error)

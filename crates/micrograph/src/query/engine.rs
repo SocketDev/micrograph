@@ -213,6 +213,8 @@ pub struct Engine {
 #[derive(Serialize)]
 pub struct Failure {
     pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<&'static str>,
     pub message: String,
 }
 
@@ -229,15 +231,19 @@ pub struct Listing<T> {
 
 // A run reports what the query or the data rule out, and throws the rest.
 fn reported<T>(outcome: Done<T>) -> Done<Result<T, Failure>> {
-    let (kind, message) = match outcome {
+    let (kind, rule, message) = match outcome {
         Ok(value) => return Ok(Ok(value)),
-        Err(Fail::Budget { budget, message }) => (budget.name(), message),
-        Err(Fail::Steps(message)) => ("steps", message),
-        Err(Fail::Unanswerable(message)) => ("unanswerable", message),
-        Err(Fail::Query { message, .. }) => ("query", message),
+        Err(Fail::Budget { budget, message }) => (budget.name(), None, message),
+        Err(Fail::Steps(message)) => ("steps", None, message),
+        Err(Fail::Unanswerable(message)) => ("unanswerable", None, message),
+        Err(Fail::Query { rule, message }) => ("query", Some(rule.name()), message),
         Err(fail @ (Fail::Record { .. } | Fail::Error(_))) => return Err(fail),
     };
-    Ok(Err(Failure { kind, message }))
+    Ok(Err(Failure {
+        kind,
+        rule,
+        message,
+    }))
 }
 
 pub struct RunOptions {
@@ -307,7 +313,10 @@ impl Engine {
             work: &mut work,
             caveat: FxSet::default(),
         };
-        let outcome = evaluation.evaluate(node, plan, &options.limits);
+        let outcome = options
+            .meter
+            .checked()
+            .and_then(|()| evaluation.evaluate(node, plan, &options.limits));
         let mut problems: Vec<i32> = evaluation.caveat.into_iter().collect();
         problems.sort_unstable();
         Ok(Answer {
@@ -354,7 +363,7 @@ impl Engine {
         list: impl FnOnce(&mut Engine, &mut Work) -> Done<T>,
     ) -> Done<Listing<T>> {
         let mut work = Work::new("listing", meter);
-        let outcome = reported(list(self, &mut work))?;
+        let outcome = reported(meter.checked().and_then(|()| list(self, &mut work)))?;
         Ok(Listing {
             outcome,
             stats: work.stats(),
@@ -752,7 +761,10 @@ impl Scope<'_> {
             } => {
                 let set = self.set_of(engine, input, scope)?;
                 let predicate = match test {
-                    Test::Eq => Predicate::Eq(equals.clone().unwrap_or(serde_json::Value::Null)),
+                    Test::Eq => match equals {
+                        Some(equals) => Predicate::Eq(equals.clone()),
+                        None => return error("A compiled eq has a value"),
+                    },
                     Test::Exists => Predicate::Exists,
                 };
                 self.where_(engine, &set, overlay, &predicate, *negate, via.as_deref())

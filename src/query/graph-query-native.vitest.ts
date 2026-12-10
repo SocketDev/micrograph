@@ -154,8 +154,15 @@ describe('runs within limits', () => {
     const limits = { maxDepth: Infinity, maxNodes: Infinity, maxParamValues: Infinity }
     const plan = engine.compile(Q.subjects('leg').ends(), limits)
     expect((await engine.run(plan, { limits })).ok).toBe(true)
-    expect((await engine.run(plan, { budget: Number.NaN })).ok).toBe(true)
     expect(await engine.run(plan, { budget: -Infinity })).toMatchObject({ ok: false, error: { kind: 'steps' } })
+  })
+
+  it.each(['budget', 'timeLimitMs', 'memoryLimit'])('refuses a %s that is no number', async limit => {
+    const engine = queryEngine(ATLAS, randomAtlas(5))
+    const refused = { ok: false, error: { kind: 'query', rule: 'limit' } }
+    expect(await engine.run(engine.compile(Q.subjects('leg').ends()), { [limit]: Number.NaN })).toMatchObject(refused)
+    const { value } = await valueOf(engine, Q.subjects('leg'), 'subjects')
+    expect(await value.set.paths({ [limit]: Number.NaN })).toMatchObject(refused)
   })
 })
 

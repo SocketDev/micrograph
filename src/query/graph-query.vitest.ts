@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { RICH_SBOM_HEADER, RICH_SBOM_SPEC } from '../format/document.js'
-import { GraphQueryError, Q } from './graph-query.js'
+import { GRAPH_QUERY_LIMITS, GraphQueryError, Q } from './graph-query.js'
 import { ATLAS, atlas, atlasOverlaid, randomAtlas } from '../testing/test-atlas-docs.js'
 import { listedNodes, queryEngine, subjectPaths, universeNodes, valueOf } from '../testing/test-query.js'
 import { answered, memberLayers, randomModules, withoutUniverse } from '../testing/test-utils.js'
@@ -597,8 +597,37 @@ describe('query results', () => {
 
   it('fail with a result for what the query or the data rule out', async () => {
     const engine = await engineOf(atlas())
-    const unbound = await engine.run(engine.compile(Q.nodes('place', 'code', Q.param('code'))))
-    expect(unbound).toMatchObject({ ok: false, error: { kind: 'query', message: 'No value for $code' } })
+    const plan = engine.compile(Q.nodes('place', 'code', Q.param('code')))
+    expect(await engine.run(plan)).toMatchObject({
+      ok: false,
+      error: { kind: 'query', rule: 'param', message: 'No value for $code' },
+    })
+    const limits = { ...GRAPH_QUERY_LIMITS, maxParamValues: 1 }
+    expect(await engine.run(plan, { params: { code: ['a', 'b'] }, limits })).toMatchObject({
+      ok: false,
+      error: { kind: 'query', rule: 'limit' },
+    })
+  })
+
+  it('refuse an eq value JSON cannot hold', async () => {
+    const engine = await engineOf(atlas())
+    const cyclic: unknown[] = []
+    cyclic.push(cyclic)
+    for (const value of [Number.NaN, Infinity, -Infinity, undefined, 1n, { limit: Infinity }, [Number.NaN], cyclic, new Date(0)]) {
+      const compiled = () => engine.compile(Q.subjects('route').where(Q.overlay('atlas.scenic').eq(value)))
+      expect(compiled, String(value)).toThrow(new GraphQueryError('value', 'eq takes a JSON value'))
+      try {
+        compiled()
+      } catch (error) {
+        expect(error instanceof GraphQueryError && error.rule).toBe('value')
+      }
+    }
+    for (const value of [{ limit: 5, k: [1] }, null]) {
+      const kept = engine.compile(Q.subjects('route').where(Q.overlay('atlas.scenic').eq(value)))
+      expect(answered(await engine.run(kept)).value).toMatchObject({ sort: 'subjects' })
+    }
+    const named = engine.compile(Q.nodes('place', 'code', Q.param('equals')))
+    expect(answered(await engine.run(named, { params: { equals: 'x' } })).value).toMatchObject({ sort: 'nodes' })
   })
 
   it('fail once the clock passes the time limit', async () => {

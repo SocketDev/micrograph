@@ -48,16 +48,18 @@ pub enum Rule {
     Limit,
     Param,
     Spec,
+    Value,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 6] = [
+    pub const ALL: [Rule; 7] = [
         Rule::Sort,
         Rule::Overlay,
         Rule::Ref,
         Rule::Limit,
         Rule::Param,
         Rule::Spec,
+        Rule::Value,
     ];
 
     pub fn name(self) -> &'static str {
@@ -68,6 +70,7 @@ impl Rule {
             Rule::Limit => "limit",
             Rule::Param => "param",
             Rule::Spec => "spec",
+            Rule::Value => "value",
         }
     }
 }
@@ -96,6 +99,21 @@ pub struct Meter {
     pub time_limit_ms: f64,
     pub memory_limit: f64,
     pub asked: Instant,
+}
+
+impl Meter {
+    pub fn checked(&self) -> Done<()> {
+        for (name, limit) in [
+            ("budget", self.budget),
+            ("time limit", self.time_limit_ms),
+            ("memory limit", self.memory_limit),
+        ] {
+            if limit.is_nan() {
+                return query_error(Rule::Limit, format!("The {name} is no number"));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What a run took: its time, steps and the values it holds: its new cache

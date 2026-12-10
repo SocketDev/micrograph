@@ -236,11 +236,12 @@ A run returns its value or a failure, never both, with its caveat and stats:
 
 ```ebnf
 Result  ::= { ok: true, value: Value, problems: [Problem*], stats: Stats }
-          | { ok: false, error: { kind: Failure, message: String },
-              problems: [Problem*], stats: Stats }
+          | { ok: false, error: { kind: Failure, rule?: Rule, message: String },
+              problems: [Problem*], stats: Stats }         -- rule on query only
 Problem ::= { kind: "unresolved", nodes: [Nat+] }          -- §7, ascending
 Stats   ::= { ms: Number, steps: Nat, held: Nat }          -- held in bytes
 Failure ::= "steps" | "time" | "memory" | "query"
+Rule    ::= "param" | "limit"                              -- §9
 ```
 
 | Sort | Value | Order |
@@ -290,7 +291,7 @@ Failure ::= "steps" | "time" | "memory" | "query"
 | compile | — (thrown) | `spec`, `sort`, `overlay`, `value`, `ref`, `limit` | C1–C6 |
 | engine build | — (thrown) | `overlay` | §7 host marks |
 | run | `query` | `param` | a missing param |
-| run | `query` | `limit` | too many param values |
+| run | `query` | `limit` | too many param values; a budget, time or memory limit that is no number |
 | run | `steps`, `time`, `memory` | — | B2, B4, B5 |
 
 No well-sorted query is refused for its shape. An engine that cannot answer a shape efficiently answers it at the cost of listing, within budget.
