@@ -142,6 +142,10 @@
       "types": "./dist/util/sharing.d.ts",
       "default": "./dist/util/sharing.js"
     },
+    "./single-member-graph": {
+      "types": "./dist/lockfile/single-member-graph.d.ts",
+      "default": "./dist/lockfile/single-member-graph.js"
+    },
     "./socket-overlays": {
       "types": "./dist/socket/socket-overlays.d.ts",
       "default": "./dist/socket/socket-overlays.js"
