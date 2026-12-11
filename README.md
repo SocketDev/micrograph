@@ -66,6 +66,13 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
 
 ## MicroSBOM
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/micro-sbom-dark.svg">
+    <img src="docs/micro-sbom-light.svg" alt="MicroSBOM" width="360">
+  </picture>
+</p>
+
 [MicroSBOM](docs/micro-sbom.md) is the first spec built on μgraph. It records how software was resolved: packages, dependencies, dependency groups, members, workspaces and producers, plus anything else a tool knows as overlays. A package id is an opaque string the host chooses. More in [examples/](examples), as micrographs and macrographs.
 
 ```ts
