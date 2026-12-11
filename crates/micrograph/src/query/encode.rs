@@ -465,7 +465,8 @@ pub fn listing_value<T: Serialize>(value: &T, work: &mut Work, largest: usize) -
     let mut out = LISTING_OPEN.as_bytes().to_vec();
     serde_json::to_writer(&mut out, value).expect("a listing is JSON");
     work.take(out.capacity())?;
-    let closed = LISTING_STATS.len() + longest_stats() + "}".len();
+    let stats = serde_json::to_string(&LONGEST_STATS).expect("stats are JSON");
+    let closed = LISTING_STATS.len() + stats.len() + "}".len();
     if out.len().saturating_add(closed) > largest {
         return Err(too_long(largest));
     }
@@ -473,16 +474,11 @@ pub fn listing_value<T: Serialize>(value: &T, work: &mut Work, largest: usize) -
 }
 
 // -2.2250738585072014e-308 is as long as a double's JSON gets.
-fn longest_stats() -> usize {
-    let longest = -f64::MIN_POSITIVE;
-    serde_json::to_string(&Stats {
-        ms: longest,
-        steps: longest,
-        held: longest,
-    })
-    .expect("stats are JSON")
-    .len()
-}
+pub const LONGEST_STATS: Stats = Stats {
+    ms: -f64::MIN_POSITIVE,
+    steps: -f64::MIN_POSITIVE,
+    held: -f64::MIN_POSITIVE,
+};
 
 #[derive(Serialize)]
 struct Problem<'a> {

@@ -1,6 +1,6 @@
 use crate::query::encode::{self, Handles, Writer};
 use crate::query::engine::{Answer, Engine, Failure, Value, reported};
-use crate::work::{Done, Fail, Ticket, Work, error};
+use crate::work::{Done, Fail, Stats, Ticket, Work, error};
 
 /// A run's answer, written a chunk at a time, metered as the run.
 pub struct Cursor {
@@ -109,31 +109,30 @@ impl Cursor {
     }
 
     // Only its caveat can make the end long; a run that cannot end in
-    // `largest` drops it, and fails unless it already has.
+    // `largest` drops it, and fails unless it already has. The end is
+    // measured with its stats at their longest, so its stats never decide.
     fn end(&mut self, engine: &mut Engine, largest: usize) -> Done<Chunk> {
         self.ended = true;
-        let mut json = self.end_json();
-        if json.len() > largest {
+        if self.end_json(&encode::LONGEST_STATS).len() > largest {
             if self.outcome.is_ok() {
                 self.fail(engine, encode::too_long(largest))?;
             }
             self.unresolved.clear();
             self.incomplete.clear();
-            json = self.end_json();
         }
         Ok(Chunk {
-            json,
+            json: self.end_json(&self.work.stats()),
             handles: Handles::default(),
             end: true,
         })
     }
 
-    fn end_json(&self) -> String {
+    fn end_json(&self, stats: &Stats) -> String {
         encode::end_chunk(
             self.outcome.as_ref().map(|_| ()),
             &self.unresolved,
             &self.incomplete,
-            &self.work.stats(),
+            stats,
         )
     }
 }
@@ -147,6 +146,7 @@ mod tests {
 
     use super::Cursor;
     use crate::graph::records::Records;
+    use crate::query::encode;
     use crate::query::engine::{Answer, Engine, HostMarks, RunOptions, Value};
     use crate::query::node::{LIMITS, Node, compile};
     use crate::query::overlays::Overlays;
@@ -461,6 +461,18 @@ mod tests {
             format!(r#"{{"op":"set","operation":"except","left":{STOPS},"right":{STOPS}}}"#);
         let mut cursor = started(&mut engine, &empty, f64::INFINITY);
         ended(&mut engine, &mut cursor, 1);
+    }
+
+    #[test]
+    fn decides_the_end_without_its_time() {
+        let longest = encode::end_chunk(Ok(()), &[], &[], &encode::LONGEST_STATS).len();
+        let end = |largest: usize| {
+            let (_, texts) = texts(STOPS, largest);
+            let last: Json = serde_json::from_str(texts.last().expect("an end")).expect("JSON");
+            last["status"].clone()
+        };
+        assert_eq!(end(longest), "ok");
+        assert_eq!(end(longest - 1), "error");
     }
 
     #[test]
