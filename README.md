@@ -7,32 +7,45 @@
 
 A spec language and engine for graphs. A spec declares node kinds, edges, walks and overlays; the engine builds, composes, validates and queries graphs of any spec.
 
-<table>
-<tr>
-<td align="center" width="180"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/minimal-dark.svg"><img src="docs/mascot/minimal-light.svg" alt="Mu beside Mu reduced to eight nodes and seven edges" height="130"></picture></td>
-<td><b>Minimal</b><br>A spec declares node kinds and edges; everything else is an optional, named overlay. Rich SBOM's core is seven node kinds. Licenses, hashes and advisories are overlays, and a reader skips the ones it doesn't know.</td>
-</tr>
-<tr>
-<td align="center" width="180"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/composable-dark.svg"><img src="docs/mascot/composable-light.svg" alt="One giraffe body shared by two different necks and heads" height="130"></picture></td>
-<td><b>Composable</b><br>Graphs merge by union, in any order, any number of times, and equal parts are stored once. Three Apache Camel SBOMs with 7,164 distinct packages compose into one 14.4 MB micrograph, against 20.6 MB for their three CycloneDX JSON files (2.0 MB against 3.4 MB with brotli).</td>
-</tr>
-<tr>
-<td align="center" width="180"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/lightweight-dark.svg"><img src="docs/mascot/lightweight-light.svg" alt="Mu dangling below a pink balloon" height="130"></picture></td>
-<td><b>Lightweight</b><br>One flat JSON array: references are positions, strings and subtrees are written once. Camel's 3,730 packages take 5.23 MB as a micrograph, against 6.86 MB as CycloneDX JSON and 8.92 MB as XML.</td>
-</tr>
-<tr>
-<td align="center" width="180"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/fast-dark.svg"><img src="docs/mascot/fast-light.svg" alt="Mu galloping along a graph path that lights up behind it" height="130"></picture></td>
-<td><b>Fast</b><br>Queries run natively in Rust over hybrid bitsets. Answers stream, and every run has a memory budget, so memory stays bounded however large the answer.</td>
-</tr>
-</table>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/minimal-dark.svg"><img align="left" src="docs/mascot/minimal-light.svg" alt="Mu beside Mu reduced to eight nodes and seven edges" height="120" hspace="16"></picture>
 
-- **Micrograph** (μgraph): a graph's document, one flat JSON array; its header names the spec.
-- **Macrograph**: the same graph expanded for reading; imports back to its micrograph.
-- **Minimal core:** a spec's kinds and edges; everything else is overlays, named and optional. Readers skip ones they don't know; hosts add their own.
-- **Flat:** references are positions. Written as a stream.
-- **Shared:** equal subtrees are one record.
-- **Canonical:** one order and encoding, so equal graphs are equal bytes.
-- **Composes by union:** graphs written apart merge into one, in any order, any number of times. Commutative, associative, idempotent.
+<h3>Minimal</h3>
+<ul>
+  <li>A spec declares node kinds and edges</li>
+  <li>Everything else is a named, optional overlay</li>
+  <li>Readers skip overlays they don't know</li>
+</ul>
+<br clear="left">
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/composable-dark.svg"><img align="left" src="docs/mascot/composable-light.svg" alt="One giraffe body shared by two different necks and heads" height="120" hspace="16"></picture>
+
+<h3>Composable</h3>
+<ul>
+  <li>Graphs merge by union, in any order, any number of times</li>
+  <li>Equal parts are stored once</li>
+  <li>Equal graphs are equal bytes</li>
+</ul>
+<br clear="left">
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/lightweight-dark.svg"><img align="left" src="docs/mascot/lightweight-light.svg" alt="Mu dangling below a pink balloon" height="120" hspace="16"></picture>
+
+<h3>Lightweight</h3>
+<ul>
+  <li>Micrograph: one flat JSON array, references as positions</li>
+  <li>Strings and subtrees written once</li>
+  <li>Macrograph: the same graph expanded for reading</li>
+</ul>
+<br clear="left">
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/fast-dark.svg"><img align="left" src="docs/mascot/fast-light.svg" alt="Mu galloping along a graph path that lights up behind it" height="120" hspace="16"></picture>
+
+<h3>Fast</h3>
+<ul>
+  <li>Native Rust engine over hybrid bitsets</li>
+  <li>Answers stream</li>
+  <li>Every query runs within a memory budget</li>
+</ul>
+<br clear="left">
 
 Query language: [docs/query-language.md](docs/query-language.md).
 
