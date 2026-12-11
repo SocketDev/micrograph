@@ -2,15 +2,26 @@ import { describe, expect, it } from 'vitest'
 
 import { RICH_SBOM_HEADER, RICH_SBOM_SPEC } from '../format/document.js'
 import { GRAPH_QUERY_LIMITS, GraphQueryError, Q } from './graph-query.js'
-import { ATLAS, atlas, atlasOverlaid, randomAtlas } from '../testing/test-atlas-docs.js'
+import { ATLAS, ATLAS_HEADER, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
 import { listedNodes, queryEngine, subjectPaths, universeNodes, valueOf } from '../testing/test-query.js'
 import { answered, memberLayers, randomModules, withoutUniverse } from '../testing/test-utils.js'
-import { compareChains, crossingPaths, groupWalk, routeWalk, sourcePaths } from '../testing/test-walk-reference.js'
+import {
+  compareChains,
+  crossingPaths,
+  fieldsAt,
+  groupWalk,
+  routeWalk,
+  sourcePaths,
+  stepEdges,
+  stepsReference,
+  transposed,
+} from '../testing/test-walk-reference.js'
 
 import type {
   GraphChains,
   GraphQueryEngine,
   GraphQueryHost,
+  GraphQueryNode,
   GraphQuerySort,
   GraphQueryValue,
   GraphRunOptions,
@@ -352,7 +363,7 @@ describe('the query language over a spec of another format', () => {
     expect((await subjectPaths(others.value)).length).toBe(5)
     const places = await answer(
       engine,
-      Q.subjects('leg').where(scenic).ends().follow('at', 'place'),
+      Q.subjects('leg').where(scenic).ends().follow('at'),
     )
     expect(places.value).toMatchObject({ sort: 'nodes', nodes: [1, 3] })
   })
@@ -360,7 +371,7 @@ describe('the query language over a spec of another format', () => {
   it('names the nodes only some subjects end in, from all but them', async () => {
     const engine = await engineOf(atlas())
     const alt = Q.subjects('route', 'label', 'alt').under('leg')
-    const onlyAlt = Q.subjects('leg').except(alt).ends().follow('at', 'place')
+    const onlyAlt = Q.subjects('leg').except(alt).ends().follow('at')
     const { value, caveat } = await answer(
       engine,
       Q.nodes('place').except(onlyAlt),
@@ -373,7 +384,7 @@ describe('the query language over a spec of another format', () => {
     const engine = await engineOf(atlas())
     const alt = Q.subjects('route', 'label', 'alt').under('leg')
     const query = Q.nodes('place').except(
-      Q.subjects('leg').except(alt).ends().follow('at', 'place'),
+      Q.subjects('leg').except(alt).ends().follow('at'),
     )
     const plan = engine.compile(query)
     let budget = 1
@@ -491,14 +502,125 @@ describe('the query language over a spec of another format', () => {
   })
 })
 
+describe('node operators', () => {
+  const nodesOf = async (engine: GraphQueryEngine, query: NodesExpr, params = {}) =>
+    listedNodes((await valueOf(engine, query, 'nodes', { params })).value)
+
+  it('match a glob of any run and one code point, every other character as itself', async () => {
+    const codes = ['ab', 'axb', 'a*b', 'a?b', 'a\\b', 'a\\xb', 'a\u{1F600}b', '[ab]', 'a', '']
+    const engine = queryEngine(ATLAS, [ATLAS_HEADER, ...codes.map(code => ({ is: 'place', code }))])
+    const matched = async (glob: string) => (await nodesOf(engine, Q.nodes('place', 'code', glob))).map(at => codes[at - 1])
+    expect(await matched('a?b')).toEqual(['axb', 'a*b', 'a?b', 'a\\b', 'a\u{1F600}b'])
+    expect(await matched('a*b')).toEqual(['ab', 'axb', 'a*b', 'a?b', 'a\\b', 'a\\xb', 'a\u{1F600}b'])
+    expect(await matched('a\\*b')).toEqual(['a\\b', 'a\\xb'])
+    expect(await matched('a\\?b')).toEqual(['a\\xb'])
+    expect(await matched('[ab]')).toEqual(['[ab]'])
+    expect(await matched('*')).toEqual(codes)
+    expect(await matched('?')).toEqual(['a'])
+  })
+
+  it('match nothing for a node without the field, or for no values', async () => {
+    const doc = [RICH_SBOM_HEADER, { type: 'producer', tool: 't' }, { type: 'producer', tool: 't', source: 's' }]
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    expect(await nodesOf(engine, Q.nodes('producer', 'source', '*'))).toEqual([2])
+    expect(await nodesOf(engine, Q.named('producer', 'source', ''))).toEqual([])
+    expect(await nodesOf(engine, Q.nodes('producer', 'tool', Q.param('tools')), { tools: [] })).toEqual([])
+    expect(await nodesOf(engine, Q.named('producer', 'tool', Q.param('tools')), { tools: [] })).toEqual([])
+  })
+
+  it('follow a slot from each kind that has it, to every kind it names', async () => {
+    const engine = queryEngine(ATLAS, atlas())
+    expect(await nodesOf(engine, Q.nodes('stop').follow('at'))).toEqual([1, 2, 3, 4, 14])
+    expect(await nodesOf(engine, Q.nodes('stop').follow('at').follow('routes'))).toEqual([11, 12])
+    expect(await nodesOf(engine, Q.nodes('stop').union(Q.nodes('route')).follow('next'))).toEqual([6, 7])
+    const dangling = queryEngine(ATLAS, [ATLAS_HEADER, { is: 'place', code: 'A' }, { is: 'stop', place: 9 }, { is: 'stop', place: 1 }])
+    expect(await nodesOf(dangling, Q.nodes('stop').follow('at'))).toEqual([1])
+  })
+
+  it('refuse what no static kind of the input has', async () => {
+    const engine = queryEngine(ATLAS, atlas())
+    const refused = (query: GraphQueryNode | NodesExpr, rule: string, message: string) =>
+      expect(() => engine.compile(query), message).toThrow(expect.objectContaining({ rule, message }))
+    const code = { arg: 'literal', value: 'A' } as const
+    refused({ op: 'nodes', kind: 'place', field: 'name', match: code }, 'spec', 'Kind place has no field name')
+    refused({ op: 'nodes', kind: 'place', field: 'code' }, 'sort', 'nodes takes field and match together')
+    refused({ op: 'nodes', kind: 'place', match: code }, 'sort', 'nodes takes field and match together')
+    refused(Q.nodes('place').follow('at'), 'spec', 'No kind of {place} has slot at')
+    refused(Q.nodes('stop').follow('at').follow('next'), 'spec', 'No kind of {place, region} has slot next')
+    refused(Q.nodes('stop').intersect(Q.nodes('route')).follow('next'), 'spec', 'No kind of {} has slot next')
+    refused(Q.subjects('leg').ends().follow('routes'), 'spec', 'No kind of {stop} has slot routes')
+    refused(Q.steps('route', Q.nodes('place')).follow('routes'), 'spec', 'No kind of {stop} has slot routes')
+    refused(Q.nodes('place').listers('next', 'route'), 'spec', 'Kind route has no slot next')
+    expect(() => engine.compile(Q.nodes('stop').except(Q.nodes('route')).follow('next'))).not.toThrow()
+    for (const depth of [0, -1, 1.5, Number.NaN, Infinity]) {
+      refused(Q.steps('route', Q.nodes('stop'), depth), 'limit', `steps takes a positive whole depth, not ${depth}`)
+      refused(Q.reverseSteps('route', Q.nodes('stop'), depth), 'limit', `reverseSteps takes a positive whole depth, not ${depth}`)
+    }
+  })
+
+  const walks = Array.from({ length: 20 }, (_, at) => at + 1).flatMap(seed => [
+    {
+      label: `atlas ${seed}`,
+      seed,
+      spec: ATLAS,
+      doc: randomAtlas(seed),
+      walk: 'route',
+      type: 'is',
+      kind: 'stop',
+      step: 'next',
+      anchor: { kind: 'place', field: 'code', slot: 'at', member: 'place' },
+    },
+    {
+      label: `modules ${seed}`,
+      seed,
+      spec: RICH_SBOM_SPEC,
+      doc: randomModules(seed),
+      walk: 'group',
+      type: 'type',
+      kind: 'dependency',
+      step: 'dependsOn',
+      anchor: { kind: 'package', field: 'id', slot: 'subject', member: 'package' },
+    },
+  ])
+
+  it.each(walks)('step as composed edges, seeds reached included, $label', async ({ seed, spec, doc, walk, type, kind, step, anchor }) => {
+    const engine = queryEngine(spec, doc)
+    const forward = stepEdges(doc, type, kind, step)
+    const backward = transposed(forward)
+    const field = (at: number, name: string) => fieldsAt(doc, at)[name]
+    const anchors = doc.flatMap((_, at) => (field(at, type) === anchor.kind ? [at] : []))
+    const seedsAt = Q.nodes(anchor.kind, anchor.field, Q.param('anchors')).listers(anchor.slot, kind)
+    const random = atlasRandom(seed)
+    for (let pick = 0; pick < 4; pick++) {
+      const chosen = anchors.filter(() => random(2) === 0)
+      const seeds = [...forward.keys()].filter(node => chosen.includes(Number(field(node, anchor.member))))
+      const params = { anchors: chosen.map(at => String(field(at, anchor.field))) }
+      for (const depth of [1, 2, 3, undefined]) {
+        const reference = (edges: Map<number, number[]>) => stepsReference(edges, seeds, depth ?? Infinity, doc.length)
+        const label = `seeds ${seeds.join()}, depth ${depth}`
+        expect(await nodesOf(engine, Q.steps(walk, seedsAt, depth), params), label).toEqual(reference(forward))
+        expect(await nodesOf(engine, Q.reverseSteps(walk, seedsAt, depth), params), label).toEqual(reference(backward))
+      }
+    }
+  })
+
+  it('pass every unresolved node to what reaches a node, and those reached to what a node reaches', async () => {
+    const engine = queryEngine(ATLAS, atlas())
+    const atA = Q.nodes('place', 'code', 'A').listers('at', 'stop')
+    expect((await answer(engine, Q.reverseSteps('route', atA))).caveat).toEqual([5])
+    expect((await answer(engine, Q.steps('route', atA))).caveat).toEqual([])
+    expect((await answer(engine, Q.steps('route', Q.nodes('stop')))).caveat).toEqual([5])
+  })
+})
+
 describe('universes of all-but answers, held without listing them', () => {
   const uses = Q.subjects('group').under('use')
   const tests = Q.subjects('group', 'name', 'test').under('use')
   const ends = uses.except(tests).ends()
-  const packages = (set: typeof uses) => set.ends().follow('subject', 'package')
+  const packages = (set: typeof uses) => set.ends().follow('subject')
   const queries = {
     ends,
-    follow: ends.follow('subject', 'package'),
+    follow: ends.follow('subject'),
     listers: ends.listers('dependsOn', 'dependency'),
     onlyTest: packages(tests).except(packages(uses.except(tests))),
     neverTest: packages(uses.except(tests)).except(packages(tests)),
@@ -507,7 +629,7 @@ describe('universes of all-but answers, held without listing them', () => {
   const mains = Q.subjects('group', 'name', 'main').under('use')
   const withPlain: [NodesExpr, NodesExpr][] = [
     [queries.ends, mains.ends()],
-    [queries.follow, mains.ends().follow('subject', 'package')],
+    [queries.follow, mains.ends().follow('subject')],
     [queries.listers, mains.ends().listers('dependsOn', 'dependency')],
     [queries.onlyTest, packages(tests).except(packages(mains))],
     [queries.neverTest, packages(mains).except(packages(tests))],
@@ -601,7 +723,7 @@ describe('universes of all-but answers, held without listing them', () => {
 describe('query results', () => {
   it('answer with what the run spent', async () => {
     const engine = await engineOf(atlas())
-    const result = await engine.run(engine.compile(Q.subjects('leg').ends().follow('at', 'place')))
+    const result = await engine.run(engine.compile(Q.subjects('leg').ends().follow('at')))
     expect(result.ok).toBe(true)
     expect(result.stats.steps).toBeGreaterThan(0)
     expect(result.stats.ms).toBeGreaterThanOrEqual(0)
@@ -685,7 +807,7 @@ describe('query results', () => {
     const doc = memberLayers(4)
     const engine = queryEngine(RICH_SBOM_SPEC, doc)
     const uses = Q.subjects('group').under('use')
-    const plan = engine.compile(uses.except(Q.subjects('group', 'name', 'test').under('use')).ends().follow('subject', 'package'))
+    const plan = engine.compile(uses.except(Q.subjects('group', 'name', 'test').under('use')).ends().follow('subject'))
     const { value } = answered(await engine.run(plan))
     if (value.sort !== 'nodes' || !value.universe) {
       throw new Error('Expected an all-but answer')

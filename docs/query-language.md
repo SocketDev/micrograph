@@ -109,6 +109,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - `up`/`under` with no lift between the kinds.
   - `direct` on a kind whose last level is not a walk.
 - **C2 `sort`:** an operand of the wrong sort.
+  - `nodes` with only one of `field` and `match`.
   - A set operation over two sorts, or over subjects of two kinds.
   - `at` whose nodes' kinds are not each at exactly one level of `K`.
   - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` kinds are not `N`.

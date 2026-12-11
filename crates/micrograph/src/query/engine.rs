@@ -40,14 +40,21 @@ pub enum ParamValue {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Follow {
     Follow,
-    Listers,
+    Listers(i32),
 }
 
 impl Follow {
     fn name(self) -> &'static str {
         match self {
             Follow::Follow => "follow",
-            Follow::Listers => "listers",
+            Follow::Listers(_) => "listers",
+        }
+    }
+
+    fn kind(self) -> Option<i32> {
+        match self {
+            Follow::Follow => None,
+            Follow::Listers(kind) => Some(kind),
         }
     }
 }
@@ -56,7 +63,8 @@ impl Follow {
 /// lists each universe once.
 pub struct Universe {
     pub key: String,
-    pub kind: i32,
+    // None when the universe holds nodes of any kind.
+    pub kind: Option<i32>,
     source: UniverseSource,
 }
 
@@ -67,7 +75,6 @@ enum UniverseSource {
     Followed {
         op: Follow,
         slot: String,
-        kind: i32,
         above: Option<Arc<Universe>>,
     },
 }
@@ -614,10 +621,7 @@ impl Scope<'_> {
     }
 
     fn field_of(engine: &Engine, kind: i32, field: &str) -> Done<usize> {
-        let at = engine
-            .spec
-            .kind(kind)
-            .and_then(|each| each.strings.iter().position(|string| string.name == field));
+        let at = engine.spec.kind(kind).and_then(|each| each.field(field));
         match at {
             Some(at) => Ok(at),
             None => query_error(
@@ -631,12 +635,7 @@ impl Scope<'_> {
     }
 
     fn role_of(engine: &Engine, kind: i32, slot: &str) -> Option<usize> {
-        engine
-            .spec
-            .kind(kind)?
-            .roles
-            .iter()
-            .position(|role| role == slot)
+        engine.spec.kind(kind)?.role(slot)
     }
 
     fn slot_of(engine: &Engine, kind: i32, slot: &str) -> Done<usize> {
@@ -665,7 +664,7 @@ impl Scope<'_> {
         let at = Self::field_of(engine, kind, field)?;
         let globs = self.values(match_)?;
         let records = &engine.records;
-        let symbol = |node: i32| records.symbol(node, at).unwrap_or(Symbol::EMPTY);
+        let symbol = |node: i32| records.symbol(node, at);
         if exact {
             let wanted: FxSet<Symbol> = globs
                 .iter()
@@ -675,14 +674,16 @@ impl Scope<'_> {
             return Ok(nodes
                 .iter()
                 .copied()
-                .filter(|&node| wanted.contains(&symbol(node)))
+                .filter(|&node| symbol(node).is_some_and(|symbol| wanted.contains(&symbol)))
                 .collect());
         }
         let mut matched: FxMap<Symbol, bool> = FxMap::default();
         let mut found = Vec::new();
         for &node in nodes {
             self.work.steps(globs.len())?;
-            let symbol = symbol(node);
+            let Some(symbol) = symbol(node) else {
+                continue;
+            };
             let matches = *matched.entry(symbol).or_insert_with(|| {
                 let text = records.resolve(symbol);
                 globs.iter().any(|glob| glob_matches(glob, text))
@@ -717,14 +718,15 @@ impl Scope<'_> {
                 )?;
                 Ok(Value::Nodes(Nodes::plain(nodes)))
             }
-            Node::Follow { input, slot, kind } => {
+            Node::Follow { input, slot } => {
                 let input = self.node_value(engine, input, scope)?;
-                self.followed(engine, Follow::Follow, slot, kind, &input)
+                self.followed(engine, Follow::Follow, slot, &input)
                     .map(Value::Nodes)
             }
             Node::Listers { input, slot, kind } => {
+                let kind = Self::kind_index(engine, kind)?;
                 let input = self.node_value(engine, input, scope)?;
-                self.followed(engine, Follow::Listers, slot, kind, &input)
+                self.followed(engine, Follow::Listers(kind), slot, &input)
                     .map(Value::Nodes)
             }
             Node::Subjects {
@@ -1167,10 +1169,13 @@ impl Scope<'_> {
         if engine.universes.contains_key(&universe.key) {
             return self.listed_holding(engine, universe, nodes);
         }
+        let Some(kind) = universe.kind else {
+            return self.held_by(engine, universe, nodes);
+        };
         let of_kind: Vec<i32> = nodes
             .iter()
             .copied()
-            .filter(|&node| engine.space.graph.kind_of(node) == universe.kind)
+            .filter(|&node| engine.space.graph.kind_of(node) == kind)
             .collect();
         self.held_by(engine, universe, &of_kind)
     }
@@ -1211,10 +1216,6 @@ impl Scope<'_> {
                 let Some(above) = above else {
                     return Ok(FxSet::default());
                 };
-                // Listing fails on a kind without the slot, so let it decide.
-                if *op == Follow::Follow && Self::role_of(engine, above.kind, slot).is_none() {
-                    return self.listed_holding(engine, universe, nodes);
-                }
                 let mut from = Vec::with_capacity(nodes.len());
                 for &node in nodes {
                     from.push(self.counterparts(engine, *op, slot, node)?);
@@ -1240,7 +1241,7 @@ impl Scope<'_> {
     ) -> Done<Vec<i32>> {
         let found = match op {
             Follow::Follow => self.back_of(engine, node, slot)?,
-            Follow::Listers => self.forward_of(engine, node, slot)?,
+            Follow::Listers(_) => self.forward_of(engine, node, slot)?,
         };
         self.work.steps(found.len() + 1)?;
         Ok(found)
@@ -1251,22 +1252,19 @@ impl Scope<'_> {
         engine: &mut Engine,
         op: Follow,
         slot: &str,
-        kind: &str,
         input: &Nodes,
     ) -> Done<Nodes> {
-        let kind_at = Self::kind_index(engine, kind)?;
         if !input.complemented {
             return Ok(Nodes::plain(engine.follow_step(
                 self.work,
                 op,
                 slot,
-                kind_at,
                 &input.nodes,
             )?));
         }
         // All but A: the nodes whose every counterpart in the universe is in A.
         let left: FxSet<i32> = input.nodes.iter().copied().collect();
-        let candidates = engine.follow_step(self.work, op, slot, kind_at, &input.nodes)?;
+        let candidates = engine.follow_step(self.work, op, slot, &input.nodes)?;
         let mut around = Vec::with_capacity(candidates.len());
         for &node in &candidates {
             around.push(self.counterparts(engine, op, slot, node)?);
@@ -1292,15 +1290,15 @@ impl Scope<'_> {
         let above = input.universe.clone();
         let universe = Universe {
             key: format!(
-                "{} {} {slot} {kind}",
+                "{} {} {slot} {}",
                 above.as_ref().map_or("", |above| above.key.as_str()),
-                op.name()
+                op.name(),
+                op.kind().unwrap_or(-1)
             ),
-            kind: kind_at,
+            kind: op.kind(),
             source: UniverseSource::Followed {
                 op,
                 slot: slot.to_string(),
-                kind: kind_at,
                 above,
             },
         };
@@ -1325,7 +1323,9 @@ impl Scope<'_> {
                     continue;
                 };
                 for &listed in graph.targets(at, role)? {
-                    index.entry(listed).or_default().push(at);
+                    if graph.records.has(listed) {
+                        index.entry(listed).or_default().push(at);
+                    }
                 }
             }
             self.work.steps(graph.size())?;
@@ -1478,7 +1478,7 @@ impl Scope<'_> {
         let (a, b) = engine.space.cell_kinds(kind)?;
         let universe = Universe {
             key: ends_key(kind),
-            kind: if paired { b } else { a },
+            kind: Some(if paired { b } else { a }),
             source: UniverseSource::Ends { kind: kind.clone() },
         };
         self.work.step(order.cost())?;
@@ -1711,40 +1711,43 @@ impl Scope<'_> {
         if !forward {
             self.passed_everything(engine, walk)?;
         }
-        let mut depth_of: FxMap<i32, f64> = FxMap::default();
-        let mut queue: Vec<i32> = Vec::new();
-        for &seed in seeds.iter() {
-            if let Slot::Vacant(vacant) = depth_of.entry(seed) {
-                vacant.insert(0.0);
-                queue.push(seed);
-            }
-        }
-        let mut found = Vec::new();
-        let mut head = 0;
+        self.work.steps(seeds.len())?;
+        // Whether a step reaches each node queued; seeds start unreached.
+        let mut reached: FxMap<i32, bool> = seeds.iter().map(|&seed| (seed, false)).collect();
+        let mut queue: Vec<i32> = reached.keys().copied().collect();
+        let (mut head, mut level, mut level_end) = (0, 0.0, queue.len());
         while head < queue.len() {
-            let node = queue[head];
+            if head == level_end {
+                level += 1.0;
+                level_end = queue.len();
+            }
+            if depth.is_some_and(|depth| level >= depth) {
+                break;
+            }
+            let next = edges.of(queue[head]);
             head += 1;
-            let at_depth = depth_of[&node];
-            if at_depth > 0.0 {
-                found.push(node);
-            }
-            if depth.is_some_and(|depth| at_depth >= depth) {
-                continue;
-            }
-            let next = edges.of(node);
             self.work.steps(next.len() + 1)?;
             for &child in next {
-                if let Slot::Vacant(vacant) = depth_of.entry(child) {
-                    vacant.insert(at_depth + 1.0);
-                    queue.push(child);
+                match reached.entry(child) {
+                    Slot::Vacant(vacant) => {
+                        vacant.insert(true);
+                        queue.push(child);
+                    }
+                    Slot::Occupied(mut occupied) => {
+                        occupied.insert(true);
+                    }
                 }
             }
         }
         if forward {
             self.passed_nodes(engine, walk, &queue)?;
         }
-        found.sort_unstable();
-        Ok(Value::Nodes(Nodes::plain(found)))
+        let found: Vec<i32> = reached
+            .into_iter()
+            .filter_map(|(node, reached)| reached.then_some(node))
+            .collect();
+        charge_sort(found.len(), self.work)?;
+        Ok(Value::Nodes(Nodes::plain(sorted_unique(found))))
     }
 
     fn rewrites(
@@ -2146,17 +2149,12 @@ impl Engine {
     fn list_universe(&mut self, universe: &Universe, work: &mut Work) -> Done<Vec<i32>> {
         match &universe.source {
             UniverseSource::Ends { kind } => Ok(self.ends_of(kind, work)?.to_vec()),
-            UniverseSource::Followed {
-                op,
-                slot,
-                kind,
-                above,
-            } => {
+            UniverseSource::Followed { op, slot, above } => {
                 let listed = match above {
                     Some(above) => self.universe_nodes(above, work)?.nodes.clone(),
                     None => Vec::new(),
                 };
-                self.follow_step(work, *op, slot, *kind, &listed)
+                self.follow_step(work, *op, slot, &listed)
             }
         }
     }
@@ -2166,7 +2164,6 @@ impl Engine {
         work: &mut Work,
         op: Follow,
         slot: &str,
-        kind: i32,
         nodes: &[i32],
     ) -> Done<Vec<i32>> {
         let mut found = FxSet::default();
@@ -2174,17 +2171,21 @@ impl Engine {
         match op {
             Follow::Follow => {
                 for &node in nodes {
-                    let at = Scope::slot_of(self, graph.kind_of(node), slot)?;
+                    work.steps(1)?;
+                    let Some(at) = Scope::role_of(self, graph.kind_of(node), slot) else {
+                        continue;
+                    };
                     let targets = graph.targets(node, at)?;
-                    work.steps(targets.len() + 1)?;
-                    for &target in targets {
-                        if graph.kind_of(target) == kind {
-                            found.insert(target);
-                        }
-                    }
+                    work.steps(targets.len())?;
+                    found.extend(
+                        targets
+                            .iter()
+                            .copied()
+                            .filter(|&target| graph.records.has(target)),
+                    );
                 }
             }
-            Follow::Listers => {
+            Follow::Listers(kind) => {
                 let wanted: FxSet<i32> = nodes.iter().copied().collect();
                 let at = Scope::slot_of(self, kind, slot)?;
                 for &lister in graph.block(kind) {
