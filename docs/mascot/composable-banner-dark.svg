@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="460" height="130" viewBox="0 0 460 130" role="img" aria-label="Composable">
+<defs><linearGradient id="t" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FF0095"/><stop offset="1" stop-color="#8735D9"/></linearGradient></defs>
+<svg x="0" y="0" width="170" height="130" viewBox="67 30 194 193" preserveAspectRatio="xMidYMid meet">
+
+<g transform="translate(38.7 16.0) scale(0.867) translate(-90 -0)">
+<defs><linearGradient id="m_g1" gradientUnits="userSpaceOnUse" x1="130" y1="0" x2="340" y2="0"><stop offset="0" stop-color="#FF0095"/><stop offset="1" stop-color="#8735D9"/></linearGradient></defs>
+<ellipse cx="230" cy="228" rx="76" ry="5" fill="#F7F3EF" opacity=".08"/>
+<g fill="#6A24B0"><rect x="204" y="168" width="11" height="56" rx="5.5"/><rect x="246" y="168" width="11" height="56" rx="5.5"/></g>
+<g fill="#8735D9"><rect x="184" y="170" width="11" height="56" rx="5.5"/><rect x="266" y="170" width="11" height="56" rx="5.5"/></g>
+<g fill="#F7F3EF"><rect x="204" y="217" width="11" height="7" rx="3"/><rect x="246" y="217" width="11" height="7" rx="3"/><rect x="184" y="219" width="11" height="7" rx="3"/><rect x="266" y="219" width="11" height="7" rx="3"/></g>
+<path d="M192 150 L164 90" stroke="url(#m_g1)" stroke-width="24" stroke-linecap="round"/>
+<path d="M268 150 L304 70" stroke="url(#m_g1)" stroke-width="24" stroke-linecap="round"/>
+<rect x="170" y="132" width="120" height="52" rx="26" fill="url(#m_g1)"/>
+<ellipse cx="176" cy="77" rx="9" ry="4.5" transform="rotate(25 176 77)" fill="#FF5FBD"/>
+<g stroke="#F7F3EF" stroke-width="4" stroke-linecap="round"><path d="M166 72 L170 57"/><path d="M156 70 L155 55"/></g>
+<g fill="#F7F3EF"><circle cx="170" cy="55" r="5"/><circle cx="155" cy="53" r="5"/></g>
+<ellipse cx="158" cy="84" rx="19" ry="15" fill="url(#m_g1)"/>
+<ellipse cx="142" cy="92" rx="12" ry="10" fill="#E3C1FF"/>
+<circle cx="137" cy="89" r="1.6" fill="#510D79"/>
+<path d="M133 97 Q138 100 143 97" fill="none" stroke="#510D79" stroke-width="1.6" stroke-linecap="round"/>
+<circle cx="157" cy="80" r="3.6" fill="#29202E"/><circle cx="155.8" cy="78.7" r="1.2" fill="#FFFFFF"/>
+<ellipse cx="294" cy="53" rx="9" ry="4.5" transform="rotate(-25 294 53)" fill="#BB72EE"/>
+<g stroke="#F7F3EF" stroke-width="4" stroke-linecap="round"><path d="M304 48 L300 33"/><path d="M314 46 L315 31"/><path d="M324 50 L328 41" stroke-width="3.5"/></g>
+<g fill="#F7F3EF"><circle cx="300" cy="31" r="5"/><circle cx="315" cy="29" r="5"/><circle cx="328" cy="39" r="4"/></g>
+<ellipse cx="312" cy="60" rx="19" ry="15" fill="url(#m_g1)"/>
+<ellipse cx="328" cy="68" rx="12" ry="10" fill="#FF5FBD"/>
+<circle cx="333" cy="65" r="1.6" fill="#510D79"/>
+<path d="M323 73 Q328 77 333 73" fill="none" stroke="#510D79" stroke-width="1.6" stroke-linecap="round"/>
+<path d="M306 55 Q313 51 320 55" fill="none" stroke="#29202E" stroke-width="3" stroke-linecap="round"/>
+<path d="M172 106 L182 128 L198 152 L230 144 L262 152 L279 126 L290 102 L299 82 M198 152 L230 168 L262 152" fill="none" stroke="#F7F3EF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+<g fill="#F7F3EF"><circle cx="172" cy="106" r="4.5"/><circle cx="182" cy="128" r="4.5"/><circle cx="279" cy="126" r="4.5"/><circle cx="290" cy="102" r="4.5"/><circle cx="299" cy="82" r="4.5"/></g>
+<g fill="#F7F3EF" stroke="#F7F3EF" stroke-width="2"><circle cx="198" cy="152" r="5.5"/><circle cx="230" cy="144" r="5.5"/><circle cx="262" cy="152" r="5.5"/><circle cx="230" cy="168" r="5.5"/></g>
+</g>
+</svg>
+<text x="188" y="81" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="44" font-weight="700" fill="url(#t)">Composable</text>
+</svg>

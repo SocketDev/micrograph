@@ -7,45 +7,45 @@
 
 A spec language and engine for graphs. A spec declares node kinds, edges, walks and overlays; the engine builds, composes, validates and queries graphs of any spec.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/minimal-dark.svg"><img align="left" src="docs/mascot/minimal-light.svg" alt="Mu beside Mu reduced to eight nodes and seven edges" height="120" hspace="16"></picture>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/minimal-banner-dark.svg">
+    <img src="docs/mascot/minimal-banner-light.svg" alt="Minimal" height="110">
+  </picture>
+</p>
+<p align="center">
+  A spec declares node kinds and edges<br>Everything else is a named, optional overlay<br>Readers skip overlays they don&#x27;t know
+</p>
 
-<h3>Minimal</h3>
-<ul>
-  <li>A spec declares node kinds and edges</li>
-  <li>Everything else is a named, optional overlay</li>
-  <li>Readers skip overlays they don't know</li>
-</ul>
-<br clear="left">
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/composable-banner-dark.svg">
+    <img src="docs/mascot/composable-banner-light.svg" alt="Composable" height="110">
+  </picture>
+</p>
+<p align="center">
+  Graphs merge by union, in any order, any number of times<br>Equal parts are stored once<br>Equal graphs are equal bytes
+</p>
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/composable-dark.svg"><img align="left" src="docs/mascot/composable-light.svg" alt="One giraffe body shared by two different necks and heads" height="120" hspace="16"></picture>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/lightweight-banner-dark.svg">
+    <img src="docs/mascot/lightweight-banner-light.svg" alt="Lightweight" height="110">
+  </picture>
+</p>
+<p align="center">
+  Micrograph: one flat JSON array, references as positions<br>Strings and subtrees are written once<br>Macrograph: the same graph expanded for reading
+</p>
 
-<h3>Composable</h3>
-<ul>
-  <li>Graphs merge by union, in any order, any number of times</li>
-  <li>Equal parts are stored once</li>
-  <li>Equal graphs are equal bytes</li>
-</ul>
-<br clear="left">
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/lightweight-dark.svg"><img align="left" src="docs/mascot/lightweight-light.svg" alt="Mu dangling below a pink balloon" height="120" hspace="16"></picture>
-
-<h3>Lightweight</h3>
-<ul>
-  <li>Micrograph: one flat JSON array, references as positions</li>
-  <li>Strings and subtrees written once</li>
-  <li>Macrograph: the same graph expanded for reading</li>
-</ul>
-<br clear="left">
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/fast-dark.svg"><img align="left" src="docs/mascot/fast-light.svg" alt="Mu galloping along a graph path that lights up behind it" height="120" hspace="16"></picture>
-
-<h3>Fast</h3>
-<ul>
-  <li>Native Rust engine over hybrid bitsets</li>
-  <li>Answers stream</li>
-  <li>Every query runs within a memory budget</li>
-</ul>
-<br clear="left">
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/fast-banner-dark.svg">
+    <img src="docs/mascot/fast-banner-light.svg" alt="Fast" height="110">
+  </picture>
+</p>
+<p align="center">
+  Native Rust engine over hybrid bitsets<br>Answers stream<br>Every query runs within a memory budget
+</p>
 
 Query language: [docs/query-language.md](docs/query-language.md).
 
