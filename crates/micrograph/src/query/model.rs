@@ -631,12 +631,6 @@ impl Model {
             .drop_run(run);
     }
 
-    pub fn positions_of(&self, kind: i32) -> Vec<i32> {
-        (0..self.size as i32)
-            .filter(|&at| self.kinds[at as usize] == kind)
-            .collect()
-    }
-
     /// The walk nodes whose subject is one of `subjects`, crossings left out.
     pub fn naming(&self, subjects: &[i32]) -> Vec<i32> {
         let mut found: Vec<i32> = subjects
@@ -651,10 +645,6 @@ impl Model {
         usize::try_from(at)
             .ok()
             .and_then(|at| self.names.get(at).copied().flatten())
-    }
-
-    pub fn key_name(&self, at: i32) -> Symbol {
-        self.name(at).unwrap_or(Symbol::EMPTY)
     }
 
     pub fn sources_of(&self, identity: i32) -> &[i32] {

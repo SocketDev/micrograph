@@ -67,6 +67,16 @@ impl fmt::Display for Count {
     }
 }
 
+// Decimal formatting is superlinear in the digits; huge counts are shown by
+// bit length.
+pub fn sized(count: &BigUint) -> String {
+    if count.bits() <= 64 {
+        count.to_string()
+    } else {
+        format!("about 2^{}", count.bits() - 1)
+    }
+}
+
 pub fn affords(work: &Work, steps: &BigUint) -> bool {
     let left = work.left();
     left == f64::INFINITY || *steps <= BigUint::from(left.floor() as u128)

@@ -1,8 +1,7 @@
-use crate::query::counts::{Count, affords};
+use crate::query::counts::{Count, affords, sized};
 use crate::query::hits::{Components, Lists};
 use crate::query::members::{Entry, enter_of, entered_from};
 use crate::query::model::{Model, components_of};
-use crate::query::paths::sized;
 use crate::query::subjects::{charge_sort, sorted_unique};
 use crate::util::interner::Symbol;
 use crate::util::js::number;

@@ -8,7 +8,6 @@ import type {
   GraphQueryProblem,
   GraphQueryStats,
   GraphQueryValue,
-  GraphSubgraph,
 } from './graph-query.js'
 
 export const GRAPH_QUERY_NATIVE_VERSION = '0.3.0'
@@ -165,16 +164,10 @@ export type NativeQueryValue =
         readonly crossed: NativeSubjectSet
       }
     }
-  | {
-      readonly sort: 'subgraphs'
-      readonly subgraphs: readonly (Omit<GraphSubgraph, 'edges'> & {
-        readonly edges: readonly (readonly [node: number, targets: readonly number[]])[]
-      })[]
-    }
   | Extract<
       GraphQueryValue,
       {
-        readonly sort: 'paths' | 'counts' | 'intos' | 'chains' | 'rewrites' | 'count' | 'shortest' | 'all' | 'reaches' | 'graph'
+        readonly sort: 'rewrites' | 'count' | 'shortest' | 'all' | 'reaches' | 'graph'
       }
     >
 

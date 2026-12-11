@@ -133,29 +133,16 @@ pub enum Node {
         walk: String,
         input: Box<Node>,
     },
-    Subgraph {
-        walk: String,
-        sources: Box<Node>,
-        targets: Box<Node>,
-    },
     Shortest {
         input: Box<Node>,
-        #[serde(default, deserialize_with = "read_optional_number")]
-        k: Option<f64>,
+        #[serde(deserialize_with = "read_number")]
+        k: f64,
     },
     Count {
         input: Box<Node>,
     },
-    AllPaths {
-        input: Box<Node>,
-    },
     All {
         input: Box<Node>,
-    },
-    FirstPaths {
-        input: Box<Node>,
-        #[serde(deserialize_with = "read_number")]
-        limit: f64,
     },
     Paths {
         walk: String,
@@ -171,20 +158,6 @@ pub enum Node {
     },
     Sources {
         input: Box<Node>,
-    },
-    Into {
-        walk: String,
-        targets: Box<Node>,
-        entry: Entry,
-    },
-    Chains {
-        walk: String,
-        targets: Box<Node>,
-        #[serde(deserialize_with = "read_number")]
-        k: f64,
-        entry: Entry,
-        total: bool,
-        together: bool,
     },
 }
 
@@ -213,18 +186,13 @@ impl Node {
             Node::Steps { .. } => "steps",
             Node::ReverseSteps { .. } => "reverseSteps",
             Node::Rewrites { .. } => "rewrites",
-            Node::Subgraph { .. } => "subgraph",
             Node::Shortest { .. } => "shortest",
             Node::Count { .. } => "count",
-            Node::AllPaths { .. } => "allPaths",
             Node::All { .. } => "all",
-            Node::FirstPaths { .. } => "firstPaths",
             Node::Paths { .. } => "paths",
             Node::Reaches { .. } => "reaches",
             Node::Graph { .. } => "graph",
             Node::Sources { .. } => "sources",
-            Node::Into { .. } => "into",
-            Node::Chains { .. } => "chains",
         }
     }
 
@@ -261,11 +229,6 @@ enum Sort {
     Subjects(String),
     Occurrences(String),
     Rewrites,
-    Subgraphs,
-    Paths,
-    Counts,
-    Intos,
-    Chains,
     Relation { walk: String, sources: Vec<i32> },
     Count,
     Shortest,
@@ -281,11 +244,6 @@ impl Sort {
             Sort::Subjects(kind) => format!("subjects:{kind}"),
             Sort::Occurrences(kind) => format!("occurrences:{kind}"),
             Sort::Rewrites => "rewrites".into(),
-            Sort::Subgraphs => "subgraphs".into(),
-            Sort::Paths => "paths".into(),
-            Sort::Counts => "counts".into(),
-            Sort::Intos => "intos".into(),
-            Sort::Chains => "chains".into(),
             Sort::Relation { walk, .. } => format!("paths:{walk}"),
             Sort::Count => "count".into(),
             Sort::Shortest => "shortest".into(),
@@ -400,13 +358,6 @@ impl Compiler<'_> {
         match self.sort_of(input, depth)? {
             Sort::Occurrences(kind) => Ok(kind),
             found => takes(op, "occurrences", &found),
-        }
-    }
-
-    fn subgraphs(&mut self, input: &Node, depth: f64, op: &str) -> Done<()> {
-        match self.sort_of(input, depth)? {
-            Sort::Subgraphs => Ok(()),
-            found => takes(op, "subgraphs", &found),
         }
     }
 
@@ -629,21 +580,6 @@ impl Compiler<'_> {
                 self.nodes(input, deeper, op)?;
                 Sort::Rewrites
             }
-            Node::Subgraph {
-                walk,
-                sources,
-                targets,
-            } => {
-                self.walk_of(walk)?;
-                self.subjects(sources, deeper, op)?;
-                self.nodes(targets, deeper, op)?;
-                Sort::Subgraphs
-            }
-            Node::FirstPaths { input, limit } => {
-                positive(*limit, "limit", op)?;
-                self.subgraphs(input, deeper, op)?;
-                Sort::Paths
-            }
             Node::Paths {
                 walk,
                 cross,
@@ -699,47 +635,18 @@ impl Compiler<'_> {
                 Sort::Graph
             }
             Node::Sources { input } => Sort::Nodes(self.relation(input, deeper, op)?),
-            Node::Shortest { input, k } => match self.sort_of(input, deeper)? {
-                Sort::Subgraphs if k.is_some() => {
-                    return query_error(Rule::Limit, format!("{op} over subgraphs takes no k"));
-                }
-                Sort::Subgraphs => Sort::Paths,
-                Sort::Relation { .. } => {
-                    let Some(k) = k else {
-                        return query_error(Rule::Limit, format!("{op} over paths takes a k"));
-                    };
-                    positive(*k, "k", op)?;
-                    Sort::Shortest
-                }
-                found => return takes(op, "paths", &found),
-            },
-            Node::AllPaths { input } => {
-                self.subgraphs(input, deeper, op)?;
-                Sort::Paths
+            Node::Shortest { input, k } => {
+                self.relation(input, deeper, op)?;
+                positive(*k, "k", op)?;
+                Sort::Shortest
             }
             Node::All { input } => {
                 self.relation(input, deeper, op)?;
                 Sort::All
             }
-            Node::Count { input } => match self.sort_of(input, deeper)? {
-                Sort::Subgraphs => Sort::Counts,
-                Sort::Relation { .. } => Sort::Count,
-                found => return takes(op, "paths", &found),
-            },
-            Node::Into { walk, targets, .. } => {
-                self.walk_of(walk)?;
-                self.nodes(targets, deeper, op)?;
-                Sort::Intos
-            }
-            Node::Chains {
-                walk, targets, k, ..
-            } => {
-                if self.walk_of(walk)?.cross.is_none() {
-                    return query_error(Rule::Spec, format!("Walk {walk} crosses into nothing"));
-                }
-                positive(*k, "k", op)?;
-                self.nodes(targets, deeper, op)?;
-                Sort::Chains
+            Node::Count { input } => {
+                self.relation(input, deeper, op)?;
+                Sort::Count
             }
         })
     }

@@ -7,25 +7,20 @@ import { listedNodes, queryEngine, subjectPaths, universeNodes, valueOf } from '
 import { pathStates, referencePaths } from '../testing/test-paths-reference.js'
 import { answered, dependencyLayers, memberLayers, randomModules, shortBesideLong, withoutUniverse } from '../testing/test-utils.js'
 import {
-  compareChains,
-  crossingPaths,
   fieldsAt,
   groupWalk,
   routeWalk,
-  sourcePaths,
   stepEdges,
   stepsReference,
   transposed,
 } from '../testing/test-walk-reference.js'
 
 import type {
-  GraphChains,
   GraphQueryEngine,
   GraphQueryHost,
   GraphQueryNode,
   GraphQuerySort,
   GraphQueryValue,
-  GraphRunOptions,
   GraphSetOperation,
   NodesExpr,
   QueryExpr,
@@ -55,6 +50,25 @@ const MODULES: unknown[] = [
   { type: 'producer', tool: 't', workspaces: [17] },
 ]
 
+// Two members' groups walk the same roots; one crosses into the other.
+const SHARED_ROOTS: unknown[] = [
+  RICH_SBOM_HEADER,
+  { type: 'package', id: 'x@1' },
+  { type: 'package', id: 't@1' },
+  { type: 'package', id: 'y@1' },
+  { type: 'dependency', package: 1, dependsOn: [5, 6, 8] },
+  { type: 'dependency', package: 1, dependsOn: [7] },
+  { type: 'dependency', package: 3, dependsOn: [7] },
+  { type: 'dependency', member: 12 },
+  { type: 'dependency', package: 2 },
+  { type: 'dependencyGroup', name: 'main', direct: [4] },
+  { type: 'dependencyGroup', name: 'main', direct: [4] },
+  { type: 'member', key: 'a', dependencyGroups: [9] },
+  { type: 'member', key: 'b', dependencyGroups: [10] },
+  { type: 'workspace', root: 11, members: [11, 12] },
+  { type: 'producer', tool: 't', workspaces: [13] },
+]
+
 function memberKeys(doc: readonly unknown[]): string[] {
   return doc.flatMap(record =>
     typeof record === 'object' && record !== null && 'type' in record && record.type === 'member' &&
@@ -64,160 +78,8 @@ function memberKeys(doc: readonly unknown[]): string[] {
   )
 }
 
-const X = Q.named('package', 'id', 'x@1')
-
-async function chainsOf(
-  engine: GraphQueryEngine,
-  query: QueryExpr<'chains'>,
-  options: GraphRunOptions = {},
-): Promise<{ chains: readonly GraphChains[]; steps: number }> {
-  const { value, steps } = await valueOf(engine, query, 'chains', options)
-  return { chains: value.chains, steps }
-}
-
-function totals(chains: readonly GraphChains[]): [number | undefined, bigint | undefined][] {
-  return chains.map(({ into, total }) => [into, total === undefined ? undefined : BigInt(total)])
-}
-
-function segmentCount(chains: readonly GraphChains[]): number {
-  return chains.reduce((sum, { paths }) => sum + paths.reduce((all, path) => all + path.length, 0), 0)
-}
-
-describe('paths per crossing target', () => {
-  it('counts each member’s paths through the members it brings in, into all their groups', async () => {
-    const { chains } = await chainsOf(queryEngine(RICH_SBOM_SPEC, MODULES), Q.chains('group', X, 1, { total: true }))
-    expect(totals(chains)).toEqual([
-      [13, 5n],
-      [14, 2n],
-      [15, 3n],
-      [16, 2n],
-    ])
-  })
-
-  it('enters only the group of the same name under the other entry rule', async () => {
-    const { chains } = await chainsOf(queryEngine(RICH_SBOM_SPEC, MODULES), Q.chains('group', X, 1, { total: true, entry: 'matching' }))
-    expect(totals(chains)).toEqual([
-      [13, 3n],
-      [14, 1n],
-      [15, 2n],
-      [16, 2n],
-    ])
-  })
-
-  it('lists every path once, as segments per member', async () => {
-    const { chains } = await chainsOf(queryEngine(RICH_SBOM_SPEC, MODULES), Q.chains('group', X, 10))
-    const found = chains.find(({ into }) => into === 13)?.paths ?? []
-    expect(found).toHaveLength(5)
-    expect(new Set(found.map(path => JSON.stringify(path))).size).toBe(5)
-    expect(found).toContainEqual([
-      { into: 13, source: 12, nodes: [6] },
-      { into: 14, source: 10, nodes: [5] },
-      { into: 16, source: 8, nodes: [4, 3] },
-    ])
-    expect(found).toContainEqual([
-      { into: 13, source: 12, nodes: [7] },
-      { into: 15, source: 11, nodes: [3] },
-    ])
-  })
-
-  it('counts exactly past 2^53, and refuses to list them past the budget', async () => {
-    const engine = queryEngine(RICH_SBOM_SPEC, memberLayers(80))
-    const { chains } = await chainsOf(engine, Q.chains('group', X, 1, { total: true }))
-    const top = Math.max(...chains.map(({ into }) => into ?? -1))
-    expect(chains.find(({ into }) => into === top)?.total).toBe(2n ** 79n)
-    const all = engine.compile(Q.chains('group', X, Number.MAX_SAFE_INTEGER))
-    expect(await engine.run(all, { budget: 1e6 })).toMatchObject({
-      ok: false,
-      error: { kind: 'steps', message: expect.stringMatching(/^The first paths need up to/) },
-    })
-  })
-
-  it('lists paths across members in steps linear in their size', async () => {
-    const perSegment = async (layers: number) => {
-      const doc = memberLayers(layers)
-      const first = await chainsOf(queryEngine(RICH_SBOM_SPEC, doc), Q.chains('group', X, 1))
-      const { chains, steps } = await chainsOf(queryEngine(RICH_SBOM_SPEC, doc), Q.chains('group', X, 2 ** (layers - 1)))
-      const top = chains.reduce((most, chain) => ((chain.into ?? -1) > (most.into ?? -1) ? chain : most))
-      expect(top.paths).toHaveLength(2 ** (layers - 1))
-      expect(top.paths.every(path => path.length === layers)).toBe(true)
-      return (steps - first.steps) / (segmentCount(chains) - segmentCount(first.chains))
-    }
-    expect(await perSegment(8)).toBeLessThan(2 * (await perSegment(4)))
-  })
-})
-
-describe('paths per crossing target, against brute force', () => {
-  // Two members' groups walk the same roots; one crosses into the other.
-  const sharedRoots: unknown[] = [
-    RICH_SBOM_HEADER,
-    { type: 'package', id: 'x@1' },
-    { type: 'package', id: 't@1' },
-    { type: 'package', id: 'y@1' },
-    { type: 'dependency', package: 1, dependsOn: [5, 6, 8] },
-    { type: 'dependency', package: 1, dependsOn: [7] },
-    { type: 'dependency', package: 3, dependsOn: [7] },
-    { type: 'dependency', member: 12 },
-    { type: 'dependency', package: 2 },
-    { type: 'dependencyGroup', name: 'main', direct: [4] },
-    { type: 'dependencyGroup', name: 'main', direct: [4] },
-    { type: 'member', key: 'a', dependencyGroups: [9] },
-    { type: 'member', key: 'b', dependencyGroups: [10] },
-    { type: 'workspace', root: 11, members: [11, 12] },
-    { type: 'producer', tool: 't', workspaces: [13] },
-  ]
-
-  it.each(['all', 'matching'] as const)('keeps each source apart across a crossing, entering %s', async entry => {
-    const walk = groupWalk(sharedRoots)
-    const engine = queryEngine(RICH_SBOM_SPEC, sharedRoots)
-    const expected = crossingPaths(walk, walk.naming(2), entry)
-    expect([...expected.counts]).toEqual([
-      [11, 3n],
-      [12, 1n],
-    ])
-    const { chains } = await chainsOf(engine, Q.chains('group', Q.named('package', 'id', 't@1'), 10, { entry, total: true }))
-    expect(totals(chains)).toEqual([...expected.counts])
-    for (const [into] of expected.counts) {
-      expect(chains.find(chain => chain.into === into)?.paths).toEqual(expected.list(into, 10).sort(compareChains))
-    }
-  })
-
-  it.each(Array.from({ length: 150 }, (_, seed) => seed + 1))(
-    'counts them, and lists the first k in canonical order, seed %i',
-    async seed => {
-      const doc = randomModules(seed)
-      const walk = groupWalk(doc)
-      const engine = queryEngine(RICH_SBOM_SPEC, doc)
-      for (const entry of ['all', 'matching'] as const) {
-        for (const pkg of [1, 2, 3]) {
-          const target = Q.named('package', 'id', `p${pkg - 1}@1`)
-          const expected = crossingPaths(walk, walk.naming(pkg), entry)
-          const counted = await chainsOf(engine, Q.chains('group', target, 1, { entry, total: true }))
-          expect(totals(counted.chains)).toEqual([...expected.counts].sort(([a], [b]) => a - b))
-          const listable = [...expected.counts.entries()].filter(([, count]) => count <= 200n).map(([into]) => into)
-          const all = new Map(listable.map(into => [into, expected.list(into, 201).sort(compareChains)]))
-          for (const k of [1, 3, 10]) {
-            const query = Q.chains('group', target, k, { entry })
-            const { chains, steps } = await chainsOf(engine, query)
-            for (const [into, paths] of all) {
-              expect(chains.find(chain => chain.into === into)?.paths).toEqual(paths.slice(0, k))
-            }
-            if (chains.length) {
-              expect(await engine.run(engine.compile(query), { budget: steps - 1 })).toMatchObject({
-                ok: false,
-                error: { message: expect.stringMatching(/^The first paths need up to/) },
-              })
-            }
-          }
-          if (listable.length && listable.length === expected.counts.size) {
-            const { chains } = await chainsOf(engine, Q.chains('group', target, 10, { entry, together: true }))
-            const first = [...all.values()].flat().sort(compareChains).slice(0, 10)
-            expect(chains).toEqual([{ target: pkg, paths: first }])
-          }
-        }
-      }
-    },
-  )
-})
+const X = Q.named('package', 'id', 'x@1').listers('subject', 'dependency')
+const CROSSED = Q.paths('group', Q.nodes('member'), Q.nodes('dependency'), 'all')
 
 async function engineOf(
   doc: readonly unknown[],
@@ -243,22 +105,19 @@ const AT_D = Q.nodes('place', 'code', 'D').listers('at', 'stop')
 
 describe('queries over a spec of another format', () => {
   it('answers per region, through transfers, with the unmapped stops passed', async () => {
-    const intos = async (engine: GraphQueryEngine, query: QueryExpr<'intos'>) =>
-      (await valueOf(engine, query, 'intos')).value.intos.map(({ into, reaches, unresolved }) => [
-        into,
-        reaches,
-        [...unresolved],
-      ])
+    const reaches = async (engine: GraphQueryEngine, targets: NodesExpr, cross: 'all' | 'matching') =>
+      (await valueOf(engine, Q.paths('route', Q.nodes('region'), targets, cross).reaches(), 'reaches')).value.reaches.map(
+        ({ source, reaches, unresolved }) => [source, reaches, [...unresolved]],
+      )
     const engine = await engineOf(atlas())
-    expect(await intos(engine, Q.into('route', AT_D))).toEqual([
+    expect(await reaches(engine, AT_D, 'all')).toEqual([
       [14, true, [5]],
       [15, true, [5]],
     ])
     const atC = Q.nodes('place', 'code', 'C').listers('at', 'stop')
-    const matching = await intos(engine, Q.into('route', atC, 'matching'))
-    expect(matching.map(([, reaches]) => reaches)).toEqual([true, false])
+    expect((await reaches(engine, atC, 'matching')).map(([, reaches]) => reaches)).toEqual([true, false])
     const closed = await engineOf(atlas(), [4])
-    expect(await intos(closed, Q.into('route', AT_D))).toEqual([
+    expect(await reaches(closed, AT_D, 'all')).toEqual([
       [14, true, [5, 6]],
       [15, true, [5, 6]],
     ])
@@ -278,20 +137,30 @@ function withUnresolved(doc: readonly unknown[]): unknown[] {
 
 describe('paths over a walk, against brute force', () => {
   const crossings = [undefined, 'all', 'matching'] as const
-  const cases = Array.from({ length: 30 }, (_, at) => at + 1).flatMap(seed => {
+  const shared = crossings.map(cross => ({
+    label: `groups sharing roots, ${cross ?? 'uncrossed'}`,
+    engine: () => queryEngine(RICH_SBOM_SPEC, SHARED_ROOTS),
+    reference: () => groupWalk(SHARED_ROOTS),
+    walk: 'group',
+    cross,
+    sources: cross ? Q.nodes('dependencyGroup').union(Q.nodes('member')) : Q.nodes('dependencyGroup'),
+    targets: Q.nodes('package', 'id', 't@1').listers('subject', 'dependency'),
+    isUnresolved: () => false,
+  }))
+  const cases = [...shared, ...Array.from({ length: 30 }, (_, at) => at + 1).flatMap(seed => {
     const atlasDoc = randomAtlas(seed)
     const modulesDoc = withUnresolved(randomModules(seed))
     return [
-      {
-        label: `atlas ${seed}`,
+      ...crossings.map(cross => ({
+        label: `atlas ${seed}, ${cross ?? 'uncrossed'}`,
         engine: () => queryEngine(ATLAS, atlasDoc),
         reference: () => routeWalk(atlasDoc),
         walk: 'route',
-        cross: undefined,
-        sources: Q.nodes('route'),
+        cross,
+        sources: cross ? Q.nodes('route').union(Q.nodes('region')) : Q.nodes('route'),
         targets: ['p1', 'p2', 'p3'].reduce((all, code) => all.union(Q.nodes('place', 'code', code)), Q.nodes('place', 'code', 'p0')).listers('at', 'stop'),
         isUnresolved: () => false,
-      },
+      })),
       ...crossings.map(cross => ({
         label: `modules ${seed}, ${cross ?? 'uncrossed'}`,
         engine: () => queryEngine(RICH_SBOM_SPEC, modulesDoc),
@@ -303,7 +172,7 @@ describe('paths over a walk, against brute force', () => {
         isUnresolved: (node: number) => fieldsAt(modulesDoc, node)['unresolved'] === true,
       })),
     ]
-  })
+  })]
   let counted = 0
   let listed = 0
 
@@ -378,54 +247,6 @@ describe('paths over a walk, against brute force', () => {
 
   it('lists against the search for most cases', () => {
     expect(listed).toBeGreaterThan(cases.length / 2)
-  })
-})
-
-describe('each walk source’s paths, against brute force', () => {
-  const cases = Array.from({ length: 40 }, (_, at) => at + 1).flatMap(seed => {
-    const atlasDoc = randomAtlas(seed)
-    const modulesDoc = randomModules(seed)
-    return [
-      {
-        label: `atlas ${seed}`,
-        engine: () => queryEngine(ATLAS, atlasDoc),
-        reference: () => routeWalk(atlasDoc),
-        walk: 'route',
-        named: [0, 1, 2, 3].map(at => ({ at: at + 1, nodes: Q.nodes('place', 'code', `p${at}`).listers('at', 'stop') })),
-      },
-      {
-        label: `modules ${seed}`,
-        engine: () => queryEngine(RICH_SBOM_SPEC, modulesDoc),
-        reference: () => groupWalk(modulesDoc),
-        walk: 'group',
-        named: [0, 1, 2].map(at => ({
-          at: at + 1,
-          nodes: Q.nodes('package', 'id', `p${at}@1`).listers('subject', 'dependency'),
-        })),
-      },
-    ]
-  })
-
-  it.each(cases)('counts and lists them, $label', async ({ engine: build, reference: read, walk, named }) => {
-    const engine = build()
-    const reference = read()
-    const sources = [...new Set(reference.intos.flatMap(into => reference.enter(into)))]
-    for (const { at, nodes } of named) {
-      const graphs = Q.subgraph(walk, Q.subjects(walk), nodes)
-      const counted = (await valueOf(engine, graphs.count(), 'counts')).value.counts
-      const listed = (await valueOf(engine, graphs.allPaths(), 'paths')).value.paths
-      const expected = new Map(sources.map(from => [from, sourcePaths(reference, from, reference.naming(at))]))
-      const reaching = sources.filter(from => expected.get(from)?.count).sort((a, b) => a - b)
-      expect(counted.map(each => each.source).sort((a, b) => a - b)).toEqual(reaching)
-      expect(listed.every(each => reaching.includes(each.source))).toBe(true)
-      for (const [from, { count, list }] of expected) {
-        expect(BigInt(counted.find(each => each.source === from)?.count ?? 0), `source ${from}`).toBe(count)
-        if (count <= 1000n) {
-          const paths = listed.filter(each => each.source === from).map(({ path }) => path.join())
-          expect(paths.sort(), `source ${from}`).toEqual(list(1000).map(path => path.join()).sort())
-        }
-      }
-    }
   })
 })
 
@@ -521,52 +342,25 @@ describe('the query language over a spec of another format', () => {
     expect(first.value).toMatchObject({ sort: 'nodes', nodes: [3] })
   })
 
-  it('lists each region’s first paths to a place, shortest first', async () => {
-    const engine = await engineOf(atlas())
-    const D = Q.nodes('place', 'code', 'D')
-    const walk = routeWalk(atlas())
-    const reference = crossingPaths(walk, walk.naming(4), 'all')
-    const expected = [...reference.counts].sort(([a], [b]) => a - b).map(([into, total]) => ({
-      target: 4,
-      into,
-      paths: reference.list(into, 1000).sort(compareChains).slice(0, 1),
-      total,
-    }))
-    const perInto = (await answer(engine, Q.chains('route', D, 1, { total: true }))).value
-    expect(expected.length).toBeGreaterThan(0)
-    expect(perInto).toEqual({ sort: 'chains', chains: expected })
-    const together = (await answer(engine, Q.chains('route', D, 10, { together: true }))).value
-    expect(together.sort === 'chains' && together.chains.map(({ into, total }) => [into, total])).toEqual([
-      [undefined, undefined],
-    ])
-    expect(await engine.run(engine.compile(Q.chains('route', D, 10)), { budget: 60 })).toMatchObject({
-      ok: false,
-      error: { kind: 'steps', message: expect.stringMatching(/steps/) },
-    })
-    expect(() => engine.compile(Q.chains('route', D, 0))).toThrow(GraphQueryError)
-  })
-
   it('counts and lists paths, and answers per region', async () => {
     const engine = await engineOf(atlas())
-    const graphs = Q.subgraph('route', Q.subjects('route'), AT_D)
-    expect((await answer(engine, graphs.count())).value).toEqual({
-      sort: 'counts',
+    const relation = Q.paths('route', Q.nodes('route'), AT_D)
+    expect((await answer(engine, relation.count())).value).toEqual({
+      sort: 'count',
       counts: [
-        { source: 11, count: 1 },
-        { source: 13, count: 1 },
+        { source: 11, target: 6, count: 1 },
+        { source: 13, target: 6, count: 1 },
       ],
     })
-    expect((await answer(engine, graphs.paths(5))).value).toEqual({
-      sort: 'paths',
-      paths: [
-        { source: 11, path: [8, 7, 6] },
-        { source: 13, path: [9, 6] },
+    expect((await answer(engine, relation.shortest(5))).value).toEqual({
+      sort: 'shortest',
+      listings: [
+        { source: 11, target: 6, paths: [[{ source: 11, nodes: [8, 7, 6] }]] },
+        { source: 13, target: 6, paths: [[{ source: 13, nodes: [9, 6] }]] },
       ],
     })
-    const intos = (await answer(engine, Q.into('route', AT_D))).value
-    expect(
-      intos.sort === 'intos' && intos.intos.map(({ into, reaches }) => [into, reaches]),
-    ).toEqual([
+    const regions = (await answer(engine, Q.paths('route', Q.nodes('region'), AT_D, 'all').reaches())).value
+    expect(regions.sort === 'reaches' && regions.reaches.map(({ source, reaches }) => [source, reaches])).toEqual([
       [14, true],
       [15, true],
     ])
@@ -610,11 +404,11 @@ describe('the query language over a spec of another format', () => {
     expect(() => engine.compile(Q.subjects('leg').where(scenic.on('region')))).toThrow('not region')
   })
 
-  it.each([0, -1, 1.5, Number.NaN, Infinity])('refuses paths with a limit of %s', async limit => {
+  it.each([0, -1, 1.5, Number.NaN, Infinity])('refuses shortest with a k of %s', async k => {
     const engine = await engineOf(atlas())
-    const graphs = Q.subgraph('route', Q.subjects('route'), AT_D)
-    expect(() => engine.compile(graphs.paths(1))).not.toThrow()
-    expect(() => engine.compile(graphs.paths(limit))).toThrow('firstPaths takes a positive whole limit')
+    const relation = Q.paths('route', Q.nodes('route'), AT_D)
+    expect(refusal(() => engine.compile(relation.shortest(1)))).toBeUndefined()
+    expect(refusal(() => engine.compile(relation.shortest(k)))).toBe('limit')
   })
 })
 
@@ -751,6 +545,82 @@ describe('the paths relation', () => {
     ])
   })
 
+  it('counts each member’s paths through the members it brings in, under either entry rule', async () => {
+    const engine = queryEngine(RICH_SBOM_SPEC, MODULES)
+    const counts = async (cross: 'all' | 'matching') =>
+      (await valueOf(engine, Q.paths('group', Q.nodes('member'), X, cross).count(), 'count')).value.counts.map(
+        ({ source, target, count }) => [source, target, count],
+      )
+    expect(await counts('all')).toEqual([
+      [13, 3, 5],
+      [14, 3, 2],
+      [15, 3, 3],
+      [16, 3, 2],
+    ])
+    expect(await counts('matching')).toEqual([
+      [13, 3, 3],
+      [14, 3, 1],
+      [15, 3, 2],
+      [16, 3, 2],
+    ])
+  })
+
+  it('keeps sources with the same roots apart across a crossing', async () => {
+    const engine = queryEngine(RICH_SBOM_SPEC, SHARED_ROOTS)
+    const targets = Q.nodes('package', 'id', 't@1').listers('subject', 'dependency')
+    for (const cross of ['all', 'matching'] as const) {
+      const { counts } = (await valueOf(engine, Q.paths('group', Q.nodes('member'), targets, cross).count(), 'count')).value
+      expect(counts).toEqual([
+        { source: 11, target: 8, count: 3 },
+        { source: 12, target: 8, count: 1 },
+      ])
+    }
+  })
+
+  it('lists a member’s paths as runs per group it reads', async () => {
+    const engine = queryEngine(RICH_SBOM_SPEC, MODULES)
+    const all = await valueOf(engine, Q.paths('group', Q.nodes('member'), X, 'all').all(), 'all')
+    const paths = all.value.listings.find(({ source }) => source === 13)?.paths ?? []
+    expect(paths).toHaveLength(5)
+    expect(new Set(paths.map(path => JSON.stringify(path))).size).toBe(5)
+    expect(paths).toContainEqual([
+      { source: 12, nodes: [6] },
+      { source: 10, nodes: [5] },
+      { source: 8, nodes: [4, 3] },
+    ])
+    expect(paths).toContainEqual([
+      { source: 12, nodes: [7] },
+      { source: 11, nodes: [3] },
+    ])
+  })
+
+  it('counts exactly past 2^53, and refuses to list them past the budget', async () => {
+    const engine = queryEngine(RICH_SBOM_SPEC, memberLayers(80))
+    const relation = Q.paths('group', Q.nodes('member'), X, 'all')
+    const { counts } = (await valueOf(engine, relation.count(), 'count')).value
+    expect(counts.map(({ count }) => BigInt(count)).reduce((most, count) => (count > most ? count : most))).toBe(2n ** 79n)
+    expect(await engine.run(engine.compile(relation.all()), { budget: 1e6 })).toMatchObject({
+      ok: false,
+      error: { kind: 'steps', message: expect.stringMatching(/^These paths need up to/) },
+    })
+  })
+
+  it('lists paths across members in steps linear in their states', async () => {
+    const perState = async (layers: number) => {
+      const doc = memberLayers(layers)
+      const relation = Q.paths('group', Q.nodes('member'), X, 'all')
+      const states = (listings: readonly GraphPathListing[]) =>
+        listings.reduce((sum, { paths }) => sum + paths.reduce((all, path) => all + pathStates(path).length, 0), 0)
+      const first = await valueOf(queryEngine(RICH_SBOM_SPEC, doc), relation.shortest(1), 'shortest')
+      const many = await valueOf(queryEngine(RICH_SBOM_SPEC, doc), relation.shortest(2 ** (layers - 1)), 'shortest')
+      const top = many.value.listings.reduce((most, listing) => (listing.source > most.source ? listing : most))
+      expect(top.paths).toHaveLength(2 ** (layers - 1))
+      expect(top.paths.every(path => path.length === layers)).toBe(true)
+      return (many.steps - first.steps) / (states(many.value.listings) - states(first.value.listings))
+    }
+    expect(await perState(8)).toBeLessThan(2 * (await perState(4)))
+  })
+
   it('refuses what its walk does not take', () => {
     const atlasEngine = queryEngine(ATLAS, PARALLEL)
     const modulesEngine = queryEngine(RICH_SBOM_SPEC, MODULES)
@@ -764,12 +634,10 @@ describe('the paths relation', () => {
     expect(refusal(() => atlasEngine.compile(Q.paths('route', Q.nodes('route'), Q.nodes('stop'))))).toBe('sort')
     expect(refusal(() => atlasEngine.compile({ op: 'count', input: Q.nodes('stop').node }))).toBe('sort')
     const relation = Q.paths('route', Q.nodes('route'), Q.nodes('stop'))
-    expect(refusal(() => atlasEngine.compile({ op: 'shortest', input: relation.node }))).toBe('limit')
     expect(refusal(() => atlasEngine.compile(relation.shortest(0)))).toBe('limit')
     expect(refusal(() => atlasEngine.compile(relation.shortest(1.5)))).toBe('limit')
     expect(refusal(() => atlasEngine.compile({ op: 'all', input: Q.nodes('stop').node }))).toBe('sort')
-    const subgraph = Q.subgraph('route', Q.subjects('route'), Q.nodes('stop')).node
-    expect(refusal(() => atlasEngine.compile({ op: 'shortest', input: subgraph, k: 2 }))).toBe('limit')
+    expect(refusal(() => atlasEngine.compile({ op: 'shortest', input: Q.nodes('stop').node, k: 2 }))).toBe('sort')
     expect(
       refusal(() =>
         modulesEngine.compile(Q.paths('unreached', Q.nodes('workspace'), Q.nodes('dependency'), 'all').count()),
@@ -1041,24 +909,12 @@ describe('query results', () => {
   it('fail once the clock passes the time limit', async () => {
     const doc = memberLayers(12)
     const engine = queryEngine(RICH_SBOM_SPEC, doc)
-    const plan = engine.compile(Q.chains('group', Q.nodes('package'), 10))
+    const plan = engine.compile(CROSSED.shortest(10))
     const timed = await engine.run(plan, { timeLimitMs: 0 })
     expect(timed).toMatchObject({ ok: false, error: { kind: 'time' } })
-    expect(answered(await engine.run(plan)).value.sort).toBe('chains')
-    expect(answered(await engine.run(plan, { budget: Infinity, timeLimitMs: 60_000 })).value.sort).toBe('chains')
-    expect(answered(await engine.run(plan, { budget: 1e6 + 0.5 })).value.sort).toBe('chains')
-  })
-
-  it('fail a listing the steps left cannot pay before listing it', async () => {
-    const engine = queryEngine(RICH_SBOM_SPEC, dependencyLayers(80))
-    const graphs = Q.subgraph('group', Q.subjects('group'), Q.nodes('package', 'id', 'x@1').listers('subject', 'dependency'))
-    const budget = 1e6
-    const failed = await engine.run(engine.compile(graphs.allPaths()), { budget })
-    expect(failed).toMatchObject({
-      ok: false,
-      error: { kind: 'steps', message: expect.stringMatching(/has about 2\^\d+ paths/) },
-    })
-    expect(failed.stats.steps).toBeLessThan(budget)
+    expect(answered(await engine.run(plan)).value.sort).toBe('shortest')
+    expect(answered(await engine.run(plan, { budget: Infinity, timeLimitMs: 60_000 })).value.sort).toBe('shortest')
+    expect(answered(await engine.run(plan, { budget: 1e6 + 0.5 })).value.sort).toBe('shortest')
   })
 
   it('bound path listings before listing them', async () => {
@@ -1096,7 +952,7 @@ describe('query results', () => {
   it('answer a run within its limits while another run on the same build fails', async () => {
     const doc = memberLayers(12)
     const engine = queryEngine(RICH_SBOM_SPEC, doc)
-    const plan = engine.compile(Q.chains('group', Q.nodes('package'), 10))
+    const plan = engine.compile(CROSSED.shortest(10))
     const [small, large] = await Promise.all([engine.run(plan, { memoryLimit: 0 }), engine.run(plan)])
     expect(small).toMatchObject({ ok: false, error: { kind: 'memory' } })
     expect(large.ok).toBe(true)
@@ -1106,7 +962,7 @@ describe('query results', () => {
   it('charge what a run keeps to the run that builds it', async () => {
     const doc = memberLayers(12)
     const fresh = () => queryEngine(RICH_SBOM_SPEC, doc)
-    const query = Q.chains('group', Q.nodes('package'), 10)
+    const query = CROSSED.shortest(10)
     const engine = fresh()
     const plan = engine.compile(query)
     const first = await engine.run(plan)

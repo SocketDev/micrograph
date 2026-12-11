@@ -4,24 +4,16 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use num_bigint::BigUint;
-
 use crate::graph::records::Records;
 use crate::graph::spec::{Level, Spec, UnionPart};
 use crate::overlay::subject_graph::Graph;
-use crate::query::counts::{Count, affords};
+use crate::query::counts::Count;
 use crate::query::ends::{Ends, Positions, words_for};
-use crate::query::members::{
-    Crossings, Entry, IntoAnswer, Segment, Unresolved, into_answers, passed_from,
-};
+use crate::query::members::{Crossings, Entry, Unresolved};
 use crate::query::model::Model;
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
-use crate::query::paths::{
-    ConeCache, Subgraph, all_paths, condense, count_paths, paths_with, shortest, subgraph,
-};
 use crate::query::relation::{PathListing, Reach, Relation, SourceGraph};
-use crate::query::shortest::{ShortestPaths, shortest_paths_error};
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Operation, SetBuilder, Space, SubjectSet, charge_sort,
     combine_sets, lift_to, lower_one, lower_to, sorted_unique,
@@ -129,25 +121,12 @@ pub struct RewriteUse {
     pub sources: Vec<i32>,
 }
 
-/// One target's first paths, from one `into` or, when absent, from all together.
-pub struct Chains {
-    pub target: i32,
-    pub into: Option<i32>,
-    pub paths: Vec<Vec<Segment>>,
-    pub total: Option<BigUint>,
-}
-
 #[derive(Clone)]
 pub enum Value {
     Nodes(Nodes),
     Subjects(SubjectSet),
     Occurrences(Occurrences),
     Rewrites(Arc<Vec<RewriteUse>>),
-    Subgraphs(Arc<Vec<Subgraph>>),
-    Paths(Arc<Vec<(i64, Vec<i64>)>>),
-    Counts(Arc<Vec<(i64, Count)>>),
-    Intos(Arc<Vec<IntoAnswer>>),
-    Chains(Arc<Vec<Chains>>),
     Relation(Arc<Relation>),
     PathCounts(Arc<Vec<(i32, i32, Count)>>),
     Reaches(Arc<Vec<Reach>>),
@@ -163,11 +142,6 @@ impl Value {
             Value::Subjects(_) => "subjects",
             Value::Occurrences(_) => "occurrences",
             Value::Rewrites(_) => "rewrites",
-            Value::Subgraphs(_) => "subgraphs",
-            Value::Paths(_) => "paths",
-            Value::Counts(_) => "counts",
-            Value::Intos(_) => "intos",
-            Value::Chains(_) => "chains",
             Value::Relation(_) => "relation",
             Value::PathCounts(_) => "count",
             Value::Reaches(_) => "reaches",
@@ -913,74 +887,22 @@ impl Scope<'_> {
                 self.rewrites(engine, walk, &nodes)
                     .map(|uses| Value::Rewrites(Arc::new(uses)))
             }
-            Node::Subgraph {
-                walk,
-                sources,
-                targets,
-            } => {
-                let model = engine.model(walk, self.work)?;
-                let set = self.set_of(engine, sources, scope)?;
-                let sources = engine.space.explicit(&set, self.work)?;
-                let targets = self.nodes_of(engine, targets, scope)?;
-                self.work.steps(sources.rows.len())?;
-                let mut anchors: Vec<i32> = sources.rows.iter().map(|row| row.a).collect();
-                anchors.dedup();
-                self.passed_from(engine, walk, &anchors)?;
-                let mut cones = ConeCache::default();
-                let mut found = Vec::new();
-                for anchor in anchors {
-                    let graph = subgraph(&model, anchor, &targets, self.work, &mut cones)?;
-                    if !graph.targets.is_empty() {
-                        found.push(graph);
-                    }
-                }
-                Ok(Value::Subgraphs(Arc::new(found)))
+            Node::Shortest { input, k } => {
+                let relation = self.relation_of(engine, input, scope)?;
+                Ok(Value::Shortest(Arc::new(
+                    relation.listings(*k as usize, self.work)?,
+                )))
             }
-            Node::Shortest { input, k } => match self.run(engine, input, scope)? {
-                Value::Relation(relation) => {
-                    let Some(k) = *k else {
-                        return query_error(Rule::Limit, "shortest over paths takes a k".into());
-                    };
-                    Ok(Value::Shortest(Arc::new(
-                        relation.listings(k as usize, self.work)?,
-                    )))
-                }
-                Value::Subgraphs(graphs) => {
-                    let mut found = Vec::new();
-                    for graph in graphs.iter() {
-                        if let Some(path) = shortest(graph, self.work)? {
-                            found.push((graph.source, path));
-                        }
-                    }
-                    Ok(Value::Paths(Arc::new(found)))
-                }
-                other => query_error(
-                    Rule::Sort,
-                    format!("shortest takes paths, not {}", other.sort()),
-                ),
-            },
             Node::All { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
                 Ok(Value::All(Arc::new(
                     relation.listings(usize::MAX, self.work)?,
                 )))
             }
-            Node::Count { input } => match self.run(engine, input, scope)? {
-                Value::Relation(relation) => {
-                    Ok(Value::PathCounts(Arc::new(relation.counts(self.work)?)))
-                }
-                Value::Subgraphs(graphs) => {
-                    let mut found = Vec::new();
-                    for graph in graphs.iter() {
-                        found.push((graph.source, count_paths(graph, self.work)?.count));
-                    }
-                    Ok(Value::Counts(Arc::new(found)))
-                }
-                other => query_error(
-                    Rule::Sort,
-                    format!("count takes paths, not {}", other.sort()),
-                ),
-            },
+            Node::Count { input } => {
+                let relation = self.relation_of(engine, input, scope)?;
+                Ok(Value::PathCounts(Arc::new(relation.counts(self.work)?)))
+            }
             Node::Paths {
                 walk,
                 cross,
@@ -1014,84 +936,6 @@ impl Scope<'_> {
                 let relation = self.relation_of(engine, input, scope)?;
                 Ok(Value::Nodes(Nodes::plain(relation.sources())))
             }
-            Node::FirstPaths { input, limit } => {
-                let graphs = self.subgraphs_of(engine, input, scope)?;
-                let mut found = Vec::new();
-                let mut left = *limit;
-                for graph in graphs.iter() {
-                    if left <= 0.0 {
-                        break;
-                    }
-                    let condensed = condense(graph, self.work, None, true)?;
-                    paths_with(
-                        graph,
-                        &condensed,
-                        &graph.roots,
-                        left,
-                        self.work,
-                        &mut |path| {
-                            found.push((graph.source, path));
-                            left -= 1.0;
-                            Ok(())
-                        },
-                    )?;
-                }
-                Ok(Value::Paths(Arc::new(found)))
-            }
-            Node::AllPaths { input } => {
-                let graphs = self.subgraphs_of(engine, input, scope)?;
-                let mut found = Vec::new();
-                for graph in graphs.iter() {
-                    all_paths(graph, self.work, &mut |path| {
-                        found.push((graph.source, path));
-                        Ok(())
-                    })?;
-                }
-                Ok(Value::Paths(Arc::new(found)))
-            }
-            Node::Chains {
-                walk,
-                targets,
-                k,
-                entry,
-                total,
-                together,
-            } => {
-                let targets = self.nodes_of(engine, targets, scope)?;
-                self.chains(
-                    engine,
-                    walk,
-                    &targets,
-                    *k,
-                    entry_of(*entry),
-                    *total,
-                    *together,
-                )
-                .map(|chains| Value::Chains(Arc::new(chains)))
-            }
-            Node::Into {
-                walk,
-                targets,
-                entry,
-            } => {
-                let (model, unresolved) = engine.unresolved_of(walk, self.work)?;
-                let crossings = engine.crossings_of(walk, self.work)?;
-                let targets = self.nodes_of(engine, targets, scope)?;
-                let spec = engine.spec.clone();
-                let Some(walk) = spec.walk(walk) else {
-                    return error(format!("The spec has no walk {walk}"));
-                };
-                let answers = into_answers(
-                    &model,
-                    walk,
-                    &crossings,
-                    &unresolved,
-                    &targets,
-                    self.work,
-                    entry_of(*entry),
-                )?;
-                Ok(Value::Intos(Arc::new(answers)))
-            }
         }
     }
 
@@ -1105,100 +949,6 @@ impl Scope<'_> {
             Value::Relation(relation) => Ok(relation),
             other => query_error(Rule::Sort, format!("Expected paths, not {}", other.sort())),
         }
-    }
-
-    fn subgraphs_of(
-        &mut self,
-        engine: &mut Engine,
-        at: &Node,
-        scope: &mut HashMap<String, Value>,
-    ) -> Done<Arc<Vec<Subgraph>>> {
-        match self.run(engine, at, scope)? {
-            Value::Subgraphs(graphs) => Ok(graphs),
-            other => query_error(
-                Rule::Sort,
-                format!("Expected subgraphs, not {}", other.sort()),
-            ),
-        }
-    }
-
-    // Every target's paths are bounded before any is listed, so a listing is
-    // never cut short.
-    #[allow(clippy::too_many_arguments)]
-    fn chains(
-        &mut self,
-        engine: &mut Engine,
-        walk_name: &str,
-        targets: &[i32],
-        k: f64,
-        entry: Entry,
-        total: bool,
-        together: bool,
-    ) -> Done<Vec<Chains>> {
-        let (model, unresolved) = engine.unresolved_of(walk_name, self.work)?;
-        let crossings = engine.crossings_of(walk_name, self.work)?;
-        let spec = engine.spec.clone();
-        let Some(walk) = spec.walk(walk_name) else {
-            return error(format!("The spec has no walk {walk_name}"));
-        };
-        let mut built: Vec<(i32, ShortestPaths, Vec<Vec<i32>>)> = Vec::new();
-        let mut bound = BigUint::from(0u8);
-        for &target in targets {
-            let nodes = model.naming(&[target]);
-            if nodes.is_empty() {
-                continue;
-            }
-            let shortest =
-                ShortestPaths::build(&model, walk, &crossings, &nodes, self.work, entry, total)?;
-            let intos = shortest.intos();
-            let groups: Vec<Vec<i32>> = if together {
-                if intos.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![intos]
-                }
-            } else {
-                intos.into_iter().map(|into| vec![into]).collect()
-            };
-            for group in &groups {
-                bound += shortest.bound(group, k);
-            }
-            built.push((target, shortest, groups));
-        }
-        if !affords(self.work, &bound) {
-            return Err(shortest_paths_error(&bound, self.work.left()));
-        }
-        let mut found = Vec::new();
-        for (target, mut shortest, groups) in built {
-            for group in groups {
-                let mut paths = Vec::new();
-                shortest.paths(&model, &group, k, self.work, &mut |path| {
-                    paths.push(path);
-                    Ok(())
-                })?;
-                let mut sum: Option<BigUint> = None;
-                for &into in &group {
-                    let entered = model
-                        .enter
-                        .as_ref()
-                        .map_or(&[][..], |enter| enter.of(into))
-                        .to_vec();
-                    let passed =
-                        passed_from(&model, &crossings, &unresolved, &entered, self.work, entry)?;
-                    self.caveat.extend(passed);
-                    sum = shortest
-                        .total(into)
-                        .map(|each| sum.unwrap_or_default() + each);
-                }
-                found.push(Chains {
-                    target,
-                    into: (!together).then(|| group.first().copied().unwrap_or(-1)),
-                    paths,
-                    total: sum,
-                });
-            }
-        }
-        Ok(found)
     }
 
     fn node_value(
