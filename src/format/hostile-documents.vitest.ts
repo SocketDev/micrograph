@@ -577,8 +577,8 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
     ['runs that are no list', { values: [[FILE]], column: '0', lengths: 'x' }],
     ['a repeated position', { at: [0, 0], entries: [[FILE], [FILE]] }],
     ['fewer entries than positions', { at: [0, 1], entries: [[FILE]] }],
-    ['positions that are no list', { at: 5, entries: [[FILE]] }],
-    ['a column that is no string', { values: [[FILE]], column: 0 }],
+    ['positions that are no list', { at: 'x', entries: [[FILE]] }],
+    ['a column that is no string', { values: [[FILE]], column: true }],
     [
       'a sparse symbol past the values',
       { at: [0], values: [[FILE]], column: '1' },
@@ -984,13 +984,13 @@ describe('registries', () => {
   it('refuses a reference to a name with no bodies', () => {
     expect(() =>
       defineGraphOverlayRegistry({
-        affects: { ...location, references: 'missing' },
+        affects: { ...location, value: { type: 'shared', name: 'missing', value: { type: 'json' } } },
       }),
     ).toThrow('holds no bodies')
     expect(() =>
       defineGraphOverlayRegistry({
         located: location,
-        affects: { ...location, references: 'located' },
+        affects: { ...location, value: { type: 'shared', name: 'located', value: { type: 'json' } } },
       }),
     ).toThrow('holds no bodies')
   })

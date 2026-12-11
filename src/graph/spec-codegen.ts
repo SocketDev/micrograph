@@ -332,6 +332,7 @@ function valueTypeSource(
 ): string {
   switch (type.type) {
     case 'ref':
+    case 'shared':
       return `${prefix}${pascal(type.name)}`
     case 'string':
       return 'string'
@@ -371,11 +372,19 @@ export function overlayTypesSource(
   const parts: string[] = [
     header(source),
     [
-      `import { compileOverlaySet, graphOverlayCheck } from '${moduleFrom(names.folder, 'graph', 'graph-spec')}'`,
+      importList(
+        [
+          'compileOverlaySet',
+          'graphOverlayCheck',
+          'graphOverlayType',
+          ...(set.shared.length ? ['graphSharedCheck', 'graphSharedType'] : []),
+        ],
+        moduleFrom(names.folder, 'graph', 'graph-spec'),
+      ),
       `import { ${names.subjectKinds} } from '${names.subjectKindsFrom}'`,
       `import json from './${source}' with { type: 'json' }`,
       '',
-      `import type { GraphOverlaySpec } from '${moduleFrom(names.folder, 'overlay', 'overlay-registry')}'`,
+      `import type { ${set.shared.length ? 'GraphBodySpec, ' : ''}GraphOverlaySpec } from '${moduleFrom(names.folder, 'overlay', 'overlay-registry')}'`,
       ...(usesJson(set)
         ? [`import type { JsonValue } from '${moduleFrom(names.folder, 'util', 'canonical-json')}'`]
         : []),
@@ -393,10 +402,13 @@ export function overlayTypesSource(
       )
     }
   }
-  const fields = set.overlays.map(
-    overlay =>
-      `${key(overlay.name)}: ${valueTypeSource(overlay.value, prefix)}`,
-  )
+  const fields = [
+    ...set.overlays.map(
+      overlay =>
+        `${key(overlay.name)}: ${valueTypeSource(overlay.value, prefix)}`,
+    ),
+    ...set.shared.map(name => `${key(name)}: ${prefix}${pascal(name)}`),
+  ]
   parts.push(`export type ${values} = ${objectType(fields, '')}\n`)
   parts.push(
     `const SET = compileOverlaySet(json, ${names.subjectKinds})\n`,
@@ -406,27 +418,58 @@ export function overlayTypesSource(
           `const ${checkName(overlay.name)} = graphOverlayCheck(SET, ${quoted(overlay.name)})\n`,
       )
       .join(''),
+    set.shared
+      .map(
+        name =>
+          `const ${checkName(name)} = graphSharedCheck(SET, ${quoted(name)})\n`,
+      )
+      .join(''),
   )
-  const typed = set.overlays.map(
-    overlay =>
-      `  readonly ${key(overlay.name)}: GraphOverlaySpec<${values}[${quoted(overlay.name)}]> & {\n    readonly subject: ${quoted(overlay.subject)}\n  }\n`,
-  )
+  const typed = [
+    ...set.overlays.map(
+      overlay =>
+        `  readonly ${key(overlay.name)}: GraphOverlaySpec<${values}[${quoted(overlay.name)}]> & {\n    readonly subject: ${quoted(overlay.subject)}\n  }\n`,
+    ),
+    ...set.shared.map(
+      name =>
+        `  readonly ${key(name)}: GraphBodySpec<${values}[${quoted(name)}]>\n`,
+    ),
+  ]
   const entries = set.overlays.map(overlay =>
     [
       `  ${key(overlay.name)}: {`,
       `    subject: ${quoted(overlay.subject)},`,
       `    repeatable: ${overlay.repeatable},`,
       `    written: ${overlay.written},`,
+      `    value: graphOverlayType(SET, ${quoted(overlay.name)}),`,
       `    isValue: (value: unknown): value is ${values}[${quoted(overlay.name)}] =>`,
       `      ${checkName(overlay.name)}(value),`,
       '  },',
       '',
     ].join('\n'),
   )
+  const bodies = set.shared.map(name =>
+    [
+      `  ${key(name)}: {`,
+      '    body: true,',
+      `    value: graphSharedType(SET, ${quoted(name)}),`,
+      `    isValue: (value: unknown): value is ${values}[${quoted(name)}] =>`,
+      `      ${checkName(name)}(value),`,
+      '  },',
+      '',
+    ].join('\n'),
+  )
   parts.push(
-    `export const ${specs}: {\n${typed.join('')}} = {\n${entries.join('')}}\n`,
+    `export const ${specs}: {\n${typed.join('')}} = {\n${[...entries, ...bodies].join('')}}\n`,
   )
   return parts.join('\n')
+}
+
+function importList(names: readonly string[], from: string): string {
+  const line = `import { ${names.join(', ')} } from '${from}'`
+  return line.length <= 80
+    ? line
+    : `import {\n${names.map(name => `  ${name},\n`).join('')}} from '${from}'`
 }
 
 function usesJson(set: GraphOverlaySet): boolean {

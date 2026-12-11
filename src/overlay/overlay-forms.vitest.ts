@@ -1,12 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { canonicalJson } from '../util/canonical-json.js'
-import {
-  layOutGraphOverlay,
-  layOutGraphOverlayTexts,
-  readGraphOverlayForm,
-  richSBOMOverlayRecordText,
-} from './overlay-forms.js'
+import { layOutGraphOverlay, readGraphOverlayForm } from './overlay-forms.js'
 
 async function laidOut(values: readonly unknown[]) {
   const valueOf = new Map<string, unknown>()
@@ -19,15 +14,9 @@ async function laidOut(values: readonly unknown[]) {
     return text
   })
   const form = await layOutGraphOverlay(texts, valueOf)
-  const textForm = await layOutGraphOverlayTexts(texts, valueOf.keys())
-  if (form === undefined || textForm === undefined) {
-    expect(textForm).toBe(form)
+  if (form === undefined) {
     return { form, read: [] }
   }
-  const record = { type: 'overlay', name: 'dev', scope: [1, 2] }
-  expect(
-    richSBOMOverlayRecordText('dev', record.scope, values.length, textForm),
-  ).toBe(canonicalJson({ ...record, subjects: values.length, ...form }))
   const valueAt = await readGraphOverlayForm(
     'dev',
     JSON.parse(JSON.stringify(form)),

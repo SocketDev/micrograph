@@ -21,6 +21,7 @@ import type {
   RichSBOMSubjectKind,
 } from '../overlay/overlay-registry.js'
 import type { Random } from './test-scenarios.js'
+import type { GraphValueType } from '../graph/graph-spec.js'
 
 type Note = { [member: string]: unknown }
 
@@ -34,6 +35,7 @@ export type GeneratedValues = RichSBOMOverlayValues & {
   'test.memberDependency': Note
   'test.package': Note
   'test.producerPackage': Note
+  'test.lists': Note
 }
 
 const KINDS = [
@@ -49,26 +51,41 @@ const KINDS = [
 
 export const GENERATED_REGISTRY: GraphOverlayRegistry<GeneratedValues> = {
   ...RICH_SBOM_OVERLAYS,
-  'test.note': { body: true, isValue: isObject },
-  'test.producer': { subject: 'producer', repeatable: false, isValue: isObject },
-  'test.workspace': { subject: 'workspace', repeatable: false, isValue: isObject },
-  'test.member': { subject: 'member', repeatable: true, isValue: isObject },
-  'test.group': { subject: 'group', repeatable: false, isValue: isObject },
-  'test.use': { subject: 'use', repeatable: true, isValue: isObject },
+  'test.note': { body: true, value: { type: 'json' }, isValue: isObject },
+  'test.producer': { subject: 'producer', repeatable: false, value: { type: 'json' }, isValue: isObject },
+  'test.workspace': { subject: 'workspace', repeatable: false, value: { type: 'json' }, isValue: isObject },
+  'test.member': { subject: 'member', repeatable: true, value: { type: 'json' }, isValue: isObject },
+  'test.group': { subject: 'group', repeatable: false, value: { type: 'json' }, isValue: isObject },
+  'test.use': { subject: 'use', repeatable: true, value: { type: 'json' }, isValue: isObject },
   'test.memberDependency': {
     subject: 'memberDependency',
     repeatable: false,
+    value: { type: 'json' },
     isValue: isObject,
   },
   'test.package': {
     subject: 'package',
     repeatable: true,
+    value: { type: 'shared', name: 'test.note', value: { type: 'json' } },
     isValue: isObject,
-    references: 'test.note',
   },
   'test.producerPackage': {
     subject: 'producerPackage',
     repeatable: false,
+    value: { type: 'json' },
+    isValue: isObject,
+  },
+  'test.lists': {
+    subject: 'producerPackage',
+    repeatable: false,
+    value: {
+      type: 'object',
+      properties: new Map<string, GraphValueType>([
+        ['notes', { type: 'list', items: { type: 'shared', name: 'test.note', value: { type: 'json' } } }],
+        ['lines', { type: 'list', items: { type: 'natural' } }],
+      ]),
+      required: [],
+    },
     isValue: isObject,
   },
 }
@@ -99,6 +116,17 @@ export async function withValues(
       overlays.set(`test.${kind}`, nodes, note(next))
     })
   }
+  // Lists long enough to chunk, of shared values and of plain ones.
+  await forEachGraphSubject(RICH_SBOM_SPEC, graph, 'producerPackage', path => {
+    if (below(next, 2)) {
+      return
+    }
+    const nodes = path.map(position => numbering.node(position))
+    overlays.set('test.lists', nodes, {
+      notes: Array.from({ length: below(next, 40) }, () => note(next)),
+      lines: Array.from({ length: below(next, 200) }, () => below(next, 50)),
+    })
+  })
   return overlays
 }
 

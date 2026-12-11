@@ -213,7 +213,8 @@ export type GraphRebinding = {
 
 export type GraphValueType =
   | {
-      readonly type: 'ref'
+      // `shared`: written as a body of the type's name, held by position.
+      readonly type: 'ref' | 'shared'
       readonly name: string
       readonly value: GraphValueType
     }
@@ -775,9 +776,14 @@ function forwardEdges(set: GraphEdgeSet): GraphEdgeSet {
   return set
 }
 
+type DeclaredTypes = {
+  readonly types: ReadonlyMap<string, unknown>
+  readonly shared: ReadonlySet<string>
+}
+
 function valueType(
   value: unknown,
-  types: ReadonlyMap<string, unknown>,
+  declared: DeclaredTypes,
   where: string,
   resolving: ReadonlySet<string> = new Set(),
 ): GraphValueType {
@@ -789,18 +795,18 @@ function valueType(
       fail(where, `names type ${name} within itself`)
     }
     return {
-      type: 'ref',
+      type: declared.shared.has(name) ? 'shared' : 'ref',
       name,
       value: valueType(
-        types.get(name) ?? fail(where, `names no type ${name}`),
-        types,
+        declared.types.get(name) ?? fail(where, `names no type ${name}`),
+        declared,
         `type ${name}`,
         new Set([...resolving, name]),
       ),
     }
   }
   const below = (member: unknown, at: string) =>
-    valueType(member, types, at, resolving)
+    valueType(member, declared, at, resolving)
   switch (spec['type']) {
     case 'string':
     case 'natural':
@@ -1602,6 +1608,7 @@ export type GraphNamedType = {
 
 export type GraphOverlaySet = {
   readonly types: readonly GraphNamedType[]
+  readonly shared: readonly string[]
   readonly overlays: readonly GraphDeclaredOverlay[]
 }
 
@@ -1611,10 +1618,19 @@ export function compileOverlaySet(
   subjects: readonly string[],
 ): GraphOverlaySet {
   const set = object(json, 'overlay set')
-  const declared = new Map(
+  const typed = new Map(
     set['types'] === undefined ? [] : entries(set['types'], 'types'),
   )
-  const types = [...declared].map(([name, value]): GraphNamedType => {
+  const shared =
+    set['shared'] === undefined ? [] : texts(set['shared'], 'shared')
+  for (const name of shared) {
+    if (!typed.has(name)) {
+      fail('shared', `names no type ${name}`)
+    }
+    refuseSlash(name, `shared ${name}`)
+  }
+  const declared: DeclaredTypes = { types: typed, shared: new Set(shared) }
+  const types = [...typed].map(([name, value]): GraphNamedType => {
     const where = `type ${name}`
     const description = object(value, where)['description']
     return {
@@ -1635,6 +1651,10 @@ export function compileOverlaySet(
       if (names.has(name)) {
         fail(where, 'is named twice')
       }
+      if (declared.shared.has(name)) {
+        fail(where, 'is named as a shared type')
+      }
+      refuseSlash(name, where)
       names.add(name)
       if (spec['merge'] !== undefined && spec['merge'] !== 'agree') {
         fail(where, 'has no merge rule but agree')
@@ -1653,18 +1673,102 @@ export function compileOverlaySet(
       }
     },
   )
-  return { types, overlays }
+  return { types, shared, overlays }
+}
+
+// Chunk names (§8) start with their owner's name and a `/`.
+function refuseSlash(name: string, where: string): void {
+  if (name.includes('/')) {
+    fail(where, 'has a / in its name')
+  }
+}
+
+export function graphOverlayType(
+  set: GraphOverlaySet,
+  name: string,
+): GraphValueType {
+  const overlay = set.overlays.find(candidate => candidate.name === name)
+  if (!overlay) {
+    throw new Error(`The overlay set has no overlay ${name}`)
+  }
+  return overlay.value
+}
+
+export function graphSharedType(
+  set: GraphOverlaySet,
+  name: string,
+): GraphValueType {
+  const type = set.shared.includes(name)
+    ? set.types.find(candidate => candidate.name === name)
+    : undefined
+  if (!type) {
+    throw new Error(`The overlay set has no shared type ${name}`)
+  }
+  return type.value
+}
+
+export function graphSharedCheck(
+  set: GraphOverlaySet,
+  name: string,
+): (value: unknown) => boolean {
+  return graphValueCheck(graphSharedType(set, name))
+}
+
+export function sameGraphValueType(
+  x: GraphValueType,
+  y: GraphValueType,
+): boolean {
+  switch (x.type) {
+    case 'ref':
+    case 'shared':
+      return (
+        y.type === x.type &&
+        y.name === x.name &&
+        sameGraphValueType(x.value, y.value)
+      )
+    case 'enum':
+      return (
+        y.type === 'enum' &&
+        y.values.length === x.values.length &&
+        x.values.every((value, at) => y.values[at] === value)
+      )
+    case 'map':
+      return y.type === 'map' && sameGraphValueType(x.values, y.values)
+    case 'list':
+      return y.type === 'list' && sameGraphValueType(x.items, y.items)
+    case 'object':
+      return (
+        y.type === 'object' &&
+        y.properties.size === x.properties.size &&
+        y.required.length === x.required.length &&
+        x.required.every(name => y.required.includes(name)) &&
+        [...x.properties].every(([name, property]) => {
+          const other = y.properties.get(name)
+          return other !== undefined && sameGraphValueType(property, other)
+        })
+      )
+    default:
+      return y.type === x.type
+  }
 }
 
 export function graphOverlayCheck(
   set: GraphOverlaySet,
   name: string,
 ): (value: unknown) => boolean {
-  const overlay = set.overlays.find(candidate => candidate.name === name)
-  if (!overlay) {
-    throw new Error(`The overlay set has no overlay ${name}`)
+  return graphValueCheck(graphOverlayType(set, name))
+}
+
+/** A member's type, and its step in a path (§8 Spot): empty for a map's. */
+export function graphMemberType(
+  type: Extract<GraphValueType, { type: 'map' | 'object' }>,
+  key: string,
+): { readonly type: GraphValueType; readonly step: string } | undefined {
+  if (type.type === 'map') {
+    return { type: type.values, step: '' }
   }
-  return graphValueCheck(overlay.value)
+  const below = type.properties.get(key)
+  return below && { type: below, step: key }
 }
 
 export function graphValueCheck(
@@ -1672,6 +1776,7 @@ export function graphValueCheck(
 ): (value: unknown) => boolean {
   switch (type.type) {
     case 'ref':
+    case 'shared':
       return graphValueCheck(type.value)
     case 'string':
       return value => typeof value === 'string'

@@ -1,6 +1,10 @@
 // Generated from spdx-overlays.json by `pnpm run generate`.
 
-import { compileOverlaySet, graphOverlayCheck } from '../graph/graph-spec.js'
+import {
+  compileOverlaySet,
+  graphOverlayCheck,
+  graphOverlayType,
+} from '../graph/graph-spec.js'
 import { RICH_SBOM_SUBJECT_KINDS } from '../format/rich-sbom.generated.js'
 import json from './spdx-overlays.json' with { type: 'json' }
 
@@ -21,6 +25,7 @@ const IS_SPDX_RELATIONSHIPS = graphOverlayCheck(SET, 'spdx.relationships')
 const IS_SPDX_PACKAGE = graphOverlayCheck(SET, 'spdx.package')
 const IS_SPDX_DEPENDENCIES = graphOverlayCheck(SET, 'spdx.dependencies')
 
+
 export const SPDX_OVERLAY_SPECS: {
   readonly 'spdx.document': GraphOverlaySpec<SPDXOverlayValues['spdx.document']> & {
     readonly subject: 'producer'
@@ -39,6 +44,7 @@ export const SPDX_OVERLAY_SPECS: {
     subject: 'producer',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'spdx.document'),
     isValue: (value: unknown): value is SPDXOverlayValues['spdx.document'] =>
       IS_SPDX_DOCUMENT(value),
   },
@@ -46,6 +52,7 @@ export const SPDX_OVERLAY_SPECS: {
     subject: 'producer',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'spdx.relationships'),
     isValue: (value: unknown): value is SPDXOverlayValues['spdx.relationships'] =>
       IS_SPDX_RELATIONSHIPS(value),
   },
@@ -53,6 +60,7 @@ export const SPDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'spdx.package'),
     isValue: (value: unknown): value is SPDXOverlayValues['spdx.package'] =>
       IS_SPDX_PACKAGE(value),
   },
@@ -60,6 +68,7 @@ export const SPDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'spdx.dependencies'),
     isValue: (value: unknown): value is SPDXOverlayValues['spdx.dependencies'] =>
       IS_SPDX_DEPENDENCIES(value),
   },

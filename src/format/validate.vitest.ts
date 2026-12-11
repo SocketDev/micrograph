@@ -321,11 +321,13 @@ const FLAGGED: GraphOverlayRegistry<{ flag: Flag; locations: { file: string } }>
   flag: {
     subject: 'group',
     repeatable: false,
+    value: { type: 'json' },
     isValue: (value: unknown): value is Flag => value === true,
   },
   locations: {
     subject: 'member',
     repeatable: true,
+    value: { type: 'json' },
     isValue: (value: unknown): value is { file: string } =>
       typeof value === 'object' && value !== null && 'file' in value,
   },
@@ -425,20 +427,22 @@ const SHARED: GraphOverlayRegistry<{
 }> = {
   'example.advisory': {
     body: true,
+    value: { type: 'json' },
     isValue: (value: unknown): value is Advisory =>
       typeof value === 'object' && value !== null && 'id' in value,
   },
   'example.note': {
     body: true,
+    value: { type: 'json' },
     isValue: (value: unknown): value is Advisory =>
       typeof value === 'object' && value !== null && 'id' in value,
   },
   'example.affects': {
     subject: 'package',
     repeatable: true,
+    value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
     isValue: (value: unknown): value is Advisory =>
       typeof value === 'object' && value !== null && 'id' in value,
-    references: 'example.advisory',
   },
 }
 
@@ -469,14 +473,18 @@ describe('validateRichSBOM on shared bodies', () => {
       record => record.type === 'overlay' && 'scope' in record,
     )
     const record = doc[at]
-    if (record?.type !== 'overlay' || !('entries' in record)) {
-      throw new Error('A scoped overlay with entries')
+    if (
+      record?.type !== 'overlay' ||
+      !('entries' in record) ||
+      !Array.isArray(record.entries)
+    ) {
+      throw new Error('A scoped overlay with entries in place')
     }
     const toPackages = withRecord(doc, at, {
       ...record,
       entries: record.entries.map(() => [1]),
     })
-    expect(await sharedRules(toPackages)).toEqual(record.entries.map(() => 'O4'))
+    expect(await sharedRules(toPackages)).toEqual(['O4'])
     const body = doc.findIndex(
       record => record.type === 'overlay' && 'value' in record,
     )

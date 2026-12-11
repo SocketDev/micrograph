@@ -174,11 +174,13 @@ describe('runs within limits', () => {
 const scenic = Q.overlay('atlas.scenic').exists()
 const toll = Q.overlay('atlas.toll')
 const open = Q.overlay('atlas.open')
+const landmarks = Q.overlay('atlas.landmarks').exists()
 const atP0 = Q.nodes('place', 'code', 'p0').listers('at', 'stop')
 const atD = Q.nodes('place', 'code', 'D').listers('at', 'stop')
 
 const atlasQueries: { query: QueryExpr<GraphQuerySort>; params: GraphQueryParams }[] = [
   { query: Q.subjects('route').where(scenic), params: {} },
+  { query: Q.subjects('place').where(landmarks), params: {} },
   { query: Q.subjects('leg').where(scenic.on('route')), params: {} },
   { query: Q.subjects('leg').where(scenic.on('route').not()), params: {} },
   { query: Q.subjects('leg').where(toll.eq(2)), params: {} },
@@ -223,9 +225,15 @@ async function overlaid(doc: unknown[], seed: number): Promise<{ written: unknow
       if (!random(3)) {
         set.set('atlas.closed', [place], true)
       }
+      if (random(2)) {
+        set.set('atlas.landmarks', [place], landmark)
+        set.set('atlas.landmarks', [place], { name: `l${place}`, tags: [`t${random(4)}`] })
+      }
     }
   })
 }
+
+const landmark = { name: 'bridge', tags: Array.from({ length: 12 }, (_, at) => `t${at}`) }
 
 async function subjectPathsOf(doc: unknown[], kind: string): Promise<readonly (readonly number[])[]> {
   const engine = queryEngine(ATLAS, doc)
@@ -253,6 +261,24 @@ describe('runs over overlays', () => {
       overlays.set('atlas.scenic', route, true)
     }
     await compare()
+  })
+
+  it('read a document whose overlays share values and chunk lists', async () => {
+    const doc = randomAtlas(3, true)
+    const { written, overlays } = await overlaid(doc, 3)
+    const names = written.flatMap(record =>
+      record && typeof record === 'object' && 'is' in record && record.is === 'note' && 'name' in record
+        ? [record.name]
+        : [],
+    )
+    expect(names).toContain('landmark')
+    expect(names).toContain('landmark/value/tags/chunk')
+    const engine = queryEngine(ATLAS, written, { overlays })
+    const { value } = await valueOf(engine, Q.subjects('place').where(landmarks), 'subjects')
+    const places = written.flatMap((record, at) => (record && typeof record === 'object' && 'code' in record ? [at] : []))
+    const expected = places.filter(place => overlays.all('atlas.landmarks', [place]).length).map(place => [place])
+    expect(expected.length).toBeGreaterThan(0)
+    expect(await subjectPaths(value)).toEqual(expected)
   })
 
   it('answer over the overlays as they stand after runs asked together', async () => {
