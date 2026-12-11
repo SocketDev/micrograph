@@ -17,6 +17,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
 </p>
 
 <p align="center">
+  <br>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/composable-banner-dark.svg">
     <img src="docs/mascot/composable-banner-light.svg" alt="Composable" height="110">
@@ -26,6 +27,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
 </p>
 
 <p align="center">
+  <br>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/lightweight-banner-dark.svg">
     <img src="docs/mascot/lightweight-banner-light.svg" alt="Lightweight" height="110">
@@ -35,6 +37,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
 </p>
 
 <p align="center">
+  <br>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/fast-banner-dark.svg">
     <img src="docs/mascot/fast-banner-light.svg" alt="Fast" height="110">
