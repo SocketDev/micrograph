@@ -94,8 +94,15 @@ export type GraphWalk = {
   // A node whose `via` names an `into` continues the walk from every walk
   // source the `into` lists in `enter`, or from those `match` names alike.
   readonly cross: GraphCrossing | undefined
-  // The flag of a node whose steps are not known.
-  readonly unresolved: number | undefined
+  // Flags of a node or source whose list may not be all, and is not.
+  readonly unresolved: GraphWalkFlag | undefined
+  readonly incomplete: GraphWalkFlag | undefined
+}
+
+/** A walk flag's index among the flags of `node` and of `from`, where each declares it. */
+export type GraphWalkFlag = {
+  readonly node: number | undefined
+  readonly from: number | undefined
 }
 
 export type GraphCrossing = {
@@ -1017,16 +1024,23 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     ) {
       fail(`${where}.cross.enter`, `lists no ${kinds[from]?.name}`)
     }
-    const flagName = walk['unresolved']
-    const unresolved =
-      flagName === undefined
-        ? undefined
-        : named(
-            kinds[node]?.flagNames ?? [],
-            text(flagName, `${where}.unresolved`),
-            'flag',
-            `${where}.unresolved`,
-          )
+    const walkFlag = (field: 'unresolved' | 'incomplete'): GraphWalkFlag | undefined => {
+      if (walk[field] === undefined) {
+        return undefined
+      }
+      const flag = text(walk[field], `${where}.${field}`)
+      const of = (kind: number) => {
+        const at = kinds[kind]?.flagNames.indexOf(flag) ?? -1
+        return at < 0 ? undefined : at
+      }
+      const found = { node: of(node), from: of(from) }
+      if (found.node === undefined && found.from === undefined) {
+        fail(`${where}.${field}`, `names no flag of ${kinds[node]?.name} or ${kinds[from]?.name}`)
+      }
+      return found
+    }
+    const unresolved = walkFlag('unresolved')
+    const incomplete = walkFlag('incomplete')
     walks.set(name, {
       name,
       from,
@@ -1078,6 +1092,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
             }
           : undefined,
       unresolved,
+      incomplete,
     })
   }
   const walkNamed = (name: unknown, where: string) =>

@@ -70,6 +70,7 @@ describe('introducedBy, against brute force', () => {
       const found = await valueOf(engine, Q.introducedBy('use', packages, cross), 'subjects', { params: { ids } })
       expect(await subjectPaths(found.value)).toEqual(expected)
       expect(found.caveat).toEqual(paths.caveat(walk.sources))
+      expect(found.incomplete).toEqual(found.caveat.filter(node => fieldsAt(doc, node)['incomplete'] === true))
     }
   })
 })

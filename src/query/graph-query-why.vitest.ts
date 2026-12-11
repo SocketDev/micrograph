@@ -10,6 +10,16 @@ import { FAILUREACCESS, dependenciesOf, example } from '../testing/test-domain.j
 import { fieldsAt, groupWalk, withUnresolved } from '../testing/test-walk-reference.js'
 
 
+// §10 with b's main group unresolved and a's test group incomplete.
+function flaggedExample() {
+  const doc: unknown[] = JSON.parse(example('rich-sbom.md'))
+  const flags = new Map<number, object>([
+    [14, { unresolved: true }],
+    [15, { unresolved: true, incomplete: true }],
+  ])
+  return queryEngine(RICH_SBOM_SPEC, doc.map((record, at) => ({ ...fieldsAt(doc, at), ...flags.get(at) })))
+}
+
 const states = (listing: GraphWhyListing) => ({
   package: listing.package,
   ...(listing.source === undefined ? {} : { source: listing.source }),
@@ -29,6 +39,29 @@ describe('why', () => {
       [16, 2],
       [17, 1],
     ])
+  })
+
+  it('reports the flagged groups it reads, apart by whether more exist', async () => {
+    const engine = flaggedExample()
+    const problems = async (cross: 'all' | 'matching') =>
+      (await engine.run(engine.compile(Q.why(Q.nodes('package', 'id', FAILUREACCESS), 1, { sources: Q.nodes('member', 'key', 'org.example:b'), cross })))).problems
+    expect(await problems('all')).toEqual([
+      { kind: 'unresolved', nodes: [14] },
+      { kind: 'incomplete', nodes: [15] },
+    ])
+    expect(await problems('matching')).toEqual([{ kind: 'unresolved', nodes: [14] }])
+  })
+
+  it('reports flagged groups for the uses it lists, and not for steps, which read no roots', async () => {
+    const engine = flaggedExample()
+    const problems = async (query: Parameters<typeof engine.compile>[0]) => (await engine.run(engine.compile(query))).problems
+    expect(await problems(Q.subjects('use'))).toEqual([
+      { kind: 'unresolved', nodes: [14] },
+      { kind: 'incomplete', nodes: [15] },
+    ])
+    expect(await problems(Q.subjects('use', 'name', 'test'))).toEqual([{ kind: 'incomplete', nodes: [15] }])
+    expect(await problems(Q.steps('group', Q.nodes('dependencyGroup')))).toEqual([])
+    expect(await problems(Q.reverseSteps('group', Q.nodes('dependency')))).toEqual([])
   })
 
   it('reads every member by default, and leaves out totals not asked for', async () => {
@@ -102,6 +135,7 @@ describe('why, against brute force', () => {
           expected.map(listing => ({ ...listing, paths: listing.paths.slice(0, k), total: listing.paths.length })),
         )
         expect(why.caveat).toEqual(caveat)
+        expect(why.incomplete).toEqual(caveat.filter(node => fieldsAt(doc, node)['incomplete'] === true))
       }
     }
   })

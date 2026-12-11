@@ -33,6 +33,9 @@ pub struct Relation {
     targets: Vec<i32>,
     hit: Vec<bool>,
     unresolved: Vec<bool>,
+    // Per answer source, the flagged sources it walks; per state, those its crossings enter.
+    flagged: Vec<Vec<i32>>,
+    entered: Lists,
 }
 
 pub struct SourceGraph {
@@ -82,6 +85,7 @@ pub struct Reach {
     pub source: i32,
     pub reaches: bool,
     pub unresolved: Vec<i32>,
+    pub incomplete: Vec<i32>,
 }
 
 // Sources with one rewrite context, and one match name when crossings match on it, read
@@ -102,6 +106,8 @@ struct Graph {
     classes: Vec<(i32, Class)>,
     // Each crossing edge, as its state and its index in `edges`.
     crossings: Vec<(i32, usize)>,
+    flagged: Vec<Vec<i32>>,
+    entered: Vec<(i32, i32)>,
 }
 
 struct Reader<'a> {
@@ -220,6 +226,7 @@ impl<'a> Reader<'a> {
     fn read(mut self, from: i32, sources: &[i32], work: &mut Work) -> Done<Graph> {
         let model = self.model;
         let mut roots = Vec::with_capacity(sources.len());
+        let mut flagged = Vec::with_capacity(sources.len());
         for &source in sources {
             work.one()?;
             let walked = if model.kinds[source as usize] == from {
@@ -228,6 +235,13 @@ impl<'a> Reader<'a> {
                 enter_of(model, source)
             };
             work.steps(walked.len())?;
+            flagged.push(
+                walked
+                    .iter()
+                    .copied()
+                    .filter(|&walked| model.unresolved[walked as usize] != 0)
+                    .collect(),
+            );
             let mut ids = Vec::new();
             for &walked in walked {
                 let class = self.class(walked);
@@ -245,6 +259,7 @@ impl<'a> Reader<'a> {
         let mut targets = Vec::new();
         let mut enters = Vec::new();
         let mut crossings = Vec::new();
+        let mut entered_flagged = Vec::new();
         let mut next = 0;
         while next < self.states.len() {
             let (class, node) = self.states[next];
@@ -263,6 +278,9 @@ impl<'a> Reader<'a> {
                 let into = model.subject_of[node as usize];
                 work.steps(enter_of(model, into).len())?;
                 for entered in entered_from(model, into, source, entry) {
+                    if model.unresolved[entered as usize] != 0 {
+                        entered_flagged.push((next as i32, entered));
+                    }
                     let class = self.class(entered);
                     for &root in model.roots.of(entered) {
                         work.one()?;
@@ -282,6 +300,8 @@ impl<'a> Reader<'a> {
             roots,
             classes: self.classes,
             crossings,
+            flagged,
+            entered: entered_flagged,
         })
     }
 }
@@ -360,9 +380,25 @@ impl Relation {
             enters,
             roots,
             classes,
+            flagged,
+            entered: entering,
             ..
         } = graph;
-        work.steps(2 * states.len())?;
+        work.steps(3 * states.len() + entering.len())?;
+        let mut start = Vec::with_capacity(states.len() + 1);
+        start.push(0);
+        let mut at = 0;
+        for state in 0..states.len() as i32 {
+            at += entering[at..]
+                .iter()
+                .take_while(|&&(from, _)| from == state)
+                .count();
+            start.push(at as i32);
+        }
+        let entered = Lists {
+            start,
+            targets: entering.into_iter().map(|(_, source)| source).collect(),
+        };
         let own = states
             .iter()
             .map(|&(class, _)| match classes[class].1 {
@@ -419,6 +455,8 @@ impl Relation {
             targets: targets.to_vec(),
             hit,
             unresolved,
+            flagged,
+            entered,
         })
     }
 
@@ -430,13 +468,15 @@ impl Relation {
         self.hit[self.component(state)]
     }
 
-    /// The unresolved nodes its sources reach (§7).
+    /// The unresolved nodes its sources reach, and the flagged sources they read (§7).
     pub fn caveat(&self) -> impl Iterator<Item = i32> + '_ {
         self.nodes
             .iter()
             .zip(&self.unresolved)
             .filter(|&(_, &marked)| marked)
             .map(|(&node, _)| node)
+            .chain(self.flagged.iter().flatten().copied())
+            .chain(self.entered.targets.iter().copied())
     }
 
     pub fn counts(&self, work: &mut Work) -> Done<Vec<(i32, i32, Count)>> {
@@ -598,7 +638,12 @@ impl Relation {
             .collect()
     }
 
-    pub fn reaches(&self, work: &mut Work) -> Done<Vec<Reach>> {
+    /// Each source's caveat, split into what may have more and what has more.
+    pub fn reaches(
+        &self,
+        work: &mut Work,
+        split: impl Fn(Vec<i32>) -> (Vec<i32>, Vec<i32>),
+    ) -> Done<Vec<Reach>> {
         let size = self.below.len();
         let mut reached: Vec<Vec<i32>> = Vec::with_capacity(size);
         for component in 0..size {
@@ -608,6 +653,10 @@ impl Relation {
                 .filter(|&&member| self.unresolved[member as usize])
                 .map(|&member| self.nodes[member as usize])
                 .collect();
+            for &member in members {
+                work.steps(self.entered.of(member).len())?;
+                found.extend_from_slice(self.entered.of(member));
+            }
             for &to in &self.below[component] {
                 work.steps(reached[to].len() + 1)?;
                 found.extend_from_slice(&reached[to]);
@@ -616,18 +665,21 @@ impl Relation {
             reached.push(sorted_unique(found));
         }
         let mut found = Vec::with_capacity(self.roots.len());
-        for (source, roots) in &self.roots {
+        for ((source, roots), flagged) in self.roots.iter().zip(&self.flagged) {
             let components =
                 sorted_unique(roots.iter().map(|&(_, root)| self.component(root) as i32));
-            let mut nodes = Vec::new();
+            work.steps(flagged.len())?;
+            let mut nodes = flagged.clone();
             for component in components {
                 work.steps(reached[component as usize].len() + 1)?;
                 nodes.extend_from_slice(&reached[component as usize]);
             }
+            let (unresolved, incomplete) = split(sorted_unique(nodes));
             found.push(Reach {
                 source: *source,
                 reaches: roots.iter().any(|&(_, root)| self.on_path(root)),
-                unresolved: sorted_unique(nodes),
+                unresolved,
+                incomplete,
             });
         }
         Ok(found)

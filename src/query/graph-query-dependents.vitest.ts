@@ -76,8 +76,7 @@ describe('dependents, against brute force', () => {
     )
     const doc = modules.map((record, at) => (at === workspace ? { ...fieldsAt(modules, at), unreached } : record))
     const engine = queryEngine(RICH_SBOM_SPEC, doc)
-    const isUnresolved = (node: number) =>
-      fieldsAt(doc, node)['type'] === 'dependency' && fieldsAt(doc, node)['unresolved'] === true
+    const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
     const caveat = doc.flatMap((_, at) => (isUnresolved(at) ? [at] : []))
     const groups = groupWalk(doc)
     const workspaces = unreachedWalk(doc)
@@ -109,6 +108,7 @@ describe('dependents, against brute force', () => {
           const found = await valueOf(engine, Q.dependents(Q.nodes('package', 'id', id), depth, cross), 'nodes')
           expect(found.value.nodes, `${pkg} ${cross} ${depth}`).toEqual([...expected].sort((a, b) => a - b))
           expect(found.caveat).toEqual(caveat)
+          expect(found.incomplete).toEqual(caveat.filter(node => fieldsAt(doc, node)['incomplete'] === true))
         }
       }
     }

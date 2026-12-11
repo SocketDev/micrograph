@@ -75,6 +75,13 @@ describe('a spec naming what it does not have', () => {
       'kind dependency.unresolved.flags: names no flag unresolvd',
     ],
     [
+      'a walk flag',
+      richWith(json => {
+        Object.assign(json.walks.unreached, { incomplete: 'missing' })
+      }),
+      'walks.unreached.incomplete: names no flag of dependency or workspace',
+    ],
+    [
       'an absent slot',
       richWith(json => {
         Object.assign(unresolvedForm(json), { absent: ['dependsOnn'] })

@@ -557,7 +557,13 @@ export type GraphVariant = {
   readonly dependencies: readonly number[]
 }
 
-export type GraphReach = { readonly source: number; readonly reaches: boolean; readonly unresolved: readonly number[] }
+/** `unresolved` and `incomplete` as the run's problems, for this source alone. */
+export type GraphReach = {
+  readonly source: number
+  readonly reaches: boolean
+  readonly unresolved: readonly number[]
+  readonly incomplete: readonly number[]
+}
 
 /** States as `[source, node]` in position order; edges index them, one per list entry. */
 export type GraphSourceGraph = {
@@ -579,8 +585,8 @@ export type GraphQueryValue =
   | { readonly sort: 'why'; readonly listings: readonly GraphWhyListing[] }
   | { readonly sort: 'variants'; readonly listings: readonly GraphVariant[] }
 
-// The unresolved nodes the search passed, each of which may hide matches.
-export type GraphQueryProblem = { readonly kind: 'unresolved'; readonly nodes: readonly number[] }
+/** The flagged nodes and sources the run read, of which more may exist (`unresolved`) or do (`incomplete`). */
+export type GraphQueryProblem = { readonly kind: 'unresolved' | 'incomplete'; readonly nodes: readonly number[] }
 
 export type GraphQueryOutcome =
   | { readonly ok: true; readonly value: GraphQueryValue }
