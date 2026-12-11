@@ -9,7 +9,7 @@ use crate::query::engine::{Failure, Nodes, Occurrences, Universe, Value};
 use crate::query::explain::Explanation;
 use crate::query::relation::{PathListing, PathSegment, WhyListing};
 use crate::query::subjects::SubjectSet;
-use crate::work::{Budget, Done, Fail, Stats, Ticket, Work};
+use crate::work::{Budget, Done, Fail, Stats, Ticket, Work, error};
 
 /// The sets and universes an answer names, each by its index here.
 #[derive(Default)]
@@ -456,6 +456,13 @@ pub fn too_long(largest: usize) -> Fail {
     }
 }
 
+pub fn unheld<T>(failure: &Failure, largest: usize) -> Done<T> {
+    error(format!(
+        "The run failed {}, and not even that fits the host's largest string, {largest} bytes",
+        failure.kind
+    ))
+}
+
 const LISTING_OPEN: &str = r#"{"ok":true,"value":"#;
 const LISTING_STATS: &str = r#","stats":"#;
 
@@ -539,20 +546,28 @@ struct FailedListing<'a> {
     stats: &'a Stats,
 }
 
-pub fn listing(outcome: Result<Vec<u8>, Failure>, stats: &Stats) -> String {
+pub fn listing(outcome: Result<Vec<u8>, Failure>, stats: &Stats, largest: usize) -> Done<String> {
     match outcome {
         Ok(mut out) => {
             out.extend_from_slice(LISTING_STATS.as_bytes());
             serde_json::to_writer(&mut out, stats).expect("stats are JSON");
             out.push(b'}');
-            String::from_utf8(out).expect("JSON is UTF-8")
+            Ok(String::from_utf8(out).expect("JSON is UTF-8"))
         }
-        Err(error) => serde_json::to_string(&FailedListing {
-            ok: false,
-            error: &error,
-            stats,
-        })
-        .expect("a listing is JSON"),
+        Err(error) => {
+            let failed = |stats| {
+                serde_json::to_string(&FailedListing {
+                    ok: false,
+                    error: &error,
+                    stats,
+                })
+                .expect("a listing is JSON")
+            };
+            if failed(&LONGEST_STATS).len() > largest {
+                return unheld(&error, largest);
+            }
+            Ok(failed(stats))
+        }
     }
 }
 

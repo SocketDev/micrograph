@@ -305,9 +305,9 @@ Rule    ::= "param" | "limit"                              -- §9
 - **B2 Past the step budget,** the run fails `steps`.
 - **B3 Listings check first.** `shortest k`, `all` and `why` bound their listing's steps before listing and fail if the budget left cannot pay.
 - **B4 Time limit:** wall-clock milliseconds from the run's start, checked at least once per fixed number of steps. Past it, the run fails `time`. A stream's clock stops in the pauses between its chunks.
-- **B5 Memory limit:** the bytes of the cache entries the run builds, plus the bytes it holds at once of everything that grows with its input or answer: subject sets, relations, graphs, listings, scratch, the answer, and the chunk or listing being written. Past it, the run fails `memory`; a listing fails as it is written, not after. Each engine counts its own bytes, so engines need not agree on `held`. A stream holds its answer until it is closed or fails, which releases it. An item, listing or `end` beyond the host's largest string fails `memory`, the `end` then without its problems. The check counts a listing's or `end`'s stats at their longest in the engine's encoding, so no stat decides it.
+- **B5 Memory limit:** the bytes of the cache entries the run builds, plus the bytes it holds at once of everything that grows with its input or answer: subject sets, relations, graphs, listings, scratch, the answer, and the chunk or listing being written. Past it, the run fails `memory`; a listing fails as it is written, not after. Each engine counts its own bytes, so engines need not agree on `held`. A stream holds its answer until it is closed or fails, which releases it. An item, listing or `end` beyond the host's largest string fails `memory`, the `end` then without its problems; a failed listing or `end` still beyond it is thrown. The check counts a listing's or `end`'s stats at their longest in the engine's encoding, so no stat decides it.
 - **B6 Cache.** A run reuses entries earlier runs built, without charge, and a failed run's entries are dropped, unless a later run's entries live in them. A run's steps and memory depend on the cache; its value does not.
-- **B7 Fails whole.** A failed run returns no part of an answer. A stream ends with exactly one `end`, its last chunk; items it yields before an error `end` are partial.
+- **B7 Fails whole.** A failed run returns no part of an answer. A stream ends with exactly one `end`, its last chunk, unless it is thrown (B5); items it yields before an error `end` or a throw are partial.
 
 ## 9. Failures
 
@@ -318,6 +318,7 @@ Rule    ::= "param" | "limit"                              -- §9
 | run | `query` | `param` | a missing param |
 | run | `query` | `limit` | too many param values; a budget, time or memory limit that is no number |
 | run | `steps`, `time`, `memory` | — | B2, B4, B5 |
+| run | — (thrown) | — | a failed listing or `end` beyond the host's largest string (B5) |
 
 No well-sorted query is refused for its shape. An engine that cannot answer a shape efficiently answers it at the cost of listing, within budget.
 
