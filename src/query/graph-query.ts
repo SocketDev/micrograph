@@ -333,12 +333,9 @@ function argOf(value: string | GraphQueryArg): GraphQueryArg {
 }
 
 function matchOf(
-  field: string | undefined,
-  match: string | GraphQueryArg | undefined,
+  matched: [] | [field: string, match: string | GraphQueryArg],
 ): { field?: string; match?: GraphQueryArg } {
-  return field === undefined || match === undefined
-    ? {}
-    : { field, match: argOf(match) }
+  return matched.length === 0 ? {} : { field: matched[0], match: argOf(matched[1]) }
 }
 
 export const Q = {
@@ -347,8 +344,7 @@ export const Q = {
   },
   /** The nodes of a kind, or those whose identity field matches a glob. */
   nodes(kind: string, ...matched: [] | [field: string, match: string | GraphQueryArg]): NodesExpr {
-    const [field, match] = matched
-    return new NodesExpr({ op: 'nodes', kind, ...matchOf(field, match) })
+    return new NodesExpr({ op: 'nodes', kind, ...matchOf(matched) })
   },
   /** The nodes of a kind whose identity field is one of the values given. */
   named(kind: string, field: string, value: string | GraphQueryArg): NodesExpr {
@@ -357,10 +353,9 @@ export const Q = {
   /** The subjects of a kind, or those whose anchor's identity field matches a glob. */
   subjects<K extends string>(
     kind: K,
-    field?: string,
-    match?: string | GraphQueryArg,
+    ...matched: [] | [field: string, match: string | GraphQueryArg]
   ): SubjectsExpr<K> {
-    return new SubjectsExpr({ op: 'subjects', kind, ...matchOf(field, match) }, kind)
+    return new SubjectsExpr({ op: 'subjects', kind, ...matchOf(matched) }, kind)
   },
   /** Where the walk that ends a subject kind reaches the nodes. */
   occurrences<K extends string>(kind: K, nodes: NodesExpr): OccurrencesExpr<K> {

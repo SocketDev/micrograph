@@ -1175,15 +1175,10 @@ fn shape_of(at: usize, subject: &Subject, anchors: &mut Vec<String>) -> Done<Sha
     let kind = &subject.name;
     let levels = &subject.levels;
     let last = levels.last();
-    let paired = matches!(
-        last,
-        Some(Level::Walk { .. } | Level::Union { .. } | Level::Reach { .. })
-    );
-    let anchor = levels.len() as i64 - if paired { 2 } else { 1 };
-    if anchor < 0 {
+    let paired = subject.paired();
+    let Some(anchor) = subject.anchor() else {
         return unanswerable(format!("Subject kind {kind} names no anchor"));
-    }
-    let anchor = anchor as usize;
+    };
     for (depth, level) in levels[..=anchor].iter().enumerate() {
         let fits = if depth == 0 {
             matches!(level, Level::Block { .. })

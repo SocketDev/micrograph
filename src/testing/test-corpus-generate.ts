@@ -496,6 +496,7 @@ function exampleCases(cases: Cases): void {
   cases.refused('c1/field', Q.nodes('member', 'id', 'x'), 'spec')
   cases.refused('c1/slot', packages.follow('dependsOn'), 'spec')
   cases.refused('c1/subject-kind', Q.subjects('nope'), 'spec')
+  cases.refused('c1/subjects-field', Q.subjects('use', 'key', 'm*'), 'spec')
   cases.refused('c1/walk', Q.paths('nope', groups, Q.nodes('dependency')).count(), 'spec')
   cases.refused('c1/up', Q.subjects('package').up('use'), 'spec')
   cases.refused('c1/under', Q.subjects('use').under('package'), 'spec')
@@ -515,6 +516,8 @@ function exampleCases(cases: Cases): void {
   }
   cases.refused('c2/field-only', { op: 'nodes', kind: 'package', field: 'id' }, 'sort')
   cases.refused('c2/match-only', { op: 'nodes', kind: 'package', match: { arg: 'literal', value: 'x' } }, 'sort')
+  cases.refused('c2/subjects-field-only', { op: 'subjects', kind: 'use', field: 'name' }, 'sort')
+  cases.refused('c2/subjects-match-only', { op: 'subjects', kind: 'use', match: { arg: 'literal', value: 'x' } }, 'sort')
   cases.refused('c2/set-sorts', { op: 'set', operation: 'union', left: packages.node, right: Q.subjects('package').node }, 'sort')
   cases.refused('c2/set-kinds', { op: 'set', operation: 'union', left: Q.subjects('use').node, right: Q.subjects('member').node }, 'sort')
   cases.refused('c2/paths-sources', Q.paths('group', packages, Q.nodes('dependency')).count(), 'sort')
@@ -571,6 +574,7 @@ function domainOnAtlas(cases: Cases): void {
     cases.refused(`c1/no-domain/${name}`, query, 'spec')
   }
   cases.refused('c2/at-two-levels', Q.subjects('hop').at(Q.nodes('stop')), 'sort', { spec: 'atlas-with-hops' })
+  cases.refused('c2/subjects-field-two-levels', Q.subjects('hop', 'unmapped', '*'), 'sort', { spec: 'atlas-with-hops' })
   cases.refused('c1/direct-no-walk', Q.subjects('hop').direct(), 'spec', { spec: 'atlas-with-hops' })
   const unmapped = [{ kind: 'unresolved', nodes: [5] }]
   const stops = Q.nodes('stop')

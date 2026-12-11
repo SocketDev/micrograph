@@ -744,6 +744,9 @@ describe('node operators', () => {
     refused(Q.subjects('leg').ends().follow('routes'), 'spec', 'No kind of {stop} has slot routes')
     refused(Q.steps('route', Q.nodes('place')).follow('routes'), 'spec', 'No kind of {stop} has slot routes')
     refused(Q.nodes('place').listers('next', 'route'), 'spec', 'Kind route has no slot next')
+    refused(Q.subjects('leg', 'name', code).node, 'spec', 'Kind route has no field name')
+    refused({ op: 'subjects', kind: 'leg', field: 'label' }, 'sort', 'subjects takes field and match together')
+    refused({ op: 'subjects', kind: 'leg', match: code }, 'sort', 'subjects takes field and match together')
     expect(() => engine.compile(Q.nodes('stop').except(Q.nodes('route')).follow('next'))).not.toThrow()
     for (const depth of [0, -1, 1.5, Number.NaN, Infinity]) {
       refused(Q.steps('route', Q.nodes('stop'), depth), 'limit', `steps takes a positive whole depth, not ${depth}`)

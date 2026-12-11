@@ -111,15 +111,15 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
 **Refused at compile**, with the error's rule:
 
 - **C1 `spec`:** a kind, subject kind, walk, field or slot the spec lacks.
-  - `field` on a kind without it, or a slot on none of the input's kinds.
+  - `field` on a kind without it, or on `subjects` whose anchor (§11) is of such a kind; a slot on none of the input's kinds.
   - `cross` on a walk without `cross`.
   - `up`/`under` with no lift between the kinds, or an earlier `where` with `via` (§11) with none from the input's kind to `via`.
   - `direct` on a kind whose last level is not a walk.
   - A domain operator on a spec without `domain`, or whose `domain` lacks a field it reads: `uses` for `introducedBy`, `unreached` for `dependents`, `workspace` and `reads` for `variants`.
 - **C2 `sort`:** an operand of the wrong sort.
-  - `nodes` with only one of `field` and `match`.
+  - `nodes` or `subjects` with only one of `field` and `match`.
   - A set operation over two sorts, or over subjects of two kinds.
-  - `at` whose nodes' kinds are not each at exactly one level of `K`.
+  - `at` whose nodes' kinds are not each at exactly one level of `K`, or `subjects` with `field` whose anchor's kind is not.
   - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` kinds are not `N`.
   - `why`, `explain`, `introducedBy` or `dependents` whose `packages` are not of the domain's `package` kind, or `why` or `explain` whose `sources` kinds are not `from` or `into`.
   - `explain` naming an overlay whose subject kind's last level is not of kind `N`, `from` or `into`.
@@ -360,7 +360,7 @@ RS §10's micrograph.
 | `listers(slot, kind)` | kept | |
 | set operations, `let`, `ref`, params | kept | |
 | `subjects(kind)` | kept | |
-| `subjects(kind, field, glob)` | `at(subjects(kind), nodes(anchor, field, glob))` | selection on any level; defined on paths; `anchor` is the kind of the last level, or of the one before it when the last walks or reaches |
+| `subjects(kind, field, glob)` | `at(subjects(kind), nodes(anchor, field, glob))` | selection on any level; defined on paths; `anchor` is the kind of the last level, or of the one before it when the last is a walk, union or reach |
 | `up`, `under` | kept; `under` is any lift's preimage | relational image and semi-join |
 | `where` | kept | |
 | `where(test.on(via))` | `∩ under(where(subjects(via), test), kind)`; `∖` with `negate` | redundant |

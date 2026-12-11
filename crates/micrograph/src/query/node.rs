@@ -573,9 +573,56 @@ impl<'a> Compiler<'a> {
                 self.nodes(input, deeper, op)?;
                 Sort::Nodes(vec![at])
             }
-            Node::Subjects { kind, match_, .. } => {
+            Node::Subjects {
+                kind,
+                field,
+                match_,
+            } => {
+                let subject = self.subject(kind)?;
+                match (field, match_) {
+                    (None, None) => {}
+                    (Some(field), Some(_)) => {
+                        let Some((of, anchor)) = subject
+                            .anchor()
+                            .and_then(|at| subject.levels.get(at))
+                            .map(Level::kind)
+                            .and_then(|of| self.spec.kind(of).map(|anchor| (of, anchor)))
+                        else {
+                            return query_error(
+                                Rule::Spec,
+                                format!("Subject kind {kind} names no anchor"),
+                            );
+                        };
+                        if subject
+                            .levels
+                            .iter()
+                            .filter(|level| level.kind() == of)
+                            .count()
+                            != 1
+                        {
+                            return query_error(
+                                Rule::Sort,
+                                format!(
+                                    "subjects takes a field of a kind at one level of {kind}, not {}",
+                                    anchor.name
+                                ),
+                            );
+                        }
+                        if anchor.field(field).is_none() {
+                            return query_error(
+                                Rule::Spec,
+                                format!("Kind {} has no field {field}", anchor.name),
+                            );
+                        }
+                    }
+                    _ => {
+                        return query_error(
+                            Rule::Sort,
+                            "subjects takes field and match together".into(),
+                        );
+                    }
+                }
                 self.arg(match_);
-                self.subject(kind)?;
                 Sort::Subjects(kind.clone())
             }
             Node::Up { input, kind } => {
