@@ -74,7 +74,7 @@ export function graphNodeBreak(
 ): GraphBreak | undefined {
   for (const rule of spec.nodeRules[nodes.kindOf(node)] ?? []) {
     if (rule.builder === builder) {
-      const broken = rule.check(nodes, node)
+      const broken = rule.check(nodes, node, 'merge')
       if (broken) {
         return broken
       }
@@ -90,7 +90,7 @@ export function graphNodeBreaks(
 ): GraphBreak[] {
   const breaks: GraphBreak[] = []
   for (const rule of spec.nodeRules[nodes.kindOf(node)] ?? []) {
-    const broken = rule.check(nodes, node)
+    const broken = rule.check(nodes, node, 'break')
     if (broken) {
       breaks.push(broken)
     }

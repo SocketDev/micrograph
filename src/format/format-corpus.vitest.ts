@@ -86,10 +86,7 @@ describe('the format corpus: validation', () => {
     const problems = await validateRichSBOM(list(each, 'document'), registryOf(each), {
       ...(lockfileForm === undefined ? {} : { lockfileForm }),
     })
-    const expected = texts(field(each, 'expected'))
-    const allowed = new Set([...expected, ...(field(each, 'also') === undefined ? [] : texts(field(each, 'also')))])
-    const found = [...new Set(problems.map(problem => problem.rule))].sort()
-    expect(found.filter(rule => !allowed.has(rule) || expected.includes(rule))).toEqual(expected)
+    expect([...new Set(problems.map(problem => problem.rule))].sort()).toEqual(texts(field(each, 'expected')))
   })
 })
 

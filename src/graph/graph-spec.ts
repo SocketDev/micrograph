@@ -73,6 +73,10 @@ export type GraphNodeTest =
   | { readonly check: 'functionalPairs'; readonly slot: number; readonly from: number; readonly to: number }
   | { readonly check: 'twoOfOne'; readonly from: number; readonly to: number; readonly via: number }
 
+// How `distinctByUnlessAlike` takes two alike targets of one name: a reader
+// merges them, a validator reports W8 and the rule both.
+export type GraphAlike = 'merge' | 'break'
+
 export type GraphNodeRule = {
   readonly rule: string
   readonly detail: string
@@ -81,6 +85,7 @@ export type GraphNodeRule = {
   readonly check: (
     nodes: GraphNodeAccess,
     node: number,
+    alike: GraphAlike,
   ) => GraphBreak | undefined
 }
 
@@ -1908,11 +1913,11 @@ function nodeCheck(kinds: readonly GraphKind[], test: GraphNodeTest, broken: Gra
         return seen.size === targets.length ? undefined : broken
       }
     case 'distinctByUnlessAlike':
-      return (nodes, node) =>
+      return (nodes, node, alike) =>
         distinctUnlessAlike(
           nodes.targetsOf(node, test.slot),
           target => nodes.stringOf(target, test.field),
-          (a, b) => alikeRecords(nodes, kinds[nodes.kindOf(a)]?.strings.length ?? 0, a, b),
+          (a, b) => alike === 'merge' && alikeRecords(nodes, kinds[nodes.kindOf(a)]?.strings.length ?? 0, a, b),
         )
           ? undefined
           : broken

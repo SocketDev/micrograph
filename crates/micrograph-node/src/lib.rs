@@ -2,6 +2,7 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
@@ -14,8 +15,8 @@ use serde::Deserialize;
 
 use micrograph::{
     Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues,
-    Overlays, ParamValue, Plan, RUN_CHUNK_BYTES, Records, Rule, RunOptions, Spec, SpecError,
-    SubjectSet, Universe, compile, read_optional_number,
+    Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Rule, RunOptions, Spec,
+    SpecError, SubjectSet, Universe, compile, core_problems, read_optional_number,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -81,6 +82,52 @@ impl NativeSpec {
     pub fn compiled(&self) -> String {
         self.spec.describe()
     }
+}
+
+#[napi(object, object_from_js = false)]
+pub struct NativeProblem {
+    pub rule: String,
+    pub at: f64,
+    pub detail: String,
+}
+
+pub struct CoreProblemsTask {
+    spec: Arc<Spec>,
+    document: Buffer,
+}
+
+impl Task for CoreProblemsTask {
+    type Output = Vec<Problem>;
+    type JsValue = Vec<NativeProblem>;
+
+    fn compute(&mut self) -> napi::Result<Vec<Problem>> {
+        match panic::catch_unwind(AssertUnwindSafe(|| {
+            core_problems(&self.spec, &self.document)
+        })) {
+            Ok(done) => done.map_err(thrown),
+            Err(cause) => Err(failed("validator", cause)),
+        }
+    }
+
+    fn resolve(&mut self, _: Env, problems: Vec<Problem>) -> napi::Result<Vec<NativeProblem>> {
+        Ok(problems
+            .into_iter()
+            .map(|Problem { rule, at, detail }| NativeProblem {
+                rule,
+                at: at as f64,
+                detail,
+            })
+            .collect())
+    }
+}
+
+/// The spec's own rules on a document's JSON text, on the threadpool.
+#[napi(ts_return_type = "Promise<NativeProblem[]>")]
+pub fn core_problems_of(spec: &NativeSpec, document: Buffer) -> AsyncTask<CoreProblemsTask> {
+    AsyncTask::new(CoreProblemsTask {
+        spec: spec.spec.clone(),
+        document,
+    })
 }
 
 #[derive(Deserialize)]
@@ -325,6 +372,15 @@ fn asked_before(now: Instant, waited_ms: f64) -> Instant {
         .unwrap_or(now)
 }
 
+fn failed(what: &str, cause: Box<dyn Any + Send>) -> Error {
+    let cause = cause
+        .downcast_ref::<&str>()
+        .map(|cause| cause.to_string())
+        .or_else(|| cause.downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+    thrown(Fail::Error(format!("The native {what} failed: {cause}")))
+}
+
 // Caches a panic left half built must not answer a later call.
 fn guarded<T>(
     engine: &Mutex<Engine>,
@@ -337,14 +393,7 @@ fn guarded<T>(
             if let Ok(fresh) = engine.fresh() {
                 *engine = fresh;
             }
-            let cause = cause
-                .downcast_ref::<&str>()
-                .map(|cause| cause.to_string())
-                .or_else(|| cause.downcast_ref::<String>().cloned())
-                .unwrap_or_default();
-            Err(thrown(Fail::Error(format!(
-                "The native engine failed: {cause}"
-            ))))
+            Err(failed("engine", cause))
         }
     }
 }

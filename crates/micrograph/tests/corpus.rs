@@ -1,6 +1,6 @@
-//! The query cases of the language-neutral corpus (`corpus/`), run through the engine.
+//! The query and validation cases of the language-neutral corpus (`corpus/`), run natively.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use micrograph::encode::Handles;
 use micrograph::{
     Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues, Overlays, ParamValue,
-    Params, RUN_CHUNK_BYTES, Records, RunOptions, Spec, compile,
+    Params, RUN_CHUNK_BYTES, Records, RunOptions, Spec, compile, core_problems,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -313,6 +313,44 @@ fn query_corpus() {
         }
     }
     assert!(run > 0, "the corpus has no query cases");
+    assert!(
+        failed.is_empty(),
+        "{} of {run} cases differ:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+// Overlays are the host's, so their rules are left to the host's validator.
+#[test]
+fn validate_corpus_core_rules() {
+    let spec = Spec::compile(&read("specs/rich-sbom.json")).expect("a spec");
+    let mut failed = Vec::new();
+    let mut run = 0;
+    for line in read("format/validate.jsonl")
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        let case: Value = serde_json::from_str(line).expect("a case is JSON");
+        run += 1;
+        let document = serde_json::to_vec(&case["document"]).expect("a document");
+        let problems = core_problems(&spec, &document).expect("a document of JSON");
+        let found: BTreeSet<&str> = problems
+            .iter()
+            .map(|problem| problem.rule.as_str())
+            .collect();
+        let expected: BTreeSet<String> = texts(&case["expected"])
+            .into_iter()
+            .filter(|rule| !rule.starts_with('O'))
+            .collect();
+        if found.iter().ne(expected.iter()) {
+            failed.push(format!(
+                "{}\n  expected {expected:?}\n  found    {found:?}",
+                text(&case["name"])
+            ));
+        }
+    }
+    assert!(run > 0, "the corpus has no validation cases");
     assert!(
         failed.is_empty(),
         "{} of {run} cases differ:\n{}",

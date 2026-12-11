@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import type { GraphOccurrences, GraphQueryEnd, GraphQueryValue } from './graph-query.js'
 
-export const GRAPH_QUERY_NATIVE_VERSION = '0.13.0'
+export const GRAPH_QUERY_NATIVE_VERSION = '0.14.0'
 
 export type NativeListOptions = {
   readonly budget: number
@@ -35,6 +35,8 @@ export type NativeEngine = {
 
 export type NativeSpec = { compiled(): string }
 
+export type NativeProblem = { readonly rule: string; readonly at: number; readonly detail: string }
+
 export type GraphQueryNative = {
   version(): string
   queryRules(): string[]
@@ -48,6 +50,9 @@ export type GraphQueryNative = {
     unresolvedOverlays: string[],
     unresolvedKinds: Record<string, string>,
   ) => NativeEngine
+  // `graphCoreProblems` on a document's JSON text, read off the main thread: the bytes must not
+  // change until it settles. Throws `error:` for text that is no JSON.
+  coreProblemsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeProblem[]>
 }
 
 function isGraphQueryNative(value: unknown): value is GraphQueryNative {
@@ -61,7 +66,9 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     'NativeSpec' in value &&
     typeof value.NativeSpec === 'function' &&
     'NativeEngine' in value &&
-    typeof value.NativeEngine === 'function'
+    typeof value.NativeEngine === 'function' &&
+    'coreProblemsOf' in value &&
+    typeof value.coreProblemsOf === 'function'
   )
 }
 

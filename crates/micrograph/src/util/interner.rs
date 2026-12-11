@@ -14,6 +14,11 @@ crate::util::bytes::flat!(Symbol);
 
 impl Symbol {
     pub const EMPTY: Symbol = Symbol(NonZeroU32::MIN);
+
+    /// The order the interner first saw strings in.
+    pub fn first_seen(self) -> u32 {
+        self.0.get()
+    }
 }
 
 /// Each distinct string once, under an id that compares and hashes as a number.

@@ -442,12 +442,10 @@ function writeCases(): WriteCase[] {
   ]
 }
 
-// `also`: rules a break of `expected` may bring with it, which the spec neither requires nor rules out.
 type ValidateCase = {
   readonly name: string
   readonly document: readonly unknown[]
   readonly expected: readonly string[]
-  readonly also?: readonly string[]
   readonly lockfileForm?: false
   readonly registry?: CorpusRegistryName
 }
@@ -479,9 +477,9 @@ function validateCases(): ValidateCase[] {
     { name: 'E5/version', document: edited({ 0: set({ version: 2 }) }), expected: ['E5'] },
     { name: 'E3/not-an-object', document: [...exampleDoc(), 'text'], expected: ['E3'] },
     { name: 'W1/target', document: edited({ 6: set({ package: 7 }) }), expected: ['W1'] },
-    { name: 'W2/both-forms', document: edited({ 6: set({ member: 16 }) }), expected: ['W2'], also: ['W1'] },
-    { name: 'W2/incomplete-alone', document: edited({ 6: set({ incomplete: true }) }), expected: ['W2'], also: ['W1'] },
-    { name: 'W2/module-unresolved', document: edited({ 9: set({ unresolved: true }) }), expected: ['W2'], also: ['W1'] },
+    { name: 'W2/both-forms', document: edited({ 6: set({ member: 16 }) }), expected: ['W2'] },
+    { name: 'W2/incomplete-alone', document: edited({ 6: set({ incomplete: true }) }), expected: ['W2'] },
+    { name: 'W2/module-unresolved', document: edited({ 9: set({ unresolved: true }) }), expected: ['W2'] },
     { name: 'W3/root', document: edited({ 19: set({ root: 16, members: [18, 17] }) }), expected: ['W3', 'W3b'] },
     { name: 'W3c/keys', document: edited({ 17: set({ key: 'org.example:a' }) }), expected: ['W3c'] },
     { name: 'W3d/group-names', document: edited({ 15: set({ name: 'main', unresolved: true }) }), expected: ['W3d'] },
@@ -494,6 +492,7 @@ function validateCases(): ValidateCase[] {
     },
     { name: 'W5/empty-list', document: edited({ 13: set({ direct: [7], replacements: [] }) }), expected: ['W5'] },
     { name: 'W7/unreachable', document: edited({ 16: without('package') }), expected: ['W7'] },
+    { name: 'W8/alike-groups', document: edited({ 15: set({ name: 'main' }) }), expected: ['W3d', 'W8'] },
     { name: 'W8/equal-packages', document: edited({ 1: set({ id: 'pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar' }) }), expected: ['W8'] },
     { name: 'W12/same-ends', document: edited({ 12: set({ to: 7 }) }), expected: ['W12', 'W7'] },
     { name: 'W12/other-package', document: edited({ 12: set({ to: 10 }) }), expected: ['W12', 'W7'] },
@@ -556,7 +555,7 @@ function overlayCases(): ValidateCase[] {
   return cases.map(each => ({ ...each, registry: 'example' }))
 }
 
-function validateLine({ name, document, expected, also, lockfileForm, registry }: ValidateCase): string {
+function validateLine({ name, document, expected, lockfileForm, registry }: ValidateCase): string {
   return JSON.stringify({
     name,
     from: 'construction',
@@ -564,7 +563,6 @@ function validateLine({ name, document, expected, also, lockfileForm, registry }
     ...(lockfileForm === undefined ? {} : { options: { lockfileForm } }),
     document,
     expected: [...expected].sort(),
-    ...(also === undefined ? {} : { also }),
   })
 }
 

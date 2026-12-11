@@ -105,7 +105,7 @@ export async function graphCoreProblems(
   }
   const failed = () => ({ problems, graph: undefined })
 
-  const { outOfBlock } = classifyGraphRecords(doc, spec)
+  const { codes, outOfBlock } = classifyGraphRecords(doc, spec)
   for (const { at, detail } of outOfBlock) {
     problems.push({ rule: spec.rules.blocks, at, detail })
   }
@@ -133,12 +133,13 @@ export async function graphCoreProblems(
   }
   const access = graphRecordAccess(nodes)
 
+  // A target's kind is its type, so a record its form refuses still has one.
   for (const [at, node] of nodes.entries()) {
     for (const [slot, { name, target, targetKind }] of (
       node?.form.slots ?? []
     ).entries()) {
       for (const to of access.targetsOf(at, slot)) {
-        if (nodes[to]?.kind.index !== targetKind) {
+        if (codes[to] !== targetKind) {
           problems.push({
             rule: spec.rules.target,
             at,

@@ -1114,7 +1114,7 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
 
   it('adds a member that lists one group twice over', async ({ expect }) => {
     const doc = twoMains([4])
-    expect(await run('validate', doc)).toMatchObject(rules('W8'))
+    expect(await run('validate', doc)).toMatchObject(rules('W3d', 'W8'))
     expect(await run('addDocument', doc)).toMatchObject(returned({ size: 10 }))
   })
 

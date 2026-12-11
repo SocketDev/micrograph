@@ -1,30 +1,11 @@
 use crate::query::model::{Model, NONE};
 use crate::util::bytes::HeapBytes;
+pub use crate::util::lists::Lists;
 use crate::util::order::NodeOrder;
 use crate::work::{Done, Work};
 
 const ABSENT: i32 = -2;
 const MANY: i32 = -1;
-
-pub struct Lists {
-    pub start: Vec<i32>,
-    pub targets: Vec<i32>,
-}
-
-impl Lists {
-    pub fn of(&self, at: i32) -> &[i32] {
-        let Ok(at) = usize::try_from(at) else {
-            return &[];
-        };
-        let from = self.start.get(at).copied().unwrap_or(0) as usize;
-        let to = self.start.get(at + 1).copied().unwrap_or(0) as usize;
-        self.targets.get(from..to).unwrap_or(&[])
-    }
-
-    pub fn count(&self) -> usize {
-        self.start.len().saturating_sub(1)
-    }
-}
 
 pub struct Components {
     pub of: Vec<i32>,
