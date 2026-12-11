@@ -10,6 +10,7 @@ import {
   richSBOMRole,
   richSBOMSlot,
 } from './document.js'
+import { TextChunks } from '../graph/graph-builder.js'
 import { graphScopedSpec } from '../overlay/overlay-registry.js'
 import {
   forEachGraphSubject,
@@ -49,76 +50,130 @@ export type RichSBOMMacrographDependency =
   | { package: RichSBOMMacrographPackage; dependsOn?: number[] }
   | { package: RichSBOMMacrographPackage; unresolved: true }
 
-export type RichSBOMMacrographDependencyGroup = {
+// Read only as the text is written, so the macrograph is never held whole.
+class LazyList<T> implements Iterable<T> {
+  constructor(private readonly items: () => Iterable<T>) {}
+
+  [Symbol.iterator](): Iterator<T> {
+    return this.items()[Symbol.iterator]()
+  }
+}
+
+interface Lists<T> {
+  array: T[]
+  lazy: LazyList<T>
+}
+
+type ListKind = keyof Lists<unknown>
+
+type List<K extends ListKind, T> = Lists<T>[K]
+
+type Group<K extends ListKind> = {
   name: string
   direct?: number[]
   replacements?: RichSBOMMacrographReplacement[]
   overlays?: RichSBOMMacrographOverlays
-  uses?: RichSBOMMacrographDependencyValues[]
+  uses?: List<K, RichSBOMMacrographDependencyValues>
 }
 
-export type RichSBOMMacrographMember = {
+type Member<K extends ListKind> = {
   key: string
   package?: RichSBOMMacrographPackage
-  dependencyGroups?: RichSBOMMacrographDependencyGroup[]
+  dependencyGroups?: List<K, Group<K>>
   overlays?: RichSBOMMacrographOverlays
-  dependencies?: RichSBOMMacrographDependencyValues[]
+  dependencies?: List<K, RichSBOMMacrographDependencyValues>
 }
 
-export type RichSBOMMacrographWorkspace = {
+type Workspace<K extends ListKind> = {
   root: string
-  members: RichSBOMMacrographMember[]
-  dependencies?: RichSBOMMacrographDependency[]
+  members: List<K, Member<K>>
+  dependencies?: List<K, RichSBOMMacrographDependency>
   unreached?: number[]
   overlays?: RichSBOMMacrographOverlays
 }
 
-export type RichSBOMMacrographProducer = {
+type Producer<K extends ListKind> = {
   tool: string
   source?: string
-  workspaces: RichSBOMMacrographWorkspace[]
+  workspaces: List<K, Workspace<K>>
   overlays?: RichSBOMMacrographOverlays
-  packages?: RichSBOMMacrographPackageValues[]
+  packages?: List<K, RichSBOMMacrographPackageValues>
 }
 
-export type RichSBOMMacrograph = {
+type Macrograph<K extends ListKind> = {
   spec: typeof RICH_SBOM_NAME
   encoding: typeof MACROGRAPH_ENCODING
   version: typeof RICH_SBOM_VERSION
-  producers: RichSBOMMacrographProducer[]
-  packages?: RichSBOMMacrographPackageValues[]
+  producers: List<K, Producer<K>>
+  packages?: List<K, RichSBOMMacrographPackageValues>
 }
+
+export type RichSBOMMacrographDependencyGroup = Group<'array'>
+export type RichSBOMMacrographMember = Member<'array'>
+export type RichSBOMMacrographWorkspace = Workspace<'array'>
+export type RichSBOMMacrographProducer = Producer<'array'>
+export type RichSBOMMacrograph = Macrograph<'array'>
 
 /** The macrograph of §3a, which no reader parses back. */
 export async function richSBOMMacrograph<P, Values>(
   overlays: RichSBOMOverlays<P, Values>,
 ): Promise<RichSBOMMacrograph> {
+  return macrographOf<P, Values, 'array'>(overlays, items =>
+    Array.from(items()),
+  )
+}
+
+/** `macrographText(await richSBOMMacrograph(overlays))` in pieces of `size`. */
+export async function* macrographChunks<P, Values>(
+  overlays: RichSBOMOverlays<P, Values>,
+  size: number,
+): AsyncGenerator<string> {
+  const chunks = new TextChunks(size)
+  const macrograph = await macrographOf<P, Values, 'lazy'>(
+    overlays,
+    items => new LazyList(items),
+  )
+  for (const text of layOut(macrograph)) {
+    for (const chunk of chunks.write(text)) {
+      if (shouldYieldEventLoop()) {
+        await yieldEventLoop()
+      }
+      yield chunk
+    }
+  }
+  yield* chunks.end()
+}
+
+async function macrographOf<P, Values, K extends ListKind>(
+  overlays: RichSBOMOverlays<P, Values>,
+  list: Lister<K>,
+): Promise<Macrograph<K>> {
   const { store } = overlays
   const numbering = await store.numbering()
   const graph = storeSubjectGraph(store, numbering)
-  const view = treeView(graph)
   const writer = new MacrographWriter(
     store,
     numbering,
-    view,
+    treeView(graph),
     await subjectValues(overlays, graph, numbering),
+    list,
   )
-  const producers: RichSBOMMacrographProducer[] = []
-  for (const producer of view.producers) {
-    producers.push(await writer.producer(producer))
-  }
-  const packages = writer.packageValues('package', [])
-  return {
-    spec: RICH_SBOM_NAME,
-    encoding: MACROGRAPH_ENCODING,
-    version: RICH_SBOM_VERSION,
-    producers,
-    ...(packages.length ? { packages } : {}),
+  return writer.macrograph()
+}
+
+type Lister<K extends ListKind> = <T>(items: () => Iterable<T>) => List<K, T>
+
+function* mapped<T, U>(
+  items: Iterable<T>,
+  map: (item: T) => U,
+): Generator<U> {
+  for (const item of items) {
+    yield map(item)
   }
 }
 
 // By subject kind, by the subject's path without its last position, by that
-// position.
+// position, ascending.
 type SubjectValues = Map<
   string,
   Map<string, Map<number, RichSBOMMacrographOverlays>>
@@ -175,6 +230,9 @@ async function subjectValues<P, Values>(
       }
       byLast.set(path.at(-1) ?? -1, found)
     })
+    for (const [prefix, byLast] of byPrefix) {
+      byPrefix.set(prefix, new Map([...byLast].sort(([x], [y]) => x - y)))
+    }
     for (const [name, count] of written) {
       if (count !== overlays.size(name)) {
         throw new Error(
@@ -243,56 +301,116 @@ function treeView(graph: GraphSubjectGraph): TreeView {
 // Both dependency forms keep their package or member in this slot.
 const DEPENDENCY_SUBJECT = richSBOMSlot('dependency', 'package')
 
-class MacrographWriter<P> {
+const NO_VALUES: ReadonlyMap<number, RichSBOMMacrographOverlays> = new Map()
+
+type Prepared = {
+  readonly at: number
+  readonly members: readonly number[]
+  readonly keys: ReadonlyMap<number, string>
+  readonly root: string
+  readonly order: readonly number[]
+  readonly localOf: (dependency: number) => number
+}
+
+class MacrographWriter<P, K extends ListKind> {
   private readonly reachedIn: Uint32Array
   private turn = 0
+  // A lazy list is read again for each line it may fit on.
+  private prepared: Prepared | undefined
 
   constructor(
     private readonly store: RichSBOMStore<P>,
     private readonly numbering: RichSBOMNumbering,
     private readonly graph: TreeView,
     private readonly values: SubjectValues,
+    private readonly list: Lister<K>,
   ) {
     this.reachedIn = new Uint32Array(graph.size)
   }
 
-  async producer(at: number): Promise<RichSBOMMacrographProducer> {
+  macrograph(): Macrograph<K> {
+    const packages = this.packageValues('package', [])
+    return {
+      spec: RICH_SBOM_NAME,
+      encoding: MACROGRAPH_ENCODING,
+      version: RICH_SBOM_VERSION,
+      producers: this.list(() =>
+        mapped(this.graph.producers, producer => this.producer(producer)),
+      ),
+      ...(packages ? { packages } : {}),
+    }
+  }
+
+  private producer(at: number): Producer<K> {
     const tool = this.required(at, 'tool')
     const source = this.identity(at, 'source')
-    const workspaces: RichSBOMMacrographWorkspace[] = []
-    for (const workspace of Array.from(this.graph.workspaces(at))) {
-      workspaces.push(await this.workspace([at], workspace))
-    }
+    const workspaces = Array.from(this.graph.workspaces(at))
     const overlays = this.overlaysOf('producer', [], at)
     const packages = this.packageValues('producerPackage', [at])
     return {
       tool,
       ...(source === undefined ? {} : { source }),
-      workspaces,
+      workspaces: this.list(() =>
+        mapped(workspaces, workspace => this.workspace([at], workspace)),
+      ),
       ...(overlays ? { overlays } : {}),
-      ...(packages.length ? { packages } : {}),
+      ...(packages ? { packages } : {}),
     }
   }
 
-  packageValues(
+  private packageValues(
     kind: 'package' | 'producerPackage',
     prefix: readonly number[],
-  ): RichSBOMMacrographPackageValues[] {
-    return [...this.under(kind, prefix)]
-      .sort(([x], [y]) => x - y)
-      .map(([pkg, overlays]) => ({ package: this.package(pkg), overlays }))
+  ): List<K, RichSBOMMacrographPackageValues> | undefined {
+    const values = this.under(kind, prefix)
+    if (!values.size) {
+      return undefined
+    }
+    return this.list(() =>
+      mapped(values, ([pkg, overlays]) => ({
+        package: this.package(pkg),
+        overlays,
+      })),
+    )
   }
 
-  private async workspace(
-    prefix: readonly number[],
-    at: number,
-  ): Promise<RichSBOMMacrographWorkspace> {
+  private workspace(prefix: readonly number[], at: number): Workspace<K> {
     const path = [...prefix, at]
+    const { members, keys, root, order, localOf } = this.prepare(at)
+    const unreached = Array.from(this.graph.unreached(at), localOf)
+    const overlays = this.overlaysOf('workspace', prefix, at)
+    return {
+      root,
+      members: this.list(() =>
+        mapped(members, member => this.member(path, member, localOf)),
+      ),
+      ...(order.length
+        ? {
+            dependencies: this.list(() =>
+              mapped(order, dependency =>
+                this.dependency(at, dependency, keys, localOf),
+              ),
+            ),
+          }
+        : {}),
+      ...(unreached.length ? { unreached } : {}),
+      ...(overlays ? { overlays } : {}),
+    }
+  }
+
+  private prepare(at: number): Prepared {
+    if (this.prepared?.at === at) {
+      return this.prepared
+    }
     const members = Array.from(this.graph.members(at))
     const keys = new Map(
       members.map(member => [member, this.required(member, 'key')]),
     )
-    const order = await this.reached(at, members)
+    const root = keys.get(this.target(at, WORKSPACE_ROOT))
+    if (root === undefined) {
+      throw new Error(`W3: workspace ${at}'s root is not its member`)
+    }
+    const order = this.reached(at, members)
     const local = new Map(order.map((dependency, index) => [dependency, index]))
     const localOf = (dependency: number) => {
       const index = local.get(dependency)
@@ -301,53 +419,38 @@ class MacrographWriter<P> {
       }
       return index
     }
-    const dependencies: RichSBOMMacrographDependency[] = []
-    for (const dependency of order) {
-      if (shouldYieldEventLoop()) {
-        await yieldEventLoop()
+    this.prepared = { at, members, keys, root, order, localOf }
+    return this.prepared
+  }
+
+  private dependency(
+    workspace: number,
+    at: number,
+    keys: ReadonlyMap<number, string>,
+    localOf: (dependency: number) => number,
+  ): RichSBOMMacrographDependency {
+    const dependsOn = Array.from(this.graph.dependsOn(at), localOf)
+    const rest = dependsOn.length ? { dependsOn } : {}
+    const pkg = this.graph.dependencyPackage(at)
+    if (pkg !== undefined) {
+      const unresolved = this.store.isUnresolved(this.numbering.node(at))
+      return {
+        package: this.package(pkg),
+        ...(unresolved ? { unresolved: true } : rest),
       }
-      const dependsOn = Array.from(this.graph.dependsOn(dependency), localOf)
-      const rest = dependsOn.length ? { dependsOn } : {}
-      const pkg = this.graph.dependencyPackage(dependency)
-      if (pkg !== undefined) {
-        const unresolved = this.store.isUnresolved(
-          this.numbering.node(dependency),
-        )
-        dependencies.push({
-          package: this.package(pkg),
-          ...(unresolved ? { unresolved: true } : rest),
-        })
-        continue
-      }
-      const member = this.target(dependency, DEPENDENCY_SUBJECT)
-      const key = keys.get(member)
-      if (key === undefined) {
-        throw new Error(
-          `W3b: dependency ${dependency} names member ${member}, not of workspace ${at}`,
-        )
-      }
-      dependencies.push({ member: key, ...rest })
     }
-    const root = keys.get(this.target(at, WORKSPACE_ROOT))
-    if (root === undefined) {
-      throw new Error(`W3: workspace ${at}'s root is not its member`)
+    const member = this.target(at, DEPENDENCY_SUBJECT)
+    const key = keys.get(member)
+    if (key === undefined) {
+      throw new Error(
+        `W3b: dependency ${at} names member ${member}, not of workspace ${workspace}`,
+      )
     }
-    const unreached = Array.from(this.graph.unreached(at), localOf)
-    const overlays = this.overlaysOf('workspace', prefix, at)
-    return {
-      root,
-      members: members.map(member => this.member(path, member, localOf)),
-      ...(dependencies.length ? { dependencies } : {}),
-      ...(unreached.length ? { unreached } : {}),
-      ...(overlays ? { overlays } : {}),
-    }
+    return { member: key, ...rest }
   }
 
   // In document order: children first, except within a cycle.
-  private async reached(
-    workspace: number,
-    members: readonly number[],
-  ): Promise<number[]> {
+  private reached(workspace: number, members: readonly number[]): number[] {
     const turn = ++this.turn
     const reached: number[] = []
     const reach = (dependencies: ArrayLike<number>) => {
@@ -368,9 +471,6 @@ class MacrographWriter<P> {
       }
     }
     for (let next = 0; next < reached.length; next++) {
-      if (shouldYieldEventLoop()) {
-        await yieldEventLoop()
-      }
       reach(this.graph.dependsOn(reached[next] ?? -1))
     }
     return reached.sort((x, y) => x - y)
@@ -380,12 +480,10 @@ class MacrographWriter<P> {
     prefix: readonly number[],
     at: number,
     localOf: (dependency: number) => number,
-  ): RichSBOMMacrographMember {
+  ): Member<K> {
     const path = [...prefix, at]
     const pkg = this.graph.memberPackage(at)
-    const dependencyGroups = Array.from(this.graph.groups(at), group =>
-      this.group(path, group, localOf),
-    )
+    const groups = Array.from(this.graph.groups(at))
     const overlays = this.overlaysOf('member', prefix, at)
     const dependencies = this.dependencyValues(
       'memberDependency',
@@ -395,9 +493,15 @@ class MacrographWriter<P> {
     return {
       key: this.required(at, 'key'),
       ...(pkg === undefined ? {} : { package: this.package(pkg) }),
-      ...(dependencyGroups.length ? { dependencyGroups } : {}),
+      ...(groups.length
+        ? {
+            dependencyGroups: this.list(() =>
+              mapped(groups, group => this.group(path, group, localOf)),
+            ),
+          }
+        : {}),
       ...(overlays ? { overlays } : {}),
-      ...(dependencies.length ? { dependencies } : {}),
+      ...(dependencies ? { dependencies } : {}),
     }
   }
 
@@ -405,7 +509,7 @@ class MacrographWriter<P> {
     prefix: readonly number[],
     at: number,
     localOf: (dependency: number) => number,
-  ): RichSBOMMacrographDependencyGroup {
+  ): Group<K> {
     const path = [...prefix, at]
     const direct = Array.from(this.graph.direct(at), localOf)
     const replacements = Array.from(
@@ -419,7 +523,7 @@ class MacrographWriter<P> {
       ...(direct.length ? { direct } : {}),
       ...(replacements.length ? { replacements } : {}),
       ...(overlays ? { overlays } : {}),
-      ...(uses.length ? { uses } : {}),
+      ...(uses ? { uses } : {}),
     }
   }
 
@@ -427,13 +531,17 @@ class MacrographWriter<P> {
     kind: 'use' | 'memberDependency',
     prefix: readonly number[],
     localOf: (dependency: number) => number,
-  ): RichSBOMMacrographDependencyValues[] {
-    return [...this.under(kind, prefix)]
-      .map(([dependency, overlays]) => ({
+  ): List<K, RichSBOMMacrographDependencyValues> | undefined {
+    const values = this.under(kind, prefix)
+    if (!values.size) {
+      return undefined
+    }
+    return this.list(() =>
+      mapped(values, ([dependency, overlays]) => ({
         dependency: localOf(dependency),
         overlays,
-      }))
-      .sort((x, y) => x.dependency - y.dependency)
+      })),
+    )
   }
 
   private package(at: number): RichSBOMMacrographPackage {
@@ -472,7 +580,7 @@ class MacrographWriter<P> {
     kind: RichSBOMSubjectKind,
     prefix: readonly number[],
   ): ReadonlyMap<number, RichSBOMMacrographOverlays> {
-    return this.values.get(kind)?.get(prefix.join(',')) ?? new Map()
+    return this.values.get(kind)?.get(prefix.join(',')) ?? NO_VALUES
   }
 }
 
@@ -484,10 +592,7 @@ const WIDTH = 80
  * order, whatever order the host gave them in.
  */
 export function macrographText(macrograph: RichSBOMMacrograph): string {
-  const out: string[] = []
-  layOut(macrograph, false, '', 0, 0, 0, out)
-  out.push('\n')
-  return out.join('')
+  return [...layOut(macrograph)].join('')
 }
 
 // A JS object lists integer-like keys first, so only the writer can put
@@ -496,55 +601,78 @@ function sortsBelow(sorted: boolean, name: string | undefined): boolean {
   return sorted || name === 'overlays'
 }
 
-// `before` and `after` are the columns the line holds around the value.
-function layOut(
-  value: unknown,
-  sorted: boolean,
-  indent: string,
-  before: number,
-  after: number,
-  depth: number,
-  out: string[],
-): void {
-  if (typeof value !== 'object' || value === null) {
-    out.push(canonicalJson(value))
-    return
+function isList(value: object): value is readonly unknown[] | LazyList<unknown> {
+  return Array.isArray(value) || value instanceof LazyList
+}
+
+type Entry = readonly [string | undefined, unknown]
+
+type BlockFrame = {
+  readonly entries: Iterator<Entry>
+  readonly sorted: boolean
+  readonly list: boolean
+  readonly indent: string
+  readonly depth: number
+  // Read ahead: a member's comma counts in its line.
+  held: Entry | undefined
+  first: boolean
+}
+
+function* layOut(root: object): Generator<string> {
+  const stack: BlockFrame[] = []
+  const place = (
+    value: unknown,
+    sorted: boolean,
+    room: number,
+    indent: string,
+    depth: number,
+  ): string => {
+    if (typeof value !== 'object' || value === null) {
+      return canonicalJson(value)
+    }
+    const line =
+      depth === RECURSION_DEPTH
+        ? deepLine(value, sorted)
+        : oneLine(value, sorted, room)
+    if (line !== undefined) {
+      return line
+    }
+    const list = isList(value)
+    const entries = membersOf(value, sorted)[Symbol.iterator]()
+    const next = entries.next()
+    if (next.done) {
+      return list ? '[]' : '{}'
+    }
+    const held = next.value
+    stack.push({ entries, sorted, list, indent, depth, held, first: true })
+    return list ? '[' : '{'
   }
-  if (depth === RECURSION_DEPTH) {
-    out.push(deepLine(value, sorted))
-    return
-  }
-  const flat = oneLine(value, sorted, WIDTH - indent.length - before - after)
-  if (flat !== undefined) {
-    out.push(flat)
-    return
-  }
-  const inner = `${indent}  `
-  const entries = membersOf(value, sorted)
-  const isList = Array.isArray(value)
-  if (!entries.length) {
-    out.push(isList ? '[]' : '{}')
-    return
-  }
-  out.push(isList ? '[' : '{')
-  for (const [at, [name, member]] of entries.entries()) {
+  yield place(root, false, WIDTH, '', 0)
+  for (let frame = stack.at(-1); frame; frame = stack.at(-1)) {
+    const { held, sorted, indent, depth } = frame
+    if (!held) {
+      stack.pop()
+      yield `\n${indent}${frame.list ? ']' : '}'}`
+      continue
+    }
+    const next = frame.entries.next()
+    frame.held = next.done ? undefined : next.value
+    const [name, member] = held
+    const inner = `${indent}  `
     const key = name === undefined ? '' : `${canonicalJson(name)}: `
-    const comma = at < entries.length - 1 ? 1 : 0
-    out.push(at ? ',\n' : '\n', inner, key)
+    const lead = `${frame.first ? '\n' : ',\n'}${inner}${key}`
+    frame.first = false
     const below = sortsBelow(sorted, name)
-    layOut(member, below, inner, key.length, comma, depth + 1, out)
+    const room = WIDTH - inner.length - key.length - (next.done ? 0 : 1)
+    yield lead + place(member, below, room, inner, depth + 1)
   }
-  out.push('\n', indent, isList ? ']' : '}')
+  yield '\n'
 }
 
 // A list's elements have no name.
-function membersOf(
-  value: object,
-  sorted: boolean,
-): [string | undefined, unknown][] {
-  if (Array.isArray(value)) {
-    const elements: unknown[] = value
-    return elements.map(element => [undefined, element])
+function membersOf(value: object, sorted: boolean): Iterable<Entry> {
+  if (isList(value)) {
+    return mapped(value, (element): Entry => [undefined, element])
   }
   const entries = Object.entries(value).filter(([, member]) => {
     return member !== undefined
@@ -565,9 +693,9 @@ function oneLine(
   if (room < 2) {
     return undefined
   }
-  const isList = Array.isArray(value)
+  const list = isList(value)
   let text = ''
-  let used = isList ? 2 : 4
+  let used = list ? 2 : 4
   const add = (name: string | undefined, member: unknown) => {
     const key = name === undefined ? '' : `${canonicalJson(name)}: `
     const lead = (text ? ', ' : '') + key
@@ -580,9 +708,8 @@ function oneLine(
     used += lead.length + written.length
     return true
   }
-  if (isList) {
-    const elements: unknown[] = value
-    for (const element of elements) {
+  if (list) {
+    for (const element of value) {
       if (!add(undefined, element)) {
         return undefined
       }
@@ -599,9 +726,9 @@ function oneLine(
 
 type LineFrame = {
   readonly value: object
-  readonly entries: readonly [string | undefined, unknown][]
+  readonly entries: readonly Entry[]
   readonly sorted: boolean
-  readonly isList: boolean
+  readonly list: boolean
   at: number
 }
 
@@ -614,15 +741,15 @@ function deepLine(root: object, sorted: boolean): string {
     if (onPath.has(value)) {
       throw new TypeError('A JSON value contains itself')
     }
-    const entries = membersOf(value, sorted)
-    const isList = Array.isArray(value)
+    const entries = [...membersOf(value, sorted)]
+    const list = isList(value)
     if (!entries.length) {
-      out.push(isList ? '[]' : '{}')
+      out.push(list ? '[]' : '{}')
       return
     }
-    out.push(isList ? '[' : '{ ')
+    out.push(list ? '[' : '{ ')
     onPath.add(value)
-    stack.push({ value, entries, sorted, isList, at: 0 })
+    stack.push({ value, entries, sorted, list, at: 0 })
   }
   open(root, sorted)
   for (let frame = stack.at(-1); frame; frame = stack.at(-1)) {
@@ -630,7 +757,7 @@ function deepLine(root: object, sorted: boolean): string {
     if (!entry) {
       stack.pop()
       onPath.delete(frame.value)
-      out.push(frame.isList ? ']' : ' }')
+      out.push(frame.list ? ']' : ' }')
       continue
     }
     const [name, member] = entry

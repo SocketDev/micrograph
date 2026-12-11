@@ -5,6 +5,7 @@ import {
   richSBOMMacrograph,
 } from '@socketsecurity/micrograph/macrograph'
 import { RichSBOMOverlays } from '@socketsecurity/micrograph/overlay'
+import { exportRichSBOM } from '@socketsecurity/micrograph/rich-sbom-export'
 import { validateRichSBOM } from '@socketsecurity/micrograph/validate'
 
 import { build as composition } from './composition/build.js'
@@ -35,6 +36,12 @@ async function matches<Values>(
   const macrograph = macrographText(await richSBOMMacrograph(overlays))
   await expect(micrograph).toMatchFileSnapshot(`./${name}/micrograph.json`)
   await expect(macrograph).toMatchFileSnapshot(`./${name}/macrograph.json`)
+  const streamed: string[] = []
+  const chunks = exportRichSBOM(overlays, { encoding: 'macrograph', size: 5 })
+  for await (const chunk of chunks) {
+    streamed.push(chunk)
+  }
+  expect(streamed.join('')).toBe(macrograph)
   const doc: unknown[] = JSON.parse(micrograph)
   expect(await validateRichSBOM(doc, overlays.registry)).toEqual([])
   const loaded = await RichSBOMOverlays.load(

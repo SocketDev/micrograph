@@ -40,6 +40,7 @@ Raw / brotli quality 11. JSON without whitespace; XML by cyclonedx-cli 0.33.1, t
 import { RichSBOMStore } from '@socketsecurity/micrograph/store'
 import { RichSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { RICH_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
+import { exportRichSBOM } from '@socketsecurity/micrograph/rich-sbom-export'
 
 const store = new RichSBOMStore((id: string) => id)
 
@@ -53,7 +54,9 @@ const producer = store.add({ kind: 'producer', tool: 'example', workspaces: [wor
 const overlays = new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS)
 overlays.set('definedAt', [producer, workspace, app], { file: 'package.json' })
 
-for await (const chunk of overlays.chunks()) process.stdout.write(chunk)
+for await (const chunk of exportRichSBOM(overlays, { encoding: 'micrograph' })) {
+  process.stdout.write(chunk)
+}
 ```
 
 writes:
@@ -64,7 +67,8 @@ writes:
 
 - `RichSBOMOverlays.load` reads a document back.
 - `validateRichSBOM` checks it against the spec.
-- `richSBOMMacrograph` (`macrograph`) writes the macrograph; `macrographText` lays it out.
+- `exportRichSBOM` (`rich-sbom-export`) streams the micrograph or the macrograph as text.
+- `richSBOMMacrograph` (`macrograph`) gives the macrograph as an object; `macrographText` lays it out.
 
 ## Use
 
