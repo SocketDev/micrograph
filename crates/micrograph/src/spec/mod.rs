@@ -1,4 +1,5 @@
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::collections::VecDeque;
 
 use crate::work::{Done, Rule, error, query_error};
 
@@ -439,6 +440,39 @@ impl Spec {
 
     pub fn kind(&self, index: i32) -> Option<&Kind> {
         paths::kind_at(&self.kinds, index)
+    }
+
+    /// The lift from one subject kind to another: the shortest chain of
+    /// declared lifts, of end lifts alone first, as positions in `lifts`.
+    pub fn lift_chain(&self, from: &str, to: &str) -> Option<Vec<usize>> {
+        self.chain_over(from, to, |lift| lift.form == LiftForm::End)
+            .or_else(|| self.chain_over(from, to, |_| true))
+    }
+
+    fn chain_over(
+        &self,
+        from: &str,
+        to: &str,
+        allowed: impl Fn(&SpecLift) -> bool,
+    ) -> Option<Vec<usize>> {
+        let mut pending: VecDeque<(&str, Vec<usize>)> = VecDeque::from([(from, Vec::new())]);
+        let mut seen: HashSet<&str> = HashSet::default();
+        while let Some((kind, chain)) = pending.pop_front() {
+            if kind == to {
+                return Some(chain);
+            }
+            if !seen.insert(kind) {
+                continue;
+            }
+            for (at, lift) in self.lifts.iter().enumerate() {
+                if lift.from == kind && allowed(lift) {
+                    let mut next = chain.clone();
+                    next.push(at);
+                    pending.push_back((&lift.to, next));
+                }
+            }
+        }
+        None
     }
 }
 

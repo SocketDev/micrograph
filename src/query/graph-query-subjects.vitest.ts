@@ -50,8 +50,7 @@ describe('subject sets over a spec of another format', () => {
     expect(await queryPaths(engine, Q.subjects('route', 'label', 'alt').up('region'))).toEqual([[17, 14]])
     expect(await queryPaths(engine, Q.subjects('route', 'label', 'alt').under('leg').up('route'))).toEqual([[17, 14, 12]])
     expect(await queryPaths(engine, LEGS_AT_D.up('place'))).toEqual([[4]])
-    const unlifted = await engine.run(engine.compile(Q.subjects('place').up('route')))
-    expect(unlifted).toMatchObject({ ok: false, error: { kind: 'unanswerable' } })
+    expect(() => engine.compile(Q.subjects('place').up('route'))).toThrow(expect.objectContaining({ rule: 'spec' }))
   })
 
   it('holds a route under each region that lists it', async () => {

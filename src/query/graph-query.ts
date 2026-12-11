@@ -45,6 +45,7 @@ export type GraphQueryNode =
       readonly match?: GraphQueryArg
     }
   | { readonly op: 'under' | 'up'; readonly input: GraphQueryNode; readonly kind: string }
+  | { readonly op: 'at'; readonly input: GraphQueryNode; readonly nodes: GraphQueryNode }
   | { readonly op: 'ends'; readonly input: GraphQueryNode }
   | {
       readonly op: 'where'
@@ -243,6 +244,14 @@ export class SubjectsExpr<K extends string> extends QueryExpr<`subjects:${K}`> {
   /** The subjects of `kind` below these. */
   under<To extends string>(kind: To): SubjectsExpr<To> {
     return new SubjectsExpr({ op: 'under', input: this.node, kind }, kind)
+  }
+  /** Those whose position, at the level of one of the nodes' kinds, is one of the nodes. */
+  at(nodes: NodesExpr): SubjectsExpr<K> {
+    return new SubjectsExpr({ op: 'at', input: this.node, nodes: nodes.node }, this.kind)
+  }
+  /** Those whose last node is a root of the walk from the node before it. */
+  direct(): SubjectsExpr<K> {
+    return new SubjectsExpr({ op: 'direct', input: this.node }, this.kind)
   }
   /** The nodes these subjects end in. */
   ends(): NodesExpr {
@@ -743,6 +752,8 @@ function childrenOf(node: GraphQueryNode): readonly GraphQueryNode[] {
     case 'graph':
     case 'sources':
       return [node.input]
+    case 'at':
+      return [node.input, node.nodes]
     case 'set':
       return [node.left, node.right]
     case 'let':

@@ -37,4 +37,4 @@ Language-neutral cases, read by the TypeScript and Rust tests alike.
 
 ## Not covered
 
-- `at` and `direct` on subjects; `under` through lifts other than `end`; C1 for `up` and `under`; C4, which plan JSON cannot express; the earlier `occurrences` and `rewrites`.
+- C4, which plan JSON cannot express; the earlier `occurrences` and `rewrites`.
