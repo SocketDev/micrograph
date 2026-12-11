@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use serde::Deserialize;
 
-use crate::work::{Done, error};
+use crate::work::{Done, Rule, error, query_error};
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
@@ -85,6 +85,19 @@ pub struct Walk {
     pub rewrite: Option<Rewrite>,
     pub cross: Option<Crossing>,
     pub unresolved: Option<usize>,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+pub struct Dependencies {
+    pub kind: i32,
+    pub slot: usize,
+}
+
+#[derive(Deserialize)]
+pub struct Domain {
+    pub walk: String,
+    pub package: i32,
+    pub dependencies: Dependencies,
 }
 
 #[derive(Deserialize)]
@@ -186,6 +199,7 @@ pub struct Spec {
     pub subjects: Vec<Subject>,
     #[serde(default)]
     pub lifts: Vec<SpecLift>,
+    pub domain: Option<Domain>,
     #[serde(skip)]
     kind_index: HashMap<String, usize>,
     #[serde(skip)]
@@ -227,6 +241,16 @@ impl Spec {
 
     pub fn walk(&self, name: &str) -> Option<&Walk> {
         self.walk_index.get(name).map(|&at| &self.walks[at])
+    }
+
+    pub fn domain_walk(&self) -> Done<(&Domain, &Walk)> {
+        match &self.domain {
+            Some(domain) => match self.walk(&domain.walk) {
+                Some(walk) => Ok((domain, walk)),
+                None => error(format!("The spec's domain names no walk {}", domain.walk)),
+            },
+            None => query_error(Rule::Spec, "The spec binds no domain".into()),
+        }
     }
 
     pub fn subject(&self, name: &str) -> Option<&Subject> {

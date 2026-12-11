@@ -86,6 +86,15 @@ export type GraphQueryNode =
       readonly targets: GraphQueryNode
     }
   | { readonly op: 'all' | 'reaches' | 'graph' | 'sources'; readonly input: GraphQueryNode }
+  | {
+      readonly op: 'why'
+      readonly packages: GraphQueryNode
+      readonly k: number
+      readonly sources?: GraphQueryNode
+      readonly cross?: GraphCrossingEntry
+      readonly total: boolean
+      readonly bySource: boolean
+    }
 
 export type GraphQuerySort =
   | 'nodes'
@@ -95,6 +104,7 @@ export type GraphQuerySort =
   | 'all'
   | 'reaches'
   | 'graph'
+  | 'why'
   | `paths:${string}`
   | `subjects:${string}`
   | `occurrences:${string}`
@@ -350,6 +360,31 @@ export const Q = {
       walk,
     )
   },
+  /** Per package, the first `k` paths to a dependency naming it; `sources` defaults to the domain walk's `into`, or `from`. */
+  why(
+    packages: NodesExpr,
+    k: number,
+    options: {
+      readonly sources?: NodesExpr
+      readonly cross?: GraphCrossingEntry
+      readonly total?: boolean
+      readonly bySource?: boolean
+    } = {},
+  ): QueryExpr<'why'> {
+    const { sources, cross, total = false, bySource = false } = options
+    return new QueryExpr(
+      {
+        op: 'why',
+        packages: packages.node,
+        k,
+        ...(sources === undefined ? {} : { sources: sources.node }),
+        ...(cross === undefined ? {} : { cross }),
+        total,
+        bySource,
+      },
+      'why',
+    )
+  },
   overlay(name: string): { eq(value: unknown): OverlayTest; exists(): OverlayTest } {
     return {
       eq: value => new OverlayTest(name, 'eq', value, false, undefined),
@@ -479,6 +514,14 @@ export type GraphPathListing = {
   readonly paths: readonly (readonly GraphPathSegment[])[]
 }
 
+/** Without `bySource`, one listing per package over every source. */
+export type GraphWhyListing = {
+  readonly package: number
+  readonly source?: number
+  readonly paths: readonly (readonly GraphPathSegment[])[]
+  readonly total?: GraphCount
+}
+
 export type GraphReach = { readonly source: number; readonly reaches: boolean; readonly unresolved: readonly number[] }
 
 /** States as `[source, node]` in position order; edges index them, one per list entry. */
@@ -498,6 +541,7 @@ export type GraphQueryValue =
   | { readonly sort: 'all'; readonly listings: readonly GraphPathListing[] }
   | { readonly sort: 'reaches'; readonly reaches: readonly GraphReach[] }
   | { readonly sort: 'graph'; readonly graphs: readonly GraphSourceGraph[] }
+  | { readonly sort: 'why'; readonly listings: readonly GraphWhyListing[] }
 
 // The unresolved nodes the search passed, each of which may hide matches.
 export type GraphQueryProblem = { readonly kind: 'unresolved'; readonly nodes: readonly number[] }
@@ -555,21 +599,52 @@ function overlaysIn(node: GraphQueryNode, found: Set<string>): Set<string> {
   if (node.op === 'where') {
     found.add(node.overlay)
   }
-  const children = [
-    'input' in node ? node.input : undefined,
-    'left' in node ? node.left : undefined,
-    'right' in node ? node.right : undefined,
-    'value' in node ? node.value : undefined,
-    'body' in node ? node.body : undefined,
-    'sources' in node ? node.sources : undefined,
-    'targets' in node ? node.targets : undefined,
-  ]
-  for (const child of children) {
-    if (child) {
-      overlaysIn(child, found)
-    }
+  for (const child of childrenOf(node)) {
+    overlaysIn(child, found)
   }
   return found
+}
+
+function childrenOf(node: GraphQueryNode): readonly GraphQueryNode[] {
+  switch (node.op) {
+    case 'nodes':
+    case 'subjects':
+    case 'ref':
+      return []
+    case 'follow':
+    case 'listers':
+    case 'under':
+    case 'up':
+    case 'ends':
+    case 'where':
+    case 'occurrences':
+    case 'direct':
+    case 'reaching':
+    case 'steps':
+    case 'reverseSteps':
+    case 'rewrites':
+    case 'count':
+    case 'shortest':
+    case 'all':
+    case 'reaches':
+    case 'graph':
+    case 'sources':
+      return [node.input]
+    case 'set':
+      return [node.left, node.right]
+    case 'let':
+      return [node.value, node.body]
+    case 'paths':
+      return [node.sources, node.targets]
+    case 'why':
+      return node.sources ? [node.packages, node.sources] : [node.packages]
+    default:
+      return unknownOp(node)
+  }
+}
+
+function unknownOp(node: never): never {
+  throw new Error(`No query op ${JSON.stringify(node)}`)
 }
 
 // JSON.parse reads every number as a double, so the native build writes a bigint as `{ $bigint }`.
@@ -609,6 +684,7 @@ function sortOf(sort: string): GraphQuerySort {
     case 'all':
     case 'reaches':
     case 'graph':
+    case 'why':
       return sort
   }
   const at = sort.indexOf(':')

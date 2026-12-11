@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url'
 
 import { loadGraphQueryNative } from '../query/graph-query-native.js'
-import { GraphQueryEngine } from '../query/graph-query.js'
+import { GraphQueryEngine, GraphQueryError } from '../query/graph-query.js'
 import { answered, unwrapped } from './test-utils.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
@@ -80,4 +80,13 @@ export async function listedNodes(value: GraphQueryValue): Promise<number[]> {
   }
   const out = new Set(value.nodes)
   return (await universeNodes(value.universe)).nodes.filter(node => !out.has(node))
+}
+
+export function refusal(compile: () => unknown): string | undefined {
+  try {
+    compile()
+  } catch (error) {
+    return error instanceof GraphQueryError ? error.rule : 'not a query error'
+  }
+  return undefined
 }

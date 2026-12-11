@@ -65,6 +65,16 @@ describe('Rich SBOM queries through the generic engine', () => {
     expect(packages.value).toMatchObject({ nodes: [1] })
   })
 
+  it('explains packages an overlay picks', async () => {
+    const found = await engine()
+    const tested = Q.nodes('package').intersect(USES.where(Q.overlay('maven.scope').eq('test')).ends().follow('subject'))
+    const why = answered(await found.run(found.compile(Q.why(tested, 2, { total: true }))))
+    expect(why.value).toEqual({
+      sort: 'why',
+      listings: [{ package: 1, paths: [[{ source: 7, nodes: [3] }], [{ source: 9, nodes: [3] }]], total: 4 }],
+    })
+  })
+
   it('reads the unknown overlay as unresolved packages', async () => {
     const found = await engine()
     const result = await found.run(

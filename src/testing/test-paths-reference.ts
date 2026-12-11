@@ -24,6 +24,19 @@ function compareStates(a: State, b: State): number {
   return a[0] - b[0] || a[1] - b[1]
 }
 
+function comparePaths(a: readonly State[], b: readonly State[]): number {
+  if (a.length !== b.length) {
+    return a.length - b.length
+  }
+  for (let at = 0; at < a.length; at++) {
+    const by = compareStates(stateAt(a, at), stateAt(b, at))
+    if (by) {
+      return by
+    }
+  }
+  return 0
+}
+
 /** §1's reading graph of `sources`, crossed under `cross`, and §4.4–4.5's paths over it, by search. */
 export function referencePaths(
   walk: ReferenceWalk,
@@ -191,14 +204,9 @@ export function referencePaths(
         return undefined
       }
       const order = (a: { states: State[]; entries: number[] }, b: { states: State[]; entries: number[] }): number => {
-        if (a.states.length !== b.states.length) {
-          return a.states.length - b.states.length
-        }
-        for (let at = 0; at < a.states.length; at++) {
-          const by = compareStates(stateAt(a.states, at), stateAt(b.states, at))
-          if (by) {
-            return by
-          }
+        const by = comparePaths(a.states, b.states)
+        if (by) {
+          return by
         }
         for (let at = 0; at < a.entries.length; at++) {
           const by = (a.entries[at] ?? 0) - (b.entries[at] ?? 0)
@@ -243,4 +251,53 @@ function stateAt(states: readonly State[], at: number): State {
     throw new Error(`No state ${at}`)
   }
   return state
+}
+
+export type ReferenceWhy = { readonly package: number; readonly source?: number; readonly paths: State[][] }
+
+/**
+ * §5's `why` by search: per package, and per source for `bySource`, every path to one of its
+ * dependencies in path order; undefined past `most` steps of search.
+ */
+export function referenceWhy(
+  paths: ReferencePaths,
+  sources: readonly number[],
+  dependencies: ReadonlyMap<number, readonly number[]>,
+  most: number,
+): { readonly together: ReferenceWhy[]; readonly bySource: ReferenceWhy[] } | undefined {
+  const listed = new Map<number, Map<number, State[][]>>()
+  for (const source of sources) {
+    const found = paths.listings(source, most)
+    if (!found) {
+      return undefined
+    }
+    listed.set(source, found)
+  }
+  const partitioned = (bySource: boolean): ReferenceWhy[] => {
+    const found: ReferenceWhy[] = []
+    for (const [pkg, named] of [...dependencies].sort(([a], [b]) => a - b)) {
+      for (const partition of bySource ? sources.map(source => [source]) : [sources]) {
+        // A path two sources share is one path; its parallel copies are kept.
+        const merged = new Map<string, State[][]>()
+        for (const source of partition) {
+          const own = new Map<string, State[][]>()
+          for (const path of named.flatMap(dependency => listed.get(source)?.get(dependency) ?? [])) {
+            const key = JSON.stringify(path)
+            own.set(key, [...(own.get(key) ?? []), path])
+          }
+          for (const [key, copies] of own) {
+            if ((merged.get(key)?.length ?? 0) < copies.length) {
+              merged.set(key, copies)
+            }
+          }
+        }
+        const all = [...merged.values()].flat().sort(comparePaths)
+        if (all.length > 0) {
+          found.push({ package: pkg, ...(bySource ? { source: partition[0] } : {}), paths: all })
+        }
+      }
+    }
+    return found
+  }
+  return { together: partitioned(false), bySource: partitioned(true) }
 }

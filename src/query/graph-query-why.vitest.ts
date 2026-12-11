@@ -1,0 +1,132 @@
+import { readFileSync } from 'node:fs'
+
+import { describe, expect, it } from 'vitest'
+
+import { RICH_SBOM_SPEC } from '../format/document.js'
+import { Q, type GraphWhyListing } from './graph-query.js'
+import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
+import { pathStates, referencePaths, referenceWhy } from '../testing/test-paths-reference.js'
+import { queryEngine, refusal, valueOf } from '../testing/test-query.js'
+import { dependencyLayers, randomModules } from '../testing/test-utils.js'
+import { fieldsAt, groupWalk, withUnresolved } from '../testing/test-walk-reference.js'
+
+
+const FAILUREACCESS = 'pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar'
+
+function example(file: string): string {
+  const text = readFileSync(new URL(`../../docs/${file}`, import.meta.url), 'utf8')
+  const [, block] = /```json\n(.*?)```/s.exec(text.slice(text.indexOf('## 10. Example'))) ?? []
+  return block ?? ''
+}
+
+function dependenciesOf(doc: readonly unknown[]): Map<number, number[]> {
+  const named = new Map<number, number[]>()
+  for (const at of doc.keys()) {
+    const fields = fieldsAt(doc, at)
+    if (fields['type'] === 'dependency' && typeof fields['package'] === 'number') {
+      named.set(fields['package'], [...(named.get(fields['package']) ?? []), at])
+    }
+  }
+  return named
+}
+
+const states = (listing: GraphWhyListing) => ({
+  package: listing.package,
+  ...(listing.source === undefined ? {} : { source: listing.source }),
+  paths: listing.paths.map(pathStates),
+  ...(listing.total === undefined ? {} : { total: Number(listing.total) }),
+})
+
+describe('why', () => {
+  it('gives §10 why a package is present', async () => {
+    const doc: unknown[] = JSON.parse(example('rich-sbom.md'))
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const packages = Q.nodes('package', 'id', FAILUREACCESS)
+    const all = await valueOf(engine, Q.why(packages, 3, { cross: 'all', total: true, bySource: true }), 'why')
+    expect(all.value.listings).toEqual(JSON.parse(example('query-language.md')))
+    const matching = await valueOf(engine, Q.why(packages, 3, { cross: 'matching', total: true, bySource: true }), 'why')
+    expect(matching.value.listings.map(({ source, total }) => [source, total])).toEqual([
+      [16, 2],
+      [17, 1],
+    ])
+  })
+
+  it('reads every member by default, and leaves out totals not asked for', async () => {
+    const doc: unknown[] = JSON.parse(example('rich-sbom.md'))
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const packages = Q.nodes('package')
+    const members = await valueOf(engine, Q.why(packages, 5, { sources: Q.nodes('member'), cross: 'all' }), 'why')
+    const unnamed = await valueOf(engine, Q.why(packages, 5, { cross: 'all' }), 'why')
+    expect(unnamed.value).toEqual(members.value)
+    expect(unnamed.value.listings.length).toBeGreaterThan(0)
+    expect(unnamed.value.listings.every(listing => !('total' in listing) && !('source' in listing))).toBe(true)
+  })
+
+  it('refuses a spec with no domain, packages of another kind, sources of no walk, and a bad k', async () => {
+    const packages = Q.nodes('package')
+    const engine = queryEngine(RICH_SBOM_SPEC, JSON.parse(example('rich-sbom.md')))
+    expect(refusal(() => engine.compile(Q.why(packages, 1, { sources: Q.nodes('member') })))).toBeUndefined()
+    expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.why(Q.nodes('place'), 1)))).toBe('spec')
+    expect(refusal(() => engine.compile(Q.why(Q.nodes('member'), 1)))).toBe('sort')
+    expect(refusal(() => engine.compile(Q.why(packages, 1, { sources: Q.nodes('dependency') })))).toBe('sort')
+    expect(refusal(() => engine.compile(Q.why(packages, 0)))).toBe('limit')
+  })
+
+  it('bounds its listing before listing', async () => {
+    const engine = queryEngine(RICH_SBOM_SPEC, dependencyLayers(80))
+    const budget = 1e6
+    const failed = await engine.run(engine.compile(Q.why(Q.nodes('package', 'id', 'x@1'), 1e9)), { budget })
+    expect(failed).toMatchObject({
+      ok: false,
+      error: { kind: 'steps', message: expect.stringMatching(/^These paths need up to 163000000000 steps;/) },
+    })
+    expect(failed.stats.steps).toBeLessThan(budget)
+    const first = await valueOf(engine, Q.why(Q.nodes('package', 'id', 'x@1'), 3), 'why', { budget })
+    expect(first.value.listings.map(listing => listing.paths.length)).toEqual([3])
+  })
+})
+
+describe('why, against brute force', () => {
+  const cases = Array.from({ length: 20 }, (_, at) => at + 1).flatMap(seed => {
+    const doc = withUnresolved(randomModules(seed))
+    return ([undefined, 'all', 'matching'] as const).flatMap(cross =>
+      [undefined, Q.nodes('dependencyGroup')].map(sources => ({
+        label: `modules ${seed}, ${cross ?? 'uncrossed'}, from ${sources ? 'groups' : 'members'}`,
+        doc,
+        cross,
+        sources,
+      })),
+    )
+  })
+  let searched = 0
+
+  it.each(cases)('lists each package’s first paths, $label', async ({ doc, cross, sources }) => {
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const from = (await valueOf(engine, sources ?? Q.nodes('member'), 'nodes')).value.nodes
+    const dependencies = dependenciesOf(doc)
+    const targets = [...dependencies.values()].flat().sort((a, b) => a - b)
+    const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
+    const paths = referencePaths(groupWalk(doc), from, targets, cross, isUnresolved)
+    const caveat = [...new Set(from.flatMap(source => paths.unresolved(source)))].sort((a, b) => a - b)
+    const reference = referenceWhy(paths, from, dependencies, 200_000)
+    if (!reference) {
+      return
+    }
+    searched++
+    for (const bySource of [false, true]) {
+      const expected = bySource ? reference.bySource : reference.together
+      for (const k of [1, 3, 1000]) {
+        const options = { ...(sources ? { sources } : {}), ...(cross ? { cross } : {}), total: true, bySource }
+        const why = await valueOf(engine, Q.why(Q.nodes('package'), k, options), 'why')
+        expect(why.value.listings.map(states)).toEqual(
+          expected.map(listing => ({ ...listing, paths: listing.paths.slice(0, k), total: listing.paths.length })),
+        )
+        expect(why.caveat).toEqual(caveat)
+      }
+    }
+  })
+
+  it('lists against the search for most cases', () => {
+    expect(searched).toBeGreaterThan(cases.length / 2)
+  })
+})
