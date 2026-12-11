@@ -112,7 +112,10 @@ function parsedQuery(value: unknown): GraphQueryNode {
     case 'up':
     case 'under':
       return { op, input: input(), kind: text(value, 'kind') }
+    case 'at':
+      return { op, input: input(), nodes: parsedQuery(field(value, 'nodes')) }
     case 'ends':
+    case 'direct':
     case 'count':
     case 'all':
     case 'reaches':

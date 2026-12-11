@@ -1,6 +1,5 @@
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use crate::overlay::subject_graph::Graph;
@@ -10,7 +9,7 @@ use crate::spec::{Level, LiftForm, Spec, SpecLift, Subject, UnionPart};
 use crate::util::bytes::{HeapBytes, arc_bytes};
 use crate::util::order::sort_cost;
 use crate::work::{Cache, Counted, Done, Fail, Ticket, Work, error};
-use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
+use rustc_hash::FxHashMap as FxMap;
 
 pub use crate::overlay::subject_index::List;
 use crate::overlay::subject_index::RootsAt;
@@ -1062,35 +1061,8 @@ impl Space {
 
     /// The lifts that take `from` subjects to `to` subjects, shortest first.
     pub fn lift_path(&self, from: &str, to: &str) -> Option<Vec<Lift>> {
-        self.lift_path_over(from, to, |lift| matches!(lift.lift, LiftType::End))
-            .or_else(|| self.lift_path_over(from, to, |_| true))
-    }
-
-    fn lift_path_over(
-        &self,
-        from: &str,
-        to: &str,
-        allowed: impl Fn(&Lift) -> bool,
-    ) -> Option<Vec<Lift>> {
-        let mut pending: VecDeque<(String, Vec<Lift>)> =
-            VecDeque::from([(from.to_string(), Vec::new())]);
-        let mut seen: FxSet<String> = FxSet::default();
-        while let Some((kind, path)) = pending.pop_front() {
-            if kind == to {
-                return Some(path);
-            }
-            if !seen.insert(kind.clone()) {
-                continue;
-            }
-            for lift in &self.lifts {
-                if lift.from == kind && allowed(lift) {
-                    let mut next = path.clone();
-                    next.push(lift.clone());
-                    pending.push_back((lift.to.clone(), next));
-                }
-            }
-        }
-        None
+        let chain = self.spec.lift_chain(from, to)?;
+        Some(chain.into_iter().map(|at| self.lifts[at].clone()).collect())
     }
 
     /// The subject paths one lift makes of a subject path.

@@ -27,6 +27,11 @@ export const ATLAS_REACH = compileGraphSpec({
   ...atlasJson,
   subjects: { ...atlasJson.subjects, farPlace: reachAfter(FAR_STEPS), widePlace: reachAfter(WIDE_STEPS) },
 })
+/** The atlas with hops, whose stop kind is at two levels. */
+export const ATLAS_HOPS = compileGraphSpec({
+  ...atlasJson,
+  subjects: { ...atlasJson.subjects, hop: [{ block: 'stop' }, { slot: 'next' }] },
+})
 export const ATLAS_HEADER = { is: 'atlas-header', spec: 'atlas', version: 1 }
 export const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
 

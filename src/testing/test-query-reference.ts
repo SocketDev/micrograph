@@ -329,7 +329,8 @@ export function referenceAnswer(
         }
         const listed = subjects.of(at.kind)
         if (at.kind === 'use') {
-          unknown()
+          const sources = sortedUnique(listed.map(path => path.at(-2) ?? -1))
+          add(pathsOf(groups, sources, [], undefined).caveat(sources))
         }
         if (at.kind === 'memberDependency') {
           const members = sortedUnique(listed.map(path => path.at(-2) ?? -1))
@@ -372,6 +373,23 @@ export function referenceAnswer(
           sort: 'subjects',
           kind: at.kind,
           paths: subjects.of(at.kind).filter(path => wanted.has(lift(path)?.join() ?? '')),
+        }
+      }
+      case 'at': {
+        const input = subjectsOf(evaluate(at.input, scope))
+        const wanted = new Set(nodesOf(evaluate(at.nodes, scope)))
+        // Each node kind is at one level of a Rich SBOM subject kind at most.
+        return { sort: 'subjects', kind: input.kind, paths: input.paths.filter(path => path.some(node => wanted.has(node))) }
+      }
+      case 'direct': {
+        const input = subjectsOf(evaluate(at.input, scope))
+        if (input.kind !== 'use') {
+          throw new Error(`No walk ends ${input.kind} subjects`)
+        }
+        return {
+          sort: 'subjects',
+          kind: input.kind,
+          paths: input.paths.filter(path => groups.roots(path.at(-2) ?? -1).includes(path.at(-1) ?? -1)),
         }
       }
       case 'where': {

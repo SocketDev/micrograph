@@ -24,7 +24,7 @@ use crate::spec::{Domain, Level, Spec, UnionPart};
 use crate::util::bytes::{HeapBytes, arc_bytes};
 use crate::util::interner::Symbol;
 use crate::util::order::NodeSet;
-use crate::work::{Cache, Done, Fail, Meter, Rule, Stats, Work, error, query_error};
+use crate::work::{Cache, Counted, Done, Fail, Meter, Rule, Stats, Work, error, query_error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 pub type Params = HashMap<String, ParamValue>;
@@ -615,6 +615,8 @@ impl Engine {
 
 type Keep<'a> = dyn FnMut(&mut Engine, &mut Work, &[i32]) -> Done<bool> + 'a;
 
+type ByLevel = Vec<(usize, Vec<i32>)>;
+
 #[derive(Clone, Copy)]
 enum Source {
     Anchor,
@@ -821,9 +823,7 @@ impl Scope<'_> {
                 match_,
             } => {
                 if field.is_none() {
-                    for (walk, _) in Self::walks_below(engine, kind)? {
-                        self.passed_everything(engine, &walk)?;
-                    }
+                    self.passed_all(engine, kind)?;
                     return Ok(Value::Subjects(SubjectSet::universe(
                         &engine.space,
                         kind,
@@ -860,6 +860,11 @@ impl Scope<'_> {
             Node::Under { input, kind } => {
                 let set = self.set_of(engine, input, scope)?;
                 Ok(Value::Subjects(self.under(engine, &set, kind)?))
+            }
+            Node::At { input, nodes } => {
+                let set = self.set_of(engine, input, scope)?;
+                let nodes = self.nodes_of(engine, nodes, scope)?;
+                self.at(engine, &set, &nodes).map(Value::Subjects)
             }
             Node::Ends { input } => {
                 let set = self.set_of(engine, input, scope)?;
@@ -934,10 +939,16 @@ impl Scope<'_> {
                 self.occurrences(engine, kind, targets)
                     .map(Value::Occurrences)
             }
-            Node::Direct { input } => {
-                let occurrences = self.occurrences_of(engine, input, scope)?;
-                self.direct(engine, &occurrences).map(Value::Occurrences)
-            }
+            Node::Direct { input } => match self.run(engine, input, scope)? {
+                Value::Occurrences(occurrences) => {
+                    self.direct(engine, &occurrences).map(Value::Occurrences)
+                }
+                Value::Subjects(set) => self.direct_subjects(engine, &set).map(Value::Subjects),
+                other => query_error(
+                    Rule::Sort,
+                    format!("Expected subjects, not {}", other.sort()),
+                ),
+            },
             Node::Reaching { input } => {
                 let occurrences = self.occurrences_of(engine, input, scope)?;
                 Ok(Value::Subjects(combine_sets(
@@ -1500,6 +1511,17 @@ impl Scope<'_> {
     }
 
     fn under(&mut self, engine: &mut Engine, set: &SubjectSet, kind: &str) -> Done<SubjectSet> {
+        let steps = Self::lifts_to(engine, kind, &set.kind)?;
+        if steps.iter().any(|step| !matches!(step.lift, LiftType::End)) {
+            let mut found = set.clone();
+            for step in steps.iter().rev() {
+                found = match step.lift {
+                    LiftType::End => self.lowered(engine, &found, &step.from)?,
+                    _ => self.preimage(engine, &found, step)?,
+                };
+            }
+            return Ok(found);
+        }
         if !set.complemented {
             return self.lowered(engine, set, kind);
         }
@@ -1508,6 +1530,246 @@ impl Scope<'_> {
             complemented: true,
             ..lowered
         })
+    }
+
+    // A subject outside a lift's domain lifts to none, so the preimage of all
+    // but some subjects is no complement and needs them written out.
+    fn preimage(&mut self, engine: &mut Engine, set: &SubjectSet, step: &Lift) -> Done<SubjectSet> {
+        let set = engine.space.explicit(set, self.work)?;
+        let ends = self.ends(engine, &set)?.nodes;
+        let named = match step.lift {
+            LiftType::Reach { slot, .. } | LiftType::Name { slot, .. } => {
+                let name = self.slot_name(engine, step, slot)?;
+                let mut listers = Counted::new(Vec::new(), self.work)?;
+                for &end in ends.iter() {
+                    let found = self.back_of(engine, end, &name)?;
+                    self.work.steps(found.len() + 1)?;
+                    listers.update(self.work, |listers, _| {
+                        listers.extend(found);
+                        Ok(())
+                    })?;
+                }
+                let subject = engine.space.shape(&step.from)?.subject;
+                let end = engine.spec.subjects[subject]
+                    .levels
+                    .last()
+                    .map_or(-1, Level::kind);
+                charge_sort(listers.len(), self.work)?;
+                let graph = &engine.space.graph;
+                listers.update(self.work, |listers, _| {
+                    listers.retain(|&node| graph.kind_of(node) == end);
+                    listers.sort_unstable();
+                    listers.dedup();
+                    Ok(())
+                })?;
+                Arc::new(listers.into_inner())
+            }
+            _ => ends,
+        };
+        self.passed_all(engine, &step.from)?;
+        let candidates = self.ending_in(engine, &step.from, &named)?;
+        let steps = [step.clone()];
+        let mut positions = EndPositions::new(self.work)?;
+        self.filtered(engine, &candidates, &mut |engine, work, path| {
+            for lifted in Self::lifted_paths(engine, &steps, path)? {
+                work.one()?;
+                if Self::holds(engine, work, &set, &lifted, &mut positions)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    fn at(&mut self, engine: &mut Engine, set: &SubjectSet, nodes: &[i32]) -> Done<SubjectSet> {
+        let by_level = self.by_level(engine, &set.kind, nodes)?;
+        if !set.complemented {
+            let wanted = Counted::new(nodes.iter().copied().collect::<FxSet<i32>>(), self.work)?;
+            let levels: Vec<usize> = by_level.iter().map(|(level, _)| *level).collect();
+            return self.filtered(engine, set, &mut |_, work, path| {
+                work.steps(levels.len())?;
+                Ok(levels
+                    .iter()
+                    .any(|&level| path.get(level).is_some_and(|node| wanted.contains(node))))
+            });
+        }
+        let mut found = SubjectSet::empty(&engine.space, &set.kind, self.work)?;
+        for (level, held) in by_level.iter() {
+            let more = self.holding_at(engine, &set.kind, *level, held)?;
+            found = combine_sets(
+                &mut engine.space,
+                &found,
+                &more,
+                Operation::Union,
+                self.work,
+            )?;
+        }
+        combine_sets(
+            &mut engine.space,
+            set,
+            &found,
+            Operation::Intersect,
+            self.work,
+        )
+    }
+
+    fn by_level(&mut self, engine: &Engine, kind: &str, nodes: &[i32]) -> Done<Counted<ByLevel>> {
+        let subject = engine.space.shape(kind)?.subject;
+        let levels = &engine.spec.subjects[subject].levels;
+        let mut by_level = Counted::new(Vec::new(), self.work)?;
+        for &node in nodes {
+            self.work.one()?;
+            let node_kind = engine.space.graph.kind_of(node);
+            let mut holding = (0..levels.len()).filter(|&at| levels[at].kind() == node_kind);
+            let (Some(level), None) = (holding.next(), holding.next()) else {
+                return error(format!("No one level of {kind} holds node {node}"));
+            };
+            by_level.update(self.work, |by_level: &mut ByLevel, _| {
+                match by_level.iter_mut().find(|(at, _)| *at == level) {
+                    Some((_, held)) => held.push(node),
+                    None => by_level.push((level, vec![node])),
+                }
+                Ok(())
+            })?;
+        }
+        Ok(by_level)
+    }
+
+    fn holding_at(
+        &mut self,
+        engine: &mut Engine,
+        kind: &str,
+        level: usize,
+        nodes: &[i32],
+    ) -> Done<SubjectSet> {
+        let shape = engine.space.shape_at(kind)?;
+        let (subject, anchor, paired) = {
+            let shape = engine.space.shape_by(shape);
+            (shape.subject, shape.at, shape.paired)
+        };
+        if level > anchor {
+            return self.ending_in(engine, kind, nodes);
+        }
+        if level == anchor {
+            let mut out = SetBuilder::new(&engine.space, kind, self.work)?;
+            for &a in nodes {
+                self.work.one()?;
+                out.every_at(&mut engine.space, a, self.work)?;
+            }
+            return out.done(&mut engine.space, self.work);
+        }
+        let spec = engine.spec.clone();
+        let levels = &spec.subjects[subject].levels;
+        let mut anchors = Counted::new(nodes.to_vec(), self.work)?;
+        for below in &levels[level + 1..=anchor] {
+            let &Level::Slot { slot, kind: listed } = below else {
+                return error(format!("{kind} reaches its anchor by no slot"));
+            };
+            let mut next = Counted::new(Vec::new(), self.work)?;
+            for &node in anchors.iter() {
+                let targets = engine.space.graph.targets(node, slot)?;
+                self.work.steps(targets.len() + 1)?;
+                next.update(self.work, |next, _| {
+                    next.extend(
+                        targets
+                            .iter()
+                            .copied()
+                            .filter(|&target| engine.space.graph.kind_of(target) == listed),
+                    );
+                    Ok(())
+                })?;
+            }
+            charge_sort(next.len(), self.work)?;
+            next.update(self.work, |next, _| {
+                next.sort_unstable();
+                next.dedup();
+                Ok(())
+            })?;
+            anchors = next;
+        }
+        let wanted = Counted::new(nodes.iter().copied().collect::<FxSet<i32>>(), self.work)?;
+        let mut out = SetBuilder::new(&engine.space, kind, self.work)?;
+        for &a in anchors.iter() {
+            self.work.one()?;
+            for p in 0..engine.space.total_by(shape, a, self.work)? as u32 {
+                self.work.one()?;
+                let prefix = engine.space.prefix(kind, a, p, self.work)?;
+                let held = prefix.get(level).is_some_and(|node| wanted.contains(node));
+                if held && (!paired || !engine.space.end_list(shape, a, p, self.work)?.is_empty()) {
+                    out.row(a, p, Ends::Every, self.work)?;
+                }
+            }
+        }
+        out.done(&mut engine.space, self.work)
+    }
+
+    fn ending_in(&mut self, engine: &mut Engine, kind: &str, nodes: &[i32]) -> Done<SubjectSet> {
+        let shape = engine.space.shape(kind)?;
+        let (subject, anchor, paired) = (shape.subject, shape.at, shape.paired);
+        if !paired {
+            return self.holding_at(engine, kind, anchor, nodes);
+        }
+        let spec = engine.spec.clone();
+        if let Some(Level::Walk { walk, .. }) = spec.subjects[subject].levels.last() {
+            let model = engine.model(walk, self.work)?;
+            let mut reached = SetBuilder::new(&engine.space, kind, self.work)?;
+            model.each_hit(nodes, self.work, &mut |work, identity, found| {
+                for &source in model.sources_of(identity) {
+                    for &node in found {
+                        work.one()?;
+                        reached.end_at_every(source, node, work)?;
+                    }
+                }
+                Ok(())
+            })?;
+            return reached.done(&mut engine.space, self.work);
+        }
+        let wanted = Counted::new(nodes.iter().copied().collect::<FxSet<i32>>(), self.work)?;
+        let universe = SubjectSet::universe(&engine.space, kind, self.work)?;
+        let all = engine.space.explicit(&universe, self.work)?;
+        self.filtered(engine, &all, &mut |_, work, path| {
+            work.one()?;
+            Ok(path.last().is_some_and(|node| wanted.contains(node)))
+        })
+    }
+
+    fn direct_subjects(&mut self, engine: &mut Engine, set: &SubjectSet) -> Done<SubjectSet> {
+        let walk = engine.walk_ending(&set.kind)?;
+        let model = engine.model(&walk, self.work)?;
+        let shape = engine.space.shape_at(&set.kind)?;
+        let sources = if set.complemented {
+            let (anchor, _) = engine.space.cell_kinds(&set.kind)?;
+            Counted::new(engine.space.graph.block(anchor).to_vec(), self.work)?
+        } else {
+            let mut listed = Counted::new(Vec::new(), self.work)?;
+            for row in set.rows.iter() {
+                self.work.one()?;
+                if listed.last() != Some(&row.a) {
+                    listed.push(row.a, self.work)?;
+                }
+            }
+            listed
+        };
+        let mut rooted = SetBuilder::new(&engine.space, &set.kind, self.work)?;
+        for &a in sources.iter() {
+            self.work.one()?;
+            if engine.space.total_by(shape, a, self.work)? == 0 {
+                continue;
+            }
+            let roots = model.roots.of(a);
+            self.work.steps(roots.len())?;
+            for &root in roots {
+                rooted.end_at_every(a, root, self.work)?;
+            }
+        }
+        let rooted = rooted.done(&mut engine.space, self.work)?;
+        combine_sets(
+            &mut engine.space,
+            set,
+            &rooted,
+            Operation::Intersect,
+            self.work,
+        )
     }
 
     fn lowered(&mut self, engine: &mut Engine, set: &SubjectSet, kind: &str) -> Done<SubjectSet> {
@@ -1698,9 +1960,6 @@ impl Scope<'_> {
         }
         let spec = engine.spec.clone();
         let last = spec.subjects[subject].levels.last();
-        for (walk, _) in Self::walks_below(engine, kind)? {
-            self.passed_everything(engine, &walk)?;
-        }
         if missing.is_empty() {
             return Ok(Self::totals_of(
                 engine.end_totals.get(kind).expect("made above"),
@@ -2086,8 +2345,8 @@ impl Scope<'_> {
                 Operation::Intersect,
                 self.work,
             )?,
-            Some(via) if input.complemented => {
-                let below = self.below(engine, &input.kind, &matched, via)?;
+            Some(_) if input.complemented => {
+                let below = self.under(engine, &matched, &input.kind)?;
                 combine_sets(
                     &mut engine.space,
                     &below,
@@ -2214,87 +2473,40 @@ impl Scope<'_> {
         })
     }
 
-    /// Every subject of `kind` whose lift to `via` is in `matched`.
-    fn below(
-        &mut self,
-        engine: &mut Engine,
-        kind: &str,
-        matched: &SubjectSet,
-        via: &str,
-    ) -> Done<SubjectSet> {
-        let steps = Self::lifts_to(engine, kind, via)?;
-        let first_not_end = steps
-            .iter()
-            .position(|step| !matches!(step.lift, LiftType::End));
-        let Some(first_not_end) = first_not_end else {
-            return self.lowered(engine, matched, kind);
-        };
-        if first_not_end > 0 {
-            return Err(Fail::Unanswerable(format!(
-                "Finding every {kind} under {via} subjects"
-            )));
-        }
-        let first = steps.first().cloned();
-        let middle = first
-            .as_ref()
-            .map_or(via.to_string(), |first| first.to.clone());
-        let middle_set = if middle == via {
-            matched.clone()
-        } else {
-            self.lowered(engine, matched, &middle)?
-        };
-        let ends = self.ends(engine, &middle_set.plain())?;
-        let ends = Arc::unwrap_or_clone(ends.nodes);
-        let targets = match first.as_ref().map(|first| &first.lift) {
-            Some(LiftType::Reach { slot, .. } | LiftType::Name { slot, .. }) => {
-                let name = self.slot_name(engine, first.as_ref().expect("first"), *slot)?;
-                let mut all = Vec::new();
-                for end in ends {
-                    all.extend(self.back_of(engine, end, &name)?);
-                }
-                sorted_unique(all)
-            }
-            _ => ends,
-        };
-        if !engine.space.is_paired(kind)? {
-            let mut out = SetBuilder::new(&engine.space, kind, self.work)?;
-            let (a, _) = engine.space.cell_kinds(kind)?;
-            for node in targets {
-                self.work.one()?;
-                if engine.space.graph.kind_of(node) == a {
-                    out.every_at(&mut engine.space, node, self.work)?;
-                }
-            }
-            return out.done(&mut engine.space, self.work);
-        }
-        let walk = engine.walk_ending(kind)?;
-        self.passed_everything(engine, &walk)?;
-        let found = self.occurrences(engine, kind, Arc::new(targets))?;
-        let first_steps: Vec<Lift> = first.into_iter().collect();
-        let mut positions = EndPositions::new(self.work)?;
-        self.filtered(engine, &found.reached, &mut |engine, work, path| {
-            for lifted in Self::lifted_paths(engine, &first_steps, path)? {
-                work.one()?;
-                if Self::holds(engine, work, &middle_set, &lifted, &mut positions)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })
-    }
-
     fn slot_name(&self, engine: &Engine, lift: &Lift, slot: usize) -> Done<String> {
         let subject = engine.space.shape(&lift.from)?.subject;
         let end = engine.spec.subjects[subject]
             .levels
             .last()
             .map_or(-1, Level::kind);
-        Ok(engine
-            .spec
-            .kind(end)
-            .and_then(|kind| kind.roles.get(slot))
-            .cloned()
-            .unwrap_or_default())
+        match engine.spec.kind(end).and_then(|kind| kind.roles.get(slot)) {
+            Some(role) => Ok(role.clone()),
+            None => error(format!("{} ends in no kind with slot {slot}", lift.from)),
+        }
+    }
+
+    // §7: `subjects` of a kind ending in a walk adds what the sources of the
+    // subjects it lists reach.
+    fn passed_all(&mut self, engine: &mut Engine, kind: &str) -> Done<()> {
+        let walks = Self::walks_below(engine, kind)?;
+        let [(walk, Source::Anchor)] = &walks[..] else {
+            for (walk, _) in walks {
+                self.passed_everything(engine, &walk)?;
+            }
+            return Ok(());
+        };
+        let shape = engine.space.shape_at(kind)?;
+        let (anchor, _) = engine.space.cell_kinds(kind)?;
+        let model = engine.model(walk, self.work)?;
+        let block = Counted::new(engine.space.graph.block(anchor).to_vec(), self.work)?;
+        let mut sources = Counted::new(Vec::new(), self.work)?;
+        for &a in block.iter() {
+            self.work.one()?;
+            if !model.roots.of(a).is_empty() && engine.space.total_by(shape, a, self.work)? > 0 {
+                sources.push(a, self.work)?;
+            }
+        }
+        self.passed_from(engine, walk, &sources)
     }
 
     fn passed_everything(&mut self, engine: &mut Engine, walk: &str) -> Done<()> {

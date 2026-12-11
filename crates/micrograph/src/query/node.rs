@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::query::counts::MAX_SAFE_INTEGER;
 use crate::query::subjects::sorted_unique;
-use crate::spec::{Kind, Spec, Subject, Walk};
+use crate::spec::{Kind, Level, Spec, Subject, Walk};
 use crate::util::js::{compare_code_units, number, read_number, read_optional_number};
 use crate::work::{Done, Fail, Rule, error, query_error};
 
@@ -73,6 +73,10 @@ pub enum Node {
         field: Option<String>,
         #[serde(rename = "match")]
         match_: Option<Arg>,
+    },
+    At {
+        input: Box<Node>,
+        nodes: Box<Node>,
     },
     Under {
         input: Box<Node>,
@@ -202,6 +206,7 @@ impl Node {
             Node::Follow { .. } => "follow",
             Node::Listers { .. } => "listers",
             Node::Subjects { .. } => "subjects",
+            Node::At { .. } => "at",
             Node::Under { .. } => "under",
             Node::Up { .. } => "up",
             Node::Ends { .. } => "ends",
@@ -384,6 +389,15 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    fn lifted(&self, from: &str, to: &str) -> Done<()> {
+        self.subject(from)?;
+        self.subject(to)?;
+        if from == to || self.spec.lift_chain(from, to).is_none() {
+            return query_error(Rule::Spec, format!("No lift takes {from} subjects to {to}"));
+        }
+        Ok(())
+    }
+
     fn walk_of(&self, name: &str) -> Done<&Walk> {
         match self.spec.walk(name) {
             Some(walk) => Ok(walk),
@@ -564,10 +578,33 @@ impl<'a> Compiler<'a> {
                 self.subject(kind)?;
                 Sort::Subjects(kind.clone())
             }
-            Node::Under { input, kind } | Node::Up { input, kind } => {
-                self.subjects(input, deeper, op)?;
-                self.subject(kind)?;
+            Node::Up { input, kind } => {
+                let from = self.subjects(input, deeper, op)?;
+                self.lifted(&from, kind)?;
                 Sort::Subjects(kind.clone())
+            }
+            Node::Under { input, kind } => {
+                let to = self.subjects(input, deeper, op)?;
+                self.lifted(kind, &to)?;
+                Sort::Subjects(kind.clone())
+            }
+            Node::At { input, nodes } => {
+                let kind = self.subjects(input, deeper, op)?;
+                let kinds = self.nodes(nodes, deeper, op)?;
+                let levels = &self.subject(&kind)?.levels;
+                let unplaced = kinds
+                    .iter()
+                    .find(|&&node| levels.iter().filter(|level| level.kind() == node).count() != 1);
+                if let Some(&node) = unplaced {
+                    return query_error(
+                        Rule::Sort,
+                        format!(
+                            "at takes nodes of kinds at one level of {kind} each, not {}",
+                            self.kind_names(&[node])
+                        ),
+                    );
+                }
+                Sort::Subjects(kind)
             }
             Node::Ends { input } => {
                 let kind = self.subjects(input, deeper, op)?;
@@ -659,7 +696,19 @@ impl<'a> Compiler<'a> {
                 self.nodes(input, deeper, op)?;
                 Sort::Occurrences(kind.clone())
             }
-            Node::Direct { input } => Sort::Occurrences(self.occurrences(input, deeper, op)?),
+            Node::Direct { input } => match self.sort_of(input, deeper)? {
+                Sort::Occurrences(kind) => Sort::Occurrences(kind),
+                Sort::Subjects(kind) => {
+                    if !matches!(self.subject(&kind)?.levels.last(), Some(Level::Walk { .. })) {
+                        return query_error(
+                            Rule::Spec,
+                            format!("direct takes subjects ending in a walk, not {kind}"),
+                        );
+                    }
+                    Sort::Subjects(kind)
+                }
+                found => return takes(op, "subjects", &found),
+            },
             Node::Reaching { input } => Sort::Subjects(self.occurrences(input, deeper, op)?),
             Node::Steps { walk, input, depth } | Node::ReverseSteps { walk, input, depth } => {
                 let node = self.walk_of(walk)?.node;

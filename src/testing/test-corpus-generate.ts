@@ -260,26 +260,39 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   for (const kind of SUBJECT_KINDS) {
     cases.reference(`subjects/${kind}`, Q.subjects(kind))
   }
-  // `under` through other lifts is not covered (see the corpus README).
-  const lifts: readonly (readonly [SubjectKind, SubjectKind, 'end' | 'other'])[] = [
-    ['use', 'group', 'end'],
-    ['use', 'member', 'end'],
-    ['use', 'memberDependency', 'other'],
-    ['use', 'producerPackage', 'other'],
-    ['use', 'package', 'other'],
-    ['memberDependency', 'package', 'other'],
-    ['memberDependency', 'workspace', 'end'],
-    ['member', 'package', 'other'],
-    ['group', 'package', 'other'],
-    ['producerPackage', 'producer', 'end'],
-    ['workspace', 'producer', 'end'],
+  const lifts: readonly (readonly [SubjectKind, SubjectKind])[] = [
+    ['use', 'group'],
+    ['use', 'member'],
+    ['use', 'memberDependency'],
+    ['use', 'producerPackage'],
+    ['use', 'package'],
+    ['memberDependency', 'package'],
+    ['memberDependency', 'workspace'],
+    ['member', 'package'],
+    ['group', 'package'],
+    ['producerPackage', 'producer'],
+    ['workspace', 'producer'],
   ]
-  for (const [from, to, form] of lifts) {
+  for (const [from, to] of lifts) {
     cases.reference(`up/${from}-${to}`, Q.subjects(from).where(Q.overlay(`test.${from}`).exists()).up(to))
-    if (form === 'end') {
-      cases.reference(`under/${to}-${from}`, Q.subjects(to).where(Q.overlay(`test.${to}`).exists()).under(from))
-    }
+    cases.reference(`under/${to}-${from}`, Q.subjects(to).where(Q.overlay(`test.${to}`).exists()).under(from))
   }
+  cases.reference('under/all-but-package-use', Q.subjects('package').where(Q.overlay('test.package').exists().not()).under('use'))
+  const marked = Q.subjects('use').where(Q.overlay('test.use').exists())
+  const unmarked = Q.subjects('use').except(marked)
+  const testGroups = Q.nodes('dependencyGroup', 'name', 't*')
+  cases.reference('at/use-group', Q.subjects('use').at(testGroups))
+  cases.reference('at/use-member', Q.subjects('use').at(Q.nodes('member', 'key', 'm0')))
+  cases.reference('at/use-dependency', Q.subjects('use').at(dependenciesOf(named(first))))
+  cases.reference('at/use-two-levels', Q.subjects('use').at(Q.nodes('member', 'key', 'm1').union(dependenciesOf(named(second)))))
+  cases.reference('at/use-marked', marked.at(dependenciesOf(named(first)).union(testGroups)))
+  cases.reference('at/use-all-but', unmarked.at(dependenciesOf(named(first)).union(testGroups)))
+  cases.reference('at/member-dependency', Q.subjects('memberDependency').at(dependenciesOf(named(first))))
+  cases.reference('at/producer-package', Q.subjects('producerPackage').at(named(first)))
+  cases.reference('at/member-workspace', Q.subjects('member').at(Q.nodes('workspace')))
+  cases.reference('direct/use', Q.subjects('use').direct())
+  cases.reference('direct/use-marked', marked.direct())
+  cases.reference('direct/use-all-but', unmarked.direct())
   cases.reference('ends/use', Q.subjects('use').ends())
   cases.reference('ends/member-dependency', Q.subjects('memberDependency').where(Q.overlay('test.memberDependency').exists()).ends())
   for (const kind of SUBJECT_KINDS) {
@@ -342,6 +355,7 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   cases.reference('marks/dependents', Q.dependents(named(first)), marks)
   cases.reference('marks/reverse-steps', Q.reverseSteps('group', dependenciesOf(named(first))), marks)
   cases.reference('marks/introduced-by', Q.introducedBy('use', named(first), 'all'), marks)
+  cases.reference('marks/subjects-use', Q.subjects('use'), marks)
 
   cases.reference('params/missing', Q.named('package', 'id', Q.param('ids')))
   cases.reference('params/too-many', Q.named('package', 'id', Q.param('ids')), {
@@ -377,6 +391,11 @@ function exampleCases(cases: Cases): void {
   cases.add('docs/introduced-by', 'docs', Q.introducedBy('use', failureaccess, 'all'), {
     ok: true,
     value: { sort: 'subjects', kind: 'use', subjects: [[20, 19, 16, 13, 7], [20, 19, 16, 15, 7], [20, 19, 17, 14, 9]] },
+    problems: [],
+  })
+  cases.add('docs/at', 'docs', Q.subjects('use').at(Q.nodes('dependencyGroup', 'name', 'test')), {
+    ok: true,
+    value: { sort: 'subjects', kind: 'use', subjects: [[20, 19, 16, 15, 7], [20, 19, 16, 15, 6]] },
     problems: [],
   })
   cases.add('docs/dependents', 'docs', Q.dependents(older), { ok: true, value: { sort: 'nodes', nodes: [3, 4] }, problems: [] })
@@ -425,6 +444,11 @@ function exampleCases(cases: Cases): void {
   cases.refused('c1/slot', packages.follow('dependsOn'), 'spec')
   cases.refused('c1/subject-kind', Q.subjects('nope'), 'spec')
   cases.refused('c1/walk', Q.paths('nope', groups, Q.nodes('dependency')).count(), 'spec')
+  cases.refused('c1/up', Q.subjects('package').up('use'), 'spec')
+  cases.refused('c1/under', Q.subjects('use').under('package'), 'spec')
+  cases.refused('c1/up-same-kind', Q.subjects('use').up('use'), 'spec')
+  cases.refused('c1/under-same-kind', Q.subjects('member').under('member'), 'spec')
+  cases.refused('c1/direct', Q.subjects('memberDependency').direct(), 'spec')
   cases.refused('c1/cross', Q.paths('unreached', Q.nodes('workspace'), Q.nodes('dependency'), 'all').count(), 'spec')
   for (const [spec, query] of [
     ['rich-sbom-without-uses', Q.introducedBy('use', packages)],
@@ -448,6 +472,8 @@ function exampleCases(cases: Cases): void {
   cases.refused('c2/introduced-by', Q.introducedBy('use', members), 'sort')
   cases.refused('c2/dependents', Q.dependents(members), 'sort')
   cases.refused('c2/variants', Q.variants(Q.subjects('member')), 'sort')
+  cases.refused('c2/at-level', Q.subjects('member').at(Q.nodes('dependency')), 'sort')
+  cases.refused('c2/at-nodes', { op: 'at', input: Q.subjects('use').node, nodes: Q.subjects('use').node }, 'sort')
   cases.refused('c2/ends', { op: 'ends', input: packages.node }, 'sort')
   cases.refused('c3/where-missing', Q.subjects('member').where(Q.overlay('missing').exists()), 'overlay')
   cases.refused('c3/where-kind', Q.subjects('use').where(Q.overlay('definedAt').exists()), 'overlay')
@@ -489,6 +515,8 @@ function domainOnAtlas(cases: Cases): void {
   ] as const) {
     cases.refused(`c1/no-domain/${name}`, query, 'spec')
   }
+  cases.refused('c2/at-two-levels', Q.subjects('hop').at(Q.nodes('stop')), 'sort', { spec: 'atlas-with-hops' })
+  cases.refused('c1/direct-no-walk', Q.subjects('hop').direct(), 'spec', { spec: 'atlas-with-hops' })
 }
 
 // Shapes the brute force cannot count, by how they are built.
