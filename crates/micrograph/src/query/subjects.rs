@@ -6,9 +6,9 @@ use crate::overlay::subject_graph::Graph;
 use crate::overlay::subject_index::SubjectIndex;
 use crate::query::ends::{Ends, Positions, words_for};
 use crate::spec::{Level, LiftForm, Spec, SpecLift, Subject, UnionPart};
-use crate::util::bytes::{HeapBytes, arc_bytes};
+use crate::util::bytes::{HeapBytes, arc_bytes, table_bytes};
 use crate::util::order::sort_cost;
-use crate::work::{Cache, Counted, Done, Fail, Ticket, Work, error};
+use crate::work::{Cache, Counted, Done, Fail, Held, Ticket, Work, error};
 use rustc_hash::FxHashMap as FxMap;
 
 pub use crate::overlay::subject_index::List;
@@ -504,13 +504,13 @@ pub struct Space {
 }
 
 impl Space {
-    pub fn drop_run(&mut self, run: u64) {
-        self.prefixes.drop_run(run);
-        self.by_last.drop_run(run);
-        self.listers.drop_run(run);
-        self.ranks.drop_run(run);
-        self.index.drop_run(run);
-        self.graph.drop_run(run);
+    pub fn drop_run(&mut self, work: &Work) {
+        self.prefixes.drop_run(work);
+        self.by_last.drop_run(work);
+        self.listers.drop_run(work);
+        self.ranks.drop_run(work);
+        self.index.drop_run(work);
+        self.graph.drop_run(work);
     }
 
     pub fn new(spec: Arc<Spec>, graph: Graph) -> Done<Space> {
@@ -825,13 +825,22 @@ impl Space {
         kind: &str,
         paths: Vec<Vec<i32>>,
         work: &mut Work,
-    ) -> Done<Vec<Vec<i32>>> {
+    ) -> Done<Held<Vec<i32>>> {
+        let sliced = paths.len() * size_of::<&[i32]>();
+        let mut unmoved = paths.heap_bytes();
+        let mut ordering = work.take(unmoved + sliced)?;
         let slices: Vec<&[i32]> = paths.iter().map(Vec::as_slice).collect();
         let ordered = self.subject_order(kind, &slices, work)?;
+        drop(slices);
+        ordering.shrink(unmoved);
         let mut paths: Vec<Option<Vec<i32>>> = paths.into_iter().map(Some).collect();
-        let mut ranked = Vec::with_capacity(paths.len());
+        let mut ranked = Held::with_capacity(ordered.len(), work)?;
         for &at in ordered.iter() {
-            ranked.extend(paths[at as usize].take());
+            if let Some(path) = paths[at as usize].take() {
+                unmoved -= path.heap_bytes();
+                ordering.shrink(unmoved);
+                ranked.push(path, work)?;
+            }
         }
         if let Some(path) = paths.into_iter().flatten().next() {
             return error(format!("{kind} lists no subject {path:?}"));
@@ -847,18 +856,18 @@ impl Space {
         kind: &str,
         paths: &[&[i32]],
         work: &mut Work,
-    ) -> Done<Vec<u32>> {
+    ) -> Done<Held<u32>> {
         let Ok(count) = u32::try_from(paths.len()) else {
             return error(format!("Too many {kind} paths to order"));
         };
         let depth = self.levels(kind)?.len();
         work.steps(paths.len())?;
-        let mut order: Vec<u32> = (0..count)
-            .filter(|&at| paths[at as usize].len() == depth)
-            .collect();
+        let _sorting = work.take(paths.len() * size_of::<u32>())?;
+        let mut order = Vec::with_capacity(paths.len());
+        order.extend((0..count).filter(|&at| paths[at as usize].len() == depth));
         charge_sort(order.len(), work)?;
         order.sort_unstable_by_key(|&at| (paths[at as usize], at));
-        let mut ordered = Vec::with_capacity(order.len());
+        let mut ordered = Held::with_capacity(order.len(), work)?;
         self.order_below(kind, paths, &order, 0, &mut ordered, work)?;
         Ok(ordered)
     }
@@ -871,7 +880,7 @@ impl Space {
         paths: &[&[i32]],
         group: &[u32],
         level: usize,
-        ordered: &mut Vec<u32>,
+        ordered: &mut Held<u32>,
         work: &mut Work,
     ) -> Done<()> {
         let path = |at: u32| paths[at as usize];
@@ -879,17 +888,19 @@ impl Space {
             return Ok(());
         };
         if path(first).len() == level {
-            ordered.extend_from_slice(group);
-            return Ok(());
+            return ordered.extend_from_slice(group, work);
         }
         let rest = group;
         work.steps(rest.len())?;
         let listed = self.list_below(kind, &path(first)[..level], work)?;
-        let mut runs: FxMap<i32, &[u32]> = rest
-            .chunk_by(|&x, &y| path(x)[level] == path(y)[level])
-            .map(|run| (path(run[0])[level], run))
-            .collect();
-        let mut placed = Vec::with_capacity(runs.len());
+        let split = || rest.chunk_by(|&x, &y| path(x)[level] == path(y)[level]);
+        let count = split().count();
+        let mut runs: FxMap<i32, &[u32]> =
+            FxMap::with_capacity_and_hasher(count, Default::default());
+        let slots = table_bytes::<(i32, &[u32])>(runs.capacity());
+        let _splitting = work.take(slots + count * size_of::<&[u32]>())?;
+        runs.extend(split().map(|run| (path(run[0])[level], run)));
+        let mut placed = Vec::with_capacity(count);
         let mut read = 0;
         for node in listed.iter() {
             if runs.is_empty() {
@@ -1644,16 +1655,16 @@ mod tests {
         let records = Arc::new(Records::parse(&spec, ROUTE_DOCUMENT).expect("records"));
         let mut space = Space::new(spec.clone(), Graph::new(&spec, records)).expect("space");
         let list = |space: &mut Space| {
-            let work = &mut work();
-            let legs = SubjectSet::universe(space, "leg", work).expect("universe");
-            legs.each_path(space, work, &mut |_, _| Ok(()))
+            let mut work = work();
+            let legs = SubjectSet::universe(space, "leg", &mut work).expect("universe");
+            legs.each_path(space, &mut work, &mut |_, _| Ok(()))
                 .expect("paths");
-            (work.held, work.run())
+            work
         };
-        let (first, failed) = list(&mut space);
-        assert!(first > 0.0);
-        space.drop_run(failed);
-        assert_eq!(list(&mut space).0, first);
+        let failed = list(&mut space);
+        assert!(failed.held > 0.0);
+        space.drop_run(&failed);
+        assert_eq!(list(&mut space).held, failed.held);
     }
 
     #[test]
@@ -1782,7 +1793,7 @@ mod tests {
                 let ordered = space
                     .subject_order(kind, &slices, &mut work())
                     .expect("order");
-                assert_eq!(ordered, brute_order(&mut space, kind, &asked), "{kind}");
+                assert_eq!(*ordered, brute_order(&mut space, kind, &asked), "{kind}");
                 let depth = space.levels(kind).expect("levels").len();
                 if let Some(path) = asked.iter().find(|path| path.len() == depth && depth > 1) {
                     let prefix = vec![path[..path.len() - 1].to_vec()];

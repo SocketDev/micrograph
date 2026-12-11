@@ -80,10 +80,10 @@ pub struct OverlayIndex {
 }
 
 impl OverlayIndex {
-    pub fn drop_run(&mut self, run: u64) {
-        self.indexes.drop_run_nested(run, |index| {
-            index.sets.drop_run(run);
-            index.sets.latest_run()
+    pub fn drop_run(&mut self, work: &Work) {
+        self.indexes.drop_run_nested(work, |index| {
+            index.sets.drop_run(work);
+            !index.sets.is_empty()
         });
     }
 
@@ -107,7 +107,7 @@ impl OverlayIndex {
             .get(name)
             .is_some_and(|known| known.revision == revision)
         {
-            return Ok(self.indexes.get_mut(name).expect("indexed"));
+            return Ok(self.indexes.entered(work, name)?.expect("indexed"));
         }
         self.indexes.remove(name);
         let Some(kind) = overlays.kind_of(name) else {
@@ -143,7 +143,7 @@ impl OverlayIndex {
         }
         let bytes = built.heap_bytes();
         self.indexes.keep(work, name.to_string(), built, bytes)?;
-        Ok(self.indexes.get_mut(name).expect("indexed"))
+        Ok(self.indexes.entered(work, name)?.expect("indexed"))
     }
 
     /// The subjects of the overlay's own kind its predicate holds for.

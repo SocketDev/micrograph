@@ -550,11 +550,11 @@ impl Model {
         Ok(found)
     }
 
-    /// Drops `run`'s shadows, naming a run whose shadows are left.
-    pub fn drop_run(&self, run: u64) -> Option<u64> {
+    /// Drops the shadows `work`'s run built, saying whether others are left.
+    pub fn drop_run(&self, work: &Work) -> bool {
         let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
-        shadows.drop_run(run);
-        shadows.latest_run()
+        shadows.drop_run(work);
+        !shadows.is_empty()
     }
 
     /// The walk nodes whose subject is one of `subjects`, crossings left out.
@@ -672,7 +672,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &second));
         assert_eq!(*first, vec![1]);
         assert_eq!(work.held, held);
-        model.drop_run(work.run());
+        model.drop_run(&work);
         let mut retry = unmetered();
         let rebuilt = model.shadow(other, &mut retry).expect("shadow");
         assert!(!Arc::ptr_eq(&first, &rebuilt));

@@ -459,17 +459,32 @@ pub fn too_long(largest: usize) -> Fail {
 const LISTING_OPEN: &str = r#"{"ok":true,"value":"#;
 const LISTING_STATS: &str = r#","stats":"#;
 
-/// A listing's JSON up to its stats, held by the run, if the whole fits in
-/// `largest` bytes.
-pub fn listing_value<T: Serialize>(value: &T, work: &mut Work, largest: usize) -> Done<Vec<u8>> {
-    let mut out = LISTING_OPEN.as_bytes().to_vec();
-    serde_json::to_writer(&mut out, value).expect("a listing is JSON");
-    work.take(out.capacity())?;
+/// A listing's JSON up to its stats, with room for them, counted as it is
+/// written, if the whole fits in `largest` bytes.
+pub fn listing_value<T: Serialize>(items: &[T], work: &mut Work, largest: usize) -> Done<Vec<u8>> {
     let stats = serde_json::to_string(&LONGEST_STATS).expect("stats are JSON");
     let closed = LISTING_STATS.len() + stats.len() + "}".len();
-    if out.len().saturating_add(closed) > largest {
-        return Err(too_long(largest));
+    let fits = |out: &Vec<u8>, open: usize| {
+        if out.len().saturating_add(open + closed) > largest {
+            return Err(too_long(largest));
+        }
+        Ok(())
+    };
+    let mut out = LISTING_OPEN.as_bytes().to_vec();
+    out.push(b'[');
+    let mut holding = work.take(out.capacity())?;
+    for (at, item) in items.iter().enumerate() {
+        if at > 0 {
+            out.push(b',');
+        }
+        serde_json::to_writer(&mut out, item).expect("a listing is JSON");
+        fits(&out, "]".len())?;
+        holding.resize(work, out.capacity())?;
     }
+    out.push(b']');
+    fits(&out, 0)?;
+    out.reserve_exact(closed);
+    holding.resize(work, out.capacity())?;
     Ok(out)
 }
 

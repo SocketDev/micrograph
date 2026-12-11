@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash};
@@ -10,7 +11,7 @@ use serde::Serialize;
 
 use crate::util::bytes::{HeapBytes, shared_bytes, table_bytes};
 use crate::util::js::number;
-use rustc_hash::FxBuildHasher;
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Budget {
@@ -149,6 +150,7 @@ pub struct Work {
     paused_at: Option<Instant>,
     clock_at: f64,
     run: u64,
+    wrote: FxHashMap<u64, Box<dyn Any + Send>>,
 }
 
 fn millis(elapsed: Duration) -> f64 {
@@ -209,20 +211,32 @@ impl Drop for Ticket {
     }
 }
 
+static CACHES: AtomicU64 = AtomicU64::new(0);
+
+// Kept only for the later runs' entries it holds.
+const ORPHAN: u64 = u64::MAX;
+
 /// A cache whose entries name the run that built them, so a failed run's can be dropped (B6).
 pub struct Cache<K, V> {
     table: HashMap<K, (u64, V), FxBuildHasher>,
-    // The last run that touched it, and its capacity before.
-    touched: Option<(u64, usize)>,
+    id: u64,
 }
 
 impl<K, V> Default for Cache<K, V> {
     fn default() -> Self {
         Cache {
             table: HashMap::default(),
-            touched: None,
+            id: CACHES.fetch_add(1, Ordering::Relaxed),
         }
     }
+}
+
+/// What a run wrote into one cache, to undo if it fails.
+struct Wrote<K> {
+    capacity: usize,
+    grown: usize,
+    built: Vec<K>,
+    entered: FxHashSet<K>,
 }
 
 impl<K: Eq + Hash, V> Cache<K, V> {
@@ -231,13 +245,6 @@ impl<K: Eq + Hash, V> Cache<K, V> {
         K: Borrow<Q>,
     {
         self.table.get(key).map(|(_, value)| value)
-    }
-
-    pub fn get_mut<Q: Eq + Hash + ?Sized>(&mut self, key: &Q) -> Option<&mut V>
-    where
-        K: Borrow<Q>,
-    {
-        self.table.get_mut(key).map(|(_, value)| value)
     }
 
     pub fn contains_key<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> bool
@@ -266,75 +273,99 @@ impl<K: Eq + Hash, V> Cache<K, V> {
         table_bytes::<(K, (u64, V))>(self.table.capacity())
     }
 
-    pub fn drop_run(&mut self, run: u64) {
-        self.drop_run_nested(run, |_| None);
+    pub fn is_empty(&self) -> bool {
+        self.table.is_empty()
     }
+}
 
-    pub fn latest_run(&self) -> Option<u64> {
-        self.table.values().map(|(built, _)| *built).max()
-    }
-
-    /// Drops the entries `run` built, after `drain` drops `run`'s from each
-    /// value and names a run whose entries it still holds; such an entry is
-    /// kept for that run (B6).
-    pub fn drop_run_nested(&mut self, run: u64, mut drain: impl FnMut(&mut V) -> Option<u64>) {
-        let len = self.table.len();
-        self.table.retain(|_, (built, value)| {
-            let holder = drain(value);
-            if *built != run {
-                return true;
-            }
-            match holder {
-                Some(later) => {
-                    *built = later;
-                    true
-                }
-                None => false,
-            }
-        });
-        // Shrinks back too, so a later run that needs the failed run's slots pays for them.
-        match self.touched {
-            Some((touched, capacity)) if touched == run => {
-                self.table.shrink_to(capacity);
-                self.touched = None;
-            }
-            // May shed room earlier runs paid for too: later runs pay more, never less.
-            _ if self.table.len() < len => {
-                self.table.shrink_to(0);
-                self.touched = None;
-            }
-            _ => {}
+impl<K: HeapBytes + Clone + Eq + Hash + Send + 'static, V> Cache<K, V> {
+    /// The value under `key`, to write into: a failed run's drop finds it.
+    pub fn entered<Q: Eq + Hash + ?Sized>(
+        &mut self,
+        work: &mut Work,
+        key: &Q,
+    ) -> Done<Option<&mut V>>
+    where
+        K: Borrow<Q>,
+    {
+        let Some((known, (built, _))) = self.table.get_key_value(key) else {
+            return Ok(None);
+        };
+        if *built != work.run {
+            work.entered(self.id, self.table.capacity(), known)?;
         }
-    }
-
-    fn touch(&mut self, run: u64) {
-        if self.touched.is_none_or(|(touched, _)| touched != run) {
-            self.touched = Some((run, self.table.capacity()));
-        }
+        Ok(self.table.get_mut(key).map(|(_, value)| value))
     }
 
     /// Makes room for `more` entries, keeping the slots it adds.
     pub fn reserve(&mut self, work: &mut Work, more: usize) -> Done<()> {
-        self.touch(work.run);
-        work.keep_room(&mut self.table, more, 0)
+        work.wrote::<K>(self.id, self.table.capacity());
+        work.keep_room(&mut self.table, more, 0)?;
+        work.grew::<K>(self.id, self.table.capacity());
+        Ok(())
     }
 
     /// Inserts into room `reserve` kept.
-    pub fn insert(&mut self, work: &Work, key: K, value: V) {
+    pub fn insert(&mut self, work: &mut Work, key: K, value: V) -> Done<()> {
+        work.built(self.id, self.table.capacity(), &key)?;
+        let room = self.table.capacity();
         self.table.insert(key, (work.run, value));
+        debug_assert_eq!(self.table.capacity(), room, "inserted past the room kept");
+        Ok(())
     }
-}
 
-impl<K: HeapBytes + Eq + Hash, V> Cache<K, V> {
     /// Caches `value`, keeping its slot, its key and the `bytes` it holds.
     pub fn keep(&mut self, work: &mut Work, key: K, value: V, bytes: usize) -> Done<()> {
+        work.built(self.id, self.table.capacity(), &key)?;
         let run = work.run;
-        self.touch(run);
-        work.keep_entry(&mut self.table, key, (run, value), bytes)
+        work.keep_entry(&mut self.table, key, (run, value), bytes)?;
+        work.grew::<K>(self.id, self.table.capacity());
+        Ok(())
+    }
+
+    pub fn drop_run(&mut self, work: &Work) {
+        self.drop_run_nested(work, |_| false);
+    }
+
+    /// Drops the entries `work`'s run built, after `drain` drops its writes
+    /// from each value it wrote into and says whether the value still holds
+    /// other runs' entries; such a value is kept for them (B6).
+    pub fn drop_run_nested(&mut self, work: &Work, mut drain: impl FnMut(&mut V) -> bool) {
+        let Some(wrote) = work.wrote_in::<K>(self.id) else {
+            return;
+        };
+        let mut orphans = false;
+        for key in &wrote.entered {
+            if let Some((built, value)) = self.table.get_mut(key)
+                && !drain(value)
+                && *built == ORPHAN
+            {
+                self.table.remove(key);
+                orphans = true;
+            }
+        }
+        for key in &wrote.built {
+            if let Some((built, value)) = self.table.get_mut(key)
+                && *built == work.run
+            {
+                if drain(value) {
+                    *built = ORPHAN;
+                } else {
+                    self.table.remove(key);
+                }
+            }
+        }
+        // An orphan's room was its failed builder's. Room a later run grew
+        // stays: shrinking it would cost what that run built.
+        if orphans && self.table.is_empty() {
+            self.table.shrink_to(0);
+        } else if self.table.capacity() == wrote.grown {
+            self.table.shrink_to(wrote.capacity);
+        }
     }
 }
 
-impl<K: HeapBytes + Eq + Hash, T: HeapBytes> Cache<K, Arc<T>> {
+impl<K: HeapBytes + Clone + Eq + Hash + Send + 'static, T: HeapBytes> Cache<K, Arc<T>> {
     /// Caches a shared value, keeping its allocation and the bytes it holds.
     pub fn keep_arc(&mut self, work: &mut Work, key: K, value: Arc<T>) -> Done<()> {
         let bytes = shared_bytes(&value);
@@ -342,7 +373,11 @@ impl<K: HeapBytes + Eq + Hash, T: HeapBytes> Cache<K, Arc<T>> {
     }
 }
 
-impl<K: HeapBytes + Eq + Hash, J: HeapBytes + Eq + Hash, V> Cache<K, Cache<J, V>> {
+impl<K, J, V> Cache<K, Cache<J, V>>
+where
+    K: HeapBytes + Clone + Eq + Hash + Send + 'static,
+    J: HeapBytes + Clone + Eq + Hash + Send + 'static,
+{
     /// Caches `value` under `inner` in the cache under `outer`, keeping that
     /// cache too when it is new.
     pub fn keep_within<Q: ToOwned<Owned = K> + Eq + Hash + ?Sized>(
@@ -356,7 +391,7 @@ impl<K: HeapBytes + Eq + Hash, J: HeapBytes + Eq + Hash, V> Cache<K, Cache<J, V>
     where
         K: Borrow<Q>,
     {
-        if let Some(within) = self.get_mut(outer) {
+        if let Some(within) = self.entered(work, outer)? {
             return within.keep(work, inner, value, bytes);
         }
         let mut within = Cache::default();
@@ -364,11 +399,150 @@ impl<K: HeapBytes + Eq + Hash, J: HeapBytes + Eq + Hash, V> Cache<K, Cache<J, V>
         self.keep(work, outer.to_owned(), within, 0)
     }
 
-    pub fn drop_run_within(&mut self, run: u64) {
-        self.drop_run_nested(run, |within| {
-            within.drop_run(run);
-            within.latest_run()
+    pub fn drop_run_within(&mut self, work: &Work) {
+        self.drop_run_nested(work, |within| {
+            within.drop_run(work);
+            !within.is_empty()
         });
+    }
+}
+
+/// A list whose bytes count toward the run that makes it, item by item as it grows.
+pub struct Held<T: HeapBytes> {
+    items: Vec<T>,
+    within: usize,
+    ticket: Ticket,
+}
+
+impl<T: HeapBytes> Held<T> {
+    pub fn new(work: &Work) -> Held<T> {
+        Held {
+            items: Vec::new(),
+            within: 0,
+            ticket: work.ticket(),
+        }
+    }
+
+    /// Room for `capacity` items, counted before it is made.
+    pub fn with_capacity(capacity: usize, work: &mut Work) -> Done<Held<T>> {
+        let ticket = work.take(capacity * size_of::<T>())?;
+        Ok(Held {
+            items: Vec::with_capacity(capacity),
+            within: 0,
+            ticket,
+        })
+    }
+
+    pub fn push(&mut self, item: T, work: &mut Work) -> Done<()> {
+        self.within += item.heap_bytes();
+        self.items.push(item);
+        self.counted(work)
+    }
+
+    pub fn sort_unstable_by_key<B: Ord>(&mut self, key: impl FnMut(&T) -> B) {
+        self.items.sort_unstable_by_key(key);
+    }
+
+    fn counted(&mut self, work: &mut Work) -> Done<()> {
+        self.ticket
+            .resize(work, self.items.capacity() * size_of::<T>() + self.within)
+    }
+
+    /// The list, no longer counted.
+    pub fn into_vec(self) -> Vec<T> {
+        self.items
+    }
+
+    /// The list and the ticket that still counts it.
+    pub fn into_parts(self) -> (Vec<T>, Ticket) {
+        (self.items, self.ticket)
+    }
+}
+
+impl<T: HeapBytes> Deref for Held<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.items
+    }
+}
+
+impl<T: HeapBytes + Copy> Held<T> {
+    pub fn extend_from_slice(&mut self, items: &[T], work: &mut Work) -> Done<()> {
+        self.within += items.iter().map(HeapBytes::heap_bytes).sum::<usize>();
+        self.items.extend_from_slice(items);
+        self.counted(work)
+    }
+}
+
+/// Lists by key whose bytes count toward the run that makes them as they grow.
+pub struct Groups<K, V> {
+    groups: FxHashMap<K, Vec<V>>,
+    within: usize,
+    ticket: Ticket,
+}
+
+impl<K: HeapBytes + Eq + Hash, V: HeapBytes> Groups<K, V> {
+    pub fn new(work: &Work) -> Groups<K, V> {
+        Groups {
+            groups: FxHashMap::default(),
+            within: 0,
+            ticket: work.ticket(),
+        }
+    }
+
+    pub fn push<Q>(&mut self, key: &Q, value: V, work: &mut Work) -> Done<()>
+    where
+        K: Borrow<Q>,
+        Q: Eq + Hash + ToOwned<Owned = K> + ?Sized,
+    {
+        self.extend(key, [value], work)
+    }
+
+    pub fn extend<Q>(
+        &mut self,
+        key: &Q,
+        values: impl IntoIterator<Item = V>,
+        work: &mut Work,
+    ) -> Done<()>
+    where
+        K: Borrow<Q>,
+        Q: Eq + Hash + ToOwned<Owned = K> + ?Sized,
+    {
+        if !self.groups.contains_key(key) {
+            let key = key.to_owned();
+            self.within += key.heap_bytes();
+            self.groups.insert(key, Vec::new());
+        }
+        let group = self.groups.get_mut(key).expect("inserted above");
+        let had = group.heap_bytes();
+        group.extend(values);
+        self.within += group.heap_bytes() - had;
+        self.counted(work)
+    }
+
+    /// Sorts each group and drops its repeats, which frees no room.
+    pub fn sort_dedup(&mut self)
+    where
+        V: Ord,
+    {
+        for group in self.groups.values_mut() {
+            group.sort_unstable();
+            group.dedup();
+        }
+    }
+
+    fn counted(&mut self, work: &mut Work) -> Done<()> {
+        let slots = table_bytes::<(K, Vec<V>)>(self.groups.capacity());
+        self.ticket.resize(work, slots + self.within)
+    }
+}
+
+impl<K, V> Deref for Groups<K, V> {
+    type Target = FxHashMap<K, Vec<V>>;
+
+    fn deref(&self) -> &FxHashMap<K, Vec<V>> {
+        &self.groups
     }
 }
 
@@ -444,7 +618,75 @@ impl Work {
                 STEPS_PER_CLOCK
             },
             run: RUNS.fetch_add(1, Ordering::Relaxed),
+            wrote: FxHashMap::default(),
         }
+    }
+
+    fn wrote<K: Eq + Hash + Send + 'static>(
+        &mut self,
+        cache: u64,
+        capacity: usize,
+    ) -> &mut Wrote<K> {
+        self.wrote
+            .entry(cache)
+            .or_insert_with(|| {
+                Box::new(Wrote::<K> {
+                    capacity,
+                    grown: capacity,
+                    built: Vec::new(),
+                    entered: FxHashSet::default(),
+                })
+            })
+            .downcast_mut()
+            .expect("a cache's keys are of one type")
+    }
+
+    fn wrote_in<K: 'static>(&self, cache: u64) -> Option<&Wrote<K>> {
+        let wrote = self.wrote.get(&cache)?;
+        Some(
+            wrote
+                .downcast_ref()
+                .expect("a cache's keys are of one type"),
+        )
+    }
+
+    fn grew<K: 'static>(&mut self, cache: u64, capacity: usize) {
+        let wrote: &mut Wrote<K> = self
+            .wrote
+            .get_mut(&cache)
+            .and_then(|wrote| wrote.downcast_mut())
+            .expect("logged before it grew");
+        wrote.grown = capacity;
+    }
+
+    // The run holds its log of what it built until it ends.
+    fn built<K: HeapBytes + Clone + Eq + Hash + Send + 'static>(
+        &mut self,
+        cache: u64,
+        capacity: usize,
+        key: &K,
+    ) -> Done<()> {
+        let built = &mut self.wrote(cache, capacity).built;
+        let had = built.capacity();
+        built.push(key.clone());
+        let slots = (built.capacity() - had) * size_of::<K>();
+        self.keep(slots + key.heap_bytes())
+    }
+
+    fn entered<K: HeapBytes + Clone + Eq + Hash + Send + 'static>(
+        &mut self,
+        cache: u64,
+        capacity: usize,
+        key: &K,
+    ) -> Done<()> {
+        let entered = &mut self.wrote(cache, capacity).entered;
+        if entered.contains(key) {
+            return Ok(());
+        }
+        let had = table_bytes::<K>(entered.capacity());
+        entered.insert(key.clone());
+        let slots = table_bytes::<K>(entered.capacity()) - had;
+        self.keep(slots + key.heap_bytes())
     }
 
     pub fn run(&self) -> u64 {
@@ -575,7 +817,10 @@ impl Work {
 mod tests {
     use std::time::Instant;
 
+    use std::collections::HashMap;
+
     use super::{Cache, Meter, Work};
+    use crate::util::bytes::HeapBytes;
 
     fn work(memory_limit: f64) -> Work {
         Work::new(
@@ -630,7 +875,7 @@ mod tests {
         let (mut first, mut later) = (work(f64::INFINITY), work(f64::INFINITY));
         cache.keep(&mut first, 1, 1, 0).expect("keep");
         cache.keep(&mut later, 2, 2, 0).expect("keep");
-        cache.drop_run(first.run());
+        cache.drop_run(&first);
         assert!(!cache.contains_key(&1));
         assert!(cache.contains_key(&2));
     }
@@ -646,7 +891,7 @@ mod tests {
             cache
                 .keep_within(&mut later, "walk", 2, 20, 0)
                 .expect("keep");
-            cache.drop_run_within(if drop_first { first.run() } else { later.run() });
+            cache.drop_run_within(if drop_first { &first } else { &later });
             let within = cache.get("walk").expect("kept");
             (within.get(&1).copied(), within.get(&2).copied())
         };
@@ -657,8 +902,8 @@ mod tests {
         cache
             .keep_within(&mut failed, "walk", 1, 10, 0)
             .expect("keep");
-        cache.drop_run_within(failed.run());
-        assert_eq!(cache.latest_run(), None);
+        cache.drop_run_within(&failed);
+        assert!(cache.is_empty());
     }
 
     #[test]
@@ -671,9 +916,9 @@ mod tests {
         cache
             .keep_within(&mut later, "walk", 2, 20, 0)
             .expect("keep");
-        cache.drop_run_within(first.run());
+        cache.drop_run_within(&first);
         assert!(cache.contains_key("walk"));
-        cache.drop_run_within(later.run());
+        cache.drop_run_within(&later);
         assert!(!cache.contains_key("walk"));
         assert_eq!(cache.slot_bytes(), 0);
     }
@@ -690,7 +935,7 @@ mod tests {
                 cache
                     .keep(&mut work(f64::INFINITY), 100, 0, 0)
                     .expect("keep");
-                cache.drop_run(failed.run());
+                cache.drop_run(&failed);
             } else {
                 cache
                     .keep(&mut work(f64::INFINITY), 100, 0, 0)
@@ -740,7 +985,7 @@ mod tests {
         cache
             .keep(&mut failed, "dropped".into(), 2, 0)
             .expect("keep");
-        cache.drop_run(failed.run());
+        cache.drop_run(&failed);
         assert_eq!(cache.get("kept"), Some(&1));
         assert_eq!(cache.get("dropped"), None);
     }
@@ -754,7 +999,7 @@ mod tests {
         cache
             .keep(&mut failed, "dropped".into(), 1, 0)
             .expect("keep");
-        cache.drop_run(failed.run());
+        cache.drop_run(&failed);
         assert_eq!(cache.slot_bytes(), paid);
     }
 
@@ -764,8 +1009,71 @@ mod tests {
         let mut failed = work(f64::INFINITY);
         cache.reserve(&mut failed, 8).expect("reserve");
         assert!(cache.slot_bytes() > 0);
-        cache.drop_run(failed.run());
+        cache.drop_run(&failed);
         assert_eq!(cache.slot_bytes(), 0);
+    }
+
+    #[test]
+    fn drops_no_later_run_s_entry_under_a_key_the_failed_run_built() {
+        let mut cache: Cache<String, u32> = Cache::default();
+        let (mut failed, mut later) = (work(f64::INFINITY), work(f64::INFINITY));
+        cache.keep(&mut failed, "key".into(), 1, 0).expect("keep");
+        cache.remove("key");
+        cache.keep(&mut later, "key".into(), 2, 0).expect("keep");
+        cache.drop_run(&failed);
+        assert_eq!(cache.get("key"), Some(&2));
+    }
+
+    #[test]
+    fn keeps_room_earlier_runs_paid_for_after_removals() {
+        let mut cache: Cache<i32, i32> = Cache::default();
+        let mut earlier = work(f64::INFINITY);
+        for key in 0..40 {
+            cache.keep(&mut earlier, key, key, 0).expect("keep");
+        }
+        for key in 1..40 {
+            cache.remove(&key);
+        }
+        let paid = cache.slot_bytes();
+        let mut failed = work(f64::INFINITY);
+        cache.keep(&mut failed, 100, 0, 0).expect("keep");
+        cache.drop_run(&failed);
+        assert_eq!(cache.slot_bytes(), paid);
+        cache.drop_run(&work(f64::INFINITY));
+        assert_eq!(cache.slot_bytes(), paid);
+    }
+
+    #[test]
+    fn keeps_the_room_a_later_run_grew() {
+        let mut cache: Cache<i32, i32> = Cache::default();
+        let (mut failed, mut later) = (work(f64::INFINITY), work(f64::INFINITY));
+        cache.keep(&mut failed, -1, 0, 0).expect("keep");
+        cache.reserve(&mut later, 1000).expect("reserve");
+        for key in 0..40 {
+            cache.insert(&mut later, key, key).expect("insert");
+        }
+        let grown = cache.slot_bytes();
+        cache.drop_run(&failed);
+        assert_eq!(cache.slot_bytes(), grown);
+        assert!(!cache.contains_key(&-1));
+    }
+
+    #[test]
+    fn holds_the_keys_it_logs() {
+        let mut cache: Cache<String, u32> = Cache::default();
+        let mut logged = work(f64::INFINITY);
+        let key = "a long enough key to own heap bytes".to_string();
+        let bytes = key.heap_bytes();
+        cache.keep(&mut logged, key, 1, 0).expect("keep");
+        let mut kept = work(f64::INFINITY);
+        kept.keep_entry(
+            &mut HashMap::<String, u32>::default(),
+            "a long enough key to own heap bytes".into(),
+            1,
+            0,
+        )
+        .expect("keep");
+        assert!(logged.held >= kept.held + bytes as f64);
     }
 
     #[test]

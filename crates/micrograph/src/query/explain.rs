@@ -8,7 +8,8 @@ use crate::query::overlays::{OverlayValues, Overlays};
 use crate::query::relation::{Explained, Route};
 use crate::query::subjects::{Space, charge_sort};
 use crate::spec::{Level, Spec, Walk};
-use crate::work::{Done, Fail, Rule, Work, error, query_error};
+use crate::util::bytes::HeapBytes;
+use crate::work::{Counted, Done, Fail, Groups, Held, Rule, Work, error, query_error};
 
 /// A package's states on a path to it, and the overlay values their subjects hold.
 pub struct Explanation {
@@ -25,6 +26,24 @@ pub struct Attribution {
     pub value: Json,
 }
 
+impl HeapBytes for Explanation {
+    fn heap_bytes(&self) -> usize {
+        let Explanation {
+            package: _,
+            states,
+            edges,
+            attributions,
+        } = self;
+        states.heap_bytes() + edges.heap_bytes() + attributions.heap_bytes()
+    }
+}
+
+impl HeapBytes for Attribution {
+    fn heap_bytes(&self) -> usize {
+        self.overlay.heap_bytes() + self.subject.heap_bytes() + self.value.heap_bytes()
+    }
+}
+
 struct Attributed {
     name: String,
     kind: String,
@@ -32,7 +51,7 @@ struct Attributed {
     grouped: bool,
     // Values by their path's last position, and by the position at the first level of the
     // walk's `from` kind, or -1 without one.
-    anchors: FxMap<(i32, i32), Vec<usize>>,
+    anchors: Groups<(i32, i32), usize>,
     values: Arc<OverlayValues>,
 }
 
@@ -51,6 +70,18 @@ struct Candidate {
     overlay: usize,
     at: usize,
     value: Json,
+}
+
+impl HeapBytes for Unranked {
+    fn heap_bytes(&self) -> usize {
+        self.explanation.heap_bytes() + self.found.heap_bytes()
+    }
+}
+
+impl HeapBytes for Candidate {
+    fn heap_bytes(&self) -> usize {
+        self.value.heap_bytes()
+    }
 }
 
 impl Attributing {
@@ -78,14 +109,14 @@ impl Attributing {
             let levels: Vec<i32> = subject.levels.iter().map(Level::kind).collect();
             let group = levels.iter().position(|&level| level == walk.from);
             work.steps(values.texts.len())?;
-            let mut anchors: FxMap<(i32, i32), Vec<usize>> = FxMap::default();
+            let mut anchors = Groups::new(work);
             for at in 0..values.texts.len() {
                 let path = values.path(at);
                 if path.len() == levels.len() {
                     work.steps(path.len())?;
                     let last = path[path.len() - 1];
                     let side = group.map_or(-1, |level| path[level]);
-                    anchors.entry((last, side)).or_default().push(at);
+                    anchors.push(&(last, side), at, work)?;
                 }
             }
             attributed.push(Attributed {
@@ -117,15 +148,19 @@ impl Attributing {
             routes,
         } = explained;
         work.steps(states.len() + edges.len())?;
-        let mut found = Vec::new();
-        let mut malformed = Vec::new();
+        let mut found = Held::new(work);
+        let (mut malformed, mut failing) = (Vec::new(), work.ticket());
         if !self.overlays.is_empty() {
             let admitted = admitted(model, &routes, work)?;
-            let mut roots = FxSet::default();
+            let mut roots = Counted::new(FxSet::default(), work)?;
             for group in states.chunk_by(|a, b| a.0 == b.0) {
                 let group = group[0].0;
-                work.steps(model.roots.of(group).len())?;
-                roots.extend(model.roots.of(group).iter().map(|&root| (group, root)));
+                let of = model.roots.of(group);
+                work.steps(of.len())?;
+                roots.update(work, |roots, _| {
+                    roots.extend(of.iter().map(|&root| (group, root)));
+                    Ok(())
+                })?;
             }
             for (state, &(group, node)) in states.iter().enumerate() {
                 let members = admitted.get(&group).map_or(&[][..], Vec::as_slice);
@@ -154,13 +189,21 @@ impl Attributing {
                             let text = &overlay.values.texts[at];
                             work.steps(1 + text.len() / 8)?;
                             match serde_json::from_str(text) {
-                                Ok(value) => found.push(Candidate {
-                                    state,
-                                    overlay: index,
-                                    at,
-                                    value,
-                                }),
-                                Err(problem) => malformed.push((state, index, at, problem)),
+                                Ok(value) => {
+                                    let candidate = Candidate {
+                                        state,
+                                        overlay: index,
+                                        at,
+                                        value,
+                                    };
+                                    found.push(candidate, work)?;
+                                }
+                                Err(problem) => {
+                                    malformed.push((state, index, at, problem));
+                                    let entry =
+                                        size_of::<(usize, usize, usize, serde_json::Error)>();
+                                    failing.resize(work, malformed.capacity() * entry)?;
+                                }
                             }
                         }
                     }
@@ -179,7 +222,7 @@ impl Attributing {
                 edges,
                 attributions: Vec::new(),
             },
-            found,
+            found: found.into_vec(),
         })
     }
 
@@ -228,17 +271,23 @@ impl Attributing {
     pub fn attribute(
         &self,
         space: &mut Space,
-        unranked: Vec<Unranked>,
+        unranked: Held<Unranked>,
         work: &mut Work,
-    ) -> Done<Vec<Explanation>> {
+    ) -> Done<Held<Explanation>> {
         let mut asked = vec![Vec::new(); self.overlays.len()];
-        for each in &unranked {
+        let (mut asking, mut listed) = (work.ticket(), 0);
+        for each in unranked.iter() {
             work.steps(each.found.len())?;
             for found in &each.found {
-                asked[found.overlay].push(found.at);
+                let asked = &mut asked[found.overlay];
+                let had = asked.heap_bytes();
+                asked.push(found.at);
+                listed += asked.heap_bytes() - had;
+                asking.resize(work, listed)?;
             }
         }
         let mut places = Vec::with_capacity(self.overlays.len());
+        let (mut placing, mut placed) = (work.ticket(), 0);
         for (overlay, mut asked) in self.overlays.iter().zip(asked) {
             if asked.is_empty() {
                 places.push(Vec::new());
@@ -247,40 +296,53 @@ impl Attributing {
             charge_sort(asked.len(), work)?;
             asked.sort_unstable();
             asked.dedup();
+            let _paths = work.take(asked.len() * size_of::<&[i32]>())?;
             let paths: Vec<&[i32]> = asked.iter().map(|&at| overlay.values.path(at)).collect();
             let ordered = space.subject_order(&overlay.kind, &paths, work)?;
+            placed += overlay.values.texts.len() * size_of::<u32>();
+            placing.resize(work, placed)?;
             let mut place = vec![u32::MAX; overlay.values.texts.len()];
             for (rank, &at) in ordered.iter().enumerate() {
                 place[asked[at as usize]] = rank as u32;
             }
             places.push(place);
         }
-        let mut explanations = Vec::with_capacity(unranked.len());
-        for Unranked {
-            mut explanation,
-            found,
-        } in unranked
-        {
+        drop(asking);
+        let (unranked, mut pending) = unranked.into_parts();
+        let mut explanations = Held::with_capacity(unranked.len(), work)?;
+        for each in unranked {
+            let unplaced = each.heap_bytes();
+            let Unranked {
+                mut explanation,
+                found,
+            } = each;
             work.steps(found.len())?;
-            let mut ranked: Vec<(u32, Candidate)> = found
-                .into_iter()
-                .map(|found| (places[found.overlay][found.at], found))
-                .filter(|&(place, _)| place != u32::MAX)
-                .collect();
+            let _ranking = work.take(found.len() * size_of::<(u32, Candidate)>())?;
+            let mut ranked = Vec::with_capacity(found.len());
+            ranked.extend(
+                found
+                    .into_iter()
+                    .map(|found| (places[found.overlay][found.at], found))
+                    .filter(|&(place, _)| place != u32::MAX),
+            );
             charge_sort(ranked.len(), work)?;
             ranked.sort_unstable_by_key(|(place, found)| {
                 (found.state, found.overlay, *place, found.at)
             });
+            let mut attributions = Held::new(work);
             for (_, found) in ranked {
                 let overlay = &self.overlays[found.overlay];
-                explanation.attributions.push(Attribution {
+                let attribution = Attribution {
                     state: found.state,
                     overlay: overlay.name.clone(),
                     subject: overlay.values.path(found.at).to_vec(),
                     value: found.value,
-                });
+                };
+                attributions.push(attribution, work)?;
             }
-            explanations.push(explanation);
+            explanation.attributions = attributions.into_vec();
+            pending.shrink(pending.bytes().saturating_sub(unplaced));
+            explanations.push(explanation, work)?;
         }
         Ok(explanations)
     }
@@ -288,29 +350,29 @@ impl Attributing {
 
 // Per source, ascending, the members whose routes enter it: a member source, the member
 // a crossing names, and for a query source every member whose `enter` lists it.
-fn admitted(model: &Model, routes: &[(i32, Route)], work: &mut Work) -> Done<FxMap<i32, Vec<i32>>> {
-    let mut admitted: FxMap<i32, Vec<i32>> = FxMap::default();
+fn admitted(model: &Model, routes: &[(i32, Route)], work: &mut Work) -> Done<Groups<i32, i32>> {
+    let mut admitted = Groups::new(work);
     let Some(owners) = &model.owners else {
         return Ok(admitted);
     };
     for &(group, route) in routes {
         work.one()?;
-        let members = admitted.entry(group).or_default();
         match route {
             Route::Source(source) if source == group => {
                 let owners = owners.of(group);
                 work.steps(owners.len())?;
-                members.extend_from_slice(owners);
+                admitted.extend(&group, owners.iter().copied(), work)?;
             }
-            Route::Source(member) => members.push(member),
-            Route::Crossing(node) => members.push(model.subject_of[node as usize]),
+            Route::Source(member) => admitted.push(&group, member, work)?,
+            Route::Crossing(node) => {
+                admitted.push(&group, model.subject_of[node as usize], work)?
+            }
         }
     }
-    for members in admitted.values_mut() {
+    for members in admitted.values() {
         charge_sort(members.len(), work)?;
-        members.sort_unstable();
-        members.dedup();
     }
+    admitted.sort_dedup();
     Ok(admitted)
 }
 
