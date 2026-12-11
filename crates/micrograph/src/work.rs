@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::util::bytes::{HeapBytes, shared_bytes, table_bytes};
+use crate::util::bytes::{HeapBytes, exact, shared_bytes, table_bytes};
 use crate::util::js::number;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
@@ -217,6 +217,18 @@ impl Ticket {
             self.bytes = bytes;
         }
     }
+}
+
+/// A list copied to fit, the copy counted by the ticket that counts the list while both live.
+pub fn fit<T: Copy>(list: &mut Vec<T>, ticket: &mut Ticket, work: &mut Work) -> Done<()> {
+    if list.capacity() > list.len() {
+        let before = ticket.bytes();
+        let spare = (list.capacity() - list.len()) * size_of::<T>();
+        ticket.resize(work, before + list.len() * size_of::<T>())?;
+        exact(list);
+        ticket.shrink(before - spare);
+    }
+    Ok(())
 }
 
 impl Drop for Ticket {

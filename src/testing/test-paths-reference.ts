@@ -1,4 +1,4 @@
-import type { GraphBlock, GraphChain, GraphChained, GraphCrossingEntry, GraphItem, GraphPathSegment } from '../query/graph-query.js'
+import type { GraphAllListing, GraphBlock, GraphChain, GraphChained, GraphCrossingEntry, GraphItem, GraphPlace } from '../query/graph-query.js'
 import type { ReferenceWalk } from './test-walk-reference.js'
 
 type State = readonly [source: number, node: number]
@@ -14,6 +14,8 @@ export type ReferencePaths = {
   counts(source: number, most: number): Map<number, bigint> | undefined
   /** Per target, every condensed path from `source` as its states, in path order and parallel edges in list order. */
   listings(source: number, most: number): Map<number, State[][]> | undefined
+  /** The same, each path with the list entry of each of its edges. */
+  listed(source: number, most: number): Map<number, ListedPath[]> | undefined
   reaches(source: number): boolean
   unresolved(source: number): number[]
   /** The unresolved nodes any of `sources` reaches, ascending. */
@@ -103,9 +105,105 @@ function blockAt(blocks: ReadonlyMap<number, GraphBlock>, read: number): GraphBl
   return block
 }
 
-/** A listed path's states, read back from its segments. */
-export function pathStates(path: readonly GraphPathSegment[]): State[] {
-  return path.flatMap(segment => segment.nodes.map((node): State => [segment.source, node]))
+export type ListedPath = { readonly states: readonly State[]; readonly entries: readonly number[] }
+
+/** §6: each listing's paths as states, in path order, read back from the places of the listings up to it. */
+export function expandedPlaces(listings: readonly GraphAllListing[]): State[][][] {
+  const places: GraphPlace[] = []
+  return listings.map(listing => {
+    for (const place of listing.places) {
+      for (const next of place.slice(2)) {
+        if (next >= places.length) {
+          throw new Error(`Place ${places.length} names place ${next}, not listed before it`)
+        }
+      }
+      places.push(place)
+    }
+    const paths: State[][] = []
+    const walk = (at: number, path: State[]) => {
+      const place = places[at]
+      if (!place) {
+        throw new Error(`No place ${at}`)
+      }
+      const [read, node, ...next] = place
+      const states: State[] = [...path, [read, node]]
+      if (node === listing.target) {
+        paths.push(states)
+      }
+      for (const each of next) {
+        walk(each, states)
+      }
+    }
+    for (const start of listing.starts) {
+      walk(start, [])
+    }
+    return paths.sort(comparePaths)
+  })
+}
+
+type Prefix = { readonly state: State; readonly next: Map<string, { readonly prefix: Prefix; readonly entries: Set<number> }> }
+
+/** §6's places of listed paths: each prefix's state and the places of its one-state extensions, equal ones once; checked to read back. */
+export function placedPaths(items: readonly { readonly source: number; readonly target: number; readonly paths: readonly ListedPath[] }[]): GraphAllListing[] {
+  const firsts = new Map<string, Prefix>()
+  const startsOf = new Map<number, Map<string, Prefix>>()
+  const key = (state: State) => state.join()
+  for (const { source, paths } of items) {
+    const starts = startsOf.get(source) ?? new Map<string, Prefix>()
+    startsOf.set(source, starts)
+    for (const { states, entries } of paths) {
+      const first = stateAt(states, 0)
+      let prefix = firsts.get(key(first)) ?? { state: first, next: new Map() }
+      firsts.set(key(first), prefix)
+      starts.set(key(first), prefix)
+      for (let at = 1; at < states.length; at++) {
+        const state = stateAt(states, at)
+        const next = prefix.next.get(key(state)) ?? { prefix: { state, next: new Map() }, entries: new Set<number>() }
+        prefix.next.set(key(state), next)
+        const entry = entries[at - 1]
+        if (entry === undefined) {
+          throw new Error(`No list entry before state ${at}`)
+        }
+        next.entries.add(entry)
+        prefix = next.prefix
+      }
+    }
+  }
+  const ids = new Map<string, number>()
+  const idOf = new Map<Prefix, number>()
+  const placed = items.map(({ source, target, paths }) => {
+    const places: GraphPlace[] = []
+    const number = (prefix: Prefix): number => {
+      const known = idOf.get(prefix)
+      if (known !== undefined) {
+        return known
+      }
+      const next = [...prefix.next.values()]
+        .sort((a, b) => compareStates(a.prefix.state, b.prefix.state))
+        .flatMap(({ prefix, entries }) => {
+          const id = number(prefix)
+          return Array.from({ length: entries.size }, () => id)
+        })
+      const written = `${key(prefix.state)}|${next.join()}`
+      let id = ids.get(written)
+      if (id === undefined) {
+        id = ids.size
+        ids.set(written, id)
+        places.push([...prefix.state, ...next])
+      }
+      idOf.set(prefix, id)
+      return id
+    }
+    const starts = [...(startsOf.get(source) ?? new Map<string, Prefix>()).values()]
+      .sort((a, b) => compareStates(a.state, b.state))
+      .map(number)
+    return { source, target, count: paths.length, places, starts }
+  })
+  const expected = items.map(({ paths }) => paths.map(path => path.states))
+  if (JSON.stringify(expandedPlaces(placed)) !== JSON.stringify(expected)) {
+    throw new Error('Places do not read back as their paths')
+  }
+  return placed
 }
 
 /** §6: each listing's paths as states, read back from the chains of the listings up to it. */
@@ -363,6 +461,10 @@ export function referencePaths(
       return searched ? found : undefined
     },
     listings(source, most) {
+      const found = this.listed(source, most)
+      return found && new Map([...found].map(([target, paths]) => [target, paths.map(path => [...path.states])]))
+    },
+    listed(source, most) {
       const found = new Map<number, { states: State[]; entries: number[] }[]>()
       const searched = search(source, most, (path, entries) => {
         const node = stateAt(states, path[path.length - 1] ?? -1)[1]
@@ -386,7 +488,7 @@ export function referencePaths(
         }
         return 0
       }
-      return new Map([...found].map(([target, paths]) => [target, paths.sort(order).map(path => path.states)]))
+      return new Map([...found].map(([target, paths]) => [target, paths.sort(order)]))
     },
     reaches: source => [...reachedFrom(source)].some(isTarget),
     unresolved: source => caveat([source]),

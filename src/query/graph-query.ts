@@ -565,13 +565,16 @@ export type GraphCount = number | bigint
 
 export type GraphPathCount = { readonly source: number; readonly target: number; readonly count: GraphCount }
 
-export type GraphPathSegment = { readonly source: number; readonly nodes: readonly number[] }
+/** A state, then the ids of the places a path may take after it, once per edge it takes there. */
+export type GraphPlace = readonly [read: number, node: number, ...next: number[]]
 
-/** Paths in path order, each as its runs of states of one source. */
-export type GraphPathListing = {
+/** Ids number the places of a value's listings in order; a path is a start, then one entry of each place's next, to a place whose node is the target; equal entries are copies, each counted in count. */
+export type GraphAllListing = {
   readonly source: number
   readonly target: number
-  readonly paths: readonly (readonly GraphPathSegment[])[]
+  readonly count: GraphCount
+  readonly places: readonly GraphPlace[]
+  readonly starts: readonly number[]
 }
 
 /** A state of a listed path, then the id of the chain of the path's later states unless it is the last. */
@@ -639,7 +642,7 @@ export type GraphQueryValue =
   | { readonly sort: 'rewrites'; readonly rewrites: readonly GraphRewriteUse[] }
   | { readonly sort: 'count'; readonly counts: readonly GraphPathCount[] }
   | { readonly sort: 'shortest'; readonly listings: readonly GraphShortestListing[] }
-  | { readonly sort: 'all'; readonly listings: readonly GraphPathListing[] }
+  | { readonly sort: 'all'; readonly listings: readonly GraphAllListing[] }
   | { readonly sort: 'reaches'; readonly reaches: readonly GraphReach[] }
   | { readonly sort: 'graph'; readonly graphs: readonly GraphItem[] }
   | { readonly sort: 'why'; readonly listings: readonly GraphWhyListing[] }

@@ -187,7 +187,13 @@ mod tests {
 
     const STOPS: &str = r#"{"op":"nodes","kind":"stop"}"#;
 
-    fn all_paths() -> String {
+    fn listed_paths() -> String {
+        format!(
+            r#"{{"op":"shortest","k":1,"input":{{"op":"paths","walk":"route","sources":{{"op":"nodes","kind":"route"}},"targets":{STOPS}}}}}"#
+        )
+    }
+
+    fn placed_paths() -> String {
         format!(
             r#"{{"op":"all","input":{{"op":"paths","walk":"route","sources":{{"op":"nodes","kind":"route"}},"targets":{STOPS}}}}}"#
         )
@@ -300,7 +306,8 @@ mod tests {
     fn streams_each_item_once_in_order() {
         for (query, key) in [
             (STOPS.to_string(), "nodes"),
-            (all_paths(), "listings"),
+            (listed_paths(), "listings"),
+            (placed_paths(), "listings"),
             (graphs(), "graphs"),
         ] {
             let whole = streamed(&query, f64::INFINITY, usize::MAX);
@@ -321,7 +328,7 @@ mod tests {
     }
 
     fn runs(max_bytes: usize) -> Vec<Vec<usize>> {
-        streamed(&all_paths(), f64::INFINITY, max_bytes)
+        streamed(&listed_paths(), f64::INFINITY, max_bytes)
             .iter()
             .filter(|chunk| chunk["chunk"] == "items")
             .map(|chunk| {
@@ -439,7 +446,7 @@ mod tests {
 
     #[test]
     fn runs_as_a_drained_stream_pays() {
-        for query in [STOPS.to_string(), all_paths()] {
+        for query in [STOPS.to_string(), listed_paths(), placed_paths()] {
             let streamed = ends_once_last(&streamed(&query, f64::INFINITY, 0))["stats"]["steps"]
                 .as_f64()
                 .expect("steps");
@@ -530,7 +537,7 @@ mod tests {
 
     #[test]
     fn keeps_each_chunk_within_the_largest_string_or_fails_memory() {
-        let query = all_paths();
+        let query = listed_paths();
         let (_, whole) = texts(engine(), &query, usize::MAX);
         let sizes: Vec<usize> = runs(usize::MAX).concat();
         let frame = whole[0].len() - sizes.iter().sum::<usize>() - (sizes.len() - 1);
@@ -578,7 +585,7 @@ mod tests {
     fn checks_each_call_s_largest_string_for_what_it_carried() {
         let second = |largest: usize| {
             let mut engine = long_route();
-            let mut cursor = started(&mut engine, &all_paths(), f64::INFINITY);
+            let mut cursor = started(&mut engine, &listed_paths(), f64::INFINITY);
             assert!(!cursor.next(&mut engine, 0, usize::MAX).expect("chunk").end);
             cursor.next(&mut engine, 0, largest).expect("chunk")
         };

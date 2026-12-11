@@ -134,7 +134,9 @@ pub fn affords(work: &Work, steps: &BigUint) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Count, MAX_SAFE_INTEGER};
+    use num_bigint::BigUint;
+
+    use super::{Count, MAX_SAFE_INTEGER, sized};
 
     #[test]
     fn adds_as_doubles_while_exact() {
@@ -145,5 +147,12 @@ mod tests {
         assert!(matches!(past, Count::Big(_)));
         assert_eq!(past.to_string(), "9007199254740992");
         assert!(matches!(past.add(&Count::zero()), Count::Big(_)));
+    }
+
+    #[test]
+    fn sizes_past_64_bits_by_their_power_of_two() {
+        let most = BigUint::from(u64::MAX);
+        assert_eq!(sized(&most), u64::MAX.to_string());
+        assert_eq!(sized(&(most + 1u32)), "about 2^64");
     }
 }

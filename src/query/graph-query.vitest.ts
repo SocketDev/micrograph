@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import { MICRO_SBOM_HEADER, MICRO_SBOM_SPEC } from '../format/document.js'
-import { GRAPH_QUERY_LIMITS, GraphQueryError, Q, type GraphChained, type GraphPathListing } from './graph-query.js'
+import { GRAPH_QUERY_LIMITS, GraphQueryError, Q, type GraphChained } from './graph-query.js'
 import { ATLAS, ATLAS_HEADER, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
 import { listedNodes, queryEngine, refusal, subjectPaths, universeNodes, valueOf } from '../testing/test-query.js'
-import { chainedPaths, expandedPaths, pathStates, rebuiltGraph, referenceGraphItems, referencePaths } from '../testing/test-paths-reference.js'
+import { chainedPaths, expandedPaths, expandedPlaces, placedPaths, rebuiltGraph, referenceGraphItems, referencePaths } from '../testing/test-paths-reference.js'
 import {
   answered,
   dependencyLayers,
@@ -235,25 +235,22 @@ describe('paths over a walk, against brute force', () => {
     const from = (await valueOf(engine, sources, 'nodes')).value.nodes
     const to = (await valueOf(engine, targets, 'nodes')).value.nodes
     const expected = referencePaths(reference(), from, to, cross, isUnresolved)
-    const searched = from.map(source => ({ source, found: expected.listings(source, 200_000) }))
+    const searched = from.map(source => ({ source, found: expected.listed(source, 200_000) }))
     if (!searched.every(({ found }) => found)) {
       return
     }
     listed++
-    const listings = searched.flatMap(({ source, found }) =>
+    const entered = searched.flatMap(({ source, found }) =>
       [...(found ?? [])].sort(([a], [b]) => a - b).map(([target, paths]) => ({ source, target, paths })),
     )
+    const listings = entered.map(listing => ({ ...listing, paths: listing.paths.map(path => path.states) }))
     const relation = Q.paths(walk, sources, targets, cross)
-    const states = (listing: GraphPathListing) => ({
-      source: listing.source,
-      target: listing.target,
-      paths: listing.paths.map(path => {
-        path.slice(1).forEach((segment, at) => expect(segment.source).not.toBe(path[at]?.source))
-        return pathStates(path)
-      }),
-    })
-    const all = await valueOf(engine, relation.all(), 'all')
-    expect(all.value.listings.map(states)).toEqual(listings)
+    const all = (await valueOf(engine, relation.all(), 'all')).value.listings
+    const paths = expandedPlaces(all)
+    expect(all.map(({ source, target, count }, at) => ({ source, target, count: Number(count), paths: paths[at] }))).toEqual(
+      listings.map(listing => ({ ...listing, count: listing.paths.length })),
+    )
+    expect(all).toEqual(placedPaths(entered))
     for (const k of [1, 2, 3]) {
       const shortest = (await valueOf(engine, relation.shortest(k), 'shortest')).value.listings
       const paths = expandedPaths(shortest)
@@ -456,10 +453,9 @@ describe('the paths relation', () => {
       { read: 6, nodes: [2, 3], edges: [[0, 1], [0, 1]], crossings: [] },
       { source: 6, reads: [6] },
     ])
-    const along = { source: 6, nodes: [2, 3] }
     expect((await valueOf(engine, relation.all(), 'all')).value.listings).toEqual([
-      { source: 6, target: 2, paths: [[{ source: 6, nodes: [2] }]] },
-      { source: 6, target: 3, paths: [[along], [along]] },
+      { source: 6, target: 2, count: 1, places: [[6, 3], [6, 2, 0, 0]], starts: [1] },
+      { source: 6, target: 3, count: 2, places: [], starts: [1] },
     ])
   })
 
@@ -596,12 +592,9 @@ describe('the paths relation', () => {
       const graphs = (await valueOf(engine, relation.graph(), 'graph')).value.graphs
       expect(graphs).toEqual(referenceGraphItems(expected, [7, 8]))
       expect(graphs.filter(item => 'read' in item && item.read === 8)).toHaveLength(1)
-      expect(
-        (await valueOf(engine, relation.all(), 'all')).value.listings.map(({ source, paths }) => ({
-          source,
-          paths: paths.map(pathStates),
-        })),
-      ).toEqual([7, 8].map(source => ({ source, paths: expected.listings(source, 10_000)?.get(3) })))
+      const all = (await valueOf(engine, relation.all(), 'all')).value.listings
+      expect(all.map(({ source }) => source)).toEqual([7, 8])
+      expect(all).toEqual(placedPaths([7, 8].map(source => ({ source, target: 3, paths: expected.listed(source, 10_000)?.get(3) ?? [] }))))
     }
   })
 
@@ -625,10 +618,37 @@ describe('the paths relation', () => {
     ]
     const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const relation = Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('package', 'id', 't@1').listers('subject', 'dependency'))
-    const [c, d] = [[8, 6, 4, 3], [8, 6, 5, 3]].map(nodes => [{ source: 10, nodes }])
-    expect((await valueOf(engine, relation.all(), 'all')).value.listings).toEqual([{ source: 10, target: 3, paths: [c, c, d, d] }])
+    expect((await valueOf(engine, relation.all(), 'all')).value.listings).toEqual([
+      { source: 10, target: 3, count: 4, places: [[10, 3], [10, 4, 0], [10, 5, 0], [10, 6, 1, 2], [10, 8, 3, 3]], starts: [4] },
+    ])
     expect((await valueOf(engine, relation.shortest(3), 'shortest')).value.listings).toEqual([
       { source: 10, target: 3, chains: [[10, 3], [10, 4, 0], [10, 6, 1], [10, 8, 2], [10, 5, 0], [10, 6, 4], [10, 8, 5]], paths: [3, 3, 6] },
+    ])
+  })
+
+  it('multiplies copies through parallel entries at two steps', async () => {
+    // The group reads 7 as 6 and 5 as 4, so 8 has two entries to 6 and 6 two to 4.
+    const doc: unknown[] = [
+      MICRO_SBOM_HEADER,
+      { type: 'package', id: 't@1' },
+      { type: 'package', id: 'p@1' },
+      { type: 'dependency', package: 1 },
+      { type: 'dependency', package: 2, dependsOn: [3] },
+      { type: 'dependency', package: 2 },
+      { type: 'dependency', package: 2, dependsOn: [4, 5] },
+      { type: 'dependency', package: 2 },
+      { type: 'dependency', package: 2, dependsOn: [6, 7] },
+      { type: 'replacement', from: 7, to: 6 },
+      { type: 'replacement', from: 5, to: 4 },
+      { type: 'dependencyGroup', name: 'main', direct: [8], replacements: [9, 10] },
+      { type: 'member', key: 'm', dependencyGroups: [11] },
+      { type: 'workspace', root: 12, members: [12] },
+      { type: 'producer', tool: 't', workspaces: [13] },
+    ]
+    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const relation = Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('package', 'id', 't@1').listers('subject', 'dependency'))
+    expect((await valueOf(engine, relation.all(), 'all')).value.listings).toEqual([
+      { source: 11, target: 3, count: 4, places: [[11, 3], [11, 4, 0], [11, 6, 1, 1], [11, 8, 2, 2]], starts: [3] },
     ])
   })
 
@@ -664,32 +684,47 @@ describe('the paths relation', () => {
     }
   })
 
-  it('lists a member’s paths as runs per group it reads', async () => {
+  it('lists a member’s paths across the groups it reads', async () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, MODULES)
-    const all = await valueOf(engine, Q.paths('group', Q.nodes('member'), X, 'all').all(), 'all')
-    const paths = all.value.listings.find(({ source }) => source === 13)?.paths ?? []
+    const listings = (await valueOf(engine, Q.paths('group', Q.nodes('member'), X, 'all').all(), 'all')).value.listings
+    const paths = expandedPlaces(listings)[listings.findIndex(({ source }) => source === 13)] ?? []
     expect(paths).toHaveLength(5)
     expect(new Set(paths.map(path => JSON.stringify(path))).size).toBe(5)
     expect(paths).toContainEqual([
-      { source: 12, nodes: [6] },
-      { source: 10, nodes: [5] },
-      { source: 8, nodes: [4, 3] },
+      [12, 6],
+      [10, 5],
+      [8, 4],
+      [8, 3],
     ])
     expect(paths).toContainEqual([
-      { source: 12, nodes: [7] },
-      { source: 11, nodes: [3] },
+      [12, 7],
+      [11, 3],
     ])
   })
 
-  it('counts exactly past 2^53, and refuses to list them past the budget', async () => {
+  it('counts exactly past 2^53, and lists them as places within a budget their paths exceed', async () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, memberLayers(80))
     const relation = Q.paths('group', Q.nodes('member'), X, 'all')
     const { counts } = (await valueOf(engine, relation.count(), 'count')).value
     expect(counts.map(({ count }) => BigInt(count)).reduce((most, count) => (count > most ? count : most))).toBe(2n ** 79n)
-    expect(await engine.run(engine.compile(relation.all()), { budget: 1e6 })).toMatchObject({
-      ok: false,
-      error: { kind: 'steps', message: expect.stringMatching(/^These paths need up to/) },
-    })
+    const all = await valueOf(engine, relation.all(), 'all', { budget: 1e6 })
+    expect(all.value.listings.map(({ source, target, count }) => ({ source, target, count: BigInt(count) }))).toEqual(
+      counts.map(({ source, target, count }) => ({ source, target, count: BigInt(count) })),
+    )
+    expect(all.value.listings.reduce((sum, listing) => sum + listing.places.length, 0)).toBe(4 * 80 - 2)
+    expect(all.value.listings.every(listing => listing.starts.length > 0)).toBe(true)
+  })
+
+  it('places paths across members in steps linear in their places', async () => {
+    const perPlace = async (layers: number) => {
+      const doc = memberLayers(layers)
+      const relation = Q.paths('group', Q.nodes('member'), X, 'all')
+      const counted = await valueOf(queryEngine(MICRO_SBOM_SPEC, doc), relation.count(), 'count')
+      const all = await valueOf(queryEngine(MICRO_SBOM_SPEC, doc), relation.all(), 'all')
+      const places = all.value.listings.reduce((sum, listing) => sum + listing.places.length, 0)
+      return (all.steps - counted.steps) / places
+    }
+    expect(await perPlace(48)).toBeLessThan(1.5 * (await perPlace(12)))
   })
 
   it('lists paths across members in steps linear in their chains', async () => {
@@ -1011,10 +1046,10 @@ describe('query results', () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, dependencyLayers(80))
     const relation = Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('package', 'id', 'x@1').listers('subject', 'dependency'))
     const budget = 1e6
-    const failed = await engine.run(engine.compile(relation.all()), { budget })
+    const failed = await engine.run(engine.compile(relation.shortest(1e9)), { budget })
     expect(failed).toMatchObject({
       ok: false,
-      error: { kind: 'steps', message: expect.stringMatching(/need up to about 2\^\d+ steps/) },
+      error: { kind: 'steps', message: expect.stringMatching(/^These paths need up to \d+ steps/) },
     })
     expect(failed.stats.steps).toBeLessThan(budget)
     const shortest = await valueOf(engine, relation.shortest(3), 'shortest', { budget })
@@ -1031,10 +1066,10 @@ describe('query results', () => {
       ids.reduce((all, id) => all.union(id)).listers('subject', 'dependency'),
     )
     const unbounded = queryEngine(MICRO_SBOM_SPEC, doc)
-    const { steps } = (await unbounded.run(unbounded.compile(relation.all()))).stats
+    const { steps } = (await unbounded.run(unbounded.compile(relation.shortest(1e9)))).stats
     const engine = queryEngine(MICRO_SBOM_SPEC, doc)
-    const listed = await valueOf(engine, relation.all(), 'all', { budget: steps })
-    expect(listed.value.listings.map(listing => listing.paths.map(path => path[0]?.nodes.length))).toEqual(
+    const listed = await valueOf(engine, relation.shortest(1e9), 'shortest', { budget: steps })
+    expect(expandedPaths(listed.value.listings).map(paths => paths.map(path => path.length))).toEqual(
       Array.from({ length: targets }, () => [1]),
     )
   })

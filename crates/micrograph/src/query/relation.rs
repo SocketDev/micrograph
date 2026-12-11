@@ -8,7 +8,7 @@ use crate::query::subjects::{charge_sort, sorted_unique};
 use crate::util::bytes::{HeapBytes, table_bytes};
 use crate::util::interner::Symbol;
 use crate::util::js::number;
-use crate::work::{Counted, Done, Fail, Held, Ticket, Work};
+use crate::work::{Counted, Done, Fail, Held, Ticket, Work, fit};
 use hashbrown::HashTable;
 use hashbrown::hash_table::Entry as Slot;
 use num_bigint::BigUint;
@@ -286,27 +286,65 @@ pub struct Explained {
     pub routes: Vec<(i32, Route)>,
 }
 
-#[derive(Clone)]
-pub struct PathSegment {
-    pub source: i32,
-    pub nodes: Vec<i32>,
+/// `all`'s paths as places (§6), numbered across the items, each item's own places first.
+pub struct Placed {
+    pub places: Vec<Place>,
+    pub next: Vec<u32>,
+    // Per source, where its starts end; per item, its source's index, its target and where
+    // its places end.
+    pub sources: Vec<(i32, u32)>,
+    pub items: Vec<((u32, i32), u32)>,
+    pub starts: Vec<u32>,
+    pub counts: Counts,
 }
 
-pub struct PathListing {
-    pub source: i32,
-    pub target: i32,
-    pub paths: Vec<Vec<PathSegment>>,
+/// §6's place: a state, and the places a path may take after it, at `next` up to `end`.
+#[derive(Clone, Copy)]
+pub struct Place {
+    pub read: i32,
+    pub node: i32,
+    pub end: u32,
 }
 
-impl HeapBytes for PathSegment {
-    fn heap_bytes(&self) -> usize {
-        self.nodes.heap_bytes()
+crate::util::bytes::flat!(Place);
+
+impl Placed {
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Item `at`'s source and target, the ids of the places it lists first, and its starts.
+    pub fn item(&self, at: usize) -> ((i32, i32), Range<usize>, &[u32]) {
+        let ((of, target), places_end) = self.items[at];
+        let places = at.checked_sub(1).map_or(0, |before| self.items[before].1);
+        let of = of as usize;
+        let (source, starts_end) = self.sources[of];
+        let starts = of.checked_sub(1).map_or(0, |before| self.sources[before].1);
+        (
+            (source, target),
+            places as usize..places_end as usize,
+            &self.starts[starts as usize..starts_end as usize],
+        )
+    }
+
+    pub fn next(&self, id: usize) -> &[u32] {
+        next_of(&self.places, &self.next, id)
     }
 }
 
-impl HeapBytes for PathListing {
+fn next_of<'a>(places: &[Place], next: &'a [u32], id: usize) -> &'a [u32] {
+    let start = id.checked_sub(1).map_or(0, |before| places[before].end);
+    &next[start as usize..places[id].end as usize]
+}
+
+impl HeapBytes for Placed {
     fn heap_bytes(&self) -> usize {
-        self.paths.heap_bytes()
+        self.places.heap_bytes()
+            + self.next.heap_bytes()
+            + self.sources.heap_bytes()
+            + self.items.heap_bytes()
+            + self.starts.heap_bytes()
+            + self.counts.heap_bytes()
     }
 }
 
@@ -1502,45 +1540,62 @@ fn listing_error(bound: &BigUint, left: f64) -> Fail {
 }
 
 impl Relation {
-    /// Per source and target with a path, its first `cap` paths in path order (§4.4), bounded
-    /// before any is listed (B3).
-    pub fn listings(&self, cap: usize, work: &mut Work) -> Done<Held<PathListing>> {
+    fn at(&self, source: i32) -> usize {
+        self.roots
+            .binary_search_by_key(&source, |&(source, _)| source)
+            .expect("a source of the relation")
+    }
+
+    /// Per source and target with a path, its paths as places (§6) and their exact count.
+    pub fn all(&self, work: &mut Work) -> Done<Placed> {
         let tally = self.tally(work)?;
-        afford(
-            tally.iter().map(|(_, _, count, longest)| (count, *longest)),
-            cap,
-            work,
-        )?;
-        let at = |source: i32| {
-            self.roots
-                .binary_search_by_key(&source, |&(source, _)| source)
-                .expect("a source of the relation")
-        };
+        let mut items = Held::with_capacity(tally.len(), work)?;
+        let mut sources = Held::new(work);
+        let mut counts = Counted::new(Counts::default(), work)?;
+        for (source, target, count, _) in tally {
+            if sources.last().is_none_or(|&(last, _)| last != source) {
+                sources.push((source, 0), work)?;
+            }
+            items.push(((sources.len() as u32 - 1, target), 0), work)?;
+            counts.update(work, |counts, _| {
+                counts.push(count);
+                Ok(())
+            })?;
+        }
         let routes = self.routes(work)?;
-        let mut pairs: Vec<(i32, i32)> = tally
-            .iter()
-            .map(|&(source, target, _, _)| (target, source))
-            .collect();
-        charge_sort(pairs.len(), work)?;
-        pairs.sort_unstable();
-        let mut found = Held::with_capacity(pairs.len(), work)?;
-        for group in pairs.chunk_by(|a, b| a.0 == b.0) {
-            let target = group[0].0;
-            let lister = self.lister(&routes, |node| node == target, cap, work)?;
-            for &(_, source) in group {
-                let paths = lister.list(&self.roots[at(source)].1, work)?.into_vec();
-                found.push(
-                    PathListing {
-                        source,
-                        target,
-                        paths,
-                    },
-                    work,
-                )?;
+        let is_target = |node| self.targets.binary_search(&node).is_ok();
+        let reached = self.reached(&routes, is_target, work)?;
+        let mut placing = Placing::new(self, &routes, reached, work)?;
+        let (mut items, _items) = items.into_parts();
+        let (mut sources, mut held_sources) = sources.into_parts();
+        let mut starts: Held<u32> = Held::new(work);
+        let groups = items.chunk_by_mut(|a, b| a.0.0 == b.0.0);
+        for (group, (source, starts_end)) in groups.zip(&mut sources) {
+            let first = placing.starts(&self.roots[self.at(*source)].1, work)?;
+            starts.extend_from_slice(&first, work)?;
+            let Ok(end) = u32::try_from(starts.len()) else {
+                return crate::work::error("More starts than an index can name");
+            };
+            *starts_end = end;
+            for item in group {
+                item.1 = placing.places.len() as u32;
             }
         }
-        found.sort_unstable_by_key(|listing| (listing.source, listing.target));
-        Ok(found)
+        let (mut places, mut next, mut held) = placing.into_parts(work)?;
+        drop(routes);
+        let (mut starts, mut held_starts) = starts.into_parts();
+        fit(&mut places, &mut held, work)?;
+        fit(&mut next, &mut held, work)?;
+        fit(&mut starts, &mut held_starts, work)?;
+        fit(&mut sources, &mut held_sources, work)?;
+        Ok(Placed {
+            places,
+            next,
+            sources,
+            items,
+            starts,
+            counts: counts.into_inner(),
+        })
     }
 
     /// Per source and target with a path, its first `cap` paths in path order (§4.4), as
@@ -1552,11 +1607,6 @@ impl Relation {
             cap,
             work,
         )?;
-        let at = |source: i32| {
-            self.roots
-                .binary_search_by_key(&source, |&(source, _)| source)
-                .expect("a source of the relation")
-        };
         let routes = self.routes(work)?;
         let mut pairs: Vec<(i32, i32)> = tally
             .iter()
@@ -1572,7 +1622,7 @@ impl Relation {
             let lister = self.lister(&routes, |node| node == target, cap, work)?;
             let mut suffixes = Suffixes::new(lister, work);
             for &(_, source) in group {
-                suffixes.paths(&self.roots[at(source)].1, &mut listing.chains, work)?;
+                suffixes.paths(&self.roots[self.at(source)].1, &mut listing.chains, work)?;
                 listing.close((source, target), work)?;
             }
         }
@@ -1843,6 +1893,44 @@ impl Relation {
         }
         Ok(lengths)
     }
+
+    // Per place, a bit set when it reaches a target.
+    fn reached(
+        &self,
+        routes: &Routes,
+        is_target: impl Fn(i32) -> bool,
+        work: &mut Work,
+    ) -> Done<Vec<u64>> {
+        work.steps(routes.size())?;
+        let hit = reaching(&self.components, &self.below, &self.nodes, &is_target, work)?;
+        let mut reached = vec![0u64; routes.size().div_ceil(64)];
+        let held = work.take(reached.heap_bytes())?;
+        for (component, &(start, end)) in routes.of_component.iter().enumerate() {
+            if !hit[component] {
+                continue;
+            }
+            for place in (start as usize..end as usize).rev() {
+                let state = routes.order[place];
+                let mut found = is_target(self.nodes[state as usize]);
+                let next = routes
+                    .kids(place)
+                    .chain(routes.exits(state).map(|(_, root)| root));
+                for next in next {
+                    work.one()?;
+                    found |= is_set(&reached, next);
+                }
+                if found {
+                    reached[place / 64] |= 1 << (place % 64);
+                }
+            }
+        }
+        drop(held);
+        Ok(reached)
+    }
+}
+
+fn is_set(bits: &[u64], at: u32) -> bool {
+    bits[at as usize / 64] & 1 << (at % 64) != 0
 }
 
 struct Lister<'a> {
@@ -1853,20 +1941,6 @@ struct Lister<'a> {
 }
 
 impl Lister<'_> {
-    // Lengths ascending, and each length's paths depth first in least next state order, is
-    // path order: within one length, the lexicographic order of their states.
-    fn list(&self, roots: &[(i32, i32)], work: &mut Work) -> Done<Held<Vec<PathSegment>>> {
-        let (starts, sizes) = self.starts(roots, work)?;
-        let mut found = Held::new(work);
-        for (size, at) in sizes {
-            if found.len() == self.cap {
-                break;
-            }
-            self.list_from(starts[at], size, &mut found, work)?;
-        }
-        Ok(found)
-    }
-
     fn node(&self, place: u32) -> i32 {
         self.relation.nodes[self.routes.order[place as usize] as usize]
     }
@@ -1901,61 +1975,6 @@ impl Lister<'_> {
         charge_sort(sizes.len(), work)?;
         sizes.sort_unstable();
         Ok((starts, sizes))
-    }
-
-    fn list_from(
-        &self,
-        start: Step,
-        size: u32,
-        found: &mut Held<Vec<PathSegment>>,
-        work: &mut Work,
-    ) -> Done<()> {
-        let mut path = vec![(start.source, start.node)];
-        if size == 1 {
-            return self.found(&path, 1, found, work);
-        }
-        let mut counts = vec![1u64];
-        let mut stack = vec![(self.steps(start.source, start.place, size - 1, work)?, 0)];
-        while let Some((steps, at)) = stack.last_mut() {
-            let Some(&step) = steps.get(*at) else {
-                stack.pop();
-                path.pop();
-                counts.pop();
-                continue;
-            };
-            *at += 1;
-            path.push((step.source, step.node));
-            let count = counts[counts.len() - 1].saturating_mul(u64::from(step.count));
-            let left = size - path.len() as u32;
-            if left == 0 {
-                self.found(&path, count, found, work)?;
-                path.pop();
-                if found.len() == self.cap {
-                    return Ok(());
-                }
-                continue;
-            }
-            counts.push(count);
-            stack.push((self.steps(step.source, step.place, left, work)?, 0));
-        }
-        Ok(())
-    }
-
-    // Paths through parallel entries have the same states, so they are listed together.
-    fn found(
-        &self,
-        path: &[(i32, i32)],
-        count: u64,
-        found: &mut Held<Vec<PathSegment>>,
-        work: &mut Work,
-    ) -> Done<()> {
-        let listed = segments(path, work)?;
-        let copies = (self.cap - found.len()).min(usize::try_from(count).unwrap_or(usize::MAX));
-        work.steps(path.len().saturating_mul(copies - 1))?;
-        for _ in 1..copies {
-            found.push(listed.clone(), work)?;
-        }
-        found.push(listed, work)
     }
 
     // The next states from a place that have paths of `left` more states, in path order.
@@ -2041,10 +2060,7 @@ impl Chains {
             return crate::work::error("More chains than an id can name");
         }
         vacant.insert(id);
-        // Grown by a quarter, not doubled, since chains are most of what a listing holds.
-        if self.chains.len() == self.chains.capacity() {
-            self.chains.reserve_exact((self.chains.len() / 4).max(1024));
-        }
+        grow(&mut self.chains, 1);
         self.chains.push(chain);
         self.counted(work).map(|()| id)
     }
@@ -2159,6 +2175,219 @@ impl<K: HeapBytes> Listing<K> {
     }
 }
 
+// The places built so far, each once by its state and next places, and the place each route
+// place under a read was built as, which has that read.
+struct Placing<'a> {
+    relation: &'a Relation,
+    routes: &'a Routes,
+    reached: Vec<u64>,
+    places: Vec<Place>,
+    next: Vec<u32>,
+    ids: HashTable<u32>,
+    built: HashTable<(u32, u32)>,
+    // Depth first, the open route places, each one's next route places by state, and the
+    // places built for them.
+    open: Vec<Open>,
+    following: Vec<(i32, i32, u32)>,
+    found: Vec<u32>,
+    held: Ticket,
+}
+
+struct Open {
+    read: i32,
+    route: u32,
+    at: usize,
+    end: usize,
+    found: usize,
+}
+
+impl<'a> Placing<'a> {
+    fn new(
+        relation: &'a Relation,
+        routes: &'a Routes,
+        reached: Vec<u64>,
+        work: &mut Work,
+    ) -> Done<Placing<'a>> {
+        let mut placing = Placing {
+            relation,
+            routes,
+            reached,
+            places: Vec::new(),
+            next: Vec::new(),
+            ids: HashTable::new(),
+            built: HashTable::new(),
+            open: Vec::new(),
+            following: Vec::new(),
+            found: Vec::new(),
+            held: work.ticket(),
+        };
+        placing.counted(work)?;
+        Ok(placing)
+    }
+
+    fn counted(&mut self, work: &mut Work) -> Done<()> {
+        let bytes = self.reached.heap_bytes()
+            + self.places.heap_bytes()
+            + self.next.heap_bytes()
+            + self.ids.allocation_size()
+            + self.built.allocation_size()
+            + self.open.capacity() * size_of::<Open>()
+            + self.following.heap_bytes()
+            + self.found.heap_bytes();
+        self.held.resize(work, bytes)
+    }
+
+    // The places and their next places, still counted by the ticket.
+    fn into_parts(self, work: &mut Work) -> Done<(Vec<Place>, Vec<u32>, Ticket)> {
+        let Placing {
+            places,
+            next,
+            mut held,
+            ..
+        } = self;
+        held.resize(work, places.heap_bytes() + next.heap_bytes())?;
+        Ok((places, next, held))
+    }
+
+    fn node(&self, route: u32) -> i32 {
+        self.relation.nodes[self.routes.order[route as usize] as usize]
+    }
+
+    fn reaches(&self, route: u32) -> bool {
+        is_set(&self.reached, route)
+    }
+
+    fn starts(&mut self, roots: &[(i32, i32)], work: &mut Work) -> Done<Vec<u32>> {
+        let mut starts = Vec::new();
+        for &(read, root) in roots {
+            work.one()?;
+            let route = self.routes.root[root as usize];
+            if route != NONE && self.reaches(route) {
+                starts.push((read, self.node(route), route));
+            }
+        }
+        charge_sort(starts.len(), work)?;
+        starts.sort_unstable();
+        starts
+            .into_iter()
+            .map(|(read, _, route)| self.place(read, route, work))
+            .collect()
+    }
+
+    fn built(&self, read: i32, route: u32) -> Option<u32> {
+        let places = &self.places;
+        self.built
+            .find(FxBuildHasher.hash_one((read, route)), |&(r, id)| {
+                (places[id as usize].read, r) == (read, route)
+            })
+            .map(|&(_, id)| id)
+    }
+
+    // §6's numbering: depth first along each place's next places, a place takes the next id
+    // after them unless an equal one has one.
+    fn place(&mut self, read: i32, route: u32, work: &mut Work) -> Done<u32> {
+        if let Some(id) = self.built(read, route) {
+            return Ok(id);
+        }
+        self.open(read, route, work)?;
+        loop {
+            let top = self.open.last_mut().expect("an open place");
+            if top.at < top.end {
+                let (read, _, route) = self.following[top.at];
+                top.at += 1;
+                match self.built(read, route) {
+                    Some(id) => self.found.push(id),
+                    None => self.open(read, route, work)?,
+                }
+                self.counted(work)?;
+                continue;
+            }
+            let Open {
+                read, route, found, ..
+            } = self.open.pop().expect("an open place");
+            let id = self.close(read, route, found, work)?;
+            self.found.truncate(found);
+            let following = self.open.last().map_or(0, |top| top.end);
+            self.following.truncate(following);
+            let places = &self.places;
+            self.built.insert_unique(
+                FxBuildHasher.hash_one((read, route)),
+                (route, id),
+                |&(r, id)| FxBuildHasher.hash_one((places[id as usize].read, r)),
+            );
+            self.counted(work)?;
+            if self.open.is_empty() {
+                return Ok(id);
+            }
+            self.found.push(id);
+        }
+    }
+
+    fn open(&mut self, read: i32, route: u32, work: &mut Work) -> Done<()> {
+        let routes = self.routes;
+        let relation = self.relation;
+        let start = self.following.len();
+        for kid in routes.kids(route as usize) {
+            work.one()?;
+            if self.reaches(kid) {
+                let read = relation.read_across(routes.edge[kid as usize] as usize, read);
+                self.following.push((read, self.node(kid), kid));
+            }
+        }
+        for (at, root) in routes.exits(routes.order[route as usize]) {
+            work.one()?;
+            if self.reaches(root) {
+                let read = relation.read_across(at, read);
+                self.following.push((read, self.node(root), root));
+            }
+        }
+        charge_sort(self.following.len() - start, work)?;
+        self.following[start..].sort_unstable();
+        self.open.push(Open {
+            read,
+            route,
+            at: start,
+            end: self.following.len(),
+            found: self.found.len(),
+        });
+        Ok(())
+    }
+
+    fn close(&mut self, read: i32, route: u32, found: usize, work: &mut Work) -> Done<u32> {
+        let node = self.node(route);
+        let next = &self.found[found..];
+        work.steps(next.len() + 1)?;
+        let (places, edges) = (&self.places, &self.next);
+        let of = |id: u32| {
+            let place = places[id as usize];
+            (place.read, place.node, next_of(places, edges, id as usize))
+        };
+        let hash = FxBuildHasher.hash_one((read, node, next));
+        let vacant = match self.ids.entry(
+            hash,
+            |&id| of(id) == (read, node, next),
+            |&id| FxBuildHasher.hash_one(of(id)),
+        ) {
+            Slot::Occupied(found) => return Ok(*found.get()),
+            Slot::Vacant(vacant) => vacant,
+        };
+        // Below `NONE`, so the number of places fits too.
+        let id = u32::try_from(self.places.len())
+            .ok()
+            .filter(|&id| id != NONE);
+        let end = u32::try_from(self.next.len() + next.len()).ok();
+        let (Some(id), Some(end)) = (id, end) else {
+            return crate::work::error("More places than an id can name");
+        };
+        vacant.insert(id);
+        grow(&mut self.next, next.len());
+        grow(&mut self.places, 1);
+        self.next.extend_from_slice(next);
+        self.places.push(Place { read, node, end });
+        Ok(id)
+    }
+}
+
 // A place's paths of `size` states under one read, in path order, as chains with their
 // copies, at most `cap` copies in all, built only as far as asked. `steps` is `None` until
 // first stepped and empty once done.
@@ -2216,7 +2445,8 @@ impl<'a> Suffixes<'a> {
         }
     }
 
-    // A source's first `cap` paths, a path once per copy, in the order `list` gives.
+    // A source's first `cap` paths, a path once per copy. Lengths ascending, and each length's
+    // paths depth first in least next state order, is path order.
     fn paths(&mut self, roots: &[(i32, i32)], chains: &mut Chains, work: &mut Work) -> Done<()> {
         let (starts, sizes) = self.lister.starts(roots, work)?;
         let cap = self.lister.cap;
@@ -2371,6 +2601,13 @@ impl<'a> Suffixes<'a> {
     }
 }
 
+// By a quarter, not doubled: chains and places are most of what their answers hold.
+fn grow<T>(list: &mut Vec<T>, more: usize) {
+    if list.capacity() - list.len() < more {
+        list.reserve_exact((list.len() / 4).max(1024).max(more));
+    }
+}
+
 fn targets_disjoint(
     packages: &[(i32, &[i32])],
     partitions: &[(u32, u32)],
@@ -2384,21 +2621,6 @@ fn targets_disjoint(
     let (mut targets, _counting) = targets.into_parts();
     targets.sort_unstable();
     Ok(targets.windows(2).all(|pair| pair[0] != pair[1]))
-}
-
-fn segments(path: &[(i32, i32)], work: &mut Work) -> Done<Vec<PathSegment>> {
-    work.steps(path.len())?;
-    let mut segments: Vec<PathSegment> = Vec::new();
-    for &(source, node) in path {
-        match segments.last_mut() {
-            Some(last) if last.source == source => last.nodes.push(node),
-            _ => segments.push(PathSegment {
-                source,
-                nodes: vec![node],
-            }),
-        }
-    }
-    Ok(segments)
 }
 
 #[cfg(test)]
@@ -2446,6 +2668,63 @@ mod tests {
             asked: Instant::now(),
         };
         assert!(build(&mut Work::new("test", &meter)).is_err());
+    }
+
+    #[test]
+    fn places_each_read_s_paths_once_and_fails_past_its_budget() {
+        let spec = Spec::compile(ROUTES).expect("spec");
+        let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
+        let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let from = spec.walks[model.walk].from;
+        let mut work = unmetered();
+        let relation = Relation::build(&model, from, &[7, 8], &[1, 2, 3, 4], None, &[], &mut work)
+            .expect("build");
+        let mut free = unmetered();
+        let placed = relation.all(&mut free).expect("all");
+        let places: Vec<_> = (0..placed.places.len())
+            .map(|id| {
+                let place = placed.places[id];
+                (place.read, place.node, placed.next(id).to_vec())
+            })
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (7, 3, vec![]),
+                (7, 1, vec![0]),
+                (8, 4, vec![]),
+                (8, 1, vec![2])
+            ]
+        );
+        let items: Vec<_> = (0..placed.len())
+            .map(|at| {
+                let (pair, places, starts) = placed.item(at);
+                (
+                    pair,
+                    places,
+                    starts.to_vec(),
+                    placed.counts.get(at).to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            items,
+            [
+                ((7, 1), 0..2, vec![1], "1".to_string()),
+                ((7, 3), 2..2, vec![1], "1".to_string()),
+                ((8, 1), 2..4, vec![3], "1".to_string()),
+                ((8, 4), 4..4, vec![3], "1".to_string()),
+            ]
+        );
+        let meter = |budget| Meter {
+            budget,
+            time_limit_ms: f64::INFINITY,
+            memory_limit: f64::INFINITY,
+            asked: Instant::now(),
+        };
+        let all = |budget| relation.all(&mut Work::new("test", &meter(budget)));
+        assert!(all(free.spent).is_ok());
+        assert!(all(free.spent - 1.0).is_err());
     }
 
     #[test]
