@@ -1,19 +1,49 @@
 use std::fmt::{Display, Write};
+use std::ops::Range;
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use foldhash::{HashMap, HashSet};
+use rustc_hash::FxHashMap;
 
 use super::{Builder, Row, canonicalize_row, string_id};
 use crate::spec::{Arity, Spec};
 use crate::util::refine::{Rankable, rank_in_order};
 use crate::work::{Done, error};
 
-type Alike = FxHashMap<String, Vec<i32>>;
+type Alike = HashMap<String, Vec<i32>>;
 
 #[derive(Default)]
 pub(super) struct Cycles {
-    by_text: FxHashMap<String, Vec<i32>>,
+    by_text: HashMap<String, Vec<i32>>,
+    // A commit's texts, kept apart until it is not refused.
+    pending: HashMap<String, Vec<i32>>,
     of_node: FxHashMap<i32, usize>,
     keys: Vec<Alike>,
+}
+
+impl Cycles {
+    pub(super) fn count(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub(super) fn keep(&mut self) {
+        self.by_text.extend(self.pending.drain());
+    }
+
+    pub(super) fn roll_back(&mut self, cycles: usize, dropped: Range<i32>) {
+        self.pending.clear();
+        for node in dropped {
+            self.of_node.remove(&node);
+        }
+        self.keys.truncate(cycles);
+    }
+
+    fn found(&self, text: &str) -> Option<&Vec<i32>> {
+        self.by_text.get(text).or_else(|| self.pending.get(text))
+    }
+
+    fn remember(&mut self, text: &str, nodes: Vec<i32>) {
+        self.pending.insert(text.to_owned(), nodes);
+    }
 }
 
 /// A strongly connected component's rows ranked into classes of alike nodes.
@@ -142,7 +172,7 @@ fn cycle_key(spec: &Spec, row: &Row) -> String {
 impl Builder {
     /// The nodes of a quotient's classes: stored alike ones, else new ones.
     pub(super) fn intern_cycle(&mut self, text: &str, rows: &[Row]) -> Done<Vec<i32>> {
-        if let Some(found) = self.cycles.by_text.get(text) {
+        if let Some(found) = self.cycles.found(text) {
             return Ok(found.clone());
         }
         let base = self.size() as i32;
@@ -170,7 +200,7 @@ impl Builder {
             return Err(fail);
         }
         if let Some(found) = self.alike_cycle(rows)? {
-            self.cycles.by_text.insert(text.to_owned(), found.clone());
+            self.cycles.remember(text, found.clone());
             return Ok(found);
         }
         let cycle = self.cycles.keys.len();
@@ -186,23 +216,25 @@ impl Builder {
         }
         self.cycles.keys.push(keys);
         let nodes: Vec<i32> = nodes.collect();
-        self.cycles.by_text.insert(text.to_owned(), nodes.clone());
+        self.cycles.remember(text, nodes.clone());
         Ok(nodes)
     }
 
     // A cycle's text names the stored nodes it points at, so it never matches a
     // stored cycle it points into; those are compared node by node here.
     fn alike_cycle(&self, rows: &[Row]) -> Done<Option<Vec<i32>>> {
-        let into: FxHashSet<usize> = rows
+        let mut into: Vec<usize> = rows
             .iter()
             .flat_map(|row| row.lists.iter().flatten())
             .filter(|&&target| target >= 0)
             .filter_map(|target| self.cycles.of_node.get(target).copied())
             .collect();
+        into.sort_unstable();
+        into.dedup();
         if into.is_empty() {
             return Ok(None);
         }
-        let mut keys = FxHashSet::default();
+        let mut keys = HashSet::default();
         let mut stored: Vec<i32> = Vec::new();
         let mut local: FxHashMap<i32, i32> = FxHashMap::default();
         for row in rows {

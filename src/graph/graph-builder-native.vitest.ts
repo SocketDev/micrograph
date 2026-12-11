@@ -76,6 +76,14 @@ function commitNative(store: NativeBuilder, inputs: readonly Input[]): Outcome {
   }
 }
 
+async function written(store: ReturnType<typeof atlasStore>): Promise<string[]> {
+  const records: string[] = []
+  for await (const record of store.records()) {
+    records.push(record)
+  }
+  return records
+}
+
 function at<T>(list: readonly T[], index: number): T {
   const found = list[index]
   if (found === undefined) {
@@ -223,6 +231,79 @@ describe('the native builder', () => {
       }
     },
   )
+
+  it('leaves each store as it was when a root is refused', async () => {
+    const ts = atlasStore()
+    const native = new NATIVE.NativeBuilder(new NATIVE.NativeSpec(ATLAS.source))
+    const places: Input[] = [{ of: 'place', code: 'P' }]
+    const ring: Input[] = [
+      { of: 'place', code: 'Q' },
+      { of: 'stop', place: ~0, next: [~2] },
+      { of: 'stop', place: ~0, next: [~1] },
+      { of: 'route', label: 'L', starts: [~1] },
+      { of: 'region', name: 'R', routes: [~3] },
+      { of: 'map', title: 'M', regions: [~4] },
+    ]
+    const refused: Input[] = [...ring, { of: 'map', title: 'N', regions: [] }]
+    const fresh = atlasStore()
+    await commitTs(fresh, places)
+    const expected = await commitTs(fresh, ring)
+    const stores = [
+      { commit: (inputs: readonly Input[]) => commitTs(ts, inputs), size: () => ts.size },
+      {
+        commit: (inputs: readonly Input[]) => Promise.resolve(commitNative(native, inputs)),
+        size: () => native.size,
+      },
+    ]
+    for (const { commit, size } of stores) {
+      const placed = await commit(places)
+      expect(await commit(refused)).toEqual({
+        refused: 'record:A10\nA10: the map has no region',
+      })
+      expect(size()).toBe(1)
+      expect(await commit(places)).toEqual(placed)
+      expect(await commit(ring)).toEqual(expected)
+    }
+    expect(ts.size).toBe(fresh.size)
+    expect(native.size).toBe(fresh.size)
+    expect(await written(ts)).toEqual(await written(fresh))
+  })
+
+  it('reuses the nodes of a refused cycle as a fresh store would', async () => {
+    const refused: Input[] = [
+      { of: 'place', code: 'Q' },
+      { of: 'stop', place: ~0, next: [~2] },
+      { of: 'stop', place: ~0, next: [~1] },
+      { of: 'map', title: 'M', regions: [] },
+    ]
+    const fill: Input[] = [
+      { of: 'place', code: 'F' },
+      { of: 'stop', place: ~0, unmapped: true },
+    ]
+    const run = async (commit: (inputs: readonly Input[]) => Promise<Outcome>) => {
+      const filled = await commit(fill)
+      const [place = -1, stop = -1] = 'nodes' in filled ? filled.nodes : []
+      return [
+        filled,
+        await commit([
+          { of: 'stop', place, next: [~1, stop] },
+          { of: 'stop', place, next: [~0] },
+        ]),
+      ]
+    }
+    const fresh = atlasStore()
+    const expected = await run(inputs => commitTs(fresh, inputs))
+    const ts = atlasStore()
+    const native = new NATIVE.NativeBuilder(new NATIVE.NativeSpec(ATLAS.source))
+    for (const commit of [
+      (inputs: readonly Input[]) => commitTs(ts, inputs),
+      (inputs: readonly Input[]) => Promise.resolve(commitNative(native, inputs)),
+    ]) {
+      expect('refused' in (await commit(refused))).toBe(true)
+      expect(await run(commit)).toEqual(expected)
+    }
+    expect(await written(ts)).toEqual(await written(fresh))
+  })
 
   it.for(['a\ud800', '￿'])('refuses %j as the TS builder does', async code => {
     const inputs: Input[] = [{ of: 'place', code }]

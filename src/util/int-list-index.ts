@@ -34,6 +34,32 @@ export class IdTable {
     this.place(id, hash)
   }
 
+  remove(id: number, hash: number): void {
+    const mask = this.ids.length - 1
+    let gap = hash & mask
+    while (this.ids[gap] !== id) {
+      if ((this.ids[gap] ?? -1) < 0) {
+        return
+      }
+      gap = (gap + 1) & mask
+    }
+    // Backward-shift deletion keeps every entry reachable from its home slot.
+    for (let slot = (gap + 1) & mask; ; slot = (slot + 1) & mask) {
+      const entry = this.ids[slot] ?? -1
+      if (entry < 0) {
+        break
+      }
+      const home = (this.hashes[slot] ?? 0) & mask
+      if (((slot - home) & mask) >= ((slot - gap) & mask)) {
+        this.ids[gap] = entry
+        this.hashes[gap] = this.hashes[slot] ?? 0
+        gap = slot
+      }
+    }
+    this.ids[gap] = -1
+    this.count--
+  }
+
   private place(id: number, hash: number): void {
     const mask = this.ids.length - 1
     let slot = hash & mask

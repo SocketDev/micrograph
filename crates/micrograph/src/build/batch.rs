@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use super::{Builder, Row, cycle, row_of, slots_of};
+use super::{Builder, Row, cycle, row_hash, row_of, slots_of};
 use crate::graph::records::Records;
 use crate::spec::Arity;
 use crate::util::i_json::i_json_utf16;
@@ -11,8 +11,40 @@ impl Builder {
     /// Adds rows that name stored nodes or each other, `!at` for row `at`, and
     /// gives each row's node. Each row is its kind and form, each of its kind's
     /// strings by its length in UTF-16 code units of `text` or -1 for none,
-    /// then each of its form's lists by length and targets.
+    /// then each of its form's lists by length and targets. A refused batch
+    /// leaves the store as it was.
     pub fn commit(&mut self, rows: &[i32], text: &[u16]) -> Done<Vec<i32>> {
+        let (size, strings) = (self.size(), self.rows.string_count());
+        let cycles = self.cycles.count();
+        let committed = self.commit_rows(rows, text);
+        match committed {
+            Ok(_) => self.cycles.keep(),
+            Err(_) => self.roll_back(size, strings, cycles),
+        }
+        committed
+    }
+
+    fn roll_back(&mut self, size: usize, strings: usize, cycles: usize) {
+        let Builder {
+            spec,
+            rows,
+            seed,
+            index,
+            ..
+        } = self;
+        let dropped = size as i32..rows.size as i32;
+        for node in dropped.clone() {
+            let hash = row_hash(seed, spec, rows, node);
+            if let Ok(entry) = index.find_entry(hash, |&found| found == node) {
+                entry.remove();
+            }
+        }
+        self.cycles.roll_back(cycles, dropped);
+        self.rows.truncate(size);
+        self.rows.truncate_strings(strings);
+    }
+
+    fn commit_rows(&mut self, rows: &[i32], text: &[u16]) -> Done<Vec<i32>> {
         let rows = self.decode(rows, text)?;
         let size = self.size() as i32;
         let mut edges = Lists::default();

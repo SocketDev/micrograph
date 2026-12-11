@@ -340,6 +340,22 @@ class Rows implements GraphNodeAccess {
     return this.strings.map(column => column.at(row))
   }
 
+  renumberStrings(ids: readonly number[]): void {
+    for (const column of this.strings) {
+      for (let row = 0; row < column.length; row++) {
+        const id = column.at(row)
+        if (id === ABSENT) {
+          continue
+        }
+        const to = ids[id]
+        if (to === undefined) {
+          throw new Error(`No string ${id}`)
+        }
+        column.set(row, to)
+      }
+    }
+  }
+
   rowAt(row: number): Row {
     const slots: number[][] = []
     this.forEachList(row, (_, from, to, pool) => {
@@ -451,6 +467,73 @@ export class TextChunks {
   }
 }
 
+type StringTable = {
+  readonly length: number
+  id(text: string): number
+  truncate(length: number): void
+}
+
+class Strings implements StringTable {
+  readonly texts: string[] = []
+  private readonly ids = new Map<string, number>()
+  private readonly quotes: (string | undefined)[] = []
+
+  get length(): number {
+    return this.texts.length
+  }
+
+  id(text: string): number {
+    let id = this.ids.get(text)
+    if (id === undefined) {
+      id = this.texts.push(text) - 1
+      this.ids.set(text, id)
+    }
+    return id
+  }
+
+  text(id: number): string {
+    const text = this.texts[id]
+    if (text === undefined) {
+      throw new Error(`No string ${id}`)
+    }
+    return text
+  }
+
+  quoted(id: number): string {
+    let quoted = this.quotes[id]
+    if (quoted === undefined) {
+      quoted = JSON.stringify(this.text(id))
+      this.quotes[id] = quoted
+    }
+    return quoted
+  }
+
+  truncate(length: number): void {
+    for (let id = length; id < this.texts.length; id++) {
+      this.ids.delete(this.texts[id] ?? '')
+    }
+    this.texts.length = length
+    this.quotes.length = Math.min(this.quotes.length, length)
+  }
+}
+
+// A batch's strings, one per use, until its commit interns them.
+class PendingStrings implements StringTable {
+  readonly texts: string[] = []
+
+  get length(): number {
+    return this.texts.length
+  }
+
+  id(text: string): number {
+    return this.texts.push(text) - 1
+  }
+
+  truncate(length: number): void {
+    this.texts.length = length
+  }
+}
+
 /** Only a batch adds cycles, and merges each whole. */
 export class GraphBuilder<
   Kind extends string,
@@ -460,9 +543,7 @@ export class GraphBuilder<
   readonly spec: GraphSpec
   private readonly tables: BuilderTables
   private readonly rows: Rows
-  private readonly strings: string[] = []
-  private readonly stringIds = new Map<string, number>()
-  private readonly quoted: (string | undefined)[] = []
+  private readonly strings = new Strings()
   private index = new IdTable()
   private readonly cycles = new Map<string, number[]>()
   private readonly cycleOf = new Map<number, readonly number[]>()
@@ -472,8 +553,9 @@ export class GraphBuilder<
   >()
   // Cycles of the nodes `load` added are not in `cycles`.
   private loaded = 0
-  private loading = false
-  private failedLoads = 0
+  // What the store is doing that takes no other writes.
+  private writing: string | undefined
+  private drops = 0
   private readonly rootSet = new Set<number>()
   private numbered: Promise<GraphBuilderNumbering<Kind>> | undefined
   private readNumbering: GraphBuilderNumbering<Kind> | undefined
@@ -491,9 +573,9 @@ export class GraphBuilder<
     return this.rows.size
   }
 
-  /** Counts the loads that failed, each dropping the nodes it had added. */
+  /** Counts the refused writes that dropped nodes they had added. */
   get resets(): number {
-    return this.failedLoads
+    return this.drops
   }
 
   kindOf(node: number): Kind {
@@ -533,6 +615,7 @@ export class GraphBuilder<
     return this.refuse(rule, `${rule}: ${detail}${at}`)
   }
 
+  /** Refused while a batch commits or a document loads; `serially` queues it. */
   add(node: Input): number {
     return this.addStored(this.stored(node))
   }
@@ -547,16 +630,18 @@ export class GraphBuilder<
     const size = this.size
     const fields: GraphBuilderInput = node
     const from = String(fields[this.spec.inputTypeMember])
+    const strings = this.strings.length
     try {
       this.writeRow(this.rows, node, (kind, target, slot) => {
         this.checkTarget(from, slot, kind, target, size)
         return target
       })
+      return this.internLast(size)
     } catch (error) {
       this.rows.truncate(size)
+      this.strings.truncate(strings)
       throw error
     }
-    return this.internLast(size)
   }
 
   batch(): GraphBuilderBatch<Kind, Input, Stored> {
@@ -565,13 +650,59 @@ export class GraphBuilder<
 
   // A commit interns a cycle across an await, so two at once could each add
   // one alike cycle.
-  private committing: Promise<unknown> = Promise.resolve()
+  private queue: Promise<unknown> = Promise.resolve()
+
+  /**
+   * Runs `run` after the store's queued writes, so its writes are not
+   * refused; `run` must not await another write to this store.
+   */
+  serially<T>(run: () => Promise<T>): Promise<T> {
+    const done = this.queue.then(run)
+    this.queue = done.catch(() => undefined)
+    return done
+  }
 
   /** @internal */
-  serially<T>(run: () => Promise<T>): Promise<T> {
-    const done = this.committing.then(run)
-    this.committing = done.catch(() => undefined)
-    return done
+  exclusively<T>(writing: string, write: () => Promise<T>): Promise<T> {
+    return this.serially(async () => {
+      const rollBack = this.mark()
+      this.writing = writing
+      try {
+        return await write()
+      } catch (error) {
+        rollBack()
+        throw error
+      } finally {
+        this.writing = undefined
+      }
+    })
+  }
+
+  private mark(): () => void {
+    const { size, numbered, readNumbering } = this
+    const strings = this.strings.length
+    const cycles = this.cycles.size
+    return () => {
+      if (this.size > size) {
+        this.drops++
+      }
+      for (let node = size; node < this.size; node++) {
+        this.index.remove(node, this.rows.hash(node))
+        this.rootSet.delete(node)
+        const cycle = this.cycleOf.get(node)
+        if (cycle) {
+          this.cycleKeys.delete(cycle)
+          this.cycleOf.delete(node)
+        }
+      }
+      for (const text of [...this.cycles.keys()].slice(cycles)) {
+        this.cycles.delete(text)
+      }
+      this.rows.truncate(size)
+      this.strings.truncate(strings)
+      this.numbered = numbered
+      this.readNumbering = readNumbering
+    }
   }
 
   /**
@@ -579,41 +710,23 @@ export class GraphBuilder<
    * is `doc`'s own positions, skipped records included.
    */
   loadWritten(doc: readonly unknown[]): Promise<GraphBuilderNumbering<Kind>> {
-    return this.serially(() => this.loadEmpty(doc))
+    return this.exclusively('loading a document', () => this.loadInto(doc))
   }
 
-  // A failed load leaves the store as it was, so nothing else writes during
-  // one.
+  // A refused load or commit leaves the store as it was, so nothing else
+  // writes during one.
   private writable(): void {
-    if (this.loading) {
-      throw new Error('A store loading a document takes no other writes')
-    }
-  }
-
-  private async loadEmpty(
-    doc: readonly unknown[],
-  ): Promise<GraphBuilderNumbering<Kind>> {
-    if (this.size) {
-      throw new Error('Only an empty store loads a written document')
-    }
-    this.loading = true
-    try {
-      return await this.loadInto(doc)
-    } catch (error) {
-      this.rows.truncate(0)
-      this.failedLoads++
-      this.index = new IdTable()
-      this.rootSet.clear()
-      this.changed()
-      throw error
-    } finally {
-      this.loading = false
+    if (this.writing) {
+      throw new Error(`A store ${this.writing} takes no other writes`)
     }
   }
 
   private async loadInto(
     doc: readonly unknown[],
   ): Promise<GraphBuilderNumbering<Kind>> {
+    if (this.size) {
+      throw new Error('Only an empty store loads a written document')
+    }
     await this.checkDocument(doc)
     const { codes, outOfBlock } = classifyGraphRecords(doc, this.spec)
     // Overlay records are the overlays' to check.
@@ -830,44 +943,39 @@ export class GraphBuilder<
     }
   }
 
-  private string(text: string): number {
-    let id = this.stringIds.get(text)
-    if (id === undefined) {
-      id = this.strings.push(text) - 1
-      this.stringIds.set(text, id)
-    }
-    return id
+  /** @internal */
+  internStrings(texts: readonly string[]): number[] {
+    return texts.map(text => this.strings.id(text))
   }
 
   private text(id: number): string {
-    const text = this.strings[id]
-    if (text === undefined) {
-      throw new Error(`No string ${id}`)
-    }
-    return text
+    return this.strings.text(id)
   }
 
+  /** @internal */
   writeRow(
     rows: Rows,
     node: Stored,
     to: (kind: number, target: number, slot: GraphSlot) => number,
+    table: StringTable = this.strings,
   ): number {
     const fields: GraphBuilderInput = node
     const kind = graphInputKind(this.spec, fields)
     const form = graphInputForm(this.spec, kind, fields)
-    const strings: number[] = []
+    const ids: number[] = []
     for (const { name } of kind.strings) {
       const value = fields[name]
       if (typeof value === 'string') {
-        if (!this.stringIds.has(value)) {
+        const known = table.length
+        ids.push(table.id(value))
+        if (table.length > known) {
           refuseNonIJsonString(value)
         }
-        strings.push(this.string(value))
       } else {
-        strings.push(ABSENT)
+        ids.push(ABSENT)
       }
     }
-    const row = rows.begin(kind.index, form.index, strings)
+    const row = rows.begin(kind.index, form.index, ids)
     const { pool } = rows
     for (const slot of form.slots) {
       const value = fields[slot.name]
@@ -892,15 +1000,17 @@ export class GraphBuilder<
     return row
   }
 
+  /** @internal */
   writeRecord(
     rows: Rows,
     record: GraphRecord,
     to: (kind: number, target: number, slot: GraphSlot) => number,
+    table: StringTable = this.strings,
   ): number {
     const { kind, form, strings, lists } = record
     const ids: number[] = []
     for (const value of strings) {
-      ids.push(value === undefined ? ABSENT : this.string(value))
+      ids.push(value === undefined ? ABSENT : table.id(value))
     }
     const row = rows.begin(kind.index, form.index, ids)
     const { pool } = rows
@@ -930,15 +1040,10 @@ export class GraphBuilder<
     }
   }
 
+  /** @internal */
   internRow(rows: Rows, row: number, to: (target: number) => number): number {
-    this.writable()
     const node = this.rows.size
-    try {
-      this.rows.copy(rows, row, rows.stringsAt(row), to)
-    } catch (error) {
-      this.rows.truncate(node)
-      throw error
-    }
+    this.rows.copy(rows, row, rows.stringsAt(row), to)
     return this.internLast(node)
   }
 
@@ -946,7 +1051,6 @@ export class GraphBuilder<
   private internLast(node: number): number {
     const broken = graphNodeBreak(this.spec, this.rows, node, true)
     if (broken) {
-      this.rows.truncate(node)
       this.refuseBreak(broken)
     }
     this.canonicalize(node)
@@ -979,8 +1083,8 @@ export class GraphBuilder<
     }
   }
 
+  /** @internal */
   async internCycle(text: string, rows: readonly Row[]): Promise<number[]> {
-    this.writable()
     if (this.loaded > 0) {
       throw new Error('A loaded store takes no cycles')
     }
@@ -991,7 +1095,11 @@ export class GraphBuilder<
         this.refuseBreak(broken)
       }
     }
-    const found = this.cycles.get(text) ?? (await this.alikeCycle(rows))
+    const known = this.cycles.get(text)
+    if (known) {
+      return known
+    }
+    const found = await this.alikeCycle(rows)
     if (found) {
       this.cycles.set(text, found)
       return found
@@ -1176,8 +1284,19 @@ export class GraphBuilder<
   }
 
   numbering(): Promise<GraphBuilderNumbering<Kind>> {
+    if (this.writing) {
+      return this.settled().then(() => this.numbering())
+    }
     this.numbered ??= this.number()
     return this.numbered
+  }
+
+  // A write in flight may yet be refused and drop its nodes, so a read that
+  // spans awaits waits for it; otherwise it starts at once.
+  private async settled(): Promise<void> {
+    while (this.writing) {
+      await this.queue
+    }
   }
 
   private changed(): void {
@@ -1186,6 +1305,9 @@ export class GraphBuilder<
   }
 
   documentNumbering(): Promise<GraphBuilderNumbering<Kind>> {
+    if (this.writing) {
+      return this.settled().then(() => this.documentNumbering())
+    }
     return this.readNumbering
       ? Promise.resolve(this.readNumbering)
       : this.numbering()
@@ -1223,6 +1345,9 @@ export class GraphBuilder<
           this.spec.name,
       )
     }
+    if (other.writing) {
+      await other.settled()
+    }
     const { reached, local } = await other.reachable([...other.rootSet])
     const batch = this.batch()
     const refs = reached.map(() => batch.reserve())
@@ -1240,7 +1365,7 @@ export class GraphBuilder<
       }
       let found = strings[id] ?? -1
       if (found < 0) {
-        found = this.string(other.text(id))
+        found = batch.string(other.text(id))
         strings[id] = found
       }
       return found
@@ -1419,12 +1544,13 @@ export class GraphBuilder<
   }
 
   private async textRanks(): Promise<Int32Array> {
-    const order = Array.from(this.strings.keys())
+    const texts = this.strings.texts
+    const order = Array.from(texts.keys())
     if (shouldYieldEventLoop()) {
       await yieldEventLoop()
     }
     order.sort((x, y) => {
-      return compareCodeUnits(this.strings[x] ?? '', this.strings[y] ?? '')
+      return compareCodeUnits(texts[x] ?? '', texts[y] ?? '')
     })
     const rank = new Int32Array(order.length)
     for (const [at, id] of order.entries()) {
@@ -1433,14 +1559,6 @@ export class GraphBuilder<
     return rank
   }
 
-  private quotedText(id: number): string {
-    let quoted = this.quoted[id]
-    if (quoted === undefined) {
-      quoted = JSON.stringify(this.text(id))
-      this.quoted[id] = quoted
-    }
-    return quoted
-  }
 
   private nodeText(
     node: number,
@@ -1460,7 +1578,7 @@ export class GraphBuilder<
         value = field.constant
       } else if (field.column !== undefined) {
         const id = this.rows.stringOf(node, field.column)
-        value = id === ABSENT ? undefined : this.quotedText(id)
+        value = id === ABSENT ? undefined : this.strings.quoted(id)
       } else {
         const [from = 0, to = 0] = lists[field.slot ?? 0] ?? []
         if (field.arity === 'one' || field.arity === 'optional') {
@@ -1618,6 +1736,8 @@ export class GraphBuilderBatch<
   Stored extends GraphBuilderInput,
 > {
   private readonly rows: Rows
+  // Interned into the store only by a commit, which may be refused.
+  private readonly strings = new PendingStrings()
   // -1 until the ref is defined.
   private readonly rowOfRef = new IntColumn()
   private committed = false
@@ -1650,7 +1770,9 @@ export class GraphBuilderBatch<
       return target
     },
   ): void {
-    this.defineRow(ref, () => this.store.writeRow(this.rows, node, to))
+    this.defineRow(ref, () =>
+      this.store.writeRow(this.rows, node, to, this.strings),
+    )
   }
 
   /** @internal */
@@ -1659,7 +1781,9 @@ export class GraphBuilderBatch<
     record: GraphRecord,
     to: (kind: number, target: number) => number,
   ): void {
-    this.defineRow(ref, () => this.store.writeRecord(this.rows, record, to))
+    this.defineRow(ref, () =>
+      this.store.writeRecord(this.rows, record, to, this.strings),
+    )
   }
 
   /** @internal */
@@ -1680,12 +1804,19 @@ export class GraphBuilderBatch<
       throw new Error(`Ref ${ref} is not reserved or already defined`)
     }
     const size = this.rows.size
+    const strings = this.strings.length
     try {
       this.rowOfRef.set(at, write())
     } catch (error) {
       this.rows.truncate(size)
+      this.strings.truncate(strings)
       throw error
     }
+  }
+
+  /** @internal */
+  string(text: string): number {
+    return this.strings.id(text)
   }
 
   add(node: Input): number {
@@ -1697,7 +1828,7 @@ export class GraphBuilderBatch<
   commit(): Promise<(ref: number) => number> {
     this.writable()
     this.committed = true
-    return this.store.serially(() => this.commitNow())
+    return this.store.exclusively('committing a batch', () => this.commitNow())
   }
 
   private writable(): void {
@@ -1746,6 +1877,8 @@ export class GraphBuilderBatch<
       })
       start[ref + 1] = (start[ref] ?? 0) + inside
     }
+    this.rows.renumberStrings(this.store.internStrings(this.strings.texts))
+    this.strings.truncate(0)
     const targets = new Int32Array(start[refs] ?? 0)
     let filled = 0
     for (let ref = 0; ref < refs; ref++) {
