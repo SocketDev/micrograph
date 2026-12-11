@@ -13,6 +13,7 @@ use crate::work::{Cache, Counted, Done, Fail, Ticket, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 pub use crate::overlay::subject_index::List;
+use crate::overlay::subject_index::RootsAt;
 
 fn unanswerable<T>(message: impl Into<String>) -> Done<T> {
     Err(Fail::Unanswerable(message.into()))
@@ -289,10 +290,19 @@ impl SetBuilder {
             let mut made: Option<(List, Option<Ends>)> = None;
             for p in 0..space.total_by(shape, a, work)? as u32 {
                 work.one()?;
-                let list = space.end_list(shape, a, p, work)?;
+                let (list, roots) = space.end_list_and_roots(shape, a, p, work)?;
                 let ends = match made {
                     Some((known, ends)) if known.same(&list) => ends,
-                    _ => positions.of(&list, group.iter().map(|&(_, b)| b), work)?,
+                    _ => {
+                        work.steps(group.len())?;
+                        match roots.and_then(|roots| at_roots(&roots, group)) {
+                            Some(at) => {
+                                work.steps(words_for(list.len()))?;
+                                Positions::of(at, list.len() as u32, work)?
+                            }
+                            None => positions.of(&list, group.iter().map(|&(_, b)| b), work)?,
+                        }
+                    }
                 };
                 if let Some(ends) = &ends {
                     let ends = ends.clone();
@@ -323,6 +333,17 @@ impl SetBuilder {
             complemented: false,
         })
     }
+}
+
+// Spares reading the end list when every node is a root its walk placed.
+fn at_roots(roots: &[(i32, u32)], group: &[(i32, i32)]) -> Option<Vec<u32>> {
+    group
+        .iter()
+        .map(|&(_, b)| {
+            let found = roots.binary_search_by_key(&b, |&(root, _)| root).ok()?;
+            Some(roots[found].1)
+        })
+        .collect()
 }
 
 /// Where nodes fall in the end lists asked about.
@@ -729,8 +750,25 @@ impl Space {
 
     /// The nodes a paired kind's subjects at `a` under its `p`th prefix end in.
     pub fn end_list(&mut self, shape: usize, a: i32, p: u32, work: &mut Work) -> Done<List> {
+        Ok(self.end_list_and_roots(shape, a, p, work)?.0)
+    }
+
+    fn end_list_and_roots(
+        &mut self,
+        shape: usize,
+        a: i32,
+        p: u32,
+        work: &mut Work,
+    ) -> Done<(List, Option<RootsAt>)> {
         let path = self.anchor_path(shape, a, p, work)?;
-        self.list_by(shape, &path, work)
+        let Space {
+            spec,
+            graph,
+            index,
+            shapes,
+            ..
+        } = self;
+        index.list_and_roots_below(spec, graph, &shapes[shape].kind, &path, work)
     }
 
     /// A row's path to its anchor, and for a paired kind the end list there.
@@ -1766,6 +1804,66 @@ mod tests {
                     let prefix = vec![path[..path.len() - 1].to_vec()];
                     assert!(space.in_subject_order(kind, prefix, &mut work()).is_err());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn ends_at_roots_where_their_walks_list_them() {
+        let mut random = Random(0x0bad_5eed_1234_5678);
+        let repeated = br#"[{ "type": "header" }, { "type": "item", "next": [3, 2, 3] }, { "type": "item", "next": [1] }, { "type": "item", "next": [2, 2] }]"#;
+        for round in 0..60 {
+            let mut space = if round == 0 {
+                let spec = Arc::new(Spec::compile(SPEC).expect("spec"));
+                let records = Arc::new(Records::parse(&spec, repeated).expect("records"));
+                Space::new(spec.clone(), Graph::new(&spec, records)).expect("space")
+            } else {
+                space(&mut random)
+            };
+            for kind in ["reached", "onward"] {
+                let work = &mut work();
+                let mut builder = SetBuilder::new(&space, kind, work).expect("builder");
+                let shape = builder.shape;
+                let mut expected = Paths::new();
+                for a in space.graph.block(0).to_vec() {
+                    let total = space.total_by(shape, a, work).expect("total") as u32;
+                    let mut asked = Vec::new();
+                    for p in 0..total {
+                        let (list, roots) =
+                            space.end_list_and_roots(shape, a, p, work).expect("list");
+                        let listed: Vec<i32> = list.iter().collect();
+                        let roots_listed = space.graph.targets(a, 0).expect("roots").to_vec();
+                        let mut placed: Vec<(i32, u32)> = roots_listed
+                            .iter()
+                            .filter_map(|&root| {
+                                Some((root, listed.iter().position(|&node| node == root)? as u32))
+                            })
+                            .collect();
+                        placed.sort_unstable();
+                        placed.dedup();
+                        assert_eq!(roots.as_deref(), Some(placed.as_slice()));
+                        asked = roots_listed;
+                    }
+                    if random.below(3) == 0 {
+                        asked.push(random.below(12) as i32);
+                    }
+                    for b in asked {
+                        if random.below(4) == 0 {
+                            continue;
+                        }
+                        builder.end_at_every(a, b, work).expect("end");
+                        for p in 0..total {
+                            let list = space.end_list(shape, a, p, work).expect("list");
+                            if list.iter().any(|node| node == b) {
+                                let mut path = space.prefix(kind, a, p, work).expect("prefix");
+                                path.extend([a, b]);
+                                expected.insert(path);
+                            }
+                        }
+                    }
+                }
+                let set = builder.done(&mut space, work).expect("done");
+                assert_eq!(paths(&mut space, &set), expected, "{kind}");
             }
         }
     }
