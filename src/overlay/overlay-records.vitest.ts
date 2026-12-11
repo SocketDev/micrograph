@@ -248,6 +248,23 @@ const leaf = (value: unknown) => ({
   value,
 })
 
+describe('Reading a document again', () => {
+  it('reads it as it is now, though changed in place since', async () => {
+    const doc: unknown[] = JSON.parse(JSON.stringify(await (await written()).document()))
+    const links = doc.flatMap(record =>
+      isObject(record) && record['name'] === 'example.link' && isObject(record['value'])
+        ? [record['value']]
+        : [],
+    )
+    const [first, second] = links
+    expect(await rules(doc)).toEqual([])
+    if (first && second) {
+      second['url'] = first['url']
+    }
+    expect(await rules(doc)).toContain('W8')
+  })
+})
+
 describe('Refusing lists not chunked as §8 says', () => {
   const upTo = (n: number) => Array.from({ length: n }, (_, at) => at)
 

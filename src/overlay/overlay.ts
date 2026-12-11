@@ -286,28 +286,35 @@ export function graphReadRecord(
   return read
 }
 
-// Values are not changed once held or read, so an object's text is kept.
-const knownTexts = new WeakMap<object, string>()
+// A value is not changed once held or read, so an object's text is kept for
+// as long as what holds or reads it.
+export class GraphValueTexts {
+  private readonly texts = new WeakMap<object, string>()
 
-export function graphValueText(value: unknown): string {
-  if (typeof value !== 'object' || value === null) {
-    return canonicalJson(value)
+  readonly known = (value: object): string | undefined => this.texts.get(value)
+
+  readonly text = (value: unknown): string => {
+    if (typeof value !== 'object' || value === null) {
+      return canonicalJson(value)
+    }
+    let text = this.texts.get(value)
+    if (text === undefined) {
+      text = canonicalJson(value)
+      this.texts.set(value, text)
+    }
+    return text
   }
-  let text = knownTexts.get(value)
-  if (text === undefined) {
-    text = canonicalJson(value)
-    knownTexts.set(value, text)
+
+  keep(value: object, text: string): void {
+    this.texts.set(value, text)
   }
-  return text
 }
 
 /** Checks a subject's value as read (O3). */
-export function graphOverlayValueCheck({
-  name,
-  spec,
-}: Omit<GraphRegisteredOverlay, 'records'>): (
-  raw: unknown,
-) => unknown[] | GraphOverlayError {
+export function graphOverlayValueCheck(
+  { name, spec }: Omit<GraphRegisteredOverlay, 'records'>,
+  textOf: (value: unknown) => string = canonicalJson,
+): (raw: unknown) => unknown[] | GraphOverlayError {
   const { repeatable } = spec
   const refused = (rule: GraphOverlayRule, detail: string) =>
     new GraphOverlayError(rule, name, detail)
@@ -341,7 +348,7 @@ export function graphOverlayValueCheck({
     if (repeatable) {
       let last: string | undefined
       for (const element of elements) {
-        const text = graphValueText(element)
+        const text = textOf(element)
         if (last !== undefined && compareCodeUnits(last, text) >= 0) {
           return refused('O3', 'holds values out of order or repeated')
         }
@@ -669,8 +676,9 @@ export type GraphOverlayLayout = {
 export async function graphOverlayRecordsOf(
   layouts: readonly GraphOverlayLayout[],
   start: number,
+  knownText?: (value: object) => string | undefined,
 ): Promise<GraphEncodedOverlays> {
-  const { bodies, scoped } = await pooledRecords(layouts, start)
+  const { bodies, scoped } = await pooledRecords(layouts, start, knownText)
   return {
     bodies: bodies.map(({ name, text, ref }) => ({
       name,
@@ -698,11 +706,12 @@ type PooledRecord = {
 async function pooledRecords(
   layouts: readonly GraphOverlayLayout[],
   start: number,
+  knownText?: (value: object) => string | undefined,
 ): Promise<{
   bodies: ReturnType<GraphRecordPool['place']>
   scoped: PooledRecord[]
 }> {
-  const pool = new GraphRecordPool(value => knownTexts.get(value))
+  const pool = new GraphRecordPool(knownText)
   const scoped: PooledRecord[] = []
   for (const { name, spec, scope, texts, valueOf } of layouts) {
     const form = await layOutGraphOverlayTexts(texts, valueOf.keys())
@@ -721,17 +730,7 @@ async function pooledRecords(
   return { bodies: pool.place(start), scoped }
 }
 
-const sharing = new WeakMap<GraphOverlaySpec<unknown>, boolean>()
 
-
-function holdsShared(spec: GraphOverlaySpec<unknown>): boolean {
-  let shares = sharing.get(spec)
-  if (shares === undefined) {
-    shares = graphSharedTypes(spec.value).size > 0
-    sharing.set(spec, shares)
-  }
-  return shares
-}
 
 function subjectValue(
   { name, spec }: { name: string; spec: GraphOverlaySpec<unknown> },
@@ -936,6 +935,8 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   // One string per text of a value holding shared values, so subjects sharing
   // one compare by identity rather than by every character.
   private readonly sharedTexts = new Map<string, string>()
+  private readonly texts = new GraphValueTexts()
+  private readonly sharing = new WeakMap<GraphOverlaySpec<unknown>, boolean>()
 
   constructor(
     readonly store: S,
@@ -1036,15 +1037,15 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       }
       return 0
     })
-    const check = graphOverlayValueCheck(overlay)
-    const shares = holdsShared(spec)
+    const check = graphOverlayValueCheck(overlay, this.texts.text)
+    const shares = this.holdsShared(spec)
     const textOf = (element: unknown) => {
       if (!shares || element === null || typeof element !== 'object') {
         return canonicalJson(element)
       }
       let text = textOfShared.get(element)
       if (text === undefined) {
-        text = this.heldText(true, graphValueText(element))
+        text = this.heldText(true, this.texts.text(element))
         textOfShared.set(element, text)
       }
       return text
@@ -1128,6 +1129,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     return this.generation
   }
 
+  /** The value held, which the host must not change, as with `set`. */
   get<Name extends GraphOverlayName<Values>>(
     name: Name,
     path: readonly number[],
@@ -1402,7 +1404,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   ): void {
     const checked = target.registry === this.registry
     for (const name of this.names) {
-      const shares = holdsShared(graphScopedSpec(this.registry, name))
+      const shares = this.holdsShared(graphScopedSpec(this.registry, name))
       // Equal texts of separate copies compare in full, so each is held once.
       const targetTexts = new Map<string, string>()
       const textIn = (text: string) => {
@@ -1447,7 +1449,11 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
 
   protected async encoded(): Promise<GraphEncodedOverlays> {
     const numbering = await this.store.numbering()
-    return graphOverlayRecordsOf(await this.laidOut(numbering), numbering.end)
+    return graphOverlayRecordsOf(
+      await this.laidOut(numbering),
+      numbering.end,
+      this.texts.known,
+    )
   }
 
   private async laidOut(numbering: GraphOverlayNumbering): Promise<GraphOverlayLayout[]> {
@@ -1527,7 +1533,11 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     const type = JSON.stringify(overlayType)
     const numbering = await this.store.numbering()
     const { bodies, scoped } = settledRecords(
-      await pooledRecords(await this.laidOut(numbering), numbering.end),
+      await pooledRecords(
+        await this.laidOut(numbering),
+        numbering.end,
+        this.texts.known,
+      ),
     )
     for (const { name, text } of bodies) {
       if (shouldYieldEventLoop()) {
@@ -1565,6 +1575,15 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       doc.push(JSON.parse(text))
     }
     return doc
+  }
+
+  private holdsShared(spec: GraphOverlaySpec<unknown>): boolean {
+    let shares = this.sharing.get(spec)
+    if (shares === undefined) {
+      shares = graphSharedTypes(spec.value).size > 0
+      this.sharing.set(spec, shares)
+    }
+    return shares
   }
 
   private heldText(shares: boolean, text: string): string {
@@ -1639,10 +1658,10 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
         `refuses the value ${canonicalJson(value)}`,
       )
     }
-    const shares = holdsShared(spec)
+    const shares = this.holdsShared(spec)
     const written = this.heldText(shares, text ?? canonicalJson(value))
     if (shares && typeof value === 'object' && value !== null) {
-      knownTexts.set(value, written)
+      this.texts.keep(value, written)
     }
     let held = this.values.get(name)
     if (!held) {
@@ -1714,6 +1733,7 @@ export class RichSBOMOverlays<P, Values> extends GraphOverlays<
   RichSBOMStore<P>,
   Values
 > {
+  /** Keeps values of `doc` itself, so the host must not change it afterwards. */
   static async load<P, Values>(
     doc: readonly unknown[],
     idOf: (id: P) => string,
