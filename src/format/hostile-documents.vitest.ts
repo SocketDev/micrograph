@@ -3,11 +3,13 @@ import { describe, expect, it } from 'vitest'
 import { canonicalJson } from '../util/canonical-json.js'
 import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../overlay/overlay-records.js'
-import { MICRO_SBOM_HEADER } from './document.js'
+import { MICRO_SBOM_HEADER, isObject } from './document.js'
 import {
   MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
+import { declaredIn } from '../testing/test-declarations.js'
+import { HOST } from '../testing/test-host.js'
 import { isolated } from '../testing/test-isolation.js'
 import { validateMicroSBOM } from './validate.js'
 
@@ -168,7 +170,7 @@ function inserted(doc: Doc, at: number, record: Record<string, unknown>): Doc {
 }
 
 function withRecords(...records: Record<string, unknown>[]): Doc {
-  return [...base(), ...records]
+  return declaredIn(HOST, [...base(), ...records]).filter(isObject)
 }
 
 // A record of member locations over the workspace's three members.
@@ -767,11 +769,9 @@ describe.concurrent('overlay forms and items', { timeout: 60_000 }, () => {
       affects(1),
     )
     expect(await run('validate', doc)).toMatchObject(rules())
-    const written = canonicalJson([
-      ...base(),
-      advisories({ see: 0 }),
-      affects(0),
-    ])
+    const written = canonicalJson(
+      withRecords(advisories({ see: 0 }), affects(0)),
+    )
     expect(await run('compose', doc)).toMatchObject(
       returned({ rules: [], text: written }),
     )
@@ -802,9 +802,8 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
     `${'{"a":'.repeat(depth)}1${'}'.repeat(depth)}`
 
   const item = (value: string) =>
-    textWith(
-      `{"type":"overlay","name":"example.advisory","scope":[],"subjects":1,"entries":[${value}]}`,
-      JSON.stringify({
+    JSON.stringify(
+      withRecords(items('example.advisory', ['ITEM']), {
         type: 'overlay',
         name: 'example.affects',
         scope: [PRODUCER],
@@ -812,7 +811,7 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
         at: [0, 1],
         entries: [[0], [0]],
       }),
-    )
+    ).replace('"ITEM"', value)
 
   // A repeatable subject's value as read is the list of its values.
   it('reads an item as deep as a repeatable value lets it nest', async ({ expect }) => {
@@ -1083,17 +1082,18 @@ describe('registries', () => {
       constructor: location,
       hasOwnProperty: location,
     })
-    const doc = withRecords(
+    const doc = declaredIn(registry, [
+      ...base(),
       ...['__proto__', 'constructor', 'hasOwnProperty'].flatMap(name => [
         { ...definedAt({ at: [0], entries: [[0]] }), name },
         items(`${name}//file`, ['manifest']),
       ]),
-    )
+    ])
     expect(await validateMicroSBOM(doc, registry)).toEqual([])
-    const refused = withRecords({
-      ...definedAt({ at: [0], entries: [['x']] }),
-      name: '__proto__',
-    })
+    const refused = declaredIn(registry, [
+      ...base(),
+      { ...definedAt({ at: [0], entries: [['x']] }), name: '__proto__' },
+    ])
     expect(await validateMicroSBOM(refused, registry)).toMatchObject([
       { rule: 'O3' },
     ])

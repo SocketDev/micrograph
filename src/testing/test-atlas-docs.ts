@@ -9,6 +9,7 @@ import { ATLAS_OVERLAY_SPECS } from './test-atlas-overlays.generated.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from './test-atlas.generated.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
+import type { GraphOverlayDeclaration } from '../overlay/overlay-registry.js'
 import type { AtlasOverlayValues } from './test-atlas-overlays.generated.js'
 import type { AtlasNodeInput } from './test-atlas.generated.js'
 
@@ -34,6 +35,7 @@ export const ATLAS_HOPS = compileGraphSpec({
 })
 export const ATLAS_HEADER = { is: 'atlas-header', spec: 'atlas', version: 1 }
 export const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
+export const ATLAS_BUILT_INS: ReadonlyMap<string, GraphOverlayDeclaration<unknown>> = new Map()
 
 export type AtlasOverlays = GraphOverlays<GraphDocumentStore, AtlasOverlayValues>
 
@@ -144,11 +146,11 @@ export async function atlasOverlaid(
   doc: readonly unknown[],
   set: (overlays: AtlasOverlays) => void,
 ): Promise<{ written: unknown[]; overlays: AtlasOverlays }> {
-  const overlays = new GraphOverlays(await GraphDocumentStore.read(ATLAS, doc), ATLAS_OVERLAYS)
+  const overlays = new GraphOverlays(await GraphDocumentStore.read(ATLAS, doc), ATLAS_OVERLAYS, ATLAS_BUILT_INS)
   set(overlays)
   const written = await overlays.document()
   return {
     written,
-    overlays: await GraphOverlays.read(await GraphDocumentStore.read(ATLAS, written), written, ATLAS_OVERLAYS),
+    overlays: await GraphOverlays.read(await GraphDocumentStore.read(ATLAS, written), written, ATLAS_OVERLAYS, ATLAS_BUILT_INS),
   }
 }

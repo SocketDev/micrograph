@@ -7,7 +7,7 @@ import {
   sameGraphValueType,
 } from '../graph/graph-spec.js'
 import { isObject } from '../format/document.js'
-import { refuseNonIJsonString } from '../util/canonical-json.js'
+import { compareCodeUnits, refuseNonIJsonString } from '../util/canonical-json.js'
 
 import type { GraphValueType } from '../graph/graph-spec.js'
 import type { MicroSBOMSubjectKind } from '../format/micro-sbom.generated.js'
@@ -85,43 +85,55 @@ export function graphReferencedSpec<Values>(
   return spec
 }
 
-export function graphSharedTypes(
+export function graphSharedTypes(type: GraphValueType): Map<string, GraphValueType> {
+  return namedTypes(type, false)
+}
+
+function namedTypes(
   type: GraphValueType,
+  refs: boolean,
   found: Map<string, GraphValueType> = new Map(),
 ): Map<string, GraphValueType> {
   switch (type.type) {
+    case 'ref':
     case 'shared':
-      if (!found.has(type.name)) {
+      if (type.type === 'ref' && !refs) {
+        namedTypes(type.value, refs, found)
+      } else if (!found.has(type.name)) {
         found.set(type.name, type.value)
-        graphSharedTypes(type.value, found)
+        namedTypes(type.value, refs, found)
       }
       break
-    case 'ref':
-      graphSharedTypes(type.value, found)
-      break
     case 'map':
-      graphSharedTypes(type.values, found)
+      namedTypes(type.values, refs, found)
       break
     case 'list':
-      graphSharedTypes(type.items, found)
+      namedTypes(type.items, refs, found)
       break
     case 'union':
       for (const alternative of type.alternatives.values()) {
-        graphSharedTypes(alternative, found)
+        namedTypes(alternative, refs, found)
       }
       break
     case 'object':
       for (const property of type.properties.values()) {
-        graphSharedTypes(property, found)
+        namedTypes(property, refs, found)
       }
       break
   }
   return found
 }
 
+export function graphSharedIsValue(
+  spec: GraphOverlayDeclaration<unknown> | undefined,
+  value: unknown,
+): boolean {
+  return spec !== undefined && isGraphSharedSpec(spec) && spec.isValue(value)
+}
+
 /** Whether every shared value in `value` is one its type's spec accepts. */
-export function graphSharedValuesAccepted<Values>(
-  registry: GraphOverlayRegistry<Values>,
+export function graphSharedValuesAccepted(
+  specOf: (name: string) => GraphOverlayDeclaration<unknown> | undefined,
   type: GraphValueType,
   value: unknown,
 ): boolean {
@@ -131,20 +143,20 @@ export function graphSharedValuesAccepted<Values>(
   switch (type.type) {
     case 'shared':
       return (
-        graphSharedSpecOf(registry, type.name)?.isValue(value) === true &&
-        graphSharedValuesAccepted(registry, type.value, value)
+        graphSharedIsValue(specOf(type.name), value) &&
+        graphSharedValuesAccepted(specOf, type.value, value)
       )
     case 'ref':
-      return graphSharedValuesAccepted(registry, type.value, value)
+      return graphSharedValuesAccepted(specOf, type.value, value)
     case 'union': {
       const chosen = [...type.alternatives.values()][graphAlternativeOf(type, value)]
-      return chosen !== undefined && graphSharedValuesAccepted(registry, chosen, value)
+      return chosen !== undefined && graphSharedValuesAccepted(specOf, chosen, value)
     }
     case 'list':
       return (
         Array.isArray(value) &&
         value.every((item: unknown) =>
-          graphSharedValuesAccepted(registry, type.items, item),
+          graphSharedValuesAccepted(specOf, type.items, item),
         )
       )
     case 'map':
@@ -156,7 +168,7 @@ export function graphSharedValuesAccepted<Values>(
           return (
             !below ||
             member === undefined ||
-            graphSharedValuesAccepted(registry, below.type, member)
+            graphSharedValuesAccepted(specOf, below.type, member)
           )
         })
       )
@@ -172,22 +184,61 @@ export function graphSubjectValueType(
   return spec.repeatable ? { type: 'list', items: spec.value } : spec.value
 }
 
+// Declarations (§8) give a union's alternatives in code-unit order.
+function unionsInOrder(type: GraphValueType): boolean {
+  switch (type.type) {
+    case 'union': {
+      const names = [...type.alternatives.keys()]
+      return (
+        names.every((name, at) => at === 0 || compareCodeUnits(names[at - 1] ?? '', name) < 0) &&
+        [...type.alternatives.values()].every(unionsInOrder)
+      )
+    }
+    case 'map':
+      return unionsInOrder(type.values)
+    case 'list':
+      return unionsInOrder(type.items)
+    case 'object':
+      return [...type.properties.values()].every(unionsInOrder)
+    default:
+      return true
+  }
+}
+
+/** The character §8 keeps out of names, if `name` has one. */
+export function graphNameBreak(name: string): string | undefined {
+  return ['/', '#'].find(character => name.includes(character))
+}
+
+function refuseDeclaredName(name: string, what: string): void {
+  const character = graphNameBreak(name)
+  if (character) {
+    throw new Error(`${what} ${name} has a ${character} in its name`)
+  }
+}
+
 /**
- * Refuses a registry with a `/` in a name, a name that is not I-JSON, a
- * single-valued overlay whose value is a union, or a shared type it does not
- * register as that type.
+ * Refuses a registry with a `/` or `#` in a name, a name that is not I-JSON,
+ * a single-valued overlay whose value is a union, a union whose alternatives
+ * are not in code-unit order, or a shared type it does not register as that
+ * type.
  */
 export function defineGraphOverlayRegistry<Values>(
   registry: GraphOverlayRegistry<Values>,
 ): GraphOverlayRegistry<Values> {
   for (const name of graphOverlayNames(registry)) {
-    if (name.includes('/')) {
-      throw new Error(`Overlay ${name} has a / in its name`)
-    }
+    refuseDeclaredName(name, 'Overlay')
     refuseNonIJsonString(name)
     const spec = registry[name]
     if (!isGraphSharedSpec(spec) && !spec.repeatable && isGraphUnion(spec.value)) {
       throw new Error(`Overlay ${name} has a union for its value, which no record of its own holds`)
+    }
+    const named = namedTypes(spec.value, true)
+    for (const type of named.keys()) {
+      refuseDeclaredName(type, `Overlay ${name} names type`)
+    }
+    if (![spec.value, ...named.values()].every(unionsInOrder)) {
+      throw new Error(`Overlay ${name} has a union whose alternatives are not in code-unit order`)
     }
     for (const [shared, type] of graphSharedTypes(spec.value)) {
       if (!sameGraphValueType(graphReferencedSpec(registry, name, shared).value, type)) {
@@ -258,6 +309,12 @@ export function graphOverlayNames<Values>(
   return Object.keys(registry)
     .filter(name => isGraphOverlayName(registry, name))
     .sort()
+}
+
+export function graphOverlaySpecs<Values>(
+  registry: GraphOverlayRegistry<Values>,
+): [string, GraphOverlayDeclaration<unknown>][] {
+  return graphOverlayNames(registry).map(name => [name, registry[name]])
 }
 
 export type MicroSBOMOverlayName<Values> = GraphOverlayName<Values>

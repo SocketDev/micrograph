@@ -361,7 +361,7 @@ export class ReferenceWriter {
   }
 
   // A record's values as written, its lists in chunks.
-  #write({ record, type }: Pending): unknown {
+  #write({ record, type }: Pending): Record<string, unknown> {
     const { name, at, entries, values, lengths, column } = record
     const list = (member: string, items: readonly unknown[] | undefined) =>
       items && this.#chunked([name, member], items, chunk => chunk)
@@ -417,7 +417,15 @@ export class ReferenceWriter {
     return pending
   }
 
-  records(start: number): { readonly unscoped: string[]; readonly scoped: string[] } {
+  /** `declarationOf` gives the declaration (RS §8) a spot's records name, if any. */
+  records(
+    start: number,
+    declarationOf: (spot: string) => number | undefined = () => undefined,
+  ): { readonly unscoped: string[]; readonly scoped: string[] } {
+    const declared = (name: string) => {
+      const declaration = declarationOf(name)
+      return declaration === undefined ? {} : { declaration }
+    }
     for (const { record, type } of this.#pending) {
       for (const value of [...(record.entries ?? []), ...(record.values ?? [])]) {
         this.#collect(record.name, type, value)
@@ -426,7 +434,10 @@ export class ReferenceWriter {
     for (const space of this.#spaces.values()) {
       space.numbers = new Map([...space.items.keys()].sort(compareCodeUnits).map((text, at) => [text, at]))
     }
-    const scoped = [...this.#pending, ...this.#spaceRecords()].map(pending => this.#write(pending))
+    const scoped = [...this.#pending, ...this.#spaceRecords()].map(pending => ({
+      ...this.#write(pending),
+      ...declared(pending.record.name),
+    }))
     const positions = new Map<Unscoped, number>()
     const written = (value: unknown) =>
       canonicalJson(
@@ -439,10 +450,15 @@ export class ReferenceWriter {
       const ordered = unscoped
         .filter(record => record.level === level)
         .map(record => ({ record, text: written(record.value) }))
-        .sort((a, b) => compareCodeUnits(a.record.name, b.record.name) || compareCodeUnits(a.text, b.text))
+        .sort(
+          (a, b) =>
+            (declarationOf(a.record.name) ?? -1) - (declarationOf(b.record.name) ?? -1) ||
+            compareCodeUnits(a.record.name, b.record.name) ||
+            compareCodeUnits(a.text, b.text),
+        )
       for (const { record } of ordered) {
         positions.set(record, start + lines.length)
-        lines.push(written({ name: record.name, type: 'overlay', value: record.value }))
+        lines.push(written({ name: record.name, type: 'overlay', ...declared(record.name), value: record.value }))
       }
     }
     return { unscoped: lines, scoped: scoped.map(written) }

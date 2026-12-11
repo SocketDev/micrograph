@@ -2,6 +2,56 @@
   "spec": "micro-sbom",
   "encoding": "macrograph",
   "version": 1,
+  "declarations": [
+    { "name": "test.group", "subject": "group", "value": { "type": "json" } },
+    {
+      "name": "test.member",
+      "subject": "member",
+      "repeatable": true,
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.memberDependency",
+      "subject": "memberDependency",
+      "value": { "type": "json" }
+    },
+    { "name": "test.note", "shared": true, "value": { "type": "json" } },
+    {
+      "name": "test.producer",
+      "subject": "producer",
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.producerPackage",
+      "subject": "producerPackage",
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.use",
+      "subject": "use",
+      "repeatable": true,
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.lists",
+      "subject": "producerPackage",
+      "value": {
+        "properties": {
+          "lines": { "items": { "type": "natural" }, "type": "list" },
+          "notes": { "items": { "ref": "test.note" }, "type": "list" }
+        },
+        "type": "object"
+      },
+      "uses": [3]
+    },
+    {
+      "name": "test.package",
+      "subject": "package",
+      "repeatable": true,
+      "value": { "ref": "test.note" },
+      "uses": [3]
+    }
+  ],
   "producers": [
     {
       "tool": "t",

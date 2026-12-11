@@ -8,7 +8,7 @@ import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS_OVERLAY_SPECS } from '../testing/test-atlas-overlays.generated.js'
 import { queryEngine, queryPaths, subjectPaths, valueOf } from '../testing/test-query.js'
 import { randomModules, reactorRecords } from '../testing/test-utils.js'
-import { ATLAS, ATLAS_HEADER, randomAtlas } from '../testing/test-atlas-docs.js'
+import { ATLAS, ATLAS_BUILT_INS, ATLAS_HEADER, randomAtlas } from '../testing/test-atlas-docs.js'
 import { graphRecordOf } from '../graph/graph-validate.js'
 import { forEachGraphSubject, graphSubjectGraph } from '../overlay/subject-index.js'
 
@@ -125,7 +125,7 @@ const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
 describe('overlay filters over a spec of another format', () => {
   it('finds the subjects an overlay value holds for', async () => {
     const doc = atlas()
-    const overlays = new GraphOverlays(await GraphDocumentStore.read(ATLAS, doc), ATLAS_OVERLAYS)
+    const overlays = new GraphOverlays(await GraphDocumentStore.read(ATLAS, doc), ATLAS_OVERLAYS, ATLAS_BUILT_INS)
     overlays.set('atlas.toll', [17, 14, 11, 7], 2)
     overlays.set('atlas.toll', [17, 16, 11, 7], 3)
     overlays.set('atlas.toll', [17, 15, 13, 9], 2)

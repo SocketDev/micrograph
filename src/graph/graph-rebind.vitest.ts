@@ -10,6 +10,7 @@ import { GraphTreeMeter } from '../overlay/subject-index.js'
 import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS_OVERLAY_SPECS } from '../testing/test-atlas-overlays.generated.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../testing/test-atlas.generated.js'
+import { ATLAS_BUILT_INS } from '../testing/test-atlas-docs.js'
 
 import type { GraphBuilderSpec } from './graph-builder.js'
 import type { AtlasOverlayValues } from '../testing/test-atlas-overlays.generated.js'
@@ -71,7 +72,7 @@ function build(cutB: boolean, spec = ATLAS): Built {
   })
   const map = store.add({ of: 'map', title: 't', regions: [north, south] })
   return {
-    overlays: new GraphOverlays(store, ATLAS_OVERLAYS),
+    overlays: new GraphOverlays(store, ATLAS_OVERLAYS, ATLAS_BUILT_INS),
     map,
     north,
     south,
@@ -151,7 +152,7 @@ describe('rebindGraphOverlays', () => {
       })
       const region = store.add({ of: 'region', name: 'north', routes: [route] })
       const map = store.add({ of: 'map', title: 't', regions: [region] })
-      const overlays = new GraphOverlays(store, ATLAS_OVERLAYS)
+      const overlays = new GraphOverlays(store, ATLAS_OVERLAYS, ATLAS_BUILT_INS)
       overlays.set('atlas.toll', [map, region, route, start], 1)
       return overlays
     }
@@ -187,7 +188,7 @@ describe('rebindGraphOverlays', () => {
         region('south', 'C'),
       ]
       const map = store.add({ of: 'map', title: 't', regions })
-      return { overlays: new GraphOverlays(store, ATLAS_OVERLAYS), map, regions }
+      return { overlays: new GraphOverlays(store, ATLAS_OVERLAYS, ATLAS_BUILT_INS), map, regions }
     }
     const old = built()
     const now = built()

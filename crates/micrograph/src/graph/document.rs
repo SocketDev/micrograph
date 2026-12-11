@@ -152,10 +152,24 @@ impl Reader<'_> {
     fn classify(&mut self, record: Option<&Members>, at: usize) -> i32 {
         let spec = self.spec;
         let kind_type = record.and_then(|record| record.get(&spec.type_member));
+        let declarations = spec.blocks.len();
+        if let (Some(_), Some(Light::Str(name))) = (record, kind_type)
+            && *name == spec.declaration_type
+        {
+            if self.block > declarations {
+                self.out_of_block.push(Problem::at(
+                    &spec.rules.blocks,
+                    at,
+                    "a declaration after an overlay",
+                ));
+            }
+            self.block = self.block.max(declarations);
+            return -1;
+        }
         if let (Some(record), Some(Light::Str(name))) = (record, kind_type)
             && *name == spec.overlay_type
         {
-            self.block = spec.blocks.len();
+            self.block = declarations + 1;
             if record.has("scope") {
                 self.scoped = true;
                 return -1;

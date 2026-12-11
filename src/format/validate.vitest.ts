@@ -11,6 +11,7 @@ import {
   reactor,
   reactorRecords,
 } from '../testing/test-utils.js'
+import { declaredIn } from '../testing/test-declarations.js'
 import { validateMicroSBOM } from './validate.js'
 
 import type { MicroSBOM } from './document.js'
@@ -413,7 +414,9 @@ describe('validateMicroSBOM on overlays', () => {
       entries: ['yes'],
     })
     expect(
-      (await validateMicroSBOM(refused, FLAGGED)).map(({ rule }) => rule),
+      (await validateMicroSBOM(declaredIn(FLAGGED, refused), FLAGGED)).map(
+        ({ rule }) => rule,
+      ),
     ).toEqual(['O3'])
   })
 })
@@ -461,11 +464,16 @@ async function withShared(ids: readonly string[] = ['EX-1', 'EX-2']): Promise<Mi
 }
 
 async function sharedRules(doc: readonly unknown[]): Promise<MicroSBOMRule[]> {
-  return (await validateMicroSBOM(doc, SHARED)).map(({ rule }) => rule)
+  return (await validateMicroSBOM(declaredIn(SHARED, doc), SHARED)).map(
+    ({ rule }) => rule,
+  )
 }
 
 function named(doc: readonly unknown[], name: string): number {
-  const at = doc.findIndex(record => isObject(record) && record['name'] === name)
+  const at = doc.findIndex(
+    record =>
+      isObject(record) && record['type'] === 'overlay' && record['name'] === name,
+  )
   if (at < 0) {
     throw new Error(`No record named ${name}`)
   }
@@ -516,7 +524,7 @@ describe('validateMicroSBOM on shared types', () => {
     expect(await sharedRules([...doc, { ...record, name: 'example.advisory/id' }])).toEqual(['O1'])
   })
 
-  it('reports an unscoped record that is no chunk as O1, and one with no JSON value as O3', async () => {
+  it('reports an unscoped record that is no chunk as O1, and one with no JSON value as O3, but skips one of no declared overlay', async () => {
     const doc = await withShared()
     const scoped = doc.findIndex(record => isObject(record) && 'scope' in record)
     const insert = (record: unknown) => [...doc.slice(0, scoped), record, ...doc.slice(scoped)]
@@ -524,10 +532,11 @@ describe('validateMicroSBOM on shared types', () => {
     for (const chunk of [
       { type: 'overlay', name: 'example.affects/entries/chunk' },
       { type: 'overlay', name: 'example.affects/entries/chunk', value: Number.NaN },
-      { type: 'overlay', name: 'example.unknown/entries/chunk', value: [undefined] },
     ]) {
       expect(await sharedRules(insert(chunk))).toEqual(['O3'])
     }
+    const undeclared = { type: 'overlay', name: 'example.unknown/entries/chunk', value: [undefined] }
+    expect(await sharedRules(insert(undeclared))).toEqual([])
   })
 
   it('reports a space record, or a scoped record, without a subject count as O2', async () => {

@@ -59,6 +59,7 @@ export function describeGraphSpec(spec: GraphSpec): unknown {
     inputTypeMember: spec.inputTypeMember,
     headerType: spec.headerType,
     overlayType: spec.overlayType,
+    declarationType: spec.declarationType,
     rules: spec.rules,
     kinds: spec.kinds.map(kind => ({
       index: kind.index,

@@ -1,5 +1,4 @@
 import { canonicalJson } from '../util/canonical-json.js'
-import { graphScopedSpec } from '../overlay/overlay-registry.js'
 import {
   GraphSubjectIndex,
   GraphTreeMeter,
@@ -71,22 +70,22 @@ export async function rebindGraphOverlays<
   const before = await bindingSide(from.store, rebinding, readings, charged)
   const after = await bindingSide(to.store, rebinding, readings, charged)
   const cutOf = cutNodes(rebinding, before, cut)
-  const named = Array.from(from.names, name => {
-    const scoped = graphScopedSpec(from.registry, name)
+  const named = Array.from(from.keys, name => {
+    const scoped = from.overlaySpec(name)
     const subject = spec.subjects.get(scoped.subject)
     if (!subject) {
       throw new Error(
         `The ${spec.name} spec has no subject kind ${scoped.subject}`,
       )
     }
-    return { name, repeatable: scoped.repeatable, subject }
+    return { name, into: to.owners.adopt(from.ownerOf(name)).key, subject }
   })
   const plan = new Pairing(spec, rebinding, before, after, cutOf)
   for (const subject of new Set(named.map(({ subject }) => subject))) {
     await plan.pair(subject)
   }
   const ambiguous = (await plan.readTrees()) + plan.shared
-  for (const { name, repeatable, subject } of named) {
+  for (const { name, into, subject } of named) {
     for (const path of from.subjects(name)) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
@@ -95,12 +94,10 @@ export async function rebindGraphOverlays<
       if (!targets) {
         continue
       }
-      const values = repeatable
-        ? from.all(name, path)
-        : [from.get(name, path)]
+      const values = from.valuesOf(name, path)
       for (const target of targets) {
         for (const value of values) {
-          to.state(name, target, value)
+          to.stateOf(into, target, value)
         }
       }
     }

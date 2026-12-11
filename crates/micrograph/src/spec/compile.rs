@@ -110,6 +110,7 @@ pub(super) fn compile(json: &Json) -> Compiled<Spec> {
     };
     let header_type = text(member(spec, "headerType"), "headerType")?.to_string();
     let overlay_type = text(member(spec, "overlayType"), "overlayType")?.to_string();
+    let declaration_type = text(member(spec, "declarationType"), "declarationType")?.to_string();
     let rules = rule_names(member(spec, "rules"))?;
     let blocks = block_names
         .iter()
@@ -136,6 +137,7 @@ pub(super) fn compile(json: &Json) -> Compiled<Spec> {
         input_type_member,
         header_type,
         overlay_type,
+        declaration_type,
         rules,
         kinds,
         blocks,

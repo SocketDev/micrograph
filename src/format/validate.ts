@@ -9,16 +9,18 @@ import {
   GraphOverlayError,
   documentSubjectGraph,
   graphItemReader,
-  registeredGraphOverlays,
+  graphOverlaysAmong,
   microSBOMOverlayRecords,
   graphOverlayValueCheck,
   microSBOMOverlayValues,
 } from '../overlay/overlay.js'
+import { GraphOverlayOwners } from '../overlay/overlay-declarations.js'
 import {
   defineGraphOverlayRegistry,
   isGraphSharedSpec,
   isGraphOverlayName,
 } from '../overlay/overlay-registry.js'
+import { MICRO_SBOM_BUILT_INS } from './micro-sbom-built-ins.js'
 import { GraphRecordReader, graphItemBudget } from '../overlay/overlay-records.js'
 import { MicroSBOMRecordError } from '../store/store.js'
 
@@ -91,9 +93,10 @@ export async function validateMicroSBOM<Values>(
   }
   const { records: nodes } = core.graph
 
+  const owners = GraphOverlayOwners.of(registry, MICRO_SBOM_BUILT_INS)
   let overlays: ReturnType<typeof microSBOMOverlayRecords>
   try {
-    overlays = microSBOMOverlayRecords(doc)
+    overlays = microSBOMOverlayRecords(doc, owners)
   } catch (error) {
     if (
       !(error instanceof GraphOverlayError) &&
@@ -103,7 +106,19 @@ export async function validateMicroSBOM<Values>(
     }
     return [{ rule: error.rule, detail: error.message }]
   }
-  const { scoped: scopedRecords, chunks } = overlays
+  const { declarations, scoped: scopedRecords, chunks } = overlays
+  const declarationAt = new Map<string, number>()
+  for (const [at, { exact }] of declarations) {
+    const first = declarationAt.get(exact)
+    if (first !== undefined) {
+      problems.push({
+        rule: 'W8',
+        at,
+        detail: `a declaration equal to record ${first}`,
+      })
+    }
+    declarationAt.set(exact, at)
+  }
   const reader = new GraphRecordReader(chunks, itemBudget ?? graphItemBudget(doc))
   const chunkAt = new Map<string, number>()
   for (const [at, { name, value }] of chunks) {
@@ -112,7 +127,7 @@ export async function validateMicroSBOM<Values>(
       problems.push({
         rule: 'O3',
         at,
-        detail: `overlay ${name} has a chunk with no JSON value`,
+        detail: `overlay ${owners.written(name)} has a chunk with no JSON value`,
       })
       continue
     }
@@ -126,12 +141,11 @@ export async function validateMicroSBOM<Values>(
       })
     }
     chunkAt.set(key, at)
-    const owner = name.split('/')[0] ?? name
-    if (isGraphOverlayName(registry, owner) && !/\/chunks?$/.test(name)) {
+    if (!/\/chunks?$/.test(name)) {
       problems.push({
         rule: 'O1',
         at,
-        detail: `overlay ${name} has a record with no scope that is no chunk`,
+        detail: `overlay ${owners.written(name)} has a record with no scope that is no chunk`,
       })
     }
   }
@@ -139,15 +153,15 @@ export async function validateMicroSBOM<Values>(
     if (!(error instanceof GraphOverlayError)) {
       throw error
     }
-    problems.push({ rule: error.rule, detail: error.message })
+    problems.push({ rule: error.rule, detail: owners.writtenError(error).message })
   }
   let items: GraphItemReader | undefined
   try {
-    items = await graphItemReader(registry, scopedRecords, reader)
+    items = await graphItemReader(owners, scopedRecords, reader)
   } catch (error) {
     failed(error)
   }
-  const registered = registeredGraphOverlays(registry, scopedRecords)
+  const registered = graphOverlaysAmong(owners, scopedRecords)
   const walked = items
     ? await microSBOMOverlayValues(
         documentSubjectGraph(doc, nodes),
@@ -160,10 +174,10 @@ export async function validateMicroSBOM<Values>(
   for (const [at, overlay] of items ? registered.entries() : []) {
     const values = walked[at]
     if (values === undefined) {
-      throw new Error(`Overlay ${overlay.name} was not walked`)
+      throw new Error(`Overlay ${owners.written(overlay.name)} was not walked`)
     }
     if (values instanceof GraphOverlayError) {
-      problems.push({ rule: values.rule, detail: values.message })
+      problems.push({ rule: values.rule, detail: owners.writtenError(values).message })
       everyValueRead = false
       continue
     }
@@ -173,7 +187,7 @@ export async function validateMicroSBOM<Values>(
       if (refused instanceof GraphOverlayError) {
         problems.push({
           rule: refused.rule,
-          detail: `${refused.message}, at [${path.join(',')}]`,
+          detail: `${owners.writtenError(refused).message}, at [${path.join(',')}]`,
         })
       }
     }

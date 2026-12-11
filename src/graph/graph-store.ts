@@ -1,5 +1,10 @@
 import { canonicalJson } from '../util/canonical-json.js'
-import { RECORD_CHUNK, RECORD_SCOPED, classifyGraphRecords } from '../format/core-rules.js'
+import {
+  RECORD_CHUNK,
+  RECORD_DECLARATION,
+  RECORD_SCOPED,
+  classifyGraphRecords,
+} from '../format/core-rules.js'
 import { bindGraphExtensions } from './graph-extensions.js'
 import {
   GraphRecordError,
@@ -16,8 +21,8 @@ const NO_TARGETS: readonly number[] = []
 
 /**
  * The graph records of a document of any spec, as read: each node is its
- * position, and the records before the first overlay are written back as
- * they were.
+ * position, and the records before the first declaration or overlay are
+ * written back as they were.
  */
 export class GraphDocumentStore implements GraphOverlayStore {
   private constructor(
@@ -53,7 +58,10 @@ export class GraphDocumentStore implements GraphOverlayStore {
     }
     const { codes } = classifyGraphRecords(doc, spec)
     const end = codes.findIndex(
-      code => code === RECORD_CHUNK || code === RECORD_SCOPED,
+      code =>
+        code === RECORD_DECLARATION ||
+        code === RECORD_CHUNK ||
+        code === RECORD_SCOPED,
     )
     return new GraphDocumentStore(
       spec,
