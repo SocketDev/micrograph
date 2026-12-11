@@ -6,7 +6,7 @@ import {
   defineGraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
 import { MicroSBOMStore } from '../store/store.js'
-import { SPDX_DOCUMENTS, SPDX_FULL, SPDX_NAMESPACE } from '../testing/test-spdx.js'
+import { SPDX_DOCUMENTS, SPDX_FULL, SPDX_NAMESPACE, SPDX_NOASSERTION_BESIDE } from '../testing/test-spdx.js'
 import { identity, newStore, reactor } from '../testing/test-utils.js'
 import { SPDXError } from './spdx-document.js'
 import { spdxDifference } from './spdx-equivalence.js'
@@ -65,6 +65,28 @@ describe('writeSPDX', () => {
     }
   })
 
+  it('writes NOASSERTION back where the graph alone states it', async () => {
+    const overlays = emptyOverlays()
+    const producer = await addSPDX(overlays, SPDX_NOASSERTION_BESIDE)
+    const kept = await overlays.under('spdx.dependencies', [producer])
+    const threeOn = { spdxElementId: 'SPDXRef-three', relationshipType: 'DEPENDS_ON' }
+    expect([...kept.values()].flat().flat()).not.toContainEqual(expect.objectContaining(threeOn))
+    const written = await writeSPDX(overlays, producer)
+    expect(spdxDifference(SPDX_NOASSERTION_BESIDE, written)).toBeUndefined()
+    const relationships = Array.isArray(written['relationships']) ? written['relationships'] : []
+    const unknown = relationships.filter(statement => statement['relatedSpdxElement'] === 'NOASSERTION')
+    expect(unknown).toHaveLength(3)
+    expect(unknown).toEqual(
+      expect.arrayContaining(
+        ['SPDXRef-one', 'SPDXRef-two', 'SPDXRef-three'].map(spdxElementId => ({
+          spdxElementId,
+          relationshipType: 'DEPENDS_ON',
+          relatedSpdxElement: 'NOASSERTION',
+        })),
+      ),
+    )
+  })
+
   it('writes each relationship as it was stated, repeats included', async () => {
     const overlays = emptyOverlays()
     const written = await writeSPDX(overlays, await addSPDX(overlays, SPDX_FULL))
@@ -88,7 +110,10 @@ describe('writeSPDX', () => {
 
   describe('refuses a graph the stated relationships do not give', () => {
     type Graph = (overlays: MicroSBOMOverlays<string, Values>, producerOf: (workspace: number) => number) => void
-    const pkg = { name: 'x', downloadLocation: 'NOASSERTION' }
+    const named = (overlays: MicroSBOMOverlays<string, Values>, path: readonly number[]) => {
+      overlays.set('spdx.name', path, 'x')
+      overlays.set('spdx.downloadLocation', path, 'NOASSERTION')
+    }
     const describes = { spdxElementId: 'SPDXRef-DOCUMENT', relationshipType: 'DESCRIBES', relatedSpdxElement: 'SPDXRef-root' }
     const written = (graph: Graph) => {
       const overlays = emptyOverlays()
@@ -97,7 +122,7 @@ describe('writeSPDX', () => {
         producer = overlays.store.add({ kind: 'producer', tool: 'spdx', workspaces: [workspace] })
         overlays.set('spdx.document', [producer], DOCUMENT)
         const root = overlays.store.add({ kind: 'package', id: id('root') })
-        overlays.set('spdx.package', [producer, root], pkg)
+        named(overlays, [producer, root])
         return producer
       })
       if (overlays.get('spdx.relationships', [producer]) === undefined) {
@@ -108,24 +133,25 @@ describe('writeSPDX', () => {
     it('but writes one they do', async () => {
       await expect(written((overlays, producerOf) => producerOf(rooted(overlays.store, [])))).resolves.toBeDefined()
     })
-    const CASES: readonly (readonly [string, Graph])[] = [
-      ['a dependency no relationship states', (overlays, producerOf) => {
-        const two = overlays.store.add({ kind: 'package', id: id('two') })
-        const dependency = overlays.store.add({ kind: 'dependency', package: two })
-        const producer = producerOf(rooted(overlays.store, [dependency]))
-        overlays.set('spdx.package', [producer, two], pkg)
-      }],
-      ['an unresolved dependency no NOASSERTION states', (overlays, producerOf) => {
+    it('and states what the graph alone states where no relationships are kept', async () => {
+      const document = await written((overlays, producerOf) => {
         const two = overlays.store.add({ kind: 'package', id: id('two') })
         const dependency = overlays.store.add({ kind: 'dependency', package: two, unresolved: true })
-        const producer = producerOf(rooted(overlays.store, [], [dependency]))
-        overlays.set('spdx.package', [producer, two], pkg)
-      }],
+        const producer = producerOf(rooted(overlays.store, [dependency]))
+        named(overlays, [producer, two])
+      })
+      expect(document['relationships']).toEqual([
+        describes,
+        { spdxElementId: 'SPDXRef-root', relationshipType: 'DEPENDS_ON', relatedSpdxElement: 'SPDXRef-two' },
+        { spdxElementId: 'SPDXRef-two', relationshipType: 'DEPENDS_ON', relatedSpdxElement: 'NOASSERTION' },
+      ])
+    })
+    const CASES: readonly (readonly [string, Graph])[] = [
       ['a dependency of more than it lists, which SPDX 2.3 cannot state', (overlays, producerOf) => {
         const two = overlays.store.add({ kind: 'package', id: id('two') })
         const dependency = overlays.store.add({ kind: 'dependency', package: two, unresolved: true, incomplete: true })
         const producer = producerOf(rooted(overlays.store, [], [dependency]))
-        overlays.set('spdx.package', [producer, two], pkg)
+        named(overlays, [producer, two])
         overlays.set('spdx.dependencies', [producer, two], [
           { spdxElementId: 'SPDXRef-two', relationshipType: 'DEPENDS_ON', relatedSpdxElement: 'NOASSERTION' },
         ])
@@ -135,16 +161,27 @@ describe('writeSPDX', () => {
         const dependency = overlays.store.add({ kind: 'dependency', package: two })
         producerOf(rooted(overlays.store, [], [dependency]))
       }],
-      ['a package with no spdx.package value', (overlays, producerOf) => {
+      ['a package with no spdx.name value', (overlays, producerOf) => {
         const two = overlays.store.add({ kind: 'package', id: id('two') })
         const dependency = overlays.store.add({ kind: 'dependency', package: two })
-        producerOf(rooted(overlays.store, [], [dependency]))
+        const producer = producerOf(rooted(overlays.store, [dependency]))
+        overlays.set('spdx.downloadLocation', [producer, two], 'NOASSERTION')
       }],
       ['a relationship stating an edge the graph lacks', (overlays, producerOf) => {
         const two = overlays.store.add({ kind: 'package', id: id('two') })
         const dependency = overlays.store.add({ kind: 'dependency', package: two })
         const producer = producerOf(rooted(overlays.store, [], [dependency]))
-        overlays.set('spdx.package', [producer, two], pkg)
+        named(overlays, [producer, two])
+        overlays.set('spdx.relationships', [producer], [
+          describes,
+          { spdxElementId: 'SPDXRef-root', relationshipType: 'DEPENDS_ON', relatedSpdxElement: 'SPDXRef-two' },
+        ])
+      }],
+      ['a kept relationship stating a dependency the graph states', (overlays, producerOf) => {
+        const two = overlays.store.add({ kind: 'package', id: id('two') })
+        const dependency = overlays.store.add({ kind: 'dependency', package: two })
+        const producer = producerOf(rooted(overlays.store, [dependency]))
+        named(overlays, [producer, two])
         overlays.set('spdx.relationships', [producer], [
           describes,
           { spdxElementId: 'SPDXRef-root', relationshipType: 'DEPENDS_ON', relatedSpdxElement: 'SPDXRef-two' },
@@ -153,7 +190,7 @@ describe('writeSPDX', () => {
       ['package values for a package outside the graph', (overlays, producerOf) => {
         const two = overlays.store.add({ kind: 'package', id: id('two') })
         const producer = producerOf(rooted(overlays.store, []))
-        overlays.set('spdx.package', [producer, two], pkg)
+        named(overlays, [producer, two])
       }],
     ]
     it.each(CASES)('%s', async (_, graph) => {

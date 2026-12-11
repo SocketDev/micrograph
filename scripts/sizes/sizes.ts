@@ -96,17 +96,18 @@ function text(value: unknown): string | undefined {
 function cycloneDXOptions(overlays: SizesOverlays): CycloneDXExportOptions {
   return {
     package: ({ node, producer, id }) => {
-      const members = overlays.get('spdx.package', [producer, node]) ?? {}
-      const refs = Array.isArray(members['externalRefs']) ? members['externalRefs'] : []
+      const subject = [producer, node]
+      const externalRefs = overlays.get('spdx.externalRefs', subject)
+      const refs = Array.isArray(externalRefs) ? externalRefs : []
       const purl = refs
         .filter(isJsonObject)
         .filter(ref => ref['referenceType'] === 'purl')
         .map(ref => text(ref['referenceLocator']))
         .find(locator => locator !== undefined)
-      const version = text(members['versionInfo'])
+      const version = overlays.get('spdx.versionInfo', subject)
       return {
         type: 'library',
-        name: text(members['name']) ?? id,
+        name: overlays.get('spdx.name', subject) ?? id,
         ...(version === undefined ? {} : { version }),
         ...(purl === undefined ? {} : { purl }),
       }

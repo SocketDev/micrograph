@@ -1,6 +1,7 @@
 import { compareCodeUnits, isJsonObject, isJsonValue } from '../util/canonical-json.js'
 import { iJsonBreakNow } from '../util/i-json.js'
 import { EVERY_LIST_UNORDERED, rankUnordered } from '../util/unordered-json.js'
+import { SPDX_OVERLAYS, SPDX_PACKAGE_MEMBERS, SPDX_PACKAGE_VALUE_MEMBERS, spdxPackageOverlay } from './spdx-overlays.js'
 
 import type { JsonValue } from '../util/canonical-json.js'
 
@@ -80,40 +81,8 @@ const DOCUMENT_MEMBERS: ReadonlySet<string> = new Set([
   'relationships',
 ])
 
-export const SPDX_PACKAGE_MEMBERS = [
-  'SPDXID',
-  'annotations',
-  'attributionTexts',
-  'builtDate',
-  'checksums',
-  'comment',
-  'copyrightText',
-  'description',
-  'downloadLocation',
-  'externalRefs',
-  'filesAnalyzed',
-  'hasFiles',
-  'homepage',
-  'licenseComments',
-  'licenseConcluded',
-  'licenseDeclared',
-  'licenseInfoFromFiles',
-  'name',
-  'originator',
-  'packageFileName',
-  'packageVerificationCode',
-  'primaryPackagePurpose',
-  'releaseDate',
-  'sourceInfo',
-  'summary',
-  'supplier',
-  'validUntilDate',
-  'versionInfo',
-] as const
-
-export type SPDXPackageMember = (typeof SPDX_PACKAGE_MEMBERS)[number]
-
 const PACKAGE_MEMBERS: ReadonlySet<string> = new Set(SPDX_PACKAGE_MEMBERS)
+const REQUIRED_PACKAGE_MEMBERS: ReadonlySet<string> = new Set(['name', 'downloadLocation'])
 
 const RELATIONSHIP_MEMBERS: ReadonlySet<string> = new Set([
   'spdxElementId',
@@ -243,10 +212,23 @@ function checkMembers(input: JsonValue): asserts input is SPDXJsonObject {
     throw new SPDXError('spdxVersion', `SPDX version ${String(input['spdxVersion'])} is not ${SPDX_VERSION}`)
   }
   knownMembers(input, DOCUMENT_MEMBERS, 'The document')
-  for (const [list, known] of [['packages', PACKAGE_MEMBERS], ['relationships', RELATIONSHIP_MEMBERS]] as const) {
-    for (const value of listOf(input[list], list)) {
-      knownMembers(objectOf(value, `An element of ${list}`), known, `An element of ${list}`)
+  for (const [index, value] of listOf(input['packages'], 'packages').entries()) {
+    const pkg = objectOf(value, 'An element of packages')
+    knownMembers(pkg, PACKAGE_MEMBERS, 'An element of packages')
+    const named = typeof pkg['SPDXID'] === 'string' ? pkg['SPDXID'] : `packages[${index}]`
+    for (const member of SPDX_PACKAGE_VALUE_MEMBERS) {
+      const held = pkg[member]
+      if (held === undefined) {
+        if (REQUIRED_PACKAGE_MEMBERS.has(member)) {
+          malformed(`Package ${named} has no ${member}, which the SPDX 2.3 schema requires`)
+        }
+      } else if (!SPDX_OVERLAYS[spdxPackageOverlay(member)].isValue(held)) {
+        malformed(`Package ${named}'s ${member} has a value the SPDX 2.3 schema refuses`)
+      }
     }
+  }
+  for (const value of listOf(input['relationships'], 'relationships')) {
+    knownMembers(objectOf(value, 'An element of relationships'), RELATIONSHIP_MEMBERS, 'An element of relationships')
   }
 }
 
@@ -362,6 +344,32 @@ function structureOf(json: SPDXJsonObject): SPDXDocument {
     dependencies.set(spdxId, { statements, dependsOn: [...dependsOn], unresolved })
   }
   return { rest, namespace, root, packages, dependencies, relationships }
+}
+
+export function spdxDependsOn(spdxId: string, related: string): SPDXJsonObject {
+  return { spdxElementId: spdxId, relationshipType: 'DEPENDS_ON', relatedSpdxElement: related }
+}
+
+export function spdxGraphStatements(
+  spdxId: string,
+  { dependsOn, unresolved }: Omit<SPDXDependencies, 'statements'>,
+): SPDXJsonObject[] {
+  const statements = [...new Set(dependsOn)].map(target => spdxDependsOn(spdxId, target))
+  return unresolved ? [...statements, spdxDependsOn(spdxId, SPDX_NOASSERTION)] : statements
+}
+
+export function spdxStatesOnlyTheGraph(spdxId: string, dependencies: SPDXDependencies): boolean {
+  const plain = new Map(spdxGraphStatements(spdxId, dependencies).map(statement => [statement['relatedSpdxElement'], statement]))
+  for (const statement of dependencies.statements) {
+    const target = statement['relatedSpdxElement']
+    const expected = plain.get(target)
+    const keys = expected ? Object.keys(expected) : []
+    if (!expected || Object.keys(statement).length !== keys.length || keys.some(key => statement[key] !== expected[key])) {
+      return false
+    }
+    plain.delete(target)
+  }
+  return plain.size === 0
 }
 
 export function spdxJson(doc: SPDXDocument): SPDXJsonObject {

@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import { SPDX_FULL, SPDX_ROOT_ONLY } from '../testing/test-spdx.js'
-import { SPDXError, parseSPDX, spdxJson } from './spdx-document.js'
+import { SPDXError, parseSPDX, spdxJson, spdxStatesOnlyTheGraph } from './spdx-document.js'
 import { spdxDifference } from './spdx-equivalence.js'
 
 import type { SPDXJsonObject, SPDXRule } from './spdx-document.js'
 
 const BASE = SPDX_ROOT_ONLY
+const ONE = { SPDXID: 'SPDXRef-one', name: 'one', downloadLocation: 'NOASSERTION' }
 
 function withRelationships(...relationships: SPDXJsonObject[]): SPDXJsonObject {
   return {
@@ -69,6 +70,12 @@ const REFUSED: readonly (readonly [SPDXRule, unknown])[] = [
   ['malformed', withRelationships(dependsOn('NONE', 'SPDXRef-one'))],
   ['malformed', { ...withRelationships(), packages: [{ SPDXID: 'NONE', name: 'none', downloadLocation: 'NOASSERTION' }] }],
   ['malformed', { ...withRelationships(), files: [{ SPDXID: 'SPDXRef-a/b', fileName: './f', checksums: [] }] }],
+  ['malformed', { ...BASE, packages: [{ SPDXID: 'SPDXRef-one', name: 1, downloadLocation: 'NOASSERTION' }] }],
+  ['malformed', { ...BASE, packages: [{ SPDXID: 'SPDXRef-one', downloadLocation: 'NOASSERTION' }] }],
+  ['malformed', { ...BASE, packages: [{ SPDXID: 'SPDXRef-one', name: 'one' }] }],
+  ['malformed', { ...BASE, packages: [{ ...ONE, filesAnalyzed: 'false' }] }],
+  ['malformed', { ...BASE, packages: [{ ...ONE, primaryPackagePurpose: 'LIB' }] }],
+  ['malformed', { ...BASE, packages: [{ ...ONE, attributionTexts: [1] }] }],
 ]
 
 describe('parseSPDX', () => {
@@ -109,6 +116,30 @@ describe('parseSPDX', () => {
       }),
     )
     expect(doc.dependencies.get('SPDXRef-two')).toMatchObject({ dependsOn: ['SPDXRef-one'], unresolved: true })
+  })
+
+  it('tells the statements the graph alone states from those it does not', () => {
+    const doc = parseSPDX(SPDX_FULL)
+    const only = [...doc.dependencies]
+      .filter(([spdxId, dependencies]) => spdxStatesOnlyTheGraph(spdxId, dependencies))
+      .map(([spdxId]) => spdxId)
+      .sort()
+    expect(only).toEqual(['SPDXRef-alpha', 'SPDXRef-eps', 'SPDXRef-iota', 'SPDXRef-kappa', 'SPDXRef-theta'])
+    const plain = { dependsOn: ['SPDXRef-two'], unresolved: false }
+    expect(spdxStatesOnlyTheGraph('SPDXRef-one', { ...plain, statements: [dependsOn('SPDXRef-one', 'SPDXRef-two')] })).toBe(true)
+    expect(
+      spdxStatesOnlyTheGraph('SPDXRef-one', {
+        ...plain,
+        statements: [{ ...dependsOn('SPDXRef-one', 'SPDXRef-two'), comment: 'Why.' }],
+      }),
+    ).toBe(false)
+    expect(
+      spdxStatesOnlyTheGraph('SPDXRef-one', {
+        ...plain,
+        statements: [dependsOn('SPDXRef-one', 'SPDXRef-two'), dependsOn('SPDXRef-one', 'SPDXRef-two')],
+      }),
+    ).toBe(false)
+    expect(spdxStatesOnlyTheGraph('SPDXRef-one', { dependsOn: [], unresolved: false, statements: [dependsOn('SPDXRef-one', 'NONE')] })).toBe(false)
   })
 
   it('takes the described package from documentDescribes alone', () => {

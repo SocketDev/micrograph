@@ -1,6 +1,7 @@
 import { addSingleMemberProducer } from '../lockfile/single-member-graph.js'
 import { readOncePerSource } from '../store/source-reads.js'
-import { SPDXError, parseSPDX } from './spdx-document.js'
+import { SPDXError, parseSPDX, spdxStatesOnlyTheGraph } from './spdx-document.js'
+import { SPDX_PACKAGE_VALUE_MEMBERS, spdxPackageOverlay } from './spdx-overlays.js'
 
 import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 import type { SPDXDocument } from './spdx-document.js'
@@ -68,10 +69,15 @@ async function read<Values extends SPDXOverlayValues>(
   }
   for (const { spdxId, members } of doc.packages) {
     const path = [producer, packageAt(spdxId)]
-    overlays.state('spdx.package', path, members)
-    const { statements } = dependenciesOf(spdxId)
-    if (statements.length) {
-      overlays.state('spdx.dependencies', path, statements)
+    for (const member of SPDX_PACKAGE_VALUE_MEMBERS) {
+      const value = members[member]
+      if (value !== undefined) {
+        overlays.state(spdxPackageOverlay(member), path, value)
+      }
+    }
+    const dependencies = dependenciesOf(spdxId)
+    if (!spdxStatesOnlyTheGraph(spdxId, dependencies)) {
+      overlays.state('spdx.dependencies', path, dependencies.statements)
     }
   }
   return producer

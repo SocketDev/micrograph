@@ -1,4 +1,23 @@
 {
+  "types": {
+    "primaryPackagePurpose": {
+      "type": "enum",
+      "values": [
+        "OTHER",
+        "INSTALL",
+        "ARCHIVE",
+        "FIRMWARE",
+        "APPLICATION",
+        "FRAMEWORK",
+        "LIBRARY",
+        "CONTAINER",
+        "SOURCE",
+        "DEVICE",
+        "OPERATING-SYSTEM",
+        "FILE"
+      ]
+    }
+  },
   "overlays": [
     {
       "name": "spdx.document",
@@ -27,14 +46,280 @@
       "written": true
     },
     {
-      "name": "spdx.package",
+      "name": "spdx.annotations",
       "subject": "producerPackage",
       "repeatable": false,
       "value": {
-        "type": "map",
-        "values": {
-          "type": "json"
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.attributionTexts",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "list",
+        "items": {
+          "type": "string"
         }
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.builtDate",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.checksums",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.comment",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.copyrightText",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.description",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.downloadLocation",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.externalRefs",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.filesAnalyzed",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "boolean"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.hasFiles",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "list",
+        "items": {
+          "type": "string"
+        }
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.homepage",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.licenseComments",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.licenseConcluded",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.licenseDeclared",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.licenseInfoFromFiles",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "list",
+        "items": {
+          "type": "string"
+        }
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.name",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.originator",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.packageFileName",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.packageVerificationCode",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "json"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.primaryPackagePurpose",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "ref": "primaryPackagePurpose"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.releaseDate",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.sourceInfo",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.summary",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.supplier",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.validUntilDate",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "spdx.versionInfo",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "string"
       },
       "merge": "agree",
       "written": true
