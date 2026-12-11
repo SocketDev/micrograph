@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import type { GraphOccurrences, GraphQueryEnd, GraphQueryValue } from './graph-query.js'
 
-export const GRAPH_QUERY_NATIVE_VERSION = '0.15.0'
+export const GRAPH_QUERY_NATIVE_VERSION = '0.16.0'
 
 export type NativeListOptions = {
   readonly budget: number
@@ -31,6 +31,7 @@ export type NativeEngine = {
   overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): void
   compile(node: string, limits: string | null): { readonly sort: string; readonly params: string[] }
   start(node: string, params: string[], options: string): Promise<NativeCursor>
+  defaultMemoryLimit(): number
 }
 
 export type NativeSpec = { compiled(): string }

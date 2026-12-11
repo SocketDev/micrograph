@@ -484,8 +484,8 @@ export type GraphQueryFailure =
   | { readonly kind: GraphQueryBudget | 'unanswerable'; readonly message: string }
   | { readonly kind: 'query'; readonly rule: GraphQueryRule; readonly message: string }
 
-// `held`: the most bytes a run held at once: its new cache entries, its live subject sets, what builds them, and the chunk being written.
-export type GraphQueryStats = { readonly ms: number; readonly steps: number; readonly held: number }
+// held, built: bytes, as B5 counts them.
+export type GraphQueryStats = { readonly ms: number; readonly steps: number; readonly held: number; readonly built: number }
 
 export type GraphListOptions = {
   readonly budget?: number
@@ -831,6 +831,7 @@ function sortOf(sort: string): GraphQuerySort {
 /** Queries over a document of any spec: its subjects, walks and overlays. */
 export class GraphQueryEngine {
   private readonly engine: NativeEngine
+  readonly defaultMemoryLimit: number
   private readonly sent = new Map<string, number>()
   private readonly kinds = new Set<string>()
   private turn: Promise<unknown> = Promise.resolve()
@@ -856,6 +857,7 @@ export class GraphQueryEngine {
     } catch (error) {
       throw rethrown(error)
     }
+    this.defaultMemoryLimit = this.engine.defaultMemoryLimit()
   }
 
   private learnKinds(names: Iterable<string>): void {
@@ -930,7 +932,7 @@ export class GraphQueryEngine {
       params: options.params ?? {},
       budget: options.budget ?? GRAPH_QUERY_BUDGET,
       timeLimitMs: options.timeLimitMs,
-      memoryLimit: options.memoryLimit,
+      memoryLimit: options.memoryLimit ?? this.defaultMemoryLimit,
       limits: options.limits ?? GRAPH_QUERY_LIMITS,
       waitedMs: waitedMs(),
     }
@@ -967,7 +969,7 @@ export class GraphQueryEngine {
             budget: options.budget ?? GRAPH_QUERY_BUDGET,
             waitedMs: waitedMs(),
             ...(options.timeLimitMs === undefined ? {} : { timeLimitMs: options.timeLimitMs }),
-            ...(options.memoryLimit === undefined ? {} : { memoryLimit: options.memoryLimit }),
+            memoryLimit: options.memoryLimit ?? this.defaultMemoryLimit,
           }),
         ),
       )

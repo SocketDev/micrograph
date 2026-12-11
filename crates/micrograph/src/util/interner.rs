@@ -5,7 +5,7 @@ use hashbrown::HashTable;
 use hashbrown::hash_table::Entry;
 use rustc_hash::FxBuildHasher;
 
-use crate::util::bytes::exact;
+use crate::util::bytes::{HeapBytes, exact};
 use crate::work::{Done, error};
 
 /// A string's id in one interner.
@@ -51,6 +51,13 @@ fn hash(text: &str) -> u64 {
 fn text_of<'a>(text: &'a str, bounds: &[u32], symbol: Symbol) -> &'a str {
     let at = symbol.0.get() as usize;
     &text[bounds[at - 1] as usize..bounds[at] as usize]
+}
+
+impl HeapBytes for Interner {
+    fn heap_bytes(&self) -> usize {
+        let Interner { text, bounds, ids } = self;
+        text.heap_bytes() + bounds.heap_bytes() + ids.allocation_size()
+    }
 }
 
 impl Interner {

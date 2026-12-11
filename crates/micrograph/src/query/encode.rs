@@ -500,6 +500,7 @@ pub const LONGEST_STATS: Stats = Stats {
     ms: -f64::MIN_POSITIVE,
     steps: -f64::MIN_POSITIVE,
     held: -f64::MIN_POSITIVE,
+    built: -f64::MIN_POSITIVE,
 };
 
 #[derive(Serialize)]
