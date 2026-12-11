@@ -6,7 +6,55 @@ use crate::overlay::subject_graph::Graph;
 use crate::util::bytes::arc_slice_bytes;
 use crate::work::{Cache, Done, Work, error};
 
-pub type List = Arc<[i32]>;
+#[derive(Clone)]
+pub struct List(Arc<[i32]>);
+
+impl List {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = i32> + '_ {
+        self.0.iter().copied()
+    }
+
+    pub fn at_each(
+        &self,
+        positions: impl Iterator<Item = u32>,
+    ) -> impl Iterator<Item = (u32, i32)> {
+        positions.map(|at| (at, self.0[at as usize]))
+    }
+
+    /// Whether both are one list, not just equal ones.
+    pub fn same(&self, other: &List) -> bool {
+        self.address() == other.address()
+    }
+
+    /// An address no other list has while this one lives.
+    pub fn address(&self) -> usize {
+        Arc::as_ptr(&self.0).cast::<i32>() as usize
+    }
+
+    pub fn bytes(&self) -> usize {
+        arc_slice_bytes(&self.0)
+    }
+}
+
+impl From<Vec<i32>> for List {
+    fn from(nodes: Vec<i32>) -> List {
+        List(nodes.into())
+    }
+}
+
+impl From<&[i32]> for List {
+    fn from(nodes: &[i32]) -> List {
+        List(nodes.into())
+    }
+}
 
 /// The lists of `GraphSubjectIndex` the engine reads: each distinct tree
 /// listed once.
@@ -118,9 +166,8 @@ impl SubjectIndex {
             } => self.reach(graph, roots, *step, collect, *reached, *kind, key, work)?,
             Level::Block { .. } | Level::Walk { .. } | Level::Union { .. } => unreachable!(),
         };
-        let bytes = arc_slice_bytes(&list);
         self.lists
-            .keep_within(work, memo_key, key, list.clone(), bytes)?;
+            .keep_within(work, memo_key, key, list.clone(), list.bytes())?;
         Ok(list)
     }
 
@@ -144,9 +191,8 @@ impl SubjectIndex {
         };
         let roots = graph.targets(node, walk.roots)?.to_vec();
         let found = self.walk(graph, &roots, replaced.as_deref(), walk, work)?;
-        let bytes = arc_slice_bytes(&found);
         self.walks
-            .keep_within(work, walk.name.as_str(), node, found.clone(), bytes)?;
+            .keep_within(work, walk.name.as_str(), node, found.clone(), found.bytes())?;
         Ok(found)
     }
 
@@ -197,15 +243,14 @@ impl SubjectIndex {
         let mut union = Vec::new();
         for list in &lists {
             work.steps(list.len())?;
-            for &dependency in list.iter() {
+            for dependency in list.iter() {
                 if self.mark(dependency, turn) {
                     union.push(dependency);
                 }
             }
         }
-        let union: List = union.into();
-        self.unions
-            .keep(work, key, union.clone(), arc_slice_bytes(&union))?;
+        let union = List::from(union);
+        self.unions.keep(work, key, union.clone(), union.bytes())?;
         Ok(union)
     }
 

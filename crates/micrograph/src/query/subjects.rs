@@ -291,7 +291,7 @@ impl SetBuilder {
                 work.one()?;
                 let list = space.end_list(shape, a, p, work)?;
                 let ends = match made {
-                    Some((known, ends)) if Arc::ptr_eq(&known, &list) => ends,
+                    Some((known, ends)) if known.same(&list) => ends,
                     _ => positions.of(&list, group.iter().map(|&(_, b)| b), work)?,
                 };
                 if let Some(ends) = &ends {
@@ -363,7 +363,7 @@ impl EndPositions {
     }
 
     fn map(&mut self, list: &List, work: &mut Work) -> Done<usize> {
-        let key = Arc::as_ptr(list).cast::<i32>() as usize;
+        let key = list.address();
         if !self.tables.1.contains_key(&key) {
             work.steps(list.len())?;
             if self.last_only {
@@ -375,7 +375,7 @@ impl EndPositions {
             let empty = FxMap::with_capacity_and_hasher(list.len(), Default::default());
             let mut at = Counted::new(empty, work)?;
             at.update(work, |at, _| {
-                for (position, &node) in list.iter().enumerate() {
+                for (position, node) in list.iter().enumerate() {
                     at.entry(node).or_insert(position as u32);
                 }
                 Ok(())
@@ -757,8 +757,8 @@ impl Space {
         };
         path.push(0);
         let last = path.len() - 1;
-        for at in row.ends.each(list.len() as u32) {
-            path[last] = list[at as usize];
+        for (_, node) in list.at_each(row.ends.each(list.len() as u32)) {
+            path[last] = node;
             work.steps(path.len())?;
             visit(self, work, &path)?;
         }
@@ -783,7 +783,7 @@ impl Space {
                     let listed = self.list_below(kind, above, work)?;
                     work.steps(listed.len())?;
                     let mut rank = HashMap::default();
-                    for (at, &listed) in listed.iter().enumerate() {
+                    for (at, listed) in listed.iter().enumerate() {
                         rank.entry(listed).or_insert(at);
                     }
                     ranks.insert(above.to_vec(), rank);
@@ -963,7 +963,7 @@ impl Space {
         let path = self.anchor_path(to, a, p, work)?;
         let below = self.list_by(from, &path, work)?;
         work.steps(below.len())?;
-        Ok(sorted_unique(below.iter().copied()).len())
+        Ok(sorted_unique(below.iter()).len())
     }
 
     /// The lifts that take `from` subjects to `to` subjects, shortest first.
@@ -1347,7 +1347,7 @@ pub fn lower_one(
         let path = space.anchor_path(from, row.a, row.p, work)?;
         let children = space.list_by(below, &path, work)?;
         work.steps(children.len())?;
-        for &child in children.iter() {
+        for child in children.iter() {
             if let Some(p) = space.prefix_index_by(below, child, &path, work)? {
                 out.row(child, p, Ends::Every, work)?;
             }
