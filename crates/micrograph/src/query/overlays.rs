@@ -1,3 +1,4 @@
+use foldhash::HashMap as TextMap;
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 
@@ -8,7 +9,6 @@ use crate::query::subjects::{SetBuilder, Space, SubjectSet};
 use crate::util::bytes::HeapBytes;
 use crate::util::js::canonical_json;
 use crate::work::{Cache, Done, Work, error};
-use rustc_hash::FxHashMap as FxMap;
 
 /// One overlay's values as the host holds them: each subject path with the
 /// canonical text of its value, in the host's order.
@@ -56,7 +56,7 @@ const EXISTS: &str = "\u{0}exists";
 struct ValueIndex {
     revision: f64,
     kind: String,
-    texts: FxMap<String, usize>,
+    texts: TextMap<String, usize>,
     by_text: Vec<Vec<(i32, u32, i32)>>,
     sets: Cache<String, SubjectSet>,
 }
@@ -116,7 +116,7 @@ impl OverlayIndex {
         let mut built = ValueIndex {
             revision,
             kind: kind.to_string(),
-            texts: FxMap::default(),
+            texts: TextMap::default(),
             by_text: Vec::new(),
             sets: Cache::default(),
         };
