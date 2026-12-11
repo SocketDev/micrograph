@@ -107,14 +107,19 @@ export function referencePaths(
   const leads = states.map((_, at) => [...(reached[at] ?? [])].some(isTarget))
 
   // Shortest within the component, then least by state positions.
+  const routes = new Map<string, number[]>()
   const canonical = (from: number, to: number): number[] => {
+    const known = routes.get(`${from}:${to}`)
+    if (known) {
+      return known
+    }
     const distance = new Map([[to, 0]])
-    for (let layer = [to], depth = 1; layer.length; depth++) {
-      const next: number[] = []
+    for (let layer = new Set([to]), depth = 1; layer.size; depth++) {
+      const next = new Set<number>()
       for (let at = 0; at < states.length; at++) {
-        if (!distance.has(at) && together(at, to) && edgesOf(at).some(each => layer.includes(each))) {
+        if (!distance.has(at) && together(at, to) && edgesOf(at).some(each => layer.has(each))) {
           distance.set(at, depth)
-          next.push(at)
+          next.add(at)
         }
       }
       layer = next
@@ -127,6 +132,7 @@ export function referencePaths(
       route.push(best)
       at = best
     }
+    routes.set(`${from}:${to}`, route)
     return route
   }
 

@@ -1,0 +1,85 @@
+{
+  "spec": "rich-sbom",
+  "encoding": "macrograph",
+  "version": 1,
+  "producers": [
+    {
+      "tool": "maven",
+      "source": "pom.xml",
+      "workspaces": [
+        {
+          "root": "org.example:parent",
+          "members": [
+            {
+              "key": "org.example:parent",
+              "overlays": { "definedAt": [{ "file": "pom.xml" }] }
+            },
+            {
+              "key": "org.example:a",
+              "package": { "id": "pkg:maven/org.example/a@1.0" },
+              "dependencyGroups": [
+                { "name": "main", "direct": [1] },
+                { "name": "test", "direct": [1] }
+              ],
+              "overlays": { "definedAt": [{ "file": "a/pom.xml" }] },
+              "dependencies": [
+                {
+                  "dependency": 1,
+                  "overlays": {
+                    "declarations": [
+                      { "end": 961, "file": "a/pom.xml", "start": 812 }
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "key": "org.example:b",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [2, 3],
+                  "replacements": [{ "from": 1, "to": 5 }]
+                }
+              ],
+              "overlays": { "definedAt": [{ "file": "b/pom.xml" }] }
+            }
+          ],
+          "dependencies": [
+            {
+              "package": {
+                "id": "pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar"
+              }
+            },
+            {
+              "package": {
+                "id": "pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar"
+              },
+              "dependsOn": [0]
+            },
+            {
+              "package": {
+                "id": "pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar"
+              },
+              "dependsOn": [1]
+            },
+            { "member": "org.example:a" },
+            {
+              "package": {
+                "id": "pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar"
+              }
+            },
+            {
+              "package": {
+                "id": "pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar"
+              },
+              "dependsOn": [4]
+            }
+          ],
+          "overlays": { "environment": { "java": "21.0.3", "maven": "3.9.9" } }
+        }
+      ],
+      "overlays": { "producer": { "name": "example-tool", "version": "1.0.0" } }
+    }
+  ]
+}

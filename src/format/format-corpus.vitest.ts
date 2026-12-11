@@ -1,0 +1,165 @@
+import { describe, expect, it } from 'vitest'
+
+import { RichSBOMOverlays } from '../overlay/overlay.js'
+import { RichSBOMStore, richSBOMNodeOf } from '../store/store.js'
+import {
+  CORPUS_REGISTRIES,
+  compactDocument,
+  corpusFiles,
+  corpusHostOverlays,
+  corpusLines,
+  field,
+  isCorpusRegistryName,
+  positions,
+  readCorpus,
+  text,
+  texts,
+} from '../testing/test-corpus.js'
+import { exportedText } from '../testing/test-generated-values.js'
+import { identity } from '../testing/test-utils.js'
+import { importRichSBOM } from './rich-sbom-import.js'
+import { validateRichSBOM } from './validate.js'
+
+import type { RichSBOMNodeInput } from './rich-sbom.generated.js'
+
+function registryOf(value: unknown) {
+  const name = text(value, 'registry')
+  if (!isCorpusRegistryName(name)) {
+    throw new Error(`The corpus has no registry ${name}`)
+  }
+  return CORPUS_REGISTRIES[name]
+}
+
+function list(value: unknown, name: string): unknown[] {
+  const found = field(value, name)
+  if (!Array.isArray(found)) {
+    throw new Error(`No list ${name} in ${JSON.stringify(value)}`)
+  }
+  return found
+}
+
+function remapped(node: RichSBOMNodeInput<string>, handle: (index: number) => number): RichSBOMNodeInput<string> {
+  const each = (indices: readonly number[] | undefined) => indices?.map(handle)
+  switch (node.kind) {
+    case 'producer':
+      return { ...node, workspaces: node.workspaces.map(handle) }
+    case 'workspace': {
+      const unreached = each(node.unreached)
+      return { ...node, root: handle(node.root), members: node.members.map(handle), ...(unreached ? { unreached } : {}) }
+    }
+    case 'member': {
+      const groups = each(node.dependencyGroups)
+      return {
+        kind: 'member',
+        key: node.key,
+        ...(node.package === undefined ? {} : { package: handle(node.package) }),
+        ...(groups ? { dependencyGroups: groups } : {}),
+      }
+    }
+    case 'dependencyGroup': {
+      const direct = each(node.direct)
+      const replacements = each(node.replacements)
+      return { ...node, ...(direct ? { direct } : {}), ...(replacements ? { replacements } : {}) }
+    }
+    case 'dependency': {
+      const dependsOn = each(node.dependsOn)
+      const below = dependsOn ? { dependsOn } : {}
+      if (node.member !== undefined) {
+        return { kind: 'dependency', member: handle(node.member), ...below }
+      }
+      return { ...node, package: handle(node.package), ...below }
+    }
+    case 'replacement':
+      return { kind: 'replacement', from: handle(node.from), to: handle(node.to) }
+    case 'package':
+      return node
+  }
+}
+
+describe('the format corpus: validation', () => {
+  const cases = corpusLines('format/validate.jsonl')
+  it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
+    const lockfileForm = field(field(each, 'options'), 'lockfileForm')
+    if (lockfileForm !== undefined && typeof lockfileForm !== 'boolean') {
+      throw new Error(`lockfileForm is no boolean in ${text(each, 'name')}`)
+    }
+    const problems = await validateRichSBOM(list(each, 'document'), registryOf(each), {
+      ...(lockfileForm === undefined ? {} : { lockfileForm }),
+    })
+    const expected = texts(field(each, 'expected'))
+    const allowed = new Set([...expected, ...(field(each, 'also') === undefined ? [] : texts(field(each, 'also')))])
+    const found = [...new Set(problems.map(problem => problem.rule))].sort()
+    expect(found.filter(rule => !allowed.has(rule) || expected.includes(rule))).toEqual(expected)
+  })
+})
+
+describe('the format corpus: writing', () => {
+  const cases = corpusLines('format/write.jsonl')
+  it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
+    const input = field(each, 'input')
+    const store = new RichSBOMStore(identity)
+    const handles: number[] = []
+    const handle = (index: number) => {
+      const found = handles[index]
+      if (found === undefined) {
+        throw new Error(`Input ${index} is not recorded yet`)
+      }
+      return found
+    }
+    for (const [at, record] of list(input, 'nodes').entries()) {
+      const node = richSBOMNodeOf(record, at)
+      if (!node) {
+        throw new Error(`Input ${at} is no node`)
+      }
+      handles.push(store.add(remapped(node, handle)))
+    }
+    const registry = registryOf(each)
+    const overlays = new RichSBOMOverlays(store, registry)
+    for (const value of list(input, 'values')) {
+      overlays.set(text(value, 'overlay'), positions(field(value, 'subject')).map(handle), field(value, 'value'))
+    }
+    const written = await exportedText(overlays, { encoding: 'micrograph' })
+    expect(written).toBe(field(each, 'expected'))
+    expect(await validateRichSBOM(JSON.parse(written), registry)).toEqual([])
+  })
+})
+
+describe('the format corpus: micrograph and macrograph', () => {
+  const cases = corpusLines('format/roundtrip.jsonl')
+  it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
+    const registry = registryOf(each)
+    const micrograph = compactDocument(readCorpus(`format/micrographs/${text(each, 'micrograph')}.json`))
+    const macrograph = readCorpus(`format/macrographs/${text(each, 'macrograph')}.json`)
+    const loaded = await RichSBOMOverlays.load(JSON.parse(micrograph), identity, registry)
+    expect(await exportedText(loaded, { encoding: 'micrograph' })).toBe(micrograph)
+    expect(await exportedText(loaded, { encoding: 'macrograph' })).toBe(macrograph)
+    const imported = await importRichSBOM(macrograph, identity, registry)
+    expect(await exportedText(imported, { encoding: 'micrograph' })).toBe(micrograph)
+  })
+})
+
+describe('the corpus hosts', () => {
+  const registry = CORPUS_REGISTRIES['rich-sbom']
+  const stating = corpusFiles('hosts', '.json')
+    .map(file => file.replace(/\.json$/, ''))
+    .map(name => [name, corpusHostOverlays(JSON.parse(readCorpus(`hosts/${name}.json`)))] as const)
+    .filter(([, host]) => Object.keys(registry).some(overlay => host.has(overlay)))
+  it('include one serving the rich-sbom overlays', () => {
+    expect(stating).not.toEqual([])
+  })
+  it.each(stating)('serve what %s’s own overlay records state', async (name, host) => {
+    const doc = list(JSON.parse(`{"doc":${readCorpus(`documents/${name}.json`)}}`), 'doc')
+    const loaded = await RichSBOMOverlays.load(doc, identity, registry)
+    const stated = (values: readonly (readonly [readonly number[], string])[]) =>
+      values.map(pair => JSON.stringify(pair)).sort()
+    for (const overlay of Object.keys(registry)) {
+      const found: (readonly [readonly number[], string])[] = []
+      await loaded.forEachText(overlay, (path, value) => found.push([[...path], value]))
+      const hosted = host.get(overlay)
+      if (hosted) {
+        expect(hosted.kind, overlay).toBe(loaded.subjectOf(overlay))
+      }
+      expect(stated(hosted?.values ?? []), overlay).toEqual(stated(found))
+    }
+  })
+})

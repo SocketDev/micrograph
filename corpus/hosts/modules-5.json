@@ -1,0 +1,86 @@
+{
+  "test.producer": {"kind": "producer", "values": [
+    [[34],"{\"at\":0,\"kind\":\"producer\"}"]
+  ]},
+  "test.workspace": {"kind": "workspace", "values": [
+    [[34,33],"{\"at\":0,\"kind\":\"workspace\"}"]
+  ]},
+  "test.member": {"kind": "member", "values": [
+    [[34,33,30],"{\"at\":0,\"kind\":\"member\"}"],
+    [[34,33,32],"{\"at\":2,\"kind\":\"member\"}"]
+  ]},
+  "test.group": {"kind": "group", "values": [
+    [[34,33,30,27],"{\"at\":0,\"kind\":\"group\"}"],
+    [[34,33,31,25],"{\"at\":2,\"kind\":\"group\"}"],
+    [[34,33,32,26],"{\"at\":3,\"kind\":\"group\"}"],
+    [[34,33,32,24],"{\"at\":1,\"kind\":\"group\"}"]
+  ]},
+  "test.use": {"kind": "use", "values": [
+    [[34,33,30,27,5],"{\"at\":0,\"kind\":\"use\"}"],
+    [[34,33,30,27,6],"{\"at\":2,\"kind\":\"use\"}"],
+    [[34,33,30,28,6],"{\"at\":3,\"kind\":\"use\"}"],
+    [[34,33,32,26,10],"{\"at\":1,\"kind\":\"use\"}"],
+    [[34,33,32,26,9],"{\"at\":2,\"kind\":\"use\"}"],
+    [[34,33,32,29,14],"{\"at\":0,\"kind\":\"use\"}"],
+    [[34,33,32,29,10],"{\"at\":1,\"kind\":\"use\"}"],
+    [[34,33,32,29,4],"{\"at\":3,\"kind\":\"use\"}"],
+    [[34,33,32,29,13],"{\"at\":0,\"kind\":\"use\"}"],
+    [[34,33,32,29,11],"{\"at\":2,\"kind\":\"use\"}"],
+    [[34,33,32,24,4],"{\"at\":3,\"kind\":\"use\"}"],
+    [[34,33,32,24,9],"{\"at\":1,\"kind\":\"use\"}"]
+  ]},
+  "test.memberDependency": {"kind": "memberDependency", "values": [
+    [[34,33,30,5],"{\"at\":0,\"kind\":\"memberDependency\"}"],
+    [[34,33,30,6],"{\"at\":2,\"kind\":\"memberDependency\"}"],
+    [[34,33,30,15],"{\"at\":3,\"kind\":\"memberDependency\"}"],
+    [[34,33,30,11],"{\"at\":1,\"kind\":\"memberDependency\"}"],
+    [[34,33,30,17],"{\"at\":2,\"kind\":\"memberDependency\"}"],
+    [[34,33,30,19],"{\"at\":0,\"kind\":\"memberDependency\"}"],
+    [[34,33,30,20],"{\"at\":1,\"kind\":\"memberDependency\"}"],
+    [[34,33,30,21],"{\"at\":3,\"kind\":\"memberDependency\"}"],
+    [[34,33,31,8],"{\"at\":0,\"kind\":\"memberDependency\"}"],
+    [[34,33,31,16],"{\"at\":2,\"kind\":\"memberDependency\"}"],
+    [[34,33,31,11],"{\"at\":3,\"kind\":\"memberDependency\"}"],
+    [[34,33,31,18],"{\"at\":1,\"kind\":\"memberDependency\"}"],
+    [[34,33,31,19],"{\"at\":2,\"kind\":\"memberDependency\"}"],
+    [[34,33,31,22],"{\"at\":0,\"kind\":\"memberDependency\"}"],
+    [[34,33,31,6],"{\"at\":1,\"kind\":\"memberDependency\"}"],
+    [[34,33,31,7],"{\"at\":3,\"kind\":\"memberDependency\"}"],
+    [[34,33,32,10],"{\"at\":0,\"kind\":\"memberDependency\"}"],
+    [[34,33,32,4],"{\"at\":2,\"kind\":\"memberDependency\"}"],
+    [[34,33,32,14],"{\"at\":3,\"kind\":\"memberDependency\"}"],
+    [[34,33,32,12],"{\"at\":1,\"kind\":\"memberDependency\"}"],
+    [[34,33,32,11],"{\"at\":2,\"kind\":\"memberDependency\"}"],
+    [[34,33,32,16],"{\"at\":0,\"kind\":\"memberDependency\"}"],
+    [[34,33,32,17],"{\"at\":1,\"kind\":\"memberDependency\"}"],
+    [[34,33,32,19],"{\"at\":3,\"kind\":\"memberDependency\"}"],
+    [[34,33,32,20],"{\"at\":0,\"kind\":\"memberDependency\"}"],
+    [[34,33,32,6],"{\"at\":2,\"kind\":\"memberDependency\"}"],
+    [[34,33,32,21],"{\"at\":3,\"kind\":\"memberDependency\"}"]
+  ]},
+  "test.package": {"kind": "package", "values": [
+    [[1],"{\"at\":0,\"kind\":\"package\"}"],
+    [[3],"{\"at\":2,\"kind\":\"package\"}"]
+  ]},
+  "test.producerPackage": {"kind": "producerPackage", "values": [
+    [[34,1],"{\"at\":0,\"kind\":\"producerPackage\"}"],
+    [[34,3],"{\"at\":2,\"kind\":\"producerPackage\"}"]
+  ]},
+  "test.tags": {"kind": "use", "values": [
+    [[34,33,30,27,7],"\"a\""],
+    [[34,33,30,28,6],"\"a\""],
+    [[34,33,30,28,6],"\"b\""],
+    [[34,33,32,26,10],"\"a\""],
+    [[34,33,32,26,4],"\"a\""],
+    [[34,33,32,29,10],"\"a\""],
+    [[34,33,32,29,10],"\"b\""],
+    [[34,33,32,29,4],"\"a\""],
+    [[34,33,32,29,12],"\"a\""],
+    [[34,33,32,24,4],"\"a\""],
+    [[34,33,32,24,4],"\"b\""],
+    [[34,33,32,24,9],"\"a\""]
+  ]},
+  "test.unknown": {"kind": "package", "values": [
+    [[1],"true"]
+  ]}
+}

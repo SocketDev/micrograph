@@ -1,0 +1,621 @@
+import { readFileSync } from 'node:fs'
+
+import { RICH_SBOM_HEADER } from '../format/document.js'
+import { validateRichSBOM } from '../format/validate.js'
+import { graphScopedSpec, graphSubjectValueType } from '../overlay/overlay-registry.js'
+import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
+import { compactDocument, documentLines, field } from './test-corpus.js'
+import { below, random } from './test-scenarios.js'
+import { example, exampleDoc } from './test-domain.js'
+import { exportedText, withValues } from './test-generated-values.js'
+import { lockfileDocument } from './test-corpus-documents.js'
+import { fieldsAt } from './test-walk-reference.js'
+import { ReferenceWriter } from './test-chunks-reference.js'
+import { CORPUS_REGISTRIES } from './test-corpus.js'
+
+import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
+import type { ReferenceRecord } from './test-chunks-reference.js'
+
+export type Generated = { readonly path: string; readonly text: string }
+
+const BASE62 = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
+
+function base62(index: number): string {
+  let digits = ''
+  for (let left = index; ; left = Math.floor(left / 62)) {
+    digits = (BASE62[left % 62] ?? '') + digits
+    if (left < 62) {
+      return digits
+    }
+  }
+}
+
+function symbols(indices: readonly number[], largest: number): string[] {
+  const width = base62(largest).length
+  return indices.map(index => base62(index).padStart(width, '0'))
+}
+
+function decimalDigits(value: number): number {
+  return String(Math.floor(value)).length
+}
+
+/**
+ * RS §8's record of one overlay over one scope's subjects, `values` a value, a repeatable overlay's
+ * list or undefined per subject, by its rules for choosing a form; undefined where no subject has one.
+ */
+function referenceOverlayRecord(
+  name: string,
+  scope: readonly number[],
+  values: readonly unknown[],
+): ReferenceRecord | undefined {
+  const listed = values.map(value =>
+    Array.isArray(value)
+      ? [...new Map(value.map(each => [canonicalJson(each), each])).entries()]
+          .sort(([a], [b]) => compareCodeUnits(a, b))
+          .map(([, each]) => each)
+      : value,
+  )
+  const texts = listed.map(value => (value === undefined ? undefined : canonicalJson(value)))
+  const distinct = [...new Set(texts.filter(text => text !== undefined))].sort(compareCodeUnits)
+  const n = values.length
+  const s = texts.filter(text => text !== undefined).length
+  const k = distinct.length
+  if (s === 0) {
+    return undefined
+  }
+  const head: ReferenceRecord = { name, scope, subjects: n, type: 'overlay' }
+  const at = texts.flatMap((text, position) => (text === undefined ? [] : [position]))
+  const gaps = at.map((position, index) => (index === 0 ? position : position - (at[index - 1] ?? 0)))
+  const indexOf = (text: string | undefined) => (text === undefined ? k : distinct.indexOf(text))
+  const parsed = distinct.map(text => JSON.parse(text))
+  if (3 * k > s) {
+    return { ...head, at: gaps, entries: at.map(position => listed[position]) }
+  }
+  const runs: { index: number; length: number }[] = []
+  for (const text of texts) {
+    const index = indexOf(text)
+    const last = runs.at(-1)
+    if (last && last.index === index) {
+      last.length++
+    } else {
+      runs.push({ index, length: 1 })
+    }
+  }
+  const r = runs.length
+  const w = base62(k).length
+  const sparseWidth = base62(Math.max(k - 1, 0)).length
+  const sizes = [n * w, r * (w + decimalDigits(n / r) + 1), s * (sparseWidth + decimalDigits(n / s) + 1)]
+  const smallest = sizes.indexOf(Math.min(...sizes))
+  if (smallest === 0) {
+    return { ...head, column: symbols(texts.map(indexOf), k), values: parsed }
+  }
+  if (smallest === 1) {
+    return {
+      ...head,
+      column: symbols(
+        runs.map(run => run.index),
+        k,
+      ),
+      lengths: runs.map(run => run.length),
+      values: parsed,
+    }
+  }
+  return {
+    ...head,
+    at: gaps,
+    column: symbols(
+      at.map(position => indexOf(texts[position])),
+      Math.max(k - 1, 0),
+    ),
+    values: parsed,
+  }
+}
+
+function matched(pattern: RegExp, text: string): string {
+  const [, found] = pattern.exec(text) ?? []
+  if (found === undefined) {
+    throw new Error(`The docs have no ${pattern}`)
+  }
+  return found
+}
+
+type BuilderNode = Readonly<Record<string, unknown>>
+
+type BuilderValue = { readonly overlay: string; readonly subject: readonly number[]; readonly value: unknown }
+
+type WriteCase = {
+  readonly name: string
+  readonly from: CorpusFrom
+  readonly registry: CorpusRegistryName
+  readonly nodes: readonly BuilderNode[]
+  readonly values: readonly BuilderValue[]
+  readonly expected: string
+}
+
+function writeLine({ name, from, registry, nodes, values, expected }: WriteCase): string {
+  return JSON.stringify({ name, from, registry, input: { nodes, values }, expected })
+}
+
+// One producer, workspace, member and group, the group reading `count` packages directly: canonical
+// by inspection, since nothing below a dependency differs.
+function flatCore(count: number): { nodes: BuilderNode[]; records: unknown[]; subjects: Record<string, number[]> } {
+  const ids = Array.from({ length: count }, (_, at) => `p${String(at).padStart(4, '0')}@1`)
+  const nodes: BuilderNode[] = [
+    ...ids.map(id => ({ type: 'package', id })),
+    ...ids.map((_, at) => ({ type: 'dependency', package: at })),
+  ]
+  const group = nodes.push({ type: 'dependencyGroup', name: 'main', direct: ids.map((_, at) => count + at) }) - 1
+  const member = nodes.push({ type: 'member', key: 'm', dependencyGroups: [group] }) - 1
+  const workspace = nodes.push({ type: 'workspace', root: member, members: [member] }) - 1
+  const producer = nodes.push({ type: 'producer', tool: 't', workspaces: [workspace] }) - 1
+  const position = (index: number) => index + 1
+  const records = [
+    RICH_SBOM_HEADER,
+    ...ids.map(id => ({ id, type: 'package' })),
+    ...ids.map((_, at) => ({ package: position(at), type: 'dependency' })),
+    { direct: ids.map((_, at) => position(count + at)), name: 'main', type: 'dependencyGroup' },
+    { dependencyGroups: [position(group)], key: 'm', type: 'member' },
+    { members: [position(member)], root: position(member), type: 'workspace' },
+    { tool: 't', type: 'producer', workspaces: [position(workspace)] },
+  ]
+  return {
+    nodes,
+    records,
+    subjects: {
+      group: [producer, workspace, member, group],
+      producer: [producer],
+      packages: ids.map((_, at) => at),
+      dependencies: ids.map((_, at) => count + at),
+    },
+  }
+}
+
+// A document's text in RS W11's block order, scoped records by name (RS §8's writing).
+function laidOut(graph: readonly unknown[], unscoped: readonly string[], scoped: readonly string[]): string {
+  const named = scoped
+    .map(text => ({ text, name: String(field(JSON.parse(text), 'name')) }))
+    .sort((a, b) => compareCodeUnits(a.name, b.name))
+  return `[${[...graph.map(canonicalJson), ...unscoped, ...named.map(({ text }) => text)].join(',')}]`
+}
+
+function writtenDocument(
+  registry: CorpusRegistryName,
+  graph: readonly unknown[],
+  records: readonly (ReferenceRecord | undefined)[],
+  others: readonly unknown[] = [],
+): string {
+  const writer = new ReferenceWriter()
+  for (const record of records) {
+    if (record) {
+      writer.scoped(record, graphSubjectValueType(graphScopedSpec(CORPUS_REGISTRIES[registry], record.name)))
+    }
+  }
+  const { unscoped, scoped } = writer.records(graph.length)
+  return laidOut(graph, unscoped, [...others.map(canonicalJson), ...scoped])
+}
+
+function exampleParts(): { graph: unknown[]; scoped: unknown[] } {
+  const doc = exampleDoc()
+  const at = doc.findIndex(record => field(record, 'type') === 'overlay')
+  return { graph: doc.slice(0, at), scoped: doc.slice(at) }
+}
+
+type Core = ReturnType<typeof flatCore>
+
+function producerPackageValues(core: Core, overlay: string, perSubject: readonly unknown[]): BuilderValue[] {
+  return perSubject.flatMap((value, at): BuilderValue[] =>
+    value === undefined
+      ? []
+      : [{ overlay, subject: [...(core.subjects['producer'] ?? []), core.subjects['packages']?.[at] ?? -1], value }],
+  )
+}
+
+function useValues(core: Core, overlay: string, perSubject: readonly unknown[]): BuilderValue[] {
+  return perSubject.flatMap((value, at): BuilderValue[] =>
+    Array.isArray(value)
+      ? value.map(each => ({
+          overlay,
+          subject: [...(core.subjects['group'] ?? []), core.subjects['dependencies']?.[at] ?? -1],
+          value: each,
+        }))
+      : [],
+  )
+}
+
+function formCases(): WriteCase[] {
+  const count = 40
+  const patterns: readonly (readonly [string, (at: number) => unknown])[] = [
+    ['runs', at => ({ v: Math.floor(at / 10) })],
+    ['alternating', at => ({ v: at % 2 })],
+    ['sparse-shared', at => (at % 5 === 2 ? { v: 'shared' } : undefined)],
+    ['sparse-runs', at => (at < 30 ? undefined : { v: at < 35 ? 1 : 2 })],
+    ['distinct', at => (at % 3 ? { v: at } : undefined)],
+    ['one', at => (at === 17 ? { v: 'only' } : undefined)],
+    ['none', () => undefined],
+    ['all-equal', () => ({ v: 0 })],
+    ['many-runs', at => ({ v: Math.floor(at / 4) % 3 })],
+    ['repeatable', at => (at % 4 ? [{ v: at % 2 }, { v: 'x' }] : undefined)],
+  ]
+  const cases: WriteCase[] = []
+  for (const [label, valueAt] of patterns) {
+    const core = flatCore(count)
+    const repeatable = label === 'repeatable'
+    const overlay = repeatable ? 'test.use' : 'test.producerPackage'
+    const perSubject = Array.from({ length: count }, (_, at) => valueAt(at))
+    const scope = repeatable ? [2 * count + 4, 2 * count + 3, 2 * count + 2, 2 * count + 1] : [2 * count + 4]
+    cases.push({
+      name: `forms/${label}`,
+      from: 'reference',
+      registry: 'test',
+      nodes: core.nodes,
+      values: repeatable ? useValues(core, overlay, perSubject) : producerPackageValues(core, overlay, perSubject),
+      expected: writtenDocument('test', core.records, [referenceOverlayRecord(overlay, scope, perSubject)]),
+    })
+  }
+  const wide = flatCore(200)
+  const values = Array.from({ length: 200 }, (_, at) => ({ v: at % 62 }))
+  cases.push({
+    name: 'forms/wide-symbols',
+    from: 'reference',
+    registry: 'test',
+    nodes: wide.nodes,
+    values: producerPackageValues(wide, 'test.producerPackage', values),
+    expected: writtenDocument('test', wide.records, [referenceOverlayRecord('test.producerPackage', [2 * 200 + 4], values)]),
+  })
+  return cases
+}
+
+function randomNaturals(seed: number, length: number, bound: number): number[] {
+  const next = random(seed)
+  return Array.from({ length }, () => below(next, bound))
+}
+
+function words(prefix: string, length: number): string[] {
+  return Array.from({ length }, (_, at) => `${prefix}${at}`)
+}
+
+// Lists inline, chunked once, and chunked over several levels, holding shared values and nested lists.
+function chunkCases(): WriteCase[] {
+  const count = 12
+  const core = flatCore(count)
+  const producer = [2 * count + 4]
+  const group = [2 * count + 4, 2 * count + 3, 2 * count + 2, 2 * count + 1]
+  const note = (at: number) => (at % 3 ? { id: `n${at % 4}` } : { text: 'x'.repeat(at), '10': at, '9': [{ b: 1, a: [] }] })
+  const lists = Array.from({ length: count }, (_, at) =>
+    at % 4 === 3
+      ? undefined
+      : {
+          lines: randomNaturals(at + 1, [2, 9, 300, 40][at % 4] ?? 0, 50),
+          notes: Array.from({ length: [0, 12, 3, 80][at % 4] ?? 0 }, (_, each) => note(each + at)),
+        },
+  )
+  const tags = Array.from({ length: count }, (_, at) =>
+    at % 2 ? undefined : { 'a/b~c': randomNaturals(at + 7, 4 + 3 * at, 9), byName: { x: words('x', at), y: ['y'] } },
+  )
+  const items = Array.from({ length: count }, (_, at) =>
+    at % 5 ? undefined : Array.from({ length: 6 + at }, (_, each) => ({ tags: words(`t${each}-`, each) })),
+  )
+  return [
+    {
+      name: 'chunks/lists',
+      from: 'reference',
+      registry: 'test',
+      nodes: core.nodes,
+      values: producerPackageValues(core, 'test.lists', lists),
+      expected: writtenDocument('test', core.records, [referenceOverlayRecord('test.lists', producer, lists)]),
+    },
+    {
+      name: 'chunks/spots',
+      from: 'reference',
+      registry: 'chunks',
+      nodes: core.nodes,
+      values: [...useValues(core, 'chunks.items', items), ...producerPackageValues(core, 'chunks.tags', tags)],
+      expected: writtenDocument('chunks', core.records, [
+        referenceOverlayRecord('chunks.items', group, items),
+        referenceOverlayRecord('chunks.tags', producer, tags),
+      ]),
+    },
+  ]
+}
+
+// RS §10's graph as a builder records it, children before parents; references are input indices.
+function exampleInput(): { nodes: BuilderNode[]; values: BuilderValue[] } {
+  const nodes: BuilderNode[] = []
+  const add = (node: BuilderNode) => nodes.push(node) - 1
+  const [older, newer, guava, jimfs, a] = [
+    'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar',
+    'pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar',
+    'pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar',
+    'pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar',
+    'pkg:maven/org.example/a@1.0',
+  ].map(id => add({ type: 'package', id }))
+  const usesNewer = add({ type: 'dependency', package: newer })
+  const usesGuava = add({ type: 'dependency', package: guava, dependsOn: [usesNewer] })
+  const main = add({ type: 'dependencyGroup', name: 'main', direct: [usesGuava] })
+  const test = add({ type: 'dependencyGroup', name: 'test', direct: [usesGuava] })
+  const memberA = add({ type: 'member', key: 'org.example:a', package: a, dependencyGroups: [main, test] })
+  const usesJimfs = add({ type: 'dependency', package: jimfs, dependsOn: [usesGuava] })
+  const usesA = add({ type: 'dependency', member: memberA })
+  const usesOlder = add({ type: 'dependency', package: older })
+  const usesGuavaOlder = add({ type: 'dependency', package: guava, dependsOn: [usesOlder] })
+  const replaced = add({ type: 'replacement', from: usesGuava, to: usesGuavaOlder })
+  const mainB = add({ type: 'dependencyGroup', name: 'main', direct: [usesJimfs, usesA], replacements: [replaced] })
+  const memberB = add({ type: 'member', key: 'org.example:b', dependencyGroups: [mainB] })
+  const parent = add({ type: 'member', key: 'org.example:parent' })
+  const workspace = add({ type: 'workspace', root: parent, members: [parent, memberA, memberB] })
+  const producer = add({ type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [workspace] })
+  const values: BuilderValue[] = [
+    { overlay: 'declarations', subject: [producer, workspace, memberA, usesGuava], value: { end: 961, file: 'a/pom.xml', start: 812 } },
+    { overlay: 'definedAt', subject: [producer, workspace, parent], value: { file: 'pom.xml' } },
+    { overlay: 'definedAt', subject: [producer, workspace, memberA], value: { file: 'a/pom.xml' } },
+    { overlay: 'definedAt', subject: [producer, workspace, memberB], value: { file: 'b/pom.xml' } },
+    { overlay: 'environment', subject: [producer, workspace], value: { java: '21.0.3', maven: '3.9.9' } },
+    { overlay: 'producer', subject: [producer], value: { name: 'example-tool', version: '1.0.0' } },
+  ]
+  return { nodes, values }
+}
+
+function readmeCase(): WriteCase {
+  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
+  const expected = matched(/writes:\n\n```json\n(.*?)\n```/s, readme)
+  const nodes: BuilderNode[] = [
+    { type: 'package', id: 'lodash@4.17.21' },
+    { type: 'dependency', package: 0 },
+    { type: 'dependencyGroup', name: 'main', direct: [1] },
+    { type: 'member', key: '.', dependencyGroups: [2] },
+    { type: 'workspace', root: 3, members: [3] },
+    { type: 'producer', tool: 'example', workspaces: [4] },
+  ]
+  return {
+    name: 'readme',
+    from: 'docs',
+    registry: 'rich-sbom',
+    nodes,
+    values: [{ overlay: 'definedAt', subject: [5, 4, 3], value: { file: 'package.json' } }],
+    expected,
+  }
+}
+
+// RS §8's example: §10 with two advisories as bodies, failureaccess 1.0.1 and 1.0.2 sharing the first.
+function bodiesCase(): WriteCase {
+  const { nodes, values } = exampleInput()
+  const section = readFileSync(new URL('../../docs/rich-sbom.md', import.meta.url), 'utf8')
+  const block = matched(/adds two bodies.*?```json\n(.*?)```/s, section)
+  const lines = block
+    .trim()
+    .split('\n')
+    .map(line => canonicalJson(JSON.parse(line.trim().replace(/,$/, ''))))
+  const [first, second, affects] = lines
+  if (lines.length !== 3 || first === undefined || second === undefined || affects === undefined) {
+    throw new Error('RS §8 no longer shows two bodies and a scoped record')
+  }
+  const { graph, scoped } = exampleParts()
+  const expected = laidOut(graph, [first, second], [...scoped.map(canonicalJson), affects])
+  const advisory = (line: string): unknown => field(JSON.parse(line), 'value')
+  return {
+    name: 'bodies',
+    from: 'docs',
+    registry: 'example',
+    nodes,
+    values: [
+      ...values,
+      { overlay: 'example.affects', subject: [0], value: advisory(first) },
+      { overlay: 'example.affects', subject: [1], value: advisory(first) },
+      { overlay: 'example.affects', subject: [2], value: advisory(second) },
+    ],
+    expected,
+  }
+}
+
+// RS §8's chunk examples on §10: guava's long list of advisories, and an advisory's long aliases.
+function advisoriesCase(): WriteCase {
+  const { nodes, values } = exampleInput()
+  const { graph, scoped } = exampleParts()
+  const advisory = (at: number) => ({
+    id: `EX-2026-${at}`,
+    summary: `A flaw ${at}`,
+    ...(at % 3 ? {} : { aliases: words(`ALIAS-${at}-`, at + 3) }),
+  })
+  const perPackage = [[advisory(1)], undefined, Array.from({ length: 10 }, (_, at) => advisory(at + 3)), undefined, undefined]
+  return {
+    name: 'chunks/advisories',
+    from: 'reference',
+    registry: 'example',
+    nodes,
+    values: [
+      ...values,
+      ...perPackage.flatMap((list, at) => (list ?? []).map(value => ({ overlay: 'example.affects', subject: [at], value }))),
+    ],
+    expected: writtenDocument('example', graph, [referenceOverlayRecord('example.affects', [], perPackage)], scoped),
+  }
+}
+
+function writeCases(): WriteCase[] {
+  const { nodes, values } = exampleInput()
+  return [
+    readmeCase(),
+    { name: 'spec-example', from: 'docs', registry: 'rich-sbom', nodes, values, expected: compactDocument(example('rich-sbom.md')) },
+    bodiesCase(),
+    ...formCases(),
+    advisoriesCase(),
+    ...chunkCases(),
+  ]
+}
+
+// `also`: rules a break of `expected` may bring with it, which the spec neither requires nor rules out.
+type ValidateCase = {
+  readonly name: string
+  readonly document: readonly unknown[]
+  readonly expected: readonly string[]
+  readonly also?: readonly string[]
+  readonly lockfileForm?: false
+  readonly registry?: CorpusRegistryName
+}
+
+// RS §10's document with each record `edit` names changed, or dropped where it gives undefined.
+function edited(edit: Readonly<Record<number, (record: Record<string, unknown>) => unknown>>): unknown[] {
+  const doc = exampleDoc()
+  return doc.flatMap((record, at) => {
+    const change = edit[at]
+    if (!change) {
+      return [record]
+    }
+    const changed = change({ ...fieldsAt(doc, at) })
+    return changed === undefined ? [] : [changed]
+  })
+}
+
+function validateCases(): ValidateCase[] {
+  const set = (fields: Record<string, unknown>) => (record: Record<string, unknown>) => ({ ...record, ...fields })
+  const without = (name: string) => (record: Record<string, unknown>) => {
+    const { [name]: _, ...rest } = record
+    return rest
+  }
+  return [
+    { name: 'valid', document: exampleDoc(), expected: [] },
+    { name: 'valid-without-lockfile-form', document: exampleDoc(), expected: [], lockfileForm: false },
+    { name: 'W0/spec', document: edited({ 0: set({ spec: 'other' }) }), expected: ['W0'] },
+    { name: 'W0/second-header', document: [...exampleDoc(), RICH_SBOM_HEADER], expected: ['W0'] },
+    { name: 'E5/version', document: edited({ 0: set({ version: 2 }) }), expected: ['E5'] },
+    { name: 'E3/not-an-object', document: [...exampleDoc(), 'text'], expected: ['E3'] },
+    { name: 'W1/target', document: edited({ 6: set({ package: 7 }) }), expected: ['W1'] },
+    { name: 'W2/both-forms', document: edited({ 6: set({ member: 16 }) }), expected: ['W2'], also: ['W1'] },
+    { name: 'W2/incomplete-alone', document: edited({ 6: set({ incomplete: true }) }), expected: ['W2'], also: ['W1'] },
+    { name: 'W2/module-unresolved', document: edited({ 9: set({ unresolved: true }) }), expected: ['W2'], also: ['W1'] },
+    { name: 'W3/root', document: edited({ 19: set({ root: 16, members: [18, 17] }) }), expected: ['W3', 'W3b'] },
+    { name: 'W3c/keys', document: edited({ 17: set({ key: 'org.example:a' }) }), expected: ['W3c'] },
+    { name: 'W3d/group-names', document: edited({ 15: set({ name: 'main', unresolved: true }) }), expected: ['W3d'] },
+    { name: 'W4/ordered-repeat', document: edited({ 15: set({ direct: [7, 7] }) }), expected: ['W4'] },
+    {
+      name: 'W4/set-order',
+      document: edited({ 19: set({ unreached: [10, 6] }) }),
+      expected: ['W4'],
+      lockfileForm: false,
+    },
+    { name: 'W5/empty-list', document: edited({ 13: set({ direct: [7], replacements: [] }) }), expected: ['W5'] },
+    { name: 'W7/unreachable', document: edited({ 16: without('package') }), expected: ['W7'] },
+    { name: 'W8/equal-packages', document: edited({ 1: set({ id: 'pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar' }) }), expected: ['W8'] },
+    { name: 'W12/same-ends', document: edited({ 12: set({ to: 7 }) }), expected: ['W12', 'W7'] },
+    { name: 'W12/other-package', document: edited({ 12: set({ to: 10 }) }), expected: ['W12', 'W7'] },
+    { name: 'W14/no-workspace', document: edited({ 20: without('workspaces') }), expected: ['W14', 'W7'] },
+  ]
+}
+
+// RS §10 with `unscoped` after its graph and an `example.affects` record holding `entries` for guava.
+function withAffects(unscoped: readonly unknown[], entries: readonly unknown[], at: readonly number[] = [2]): unknown[] {
+  const { graph, scoped } = exampleParts()
+  const affects = { at, entries, name: 'example.affects', scope: [], subjects: 5, type: 'overlay' }
+  return JSON.parse(laidOut(graph, unscoped.map(canonicalJson), [...scoped, affects].map(canonicalJson)))
+}
+
+function overlayCases(): ValidateCase[] {
+  const advisory = (fields: Record<string, unknown>) => ({
+    name: 'example.advisory',
+    type: 'overlay',
+    value: { id: 'EX-1', summary: 'A flaw', ...fields },
+  })
+  const chunk = (name: string, value: unknown) => ({ name: `example.advisory/value/aliases/${name}`, type: 'overlay', value })
+  const aliases = words('alias-', 9)
+  const reference = writtenDocument('example', exampleParts().graph, [
+    referenceOverlayRecord('example.affects', [], [undefined, undefined, [{ id: 'EX-1', summary: 'A flaw', aliases }], undefined, undefined]),
+  ])
+  const leaves = JSON.parse(reference).filter((record: unknown) => String(field(record, 'name')).includes('/chunk'))
+  if (leaves.length !== 1) {
+    throw new Error('The split case needs aliases the reference keeps in one chunk')
+  }
+  const cases: ValidateCase[] = [
+    { name: 'O/valid', document: withAffects([advisory({ aliases: ['a', 'b'] })], [[21]]), expected: [] },
+    { name: 'O/valid-chunked', document: JSON.parse(reference), expected: [] },
+    { name: 'O3/body-value', document: withAffects([{ name: 'example.advisory', type: 'overlay', value: 'text' }], [[21]]), expected: ['O3'] },
+    {
+      name: 'O3/position-order',
+      document: withAffects([advisory({ id: 'EX-2' }), chunk('chunk', aliases), advisory({ aliases: 22 })], [[21, 23]]),
+      expected: ['O3'],
+    },
+    {
+      name: 'O3/read-order',
+      document: withAffects([advisory({ id: 'EX-2' }), chunk('chunk', aliases), advisory({ aliases: 22 })], [[23, 21]]),
+      expected: [],
+    },
+    { name: 'O4/inline-long', document: withAffects([advisory({ aliases })], [[21]]), expected: ['O4'] },
+    {
+      name: 'O4/short-chunk',
+      document: withAffects([chunk('chunk', ['a', 'b']), advisory({ aliases: 21 })], [[22]]),
+      expected: ['O4'],
+    },
+    { name: 'O4/not-a-body', document: withAffects([], [[3]]), expected: ['O4'] },
+    {
+      name: 'O4/other-split',
+      document: withAffects(
+        [chunk('chunk', aliases.slice(0, 5)), chunk('chunk', aliases.slice(5)), chunk('chunks', [21, 22]), advisory({ aliases: 23 })],
+        [[24]],
+      ),
+      expected: ['O4'],
+    },
+  ]
+  return cases.map(each => ({ ...each, registry: 'example' }))
+}
+
+function validateLine({ name, document, expected, also, lockfileForm, registry }: ValidateCase): string {
+  return JSON.stringify({
+    name,
+    from: 'construction',
+    registry: registry ?? 'rich-sbom',
+    ...(lockfileForm === undefined ? {} : { options: { lockfileForm } }),
+    document,
+    expected: [...expected].sort(),
+    ...(also === undefined ? {} : { also }),
+  })
+}
+
+type RoundTrip = {
+  readonly name: string
+  readonly from: CorpusFrom
+  readonly micrograph: string
+  readonly macrograph: string
+  readonly registry: CorpusRegistryName
+}
+
+function examplesMacrograph(): string {
+  const section = readFileSync(new URL('../../docs/rich-sbom.md', import.meta.url), 'utf8')
+  const block = matched(/The same document as a macrograph.*?```json\n(.*?)```/s, section)
+  return block
+}
+
+const EXAMPLES = ['single-project', 'workspace-modules', 'dependency-groups', 'replacement', 'cycle', 'shared-body', 'composition']
+
+async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }> {
+  const files: Generated[] = []
+  const cases: RoundTrip[] = []
+  const add = async (name: string, from: CorpusFrom, registry: CorpusRegistryName, micrograph: string, macrograph: string) => {
+    const problems = await validateRichSBOM(JSON.parse(compactDocument(micrograph)), CORPUS_REGISTRIES[registry])
+    if (problems.length) {
+      throw new Error(`Round trip ${name} breaks ${problems.map(problem => problem.rule).join(', ')}`)
+    }
+    files.push({ path: `format/micrographs/${name}.json`, text: micrograph })
+    files.push({ path: `format/macrographs/${name}.json`, text: macrograph })
+    cases.push({ name, from, registry, micrograph: name, macrograph: name })
+  }
+  await add('spec-example', 'docs', 'rich-sbom', documentLines(exampleDoc()), examplesMacrograph())
+  for (const name of EXAMPLES) {
+    const read = (file: string) => readFileSync(new URL(`../../examples/${name}/${file}`, import.meta.url), 'utf8')
+    await add(`example-${name}`, 'snapshot', name === 'shared-body' || name === 'dependency-groups' ? 'example' : 'rich-sbom', read('micrograph.json'), read('macrograph.json'))
+  }
+  for (const seed of [1, 2, 3, 4]) {
+    const overlays = await withValues(await lockfileDocument(seed, 1 + (seed % 2), seed % 2 === 0), seed)
+    const micrograph = await exportedText(overlays, { encoding: 'micrograph' })
+    const macrograph = await exportedText(overlays, { encoding: 'macrograph' })
+    await add(`generated-${seed}`, 'snapshot', 'test', documentLines(JSON.parse(micrograph)), macrograph)
+  }
+  return { cases, files }
+}
+
+export async function formatFiles(): Promise<Generated[]> {
+  const { cases, files } = await roundTrips()
+  return [
+    { path: 'format/validate.jsonl', text: `${[...validateCases(), ...overlayCases()].map(validateLine).join('\n')}\n` },
+    { path: 'format/write.jsonl', text: `${writeCases().map(writeLine).join('\n')}\n` },
+    { path: 'format/roundtrip.jsonl', text: `${cases.map(each => JSON.stringify(each)).join('\n')}\n` },
+    ...files,
+  ]
+}

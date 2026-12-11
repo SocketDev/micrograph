@@ -1,0 +1,17 @@
+{
+  "declarations": {"kind": "memberDependency", "values": [
+    [[20,19,16,7],"{\"end\":961,\"file\":\"a/pom.xml\",\"start\":812}"]
+  ]},
+  "definedAt": {"kind": "member", "values": [
+    [[20,19,18],"{\"file\":\"pom.xml\"}"],
+    [[20,19,16],"{\"file\":\"a/pom.xml\"}"],
+    [[20,19,17],"{\"file\":\"b/pom.xml\"}"]
+  ]},
+  "environment": {"kind": "workspace", "values": [
+    [[20,19],"{\"java\":\"21.0.3\",\"maven\":\"3.9.9\"}"]
+  ]},
+  "producer": {"kind": "producer", "values": [
+    [[20],"{\"name\":\"example-tool\",\"version\":\"1.0.0\"}"]
+  ]},
+  "writtenAt": {"kind": "memberDependency", "values": []}
+}

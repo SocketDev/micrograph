@@ -1,0 +1,50 @@
+{
+  "spec": "rich-sbom",
+  "encoding": "macrograph",
+  "version": 1,
+  "producers": [
+    {
+      "tool": "example-tool",
+      "workspaces": [
+        {
+          "root": ".",
+          "members": [
+            {
+              "key": ".",
+              "dependencyGroups": [{ "name": "main", "direct": [0, 2] }]
+            }
+          ],
+          "dependencies": [
+            { "package": { "id": "alpha@1.1.0" } },
+            { "package": { "id": "alpha@1.0.0" } },
+            { "package": { "id": "beta@2.0.0" }, "dependsOn": [1] }
+          ]
+        }
+      ]
+    }
+  ],
+  "packages": [
+    {
+      "package": { "id": "alpha@1.0.0" },
+      "overlays": {
+        "example.affects": [
+          { "id": "EX-1", "summary": "A flaw in alpha before 1.2" }
+        ]
+      }
+    },
+    {
+      "package": { "id": "alpha@1.1.0" },
+      "overlays": {
+        "example.affects": [
+          { "id": "EX-1", "summary": "A flaw in alpha before 1.2" }
+        ]
+      }
+    },
+    {
+      "package": { "id": "beta@2.0.0" },
+      "overlays": {
+        "example.affects": [{ "id": "EX-2", "summary": "A flaw in beta 2" }]
+      }
+    }
+  ]
+}

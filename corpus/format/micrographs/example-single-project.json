@@ -1,0 +1,14 @@
+[
+  {"spec":"rich-sbom","type":"header","version":1},
+  {"id":"alpha@1.0.0","type":"package"},
+  {"id":"beta@2.0.0","type":"package"},
+  {"id":"gamma@3.0.0","type":"package"},
+  {"package":3,"type":"dependency"},
+  {"dependsOn":[4],"package":1,"type":"dependency"},
+  {"dependsOn":[4],"package":2,"type":"dependency"},
+  {"direct":[5,6],"name":"main","type":"dependencyGroup"},
+  {"dependencyGroups":[7],"key":".","type":"member"},
+  {"members":[8],"root":8,"type":"workspace"},
+  {"source":"project.manifest","tool":"example-tool","type":"producer","workspaces":[9]},
+  {"at":[0],"entries":[[{"file":"project.manifest"}]],"name":"definedAt","scope":[10,9],"subjects":1,"type":"overlay"}
+]
