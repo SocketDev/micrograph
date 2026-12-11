@@ -199,14 +199,15 @@ impl Drop for Ticket {
 /// A cache whose entries name the run that built them, so a failed run's can be dropped (B6).
 pub struct Cache<K, V> {
     table: HashMap<K, (u64, V), FxBuildHasher>,
-    grown_by: Option<u64>,
+    // The last run that touched it, and its capacity before.
+    touched: Option<(u64, usize)>,
 }
 
 impl<K, V> Default for Cache<K, V> {
     fn default() -> Self {
         Cache {
             table: HashMap::default(),
-            grown_by: None,
+            touched: None,
         }
     }
 }
@@ -256,18 +257,26 @@ impl<K: Eq + Hash, V> Cache<K, V> {
         table_bytes::<(K, (u64, V))>(self.table.capacity())
     }
 
-    // Shrinks too, so a later run that needs the failed run's slots pays for them.
+    // Shrinks back too, so a later run that needs the failed run's slots pays for them.
     pub fn drop_run(&mut self, run: u64) {
-        if self.grown_by == Some(run) {
+        if let Some((touched, capacity)) = self.touched
+            && touched == run
+        {
             self.table.retain(|_, (built, _)| *built != run);
-            self.table.shrink_to_fit();
-            self.grown_by = None;
+            self.table.shrink_to(capacity);
+            self.touched = None;
+        }
+    }
+
+    fn touch(&mut self, run: u64) {
+        if self.touched.is_none_or(|(touched, _)| touched != run) {
+            self.touched = Some((run, self.table.capacity()));
         }
     }
 
     /// Makes room for `more` entries, keeping the slots it adds.
     pub fn reserve(&mut self, work: &mut Work, more: usize) -> Done<()> {
-        self.grown_by = Some(work.run);
+        self.touch(work.run);
         work.keep_room(&mut self.table, more, 0)
     }
 
@@ -281,7 +290,7 @@ impl<K: HeapBytes + Eq + Hash, V> Cache<K, V> {
     /// Caches `value`, keeping its slot, its key and the `bytes` it holds.
     pub fn keep(&mut self, work: &mut Work, key: K, value: V, bytes: usize) -> Done<()> {
         let run = work.run;
-        self.grown_by = Some(run);
+        self.touch(run);
         work.keep_entry(&mut self.table, key, (run, value), bytes)
     }
 }
@@ -554,6 +563,19 @@ mod tests {
         cache.drop_run(failed.run());
         assert_eq!(cache.get("kept"), Some(&1));
         assert_eq!(cache.get("dropped"), None);
+    }
+
+    #[test]
+    fn keeps_the_room_earlier_runs_paid_for() {
+        let mut cache: Cache<String, u32> = Cache::default();
+        cache.reserve(&mut work(f64::INFINITY), 8).expect("reserve");
+        let paid = cache.slot_bytes();
+        let mut failed = work(f64::INFINITY);
+        cache
+            .keep(&mut failed, "dropped".into(), 1, 0)
+            .expect("keep");
+        cache.drop_run(failed.run());
+        assert_eq!(cache.slot_bytes(), paid);
     }
 
     #[test]
