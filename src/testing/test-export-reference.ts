@@ -133,12 +133,15 @@ export function workspaceSubjects(doc: readonly unknown[]): [number, number][] {
   return subjects
 }
 
-export async function randomDocuments(count: number): Promise<unknown[][]> {
+export async function randomDocuments(
+  count: number,
+  vary: (doc: unknown[], seed: number) => unknown[] = doc => doc,
+): Promise<unknown[][]> {
   const docs: unknown[][] = []
   for (let seed = 1; seed <= 10 * count && docs.length < count; seed++) {
     const store = newStore()
     const doc = await store
-      .addDocument(randomModules(seed, 1 + (seed % 2)))
+      .addDocument(vary(randomModules(seed, 1 + (seed % 2)), seed))
       .then(() => store.document())
       .catch(() => undefined)
     if (doc && store.size) {

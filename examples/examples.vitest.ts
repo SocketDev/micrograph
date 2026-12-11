@@ -6,6 +6,7 @@ import {
 } from '@socketsecurity/micrograph/macrograph'
 import { RichSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { exportRichSBOM } from '@socketsecurity/micrograph/rich-sbom-export'
+import { importRichSBOM } from '@socketsecurity/micrograph/rich-sbom-import'
 import { validateRichSBOM } from '@socketsecurity/micrograph/validate'
 
 import { build as composition } from './composition/build.js'
@@ -50,6 +51,8 @@ async function matches<Values>(
     overlays.registry,
   )
   expect(macrographText(await richSBOMMacrograph(loaded))).toBe(macrograph)
+  const imported = await importRichSBOM(macrograph, (id: string) => id, overlays.registry)
+  expect(await micrographText(imported)).toBe(micrograph)
 }
 
 function example<Values>(
