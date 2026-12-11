@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="200" viewBox="0 0 720 200" role="img" aria-label="Socket μgraph: minimalist, lightweight, composable graphs">
+<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FF0095"/><stop offset="1" stop-color="#8735D9"/></linearGradient>
+<linearGradient id="t" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FF0095"/><stop offset="1" stop-color="#8735D9"/></linearGradient></defs>
+<g transform="translate(0 -10) scale(1.75)">
+<path d="M18 46H10V94H18M102 46H110V94H102" fill="none" stroke="#29202E" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M30 80A30 30 0 0 1 90 80M30 80A15 15 0 0 1 60 80M45 80A22.5 22.5 0 0 1 90 80M60 80A7.5 7.5 0 0 1 75 80" fill="none" stroke="url(#g)" stroke-width="4.5" stroke-linecap="round"/>
+<g fill="#29202E"><circle cx="30" cy="80" r="5.5"/><circle cx="45" cy="80" r="5.5"/><circle cx="60" cy="80" r="5.5"/><circle cx="75" cy="80" r="5.5"/><circle cx="90" cy="80" r="5.5"/></g>
+</g>
+<g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<text x="236" y="62" font-size="22" font-weight="600" letter-spacing="4" fill="#5C4D66">SOCKET</text>
+<text x="230" y="138" font-size="96" font-weight="700" letter-spacing="-2" fill="url(#t)">μgraph</text>
+<text x="236" y="178" font-size="24" font-weight="500" fill="#5C4D66">Minimalist, lightweight, composable graphs.</text>
+</g>
+</svg>
