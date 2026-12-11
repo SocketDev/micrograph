@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import type { GraphOccurrences, GraphQueryEnd, GraphQueryValue } from './graph-query.js'
 
-export const GRAPH_QUERY_NATIVE_VERSION = '0.17.0'
+export const GRAPH_QUERY_NATIVE_VERSION = '0.18.0'
 
 export type NativeListOptions = {
   readonly budget: number

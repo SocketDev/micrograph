@@ -1,15 +1,15 @@
-use crate::query::encode::{self, Handles, Writer};
+use crate::query::encode::{self, Handles, Items, Writer};
 use crate::query::engine::{Answer, Engine, Failure, Value, reported};
 use crate::work::{Counted, Done, Fail, Stats, Ticket, Work, error};
 
 /// A run's answer, written a chunk at a time, metered as the run.
 pub struct Cursor {
     outcome: Result<Counted<Value>, Failure>,
+    items: Option<Items>,
     unresolved: Vec<i32>,
     incomplete: Vec<i32>,
     caveat: Ticket,
     work: Work,
-    at: usize,
     // Written past the last chunk's bytes; it opens the next one.
     carried: Option<Vec<u8>>,
     writing: Ticket,
@@ -33,12 +33,12 @@ impl Cursor {
         work.pause();
         Cursor {
             outcome,
+            items: None,
             unresolved,
             incomplete,
             caveat,
             writing: work.ticket(),
             work,
-            at: 0,
             carried: None,
             opened: false,
             ended: false,
@@ -74,17 +74,24 @@ impl Cursor {
 
     fn write(&mut self, engine: &mut Engine, max_bytes: usize, largest: usize) -> Done<Chunk> {
         if let Ok(value) = &self.outcome
-            && (!self.opened || self.carried.is_some() || self.at < encode::items(value))
+            && self.items.is_none()
+        {
+            match Items::new(value, &mut self.work) {
+                Ok(items) => self.items = Some(items),
+                Err(fail) => {
+                    self.fail(engine, fail)?;
+                    return self.end(engine, largest);
+                }
+            }
+        }
+        if let Ok(value) = &self.outcome
+            && let Some(items) = &mut self.items
+            && (!self.opened || self.carried.is_some() || !items.done())
         {
             let mut handles = Handles::default();
             let mut writer = Writer::new(&mut self.work, &mut self.writing, value, largest);
-            let (written, failed) = writer.run(
-                value,
-                &mut self.at,
-                &mut self.carried,
-                max_bytes,
-                &mut handles,
-            );
+            let (written, failed) =
+                writer.run(value, items, &mut self.carried, max_bytes, &mut handles);
             let json = writer.finish();
             if let Some(fail) = failed {
                 self.fail(engine, fail)?;
@@ -103,6 +110,7 @@ impl Cursor {
     }
 
     fn fail(&mut self, engine: &mut Engine, fail: Fail) -> Done<()> {
+        self.items = None;
         engine.drop_run(&self.work);
         if let Err(failure) = reported::<()>(Err(fail))? {
             self.outcome = Err(failure);
@@ -113,6 +121,7 @@ impl Cursor {
     // The end is held at its longest before its stats are read, so `held` counts it.
     fn end(&mut self, engine: &mut Engine, largest: usize) -> Done<Chunk> {
         self.ended = true;
+        self.items = None;
         let longest = self.fit(engine, largest)?;
         if let Err(fail) = self.writing.resize(&mut self.work, longest) {
             if self.outcome.is_ok() {
@@ -167,9 +176,9 @@ mod tests {
     use crate::graph::records::Records;
     use crate::query::encode;
     use crate::query::engine::{Answer, Engine, HostMarks, RunOptions, Value};
+    use crate::query::explain::Explanation;
     use crate::query::node::{LIMITS, Node, compile};
     use crate::query::overlays::Overlays;
-    use crate::query::relation::SourceGraph;
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::util::bytes::HeapBytes;
@@ -181,6 +190,12 @@ mod tests {
     fn all_paths() -> String {
         format!(
             r#"{{"op":"all","input":{{"op":"paths","walk":"route","sources":{{"op":"nodes","kind":"route"}},"targets":{STOPS}}}}}"#
+        )
+    }
+
+    fn graphs() -> String {
+        format!(
+            r#"{{"op":"graph","input":{{"op":"paths","walk":"route","sources":{{"op":"nodes","kind":"route"}},"targets":{STOPS}}}}}"#
         )
     }
 
@@ -224,10 +239,14 @@ mod tests {
     }
 
     fn started(engine: &mut Engine, query: &str, budget: f64) -> Cursor {
+        started_with(engine, query, options(budget))
+    }
+
+    fn started_with(engine: &mut Engine, query: &str, options: RunOptions) -> Cursor {
         let node = Node::parse(query).expect("query");
         let plan = compile(&engine.spec, &node, &|_| None, LIMITS).expect("plan");
         engine
-            .start(&node, &plan, &options(budget), Overlays::default())
+            .start(&node, &plan, &options, Overlays::default())
             .expect("cursor")
     }
 
@@ -279,7 +298,11 @@ mod tests {
 
     #[test]
     fn streams_each_item_once_in_order() {
-        for (query, key) in [(STOPS.to_string(), "nodes"), (all_paths(), "listings")] {
+        for (query, key) in [
+            (STOPS.to_string(), "nodes"),
+            (all_paths(), "listings"),
+            (graphs(), "graphs"),
+        ] {
             let whole = streamed(&query, f64::INFINITY, usize::MAX);
             let cut = streamed(&query, f64::INFINITY, 0);
             assert_eq!(whole.len(), 2);
@@ -364,6 +387,57 @@ mod tests {
     }
 
     #[test]
+    fn keeps_the_graph_items_written_before_a_failure() {
+        let whole = streamed(&graphs(), f64::INFINITY, 0);
+        let steps = ends_once_last(&whole)["stats"]["steps"]
+            .as_f64()
+            .expect("steps");
+        let all = items(&whole, "graphs");
+        let failed = streamed(&graphs(), steps - 1.0, 0);
+        let some = items(&failed, "graphs");
+        assert!(!some.is_empty() && some.len() < all.len());
+        assert_eq!(some, all[..some.len()]);
+        assert_eq!(ends_once_last(&failed)["error"]["kind"], "steps");
+    }
+
+    fn stat(chunks: &[Json], name: &str) -> f64 {
+        ends_once_last(chunks)["stats"][name]
+            .as_f64()
+            .expect("a stat")
+    }
+
+    #[test]
+    fn fails_a_graph_stream_at_any_step_keeping_the_items_before() {
+        let whole = streamed(&graphs(), f64::INFINITY, 0);
+        let all = items(&whole, "graphs");
+        for budget in 0..stat(&whole, "steps") as usize {
+            let failed = streamed(&graphs(), budget as f64, 0);
+            let some = items(&failed, "graphs");
+            assert_eq!(some, all[..some.len()]);
+            assert_eq!(ends_once_last(&failed)["error"]["kind"], "steps");
+        }
+    }
+
+    #[test]
+    fn fails_a_graph_stream_past_its_memory_keeping_the_items_before() {
+        let whole = streamed(&graphs(), f64::INFINITY, 0);
+        let (all, held) = (items(&whole, "graphs"), stat(&whole, "held"));
+        let mut midway = false;
+        for limit in (0..held as usize).rev().step_by(64) {
+            let mut options = options(f64::INFINITY);
+            options.meter.memory_limit = limit as f64;
+            let mut engine = engine();
+            let mut cursor = started_with(&mut engine, &graphs(), options);
+            let failed = drained(&mut engine, &mut cursor, 0);
+            let some = items(&failed, "graphs");
+            assert_eq!(some, all[..some.len()]);
+            assert_eq!(ends_once_last(&failed)["error"]["kind"], "memory");
+            midway |= !some.is_empty();
+        }
+        assert!(midway);
+    }
+
+    #[test]
     fn runs_as_a_drained_stream_pays() {
         for query in [STOPS.to_string(), all_paths()] {
             let streamed = ends_once_last(&streamed(&query, f64::INFINITY, 0))["stats"]["steps"]
@@ -398,12 +472,17 @@ mod tests {
 
     #[test]
     fn fails_memory_while_writing_an_item_and_keeps_those_before() {
-        let graph = |source: i32, size: usize| SourceGraph {
-            source,
-            states: (0..size as i32).map(|at| (at, 0)).collect(),
+        let explained = |package: i32, size: usize| Explanation {
+            package,
+            states: (0..size as i32).map(|node| (1, node)).collect(),
             edges: (1..size).map(|at| (at - 1, at)).collect(),
+            attributions: Vec::new(),
         };
-        let value = Value::Graphs(Arc::new(vec![graph(1, 2), graph(2, 2), graph(3, 100_000)]));
+        let value = Value::Explain(Arc::new(vec![
+            explained(1, 2),
+            explained(2, 2),
+            explained(3, 100_000),
+        ]));
         let answer = value.heap_bytes() as f64;
         let mut meter = options(f64::INFINITY).meter;
         meter.memory_limit = answer + 1000.0;
@@ -412,11 +491,11 @@ mod tests {
         let caveat = (Vec::new(), Vec::new(), work.ticket());
         let mut cursor = Cursor::new(Ok(value), caveat, work);
         let chunks = drained(&mut engine(), &mut cursor, usize::MAX);
-        let sources: Vec<Json> = items(&chunks, "graphs")
+        let packages: Vec<Json> = items(&chunks, "listings")
             .iter()
-            .map(|graph| graph["source"].clone())
+            .map(|listing| listing["package"].clone())
             .collect();
-        assert_eq!(sources, [json!(1), json!(2)]);
+        assert_eq!(packages, [json!(1), json!(2)]);
         let end = ends_once_last(&chunks);
         assert_eq!(end["error"]["kind"], "memory");
         assert!(end["stats"]["steps"].as_f64().expect("steps") < 1000.0);

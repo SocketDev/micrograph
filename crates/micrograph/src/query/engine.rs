@@ -15,7 +15,7 @@ use crate::query::members::{Crossings, Entry, Unresolved};
 use crate::query::model::Model;
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
-use crate::query::relation::{PathListing, Reach, Relation, SourceGraph, WhyListing};
+use crate::query::relation::{PathListing, Reach, Relation, WhyListing};
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Listers, Operation, Row, SetBuilder, Space, SubjectSet,
     charge_sort, combine_sets, lift_to, lower_one, lower_to, sorted_unique,
@@ -142,7 +142,7 @@ pub enum Value {
     Relation(Arc<Relation>),
     PathCounts(Arc<Vec<(i32, i32, Count)>>),
     Reaches(Arc<Vec<Reach>>),
-    Graphs(Arc<Vec<SourceGraph>>),
+    Graphs(Arc<Relation>),
     Shortest(Arc<Vec<PathListing>>),
     All(Arc<Vec<PathListing>>),
     Why(Arc<Vec<WhyListing>>),
@@ -161,14 +161,13 @@ impl HeapBytes for Value {
                         arc_bytes::<Universe>() + universe.key.heap_bytes()
                     })
             }
-            Value::Subjects(_) | Value::Relation(_) => 0,
+            Value::Subjects(_) | Value::Relation(_) | Value::Graphs(_) => 0,
             Value::Occurrences(found) => {
                 found.kind.heap_bytes() + shared_bytes(&found.targets) + shared_bytes(&found.into)
             }
             Value::Rewrites(uses) => shared_bytes(uses),
             Value::PathCounts(counts) => shared_bytes(counts),
             Value::Reaches(reaches) => shared_bytes(reaches),
-            Value::Graphs(graphs) => shared_bytes(graphs),
             Value::Shortest(found) | Value::All(found) => shared_bytes(found),
             Value::Why(found) => shared_bytes(found),
             Value::Variants(found) => shared_bytes(found),
@@ -1271,12 +1270,7 @@ impl Scope<'_> {
                 let found = attributing.attribute(&mut engine.space, unranked, self.work)?;
                 Ok(Value::Explain(Arc::new(found.into_vec())))
             }
-            Node::Graph { input } => {
-                let relation = self.relation_of(engine, input, scope)?;
-                Ok(Value::Graphs(Arc::new(
-                    relation.graphs(self.work)?.into_vec(),
-                )))
-            }
+            Node::Graph { input } => Ok(Value::Graphs(self.relation_of(engine, input, scope)?)),
             Node::Sources { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
                 Ok(Value::Nodes(Nodes::plain(relation.sources())))

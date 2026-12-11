@@ -588,7 +588,7 @@ export type GraphVariant = {
   readonly dependencies: readonly number[]
 }
 
-/** States and edges as in `GraphSourceGraph`; attributions by state, then overlay as given, then subject. */
+/** States in position order; edges index them, one per list entry; attributions by state, then overlay as given, then subject. */
 export type GraphExplanation = {
   readonly package: number
   readonly states: readonly (readonly [source: number, node: number])[]
@@ -611,12 +611,18 @@ export type GraphReach = {
   readonly incomplete: readonly number[]
 }
 
-/** States as `[source, node]` in position order; edges index them, one per list entry. */
-export type GraphSourceGraph = {
-  readonly source: number
-  readonly states: readonly (readonly [source: number, node: number])[]
+/** A read's block: its nodes ascending; edges index them, one per list entry; crossings index another read's block. */
+export type GraphBlock = {
+  readonly read: number
+  readonly nodes: readonly number[]
   readonly edges: readonly (readonly [from: number, to: number])[]
+  readonly crossings: readonly (readonly [from: number, into: number, to: number])[]
 }
+
+/** A source's graph as its reads, ascending, each listed as a block before it. */
+export type GraphSourceReads = { readonly source: number; readonly reads: readonly number[] }
+
+export type GraphItem = GraphBlock | GraphSourceReads
 
 export type GraphQueryValue =
   | GraphNodes
@@ -627,7 +633,7 @@ export type GraphQueryValue =
   | { readonly sort: 'shortest'; readonly listings: readonly GraphPathListing[] }
   | { readonly sort: 'all'; readonly listings: readonly GraphPathListing[] }
   | { readonly sort: 'reaches'; readonly reaches: readonly GraphReach[] }
-  | { readonly sort: 'graph'; readonly graphs: readonly GraphSourceGraph[] }
+  | { readonly sort: 'graph'; readonly graphs: readonly GraphItem[] }
   | { readonly sort: 'why'; readonly listings: readonly GraphWhyListing[] }
   | { readonly sort: 'variants'; readonly listings: readonly GraphVariant[] }
   | { readonly sort: 'explain'; readonly listings: readonly GraphExplanation[] }

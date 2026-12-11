@@ -1,6 +1,6 @@
 import { canonicalJson } from '../util/canonical-json.js'
 import { dependenciesOf as dependenciesByPackage } from './test-domain.js'
-import { type ReferencePaths, referencePaths, referenceWhy } from './test-paths-reference.js'
+import { type ReferencePaths, referenceGraphItems, referencePaths, referenceWhy } from './test-paths-reference.js'
 import { type SubjectKind, type SubjectPath, isSubjectKind, referenceSubjects } from './test-subjects-reference.js'
 import {
   type ReferenceWalk,
@@ -661,13 +661,7 @@ export function referenceAnswer(
           })),
         }
       case 'graph':
-        return {
-          sort: 'graph',
-          graphs: sources.flatMap(source => {
-            const graph = paths.graph(source)
-            return graph ? [{ source, ...graph }] : []
-          }),
-        }
+        return { sort: 'graph', graphs: referenceGraphItems(paths, sources) }
     }
   }
 

@@ -4,7 +4,7 @@ import { MICRO_SBOM_HEADER, MICRO_SBOM_SPEC } from '../format/document.js'
 import { GRAPH_QUERY_LIMITS, GraphQueryError, Q, type GraphPathListing } from './graph-query.js'
 import { ATLAS, ATLAS_HEADER, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
 import { listedNodes, queryEngine, refusal, subjectPaths, universeNodes, valueOf } from '../testing/test-query.js'
-import { pathStates, referencePaths } from '../testing/test-paths-reference.js'
+import { pathStates, rebuiltGraph, referenceGraphItems, referencePaths } from '../testing/test-paths-reference.js'
 import {
   answered,
   dependencyLayers,
@@ -211,12 +211,8 @@ describe('paths over a walk, against brute force', () => {
     expect(reaches.caveat).toEqual(caveat)
     expect(reaches.incomplete).toEqual(caveat.filter(isIncomplete))
     expect((await valueOf(engine, relation.sources(), 'nodes')).value.nodes).toEqual(from.filter(expected.reaches))
-    expect((await valueOf(engine, relation.graph(), 'graph')).value.graphs).toEqual(
-      from.flatMap(source => {
-        const graph = expected.graph(source)
-        return graph ? [{ source, ...graph }] : []
-      }),
-    )
+    const graphs = (await valueOf(engine, relation.graph(), 'graph')).value.graphs
+    expect(graphs).toEqual(referenceGraphItems(expected, from))
     const counts = await valueOf(engine, relation.count(), 'count')
     expect(counts.caveat).toEqual(caveat)
     const searched = from.map(source => ({ source, found: expected.counts(source, 200_000) }))
@@ -455,7 +451,8 @@ describe('the paths relation', () => {
       { source: 6, target: 3, count: 2 },
     ])
     expect((await valueOf(engine, relation.graph(), 'graph')).value.graphs).toEqual([
-      { source: 6, states: [[6, 2], [6, 3]], edges: [[0, 1], [0, 1]] },
+      { read: 6, nodes: [2, 3], edges: [[0, 1], [0, 1]], crossings: [] },
+      { source: 6, reads: [6] },
     ])
     const along = { source: 6, nodes: [2, 3] }
     expect((await valueOf(engine, relation.all(), 'all')).value.listings).toEqual([
@@ -489,6 +486,43 @@ describe('the paths relation', () => {
     }
     const [fewer, more] = [await stepsWith(20), await stepsWith(40)]
     expect(more - fewer).toBeLessThan(20 * chain)
+  })
+
+  it('holds each shared block once in a graph', async () => {
+    const run = async (chain: number, sources: number) => {
+      const doc: unknown[] = [MICRO_SBOM_HEADER, { type: 'package', id: 'x@1' }]
+      const first = doc.length
+      for (let at = 0; at < chain; at++) {
+        doc.push({ type: 'dependency', package: 1, ...(at + 1 < chain ? { dependsOn: [first + at + 1] } : {}) })
+      }
+      const shared = push(doc, { type: 'member', key: 'shared', dependencyGroups: [push(doc, { type: 'dependencyGroup', name: 'main', direct: [first] })] })
+      const members = [shared]
+      for (let at = 0; at < sources; at++) {
+        const group = push(doc, { type: 'dependencyGroup', name: 'main', direct: [push(doc, { type: 'dependency', member: shared })] })
+        members.push(push(doc, { type: 'member', key: `m${at}`, dependencyGroups: [group] }))
+      }
+      doc.push({ type: 'producer', tool: 't', workspaces: [push(doc, { type: 'workspace', root: shared, members })] })
+      const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+      const found = await engine.run(engine.compile(Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('dependency'), 'all').graph()))
+      if (!found.ok || found.value.sort !== 'graph') {
+        throw new Error('The graph query failed')
+      }
+      const { graphs } = found.value
+      let expanded = 0
+      for (const item of graphs) {
+        if ('source' in item) {
+          const graph = rebuiltGraph(graphs, item.source)
+          if (!graph) {
+            throw new Error(`Source ${item.source} is listed without its graph`)
+          }
+          expanded += graph.states.length
+        }
+      }
+      return { held: found.stats.held, expanded }
+    }
+    const [few, fewLonger, many, manyLonger] = [await run(200, 20), await run(400, 20), await run(200, 80), await run(400, 80)]
+    expect(manyLonger.expanded - many.expanded).toBeGreaterThanOrEqual(3 * (fewLonger.expanded - few.expanded))
+    expect(manyLonger.held - many.held).toBeLessThan(2 * (fewLonger.held - few.held))
   })
 
   it('reads alike what lies outside each context’s shadow', async () => {
@@ -557,9 +591,9 @@ describe('the paths relation', () => {
         { source: 8, target: 3, count: 3 },
       ])
       expect([7, 8].map(source => expected.counts(source, 10_000)?.get(3))).toEqual([5n, 3n])
-      expect((await valueOf(engine, relation.graph(), 'graph')).value.graphs).toEqual(
-        [7, 8].map(source => ({ source, ...expected.graph(source) })),
-      )
+      const graphs = (await valueOf(engine, relation.graph(), 'graph')).value.graphs
+      expect(graphs).toEqual(referenceGraphItems(expected, [7, 8]))
+      expect(graphs.filter(item => 'read' in item && item.read === 8)).toHaveLength(1)
       expect(
         (await valueOf(engine, relation.all(), 'all')).value.listings.map(({ source, paths }) => ({
           source,

@@ -5,7 +5,7 @@ use crate::query::hits::{Components, Lists};
 use crate::query::members::{Entry, enter_of, entered_from};
 use crate::query::model::{Model, components_of, reverse_of};
 use crate::query::subjects::{charge_sort, sorted_unique};
-use crate::util::bytes::HeapBytes;
+use crate::util::bytes::{HeapBytes, table_bytes};
 use crate::util::interner::Symbol;
 use crate::util::js::number;
 use crate::work::{Done, Fail, Held, Ticket, Work};
@@ -74,10 +74,193 @@ impl HeapBytes for Relation {
     }
 }
 
-pub struct SourceGraph {
-    pub source: i32,
-    pub states: Vec<(i32, i32)>,
-    pub edges: Vec<(usize, usize)>,
+/// A read's states on a path to a target, by node, the edges between them as indices, and
+/// `(from, into, to)` for each edge into another read's block (§6).
+pub struct GraphBlock {
+    pub read: i32,
+    pub nodes: Vec<i32>,
+    pub edges: Vec<(u32, u32)>,
+    pub crossings: Vec<(u32, i32, u32)>,
+}
+
+pub enum GraphItem {
+    Block(GraphBlock),
+    Source { source: i32, reads: Vec<i32> },
+}
+
+/// §6's `graph` value, built as it is written.
+// A block is dropped once written; later sources read only its summary.
+pub struct GraphItems {
+    relation: Arc<Relation>,
+    next: usize,
+    summaries: Tallied<ReadSummary>,
+    current: Option<Writing>,
+    keeping: Ticket,
+}
+
+struct Writing {
+    source: i32,
+    reads: Vec<i32>,
+    blocks: Tallied<BuiltBlock>,
+    at: usize,
+}
+
+impl GraphItems {
+    pub fn new(relation: Arc<Relation>, work: &mut Work) -> Done<GraphItems> {
+        let mut items = GraphItems {
+            relation,
+            next: 0,
+            summaries: Tallied::default(),
+            current: None,
+            keeping: work.ticket(),
+        };
+        items.skip(work)?;
+        Ok(items)
+    }
+
+    pub fn done(&self) -> bool {
+        self.current.is_none() && self.next == self.relation.roots.len()
+    }
+
+    pub fn next(&mut self, work: &mut Work) -> Done<Option<GraphItem>> {
+        if self.done() {
+            return Ok(None);
+        }
+        let writing = match &mut self.current {
+            Some(writing) => writing,
+            None => {
+                let (source, listed) = &self.relation.roots[self.next];
+                self.next += 1;
+                let (reads, blocks) = self.relation.source_blocks(
+                    listed,
+                    &mut self.summaries,
+                    &mut self.keeping,
+                    work,
+                )?;
+                self.current.insert(Writing {
+                    source: *source,
+                    reads,
+                    blocks,
+                    at: 0,
+                })
+            }
+        };
+        let mut item = None;
+        while let Some(&read) = writing.reads.get(writing.at) {
+            writing.at += 1;
+            if let Some(block) = writing.blocks.remove(&read) {
+                let block = self
+                    .relation
+                    .listed_block(read, block, &self.summaries.map, work)?;
+                item = Some(GraphItem::Block(block));
+                break;
+            }
+        }
+        let item = match item {
+            Some(item) => item,
+            None => {
+                let Writing { source, reads, .. } = writing;
+                let item = GraphItem::Source {
+                    source: *source,
+                    reads: std::mem::take(reads),
+                };
+                self.current = None;
+                self.skip(work)?;
+                item
+            }
+        };
+        let writing = self.current.as_ref().map_or(0, |writing| {
+            writing.reads.heap_bytes() + writing.blocks.bytes()
+        });
+        self.keeping
+            .resize(work, self.summaries.bytes() + writing + item.heap_bytes())?;
+        Ok(Some(item))
+    }
+
+    // Past the sources with no path, so `done` is exact.
+    fn skip(&mut self, work: &mut Work) -> Done<()> {
+        while let Some((_, listed)) = self.relation.roots.get(self.next) {
+            work.steps(listed.len())?;
+            if listed.iter().any(|&(_, root)| self.relation.on_path(root)) {
+                break;
+            }
+            self.next += 1;
+        }
+        Ok(())
+    }
+}
+
+// A map that tallies its entries' heap bytes as they change, so charging it walks none.
+struct Tallied<V> {
+    map: FxMap<i32, V>,
+    held: usize,
+}
+
+impl<V> Default for Tallied<V> {
+    fn default() -> Self {
+        Tallied {
+            map: FxMap::default(),
+            held: 0,
+        }
+    }
+}
+
+impl<V: HeapBytes> Tallied<V> {
+    fn contains_key(&self, key: &i32) -> bool {
+        self.map.contains_key(key)
+    }
+
+    fn insert(&mut self, key: i32, value: V) {
+        self.held += value.heap_bytes();
+        if let Some(old) = self.map.insert(key, value) {
+            self.held -= old.heap_bytes();
+        }
+    }
+
+    fn remove(&mut self, key: &i32) -> Option<V> {
+        let value = self.map.remove(key)?;
+        self.held -= value.heap_bytes();
+        Some(value)
+    }
+
+    fn bytes(&self) -> usize {
+        table_bytes::<(i32, V)>(self.map.capacity()) + self.held
+    }
+}
+
+impl Tallied<Vec<i32>> {
+    fn push(&mut self, key: i32, item: i32) {
+        let list = self.map.entry(key).or_default();
+        self.held -= list.heap_bytes();
+        list.push(item);
+        self.held += list.heap_bytes();
+    }
+}
+
+// What later sources need of a listed read: the reads its block crosses into, and the index of
+// each of its root states.
+struct ReadSummary {
+    crossed: Vec<i32>,
+    roots: Vec<(i32, u32)>,
+}
+
+impl HeapBytes for ReadSummary {
+    fn heap_bytes(&self) -> usize {
+        self.crossed.heap_bytes() + self.roots.heap_bytes()
+    }
+}
+
+// A block as built, its states still relation states and its crossings' ends still states.
+struct BuiltBlock {
+    states: Vec<i32>,
+    edges: Vec<(u32, u32)>,
+    crossings: Vec<(u32, i32, i32)>,
+}
+
+impl HeapBytes for BuiltBlock {
+    fn heap_bytes(&self) -> usize {
+        self.states.heap_bytes() + self.edges.heap_bytes() + self.crossings.heap_bytes()
+    }
 }
 
 type SpannedGraph = (Vec<(i32, i32)>, Vec<(usize, usize)>);
@@ -127,9 +310,14 @@ impl HeapBytes for WhyListing {
     }
 }
 
-impl HeapBytes for SourceGraph {
+impl HeapBytes for GraphItem {
     fn heap_bytes(&self) -> usize {
-        self.states.heap_bytes() + self.edges.heap_bytes()
+        match self {
+            GraphItem::Block(block) => {
+                block.nodes.heap_bytes() + block.edges.heap_bytes() + block.crossings.heap_bytes()
+            }
+            GraphItem::Source { reads, .. } => reads.heap_bytes(),
+        }
     }
 }
 
@@ -811,30 +999,175 @@ impl Relation {
         Ok(found)
     }
 
-    // A state is read back as §1's: the source it was entered from, and its node.
-    pub fn graphs(&self, work: &mut Work) -> Done<Held<SourceGraph>> {
-        let mut found = Held::new(work);
-        for (source, roots) in &self.roots {
-            work.steps(roots.len())?;
-            let roots: Vec<(i32, i32)> = roots
-                .iter()
-                .copied()
-                .filter(|&(_, root)| self.on_path(root))
-                .collect();
-            if roots.is_empty() {
-                continue;
+    fn source_blocks(
+        &self,
+        listed: &[(i32, i32)],
+        summaries: &mut Tallied<ReadSummary>,
+        keeping: &mut Ticket,
+        work: &mut Work,
+    ) -> Done<(Vec<i32>, Tallied<BuiltBlock>)> {
+        work.steps(listed.len())?;
+        let mut roots_of: Tallied<Vec<i32>> = Tallied::default();
+        let mut reads = Vec::new();
+        for &(read, root) in listed.iter().filter(|&&(_, root)| self.on_path(root)) {
+            reads.push(read);
+            if !summaries.contains_key(&read) {
+                roots_of.push(read, root);
             }
-            let (states, edges) = self.spanned(&self.hit, roots, work, |_, _| {})?;
-            found.push(
-                SourceGraph {
-                    source: *source,
-                    states,
-                    edges,
-                },
-                work,
-            )?;
         }
-        Ok(found)
+        charge_sort(reads.len(), work)?;
+        let mut reads = sorted_unique(reads);
+        let mut built: Tallied<BuiltBlock> = Tallied::default();
+        let mut reached: FxSet<i32> = reads.iter().copied().collect();
+        let held = |summaries: &Tallied<ReadSummary>,
+                    built: &Tallied<BuiltBlock>,
+                    roots_of: &Tallied<Vec<i32>>,
+                    reads: &Vec<i32>,
+                    reached: &FxSet<i32>| {
+            summaries.bytes()
+                + built.bytes()
+                + roots_of.bytes()
+                + reads.heap_bytes()
+                + reached.heap_bytes()
+        };
+        keeping.resize(work, held(summaries, &built, &roots_of, &reads, &reached))?;
+        let mut at = 0;
+        while at < reads.len() {
+            let read = reads[at];
+            at += 1;
+            if !summaries.contains_key(&read) {
+                let Some(roots) = roots_of.remove(&read) else {
+                    return crate::work::error("A read is reached without its roots");
+                };
+                charge_sort(roots.len(), work)?;
+                let roots = sorted_unique(roots);
+                let block = self.block(read, &roots, work)?;
+                for &(_, into, to) in &block.crossings {
+                    if !summaries.contains_key(&into) {
+                        roots_of.push(into, to);
+                    }
+                }
+                summaries.insert(read, self.summary(&block, &roots, work)?);
+                built.insert(read, block);
+            }
+            let crossed = &summaries.map[&read].crossed;
+            work.steps(crossed.len())?;
+            for &into in crossed {
+                if reached.insert(into) {
+                    reads.push(into);
+                }
+            }
+            keeping.resize(work, held(summaries, &built, &roots_of, &reads, &reached))?;
+        }
+        charge_sort(reads.len(), work)?;
+        reads.sort_unstable();
+        Ok((reads, built))
+    }
+
+    fn listed_block(
+        &self,
+        read: i32,
+        block: BuiltBlock,
+        summaries: &FxMap<i32, ReadSummary>,
+        work: &mut Work,
+    ) -> Done<GraphBlock> {
+        let mut crossings = Vec::with_capacity(block.crossings.len());
+        for (from, into, to) in block.crossings {
+            work.one()?;
+            let Some(summary) = summaries.get(&into) else {
+                return crate::work::error("A block crosses into a read with no summary");
+            };
+            crossings.push((from, into, rank_of(summary, to)?));
+        }
+        charge_sort(crossings.len(), work)?;
+        crossings.sort_unstable();
+        let nodes = block
+            .states
+            .into_iter()
+            .map(|state| self.nodes[state as usize])
+            .collect();
+        Ok(GraphBlock {
+            read,
+            nodes,
+            edges: block.edges,
+            crossings,
+        })
+    }
+
+    fn summary(&self, block: &BuiltBlock, roots: &[i32], work: &mut Work) -> Done<ReadSummary> {
+        work.steps(block.crossings.len() + roots.len())?;
+        charge_sort(block.crossings.len(), work)?;
+        let crossed = sorted_unique(block.crossings.iter().map(|&(_, into, _)| into));
+        let node = |state: i32| self.nodes[state as usize];
+        let mut ranked = Vec::with_capacity(roots.len());
+        for &root in roots {
+            let Ok(at) = block
+                .states
+                .binary_search_by_key(&node(root), |&state| node(state))
+            else {
+                return crate::work::error("A read's root is not in its block");
+            };
+            ranked.push((root, at as u32));
+        }
+        Ok(ReadSummary {
+            crossed,
+            roots: ranked,
+        })
+    }
+
+    // `read`'s states on a path, reachable from `roots` without crossing into another read.
+    fn block(&self, read: i32, roots: &[i32], work: &mut Work) -> Done<BuiltBlock> {
+        let mut seen: FxSet<i32> = roots.iter().copied().collect();
+        let mut walk: Vec<i32> = roots.to_vec();
+        let mut spanning = work.take(seen.heap_bytes() + walk.heap_bytes())?;
+        while let Some(state) = walk.pop() {
+            for (_, to, across) in self.next(read, state) {
+                work.one()?;
+                if across == read && self.on_path(to) && seen.insert(to) {
+                    walk.push(to);
+                    spanning.resize(work, seen.heap_bytes() + walk.heap_bytes())?;
+                }
+            }
+        }
+        drop(walk);
+        let node = |state: i32| self.nodes[state as usize];
+        let mut states: Vec<i32> = seen.into_iter().collect();
+        charge_sort(states.len(), work)?;
+        states.sort_unstable_by_key(|&state| node(state));
+        work.steps(states.len())?;
+        if states.windows(2).any(|pair| node(pair[0]) == node(pair[1])) {
+            return crate::work::error("A read's block holds a node twice");
+        }
+        spanning.resize(work, states.heap_bytes())?;
+        let (mut edges, mut crossings) = (Vec::new(), Vec::new());
+        for (from, &state) in states.iter().enumerate() {
+            for (_, to, across) in self.next(read, state) {
+                work.one()?;
+                if !self.on_path(to) {
+                    continue;
+                }
+                if across == read {
+                    let Ok(to) = states.binary_search_by_key(&node(to), |&state| node(state))
+                    else {
+                        return crate::work::error("A block's edge leaves its block");
+                    };
+                    edges.push((from as u32, to as u32));
+                } else {
+                    crossings.push((from as u32, across, to));
+                }
+                spanning.resize(
+                    work,
+                    states.heap_bytes() + edges.heap_bytes() + crossings.heap_bytes(),
+                )?;
+            }
+        }
+        charge_sort(edges.len(), work)?;
+        edges.sort_unstable();
+        Ok(BuiltBlock {
+            states,
+            edges,
+            crossings,
+        })
     }
 
     /// The states and edges of every source's graph to `targets`, a subset of the relation's,
@@ -939,6 +1272,16 @@ impl Relation {
             -1 => read,
             entered => entered,
         }
+    }
+}
+
+fn rank_of(summary: &ReadSummary, state: i32) -> Done<u32> {
+    match summary
+        .roots
+        .binary_search_by_key(&state, |&(root, _)| root)
+    {
+        Ok(at) => Ok(summary.roots[at].1),
+        Err(_) => crate::work::error("A crossing enters a state that is no root of its read"),
     }
 }
 

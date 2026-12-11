@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::query::counts::Count;
 use crate::query::engine::{Failure, Nodes, Occurrences, Universe, Value};
 use crate::query::explain::Explanation;
-use crate::query::relation::{PathListing, PathSegment, WhyListing};
+use crate::query::relation::{GraphItem, GraphItems, PathListing, PathSegment, WhyListing};
 use crate::query::subjects::SubjectSet;
 use crate::work::{Budget, Done, Fail, Stats, Ticket, Work, error};
 
@@ -64,13 +64,13 @@ impl<'a> Writer<'a> {
         }
     }
 
-    /// Writes `value`'s items from `at` on, carrying over the one that would
+    /// Writes `value`'s items left in `items`, carrying over the one that would
     /// pass `max_bytes` or the host's largest string: how many it wrote, and
     /// what failed.
     pub fn run(
         &mut self,
         value: &Value,
-        at: &mut usize,
+        items: &mut Items,
         carried: &mut Option<Vec<u8>>,
         max_bytes: usize,
         handles: &mut Handles,
@@ -78,7 +78,6 @@ impl<'a> Writer<'a> {
         if self.over() {
             return (0, Some(too_long(self.largest)));
         }
-        let total = items(value);
         let (mut written, mut bytes) = (0, 0usize);
         if let Some(item) = carried.take() {
             self.start(true);
@@ -88,14 +87,13 @@ impl<'a> Writer<'a> {
             }
             (written, bytes) = (1, item.len());
         }
-        while *at < total {
+        while !items.done() {
             let mark = self.out.len();
             self.start(written == 0);
-            if let Err(fail) = self.item(value, *at, handles) {
+            if let Err(fail) = self.item(value, items, handles) {
                 self.out.truncate(mark);
                 return (written, Some(fail));
             }
-            *at += 1;
             let size = self.out.len() - self.item;
             if written > 0 && (bytes.saturating_add(size) > max_bytes || self.over()) {
                 let item = self.out.split_off(self.item);
@@ -165,30 +163,44 @@ impl<'a> Writer<'a> {
         self.raw(if value { "true" } else { "false" });
     }
 
-    fn numbers(&mut self, list: &[i32]) -> Done<()> {
+    fn list<T: Copy>(&mut self, list: &[T], mut each: impl FnMut(&mut Self, T)) -> Done<()> {
         self.raw("[");
-        for (at, &number) in list.iter().enumerate() {
+        for (at, &entry) in list.iter().enumerate() {
             self.element()?;
             self.comma(at);
-            self.number(number);
+            each(self, entry);
         }
         self.raw("]");
         Ok(())
     }
 
+    fn numbers(&mut self, list: &[i32]) -> Done<()> {
+        self.list(list, |writer, number| writer.number(number))
+    }
+
     fn pairs<A: Display + Copy, B: Display + Copy>(&mut self, list: &[(A, B)]) -> Done<()> {
-        self.raw("[");
-        for (at, &(a, b)) in list.iter().enumerate() {
-            self.element()?;
-            self.comma(at);
-            self.raw("[");
-            self.number(a);
-            self.raw(",");
-            self.number(b);
-            self.raw("]");
-        }
-        self.raw("]");
-        Ok(())
+        self.list(list, |writer, (a, b)| {
+            writer.raw("[");
+            writer.number(a);
+            writer.raw(",");
+            writer.number(b);
+            writer.raw("]");
+        })
+    }
+
+    fn triples<A: Display + Copy, B: Display + Copy, C: Display + Copy>(
+        &mut self,
+        list: &[(A, B, C)],
+    ) -> Done<()> {
+        self.list(list, |writer, (a, b, c)| {
+            writer.raw("[");
+            writer.number(a);
+            writer.raw(",");
+            writer.number(b);
+            writer.raw(",");
+            writer.number(c);
+            writer.raw("]");
+        })
     }
 
     fn set(&mut self, set: &SubjectSet, handle: usize) {
@@ -275,6 +287,30 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    fn graph_item(&mut self, item: &GraphItem) -> Done<()> {
+        match item {
+            GraphItem::Block(block) => {
+                self.raw(r#"{"crossings":"#);
+                self.triples(&block.crossings)?;
+                self.raw(r#","edges":"#);
+                self.pairs(&block.edges)?;
+                self.raw(r#","nodes":"#);
+                self.numbers(&block.nodes)?;
+                self.raw(r#","read":"#);
+                self.number(block.read);
+                self.raw("}");
+            }
+            GraphItem::Source { source, reads } => {
+                self.raw(r#"{"reads":"#);
+                self.numbers(reads)?;
+                self.raw(r#","source":"#);
+                self.number(*source);
+                self.raw("}");
+            }
+        }
+        Ok(())
+    }
+
     fn path_listing(&mut self, listing: &PathListing) -> Done<()> {
         self.raw(r#"{"paths":"#);
         self.paths(&listing.paths)?;
@@ -328,9 +364,24 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Writes a value's item at `at`, below `items(value)`.
-    fn item(&mut self, value: &Value, at: usize, handles: &mut Handles) -> Done<()> {
+    fn item(&mut self, value: &Value, items: &mut Items, handles: &mut Handles) -> Done<()> {
         self.element()?;
+        match items {
+            Items::Graphs(graphs) => {
+                let Some(item) = graphs.next(self.work)? else {
+                    unreachable!("graphs are written until done");
+                };
+                self.graph_item(&item)?;
+            }
+            Items::Listed { at, .. } => {
+                self.entry(value, *at, handles)?;
+                *at += 1;
+            }
+        }
+        self.held()
+    }
+
+    fn entry(&mut self, value: &Value, at: usize, handles: &mut Handles) -> Done<()> {
         match value {
             Value::Nodes(found) if written_whole(found) => self.nodes(found, handles)?,
             Value::Nodes(found) => self.number(found.nodes[at]),
@@ -376,16 +427,7 @@ impl<'a> Writer<'a> {
                 self.numbers(&each.unresolved)?;
                 self.raw("}");
             }
-            Value::Graphs(graphs) => {
-                let graph = &graphs[at];
-                self.raw(r#"{"edges":"#);
-                self.pairs(&graph.edges)?;
-                self.raw(r#","source":"#);
-                self.number(graph.source);
-                self.raw(r#","states":"#);
-                self.pairs(&graph.states)?;
-                self.raw("}");
-            }
+            Value::Graphs(_) => unreachable!("graphs are written from their items"),
             Value::Shortest(found) | Value::All(found) => self.path_listing(&found[at])?,
             Value::Why(found) => self.why(&found[at])?,
             Value::Variants(found) => {
@@ -400,38 +442,69 @@ impl<'a> Writer<'a> {
             }
             Value::Explain(found) => self.explanation(&found[at])?,
         }
-        self.held()
+        Ok(())
     }
 }
 
-/// How many items chunks carry a value in: a list's entries, or the value whole as one.
-pub fn items(value: &Value) -> usize {
-    listed(value).map_or(1, |(_, len)| len)
+/// What is left of a value's items to write: a list's entries, the value whole as one, or
+/// graphs as they are built.
+pub enum Items {
+    Listed { at: usize, len: usize },
+    Graphs(GraphItems),
+}
+
+impl Items {
+    pub fn new(value: &Value, work: &mut Work) -> Done<Items> {
+        let len = match value {
+            Value::Graphs(relation) => {
+                return Ok(Items::Graphs(GraphItems::new(relation.clone(), work)?));
+            }
+            Value::Nodes(found) if !written_whole(found) => found.nodes.len(),
+            Value::Rewrites(uses) => uses.len(),
+            Value::PathCounts(counts) => counts.len(),
+            Value::Reaches(reaches) => reaches.len(),
+            Value::Shortest(found) | Value::All(found) => found.len(),
+            Value::Why(found) => found.len(),
+            Value::Variants(found) => found.len(),
+            Value::Explain(found) => found.len(),
+            Value::Nodes(_) | Value::Subjects(_) | Value::Occurrences(_) => 1,
+            Value::Relation(_) => unreachable!("compile refuses a relation as an answer"),
+        };
+        Ok(Items::Listed { at: 0, len })
+    }
+
+    pub fn done(&self) -> bool {
+        match self {
+            Items::Listed { at, len } => at >= len,
+            Items::Graphs(graphs) => graphs.done(),
+        }
+    }
 }
 
 fn written_whole(found: &Nodes) -> bool {
     found.complemented || found.universe.is_some()
 }
 
-fn listed(value: &Value) -> Option<(&'static str, usize)> {
+fn listed(value: &Value) -> Option<&'static str> {
     Some(match value {
-        Value::Nodes(found) if !written_whole(found) => ("nodes", found.nodes.len()),
+        Value::Nodes(found) if !written_whole(found) => "nodes",
         Value::Nodes(_) | Value::Subjects(_) | Value::Occurrences(_) => return None,
         Value::Relation(_) => unreachable!("compile refuses a relation as an answer"),
-        Value::Rewrites(uses) => ("rewrites", uses.len()),
-        Value::PathCounts(counts) => ("counts", counts.len()),
-        Value::Reaches(reaches) => ("reaches", reaches.len()),
-        Value::Graphs(graphs) => ("graphs", graphs.len()),
-        Value::Shortest(found) | Value::All(found) => ("listings", found.len()),
-        Value::Why(found) => ("listings", found.len()),
-        Value::Variants(found) => ("listings", found.len()),
-        Value::Explain(found) => ("listings", found.len()),
+        Value::Rewrites(_) => "rewrites",
+        Value::PathCounts(_) => "counts",
+        Value::Reaches(_) => "reaches",
+        Value::Graphs(_) => "graphs",
+        Value::Shortest(_)
+        | Value::All(_)
+        | Value::Why(_)
+        | Value::Variants(_)
+        | Value::Explain(_) => "listings",
     })
 }
 
 /// An items chunk's JSON before and after its items.
 fn frame(value: &Value) -> (String, &'static str) {
-    let Some((key, _)) = listed(value) else {
+    let Some(key) = listed(value) else {
         return (r#"{"chunk":"items","value":"#.to_string(), "}");
     };
     let mut opening = format!(r#"{{"chunk":"items","value":{{"sort":"{}""#, value.sort());
@@ -580,14 +653,14 @@ mod tests {
     use num_bigint::BigUint;
     use serde_json::json;
 
-    use super::{Handles, Writer, items};
+    use super::{Handles, Items, Writer};
     use crate::graph::records::Records;
     use crate::query::counts::Count;
     use crate::query::engine::{Engine, HostMarks, Nodes, RewriteUse, RunOptions, Value, Variant};
     use crate::query::explain::{Attribution, Explanation};
     use crate::query::node::{LIMITS, Node, compile};
     use crate::query::overlays::Overlays;
-    use crate::query::relation::{PathListing, PathSegment, Reach, SourceGraph, WhyListing};
+    use crate::query::relation::{PathListing, PathSegment, Reach, WhyListing};
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::work::{Meter, Work, unmetered};
@@ -605,7 +678,7 @@ mod tests {
         use crate::query::counts::Count;
         use crate::query::engine::{Nodes, Occurrences, Value, Variant};
         use crate::query::explain::Explanation;
-        use crate::query::relation::{PathListing, PathSegment, WhyListing};
+        use crate::query::relation::{GraphItem, PathListing, PathSegment, WhyListing};
         use crate::query::subjects::SubjectSet;
 
         fn set(handles: &mut Handles, set: &SubjectSet) -> Json {
@@ -713,6 +786,16 @@ mod tests {
             })
         }
 
+        pub fn graph_item(item: &GraphItem) -> Box<RawValue> {
+            let written = match item {
+                GraphItem::Block(block) => {
+                    json!({ "read": block.read, "nodes": block.nodes, "edges": block.edges, "crossings": block.crossings })
+                }
+                GraphItem::Source { source, reads } => json!({ "source": source, "reads": reads }),
+            };
+            serde_json::value::to_raw_value(&written).expect("an item is JSON")
+        }
+
         pub fn item(value: &Value, at: usize, handles: &mut Handles) -> Box<RawValue> {
             let written = match value {
                 Value::Nodes(found) if found.complemented || found.universe.is_some() => {
@@ -736,10 +819,7 @@ mod tests {
                     let each = &reaches[at];
                     json!({ "source": each.source, "reaches": each.reaches, "unresolved": each.unresolved, "incomplete": each.incomplete })
                 }
-                Value::Graphs(graphs) => {
-                    let graph = &graphs[at];
-                    json!({ "source": graph.source, "states": graph.states, "edges": graph.edges })
-                }
+                Value::Graphs(_) => unreachable!("graphs are written from their items"),
                 Value::Shortest(found) | Value::All(found) => path_listing(&found[at]),
                 Value::Why(found) => why(&found[at]),
                 Value::Variants(found) => variant(&found[at]),
@@ -790,7 +870,7 @@ mod tests {
             let run = match (listed(value), items) {
                 (None, [item]) => Run::Whole(item),
                 (None, _) => unreachable!("a value written whole is one item"),
-                (Some((key, _)), _) => Run::Listed {
+                (Some(key), _) => Run::Listed {
                     sort: value.sort(),
                     within: match value {
                         Value::Nodes(found) => found.within.as_deref(),
@@ -809,26 +889,34 @@ mod tests {
     }
 
     fn written(value: &Value, work: &mut Work) -> String {
+        let mut items = Items::new(value, work).expect("items");
         let mut ticket = work.ticket();
         let mut writer = Writer::new(work, &mut ticket, value, usize::MAX);
-        let (mut at, mut carried) = (0, None);
-        let (written, failed) = writer.run(
+        let mut carried = None;
+        let (_, failed) = writer.run(
             value,
-            &mut at,
+            &mut items,
             &mut carried,
             usize::MAX,
             &mut Handles::default(),
         );
-        assert!(failed.is_none() && carried.is_none());
-        assert_eq!(written, items(value));
+        assert!(failed.is_none() && carried.is_none() && items.done());
         writer.finish()
     }
 
     fn by_tree(value: &Value) -> String {
         let mut handles = Handles::default();
-        let items: Vec<_> = (0..items(value))
-            .map(|at| tree::item(value, at, &mut handles))
-            .collect();
+        let mut work = unmetered();
+        let items: Vec<_> = match Items::new(value, &mut work).expect("items") {
+            Items::Graphs(mut graphs) => {
+                std::iter::from_fn(|| graphs.next(&mut work).expect("an item"))
+                    .map(|item| tree::graph_item(&item))
+                    .collect()
+            }
+            Items::Listed { len, .. } => (0..len)
+                .map(|at| tree::item(value, at, &mut handles))
+                .collect(),
+        };
         tree::items_chunk(value, &items)
     }
 
@@ -875,18 +963,6 @@ mod tests {
                 unresolved: vec![2, 3],
                 incomplete: vec![4],
             }])),
-            Value::Graphs(Arc::new(vec![
-                SourceGraph {
-                    source: 9,
-                    states: vec![(1, 0), (2, -1), (i32::MAX, i32::MIN)],
-                    edges: vec![(0, 1), (1, 2), (usize::MAX, 0)],
-                },
-                SourceGraph {
-                    source: 10,
-                    states: Vec::new(),
-                    edges: Vec::new(),
-                },
-            ])),
             Value::All(Arc::new(vec![PathListing {
                 source: 1,
                 target: 4,
@@ -1004,16 +1080,17 @@ mod tests {
 
     #[test]
     fn charges_a_step_per_element_written() {
-        let graph = |size: usize| {
-            Value::Graphs(Arc::new(vec![SourceGraph {
-                source: 1,
-                states: (0..size as i32).map(|at| (at, 0)).collect(),
+        let explained = |size: usize| {
+            Value::Explain(Arc::new(vec![Explanation {
+                package: 1,
+                states: (0..size as i32).map(|node| (1, node)).collect(),
                 edges: (1..size).map(|at| (at - 1, at)).collect(),
+                attributions: Vec::new(),
             }]))
         };
         let steps = |size: usize| {
             let mut work = unmetered();
-            written(&graph(size), &mut work);
+            written(&explained(size), &mut work);
             work.spent
         };
         assert_eq!(steps(0), 1.0);
