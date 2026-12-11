@@ -206,6 +206,10 @@
       "types": "./dist/format/validate.d.ts",
       "default": "./dist/format/validate.js"
     },
+    "./value-texts": {
+      "types": "./dist/overlay/value-texts.d.ts",
+      "default": "./dist/overlay/value-texts.js"
+    },
     "./yield": {
       "types": "./dist/util/yield.d.ts",
       "default": "./dist/util/yield.js"

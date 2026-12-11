@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { hash } from 'node:crypto'
 
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import { isObject, isPosition } from '../format/document.js'
@@ -6,6 +6,7 @@ import { GraphOverlayError } from './overlay-forms.js'
 import { GraphBudgetError } from './subject-index.js'
 import { graphMemberType } from '../graph/graph-spec.js'
 import { pointerToken } from '../util/json-difference.js'
+import { GraphValueTexts } from './value-texts.js'
 
 import type { GraphValueType } from '../graph/graph-spec.js'
 
@@ -24,6 +25,8 @@ export const GRAPH_ITEMS_PER_VALUE = 256
 export function graphItemBudget(doc: readonly unknown[]): number {
   return Math.max(GRAPH_ITEM_FLOOR, GRAPH_ITEMS_PER_VALUE * jsonItems(doc))
 }
+
+const sha256 = (text: string): Buffer => hash('sha256', text, 'buffer')
 
 /** A body or chunk record, as a writer builds it or a reader finds it. */
 export class GraphRecordRef {
@@ -44,14 +47,12 @@ export class GraphRecordRef {
   // Canonical JSON, each reference as its digest in hex: the value as written
   // where it holds none.
   get text(): string {
-    this.#text ??= canonicalJson(
-      mapRefs(this.value, ref => ref.digest.toString('hex')),
-    )
+    this.#text ??= refText(this.value)
     return this.#text
   }
 
   get digest(): Buffer {
-    this.#digest ??= createHash('sha256').update(this.text).digest()
+    this.#digest ??= sha256(this.text)
     return this.#digest
   }
 }
@@ -118,9 +119,11 @@ function levelOf(value: unknown): number {
 export function graphDigest(value: unknown): Buffer {
   return value instanceof GraphRecordRef
     ? value.digest
-    : createHash('sha256')
-        .update(canonicalJson(mapRefs(value, ref => ref.digest.toString('hex'))))
-        .digest()
+    : sha256(refText(value))
+}
+
+function refText(value: unknown): string {
+  return canonicalJson(mapRefs(value, ref => ref.digest.toString('hex')))
 }
 
 export function graphRecordPosition(ref: GraphRecordRef): number {
@@ -165,7 +168,7 @@ function chunkTree(
       if (
         chunk.length === CHUNK_MAX ||
         at === level.length - 1 ||
-        graphDigest(item).readUInt32BE(0) < BOUNDARY
+        cuts(graphDigest(item))
       ) {
         refs.push(make(name, packed(chunk)))
         chunk = []
@@ -368,18 +371,39 @@ export type GraphDecoded = {
   readonly written: unknown
 }
 
-type Chunk = { readonly ref: GraphRecordRef; readonly items: GraphDecoded[] }
+// The cut rule (§8) checked where a chunk is read: `inner`, it has no cut
+// before its last element; `full`, it and every chunk below it end at a cut;
+// `right`, so does each below it but those ending where it ends.
+type Chunk = {
+  readonly ref: GraphRecordRef
+  readonly items: GraphDecoded[]
+  readonly height: number
+  readonly full: boolean
+  readonly right: boolean
+}
 
 // What is read of chunks for lists, or for columns of one symbol width: a
 // column chunk's symbols depend on the width of the record reading it.
 type ChunkCache = {
   readonly chunks: Map<number, Chunk>
-  readonly canonical: Set<number>
   readonly counted: Map<number, number>
 }
 
 function newCache(): ChunkCache {
-  return { chunks: new Map(), canonical: new Set(), counted: new Map() }
+  return { chunks: new Map(), counted: new Map() }
+}
+
+const cuts = (digest: Buffer) => digest.readUInt32BE(0) < BOUNDARY
+
+function cutsOf(digests: readonly Buffer[]): { inner: boolean; ends: boolean } {
+  const last = digests.at(-1)
+  return {
+    inner:
+      last !== undefined &&
+      digests.length <= CHUNK_MAX &&
+      digests.slice(0, -1).every(digest => !cuts(digest)),
+    ends: digests.length === CHUNK_MAX || (last !== undefined && cuts(last)),
+  }
 }
 
 // A record whose items are not yet counted: a body, or a chunk whose leaves
@@ -424,13 +448,21 @@ export class GraphRecordReader {
   private readonly bodyItems = new Map<number, number>()
   private readonly lists = newCache()
   private readonly columns = new Map<number, ChunkCache>()
+  // Elements in place repeat across chunks, a list's positions most.
+  private readonly digests = new Map<string, Buffer>()
   private used = 0
 
   constructor(
     private readonly records: GraphUnscoped,
     private readonly bodyCheck: (name: string, value: unknown) => boolean,
     private readonly itemBudget = GRAPH_ITEM_FLOOR,
+    readonly texts = new GraphValueTexts(),
   ) {}
+
+  // As `graphDigest` hashes it.
+  private readText(value: unknown): string {
+    return holdsRefs(value) ? refText(value) : this.texts.text(value)
+  }
 
   /** A record member's list of numbers, as written. */
   list(spot: string, written: unknown, before: number): GraphDecoded[] {
@@ -721,8 +753,7 @@ export class GraphRecordReader {
       .join('')
   }
 
-  // The items of a chunk tree, which must be the one §8 gives them: equal
-  // digests at the root, under one name.
+  // The items of a chunk tree, which must be the one §8 gives them.
   private chunked(
     spot: string,
     root: unknown,
@@ -731,25 +762,13 @@ export class GraphRecordReader {
     pack: (chunk: unknown[]) => unknown,
     cache: ChunkCache,
   ): { items: GraphDecoded[]; ref: GraphRecordRef } {
-    const { ref, items } = this.chunk(spot, root, before, leaf, pack, cache)
-    if (isPosition(root) && !cache.canonical.has(root)) {
-      const expected =
-        items.length > GRAPH_CHUNK_INLINE
-          ? chunkTree(
-              spot,
-              items.map(({ written }) => written),
-              newRecord,
-              pack,
-            )
-          : undefined
-      if (
-        !expected ||
-        expected.name !== ref.name ||
-        !expected.digest.equals(ref.digest)
-      ) {
-        refuse('O4', spot, 'is not chunked as §8 says')
-      }
-      cache.canonical.add(root)
+    const { ref, items, height, right } = this.chunk(spot, root, before, leaf, pack, cache)
+    if (
+      !right ||
+      items.length <= GRAPH_CHUNK_INLINE ||
+      (height > 0 && (!Array.isArray(ref.value) || ref.value.length < 2))
+    ) {
+      refuse('O4', spot, 'is not chunked as §8 says')
     }
     return { items, ref }
   }
@@ -784,9 +803,28 @@ export class GraphRecordReader {
       }
       if (record.name === `${spot}/chunk`) {
         const items = leaf(record.value, position)
+        const written = items.map(each => each.written)
+        const texts: string[] = []
+        const digests: Buffer[] = []
+        for (const each of written) {
+          const text = this.readText(each)
+          texts.push(text)
+          digests.push(
+            each instanceof GraphRecordRef ? each.digest : this.digestOf(text),
+          )
+        }
+        const { inner, ends } = cutsOf(digests)
+        const packed = pack(written)
         chunks.set(position, {
-          ref: newRecord(record.name, pack(items.map(({ written }) => written))),
+          ref: newRecord(
+            record.name,
+            packed,
+            Array.isArray(packed) ? `[${texts.join(',')}]` : undefined,
+          ),
           items,
+          height: 0,
+          full: inner && ends,
+          right: inner,
         })
         pending.pop()
         continue
@@ -806,17 +844,37 @@ export class GraphRecordReader {
         }
       }
       if (children.length === below.length) {
+        const [first] = children
+        const height = (first?.height ?? 0) + 1
+        const { inner, ends } = cutsOf(children.map(({ ref }) => ref.digest))
+        const level =
+          inner && children.every(child => child.height === height - 1)
+        const leftFull = children.slice(0, -1).every(child => child.full)
+        const last = children.at(-1)
+        const right = level && leftFull && last?.right === true
         chunks.set(position, {
           ref: newRecord(
             record.name,
             writtenContainer(children.map(({ ref }) => ref)),
           ),
           items: children.flatMap(({ items }) => items),
+          height,
+          full: right && ends && last?.full === true,
+          right,
         })
         pending.pop()
       }
     }
     return known(root) ?? refuse('O4', spot, `names ${shown(root)}, no earlier chunk`)
+  }
+
+  private digestOf(text: string): Buffer {
+    let digest = this.digests.get(text)
+    if (!digest) {
+      digest = sha256(text)
+      this.digests.set(text, digest)
+    }
+    return digest
   }
 
   private decode(
@@ -896,7 +954,12 @@ export class GraphRecordReader {
     if (!this.bodyCheck(name, read.plain)) {
       refuse('O3', name, `has a body at ${position} its spec refuses`)
     }
-    const decoded = { plain: read.plain, written: newRecord(name, read.written) }
+    // A body is read once and named by many values, so its text is too.
+    const text = holdsRefs(read.written) ? undefined : this.texts.text(read.plain)
+    const decoded = {
+      plain: read.plain,
+      written: newRecord(name, read.written, text),
+    }
     this.decoded.set(position, decoded)
     return decoded
   }

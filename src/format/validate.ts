@@ -12,7 +12,6 @@ import {
   registeredGraphOverlays,
   richSBOMOverlayRecords,
   graphOverlayValueCheck,
-  GraphValueTexts,
   richSBOMOverlayValues,
 } from '../overlay/overlay.js'
 import {
@@ -110,7 +109,6 @@ export async function validateRichSBOM<Values>(
     bodies,
     itemBudget ?? graphItemBudget(doc),
   )
-  const texts = new GraphValueTexts()
   // Values first, so a body they read is counted once.
   const registered = registeredGraphOverlays(registry, scopedRecords)
   const known = registered.flatMap(overlay =>
@@ -124,7 +122,7 @@ export async function validateRichSBOM<Values>(
   const bodyAt = new Map<string, number>()
   const checks: { at: number; name: string; type: GraphValueType; slot: number }[] = []
   for (const [at, { name, value }] of bodies) {
-    const text = jsonText(value, texts.text)
+    const text = jsonText(value, reader.texts.listText)
     if (text === undefined) {
       problems.push({
         rule: 'O3',
@@ -182,7 +180,7 @@ export async function validateRichSBOM<Values>(
       problems.push({ rule: values.rule, detail: values.message })
       continue
     }
-    const check = graphOverlayValueCheck(overlay, texts.text)
+    const check = graphOverlayValueCheck(overlay, reader.texts.text)
     for (const { path, value } of values) {
       const refused = check(value)
       if (refused instanceof GraphOverlayError) {

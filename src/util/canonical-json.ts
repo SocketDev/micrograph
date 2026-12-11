@@ -2,20 +2,32 @@
 // is written by its own enumerable members, so a Map or a Set is `{}`, and
 // anything else JSON cannot hold throws.
 export function canonicalJson(value: unknown): string {
-  return shallowJson(value, 0)
+  return shallowJson(value, 0, () => undefined)
 }
+
+/** As `canonicalJson`, taking each container's text `known` gives. */
+export function canonicalJsonKnowing(value: unknown, known: KnownTexts): string {
+  return shallowJson(value, 0, known)
+}
+
+/** A container's canonical JSON where its caller already has it. */
+export type KnownTexts = (container: object) => string | undefined
 
 // Deeper nesting goes to an explicit stack, so any depth JSON.parse accepts
 // fits.
 export const RECURSION_DEPTH = 256
 
-function shallowJson(value: unknown, depth: number): string {
+function shallowJson(value: unknown, depth: number, known: KnownTexts): string {
   const container = jsonContainer(value)
   if (!container) {
     return jsonScalar(value)
   }
+  const text = known(container)
+  if (text !== undefined) {
+    return text
+  }
   if (depth === RECURSION_DEPTH) {
-    return deepJson(container)
+    return deepJson(container, known)
   }
   if (Array.isArray(container)) {
     const elements: unknown[] = container
@@ -23,7 +35,7 @@ function shallowJson(value: unknown, depth: number): string {
       if (element === undefined) {
         throw new TypeError('An array element is undefined')
       }
-      return shallowJson(element, depth + 1)
+      return shallowJson(element, depth + 1, known)
     }).join(',')}]`
   }
   const members: [string, unknown][] = Object.entries(container)
@@ -32,12 +44,12 @@ function shallowJson(value: unknown, depth: number): string {
     .sort(([a], [b]) => compareCodeUnits(a, b))
     .map(
       ([key, member]) =>
-        `${JSON.stringify(key)}:${shallowJson(member, depth + 1)}`,
+        `${JSON.stringify(key)}:${shallowJson(member, depth + 1, known)}`,
     )
     .join(',')}}`
 }
 
-function deepJson(root: object): string {
+function deepJson(root: object, known: KnownTexts): string {
   const stack: JsonFrame[] = []
   const onPath = new Set<object>()
   const open = (container: object, prefix: string) => {
@@ -70,7 +82,10 @@ function deepJson(root: object): string {
     const key = frame.keys?.[index]
     const prefix = key === undefined ? '' : `${JSON.stringify(key)}:`
     const container = jsonContainer(member)
-    if (container) {
+    const text = container && known(container)
+    if (text !== undefined) {
+      frame.parts.push(prefix + text)
+    } else if (container) {
       open(container, prefix)
     } else {
       frame.parts.push(prefix + jsonScalar(member))

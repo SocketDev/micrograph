@@ -25,9 +25,10 @@ import type { SPDXExportOptions } from '@socketsecurity/micrograph/spdx-export'
 import type { SPDXOverlayValues } from '@socketsecurity/micrograph/spdx-overlays'
 
 type Values = RichSBOMOverlayValues & CycloneDXOverlayValues & SPDXOverlayValues
-type Overlays = RichSBOMOverlays<string, Values>
+export type SizesOverlays = RichSBOMOverlays<string, Values>
 type Pinned = { readonly url: string; readonly sha256: string }
 export type SizesFormat = 'cyclonedx' | 'spdx'
+export type SizesJson = readonly [SizesFormat, unknown]
 
 type SizesInput = Pinned & {
   readonly name: string
@@ -81,7 +82,7 @@ const SPDX_TOOLS_JAVA: Pinned = {
   sha256: 'bf99a8b2ffbea238c1451c6b4be568870f18b4aac93d0dbff755f2b0b7ce43f3',
 }
 
-const REGISTRY = defineGraphOverlayRegistry<Values>({
+export const SIZES_REGISTRY = defineGraphOverlayRegistry<Values>({
   ...RICH_SBOM_OVERLAYS,
   ...CYCLONEDX_OVERLAYS,
   ...SPDX_OVERLAYS,
@@ -92,7 +93,7 @@ function text(value: unknown): string | undefined {
 }
 
 // A cross-format export carries a package's name, version and purl.
-function cycloneDXOptions(overlays: Overlays): CycloneDXExportOptions {
+function cycloneDXOptions(overlays: SizesOverlays): CycloneDXExportOptions {
   return {
     package: ({ node, producer, id }) => {
       const members = overlays.get('spdx.package', [producer, node]) ?? {}
@@ -114,7 +115,7 @@ function cycloneDXOptions(overlays: Overlays): CycloneDXExportOptions {
   }
 }
 
-function spdxOptions(overlays: Overlays, name: string): SPDXExportOptions {
+function spdxOptions(overlays: SizesOverlays, name: string): SPDXExportOptions {
   return {
     document: () => ({
       name,
@@ -145,13 +146,23 @@ type Written = {
   readonly spdx: string
 }
 
-async function written(name: string, format: SizesFormat, json: unknown): Promise<Written> {
-  const overlays: Overlays = new RichSBOMOverlays(new RichSBOMStore((id: string) => id), REGISTRY)
+/** An input's overlays as built, and its producer. */
+export async function sizesBuilt([format, json]: SizesJson): Promise<{ overlays: SizesOverlays; producer: number }> {
+  const overlays: SizesOverlays = new RichSBOMOverlays(new RichSBOMStore((id: string) => id), SIZES_REGISTRY)
   const producer = await (format === 'spdx' ? addSPDX(overlays, json) : addCycloneDX(overlays, json))
+  return { overlays, producer }
+}
+
+export async function sizesMicrograph(overlays: SizesOverlays): Promise<string> {
   const chunks: string[] = []
   for await (const chunk of overlays.chunks()) {
     chunks.push(chunk)
   }
+  return chunks.join('')
+}
+
+async function written(name: string, format: SizesFormat, json: unknown): Promise<Written> {
+  const { overlays, producer } = await sizesBuilt([format, json])
   const boms = await exportCycloneDX(overlays, producer, cycloneDXOptions(overlays))
   const documents = await exportSPDX(overlays, producer, spdxOptions(overlays, name))
   if (boms.length !== 1 || documents.length !== 1) {
@@ -164,7 +175,7 @@ async function written(name: string, format: SizesFormat, json: unknown): Promis
     throw new Error(`${name}: the CycloneDX export has no specVersion`)
   }
   return {
-    micrograph: chunks.join(''),
+    micrograph: await sizesMicrograph(overlays),
     macrograph: JSON.stringify(await richSBOMMacrograph(overlays)),
     cycloneDX: JSON.stringify(bom),
     cycloneDXVersion,
@@ -207,6 +218,20 @@ async function download(cache: string, file: string, { url, sha256: expected }: 
   return path
 }
 
+async function inputJson(cache: string, input: SizesInput, at: number): Promise<unknown> {
+  return JSON.parse(readFileSync(await download(cache, `input-${at}.json`, input), 'utf8'))
+}
+
+/** The table's inputs, each fetched once into `cache`. */
+export async function sizesInputs(cache: string): Promise<SizesJson[]> {
+  mkdirSync(cache, { recursive: true })
+  const inputs: SizesJson[] = []
+  for (const [at, input] of SIZES_INPUTS.entries()) {
+    inputs.push([input.format, await inputJson(cache, input, at)])
+  }
+  return inputs
+}
+
 const QUIET: ExecFileSyncOptions = { stdio: ['ignore', 'ignore', 'pipe'], maxBuffer: 1 << 30 }
 
 type Size = { readonly raw: number; readonly brotli: number }
@@ -225,8 +250,7 @@ function sizeOf(bytes: Buffer): Size {
 }
 
 async function rowOf(cache: string, tools: { cli: string; jar: string }, input: SizesInput, at: number): Promise<Row> {
-  const json: unknown = JSON.parse(readFileSync(await download(cache, `input-${at}.json`, input), 'utf8'))
-  const forms = await written(input.name, input.format, json)
+  const forms = await written(input.name, input.format, await inputJson(cache, input, at))
   const cdxJson = join(cache, `out-${at}.cdx.json`)
   const cdxXml = join(cache, `out-${at}.cdx.xml`)
   const spdxJson = join(cache, `out-${at}.spdx.json`)
