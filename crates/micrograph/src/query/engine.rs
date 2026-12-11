@@ -1613,6 +1613,18 @@ impl Scope<'_> {
 
     fn under(&mut self, engine: &mut Engine, set: &SubjectSet, kind: &str) -> Done<SubjectSet> {
         let steps = Self::lifts_to(engine, kind, &set.kind)?;
+        self.under_steps(engine, set, &steps)
+    }
+
+    fn under_steps(
+        &mut self,
+        engine: &mut Engine,
+        set: &SubjectSet,
+        steps: &[Lift],
+    ) -> Done<SubjectSet> {
+        let Some(kind) = steps.first().map(|step| step.from.as_str()) else {
+            return Ok(set.clone());
+        };
         if steps.iter().any(|step| !matches!(step.lift, LiftType::End)) {
             let mut found = set.clone();
             for step in steps.iter().rev() {
@@ -1885,10 +1897,14 @@ impl Scope<'_> {
 
     fn lowered(&mut self, engine: &mut Engine, set: &SubjectSet, kind: &str) -> Done<SubjectSet> {
         self.passed_lowering(engine, set, kind)?;
-        let mut read = Vec::new();
-        let lowered = lower_to(&mut engine.space, set, kind, self.work, &mut |a, p| {
-            read.push((a, p))
-        })?;
+        let mut read = Held::new(self.work);
+        let lowered = lower_to(
+            &mut engine.space,
+            set,
+            kind,
+            self.work,
+            &mut |work, a, p| read.push((a, p), work),
+        )?;
         self.passed_below(engine, kind, &read)?;
         Ok(lowered)
     }
@@ -1998,16 +2014,32 @@ impl Scope<'_> {
         let reads =
             !Self::walks_below(engine, kind)?.is_empty() || Self::reaches_below(engine, kind)?;
         let (Some(parent), true) = (parent, reads) else {
-            return lower_to(&mut engine.space, set, kind, self.work, &mut |_, _| {});
+            return lower_to(&mut engine.space, set, kind, self.work, &mut |_, _, _| {
+                Ok(())
+            });
         };
-        let above = lower_to(&mut engine.space, set, &parent, self.work, &mut |_, _| {})?;
-        let mut read = Vec::new();
-        engine.space.all_but(&above, self.work, &mut |_, _, row| {
-            read.push((row.a, row.p));
-            Ok(())
-        })?;
+        let above = lower_to(
+            &mut engine.space,
+            set,
+            &parent,
+            self.work,
+            &mut |_, _, _| Ok(()),
+        )?;
+        let mut read = Held::new(self.work);
+        engine
+            .space
+            .all_but(&above, self.work, &mut |_, work, row| {
+                read.push((row.a, row.p), work)
+            })?;
         self.passed_below(engine, kind, &read)?;
-        lower_one(&mut engine.space, &above, kind, self.work, &mut |_, _| {})
+        drop(read);
+        lower_one(
+            &mut engine.space,
+            &above,
+            kind,
+            self.work,
+            &mut |_, _, _| Ok(()),
+        )
     }
 
     // The nodes subjects end in; for all but A, every end node but those whose
@@ -2510,17 +2542,22 @@ impl Scope<'_> {
                 Operation::Intersect,
                 self.work,
             )?,
-            Some(_) if input.complemented => {
-                let below = self.under(engine, &matched, &input.kind)?;
-                combine_sets(
-                    &mut engine.space,
-                    &below,
-                    &input.plain(),
-                    Operation::Except,
-                    self.work,
-                )?
+            Some(via) => {
+                self.passed_all(engine, via)?;
+                if input.complemented {
+                    let below = self.under(engine, &matched, &input.kind)?;
+                    combine_sets(
+                        &mut engine.space,
+                        input,
+                        &below,
+                        Operation::Intersect,
+                        self.work,
+                    )?
+                } else {
+                    self.passed_under(engine, &matched, &input.kind)?;
+                    self.semi_join(engine, input, &matched, via)?
+                }
             }
-            Some(via) => self.semi_join(engine, input, &matched, via)?,
         };
         if negate {
             combine_sets(
@@ -2636,6 +2673,40 @@ impl Scope<'_> {
             }
             Ok(false)
         })
+    }
+
+    // What `under` reads, without lowering into `kind` itself.
+    fn passed_under(&mut self, engine: &mut Engine, set: &SubjectSet, kind: &str) -> Done<()> {
+        debug_assert!(!set.complemented, "a match is plain");
+        let steps = Self::lifts_to(engine, kind, &set.kind)?;
+        self.passed_under_steps(engine, set, &steps)
+    }
+
+    fn passed_under_steps(
+        &mut self,
+        engine: &mut Engine,
+        set: &SubjectSet,
+        steps: &[Lift],
+    ) -> Done<()> {
+        let Some((last, above)) = steps.split_first() else {
+            return Ok(());
+        };
+        if !matches!(last.lift, LiftType::End) {
+            self.passed_under_steps(engine, set, above)?;
+            return self.passed_all(engine, &last.from);
+        }
+        let found = self.under_steps(engine, set, above)?;
+        self.passed_lowering(engine, &found, &last.from)?;
+        if !engine.space.is_paired(&last.from)? {
+            return Ok(());
+        }
+        let mut read = Held::with_capacity(found.rows.len(), self.work)?;
+        for row in found.rows.iter() {
+            self.work.one()?;
+            read.push((row.a, row.p), self.work)?;
+        }
+        drop(found);
+        self.passed_below(engine, &last.from, &read)
     }
 
     fn slot_name(&self, engine: &Engine, lift: &Lift, slot: usize) -> Done<String> {
@@ -2879,7 +2950,7 @@ impl Scope<'_> {
                 &above.plain(),
                 &step.from,
                 self.work,
-                &mut |_, _| {},
+                &mut |_, _, _| Ok(()),
             )?;
             above = SubjectSet {
                 complemented: set.complemented,
@@ -3087,12 +3158,84 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{Engine, HostMarks};
+    use super::{Engine, FxSet, HostMarks, Params, Scope, SetBuilder, SubjectSet};
     use crate::graph::records::Records;
     use crate::query::overlays::{OverlayValues, Overlays, Predicate};
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::work::{Fail, Rule, unmetered};
+
+    #[test]
+    fn reads_without_the_last_lowering_what_under_reads() {
+        let workspaces: &[u8] = include_bytes!("../../../../corpus/documents/workspaces-2.json");
+        let atlas: &[u8] = include_bytes!("../../../../corpus/documents/atlas.json");
+        for (spec, document) in [
+            (
+                include_str!("../../../../corpus/specs/micro-sbom.json"),
+                workspaces,
+            ),
+            (
+                include_str!("../../../../corpus/specs/micro-sbom-reading-direct.json"),
+                workspaces,
+            ),
+            (
+                include_str!("../../../../corpus/specs/atlas-with-hops.json"),
+                atlas,
+            ),
+        ] {
+            let spec = Arc::new(Spec::compile(spec).expect("spec"));
+            let records = Arc::new(Records::parse(&spec, document).expect("records"));
+            let engine = Engine::new(spec.clone(), records, HostMarks::default()).expect("engine");
+            under_reads_alike(engine, &spec);
+        }
+    }
+
+    fn under_reads_alike(mut engine: Engine, spec: &Spec) {
+        let params = Params::default();
+        let mut work = unmetered();
+        for from in &spec.subjects {
+            for to in &spec.subjects {
+                if from.name == to.name || engine.space.lift_path(&from.name, &to.name).is_none() {
+                    continue;
+                }
+                let every = SubjectSet::universe(&engine.space, &to.name, &mut work).expect("set");
+                let every = engine.space.explicit(&every, &mut work).expect("set");
+                let mut half = SetBuilder::new(&engine.space, &to.name, &mut work).expect("set");
+                for row in every.rows.iter().step_by(2) {
+                    half.row(row.a, row.p, row.ends.clone(), &mut work)
+                        .expect("row");
+                }
+                let half = half.done(&mut engine.space, &mut work).expect("set");
+                let (mut under, mut passed) = (FxSet::default(), FxSet::default());
+                Scope {
+                    params: &params,
+                    work: &mut work,
+                    caveat: &mut under,
+                }
+                .under(&mut engine, &half, &from.name)
+                .expect("under");
+                Scope {
+                    params: &params,
+                    work: &mut work,
+                    caveat: &mut passed,
+                }
+                .passed_under(&mut engine, &half, &from.name)
+                .expect("passed");
+                let sorted = |caveat: FxSet<i32>| {
+                    let mut caveat: Vec<i32> = caveat.into_iter().collect();
+                    caveat.sort_unstable();
+                    caveat
+                };
+                assert_eq!(
+                    sorted(passed),
+                    sorted(under),
+                    "{} under {}",
+                    from.name,
+                    to.name
+                );
+            }
+        }
+    }
 
     fn engine() -> Engine {
         let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));

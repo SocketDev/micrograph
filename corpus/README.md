@@ -38,4 +38,4 @@ Language-neutral cases, read by the TypeScript and Rust tests alike.
 
 ## Not covered
 
-- C4, which plan JSON cannot express; the earlier `occurrences` and `rewrites`, and `where` with `via` past its refusals.
+- C4, which plan JSON cannot express; the earlier `occurrences` and `rewrites`.

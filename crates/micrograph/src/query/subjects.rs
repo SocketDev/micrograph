@@ -1462,7 +1462,7 @@ pub fn lower_one(
     set: &SubjectSet,
     to: &str,
     work: &mut Work,
-    passed: &mut dyn FnMut(i32, u32),
+    passed: &mut dyn FnMut(&mut Work, i32, u32) -> Done<()>,
 ) -> Done<SubjectSet> {
     if !lowerings(space, &set.kind).iter().any(|kind| kind == to) {
         return unanswerable(format!("{to} is no level below {}", set.kind));
@@ -1479,7 +1479,7 @@ pub fn lower_one(
         debug_assert_eq!(space.shapes[from].anchor, space.shapes[below].anchor);
         for row in set.rows.iter() {
             work.one()?;
-            passed(row.a, row.p);
+            passed(work, row.a, row.p)?;
             if !space.end_list(below, row.a, row.p, work)?.is_empty() {
                 out.row(row.a, row.p, Ends::Every, work)?;
             }
@@ -1505,7 +1505,7 @@ pub fn lower_to(
     set: &SubjectSet,
     to: &str,
     work: &mut Work,
-    passed: &mut dyn FnMut(i32, u32),
+    passed: &mut dyn FnMut(&mut Work, i32, u32) -> Done<()>,
 ) -> Done<SubjectSet> {
     let path = space.lift_path(to, &set.kind);
     let Some(path) = path.filter(|path| path.iter().all(|step| matches!(step.lift, LiftType::End)))
@@ -1767,7 +1767,7 @@ mod tests {
                     } else {
                         chosen
                     };
-                    let down = lower_to(&mut space, &set, from, &mut work(), &mut |_, _| {})
+                    let down = lower_to(&mut space, &set, from, &mut work(), &mut |_, _, _| Ok(()))
                         .expect("lower");
                     let expected: Paths = all_from
                         .iter()

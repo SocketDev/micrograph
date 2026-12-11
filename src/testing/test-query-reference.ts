@@ -430,9 +430,16 @@ export function referenceAnswer(
         }
       }
       case 'where': {
+        if (at.via !== undefined) {
+          const { via, ...test } = at
+          const inputKind = subjectsOf(evaluate(at.input, scope)).kind
+          const matched: GraphQueryNode = { ...test, input: { op: 'subjects', kind: via }, negate: false }
+          const lifted: GraphQueryNode = { op: 'under', input: matched, kind: inputKind }
+          return evaluate({ op: 'set', operation: at.negate ? 'except' : 'intersect', left: at.input, right: lifted }, scope)
+        }
         const input = subjectsOf(evaluate(at.input, scope))
         const overlay = overlays.get(at.overlay)
-        if (!overlay || overlay.kind !== input.kind || at.via !== undefined) {
+        if (!overlay || overlay.kind !== input.kind) {
           throw new Error(`No reference for where ${at.overlay}`)
         }
         const equals = at.test === 'eq' ? canonicalJson(at.equals) : undefined
