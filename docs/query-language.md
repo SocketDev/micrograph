@@ -39,6 +39,8 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
   - **reach:** go to `[first position, node]` for the node the last node names; `to` is a block level and a `reach` over `from`'s walk, whose step is the walk's and whose roots include the walk's roots and rewrite targets.
   - **name:** go to `[node]`; `to` is a single block level of kind `k`, and `from`'s last node kind has exactly one slot that can hold `k`.
   - The lift from `K` to `K′` is the shortest chain of declared lifts, a chain of end lifts alone first. A spec in which two distinct shortest chains join one pair of kinds is refused (`spec`).
+- **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`.
+  - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, and some form of `kind` holds a node of `package` in `slot`.
 - **Unresolved nodes** of `W` (§7): nodes of `N` with `W`'s `unresolved` flag, and those a host marks.
 
 ## 2. Grammar
@@ -108,6 +110,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - `cross` on a walk without `cross`.
   - `up`/`under` with no lift between the kinds.
   - `direct` on a kind whose last level is not a walk.
+  - A domain operator on a spec without `domain`.
 - **C2 `sort`:** an operand of the wrong sort.
   - `nodes` with only one of `field` and `match`.
   - A set operation over two sorts, or over subjects of two kinds.
@@ -202,7 +205,7 @@ In Rich SBOM:
   - level: `use`→`memberDependency`;
   - reach: `use`→`producerPackage`;
   - name: `use`, `memberDependency` and `member` → `package`.
-- `deps(x)` = `listers(x, "dependency", "subject")`: the dependencies naming a package.
+- **Domain:** walk `group`, package kind `package`, and dependencies `{dependency, subject}`, so `deps(x)` = `listers(x, "dependency", "subject")`.
 
 **Direct operators.** These are not compositions of the core: each defines its answer, cost and budget behaviour, and its definition is the test oracle.
 

@@ -553,6 +553,14 @@
       "form": "name"
     }
   ],
+  "domain": {
+    "walk": "group",
+    "package": "package",
+    "dependencies": {
+      "kind": "dependency",
+      "slot": "subject"
+    }
+  },
   "rebinding": {
     "match": {
       "producer": {
