@@ -289,7 +289,7 @@ describe('paths over a walk, against brute force', () => {
         walk: 'route',
         cross: undefined,
         sources: Q.nodes('route'),
-        targets: Q.nodes('place', 'code', 'p0').listers('at', 'stop'),
+        targets: ['p1', 'p2', 'p3'].reduce((all, code) => all.union(Q.nodes('place', 'code', code)), Q.nodes('place', 'code', 'p0')).listers('at', 'stop'),
         isUnresolved: () => false,
       },
       ...crossings.map(cross => ({
@@ -299,7 +299,7 @@ describe('paths over a walk, against brute force', () => {
         walk: 'group',
         cross,
         sources: cross ? Q.nodes('dependencyGroup').union(Q.nodes('member')) : Q.nodes('dependencyGroup'),
-        targets: Q.nodes('package', 'id', 'p0@1').listers('subject', 'dependency'),
+        targets: ['p1@1', 'p2@1'].reduce((all, id) => all.union(Q.nodes('package', 'id', id)), Q.nodes('package', 'id', 'p0@1')).listers('subject', 'dependency'),
         isUnresolved: (node: number) => fieldsAt(modulesDoc, node)['unresolved'] === true,
       })),
     ]
@@ -722,6 +722,33 @@ describe('the paths relation', () => {
         })),
       ).toEqual([7, 8].map(source => ({ source, paths: expected.listings(source, 10_000)?.get(3) })))
     }
+  })
+
+  it('lists paths through parallel entries side by side', async () => {
+    // The group reads 7 as 6, so 8 has two entries to 6, which reaches 3 through 4 and through 5.
+    const doc: unknown[] = [
+      RICH_SBOM_HEADER,
+      { type: 'package', id: 't@1' },
+      { type: 'package', id: 'p@1' },
+      { type: 'dependency', package: 1 },
+      { type: 'dependency', package: 2, dependsOn: [3] },
+      { type: 'dependency', package: 2, dependsOn: [3] },
+      { type: 'dependency', package: 2, dependsOn: [4, 5] },
+      { type: 'dependency', package: 2 },
+      { type: 'dependency', package: 2, dependsOn: [6, 7] },
+      { type: 'replacement', from: 7, to: 6 },
+      { type: 'dependencyGroup', name: 'main', direct: [8], replacements: [9] },
+      { type: 'member', key: 'm', dependencyGroups: [10] },
+      { type: 'workspace', root: 11, members: [11] },
+      { type: 'producer', tool: 't', workspaces: [12] },
+    ]
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const relation = Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('package', 'id', 't@1').listers('subject', 'dependency'))
+    const [c, d] = [[8, 6, 4, 3], [8, 6, 5, 3]].map(nodes => [{ source: 10, nodes }])
+    expect((await valueOf(engine, relation.all(), 'all')).value.listings).toEqual([{ source: 10, target: 3, paths: [c, c, d, d] }])
+    expect((await valueOf(engine, relation.shortest(3), 'shortest')).value.listings).toEqual([
+      { source: 10, target: 3, paths: [c, c, d] },
+    ])
   })
 
   it('refuses what its walk does not take', () => {
