@@ -128,16 +128,22 @@ describe('runs within limits', () => {
   })
 
   it('stop a listing at its limits', async () => {
-    const listing = async (limits: { budget?: number; memoryLimit?: number } = {}) => {
+    const cold = async () => {
       const engine = queryEngine(ATLAS, randomAtlas(5))
-      const { value } = await valueOf(engine, Q.subjects('leg'), 'subjects')
-      return value.set.paths(limits)
+      return (await valueOf(engine, Q.subjects('leg'), 'subjects')).value.set
     }
-    const full = await listing()
+    const set = await cold()
+    const first = await set.paths()
+    expect(first.stats.held).toBeGreaterThan(0)
+    expect(await (await cold()).paths({ memoryLimit: first.stats.held - 1 })).toMatchObject({
+      ok: false,
+      error: { kind: 'memory' },
+    })
+    const full = await set.paths()
     expect(full.ok).toBe(true)
     expect(full.stats.held).toBe(0)
-    expect(await listing({ memoryLimit: 0 })).toMatchObject({ ok: true })
-    expect(await listing({ budget: full.stats.steps - 1 })).toMatchObject({ ok: false, error: { kind: 'steps' } })
+    expect(await set.paths({ memoryLimit: 0 })).toMatchObject({ ok: true })
+    expect(await set.paths({ budget: full.stats.steps - 1 })).toMatchObject({ ok: false, error: { kind: 'steps' } })
   })
 
   it('charge a listing for the subjects it passes over', async () => {

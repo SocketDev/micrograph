@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash};
 use std::ops::Deref;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -274,6 +274,20 @@ impl Work {
     pub fn keep(&mut self, bytes: usize) -> Done<()> {
         self.kept += bytes as f64;
         self.peaked()
+    }
+
+    /// The value in `cell`, built and kept by the first run that asks for it.
+    pub fn keep_once<'a, T: HeapBytes>(
+        &mut self,
+        cell: &'a OnceLock<T>,
+        build: impl FnOnce(&mut Work) -> Done<T>,
+    ) -> Done<&'a T> {
+        if let Some(known) = cell.get() {
+            return Ok(known);
+        }
+        let built = build(self)?;
+        self.keep(built.heap_bytes())?;
+        Ok(cell.get_or_init(|| built))
     }
 
     /// Caches `value` under `key`, keeping its slot, its key and the `bytes` it holds.

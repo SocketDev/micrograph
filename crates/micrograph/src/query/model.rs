@@ -581,35 +581,34 @@ impl Model {
         let Some(cell) = self.shadows.get(context) else {
             return Ok(&[]);
         };
-        if let Some(known) = cell.get() {
-            return Ok(known);
-        }
-        let mut marked = vec![false; self.size];
-        let mut found: Vec<i32> = Vec::new();
-        let add_parents = |node: i32, marked: &mut Vec<bool>, found: &mut Vec<i32>| -> usize {
-            let parents = self.reverse_step.of(node);
-            for &parent in parents {
-                if let Some(mark) = marked.get_mut(parent as usize)
-                    && !*mark
-                {
-                    *mark = true;
-                    found.push(parent);
+        let found = work.keep_once(cell, |work| {
+            let mut marked = vec![false; self.size];
+            let mut found: Vec<i32> = Vec::new();
+            let add_parents = |node: i32, marked: &mut Vec<bool>, found: &mut Vec<i32>| -> usize {
+                let parents = self.reverse_step.of(node);
+                for &parent in parents {
+                    if let Some(mark) = marked.get_mut(parent as usize)
+                        && !*mark
+                    {
+                        *mark = true;
+                        found.push(parent);
+                    }
                 }
+                parents.len()
+            };
+            for &from in &self.contexts[context].to_keys {
+                work.steps(add_parents(from, &mut marked, &mut found))?;
             }
-            parents.len()
-        };
-        for &from in &self.contexts[context].to_keys {
-            work.steps(add_parents(from, &mut marked, &mut found))?;
-        }
-        let mut at = 0;
-        while at < found.len() {
-            let node = found[at];
-            work.steps(add_parents(node, &mut marked, &mut found) + 1)?;
-            at += 1;
-        }
-        found.sort_unstable();
-        work.keep(found.heap_bytes())?;
-        Ok(cell.get_or_init(|| found))
+            let mut at = 0;
+            while at < found.len() {
+                let node = found[at];
+                work.steps(add_parents(node, &mut marked, &mut found) + 1)?;
+                at += 1;
+            }
+            found.sort_unstable();
+            Ok(found)
+        })?;
+        Ok(found)
     }
 
     pub fn positions_of(&self, kind: i32) -> Vec<i32> {
