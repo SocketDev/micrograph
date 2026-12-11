@@ -128,19 +128,20 @@ describe('addSPDX', () => {
     const { producers } = await microSBOMMacrograph((await read(SPDX_NOASSERTION_BESIDE)).overlays)
     expect(graphOf(producers[0]?.workspaces[0])).toEqual({
       groups: [{ key: 'SPDXRef-one', groups: [{ group: 'dependencies', direct: ['SPDXRef-two?'], more: '?' }] }],
-      dependsOn: { 'SPDXRef-two?': ['SPDXRef-three'], 'SPDXRef-three': [] },
+      dependsOn: { 'SPDXRef-two?': ['SPDXRef-three?'], 'SPDXRef-three?': ['SPDXRef-four'], 'SPDXRef-four': [] },
       unreached: [],
     })
   })
 
-  it('keeps the document, each package and each stated dependency in overlays', async () => {
+  it('keeps the document, each package member, and the dependencies the graph does not state, in overlays', async () => {
     const { overlays, producer } = await read(SPDX_FULL)
     expect(overlays.get('spdx.document', [producer])).toMatchObject({ name: 'app', documentDescribes: ['SPDXRef-app'] })
     expect(overlays.get('spdx.relationships', [producer])).toHaveLength(7)
     const statements = await overlays.under('spdx.dependencies', [producer])
-    expect([...statements.values()].flat().flat()).toHaveLength(15)
-    const packages = await overlays.under('spdx.package', [producer])
-    expect(packages.size).toBe(11)
+    expect(statements.size).toBe(6)
+    expect([...statements.values()].flat().flat()).toHaveLength(11)
+    expect((await overlays.under('spdx.name', [producer])).size).toBe(11)
+    expect([...(await overlays.under('spdx.primaryPackagePurpose', [producer])).values()]).toEqual([['APPLICATION']])
   })
 
   it('writes documents the validator accepts, lockfile form included', async () => {

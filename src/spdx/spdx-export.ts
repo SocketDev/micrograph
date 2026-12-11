@@ -4,20 +4,22 @@ import {
   SPDXError,
   SPDX_DOCUMENT_ID,
   SPDX_ID_PATTERN,
-  SPDX_PACKAGE_MEMBERS,
   SPDX_NOASSERTION,
   SPDX_NONE,
   SPDX_VERSION,
+  spdxDependsOn,
+  spdxGraphStatements,
   spdxJson,
 } from './spdx-document.js'
+import { SPDX_PACKAGE_MEMBERS } from './spdx-overlays.js'
 import { writeSPDX } from './spdx-write.js'
 
 import type { MicroSBOMLoadOptions, MicroSBOMOverlays } from '../overlay/overlay.js'
 import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { SBOMProjection } from '../projection/sbom-projection.js'
 import type { JsonValue } from '../util/canonical-json.js'
-import type { SPDXDependencies, SPDXJsonObject, SPDXPackage, SPDXPackageMember } from './spdx-document.js'
-import type { SPDXOverlayValues } from './spdx-overlays.js'
+import type { SPDXDependencies, SPDXJsonObject, SPDXPackage } from './spdx-document.js'
+import type { SPDXOverlayValues, SPDXPackageMember } from './spdx-overlays.js'
 
 export const SPDX_DATA_LICENSE = 'CC0-1.0'
 
@@ -88,10 +90,6 @@ export async function projectSPDX<P, Values extends MicroSBOMOverlayValues>(
   return spdxOf(overlays, await projectSBOM(overlays, producer, workspace, options), options)
 }
 
-function relationship(from: string, to: string): SPDXJsonObject {
-  return { spdxElementId: from, relationshipType: 'DEPENDS_ON', relatedSpdxElement: to }
-}
-
 function spdxOf<P, Values extends MicroSBOMOverlayValues>(
   overlays: MicroSBOMOverlays<P, Values>,
   { producer, workspace, records }: SBOMProjection,
@@ -145,12 +143,10 @@ function spdxOf<P, Values extends MicroSBOMOverlayValues>(
   for (const { node, dependsOn, completeness } of records) {
     const spdxId = idOf(node)
     const targets = Array.from(dependsOn ?? [], idOf).sort(compareCodeUnits)
-    const statements = targets.map(target => relationship(spdxId, target))
     const unknown = completeness !== 'complete'
-    if (unknown) {
-      statements.push(relationship(spdxId, SPDX_NOASSERTION))
-    } else if (dependsOn?.size === 0) {
-      statements.push(relationship(spdxId, SPDX_NONE))
+    const statements = spdxGraphStatements(spdxId, { dependsOn: targets, unresolved: unknown })
+    if (!unknown && dependsOn?.size === 0) {
+      statements.push(spdxDependsOn(spdxId, SPDX_NONE))
     }
     dependencies.set(spdxId, { statements, dependsOn: targets, unresolved: unknown })
   }
