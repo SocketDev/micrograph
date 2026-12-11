@@ -291,9 +291,7 @@ mod tests {
                     assert_eq!(Steps::heap_bytes_for(len, size), steps.heap_bytes());
                 }
                 let rising: Vec<usize> = (0..len).filter(|_| random.below(3) == 0).collect();
-                let any: Vec<usize> = (0..len)
-                    .map(|_| random.below(len as u64) as usize)
-                    .collect();
+                let any: Vec<usize> = (0..len).map(|_| random.index(len)).collect();
                 for positions in [rising, any] {
                     let mut reader = packed.iter();
                     let read: Vec<i32> = positions.iter().map(|&at| reader.at(at)).collect();
