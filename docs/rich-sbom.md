@@ -73,7 +73,7 @@ A context-free grammar cannot say that a position holds a record of some type or
 
 A micrograph, the document, is one JSON array of records. Each record is an object whose `type` names what it is. A reference is a position in the whole array, so every document has one numbering, and the stored form is the served form.
 
-Its text is I-JSON (RFC 7493): UTF-8 with no lone surrogate or noncharacter in a string or member name (RFC 7493, section 2.1), no number's magnitude past binary64's range (section 2.2; precision is not checked), and no object repeating a member name (section 2.3). Readers refuse other text with a `GraphTextError`, naming one break where there are several; one that reads parsed JSON cannot see a repeated name. Writers refuse such strings with a `TypeError`.
+Its text is I-JSON (RFC 7493): UTF-8 with no lone surrogate or noncharacter in a string or member name (RFC 7493, section 2.1), no number's magnitude past binary64's range (section 2.2's SHOULD NOT, required here; precision is not checked), and no object repeating a member name (section 2.3). Readers refuse other text with a `GraphTextError`, naming one break where there are several; one that reads parsed JSON cannot see a repeated name. Writers refuse such strings with a `TypeError`.
 
 The grammar names version 1's members exactly; it has no placeholders for extensions. A later grammar is a superset (§9), and readers parse leniently.
 

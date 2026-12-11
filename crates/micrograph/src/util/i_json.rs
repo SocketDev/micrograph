@@ -49,8 +49,8 @@ struct Object<'a> {
 
 /// The first thing in a JSON text that I-JSON (RFC 7493) refuses, in text order:
 /// bytes that are not UTF-8, a lone surrogate or noncharacter (§2.1), a number
-/// past binary64's range (§2.2) or a repeated member name (§2.3). Text that is
-/// no JSON may break here before its parser fails.
+/// past binary64's range (§2.2's SHOULD NOT, required here) or a repeated member
+/// name (§2.3). Text that is no JSON may break here before its parser fails.
 pub fn i_json_break(json: &[u8]) -> Option<String> {
     let Ok(text) = std::str::from_utf8(json) else {
         return Some("is not UTF-8".into());

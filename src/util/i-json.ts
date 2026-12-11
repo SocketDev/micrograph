@@ -9,7 +9,8 @@ function isNoncharacter(point: number): boolean {
 /**
  * The first thing in a parsed JSON value that I-JSON (RFC 7493) refuses: a
  * lone surrogate or noncharacter (§2.1) or a number past binary64's range
- * (§2.2). A repeated member name (§2.3) is lost to parsing.
+ * (§2.2's SHOULD NOT, required here). A repeated member name (§2.3) is lost
+ * to parsing.
  */
 export async function iJsonBreak(value: unknown): Promise<string | undefined> {
   const steps = breakSteps(value)
