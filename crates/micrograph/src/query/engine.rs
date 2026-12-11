@@ -496,7 +496,7 @@ impl Engine {
             for p in 0..rounds as u32 {
                 let ends = space.end_list(shape, a, p, work)?;
                 work.steps(ends.len() + 1)?;
-                for &end in ends.iter() {
+                for end in ends.iter() {
                     visit(end, if fixed { prefixes } else { 1 });
                 }
             }
@@ -1577,13 +1577,13 @@ impl Scope<'_> {
             let list = engine.space.end_list(shape_at, row.a, row.p, self.work)?;
             let seen = last
                 .as_ref()
-                .is_some_and(|(known, ends)| Arc::ptr_eq(known, &list) && ends.shares(&row.ends));
+                .is_some_and(|(known, ends)| known.same(&list) && ends.shares(&row.ends));
             if seen && !set.complemented {
                 continue;
             }
-            for at in row.ends.each(list.len() as u32) {
+            for (_, node) in list.at_each(row.ends.each(list.len() as u32)) {
                 self.work.one()?;
-                add(list[at as usize]);
+                add(node);
             }
             last = Some((list, &row.ends));
         }
@@ -2136,9 +2136,9 @@ impl Scope<'_> {
             path.push(0);
             let last = path.len() - 1;
             let mut kept = Vec::new();
-            for at in row.ends.each(len) {
+            for (at, node) in list.at_each(row.ends.each(len)) {
                 self.work.one()?;
-                path[last] = list[at as usize];
+                path[last] = node;
                 if keep(engine, self.work, &path)? {
                     kept.push(at);
                 }
