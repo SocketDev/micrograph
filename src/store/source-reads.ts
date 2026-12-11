@@ -4,8 +4,8 @@ import type { MicroSBOMStore } from './store.js'
 // commits, so two reads of one source must not both pass it.
 const reading = new WeakMap<object, Set<string>>()
 
-// The sources of the producers each store holds, as far as `scanned`; only a
-// failed load drops nodes, and it counts a reset.
+// The sources of the producers each store holds, as far as `scanned`; a
+// refused write that drops nodes counts a reset.
 type Sources = { resets: number; scanned: number; readonly keys: Set<string> }
 const held = new WeakMap<object, Sources>()
 

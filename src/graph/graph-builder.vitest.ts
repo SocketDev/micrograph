@@ -176,6 +176,83 @@ describe('a builder over another spec', () => {
     expect(await textOf(store)).toEqual(await textOf(source))
   })
 
+  it('numbers a store a refused commit left as it was', async () => {
+    const store = builder()
+    store.add({ of: 'place', code: 'P' })
+    const before = await textOf(store)
+    let resume = () => {}
+    const paused = new Promise<void>(resolve => {
+      resume = resolve
+    })
+    let reached = () => {}
+    const yielded = new Promise<void>(resolve => {
+      reached = resolve
+    })
+    setYieldHook({
+      shouldYield: () => true,
+      yield: () => {
+        if (store.size < 3) {
+          return Promise.resolve()
+        }
+        reached()
+        return paused
+      },
+    })
+    try {
+      const batch = store.batch()
+      const region = batch.add({ of: 'region', name: 'R' })
+      batch.add({ of: 'map', title: 'M', regions: [region] })
+      batch.add({ of: 'map', title: 'N', regions: [] })
+      const committing = batch.commit()
+      await yielded
+      const numbered = textOf(store)
+      setYieldHook({ shouldYield: () => false, yield: () => Promise.resolve() })
+      resume()
+      await expect(committing).rejects.toMatchObject({ rule: 'A10' })
+      expect(store.resets).toBe(1)
+      expect(await numbered).toEqual(before)
+    } finally {
+      setYieldHook({ shouldYield: () => false, yield: () => Promise.resolve() })
+    }
+  })
+
+  it('takes no other write while it commits, but runs one queued after', async () => {
+    const store = builder()
+    let resume = () => {}
+    const paused = new Promise<void>(resolve => {
+      resume = resolve
+    })
+    let reached = () => {}
+    const yielded = new Promise<void>(resolve => {
+      reached = resolve
+    })
+    setYieldHook({
+      shouldYield: () => true,
+      yield: () => {
+        reached()
+        return paused
+      },
+    })
+    try {
+      const batch = store.batch()
+      batch.add({ of: 'place', code: 'A' })
+      const committing = batch.commit()
+      await yielded
+      expect(() => store.add({ of: 'place', code: 'Z' })).toThrow(
+        'A store committing a batch takes no other writes',
+      )
+      const queued = store.serially(() =>
+        Promise.resolve(store.add({ of: 'place', code: 'Z' })),
+      )
+      setYieldHook({ shouldYield: () => false, yield: () => Promise.resolve() })
+      resume()
+      await committing
+      expect(await queued).toBe(1)
+    } finally {
+      setYieldHook({ shouldYield: () => false, yield: () => Promise.resolve() })
+    }
+  })
+
   it('checks rules on later records once they are loaded', async () => {
     const named = compileGraphSpec({
       ...atlasJson,

@@ -198,3 +198,68 @@ fn refuses_rows_their_form_or_text_does_not_hold() {
     );
     assert_eq!(refused(&[9, 0], &[]), "No atlas kind 9");
 }
+
+#[test]
+fn leaves_the_store_as_it_was_when_a_root_is_refused() {
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let mut builder = atlas_builder();
+    let place = builder.commit(&[0, 0, 1], &units("P")).expect("a place")[0];
+    let strings = builder.rows.string_count();
+    let ring = [
+        [0, 0, 1].as_slice(),
+        &[1, 0, 1, !0, 1, !2],
+        &[1, 0, 1, !0, 1, !1],
+        &[3, 0, 1, 1, !1, 0],
+        &[4, 0, 1, 1, !3],
+        &[5, 0, 1, 1, !4],
+    ]
+    .concat();
+    let refused = [ring.as_slice(), &[5, 0, 1, 0]].concat();
+    assert_eq!(
+        message(
+            builder
+                .commit(&refused, &units("QLRMN"))
+                .expect_err("a map with no region")
+        ),
+        "A10: the map has no region"
+    );
+    assert_eq!(builder.size(), 1);
+    assert_eq!(builder.rows.string_count(), strings);
+    assert_eq!(builder.records().symbol_of("Q"), None);
+    assert_eq!(
+        builder.commit(&[0, 0, 1], &units("P")).expect("a place"),
+        [place]
+    );
+    let mut fresh = atlas_builder();
+    fresh.commit(&[0, 0, 1], &units("P")).expect("a place");
+    let nodes = builder.commit(&ring, &units("QLRM")).expect("nodes");
+    assert_eq!(nodes, fresh.commit(&ring, &units("QLRM")).expect("nodes"));
+    assert_eq!(builder.size(), fresh.size());
+    assert_eq!(builder.rows.string_count(), fresh.rows.string_count());
+}
+
+#[test]
+fn reuses_the_nodes_of_a_refused_cycle_as_a_fresh_store_would() {
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let refused = [
+        [0, 0, 1].as_slice(),
+        &[1, 0, 1, !0, 1, !2],
+        &[1, 0, 1, !0, 1, !1],
+        &[5, 0, 1, 0],
+    ]
+    .concat();
+    let fill = [0, 0, 1, 1, 2, 1, !0, 0];
+    let run = |builder: &mut Builder| {
+        let [place, stop] = builder.commit(&fill, &units("F")).expect("nodes")[..] else {
+            panic!("two nodes");
+        };
+        let ring = [1, 0, 1, place, 2, !1, stop, 1, 0, 1, place, 1, !0];
+        let nodes = builder.commit(&ring, &[]).expect("nodes");
+        (place, stop, nodes, builder.size())
+    };
+    let mut builder = atlas_builder();
+    builder
+        .commit(&refused, &units("QM"))
+        .expect_err("a map with no region");
+    assert_eq!(run(&mut builder), run(&mut atlas_builder()));
+}

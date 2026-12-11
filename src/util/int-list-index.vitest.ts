@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { FixedListIndex } from './int-list-index.js'
+import { FixedListIndex, IdTable } from './int-list-index.js'
 
 describe('FixedListIndex', () => {
   it('numbers lists in the order first interned, across growth', () => {
@@ -33,5 +33,23 @@ describe('FixedListIndex', () => {
     expect(index.intern([])).toBe(0)
     expect(index.intern([])).toBe(0)
     expect(index.list(0)).toEqual([])
+  })
+})
+
+describe('IdTable', () => {
+  it('finds each id it holds after others in its run are removed', () => {
+    const table = new IdTable()
+    const hashOf = (id: number) => 1020 + (id % 6)
+    for (let id = 0; id < 400; id++) {
+      table.insert(id, hashOf(id))
+    }
+    for (let id = 0; id < 400; id += 3) {
+      table.remove(id, hashOf(id))
+    }
+    table.remove(400, hashOf(400))
+    for (let id = 0; id < 400; id++) {
+      const found = table.find(hashOf(id), held => held === id)
+      expect(found).toBe(id % 3 ? id : undefined)
+    }
   })
 })

@@ -1,8 +1,9 @@
 use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 
+use foldhash::fast::RandomState;
+use hashbrown::HashTable;
 use hashbrown::hash_table::Entry;
-use hashbrown::{DefaultHashBuilder, HashTable};
 use rustc_hash::FxHashSet;
 
 use crate::graph::nodes::{list_break, node_breaks};
@@ -30,7 +31,7 @@ pub struct Builder {
     rows: Records,
     // Only finds alike rows, so no output depends on it; a seed per store keeps
     // a document from choosing its rows' slots.
-    seed: DefaultHashBuilder,
+    seed: RandomState,
     index: HashTable<i32>,
     cycles: cycle::Cycles,
     targets: Vec<i32>,
@@ -42,7 +43,7 @@ impl Builder {
         Builder {
             spec,
             rows: Records::default(),
-            seed: DefaultHashBuilder::default(),
+            seed: RandomState::default(),
             index: HashTable::new(),
             cycles: cycle::Cycles::default(),
             targets: Vec::new(),
@@ -213,7 +214,7 @@ pub(super) fn string_id(string: Option<Symbol>) -> u32 {
     string.map_or(0, Symbol::first_seen)
 }
 
-fn row_hash(seed: &DefaultHashBuilder, spec: &Spec, rows: &Records, node: i32) -> u64 {
+fn row_hash(seed: &RandomState, spec: &Spec, rows: &Records, node: i32) -> u64 {
     let mut hasher = seed.build_hasher();
     hasher.write_i32(rows.kind_of(node));
     hasher.write_usize(rows.form_of(node).unwrap_or(0));
@@ -246,7 +247,7 @@ pub(super) fn canonicalize_row(spec: &Spec, row: &mut Row) {
         if slot.arity == Arity::Set {
             targets.sort_unstable();
             targets.dedup();
-        } else {
+        } else if targets.len() > 1 {
             let mut seen = FxHashSet::default();
             targets.retain(|&target| seen.insert(target));
         }

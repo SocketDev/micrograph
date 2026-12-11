@@ -371,6 +371,15 @@ impl Records {
         self.interner.intern(text)
     }
 
+    pub(crate) fn string_count(&self) -> usize {
+        self.interner.count()
+    }
+
+    /// Forgets the strings interned after the first `count`; no row may name them.
+    pub(crate) fn truncate_strings(&mut self, count: usize) {
+        self.interner.truncate(count);
+    }
+
     pub(crate) fn add(&mut self, parsed: Parsed) {
         let lists = parsed.lists.iter().map(Vec::as_slice);
         self.push_row(parsed.kind, parsed.form, &parsed.strings, lists);

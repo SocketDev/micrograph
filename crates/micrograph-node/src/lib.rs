@@ -578,6 +578,8 @@ impl Task for ListTask {
 #[napi]
 pub struct NativeBuilder {
     builder: Builder,
+    // A panic mid-commit leaves the store neither as it was nor committed.
+    broken: bool,
 }
 
 #[napi]
@@ -586,6 +588,7 @@ impl NativeBuilder {
     pub fn new(spec: &NativeSpec) -> Self {
         NativeBuilder {
             builder: Builder::new(spec.spec.clone()),
+            broken: false,
         }
     }
 
@@ -596,7 +599,18 @@ impl NativeBuilder {
 
     #[napi(catch_unwind)]
     pub fn commit(&mut self, rows: Int32Array, text: Utf16String) -> napi::Result<Int32Array> {
-        let nodes = self.builder.commit(&rows, &text).map_err(thrown)?;
-        Ok(Int32Array::new(nodes))
+        if self.broken {
+            return Err(thrown(Fail::Error(
+                "The native builder failed in an earlier commit".into(),
+            )));
+        }
+        let builder = &mut self.builder;
+        match panic::catch_unwind(AssertUnwindSafe(|| builder.commit(&rows, &text))) {
+            Ok(nodes) => Ok(Int32Array::new(nodes.map_err(thrown)?)),
+            Err(cause) => {
+                self.broken = true;
+                Err(failed("builder", cause))
+            }
+        }
     }
 }

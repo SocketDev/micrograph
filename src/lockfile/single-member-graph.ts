@@ -25,9 +25,12 @@ export async function addSingleMemberProducer(
   doc: SingleMemberDocument,
 ): Promise<{ producer: number; packageAt: (ref: string) => number }> {
   const packageOf = new Map<string, number>()
-  for (const ref of doc.refs) {
-    packageOf.set(ref, store.add({ kind: 'package', id: doc.idOf(ref) }))
-  }
+  // Another read's commit may be running, and takes no other writes.
+  await store.serially(async () => {
+    for (const ref of doc.refs) {
+      packageOf.set(ref, store.add({ kind: 'package', id: doc.idOf(ref) }))
+    }
+  })
   const packageAt = (ref: string) => {
     const pkg = packageOf.get(ref)
     if (pkg === undefined) {

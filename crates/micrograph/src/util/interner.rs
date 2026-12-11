@@ -1,9 +1,9 @@
 use std::hash::BuildHasher;
 use std::num::NonZeroU32;
 
+use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 use hashbrown::hash_table::Entry;
-use rustc_hash::FxBuildHasher;
 
 use crate::util::bytes::{HeapBytes, exact};
 use crate::work::{Done, error};
@@ -29,23 +29,24 @@ pub struct Interner {
     text: String,
     /// Symbol `k`'s text is `text[bounds[k - 1]..bounds[k]]`.
     bounds: Vec<u32>,
+    // A seed per interner keeps a document from choosing colliding strings.
+    seed: RandomState,
     ids: HashTable<Symbol>,
 }
 
 impl Default for Interner {
     fn default() -> Self {
+        let seed = RandomState::default();
+        let empty = seed.hash_one("");
         let mut ids = HashTable::new();
-        ids.insert_unique(hash(""), Symbol::EMPTY, |_| hash(""));
+        ids.insert_unique(empty, Symbol::EMPTY, |_| empty);
         Interner {
             text: String::new(),
             bounds: vec![0, 0],
+            seed,
             ids,
         }
     }
-}
-
-fn hash(text: &str) -> u64 {
-    FxBuildHasher.hash_one(text)
 }
 
 fn text_of<'a>(text: &'a str, bounds: &[u32], symbol: Symbol) -> &'a str {
@@ -55,7 +56,12 @@ fn text_of<'a>(text: &'a str, bounds: &[u32], symbol: Symbol) -> &'a str {
 
 impl HeapBytes for Interner {
     fn heap_bytes(&self) -> usize {
-        let Interner { text, bounds, ids } = self;
+        let Interner {
+            text,
+            bounds,
+            seed: _,
+            ids,
+        } = self;
         text.heap_bytes() + bounds.heap_bytes() + ids.allocation_size()
     }
 }
@@ -65,12 +71,13 @@ impl Interner {
         let Interner {
             text: all,
             bounds,
+            seed,
             ids,
         } = self;
         let entry = ids.entry(
-            hash(text),
+            seed.hash_one(text),
             |&known| text_of(all, bounds, known) == text,
-            |&known| hash(text_of(all, bounds, known)),
+            |&known| seed.hash_one(text_of(all, bounds, known)),
         );
         let vacant = match entry {
             Entry::Occupied(known) => return Ok(*known.get()),
@@ -92,8 +99,27 @@ impl Interner {
     /// The id of a string interned before; none for one never seen.
     pub fn get(&self, text: &str) -> Option<Symbol> {
         self.ids
-            .find(hash(text), |&known| self.resolve(known) == text)
+            .find(self.seed.hash_one(text), |&known| {
+                self.resolve(known) == text
+            })
             .copied()
+    }
+
+    /// How many strings it holds, the empty one included.
+    pub fn count(&self) -> usize {
+        self.bounds.len() - 1
+    }
+
+    pub fn truncate(&mut self, count: usize) {
+        for id in count + 1..self.bounds.len() {
+            let symbol = Symbol(NonZeroU32::new(id as u32).expect("ids start at 1"));
+            let hash = self.seed.hash_one(self.resolve(symbol));
+            if let Ok(entry) = self.ids.find_entry(hash, |&known| known == symbol) {
+                entry.remove();
+            }
+        }
+        self.text.truncate(self.bounds[count] as usize);
+        self.bounds.truncate(count + 1);
     }
 
     pub fn resolve(&self, symbol: Symbol) -> &str {
@@ -123,6 +149,23 @@ mod tests {
         assert_eq!(interner.resolve(Symbol::EMPTY), "");
         assert_eq!(interner.get(""), Some(Symbol::EMPTY));
         assert_eq!(interner.get("b"), None);
+    }
+
+    #[test]
+    fn forgets_the_strings_past_a_length() {
+        let mut interner = Interner::default();
+        let a = interner.intern("a").expect("interned");
+        let count = interner.count();
+        interner.intern("b").expect("interned");
+        interner.intern("c").expect("interned");
+        interner.truncate(count);
+        assert_eq!(interner.count(), count);
+        assert_eq!(interner.get("a"), Some(a));
+        assert_eq!(interner.get("b"), None);
+        assert_eq!(interner.get("c"), None);
+        let c = interner.intern("c").expect("interned");
+        assert_eq!(c.first_seen(), a.first_seen() + 1);
+        assert_eq!(interner.resolve(c), "c");
     }
 
     #[test]
