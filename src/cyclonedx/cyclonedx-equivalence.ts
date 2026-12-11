@@ -1,6 +1,28 @@
-import { isObject } from '../format/document.js'
-import { canonicalJson, compareCodeUnits, isJsonValue } from '../util/canonical-json.js'
-import { firstDifference } from '../util/json-difference.js'
+import { isJsonValue } from '../util/canonical-json.js'
+import { unorderedDifference } from '../util/unordered-json.js'
+
+import type { ListOrder } from '../util/unordered-json.js'
+
+type State = 'bom' | 'metadata' | 'component' | 'components' | 'dependencies' | 'entry' | 'dependsOn' | 'ordered'
+
+const MEMBER: Partial<Record<State, Partial<Record<string, State>>>> = {
+  bom: { metadata: 'metadata', components: 'components', dependencies: 'dependencies' },
+  metadata: { component: 'component' },
+  component: { components: 'components' },
+  entry: { dependsOn: 'dependsOn' },
+}
+
+const ITEM: Partial<Record<State, State>> = {
+  components: 'component',
+  dependencies: 'entry',
+}
+
+const INVENTORY: ListOrder<State> = {
+  root: 'bom',
+  member: (state, name) => MEMBER[state]?.[name] ?? 'ordered',
+  item: state => ITEM[state] ?? 'ordered',
+  unordered: state => state === 'components' || state === 'dependencies' || state === 'dependsOn',
+}
 
 /**
  * Where two CycloneDX JSON BOMs first differ, or `undefined` when they are
@@ -13,117 +35,5 @@ export function cycloneDXDifference(a: unknown, b: unknown): string | undefined 
   if (!isJsonValue(a) || !isJsonValue(b)) {
     throw new TypeError('A BOM holds a value JSON cannot')
   }
-  const keys: Keys = new Map()
-  return firstDifference(inventoryInOrder(a, keys), inventoryInOrder(b, keys))
-}
-
-// Keys name sorted subtrees, so equal ones sort alike in both BOMs; a key is
-// built from its children's keys, not their text, to stay linear in depth.
-type Keys = Map<string, number>
-
-function keyOf(keys: Keys, text: string): number {
-  let key = keys.get(text)
-  if (key === undefined) {
-    key = keys.size
-    keys.set(text, key)
-  }
-  return key
-}
-
-function inventoryInOrder(bom: unknown, keys: Keys): unknown {
-  if (!isObject(bom)) {
-    return bom
-  }
-  const metadata = bom['metadata']
-  const component = isObject(metadata) ? metadata['component'] : undefined
-  return withMembers(bom, {
-    ...(isObject(metadata) && component !== undefined
-      ? { metadata: withMembers(metadata, { component: componentsInOrder([component], keys)[0] }) }
-      : {}),
-    components: Array.isArray(bom['components'])
-      ? nonEmpty(componentsInOrder(bom['components'], keys))
-      : bom['components'],
-    dependencies: listInOrder(bom['dependencies'], entry =>
-      isObject(entry)
-        ? withMembers(entry, { dependsOn: listInOrder(entry['dependsOn'], ref => ref) })
-        : entry,
-    ),
-  })
-}
-
-function componentsInOrder(list: readonly unknown[], keys: Keys): unknown[] {
-  const order: unknown[] = []
-  const stack = [...list]
-  for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
-    order.push(next)
-    const nested = isObject(next) ? next['components'] : undefined
-    if (Array.isArray(nested)) {
-      for (const element of nested) {
-        stack.push(element)
-      }
-    }
-  }
-  const done = new Map<unknown, { ordered: unknown; key: number }>()
-  const sorted = (elements: readonly unknown[]) =>
-    elements
-      .map(element => {
-        const found = done.get(element)
-        if (!found) {
-          throw new Error('A component is ordered before what it lists')
-        }
-        return found
-      })
-      .sort((x, y) => x.key - y.key)
-  for (const element of order.reverse()) {
-    if (!isObject(element)) {
-      done.set(element, { ordered: element, key: keyOf(keys, `!${canonicalJson(element)}`) })
-      continue
-    }
-    const nested = element['components']
-    if (!Array.isArray(nested)) {
-      done.set(element, { ordered: element, key: keyOf(keys, `${canonicalJson(element)}#`) })
-      continue
-    }
-    const children = sorted(nested)
-    const shallow = canonicalJson(withMembers(element, { components: undefined }))
-    done.set(element, {
-      ordered: withMembers(element, { components: nonEmpty(children.map(({ ordered }) => ordered)) }),
-      key: keyOf(keys, `${shallow}#${children.map(({ key }) => key).join(',')}`),
-    })
-  }
-  return sorted(list).map(({ ordered }) => ordered)
-}
-
-function nonEmpty(list: unknown[]): unknown[] | undefined {
-  return list.length ? list : undefined
-}
-
-// A list that is not an array is left as it is, to differ where it differs.
-function listInOrder(
-  list: unknown,
-  inOrder: (element: unknown) => unknown,
-): unknown {
-  if (!Array.isArray(list)) {
-    return list
-  }
-  const elements: unknown[] = list
-  return nonEmpty(
-    elements
-      .map(element => {
-        const ordered = inOrder(element)
-        return { ordered, text: canonicalJson(ordered) }
-      })
-      .sort((x, y) => compareCodeUnits(x.text, y.text))
-      .map(({ ordered }) => ordered),
-  )
-}
-
-function withMembers(
-  object: Readonly<Record<string, unknown>>,
-  members: Readonly<Record<string, unknown>>,
-): Readonly<Record<string, unknown>> {
-  return Object.fromEntries([
-    ...Object.entries(object).filter(([name]) => !Object.hasOwn(members, name)),
-    ...Object.entries(members).filter(([, value]) => value !== undefined),
-  ])
+  return unorderedDifference(a, b, INVENTORY)
 }

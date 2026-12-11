@@ -5,16 +5,16 @@ import { cycloneDXDifference } from './cyclonedx-equivalence.js'
 
 import type { CycloneDXJsonObject } from './cyclonedx-bom.js'
 
+const APP: CycloneDXJsonObject = {
+  'bom-ref': 'app',
+  name: 'app',
+  components: [{ 'bom-ref': 'm', name: 'm', hashes: [{ alg: 'MD5', content: '1' }] }],
+}
+
 const BASE: CycloneDXJsonObject = {
   bomFormat: 'CycloneDX',
   specVersion: '1.6',
-  metadata: {
-    component: {
-      'bom-ref': 'app',
-      name: 'app',
-      components: [{ 'bom-ref': 'm', name: 'm', hashes: [{ alg: 'MD5', content: '1' }] }],
-    },
-  },
+  metadata: { component: APP },
   components: [
     { 'bom-ref': 'a', name: 'a', components: [{ 'bom-ref': 'n', name: 'n' }] },
     { 'bom-ref': 'b', name: 'b' },
@@ -48,9 +48,9 @@ describe('cycloneDXDifference', () => {
       [{ ...BASE, services: [{ name: 'two' }, { name: 'one' }] }, '/services/0/name'],
       [
         { ...BASE, dependencies: [{ ref: 'app', dependsOn: ['a', 'b'] }, { ref: 'a', dependsOn: ['b'], provides: ['n', 'b'] }, { ref: 'b' }] },
-        '/dependencies/1/provides/0',
+        '/dependencies/2/provides/0',
       ],
-      [{ ...BASE, dependencies: [{ ref: 'app', dependsOn: ['a'] }, { ref: 'a', dependsOn: ['b'], provides: ['b', 'n'] }, { ref: 'b' }] }, '/dependencies/0/dependsOn'],
+      [{ ...BASE, dependencies: [{ ref: 'app', dependsOn: ['a'] }, { ref: 'a', dependsOn: ['b'], provides: ['b', 'n'] }, { ref: 'b' }] }, '/dependencies/1/dependsOn'],
       [
         { ...BASE, components: [{ 'bom-ref': 'a', name: 'a' }, { 'bom-ref': 'b', name: 'b' }, { 'bom-ref': 'n', name: 'n' }] },
         '/components',
@@ -68,6 +68,9 @@ describe('cycloneDXDifference', () => {
         },
         '/metadata/component/components/0/hashes/0/content',
       ],
+      [{ ...BASE, services: [] }, '/services'],
+      [{ ...BASE, metadata: { component: APP, components: [] } }, '/metadata/components'],
+      [{ ...BASE, dependencies: [{ ref: 'app', dependsOn: ['a', 'b'] }, { ref: 'a', dependsOn: ['b'], provides: [] }, { ref: 'b' }] }, '/dependencies/2/provides'],
       [{ ...BASE, 'a/b~c': true }, '/a~1b~0c'],
       [{ ...BASE, specVersion: '1.5', zz: true }, '/specVersion'],
       [{ ...BASE, aa: true, zz: true }, '/aa'],
