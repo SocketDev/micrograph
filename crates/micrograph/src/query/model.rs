@@ -310,36 +310,24 @@ impl Model {
         self.contexts.len() > 1
     }
 
-    // Each phase is charged as it ends, so a run's limits stop a load midway.
+    // Each phase is charged as it ends, so a run's budget stops a load midway.
     pub fn load(spec: &Spec, walk_name: &str, records: &Records, work: &mut Work) -> Done<Model> {
         let Some(walk_at) = spec.walks.iter().position(|walk| walk.name == walk_name) else {
             return error(format!("The spec has no walk {walk_name}"));
         };
         let mut model = Model::new(spec, walk_at, records);
-        let mut charged = 0;
-        let mut phase = |model: &Model, steps: usize, work: &mut Work| -> Done<()> {
-            work.steps(steps)?;
-            let bytes = model.heap_bytes();
-            work.keep(bytes - charged)?;
-            charged = bytes;
-            Ok(())
-        };
         let linear = model.size + model.step.targets.len();
-        phase(
-            &model,
-            linear + model.roots.targets.len() + model.rewrites.targets.len(),
-            work,
-        )?;
+        work.steps(linear + model.roots.targets.len() + model.rewrites.targets.len())?;
         model.index_identities(&spec.walks[walk_at]);
-        phase(&model, model.size, work)?;
+        work.steps(model.size)?;
         model.full = components_of(model.size, &model.step);
-        phase(&model, linear, work)?;
+        work.steps(linear)?;
         if model.has_rewrites() {
             model.cut = components_of(model.size, &model.cut_edges());
-            phase(&model, linear, work)?;
+            work.steps(linear)?;
             model.index_frontiers();
+            work.steps(linear)?;
         }
-        phase(&model, if model.has_rewrites() { linear } else { 0 }, work)?;
         Ok(model)
     }
 

@@ -114,10 +114,12 @@ function counted(largestBytes?: number): {
   started: () => number
   closed: () => number
   asked: () => readonly (number | undefined)[]
+  sent: () => readonly string[]
 } {
   let started = 0
   let closed = 0
   const asked: (number | undefined)[] = []
+  const sent: string[] = []
   class Counted implements NativeEngine {
     readonly #engine: NativeEngine
     constructor(
@@ -141,8 +143,12 @@ function counted(largestBytes?: number): {
     compile(node: string, limits: string | null): { readonly sort: string; readonly params: string[] } {
       return this.#engine.compile(node, limits)
     }
+    defaultMemoryLimit(): number {
+      return this.#engine.defaultMemoryLimit()
+    }
     async start(node: string, params: string[], options: string): Promise<NativeCursor> {
       started++
+      sent.push(options)
       const cursor = await this.#engine.start(node, params, options)
       return {
         next: maxBytes => {
@@ -157,7 +163,7 @@ function counted(largestBytes?: number): {
     }
   }
   const native: GraphQueryNative = { ...NATIVE, NativeEngine: Counted }
-  return { native, started: () => started, closed: () => closed, asked: () => asked }
+  return { native, started: () => started, closed: () => closed, asked: () => asked, sent: () => sent }
 }
 
 describe('stream', () => {
@@ -270,6 +276,17 @@ describe('stream', () => {
     await expect(cursor.next(0)).rejects.toThrow('ended')
     await expect(cursor.next(0)).rejects.toThrow('closed')
     expect(() => cursor.next(Number.NaN)).toThrow('A chunk cannot hold NaN bytes')
+  })
+
+  it("sends the engine's default memory limit unless the host sets one", async () => {
+    const { native, sent } = counted()
+    const engine = new GraphQueryEngine(native, MICRO_SBOM_SPEC, documentText(randomModules(3)))
+    await engine.run(engine.compile(packages))
+    await engine.run(engine.compile(packages), { memoryLimit: 1234 })
+    expect(sent().map(options => JSON.parse(options))).toMatchObject([
+      { memoryLimit: engine.defaultMemoryLimit },
+      { memoryLimit: 1234 },
+    ])
   })
 
   it('closes its native cursor as it yields the end', async () => {

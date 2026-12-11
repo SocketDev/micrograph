@@ -166,6 +166,7 @@ pub struct NativeCompiled {
 pub struct NativeEngine {
     spec: Arc<Spec>,
     overlays: Mutex<Overlays>,
+    default_memory_limit: f64,
     engine: Arc<Mutex<Engine>>,
 }
 
@@ -201,8 +202,14 @@ impl NativeEngine {
         Ok(NativeEngine {
             spec,
             overlays: Mutex::new(overlays),
+            default_memory_limit: engine.default_memory_limit(),
             engine: Arc::new(Mutex::new(engine)),
         })
+    }
+
+    #[napi]
+    pub fn default_memory_limit(&self) -> f64 {
+        self.default_memory_limit
     }
 
     /// The subject kinds of overlays a query names, as the host gives them.
@@ -428,22 +435,25 @@ impl Task for StartTask {
                 (name, value)
             })
             .collect();
-        let run = RunOptions {
-            params,
-            limits: options.limits.unwrap_or(LIMITS),
-            meter: Meter {
-                budget: options.budget.unwrap_or(f64::INFINITY),
-                time_limit_ms: options.time_limit_ms.unwrap_or(f64::INFINITY),
-                memory_limit: options.memory_limit.unwrap_or(f64::INFINITY),
-                asked: asked_before(self.asked, options.waited_ms.unwrap_or(0.0)),
-            },
-        };
+        let asked = asked_before(self.asked, options.waited_ms.unwrap_or(0.0));
         let plan = Plan {
             sort: String::new(),
             params: std::mem::take(&mut self.params),
         };
         let overlays = std::mem::take(&mut self.overlays);
         guarded(&self.engine, |engine| {
+            let run = RunOptions {
+                params,
+                limits: options.limits.unwrap_or(LIMITS),
+                meter: Meter {
+                    budget: options.budget.unwrap_or(f64::INFINITY),
+                    time_limit_ms: options.time_limit_ms.unwrap_or(f64::INFINITY),
+                    memory_limit: options
+                        .memory_limit
+                        .unwrap_or(engine.default_memory_limit()),
+                    asked,
+                },
+            };
             engine.start(&node, &plan, &run, overlays)
         })
     }
@@ -516,7 +526,8 @@ enum Listed {
 pub struct ListTask {
     engine: Arc<Mutex<Engine>>,
     listed: Listed,
-    meter: Meter,
+    options: NativeListOptions,
+    asked: Instant,
 }
 
 impl ListTask {
@@ -525,15 +536,12 @@ impl ListTask {
         listed: Listed,
         options: NativeListOptions,
     ) -> AsyncTask<ListTask> {
+        let asked = asked_before(Instant::now(), options.waited_ms);
         AsyncTask::new(ListTask {
             engine: engine.clone(),
             listed,
-            meter: Meter {
-                budget: options.budget,
-                time_limit_ms: options.time_limit_ms.unwrap_or(f64::INFINITY),
-                memory_limit: options.memory_limit.unwrap_or(f64::INFINITY),
-                asked: asked_before(Instant::now(), options.waited_ms),
-            },
+            options,
+            asked,
         })
     }
 }
@@ -543,15 +551,23 @@ impl Task for ListTask {
     type JsValue = String;
 
     fn compute(&mut self) -> napi::Result<String> {
-        let meter = &self.meter;
-        match &self.listed {
-            Listed::Paths(set) => guarded(&self.engine, |engine| {
-                engine.subject_paths(set, meter, LARGEST_STRING)
-            }),
-            Listed::Nodes(universe) => guarded(&self.engine, |engine| {
-                engine.universe_listing(universe, meter, LARGEST_STRING)
-            }),
-        }
+        guarded(&self.engine, |engine| {
+            let meter = Meter {
+                budget: self.options.budget,
+                time_limit_ms: self.options.time_limit_ms.unwrap_or(f64::INFINITY),
+                memory_limit: self
+                    .options
+                    .memory_limit
+                    .unwrap_or(engine.default_memory_limit()),
+                asked: self.asked,
+            };
+            match &self.listed {
+                Listed::Paths(set) => engine.subject_paths(set, &meter, LARGEST_STRING),
+                Listed::Nodes(universe) => {
+                    engine.universe_listing(universe, &meter, LARGEST_STRING)
+                }
+            }
+        })
     }
 
     fn resolve(&mut self, _: Env, output: String) -> napi::Result<String> {

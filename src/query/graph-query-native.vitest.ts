@@ -106,6 +106,35 @@ describe('runs within limits', () => {
     }
   })
 
+  it('expose the default memory limit, which an explicit one overrides', async () => {
+    const engine = queryEngine(ATLAS, randomAtlas(5))
+    expect(engine.defaultMemoryLimit).toBe(64e6)
+    const set = (await valueOf(engine, Q.subjects('leg'), 'subjects')).value.set
+    expect(await set.paths({ memoryLimit: 0 })).toMatchObject({ ok: false, error: { kind: 'memory' } })
+  })
+
+  it('leave the cache entries a run builds out of its limit', async () => {
+    const doc = randomModules(8, 3)
+    let outgrown = 0
+    for (const query of queries) {
+      const name = JSON.stringify(query.node)
+      const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+      const cold = await engine.run(engine.compile(query))
+      const warm = await engine.run(engine.compile(query))
+      if (cold.ok) {
+        expect(warm.stats.built, name).toBe(0)
+      }
+      if (cold.stats.built > cold.stats.held) {
+        outgrown++
+        const fresh = queryEngine(MICRO_SBOM_SPEC, doc)
+        const limited = await fresh.run(fresh.compile(query), { memoryLimit: cold.stats.held })
+        expect(limited.ok, name).toBe(cold.ok)
+        expect(limited.stats.built, name).toBe(cold.stats.built)
+      }
+    }
+    expect(outgrown).toBeGreaterThan(0)
+  })
+
   it('stop a listing at its limits', async () => {
     const cold = async () => {
       const engine = queryEngine(ATLAS, randomAtlas(5))

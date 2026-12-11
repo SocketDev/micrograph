@@ -261,7 +261,7 @@ Chunk   ::= { chunk: "items", value: Value }                -- a run of the valu
 Error   ::= { kind: Failure, rule?: Rule, message: String } -- rule on query only
 Problem ::= { kind: "unresolved" | "incomplete",
               nodes: [Nat+] }                               -- §7, ascending
-Stats   ::= { ms: Number, steps: Nat, held: Nat }          -- held in bytes
+Stats   ::= { ms: Number, steps: Nat, held: Nat, built: Nat } -- held, built in bytes
 Failure ::= "steps" | "time" | "memory" | "query"
 Rule    ::= "param" | "limit"                              -- §9
 ```
@@ -311,8 +311,8 @@ Rule    ::= "param" | "limit"                              -- §9
 - **B2 Past the step budget,** the run fails `steps`.
 - **B3 Listings check first.** `shortest k`, `all` and `why` bound their listing's steps before listing and fail if the budget left cannot pay.
 - **B4 Time limit:** wall-clock milliseconds from the run's start, checked at least once per fixed number of steps. Past it, the run fails `time`. A stream's clock stops in the pauses between its chunks.
-- **B5 Memory limit:** the bytes of the cache entries the run builds, plus the bytes it holds at once of everything that grows with its input or answer: subject sets, relations, graphs, listings, scratch, the answer, and the chunk or listing being written. Past it, the run fails `memory`; a listing fails as it is written, not after. Each engine counts its own bytes, so engines need not agree on `held`. A stream holds its answer until it is closed or fails, which releases it. An item, listing or `end` beyond the host's largest string fails `memory`, the `end` then without its problems; a failed listing or `end` still beyond it is thrown. The check counts a listing's or `end`'s stats at their longest in the engine's encoding, so no stat decides it.
-- **B6 Cache.** A run reuses entries earlier runs built, without charge, and a failed run's entries are dropped, unless a later run's entries live in them. A run's steps and memory depend on the cache; its value does not.
+- **B5 Memory limit:** the bytes the run holds at once of everything that grows with its input or answer: subject sets, relations, graphs, listings, scratch, the answer, its record of the cache entries it builds or writes into (B6), and the chunk or listing being written; `held` is the most. Past it, the run fails `memory`; a listing fails as it is written, not after. The cache entries a run builds are the engine's, not the run's: their bytes are its `built`, entries a failure drops included, which no limit counts. Each engine counts its own bytes, so engines need not agree on `held` or `built`. A stream holds its answer until it is closed or fails, which releases it. An item, listing or `end` beyond the host's largest string fails `memory`, the `end` then without its problems; a failed listing or `end` still beyond it is thrown. The check counts a listing's or `end`'s stats at their longest in the engine's encoding, so no stat decides it. A run or listing whose host sets no limit gets the engine's default: 8 bytes per byte the engine holds for its document's records, overlays aside, at least 64 MB and at most 500 MB.
+- **B6 Cache.** A run reuses entries earlier runs built, without charge, and a failed run's entries are dropped, unless a later run's entries live in them. An entry is built when a run first needs it. A run's steps, `held` and `built` depend on the cache; its value does not.
 - **B7 Fails whole.** A failed run returns no part of an answer. A stream ends with exactly one `end`, its last chunk, unless it is thrown (B5); items it yields before an error `end` or a throw are partial.
 
 ## 9. Failures
@@ -321,6 +321,7 @@ Rule    ::= "param" | "limit"                              -- §9
 |---|---|---|---|
 | compile | — (thrown) | `spec`, `sort`, `overlay`, `value`, `ref`, `limit` | C1–C6 |
 | engine build | — (thrown) | `overlay` | §7 host marks |
+| engine build | — (thrown) | — | more than 2<sup>32</sup> − 2 distinct nonempty values of the string fields its kinds declare, or more than 2<sup>32</sup> − 1 bytes of their UTF-8 in all |
 | run | `query` | `param` | a missing param |
 | run | `query` | `limit` | too many param values; a budget, time or memory limit that is no number |
 | run | `steps`, `time`, `memory` | — | B2, B4, B5 |

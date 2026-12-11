@@ -1683,7 +1683,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_its_caches_in_the_run_that_builds_them() {
+    fn reuses_the_caches_an_earlier_run_built() {
         let mut space = space(&mut Random(0x9e37_79b9_7f4a_7c15));
         let mut held = || {
             let work = &mut work();
@@ -1693,10 +1693,12 @@ mod tests {
                     .each_path(&mut space, work, &mut |_, _| Ok(()))
                     .expect("paths");
             }
-            work.held
+            (work.held, work.built)
         };
         let (first, again) = (held(), held());
-        assert!(first > again);
+        assert!(first.0 > again.0);
+        assert!(first.1 > 0.0);
+        assert_eq!(again.1, 0.0);
     }
 
     #[test]
@@ -1714,7 +1716,8 @@ mod tests {
         let failed = list(&mut space);
         assert!(failed.held > 0.0);
         space.drop_run(&failed);
-        assert_eq!(list(&mut space).held, failed.held);
+        let again = list(&mut space);
+        assert_eq!((again.held, again.built), (failed.held, failed.built));
     }
 
     #[test]
