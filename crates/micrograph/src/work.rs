@@ -199,12 +199,14 @@ impl Drop for Ticket {
 /// A cache whose entries name the run that built them, so a failed run's can be dropped (B6).
 pub struct Cache<K, V> {
     table: HashMap<K, (u64, V), FxBuildHasher>,
+    grown_by: Option<u64>,
 }
 
 impl<K, V> Default for Cache<K, V> {
     fn default() -> Self {
         Cache {
             table: HashMap::default(),
+            grown_by: None,
         }
     }
 }
@@ -256,15 +258,16 @@ impl<K: Eq + Hash, V> Cache<K, V> {
 
     // Shrinks too, so a later run that needs the failed run's slots pays for them.
     pub fn drop_run(&mut self, run: u64) {
-        let len = self.table.len();
-        self.table.retain(|_, (built, _)| *built != run);
-        if self.table.len() < len {
+        if self.grown_by == Some(run) {
+            self.table.retain(|_, (built, _)| *built != run);
             self.table.shrink_to_fit();
+            self.grown_by = None;
         }
     }
 
     /// Makes room for `more` entries, keeping the slots it adds.
     pub fn reserve(&mut self, work: &mut Work, more: usize) -> Done<()> {
+        self.grown_by = Some(work.run);
         work.keep_room(&mut self.table, more, 0)
     }
 
@@ -278,6 +281,7 @@ impl<K: HeapBytes + Eq + Hash, V> Cache<K, V> {
     /// Caches `value`, keeping its slot, its key and the `bytes` it holds.
     pub fn keep(&mut self, work: &mut Work, key: K, value: V, bytes: usize) -> Done<()> {
         let run = work.run;
+        self.grown_by = Some(run);
         work.keep_entry(&mut self.table, key, (run, value), bytes)
     }
 }
@@ -550,6 +554,16 @@ mod tests {
         cache.drop_run(failed.run());
         assert_eq!(cache.get("kept"), Some(&1));
         assert_eq!(cache.get("dropped"), None);
+    }
+
+    #[test]
+    fn gives_back_the_room_a_failed_run_reserved() {
+        let mut cache: Cache<String, u32> = Cache::default();
+        let mut failed = work(f64::INFINITY);
+        cache.reserve(&mut failed, 8).expect("reserve");
+        assert!(cache.slot_bytes() > 0);
+        cache.drop_run(failed.run());
+        assert_eq!(cache.slot_bytes(), 0);
     }
 
     #[test]
