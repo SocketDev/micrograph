@@ -106,9 +106,16 @@ describe('importRichSBOM', () => {
   it('reads generated documents back from their macrographs', async () => {
     const docs = await generatedDocuments(30)
     const micrographs = docs.map(doc => JSON.stringify(doc)).join('')
-    for (const part of ['"unresolved":true', '"unreached":', '"replacement"', '"member":']) {
+    for (const part of [
+      '"incomplete":true',
+      '"unreached":',
+      '"replacement"',
+      '"member":',
+    ]) {
       expect(micrographs).toContain(part)
     }
+    expect(micrographs).toMatch(/"dependsOn":\[[\d,]+\],"package":\d+,"type":"dependency","unresolved":true/)
+    expect(micrographs).toMatch(/"type":"dependencyGroup","unresolved":true/)
     for (const [at, doc] of docs.entries()) {
       await expectRoundTrip(await withValues(doc, at + 1))
     }
@@ -179,7 +186,24 @@ describe('importRichSBOM', () => {
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
-          dependencies: [{ package: { id: 'x' }, unresolved: true, dependsOn: [0] }],
+          dependencies: [{ package: { id: 'x' }, incomplete: true }],
+        })),
+        RichSBOMRecordError, 'W2',
+      ],
+      [
+        withWorkspace(macrograph, workspace => ({
+          ...workspace,
+          dependencies: [{ member: 'lib', unresolved: true }],
+        })),
+        RichSBOMRecordError, 'W2',
+      ],
+      [
+        withWorkspace(macrograph, workspace => ({
+          ...workspace,
+          members: workspace.members.map(member => ({
+            ...member,
+            dependencyGroups: [{ name: 'main', unresolved: false }],
+          })),
         })),
         RichSBOMRecordError, 'W2',
       ],

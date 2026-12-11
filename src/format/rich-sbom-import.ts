@@ -3,6 +3,7 @@ import {
   RICH_SBOM_VERSION,
   isObject,
   isPosition,
+  richSBOMListFlags,
 } from './document.js'
 import { macrographDifference } from './macrograph.js'
 import { RichSBOMOverlays } from '../overlay/overlay.js'
@@ -27,6 +28,7 @@ import type {
   RichSBOMMacrographReplacement,
   RichSBOMMacrographWorkspace,
 } from './macrograph.js'
+import type { RichSBOMListFlags } from './document.js'
 import type { RichSBOMLoadOptions } from '../overlay/overlay.js'
 import type {
   GraphOverlayRegistry,
@@ -206,6 +208,7 @@ class MacrographReader<Values> {
     const uses = this.dependencyValues(given, 'uses', at, 'use', index)
     return {
       name: string(given, 'name', at),
+      ...listFlags(given, at),
       ...(direct ? { direct } : {}),
       ...(replacements ? { replacements } : {}),
       ...(overlays ? { overlays } : {}),
@@ -338,35 +341,42 @@ function dependency(
   const given = fields(value, at)
   const member = optionalString(given, 'member', at)
   const pkg = given['package']
-  const unresolved = given['unresolved']
+  const flags = listFlags(given, at)
   const dependsOn = optional(given, 'dependsOn', at, index)
   const rest = dependsOn ? { dependsOn } : {}
-  if (unresolved !== undefined && unresolved !== true) {
-    throw shape(`${at}.unresolved`, 'is not true')
-  }
   if ((member === undefined) === (pkg === undefined)) {
     throw new RichSBOMRecordError(
       'W2',
       `W2: macrograph${at} names ${member === undefined ? 'neither' : 'both'} a member and a package`,
     )
   }
-  if (member !== undefined) {
-    if (unresolved) {
-      throw new RichSBOMRecordError('W2', `W2: macrograph${at} is an unresolved module`)
-    }
-    return { member, ...rest }
+  if (member === undefined) {
+    return { package: packageOf(pkg, `${at}.package`), ...flags, ...rest }
   }
-  const named = packageOf(pkg, `${at}.package`)
-  if (unresolved) {
-    if (dependsOn) {
-      throw new RichSBOMRecordError(
-        'W2',
-        `W2: macrograph${at} is unresolved, but has dependsOn`,
-      )
-    }
-    return { package: named, unresolved }
+  if (flags.unresolved) {
+    throw new RichSBOMRecordError('W2', `W2: macrograph${at} is an unresolved module`)
   }
-  return { package: named, ...rest }
+  return { member, ...rest }
+}
+
+function listFlags(given: Fields, at: string): RichSBOMListFlags {
+  const unresolved = flag(given, 'unresolved', at)
+  const incomplete = flag(given, 'incomplete', at)
+  if (incomplete && !unresolved) {
+    throw new RichSBOMRecordError(
+      'W2',
+      `W2: macrograph${at} is incomplete only when unresolved too`,
+    )
+  }
+  return richSBOMListFlags({ unresolved, incomplete })
+}
+
+function flag(given: Fields, name: string, at: string): boolean {
+  const value = given[name]
+  if (value !== undefined && value !== true) {
+    throw new RichSBOMRecordError('W2', `W2: macrograph${at}.${name} is other than true`)
+  }
+  return value === true
 }
 
 type Index = (value: unknown, at: string) => number
@@ -517,22 +527,22 @@ function workspaceOf(
   const dependencyAt = (index: number) => nth(dependencies, index)
   for (const [index, written] of given.entries()) {
     const ref = dependencyAt(index)
-    if ('unresolved' in written) {
+    const dependsOn = written.dependsOn?.map(dependencyAt)
+    const rest = dependsOn ? { dependsOn } : {}
+    if ('member' in written) {
+      batch.define(ref, {
+        kind: 'dependency',
+        member: keyed(written.member, 'W3b'),
+        ...rest,
+      })
+    } else {
       batch.define(ref, {
         kind: 'dependency',
         package: pkg(written.package.id),
-        unresolved: true,
+        ...richSBOMListFlags(written),
+        ...rest,
       })
-      continue
     }
-    const dependsOn = written.dependsOn?.map(dependencyAt)
-    batch.define(ref, {
-      kind: 'dependency',
-      ...('member' in written
-        ? { member: keyed(written.member, 'W3b') }
-        : { package: pkg(written.package.id) }),
-      ...(dependsOn ? { dependsOn } : {}),
-    })
   }
   const path = [producer, at]
   for (const [index, member] of workspace.members.entries()) {
@@ -550,6 +560,7 @@ function workspaceOf(
       const added = batch.add({
         kind: 'dependencyGroup',
         name: group.name,
+        ...richSBOMListFlags(group),
         ...(direct ? { direct } : {}),
         ...(replacements ? { replacements } : {}),
       })
