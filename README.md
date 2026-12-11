@@ -13,7 +13,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/minimal-banner-light.svg" alt="Minimal" height="110">
   </picture>
   <br>
-  A spec needs only node kinds and edges<br>Everything else is an optional overlay<br>Unknown overlays are skipped, never fatal
+  Zero runtime dependencies<br>One JSON array, readable by any JSON parser<br>A spec is node kinds and edges; the rest is optional
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/composable-banner-light.svg" alt="Composable" height="110">
   </picture>
   <br>
-  Merge graphs in any order, any number of times<br>Shared parts are stored once<br>Equal graphs are equal bytes
+  One MicroSBOM per member, unioned into the workspace's<br>No re-resolving, in any order<br>Shared dependencies stored once
 </p>
 
 <p align="center">
