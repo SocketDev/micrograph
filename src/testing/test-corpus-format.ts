@@ -69,7 +69,8 @@ function referenceOverlayRecord(
   const indexOf = (text: string | undefined) => (text === undefined ? k : distinct.indexOf(text))
   const parsed = distinct.map(text => JSON.parse(text))
   if (3 * k > s) {
-    return { ...head, at: gaps, entries: at.map(position => listed[position]) }
+    const entries = at.map(position => listed[position])
+    return s === n ? { ...head, entries } : { ...head, at: gaps, entries }
   }
   const runs: { index: number; length: number }[] = []
   for (const text of texts) {
@@ -230,6 +231,7 @@ function formCases(): WriteCase[] {
     ['sparse-shared', at => (at % 5 === 2 ? { v: 'shared' } : undefined)],
     ['sparse-runs', at => (at < 30 ? undefined : { v: at < 35 ? 1 : 2 })],
     ['distinct', at => (at % 3 ? { v: at } : undefined)],
+    ['every-distinct', at => ({ v: at })],
     ['one', at => (at === 17 ? { v: 'only' } : undefined)],
     ['none', () => undefined],
     ['all-equal', () => ({ v: 0 })],
@@ -502,8 +504,12 @@ function validateCases(): ValidateCase[] {
 
 // RS §10 with `unscoped` after its graph and an `example.affects` record holding `entries` for guava.
 function withAffects(unscoped: readonly unknown[], entries: readonly unknown[], at: readonly number[] = [2]): unknown[] {
+  return withAffectsForm(unscoped, { at, entries })
+}
+
+function withAffectsForm(unscoped: readonly unknown[], form: Record<string, unknown>): unknown[] {
   const { graph, scoped } = exampleParts()
-  const affects = { at, entries, name: 'example.affects', scope: [], subjects: 5, type: 'overlay' }
+  const affects = { ...form, name: 'example.affects', scope: [], subjects: 5, type: 'overlay' }
   return JSON.parse(laidOut(graph, unscoped.map(canonicalJson), [...scoped, affects].map(canonicalJson)))
 }
 
@@ -535,6 +541,17 @@ function overlayCases(): ValidateCase[] {
       name: 'O3/read-order',
       document: withAffects([advisory({ id: 'EX-2' }), chunk('chunk', aliases), advisory({ aliases: 22 })], [[23, 21]]),
       expected: [],
+    },
+    {
+      name: 'O/valid-every-subject',
+      document: withAffectsForm([advisory({})], { entries: [[21], [21], [21], [21], [21]] }),
+      expected: [],
+    },
+    { name: 'O2/entries-short', document: withAffectsForm([advisory({})], { entries: [[21], [21], [21], [21]] }), expected: ['O2'] },
+    {
+      name: 'O2/entries-with-column',
+      document: withAffectsForm([advisory({})], { entries: [[21], [21], [21], [21], [21]], column: '00000' }),
+      expected: ['O2'],
     },
     { name: 'O4/inline-long', document: withAffects([advisory({ aliases })], [[21]]), expected: ['O4'] },
     {

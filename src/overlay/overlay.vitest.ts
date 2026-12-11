@@ -525,7 +525,6 @@ describe('RichSBOMOverlays', () => {
         name: 'producer',
         scope: [],
         subjects: 1,
-        at: [0],
         entries: [{ name: 'example-tool' }],
       },
       {

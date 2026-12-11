@@ -317,6 +317,7 @@ Overlay     ::= { type: "overlay", name: String,
                   (Column | Sparse) }
 Column      ::= values: List, column: Symbols | Nat, lengths?: List
 Sparse      ::= at: List, (entries: List | values: List, column: Symbols | Nat)
+              | entries: List             -- every subject, in order
 List        ::= [Json+] | Nat           -- in place, or the position of a chunk tree's root
 Symbols     ::= String                  -- indices into values, in base 62, of one width
 ```
@@ -344,9 +345,9 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
 - **`values`** holds each distinct value once, sorted by canonical JSON (§6) in code-unit order. Values sort as read, each shared value and chunked list in full, so the order follows content, not positions.
 - **Symbols:** each index is written in base 62 (`0`–`9`, `a`–`z`, `A`–`Z`, most significant digit first), every index of a column in as many digits as the largest index the form allows needs: `values.length` in a Column, `values.length − 1` in a Sparse.
 - **Column:** without `lengths`, the *i*-th symbol is subject *i*'s index. With `lengths`, the *j*-th symbol is the index of the next `lengths[j]` subjects; adjacent symbols differ, and the lengths sum to `subjects`. The index `values.length` means no value.
-- **Sparse:** `at` gives the subjects that have a value: the first entry is a position, each later one the gap (at least 1) from the previous position. The *k*-th of them has `entries[k]`, or `values[column[k]]`.
+- **Sparse:** `at` gives the subjects that have a value: the first entry is a position, each later one the gap (at least 1) from the previous position. The *k*-th of them has `entries[k]`, or `values[column[k]]`. With `entries` and no `at`, every subject has a value: subject *i* has `entries[i]`.
 - **Choosing a form**, per record. With *n* subjects, *s* of them with a value, *k* distinct values, and *r* runs (maximal stretches of consecutive subjects with the same value, or with none):
-  - a writer writes no record when *s* = 0, and a Sparse with `entries` when 3*k* > *s*;
+  - a writer writes no record when *s* = 0, and a Sparse with `entries` when 3*k* > *s*, with no `at` when *s* = *n*;
   - otherwise it writes the smallest of a Column, *n*·*w*; a Column with `lengths`, *r*·(*w* + *d*(*n*/*r*) + 1); and a Sparse with `values`, *s*·(*w*′ + *d*(*n*/*s*) + 1). A tie goes to the earlier.
   - *w* and *w*′ are the symbol widths of a Column and of a Sparse with `values`, and *d*(*x*) is the number of decimal digits of ⌊*x*⌋.
   - The estimates are the forms' sizes in characters, less what they share, and track their compressed sizes. So the same values give the same bytes, and a composed or re-encoded overlay chooses again, whatever its inputs' forms were.
@@ -356,7 +357,7 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
 ### Checking
 
 - **O1.** A record's scope is a prefix of at least one subject path of its overlay's kind; no two records of one name have the same scope, or scopes where one is a prefix of the other. A body's name is registered for bodies, and a scoped record's name is not.
-- **O2.** A scoped record has `subjects`, the number of subjects its scope covers, and is in one of the forms above: a Column or a Sparse, with no empty `at`, `values`, `entries` or `lengths`, and every symbol an index its form allows. Its form fits that count: every position in range, `lengths` summing to it. A body has no `subjects`.
+- **O2.** A scoped record has `subjects`, the number of subjects its scope covers, and is in one of the forms above: a Column or a Sparse, with no empty `at`, `values`, `entries` or `lengths`, and every symbol an index its form allows. Its form fits that count: every position in range, `lengths` summing to it, `entries` with no `at` holding one entry per subject. A body has no `subjects`.
 - **O3.** Every value is one its spec accepts, a position wherever its type shares a value, and a single-valued overlay gives a subject one value: values that meet on one subject are equal, unless its spec merges them. A repeatable overlay's value is a non-empty list, sorted by canonical JSON as read, without repeats. A form's `values` are sorted by canonical JSON as read, without repeats. A body's value is one its body spec accepts.
 - **O4.** Every position written for a shared value is that of an earlier body of its type's name. Every list of more than eight elements, and no shorter one, is written as a chunk root: the position of an earlier record named for its spot, whose tree is the one Chunks gives its elements, each record after those it holds.
 - A reader skips records whose overlay name its registry does not have (E3).
@@ -526,9 +527,9 @@ A Maven reactor: modules `a` and `b` share a parent. `a` uses guava, which uses 
   {"members":[18,16,17],"root":18,"type":"workspace"},
   {"source":"pom.xml","tool":"maven","type":"producer","workspaces":[19]},
   {"at":[0],"entries":[[{"end":961,"file":"a/pom.xml","start":812}]],"name":"declarations","scope":[20,19,16],"subjects":2,"type":"overlay"},
-  {"at":[0,1,1],"entries":[[{"file":"pom.xml"}],[{"file":"a/pom.xml"}],[{"file":"b/pom.xml"}]],"name":"definedAt","scope":[20,19],"subjects":3,"type":"overlay"},
-  {"at":[0],"entries":[{"java":"21.0.3","maven":"3.9.9"}],"name":"environment","scope":[20],"subjects":1,"type":"overlay"},
-  {"at":[0],"entries":[{"name":"example-tool","version":"1.0.0"}],"name":"producer","scope":[],"subjects":1,"type":"overlay"}
+  {"entries":[[{"file":"pom.xml"}],[{"file":"a/pom.xml"}],[{"file":"b/pom.xml"}]],"name":"definedAt","scope":[20,19],"subjects":3,"type":"overlay"},
+  {"entries":[{"java":"21.0.3","maven":"3.9.9"}],"name":"environment","scope":[20],"subjects":1,"type":"overlay"},
+  {"entries":[{"name":"example-tool","version":"1.0.0"}],"name":"producer","scope":[],"subjects":1,"type":"overlay"}
 ]
 ```
 
