@@ -1,60 +1,11 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
-use std::sync::Arc;
 
 use crate::graph::spec::{Level, PathTrie, Spec, UnionPart, Walk};
 use crate::overlay::subject_graph::Graph;
-use crate::util::bytes::arc_slice_bytes;
+use crate::util::packed::Packed;
 use crate::work::{Cache, Done, Work, error};
 
-#[derive(Clone)]
-pub struct List(Arc<[i32]>);
-
-impl List {
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = i32> + '_ {
-        self.0.iter().copied()
-    }
-
-    pub fn at_each(
-        &self,
-        positions: impl Iterator<Item = u32>,
-    ) -> impl Iterator<Item = (u32, i32)> {
-        positions.map(|at| (at, self.0[at as usize]))
-    }
-
-    /// Whether both are one list, not just equal ones.
-    pub fn same(&self, other: &List) -> bool {
-        self.address() == other.address()
-    }
-
-    /// An address no other list has while this one lives.
-    pub fn address(&self) -> usize {
-        Arc::as_ptr(&self.0).cast::<i32>() as usize
-    }
-
-    pub fn bytes(&self) -> usize {
-        arc_slice_bytes(&self.0)
-    }
-}
-
-impl From<Vec<i32>> for List {
-    fn from(nodes: Vec<i32>) -> List {
-        List(nodes.into())
-    }
-}
-
-impl From<&[i32]> for List {
-    fn from(nodes: &[i32]) -> List {
-        List(nodes.into())
-    }
-}
+pub type List = Packed;
 
 /// The lists of `GraphSubjectIndex` the engine reads: each distinct tree
 /// listed once.
@@ -117,7 +68,8 @@ impl SubjectIndex {
         };
         if let Level::Block { kind } = at {
             work.steps(graph.block(*kind).len())?;
-            return Ok(graph.block(*kind).into());
+            // Copied on every read, so not worth packing.
+            return Ok(List::plain(graph.block(*kind)));
         }
         let key = level
             .checked_sub(1)

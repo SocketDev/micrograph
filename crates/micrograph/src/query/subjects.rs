@@ -1387,7 +1387,7 @@ mod tests {
     use crate::graph::spec::Spec;
     use crate::overlay::subject_graph::Graph;
     use crate::query::ends::Ends;
-    use crate::testing::{ROUTE_DOCUMENT, ROUTES};
+    use crate::testing::{ROUTE_DOCUMENT, ROUTES, Random};
     use crate::util::bytes::arc_bytes;
     use crate::work::{Counted, unmetered as work};
 
@@ -1439,17 +1439,6 @@ mod tests {
     const KINDS: [&str; 4] = ["item", "reached", "child", "onward"];
 
     type Paths = BTreeSet<Vec<i32>>;
-
-    struct Random(u64);
-
-    impl Random {
-        fn below(&mut self, bound: u64) -> u64 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            self.0 % bound
-        }
-    }
 
     fn space(random: &mut Random) -> Space {
         space_of(random, 9)
