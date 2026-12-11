@@ -7,6 +7,7 @@ import {
   RICH_SBOM_NAME,
   RICH_SBOM_SPEC,
   RICH_SBOM_VERSION,
+  richSBOMListFlags,
   richSBOMRole,
   richSBOMSlot,
 } from './document.js'
@@ -18,7 +19,11 @@ import {
 } from '../overlay/subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
-import type { RichSBOMKind, RichSBOMRoles } from './document.js'
+import type {
+  RichSBOMKind,
+  RichSBOMListFlags,
+  RichSBOMRoles,
+} from './document.js'
 import type { RichSBOMOverlays } from '../overlay/overlay.js'
 import type {
   GraphOverlayName,
@@ -47,8 +52,10 @@ export type RichSBOMMacrographReplacement = { from: number; to: number }
 
 export type RichSBOMMacrographDependency =
   | { member: string; dependsOn?: number[] }
-  | { package: RichSBOMMacrographPackage; dependsOn?: number[] }
-  | { package: RichSBOMMacrographPackage; unresolved: true }
+  | ({
+      package: RichSBOMMacrographPackage
+      dependsOn?: number[]
+    } & RichSBOMListFlags)
 
 // Read only as the text is written, so the macrograph is never held whole.
 class LazyList<T> implements Iterable<T> {
@@ -74,7 +81,7 @@ type Group<K extends ListKind> = {
   replacements?: RichSBOMMacrographReplacement[]
   overlays?: RichSBOMMacrographOverlays
   uses?: List<K, RichSBOMMacrographDependencyValues>
-}
+} & RichSBOMListFlags
 
 type Member<K extends ListKind> = {
   key: string
@@ -433,10 +440,10 @@ class MacrographWriter<P, K extends ListKind> {
     const rest = dependsOn.length ? { dependsOn } : {}
     const pkg = this.graph.dependencyPackage(at)
     if (pkg !== undefined) {
-      const unresolved = this.store.isUnresolved(this.numbering.node(at))
       return {
         package: this.package(pkg),
-        ...(unresolved ? { unresolved: true } : rest),
+        ...this.listFlags(at),
+        ...rest,
       }
     }
     const member = this.target(at, DEPENDENCY_SUBJECT)
@@ -520,11 +527,20 @@ class MacrographWriter<P, K extends ListKind> {
     const uses = this.dependencyValues('use', path, localOf)
     return {
       name: this.required(at, 'name'),
+      ...this.listFlags(at),
       ...(direct.length ? { direct } : {}),
       ...(replacements.length ? { replacements } : {}),
       ...(overlays ? { overlays } : {}),
       ...(uses ? { uses } : {}),
     }
+  }
+
+  private listFlags(at: number): RichSBOMListFlags {
+    const flags = this.store.flagsOf(this.numbering.node(at))
+    return richSBOMListFlags({
+      unresolved: flags.includes('unresolved'),
+      incomplete: flags.includes('incomplete'),
+    })
   }
 
   private dependencyValues(

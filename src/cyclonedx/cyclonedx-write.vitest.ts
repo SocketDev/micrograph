@@ -17,6 +17,7 @@ import { CYCLONEDX_OVERLAYS } from './cyclonedx-overlays.js'
 import { addCycloneDX } from './cyclonedx-read.js'
 import { writeCycloneDX } from './cyclonedx-write.js'
 
+import type { RichSBOMListFlags } from '../format/document.js'
 import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
 
@@ -138,6 +139,12 @@ describe('writeCycloneDX', () => {
     )
   })
 
+  // With no compositions, an entry states all, and no entry that more may exist.
+  const MISSTATED: readonly { flags: RichSBOMListFlags; dependsOn: boolean }[] = [
+    { flags: { unresolved: true, incomplete: true }, dependsOn: false },
+    { flags: { unresolved: true }, dependsOn: true },
+  ]
+
   it('refuses a graph a BOM cannot give', async () => {
     const bom = { bomFormat: 'CycloneDX', specVersion: '1.6' }
     const cases = [
@@ -180,6 +187,19 @@ describe('writeCycloneDX', () => {
           unreached: [other],
         })
       },
+      ...MISSTATED.map(({ flags, dependsOn }) => (store: RichSBOMStore<string>) => {
+        const root = store.add({ kind: 'package', id: 'root' })
+        const leaf = store.add({ kind: 'dependency', package: store.add({ kind: 'package', id: 'leaf' }) })
+        const two = store.add({
+          kind: 'dependency',
+          package: store.add({ kind: 'package', id: 'two' }),
+          ...flags,
+          ...(dependsOn ? { dependsOn: [leaf] } : {}),
+        })
+        const group = store.add({ kind: 'dependencyGroup', name: 'dependencies', direct: [two] })
+        const member = store.add({ kind: 'member', key: 'root', package: root, dependencyGroups: [group] })
+        return store.add({ kind: 'workspace', root: member, members: [member] })
+      }),
     ]
     for (const workspaceOf of cases) {
       const overlays = emptyOverlays()
@@ -195,5 +215,25 @@ describe('writeCycloneDX', () => {
         'unwritable',
       )
     }
+  })
+
+  it('refuses compositions that name what the BOM lacks', async () => {
+    const overlays = emptyOverlays()
+    const { store } = overlays
+    const group = store.add({ kind: 'dependencyGroup', name: 'dependencies' })
+    const member = store.add({
+      kind: 'member',
+      key: 'app',
+      package: store.add({ kind: 'package', id: 'app' }),
+      dependencyGroups: [group],
+    })
+    const workspace = store.add({ kind: 'workspace', root: member, members: [member] })
+    const producer = store.add({ kind: 'producer', tool: 'cyclonedx', workspaces: [workspace] })
+    overlays.set('cyclonedx.bom', [producer], {
+      bomFormat: 'CycloneDX',
+      specVersion: '1.6',
+      compositions: [{ aggregate: 'complete', dependencies: ['nowhere'] }],
+    })
+    await expect(writeCycloneDX(overlays, producer)).rejects.toHaveProperty('rule', 'unwritable')
   })
 })

@@ -20,7 +20,6 @@ export type SPDXRule =
   | 'describedNotPackage'
   | 'externalReference'
   | 'nonPackageDependency'
-  | 'unknownWithDependencies'
   | 'noneWithDependencies'
   | 'sameProducer'
   | 'notRead'
@@ -46,7 +45,7 @@ export type SPDXPackage = {
 export type SPDXDependencies = {
   readonly statements: readonly SPDXJsonObject[]
   readonly dependsOn: readonly string[]
-  // Stated as NOASSERTION: the document does not know them.
+  // Stated as NOASSERTION: there may be more than `dependsOn`.
   readonly unresolved: boolean
 }
 
@@ -354,12 +353,6 @@ function structureOf(json: SPDXJsonObject): SPDXDocument {
   for (const [spdxId, { statements, dependsOn, unresolved, none }] of stated) {
     if (none && (dependsOn.size || unresolved)) {
       throw new SPDXError('noneWithDependencies', `Package ${spdxId} depends on NONE and on more`)
-    }
-    if (unresolved && dependsOn.size) {
-      throw new SPDXError(
-        'unknownWithDependencies',
-        `Package ${spdxId} depends on NOASSERTION and on packages the document names`,
-      )
     }
     dependencies.set(spdxId, { statements, dependsOn: [...dependsOn], unresolved })
   }

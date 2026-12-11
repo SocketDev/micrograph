@@ -168,7 +168,22 @@ export const SPDX_ROOT_UNKNOWN: SPDXJsonObject = {
   ],
 }
 
+/** NOASSERTION beside stated dependencies: one → two, and more may exist; two → three, likewise. */
+export const SPDX_NOASSERTION_BESIDE: SPDXJsonObject = {
+  ...SPDX_ROOT_ONLY,
+  documentNamespace: 'https://example.com/spdxdocs/one-00000000-0000-4000-8000-000000000005',
+  packages: [pkg('one', '1.0.0'), pkg('two', '1.0.0'), pkg('three', '1.0.0')],
+  relationships: [
+    relationship('SPDXRef-DOCUMENT', 'DESCRIBES', 'one'),
+    relationship('one', 'DEPENDS_ON', 'two'),
+    relationship('one', 'DEPENDS_ON', 'NOASSERTION'),
+    relationship('three', 'RUNTIME_DEPENDENCY_OF', 'two'),
+    relationship('two', 'DEPENDS_ON', 'NOASSERTION'),
+  ],
+}
+
 export const SPDX_DOCUMENTS: readonly (readonly [string, SPDXJsonObject])[] = [
+  ['NOASSERTION beside dependencies', SPDX_NOASSERTION_BESIDE],
   ['full', SPDX_FULL],
   ['root only', SPDX_ROOT_ONLY],
   ['root unknown', SPDX_ROOT_UNKNOWN],

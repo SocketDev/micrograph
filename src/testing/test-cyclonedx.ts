@@ -196,8 +196,41 @@ export const CYCLONEDX_ROOT_ONLY: CycloneDXJsonObject = {
   metadata: { component: { type: 'application', 'bom-ref': 'app', name: 'app' } },
 }
 
+function library(ref: string): CycloneDXJsonObject {
+  return { type: 'library', 'bom-ref': ref, name: ref }
+}
+
+/**
+ * Compositions state the dependencies of app incomplete (app → complete,
+ * first, unknown), of complete complete (no entry), of first and open
+ * incomplete (first → empty; open has no entry), of unknown and empty unknown
+ * (unknown → unstated; empty's entry lists none), and of unstated nothing.
+ */
+export const CYCLONEDX_COMPOSITIONS: CycloneDXJsonObject = {
+  bomFormat: 'CycloneDX',
+  specVersion: '1.6',
+  metadata: { component: { type: 'application', 'bom-ref': 'app', name: 'app' } },
+  components: ['complete', 'empty', 'first', 'open', 'unknown', 'unstated'].map(library),
+  services: [{ 'bom-ref': 'service', name: 'service' }],
+  dependencies: [
+    { ref: 'app', dependsOn: ['complete', 'first', 'unknown'] },
+    { ref: 'empty' },
+    { ref: 'first', dependsOn: ['empty'] },
+    { ref: 'unknown', dependsOn: ['unstated'] },
+  ],
+  compositions: [
+    { aggregate: 'incomplete', dependencies: ['app'] },
+    { aggregate: 'complete', dependencies: ['complete'] },
+    { aggregate: 'incomplete_first_party_only', dependencies: ['first', 'open'] },
+    { aggregate: 'unknown', dependencies: ['empty', 'service', 'unknown', 'urn:cdx:00000000-0000-4000-8000-000000000002/1#x'] },
+    { aggregate: 'not_specified', dependencies: ['unstated'] },
+    { aggregate: 'complete', assemblies: ['unstated'] },
+  ],
+}
+
 export const CYCLONEDX_DOCUMENTS: readonly (readonly [string, CycloneDXJsonObject])[] = [
   ['full', CYCLONEDX_FULL],
+  ['compositions', CYCLONEDX_COMPOSITIONS],
   ['1.5', CYCLONEDX_1_5],
   ['1.7', CYCLONEDX_1_7],
   ['root unstated', CYCLONEDX_ROOT_UNSTATED],

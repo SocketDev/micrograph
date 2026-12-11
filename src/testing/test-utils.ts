@@ -464,6 +464,10 @@ export function randomModules(seed: number, scale = 1): unknown[] {
     }
     return [...found].sort((a, b) => a - b)
   }
+  const flags = () => {
+    const roll = random(8)
+    return roll === 0 ? { unresolved: true } : roll === 1 ? { unresolved: true, incomplete: true } : {}
+  }
   const doc: unknown[] = [RICH_SBOM_HEADER]
   const packages = 3
   for (let at = 0; at < packages; at++) {
@@ -483,7 +487,7 @@ export function randomModules(seed: number, scale = 1): unknown[] {
     doc.push(
       random(3) === 0
         ? { type: 'dependency', member: firstMember + random(members), ...rest }
-        : { type: 'dependency', package: 1 + random(packages), ...rest },
+        : { type: 'dependency', package: 1 + random(packages), ...flags(), ...rest },
     )
   }
   for (let at = 0; at < replacements; at++) {
@@ -496,6 +500,7 @@ export function randomModules(seed: number, scale = 1): unknown[] {
     doc.push({
       type: 'dependencyGroup',
       name: random(2) ? 'main' : 'test',
+      ...flags(),
       ...(direct.length ? { direct } : {}),
       ...(replaced.length ? { replacements: replaced } : {}),
     })

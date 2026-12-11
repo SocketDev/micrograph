@@ -13,12 +13,14 @@ import {
   SPDX_FULL,
   SPDX_NAMESPACE,
   SPDX_ROOT_ONLY,
+  SPDX_NOASSERTION_BESIDE,
   SPDX_ROOT_UNKNOWN,
   reorderedSPDX,
 } from '../testing/test-spdx.js'
 import { SPDX_OVERLAYS } from './spdx-overlays.js'
 import { addSPDX } from './spdx-read.js'
 
+import type { RichSBOMListFlags } from '../format/document.js'
 import type { RichSBOMMacrographWorkspace } from '../format/macrograph.js'
 import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { SPDXOverlayValues } from './spdx-overlays.js'
@@ -41,6 +43,11 @@ async function read(json: unknown, source?: string) {
 }
 
 // Each dependency by its package's SPDXID, `?` when unresolved, or `member:` its SPDXID.
+// `?`: more may exist; `+`: more do.
+function suffix(listed: RichSBOMListFlags): string {
+  return listed.incomplete ? '+' : listed.unresolved ? '?' : ''
+}
+
 function graphOf(workspace: RichSBOMMacrographWorkspace | undefined) {
   const local = (id: string) => id.slice(id.indexOf('#') + 1)
   const dependencies = workspace?.dependencies ?? []
@@ -51,12 +58,16 @@ function graphOf(workspace: RichSBOMMacrographWorkspace | undefined) {
     }
     return 'member' in dependency
       ? `member:${local(dependency.member)}`
-      : `${local(dependency.package.id)}${'unresolved' in dependency ? '?' : ''}`
+      : `${local(dependency.package.id)}${suffix(dependency)}`
   }
   return {
     groups: workspace?.members.map(({ key, dependencyGroups = [] }) => ({
       key: local(key),
-      groups: dependencyGroups.map(({ name: group, direct = [] }) => ({ group, direct: direct.map(name) })),
+      groups: dependencyGroups.map(({ name: group, direct = [], ...listed }) => ({
+        group,
+        direct: direct.map(name),
+        more: suffix(listed),
+      })),
     })),
     dependsOn: Object.fromEntries(
       dependencies.map((dependency, index) => [
@@ -81,7 +92,7 @@ describe('addSPDX', () => {
       groups: [
         {
           key: 'SPDXRef-app',
-          groups: [{ group: 'dependencies', direct: ['SPDXRef-alpha', 'SPDXRef-beta', 'SPDXRef-iota'] }],
+          groups: [{ group: 'dependencies', direct: ['SPDXRef-alpha', 'SPDXRef-beta', 'SPDXRef-iota'], more: '' }],
         },
       ],
       dependsOn: {
@@ -101,15 +112,24 @@ describe('addSPDX', () => {
     })
   })
 
-  it('gives a root of unknown dependencies no group, and one with none an empty one', async () => {
+  it('gives a root of unknown dependencies an unresolved group, and one with none an empty one', async () => {
     const unknown = (await richSBOMMacrograph((await read(SPDX_ROOT_UNKNOWN)).overlays)).producers[0]
     expect(graphOf(unknown?.workspaces[0])).toMatchObject({
-      groups: [{ key: 'SPDXRef-one', groups: [] }],
+      groups: [{ key: 'SPDXRef-one', groups: [{ group: 'dependencies', direct: [], more: '?' }] }],
       unreached: ['SPDXRef-two'],
     })
     const none = (await richSBOMMacrograph((await read(SPDX_ROOT_ONLY)).overlays)).producers[0]
     expect(graphOf(none?.workspaces[0])).toMatchObject({
-      groups: [{ key: 'SPDXRef-one', groups: [{ group: 'dependencies', direct: [] }] }],
+      groups: [{ key: 'SPDXRef-one', groups: [{ group: 'dependencies', direct: [], more: '' }] }],
+    })
+  })
+
+  it('reads NOASSERTION beside stated dependencies as more that may exist', async () => {
+    const { producers } = await richSBOMMacrograph((await read(SPDX_NOASSERTION_BESIDE)).overlays)
+    expect(graphOf(producers[0]?.workspaces[0])).toEqual({
+      groups: [{ key: 'SPDXRef-one', groups: [{ group: 'dependencies', direct: ['SPDXRef-two?'], more: '?' }] }],
+      dependsOn: { 'SPDXRef-two?': ['SPDXRef-three'], 'SPDXRef-three': [] },
+      unreached: [],
     })
   })
 

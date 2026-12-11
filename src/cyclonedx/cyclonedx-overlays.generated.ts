@@ -87,6 +87,7 @@ export type CycloneDXOverlayValues = {
   'cyclonedx.signature': JsonValue
   'cyclonedx.parent': string
   'cyclonedx.provides': readonly (string)[]
+  'cyclonedx.entry': true
 }
 
 const SET = compileOverlaySet(json, RICH_SBOM_SUBJECT_KINDS)
@@ -128,6 +129,7 @@ const IS_CYCLONEDX_TAGS = graphOverlayCheck(SET, 'cyclonedx.tags')
 const IS_CYCLONEDX_SIGNATURE = graphOverlayCheck(SET, 'cyclonedx.signature')
 const IS_CYCLONEDX_PARENT = graphOverlayCheck(SET, 'cyclonedx.parent')
 const IS_CYCLONEDX_PROVIDES = graphOverlayCheck(SET, 'cyclonedx.provides')
+const IS_CYCLONEDX_ENTRY = graphOverlayCheck(SET, 'cyclonedx.entry')
 
 export const CYCLONEDX_OVERLAY_SPECS: {
   readonly 'cyclonedx.bom': GraphOverlaySpec<CycloneDXOverlayValues['cyclonedx.bom']> & {
@@ -239,6 +241,9 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     readonly subject: 'producerPackage'
   }
   readonly 'cyclonedx.provides': GraphOverlaySpec<CycloneDXOverlayValues['cyclonedx.provides']> & {
+    readonly subject: 'producerPackage'
+  }
+  readonly 'cyclonedx.entry': GraphOverlaySpec<CycloneDXOverlayValues['cyclonedx.entry']> & {
     readonly subject: 'producerPackage'
   }
 } = {
@@ -500,5 +505,12 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     written: true,
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.provides'] =>
       IS_CYCLONEDX_PROVIDES(value),
+  },
+  'cyclonedx.entry': {
+    subject: 'producerPackage',
+    repeatable: false,
+    written: true,
+    isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.entry'] =>
+      IS_CYCLONEDX_ENTRY(value),
   },
 }

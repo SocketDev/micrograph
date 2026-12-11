@@ -142,10 +142,11 @@ function spdxOf<P, Values extends RichSBOMOverlayValues>(
   }
 
   const dependencies = new Map<string, SPDXDependencies>()
-  for (const { node, dependsOn, unknown } of records) {
+  for (const { node, dependsOn, completeness } of records) {
     const spdxId = idOf(node)
     const targets = Array.from(dependsOn ?? [], idOf).sort(compareCodeUnits)
     const statements = targets.map(target => relationship(spdxId, target))
+    const unknown = completeness !== 'complete'
     if (unknown) {
       statements.push(relationship(spdxId, SPDX_NOASSERTION))
     } else if (dependsOn?.size === 0) {

@@ -40,18 +40,21 @@ export async function writeSPDX<P, Values extends SPDXOverlayValues>(
   const packages: SPDXPackage[] = []
   const dependencies = new Map<string, SPDXDependencies>()
   const written = new Set<number>()
-  for (const [id, { node, dependsOn }] of graph.packages) {
+  for (const [id, { node, dependencies: stated }] of graph.packages) {
     written.add(node)
     const spdxId = spdxIdOf(id)
     const members = values.members.get(node)
     if (members === undefined) {
       return unwritable(`Package ${spdxId} has no spdx.package value`)
     }
+    if (stated.incomplete) {
+      return unwritable(`SPDX 2.3 cannot state that ${spdxId} has more dependencies than it lists`)
+    }
     packages.push({ spdxId, members })
     dependencies.set(spdxId, {
       statements: values.statements.get(node) ?? [],
-      dependsOn: dependsOn?.map(spdxIdOf) ?? [],
-      unresolved: dependsOn === undefined,
+      dependsOn: stated.dependsOn.map(spdxIdOf),
+      unresolved: stated.unresolved === true,
     })
   }
   for (const pkg of [...values.members.keys(), ...values.statements.keys()]) {

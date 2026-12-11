@@ -178,7 +178,7 @@ impl Records {
                 message: format!(
                     "{}: record {at} {}",
                     rules.form,
-                    kind.form_failure(|member| record.contains_key(member))
+                    kind.form_failure(has, is_true)
                 ),
             });
         };

@@ -76,7 +76,8 @@ describe('dependents, against brute force', () => {
     )
     const doc = modules.map((record, at) => (at === workspace ? { ...fieldsAt(modules, at), unreached } : record))
     const engine = queryEngine(RICH_SBOM_SPEC, doc)
-    const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
+    const isUnresolved = (node: number) =>
+      fieldsAt(doc, node)['type'] === 'dependency' && fieldsAt(doc, node)['unresolved'] === true
     const caveat = doc.flatMap((_, at) => (isUnresolved(at) ? [at] : []))
     const groups = groupWalk(doc)
     const workspaces = unreachedWalk(doc)

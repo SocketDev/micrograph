@@ -10,16 +10,20 @@ import {
 import { RichSBOMStore } from '../store/store.js'
 import {
   CYCLONEDX_1_5,
+  CYCLONEDX_COMPOSITIONS,
   CYCLONEDX_DOCUMENTS,
   CYCLONEDX_FULL,
+  CYCLONEDX_ROOT_ONLY,
   CYCLONEDX_ROOT_UNSTATED,
   reorderedCycloneDX,
 } from '../testing/test-cyclonedx.js'
 import { CYCLONEDX_OVERLAYS } from './cyclonedx-overlays.js'
 import { addCycloneDX } from './cyclonedx-read.js'
 
+import type { RichSBOMListFlags } from '../format/document.js'
 import type { RichSBOMMacrographWorkspace } from '../format/macrograph.js'
 import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
+import type { JsonValue } from '../util/canonical-json.js'
 import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
 
 type Values = RichSBOMOverlayValues & CycloneDXOverlayValues
@@ -46,6 +50,11 @@ function packageNode(overlays: RichSBOMOverlays<string, Values>, id: string): nu
 }
 
 // Each dependency by its package's id, `?` when unresolved, or `member:` its key.
+// `?`: more may exist; `+`: more do.
+function suffix(listed: RichSBOMListFlags): string {
+  return listed.incomplete ? '+' : listed.unresolved ? '?' : ''
+}
+
 function graphOf(workspace: RichSBOMMacrographWorkspace | undefined) {
   const dependencies = workspace?.dependencies ?? []
   const name = (index: number) => {
@@ -55,15 +64,16 @@ function graphOf(workspace: RichSBOMMacrographWorkspace | undefined) {
     }
     return 'member' in dependency
       ? `member:${dependency.member}`
-      : `${dependency.package.id}${'unresolved' in dependency ? '?' : ''}`
+      : `${dependency.package.id}${suffix(dependency)}`
   }
   return {
     groups: workspace?.members.map(({ key, dependencyGroups = [] }) => ({
       key,
-      groups: dependencyGroups.map(({ name: group, direct = [], replacements }) => ({
+      groups: dependencyGroups.map(({ name: group, direct = [], replacements, ...listed }) => ({
         group,
         direct: direct.map(name),
         replacements,
+        more: suffix(listed),
       })),
     })),
     dependsOn: Object.fromEntries(
@@ -95,6 +105,7 @@ describe('addCycloneDX', () => {
               group: 'dependencies',
               direct: ['app-module', 'pkg:npm/alpha@1.0.0', 'pkg:npm/beta@2.0.0'],
               replacements: undefined,
+              more: '+',
             },
           ],
         },
@@ -117,11 +128,59 @@ describe('addCycloneDX', () => {
     })
   })
 
-  it('gives a root with no dependencies entry no group', async () => {
+  it('reads what compositions state of each component: complete, incomplete in any variant, or unknown', async () => {
+    const { overlays, producer } = await read(CYCLONEDX_COMPOSITIONS)
+    const { producers } = await richSBOMMacrograph(overlays)
+    expect(graphOf(producers[0]?.workspaces[0])).toEqual({
+      groups: [
+        {
+          key: 'app',
+          groups: [{ group: 'dependencies', direct: ['complete', 'first+', 'unknown?'], replacements: undefined, more: '+' }],
+        },
+      ],
+      dependsOn: {
+        complete: [],
+        'first+': ['empty?'],
+        'empty?': [],
+        'unknown?': ['unstated?'],
+        'unstated?': [],
+        'open+': [],
+      },
+      unreached: ['open+'],
+    })
+    const entries = await overlays.under('cyclonedx.entry', [producer])
+    expect([...entries.keys()]).toEqual([packageNode(overlays, 'empty')])
+  })
+
+  it('refuses compositions that state one component two ways, or name what the BOM lacks, and skips what the core does not read', async () => {
+    const bom = (compositions: JsonValue) => ({ ...CYCLONEDX_ROOT_ONLY, compositions })
+    await expect(read(bom([
+      { aggregate: 'complete', dependencies: ['app'] },
+      { aggregate: 'unknown', dependencies: ['app'] },
+    ]))).rejects.toMatchObject({ rule: 'conflictingCompositions' })
+    await expect(read(bom([{ aggregate: 'partial', dependencies: ['app'] }]))).rejects.toMatchObject({ rule: 'malformed' })
+    await expect(read(bom([{ aggregate: 'unknown', dependencies: ['nowhere'] }]))).rejects.toMatchObject({ rule: 'unknownRef' })
+    await expect(read(bom([
+      { aggregate: 'incomplete', dependencies: ['app'] },
+      { aggregate: 'incomplete_third_party_only', dependencies: ['app'] },
+      { aggregate: 'not_specified', dependencies: ['app'] },
+    ]))).resolves.toBeDefined()
+    await expect(read({
+      ...CYCLONEDX_ROOT_ONLY,
+      metadata: {
+        component: { type: 'application', 'bom-ref': 'app', name: 'app' },
+        tools: { components: [{ type: 'application', 'bom-ref': 'scanner', name: 'scanner' }] },
+      },
+      services: [{ 'bom-ref': 'api', name: 'api' }],
+      compositions: [{ aggregate: 'complete', dependencies: ['scanner', 'api', 'urn:cdx:other/1#app'] }],
+    })).resolves.toBeDefined()
+  })
+
+  it('gives a root with no dependencies entry an unresolved group', async () => {
     const { overlays } = await read(CYCLONEDX_ROOT_UNSTATED)
     const { producers } = await richSBOMMacrograph(overlays)
     expect(graphOf(producers[0]?.workspaces[0])).toEqual({
-      groups: [{ key: 'app', groups: [] }],
+      groups: [{ key: 'app', groups: [{ group: 'dependencies', direct: [], replacements: undefined, more: '?' }] }],
       dependsOn: { one: ['member:app'], 'member:app': [] },
       unreached: ['member:app', 'one'],
     })

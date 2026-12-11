@@ -77,7 +77,7 @@ describe('a spec naming what it does not have', () => {
     [
       'an absent slot',
       richWith(json => {
-        unresolvedForm(json).absent = ['dependsOnn']
+        Object.assign(unresolvedForm(json), { absent: ['dependsOnn'] })
       }),
       'kind dependency.unresolved.absent: names no slot dependsOnn',
     ],

@@ -1,12 +1,12 @@
 import { projectSBOM, projectSBOMs } from '../projection/sbom-projection.js'
 import { compareCodeUnits } from '../util/canonical-json.js'
-import { CycloneDXError, cycloneDXJson } from './cyclonedx-bom.js'
+import { CYCLONEDX_BOM_LINK, CycloneDXError, cycloneDXJson } from './cyclonedx-bom.js'
 import { CYCLONEDX_COMPONENT_MEMBERS } from './cyclonedx-overlays.js'
 import { writeCycloneDX } from './cyclonedx-write.js'
 
 import type { RichSBOMLoadOptions, RichSBOMOverlays } from '../overlay/overlay.js'
 import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
-import type { SBOMProjection } from '../projection/sbom-projection.js'
+import type { SBOMCompleteness, SBOMProjection } from '../projection/sbom-projection.js'
 import type { JsonValue } from '../util/canonical-json.js'
 import type { CycloneDXComponent, CycloneDXDependency, CycloneDXJsonObject } from './cyclonedx-bom.js'
 import type {
@@ -16,6 +16,8 @@ import type {
 } from './cyclonedx-overlays.js'
 
 export const CYCLONEDX_EXPORT_VERSION = '1.6'
+
+const COMPOSITION_ORDER: readonly SBOMCompleteness[] = ['complete', 'unknown', 'incomplete']
 
 type FieldMember = Exclude<CycloneDXComponentMember, 'evidence'>
 
@@ -39,8 +41,6 @@ export type CycloneDXExportOptions = RichSBOMLoadOptions & CycloneDXComponentsOf
 const FIELD_MEMBERS = CYCLONEDX_COMPONENT_MEMBERS.filter(
   (member): member is FieldMember => member !== 'evidence',
 )
-
-const BOM_LINK = 'urn:cdx:'
 
 /**
  * One BOM per workspace of `producer`: the BOM `addCycloneDX` read, or the
@@ -85,7 +85,7 @@ function cycloneDXOf<P, Values extends RichSBOMOverlayValues>(
     if (ref === undefined) {
       throw new Error(`Node ${node} is neither a package nor a member`)
     }
-    if (ref.length === 0 || ref.startsWith(BOM_LINK)) {
+    if (ref.length === 0 || ref.startsWith(CYCLONEDX_BOM_LINK)) {
       throw new CycloneDXError('invalidRef', `${JSON.stringify(ref)} cannot be a bom-ref`)
     }
     if (named.has(ref)) {
@@ -104,9 +104,8 @@ function cycloneDXOf<P, Values extends RichSBOMOverlayValues>(
 
   const components: CycloneDXComponent[] = []
   const dependencies = new Map<string, CycloneDXDependency>()
-  const completeRefs: string[] = []
-  const unknownRefs: string[] = []
-  for (const { node, dependsOn, unknown, files } of records) {
+  const stated: Record<SBOMCompleteness, string[]> = { complete: [], unknown: [], incomplete: [] }
+  for (const { node, dependsOn, completeness, files } of records) {
     const ref = refOf(node)
     const fields =
       store.kindOf(node) === 'package'
@@ -116,20 +115,16 @@ function cycloneDXOf<P, Values extends RichSBOMOverlayValues>(
     if (dependsOn) {
       dependencies.set(ref, { dependsOn: Array.from(dependsOn, refOf), provides: undefined })
     }
-    if (unknown) {
-      unknownRefs.push(ref)
-    } else if (dependsOn) {
-      completeRefs.push(ref)
-    }
+    stated[completeness].push(ref)
   }
   const [root] = components
   if (!root) {
     throw new Error(`Workspace ${workspace} has no root`)
   }
-  const compositions = [
-    ...(completeRefs.length ? [{ aggregate: 'complete', dependencies: completeRefs.sort(compareCodeUnits) }] : []),
-    ...(unknownRefs.length ? [{ aggregate: 'unknown', dependencies: unknownRefs.sort(compareCodeUnits) }] : []),
-  ]
+  const compositions = COMPOSITION_ORDER.filter(aggregate => stated[aggregate].length).map(aggregate => ({
+    aggregate,
+    dependencies: stated[aggregate].sort(compareCodeUnits),
+  }))
   const generatedBy = overlays.get('producer', [producer])
   return cycloneDXJson({
     rest: {

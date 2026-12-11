@@ -11,6 +11,7 @@ import type {
 } from '../graph/graph-spec.js'
 import type { GraphOverlayForm } from '../overlay/overlay-forms.js'
 import type {
+  RichSBOMDependencyGroup,
   RichSBOMKind,
   RichSBOMModuleDependency,
   RichSBOMNode,
@@ -21,6 +22,8 @@ import type {
 export type {
   RichSBOMDependency,
   RichSBOMDependencyGroup,
+  RichSBOMIncompleteDependency,
+  RichSBOMIncompleteDependencyGroup,
   RichSBOMKind,
   RichSBOMMember,
   RichSBOMModuleDependency,
@@ -29,13 +32,33 @@ export type {
   RichSBOMPackageDependency,
   RichSBOMProducer,
   RichSBOMReplacement,
+  RichSBOMResolvedDependencyGroup,
   RichSBOMRoles,
   RichSBOMSlotNames,
   RichSBOMUnresolvedDependency,
+  RichSBOMUnresolvedDependencyGroup,
   RichSBOMWorkspace,
 } from './rich-sbom.generated.js'
 
 export type RichSBOMMemberDependency = RichSBOMModuleDependency
+
+type ListFlagsOf<T extends RichSBOMDependencyGroup> = T extends unknown
+  ? Pick<T, 'unresolved' | 'incomplete'>
+  : never
+
+export type RichSBOMListFlags = ListFlagsOf<RichSBOMDependencyGroup>
+
+export function richSBOMListFlags(flags: {
+  readonly unresolved?: boolean
+  readonly incomplete?: boolean
+}): RichSBOMListFlags {
+  if (!flags.unresolved) {
+    return {}
+  }
+  return flags.incomplete
+    ? { unresolved: true, incomplete: true }
+    : { unresolved: true }
+}
 
 export type RichSBOMGraphSpec = GraphSpec & {
   readonly reachedWithin: GraphReachedWithin

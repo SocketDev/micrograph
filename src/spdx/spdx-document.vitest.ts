@@ -60,14 +60,6 @@ const REFUSED: readonly (readonly [SPDXRule, unknown])[] = [
     'nonPackageDependency',
     withRelationships({ spdxElementId: 'SPDXRef-DOCUMENT', relationshipType: 'DEV_DEPENDENCY_OF', relatedSpdxElement: 'SPDXRef-one' }),
   ],
-  [
-    'unknownWithDependencies',
-    withRelationships(dependsOn('SPDXRef-two', 'NOASSERTION'), {
-      spdxElementId: 'SPDXRef-one',
-      relationshipType: 'DEPENDENCY_OF',
-      relatedSpdxElement: 'SPDXRef-two',
-    }),
-  ],
   ['noneWithDependencies', withRelationships(dependsOn('SPDXRef-one', 'NONE'), dependsOn('SPDXRef-one', 'SPDXRef-two'))],
   ['noneWithDependencies', withRelationships(dependsOn('SPDXRef-one', 'NOASSERTION'), dependsOn('SPDXRef-one', 'NONE'))],
   [
@@ -106,6 +98,17 @@ describe('parseSPDX', () => {
       'OTHER',
       'STATIC_LINK',
     ])
+  })
+
+  it('reads NOASSERTION beside stated dependencies as more that may exist', () => {
+    const doc = parseSPDX(
+      withRelationships(dependsOn('SPDXRef-two', 'NOASSERTION'), {
+        spdxElementId: 'SPDXRef-one',
+        relationshipType: 'DEPENDENCY_OF',
+        relatedSpdxElement: 'SPDXRef-two',
+      }),
+    )
+    expect(doc.dependencies.get('SPDXRef-two')).toMatchObject({ dependsOn: ['SPDXRef-one'], unresolved: true })
   })
 
   it('takes the described package from documentDescribes alone', () => {

@@ -90,6 +90,14 @@
         {
           "name": "name",
           "type": "string"
+        },
+        {
+          "name": "unresolved",
+          "type": "flag"
+        },
+        {
+          "name": "incomplete",
+          "type": "flag"
         }
       ],
       "slots": [
@@ -103,13 +111,36 @@
           "arity": "set",
           "target": "replacement"
         }
-      ]
+      ],
+      "forms": [
+        {
+          "name": "resolved"
+        },
+        {
+          "name": "unresolved",
+          "flags": [
+            "unresolved"
+          ]
+        },
+        {
+          "name": "incomplete",
+          "flags": [
+            "unresolved",
+            "incomplete"
+          ]
+        }
+      ],
+      "defaultForm": "resolved"
     },
     {
       "name": "dependency",
       "identity": [
         {
           "name": "unresolved",
+          "type": "flag"
+        },
+        {
+          "name": "incomplete",
           "type": "flag"
         }
       ],
@@ -162,8 +193,26 @@
           "flags": [
             "unresolved"
           ],
-          "absent": [
-            "dependsOn"
+          "parse": [
+            "dependsOn",
+            "subject"
+          ]
+        },
+        {
+          "name": "incomplete",
+          "members": {
+            "subject": {
+              "name": "package",
+              "target": "package"
+            }
+          },
+          "flags": [
+            "unresolved",
+            "incomplete"
+          ],
+          "parse": [
+            "dependsOn",
+            "subject"
           ]
         }
       ],
@@ -612,7 +661,10 @@
           "package",
           "member"
         ],
-        "flag": "unresolved",
+        "flags": [
+          "unresolved",
+          "incomplete"
+        ],
         "declarations": "declarations"
       }
     }

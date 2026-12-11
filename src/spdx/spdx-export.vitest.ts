@@ -20,7 +20,7 @@ import { addSPDX, spdxPackageId } from './spdx-read.js'
 import { writeSPDX } from './spdx-write.js'
 
 import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
-import type { ReferenceComponent, ReferenceProjection } from '../testing/test-export-reference.js'
+import type { ReadBack, ReferenceComponent, ReferenceProjection } from '../testing/test-export-reference.js'
 import type { JsonValue } from '../util/canonical-json.js'
 import type { SPDXJsonObject, SPDXRule } from './spdx-document.js'
 import type { SPDXElementsOf } from './spdx-export.js'
@@ -65,7 +65,7 @@ function statedBy(doc: SPDXJsonObject): ReferenceProjection {
   const name = (id: unknown) => names.get(String(id)) ?? String(id)
   const components = new Map<string, ReferenceComponent>()
   for (const found of names.values()) {
-    components.set(found, { dependsOn: undefined, unknown: false })
+    components.set(found, { dependsOn: undefined, completeness: 'complete' })
   }
   let root = ''
   for (const { spdxElementId, relationshipType, relatedSpdxElement } of objects(doc['relationships'])) {
@@ -78,7 +78,7 @@ function statedBy(doc: SPDXJsonObject): ReferenceProjection {
       throw new Error(`Unexpected relationship ${String(relationshipType)}`)
     }
     if (relatedSpdxElement === 'NOASSERTION') {
-      of.unknown = true
+      of.completeness = 'unknown'
     } else {
       of.dependsOn ??= new Set()
       if (relatedSpdxElement !== 'NONE') {
@@ -89,7 +89,7 @@ function statedBy(doc: SPDXJsonObject): ReferenceProjection {
   return { root, components }
 }
 
-async function readBack(doc: SPDXJsonObject): Promise<Map<string, string[] | 'unresolved'>> {
+async function readBack(doc: SPDXJsonObject): Promise<Map<string, ReadBack>> {
   const overlays = new RichSBOMOverlays(new RichSBOMStore(identity), REGISTRY)
   await addSPDX(overlays, doc)
   const names = namesOf(doc)
@@ -113,19 +113,24 @@ async function checked(doc: readonly unknown[]): Promise<SPDXJsonObject[]> {
   }
   const references = subjects.map(([, workspace]) => referenceProjection(doc, workspace))
   expect(docs.flatMap(spdx23Errors)).toEqual([])
-  expect(docs.map(statedBy)).toEqual(references)
+  // SPDX 2.3 states no more than NOASSERTION: more may exist.
+  const inSPDX = references.map(({ root, components }) => ({
+    root,
+    components: new Map(
+      Array.from(components, ([ref, { dependsOn, completeness }]): [string, ReferenceComponent] => [
+        ref,
+        { dependsOn, completeness: completeness === 'incomplete' ? 'unknown' : completeness },
+      ]),
+    ),
+  }))
+  expect(docs.map(statedBy)).toEqual(inSPDX)
   for (const [at, exported] of docs.entries()) {
-    const { components } = references[at] ?? { components: new Map() }
-    const partial = [...components.values()].some(({ dependsOn, unknown }) => unknown && dependsOn?.size)
-    if (partial) {
-      await expect(readBack(exported)).rejects.toMatchObject({ rule: 'unknownWithDependencies' })
-      continue
-    }
+    const { components } = inSPDX[at] ?? { components: new Map<string, ReferenceComponent>() }
     expect(await readBack(exported)).toEqual(
       new Map(
-        Array.from(components, ([ref, { dependsOn, unknown }]) => [
+        Array.from(components, ([ref, { dependsOn, completeness }]) => [
           ref,
-          unknown ? 'unresolved' : [...(dependsOn ?? [])].sort(),
+          { dependsOn: [...(dependsOn ?? [])].sort(), completeness },
         ]),
       ),
     )

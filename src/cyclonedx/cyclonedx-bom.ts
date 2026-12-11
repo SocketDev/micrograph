@@ -6,6 +6,7 @@ import {
   cycloneDXComponentOverlay,
 } from './cyclonedx-overlays.js'
 
+import type { SBOMCompleteness } from '../projection/sbom-projection.js'
 import type { JsonValue } from '../util/canonical-json.js'
 import type { CycloneDXComponentMember } from './cyclonedx-overlays.js'
 
@@ -23,6 +24,7 @@ export type CycloneDXRule =
   | 'unknownRef'
   | 'serviceDependency'
   | 'duplicateDependency'
+  | 'conflictingCompositions'
   | 'signedOrder'
   | 'sameProducer'
   | 'notRead'
@@ -233,6 +235,55 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
     components,
     dependencies,
   }
+}
+
+const AGGREGATES: ReadonlyMap<string, SBOMCompleteness | undefined> = new Map([
+  ['complete', 'complete'],
+  ['incomplete', 'incomplete'],
+  ['incomplete_first_party_only', 'incomplete'],
+  ['incomplete_first_party_proprietary_only', 'incomplete'],
+  ['incomplete_first_party_opensource_only', 'incomplete'],
+  ['incomplete_third_party_only', 'incomplete'],
+  ['incomplete_third_party_proprietary_only', 'incomplete'],
+  ['incomplete_third_party_opensource_only', 'incomplete'],
+  ['unknown', 'unknown'],
+  ['not_specified', undefined],
+])
+
+export const CYCLONEDX_BOM_LINK = 'urn:cdx:'
+
+export function cycloneDXCompleteness(
+  rest: CycloneDXJsonObject,
+  components: ReadonlySet<string>,
+): Map<string, SBOMCompleteness> {
+  const held = bomRefHolders(rest)
+  const stated = new Map<string, SBOMCompleteness>()
+  for (const [at, json] of arrayOf(rest['compositions'], 'compositions').entries()) {
+    const where = `compositions[${at}]`
+    const composition = objectOf(json, where)
+    const aggregate = composition['aggregate']
+    if (typeof aggregate !== 'string' || !AGGREGATES.has(aggregate)) {
+      return refuse('malformed', `${where}.aggregate is no aggregate CycloneDX defines`)
+    }
+    const completeness = AGGREGATES.get(aggregate)
+    for (const ref of refsOf(composition['dependencies'], `${where}.dependencies`)) {
+      if (!components.has(ref)) {
+        if (!held.has(ref) && !ref.startsWith(CYCLONEDX_BOM_LINK)) {
+          refuse('unknownRef', `${where}.dependencies names ${ref}, which no object of the BOM has`)
+        }
+        continue
+      }
+      if (completeness === undefined) {
+        continue
+      }
+      const before = stated.get(ref)
+      if (before !== undefined && before !== completeness) {
+        refuse('conflictingCompositions', `Compositions state the dependencies of ${ref} both ${before} and ${completeness}`)
+      }
+      stated.set(ref, completeness)
+    }
+  }
+  return stated
 }
 
 // How many objects of the BOM have each bom-ref, wherever they are.

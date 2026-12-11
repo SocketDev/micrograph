@@ -1,12 +1,13 @@
 import { singleMemberGraph } from '../lockfile/single-member-graph.js'
-import { CycloneDXError, cycloneDXJson } from './cyclonedx-bom.js'
+import { CycloneDXError, cycloneDXCompleteness, cycloneDXJson } from './cyclonedx-bom.js'
 import {
   CYCLONEDX_COMPONENT_MEMBERS,
   cycloneDXComponentOverlay,
 } from './cyclonedx-overlays.js'
-import { CYCLONEDX_GROUP } from './cyclonedx-read.js'
+import { CYCLONEDX_GROUP, cycloneDXDependencies } from './cyclonedx-read.js'
 
 import type { RichSBOMOverlays } from '../overlay/overlay.js'
+import type { SBOMCompleteness } from '../projection/sbom-projection.js'
 import type { JsonValue } from '../util/canonical-json.js'
 import type {
   CycloneDXBom,
@@ -44,13 +45,29 @@ export async function cycloneDXBomOf<P, Values extends CycloneDXOverlayValues>(
   }
   const { root, packages } = singleMemberGraph(overlays.store, producer, CYCLONEDX_GROUP, unwritable)
   const values = await componentValues(overlays, producer)
+  let completeness: ReadonlyMap<string, SBOMCompleteness>
+  try {
+    completeness = cycloneDXCompleteness(rest, new Set(packages.keys()))
+  } catch (error) {
+    return unwritable(`The BOM's compositions would not read back: ${error instanceof Error ? error.message : String(error)}`)
+  }
   const dependencies = new Map<string, CycloneDXDependency>()
   const components: CycloneDXComponent[] = []
-  for (const [ref, { node, dependsOn }] of packages) {
-    if (dependsOn !== undefined) {
+  for (const [ref, { node, dependencies: stated }] of packages) {
+    const { dependsOn } = stated
+    if (
+      dependsOn.length ||
+      values.entry.has(node) ||
+      (!completeness.has(ref) && !stated.unresolved)
+    ) {
       dependencies.set(ref, { dependsOn, provides: values.provides.get(node) })
     } else if (values.provides.has(node)) {
       return unwritable(`Component ${ref} provides components but has no dependencies entry`)
+    }
+    // Entries come from the graph and compositions from `cyclonedx.bom`.
+    const read = cycloneDXDependencies(dependencies, completeness, ref)
+    if (read.unresolved !== stated.unresolved || read.incomplete !== stated.incomplete) {
+      return unwritable(`The BOM's entries and compositions do not state the dependencies of ${ref}`)
     }
     components.push({
       bomRef: ref,
@@ -68,6 +85,7 @@ async function componentValues<P, Values extends CycloneDXOverlayValues>(
   members: Map<number, Map<CycloneDXComponentMember, JsonValue>>
   parent: Map<number, string>
   provides: Map<number, readonly string[]>
+  entry: Map<number, true>
 }> {
   const one = <T>(found: Map<number, T[]>) => {
     const values = new Map<number, T>()
@@ -97,5 +115,6 @@ async function componentValues<P, Values extends CycloneDXOverlayValues>(
     members,
     parent: one(await overlays.under('cyclonedx.parent', [producer])),
     provides: one(await overlays.under('cyclonedx.provides', [producer])),
+    entry: one(await overlays.under('cyclonedx.entry', [producer])),
   }
 }

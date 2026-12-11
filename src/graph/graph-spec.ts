@@ -1820,6 +1820,7 @@ export function graphFormOf(
 export function graphFormFailure(
   kind: GraphKind,
   has: (member: string) => boolean,
+  isTrue: (member: string) => boolean,
 ): string {
   const isFlag = (member: string) => kind.flagNames.includes(member)
   const variants = [
@@ -1829,19 +1830,33 @@ export function graphFormFailure(
       ),
     ),
   ]
-  if (variants.filter(has).length !== 1) {
+  if (variants.length && variants.filter(has).length !== 1) {
     return `names exactly one of ${variants.join(' and ')}`
   }
-  const flag = kind.flagNames.findIndex(has)
-  const form = kind.forms.find(candidate => candidate.flags[flag])
-  if (!form) {
+  const set = kind.flagNames.filter(has)
+  const untrue = set.find(name => !isTrue(name))
+  if (untrue !== undefined) {
+    return `has ${untrue} other than true`
+  }
+  const sets = (form: GraphForm) =>
+    kind.flagNames.filter((_, at) => form.flags[at])
+  const form = kind.forms
+    .filter(candidate => set.every(name => sets(candidate).includes(name)))
+    .sort((a, b) => sets(a).length - sets(b).length)[0]
+  if (!form || !set.length) {
     return 'has none of its forms'
   }
+  const missing = sets(form).filter(name => !set.includes(name))
+  if (missing.length) {
+    return `is ${set.join(' and ')} only when ${missing.join(' and ')} too`
+  }
   const others = kind.discriminators.filter(
-    member => !form.allowed.has(member) && !variants.includes(member),
+    member =>
+      !form.allowed.has(member) && !variants.includes(member) && !isFlag(member),
   )
   const slots = form.required.filter(member => !isFlag(member))
-  return `is ${kind.flagNames[flag]} only as a ${slots.join(' and ')} ${kind.name} with no ${others.join(' or ')}`
+  const without = others.length ? ` with no ${others.join(' or ')}` : ''
+  return `is ${set.join(' and ')} only as a ${slots.join(' and ')} ${kind.name}${without}`
 }
 
 export function graphKindSlot(
@@ -1858,14 +1873,3 @@ export function graphKindSlot(
   return found
 }
 
-/** Per kind, the flags that mark a node of a walk over it as unresolved. */
-export function graphUnresolvedFlags(spec: GraphSpec): readonly number[][] {
-  const flags = spec.kinds.map((): number[] => [])
-  for (const { node, unresolved } of spec.walks.values()) {
-    const ofKind = flags[node]
-    if (unresolved !== undefined && ofKind && !ofKind.includes(unresolved)) {
-      ofKind.push(unresolved)
-    }
-  }
-  return flags
-}

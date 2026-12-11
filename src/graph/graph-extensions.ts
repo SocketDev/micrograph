@@ -86,10 +86,11 @@ export class GraphExtensionParams {
     return this.spec.kinds[kind]?.defaultForm.slots[slot]?.targetKind ?? -1
   }
 
-  flag(kind: number, name: string): number {
-    const flag = this.text(name)
-    const at = this.spec.kinds[kind]?.flagNames.indexOf(flag) ?? -1
-    return at >= 0 ? at : this.fail(`names no flag ${flag}`)
+  flags(kind: number, name: string): readonly number[] {
+    return this.texts(name).map(flag => {
+      const at = this.spec.kinds[kind]?.flagNames.indexOf(flag) ?? -1
+      return at >= 0 ? at : this.fail(`names no flag ${flag}`)
+    })
   }
 
   walk(name: string): GraphWalk {
