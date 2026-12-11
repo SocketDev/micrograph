@@ -13,10 +13,20 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/minimal-banner-light.svg" alt="Minimal" height="110">
   </picture>
   <br>
-  <b>Lossless</b>: every stated fact kept, nothing invented<br>
   Type-safe nodes and edges, with customizable specs<br>
   Zero runtime dependencies<br>
   One JSON array, readable by any JSON parser
+</p>
+
+<p align="center">
+  <br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/lossless-banner-dark.svg">
+    <img src="docs/mascot/lossless-banner-light.svg" alt="Lossless" height="110">
+  </picture>
+  <br>
+  Every stated fact kept, nothing invented<br>
+  Each dependency tree exactly as resolved
 </p>
 
 <p align="center">
