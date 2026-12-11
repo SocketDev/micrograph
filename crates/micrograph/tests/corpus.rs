@@ -324,7 +324,7 @@ fn query_corpus() {
 // Overlays are the host's, so their rules are left to the host's validator.
 #[test]
 fn validate_corpus_core_rules() {
-    let spec = Spec::compile(&read("specs/rich-sbom.json")).expect("a spec");
+    let spec = Spec::compile(&read("specs/micro-sbom.json")).expect("a spec");
     let mut failed = Vec::new();
     let mut run = 0;
     for line in read("format/validate.jsonl")
@@ -361,7 +361,7 @@ fn validate_corpus_core_rules() {
 
 #[test]
 fn text_corpus() {
-    let spec = Spec::compile(&read("specs/rich-sbom.json")).expect("a spec");
+    let spec = Spec::compile(&read("specs/micro-sbom.json")).expect("a spec");
     let mut failed = Vec::new();
     let mut run = 0;
     for line in read("format/text.jsonl")

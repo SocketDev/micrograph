@@ -25,7 +25,7 @@ async function laidOut(values: readonly unknown[]) {
   return { form, read: values.map((_, position) => valueAt(position)) }
 }
 
-describe('Rich SBOM overlay forms', () => {
+describe('MicroSBOM overlay forms', () => {
   it('writes no form when no subject has a value', async () => {
     expect((await laidOut([undefined, undefined])).form).toBeUndefined()
   })

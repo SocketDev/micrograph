@@ -3,7 +3,7 @@ import { isJsonObject } from '../util/canonical-json.js'
 import { SPDXError, parseSPDXUnranked, spdxJson } from './spdx-document.js'
 import { SPDX_GROUP, spdxPackageId } from './spdx-read.js'
 
-import type { RichSBOMOverlays } from '../overlay/overlay.js'
+import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 import type {
   SPDXDependencies,
   SPDXDocument,
@@ -18,7 +18,7 @@ function unwritable(message: string): never {
 
 /** The SPDX JSON document `addSPDX` read as `producer`. */
 export async function writeSPDX<P, Values extends SPDXOverlayValues>(
-  overlays: RichSBOMOverlays<P, Values>,
+  overlays: MicroSBOMOverlays<P, Values>,
   producer: number,
 ): Promise<SPDXJsonObject> {
   if (overlays.store.kindOf(producer) !== 'producer') {
@@ -96,7 +96,7 @@ function statingTheGraph(doc: SPDXDocument): SPDXJsonObject {
 }
 
 async function packageValues<P, Values extends SPDXOverlayValues>(
-  overlays: RichSBOMOverlays<P, Values>,
+  overlays: MicroSBOMOverlays<P, Values>,
   producer: number,
 ): Promise<{
   members: Map<number, SPDXJsonObject>

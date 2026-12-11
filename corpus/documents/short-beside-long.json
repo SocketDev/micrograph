@@ -1,5 +1,5 @@
 [
-  {"spec":"rich-sbom","type":"header","version":1},
+  {"spec":"micro-sbom","type":"header","version":1},
   {"id":"c0@1","type":"package"},
   {"id":"c1@1","type":"package"},
   {"id":"c2@1","type":"package"},

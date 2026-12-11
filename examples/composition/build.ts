@@ -1,18 +1,18 @@
 import {
-  RichSBOMOverlays,
-  composeRichSBOMOverlays,
+  MicroSBOMOverlays,
+  composeMicroSBOMOverlays,
 } from '@socketsecurity/micrograph/overlay'
-import { RICH_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
-import { RichSBOMStore } from '@socketsecurity/micrograph/store'
+import { MICRO_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
+import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
 
-import type { RichSBOM } from '@socketsecurity/micrograph/document'
+import type { MicroSBOM } from '@socketsecurity/micrograph/document'
 
 function idOf(id: string): string {
   return id
 }
 
-async function recorded(tool: string, direct: string): Promise<RichSBOM> {
-  const store = new RichSBOMStore(idOf)
+async function recorded(tool: string, direct: string): Promise<MicroSBOM> {
+  const store = new MicroSBOMStore(idOf)
   const gamma = store.add({ kind: 'package', id: 'gamma@3.0.0' })
   const usesGamma = store.add({ kind: 'dependency', package: gamma })
   const uses = store.add({
@@ -40,7 +40,7 @@ async function recorded(tool: string, direct: string): Promise<RichSBOM> {
     tool,
     workspaces: [workspace],
   })
-  const overlays = new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS)
+  const overlays = new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS)
   overlays.set('producer', [producer], { name: tool, version: '1.0.0' })
   return overlays.document()
 }
@@ -48,10 +48,10 @@ async function recorded(tool: string, direct: string): Promise<RichSBOM> {
 export async function build() {
   const one = await recorded('tool-one', 'alpha@1.0.0')
   const two = await recorded('tool-two', 'beta@2.0.0')
-  return composeRichSBOMOverlays(
-    RICH_SBOM_OVERLAYS,
+  return composeMicroSBOMOverlays(
+    MICRO_SBOM_OVERLAYS,
     idOf,
-    await RichSBOMOverlays.load(one, idOf, RICH_SBOM_OVERLAYS),
-    await RichSBOMOverlays.load(two, idOf, RICH_SBOM_OVERLAYS),
+    await MicroSBOMOverlays.load(one, idOf, MICRO_SBOM_OVERLAYS),
+    await MicroSBOMOverlays.load(two, idOf, MICRO_SBOM_OVERLAYS),
   )
 }

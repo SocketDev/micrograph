@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { RICH_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { Q } from './graph-query.js'
 import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
-import { dependenciesOf, exampleDoc, richSpecWithout } from '../testing/test-domain.js'
+import { dependenciesOf, exampleDoc, microSBOMSpecWithout } from '../testing/test-domain.js'
 import { workspaceSubjects } from '../testing/test-export-reference.js'
 import { queryEngine, refusal, valueOf } from '../testing/test-query.js'
 import { randomModules } from '../testing/test-utils.js'
@@ -19,7 +19,7 @@ import {
 
 describe('variants', () => {
   it('gives §10 the package one workspace reads two ways', async () => {
-    const engine = queryEngine(RICH_SBOM_SPEC, exampleDoc())
+    const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
     const expected = [{ workspace: [20, 19], package: 3, dependencies: [7, 11] }]
     expect((await valueOf(engine, Q.variants(), 'variants')).value.listings).toEqual(expected)
     const named = Q.variants(Q.subjects('workspace'))
@@ -27,11 +27,11 @@ describe('variants', () => {
   })
 
   it('refuses a spec with no domain, workspaces of another kind and a domain without workspace or reads', () => {
-    const engine = queryEngine(RICH_SBOM_SPEC, exampleDoc())
+    const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.variants()))).toBe('spec')
     expect(refusal(() => engine.compile(Q.variants(Q.subjects('member'))))).toBe('sort')
     for (const field of ['workspace', 'reads'] as const) {
-      expect(refusal(() => queryEngine(richSpecWithout(field), exampleDoc()).compile(Q.variants()))).toBe('spec')
+      expect(refusal(() => queryEngine(microSBOMSpecWithout(field), exampleDoc()).compile(Q.variants()))).toBe('spec')
     }
   })
 })
@@ -68,7 +68,7 @@ describe('variants, against brute force', () => {
 
   it.each(seeds)('groups each workspace subject’s reads by the package they name, modules %i', async seed => {
     const doc = twoWorkspaces(seed)
-    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const groups = groupWalk(doc)
     const workspaces = unreachedWalk(doc)
     const groupsOf = (w: number) => numbers(fieldsAt(doc, w)['members']).flatMap(m => numbers(fieldsAt(doc, m)['dependencyGroups']))

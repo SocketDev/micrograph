@@ -1,4 +1,4 @@
-import { RICH_SBOM_SPEC } from './document.js'
+import { MICRO_SBOM_SPEC } from './document.js'
 import { bindGraphExtensions } from '../graph/graph-extensions.js'
 import {
   graphCoreProblems,
@@ -10,9 +10,9 @@ import {
   documentSubjectGraph,
   graphRecordReader,
   registeredGraphOverlays,
-  richSBOMOverlayRecords,
+  microSBOMOverlayRecords,
   graphOverlayValueCheck,
-  richSBOMOverlayValues,
+  microSBOMOverlayValues,
 } from '../overlay/overlay.js'
 import {
   defineGraphOverlayRegistry,
@@ -20,16 +20,16 @@ import {
   isGraphOverlayName,
 } from '../overlay/overlay-registry.js'
 import { graphItemBudget } from '../overlay/overlay-records.js'
-import { RichSBOMRecordError } from '../store/store.js'
+import { MicroSBOMRecordError } from '../store/store.js'
 
 import type { GraphValueType } from '../graph/graph-spec.js'
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
 
-const SPEC = RICH_SBOM_SPEC
+const SPEC = MICRO_SBOM_SPEC
 
 const EXTENSIONS = bindGraphExtensions(SPEC, [LOCKFILE_FORM])
 
-const RICH_SBOM_RULES = [
+const MICRO_SBOM_RULES = [
   'W0',
   'W1',
   'W2',
@@ -55,15 +55,15 @@ const RICH_SBOM_RULES = [
   'O4',
 ] as const
 
-export type RichSBOMRule = (typeof RICH_SBOM_RULES)[number]
+export type MicroSBOMRule = (typeof MICRO_SBOM_RULES)[number]
 
-export type RichSBOMProblem = {
-  rule: RichSBOMRule
+export type MicroSBOMProblem = {
+  rule: MicroSBOMRule
   at?: number
   detail: string
 }
 
-export type RichSBOMValidateOptions = {
+export type MicroSBOMValidateOptions = {
   // W13 costs the size of every group's tree, which an untrusted document can
   // make far larger than itself.
   readonly lockfileForm?: boolean
@@ -75,14 +75,14 @@ export type RichSBOMValidateOptions = {
  * Breaks of W1 or W2 are reported alone, as later rules read edges; overlays
  * are checked once the core breaks none.
  */
-export async function validateRichSBOM<Values>(
+export async function validateMicroSBOM<Values>(
   doc: readonly unknown[],
   registry: GraphOverlayRegistry<Values>,
-  { lockfileForm = true, itemBudget }: RichSBOMValidateOptions = {},
-): Promise<RichSBOMProblem[]> {
+  { lockfileForm = true, itemBudget }: MicroSBOMValidateOptions = {},
+): Promise<MicroSBOMProblem[]> {
   defineGraphOverlayRegistry(registry)
   const core = await graphCoreProblems(SPEC, doc)
-  const problems: RichSBOMProblem[] = core.problems.map(problem => ({
+  const problems: MicroSBOMProblem[] = core.problems.map(problem => ({
     ...problem,
     rule: rule(problem.rule),
   }))
@@ -91,13 +91,13 @@ export async function validateRichSBOM<Values>(
   }
   const { records: nodes } = core.graph
 
-  let overlays: ReturnType<typeof richSBOMOverlayRecords>
+  let overlays: ReturnType<typeof microSBOMOverlayRecords>
   try {
-    overlays = richSBOMOverlayRecords(doc)
+    overlays = microSBOMOverlayRecords(doc)
   } catch (error) {
     if (
       !(error instanceof GraphOverlayError) &&
-      !(error instanceof RichSBOMRecordError)
+      !(error instanceof MicroSBOMRecordError)
     ) {
       throw error
     }
@@ -114,7 +114,7 @@ export async function validateRichSBOM<Values>(
   const known = registered.flatMap(overlay =>
     overlay instanceof GraphOverlayError ? [] : [overlay],
   )
-  const walked = await richSBOMOverlayValues(
+  const walked = await microSBOMOverlayValues(
     documentSubjectGraph(doc, nodes),
     known,
     reader,
@@ -219,8 +219,8 @@ export async function validateRichSBOM<Values>(
   return problems
 }
 
-function rule(name: string): RichSBOMRule {
-  const known = RICH_SBOM_RULES.find(rule => rule === name)
+function rule(name: string): MicroSBOMRule {
+  const known = MICRO_SBOM_RULES.find(rule => rule === name)
   if (known === undefined) {
     throw new Error(`The spec names a rule ${name} the types do not`)
   }

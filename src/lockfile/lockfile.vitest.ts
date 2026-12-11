@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import { LockfileWorkspace, lockfileGraph } from './lockfile-encoding.js'
 import { LockfileContents, defineLockfile } from './lockfile.js'
-import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
+import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 import { newStore, pkg } from '../testing/test-utils.js'
-import { validateRichSBOM } from '../format/validate.js'
+import { validateMicroSBOM } from '../format/validate.js'
 
 describe('LockfileContents', () => {
   it('gives an unresolved package a content of its own, under its package', () => {
@@ -80,6 +80,6 @@ describe('LockfileContents', () => {
     expect(doc.filter(({ type }) => type === 'replacement')).toEqual([
       { type: 'replacement', from: 3, to: 5 },
     ])
-    expect(await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)).toEqual([])
+    expect(await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)).toEqual([])
   })
 })

@@ -4,13 +4,13 @@ import {
   compareCodeUnits,
 } from '../util/canonical-json.js'
 import {
-  RICH_SBOM_NAME,
-  RICH_SBOM_SPEC,
-  RICH_SBOM_VERSION,
+  MICRO_SBOM_NAME,
+  MICRO_SBOM_SPEC,
+  MICRO_SBOM_VERSION,
   isObject,
-  richSBOMListFlags,
-  richSBOMRole,
-  richSBOMSlot,
+  microSBOMListFlags,
+  microSBOMRole,
+  microSBOMSlot,
 } from './document.js'
 import { TextChunks } from '../graph/graph-builder.js'
 import { graphScopedSpec } from '../overlay/overlay-registry.js'
@@ -22,42 +22,42 @@ import {
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
 import type {
-  RichSBOMKind,
-  RichSBOMListFlags,
-  RichSBOMRoles,
+  MicroSBOMKind,
+  MicroSBOMListFlags,
+  MicroSBOMRoles,
 } from './document.js'
-import type { RichSBOMOverlays } from '../overlay/overlay.js'
+import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 import type {
   GraphOverlayName,
-  RichSBOMSubjectKind,
+  MicroSBOMSubjectKind,
 } from '../overlay/overlay-registry.js'
-import type { RichSBOMNumbering, RichSBOMStore } from '../store/store.js'
+import type { MicroSBOMNumbering, MicroSBOMStore } from '../store/store.js'
 import type { GraphSubjectGraph } from '../overlay/subject-index.js'
 
 const MACROGRAPH_ENCODING = 'macrograph'
 
-export type RichSBOMMacrographOverlays = { [name: string]: unknown }
+export type MicroSBOMMacrographOverlays = { [name: string]: unknown }
 
-export type RichSBOMMacrographPackage = { id: string }
+export type MicroSBOMMacrographPackage = { id: string }
 
-export type RichSBOMMacrographPackageValues = {
-  package: RichSBOMMacrographPackage
-  overlays: RichSBOMMacrographOverlays
+export type MicroSBOMMacrographPackageValues = {
+  package: MicroSBOMMacrographPackage
+  overlays: MicroSBOMMacrographOverlays
 }
 
-export type RichSBOMMacrographDependencyValues = {
+export type MicroSBOMMacrographDependencyValues = {
   dependency: number
-  overlays: RichSBOMMacrographOverlays
+  overlays: MicroSBOMMacrographOverlays
 }
 
-export type RichSBOMMacrographReplacement = { from: number; to: number }
+export type MicroSBOMMacrographReplacement = { from: number; to: number }
 
-export type RichSBOMMacrographDependency =
+export type MicroSBOMMacrographDependency =
   | { member: string; dependsOn?: number[] }
   | ({
-      package: RichSBOMMacrographPackage
+      package: MicroSBOMMacrographPackage
       dependsOn?: number[]
-    } & RichSBOMListFlags)
+    } & MicroSBOMListFlags)
 
 // Read only as the text is written, so the macrograph is never held whole.
 class LazyList<T> implements Iterable<T> {
@@ -80,61 +80,61 @@ type List<K extends ListKind, T> = Lists<T>[K]
 type Group<K extends ListKind> = {
   name: string
   direct?: number[]
-  replacements?: RichSBOMMacrographReplacement[]
-  overlays?: RichSBOMMacrographOverlays
-  uses?: List<K, RichSBOMMacrographDependencyValues>
-} & RichSBOMListFlags
+  replacements?: MicroSBOMMacrographReplacement[]
+  overlays?: MicroSBOMMacrographOverlays
+  uses?: List<K, MicroSBOMMacrographDependencyValues>
+} & MicroSBOMListFlags
 
 type Member<K extends ListKind> = {
   key: string
-  package?: RichSBOMMacrographPackage
+  package?: MicroSBOMMacrographPackage
   dependencyGroups?: List<K, Group<K>>
-  overlays?: RichSBOMMacrographOverlays
-  dependencies?: List<K, RichSBOMMacrographDependencyValues>
+  overlays?: MicroSBOMMacrographOverlays
+  dependencies?: List<K, MicroSBOMMacrographDependencyValues>
 }
 
 type Workspace<K extends ListKind> = {
   root: string
   members: List<K, Member<K>>
-  dependencies?: List<K, RichSBOMMacrographDependency>
+  dependencies?: List<K, MicroSBOMMacrographDependency>
   unreached?: number[]
-  overlays?: RichSBOMMacrographOverlays
+  overlays?: MicroSBOMMacrographOverlays
 }
 
 type Producer<K extends ListKind> = {
   tool: string
   source?: string
   workspaces: List<K, Workspace<K>>
-  overlays?: RichSBOMMacrographOverlays
-  packages?: List<K, RichSBOMMacrographPackageValues>
+  overlays?: MicroSBOMMacrographOverlays
+  packages?: List<K, MicroSBOMMacrographPackageValues>
 }
 
 type Macrograph<K extends ListKind> = {
-  spec: typeof RICH_SBOM_NAME
+  spec: typeof MICRO_SBOM_NAME
   encoding: typeof MACROGRAPH_ENCODING
-  version: typeof RICH_SBOM_VERSION
+  version: typeof MICRO_SBOM_VERSION
   producers: List<K, Producer<K>>
-  packages?: List<K, RichSBOMMacrographPackageValues>
+  packages?: List<K, MicroSBOMMacrographPackageValues>
 }
 
-export type RichSBOMMacrographDependencyGroup = Group<'array'>
-export type RichSBOMMacrographMember = Member<'array'>
-export type RichSBOMMacrographWorkspace = Workspace<'array'>
-export type RichSBOMMacrographProducer = Producer<'array'>
-export type RichSBOMMacrograph = Macrograph<'array'>
+export type MicroSBOMMacrographDependencyGroup = Group<'array'>
+export type MicroSBOMMacrographMember = Member<'array'>
+export type MicroSBOMMacrographWorkspace = Workspace<'array'>
+export type MicroSBOMMacrographProducer = Producer<'array'>
+export type MicroSBOMMacrograph = Macrograph<'array'>
 
 /** The macrograph of §3a. */
-export async function richSBOMMacrograph<P, Values>(
-  overlays: RichSBOMOverlays<P, Values>,
-): Promise<RichSBOMMacrograph> {
+export async function microSBOMMacrograph<P, Values>(
+  overlays: MicroSBOMOverlays<P, Values>,
+): Promise<MicroSBOMMacrograph> {
   return macrographOf<P, Values, 'array'>(overlays, items =>
     Array.from(items()),
   )
 }
 
-/** `macrographText(await richSBOMMacrograph(overlays))` in pieces of `size`. */
+/** `macrographText(await microSBOMMacrograph(overlays))` in pieces of `size`. */
 export async function* macrographChunks<P, Values>(
-  overlays: RichSBOMOverlays<P, Values>,
+  overlays: MicroSBOMOverlays<P, Values>,
   size: number,
 ): AsyncGenerator<string> {
   const chunks = new TextChunks(size)
@@ -155,8 +155,8 @@ export async function* macrographChunks<P, Values>(
 
 /** Where `macrograph` differs from the one `overlays` writes, if anywhere. */
 export async function macrographDifference<P, Values>(
-  overlays: RichSBOMOverlays<P, Values>,
-  macrograph: RichSBOMMacrograph,
+  overlays: MicroSBOMOverlays<P, Values>,
+  macrograph: MicroSBOMMacrograph,
   meter: GraphTreeMeter,
 ): Promise<string | undefined> {
   const written = await macrographOf<P, Values, 'lazy'>(
@@ -243,7 +243,7 @@ function identical(written: unknown, given: unknown): boolean {
 }
 
 async function macrographOf<P, Values, K extends ListKind>(
-  overlays: RichSBOMOverlays<P, Values>,
+  overlays: MicroSBOMOverlays<P, Values>,
   list: Lister<K>,
   meter = new GraphTreeMeter(),
 ): Promise<Macrograph<K>> {
@@ -275,16 +275,16 @@ function* mapped<T, U>(
 // position, ascending.
 type SubjectValues = Map<
   string,
-  Map<string, Map<number, RichSBOMMacrographOverlays>>
+  Map<string, Map<number, MicroSBOMMacrographOverlays>>
 >
 
 async function subjectValues<P, Values>(
-  overlays: RichSBOMOverlays<P, Values>,
+  overlays: MicroSBOMOverlays<P, Values>,
   graph: GraphSubjectGraph,
-  numbering: RichSBOMNumbering,
+  numbering: MicroSBOMNumbering,
   meter: GraphTreeMeter,
 ): Promise<SubjectValues> {
-  const index = new GraphSubjectIndex(graph, meter, RICH_SBOM_SPEC)
+  const index = new GraphSubjectIndex(graph, meter, MICRO_SBOM_SPEC)
   type Named = { name: GraphOverlayName<Values>; repeatable: boolean }
   const names = new Map<string, Named[]>()
   for (const name of overlays.writtenNames) {
@@ -295,12 +295,12 @@ async function subjectValues<P, Values>(
   }
   const values: SubjectValues = new Map()
   for (const [kind, ofKind] of names) {
-    const byPrefix = new Map<string, Map<number, RichSBOMMacrographOverlays>>()
+    const byPrefix = new Map<string, Map<number, MicroSBOMMacrographOverlays>>()
     values.set(kind, byPrefix)
     const written = new Map(ofKind.map(({ name }) => [name, 0]))
     await index.forEach(kind, path => {
       const nodes = path.map(position => numbering.node(position))
-      const found: RichSBOMMacrographOverlays = {}
+      const found: MicroSBOMMacrographOverlays = {}
       for (const { name, repeatable } of ofKind) {
         const value = repeatable
           ? overlays.all(name, nodes)
@@ -345,9 +345,9 @@ async function subjectValues<P, Values>(
   return values
 }
 
-const SPEC = RICH_SBOM_SPEC
+const SPEC = MICRO_SBOM_SPEC
 
-const WORKSPACE_ROOT = richSBOMSlot('workspace', 'root')
+const WORKSPACE_ROOT = microSBOMSlot('workspace', 'root')
 
 type TreeView = {
   readonly size: number
@@ -363,20 +363,20 @@ type TreeView = {
   dependencyPackage(dependency: number): number | undefined
 }
 
-// This macrograph is a view of Rich SBOM's own kinds, so it names them.
+// This macrograph is a view of MicroSBOM's own kinds, so it names them.
 function treeView(graph: GraphSubjectGraph): TreeView {
   const walk = SPEC.walks.get('group')
   if (!walk) {
     throw new Error('The spec has no group walk')
   }
-  const of = <Kind extends RichSBOMKind>(
+  const of = <Kind extends MicroSBOMKind>(
     kind: Kind,
-    role: RichSBOMRoles[Kind],
+    role: MicroSBOMRoles[Kind],
   ) => {
-    const at = richSBOMRole(kind, role)
+    const at = microSBOMRole(kind, role)
     return (node: number) => graph.targets(node, at)
   }
-  const kind = (name: RichSBOMKind) => SPEC.kindIndex.get(name) ?? -1
+  const kind = (name: MicroSBOMKind) => SPEC.kindIndex.get(name) ?? -1
   const memberPackage = of('member', 'package')
   const subject = of('dependency', 'subject')
   const pkg = kind('package')
@@ -400,9 +400,9 @@ function treeView(graph: GraphSubjectGraph): TreeView {
   }
 }
 // Both dependency forms keep their package or member in this slot.
-const DEPENDENCY_SUBJECT = richSBOMSlot('dependency', 'package')
+const DEPENDENCY_SUBJECT = microSBOMSlot('dependency', 'package')
 
-const NO_VALUES: ReadonlyMap<number, RichSBOMMacrographOverlays> = new Map()
+const NO_VALUES: ReadonlyMap<number, MicroSBOMMacrographOverlays> = new Map()
 
 type Prepared = {
   readonly at: number
@@ -420,8 +420,8 @@ class MacrographWriter<P, K extends ListKind> {
   private prepared: Prepared | undefined
 
   constructor(
-    private readonly store: RichSBOMStore<P>,
-    private readonly numbering: RichSBOMNumbering,
+    private readonly store: MicroSBOMStore<P>,
+    private readonly numbering: MicroSBOMNumbering,
     private readonly graph: TreeView,
     private readonly values: SubjectValues,
     private readonly list: Lister<K>,
@@ -432,9 +432,9 @@ class MacrographWriter<P, K extends ListKind> {
   macrograph(): Macrograph<K> {
     const packages = this.packageValues('package', [])
     return {
-      spec: RICH_SBOM_NAME,
+      spec: MICRO_SBOM_NAME,
       encoding: MACROGRAPH_ENCODING,
-      version: RICH_SBOM_VERSION,
+      version: MICRO_SBOM_VERSION,
       producers: this.list(() =>
         mapped(this.graph.producers, producer => this.producer(producer)),
       ),
@@ -462,7 +462,7 @@ class MacrographWriter<P, K extends ListKind> {
   private packageValues(
     kind: 'package' | 'producerPackage',
     prefix: readonly number[],
-  ): List<K, RichSBOMMacrographPackageValues> | undefined {
+  ): List<K, MicroSBOMMacrographPackageValues> | undefined {
     const values = this.under(kind, prefix)
     if (!values.size) {
       return undefined
@@ -529,7 +529,7 @@ class MacrographWriter<P, K extends ListKind> {
     at: number,
     keys: ReadonlyMap<number, string>,
     localOf: (dependency: number) => number,
-  ): RichSBOMMacrographDependency {
+  ): MicroSBOMMacrographDependency {
     const dependsOn = Array.from(this.graph.dependsOn(at), localOf)
     const rest = dependsOn.length ? { dependsOn } : {}
     const pkg = this.graph.dependencyPackage(at)
@@ -629,9 +629,9 @@ class MacrographWriter<P, K extends ListKind> {
     }
   }
 
-  private listFlags(at: number): RichSBOMListFlags {
+  private listFlags(at: number): MicroSBOMListFlags {
     const flags = this.store.flagsOf(this.numbering.node(at))
-    return richSBOMListFlags({
+    return microSBOMListFlags({
       unresolved: flags.includes('unresolved'),
       incomplete: flags.includes('incomplete'),
     })
@@ -641,7 +641,7 @@ class MacrographWriter<P, K extends ListKind> {
     kind: 'use' | 'memberDependency',
     prefix: readonly number[],
     localOf: (dependency: number) => number,
-  ): List<K, RichSBOMMacrographDependencyValues> | undefined {
+  ): List<K, MicroSBOMMacrographDependencyValues> | undefined {
     const values = this.under(kind, prefix)
     if (!values.size) {
       return undefined
@@ -654,7 +654,7 @@ class MacrographWriter<P, K extends ListKind> {
     )
   }
 
-  private package(at: number): RichSBOMMacrographPackage {
+  private package(at: number): MicroSBOMMacrographPackage {
     return { id: this.required(at, 'id') }
   }
 
@@ -679,17 +679,17 @@ class MacrographWriter<P, K extends ListKind> {
   }
 
   private overlaysOf(
-    kind: RichSBOMSubjectKind,
+    kind: MicroSBOMSubjectKind,
     prefix: readonly number[],
     at: number,
-  ): RichSBOMMacrographOverlays | undefined {
+  ): MicroSBOMMacrographOverlays | undefined {
     return this.under(kind, prefix).get(at)
   }
 
   private under(
-    kind: RichSBOMSubjectKind,
+    kind: MicroSBOMSubjectKind,
     prefix: readonly number[],
-  ): ReadonlyMap<number, RichSBOMMacrographOverlays> {
+  ): ReadonlyMap<number, MicroSBOMMacrographOverlays> {
     return this.values.get(kind)?.get(prefix.join(',')) ?? NO_VALUES
   }
 }
@@ -701,7 +701,7 @@ const WIDTH = 80
  * nested too deep to indent. Overlay values have their members in code-unit
  * order, whatever order the host gave them in.
  */
-export function macrographText(macrograph: RichSBOMMacrograph): string {
+export function macrographText(macrograph: MicroSBOMMacrograph): string {
   return [...layOut(macrograph)].join('')
 }
 

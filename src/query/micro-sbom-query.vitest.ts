@@ -1,29 +1,29 @@
 import { describe, expect, it } from 'vitest'
 
-import { RICH_SBOM_HEADER } from '../format/document.js'
+import { MICRO_SBOM_HEADER } from '../format/document.js'
 import { Q } from './graph-query.js'
 import {
-  RICH_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
-import { RichSBOMOverlays } from '../overlay/overlay.js'
-import { richSBOMQueryEngine } from './rich-sbom-query.js'
+import { MicroSBOMOverlays } from '../overlay/overlay.js'
+import { microSBOMQueryEngine } from './micro-sbom-query.js'
 import { SOCKET_OVERLAYS, SOCKET_UNRESOLVED_OVERLAYS } from '../socket/socket-overlays.js'
 import { NATIVE, documentText, subjectPaths } from '../testing/test-query.js'
 import { answered, identity } from '../testing/test-utils.js'
 
 import type { GraphQueryEngine } from './graph-query.js'
-import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
+import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { SocketOverlayValues } from '../socket/socket-overlays.js'
 
 const REGISTRY = defineGraphOverlayRegistry<
-  RichSBOMOverlayValues & SocketOverlayValues
->({ ...RICH_SBOM_OVERLAYS, ...SOCKET_OVERLAYS })
+  MicroSBOMOverlayValues & SocketOverlayValues
+>({ ...MICRO_SBOM_OVERLAYS, ...SOCKET_OVERLAYS })
 
 // D's test group lists x; its main group reaches x through y. C lists y and
 // x; B lists D as a module.
 const DOC: unknown[] = [
-  RICH_SBOM_HEADER,
+  MICRO_SBOM_HEADER,
   { type: 'package', id: 'x@1' },
   { type: 'package', id: 'y@1' },
   { type: 'dependency', package: 1 },
@@ -43,17 +43,17 @@ const DOC: unknown[] = [
 async function engine(
   unresolvedOverlays: readonly string[] = SOCKET_UNRESOLVED_OVERLAYS,
 ): Promise<GraphQueryEngine> {
-  const overlays = await RichSBOMOverlays.load(DOC, identity, REGISTRY)
+  const overlays = await MicroSBOMOverlays.load(DOC, identity, REGISTRY)
   const numbering = await overlays.store.numbering()
   const node = (position: number) => numbering.nodeAt(position) ?? -1
   overlays.set('socket.unknown', [node(1)], true)
   overlays.set('maven.scope', [14, 13, 12, 7, 3].map(node), 'test')
-  return richSBOMQueryEngine(NATIVE, documentText(DOC), overlays, { unresolvedOverlays })
+  return microSBOMQueryEngine(NATIVE, documentText(DOC), overlays, { unresolvedOverlays })
 }
 
 const USES = Q.subjects('group').under('use')
 
-describe('Rich SBOM queries through the generic engine', () => {
+describe('MicroSBOM queries through the generic engine', () => {
   it('filters uses by a host overlay and names their packages', async () => {
     const found = await engine()
     const test = USES.where(Q.overlay('maven.scope').eq('test'))
@@ -103,7 +103,7 @@ describe('Rich SBOM queries through the generic engine', () => {
 // The main group reaches 5, which is unresolved; the workspace's unreached
 // lists 6, which the host marks as the end of a member dependency it names.
 const UNREACHED: unknown[] = [
-  RICH_SBOM_HEADER,
+  MICRO_SBOM_HEADER,
   { type: 'package', id: 'x@1' },
   { type: 'package', id: 'y@1' },
   { type: 'package', id: 'z@1' },
@@ -118,11 +118,11 @@ const UNREACHED: unknown[] = [
 
 describe('the caveat of a lowering', () => {
   async function unresolvedOf(query: Parameters<GraphQueryEngine['compile']>[0]): Promise<unknown> {
-    const overlays = await RichSBOMOverlays.load(UNREACHED, identity, REGISTRY)
+    const overlays = await MicroSBOMOverlays.load(UNREACHED, identity, REGISTRY)
     const numbering = await overlays.store.numbering()
     const node = (position: number) => numbering.nodeAt(position) ?? -1
     overlays.state('writtenAt', [10, 9, 8, 6].map(node), { file: 'a.lock' })
-    const found = richSBOMQueryEngine(NATIVE, documentText(UNREACHED), overlays, {
+    const found = microSBOMQueryEngine(NATIVE, documentText(UNREACHED), overlays, {
       unresolvedOverlays: ['writtenAt'],
     })
     return (await found.run(found.compile(query))).problems

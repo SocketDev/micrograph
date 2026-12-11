@@ -1,9 +1,9 @@
-import { GraphTreeMeter, RichSBOMSubjectIndex, storeSubjectGraph } from '../overlay/subject-index.js'
-import { RichSBOMRecordError } from '../store/store.js'
+import { GraphTreeMeter, MicroSBOMSubjectIndex, storeSubjectGraph } from '../overlay/subject-index.js'
+import { MicroSBOMRecordError } from '../store/store.js'
 
-import type { RichSBOMListFlags } from '../format/document.js'
-import type { GraphOverlayNumbering, RichSBOMLoadOptions, RichSBOMOverlays } from '../overlay/overlay.js'
-import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
+import type { MicroSBOMListFlags } from '../format/document.js'
+import type { GraphOverlayNumbering, MicroSBOMLoadOptions, MicroSBOMOverlays } from '../overlay/overlay.js'
+import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
 
 export type SBOMCompleteness = 'complete' | 'unknown' | 'incomplete'
 
@@ -27,23 +27,23 @@ export type SBOMProjection = {
 type Walks = {
   readonly meter: GraphTreeMeter
   readonly numbering: GraphOverlayNumbering
-  readonly index: RichSBOMSubjectIndex
+  readonly index: MicroSBOMSubjectIndex
 }
 
 async function walksOf<P, Values>(
-  overlays: RichSBOMOverlays<P, Values>,
-  { meter, treeBudget }: RichSBOMLoadOptions,
+  overlays: MicroSBOMOverlays<P, Values>,
+  { meter, treeBudget }: MicroSBOMLoadOptions,
 ): Promise<Walks> {
   const numbering = await overlays.store.documentNumbering()
   const used = meter ?? new GraphTreeMeter(treeBudget)
-  return { meter: used, numbering, index: new RichSBOMSubjectIndex(storeSubjectGraph(overlays.store, numbering), used) }
+  return { meter: used, numbering, index: new MicroSBOMSubjectIndex(storeSubjectGraph(overlays.store, numbering), used) }
 }
 
 /** The projection of each workspace of `producer` (§7). */
-export async function projectSBOMs<P, Values extends RichSBOMOverlayValues>(
-  overlays: RichSBOMOverlays<P, Values>,
+export async function projectSBOMs<P, Values extends MicroSBOMOverlayValues>(
+  overlays: MicroSBOMOverlays<P, Values>,
   producer: number,
-  options: RichSBOMLoadOptions = {},
+  options: MicroSBOMLoadOptions = {},
 ): Promise<SBOMProjection[]> {
   const producerNode = overlays.store.readStored(producer)
   if (producerNode.kind !== 'producer') {
@@ -58,11 +58,11 @@ export async function projectSBOMs<P, Values extends RichSBOMOverlayValues>(
 }
 
 /** The projection of the workspace subject `[producer, workspace]` (§7). */
-export async function projectSBOM<P, Values extends RichSBOMOverlayValues>(
-  overlays: RichSBOMOverlays<P, Values>,
+export async function projectSBOM<P, Values extends MicroSBOMOverlayValues>(
+  overlays: MicroSBOMOverlays<P, Values>,
   producer: number,
   workspace: number,
-  options: RichSBOMLoadOptions = {},
+  options: MicroSBOMLoadOptions = {},
 ): Promise<SBOMProjection> {
   const producerNode = overlays.store.readStored(producer)
   if (producerNode.kind !== 'producer' || !producerNode.workspaces.includes(workspace)) {
@@ -88,8 +88,8 @@ function completenessOf({ dependsOn, unresolved, incomplete }: Building): SBOMCo
   return incomplete === (dependsOn?.size ?? 0) ? 'incomplete' : 'unknown'
 }
 
-async function project<P, Values extends RichSBOMOverlayValues>(
-  overlays: RichSBOMOverlays<P, Values>,
+async function project<P, Values extends MicroSBOMOverlayValues>(
+  overlays: MicroSBOMOverlays<P, Values>,
   producer: number,
   workspace: number,
   { meter, numbering, index }: Walks,
@@ -130,7 +130,7 @@ async function project<P, Values extends RichSBOMOverlayValues>(
       } else {
         record = members.get(stored.member)?.record
         if (record === undefined) {
-          throw new RichSBOMRecordError('W3b', `A module dependency names member ${stored.member}, outside workspace ${workspace}`)
+          throw new MicroSBOMRecordError('W3b', `A module dependency names member ${stored.member}, outside workspace ${workspace}`)
         }
       }
       recordOfDependency.set(dependency, record)
@@ -138,7 +138,7 @@ async function project<P, Values extends RichSBOMOverlayValues>(
     }
     return record
   }
-  const dependOn = (record: number, targets: readonly number[], flags: RichSBOMListFlags) => {
+  const dependOn = (record: number, targets: readonly number[], flags: MicroSBOMListFlags) => {
     const into = building(record)
     if (!flags.unresolved || targets.length) {
       into.dependsOn ??= new Set()

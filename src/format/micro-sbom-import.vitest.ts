@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
 import { isObject } from './document.js'
-import { richSBOMMacrograph } from './macrograph.js'
-import { RichSBOMMacrographError, importRichSBOM } from './rich-sbom-import.js'
+import { microSBOMMacrograph } from './macrograph.js'
+import { MicroSBOMMacrographError, importMicroSBOM } from './micro-sbom-import.js'
 import { GraphTextError } from '../graph/graph-validate.js'
-import { RichSBOMOverlays } from '../overlay/overlay.js'
+import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import { GraphOverlayError } from '../overlay/overlay-forms.js'
-import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
-import { RichSBOMBudgetError } from '../overlay/subject-index.js'
-import { RichSBOMRecordError } from '../store/store.js'
+import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
+import { MicroSBOMBudgetError } from '../overlay/subject-index.js'
+import { MicroSBOMRecordError } from '../store/store.js'
 import { build as workspaceModules } from '../../examples/workspace-modules/build.js'
 import {
   GENERATED_REGISTRY,
@@ -20,21 +20,21 @@ import {
 import { identity } from '../testing/test-utils.js'
 
 import type {
-  RichSBOMMacrograph,
-  RichSBOMMacrographWorkspace,
+  MicroSBOMMacrograph,
+  MicroSBOMMacrographWorkspace,
 } from './macrograph.js'
 import type { GeneratedValues } from '../testing/test-generated-values.js'
 
-type Overlays = RichSBOMOverlays<string, GeneratedValues>
+type Overlays = MicroSBOMOverlays<string, GeneratedValues>
 
 function imported(text: string): Promise<Overlays> {
-  return importRichSBOM(text, identity, GENERATED_REGISTRY)
+  return importMicroSBOM(text, identity, GENERATED_REGISTRY)
 }
 
 type ErrorClass =
-  | typeof RichSBOMRecordError
+  | typeof MicroSBOMRecordError
   | typeof GraphOverlayError
-  | typeof RichSBOMMacrographError
+  | typeof MicroSBOMMacrographError
 
 async function refusal(text: string): Promise<unknown> {
   try {
@@ -74,16 +74,16 @@ function reordered(value: unknown): unknown {
   return Object.fromEntries(entries.map(([name, member]) => [name, reordered(member)]))
 }
 
-async function modules(): Promise<RichSBOMMacrograph> {
+async function modules(): Promise<MicroSBOMMacrograph> {
   const built = await workspaceModules()
-  return richSBOMMacrograph(
-    await RichSBOMOverlays.load(await built.document(), identity, GENERATED_REGISTRY),
+  return microSBOMMacrograph(
+    await MicroSBOMOverlays.load(await built.document(), identity, GENERATED_REGISTRY),
   )
 }
 
 function withWorkspace(
-  macrograph: RichSBOMMacrograph,
-  change: (workspace: RichSBOMMacrographWorkspace) => unknown,
+  macrograph: MicroSBOMMacrograph,
+  change: (workspace: MicroSBOMMacrographWorkspace) => unknown,
 ): string {
   const [producer] = macrograph.producers
   const [workspace] = producer?.workspaces ?? []
@@ -96,8 +96,8 @@ function withWorkspace(
   })
 }
 
-describe('importRichSBOM', () => {
-  it('reads a micrograph as RichSBOMOverlays.load does', async () => {
+describe('importMicroSBOM', () => {
+  it('reads a micrograph as MicroSBOMOverlays.load does', async () => {
     const [doc = []] = await generatedDocuments(1)
     const overlays = await withValues(doc, 1)
     const micrograph = await asMicrograph(overlays)
@@ -165,15 +165,15 @@ describe('importRichSBOM', () => {
   it('refuses a broken macrograph by the rule it breaks', async () => {
     const macrograph = await modules()
     const refused: [string, ErrorClass, string][] = [
-      [JSON.stringify({ ...macrograph, spec: 'other' }), RichSBOMRecordError, 'W0'],
-      [JSON.stringify({ ...macrograph, version: 2 }), RichSBOMRecordError, 'E5'],
-      [withWorkspace(macrograph, workspace => ({ ...workspace, root: 'none' })), RichSBOMRecordError, 'W3'],
+      [JSON.stringify({ ...macrograph, spec: 'other' }), MicroSBOMRecordError, 'W0'],
+      [JSON.stringify({ ...macrograph, version: 2 }), MicroSBOMRecordError, 'E5'],
+      [withWorkspace(macrograph, workspace => ({ ...workspace, root: 'none' })), MicroSBOMRecordError, 'W3'],
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
           members: [...workspace.members, workspace.members[0]],
         })),
-        RichSBOMRecordError, 'W3c',
+        MicroSBOMRecordError, 'W3c',
       ],
       [
         withWorkspace(macrograph, workspace => ({
@@ -181,33 +181,33 @@ describe('importRichSBOM', () => {
           dependencies: [...(workspace.dependencies ?? []), { member: 'none' }],
           unreached: [3],
         })),
-        RichSBOMRecordError, 'W3b',
+        MicroSBOMRecordError, 'W3b',
       ],
       [
         withWorkspace(macrograph, workspace => ({ ...workspace, unreached: [3] })),
-        RichSBOMRecordError, 'W1',
+        MicroSBOMRecordError, 'W1',
       ],
-      [withWorkspace(macrograph, workspace => ({ ...workspace, unreached: [] })), RichSBOMRecordError, 'W5'],
+      [withWorkspace(macrograph, workspace => ({ ...workspace, unreached: [] })), MicroSBOMRecordError, 'W5'],
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
           dependencies: [{ member: 'lib', package: { id: 'x' } }],
         })),
-        RichSBOMRecordError, 'W2',
+        MicroSBOMRecordError, 'W2',
       ],
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
           dependencies: [{ package: { id: 'x' }, incomplete: true }],
         })),
-        RichSBOMRecordError, 'W2',
+        MicroSBOMRecordError, 'W2',
       ],
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
           dependencies: [{ member: 'lib', unresolved: true }],
         })),
-        RichSBOMRecordError, 'W2',
+        MicroSBOMRecordError, 'W2',
       ],
       [
         withWorkspace(macrograph, workspace => ({
@@ -217,7 +217,7 @@ describe('importRichSBOM', () => {
             dependencyGroups: [{ name: 'main', unresolved: false }],
           })),
         })),
-        RichSBOMRecordError, 'W2',
+        MicroSBOMRecordError, 'W2',
       ],
       [
         withWorkspace(macrograph, workspace => ({
@@ -230,7 +230,7 @@ describe('importRichSBOM', () => {
             ],
           })),
         })),
-        RichSBOMRecordError, 'W3d',
+        MicroSBOMRecordError, 'W3d',
       ],
       [
         withWorkspace(macrograph, workspace => ({
@@ -251,9 +251,9 @@ describe('importRichSBOM', () => {
           ...macrograph,
           packages: [{ package: { id: 'none' }, overlays: { 'test.package': [{}] } }],
         }),
-        RichSBOMMacrographError, 'unknownPackage',
+        MicroSBOMMacrographError, 'unknownPackage',
       ],
-      [JSON.stringify({ ...macrograph, encoding: 'other' }), RichSBOMMacrographError, 'encoding'],
+      [JSON.stringify({ ...macrograph, encoding: 'other' }), MicroSBOMMacrographError, 'encoding'],
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
@@ -262,20 +262,20 @@ describe('importRichSBOM', () => {
             dependencies: [{ dependency: 9, overlays: { 'example.unknown': 1 } }],
           })),
         })),
-        RichSBOMRecordError, 'W1',
+        MicroSBOMRecordError, 'W1',
       ],
       [
         JSON.stringify({
           ...macrograph,
           packages: [{ package: { id: 'none' }, overlays: {} }],
         }),
-        RichSBOMMacrographError, 'grammar',
+        MicroSBOMMacrographError, 'grammar',
       ],
       [
         JSON.stringify({ ...macrograph, packages: [{ package: { id: 'beta@2.0.0' } }] }),
-        RichSBOMMacrographError, 'grammar',
+        MicroSBOMMacrographError, 'grammar',
       ],
-      [withWorkspace(macrograph, workspace => ({ ...workspace, overlays: {} })), RichSBOMMacrographError, 'grammar'],
+      [withWorkspace(macrograph, workspace => ({ ...workspace, overlays: {} })), MicroSBOMMacrographError, 'grammar'],
     ]
     for (const [text, kind, rule] of refused) {
       const error = await refusal(text)
@@ -322,7 +322,7 @@ describe('importRichSBOM', () => {
     ]
     for (const text of refused) {
       const error = await refusal(text)
-      expect(error).toBeInstanceOf(RichSBOMMacrographError)
+      expect(error).toBeInstanceOf(MicroSBOMMacrographError)
       expect(error).toHaveProperty('rule', 'notCanonical')
     }
   })
@@ -332,8 +332,8 @@ describe('importRichSBOM', () => {
     const overlays = await withValues(doc, 4)
     for (const text of [await asMicrograph(overlays), await asMacrograph(overlays)]) {
       await expect(
-        importRichSBOM(text, identity, GENERATED_REGISTRY, { treeBudget: 1 }),
-      ).rejects.toThrow(RichSBOMBudgetError)
+        importMicroSBOM(text, identity, GENERATED_REGISTRY, { treeBudget: 1 }),
+      ).rejects.toThrow(MicroSBOMBudgetError)
     }
   })
 
@@ -355,7 +355,7 @@ describe('importRichSBOM', () => {
   it('reads the registry it is given', async () => {
     const [doc = []] = await generatedDocuments(1)
     const macrograph = await asMacrograph(await withValues(doc, 2))
-    const plain = await importRichSBOM(macrograph, identity, RICH_SBOM_OVERLAYS)
+    const plain = await importMicroSBOM(macrograph, identity, MICRO_SBOM_OVERLAYS)
     expect(plain.names).toEqual([])
   })
 })

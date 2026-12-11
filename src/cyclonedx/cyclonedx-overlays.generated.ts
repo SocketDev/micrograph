@@ -5,7 +5,7 @@ import {
   graphOverlayCheck,
   graphOverlayType,
 } from '../graph/graph-spec.js'
-import { RICH_SBOM_SUBJECT_KINDS } from '../format/rich-sbom.generated.js'
+import { MICRO_SBOM_SUBJECT_KINDS } from '../format/micro-sbom.generated.js'
 import json from './cyclonedx-overlays.json' with { type: 'json' }
 
 import type { GraphOverlaySpec } from '../overlay/overlay-registry.js'
@@ -94,7 +94,7 @@ export type CycloneDXOverlayValues = {
   'cyclonedx.entry': true
 }
 
-const SET = compileOverlaySet(json, RICH_SBOM_SUBJECT_KINDS)
+const SET = compileOverlaySet(json, MICRO_SBOM_SUBJECT_KINDS)
 
 const IS_CYCLONEDX_BOM = graphOverlayCheck(SET, 'cyclonedx.bom')
 const IS_CYCLONEDX_TYPE = graphOverlayCheck(SET, 'cyclonedx.type')

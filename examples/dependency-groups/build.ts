@@ -1,16 +1,16 @@
-import { RichSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { RICH_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
-import { RichSBOMStore } from '@socketsecurity/micrograph/store'
+import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
+import { MICRO_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
+import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
 
 import type {
-  RichSBOMOverlayValues,
+  MicroSBOMOverlayValues,
   GraphOverlayRegistry,
 } from '@socketsecurity/micrograph/overlay-registry'
 
-type Values = RichSBOMOverlayValues & { 'example.optional': true }
+type Values = MicroSBOMOverlayValues & { 'example.optional': true }
 
 const REGISTRY: GraphOverlayRegistry<Values> = {
-  ...RICH_SBOM_OVERLAYS,
+  ...MICRO_SBOM_OVERLAYS,
   'example.optional': {
     subject: 'use',
     repeatable: false,
@@ -20,7 +20,7 @@ const REGISTRY: GraphOverlayRegistry<Values> = {
 }
 
 export async function build() {
-  const store = new RichSBOMStore((id: string) => id)
+  const store = new MicroSBOMStore((id: string) => id)
   const alpha = store.add({ kind: 'package', id: 'alpha@1.0.0' })
   const checker = store.add({ kind: 'package', id: 'checker@4.0.0' })
   const usesAlpha = store.add({ kind: 'dependency', package: alpha })
@@ -54,7 +54,7 @@ export async function build() {
     tool: 'example-tool',
     workspaces: [workspace],
   })
-  const overlays = new RichSBOMOverlays(store, REGISTRY)
+  const overlays = new MicroSBOMOverlays(store, REGISTRY)
   overlays.set(
     'example.optional',
     [producer, workspace, project, test, usesAlpha],

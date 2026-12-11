@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import { canonicalJson } from '../util/canonical-json.js'
 import { isObject } from '../format/document.js'
 import {
-  RICH_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
 } from './overlay-registry.js'
 import {
@@ -19,14 +19,14 @@ import {
   graphRecordPosition,
 } from './overlay-records.js'
 import { GraphBudgetError } from './subject-index.js'
-import { RichSBOMOverlays, composeRichSBOMOverlays } from './overlay.js'
-import { validateRichSBOM } from '../format/validate.js'
+import { MicroSBOMOverlays, composeMicroSBOMOverlays } from './overlay.js'
+import { validateMicroSBOM } from '../format/validate.js'
 import { app, dep, identity, newStore, pkg } from '../testing/test-utils.js'
 
 import type { GraphValueType } from '../graph/graph-spec.js'
 import type { GraphOverlayRegistry } from './overlay-registry.js'
-import type { RichSBOMOverlayValues } from './overlay-registry.js'
-import type { RichSBOM } from '../format/document.js'
+import type { MicroSBOMOverlayValues } from './overlay-registry.js'
+import type { MicroSBOM } from '../format/document.js'
 
 type Link = { url: string }
 type Advisory = {
@@ -69,7 +69,7 @@ const isNaturals = (value: unknown): value is readonly number[] =>
 const isNatural = (value: unknown): value is number =>
   Number.isInteger(value) && typeof value === 'number' && value >= 0
 
-type Values = RichSBOMOverlayValues & {
+type Values = MicroSBOMOverlayValues & {
   'example.link': Link
   'example.advisory': Advisory
   'example.affects': Advisory
@@ -78,7 +78,7 @@ type Values = RichSBOMOverlayValues & {
 }
 
 const REGISTRY: GraphOverlayRegistry<Values> = defineGraphOverlayRegistry({
-  ...RICH_SBOM_OVERLAYS,
+  ...MICRO_SBOM_OVERLAYS,
   'example.link': { body: true, value: LINK.value, isValue: isLink },
   'example.advisory': { body: true, value: ADVISORY_VALUE, isValue: isAdvisory },
   'example.affects': {
@@ -115,7 +115,7 @@ function advisory(at: number): Advisory {
 
 async function written(
   reversed = false,
-): Promise<RichSBOMOverlays<string, Values>> {
+): Promise<MicroSBOMOverlays<string, Values>> {
   const store = newStore()
   const packages = Array.from({ length: PACKAGES }, (_, at) =>
     store.add(pkg(`pkg:npm/p${String(at).padStart(2, '0')}@1`)),
@@ -124,7 +124,7 @@ async function written(
     store,
     packages.map(at => store.add(dep(at))),
   )
-  const overlays = new RichSBOMOverlays(store, REGISTRY)
+  const overlays = new MicroSBOMOverlays(store, REGISTRY)
   const order = reversed ? packages.toReversed() : packages
   for (const [at, node] of order.entries()) {
     const index = reversed ? PACKAGES - 1 - at : at
@@ -155,7 +155,7 @@ function namesOf(doc: readonly unknown[]): string[] {
 }
 
 async function rules(doc: readonly unknown[]): Promise<string[]> {
-  return (await validateRichSBOM(doc, REGISTRY)).map(({ rule }) => rule)
+  return (await validateMicroSBOM(doc, REGISTRY)).map(({ rule }) => rule)
 }
 
 describe('Chunked and shared values', () => {
@@ -177,7 +177,7 @@ describe('Chunked and shared values', () => {
       expect(names).toContain(name)
     }
     expect(await rules(doc)).toEqual([])
-    const read = await RichSBOMOverlays.load(doc, identity, REGISTRY)
+    const read = await MicroSBOMOverlays.load(doc, identity, REGISTRY)
     for (const name of ['example.affects', 'example.lines', 'example.rank'] as const) {
       expect([...read.subjects(name)].length).toBe(PACKAGES)
     }
@@ -201,28 +201,28 @@ describe('Chunked and shared values', () => {
   it('writes the same bytes whatever order values are set in, and composed with itself', async () => {
     const doc = await (await written()).document()
     expect(text(await (await written(true)).document())).toBe(text(doc))
-    const composed = await composeRichSBOMOverlays(
+    const composed = await composeMicroSBOMOverlays(
       REGISTRY,
       identity,
-      await RichSBOMOverlays.load(doc, identity, REGISTRY),
-      await RichSBOMOverlays.load(doc, identity, REGISTRY),
+      await MicroSBOMOverlays.load(doc, identity, REGISTRY),
+      await MicroSBOMOverlays.load(doc, identity, REGISTRY),
     )
     expect(text(await composed.document())).toBe(text(doc))
   })
 })
 
 // One package whose lines are 0 to n - 1, in a record with `entries`.
-async function lines(n: number): Promise<{ doc: RichSBOM; scoped: number }> {
+async function lines(n: number): Promise<{ doc: MicroSBOM; scoped: number }> {
   const store = newStore()
   app(store, [store.add(dep(store.add(pkg('pkg:npm/p@1'))))])
-  const overlays = new RichSBOMOverlays(store, REGISTRY)
+  const overlays = new MicroSBOMOverlays(store, REGISTRY)
   const [node = -1] = (await store.numbering()).table('package')
   overlays.set(
     'example.lines',
     [node],
     Array.from({ length: n }, (_, at) => at),
   )
-  const doc: RichSBOM = await overlays.document()
+  const doc: MicroSBOM = await overlays.document()
   const scoped = doc.findIndex(
     record => record.type === 'overlay' && 'scope' in record,
   )
@@ -231,7 +231,7 @@ async function lines(n: number): Promise<{ doc: RichSBOM; scoped: number }> {
 
 // `doc` with `chunks` before its scoped record, which holds `entries`.
 function withChunks(
-  { doc, scoped }: { doc: RichSBOM; scoped: number },
+  { doc, scoped }: { doc: MicroSBOM; scoped: number },
   chunks: readonly unknown[],
   entries: unknown,
 ): unknown[] {
@@ -418,11 +418,11 @@ describe('Bounding values as read', () => {
   it('reads repeated chunks within the host’s item budget', async () => {
     const doc = await repeated(2)
     expect(await rules(doc)).toEqual([])
-    const read = await RichSBOMOverlays.load(doc, identity, REGISTRY)
+    const read = await MicroSBOMOverlays.load(doc, identity, REGISTRY)
     const [path = []] = read.subjects('example.lines')
     expect(read.get('example.lines', path)).toHaveLength(64 ** 2)
     await expect(
-      RichSBOMOverlays.load(doc, identity, REGISTRY, { itemBudget: 64 ** 2 }),
+      MicroSBOMOverlays.load(doc, identity, REGISTRY, { itemBudget: 64 ** 2 }),
     ).rejects.toEqual(new GraphBudgetError('itemBudget', 64 ** 2))
   })
 
@@ -430,8 +430,8 @@ describe('Bounding values as read', () => {
     const doc = await repeated(5)
     expect(JSON.stringify(doc).length).toBeLessThan(2000)
     const refused = new GraphBudgetError('itemBudget', GRAPH_ITEM_FLOOR)
-    await expect(RichSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toEqual(refused)
-    await expect(validateRichSBOM(doc, REGISTRY)).rejects.toEqual(refused)
+    await expect(MicroSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toEqual(refused)
+    await expect(validateMicroSBOM(doc, REGISTRY)).rejects.toEqual(refused)
   })
 
   it('reads a large document past the floor, its budget scaled by its size', async () => {
@@ -443,7 +443,7 @@ describe('Bounding values as read', () => {
       store,
       packages.map(at => store.add(dep(at))),
     )
-    const overlays = new RichSBOMOverlays(store, REGISTRY)
+    const overlays = new MicroSBOMOverlays(store, REGISTRY)
     const links = Array.from({ length: 300 }, (_, k) => ({
       url: `https://example.com/${k}`,
     }))
@@ -455,10 +455,10 @@ describe('Bounding values as read', () => {
     const doc = await overlays.document()
     expect(graphItemBudget(doc)).toBeGreaterThan(GRAPH_ITEM_FLOOR)
     await expect(
-      RichSBOMOverlays.load(doc, identity, REGISTRY, { itemBudget: GRAPH_ITEM_FLOOR }),
+      MicroSBOMOverlays.load(doc, identity, REGISTRY, { itemBudget: GRAPH_ITEM_FLOOR }),
     ).rejects.toEqual(new GraphBudgetError('itemBudget', GRAPH_ITEM_FLOOR))
     expect(await rules(doc)).toEqual([])
-    const read = await RichSBOMOverlays.load(doc, identity, REGISTRY)
+    const read = await MicroSBOMOverlays.load(doc, identity, REGISTRY)
     expect([...read.subjects('example.affects')]).toHaveLength(160)
   }, 60_000)
 
@@ -487,10 +487,10 @@ describe('Bounding values as read', () => {
   }
 
   const loading = (doc: readonly unknown[]) =>
-    least(itemBudget => RichSBOMOverlays.load(doc, identity, REGISTRY, { itemBudget }))
+    least(itemBudget => MicroSBOMOverlays.load(doc, identity, REGISTRY, { itemBudget }))
   const validating = (doc: readonly unknown[]) =>
     least(async itemBudget => {
-      expect(await validateRichSBOM(doc, REGISTRY, { itemBudget })).toEqual([])
+      expect(await validateMicroSBOM(doc, REGISTRY, { itemBudget })).toEqual([])
     })
 
   it('counts as many items in validating as in loading', async () => {
@@ -506,7 +506,7 @@ describe('Bounding values as read', () => {
     )
     const problems = (read: readonly unknown[]) =>
       least(async itemBudget => {
-        await validateRichSBOM(read, REGISTRY, { itemBudget })
+        await validateMicroSBOM(read, REGISTRY, { itemBudget })
       })
     expect(await rules(refused)).toContain('O3')
     expect(await problems(refused)).toBe(await problems(doc))
@@ -537,7 +537,7 @@ describe('Bounding values as read', () => {
       })
     }
     const doc = withChunks(written, chunks, written.scoped + 4)
-    await expect(RichSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toEqual(
+    await expect(MicroSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toEqual(
       new GraphBudgetError('itemBudget', GRAPH_ITEM_FLOOR),
     )
   })
@@ -555,7 +555,7 @@ describe('Bounding values as read', () => {
     }
     const doc = withChunks(written, chunks, [written.scoped + depth - 1])
     expect(await rules(doc)).toEqual(['O4'])
-    await expect(RichSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toThrow(
+    await expect(MicroSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toThrow(
       'O4: overlay example.lines/value is not chunked as §8 says',
     )
   })
@@ -644,7 +644,7 @@ describe('Reading chunks', () => {
   it('writes no member a value leaves undefined', async () => {
     const store = newStore()
     app(store, [store.add(dep(store.add(pkg('pkg:npm/p@1'))))])
-    const overlays = new RichSBOMOverlays(store, REGISTRY)
+    const overlays = new MicroSBOMOverlays(store, REGISTRY)
     const [node = -1] = (await store.numbering()).table('package')
     const advisory: { id: string; aliases?: readonly string[] } = { id: 'EX-1' }
     Object.defineProperty(advisory, 'aliases', { value: undefined, enumerable: true })

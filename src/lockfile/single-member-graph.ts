@@ -1,14 +1,14 @@
-import { richSBOMListFlags } from '../format/document.js'
+import { microSBOMListFlags } from '../format/document.js'
 import { compareCodeUnits } from '../util/canonical-json.js'
 import { LockfileWorkspace, lockfileGraph } from './lockfile-encoding.js'
 import { LockfileContents, defineLockfile } from './lockfile.js'
 
-import type { RichSBOMListFlags } from '../format/document.js'
-import type { RichSBOMStore } from '../store/store.js'
+import type { MicroSBOMListFlags } from '../format/document.js'
+import type { MicroSBOMStore } from '../store/store.js'
 
 export type SingleMemberDependencies = {
   readonly dependsOn: readonly string[]
-} & RichSBOMListFlags
+} & MicroSBOMListFlags
 
 export type SingleMemberDocument = {
   readonly tool: string
@@ -21,7 +21,7 @@ export type SingleMemberDocument = {
 }
 
 export async function addSingleMemberProducer(
-  store: RichSBOMStore<string>,
+  store: MicroSBOMStore<string>,
   doc: SingleMemberDocument,
 ): Promise<{ producer: number; packageAt: (ref: string) => number }> {
   const packageOf = new Map<string, number>()
@@ -49,7 +49,7 @@ export async function addSingleMemberProducer(
         contents.content(
           ref === doc.root
             ? { member: rootKey }
-            : { package: packageAt(ref), ...richSBOMListFlags(doc.dependencies(ref)) },
+            : { package: packageAt(ref), ...microSBOMListFlags(doc.dependencies(ref)) },
         ),
       )
     }
@@ -91,7 +91,7 @@ export async function addSingleMemberProducer(
       return batch.add({
         kind: 'dependencyGroup',
         name: doc.group,
-        ...richSBOMListFlags(rootDependencies),
+        ...microSBOMListFlags(rootDependencies),
         direct,
         replacements,
       })
@@ -118,14 +118,14 @@ export type SingleMemberPackage = {
   readonly dependencies: SingleMemberDependencies
 }
 
-export function packageIdOf<P>(store: RichSBOMStore<P>, node: number, unwritable: (message: string) => never): string {
+export function packageIdOf<P>(store: MicroSBOMStore<P>, node: number, unwritable: (message: string) => never): string {
   const id = store.kindOf(node) === 'package' ? store.identity(node, 'id') : undefined
   return id ?? unwritable(`Node ${node} is not a package`)
 }
 
 /** By package id: the root member's package first, then walk order. */
 export function singleMemberGraph<P>(
-  store: RichSBOMStore<P>,
+  store: MicroSBOMStore<P>,
   producer: number,
   group: string,
   unwritable: (message: string) => never,
@@ -169,7 +169,7 @@ export function singleMemberGraph<P>(
     return dependency.member === undefined ? idOf(dependency.package) : root
   }
   const packages = new Map<string, SingleMemberPackage>([
-    [root, { node: rootNode.package, dependencies: { ...richSBOMListFlags(groupNode), dependsOn: direct.map(targetOf) } }],
+    [root, { node: rootNode.package, dependencies: { ...microSBOMListFlags(groupNode), dependsOn: direct.map(targetOf) } }],
   ])
   const seen = new Set<number>()
   const pending = [...direct, ...(workspaceNode.unreached ?? [])]
@@ -192,7 +192,7 @@ export function singleMemberGraph<P>(
     const dependsOn = dependency.dependsOn ?? []
     packages.set(id, {
       node: dependency.package,
-      dependencies: { ...richSBOMListFlags(dependency), dependsOn: dependsOn.map(targetOf) },
+      dependencies: { ...microSBOMListFlags(dependency), dependsOn: dependsOn.map(targetOf) },
     })
     for (const target of dependsOn) {
       pending.push(target)

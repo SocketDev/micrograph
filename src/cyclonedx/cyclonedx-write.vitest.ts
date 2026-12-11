@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { RichSBOMOverlays } from '../overlay/overlay.js'
+import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import {
-  RICH_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
-import { RichSBOMStore } from '../store/store.js'
+import { MicroSBOMStore } from '../store/store.js'
 import {
   CYCLONEDX_DOCUMENTS,
   CYCLONEDX_FULL,
@@ -17,19 +17,19 @@ import { CYCLONEDX_OVERLAYS } from './cyclonedx-overlays.js'
 import { addCycloneDX } from './cyclonedx-read.js'
 import { writeCycloneDX } from './cyclonedx-write.js'
 
-import type { RichSBOMListFlags } from '../format/document.js'
-import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
+import type { MicroSBOMListFlags } from '../format/document.js'
+import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
 
-type Values = RichSBOMOverlayValues & CycloneDXOverlayValues
+type Values = MicroSBOMOverlayValues & CycloneDXOverlayValues
 
 const REGISTRY = defineGraphOverlayRegistry<Values>({
-  ...RICH_SBOM_OVERLAYS,
+  ...MICRO_SBOM_OVERLAYS,
   ...CYCLONEDX_OVERLAYS,
 })
 
 function emptyOverlays() {
-  return new RichSBOMOverlays(new RichSBOMStore(identity), REGISTRY)
+  return new MicroSBOMOverlays(new MicroSBOMStore(identity), REGISTRY)
 }
 
 async function read(json: unknown) {
@@ -38,8 +38,8 @@ async function read(json: unknown) {
   return { overlays, producer }
 }
 
-async function reloaded(overlays: RichSBOMOverlays<string, Values>) {
-  const loaded = await RichSBOMOverlays.load(
+async function reloaded(overlays: MicroSBOMOverlays<string, Values>) {
+  const loaded = await MicroSBOMOverlays.load(
     JSON.parse(JSON.stringify(await overlays.document())),
     identity,
     REGISTRY,
@@ -133,14 +133,14 @@ describe('writeCycloneDX', () => {
 
   it('refuses a producer not read from a CycloneDX BOM', async () => {
     const { store, producer } = reactor(newStore())
-    const overlays = new RichSBOMOverlays(store, REGISTRY)
+    const overlays = new MicroSBOMOverlays(store, REGISTRY)
     await expect(writeCycloneDX(overlays, producer)).rejects.toEqual(
       new CycloneDXError('notRead', `Producer ${producer} was not read from a CycloneDX BOM`),
     )
   })
 
   // With no compositions, an entry states all, and no entry that more may exist.
-  const MISSTATED: readonly { flags: RichSBOMListFlags; dependsOn: boolean }[] = [
+  const MISSTATED: readonly { flags: MicroSBOMListFlags; dependsOn: boolean }[] = [
     { flags: { unresolved: true, incomplete: true }, dependsOn: false },
     { flags: { unresolved: true }, dependsOn: true },
   ]
@@ -148,12 +148,12 @@ describe('writeCycloneDX', () => {
   it('refuses a graph a BOM cannot give', async () => {
     const bom = { bomFormat: 'CycloneDX', specVersion: '1.6' }
     const cases = [
-      (store: RichSBOMStore<string>) => {
+      (store: MicroSBOMStore<string>) => {
         const pkg = store.add({ kind: 'package', id: 'one' })
         const member = store.add({ kind: 'member', key: 'other', package: pkg })
         return store.add({ kind: 'workspace', root: member, members: [member] })
       },
-      (store: RichSBOMStore<string>) => {
+      (store: MicroSBOMStore<string>) => {
         const pkg = store.add({ kind: 'package', id: 'one' })
         const group = store.add({ kind: 'dependencyGroup', name: 'main' })
         const member = store.add({
@@ -164,7 +164,7 @@ describe('writeCycloneDX', () => {
         })
         return store.add({ kind: 'workspace', root: member, members: [member] })
       },
-      (store: RichSBOMStore<string>) => {
+      (store: MicroSBOMStore<string>) => {
         const root = store.add({ kind: 'package', id: 'root' })
         const two = store.add({ kind: 'package', id: 'two' })
         const leaf = store.add({ kind: 'dependency', package: two })
@@ -187,7 +187,7 @@ describe('writeCycloneDX', () => {
           unreached: [other],
         })
       },
-      ...MISSTATED.map(({ flags, dependsOn }) => (store: RichSBOMStore<string>) => {
+      ...MISSTATED.map(({ flags, dependsOn }) => (store: MicroSBOMStore<string>) => {
         const root = store.add({ kind: 'package', id: 'root' })
         const leaf = store.add({ kind: 'dependency', package: store.add({ kind: 'package', id: 'leaf' }) })
         const two = store.add({

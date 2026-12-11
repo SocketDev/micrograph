@@ -1,7 +1,7 @@
-import { defineRichSBOMRegistry } from '../overlay/overlay-registry.js'
+import { defineMicroSBOMRegistry } from '../overlay/overlay-registry.js'
 import { CYCLONEDX_OVERLAY_SPECS } from './cyclonedx-overlays.generated.js'
 
-import type { RichSBOMRegistry } from '../overlay/overlay-registry.js'
+import type { MicroSBOMRegistry } from '../overlay/overlay-registry.js'
 import type { CycloneDXOverlayValues } from './cyclonedx-overlays.generated.js'
 
 export type {
@@ -11,8 +11,8 @@ export type {
 } from './cyclonedx-overlays.generated.js'
 export { CYCLONEDX_OVERLAY_SPECS }
 
-export const CYCLONEDX_OVERLAYS: RichSBOMRegistry<CycloneDXOverlayValues> =
-  defineRichSBOMRegistry(CYCLONEDX_OVERLAY_SPECS)
+export const CYCLONEDX_OVERLAYS: MicroSBOMRegistry<CycloneDXOverlayValues> =
+  defineMicroSBOMRegistry(CYCLONEDX_OVERLAY_SPECS)
 
 /** A component's members, in the schemas' order. */
 export const CYCLONEDX_COMPONENT_ORDER = [

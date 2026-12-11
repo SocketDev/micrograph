@@ -1,5 +1,5 @@
 {
-  "name": "rich-sbom",
+  "name": "micro-sbom",
   "version": 1,
   "typeMember": "type",
   "inputTypeMember": "kind",
@@ -546,23 +546,6 @@
           "kind": "package"
         }
       }
-    ],
-    "directDependency": [
-      {
-        "block": "producer"
-      },
-      {
-        "slot": "workspaces"
-      },
-      {
-        "slot": "members"
-      },
-      {
-        "slot": "dependencyGroups"
-      },
-      {
-        "slot": "direct"
-      }
     ]
   },
   "lifts": [
@@ -620,11 +603,6 @@
       "from": "member",
       "to": "package",
       "form": "name"
-    },
-    {
-      "from": "directDependency",
-      "to": "group",
-      "form": "end"
     }
   ],
   "domain": {
@@ -637,7 +615,7 @@
     "uses": "use",
     "unreached": "unreached",
     "workspace": "workspace",
-    "reads": "directDependency"
+    "reads": "memberDependency"
   },
   "rebinding": {
     "match": {

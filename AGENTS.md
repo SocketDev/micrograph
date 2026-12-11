@@ -32,7 +32,7 @@
     never restated code or PR/commit context.
 
 - Format
-  - `docs/rich-sbom.md` is the spec. A change to the format changes the
+  - `docs/micro-sbom.md` is the spec. A change to the format changes the
     spec in the same commit.
   - Model from the spec; never widen a type, fall back to a default or
     drop structure to make something fit.

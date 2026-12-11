@@ -118,6 +118,18 @@
       "types": "./dist/format/macrograph.d.ts",
       "default": "./dist/format/macrograph.js"
     },
+    "./micro-sbom-export": {
+      "types": "./dist/format/micro-sbom-export.d.ts",
+      "default": "./dist/format/micro-sbom-export.js"
+    },
+    "./micro-sbom-import": {
+      "types": "./dist/format/micro-sbom-import.d.ts",
+      "default": "./dist/format/micro-sbom-import.js"
+    },
+    "./micro-sbom-query": {
+      "types": "./dist/query/micro-sbom-query.d.ts",
+      "default": "./dist/query/micro-sbom-query.js"
+    },
     "./overlay": {
       "types": "./dist/overlay/overlay.d.ts",
       "default": "./dist/overlay/overlay.js"
@@ -137,18 +149,6 @@
     "./refine-in-order": {
       "types": "./dist/util/refine-in-order.d.ts",
       "default": "./dist/util/refine-in-order.js"
-    },
-    "./rich-sbom-export": {
-      "types": "./dist/format/rich-sbom-export.d.ts",
-      "default": "./dist/format/rich-sbom-export.js"
-    },
-    "./rich-sbom-import": {
-      "types": "./dist/format/rich-sbom-import.d.ts",
-      "default": "./dist/format/rich-sbom-import.js"
-    },
-    "./rich-sbom-query": {
-      "types": "./dist/query/rich-sbom-query.d.ts",
-      "default": "./dist/query/rich-sbom-query.js"
     },
     "./sbom-projection": {
       "types": "./dist/projection/sbom-projection.d.ts",

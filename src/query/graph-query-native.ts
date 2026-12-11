@@ -77,7 +77,7 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
 export function loadGraphQueryNative(path: string): GraphQueryNative {
   const loaded: unknown = createRequire(import.meta.url)(resolve(path))
   if (!isGraphQueryNative(loaded)) {
-    throw new Error(`${path} is no rich-sbom native build`)
+    throw new Error(`${path} is no micro-sbom native build`)
   }
   const version = loaded.version()
   if (version !== GRAPH_QUERY_NATIVE_VERSION) {

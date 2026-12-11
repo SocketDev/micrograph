@@ -2,15 +2,15 @@ import { describe, expect, it } from 'vitest'
 
 import { canonicalJson } from '../util/canonical-json.js'
 import {
-  RICH_SBOM_BLOCKS,
-  RICH_SBOM_HEADER,
-  RICH_SBOM_KINDS,
+  MICRO_SBOM_BLOCKS,
+  MICRO_SBOM_HEADER,
+  MICRO_SBOM_KINDS,
 } from '../format/document.js'
-import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
+import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 import {
-  RichSBOMRecordError,
-  RichSBOMStore,
-  composeRichSBOMs,
+  MicroSBOMRecordError,
+  MicroSBOMStore,
+  composeMicroSBOMs,
 } from './store.js'
 import {
   FAILUREACCESS,
@@ -31,14 +31,14 @@ import {
   replaced,
   replacedRecords,
 } from '../testing/test-utils.js'
-import { validateRichSBOM } from '../format/validate.js'
+import { validateMicroSBOM } from '../format/validate.js'
 
-import type { RichSBOM } from '../format/document.js'
-import type { RichSBOMNumbering } from './store.js'
+import type { MicroSBOM } from '../format/document.js'
+import type { MicroSBOMNumbering } from './store.js'
 
-type Fixture = (store: RichSBOMStore<string>) => unknown
+type Fixture = (store: MicroSBOMStore<string>) => unknown
 
-async function storeOf(...fixtures: Fixture[]): Promise<RichSBOMStore<string>> {
+async function storeOf(...fixtures: Fixture[]): Promise<MicroSBOMStore<string>> {
   const store = newStore()
   for (const fixture of fixtures) {
     await fixture(store)
@@ -50,7 +50,7 @@ async function text(...fixtures: Fixture[]): Promise<string> {
   return textOf(await storeOf(...fixtures))
 }
 
-async function textOfDocs(...docs: RichSBOM[]): Promise<string> {
+async function textOfDocs(...docs: MicroSBOM[]): Promise<string> {
   const store = newStore()
   for (const doc of docs) {
     await store.addDocument(doc)
@@ -58,7 +58,7 @@ async function textOfDocs(...docs: RichSBOM[]): Promise<string> {
   return textOf(store)
 }
 
-async function textOf<P>(store: RichSBOMStore<P>): Promise<string> {
+async function textOf<P>(store: MicroSBOMStore<P>): Promise<string> {
   let out = ''
   for await (const chunk of store.chunks()) {
     out += chunk
@@ -66,12 +66,12 @@ async function textOf<P>(store: RichSBOMStore<P>): Promise<string> {
   return out
 }
 
-async function writtenDoc(...fixtures: Fixture[]): Promise<RichSBOM> {
-  const parsed: RichSBOM = JSON.parse(await text(...fixtures))
+async function writtenDoc(...fixtures: Fixture[]): Promise<MicroSBOM> {
+  const parsed: MicroSBOM = JSON.parse(await text(...fixtures))
   return parsed
 }
 
-function count(doc: RichSBOM, type: string): number {
+function count(doc: MicroSBOM, type: string): number {
   return doc.filter(record => record.type === type).length
 }
 
@@ -85,16 +85,16 @@ function withRecord(
   return changed
 }
 
-function check(doc: RichSBOM) {
-  return validateRichSBOM(doc, RICH_SBOM_OVERLAYS)
+function check(doc: MicroSBOM) {
+  return validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)
 }
 
-function mutualA(store: RichSBOMStore<string>) {
+function mutualA(store: MicroSBOMStore<string>) {
   return mutualModules(store, 'a')
 }
 
 // The reactor, each kind's nodes added in reverse.
-async function reactorBackwards(store: RichSBOMStore<string>) {
+async function reactorBackwards(store: MicroSBOMStore<string>) {
   const batch = store.batch()
   const aPackage = batch.add(pkg(MODULE_A))
   const guava = batch.add(pkg(GUAVA))
@@ -146,7 +146,7 @@ async function reactorBackwards(store: RichSBOMStore<string>) {
 }
 
 // replaced(), each kind's nodes added in reverse.
-async function replacedBackwards(store: RichSBOMStore<string>) {
+async function replacedBackwards(store: MicroSBOMStore<string>) {
   const batch = store.batch()
   const c2 = batch.add(pkg('pkg:maven/x/c@2'))
   const c1 = batch.add(pkg('pkg:maven/x/c@1'))
@@ -203,7 +203,7 @@ async function replacedBackwards(store: RichSBOMStore<string>) {
 }
 
 // mutualModules(store, 'a'), each kind's nodes added in reverse.
-async function mutualBackwards(store: RichSBOMStore<string>) {
+async function mutualBackwards(store: MicroSBOMStore<string>) {
   const batch = store.batch()
   const b = batch.reserve()
   const a = batch.reserve()
@@ -232,7 +232,7 @@ async function mutualBackwards(store: RichSBOMStore<string>) {
 }
 
 // a and b depend on each other; app uses a in its main and test groups.
-async function pair(store: RichSBOMStore<string>) {
+async function pair(store: MicroSBOMStore<string>) {
   const a = store.add(pkg('pkg:maven/x/a'))
   const b = store.add(pkg('pkg:maven/x/b'))
   const batch = store.batch()
@@ -245,7 +245,7 @@ async function pair(store: RichSBOMStore<string>) {
 }
 
 // a depends on itself; app uses it.
-async function selfLoop(store: RichSBOMStore<string>): Promise<number> {
+async function selfLoop(store: MicroSBOMStore<string>): Promise<number> {
   const a = store.add(pkg('pkg:maven/x/a'))
   const batch = store.batch()
   const loop = batch.reserve()
@@ -255,7 +255,7 @@ async function selfLoop(store: RichSBOMStore<string>): Promise<number> {
 }
 
 // app uses a loop of a on itself and on a loop alike it.
-async function loopOnLoop(store: RichSBOMStore<string>, source = '.') {
+async function loopOnLoop(store: MicroSBOMStore<string>, source = '.') {
   const a = store.add(pkg('pkg:maven/x/a'))
   const batch = store.batch()
   const loop = batch.reserve()
@@ -266,23 +266,23 @@ async function loopOnLoop(store: RichSBOMStore<string>, source = '.') {
   await batch.commit()
 }
 
-describe('RichSBOMStore', () => {
+describe('MicroSBOMStore', () => {
   it('writes a well-formed document as canonical JSON', async () => {
     const out = await text(reactor)
-    const doc: RichSBOM = JSON.parse(out)
+    const doc: MicroSBOM = JSON.parse(out)
     expect(out).toBe(canonicalJson(doc))
     expect(await check(doc)).toEqual([])
-    for (const kind of RICH_SBOM_KINDS) {
+    for (const kind of MICRO_SBOM_KINDS) {
       expect(count(doc, kind)).toBe(count(reactorRecords(), kind))
     }
   })
 
   it('writes the header, then each kind in its block', async () => {
     const doc = await writtenDoc(reactor, replaced)
-    expect(doc[0]).toEqual({ type: 'header', spec: 'rich-sbom', version: 1 })
+    expect(doc[0]).toEqual({ type: 'header', spec: 'micro-sbom', version: 1 })
     const blocks = doc.slice(1).map(({ type }) => type)
     expect(blocks).toEqual(
-      RICH_SBOM_BLOCKS.flatMap(kind => blocks.filter(type => type === kind)),
+      MICRO_SBOM_BLOCKS.flatMap(kind => blocks.filter(type => type === kind)),
     )
   })
 
@@ -513,9 +513,9 @@ describe('RichSBOMStore', () => {
   })
 
   it('shares alike cycles of composed stores', async () => {
-    const doc: RichSBOM = JSON.parse(
+    const doc: MicroSBOM = JSON.parse(
       await textOf(
-        await composeRichSBOMs(
+        await composeMicroSBOMs(
           identity,
           await storeOf(selfLoop),
           await storeOf(store => loopOnLoop(store, 'b')),
@@ -576,7 +576,7 @@ describe('RichSBOMStore', () => {
       return batch
     })
     await Promise.all(batches.map(batch => batch.commit()))
-    const doc: RichSBOM = JSON.parse(await textOf(store))
+    const doc: MicroSBOM = JSON.parse(await textOf(store))
     expect(count(doc, 'dependency')).toBe(1)
     expect(await check(doc)).toEqual([])
   })
@@ -615,7 +615,7 @@ describe('RichSBOMStore', () => {
     const forward = await text(...graphs)
     expect(await text(...graphs.toReversed())).toBe(forward)
     expect(await text(...graphs, ...graphs)).toBe(forward)
-    const doc: RichSBOM = JSON.parse(forward)
+    const doc: MicroSBOM = JSON.parse(forward)
     expect(count(doc, 'producer')).toBe(4)
     expect(count(doc, 'member')).toBe(6)
     expect(await check(doc)).toEqual([])
@@ -632,23 +632,23 @@ describe('RichSBOMStore', () => {
       throw new Error('Three stores')
     }
     const expected = await text(...graphs)
-    expect(await textOf(await composeRichSBOMs(identity, a, b, c))).toBe(
+    expect(await textOf(await composeMicroSBOMs(identity, a, b, c))).toBe(
       expected,
     )
-    expect(await textOf(await composeRichSBOMs(identity, c, b, a))).toBe(
+    expect(await textOf(await composeMicroSBOMs(identity, c, b, a))).toBe(
       expected,
     )
     expect(
       await textOf(
-        await composeRichSBOMs(
+        await composeMicroSBOMs(
           identity,
-          await composeRichSBOMs(identity, a, b),
+          await composeMicroSBOMs(identity, a, b),
           c,
         ),
       ),
     ).toBe(expected)
     expect(
-      await textOf(await composeRichSBOMs(identity, a, b, c, b, a)),
+      await textOf(await composeMicroSBOMs(identity, a, b, c, b, a)),
     ).toBe(expected)
     expect(await textOf(a)).toBe(await text(reactor))
   })
@@ -656,7 +656,7 @@ describe('RichSBOMStore', () => {
   it('composes only what its producers reach', async () => {
     const store = await storeOf(reactor)
     store.add({ kind: 'member', key: 'unreached' })
-    const composed = await composeRichSBOMs(identity, store)
+    const composed = await composeMicroSBOMs(identity, store)
     expect(composed.size).toBe(store.size - 1)
     expect(await textOf(composed)).toBe(await textOf(store))
   })
@@ -677,7 +677,7 @@ describe('RichSBOMStore', () => {
       reactor,
     ]
     const stores = await Promise.all(graphs.map(graph => storeOf(graph)))
-    expect(await textOf(await composeRichSBOMs(identity, ...stores))).toBe(
+    expect(await textOf(await composeMicroSBOMs(identity, ...stores))).toBe(
       await text(...graphs),
     )
   })
@@ -696,7 +696,7 @@ describe('RichSBOMStore', () => {
 
   it('stores a package by the string the host gives, and reads it back by parse', async () => {
     type Coordinate = { name: string; version: string }
-    const store = new RichSBOMStore(
+    const store = new MicroSBOMStore(
       ({ name, version }: Coordinate) => `pkg:npm/${name}@${version}`,
     )
     const pkg = store.add({ kind: 'package', id: { name: 'p', version: '1' } })
@@ -721,7 +721,7 @@ describe('RichSBOMStore', () => {
     store.add({ kind: 'producer', tool: 'npm', workspaces: [workspace] })
     const before = await pending
     const first = before.end - 1
-    const producers = (numbering: RichSBOMNumbering) =>
+    const producers = (numbering: MicroSBOMNumbering) =>
       numbering.table('producer').map(producer => numbering.position(producer))
     expect(producers(before)).toEqual([first])
     const after = await store.numbering()
@@ -800,7 +800,7 @@ describe('RichSBOMStore', () => {
       root: 10,
       members: [11, 12],
     })
-    await expect(RichSBOMStore.load(rootless, identity)).rejects.toThrow('W3:')
+    await expect(MicroSBOMStore.load(rootless, identity)).rejects.toThrow('W3:')
   })
 
   it('reads back each node as it is added', async () => {
@@ -816,17 +816,17 @@ describe('RichSBOMStore', () => {
       store => guavaUser(store, ['a', 'b']),
       mutualA,
     )
-    const { store, numbering } = await RichSBOMStore.load(doc, identity)
+    const { store, numbering } = await MicroSBOMStore.load(doc, identity)
     expect(await store.numbering()).toBe(numbering)
     expect(await textOf(store)).toBe(canonicalJson(doc))
-    expect(await textOf(await composeRichSBOMs(identity, store))).toBe(
+    expect(await textOf(await composeMicroSBOMs(identity, store))).toBe(
       canonicalJson(doc),
     )
   })
 
   it('merges what is added to a loaded store with what it holds', async () => {
     const doc = await writtenDoc(reactor)
-    const { store } = await RichSBOMStore.load(doc, identity)
+    const { store } = await MicroSBOMStore.load(doc, identity)
     const size = store.size
     await store.addDocument(doc)
     expect(store.size).toBe(size)
@@ -838,7 +838,7 @@ describe('RichSBOMStore', () => {
   })
 
   it('refuses a cycle added to a loaded store', async () => {
-    const { store } = await RichSBOMStore.load(await writtenDoc(pair), identity)
+    const { store } = await MicroSBOMStore.load(await writtenDoc(pair), identity)
     await expect(store.addDocument(await writtenDoc(pair))).rejects.toThrow(
       /takes no cycles/,
     )
@@ -849,7 +849,7 @@ describe('RichSBOMStore', () => {
       type: 'package',
       id: FAILUREACCESS,
     })
-    await expect(RichSBOMStore.load(doc, identity)).rejects.toThrow(/repeats/)
+    await expect(MicroSBOMStore.load(doc, identity)).rejects.toThrow(/repeats/)
   })
 
   it('refuses to load a document with a reference to no record of its type', async () => {
@@ -857,7 +857,7 @@ describe('RichSBOMStore', () => {
       type: 'dependency',
       package: 0,
     })
-    await expect(RichSBOMStore.load(doc, identity)).rejects.toThrow(/W1/)
+    await expect(MicroSBOMStore.load(doc, identity)).rejects.toThrow(/W1/)
   })
 
   it('refuses to load a document whose sets are out of order', async () => {
@@ -867,13 +867,13 @@ describe('RichSBOMStore', () => {
       members: [10, 11, 12],
       unreached: [5, 4],
     })
-    await expect(RichSBOMStore.load(doc, identity)).rejects.toThrow(/W4/)
+    await expect(MicroSBOMStore.load(doc, identity)).rejects.toThrow(/W4/)
   })
 
   it('refuses to load a document whose records are out of their blocks', async () => {
     const [header, first, ...rest] = reactorRecords()
     await expect(
-      RichSBOMStore.load([header, ...rest, first], identity),
+      MicroSBOMStore.load([header, ...rest, first], identity),
     ).rejects.toThrow(/W11/)
   })
 
@@ -914,14 +914,14 @@ describe('RichSBOMStore', () => {
     await expect(
       newStore().addDocument(
         hostile(doc => {
-          doc[0] = { type: 'header', spec: ['rich-sbom'], version: 1 }
+          doc[0] = { type: 'header', spec: ['micro-sbom'], version: 1 }
         }),
       ),
     ).rejects.toThrow(/W0/)
     await expect(
       newStore().addDocument(
         hostile(doc => {
-          doc[0] = { type: 'header', spec: 'rich-sbom', version: [1] }
+          doc[0] = { type: 'header', spec: 'micro-sbom', version: [1] }
         }),
       ),
     ).rejects.toThrow(/E5/)
@@ -947,14 +947,14 @@ describe('RichSBOMStore', () => {
       '{"package":1,"type":"dependency"},{"package":1,"type":"dependency","unresolved":true}',
     )
     const doc: unknown[] = JSON.parse(text)
-    expect(await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)).toEqual([])
-    const { store: loaded } = await RichSBOMStore.load(doc, identity)
+    expect(await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)).toEqual([])
+    const { store: loaded } = await MicroSBOMStore.load(doc, identity)
     expect(await textOf(loaded)).toBe(text)
   })
 
   it('refuses unresolved on a module dependency, or incomplete without unresolved, as W2', async () => {
     const records = (dependency: unknown): unknown[] => [
-      RICH_SBOM_HEADER,
+      MICRO_SBOM_HEADER,
       { type: 'package', id: 'pkg:npm/k@1' },
       { type: 'dependency', package: 1 },
       dependency,
@@ -969,13 +969,13 @@ describe('RichSBOMStore', () => {
       { type: 'dependency', package: 1, unresolved: false },
     ]) {
       const doc = records(dependency)
-      await expect(RichSBOMStore.load(doc, identity)).rejects.toMatchObject({
+      await expect(MicroSBOMStore.load(doc, identity)).rejects.toMatchObject({
         rule: 'W2',
       })
       await expect(newStore().addDocument(doc)).rejects.toMatchObject({
         rule: 'W2',
       })
-      expect(await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)).toContainEqual(
+      expect(await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)).toContainEqual(
         expect.objectContaining({ rule: 'W2', at: 3 }),
       )
     }
@@ -985,14 +985,14 @@ describe('RichSBOMStore', () => {
     const bare: object = Object.create(null)
     for (const version of [Symbol('1'), bare]) {
       const doc = withRecord(reactorRecords(), 0, {
-        ...RICH_SBOM_HEADER,
+        ...MICRO_SBOM_HEADER,
         version,
       })
       for (const read of [
-        () => RichSBOMStore.load(doc, identity),
+        () => MicroSBOMStore.load(doc, identity),
         () => newStore().addDocument(doc),
       ]) {
-        await expect(read()).rejects.toThrow(RichSBOMRecordError)
+        await expect(read()).rejects.toThrow(MicroSBOMRecordError)
         await expect(read()).rejects.toMatchObject({ rule: 'E5' })
       }
     }

@@ -1,9 +1,9 @@
-import { RichSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { RICH_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
-import { RichSBOMStore } from '@socketsecurity/micrograph/store'
+import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
+import { MICRO_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
+import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
 
 export async function build() {
-  const store = new RichSBOMStore((id: string) => id)
+  const store = new MicroSBOMStore((id: string) => id)
   const alpha = store.add({ kind: 'package', id: 'alpha@1.0.0' })
   const beta = store.add({ kind: 'package', id: 'beta@2.0.0' })
   const gamma = store.add({ kind: 'package', id: 'gamma@3.0.0' })
@@ -39,7 +39,7 @@ export async function build() {
     source: 'project.manifest',
     workspaces: [workspace],
   })
-  const overlays = new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS)
+  const overlays = new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS)
   overlays.set('definedAt', [producer, workspace, project], {
     file: 'project.manifest',
   })

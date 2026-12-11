@@ -5,7 +5,7 @@ import {
   graphOverlayCheck,
   graphOverlayType,
 } from '../graph/graph-spec.js'
-import { RICH_SBOM_SUBJECT_KINDS } from '../format/rich-sbom.generated.js'
+import { MICRO_SBOM_SUBJECT_KINDS } from '../format/micro-sbom.generated.js'
 import json from './spdx-overlays.json' with { type: 'json' }
 
 import type { GraphOverlaySpec } from '../overlay/overlay-registry.js'
@@ -18,7 +18,7 @@ export type SPDXOverlayValues = {
   'spdx.dependencies': readonly (JsonValue)[]
 }
 
-const SET = compileOverlaySet(json, RICH_SBOM_SUBJECT_KINDS)
+const SET = compileOverlaySet(json, MICRO_SBOM_SUBJECT_KINDS)
 
 const IS_SPDX_DOCUMENT = graphOverlayCheck(SET, 'spdx.document')
 const IS_SPDX_RELATIONSHIPS = graphOverlayCheck(SET, 'spdx.relationships')

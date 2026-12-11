@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { macrographText, richSBOMMacrograph } from './macrograph.js'
-import { exportRichSBOM } from './rich-sbom-export.js'
-import { RichSBOMOverlays } from '../overlay/overlay.js'
+import { macrographText, microSBOMMacrograph } from './macrograph.js'
+import { exportMicroSBOM } from './micro-sbom-export.js'
+import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import { EXPORT_EXAMPLES } from '../testing/test-export-reference.js'
 import {
   GENERATED_REGISTRY,
@@ -13,15 +13,15 @@ import {
 } from '../testing/test-generated-values.js'
 import { identity } from '../testing/test-utils.js'
 
-import type { RichSBOMExportOptions } from './rich-sbom-export.js'
+import type { MicroSBOMExportOptions } from './micro-sbom-export.js'
 import type { GeneratedValues } from '../testing/test-generated-values.js'
 
 async function text(
-  overlays: RichSBOMOverlays<string, GeneratedValues>,
-  options: RichSBOMExportOptions,
+  overlays: MicroSBOMOverlays<string, GeneratedValues>,
+  options: MicroSBOMExportOptions,
 ): Promise<string> {
   const chunks: string[] = []
-  for await (const chunk of exportRichSBOM(overlays, options)) {
+  for await (const chunk of exportMicroSBOM(overlays, options)) {
     if (options.size !== undefined) {
       expect(chunk.length).toBeLessThanOrEqual(options.size)
     }
@@ -31,7 +31,7 @@ async function text(
 }
 
 async function micrographText(
-  overlays: RichSBOMOverlays<string, GeneratedValues>,
+  overlays: MicroSBOMOverlays<string, GeneratedValues>,
 ): Promise<string> {
   const chunks: string[] = []
   for await (const chunk of overlays.chunks()) {
@@ -41,9 +41,9 @@ async function micrographText(
 }
 
 async function expectWhole(
-  overlays: RichSBOMOverlays<string, GeneratedValues>,
+  overlays: MicroSBOMOverlays<string, GeneratedValues>,
 ): Promise<void> {
-  const macrograph = macrographText(await richSBOMMacrograph(overlays))
+  const macrograph = macrographText(await microSBOMMacrograph(overlays))
   expect(await text(overlays, { encoding: 'macrograph' })).toBe(macrograph)
   expect(await text(overlays, { encoding: 'macrograph', size: 7 })).toBe(
     macrograph,
@@ -53,12 +53,12 @@ async function expectWhole(
   )
 }
 
-describe('exportRichSBOM', () => {
+describe('exportMicroSBOM', () => {
   it('streams the macrograph it writes whole, on the examples', async () => {
     for (const build of Object.values(EXPORT_EXAMPLES)) {
       const built = await build()
       await expectWhole(
-        await RichSBOMOverlays.load(
+        await MicroSBOMOverlays.load(
           await built.document(),
           identity,
           GENERATED_REGISTRY,
@@ -78,7 +78,7 @@ describe('exportRichSBOM', () => {
     const [doc = []] = await generatedDocuments(1)
     const composed = await twoProducers(doc, 1)
     expect(
-      (await richSBOMMacrograph(composed)).producers.length,
+      (await microSBOMMacrograph(composed)).producers.length,
     ).toBeGreaterThan(1)
     await expectWhole(composed)
   })
@@ -88,7 +88,7 @@ describe('exportRichSBOM', () => {
     const overlays = await withValues(doc, 1)
     for (const encoding of ['micrograph', 'macrograph'] as const) {
       await expect(
-        exportRichSBOM(overlays, { encoding, size: 1 }).next(),
+        exportMicroSBOM(overlays, { encoding, size: 1 }).next(),
       ).rejects.toThrow(RangeError)
     }
   })

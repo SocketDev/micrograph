@@ -1,6 +1,6 @@
 # micrograph query language
 
-One query language for graphs of any spec. A query is a JSON tree (§2) that `Q` builds. It is compiled against a spec and a host's overlay registry, then run over one micrograph. Rich SBOM (`docs/rich-sbom.md`, cited as RS) is the worked example.
+One query language for graphs of any spec. A query is a JSON tree (§2) that `Q` builds. It is compiled against a spec and a host's overlay registry, then run over one micrograph. MicroSBOM (`docs/micro-sbom.md`, cited as RS) is the worked example.
 
 ## 0. Foundations
 
@@ -202,9 +202,9 @@ A path is **condensed** when, in each strongly connected component of the graph 
 - The count from a component depends only on that component. Counts are a sum over the acyclic condensation, linear per target and exact at any size.
 - Two paths differ when their edges differ (§1).
 
-## 5. Rich SBOM
+## 5. MicroSBOM
 
-In Rich SBOM:
+In MicroSBOM:
 
 - **Walks:** `group` runs from `dependencyGroup` through `direct`, steps `dependsOn`, and rewrites through `replacements`. It crosses via a dependency's `subject` into `member`, entering `dependencyGroups` matched by `name`, and has `unresolved` and `incomplete` flags on both. `unreached` runs from `workspace` through `unreached`, with the same flags on `dependency`.
 - **Lifts:**

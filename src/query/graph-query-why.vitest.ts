@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { RICH_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { Q, type GraphWhyListing } from './graph-query.js'
 import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
 import { pathStates, referencePaths, referenceWhy } from '../testing/test-paths-reference.js'
@@ -12,12 +12,12 @@ import { fieldsAt, groupWalk, withUnresolved } from '../testing/test-walk-refere
 
 // §10 with b's main group unresolved and a's test group incomplete.
 function flaggedExample() {
-  const doc: unknown[] = JSON.parse(example('rich-sbom.md'))
+  const doc: unknown[] = JSON.parse(example('micro-sbom.md'))
   const flags = new Map<number, object>([
     [14, { unresolved: true }],
     [15, { unresolved: true, incomplete: true }],
   ])
-  return queryEngine(RICH_SBOM_SPEC, doc.map((record, at) => ({ ...fieldsAt(doc, at), ...flags.get(at) })))
+  return queryEngine(MICRO_SBOM_SPEC, doc.map((record, at) => ({ ...fieldsAt(doc, at), ...flags.get(at) })))
 }
 
 const states = (listing: GraphWhyListing) => ({
@@ -29,8 +29,8 @@ const states = (listing: GraphWhyListing) => ({
 
 describe('why', () => {
   it('gives §10 why a package is present', async () => {
-    const doc: unknown[] = JSON.parse(example('rich-sbom.md'))
-    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const doc: unknown[] = JSON.parse(example('micro-sbom.md'))
+    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const packages = Q.nodes('package', 'id', FAILUREACCESS)
     const all = await valueOf(engine, Q.why(packages, 3, { cross: 'all', total: true, bySource: true }), 'why')
     expect(all.value.listings).toEqual(JSON.parse(example('query-language.md')))
@@ -65,8 +65,8 @@ describe('why', () => {
   })
 
   it('reads every member by default, and leaves out totals not asked for', async () => {
-    const doc: unknown[] = JSON.parse(example('rich-sbom.md'))
-    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const doc: unknown[] = JSON.parse(example('micro-sbom.md'))
+    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const packages = Q.nodes('package')
     const members = await valueOf(engine, Q.why(packages, 5, { sources: Q.nodes('member'), cross: 'all' }), 'why')
     const unnamed = await valueOf(engine, Q.why(packages, 5, { cross: 'all' }), 'why')
@@ -77,7 +77,7 @@ describe('why', () => {
 
   it('refuses a spec with no domain, packages of another kind, sources of no walk, and a bad k', async () => {
     const packages = Q.nodes('package')
-    const engine = queryEngine(RICH_SBOM_SPEC, JSON.parse(example('rich-sbom.md')))
+    const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(example('micro-sbom.md')))
     expect(refusal(() => engine.compile(Q.why(packages, 1, { sources: Q.nodes('member') })))).toBeUndefined()
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.why(Q.nodes('place'), 1)))).toBe('spec')
     expect(refusal(() => engine.compile(Q.why(Q.nodes('member'), 1)))).toBe('sort')
@@ -86,7 +86,7 @@ describe('why', () => {
   })
 
   it('bounds its listing before listing', async () => {
-    const engine = queryEngine(RICH_SBOM_SPEC, dependencyLayers(80))
+    const engine = queryEngine(MICRO_SBOM_SPEC, dependencyLayers(80))
     const budget = 1e6
     const failed = await engine.run(engine.compile(Q.why(Q.nodes('package', 'id', 'x@1'), 1e9)), { budget })
     expect(failed).toMatchObject({
@@ -114,7 +114,7 @@ describe('why, against brute force', () => {
   let searched = 0
 
   it.each(cases)('lists each package’s first paths, $label', async ({ doc, cross, sources }) => {
-    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const from = (await valueOf(engine, sources ?? Q.nodes('member'), 'nodes')).value.nodes
     const dependencies = dependenciesOf(doc)
     const targets = [...dependencies.values()].flat().sort((a, b) => a - b)

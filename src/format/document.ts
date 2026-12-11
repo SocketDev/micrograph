@@ -1,6 +1,6 @@
 import { compileGraphSpec, graphKindSlot } from '../graph/graph-spec.js'
-import { RICH_SBOM_KIND_NAMES } from './rich-sbom.generated.js'
-import specJson from './rich-sbom-spec.json' with { type: 'json' }
+import { MICRO_SBOM_KIND_NAMES } from './micro-sbom.generated.js'
+import specJson from './micro-sbom-spec.json' with { type: 'json' }
 
 import type {
   GraphForm,
@@ -11,47 +11,47 @@ import type {
 } from '../graph/graph-spec.js'
 import type { GraphWrittenForm } from '../overlay/overlay-forms.js'
 import type {
-  RichSBOMDependencyGroup,
-  RichSBOMKind,
-  RichSBOMModuleDependency,
-  RichSBOMNode,
-  RichSBOMRoles,
-  RichSBOMSlotNames,
-} from './rich-sbom.generated.js'
+  MicroSBOMDependencyGroup,
+  MicroSBOMKind,
+  MicroSBOMModuleDependency,
+  MicroSBOMNode,
+  MicroSBOMRoles,
+  MicroSBOMSlotNames,
+} from './micro-sbom.generated.js'
 
 export type {
-  RichSBOMDependency,
-  RichSBOMDependencyGroup,
-  RichSBOMIncompleteDependency,
-  RichSBOMIncompleteDependencyGroup,
-  RichSBOMKind,
-  RichSBOMMember,
-  RichSBOMModuleDependency,
-  RichSBOMNode,
-  RichSBOMPackage,
-  RichSBOMPackageDependency,
-  RichSBOMProducer,
-  RichSBOMReplacement,
-  RichSBOMResolvedDependencyGroup,
-  RichSBOMRoles,
-  RichSBOMSlotNames,
-  RichSBOMUnresolvedDependency,
-  RichSBOMUnresolvedDependencyGroup,
-  RichSBOMWorkspace,
-} from './rich-sbom.generated.js'
+  MicroSBOMDependency,
+  MicroSBOMDependencyGroup,
+  MicroSBOMIncompleteDependency,
+  MicroSBOMIncompleteDependencyGroup,
+  MicroSBOMKind,
+  MicroSBOMMember,
+  MicroSBOMModuleDependency,
+  MicroSBOMNode,
+  MicroSBOMPackage,
+  MicroSBOMPackageDependency,
+  MicroSBOMProducer,
+  MicroSBOMReplacement,
+  MicroSBOMResolvedDependencyGroup,
+  MicroSBOMRoles,
+  MicroSBOMSlotNames,
+  MicroSBOMUnresolvedDependency,
+  MicroSBOMUnresolvedDependencyGroup,
+  MicroSBOMWorkspace,
+} from './micro-sbom.generated.js'
 
-export type RichSBOMMemberDependency = RichSBOMModuleDependency
+export type MicroSBOMMemberDependency = MicroSBOMModuleDependency
 
-type ListFlagsOf<T extends RichSBOMDependencyGroup> = T extends unknown
+type ListFlagsOf<T extends MicroSBOMDependencyGroup> = T extends unknown
   ? Pick<T, 'unresolved' | 'incomplete'>
   : never
 
-export type RichSBOMListFlags = ListFlagsOf<RichSBOMDependencyGroup>
+export type MicroSBOMListFlags = ListFlagsOf<MicroSBOMDependencyGroup>
 
-export function richSBOMListFlags(flags: {
+export function microSBOMListFlags(flags: {
   readonly unresolved?: boolean
   readonly incomplete?: boolean
-}): RichSBOMListFlags {
+}): MicroSBOMListFlags {
   if (!flags.unresolved) {
     return {}
   }
@@ -60,13 +60,13 @@ export function richSBOMListFlags(flags: {
     : { unresolved: true }
 }
 
-export type RichSBOMGraphSpec = GraphSpec & {
+export type MicroSBOMGraphSpec = GraphSpec & {
   readonly reachedWithin: GraphReachedWithin
   readonly numbering: GraphNumbering
   readonly rebinding: GraphRebinding
 }
 
-function composable(spec: GraphSpec): RichSBOMGraphSpec {
+function composable(spec: GraphSpec): MicroSBOMGraphSpec {
   const { reachedWithin, numbering, rebinding } = spec
   if (!reachedWithin || !numbering || !rebinding) {
     throw new Error('The spec does not say how documents compose')
@@ -74,16 +74,16 @@ function composable(spec: GraphSpec): RichSBOMGraphSpec {
   return { ...spec, reachedWithin, numbering, rebinding }
 }
 
-export const RICH_SBOM_SPEC: RichSBOMGraphSpec = composable(
+export const MICRO_SBOM_SPEC: MicroSBOMGraphSpec = composable(
   compileGraphSpec(specJson),
 )
 
-export const RICH_SBOM_NAME = 'rich-sbom'
-export const RICH_SBOM_VERSION = 1
+export const MICRO_SBOM_NAME = 'micro-sbom'
+export const MICRO_SBOM_VERSION = 1
 
-const KIND_NAMES = RICH_SBOM_KIND_NAMES
+const KIND_NAMES = MICRO_SBOM_KIND_NAMES
 
-function kindNamed(name: string): RichSBOMKind {
+function kindNamed(name: string): MicroSBOMKind {
   const kind = KIND_NAMES.find(known => known === name)
   if (kind === undefined) {
     throw new Error(`The spec has a kind ${name} the types do not name`)
@@ -92,29 +92,29 @@ function kindNamed(name: string): RichSBOMKind {
 }
 
 if (
-  RICH_SBOM_SPEC.name !== RICH_SBOM_NAME ||
-  RICH_SBOM_SPEC.version !== RICH_SBOM_VERSION ||
-  RICH_SBOM_SPEC.kinds.length !== KIND_NAMES.length
+  MICRO_SBOM_SPEC.name !== MICRO_SBOM_NAME ||
+  MICRO_SBOM_SPEC.version !== MICRO_SBOM_VERSION ||
+  MICRO_SBOM_SPEC.kinds.length !== KIND_NAMES.length
 ) {
   throw new Error('The spec is not the one the types describe')
 }
 
 // §6's first round compares kinds in this order.
-export const RICH_SBOM_KINDS: readonly RichSBOMKind[] =
-  RICH_SBOM_SPEC.kinds.map(kind => kindNamed(kind.name))
+export const MICRO_SBOM_KINDS: readonly MicroSBOMKind[] =
+  MICRO_SBOM_SPEC.kinds.map(kind => kindNamed(kind.name))
 
-export const RICH_SBOM_BLOCKS: readonly RichSBOMKind[] =
-  RICH_SBOM_SPEC.blocks.map(kind => RICH_SBOM_KINDS[kind] ?? kindNamed(''))
+export const MICRO_SBOM_BLOCKS: readonly MicroSBOMKind[] =
+  MICRO_SBOM_SPEC.blocks.map(kind => MICRO_SBOM_KINDS[kind] ?? kindNamed(''))
 
-export type RichSBOMArity = 'one' | 'optional' | 'ordered' | 'set'
+export type MicroSBOMArity = 'one' | 'optional' | 'ordered' | 'set'
 
-export type RichSBOMSlot = {
+export type MicroSBOMSlot = {
   readonly name: string
-  readonly arity: RichSBOMArity
-  readonly target: RichSBOMKind
+  readonly arity: MicroSBOMArity
+  readonly target: MicroSBOMKind
 }
 
-function slotsOfForm(form: GraphForm): readonly RichSBOMSlot[] {
+function slotsOfForm(form: GraphForm): readonly MicroSBOMSlot[] {
   return form.slots.map(({ name, arity, target }) => ({
     name,
     arity,
@@ -122,25 +122,25 @@ function slotsOfForm(form: GraphForm): readonly RichSBOMSlot[] {
   }))
 }
 
-const FORM_SLOTS: readonly (readonly (readonly RichSBOMSlot[])[])[] =
-  RICH_SBOM_SPEC.kinds.map(kind => kind.forms.map(slotsOfForm))
+const FORM_SLOTS: readonly (readonly (readonly MicroSBOMSlot[])[])[] =
+  MICRO_SBOM_SPEC.kinds.map(kind => kind.forms.map(slotsOfForm))
 
-function kindIndex(kind: RichSBOMKind): number {
-  const index = RICH_SBOM_SPEC.kindIndex.get(kind)
+function kindIndex(kind: MicroSBOMKind): number {
+  const index = MICRO_SBOM_SPEC.kindIndex.get(kind)
   if (index === undefined) {
-    throw new Error(`No Rich SBOM kind ${kind}`)
+    throw new Error(`No MicroSBOM kind ${kind}`)
   }
   return index
 }
 
 const MODULE_FORM =
-  RICH_SBOM_SPEC.kinds[kindIndex('dependency')]?.forms.find(
+  MICRO_SBOM_SPEC.kinds[kindIndex('dependency')]?.forms.find(
     form => form.name === 'module',
   )?.index ?? -1
 
 // A dependency's lists are a package dependency's.
-export const RICH_SBOM_SLOTS: {
-  readonly [Kind in RichSBOMKind]: readonly RichSBOMSlot[]
+export const MICRO_SBOM_SLOTS: {
+  readonly [Kind in MicroSBOMKind]: readonly MicroSBOMSlot[]
 } = {
   producer: defaultSlots('producer'),
   workspace: defaultSlots('workspace'),
@@ -151,15 +151,15 @@ export const RICH_SBOM_SLOTS: {
   package: defaultSlots('package'),
 }
 
-function defaultSlots(kind: RichSBOMKind): readonly RichSBOMSlot[] {
-  const found = RICH_SBOM_SPEC.kinds[kindIndex(kind)]
+function defaultSlots(kind: MicroSBOMKind): readonly MicroSBOMSlot[] {
+  const found = MICRO_SBOM_SPEC.kinds[kindIndex(kind)]
   return found ? slotsOfForm(found.defaultForm) : []
 }
 
-export function richSBOMSlotsOfForm(
+export function microSBOMSlotsOfForm(
   kind: number,
   form: number,
-): readonly RichSBOMSlot[] {
+): readonly MicroSBOMSlot[] {
   const slots = FORM_SLOTS[kind]?.[form]
   if (!slots) {
     throw new Error(`No form ${form} of kind ${kind}`)
@@ -167,36 +167,36 @@ export function richSBOMSlotsOfForm(
   return slots
 }
 
-export function richSBOMSlots(
-  kind: RichSBOMKind,
+export function microSBOMSlots(
+  kind: MicroSBOMKind,
   module: boolean,
-): readonly RichSBOMSlot[] {
+): readonly MicroSBOMSlot[] {
   return kind === 'dependency' && module
-    ? richSBOMSlotsOfForm(kindIndex(kind), MODULE_FORM)
-    : RICH_SBOM_SLOTS[kind]
+    ? microSBOMSlotsOfForm(kindIndex(kind), MODULE_FORM)
+    : MICRO_SBOM_SLOTS[kind]
 }
 
-export function richSBOMSlot<Kind extends RichSBOMKind>(
+export function microSBOMSlot<Kind extends MicroSBOMKind>(
   kind: Kind,
-  name: RichSBOMSlotNames[Kind],
+  name: MicroSBOMSlotNames[Kind],
 ): number {
-  const slot = RICH_SBOM_SLOTS[kind].findIndex(slot => slot.name === name)
+  const slot = MICRO_SBOM_SLOTS[kind].findIndex(slot => slot.name === name)
   if (slot < 0) {
     throw new Error(`${kind} has no ${name}`)
   }
   return slot
 }
 
-export function richSBOMRole<Kind extends RichSBOMKind>(
+export function microSBOMRole<Kind extends MicroSBOMKind>(
   kind: Kind,
-  role: RichSBOMRoles[Kind],
+  role: MicroSBOMRoles[Kind],
 ): number {
-  return graphKindSlot(RICH_SBOM_SPEC, kind, role)
+  return graphKindSlot(MICRO_SBOM_SPEC, kind, role)
 }
 
 // The string identity fields, in §5's comparison order.
-export const RICH_SBOM_IDENTITY_FIELDS: {
-  readonly [Kind in RichSBOMKind]: readonly string[]
+export const MICRO_SBOM_IDENTITY_FIELDS: {
+  readonly [Kind in MicroSBOMKind]: readonly string[]
 } = {
   producer: stringFields('producer'),
   workspace: stringFields('workspace'),
@@ -207,51 +207,51 @@ export const RICH_SBOM_IDENTITY_FIELDS: {
   package: stringFields('package'),
 }
 
-function stringFields(kind: RichSBOMKind): readonly string[] {
-  return (RICH_SBOM_SPEC.kinds[kindIndex(kind)]?.strings ?? []).map(
+function stringFields(kind: MicroSBOMKind): readonly string[] {
+  return (MICRO_SBOM_SPEC.kinds[kindIndex(kind)]?.strings ?? []).map(
     ({ name }) => name,
   )
 }
 
-export type RichSBOMHeader = {
+export type MicroSBOMHeader = {
   type: 'header'
-  spec: typeof RICH_SBOM_NAME
-  version: typeof RICH_SBOM_VERSION
+  spec: typeof MICRO_SBOM_NAME
+  version: typeof MICRO_SBOM_VERSION
 }
 
-export type RichSBOMOverlayRecord = {
+export type MicroSBOMOverlayRecord = {
   type: 'overlay'
   name: string
   scope: number[]
   subjects: number
 } & GraphWrittenForm
 
-export type RichSBOMOverlayBody = {
+export type MicroSBOMOverlayBody = {
   type: 'overlay'
   name: string
   value: unknown
 }
 
-export type RichSBOMRecord =
-  RichSBOMHeader | RichSBOMNode | RichSBOMOverlayBody | RichSBOMOverlayRecord
+export type MicroSBOMRecord =
+  MicroSBOMHeader | MicroSBOMNode | MicroSBOMOverlayBody | MicroSBOMOverlayRecord
 
-export type RichSBOM = RichSBOMRecord[]
+export type MicroSBOM = MicroSBOMRecord[]
 
-export const RICH_SBOM_HEADER: RichSBOMHeader = {
+export const MICRO_SBOM_HEADER: MicroSBOMHeader = {
   type: 'header',
-  spec: RICH_SBOM_NAME,
-  version: RICH_SBOM_VERSION,
+  spec: MICRO_SBOM_NAME,
+  version: MICRO_SBOM_VERSION,
 }
 
-export function emptyRichSBOM(): RichSBOM {
-  return [{ ...RICH_SBOM_HEADER }]
+export function emptyMicroSBOM(): MicroSBOM {
+  return [{ ...MICRO_SBOM_HEADER }]
 }
 
-export function isRichSBOMKind(type: unknown): type is RichSBOMKind {
+export function isMicroSBOMKind(type: unknown): type is MicroSBOMKind {
   return KIND_NAMES.some(kind => kind === type)
 }
 
-export function isRichSBOMOverlayBody(
+export function isMicroSBOMOverlayBody(
   record: Record<string, unknown>,
 ): boolean {
   return !('scope' in record)

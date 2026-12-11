@@ -9,23 +9,23 @@ import { isJsonObject } from '@socketsecurity/micrograph/canonical-json'
 import { exportCycloneDX } from '@socketsecurity/micrograph/cyclonedx-export'
 import { CYCLONEDX_OVERLAYS } from '@socketsecurity/micrograph/cyclonedx-overlays'
 import { addCycloneDX } from '@socketsecurity/micrograph/cyclonedx-read'
-import { richSBOMMacrograph } from '@socketsecurity/micrograph/macrograph'
-import { RichSBOMOverlays } from '@socketsecurity/micrograph/overlay'
-import { RICH_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
+import { microSBOMMacrograph } from '@socketsecurity/micrograph/macrograph'
+import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
+import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
 import { exportSPDX } from '@socketsecurity/micrograph/spdx-export'
 import { SPDX_OVERLAYS } from '@socketsecurity/micrograph/spdx-overlays'
 import { addSPDX } from '@socketsecurity/micrograph/spdx-read'
-import { RichSBOMStore } from '@socketsecurity/micrograph/store'
+import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
 
 import type { ExecFileSyncOptions } from 'node:child_process'
 import type { CycloneDXExportOptions } from '@socketsecurity/micrograph/cyclonedx-export'
 import type { CycloneDXOverlayValues } from '@socketsecurity/micrograph/cyclonedx-overlays'
-import type { RichSBOMOverlayValues } from '@socketsecurity/micrograph/overlay-registry'
+import type { MicroSBOMOverlayValues } from '@socketsecurity/micrograph/overlay-registry'
 import type { SPDXExportOptions } from '@socketsecurity/micrograph/spdx-export'
 import type { SPDXOverlayValues } from '@socketsecurity/micrograph/spdx-overlays'
 
-type Values = RichSBOMOverlayValues & CycloneDXOverlayValues & SPDXOverlayValues
-export type SizesOverlays = RichSBOMOverlays<string, Values>
+type Values = MicroSBOMOverlayValues & CycloneDXOverlayValues & SPDXOverlayValues
+export type SizesOverlays = MicroSBOMOverlays<string, Values>
 type Pinned = { readonly url: string; readonly sha256: string }
 export type SizesFormat = 'cyclonedx' | 'spdx'
 export type SizesJson = readonly [SizesFormat, unknown]
@@ -83,7 +83,7 @@ const SPDX_TOOLS_JAVA: Pinned = {
 }
 
 export const SIZES_REGISTRY = defineGraphOverlayRegistry<Values>({
-  ...RICH_SBOM_OVERLAYS,
+  ...MICRO_SBOM_OVERLAYS,
   ...CYCLONEDX_OVERLAYS,
   ...SPDX_OVERLAYS,
 })
@@ -148,7 +148,7 @@ type Written = {
 
 /** An input's overlays as built, and its producer. */
 export async function sizesBuilt([format, json]: SizesJson): Promise<{ overlays: SizesOverlays; producer: number }> {
-  const overlays: SizesOverlays = new RichSBOMOverlays(new RichSBOMStore((id: string) => id), SIZES_REGISTRY)
+  const overlays: SizesOverlays = new MicroSBOMOverlays(new MicroSBOMStore((id: string) => id), SIZES_REGISTRY)
   const producer = await (format === 'spdx' ? addSPDX(overlays, json) : addCycloneDX(overlays, json))
   return { overlays, producer }
 }
@@ -176,7 +176,7 @@ async function written(name: string, format: SizesFormat, json: unknown): Promis
   }
   return {
     micrograph: await sizesMicrograph(overlays),
-    macrograph: JSON.stringify(await richSBOMMacrograph(overlays)),
+    macrograph: JSON.stringify(await microSBOMMacrograph(overlays)),
     cycloneDX: JSON.stringify(bom),
     cycloneDXVersion,
     spdx: JSON.stringify(document),

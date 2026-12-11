@@ -1,24 +1,24 @@
 import { describe, expect, it } from 'vitest'
 
-import { RICH_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { compileGraphSpec } from '../graph/graph-spec.js'
 import { ATLAS, atlasRandom, atlasStore } from '../testing/test-atlas-docs.js'
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import {
-  RICH_SBOM_SUBJECT_PATHS,
+  MICRO_SBOM_SUBJECT_PATHS,
   GraphSubjectIndex,
   GraphTreeMeter,
-  RichSBOMBudgetError,
-  RichSBOMSubjectIndex,
-  RichSBOMTreeMeter,
+  MicroSBOMBudgetError,
+  MicroSBOMSubjectIndex,
+  MicroSBOMTreeMeter,
   storeSubjectGraph,
 } from './subject-index.js'
 import { newStore, reactor, replaced } from '../testing/test-utils.js'
 
 import type { GraphSubjectGraph } from './subject-index.js'
-import type { RichSBOMSubjectKind } from './overlay-registry.js'
+import type { MicroSBOMSubjectKind } from './overlay-registry.js'
 
-const KINDS: readonly RichSBOMSubjectKind[] = [
+const KINDS: readonly MicroSBOMSubjectKind[] = [
   'producer',
   'workspace',
   'member',
@@ -36,12 +36,12 @@ describe('GraphSubjectIndex', () => {
       const { store } = fixture(newStore())
       const graph = storeSubjectGraph(store, await store.numbering())
       for (const kind of KINDS) {
-        const index = new GraphSubjectIndex(graph, new GraphTreeMeter(), RICH_SBOM_SPEC)
+        const index = new GraphSubjectIndex(graph, new GraphTreeMeter(), MICRO_SBOM_SPEC)
         const paths: number[][] = []
         await index.forEach(kind, path => {
           paths.push([...path])
         })
-        const depth = RICH_SBOM_SUBJECT_PATHS[kind].length
+        const depth = MICRO_SBOM_SUBJECT_PATHS[kind].length
         for (const path of paths) {
           for (let length = 0; length <= depth; length++) {
             const scope = path.slice(0, length)
@@ -63,16 +63,16 @@ describe('GraphSubjectIndex', () => {
     const { store, producer } = reactor(newStore())
     const numbering = await store.numbering()
     const graph = storeSubjectGraph(store, numbering)
-    const meter = new RichSBOMTreeMeter()
-    await new RichSBOMSubjectIndex(graph, meter).count('use', [])
+    const meter = new MicroSBOMTreeMeter()
+    await new MicroSBOMSubjectIndex(graph, meter).count('use', [])
     expect(meter.used).toBeGreaterThan(0)
-    const limited = new RichSBOMSubjectIndex(
+    const limited = new MicroSBOMSubjectIndex(
       graph,
-      new RichSBOMTreeMeter(meter.used - 1),
+      new MicroSBOMTreeMeter(meter.used - 1),
     )
     await expect(
       limited.count('use', [numbering.position(producer)]),
-    ).rejects.toThrow(RichSBOMBudgetError)
+    ).rejects.toThrow(MicroSBOMBudgetError)
   })
 })
 

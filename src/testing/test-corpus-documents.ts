@@ -1,7 +1,7 @@
 import { LockfileContents, defineLockfile } from '../lockfile/lockfile.js'
 import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.js'
-import { RichSBOMOverlays } from '../overlay/overlay.js'
-import { RichSBOMStore } from '../store/store.js'
+import { MicroSBOMOverlays } from '../overlay/overlay.js'
+import { MicroSBOMStore } from '../store/store.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { exportedText } from './test-generated-values.js'
 import { below, random } from './test-scenarios.js'
@@ -48,7 +48,7 @@ const GROUP_NAMES = ['main', 'test', 'build']
 export async function lockfileDocument(seed: number, scale: number, shared: boolean): Promise<unknown[]> {
   const plans = memberPlans(seed, scale)
   const next = random(seed + 1000)
-  const store = new RichSBOMStore(identity)
+  const store = new MicroSBOMStore(identity)
   const packages = store.batch()
   const refs = [0, 1, 2].map(at => packages.add({ kind: 'package', id: `p${at}@1` }))
   const packageNode = await packages.commit()
@@ -115,7 +115,7 @@ export async function lockfileDocument(seed: number, scale: number, shared: bool
   const producer = batch.add({ kind: 'producer', tool: 't', workspaces: written })
   const other = shared ? batch.add({ kind: 'producer', tool: 'u', workspaces: [written[0] ?? -1] }) : undefined
   const node = await batch.commit()
-  const overlays = new RichSBOMOverlays(store, CORPUS_REGISTRIES['rich-sbom'])
+  const overlays = new MicroSBOMOverlays(store, CORPUS_REGISTRIES['micro-sbom'])
   for (const { workspace, member, dependency } of declared) {
     for (const holder of other === undefined || workspace > 0 ? [producer] : [producer, other]) {
       overlays.set(

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { addSingleMemberProducer, singleMemberGraph } from './single-member-graph.js'
-import { RichSBOMStore } from '../store/store.js'
+import { MicroSBOMStore } from '../store/store.js'
 
 import type { SingleMemberDependencies, SingleMemberDocument } from './single-member-graph.js'
 
@@ -35,7 +35,7 @@ function documentOf(
 }
 
 async function roundTrip(doc: SingleMemberDocument) {
-  const store = new RichSBOMStore((id: string) => id)
+  const store = new MicroSBOMStore((id: string) => id)
   const { producer, packageAt } = await addSingleMemberProducer(store, doc)
   const { root, packages } = singleMemberGraph(store, producer, doc.group, unwritable)
   for (const ref of doc.refs) {
@@ -103,7 +103,7 @@ describe('single-member graphs', () => {
   })
 
   it('refuses a group of another name', async () => {
-    const store = new RichSBOMStore((id: string) => id)
+    const store = new MicroSBOMStore((id: string) => id)
     const { producer } = await addSingleMemberProducer(store, documentOf({ root: [] }))
     expect(() => singleMemberGraph(store, producer, 'other', unwritable)).toThrow('one group, other')
   })

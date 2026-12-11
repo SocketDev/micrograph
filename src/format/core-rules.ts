@@ -1,10 +1,10 @@
 import { sortedUniq } from '../util/arrays.js'
-import { RICH_SBOM_KINDS, RICH_SBOM_SPEC, isObject } from './document.js'
+import { MICRO_SBOM_KINDS, MICRO_SBOM_SPEC, isObject } from './document.js'
 import { graphEdgeIn } from '../graph/graph-spec.js'
 import { forEachStronglyConnected } from '../util/sharing.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
-import type { RichSBOMKind } from './document.js'
+import type { MicroSBOMKind } from './document.js'
 import type {
   GraphBreak,
   GraphNodeAccess,
@@ -14,7 +14,7 @@ import type {
   GraphTargets,
 } from '../graph/graph-spec.js'
 
-const SPEC = RICH_SBOM_SPEC
+const SPEC = MICRO_SBOM_SPEC
 
 const BREAK_RULES = [
   'E5',
@@ -29,12 +29,12 @@ const BREAK_RULES = [
   'W14',
 ] as const
 
-export type RichSBOMBreak = {
+export type MicroSBOMBreak = {
   rule: (typeof BREAK_RULES)[number]
   detail: string
 }
 
-export function richSBOMBreak({ rule, detail }: GraphBreak): RichSBOMBreak {
+export function microSBOMBreak({ rule, detail }: GraphBreak): MicroSBOMBreak {
   const known = BREAK_RULES.find(name => name === rule)
   if (known === undefined) {
     throw new Error(`The spec names a rule ${rule} the types do not`)
@@ -42,27 +42,27 @@ export function richSBOMBreak({ rule, detail }: GraphBreak): RichSBOMBreak {
   return { rule: known, detail }
 }
 
-export type RichSBOMTargets = GraphTargets
+export type MicroSBOMTargets = GraphTargets
 
-export type RichSBOMNodeAccess = GraphNodeAccess
+export type MicroSBOMNodeAccess = GraphNodeAccess
 
-export function richSBOMNodeBreak(
+export function microSBOMNodeBreak(
   nodes: GraphNodeAccess,
   node: number,
   spec: GraphSpec = SPEC,
-): RichSBOMBreak | undefined {
+): MicroSBOMBreak | undefined {
   const broken = graphNodeBreak(spec, nodes, node, true)
-  return broken && richSBOMBreak(broken)
+  return broken && microSBOMBreak(broken)
 }
 
 // The builder trusts its host for these (§4).
-export function richSBOMLoaderBreak(
+export function microSBOMLoaderBreak(
   nodes: GraphNodeAccess,
   node: number,
   spec: GraphSpec = SPEC,
-): RichSBOMBreak | undefined {
+): MicroSBOMBreak | undefined {
   const broken = graphNodeBreak(spec, nodes, node, false)
-  return broken && richSBOMBreak(broken)
+  return broken && microSBOMBreak(broken)
 }
 
 /** The first break of the node rules a builder checks, or of the rest. */
@@ -98,19 +98,19 @@ export function graphNodeBreaks(
   return breaks
 }
 
-export function richSBOMNodeBreaks(
+export function microSBOMNodeBreaks(
   nodes: GraphNodeAccess,
   node: number,
-): RichSBOMBreak[] {
-  return graphNodeBreaks(SPEC, nodes, node).map(richSBOMBreak)
+): MicroSBOMBreak[] {
+  return graphNodeBreaks(SPEC, nodes, node).map(microSBOMBreak)
 }
 
 export function breaksW4(
   nodes: GraphNodeAccess,
   node: number,
-): RichSBOMBreak | undefined {
+): MicroSBOMBreak | undefined {
   const broken = graphListBreak(SPEC, nodes, node)
-  return broken && richSBOMBreak(broken)
+  return broken && microSBOMBreak(broken)
 }
 
 export function graphListBreak(
@@ -138,9 +138,9 @@ export function breaksW10(
   nodes: GraphNodeAccess,
   node: number,
   inOneCycle: (from: number, to: number) => boolean,
-): RichSBOMBreak | undefined {
+): MicroSBOMBreak | undefined {
   const broken = graphForwardBreak(SPEC, nodes, node, inOneCycle)
-  return broken && richSBOMBreak(broken)
+  return broken && microSBOMBreak(broken)
 }
 
 export function graphForwardBreak(
@@ -187,7 +187,7 @@ function eachTrieLeaf(
   }
 }
 
-export function richSBOMW3bBreaks(
+export function microSBOMW3bBreaks(
   nodes: GraphNodeAccess,
   size: number,
   dependencies: readonly number[],
@@ -278,7 +278,7 @@ export async function graphReachedWithinBreaks(
     }
     return check.roots
   }
-  const addRoots = (listing: number[], targets: RichSBOMTargets) => {
+  const addRoots = (listing: number[], targets: MicroSBOMTargets) => {
     for (const root of targets) {
       if (relevant[root]) {
         rootsFor(listing).push(root)
@@ -510,11 +510,11 @@ function includes(sorted: readonly number[], member: number): boolean {
   return sorted[low] === member
 }
 
-export function richSBOMHeaderBreak(
+export function microSBOMHeaderBreak(
   doc: readonly unknown[],
-): RichSBOMBreak | undefined {
+): MicroSBOMBreak | undefined {
   const broken = graphHeaderBreak(SPEC, doc)
-  return broken && richSBOMBreak(broken)
+  return broken && microSBOMBreak(broken)
 }
 
 export function graphHeaderBreak(
@@ -610,19 +610,19 @@ export function classifyGraphRecords(
   return { codes, outOfBlock }
 }
 
-export type RichSBOMRecordClass = RichSBOMKind | 'body' | 'scoped' | undefined
+export type MicroSBOMRecordClass = MicroSBOMKind | 'body' | 'scoped' | undefined
 
-export function classifyRichSBOMRecords(doc: readonly unknown[]): {
-  classes: RichSBOMRecordClass[]
+export function classifyMicroSBOMRecords(doc: readonly unknown[]): {
+  classes: MicroSBOMRecordClass[]
   outOfBlock: { at: number; detail: string }[]
 } {
   const { codes, outOfBlock } = classifyGraphRecords(doc)
-  const classes = Array.from(codes, (code): RichSBOMRecordClass =>
+  const classes = Array.from(codes, (code): MicroSBOMRecordClass =>
     code === RECORD_BODY
       ? 'body'
       : code === RECORD_SCOPED
         ? 'scoped'
-        : RICH_SBOM_KINDS[code],
+        : MICRO_SBOM_KINDS[code],
   )
   return { classes, outOfBlock }
 }

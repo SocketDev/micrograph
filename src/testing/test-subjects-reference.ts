@@ -29,7 +29,7 @@ export function isSubjectKind(kind: string): kind is SubjectKind {
 
 type LiftForm = 'end' | 'level' | 'reach' | 'name'
 
-// Query language §5's lifts of Rich SBOM.
+// Query language §5's lifts of MicroSBOM.
 const LIFTS: readonly (readonly [from: SubjectKind, to: SubjectKind, form: LiftForm])[] = [
   ['use', 'group', 'end'],
   ['group', 'member', 'end'],

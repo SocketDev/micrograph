@@ -7,7 +7,7 @@ import { build as singleProject } from '../../examples/single-project/build.js'
 import { build as workspaceModules } from '../../examples/workspace-modules/build.js'
 import { newStore, randomModules } from './test-utils.js'
 
-import type { RichSBOM } from '../format/document.js'
+import type { MicroSBOM } from '../format/document.js'
 import type { SBOMCompleteness } from '../projection/sbom-projection.js'
 
 type Fields = { readonly [name: string]: unknown }
@@ -171,7 +171,7 @@ function completenessOf(record: Fields): SBOMCompleteness {
 }
 
 /** Each record's dependencies as a reader of one member and one group gives them. */
-export function dependenciesIn(graph: RichSBOM, nameOf: (idOrKey: string) => string): Map<string, ReadBack> {
+export function dependenciesIn(graph: MicroSBOM, nameOf: (idOrKey: string) => string): Map<string, ReadBack> {
   const fields: readonly Fields[] = graph
   const nameAt = (at: number) => {
     const record = fields[at]

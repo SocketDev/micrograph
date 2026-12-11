@@ -1,33 +1,33 @@
 import { canonicalJson } from '../util/canonical-json.js'
-import { RICH_SBOM_HEADER, isObject } from '../format/document.js'
+import { MICRO_SBOM_HEADER, isObject } from '../format/document.js'
 import {
   GraphOverlayError,
-  RichSBOMOverlays,
-  composeRichSBOMOverlays,
+  MicroSBOMOverlays,
+  composeMicroSBOMOverlays,
 } from '../overlay/overlay.js'
 import { readGraphOverlayForm } from '../overlay/overlay-forms.js'
 import {
-  RICH_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
 import {
-  RichSBOMRecordError,
-  RichSBOMStore,
-  composeRichSBOMs,
+  MicroSBOMRecordError,
+  MicroSBOMStore,
+  composeMicroSBOMs,
 } from '../store/store.js'
 import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.js'
 import { LockfileContents, defineLockfile } from '../lockfile/lockfile.js'
 import { identity, push } from './test-utils.js'
-import { validateRichSBOM } from '../format/validate.js'
+import { validateMicroSBOM } from '../format/validate.js'
 import { GraphTextError } from '../graph/graph-validate.js'
 
 import type { LockfileSubject } from '../lockfile/lockfile.js'
 import type {
-  RichSBOMOverlayValues,
+  MicroSBOMOverlayValues,
   GraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
 
-type HostValues = RichSBOMOverlayValues & {
+type HostValues = MicroSBOMOverlayValues & {
   'example.advisory': Readonly<Record<string, unknown>>
   'example.affects': Readonly<Record<string, unknown>>
   'example.label': Readonly<Record<string, unknown>>
@@ -39,7 +39,7 @@ function isString(value: unknown): value is string {
 }
 
 const HOST: GraphOverlayRegistry<HostValues> = defineGraphOverlayRegistry({
-  ...RICH_SBOM_OVERLAYS,
+  ...MICRO_SBOM_OVERLAYS,
   'example.advisory': { body: true, value: { type: 'json' }, isValue: isObject },
   'example.affects': {
     subject: 'producerPackage',
@@ -107,7 +107,7 @@ function packages(doc: unknown[], count: number, prefix = 'pkg-'): number {
 const SHAPES = {
   // Each dependency brings in the one before it.
   chain(n: number): unknown[] {
-    const doc: unknown[] = [RICH_SBOM_HEADER]
+    const doc: unknown[] = [MICRO_SBOM_HEADER]
     const first = packages(doc, n)
     for (let at = 0; at < n; at++) {
       doc.push(
@@ -125,7 +125,7 @@ const SHAPES = {
   },
   // One dependsOn cycle over two packages, which shares down to two nodes.
   ring(n: number): unknown[] {
-    const doc: unknown[] = [RICH_SBOM_HEADER]
+    const doc: unknown[] = [MICRO_SBOM_HEADER]
     const first = packages(doc, 2)
     const start = doc.length
     for (let at = 0; at < n; at++) {
@@ -141,7 +141,7 @@ const SHAPES = {
   // Two dependencies per layer, each bringing in both of the layer below:
   // 2^n paths, 2n uses.
   layers(n: number): unknown[] {
-    const doc: unknown[] = [RICH_SBOM_HEADER]
+    const doc: unknown[] = [MICRO_SBOM_HEADER]
     const first = packages(doc, 2 * n)
     const start = doc.length
     for (let layer = 0; layer < n; layer++) {
@@ -164,7 +164,7 @@ const SHAPES = {
   // Two n-cliques of dependencies over the same packages, the second also
   // bringing in the first: both share down to one clique.
   cliqueIntoClique(n: number): unknown[] {
-    const doc: unknown[] = [RICH_SBOM_HEADER]
+    const doc: unknown[] = [MICRO_SBOM_HEADER]
     const first = packages(doc, n)
     const inner = Array.from({ length: n }, (_, at) => first + n + at)
     const outer = Array.from({ length: n }, (_, at) => first + 2 * n + at)
@@ -185,7 +185,7 @@ const SHAPES = {
   // dependencies down to a module dependency on that member, and one more
   // workspace without it.
   sharedMember(n: number): unknown[] {
-    const doc: unknown[] = [RICH_SBOM_HEADER]
+    const doc: unknown[] = [MICRO_SBOM_HEADER]
     const first = packages(doc, n)
     // After the module dependency, the chain and the group.
     const shared = first + n + 1 + n + 1
@@ -225,7 +225,7 @@ const SHAPES = {
   // A chain of n dependencies, each also on a module dependency on a member of
   // its own, all in one workspace, and one more workspace without them.
   distinctModules(n: number): unknown[] {
-    const doc: unknown[] = [RICH_SBOM_HEADER]
+    const doc: unknown[] = [MICRO_SBOM_HEADER]
     const first = packages(doc, n)
     // After the module dependencies, the chain and the group.
     const members = first + 3 * n + 1
@@ -269,7 +269,7 @@ const SHAPES = {
   // groups all lead to a chain of n dependencies down to a module dependency
   // on the shared member, and one more workspace without it.
   sharedTree(n: number): unknown[] {
-    const doc: unknown[] = [RICH_SBOM_HEADER]
+    const doc: unknown[] = [MICRO_SBOM_HEADER]
     const first = packages(doc, n)
     // After the module dependency, the chain and the groups.
     const shared = first + n + 1 + n + n
@@ -320,7 +320,7 @@ const SHAPES = {
   // n workspaces, each a member with a main group on a dependency of its own
   // and a dev group on that dependency's child, and one leaf they all share.
   projects(n: number): unknown[] {
-    const doc: unknown[] = [RICH_SBOM_HEADER]
+    const doc: unknown[] = [MICRO_SBOM_HEADER]
     const first = packages(doc, 2 * n + 1)
     const leaf = push(doc, { type: 'dependency', package: first + 2 * n })
     for (let at = 0; at < n; at++) {
@@ -368,7 +368,7 @@ const SHAPES = {
   },
   // n members, each labelled with one shared body of `chars` characters.
   sharedBody(n: number, chars = 0): unknown[] {
-    const doc: unknown[] = [RICH_SBOM_HEADER]
+    const doc: unknown[] = [MICRO_SBOM_HEADER]
     const group = push(doc, { type: 'dependencyGroup', name: 'main' })
     const first = doc.length
     for (let at = 0; at < n; at++) {
@@ -407,7 +407,7 @@ const SHAPES = {
   // n members sharing one group of a chain of n dependencies, a note on each
   // of their n² uses.
   sharedGroup(n: number): unknown[] {
-    const doc: unknown[] = [RICH_SBOM_HEADER]
+    const doc: unknown[] = [MICRO_SBOM_HEADER]
     const first = packages(doc, n)
     for (let at = 0; at < n; at++) {
       doc.push({
@@ -428,7 +428,7 @@ const SHAPES = {
   // where the group replaces the chain's end with a dependency of its own: n
   // distinct trees of n + 2 uses.
   distinctReplacements(n: number): unknown[] {
-    const doc: unknown[] = [RICH_SBOM_HEADER]
+    const doc: unknown[] = [MICRO_SBOM_HEADER]
     const end = packages(doc, 1, 'end-')
     const ends = packages(doc, n, 'own-')
     const chain = packages(doc, n)
@@ -562,14 +562,14 @@ export function below(next: Random, n: number): number {
 
 // A producer of random cyclic graphs, through the builder.
 function located(
-  store: RichSBOMStore<string>,
+  store: MicroSBOMStore<string>,
   next: Random,
   node: (ref: number) => number,
   producer: number,
   workspace: number,
   members: readonly number[],
-): RichSBOMOverlays<string, HostValues> {
-  const overlays = new RichSBOMOverlays(store, HOST)
+): MicroSBOMOverlays<string, HostValues> {
+  const overlays = new MicroSBOMOverlays(store, HOST)
   overlays.set('producer', [node(producer)], { name: 'example' })
   for (const member of members) {
     if (next() < 0.7) {
@@ -587,8 +587,8 @@ function located(
 // lockfile encoder would.
 async function randomRecords(
   next: Random,
-): Promise<RichSBOMOverlays<string, HostValues>> {
-  const store = new RichSBOMStore(identity)
+): Promise<MicroSBOMOverlays<string, HostValues>> {
+  const store = new MicroSBOMStore(identity)
   const batch = store.batch()
   const pick = (n: number) => below(next, n)
   const packageCount = 1 + pick(4)
@@ -651,8 +651,8 @@ async function randomRecords(
 
 async function randomLockfile(
   next: Random,
-): Promise<RichSBOMOverlays<string, HostValues>> {
-  const store = new RichSBOMStore(identity)
+): Promise<MicroSBOMOverlays<string, HostValues>> {
+  const store = new MicroSBOMStore(identity)
   const pick = (n: number) => below(next, n)
   const packageCount = 1 + pick(4)
   const memberCount = 1 + pick(3)
@@ -833,7 +833,7 @@ function mutate(next: Random, doc: unknown[]): void {
 const OVERLAY_RULES = new Set(['O1', 'O2', 'O3', 'O4'])
 
 export function ruleOf(error: unknown): string | undefined {
-  return error instanceof RichSBOMRecordError ||
+  return error instanceof MicroSBOMRecordError ||
     error instanceof GraphOverlayError
     ? error.rule
     : undefined
@@ -847,22 +847,22 @@ function describeError(error: unknown): string {
 
 export const SCENARIOS = {
   async validate(input: unknown) {
-    const problems = await validateRichSBOM(documentOf(input), HOST, {
+    const problems = await validateMicroSBOM(documentOf(input), HOST, {
       lockfileForm: !(isObject(input) && input['lockfileForm'] === false),
     })
     return { rules: rulesOf(problems) }
   },
   async load(input: unknown) {
-    const { store } = await RichSBOMStore.load(documentOf(input), identity)
+    const { store } = await MicroSBOMStore.load(documentOf(input), identity)
     return { size: store.size }
   },
   async addDocument(input: unknown) {
-    const store = new RichSBOMStore(identity)
+    const store = new MicroSBOMStore(identity)
     await store.addDocument(documentOf(input))
     return { size: store.size }
   },
   async loadOverlays(input: unknown) {
-    const overlays = await RichSBOMOverlays.load(
+    const overlays = await MicroSBOMOverlays.load(
       documentOf(input),
       identity,
       HOST,
@@ -879,16 +879,16 @@ export const SCENARIOS = {
       : Array.from({ length: numberAt(input, 'times') ?? 2 }, () =>
           documentOf(input),
         )
-    const parts: RichSBOMOverlays<string, HostValues>[] = []
+    const parts: MicroSBOMOverlays<string, HostValues>[] = []
     for (const doc of docs) {
-      parts.push(await RichSBOMOverlays.load(doc, identity, HOST))
+      parts.push(await MicroSBOMOverlays.load(doc, identity, HOST))
     }
-    const composed = await composeRichSBOMOverlays(HOST, identity, ...parts)
+    const composed = await composeMicroSBOMOverlays(HOST, identity, ...parts)
     const written = await text(composed)
     const problems =
       isObject(input) && input['check'] === false
         ? undefined
-        : await validateRichSBOM(JSON.parse(written), HOST)
+        : await validateMicroSBOM(JSON.parse(written), HOST)
     return {
       nodes: composed.store.size,
       rules: problems && rulesOf(problems),
@@ -927,14 +927,14 @@ export const SCENARIOS = {
       const b = await generate(next)
       const textA = await text(a)
       const docA: unknown[] = JSON.parse(textA)
-      const rules = carried(rulesOf(await validateRichSBOM(docA, HOST)))
+      const rules = carried(rulesOf(await validateMicroSBOM(docA, HOST)))
       if (rules.length) {
         failures.push(`written document breaks ${rules.join()}`)
         continue
       }
-      const loaded = await RichSBOMOverlays.load(docA, identity, HOST)
-      const compose = (...parts: RichSBOMOverlays<string, HostValues>[]) =>
-        composeRichSBOMOverlays(HOST, identity, ...parts).then(composed =>
+      const loaded = await MicroSBOMOverlays.load(docA, identity, HOST)
+      const compose = (...parts: MicroSBOMOverlays<string, HostValues>[]) =>
+        composeMicroSBOMOverlays(HOST, identity, ...parts).then(composed =>
           text(composed),
         )
       if ((await compose(loaded)) !== textA) {
@@ -948,15 +948,15 @@ export const SCENARIOS = {
         failures.push('composing a document with itself changes it')
       }
       const composedRules = carried(
-        rulesOf(await validateRichSBOM(JSON.parse(ab), HOST)),
+        rulesOf(await validateMicroSBOM(JSON.parse(ab), HOST)),
       )
       if (composedRules.length) {
         failures.push(`a composed document breaks ${composedRules.join()}`)
       }
-      const stores = await composeRichSBOMs(identity, a.store, b.store)
+      const stores = await composeMicroSBOMs(identity, a.store, b.store)
       if (
         (await text(stores)) !==
-        (await text(await composeRichSBOMs(identity, b.store, a.store)))
+        (await text(await composeMicroSBOMs(identity, b.store, a.store)))
       ) {
         failures.push('store composition is not commutative')
       }
@@ -981,7 +981,7 @@ export const SCENARIOS = {
       for (let times = 1 + below(next, 3); times > 0; times--) {
         mutate(next, doc)
       }
-      const rules = await validateRichSBOM(doc, HOST).then(
+      const rules = await validateMicroSBOM(doc, HOST).then(
         rulesOf,
         (error: unknown) => {
           if (error instanceof GraphTextError) {
@@ -992,7 +992,7 @@ export const SCENARIOS = {
       )
       if (!rules) {
         refused++
-        const loadError = await RichSBOMOverlays.load(doc, identity, HOST).then(
+        const loadError = await MicroSBOMOverlays.load(doc, identity, HOST).then(
           () => new Error('accepts a document that is not I-JSON'),
           (thrown: unknown) => thrown,
         )
@@ -1001,9 +1001,9 @@ export const SCENARIOS = {
         }
         continue
       }
-      let overlays: RichSBOMOverlays<string, HostValues> | undefined
+      let overlays: MicroSBOMOverlays<string, HostValues> | undefined
       try {
-        overlays = await RichSBOMOverlays.load(doc, identity, HOST)
+        overlays = await MicroSBOMOverlays.load(doc, identity, HOST)
         loaded++
         const broken = rules.filter(rule => OVERLAY_RULES.has(rule))
         if (broken.length) {
@@ -1025,14 +1025,14 @@ export const SCENARIOS = {
       const carriesW13 = rules.some(rule => !OVERLAY_RULES.has(rule))
       if (overlays) {
         try {
-          const composed = await composeRichSBOMOverlays(
+          const composed = await composeMicroSBOMOverlays(
             HOST,
             identity,
             overlays,
             overlays,
           )
           const after = rulesOf(
-            await validateRichSBOM(JSON.parse(await text(composed)), HOST),
+            await validateMicroSBOM(JSON.parse(await text(composed)), HOST),
           ).filter(rule => rule !== 'W13' || !carriesW13)
           if (after.length) {
             note('composition', new Error(`breaks ${after.join()}`))

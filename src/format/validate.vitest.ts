@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { RICH_SBOM_HEADER } from './document.js'
-import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
-import { RichSBOMOverlays } from '../overlay/overlay.js'
+import { MICRO_SBOM_HEADER } from './document.js'
+import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
+import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import {
   FAILUREACCESS,
   GUAVA,
@@ -11,11 +11,11 @@ import {
   reactor,
   reactorRecords,
 } from '../testing/test-utils.js'
-import { validateRichSBOM } from './validate.js'
+import { validateMicroSBOM } from './validate.js'
 
-import type { RichSBOM } from './document.js'
+import type { MicroSBOM } from './document.js'
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
-import type { RichSBOMRule } from './validate.js'
+import type { MicroSBOMRule } from './validate.js'
 
 function withRecord(
   doc: readonly unknown[],
@@ -27,22 +27,22 @@ function withRecord(
   return changed
 }
 
-async function rulesBroken(doc: readonly unknown[]): Promise<RichSBOMRule[]> {
+async function rulesBroken(doc: readonly unknown[]): Promise<MicroSBOMRule[]> {
   return [
     ...new Set(
-      (await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)).map(({ rule }) => rule),
+      (await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)).map(({ rule }) => rule),
     ),
   ]
 }
 
 function check(doc: readonly unknown[]) {
-  return validateRichSBOM(doc, RICH_SBOM_OVERLAYS)
+  return validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)
 }
 
 // A workspace whose members a and b depend on each other as modules.
-function mutualRecords(source: string): RichSBOM {
+function mutualRecords(source: string): MicroSBOM {
   return [
-    RICH_SBOM_HEADER,
+    MICRO_SBOM_HEADER,
     { type: 'dependency', member: 6 },
     { type: 'dependency', member: 5 },
     { type: 'dependencyGroup', name: 'main', direct: [1] },
@@ -54,7 +54,7 @@ function mutualRecords(source: string): RichSBOM {
   ]
 }
 
-describe('validateRichSBOM', () => {
+describe('validateMicroSBOM', () => {
   it('accepts the reactor of the spec', async () => {
     expect(await check(reactorRecords())).toEqual([])
   })
@@ -79,9 +79,9 @@ describe('validateRichSBOM', () => {
   })
 
   it.for<{
-    rule: RichSBOMRule
+    rule: MicroSBOMRule
     title: string
-    broken: (doc: RichSBOM) => unknown[]
+    broken: (doc: MicroSBOM) => unknown[]
   }>([
     {
       rule: 'W1',
@@ -171,7 +171,7 @@ describe('validateRichSBOM', () => {
       rule: 'W8',
       title: 'two packages of one id',
       broken: () => [
-        RICH_SBOM_HEADER,
+        MICRO_SBOM_HEADER,
         { type: 'package', id: FAILUREACCESS },
         { type: 'package', id: GUAVA },
         { type: 'package', id: MODULE_A },
@@ -235,13 +235,13 @@ describe('validateRichSBOM', () => {
     const both: Record<string, unknown> = { type: 'dependency', package: 1, member: 8 }
     const broken: unknown[] = withRecord(reactorRecords(), 4, both)
     expect(
-      (await validateRichSBOM(broken, RICH_SBOM_OVERLAYS)).map(({ rule }) => rule),
+      (await validateMicroSBOM(broken, MICRO_SBOM_OVERLAYS)).map(({ rule }) => rule),
     ).toContain('W2')
   })
 
   it('reports incomplete without unresolved, a flag other than true, or a flagged module dependency as W2', async () => {
     const records = (dependency: object, group: object): unknown[] => [
-      RICH_SBOM_HEADER,
+      MICRO_SBOM_HEADER,
       { type: 'package', id: 'a' },
       { type: 'dependency', package: 1, ...dependency },
       { type: 'dependencyGroup', name: 'main', direct: [2], ...group },
@@ -262,32 +262,32 @@ describe('validateRichSBOM', () => {
   })
 
   it('reports a document that is no array as W0', async () => {
-    const parsed = JSON.parse(JSON.stringify({ header: RICH_SBOM_HEADER }))
-    expect(await validateRichSBOM(parsed, RICH_SBOM_OVERLAYS)).toEqual([
+    const parsed = JSON.parse(JSON.stringify({ header: MICRO_SBOM_HEADER }))
+    expect(await validateMicroSBOM(parsed, MICRO_SBOM_OVERLAYS)).toEqual([
       { rule: 'W0', at: 0, detail: 'the document is no array of records' },
     ])
     await expect(
-      RichSBOMOverlays.load(parsed, (id: string) => id, RICH_SBOM_OVERLAYS),
+      MicroSBOMOverlays.load(parsed, (id: string) => id, MICRO_SBOM_OVERLAYS),
     ).rejects.toMatchObject({ rule: 'W0' })
   })
 
   it('reports a second header, none or another spec as W0, another version as E5', async () => {
     const doc = reactorRecords()
     expect(
-      await rulesBroken([RICH_SBOM_HEADER, ...doc]),
+      await rulesBroken([MICRO_SBOM_HEADER, ...doc]),
     ).toContain('W0')
     expect(await rulesBroken(doc.slice(1))).toEqual(['W0'])
     const bare: object = Object.create(null)
     for (const [header, rule] of [
-      [{ type: 'header', spec: 'rich-sbom-v1' }, 'W0'],
-      [{ ...RICH_SBOM_HEADER, spec: 'other' }, 'W0'],
-      [{ ...RICH_SBOM_HEADER, version: 2 }, 'E5'],
-      [{ type: 'header', spec: 'rich-sbom' }, 'E5'],
-      [{ ...RICH_SBOM_HEADER, version: Symbol('1') }, 'E5'],
-      [{ ...RICH_SBOM_HEADER, version: bare }, 'E5'],
+      [{ type: 'header', spec: 'micro-sbom-v1' }, 'W0'],
+      [{ ...MICRO_SBOM_HEADER, spec: 'other' }, 'W0'],
+      [{ ...MICRO_SBOM_HEADER, version: 2 }, 'E5'],
+      [{ type: 'header', spec: 'micro-sbom' }, 'E5'],
+      [{ ...MICRO_SBOM_HEADER, version: Symbol('1') }, 'E5'],
+      [{ ...MICRO_SBOM_HEADER, version: bare }, 'E5'],
     ] as const) {
       const other: unknown[] = withRecord(doc, 0, header)
-      expect(await validateRichSBOM(other, RICH_SBOM_OVERLAYS)).toMatchObject([
+      expect(await validateMicroSBOM(other, MICRO_SBOM_OVERLAYS)).toMatchObject([
         { rule, at: 0 },
       ])
     }
@@ -300,8 +300,8 @@ describe('validateRichSBOM', () => {
 
   it('reports a reference to a later record as W10, but for the two edges that may', async () => {
     expect(await check(mutualRecords('.'))).toEqual([])
-    const doc: RichSBOM = [
-      RICH_SBOM_HEADER,
+    const doc: MicroSBOM = [
+      MICRO_SBOM_HEADER,
       { type: 'package', id: 'pkg:npm/a' },
       { type: 'package', id: 'pkg:npm/b' },
       { type: 'dependency', package: 1, dependsOn: [4] },
@@ -333,9 +333,9 @@ const FLAGGED: GraphOverlayRegistry<{ flag: Flag; locations: { file: string } }>
   },
 }
 
-async function withOverlays(): Promise<RichSBOM> {
+async function withOverlays(): Promise<MicroSBOM> {
   const { store } = reactor(newStore())
-  const overlays = new RichSBOMOverlays(store, FLAGGED)
+  const overlays = new MicroSBOMOverlays(store, FLAGGED)
   const numbering = await store.numbering()
   const [producer = -1] = numbering.table('producer')
   const [workspace = -1] = numbering.table('workspace')
@@ -349,14 +349,14 @@ async function withOverlays(): Promise<RichSBOM> {
   return overlays.document()
 }
 
-describe('validateRichSBOM on overlays', () => {
+describe('validateMicroSBOM on overlays', () => {
   it('accepts the overlays a store writes', async () => {
-    expect(await validateRichSBOM(await withOverlays(), FLAGGED)).toEqual([])
+    expect(await validateMicroSBOM(await withOverlays(), FLAGGED)).toEqual([])
   })
 
   it('skips overlays of names the registry lacks', async () => {
     const doc = await withOverlays()
-    expect(await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)).toEqual([])
+    expect(await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)).toEqual([])
   })
 
   it('reports a scope that is no subject path, or two over one subject, as O1', async () => {
@@ -370,11 +370,11 @@ describe('validateRichSBOM on overlays', () => {
     }
     const strayed: unknown[] = withRecord(doc, at, { ...record, scope: [0] })
     expect(
-      (await validateRichSBOM(strayed, FLAGGED)).map(({ rule }) => rule),
+      (await validateMicroSBOM(strayed, FLAGGED)).map(({ rule }) => rule),
     ).toEqual(['O1'])
     const over: unknown[] = [...doc, { ...record, scope: record.scope.slice(0, 2) }]
     expect(
-      (await validateRichSBOM(over, FLAGGED)).map(({ rule }) => rule),
+      (await validateMicroSBOM(over, FLAGGED)).map(({ rule }) => rule),
     ).toEqual(['O1'])
   })
 
@@ -390,7 +390,7 @@ describe('validateRichSBOM on overlays', () => {
       subjects: record.subjects + 1,
     })
     expect(
-      (await validateRichSBOM(miscounted, FLAGGED)).map(({ rule }) => rule),
+      (await validateMicroSBOM(miscounted, FLAGGED)).map(({ rule }) => rule),
     ).toEqual(['O2'])
   })
 
@@ -413,7 +413,7 @@ describe('validateRichSBOM on overlays', () => {
       entries: ['yes'],
     })
     expect(
-      (await validateRichSBOM(refused, FLAGGED)).map(({ rule }) => rule),
+      (await validateMicroSBOM(refused, FLAGGED)).map(({ rule }) => rule),
     ).toEqual(['O3'])
   })
 })
@@ -446,9 +446,9 @@ const SHARED: GraphOverlayRegistry<{
   },
 }
 
-async function withBodies(): Promise<RichSBOM> {
+async function withBodies(): Promise<MicroSBOM> {
   const { store } = reactor(newStore())
-  const overlays = new RichSBOMOverlays(store, SHARED)
+  const overlays = new MicroSBOMOverlays(store, SHARED)
   const numbering = await store.numbering()
   for (const pkg of numbering.table('package')) {
     overlays.set('example.affects', [pkg], { id: 'EX-1' })
@@ -458,11 +458,11 @@ async function withBodies(): Promise<RichSBOM> {
   return overlays.document()
 }
 
-async function sharedRules(doc: readonly unknown[]): Promise<RichSBOMRule[]> {
-  return (await validateRichSBOM(doc, SHARED)).map(({ rule }) => rule)
+async function sharedRules(doc: readonly unknown[]): Promise<MicroSBOMRule[]> {
+  return (await validateMicroSBOM(doc, SHARED)).map(({ rule }) => rule)
 }
 
-describe('validateRichSBOM on shared bodies', () => {
+describe('validateMicroSBOM on shared bodies', () => {
   it('accepts the bodies and references a store writes', async () => {
     expect(await sharedRules(await withBodies())).toEqual([])
   })

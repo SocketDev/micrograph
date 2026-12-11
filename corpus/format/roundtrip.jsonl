@@ -1,11 +1,11 @@
-{"name":"spec-example","from":"docs","registry":"rich-sbom","micrograph":"spec-example","macrograph":"spec-example"}
-{"name":"example-single-project","from":"snapshot","registry":"rich-sbom","micrograph":"example-single-project","macrograph":"example-single-project"}
-{"name":"example-workspace-modules","from":"snapshot","registry":"rich-sbom","micrograph":"example-workspace-modules","macrograph":"example-workspace-modules"}
+{"name":"spec-example","from":"docs","registry":"micro-sbom","micrograph":"spec-example","macrograph":"spec-example"}
+{"name":"example-single-project","from":"snapshot","registry":"micro-sbom","micrograph":"example-single-project","macrograph":"example-single-project"}
+{"name":"example-workspace-modules","from":"snapshot","registry":"micro-sbom","micrograph":"example-workspace-modules","macrograph":"example-workspace-modules"}
 {"name":"example-dependency-groups","from":"snapshot","registry":"example","micrograph":"example-dependency-groups","macrograph":"example-dependency-groups"}
-{"name":"example-replacement","from":"snapshot","registry":"rich-sbom","micrograph":"example-replacement","macrograph":"example-replacement"}
-{"name":"example-cycle","from":"snapshot","registry":"rich-sbom","micrograph":"example-cycle","macrograph":"example-cycle"}
+{"name":"example-replacement","from":"snapshot","registry":"micro-sbom","micrograph":"example-replacement","macrograph":"example-replacement"}
+{"name":"example-cycle","from":"snapshot","registry":"micro-sbom","micrograph":"example-cycle","macrograph":"example-cycle"}
 {"name":"example-shared-body","from":"snapshot","registry":"example","micrograph":"example-shared-body","macrograph":"example-shared-body"}
-{"name":"example-composition","from":"snapshot","registry":"rich-sbom","micrograph":"example-composition","macrograph":"example-composition"}
+{"name":"example-composition","from":"snapshot","registry":"micro-sbom","micrograph":"example-composition","macrograph":"example-composition"}
 {"name":"generated-1","from":"snapshot","registry":"test","micrograph":"generated-1","macrograph":"generated-1"}
 {"name":"generated-2","from":"snapshot","registry":"test","micrograph":"generated-2","macrograph":"generated-2"}
 {"name":"generated-3","from":"snapshot","registry":"test","micrograph":"generated-3","macrograph":"generated-3"}

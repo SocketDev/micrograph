@@ -1,10 +1,10 @@
-import { RICH_SBOM_SPEC, isObject } from '../format/document.js'
-import { exportRichSBOM } from '../format/rich-sbom-export.js'
+import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
+import { exportMicroSBOM } from '../format/micro-sbom-export.js'
 import {
-  RichSBOMOverlays,
-  composeRichSBOMOverlays,
+  MicroSBOMOverlays,
+  composeMicroSBOMOverlays,
 } from '../overlay/overlay.js'
-import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
+import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 import {
   forEachGraphSubject,
   storeSubjectGraph,
@@ -14,18 +14,18 @@ import { below, random } from './test-scenarios.js'
 import { identity } from './test-utils.js'
 import { withUnresolved } from './test-walk-reference.js'
 
-import type { RichSBOMExportOptions } from '../format/rich-sbom-export.js'
+import type { MicroSBOMExportOptions } from '../format/micro-sbom-export.js'
 import type {
   GraphOverlayRegistry,
-  RichSBOMOverlayValues,
-  RichSBOMSubjectKind,
+  MicroSBOMOverlayValues,
+  MicroSBOMSubjectKind,
 } from '../overlay/overlay-registry.js'
 import type { Random } from './test-scenarios.js'
 import type { GraphValueType } from '../graph/graph-spec.js'
 
 type Note = { [member: string]: unknown }
 
-export type GeneratedValues = RichSBOMOverlayValues & {
+export type GeneratedValues = MicroSBOMOverlayValues & {
   'test.note': Note
   'test.producer': Note
   'test.workspace': Note
@@ -47,10 +47,10 @@ const KINDS = [
   'memberDependency',
   'package',
   'producerPackage',
-] as const satisfies readonly RichSBOMSubjectKind[]
+] as const satisfies readonly MicroSBOMSubjectKind[]
 
 export const GENERATED_REGISTRY: GraphOverlayRegistry<GeneratedValues> = {
-  ...RICH_SBOM_OVERLAYS,
+  ...MICRO_SBOM_OVERLAYS,
   'test.note': { body: true, value: { type: 'json' }, isValue: isObject },
   'test.producer': { subject: 'producer', repeatable: false, value: { type: 'json' }, isValue: isObject },
   'test.workspace': { subject: 'workspace', repeatable: false, value: { type: 'json' }, isValue: isObject },
@@ -101,14 +101,14 @@ function note(next: Random): Note {
 export async function withValues(
   doc: readonly unknown[],
   seed: number,
-): Promise<RichSBOMOverlays<string, GeneratedValues>> {
-  const overlays = await RichSBOMOverlays.load(doc, identity, GENERATED_REGISTRY)
+): Promise<MicroSBOMOverlays<string, GeneratedValues>> {
+  const overlays = await MicroSBOMOverlays.load(doc, identity, GENERATED_REGISTRY)
   const { store } = overlays
   const numbering = await store.numbering()
   const graph = storeSubjectGraph(store, numbering)
   const next = random(seed)
   for (const kind of KINDS) {
-    await forEachGraphSubject(RICH_SBOM_SPEC, graph, kind, path => {
+    await forEachGraphSubject(MICRO_SBOM_SPEC, graph, kind, path => {
       if (below(next, 3)) {
         return
       }
@@ -117,7 +117,7 @@ export async function withValues(
     })
   }
   // Lists long enough to chunk, of shared values and of plain ones.
-  await forEachGraphSubject(RICH_SBOM_SPEC, graph, 'producerPackage', path => {
+  await forEachGraphSubject(MICRO_SBOM_SPEC, graph, 'producerPackage', path => {
     if (below(next, 2)) {
       return
     }
@@ -156,13 +156,13 @@ export function generatedDocuments(count: number): Promise<unknown[][]> {
 export async function twoProducers(
   doc: readonly unknown[],
   seed: number,
-): Promise<RichSBOMOverlays<string, GeneratedValues>> {
+): Promise<MicroSBOMOverlays<string, GeneratedValues>> {
   const other = doc.map(record =>
     isObject(record) && record['type'] === 'producer'
       ? { ...record, tool: 'other' }
       : record,
   )
-  return composeRichSBOMOverlays(
+  return composeMicroSBOMOverlays(
     GENERATED_REGISTRY,
     identity,
     await withValues(doc, seed),
@@ -171,11 +171,11 @@ export async function twoProducers(
 }
 
 export async function exportedText<P, Values>(
-  overlays: RichSBOMOverlays<P, Values>,
-  options: RichSBOMExportOptions,
+  overlays: MicroSBOMOverlays<P, Values>,
+  options: MicroSBOMExportOptions,
 ): Promise<string> {
   const chunks: string[] = []
-  for await (const chunk of exportRichSBOM(overlays, options)) {
+  for await (const chunk of exportMicroSBOM(overlays, options)) {
     chunks.push(chunk)
   }
   return chunks.join('')

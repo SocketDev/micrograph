@@ -1,35 +1,35 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  RICH_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
-import { RichSBOMOverlays, storeSubjectGraph } from '../overlay/overlay.js'
+import { MicroSBOMOverlays, storeSubjectGraph } from '../overlay/overlay.js'
 import { SOCKET_OVERLAYS } from './socket-overlays.js'
-import { forEachRichSBOMSubject } from '../overlay/subject-index.js'
+import { forEachMicroSBOMSubject } from '../overlay/subject-index.js'
 import { identity, newStore, reactor } from '../testing/test-utils.js'
-import { validateRichSBOM } from '../format/validate.js'
+import { validateMicroSBOM } from '../format/validate.js'
 
-import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
+import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { SocketOverlayValues } from './socket-overlays.js'
 
 const REGISTRY = defineGraphOverlayRegistry<
-  RichSBOMOverlayValues & SocketOverlayValues
->({ ...RICH_SBOM_OVERLAYS, ...SOCKET_OVERLAYS })
+  MicroSBOMOverlayValues & SocketOverlayValues
+>({ ...MICRO_SBOM_OVERLAYS, ...SOCKET_OVERLAYS })
 
 async function withUses() {
   const { store } = reactor(newStore())
   const numbering = await store.numbering()
   const uses: number[][] = []
   const graph = storeSubjectGraph(store, numbering)
-  await forEachRichSBOMSubject(graph, 'use', path => {
+  await forEachMicroSBOMSubject(graph, 'use', path => {
     uses.push(path.map(position => numbering.nodeAt(position) ?? -1))
   })
-  return { overlays: new RichSBOMOverlays(store, REGISTRY), uses }
+  return { overlays: new MicroSBOMOverlays(store, REGISTRY), uses }
 }
 
 describe('SOCKET_OVERLAYS', () => {
-  it("registers beside Rich SBOM's own overlays, and reads back", async () => {
+  it("registers beside MicroSBOM's own overlays, and reads back", async () => {
     const { overlays, uses } = await withUses()
     const [first = [], second = []] = uses
     overlays.set('maven.scope', first, 'compile')
@@ -37,8 +37,8 @@ describe('SOCKET_OVERLAYS', () => {
     overlays.set('socket.dev', second, true)
     overlays.set('socket.tooling', first, true)
     const doc = await overlays.document()
-    expect(await validateRichSBOM(doc, REGISTRY)).toEqual([])
-    const read = await RichSBOMOverlays.load(doc, identity, REGISTRY)
+    expect(await validateMicroSBOM(doc, REGISTRY)).toEqual([])
+    const read = await MicroSBOMOverlays.load(doc, identity, REGISTRY)
     expect(await read.encode()).toEqual(await overlays.encode())
   })
 
@@ -63,7 +63,7 @@ describe('SOCKET_OVERLAYS', () => {
 
   it('marks a package unknown on the package itself, never under a producer', async () => {
     const { store, producer, guava, failureaccess } = reactor(newStore())
-    const overlays = new RichSBOMOverlays(store, REGISTRY)
+    const overlays = new MicroSBOMOverlays(store, REGISTRY)
     overlays.set('socket.unknown', [guava], true)
     expect(() =>
       overlays.set('socket.unknown', [producer, guava], true),
@@ -72,8 +72,8 @@ describe('SOCKET_OVERLAYS', () => {
       overlays.state('socket.unknown', [failureaccess], false),
     ).toThrow(/refuses/)
     const doc = await overlays.document()
-    expect(await validateRichSBOM(doc, REGISTRY)).toEqual([])
-    const read = await RichSBOMOverlays.load(doc, identity, REGISTRY)
+    expect(await validateMicroSBOM(doc, REGISTRY)).toEqual([])
+    const read = await MicroSBOMOverlays.load(doc, identity, REGISTRY)
     expect(await read.encode()).toEqual(await overlays.encode())
   })
 
@@ -93,7 +93,7 @@ describe('SOCKET_OVERLAYS', () => {
     overlays.set('maven.scope', use, 'compile')
     const text = JSON.stringify(await overlays.document())
     const doc: unknown[] = JSON.parse(text.replace('"compile"', '"import"'))
-    const problems = await validateRichSBOM(doc, REGISTRY)
+    const problems = await validateMicroSBOM(doc, REGISTRY)
     expect(problems.map(({ rule }) => rule)).toEqual(['O3'])
   })
 })

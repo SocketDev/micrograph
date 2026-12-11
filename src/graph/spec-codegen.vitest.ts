@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { RICH_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { compileGraphSpec, compileOverlaySet } from './graph-spec.js'
-import richSBOMOverlays from '../overlay/rich-sbom-overlays.json' with { type: 'json' }
+import microSBOMOverlays from '../overlay/micro-sbom-overlays.json' with { type: 'json' }
 import socketOverlays from '../socket/socket-overlays.json' with { type: 'json' }
 import cycloneDXOverlays from '../cyclonedx/cyclonedx-overlays.json' with { type: 'json' }
 import spdxOverlays from '../spdx/spdx-overlays.json' with { type: 'json' }
@@ -10,35 +10,35 @@ import { graphTypesSource, overlayTypesSource } from './spec-codegen.js'
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import atlasOverlays from '../testing/test-atlas-overlays.json' with { type: 'json' }
 
-const SUBJECTS = [...RICH_SBOM_SPEC.subjects.keys()]
+const SUBJECTS = [...MICRO_SBOM_SPEC.subjects.keys()]
 
 // `pnpm run generate` rewrites the files.
 describe('the generated files', () => {
   it('have the graph spec’s types', async () => {
     await expect(
-      graphTypesSource(RICH_SBOM_SPEC, 'rich-sbom-spec.json', {
-        prefix: 'RichSBOM',
-        subjectKinds: 'RICH_SBOM_SUBJECT_KINDS',
+      graphTypesSource(MICRO_SBOM_SPEC, 'micro-sbom-spec.json', {
+        prefix: 'MicroSBOM',
+        subjectKinds: 'MICRO_SBOM_SUBJECT_KINDS',
         folder: 'format',
       }),
-    ).toMatchFileSnapshot('../format/rich-sbom.generated.ts')
+    ).toMatchFileSnapshot('../format/micro-sbom.generated.ts')
   })
 
-  it('have Rich SBOM’s overlays', async () => {
+  it('have MicroSBOM’s overlays', async () => {
     await expect(
       overlayTypesSource(
-        compileOverlaySet(richSBOMOverlays, SUBJECTS),
-        'rich-sbom-overlays.json',
+        compileOverlaySet(microSBOMOverlays, SUBJECTS),
+        'micro-sbom-overlays.json',
         {
-          prefix: 'RichSBOM',
-          values: 'RichSBOMOverlayValues',
-          specs: 'RICH_SBOM_OVERLAY_SPECS',
-          subjectKinds: 'RICH_SBOM_SUBJECT_KINDS',
-          subjectKindsFrom: '../format/rich-sbom.generated.js',
+          prefix: 'MicroSBOM',
+          values: 'MicroSBOMOverlayValues',
+          specs: 'MICRO_SBOM_OVERLAY_SPECS',
+          subjectKinds: 'MICRO_SBOM_SUBJECT_KINDS',
+          subjectKindsFrom: '../format/micro-sbom.generated.js',
           folder: 'overlay',
         },
       ),
-    ).toMatchFileSnapshot('../overlay/rich-sbom-overlays.generated.ts')
+    ).toMatchFileSnapshot('../overlay/micro-sbom-overlays.generated.ts')
   })
 
   it('have the overlays several hosts exchange', async () => {
@@ -50,8 +50,8 @@ describe('the generated files', () => {
           prefix: '',
           values: 'SocketOverlayValues',
           specs: 'SOCKET_OVERLAY_SPECS',
-          subjectKinds: 'RICH_SBOM_SUBJECT_KINDS',
-          subjectKindsFrom: '../format/rich-sbom.generated.js',
+          subjectKinds: 'MICRO_SBOM_SUBJECT_KINDS',
+          subjectKindsFrom: '../format/micro-sbom.generated.js',
           folder: 'socket',
         },
       ),
@@ -67,8 +67,8 @@ describe('the generated files', () => {
           prefix: 'CycloneDX',
           values: 'CycloneDXOverlayValues',
           specs: 'CYCLONEDX_OVERLAY_SPECS',
-          subjectKinds: 'RICH_SBOM_SUBJECT_KINDS',
-          subjectKindsFrom: '../format/rich-sbom.generated.js',
+          subjectKinds: 'MICRO_SBOM_SUBJECT_KINDS',
+          subjectKindsFrom: '../format/micro-sbom.generated.js',
           folder: 'cyclonedx',
         },
       ),
@@ -84,8 +84,8 @@ describe('the generated files', () => {
           prefix: 'SPDX',
           values: 'SPDXOverlayValues',
           specs: 'SPDX_OVERLAY_SPECS',
-          subjectKinds: 'RICH_SBOM_SUBJECT_KINDS',
-          subjectKindsFrom: '../format/rich-sbom.generated.js',
+          subjectKinds: 'MICRO_SBOM_SUBJECT_KINDS',
+          subjectKindsFrom: '../format/micro-sbom.generated.js',
           folder: 'spdx',
         },
       ),

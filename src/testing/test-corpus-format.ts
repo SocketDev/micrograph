@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 
-import { RICH_SBOM_HEADER } from '../format/document.js'
-import { validateRichSBOM } from '../format/validate.js'
+import { MICRO_SBOM_HEADER } from '../format/document.js'
+import { validateMicroSBOM } from '../format/validate.js'
 import { graphScopedSpec, graphSubjectValueType } from '../overlay/overlay-registry.js'
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import { compactDocument, documentLines, field } from './test-corpus.js'
@@ -151,7 +151,7 @@ function flatCore(count: number): { nodes: BuilderNode[]; records: unknown[]; su
   const producer = nodes.push({ type: 'producer', tool: 't', workspaces: [workspace] }) - 1
   const position = (index: number) => index + 1
   const records = [
-    RICH_SBOM_HEADER,
+    MICRO_SBOM_HEADER,
     ...ids.map(id => ({ id, type: 'package' })),
     ...ids.map((_, at) => ({ package: position(at), type: 'dependency' })),
     { direct: ids.map((_, at) => position(count + at)), name: 'main', type: 'dependencyGroup' },
@@ -371,7 +371,7 @@ function readmeCase(): WriteCase {
   return {
     name: 'readme',
     from: 'docs',
-    registry: 'rich-sbom',
+    registry: 'micro-sbom',
     nodes,
     values: [{ overlay: 'definedAt', subject: [5, 4, 3], value: { file: 'package.json' } }],
     expected,
@@ -381,7 +381,7 @@ function readmeCase(): WriteCase {
 // RS §8's example: §10 with two advisories as bodies, failureaccess 1.0.1 and 1.0.2 sharing the first.
 function bodiesCase(): WriteCase {
   const { nodes, values } = exampleInput()
-  const section = readFileSync(new URL('../../docs/rich-sbom.md', import.meta.url), 'utf8')
+  const section = readFileSync(new URL('../../docs/micro-sbom.md', import.meta.url), 'utf8')
   const block = matched(/adds two bodies.*?```json\n(.*?)```/s, section)
   const lines = block
     .trim()
@@ -436,7 +436,7 @@ function writeCases(): WriteCase[] {
   const { nodes, values } = exampleInput()
   return [
     readmeCase(),
-    { name: 'spec-example', from: 'docs', registry: 'rich-sbom', nodes, values, expected: compactDocument(example('rich-sbom.md')) },
+    { name: 'spec-example', from: 'docs', registry: 'micro-sbom', nodes, values, expected: compactDocument(example('micro-sbom.md')) },
     bodiesCase(),
     ...formCases(),
     advisoriesCase(),
@@ -475,7 +475,7 @@ function validateCases(): ValidateCase[] {
     { name: 'valid', document: exampleDoc(), expected: [] },
     { name: 'valid-without-lockfile-form', document: exampleDoc(), expected: [], lockfileForm: false },
     { name: 'W0/spec', document: edited({ 0: set({ spec: 'other' }) }), expected: ['W0'] },
-    { name: 'W0/second-header', document: [...exampleDoc(), RICH_SBOM_HEADER], expected: ['W0'] },
+    { name: 'W0/second-header', document: [...exampleDoc(), MICRO_SBOM_HEADER], expected: ['W0'] },
     { name: 'E5/version', document: edited({ 0: set({ version: 2 }) }), expected: ['E5'] },
     { name: 'E3/not-an-object', document: [...exampleDoc(), 'text'], expected: ['E3'] },
     { name: 'W1/target', document: edited({ 6: set({ package: 7 }) }), expected: ['W1'] },
@@ -576,7 +576,7 @@ function validateLine({ name, document, expected, lockfileForm, registry }: Vali
   return JSON.stringify({
     name,
     from: 'construction',
-    registry: registry ?? 'rich-sbom',
+    registry: registry ?? 'micro-sbom',
     ...(lockfileForm === undefined ? {} : { options: { lockfileForm } }),
     document,
     expected: [...expected].sort(),
@@ -654,7 +654,7 @@ type RoundTrip = {
 }
 
 function examplesMacrograph(): string {
-  const section = readFileSync(new URL('../../docs/rich-sbom.md', import.meta.url), 'utf8')
+  const section = readFileSync(new URL('../../docs/micro-sbom.md', import.meta.url), 'utf8')
   const block = matched(/The same document as a macrograph.*?```json\n(.*?)```/s, section)
   return block
 }
@@ -665,7 +665,7 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
   const files: Generated[] = []
   const cases: RoundTrip[] = []
   const add = async (name: string, from: CorpusFrom, registry: CorpusRegistryName, micrograph: string, macrograph: string) => {
-    const problems = await validateRichSBOM(JSON.parse(compactDocument(micrograph)), CORPUS_REGISTRIES[registry])
+    const problems = await validateMicroSBOM(JSON.parse(compactDocument(micrograph)), CORPUS_REGISTRIES[registry])
     if (problems.length) {
       throw new Error(`Round trip ${name} breaks ${problems.map(problem => problem.rule).join(', ')}`)
     }
@@ -673,10 +673,10 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
     files.push({ path: `format/macrographs/${name}.json`, text: macrograph })
     cases.push({ name, from, registry, micrograph: name, macrograph: name })
   }
-  await add('spec-example', 'docs', 'rich-sbom', documentLines(exampleDoc()), examplesMacrograph())
+  await add('spec-example', 'docs', 'micro-sbom', documentLines(exampleDoc()), examplesMacrograph())
   for (const name of EXAMPLES) {
     const read = (file: string) => readFileSync(new URL(`../../examples/${name}/${file}`, import.meta.url), 'utf8')
-    await add(`example-${name}`, 'snapshot', name === 'shared-body' || name === 'dependency-groups' ? 'example' : 'rich-sbom', read('micrograph.json'), read('macrograph.json'))
+    await add(`example-${name}`, 'snapshot', name === 'shared-body' || name === 'dependency-groups' ? 'example' : 'micro-sbom', read('micrograph.json'), read('macrograph.json'))
   }
   for (const seed of [1, 2, 3, 4]) {
     const overlays = await withValues(await lockfileDocument(seed, 1 + (seed % 2), seed % 2 === 0), seed)
@@ -691,7 +691,7 @@ export async function formatFiles(): Promise<Generated[]> {
   const { cases, files } = await roundTrips()
   return [
     { path: 'format/validate.jsonl', text: `${[...validateCases(), ...overlayCases()].map(validateLine).join('\n')}\n` },
-    { path: 'format/text.jsonl', text: `${textCases().map(({ name, ...each }) => JSON.stringify({ name, from: 'construction', registry: 'rich-sbom', ...each })).join('\n')}\n` },
+    { path: 'format/text.jsonl', text: `${textCases().map(({ name, ...each }) => JSON.stringify({ name, from: 'construction', registry: 'micro-sbom', ...each })).join('\n')}\n` },
     { path: 'format/write.jsonl', text: `${writeCases().map(writeLine).join('\n')}\n` },
     { path: 'format/roundtrip.jsonl', text: `${cases.map(each => JSON.stringify(each)).join('\n')}\n` },
     ...files,
