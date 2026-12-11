@@ -1323,9 +1323,7 @@ impl Scope<'_> {
                     continue;
                 };
                 for &listed in graph.targets(at, role)? {
-                    if graph.records.has(listed) {
-                        index.entry(listed).or_default().push(at);
-                    }
+                    index.entry(listed).or_default().push(at);
                 }
             }
             self.work.steps(graph.size())?;
@@ -2177,12 +2175,7 @@ impl Engine {
                     };
                     let targets = graph.targets(node, at)?;
                     work.steps(targets.len())?;
-                    found.extend(
-                        targets
-                            .iter()
-                            .copied()
-                            .filter(|&target| graph.records.has(target)),
-                    );
+                    found.extend(targets.iter().copied());
                 }
             }
             Follow::Listers(kind) => {

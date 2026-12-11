@@ -103,7 +103,7 @@ function level(at: GraphSubjectLevel): unknown {
 export function nativeSpec(spec: GraphSpec): string {
   return JSON.stringify({
     typeMember: spec.typeMember,
-    rules: { record: spec.rules.record, form: spec.rules.form, member: spec.rules.member },
+    rules: { record: spec.rules.record, form: spec.rules.form, member: spec.rules.member, target: spec.rules.target },
     kinds: spec.kinds.map(kind => ({
       index: kind.index,
       name: kind.name,

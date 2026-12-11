@@ -3,9 +3,10 @@ use std::fmt;
 use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde_json::Value;
 
-use crate::graph::spec::{Arity, ParseStep, Spec};
+use crate::graph::spec::{Arity, ParseStep, Slot, Spec};
 use crate::util::interner::{Interner, Symbol};
-use crate::work::{Done, Fail};
+use crate::util::js::number;
+use crate::work::{Done, Fail, error};
 
 /// A document's records by position, flat: the header and records of no
 /// node kind left as no record.
@@ -111,7 +112,34 @@ impl Records {
                 "The document is no JSON array: {problem}"
             )));
         }
+        records.check_targets(spec)?;
         Ok(records)
+    }
+
+    fn check_targets(&self, spec: &Spec) -> Done<()> {
+        for at in 0..self.size {
+            let Some(kind) = spec.kind(self.kinds[at]) else {
+                continue;
+            };
+            let form = &kind.forms[self.forms[at] as usize];
+            for (slot, declared) in form.slots.iter().enumerate() {
+                let targets = self.list(at as i32, slot);
+                if targets.is_empty() {
+                    continue;
+                }
+                if spec.kind(declared.target_kind).is_none() {
+                    return error(format!("Slot {} names no kind", declared.name));
+                }
+                let Some(&to) = targets
+                    .iter()
+                    .find(|&&to| self.kind_of(to) != declared.target_kind)
+                else {
+                    continue;
+                };
+                return Err(no_record(spec, at, declared, to));
+            }
+        }
+        Ok(())
     }
 
     fn push_none(&mut self) {
@@ -184,7 +212,10 @@ impl Records {
                             continue;
                         }
                         match value.and_then(integer) {
-                            Some(target) => lists[slot] = vec![target],
+                            Some(Ok(target)) => lists[slot] = vec![target],
+                            Some(Err(far)) => {
+                                return Err(no_record(spec, at, declared, number(far)));
+                            }
                             None => return Err(missing(&declared.name)),
                         }
                         continue;
@@ -198,7 +229,10 @@ impl Records {
                     let mut list = Vec::with_capacity(entries.len());
                     for entry in entries {
                         match integer(entry) {
-                            Some(target) => list.push(target),
+                            Some(Ok(target)) => list.push(target),
+                            Some(Err(far)) => {
+                                return Err(no_record(spec, at, declared, number(far)));
+                            }
                             None => return Err(missing(&declared.name)),
                         }
                     }
@@ -219,16 +253,36 @@ impl Records {
 }
 
 // A JSON integer, as `Number.isInteger` takes it; positions are 32-bit.
-fn integer(value: &Value) -> Option<i32> {
+// A whole number past 32 bits is the position of no record.
+fn integer(value: &Value) -> Option<Result<i32, f64>> {
     let Value::Number(number) = value else {
         return None;
     };
-    if let Some(whole) = number.as_i64() {
-        return i32::try_from(whole).ok();
-    }
     let float = number.as_f64()?;
-    (float.fract() == 0.0 && float >= i32::MIN as f64 && float <= i32::MAX as f64)
-        .then_some(float as i32)
+    if float.fract() != 0.0 {
+        return None;
+    }
+    Some(
+        match number.as_i64().and_then(|whole| i32::try_from(whole).ok()) {
+            Some(whole) => Ok(whole),
+            None if float >= i32::MIN as f64 && float <= i32::MAX as f64 => Ok(float as i32),
+            None => Err(float),
+        },
+    )
+}
+
+fn no_record(spec: &Spec, at: usize, slot: &Slot, to: impl fmt::Display) -> Fail {
+    let Some(target) = spec.kind(slot.target_kind) else {
+        return Fail::Error(format!("Slot {} names no kind", slot.name));
+    };
+    let rule = &spec.rules.target;
+    Fail::Record {
+        rule: rule.clone(),
+        message: format!(
+            "{rule}: record {at}'s {} names no {} at {to}",
+            slot.name, target.name
+        ),
+    }
 }
 
 struct Document<'a> {

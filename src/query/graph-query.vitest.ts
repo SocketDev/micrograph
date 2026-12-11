@@ -533,8 +533,6 @@ describe('node operators', () => {
     expect(await nodesOf(engine, Q.nodes('stop').follow('at'))).toEqual([1, 2, 3, 4, 14])
     expect(await nodesOf(engine, Q.nodes('stop').follow('at').follow('routes'))).toEqual([11, 12])
     expect(await nodesOf(engine, Q.nodes('stop').union(Q.nodes('route')).follow('next'))).toEqual([6, 7])
-    const dangling = queryEngine(ATLAS, [ATLAS_HEADER, { is: 'place', code: 'A' }, { is: 'stop', place: 9 }, { is: 'stop', place: 1 }])
-    expect(await nodesOf(dangling, Q.nodes('stop').follow('at'))).toEqual([1])
   })
 
   it('refuse what no static kind of the input has', async () => {

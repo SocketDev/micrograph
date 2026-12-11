@@ -1279,7 +1279,7 @@ mod tests {
 
     const SPEC: &str = r#"{
         "typeMember": "type",
-        "rules": { "record": "R1", "form": "R2", "member": "R3" },
+        "rules": { "record": "R1", "form": "R2", "member": "R3", "target": "R4" },
         "kinds": [{
             "index": 0, "name": "item", "strings": [], "flagNames": [], "roles": ["next"],
             "forms": [{
