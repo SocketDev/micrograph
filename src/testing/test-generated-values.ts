@@ -124,7 +124,7 @@ export async function withValues(
     const nodes = path.map(position => numbering.node(position))
     overlays.set('test.lists', nodes, {
       notes: Array.from({ length: below(next, 40) }, () => note(next)),
-      lines: Array.from({ length: below(next, 200) }, () => below(next, 50)),
+      lines: Array.from({ length: below(next, 400) }, () => below(next, 1e12)),
     })
   })
   return overlays

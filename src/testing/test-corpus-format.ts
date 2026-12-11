@@ -287,15 +287,15 @@ function chunkCases(): WriteCase[] {
     at % 4 === 3
       ? undefined
       : {
-          lines: randomNaturals(at + 1, [2, 9, 300, 40][at % 4] ?? 0, 50),
+          lines: randomNaturals(at + 1, [2, 9, 1500, 40][at % 4] ?? 0, at % 4 === 2 ? 1e9 : 50),
           notes: Array.from({ length: [0, 12, 3, 80][at % 4] ?? 0 }, (_, each) => note(each + at)),
         },
   )
   const tags = Array.from({ length: count }, (_, at) =>
-    at % 2 ? undefined : { 'a/b~c': randomNaturals(at + 7, 4 + 3 * at, 9), byName: { x: words('x', at), y: ['y'] } },
+    at % 2 ? undefined : { 'a/b~c': randomNaturals(at + 7, 4 + 30 * at, 1e9), byName: { x: words('x'.repeat(100), at), y: ['y'] } },
   )
   const items = Array.from({ length: count }, (_, at) =>
-    at % 5 ? undefined : Array.from({ length: 6 + at }, (_, each) => ({ tags: words(`t${each}-`, each) })),
+    at % 5 ? undefined : Array.from({ length: 6 + 2 * at }, (_, each) => ({ tags: words(`t${each}-`.padEnd(50, '-'), each) })),
   )
   return [
     {
@@ -415,10 +415,10 @@ function advisoriesCase(): WriteCase {
   const { graph, scoped } = exampleParts()
   const advisory = (at: number) => ({
     id: `EX-2026-${at}`,
-    summary: `A flaw ${at}`,
-    ...(at % 3 ? {} : { aliases: words(`ALIAS-${at}-`, at + 3) }),
+    summary: `A flaw ${at}`.padEnd(100, '.'),
+    ...(at % 3 ? {} : { aliases: words(`ALIAS-${at}-`.padEnd(100, '-'), at + 3) }),
   })
-  const perPackage = [[advisory(1)], undefined, Array.from({ length: 10 }, (_, at) => advisory(at + 3)), undefined, undefined]
+  const perPackage = [[advisory(1)], undefined, Array.from({ length: 20 }, (_, at) => advisory(at + 3)), undefined, undefined]
   return {
     name: 'chunks/advisories',
     from: 'reference',
@@ -520,7 +520,7 @@ function overlayCases(): ValidateCase[] {
     value: { id: 'EX-1', summary: 'A flaw', ...fields },
   })
   const chunk = (name: string, value: unknown) => ({ name: `example.advisory/value/aliases/${name}`, type: 'overlay', value })
-  const aliases = words('alias-', 9)
+  const aliases = words('alias-'.padEnd(128, '-'), 9)
   const reference = writtenDocument('example', exampleParts().graph, [
     referenceOverlayRecord('example.affects', [], [undefined, undefined, [{ id: 'EX-1', summary: 'A flaw', aliases }], undefined, undefined]),
   ])
@@ -558,6 +558,16 @@ function overlayCases(): ValidateCase[] {
       name: 'O4/short-chunk',
       document: withAffects([chunk('chunk', ['a', 'b']), advisory({ aliases: 21 })], [[22]]),
       expected: ['O4'],
+    },
+    {
+      name: 'O4/small-chunk',
+      document: withAffects([chunk('chunk', words('a', 9)), advisory({ aliases: 21 })], [[22]]),
+      expected: ['O4'],
+    },
+    {
+      name: 'O/small-in-place',
+      document: withAffects([advisory({ aliases: words('a', 9) })], [[21]]),
+      expected: [],
     },
     { name: 'O4/not-a-body', document: withAffects([], [[3]]), expected: ['O4'] },
     {
