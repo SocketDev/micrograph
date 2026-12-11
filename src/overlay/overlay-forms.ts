@@ -19,7 +19,11 @@ function unfit(name: string, detail: string): GraphOverlayError {
   return new GraphOverlayError('O2', name, detail)
 }
 
-async function readValues(name: string, values: unknown): Promise<unknown[]> {
+async function readValues(
+  name: string,
+  values: unknown,
+  textOf: (value: unknown) => string,
+): Promise<unknown[]> {
   if (!Array.isArray(values) || values.length === 0) {
     throw unfit(name, 'has no values')
   }
@@ -31,7 +35,7 @@ async function readValues(name: string, values: unknown): Promise<unknown[]> {
     }
     let text: string
     try {
-      text = canonicalJson(value)
+      text = textOf(value)
     } catch {
       throw new GraphOverlayError('O3', name, 'has a value JSON cannot hold')
     }
@@ -305,6 +309,7 @@ export async function readGraphOverlay(
   name: string,
   overlay: Record<string, unknown>,
   subjects: number,
+  textOf: (value: unknown) => string = canonicalJson,
 ): Promise<GraphOverlayReading> {
   const { values, column, lengths, at, entries } = overlay
   if (at !== undefined) {
@@ -328,7 +333,7 @@ export async function readGraphOverlay(
       symbolAt = k => k
       used = Array.from(listed.keys())
     } else {
-      listed = await readValues(name, values)
+      listed = await readValues(name, values, textOf)
       const read = await readSymbols(
         name,
         column,
@@ -359,7 +364,7 @@ export async function readGraphOverlay(
   if (entries !== undefined) {
     throw unfit(name, 'is in no form')
   }
-  const listed = await readValues(name, values)
+  const listed = await readValues(name, values, textOf)
   const none = listed.length
   if (lengths === undefined) {
     const read = await readSymbols(name, column, subjects, none + 1)

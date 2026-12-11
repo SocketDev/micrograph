@@ -34,6 +34,7 @@ import {
   graphWrittenJson,
   graphWrittenText,
 } from './overlay-records.js'
+import { GraphValueTexts } from './value-texts.js'
 import {
   RichSBOMRecordError,
   RichSBOMStore,
@@ -242,11 +243,13 @@ export function graphRecordReader<Values>(
   registry: GraphOverlayRegistry<Values>,
   bodies: GraphOverlayBodies,
   itemBudget?: number,
+  texts?: GraphValueTexts,
 ): GraphRecordReader {
   return new GraphRecordReader(
     bodies,
     (name, value) => graphBodySpecOf(registry, name)?.isValue(value) === true,
     itemBudget,
+    texts,
   )
 }
 
@@ -284,30 +287,6 @@ export function graphReadRecord(
     )
   }
   return read
-}
-
-// A value is not changed once held or read, so an object's text is kept for
-// as long as what holds or reads it.
-export class GraphValueTexts {
-  private readonly texts = new WeakMap<object, string>()
-
-  readonly known = (value: object): string | undefined => this.texts.get(value)
-
-  readonly text = (value: unknown): string => {
-    if (typeof value !== 'object' || value === null) {
-      return canonicalJson(value)
-    }
-    let text = this.texts.get(value)
-    if (text === undefined) {
-      text = canonicalJson(value)
-      this.texts.set(value, text)
-    }
-    return text
-  }
-
-  keep(value: object, text: string): void {
-    this.texts.set(value, text)
-  }
 }
 
 /** Checks a subject's value as read (O3). */
@@ -427,6 +406,7 @@ export async function graphOverlayValues(
       subjectKinds(graphSpec, spec.subject).length,
       records,
       record => graphReadRecord(reader, overlay, record),
+      spec.repeatable ? reader.texts.listText : reader.texts.text,
     )
     if (read instanceof GraphOverlayError) {
       walks.push(read)
@@ -514,6 +494,7 @@ async function scopesOf(
   depth: number,
   records: readonly Record<string, unknown>[],
   read: (record: Record<string, unknown>) => Record<string, unknown>,
+  textOf: (value: unknown) => string,
 ): Promise<Map<string, ReadScope> | GraphOverlayError> {
   const scopes = new Map<string, ReadScope>()
   for (const record of records) {
@@ -538,7 +519,7 @@ async function scopesOf(
       return new GraphOverlayError('O2', name, 'has no subject count')
     }
     try {
-      const reading = await readGraphOverlay(name, read(record), subjects)
+      const reading = await readGraphOverlay(name, read(record), subjects, textOf)
       scopes.set(key, { scope: [...positions], subjects, reading })
     } catch (error) {
       if (error instanceof GraphOverlayError) {
@@ -605,7 +586,10 @@ type LoadedRecord = {
   // The builder writes one record per parent scope, so most lookups need
   // only this index.
   children?: ReadonlyMap<number, number>
-  readonly entries: readonly (EntryList | undefined)[]
+  // A subject's values, by `reading`'s index, and their entries once one of
+  // their texts is asked for.
+  readonly values: readonly (readonly unknown[] | undefined)[]
+  readonly entries: (EntryList | undefined)[]
 }
 
 // A loaded overlay in its records' forms. A subject the host adds to moves to
@@ -621,6 +605,32 @@ type Loaded = {
   // A subject path's positions, for each lookup, which never yields, to
   // write over.
   readonly positions: number[]
+  readonly textOf: (value: unknown) => string
+}
+
+type LoadedSlot = {
+  readonly overlay: Loaded
+  readonly record: LoadedRecord
+  readonly k: number
+  readonly values: readonly unknown[]
+}
+
+function loadedSlot(
+  overlay: Loaded,
+  record: LoadedRecord,
+  k: number,
+): LoadedSlot | undefined {
+  const values = record.values[k]
+  return values && { overlay, record, k, values }
+}
+
+function loadedEntries({ overlay, record, k, values }: LoadedSlot): EntryList {
+  let entries = record.entries[k]
+  if (entries === undefined) {
+    entries = values.map(value => [overlay.textOf(value), value] as const)
+    record.entries[k] = entries
+  }
+  return entries
 }
 
 type ScopeTrie = {
@@ -981,16 +991,15 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       registry,
       bodies,
       itemBudget ?? graphItemBudget(doc),
+      this.texts,
     )
-    // Values read from one body are one object, so they share its text too.
-    const textOfShared = new Map<unknown, string>()
     for (const overlay of registeredGraphOverlays(registry, scoped)) {
       if (overlay instanceof GraphOverlayError) {
         throw overlay
       }
       loaded.set(
         overlay.name,
-        await this.loadOverlay(overlay, reader, index, textOfShared),
+        await this.loadOverlay(overlay, reader, index),
       )
     }
     this.loaded = { index, numbering, overlays: loaded }
@@ -1000,7 +1009,6 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     overlay: Registered<Values>,
     reader: GraphRecordReader,
     index: GraphSubjectIndex,
-    textOfShared: Map<unknown, string>,
   ): Promise<Loaded> {
     const { name, spec, records } = overlay
     const kind = spec.subject
@@ -1009,6 +1017,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       subjectKinds(this.store.spec, kind).length,
       records,
       record => graphReadRecord(reader, overlay, record),
+      spec.repeatable ? this.texts.listText : this.texts.text,
     )
     if (scopes instanceof GraphOverlayError) {
       throw scopes
@@ -1038,24 +1047,12 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       return 0
     })
     const check = graphOverlayValueCheck(overlay, this.texts.text)
-    const shares = this.holdsShared(spec)
-    const textOf = (element: unknown) => {
-      if (!shares || element === null || typeof element !== 'object') {
-        return canonicalJson(element)
-      }
-      let text = textOfShared.get(element)
-      if (text === undefined) {
-        text = this.heldText(true, this.texts.text(element))
-        textOfShared.set(element, text)
-      }
-      return text
-    }
     const loaded: LoadedRecord[] = []
     const scopeTrie: ScopeTrie = { below: new Map() }
     let valued = 0
     for (const { read } of ranked) {
       const { scope, reading } = read
-      const entries: (EntryList | undefined)[] = Array(
+      const values: (readonly unknown[] | undefined)[] = Array(
         reading.listed.length,
       ).fill(undefined)
       for (const k of reading.used) {
@@ -1066,11 +1063,9 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
         if (checked instanceof GraphOverlayError) {
           throw checked
         }
-        entries[k] = checked.map(
-          element => [textOf(element), element] as const,
-        )
+        values[k] = checked
       }
-      const record = { scope, reading, entries }
+      const record = { scope, reading, values, entries: [] }
       loaded.push(record)
       let node = scopeTrie
       for (const position of scope) {
@@ -1091,6 +1086,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       valued,
       pulled: 0,
       positions: Array(subjectKinds(this.store.spec, kind).length).fill(0),
+      textOf: this.loadedTextOf(this.holdsShared(spec)),
     }
   }
 
@@ -1138,7 +1134,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     const id = held?.paths.find(path) ?? -1
     return this.one(
       name,
-      id >= 0 ? held?.values[id] : this.loadedAt(name, path)?.[0]?.[1],
+      id >= 0 ? held?.values[id] : this.loadedAt(name, path)?.values[0],
     )
   }
 
@@ -1155,13 +1151,17 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   ): Entries | undefined {
     const held = this.values.get(name)
     const id = held?.paths.find(path) ?? -1
-    return held && id >= 0 ? heldEntries(held, id) : this.loadedAt(name, path)
+    if (held && id >= 0) {
+      return heldEntries(held, id)
+    }
+    const slot = this.loadedAt(name, path)
+    return slot && loadedEntries(slot)
   }
 
   private loadedAt(
     name: GraphOverlayName<Values>,
     path: readonly number[],
-  ): EntryList | undefined {
+  ): LoadedSlot | undefined {
     const loaded = this.loaded
     const overlay = loaded?.overlays.get(name)
     if (
@@ -1190,7 +1190,8 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     } else {
       offset = loaded.index.offset(overlay.kind, record.scope, positions)
     }
-    return record.entries[offset < 0 ? -1 : record.reading.indexAt(offset)]
+    const k = offset < 0 ? -1 : record.reading.indexAt(offset)
+    return loadedSlot(overlay, record, k)
   }
 
   private one<Name extends GraphOverlayName<Values>>(
@@ -1225,16 +1226,25 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       })
   }
 
+  // `entries` only where the answer's order needs their texts.
   private answer<Name extends GraphOverlayName<Values>>(
     name: Name,
-    entries: Entries | undefined,
+    first: unknown,
+    entries: () => Entries | undefined,
   ): Values[Name][] {
     const spec = this.registry[name]
     if (!isGraphBodySpec(spec) && spec.repeatable) {
-      return this.every(name, entries)
+      return this.every(name, entries())
     }
-    const one = this.one(name, firstEntry(entries)?.[1])
+    const one = this.one(name, first)
     return one === undefined ? [] : [one]
+  }
+
+  private loadedAnswer<Name extends GraphOverlayName<Values>>(
+    name: Name,
+    slot: LoadedSlot,
+  ): Values[Name][] {
+    return this.answer(name, slot.values[0], () => loadedEntries(slot))
   }
 
   async under<Name extends GraphOverlayName<Values>>(
@@ -1273,7 +1283,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     for (const id of index.ids[index.scopes.find(prefix)] ?? []) {
       found.set(
         held.paths.at(id, width - 1),
-        this.answer(name, heldEntries(held, id)),
+        this.answer(name, held.values[id], () => heldEntries(held, id)),
       )
     }
     return found
@@ -1302,9 +1312,10 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     const covering = node?.record
     if (!covering) {
       for (const [last, { record }] of node?.below ?? []) {
-        const entries = record?.entries[record.reading.indexAt(0)]
-        if (entries) {
-          found.set(numbering.node(last), this.answer(name, entries))
+        const slot =
+          record && loadedSlot(overlay, record, record.reading.indexAt(0))
+        if (slot) {
+          found.set(numbering.node(last), this.loadedAnswer(name, slot))
         }
       }
       return
@@ -1319,9 +1330,13 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }
-      const k = covering.reading.indexAt(base + at)
-      if (k >= 0) {
-        found.set(numbering.node(child), this.answer(name, covering.entries[k]))
+      const slot = loadedSlot(
+        overlay,
+        covering,
+        covering.reading.indexAt(base + at),
+      )
+      if (slot) {
+        found.set(numbering.node(child), this.loadedAnswer(name, slot))
       }
     }
   }
@@ -1353,7 +1368,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       }
       positions.length = path.length
       if (numbering.positionsOf(path, positions)) {
-        for (const [text] of entries) {
+        for (const [text] of entries()) {
           visit(positions, text)
         }
       }
@@ -1369,23 +1384,25 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   // Loaded subjects in walk order, then those only the host added.
   private *subjectEntries(
     name: GraphOverlayName<Values>,
-  ): Generator<[number[], Entries]> {
+  ): Generator<[number[], () => Entries]> {
     const held = this.values.get(name)
     const loaded = this.loaded
     const overlay = loaded?.overlays.get(name)
     if (loaded && overlay) {
-      for (const { scope, reading, entries } of overlay.records) {
+      for (const record of overlay.records) {
+        const { scope, reading } = record
         for (const position of reading.positions()) {
           const path = loaded.index.pathAt(overlay.kind, scope, position)
           for (const [at, of] of path.entries()) {
             path[at] = loaded.numbering.node(of)
           }
           const id = held?.paths.find(path) ?? -1
+          const slot = loadedSlot(overlay, record, reading.indexAt(position))
           yield [
             path,
             held && id >= 0
-              ? heldEntries(held, id)
-              : (entries[reading.indexAt(position)] ?? []),
+              ? () => heldEntries(held, id)
+              : () => (slot ? loadedEntries(slot) : []),
           ]
         }
       }
@@ -1393,7 +1410,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     for (let id = 0; held && id < held.paths.size; id++) {
       const path = held.paths.list(id)
       if (!this.loadedAt(name, path)) {
-        yield [path, heldEntries(held, id)]
+        yield [path, () => heldEntries(held, id)]
       }
     }
   }
@@ -1417,7 +1434,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       }
       for (const [path, entries] of this.subjectEntries(name)) {
         const nodes = path.map(nodeOf)
-        for (const [text, value] of entries) {
+        for (const [text, value] of entries()) {
           target.add(name, nodes, value, shares ? textIn(text) : text, checked)
         }
       }
@@ -1586,6 +1603,22 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     return shares
   }
 
+  // Built apart from load, whose reader it would otherwise keep.
+  private loadedTextOf(shares: boolean): (value: unknown) => string {
+    const { texts } = this
+    if (!shares) {
+      return texts.text
+    }
+    return value => {
+      if (typeof value !== 'object' || value === null) {
+        return texts.text(value)
+      }
+      const text = this.heldText(true, texts.text(value))
+      texts.keep(value, text)
+      return text
+    }
+  }
+
   private heldText(shares: boolean, text: string): string {
     if (!shares) {
       return text
@@ -1675,7 +1708,8 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     }
     const overlay = this.loaded?.overlays.get(name)
     if (overlay && held.paths.find(path) < 0) {
-      const loaded = this.loadedAt(name, path)
+      const slot = this.loadedAt(name, path)
+      const loaded = slot && loadedEntries(slot)
       if (loaded) {
         this.hold(held, path, loaded)
         overlay.pulled++

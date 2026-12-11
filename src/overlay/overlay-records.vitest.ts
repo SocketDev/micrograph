@@ -295,6 +295,78 @@ describe('Refusing lists not chunked as §8 says', () => {
     ).toEqual(['O4'])
   })
 
+  describe('each chunk where it is read', () => {
+    const cutting = (n: number) => graphDigest(n).readUInt32BE(0) < 2 ** 28
+    const kept = upTo(1000).filter(n => !cutting(n))
+    const cut = upTo(1000).filter(cutting)
+    // Nine elements that cut nowhere, then one that cuts: one chunk.
+    const run = (at: number) => [...kept.slice(9 * at, 9 * at + 9), cut[at] ?? -1]
+    const chunks = (scoped: number, ...children: number[]) => ({
+      type: 'overlay',
+      name: 'example.lines/value/chunks',
+      value: children.map(child => scoped + child),
+    })
+
+    it('accepts two chunks cut as §8 cuts them', async () => {
+      const written = await lines(3)
+      const { scoped } = written
+      expect(
+        await rules(
+          withChunks(written, [leaf(run(0)), leaf(run(1)), chunks(scoped, 0, 1)], [scoped + 2]),
+        ),
+      ).toEqual([])
+    })
+
+    it('refuses a chunk ending before a cut, though its level ends at one', async () => {
+      const written = await lines(3)
+      const { scoped } = written
+      const [first, second] = [run(0).slice(0, 4), run(0).slice(4)]
+      expect(
+        await rules(
+          withChunks(written, [leaf(first), leaf(second), chunks(scoped, 0, 1)], [scoped + 2]),
+        ),
+      ).toEqual(['O4'])
+    })
+
+    it('refuses a root over one chunk', async () => {
+      const written = await lines(3)
+      const { scoped } = written
+      expect(
+        await rules(withChunks(written, [leaf(run(0)), chunks(scoped, 0)], [scoped + 1])),
+      ).toEqual(['O4'])
+    })
+
+    it('refuses a chunk of chunks ending before a cut', async () => {
+      const written = await lines(3)
+      const { scoped } = written
+      // The lower chunk of chunks ends at the first chunk, whose digest cuts nowhere.
+      expect(graphDigest(run(0)).readUInt32BE(0) < 2 ** 28).toBe(false)
+      expect(
+        await rules(
+          withChunks(
+            written,
+            [leaf(run(0)), leaf(run(1)), chunks(scoped, 0), chunks(scoped, 1), chunks(scoped, 2, 3)],
+            [scoped + 4],
+          ),
+        ),
+      ).toEqual(['O4'])
+    })
+
+    it('refuses chunks of unequal heights under one root', async () => {
+      const written = await lines(3)
+      const { scoped } = written
+      expect(
+        await rules(
+          withChunks(
+            written,
+            [leaf(run(0)), leaf(run(1)), leaf(run(2)), chunks(scoped, 1, 2), chunks(scoped, 0, 3)],
+            [scoped + 4],
+          ),
+        ),
+      ).toEqual(['O4'])
+    })
+  })
+
   it('refuses a chunk named for another spot', async () => {
     const written = await lines(3)
     expect(

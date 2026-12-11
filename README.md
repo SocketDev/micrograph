@@ -23,7 +23,7 @@ Spec: [docs/rich-sbom.md](docs/rich-sbom.md); query language: [docs/query-langua
 
 ## Sizes
 
-<!-- sizes 189364782711a7d3 df8beaff8b3f3633 -->
+<!-- sizes 4440f4c979b741d8 df8beaff8b3f3633 -->
 | Input | micrograph | macrograph | CycloneDX JSON | CycloneDX XML | SPDX JSON | SPDX tag-value |
 |---|---:|---:|---:|---:|---:|---:|
 | [minikube 1.23.1](https://raw.githubusercontent.com/CycloneDX/cyclonedx-gomod/d304d8972498c45eaa8c3ba4eb2fc7946f56a0ab/examples/mod_minikube-v1.23.1.bom.json) (cyclonedx-gomod, a development build) | 89.4 kB / 13.9 kB | 130.8 kB / 14.3 kB | 147.2 kB / 15.0 kB | 211.9 kB / 15.5 kB | *128.5 kB / 6.3 kB* | *103.5 kB / 6.5 kB* |
