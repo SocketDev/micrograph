@@ -460,7 +460,8 @@ export type GraphQueryFailure =
   | { readonly kind: GraphQueryBudget | 'unanswerable'; readonly message: string }
   | { readonly kind: 'query'; readonly rule: GraphQueryRule; readonly message: string }
 
-// `held`: the values a run's new cache entries hold, and for a listing what it returns and ranks it by.
+// `held`: the most a run held at once: its new cache entries, its live subject sets and what builds them, and for
+// a listing what it returns and ranks it by.
 export type GraphQueryStats = { readonly ms: number; readonly steps: number; readonly held: number }
 
 export type GraphListOptions = {

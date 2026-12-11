@@ -77,6 +77,11 @@ impl<T: HeapBytes> HeapBytes for Box<[T]> {
     }
 }
 
+/// The bytes of an `Arc`'s allocation of a `T`, its counts included.
+pub fn arc_bytes<T>() -> usize {
+    2 * size_of::<usize>() + size_of::<T>()
+}
+
 // The control bytes hashbrown reads a group at a time past its last bucket.
 const GROUP_WIDTH: usize = if cfg!(all(
     target_feature = "sse2",

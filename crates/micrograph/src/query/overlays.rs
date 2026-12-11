@@ -149,15 +149,15 @@ impl OverlayIndex {
         if let Some(known) = index.sets.get(&text) {
             return Ok(known.clone());
         }
-        let mut out = SetBuilder::new(space, &index.kind)?;
+        let mut out = SetBuilder::new(space, &index.kind, work)?;
         let paired = space.is_paired(&index.kind)?;
         if let Some(&at) = index.texts.get(&text) {
             work.steps(index.by_text[at].len())?;
             for &(a, p, b) in &index.by_text[at] {
                 if paired {
-                    out.end(a, p, b);
+                    out.end(a, p, b, work)?;
                 } else {
-                    out.row(a, p, Ends::Every);
+                    out.row(a, p, Ends::Every, work)?;
                 }
             }
         }

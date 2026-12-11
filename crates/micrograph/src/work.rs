@@ -1,9 +1,11 @@
+use std::ops::Deref;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use serde::Serialize;
 
+use crate::util::bytes::HeapBytes;
 use crate::util::js::number;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,8 +120,9 @@ impl Meter {
     }
 }
 
-/// What a run took: its time, steps and the values it holds: its new cache
-/// entries, and for a listing what it returns and ranks it by.
+/// What a run took: its time, steps and the most it held at once: its new
+/// cache entries, its live subject sets and what builds them, and for a
+/// listing what it returns and ranks it by.
 #[derive(Serialize)]
 pub struct Stats {
     pub ms: f64,
@@ -142,10 +145,24 @@ pub struct Work {
     clock_at: f64,
 }
 
+#[cfg(test)]
+pub fn unmetered() -> Work {
+    Work::new(
+        "test",
+        &Meter {
+            budget: f64::INFINITY,
+            time_limit_ms: f64::INFINITY,
+            memory_limit: f64::INFINITY,
+            asked: Instant::now(),
+        },
+    )
+}
+
 /// Bytes a value takes from the run that made it, given back when the ticket
-/// is dropped; after that run, a ticket counts toward nothing.
+/// is dropped.
+#[derive(Debug)]
 pub struct Ticket {
-    live: Weak<AtomicUsize>,
+    live: Arc<AtomicUsize>,
     bytes: usize,
 }
 
@@ -155,12 +172,13 @@ impl Ticket {
     }
 
     pub fn resize(&mut self, work: &mut Work, bytes: usize) -> Done<()> {
-        if let Some(live) = self.live.upgrade() {
-            match bytes >= self.bytes {
-                true => live.fetch_add(bytes - self.bytes, Ordering::Relaxed),
-                false => live.fetch_sub(self.bytes - bytes, Ordering::Relaxed),
-            };
+        if bytes == self.bytes {
+            return Ok(());
         }
+        match bytes > self.bytes {
+            true => self.live.fetch_add(bytes - self.bytes, Ordering::Relaxed),
+            false => self.live.fetch_sub(self.bytes - bytes, Ordering::Relaxed),
+        };
         self.bytes = bytes;
         work.peaked()
     }
@@ -168,9 +186,59 @@ impl Ticket {
 
 impl Drop for Ticket {
     fn drop(&mut self) {
-        if let Some(live) = self.live.upgrade() {
-            live.fetch_sub(self.bytes, Ordering::Relaxed);
-        }
+        self.live.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+/// A value whose heap bytes count toward the run that made it while it lives.
+pub struct Counted<T: HeapBytes> {
+    value: T,
+    ticket: Ticket,
+}
+
+impl<T: HeapBytes> Counted<T> {
+    pub fn new(value: T, work: &mut Work) -> Done<Counted<T>> {
+        let ticket = work.take(value.heap_bytes())?;
+        Ok(Counted { value, ticket })
+    }
+
+    pub fn update<R>(
+        &mut self,
+        work: &mut Work,
+        change: impl FnOnce(&mut T, &mut Work) -> Done<R>,
+    ) -> Done<R> {
+        let out = change(&mut self.value, work)?;
+        self.ticket.resize(work, self.value.heap_bytes())?;
+        Ok(out)
+    }
+
+    pub fn into_inner(self) -> T {
+        self.value
+    }
+}
+
+impl<T: HeapBytes> Counted<Vec<T>> {
+    pub fn push(&mut self, item: T, work: &mut Work) -> Done<()> {
+        self.update(work, |items, _| {
+            items.push(item);
+            Ok(())
+        })
+    }
+}
+
+impl<T: HeapBytes> Deref for Counted<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.value
+    }
+}
+
+impl<T: HeapBytes> HeapBytes for Counted<T> {
+    const FLAT: bool = true;
+
+    fn heap_bytes(&self) -> usize {
+        0
     }
 }
 
@@ -209,7 +277,7 @@ impl Work {
 
     pub fn take(&mut self, bytes: usize) -> Done<Ticket> {
         let mut ticket = Ticket {
-            live: Arc::downgrade(&self.live),
+            live: self.live.clone(),
             bytes: 0,
         };
         ticket.resize(self, bytes)?;

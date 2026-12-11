@@ -8,8 +8,9 @@ use crate::graph::spec::{Level, LiftForm, Spec, SpecLift, Subject, UnionPart};
 use crate::overlay::subject_graph::Graph;
 use crate::overlay::subject_index::SubjectIndex;
 use crate::query::ends::{Ends, Positions, words_for};
+use crate::util::bytes::{HeapBytes, arc_bytes};
 use crate::util::order::sort_cost;
-use crate::work::{Done, Fail, Work, error};
+use crate::work::{Counted, Done, Fail, Ticket, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 pub use crate::overlay::subject_index::List;
@@ -80,6 +81,8 @@ pub fn charge_sort(len: usize, work: &mut Work) -> Done<()> {
 type Ranks = FxMap<i32, i32>;
 type VisitPath<'a> = dyn FnMut(&mut Space, &mut Work, &[i32]) -> Done<()> + 'a;
 type Listers = FxMap<i32, Vec<i32>>;
+type RowLists = FxMap<(i32, u32), usize>;
+type ListMaps = FxMap<usize, PositionMap>;
 
 /// The subjects at anchor `a` under its `p`th prefix: the one there, or for a
 /// paired kind those ending at `ends`' positions in the end list there.
@@ -101,24 +104,61 @@ impl Row {
 #[derive(Clone)]
 pub struct SubjectSet {
     pub kind: String,
-    pub rows: Arc<[Row]>,
+    pub rows: Arc<Rows>,
     pub complemented: bool,
 }
 
+/// A set's rows, counted toward the run that made them while alive.
+pub struct Rows {
+    rows: Box<[Row]>,
+    _ticket: Ticket,
+}
+
+impl std::ops::Deref for Rows {
+    type Target = [Row];
+
+    fn deref(&self) -> &[Row] {
+        &self.rows
+    }
+}
+
+impl Rows {
+    fn of(rows: Counted<Vec<Row>>, work: &mut Work) -> Done<Arc<Rows>> {
+        let boxed = size_of::<Row>() * rows.len();
+        let copies = rows.len() < rows.capacity();
+        let mut ticket = work.take(arc_bytes::<Rows>() + if copies { boxed } else { 0 })?;
+        let rows = rows.into_inner().into_boxed_slice();
+        ticket.resize(work, arc_bytes::<Rows>() + boxed)?;
+        Ok(Arc::new(Rows {
+            rows,
+            _ticket: ticket,
+        }))
+    }
+}
+
+// A row's ends count themselves.
+impl HeapBytes for Row {
+    const FLAT: bool = true;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
 impl SubjectSet {
-    pub fn empty(space: &Space, kind: &str) -> Done<SubjectSet> {
+    pub fn empty(space: &Space, kind: &str, work: &mut Work) -> Done<SubjectSet> {
         space.shape_at(kind)?;
         Ok(SubjectSet {
             kind: kind.to_string(),
-            rows: Arc::from([]),
+            rows: Rows::of(Counted::new(Vec::new(), work)?, work)?,
             complemented: false,
         })
     }
 
-    pub fn universe(space: &Space, kind: &str) -> Done<SubjectSet> {
+    pub fn universe(space: &Space, kind: &str, work: &mut Work) -> Done<SubjectSet> {
         Ok(SubjectSet {
             complemented: true,
-            ..SubjectSet::empty(space, kind)?
+            ..SubjectSet::empty(space, kind, work)?
         })
     }
 
@@ -170,37 +210,37 @@ impl SubjectSet {
 pub struct SetBuilder {
     pub kind: String,
     pub shape: usize,
-    rows: Vec<Row>,
-    ends: Vec<(i32, u32, i32)>,
-    every_prefix: Vec<(i32, i32)>,
+    rows: Counted<Vec<Row>>,
+    ends: Counted<Vec<(i32, u32, i32)>>,
+    every_prefix: Counted<Vec<(i32, i32)>>,
 }
 
 impl SetBuilder {
-    pub fn new(space: &Space, kind: &str) -> Done<SetBuilder> {
+    pub fn new(space: &Space, kind: &str, work: &mut Work) -> Done<SetBuilder> {
         Ok(SetBuilder {
             kind: kind.to_string(),
             shape: space.shape_at(kind)?,
-            rows: Vec::new(),
-            ends: Vec::new(),
-            every_prefix: Vec::new(),
+            rows: Counted::new(Vec::new(), work)?,
+            ends: Counted::new(Vec::new(), work)?,
+            every_prefix: Counted::new(Vec::new(), work)?,
         })
     }
 
     /// A row the caller knows holds subjects.
-    pub fn row(&mut self, a: i32, p: u32, ends: Ends) {
-        self.rows.push(Row { a, p, ends });
+    pub fn row(&mut self, a: i32, p: u32, ends: Ends, work: &mut Work) -> Done<()> {
+        self.rows.push(Row { a, p, ends }, work)
     }
 
     /// The subject at `a` under its `p`th prefix ending at `b`, if `b` is in
     /// the end list there.
-    pub fn end(&mut self, a: i32, p: u32, b: i32) {
-        self.ends.push((a, p, b));
+    pub fn end(&mut self, a: i32, p: u32, b: i32, work: &mut Work) -> Done<()> {
+        self.ends.push((a, p, b), work)
     }
 
     /// The subject at `a` under each of its prefixes ending at `b`, where `b`
     /// is in the end list there.
-    pub fn end_at_every(&mut self, a: i32, b: i32) {
-        self.every_prefix.push((a, b));
+    pub fn end_at_every(&mut self, a: i32, b: i32, work: &mut Work) -> Done<()> {
+        self.every_prefix.push((a, b), work)
     }
 
     /// A row for each prefix of `a` that holds subjects.
@@ -209,7 +249,7 @@ impl SetBuilder {
         for p in 0..space.total_by(self.shape, a, work)? as u32 {
             work.one()?;
             if !paired || !space.end_list(self.shape, a, p, work)?.is_empty() {
-                self.row(a, p, Ends::Every);
+                self.row(a, p, Ends::Every, work)?;
             }
         }
         Ok(())
@@ -218,11 +258,10 @@ impl SetBuilder {
     /// The subject `path` names, if it is one.
     pub fn path(&mut self, space: &mut Space, path: &[i32], work: &mut Work) -> Done<()> {
         match space.subject_at(self.shape, path, work)? {
-            Some((a, p, Some(b))) => self.end(a, p, b),
-            Some((a, p, None)) => self.row(a, p, Ends::Every),
-            None => {}
+            Some((a, p, Some(b))) => self.end(a, p, b, work),
+            Some((a, p, None)) => self.row(a, p, Ends::Every, work),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     pub fn done(self, space: &mut Space, work: &mut Work) -> Done<SubjectSet> {
@@ -233,10 +272,13 @@ impl SetBuilder {
             mut ends,
             mut every_prefix,
         } = self;
-        let mut positions = EndPositions::last_only();
+        let mut positions = EndPositions::last_only(work)?;
         charge_sort(every_prefix.len(), work)?;
-        every_prefix.sort_unstable();
-        every_prefix.dedup();
+        every_prefix.update(work, |every_prefix, _| {
+            every_prefix.sort_unstable();
+            every_prefix.dedup();
+            Ok(())
+        })?;
         for group in every_prefix.chunk_by(|x, y| x.0 == y.0) {
             let a = group[0].0;
             let mut made: Option<(List, Option<Ends>)> = None;
@@ -248,68 +290,102 @@ impl SetBuilder {
                     _ => positions.of(&list, group.iter().map(|&(_, b)| b), work)?,
                 };
                 if let Some(ends) = &ends {
-                    rows.push(Row {
-                        a,
-                        p,
-                        ends: ends.clone(),
-                    });
+                    let ends = ends.clone();
+                    rows.push(Row { a, p, ends }, work)?;
                 }
                 made = Some((list, ends));
             }
         }
+        drop(every_prefix);
         charge_sort(ends.len(), work)?;
-        ends.sort_unstable();
-        ends.dedup();
+        ends.update(work, |ends, _| {
+            ends.sort_unstable();
+            ends.dedup();
+            Ok(())
+        })?;
         for group in ends.chunk_by(|x, y| (x.0, x.1) == (y.0, y.1)) {
             let (a, p, _) = group[0];
             let list = space.end_list(shape, a, p, work)?;
             if let Some(ends) = positions.of(&list, group.iter().map(|&(_, _, b)| b), work)? {
-                rows.push(Row { a, p, ends });
+                rows.push(Row { a, p, ends }, work)?;
             }
         }
+        drop((ends, positions));
+        rows.update(work, merge)?;
         Ok(SubjectSet {
             kind,
-            rows: merged(rows, work)?.into(),
+            rows: Rows::of(rows, work)?,
             complemented: false,
         })
     }
 }
 
 /// Where nodes fall in the end lists asked about.
-#[derive(Default)]
 pub struct EndPositions {
-    rows: FxMap<(i32, u32), usize>,
-    maps: FxMap<usize, (List, FxMap<i32, u32>)>,
+    tables: Counted<(RowLists, ListMaps)>,
     last_only: bool,
 }
 
+struct PositionMap {
+    // Held so no other list takes the address that keys this one.
+    _list: List,
+    at: Counted<FxMap<i32, u32>>,
+}
+
+// The list is shared and the map counts itself.
+impl HeapBytes for PositionMap {
+    const FLAT: bool = true;
+
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
 impl EndPositions {
+    pub fn new(work: &mut Work) -> Done<EndPositions> {
+        Ok(EndPositions {
+            tables: Counted::new(Default::default(), work)?,
+            last_only: false,
+        })
+    }
+
     // A builder reads lists in row order; keeping one map bounds its memory.
-    fn last_only() -> EndPositions {
-        EndPositions {
+    fn last_only(work: &mut Work) -> Done<EndPositions> {
+        Ok(EndPositions {
             last_only: true,
-            ..EndPositions::default()
-        }
+            ..EndPositions::new(work)?
+        })
     }
 
     fn map(&mut self, list: &List, work: &mut Work) -> Done<usize> {
         let key = Arc::as_ptr(list).cast::<i32>() as usize;
-        if !self.maps.contains_key(&key) {
+        if !self.tables.1.contains_key(&key) {
             work.steps(list.len())?;
             if self.last_only {
-                self.maps.clear();
+                self.tables.update(work, |(_, maps), _| {
+                    maps.clear();
+                    Ok(())
+                })?;
             }
-            let mut at = FxMap::default();
-            for (position, &node) in list.iter().enumerate() {
-                at.entry(node).or_insert(position as u32);
-            }
-            self.maps.insert(key, (list.clone(), at));
+            let empty = FxMap::with_capacity_and_hasher(list.len(), Default::default());
+            let mut at = Counted::new(empty, work)?;
+            at.update(work, |at, _| {
+                for (position, &node) in list.iter().enumerate() {
+                    at.entry(node).or_insert(position as u32);
+                }
+                Ok(())
+            })?;
+            let list = list.clone();
+            self.tables.update(work, |(_, maps), _| {
+                maps.insert(key, PositionMap { _list: list, at });
+                Ok(())
+            })?;
         }
         Ok(key)
     }
 
     fn at(&self, key: usize, node: i32) -> Option<u32> {
-        self.maps[&key].1.get(&node).copied()
+        self.tables.1[&key].at.get(&node).copied()
     }
 
     /// The ends among `nodes` in the list.
@@ -321,8 +397,11 @@ impl EndPositions {
     ) -> Done<Option<Ends>> {
         let key = self.map(list, work)?;
         work.steps(words_for(list.len()))?;
-        let found = nodes.filter_map(|node| self.at(key, node));
-        Ok(Positions::of(found, list.len() as u32))
+        Positions::of(
+            nodes.filter_map(|node| self.at(key, node)),
+            list.len() as u32,
+            work,
+        )
     }
 
     /// Where `node` is in the end list of a paired kind's row.
@@ -334,12 +413,15 @@ impl EndPositions {
         node: i32,
         work: &mut Work,
     ) -> Done<Option<u32>> {
-        let key = match self.rows.get(&(a, p)) {
+        let key = match self.tables.0.get(&(a, p)) {
             Some(&key) => key,
             None => {
                 let list = space.end_list(shape, a, p, work)?;
                 let key = self.map(&list, work)?;
-                self.rows.insert((a, p), key);
+                self.tables.update(work, |(rows, _), _| {
+                    rows.insert((a, p), key);
+                    Ok(())
+                })?;
                 key
             }
         };
@@ -347,24 +429,26 @@ impl EndPositions {
     }
 }
 
-fn merged(mut rows: Vec<Row>, work: &mut Work) -> Done<Vec<Row>> {
+fn merge(rows: &mut Vec<Row>, work: &mut Work) -> Done<()> {
     work.steps(rows.len())?;
     if rows.is_sorted_by(|x, y| x.key() < y.key()) {
-        return Ok(rows);
+        return Ok(());
     }
     charge_sort(rows.len(), work)?;
     rows.sort_by_key(Row::key);
-    let mut out: Vec<Row> = Vec::with_capacity(rows.len());
-    for row in rows {
-        match out.last_mut() {
-            Some(last) if last.key() == row.key() => {
-                work.steps(last.ends.words() + row.ends.words())?;
-                last.ends = last.ends.union(&row.ends);
-            }
-            _ => out.push(row),
+    let mut kept: usize = 0;
+    for at in 0..rows.len() {
+        if kept > 0 && rows[kept - 1].key() == rows[at].key() {
+            let last = kept - 1;
+            work.steps(rows[last].ends.words() + rows[at].ends.words())?;
+            rows[last].ends = rows[last].ends.union(&rows[at].ends, work)?;
+        } else {
+            rows.swap(kept, at);
+            kept += 1;
         }
     }
-    Ok(out)
+    rows.truncate(kept);
+    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -789,7 +873,7 @@ impl Space {
                 let ends = match own.next_if(|row| row.key() == (a, p)) {
                     Some(row) => {
                         work.steps(row.ends.words())?;
-                        Ends::Every.except(&row.ends)
+                        Ends::Every.except(&row.ends, work)?
                     }
                     None if paired && self.end_list(shape, a, p, work)?.is_empty() => None,
                     None => Some(Ends::Every),
@@ -807,14 +891,11 @@ impl Space {
         if !set.complemented {
             return Ok(set.clone());
         }
-        let mut rows = Vec::new();
-        self.all_but(set, work, &mut |_, _, row| {
-            rows.push(row);
-            Ok(())
-        })?;
+        let mut rows = Counted::new(Vec::new(), work)?;
+        self.all_but(set, work, &mut |_, work, row| rows.push(row, work))?;
         Ok(SubjectSet {
             kind: set.kind.clone(),
-            rows: rows.into(),
+            rows: Rows::of(rows, work)?,
             complemented: false,
         })
     }
@@ -1053,7 +1134,7 @@ fn combine_rows(
     work: &mut Work,
 ) -> Done<SubjectSet> {
     let (mut xs, mut ys) = (x.rows.iter().peekable(), y.rows.iter().peekable());
-    let mut rows = Vec::new();
+    let mut out = Counted::new(Vec::new(), work)?;
     loop {
         let order = match (xs.peek(), ys.peek()) {
             (None, None) => break,
@@ -1068,43 +1149,43 @@ fn combine_rows(
             Ordering::Less => {
                 let row = xs.next().expect("peeked");
                 if operation != Operation::Intersect {
-                    rows.push(row.clone());
+                    out.push(row.clone(), work)?;
                 }
             }
             Ordering::Greater => {
                 let row = ys.next().expect("peeked");
                 if operation == Operation::Union {
-                    rows.push(row.clone());
+                    out.push(row.clone(), work)?;
                 }
             }
             Ordering::Equal => {
                 let (x, y) = (xs.next().expect("peeked"), ys.next().expect("peeked"));
                 work.steps(x.ends.words() + y.ends.words())?;
                 let ends = match operation {
-                    Operation::Union => Some(x.ends.union(&y.ends)),
-                    Operation::Intersect => x.ends.intersect(&y.ends),
-                    Operation::Except => x.ends.except(&y.ends),
+                    Operation::Union => Some(x.ends.union(&y.ends, work)?),
+                    Operation::Intersect => x.ends.intersect(&y.ends, work)?,
+                    Operation::Except => x.ends.except(&y.ends, work)?,
                 };
                 if let Some(ends) = ends {
-                    rows.push(Row { ends, ..x.clone() });
+                    out.push(Row { ends, ..*x }, work)?;
                 }
             }
         }
     }
     Ok(SubjectSet {
         kind: x.kind.clone(),
-        rows: rows.into(),
+        rows: Rows::of(out, work)?,
         complemented: false,
     })
 }
 
 fn lift_end(space: &mut Space, set: &SubjectSet, lift: &Lift, work: &mut Work) -> Done<SubjectSet> {
     let from = space.shape_at(&set.kind)?;
-    let mut out = SetBuilder::new(space, &lift.to)?;
+    let mut out = SetBuilder::new(space, &lift.to, work)?;
     for row in set.rows.iter() {
         work.one()?;
         if let Some((a, p)) = space.row_above(from, out.shape, row, work)? {
-            out.row(a, p, Ends::Every);
+            out.row(a, p, Ends::Every, work)?;
         }
     }
     out.done(space, work)
@@ -1117,7 +1198,7 @@ fn lift_by_paths(
     work: &mut Work,
 ) -> Done<SubjectSet> {
     let from = space.shape_at(&set.kind)?;
-    let mut out = SetBuilder::new(space, &lift.to)?;
+    let mut out = SetBuilder::new(space, &lift.to, work)?;
     for row in set.rows.iter() {
         work.one()?;
         space.each_row_path(from, row, work, &mut |space, work, path| {
@@ -1148,7 +1229,7 @@ fn lift_complement(
             *tallies.entry(target).or_default() += space.count_by(from, row, work)?;
         }
     }
-    let mut covered = SetBuilder::new(space, &lift.to)?;
+    let mut covered = SetBuilder::new(space, &lift.to, work)?;
     let (anchor, _) = space.cell_kinds(&lift.to)?;
     for a in space.graph.block(anchor).to_vec() {
         work.one()?;
@@ -1156,7 +1237,7 @@ fn lift_complement(
             work.one()?;
             let have = tallies.get(&(a, p)).copied().unwrap_or(0);
             if have >= space.count_below(from, to, a, p, work)? {
-                covered.row(a, p, Ends::Every);
+                covered.row(a, p, Ends::Every, work)?;
             }
         }
     }
@@ -1218,7 +1299,7 @@ pub fn lower_one(
         return lower_one(space, &explicit, to, work, passed);
     }
     let from = space.shape_at(&set.kind)?;
-    let mut out = SetBuilder::new(space, to)?;
+    let mut out = SetBuilder::new(space, to, work)?;
     let below = out.shape;
     if space.shapes[below].paired {
         // A paired kind anchors where the kind above it does, on the same rows.
@@ -1227,7 +1308,7 @@ pub fn lower_one(
             work.one()?;
             passed(row.a, row.p);
             if !space.end_list(below, row.a, row.p, work)?.is_empty() {
-                out.row(row.a, row.p, Ends::Every);
+                out.row(row.a, row.p, Ends::Every, work)?;
             }
         }
         return out.done(space, work);
@@ -1239,7 +1320,7 @@ pub fn lower_one(
         work.steps(children.len())?;
         for &child in children.iter() {
             if let Some(p) = space.prefix_index_by(below, child, &path, work)? {
-                out.row(child, p, Ends::Every);
+                out.row(child, p, Ends::Every, work)?;
             }
         }
     }
@@ -1269,13 +1350,16 @@ pub fn lower_to(
 mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
-    use std::time::Instant;
 
-    use super::{Operation, SetBuilder, Space, SubjectSet, combine_sets, lift_to, lower_to};
+    use super::{
+        Operation, Row, Rows, SetBuilder, Space, SubjectSet, combine_sets, lift_to, lower_to,
+    };
     use crate::graph::records::Records;
     use crate::graph::spec::Spec;
     use crate::overlay::subject_graph::Graph;
-    use crate::work::{Meter, Work};
+    use crate::query::ends::Ends;
+    use crate::util::bytes::arc_bytes;
+    use crate::work::{Counted, unmetered as work};
 
     const SPEC: &str = r#"{
         "typeMember": "type",
@@ -1337,21 +1421,12 @@ mod tests {
         }
     }
 
-    fn work() -> Work {
-        Work::new(
-            "test",
-            &Meter {
-                budget: f64::INFINITY,
-                time_limit_ms: f64::INFINITY,
-                memory_limit: f64::INFINITY,
-                asked: Instant::now(),
-            },
-        )
+    fn space(random: &mut Random) -> Space {
+        space_of(random, 9)
     }
 
-    fn space(random: &mut Random) -> Space {
+    fn space_of(random: &mut Random, items: usize) -> Space {
         let spec = Arc::new(Spec::parse(SPEC).expect("spec"));
-        let items = 9;
         let mut records = vec![r#"{ "type": "header" }"#.to_string()];
         for _ in 0..items {
             let next: Vec<String> = (1..=items)
@@ -1379,8 +1454,8 @@ mod tests {
     }
 
     fn set_of(space: &mut Space, kind: &str, paths: &Paths, complemented: bool) -> SubjectSet {
-        let mut builder = SetBuilder::new(space, kind).expect("builder");
         let mut work = work();
+        let mut builder = SetBuilder::new(space, kind, &mut work).expect("builder");
         for path in paths.iter().rev() {
             builder.path(space, path, &mut work).expect("path");
             builder.path(space, path, &mut work).expect("path");
@@ -1414,7 +1489,7 @@ mod tests {
         for _ in 0..40 {
             let mut space = space(&mut random);
             for kind in KINDS {
-                let universe = SubjectSet::universe(&space, kind).expect("universe");
+                let universe = SubjectSet::universe(&space, kind, &mut work()).expect("universe");
                 let all = paths(&mut space, &universe);
                 for _ in 0..6 {
                     let (xs, ys) = (subset(&mut random, &all), subset(&mut random, &all));
@@ -1448,15 +1523,50 @@ mod tests {
     }
 
     #[test]
+    fn counts_rows_boxed_in_place_once() {
+        let work = &mut work();
+        let mut rows = Counted::new(Vec::with_capacity(4), work).expect("rows");
+        for a in 0..4 {
+            let row = Row {
+                a,
+                p: 0,
+                ends: Ends::Every,
+            };
+            rows.push(row, work).expect("row");
+        }
+        let rows = Rows::of(rows, work).expect("rows");
+        assert_eq!(
+            work.held,
+            (arc_bytes::<Rows>() + size_of_val(&**rows)) as f64
+        );
+    }
+
+    #[test]
+    fn counts_what_a_builder_reads_while_it_builds() {
+        let mut space = space_of(&mut Random(0x9e37_79b9_7f4a_7c15), 200);
+        let work = &mut work();
+        let universe = SubjectSet::universe(&space, "reached", work).expect("universe");
+        let all = paths(&mut space, &universe);
+        let mut builder = SetBuilder::new(&space, "reached", work).expect("builder");
+        for path in &all {
+            builder.path(&mut space, path, work).expect("path");
+        }
+        let buffered = work.held;
+        let set = builder.done(&mut space, work).expect("done");
+        assert!(work.held >= buffered + size_of_val(&**set.rows) as f64);
+        assert_eq!(paths(&mut space, &set), all);
+    }
+
+    #[test]
     fn lifts_and_lowers_as_paths_do() {
         let mut random = Random(0x2545_f491_4f6c_dd1d);
         let pairs = [("reached", "item"), ("child", "item"), ("onward", "child")];
         for _ in 0..40 {
             let mut space = space(&mut random);
             for (from, to) in pairs {
-                let universe = SubjectSet::universe(&space, from).expect("universe");
+                let universe = SubjectSet::universe(&space, from, &mut work()).expect("universe");
                 let all_from = paths(&mut space, &universe);
-                let universe = SubjectSet::universe(&space, to).expect("universe");
+                let universe = SubjectSet::universe(&space, to, &mut work()).expect("universe");
                 let all_to = paths(&mut space, &universe);
                 for complemented in [false, true] {
                     let chosen = subset(&mut random, &all_from);
