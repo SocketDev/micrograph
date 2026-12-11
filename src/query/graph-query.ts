@@ -1,5 +1,5 @@
 import { GraphSpecError } from '../graph/graph-spec.js'
-import { GraphRecordError } from '../graph/graph-validate.js'
+import { GraphRecordError, GraphTextError } from '../graph/graph-validate.js'
 import { isJsonValue } from '../util/canonical-json.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
@@ -700,6 +700,9 @@ function rethrown(error: unknown): unknown {
   }
   if (kind === 'spec') {
     return new GraphSpecError(message)
+  }
+  if (kind === 'text') {
+    return new GraphTextError(message)
   }
   return split < 0 ? error : new Error(message)
 }

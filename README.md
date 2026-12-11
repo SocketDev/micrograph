@@ -84,7 +84,7 @@ Subpaths of `@socketsecurity/micrograph`.
 - `graph-spec`: `compileGraphSpec` compiles a spec from the JSON its value stringifies to. It refuses lone surrogates and noncharacters (I-JSON, RFC 7493 §2.1) and two kinds of one name.
 - `graph-builder`: `GraphBuilder` builds, loads, composes and writes documents of any spec. `RichSBOMStore` is it over Rich SBOM.
 - `graph-rebind`: `rebindGraphOverlays` carries overlays to a new document by the spec's `rebinding`.
-- `graph-validate`: `validateGraph` checks a document against its spec.
+- `graph-validate`: `validateGraph` checks a document against its spec. Readers refuse a document that is not I-JSON with `GraphTextError` (spec §3).
 - `graph-extensions`: `bindGraphExtensions` registers a host's code for checks a spec can't state (e.g. W13).
 - `overlay`: `GraphOverlays` reads, checks and writes any spec's overlays.
 - `graph-query`: one query language for every spec: subject sets, lifts, overlay filters, walks. Path counts are exact; listings fail past their budget.
@@ -98,7 +98,7 @@ Subpaths of `@socketsecurity/micrograph`.
 ## Native engine
 
 - Queries run in Rust. Cargo workspace in `crates/`: `micrograph` (engine), `micrograph-node` (Node addon).
-- `loadGraphQueryNative` (`graph-query-native`) loads a build of the same version; `GraphQueryEngine` takes it and the document's bytes.
+- `loadGraphQueryNative` (`graph-query-native`) loads a build of the same version; `GraphQueryEngine` takes it and the document's bytes, and refuses their text as the TS readers do, repeated member names too.
 - `NativeSpec` compiles a spec's JSON text as `compileGraphSpec` compiles its value, and also refuses duplicate member names and numbers beyond binary64's range (RFC 7493 §2.2–2.3).
 - An answer's subject sets and universes keep their engine alive; subjects list in their kind's order (spec §8).
 - A subject set is rows per anchor and prefix, each a bitset over the ends listed there.

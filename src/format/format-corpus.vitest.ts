@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { GraphTextError } from '../graph/graph-validate.js'
 import { RichSBOMOverlays } from '../overlay/overlay.js'
 import { RichSBOMStore, richSBOMNodeOf } from '../store/store.js'
 import {
@@ -87,6 +88,28 @@ describe('the format corpus: validation', () => {
       ...(lockfileForm === undefined ? {} : { lockfileForm }),
     })
     expect([...new Set(problems.map(problem => problem.rule))].sort()).toEqual(texts(field(each, 'expected')))
+  })
+})
+
+describe('the format corpus: document text', () => {
+  const cases = corpusLines('format/text.jsonl')
+  it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
+    const doc: unknown = JSON.parse(text(each, 'text'))
+    if (!Array.isArray(doc)) {
+      throw new Error(`No document in ${text(each, 'name')}`)
+    }
+    const answer = field(each, 'parsed') ?? field(each, 'expected')
+    const refused = field(answer, 'refused')
+    const validated = validateRichSBOM(doc, CORPUS_REGISTRIES['rich-sbom'])
+    if (typeof refused !== 'string') {
+      expect((await validated).map(problem => problem.rule)).toEqual(texts(field(answer, 'rules')))
+      return
+    }
+    for (const read of [validated, RichSBOMStore.load(doc, identity)]) {
+      const error = await read.then(() => undefined, (thrown: unknown) => thrown)
+      expect(error).toBeInstanceOf(GraphTextError)
+      expect(error).toHaveProperty('message', refused)
+    }
   })
 })
 

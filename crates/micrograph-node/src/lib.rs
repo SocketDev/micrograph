@@ -43,7 +43,7 @@ pub fn query_rules() -> Vec<&'static str> {
     Rule::ALL.iter().map(|rule| rule.name()).collect()
 }
 
-// The wrapper reads the kind from the first line: `query:<rule>`, `record:<rule>` or `error:`.
+// The wrapper reads the kind from the first line: `query:<rule>`, `record:<rule>`, `text:` or `error:`.
 fn thrown(fail: Fail) -> Error {
     match fail {
         Fail::Query { rule, message } => Error::new(
@@ -53,6 +53,7 @@ fn thrown(fail: Fail) -> Error {
         Fail::Record { rule, message } => {
             Error::new(Status::GenericFailure, format!("record:{rule}\n{message}"))
         }
+        Fail::Text(message) => Error::new(Status::GenericFailure, format!("text:\n{message}")),
         Fail::Budget { message, .. }
         | Fail::Steps(message)
         | Fail::Unanswerable(message)

@@ -86,6 +86,10 @@
       "types": "./dist/graph/graph-validate.d.ts",
       "default": "./dist/graph/graph-validate.js"
     },
+    "./i-json": {
+      "types": "./dist/util/i-json.d.ts",
+      "default": "./dist/util/i-json.js"
+    },
     "./int-column": {
       "types": "./dist/util/int-column.d.ts",
       "default": "./dist/util/int-column.js"

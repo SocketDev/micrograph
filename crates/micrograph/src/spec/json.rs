@@ -1,6 +1,8 @@
 use std::fmt;
 
 use rustc_hash::FxHashSet;
+
+use crate::util::i_json::{has_lone_surrogate, is_noncharacter};
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
 /// A JSON value with its members in the order the text gives them.
@@ -20,7 +22,7 @@ impl Json {
     /// Refuses lone surrogates and noncharacters (§2.1), numbers beyond binary64's range (§2.2)
     /// and duplicate member names (§2.3), as RFC 7493 (I-JSON) asks.
     pub fn parse(text: &str) -> Result<Json, String> {
-        if has_lone_surrogate(text) {
+        if has_lone_surrogate(text.as_bytes()) {
             return Err("has a lone surrogate".to_string());
         }
         let mut deserializer = serde_json::Deserializer::from_str(text);
@@ -43,9 +45,11 @@ impl Json {
         while let Some(part) = pending.pop() {
             match part {
                 Part::Text(text) => {
-                    if let Some(point) = text.chars().map(u32::from).find(|&point| {
-                        (0xFDD0..=0xFDEF).contains(&point) || point & 0xFFFE == 0xFFFE
-                    }) {
+                    if let Some(point) = text
+                        .chars()
+                        .map(u32::from)
+                        .find(|&point| is_noncharacter(point))
+                    {
                         return Some(point);
                     }
                 }
@@ -64,33 +68,6 @@ impl Json {
         }
         None
     }
-}
-
-/// Text holds no raw surrogates, only escaped ones.
-fn has_lone_surrogate(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let unit = |at: usize| -> Option<u32> {
-        let digits = bytes.get(at..at + 6)?.strip_prefix(b"\\u")?;
-        u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
-    };
-    let (mut at, mut in_string) = (0, false);
-    while at < bytes.len() {
-        match (in_string, bytes[at]) {
-            (_, b'"') => in_string = !in_string,
-            (true, b'\\') => match unit(at) {
-                Some(0xD800..=0xDBFF) => match unit(at + 6) {
-                    Some(0xDC00..=0xDFFF) => at += 11,
-                    _ => return true,
-                },
-                Some(0xDC00..=0xDFFF) => return true,
-                Some(_) => at += 5,
-                None => at += 1,
-            },
-            _ => {}
-        }
-        at += 1;
-    }
-    false
 }
 
 // JSON.parse takes any depth, so dropping one never recurses.

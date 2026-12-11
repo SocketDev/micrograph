@@ -4,7 +4,7 @@ use rustc_hash::FxHashMap;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
-use crate::graph::records::{Records, Releasing, kind_of, no_object, release};
+use crate::graph::records::{Records, Releasing, kind_of, no_object, release, text_break};
 use crate::spec::Spec;
 use crate::util::js::number;
 use crate::work::{Done, Fail};
@@ -45,6 +45,7 @@ pub enum Read {
 
 /// Reads every record, keeping going past a record its form refuses.
 pub fn read_document(spec: &Spec, json: &[u8]) -> Done<Read> {
+    text_break(json)?;
     let mut reader = Reader {
         spec,
         document: Document {

@@ -12,7 +12,7 @@ import {
   graphFormOf,
 } from './graph-spec.js'
 import { graphRecordReader, parseGraphRecord } from './graph-records.js'
-import { graphRecordAccess } from './graph-validate.js'
+import { graphRecordAccess, refuseGraphText } from './graph-validate.js'
 import { IdTable, finishHash, hashInt, hashSeed } from '../util/int-list-index.js'
 import { IntColumn } from '../util/int-column.js'
 import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
@@ -610,7 +610,7 @@ export class GraphBuilder<
   private async loadInto(
     doc: readonly unknown[],
   ): Promise<GraphBuilderNumbering<Kind>> {
-    this.checkHeader(doc)
+    this.checkDocument(doc)
     const { codes, outOfBlock } = classifyGraphRecords(doc, this.spec)
     // Overlay records are the overlays' to check.
     const first = outOfBlock.find(({ at }) => (codes[at] ?? -1) >= 0)
@@ -711,7 +711,7 @@ export class GraphBuilder<
 
   /** Unlike `load`, takes records in any order. */
   async addDocument(doc: readonly unknown[]): Promise<void> {
-    this.checkHeader(doc)
+    this.checkDocument(doc)
     const { codes } = classifyGraphRecords(doc, this.spec)
     const batch = this.batch()
     const refs = Array.from(codes, code =>
@@ -768,7 +768,8 @@ export class GraphBuilder<
     await batch.commit()
   }
 
-  private checkHeader(doc: readonly unknown[]): void {
+  private checkDocument(doc: readonly unknown[]): void {
+    refuseGraphText(doc)
     const broken = graphHeaderBreak(this.spec, doc)
     if (broken) {
       this.refuseBreak(broken)

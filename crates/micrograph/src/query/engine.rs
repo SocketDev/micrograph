@@ -329,7 +329,7 @@ pub(crate) fn reported<T>(outcome: Done<T>) -> Done<Result<T, Failure>> {
         Err(Fail::Steps(message)) => ("steps", None, message),
         Err(Fail::Unanswerable(message)) => ("unanswerable", None, message),
         Err(Fail::Query { rule, message }) => ("query", Some(rule.name()), message),
-        Err(fail @ (Fail::Record { .. } | Fail::Error(_))) => return Err(fail),
+        Err(fail @ (Fail::Record { .. } | Fail::Text(_) | Fail::Error(_))) => return Err(fail),
     };
     Ok(Err(Failure {
         kind,

@@ -564,7 +564,6 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
     ['a symbol past no value', { values: [[FILE]], column: '002' }],
     ['a symbol that is no digit', { values: [[FILE]], column: '0-0' }],
     ['a symbol past ASCII', { values: [[FILE]], column: '0é0' }],
-    ['a lone surrogate symbol', { values: [[FILE]], column: '0\ud8000' }],
     ['a run of none', { values: [[FILE]], column: '01', lengths: [3, 0] }],
     [
       'two alike runs side by side',
@@ -827,28 +826,53 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
     )
   })
 
-  it('orders lone surrogates and pairs by code unit', async ({ expect }) => {
+  it('orders pairs by code unit', async ({ expect }) => {
     const doc = base()
-    doc[1] = { type: 'package', id: '￿' }
+    doc[1] = { type: 'package', id: '\ufffd' }
     doc[2] = { type: 'package', id: '😀' }
     const sorted = base()
     sorted[1] = { type: 'package', id: '😀' }
-    sorted[2] = { type: 'package', id: '￿' }
+    sorted[2] = { type: 'package', id: '\ufffd' }
     sorted[3] = { type: 'dependency', package: 1 }
     sorted[4] = { type: 'dependency', package: 2, dependsOn: [3] }
     expect(await run('compose', doc)).toMatchObject(
       returned({ rules: [], text: canonicalJson(sorted) }),
     )
-    const lone = base()
-    lone[1] = { type: 'package', id: '\ud800' }
-    lone[2] = { type: 'package', id: '\udfff' }
-    lone[8] = { type: 'member', key: '\udbff' }
-    const outcome = await run('compose', lone)
-    expect(outcome).toMatchObject(
-      returned({ rules: [], text: canonicalJson(lone) }),
-    )
-    expect(JSON.stringify(outcome)).toContain(String.raw`\\ud800`)
   })
+
+  it.for([
+    ['a lone surrogate', changed(1, 'id', '\ud800'), 'has a lone surrogate'],
+    ['a noncharacter', changed(1, 'id', '\uffff'), 'has noncharacter U+FFFF'],
+    [
+      'a noncharacter in a name',
+      changed(1, '\ufdd0', 1),
+      'has noncharacter U+FDD0',
+    ],
+    [
+      'a number past binary64',
+      { text: textWith('{"type":"example.extra","n":-1e400}') },
+      "has a number beyond binary64's range",
+    ],
+  ] as const)(
+    'refuses a document with %s',
+    async ([, doc, message], { expect }) => {
+      const refused = {
+        kind: 'threw',
+        error: 'GraphTextError',
+        message: `Document text: ${message}`,
+      }
+      const readers = [
+        'validate',
+        'load',
+        'addDocument',
+        'loadOverlays',
+        'compose',
+      ] as const
+      for (const scenario of readers) {
+        expect(await run(scenario, doc), scenario).toMatchObject(refused)
+      }
+    },
+  )
 
   it('reads strings of millions of characters', async ({ expect }) => {
     const doc = changed(1, 'id', 'x'.repeat(4_000_000))
