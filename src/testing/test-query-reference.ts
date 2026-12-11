@@ -1,6 +1,6 @@
 import { canonicalJson } from '../util/canonical-json.js'
 import { dependenciesOf as dependenciesByPackage } from './test-domain.js'
-import { type ReferencePaths, chainedPaths, referenceGraphItems, referencePaths, referenceWhy } from './test-paths-reference.js'
+import { type ReferencePaths, chainedPaths, placedPaths, referenceGraphItems, referencePaths, referenceWhy } from './test-paths-reference.js'
 import { type SubjectKind, type SubjectPath, isSubjectKind, referenceSubjects } from './test-subjects-reference.js'
 import {
   type ReferenceWalk,
@@ -84,19 +84,6 @@ function globMatches(glob: string, text: string): boolean {
     return found
   }
   return from(0, 0)
-}
-
-function segmentsOf(path: readonly State[]): { source: number; nodes: number[] }[] {
-  const segments: { source: number; nodes: number[] }[] = []
-  for (const [source, node] of path) {
-    const last = segments.at(-1)
-    if (last && last.source === source) {
-      last.nodes.push(node)
-    } else {
-      segments.push({ source, nodes: [node] })
-    }
-  }
-  return segments
 }
 
 function paramNames(value: unknown, found: Set<string>): Set<string> {
@@ -637,16 +624,16 @@ export function referenceAnswer(
       case 'shortest':
       case 'all': {
         const listed = sources.flatMap(source => {
-          const found = paths.listings(source, MOST)
+          const found = paths.listed(source, MOST)
           if (!found) {
             throw new Unanswerable()
           }
           return [...found].sort(([a], [b]) => a - b).map(([target, paths]) => ({ source, target, paths: paths.slice(0, k) }))
         })
         if (op === 'all') {
-          return { sort: op, listings: listed.map(({ paths, ...listing }) => ({ ...listing, paths: paths.map(segmentsOf) })) }
+          return { sort: op, listings: placedPaths(listed).map(({ count, ...listing }) => ({ ...listing, count: corpusCount(count) })) }
         }
-        const chained = chainedPaths(listed.map(listing => listing.paths))
+        const chained = chainedPaths(listed.map(listing => listing.paths.map(path => path.states)))
         return { sort: op, listings: listed.map(({ source, target }, index) => ({ source, target, ...chained[index] })) }
       }
       case 'reaches':

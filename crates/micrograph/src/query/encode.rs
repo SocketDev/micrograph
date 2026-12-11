@@ -7,9 +7,7 @@ use serde::Serialize;
 use crate::query::counts::Count;
 use crate::query::engine::{Failure, Nodes, Occurrences, Universe, Value};
 use crate::query::explain::Explanation;
-use crate::query::relation::{
-    Chain, Chained, GraphItem, GraphItems, PathListing, PathSegment, Why,
-};
+use crate::query::relation::{Chain, Chained, GraphItem, GraphItems, Placed, Why};
 use crate::query::subjects::SubjectSet;
 use crate::work::{Budget, Done, Fail, Stats, Ticket, Work, error};
 
@@ -270,25 +268,6 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn paths(&mut self, paths: &[Vec<PathSegment>]) -> Done<()> {
-        self.raw("[");
-        for (at, path) in paths.iter().enumerate() {
-            self.comma(at);
-            self.raw("[");
-            for (at, segment) in path.iter().enumerate() {
-                self.comma(at);
-                self.raw(r#"{"nodes":"#);
-                self.numbers(&segment.nodes)?;
-                self.raw(r#","source":"#);
-                self.number(segment.source);
-                self.raw("}");
-            }
-            self.raw("]");
-        }
-        self.raw("]");
-        Ok(())
-    }
-
     fn graph_item(&mut self, item: &GraphItem) -> Done<()> {
         match item {
             GraphItem::Block(block) => {
@@ -313,13 +292,32 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn path_listing(&mut self, listing: &PathListing) -> Done<()> {
-        self.raw(r#"{"paths":"#);
-        self.paths(&listing.paths)?;
-        self.raw(r#","source":"#);
-        self.number(listing.source);
+    fn placed(&mut self, found: &Placed, at: usize) -> Done<()> {
+        let ((source, target), places, starts) = found.item(at);
+        self.raw(r#"{"count":"#);
+        self.count(&found.counts.get(at));
+        self.raw(r#","places":["#);
+        for id in places.clone() {
+            self.element()?;
+            self.comma(id - places.start);
+            let place = found.places[id];
+            self.raw("[");
+            self.number(place.read);
+            self.raw(",");
+            self.number(place.node);
+            for &next in found.next(id) {
+                self.element()?;
+                self.raw(",");
+                self.number(next);
+            }
+            self.raw("]");
+        }
+        self.raw(r#"],"source":"#);
+        self.number(source);
+        self.raw(r#","starts":"#);
+        self.list(starts, |writer, start| writer.number(start))?;
         self.raw(r#","target":"#);
-        self.number(listing.target);
+        self.number(target);
         self.raw("}");
         Ok(())
     }
@@ -462,7 +460,7 @@ impl<'a> Writer<'a> {
             }
             Value::Graphs(_) => unreachable!("graphs are written from their items"),
             Value::Shortest(found) => self.shortest(found, at)?,
-            Value::All(found) => self.path_listing(&found[at])?,
+            Value::All(found) => self.placed(found, at)?,
             Value::Why(found) => self.why(found, at)?,
             Value::Variants(found) => {
                 let variant = &found[at];
@@ -695,7 +693,7 @@ mod tests {
     use crate::query::explain::{Attribution, Explanation};
     use crate::query::node::{LIMITS, Node, compile};
     use crate::query::overlays::Overlays;
-    use crate::query::relation::{Chain, Chained, PathListing, PathSegment, Reach, Why};
+    use crate::query::relation::{Chain, Chained, Place, Placed, Reach, Why};
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::work::{Meter, Work, unmetered};
@@ -713,7 +711,7 @@ mod tests {
         use crate::query::counts::Count;
         use crate::query::engine::{Nodes, Occurrences, Value, Variant};
         use crate::query::explain::Explanation;
-        use crate::query::relation::{Chained, GraphItem, PathListing, PathSegment, Why};
+        use crate::query::relation::{Chained, GraphItem, Placed, Why};
         use crate::query::subjects::SubjectSet;
 
         fn set(handles: &mut Handles, set: &SubjectSet) -> Json {
@@ -760,17 +758,6 @@ mod tests {
                 Count::Small(small) => json!(small),
                 Count::Big(big) => bigint(big),
             }
-        }
-
-        fn paths(paths: &[Vec<PathSegment>]) -> Json {
-            paths
-                .iter()
-                .map(|path| {
-                    path.iter()
-                        .map(|segment| json!({ "source": segment.source, "nodes": segment.nodes }))
-                        .collect::<Json>()
-                })
-                .collect()
         }
 
         fn variant(variant: &Variant) -> Json {
@@ -830,11 +817,22 @@ mod tests {
             written
         }
 
-        fn path_listing(listing: &PathListing) -> Json {
+        fn placed(found: &Placed, at: usize) -> Json {
+            let ((source, target), places, starts) = found.item(at);
+            let places: Vec<Json> = places
+                .map(|id| {
+                    let place = found.places[id];
+                    let mut written = vec![json!(place.read), json!(place.node)];
+                    written.extend(found.next(id).iter().map(|&next| json!(next)));
+                    Json::Array(written)
+                })
+                .collect();
             json!({
-                "source": listing.source,
-                "target": listing.target,
-                "paths": paths(&listing.paths),
+                "source": source,
+                "target": target,
+                "count": count(&found.counts.get(at)),
+                "places": places,
+                "starts": starts,
             })
         }
 
@@ -873,7 +871,7 @@ mod tests {
                 }
                 Value::Graphs(_) => unreachable!("graphs are written from their items"),
                 Value::Shortest(found) => shortest(found, at),
-                Value::All(found) => path_listing(&found[at]),
+                Value::All(found) => placed(found, at),
                 Value::Why(found) => why(found, at),
                 Value::Variants(found) => variant(&found[at]),
                 Value::Explain(found) => explanation(&found[at]),
@@ -973,13 +971,6 @@ mod tests {
         tree::items_chunk(value, &items)
     }
 
-    fn path(source: i32, nodes: &[i32]) -> PathSegment {
-        PathSegment {
-            source,
-            nodes: nodes.to_vec(),
-        }
-    }
-
     fn written_values() -> Vec<Value> {
         let big = Count::Big(BigUint::from(u64::MAX) * BigUint::from(u64::MAX));
         vec![
@@ -1009,21 +1000,45 @@ mod tests {
                     sources: Vec::new(),
                 },
             ])),
-            Value::PathCounts(Arc::new(vec![(1, 2, Count::Small(u64::MAX)), (3, 4, big)])),
+            Value::PathCounts(Arc::new(vec![
+                (1, 2, Count::Small(u64::MAX)),
+                (3, 4, big.clone()),
+            ])),
             Value::Reaches(Arc::new(vec![Reach {
                 source: 1,
                 reaches: true,
                 unresolved: vec![2, 3],
                 incomplete: vec![4],
             }])),
-            Value::All(Arc::new(vec![PathListing {
-                source: 1,
-                target: 4,
-                paths: vec![
-                    vec![path(1, &[1, 2]), path(5, &[3, 4])],
-                    vec![path(1, &[1, 4])],
+            Value::All(Arc::new(Placed {
+                places: vec![
+                    Place {
+                        read: 5,
+                        node: 4,
+                        end: 0,
+                    },
+                    Place {
+                        read: 1,
+                        node: 2,
+                        end: 2,
+                    },
+                    Place {
+                        read: 1,
+                        node: 4,
+                        end: 2,
+                    },
                 ],
-            }])),
+                next: vec![0, 0],
+                sources: vec![(1, 1), (2, 2)],
+                items: vec![((0, 4), 2), ((1, 4), 3)],
+                starts: vec![1, 2],
+                counts: {
+                    let mut counts = Counts::default();
+                    counts.push(Count::Small(2));
+                    counts.push(Count::Small(1));
+                    counts
+                },
+            })),
             Value::Shortest(Arc::new(Chained {
                 chains: vec![
                     Chain::new(1, 4, None),

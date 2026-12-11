@@ -15,7 +15,7 @@ use crate::query::members::{Crossings, Entry, Unresolved};
 use crate::query::model::Model;
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
-use crate::query::relation::{Chained, PathListing, Reach, Relation, Why};
+use crate::query::relation::{Chained, Placed, Reach, Relation, Why};
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Listers, Operation, Row, SetBuilder, Space, SubjectSet,
     charge_sort, combine_sets, lift_to, lower_one, lower_to, sorted_unique,
@@ -144,7 +144,7 @@ pub enum Value {
     Reaches(Arc<Vec<Reach>>),
     Graphs(Arc<Relation>),
     Shortest(Arc<Chained<(i32, i32)>>),
-    All(Arc<Vec<PathListing>>),
+    All(Arc<Placed>),
     Why(Arc<Why>),
     Variants(Arc<Vec<Variant>>),
     Explain(Arc<Vec<Explanation>>),
@@ -1030,9 +1030,7 @@ impl Scope<'_> {
             }
             Node::All { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
-                Ok(Value::All(Arc::new(
-                    relation.listings(usize::MAX, self.work)?.into_vec(),
-                )))
+                Ok(Value::All(Arc::new(relation.all(self.work)?)))
             }
             Node::Count { input } => {
                 let relation = self.relation_of(engine, input, scope)?;

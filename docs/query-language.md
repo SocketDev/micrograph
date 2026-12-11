@@ -179,7 +179,7 @@ Targets are walk nodes; package targets go through `deps(x)` (§5). `cross` name
 
 Root states of a source `s` of kind `from` are `(s, r)` for `r ∈ roots(s)`. A source `c` of kind `into` stands for every source in `enter(c)`. A path may pass through other targets.
 
-`all` writes a path as its **segments**, the maximal runs of states of one source: `[{source, nodes}]`. `shortest` and `why` write paths as chains (§6).
+`all` writes its paths as places, and `shortest` and `why` write theirs as chains (§6).
 
 The **graph** of `s` is the states and edges on some walk from a root state of `s` to a target. Its states fall into **reads**, the sources of kind `from` they belong to. The **block** of a read `r` is the states of `r` reached from its root states that reach a target, both over the crossed graph, with the edges between them. A block depends only on its read, so sources that share a read share its block.
 
@@ -189,7 +189,7 @@ The **graph** of `s` is the states and edges on some walk from a root state of `
 |---|---|---|---|
 | `count` | `(s, t)` | the number of paths, exact | linear in the graph per target |
 | `shortest k` | `(s, t)` | the first `k` paths in path order | bounded before listing (§6) |
-| `all` | `(s, t)` | every path, in path order | count × length, bounded before listing |
+| `all` | `(s, t)` | every path, as places, and their exact count (§6) | as `count`, then linear in its canonical routes (§4.5) and places |
 | `reaches` | `s` | whether any path exists, and the caveat from `s` (§7) | linear |
 | `graph` | `s` | the graph of `s`, as the blocks of its reads (§6) | linear |
 | `sources` | — | the sources with a path, as nodes | linear |
@@ -227,7 +227,7 @@ In MicroSBOM:
   - Cost: as `count` and `shortest k`.
 - **`introducedBy(packages, cross)`:** the direct dependencies that bring a package in.
   - It gives the `use` subjects `(…, g, r)` with `r ∈ direct(g)` such that some path of `P(g, ·, ⋃ deps(x))` starts at `r`. The case `r ∈ deps(x)` counts.
-  - Composing it from `all` would list paths. It is answered by one backward reachability per reading graph, at linear cost.
+  - Composing it from `all` would count and place every path. It is answered by one backward reachability per reading graph, at linear cost.
 - **`dependents(packages, depth, cross)`:** packages that bring a package in.
   - It gives the packages named by a node `a` in some source's reading, or in a workspace's `unreached` walk, with a path of 1 to `depth` edges (∞ without `depth`) from `a` to `deps(x)` in that reading, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
   - Reachability is per reading, because two dependencies of one package differ below (RS §5). So it is not `reverseSteps` lifted to packages.
@@ -274,7 +274,7 @@ Rule    ::= "param" | "limit"                              -- §9
 | subjects | subject paths | RS §8 order of the kind |
 | `count` | `{source, target, count}`, count exact | source, then target |
 | `shortest` | `{source, target, chains: [Chain*], paths: [Nat+]}` | source, target; paths in path order |
-| `all` | `{source, target, paths: [[Segment+]+]}` | source, target; paths in path order |
+| `all` | `{source, target, count, places: [Place*], starts: [Nat+]}` | source, target; places as numbered; starts ascending |
 | `reaches` | `{source, reaches, unresolved: [Nat*], incomplete: [Nat*]}`, every source | source |
 | `graph` | `{read, nodes: [Nat+], edges: [[Nat, Nat]*], crossings: [[Nat, Nat, Nat]*]}` or `{source, reads: [Nat+]}` | by source: the blocks of its reads not listed before, by read, then the source; nodes ascending; edges and crossings ascending |
 | `why` | `{package, source?, chains: [Chain*], paths: [Nat+], total?}` | package, then source; paths in path order |
@@ -291,6 +291,10 @@ Rule    ::= "param" | "limit"                              -- §9
   - An item's `chains` are the suffixes of its paths no earlier item lists: per path in order, from its last state back to its first, each suffix not yet listed takes the next number. So `c` precedes its chain.
   - A path is the number of its first state's chain. Its states are that chain's state, then those of its `c`, until a chain without one.
   - Paths whose states are equal but whose parallel edges differ (§1) are **copies**: each counts toward `k` and is written as the same number.
+- `all` writes paths as **places** `[r, n, c*]`: a state `(r, n)` and the places a path may take after it.
+  - The place of a prefix `q` of a path of the value is its last state and, ascending by `y`, the place of `q` extended by each state `y` a path of the value takes after `q`, once per edge to `y` such a path takes there. Places with the same state and the same `c` are one.
+  - `starts` are the places of `s`'s root states that begin a path of the value from `s` to any target, ascending by state. A path of `(s, t)` is a start, then one entry of each place's `c` in turn, ending at a place of a state `(·, t)`. Equal entries are separate, so copies are separate paths; `count` counts them.
+  - Places are numbered from 0 across the value's items in order: place `i` is entry `i` of the items' `places` joined. An item's `places` are those reached from its `starts` that no earlier item lists: depth first from each start in order, along `c` in order, each place takes the next number after its `c`. So `c` precedes its place.
 - Walk answers are keyed by node, not subject: a reading depends only on its source node (RS §5). `at(subjects(K), …)` maps nodes to subjects.
 - Counts are natural numbers of any size.
 - `count`, `shortest` and `all` leave out pairs with no path; only `reaches` lists every source.
@@ -315,13 +319,13 @@ Rule    ::= "param" | "limit"                              -- §9
 - **B1 Steps bound all work.** Every unit of work is charged:
   - a node, edge, state or subject visited or written;
   - a row and a bitset word in a set operation;
-  - a node of a path listed whole, a chain built, and a path listed as a chain;
-  - an answer item written, and each node, state, edge, chain, attribution and path node in it;
+  - a place or chain built, and a path listed as a chain;
+  - an answer item written, and each node, state, edge, place, `c` entry, start, chain and attribution in it;
   - a machine word of a count added.
 
   Every loop proportional to subjects, writing answers and expanding sets included, is charged per subject it touches. An engine's work in a run is at most a constant times its steps.
 - **B2 Past the step budget,** the run fails `steps`.
-- **B3 Listings check first.** `shortest k`, `all` and `why` bound their listing's steps before listing and fail if the budget left cannot pay.
+- **B3 Listings check first.** `shortest k` and `why` bound their listing's steps before listing and fail if the budget left cannot pay.
 - **B4 Time limit:** wall-clock milliseconds from the run's start, checked at least once per fixed number of steps. Past it, the run fails `time`. A stream's clock stops in the pauses between its chunks.
 - **B5 Memory limit:** the bytes the run holds at once of everything that grows with its input or answer: subject sets, relations, graphs, listings, scratch, the answer, its record of the cache entries it builds or writes into (B6), and the chunk or listing being written; `held` is the most. Past it, the run fails `memory`; a listing fails as it is written, not after. The cache entries a run builds are the engine's, not the run's: their bytes are its `built`, entries a failure drops included, which no limit counts. Each engine counts its own bytes, so engines need not agree on `held` or `built`. A stream holds its answer, or what it needs to write the rest of it, until it is closed or fails, which releases it. An item, listing or `end` beyond the host's largest string fails `memory`, the `end` then without its problems; a failed listing or `end` still beyond it is thrown. The check counts a listing's or `end`'s stats at their longest in the engine's encoding, so no stat decides it. A run or listing whose host sets no limit gets the engine's default: 8 bytes per byte the engine holds for its document's records, overlays aside, at least 64 MB and at most 500 MB.
 - **B6 Cache.** A run reuses entries earlier runs built, without charge, and a failed run's entries are dropped, unless a later run's entries live in them. An entry is built when a run first needs it. A run's steps, `held` and `built` depend on the cache; its value does not.
@@ -386,7 +390,7 @@ RS §10's micrograph.
 | `count` | `count` | per `(source, target)`, through other targets |
 | `shortest` | `shortest 1` | path order |
 | `paths(limit)` | `shortest k` | deterministic order |
-| `allPaths` | `all` | path order |
+| `allPaths` | `all` | as places |
 | `into` | `reaches` over `paths` with `cross` | |
 | `chains` | `why`, or `shortest k` over `paths` with `cross` | packages as targets via `deps` |
 | `GraphAttribution`, `identityCounts` | dropped | |

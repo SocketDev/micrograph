@@ -621,8 +621,7 @@ function budgetCases(cases: Cases, layers: number): void {
   const x = named('x@1')
   const failed = { ok: false, error: { kind: 'steps' }, problems: [] }
   const paths = 2 ** layers
-  // B1 charges each node of a listed path, and B3 checks a listing's bound before listing.
-  cases.add('budget/all', 'docs', Q.paths('group', groups, dependenciesOf(x)).all(), failed, { options: { budget: paths } })
+  // B3 checks a listing's bound before listing.
   cases.add('budget/why', 'docs', Q.why(x, paths, { total: true }), failed, { options: { budget: paths } })
   cases.add('budget/shortest', 'docs', Q.paths('group', groups, dependenciesOf(x)).shortest(paths), failed, {
     options: { budget: paths },
