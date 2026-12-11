@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
-    <img src="docs/banner-light.svg" alt="Socket μgraph: minimalist, lightweight, composable graphs" width="720">
+    <img src="docs/banner-light.svg" alt="μgraph" width="580">
   </picture>
 </p>
 
@@ -9,10 +9,20 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
 
 <table>
 <tr>
-<td align="center" width="25%"><img src="docs/mascot/minimal.svg" alt="Mu beside Mu reduced to eight nodes and seven edges" width="200"><br><b>Minimal</b><br>A spec's kinds and edges; everything else is optional overlays.</td>
-<td align="center" width="25%"><img src="docs/mascot/lightweight.svg" alt="Mu dangling below a pink balloon" width="200"><br><b>Lightweight</b><br>Flat and shared: small on disk and in memory.</td>
-<td align="center" width="25%"><img src="docs/mascot/composable.svg" alt="One giraffe body shared by two different necks and heads" width="200"><br><b>Composable</b><br>Graphs merge by union; equal parts are stored once.</td>
-<td align="center" width="25%"><img src="docs/mascot/fast.svg" alt="Mu galloping along a graph path that lights up behind it" width="200"><br><b>Fast</b><br>Queries run in Rust over bitsets.</td>
+<td align="center" width="180"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/minimal-dark.svg"><img src="docs/mascot/minimal-light.svg" alt="Mu beside Mu reduced to eight nodes and seven edges" height="130"></picture></td>
+<td><b>Minimal</b><br>A spec declares node kinds and edges; everything else is an optional, named overlay. Rich SBOM's core is seven node kinds. Licenses, hashes and advisories are overlays, and a reader skips the ones it doesn't know.</td>
+</tr>
+<tr>
+<td align="center" width="180"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/composable-dark.svg"><img src="docs/mascot/composable-light.svg" alt="One giraffe body shared by two different necks and heads" height="130"></picture></td>
+<td><b>Composable</b><br>Graphs merge by union, in any order, any number of times, and equal parts are stored once. Three Apache Camel SBOMs with 7,164 distinct packages compose into one 14.4 MB micrograph, against 20.6 MB for their three CycloneDX JSON files (2.0 MB against 3.4 MB with brotli).</td>
+</tr>
+<tr>
+<td align="center" width="180"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/lightweight-dark.svg"><img src="docs/mascot/lightweight-light.svg" alt="Mu dangling below a pink balloon" height="130"></picture></td>
+<td><b>Lightweight</b><br>One flat JSON array: references are positions, strings and subtrees are written once. Camel's 3,730 packages take 5.23 MB as a micrograph, against 6.86 MB as CycloneDX JSON and 8.92 MB as XML.</td>
+</tr>
+<tr>
+<td align="center" width="180"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/mascot/fast-dark.svg"><img src="docs/mascot/fast-light.svg" alt="Mu galloping along a graph path that lights up behind it" height="130"></picture></td>
+<td><b>Fast</b><br>Queries run natively in Rust over hybrid bitsets. Answers stream, and every run has a memory budget, so memory stays bounded however large the answer.</td>
 </tr>
 </table>
 
