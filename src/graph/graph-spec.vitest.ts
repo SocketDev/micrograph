@@ -578,6 +578,53 @@ describe('an overlay set', () => {
     expect([undefined, Number.NaN, new Map()].map(raw)).toEqual([false, false, false])
   })
 
+  it('checks objects by their own members, and enums', () => {
+    const typed = compileOverlaySet(
+      {
+        overlays: [
+          {
+            name: 'x',
+            subject: 'package',
+            value: {
+              type: 'object',
+              properties: {
+                constructor: { type: 'string' },
+                kind: { type: 'enum', values: ['a', 'b'] },
+              },
+              required: ['constructor'],
+            },
+          },
+        ],
+      },
+      ['package'],
+    )
+    const x = graphOverlayCheck(typed, 'x')
+    expect([{ constructor: 'c' }, { constructor: 'c', kind: 'b' }].map(x)).toEqual([
+      true,
+      true,
+    ])
+    expect(
+      [{}, { constructor: 'c', kind: 'c' }, { constructor: 'c', other: 1 }].map(x),
+    ).toEqual([false, false, false])
+    const optional = compileOverlaySet(
+      {
+        overlays: [
+          {
+            name: 'y',
+            subject: 'package',
+            value: {
+              type: 'object',
+              properties: { constructor: { type: 'string' } },
+              required: [],
+            },
+          },
+        ],
+      },
+      ['package'],
+    )
+    expect(graphOverlayCheck(optional, 'y')({})).toBe(true)
+  })
+
   it('refuses a required member it has no property for', () => {
     expect(() =>
       compileOverlaySet(

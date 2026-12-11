@@ -4,7 +4,7 @@ import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import { isObject, isPosition } from '../format/document.js'
 import { GraphOverlayError } from './overlay-forms.js'
 import { GraphBudgetError } from './subject-index.js'
-import { graphMemberType } from '../graph/graph-spec.js'
+import { graphMemberType, graphValueStructured } from '../graph/graph-spec.js'
 import { pointerToken } from '../util/json-difference.js'
 import { GraphValueTexts } from './value-texts.js'
 
@@ -82,6 +82,10 @@ function writtenContainer<T extends object>(container: T): T {
 
 function writtenObject(entries: Iterable<readonly [string, unknown]>): object {
   return writtenContainer(Object.fromEntries(entries))
+}
+
+function inPlace(list: readonly unknown[]): boolean {
+  return list.length <= GRAPH_CHUNK_INLINE
 }
 
 function mapRefs(
@@ -235,9 +239,7 @@ export class GraphRecordPool {
   }
 
   list<T>(spot: string, items: readonly T[]): readonly T[] | GraphRecordRef {
-    return items.length > GRAPH_CHUNK_INLINE
-      ? chunkTree(spot, items, this.make, asList)
-      : items
+    return inPlace(items) ? items : chunkTree(spot, items, this.make, asList)
   }
 
   column(spot: string, column: string, width: number): string | GraphRecordRef {
@@ -257,6 +259,9 @@ export class GraphRecordPool {
     type: GraphValueType,
     path: readonly string[],
   ): unknown {
+    if (!graphValueStructured(type)) {
+      return value
+    }
     switch (type.type) {
       case 'shared': {
         let bodies = this.shared.get(type.name)
@@ -284,12 +289,15 @@ export class GraphRecordPool {
           throw new Error(`${graphChunkSpot(owner, path)} holds no list`)
         }
         const items: unknown[] = value
+        if (!graphValueStructured(type.items)) {
+          return inPlace(items) ? items : this.list(graphChunkSpot(owner, path), items)
+        }
         const inner = [...path, '']
+        const encoded = items.map(item => this.encode(owner, item, type.items, inner))
+        const kept = encoded.every((item, at) => item === items[at])
         return this.list(
           graphChunkSpot(owner, path),
-          writtenContainer(
-            items.map(item => this.encode(owner, item, type.items, inner)),
-          ),
+          kept ? items : writtenContainer(encoded),
         )
       }
       case 'map':
@@ -297,22 +305,21 @@ export class GraphRecordPool {
         if (!isObject(value)) {
           return value
         }
-        return writtenObject(
-          Object.entries(value).flatMap(([key, member]) => {
-            if (member === undefined) {
-              return []
-            }
-            const below = graphMemberType(type, key)
-            return [
-              [
-                key,
-                below
-                  ? this.encode(owner, member, below.type, [...path, below.step])
-                  : member,
-              ] as const,
-            ]
-          }),
-        )
+        let changed = false
+        const encoded = Object.entries(value).flatMap(([key, member]) => {
+          if (member === undefined) {
+            changed = true
+            return []
+          }
+          const below = graphMemberType(type, key)
+          const written =
+            below && graphValueStructured(below.type)
+              ? this.encode(owner, member, below.type, [...path, below.step])
+              : member
+          changed ||= written !== member
+          return [[key, written] as const]
+        })
+        return changed ? writtenObject(encoded) : value
       }
       default:
         return value
@@ -436,6 +443,30 @@ function jsonItems(value: unknown): number {
     }
   }
   return count
+}
+
+// Must count as `items` does; only types holding no list or shared body.
+function flatItems(written: unknown, type: GraphValueType): number {
+  switch (type.type) {
+    case 'ref':
+      return flatItems(written, type.value)
+    case 'map':
+    case 'object': {
+      if (!isObject(written)) {
+        return 1
+      }
+      let count = 1
+      for (const [key, member] of Object.entries(written)) {
+        const below = graphMemberType(type, key)
+        count += below ? flatItems(member, below.type) : jsonItems(member)
+      }
+      return count
+    }
+    case 'json':
+      return jsonItems(written)
+    default:
+      return 1
+  }
 }
 
 /**
@@ -564,6 +595,9 @@ export class GraphRecordReader {
     before: number,
     uncounted: Uncounted[],
   ): number {
+    if (!graphValueStructured(type)) {
+      return flatItems(written, type)
+    }
     switch (type.type) {
       case 'shared':
         if (
@@ -602,16 +636,16 @@ export class GraphRecordReader {
         let count = 1
         for (const [key, member] of Object.entries(written)) {
           const below = graphMemberType(type, key)
-          count += below
-            ? this.items(owner, member, below.type, [...path, below.step], before, uncounted)
-            : jsonItems(member)
+          count += !below
+            ? jsonItems(member)
+            : graphValueStructured(below.type)
+              ? this.items(owner, member, below.type, [...path, below.step], before, uncounted)
+              : flatItems(member, below.type)
         }
         return count
       }
-      case 'json':
-        return jsonItems(written)
       default:
-        return 1
+        return flatItems(written, type)
     }
   }
 
@@ -702,13 +736,14 @@ export class GraphRecordReader {
   ): { items: GraphDecoded[]; written: unknown } {
     if (Array.isArray(written)) {
       const elements: unknown[] = written
-      if (elements.length > GRAPH_CHUNK_INLINE) {
+      if (!inPlace(elements)) {
         refuse('O4', spot, `has ${elements.length} elements in place`)
       }
       const items = elements.map(element => item(element, before))
+      const kept = items.every((each, at) => each.written === elements[at])
       return {
         items,
-        written: writtenContainer(items.map(each => each.written)),
+        written: kept ? written : writtenContainer(items.map(each => each.written)),
       }
     }
     const leaf = (value: unknown, position: number) => {
@@ -884,6 +919,9 @@ export class GraphRecordReader {
     path: readonly string[],
     before: number,
   ): GraphDecoded {
+    if (!graphValueStructured(type)) {
+      return { plain: written, written }
+    }
     switch (type.type) {
       case 'shared':
         if (!isPosition(written)) {
@@ -896,6 +934,10 @@ export class GraphRecordReader {
         if (!Array.isArray(written) && !isPosition(written)) {
           return refuse('O3', owner, 'holds no list where its type has one')
         }
+        const flat = !graphValueStructured(type.items)
+        if (flat && Array.isArray(written) && inPlace(written)) {
+          return { plain: written, written }
+        }
         const inner = [...path, '']
         const { items, written: list } = this.listed(
           graphChunkSpot(owner, path),
@@ -903,22 +945,30 @@ export class GraphRecordReader {
           before,
           (element, from) => this.decode(owner, element, type.items, inner, from),
         )
-        return { plain: items.map(({ plain }) => plain), written: list }
+        const kept =
+          list === written && items.every(({ plain, written: item }) => plain === item)
+        return kept
+          ? { plain: written, written }
+          : { plain: items.map(({ plain }) => plain), written: list }
       }
       case 'map':
       case 'object': {
         if (!isObject(written)) {
           return { plain: written, written }
         }
+        let changed = false
         const read = Object.entries(written).map(([key, member]) => {
           const below = graphMemberType(type, key)
-          return [
-            key,
-            below
+          const decoded =
+            below && graphValueStructured(below.type)
               ? this.decode(owner, member, below.type, [...path, below.step], before)
-              : { plain: member, written: member },
-          ] as const
+              : { plain: member, written: member }
+          changed ||= decoded.plain !== member || decoded.written !== member
+          return [key, decoded] as const
         })
+        if (!changed) {
+          return { plain: written, written }
+        }
         return {
           plain: Object.fromEntries(read.map(([key, { plain }]) => [key, plain])),
           written: writtenObject(read.map(([key, { written }]) => [key, written])),
