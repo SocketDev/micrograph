@@ -560,7 +560,8 @@
       "kind": "dependency",
       "slot": "subject"
     },
-    "uses": "use"
+    "uses": "use",
+    "unreached": "unreached"
   },
   "rebinding": {
     "match": {

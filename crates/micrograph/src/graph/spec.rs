@@ -99,6 +99,7 @@ pub struct Domain {
     pub package: i32,
     pub dependencies: Dependencies,
     pub uses: String,
+    pub unreached: String,
 }
 
 #[derive(Deserialize)]
@@ -246,11 +247,15 @@ impl Spec {
 
     pub fn domain_walk(&self) -> Done<(&Domain, &Walk)> {
         match &self.domain {
-            Some(domain) => match self.walk(&domain.walk) {
-                Some(walk) => Ok((domain, walk)),
-                None => error(format!("The spec's domain names no walk {}", domain.walk)),
-            },
+            Some(domain) => Ok((domain, self.walk_named(&domain.walk)?)),
             None => query_error(Rule::Spec, "The spec binds no domain".into()),
+        }
+    }
+
+    pub fn walk_named(&self, name: &str) -> Done<&Walk> {
+        match self.walk(name) {
+            Some(walk) => Ok(walk),
+            None => error(format!("The spec has no walk {name}")),
         }
     }
 

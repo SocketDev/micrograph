@@ -28,13 +28,8 @@ type WalkFields = {
   readonly from: string
   readonly roots: string
   readonly step: string
-  readonly rewrite: string
-  readonly pairFrom: string
-  readonly pairTo: string
-  readonly into: string
-  readonly via: string
-  readonly enter: string
-  readonly match: string
+  readonly rewrite?: { readonly slot: string; readonly from: string; readonly to: string }
+  readonly cross?: { readonly into: string; readonly via: string; readonly enter: string; readonly match: string }
 }
 
 function referenceWalk(doc: readonly unknown[], fields: WalkFields): ReferenceWalk {
@@ -42,33 +37,43 @@ function referenceWalk(doc: readonly unknown[], fields: WalkFields): ReferenceWa
   const of = (kind: string) => records.flatMap((record, at) => (record[fields.type] === kind ? [at] : []))
   const sources = of(fields.from)
   const rewrites = new Map<number, Map<number, number>>()
+  const rewrite = fields.rewrite
   for (const source of sources) {
     const to = new Map<number, number>()
-    for (const pair of numbers(records[source]?.[fields.rewrite])) {
-      const from = numberOf(records[pair]?.[fields.pairFrom])
-      const target = numberOf(records[pair]?.[fields.pairTo])
-      if (from !== undefined && target !== undefined) {
-        to.set(from, target)
+    if (rewrite) {
+      for (const pair of numbers(records[source]?.[rewrite.slot])) {
+        const from = numberOf(records[pair]?.[rewrite.from])
+        const target = numberOf(records[pair]?.[rewrite.to])
+        if (from !== undefined && target !== undefined) {
+          to.set(from, target)
+        }
       }
     }
     rewrites.set(source, to)
   }
-  const intos = new Set(of(fields.into))
-  return {
+  const walk = {
     size: doc.length,
     sources,
-    roots: source => numbers(records[source]?.[fields.roots]),
-    steps: (source, node) => {
+    roots: (source: number) => numbers(records[source]?.[fields.roots]),
+    steps: (source: number, node: number) => {
       const to = rewrites.get(source)
       return numbers(records[node]?.[fields.step]).map(child => to?.get(child) ?? child)
     },
+  }
+  const cross = fields.cross
+  if (!cross) {
+    return { ...walk, crossesInto: () => undefined, enter: () => [], name: () => undefined }
+  }
+  const intos = new Set(of(cross.into))
+  return {
+    ...walk,
     crossesInto: node => {
-      const into = numberOf(records[node]?.[fields.via])
+      const into = numberOf(records[node]?.[cross.via])
       return into !== undefined && intos.has(into) ? into : undefined
     },
-    enter: into => numbers(records[into]?.[fields.enter]),
+    enter: into => numbers(records[into]?.[cross.enter]),
     name: source => {
-      const name = records[source]?.[fields.match]
+      const name = records[source]?.[cross.match]
       return typeof name === 'string' ? name : undefined
     },
   }
@@ -80,13 +85,17 @@ export function groupWalk(doc: readonly unknown[]): ReferenceWalk {
     from: 'dependencyGroup',
     roots: 'direct',
     step: 'dependsOn',
-    rewrite: 'replacements',
-    pairFrom: 'from',
-    pairTo: 'to',
-    into: 'member',
-    via: 'member',
-    enter: 'dependencyGroups',
-    match: 'name',
+    rewrite: { slot: 'replacements', from: 'from', to: 'to' },
+    cross: { into: 'member', via: 'member', enter: 'dependencyGroups', match: 'name' },
+  })
+}
+
+export function unreachedWalk(doc: readonly unknown[]): ReferenceWalk {
+  return referenceWalk(doc, {
+    type: 'type',
+    from: 'workspace',
+    roots: 'unreached',
+    step: 'dependsOn',
   })
 }
 
@@ -96,13 +105,8 @@ export function routeWalk(doc: readonly unknown[]): ReferenceWalk {
     from: 'route',
     roots: 'starts',
     step: 'next',
-    rewrite: 'detours',
-    pairFrom: 'skip',
-    pairTo: 'take',
-    into: 'region',
-    via: 'region',
-    enter: 'routes',
-    match: 'label',
+    rewrite: { slot: 'detours', from: 'skip', to: 'take' },
+    cross: { into: 'region', via: 'region', enter: 'routes', match: 'label' },
   })
 }
 

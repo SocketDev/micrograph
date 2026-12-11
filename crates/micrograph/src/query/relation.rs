@@ -3,7 +3,7 @@ use std::sync::Arc;
 use crate::query::counts::{Count, affords, sized};
 use crate::query::hits::{Components, Lists};
 use crate::query::members::{Entry, enter_of, entered_from};
-use crate::query::model::{Model, components_of};
+use crate::query::model::{Model, components_of, reverse_of};
 use crate::query::subjects::{charge_sort, sorted_unique};
 use crate::util::interner::Symbol;
 use crate::util::js::number;
@@ -546,6 +546,48 @@ impl Relation {
             );
         }
         Ok(found)
+    }
+
+    /// The nodes of states with a path of 1 to `depth` edges to a target.
+    pub fn within(&self, depth: Option<f64>, work: &mut Work) -> Done<Vec<i32>> {
+        let size = self.nodes.len();
+        work.steps(3 * size + 2 * self.edges.targets.len() + self.targets.len())?;
+        let leading = reverse_of(size, &self.edges);
+        let targets: FxSet<i32> = self.targets.iter().copied().collect();
+        let mut distance = vec![NONE; size];
+        let mut order: Vec<i32> = Vec::new();
+        for (state, node) in self.nodes.iter().enumerate() {
+            if targets.contains(node) {
+                distance[state] = 0;
+                order.push(state as i32);
+            }
+        }
+        let mut found = vec![false; size];
+        let mut head = 0;
+        while let Some(&state) = order.get(head) {
+            head += 1;
+            let length = distance[state as usize] + 1;
+            if depth.is_some_and(|depth| f64::from(length) > depth) {
+                break;
+            }
+            let from = leading.of(state);
+            work.steps(from.len() + 1)?;
+            for &from in from {
+                found[from as usize] = true;
+                if distance[from as usize] == NONE {
+                    distance[from as usize] = length;
+                    order.push(from);
+                }
+            }
+        }
+        charge_sort(size, work)?;
+        Ok(sorted_unique(
+            self.nodes
+                .iter()
+                .zip(&found)
+                .filter(|&(_, &found)| found)
+                .map(|(&node, _)| node),
+        ))
     }
 
     pub fn sources(&self) -> Vec<i32> {

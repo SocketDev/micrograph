@@ -269,6 +269,7 @@ describe('the domain binding', () => {
       package: spec.kindIndex.get('package'),
       dependencies: { kind: dependency, slot: spec.kinds[dependency ?? -1]?.roles.indexOf('subject') },
       uses: 'use',
+      unreached: 'unreached',
     })
     expect(compileGraphSpec(atlasJson).domain).toBeUndefined()
   })
@@ -322,6 +323,26 @@ describe('the domain binding', () => {
         json.domain.uses = 'group'
       }),
       'domain.uses: ends in no walk group',
+    ],
+    [
+      'unreached readings of no walk',
+      richWith(json => {
+        json.domain.unreached = 'unread'
+      }),
+      'domain.unreached: names no walk unread',
+    ],
+    [
+      'unreached readings over another kind',
+      richWith(json => {
+        const member = json.kinds.find(kind => kind.name === 'member')
+        if (!member) {
+          throw new Error('No member kind')
+        }
+        Object.assign(member, { slots: [...member.slots, { role: 'next', arity: 'set', target: 'member' }] })
+        Object.assign(json.walks, { members: { from: 'workspace', roots: 'members', step: 'next' } })
+        json.domain.unreached = 'members'
+      }),
+      'domain.unreached: is not a walk over dependency',
     ],
   ])
 })

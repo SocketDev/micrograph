@@ -88,6 +88,12 @@ export type GraphQueryNode =
   | { readonly op: 'all' | 'reaches' | 'graph' | 'sources'; readonly input: GraphQueryNode }
   | { readonly op: 'introducedBy'; readonly packages: GraphQueryNode; readonly cross?: GraphCrossingEntry }
   | {
+      readonly op: 'dependents'
+      readonly packages: GraphQueryNode
+      readonly depth?: number
+      readonly cross?: GraphCrossingEntry
+    }
+  | {
       readonly op: 'why'
       readonly packages: GraphQueryNode
       readonly k: number
@@ -368,6 +374,15 @@ export const Q = {
       uses,
     )
   },
+  /** Packages named by a node with a path of 1 to `depth` edges, in one reading, to a dependency naming one of `packages`. */
+  dependents(packages: NodesExpr, depth?: number, cross?: GraphCrossingEntry): NodesExpr {
+    return new NodesExpr({
+      op: 'dependents',
+      packages: packages.node,
+      ...(depth === undefined ? {} : { depth }),
+      ...(cross === undefined ? {} : { cross }),
+    })
+  },
   /** Per package, the first `k` paths to a dependency naming it; `sources` defaults to the domain walk's `into`, or `from`. */
   why(
     packages: NodesExpr,
@@ -645,6 +660,7 @@ function childrenOf(node: GraphQueryNode): readonly GraphQueryNode[] {
     case 'paths':
       return [node.sources, node.targets]
     case 'introducedBy':
+    case 'dependents':
       return [node.packages]
     case 'why':
       return node.sources ? [node.packages, node.sources] : [node.packages]
