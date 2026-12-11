@@ -1,0 +1,96 @@
+{
+  "test.producer": {"kind": "producer", "values": [
+    [[32],"{\"at\":0,\"kind\":\"producer\"}"]
+  ]},
+  "test.workspace": {"kind": "workspace", "values": [
+    [[32,31],"{\"at\":0,\"kind\":\"workspace\"}"]
+  ]},
+  "test.member": {"kind": "member", "values": [
+    [[32,31,28],"{\"at\":0,\"kind\":\"member\"}"],
+    [[32,31,30],"{\"at\":2,\"kind\":\"member\"}"]
+  ]},
+  "test.group": {"kind": "group", "values": [
+    [[32,31,28,24],"{\"at\":0,\"kind\":\"group\"}"],
+    [[32,31,29,27],"{\"at\":2,\"kind\":\"group\"}"],
+    [[32,31,30,25],"{\"at\":3,\"kind\":\"group\"}"],
+    [[32,31,30,22],"{\"at\":1,\"kind\":\"group\"}"]
+  ]},
+  "test.use": {"kind": "use", "values": [
+    [[32,31,28,24,4],"{\"at\":0,\"kind\":\"use\"}"],
+    [[32,31,29,23,5],"{\"at\":2,\"kind\":\"use\"}"],
+    [[32,31,29,23,9],"{\"at\":3,\"kind\":\"use\"}"],
+    [[32,31,29,23,8],"{\"at\":1,\"kind\":\"use\"}"],
+    [[32,31,29,23,6],"{\"at\":2,\"kind\":\"use\"}"],
+    [[32,31,29,27,7],"{\"at\":0,\"kind\":\"use\"}"],
+    [[32,31,29,27,8],"{\"at\":1,\"kind\":\"use\"}"],
+    [[32,31,29,27,9],"{\"at\":3,\"kind\":\"use\"}"],
+    [[32,31,30,25,14],"{\"at\":0,\"kind\":\"use\"}"],
+    [[32,31,30,25,5],"{\"at\":2,\"kind\":\"use\"}"],
+    [[32,31,30,25,13],"{\"at\":3,\"kind\":\"use\"}"],
+    [[32,31,30,25,15],"{\"at\":1,\"kind\":\"use\"}"],
+    [[32,31,30,26,16],"{\"at\":2,\"kind\":\"use\"}"],
+    [[32,31,30,22,16],"{\"at\":0,\"kind\":\"use\"}"]
+  ]},
+  "test.memberDependency": {"kind": "memberDependency", "values": [
+    [[32,31,28,4],"{\"at\":0,\"kind\":\"memberDependency\"}"],
+    [[32,31,28,17],"{\"at\":2,\"kind\":\"memberDependency\"}"],
+    [[32,31,28,18],"{\"at\":3,\"kind\":\"memberDependency\"}"],
+    [[32,31,28,5],"{\"at\":1,\"kind\":\"memberDependency\"}"],
+    [[32,31,28,20],"{\"at\":2,\"kind\":\"memberDependency\"}"],
+    [[32,31,28,11],"{\"at\":0,\"kind\":\"memberDependency\"}"],
+    [[32,31,29,10],"{\"at\":1,\"kind\":\"memberDependency\"}"],
+    [[32,31,29,9],"{\"at\":3,\"kind\":\"memberDependency\"}"],
+    [[32,31,29,7],"{\"at\":0,\"kind\":\"memberDependency\"}"],
+    [[32,31,29,6],"{\"at\":2,\"kind\":\"memberDependency\"}"],
+    [[32,31,29,17],"{\"at\":3,\"kind\":\"memberDependency\"}"],
+    [[32,31,29,4],"{\"at\":1,\"kind\":\"memberDependency\"}"],
+    [[32,31,29,19],"{\"at\":2,\"kind\":\"memberDependency\"}"],
+    [[32,31,29,21],"{\"at\":0,\"kind\":\"memberDependency\"}"],
+    [[32,31,29,11],"{\"at\":1,\"kind\":\"memberDependency\"}"],
+    [[32,31,30,11],"{\"at\":3,\"kind\":\"memberDependency\"}"],
+    [[32,31,30,5],"{\"at\":0,\"kind\":\"memberDependency\"}"],
+    [[32,31,30,12],"{\"at\":2,\"kind\":\"memberDependency\"}"],
+    [[32,31,30,15],"{\"at\":3,\"kind\":\"memberDependency\"}"],
+    [[32,31,30,6],"{\"at\":1,\"kind\":\"memberDependency\"}"],
+    [[32,31,30,17],"{\"at\":2,\"kind\":\"memberDependency\"}"],
+    [[32,31,30,4],"{\"at\":0,\"kind\":\"memberDependency\"}"],
+    [[32,31,30,19],"{\"at\":1,\"kind\":\"memberDependency\"}"],
+    [[32,31,30,21],"{\"at\":3,\"kind\":\"memberDependency\"}"]
+  ]},
+  "test.package": {"kind": "package", "values": [
+    [[1],"{\"at\":0,\"kind\":\"package\"}"],
+    [[3],"{\"at\":2,\"kind\":\"package\"}"]
+  ]},
+  "test.producerPackage": {"kind": "producerPackage", "values": [
+    [[32,1],"{\"at\":0,\"kind\":\"producerPackage\"}"],
+    [[32,3],"{\"at\":2,\"kind\":\"producerPackage\"}"]
+  ]},
+  "test.tags": {"kind": "use", "values": [
+    [[32,31,28,24,4],"\"a\""],
+    [[32,31,28,24,4],"\"b\""],
+    [[32,31,29,23,5],"\"a\""],
+    [[32,31,29,23,7],"\"a\""],
+    [[32,31,29,23,6],"\"a\""],
+    [[32,31,29,23,6],"\"b\""],
+    [[32,31,29,27,7],"\"a\""],
+    [[32,31,29,27,6],"\"a\""],
+    [[32,31,30,25,14],"\"a\""],
+    [[32,31,30,25,14],"\"b\""],
+    [[32,31,30,25,5],"\"a\""],
+    [[32,31,30,25,12],"\"a\""],
+    [[32,31,30,26,16],"\"a\""],
+    [[32,31,30,26,16],"\"b\""],
+    [[32,31,30,22,16],"\"a\""]
+  ]},
+  "test.unknown": {"kind": "package", "values": [
+    [[1],"true"]
+  ]},
+  "producer": {"kind": "producer", "values": []},
+  "environment": {"kind": "workspace", "values": []},
+  "definedAt": {"kind": "member", "values": []},
+  "declarations": {"kind": "memberDependency", "values": [
+    [[32,31,28,6],"{\"file\":\"m-1\"}"],
+    [[32,31,30,13],"{\"file\":\"m-3\"}"]
+  ]},
+  "writtenAt": {"kind": "memberDependency", "values": []}
+}

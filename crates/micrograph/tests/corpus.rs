@@ -1,0 +1,272 @@
+//! The query cases of the language-neutral corpus (`corpus/`), run through the engine.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde_json::{Map, Value, json};
+
+use micrograph::encode::{self, Handles};
+use micrograph::{
+    Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues, Overlays, ParamValue,
+    Params, Records, RunOptions, Spec, compile,
+};
+
+fn corpus() -> PathBuf {
+    std::env::var_os("MICROGRAPH_CORPUS").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"),
+        PathBuf::from,
+    )
+}
+
+fn read(path: &str) -> String {
+    let at = corpus().join(path);
+    fs::read_to_string(&at).unwrap_or_else(|problem| panic!("{}: {problem}", at.display()))
+}
+
+fn text(value: &Value) -> &str {
+    value
+        .as_str()
+        .unwrap_or_else(|| panic!("{value} is no string"))
+}
+
+fn texts(value: &Value) -> Vec<String> {
+    value
+        .as_array()
+        .map(|items| items.iter().map(|item| text(item).to_string()).collect())
+        .unwrap_or_default()
+}
+
+fn unmetered() -> Meter {
+    Meter {
+        budget: f64::INFINITY,
+        time_limit_ms: f64::INFINITY,
+        memory_limit: f64::INFINITY,
+        asked: Instant::now(),
+    }
+}
+
+fn rule(fail: Fail) -> &'static str {
+    match fail {
+        Fail::Query { rule, .. } => rule.name(),
+        _ => panic!("expected a refusal with a rule"),
+    }
+}
+
+/// A host file's overlays: each one's subject kind and its values' canonical texts by subject path.
+fn host_overlays(name: &str) -> Overlays {
+    let hosted: Map<String, Value> =
+        serde_json::from_str(&read(&format!("hosts/{name}.json"))).expect("a host file is JSON");
+    let mut overlays = Overlays {
+        present: true,
+        ..Overlays::default()
+    };
+    for (overlay, held) in hosted {
+        let mut values = OverlayValues {
+            starts: vec![0],
+            paths: Vec::new(),
+            texts: Vec::new(),
+        };
+        for pair in held["values"].as_array().into_iter().flatten() {
+            let path = pair[0].as_array().expect("a subject path");
+            values.paths.extend(path.iter().map(|at| {
+                at.as_i64()
+                    .and_then(|at| i32::try_from(at).ok())
+                    .expect("a position")
+            }));
+            values
+                .starts
+                .push(u32::try_from(values.paths.len()).expect("few positions"));
+            values.texts.push(text(&pair[1]).to_string());
+        }
+        overlays
+            .kinds
+            .insert(overlay.clone(), text(&held["kind"]).to_string());
+        overlays.values.insert(overlay, Arc::new(values));
+    }
+    overlays
+}
+
+fn listed(json: &str) -> Value {
+    let mut listing: Value = serde_json::from_str(json).expect("a listing is JSON");
+    assert_eq!(listing["ok"], true, "a listing failed: {listing}");
+    listing["value"].take()
+}
+
+/// An answer as the corpus states it: no stats, no messages, every set listed.
+fn corpus_value(mut value: Value, handles: &Handles, engine: &mut Engine) -> Value {
+    match text(&value["sort"]) {
+        "nodes" => {
+            let nodes = value["nodes"].take();
+            if value["complemented"] != true {
+                return json!({ "sort": "nodes", "nodes": nodes });
+            }
+            let handle = value["universe"]["handle"].as_u64().expect("a universe");
+            let universe = &handles.universes[usize::try_from(handle).expect("a handle")];
+            let listing = engine
+                .universe_listing(universe, &unmetered())
+                .expect("a universe lists");
+            let all = listed(&encode::universe(&listing));
+            let out = nodes.as_array().cloned().unwrap_or_default();
+            let kept: Vec<Value> = all
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|node| !out.contains(node))
+                .cloned()
+                .collect();
+            json!({ "sort": "nodes", "nodes": kept })
+        }
+        "subjects" => {
+            let set = &value["set"];
+            let handle = set["handle"].as_u64().expect("a subject set");
+            let found = &handles.sets[usize::try_from(handle).expect("a handle")];
+            let listing = engine
+                .subject_paths(found, &unmetered())
+                .expect("a subject set lists");
+            json!({ "sort": "subjects", "kind": set["kind"], "subjects": listed(&encode::listing(&listing)) })
+        }
+        _ => value,
+    }
+}
+
+#[derive(Default)]
+struct Inputs {
+    specs: HashMap<String, Arc<Spec>>,
+    records: HashMap<(String, String), Arc<Records>>,
+    hosts: HashMap<String, Overlays>,
+}
+
+impl Inputs {
+    fn spec(&mut self, name: &str) -> Arc<Spec> {
+        self.specs
+            .entry(name.to_string())
+            .or_insert_with(|| {
+                Arc::new(Spec::compile(&read(&format!("specs/{name}.json"))).expect("a spec"))
+            })
+            .clone()
+    }
+
+    fn records(&mut self, spec: &Arc<Spec>, spec_name: &str, document: &str) -> Arc<Records> {
+        self.records
+            .entry((spec_name.to_string(), document.to_string()))
+            .or_insert_with(|| {
+                let text = read(&format!("documents/{document}.json"));
+                Arc::new(Records::parse(spec, text.as_bytes()).expect("a document"))
+            })
+            .clone()
+    }
+
+    fn host(&mut self, name: Option<&str>) -> Overlays {
+        name.map_or_else(Overlays::default, |name| {
+            self.hosts
+                .entry(name.to_string())
+                .or_insert_with(|| host_overlays(name))
+                .clone()
+        })
+    }
+}
+
+fn answer(case: &Value, inputs: &mut Inputs) -> Value {
+    let spec_name = text(&case["spec"]);
+    let spec = inputs.spec(spec_name);
+    let records = inputs.records(&spec, spec_name, text(&case["document"]));
+    let host = &case["host"];
+    let overlays = inputs.host(host["overlays"].as_str());
+    let registered = |name: &str| overlays.kinds.contains_key(name);
+    let registry: Option<&dyn Fn(&str) -> bool> = overlays.present.then_some(&registered);
+    let marks = match HostMarks::new(texts(&host["unresolvedOverlays"]), registry) {
+        Ok(marks) => marks,
+        Err(fail) => return json!({ "refusedAtBuild": rule(fail) }),
+    };
+    let mut engine = Engine::new(spec.clone(), records, marks).expect("an engine");
+    let node = Node::parse(&case["query"].to_string()).expect("a query");
+    let options = &case["options"];
+    let limits: Limits = if options["limits"].is_null() {
+        LIMITS
+    } else {
+        serde_json::from_value(options["limits"].clone()).expect("limits")
+    };
+    let kind_of = |name: &str| overlays.kind_of(name).map(str::to_string);
+    let plan = match compile(&spec, &node, &kind_of, limits) {
+        Ok(plan) => plan,
+        Err(fail) => return json!({ "refused": rule(fail) }),
+    };
+    let params: Params = case["params"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, given)| {
+            let value = match given {
+                Value::String(one) => ParamValue::One(one.clone()),
+                _ => ParamValue::Many(texts(given)),
+            };
+            (name.clone(), value)
+        })
+        .collect();
+    let run = RunOptions {
+        params,
+        limits,
+        meter: Meter {
+            budget: options["budget"].as_f64().unwrap_or(f64::INFINITY),
+            ..unmetered()
+        },
+    };
+    let answered = engine
+        .run(&node, &plan, &run, overlays)
+        .expect("a run answers or fails");
+    let mut handles = Handles::default();
+    let mut written: Value =
+        serde_json::from_str(&encode::answer(&answered, &mut handles)).expect("an answer is JSON");
+    let problems = written["problems"].take();
+    if written["ok"] == true {
+        let value = corpus_value(written["value"].take(), &handles, &mut engine);
+        return json!({ "ok": true, "value": value, "problems": problems });
+    }
+    let error = &written["error"];
+    let mut failed = Map::new();
+    failed.insert("kind".into(), error["kind"].clone());
+    if let Some(rule) = error.get("rule") {
+        failed.insert("rule".into(), rule.clone());
+    }
+    json!({ "ok": false, "error": failed, "problems": problems })
+}
+
+#[test]
+fn query_corpus() {
+    let mut files: Vec<PathBuf> = fs::read_dir(corpus().join("queries"))
+        .expect("the corpus has queries")
+        .map(|entry| entry.expect("an entry").path())
+        .collect();
+    files.sort();
+    let mut failed = Vec::new();
+    let mut run = 0;
+    let mut inputs = Inputs::default();
+    for file in files {
+        let lines = fs::read_to_string(&file).expect("a query file");
+        for line in lines.lines().filter(|line| !line.is_empty()) {
+            let case: Value = serde_json::from_str(line).expect("a case is JSON");
+            let expected = &case["expected"];
+            let mut found = answer(&case, &mut inputs);
+            if expected.get("ok").is_some() && expected.get("problems").is_none() {
+                found.as_object_mut().map(|found| found.remove("problems"));
+            }
+            run += 1;
+            if &found != expected {
+                failed.push(format!(
+                    "{}\n  expected {expected}\n  found    {found}",
+                    text(&case["name"])
+                ));
+            }
+        }
+    }
+    assert!(run > 0, "the corpus has no query cases");
+    assert!(
+        failed.is_empty(),
+        "{} of {run} cases differ:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}

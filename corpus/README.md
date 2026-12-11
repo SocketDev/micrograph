@@ -2,4 +2,38 @@
 
 Language-neutral cases, read by the TypeScript and Rust tests alike.
 
+## Layout
+
 - `format/spec.jsonl`: one case per line: `name`, `base` (a spec file from the repository's root), `edits` applied in turn (`path` and `value`, or `path` and `delete`; a member set anew goes last, and a final `-` appends to a list), and `expected`: `{compiled}`, the spec as `NativeSpec.compiled` describes it (path tries flat, in preorder, each step with its `depth`), or `{refused}`, the error's message. Read by `src/graph/graph-spec-corpus.vitest.ts` (`--update` rewrites it) and `crates/micrograph/src/spec/tests.rs`.
+- `specs/<name>.json`: an authored spec, as `compileGraphSpec` and `Spec::compile` read it.
+- `documents/<name>.json`: a well-formed micrograph, one record per line; generated ones are recorded through the lockfile encoder.
+- `hosts/<name>.json`: host overlays by name, each its subject kind and `[path, value as JSON text]` pairs.
+- `queries/*.jsonl`: one case per line: `spec`, `document`, `host` (`overlays` names a hosts file, `unresolvedOverlays` the names the host cannot resolve), `query` (the plan JSON), optional `params` and `options`, `expected`. Read by `src/query/graph-query-corpus.vitest.ts` and `crates/micrograph/tests/corpus.rs`.
+- `format/validate.jsonl`: a document, optional `options.lockfileForm`, and its `expected` rule ids; `also` lists rules a break may bring with it that the spec neither requires nor rules out.
+- `format/write.jsonl`: builder input (nodes, overlay values) and the exact micrograph text.
+- `format/roundtrip.jsonl`: names a micrograph in `format/micrographs/` and its macrograph in `format/macrographs/`.
+- Format cases name an overlay `registry`, declared in `src/testing/test-corpus.ts`, and are read by `src/format/format-corpus.vitest.ts`.
+
+## Expected answers
+
+- `{ok: true, value, problems}`, `{ok: false, error: {kind, rule?}, problems}`, `{refused: rule}` from compiling, `{refusedAtBuild: rule}` from the builder.
+- Node sets list every node; subject sets list paths; counts past 2^53 − 1 are `{"$bigint": "<digits>"}`.
+- No `problems`: the caveat is not checked.
+- No steps, stats, time or memory; a budget case fails however the engine counts.
+
+## `from`
+
+- `docs`: the spec's and README's examples, and their rules applied by hand.
+- `reference`: brute-force references in `src/testing` (`test-query-reference.ts`, `test-subjects-reference.ts`, `test-paths-reference.ts`, `test-walk-reference.ts`, `test-chunks-reference.ts`).
+- `construction`: known from how the input is built.
+- `snapshot`: the engine's own output, not verified.
+
+## Generating
+
+- `pnpm run corpus` writes every file but `format/spec.jsonl` from `src/testing/test-corpus-generate.ts`; `pnpm test` checks it reproduces them byte for byte.
+- The generator refuses a document or round-trip micrograph that does not validate, and a reference case the brute force cannot answer at the default scale.
+- `MICROGRAPH_CORPUS_OUT=<dir> MICROGRAPH_CORPUS_SCALE=<n> MICROGRAPH_CORPUS_SEEDS=<n> pnpm run corpus` writes a larger corpus there, without the cases the brute force cannot answer; `MICROGRAPH_CORPUS=<dir>` runs the runners on it.
+
+## Not covered
+
+- `at` and `direct` on subjects; `under` through lifts other than `end`; C1 for `up` and `under`; C4, which plan JSON cannot express; the earlier `occurrences` and `rewrites`.

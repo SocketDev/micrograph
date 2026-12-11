@@ -1,0 +1,16 @@
+[
+  {"spec":"rich-sbom","type":"header","version":1},
+  {"id":"alpha@1.0.0","type":"package"},
+  {"id":"alpha@1.1.0","type":"package"},
+  {"id":"beta@2.0.0","type":"package"},
+  {"package":2,"type":"dependency"},
+  {"package":1,"type":"dependency"},
+  {"dependsOn":[5],"package":3,"type":"dependency"},
+  {"direct":[4,6],"name":"main","type":"dependencyGroup"},
+  {"dependencyGroups":[7],"key":".","type":"member"},
+  {"members":[8],"root":8,"type":"workspace"},
+  {"tool":"example-tool","type":"producer","workspaces":[9]},
+  {"name":"example.advisory","type":"overlay","value":{"id":"EX-1","summary":"A flaw in alpha before 1.2"}},
+  {"name":"example.advisory","type":"overlay","value":{"id":"EX-2","summary":"A flaw in beta 2"}},
+  {"at":[0,1,1],"entries":[[11],[11],[12]],"name":"example.affects","scope":[],"subjects":3,"type":"overlay"}
+]

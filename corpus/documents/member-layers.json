@@ -1,0 +1,23 @@
+[
+  {"spec":"rich-sbom","type":"header","version":1},
+  {"id":"x@1","type":"package"},
+  {"package":1,"type":"dependency"},
+  {"member":13,"type":"dependency"},
+  {"member":14,"type":"dependency"},
+  {"member":15,"type":"dependency"},
+  {"member":16,"type":"dependency"},
+  {"direct":[2],"name":"g0","type":"dependencyGroup"},
+  {"direct":[2],"name":"g1","type":"dependencyGroup"},
+  {"direct":[3,4],"name":"g2","type":"dependencyGroup"},
+  {"direct":[3,4],"name":"g3","type":"dependencyGroup"},
+  {"direct":[5,6],"name":"g4","type":"dependencyGroup"},
+  {"direct":[5,6],"name":"g5","type":"dependencyGroup"},
+  {"dependencyGroups":[7],"key":"m0000","type":"member"},
+  {"dependencyGroups":[8],"key":"m0001","type":"member"},
+  {"dependencyGroups":[9],"key":"m0002","type":"member"},
+  {"dependencyGroups":[10],"key":"m0003","type":"member"},
+  {"dependencyGroups":[11],"key":"m0004","type":"member"},
+  {"dependencyGroups":[12],"key":"m0005","type":"member"},
+  {"members":[13,14,15,16,17,18],"root":13,"type":"workspace"},
+  {"tool":"t","type":"producer","workspaces":[19]}
+]

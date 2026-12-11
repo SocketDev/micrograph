@@ -1,0 +1,637 @@
+import { Q } from '../query/graph-query.js'
+import { RichSBOMStore } from '../store/store.js'
+import { canonicalJson } from '../util/canonical-json.js'
+import { atlas } from './test-atlas-docs.js'
+import { CORPUS_REGISTRIES, CORPUS_SPECS, documentLines } from './test-corpus.js'
+import { lockfileDocument } from './test-corpus-documents.js'
+import { FAILUREACCESS, exampleDoc } from './test-domain.js'
+import { type Generated, formatFiles } from './test-corpus-format.js'
+import { corpusCount, referenceAnswer, segmentsOf } from './test-query-reference.js'
+import { type SubjectKind, type SubjectPath, SUBJECT_KINDS, isSubjectKind, referenceSubjects } from './test-subjects-reference.js'
+import { dependencyLayers, identity, memberLayers, shortBesideLong } from './test-utils.js'
+import { fieldsAt } from './test-walk-reference.js'
+import { RichSBOMOverlays } from '../overlay/overlay.js'
+import { validateRichSBOM } from '../format/validate.js'
+
+import type {
+  GraphCrossingEntry,
+  GraphQueryLimits,
+  GraphQueryNode,
+  NodesExpr,
+  QueryExpr,
+  GraphQuerySort,
+} from '../query/graph-query.js'
+import type { CorpusFrom } from './test-corpus.js'
+import type { ReferenceHost, ReferenceOverlay, ReferenceParams } from './test-query-reference.js'
+
+type Query = GraphQueryNode | QueryExpr<GraphQuerySort>
+
+type Options = { readonly budget?: number; readonly limits?: GraphQueryLimits }
+
+type Host = { readonly overlays?: string; readonly unresolvedOverlays?: readonly string[] }
+
+type QueryCase = {
+  readonly name: string
+  readonly from: CorpusFrom
+  readonly spec: string
+  readonly document: string
+  readonly host?: Host
+  readonly query: GraphQueryNode
+  readonly params?: ReferenceParams
+  readonly options?: Options
+  readonly expected: unknown
+}
+
+type Document = {
+  readonly name: string
+  readonly doc: readonly unknown[]
+  readonly overlays?: ReadonlyMap<string, ReferenceOverlay>
+}
+
+const LIMITS: GraphQueryLimits = { maxDepth: 64, maxNodes: 4096, maxParamValues: 100_000 }
+
+const CROSSINGS = [undefined, 'all', 'matching'] as const
+
+function nodeOf(query: Query): GraphQueryNode {
+  return 'node' in query ? query.node : query
+}
+
+function crossName(cross: GraphCrossingEntry | undefined): string {
+  return cross ?? 'uncrossed'
+}
+
+function caseLine(found: QueryCase): string {
+  const { name, from, spec, document, host, query, params, options, expected } = found
+  return JSON.stringify({
+    name,
+    from,
+    spec,
+    document,
+    ...(host === undefined ? {} : { host }),
+    query,
+    ...(params === undefined ? {} : { params }),
+    ...(options === undefined ? {} : { options }),
+    expected,
+  })
+}
+
+function hostFile(overlays: ReadonlyMap<string, ReferenceOverlay>): string {
+  const lines = [...overlays].map(
+    ([name, { kind, values }]) =>
+      `  ${JSON.stringify(name)}: {"kind": ${JSON.stringify(kind)}, "values": [${values
+        .map(([path, value]) => `\n    ${JSON.stringify([path, value])}`)
+        .join(',')}${values.length ? '\n  ' : ''}]}`,
+  )
+  return `{\n${lines.join(',\n')}\n}\n`
+}
+
+// RS §10's overlay values on their subjects, as its document states them.
+function exampleOverlays(): Map<string, ReferenceOverlay> {
+  const value = (path: SubjectPath, json: unknown) => [path, canonicalJson(json)] as const
+  return new Map<string, ReferenceOverlay>([
+    ['declarations', { kind: 'memberDependency', values: [value([20, 19, 16, 7], { end: 961, file: 'a/pom.xml', start: 812 })] }],
+    [
+      'definedAt',
+      {
+        kind: 'member',
+        values: [
+          value([20, 19, 18], { file: 'pom.xml' }),
+          value([20, 19, 16], { file: 'a/pom.xml' }),
+          value([20, 19, 17], { file: 'b/pom.xml' }),
+        ],
+      },
+    ],
+    ['environment', { kind: 'workspace', values: [value([20, 19], { java: '21.0.3', maven: '3.9.9' })] }],
+    ['producer', { kind: 'producer', values: [value([20], { name: 'example-tool', version: '1.0.0' })] }],
+    ['writtenAt', { kind: 'memberDependency', values: [] }],
+  ])
+}
+
+// Values on about two thirds of each kind's subjects, some repeated, and a repeatable overlay with two
+// values on some uses; `test.unknown` names a package a host could not resolve.
+function testOverlays(doc: readonly unknown[], seed: number): Map<string, ReferenceOverlay> {
+  const subjects = referenceSubjects(doc)
+  const overlays = new Map<string, ReferenceOverlay>()
+  for (const kind of SUBJECT_KINDS) {
+    overlays.set(`test.${kind}`, {
+      kind,
+      values: subjects
+        .of(kind)
+        .flatMap((path, at) => ((at + seed) % 3 ? [[path, canonicalJson({ at: at % 4, kind })] as const] : [])),
+    })
+  }
+  overlays.set('test.tags', {
+    kind: 'use',
+    values: subjects
+      .of('use')
+      .flatMap((path, at) =>
+        (at + seed) % 2 ? [] : [[path, canonicalJson('a')] as const, ...(at % 3 ? [] : [[path, canonicalJson('b')] as const])],
+      ),
+  })
+  const unknown = doc.findIndex((_, at) => fieldsAt(doc, at)['type'] === 'package')
+  overlays.set('test.unknown', { kind: 'package', values: [[[unknown], canonicalJson(true)]] })
+  return overlays
+}
+
+async function hostOverlays(doc: readonly unknown[], seed: number): Promise<Map<string, ReferenceOverlay>> {
+  const overlays = testOverlays(doc, seed)
+  const loaded = await RichSBOMOverlays.load(doc, identity, CORPUS_REGISTRIES['rich-sbom'])
+  for (const name of Object.keys(CORPUS_REGISTRIES['rich-sbom'])) {
+    const kind = loaded.subjectOf(name)
+    if (!kind || !isSubjectKind(kind)) {
+      continue
+    }
+    const values: [SubjectPath, string][] = []
+    await loaded.forEachText(name, (path, value) => values.push([[...path], value]))
+    overlays.set(name, { kind, values })
+  }
+  return overlays
+}
+
+type Fields = ReturnType<typeof fieldsAt>
+
+// The builder's document of `doc`'s graph: canonical, unreachable records left out.
+async function rebuilt(doc: readonly unknown[]): Promise<unknown[]> {
+  const store = new RichSBOMStore(identity)
+  await store.addDocument(doc)
+  return store.document()
+}
+
+// RS §10 with b's main group unresolved, a's test group incomplete and failureaccess 1.0.1 unresolved.
+function flaggedExample(): unknown[] {
+  const doc = exampleDoc()
+  const flags = new Map<number, object>([
+    [10, { unresolved: true }],
+    [14, { unresolved: true }],
+    [15, { unresolved: true, incomplete: true }],
+  ])
+  return doc.map((record, at) => (flags.has(at) ? { ...fieldsAt(doc, at), ...flags.get(at) } : record))
+}
+
+class Cases {
+  readonly lines: string[] = []
+  constructor(
+    readonly document: Document,
+    readonly spec = 'rich-sbom',
+  ) {}
+
+  private host(unresolvedOverlays: readonly string[], withoutOverlays: boolean): Host | undefined {
+    const overlays = this.document.overlays && !withoutOverlays ? { overlays: this.document.name } : {}
+    const marks = unresolvedOverlays.length ? { unresolvedOverlays } : {}
+    const host = { ...overlays, ...marks }
+    return Object.keys(host).length ? host : undefined
+  }
+
+  /** A case whose answer the brute-force reference gives; none where its search is too long. */
+  reference(
+    name: string,
+    query: Query,
+    options: { params?: ReferenceParams; unresolvedOverlays?: readonly string[]; limits?: GraphQueryLimits } = {},
+  ): void {
+    const node = nodeOf(query)
+    const { params, unresolvedOverlays = [], limits } = options
+    const referenceHost: ReferenceHost = {
+      ...(this.document.overlays ? { overlays: this.document.overlays } : {}),
+      unresolvedOverlays,
+    }
+    const answer = referenceAnswer(this.document.doc, referenceHost, node, params, (limits ?? LIMITS).maxParamValues)
+    if (!answer) {
+      return
+    }
+    const { problems, ...rest } = answer
+    this.add(name, 'reference', node, problems === undefined ? rest : answer, {
+      ...(params ? { params } : {}),
+      ...(limits ? { options: { limits } } : {}),
+      unresolvedOverlays,
+    })
+  }
+
+  add(
+    name: string,
+    from: CorpusFrom,
+    query: Query,
+    expected: unknown,
+    options: {
+      params?: ReferenceParams
+      options?: Options
+      unresolvedOverlays?: readonly string[]
+      withoutOverlays?: boolean
+      spec?: string
+    } = {},
+  ): void {
+    const host = this.host(options.unresolvedOverlays ?? [], options.withoutOverlays ?? false)
+    this.lines.push(
+      caseLine({
+        name: `${this.document.name}/${name}`,
+        from,
+        spec: options.spec ?? this.spec,
+        document: this.document.name,
+        ...(host === undefined ? {} : { host }),
+        query: nodeOf(query),
+        ...(options.params ? { params: options.params } : {}),
+        ...(options.options ? { options: options.options } : {}),
+        expected,
+      }),
+    )
+  }
+
+  refused(name: string, query: Query, rule: string, options: { spec?: string; withoutOverlays?: boolean; limits?: GraphQueryLimits } = {}): void {
+    this.add(`refused/${name}`, 'docs', query, { refused: rule }, {
+      ...options,
+      ...(options.limits ? { options: { limits: options.limits } } : {}),
+    })
+  }
+}
+
+const packages = Q.nodes('package')
+const named = (id: string) => Q.named('package', 'id', id)
+const dependenciesOf = (packages: NodesExpr) => packages.listers('subject', 'dependency')
+const groups = Q.nodes('dependencyGroup')
+const members = Q.nodes('member')
+
+function operatorCases(cases: Cases, ids: readonly string[]): void {
+  const [first = 'p0@1', second = first] = ids
+  for (const kind of ['package', 'dependency', 'replacement', 'dependencyGroup', 'member', 'workspace', 'producer']) {
+    cases.reference(`nodes/${kind}`, Q.nodes(kind))
+  }
+  cases.reference('nodes/glob-one', Q.nodes('package', 'id', 'p?@1'))
+  cases.reference('nodes/glob-run', Q.nodes('package', 'id', '*1*'))
+  cases.reference('nodes/glob-none', Q.nodes('package', 'id', 'nothing*'))
+  cases.reference('nodes/exact', named(first))
+  cases.reference('nodes/exact-glob-text', named('p?@1'))
+  cases.reference('nodes/param-list', Q.named('package', 'id', Q.param('ids')), { params: { ids: [first, second] } })
+  cases.reference('nodes/param-one', Q.nodes('dependencyGroup', 'name', Q.param('name')), { params: { name: 't*' } })
+  cases.reference('nodes/param-empty', Q.nodes('member', 'key', Q.param('keys')), { params: { keys: [] } })
+  cases.reference('follow/direct', groups.follow('direct'))
+  cases.reference('follow/subject', Q.nodes('dependency').follow('subject'))
+  cases.reference('follow/groups', members.follow('dependencyGroups'))
+  cases.reference('listers/subject', dependenciesOf(named(first)))
+  cases.reference('listers/members', members.listers('members', 'workspace'))
+  cases.reference('set/union', dependenciesOf(named(first)).union(dependenciesOf(named(second))))
+  cases.reference('set/intersect', Q.nodes('dependency').intersect(groups.follow('direct')))
+  cases.reference('set/except', Q.nodes('dependency').except(groups.follow('direct')))
+  cases.reference(
+    'let/twice',
+    Q.let('d', dependenciesOf(named(first)), d => d.union(d.follow('dependsOn'))),
+  )
+  cases.reference(
+    'let/shadowed',
+    Q.let('d', packages, () => Q.let('d', groups, d => d.follow('direct'))),
+  )
+  for (const depth of [1, 2, undefined]) {
+    cases.reference(`steps/${depth ?? 'all'}`, Q.steps('group', groups.follow('direct'), depth))
+    cases.reference(`reverse-steps/${depth ?? 'all'}`, Q.reverseSteps('group', dependenciesOf(named(first)), depth))
+  }
+  cases.reference('steps/unreached', Q.steps('unreached', Q.nodes('workspace').follow('unreached')))
+
+  for (const kind of SUBJECT_KINDS) {
+    cases.reference(`subjects/${kind}`, Q.subjects(kind))
+  }
+  // `under` through other lifts is not covered (see the corpus README).
+  const lifts: readonly (readonly [SubjectKind, SubjectKind, 'end' | 'other'])[] = [
+    ['use', 'group', 'end'],
+    ['use', 'member', 'end'],
+    ['use', 'memberDependency', 'other'],
+    ['use', 'producerPackage', 'other'],
+    ['use', 'package', 'other'],
+    ['memberDependency', 'package', 'other'],
+    ['memberDependency', 'workspace', 'end'],
+    ['member', 'package', 'other'],
+    ['group', 'package', 'other'],
+    ['producerPackage', 'producer', 'end'],
+    ['workspace', 'producer', 'end'],
+  ]
+  for (const [from, to, form] of lifts) {
+    cases.reference(`up/${from}-${to}`, Q.subjects(from).where(Q.overlay(`test.${from}`).exists()).up(to))
+    if (form === 'end') {
+      cases.reference(`under/${to}-${from}`, Q.subjects(to).where(Q.overlay(`test.${to}`).exists()).under(from))
+    }
+  }
+  cases.reference('ends/use', Q.subjects('use').ends())
+  cases.reference('ends/member-dependency', Q.subjects('memberDependency').where(Q.overlay('test.memberDependency').exists()).ends())
+  for (const kind of SUBJECT_KINDS) {
+    const overlay = Q.overlay(`test.${kind}`)
+    cases.reference(`where/${kind}/exists`, Q.subjects(kind).where(overlay.exists()))
+    cases.reference(`where/${kind}/absent`, Q.subjects(kind).where(overlay.exists().not()))
+    cases.reference(`where/${kind}/eq`, Q.subjects(kind).where(overlay.eq({ kind, at: 1 })))
+  }
+  cases.reference('where/repeatable/eq', Q.subjects('use').where(Q.overlay('test.tags').eq('b')))
+  cases.reference('where/repeatable/not-eq', Q.subjects('use').where(Q.overlay('test.tags').eq('a').not()))
+  cases.reference('where/eq/null', Q.subjects('member').where(Q.overlay('test.member').eq(null)))
+  cases.reference(
+    'set/subjects',
+    Q.subjects('use')
+      .where(Q.overlay('test.use').exists())
+      .except(Q.subjects('use').where(Q.overlay('test.tags').exists()))
+      .union(Q.subjects('use').where(Q.overlay('test.tags').eq('b'))),
+  )
+
+  for (const cross of CROSSINGS) {
+    const relation = Q.paths('group', cross ? groups.union(members) : groups, dependenciesOf(named(first)), cross)
+    const label = crossName(cross)
+    cases.reference(`paths/${label}/count`, relation.count())
+    cases.reference(`paths/${label}/shortest-1`, relation.shortest(1))
+    cases.reference(`paths/${label}/shortest-2`, relation.shortest(2))
+    cases.reference(`paths/${label}/all`, relation.all())
+    cases.reference(`paths/${label}/reaches`, relation.reaches())
+    cases.reference(`paths/${label}/graph`, relation.graph())
+    cases.reference(`paths/${label}/sources`, relation.sources())
+    const other = Q.paths('group', groups, dependenciesOf(named(second)), cross)
+    cases.reference(`paths/${label}/count-other`, other.count())
+    cases.reference(`paths/${label}/through-targets`, Q.paths('group', groups, Q.nodes('dependency'), cross).count())
+    cases.reference(`paths/${label}/no-targets`, Q.paths('group', groups, dependenciesOf(named('nothing')), cross).count())
+
+    cases.reference(`why/${label}/k1`, Q.why(packages, 1, { ...(cross ? { cross } : {}), total: true }))
+    cases.reference(`why/${label}/by-source`, Q.why(packages, 3, { ...(cross ? { cross } : {}), total: true, bySource: true }))
+    cases.reference(`why/${label}/groups`, Q.why(named(first), 2, { ...(cross ? { cross } : {}), sources: groups, bySource: true }))
+    cases.reference(`introduced-by/${label}`, Q.introducedBy('use', named(first), cross))
+    cases.reference(`introduced-by/${label}/all`, Q.introducedBy('use', packages, cross))
+    cases.reference(`dependents/${label}`, Q.dependents(named(first), undefined, cross))
+    cases.reference(`dependents/${label}/depth-1`, Q.dependents(named(second), 1, cross))
+    cases.reference(
+      `explain/${label}`,
+      Q.explain(packages, ['test.use', 'test.memberDependency', 'test.member', 'test.group'], cross ? { cross } : {}),
+    )
+    cases.reference(
+      `explain/${label}/groups`,
+      Q.explain(named(first), ['test.group', 'test.use'], { ...(cross ? { cross } : {}), sources: groups }),
+    )
+  }
+  cases.reference('why/members-and-groups', Q.why(named(second), 1000, { sources: Q.nodes('member', 'key', 'm0').union(Q.nodes('dependencyGroup', 'name', 'test')), total: true }))
+  cases.reference('dependents/depth-2', Q.dependents(packages, 2))
+  cases.reference('variants/all', Q.variants())
+  cases.reference('variants/marked', Q.variants(Q.subjects('workspace').where(Q.overlay('test.workspace').exists())))
+  cases.reference('explain/none', Q.explain(named('nothing')))
+
+  const marks = { unresolvedOverlays: ['test.unknown'] }
+  cases.reference('marks/reaches', Q.paths('group', groups, dependenciesOf(named(second)), 'all').reaches(), marks)
+  cases.reference('marks/why', Q.why(named(second), 1, { total: true }), marks)
+  cases.reference('marks/dependents', Q.dependents(named(first)), marks)
+  cases.reference('marks/reverse-steps', Q.reverseSteps('group', dependenciesOf(named(first))), marks)
+  cases.reference('marks/introduced-by', Q.introducedBy('use', named(first), 'all'), marks)
+
+  cases.reference('params/missing', Q.named('package', 'id', Q.param('ids')))
+  cases.reference('params/too-many', Q.named('package', 'id', Q.param('ids')), {
+    params: { ids: [first, second] },
+    limits: { ...LIMITS, maxParamValues: 1 },
+  })
+}
+
+// Query language §10 and RS §10, as the docs state them.
+function exampleCases(cases: Cases): void {
+  const failureaccess = named(FAILUREACCESS)
+  const older = named('pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar')
+  const segment = (source: number, nodes: number[]) => ({ source, nodes })
+  cases.add('docs/why', 'docs', Q.why(failureaccess, 3, { cross: 'all', total: true, bySource: true }), {
+    ok: true,
+    value: {
+      sort: 'why',
+      listings: [
+        { package: 2, source: 16, paths: [[segment(13, [7, 6])], [segment(15, [7, 6])]], total: 2 },
+        {
+          package: 2,
+          source: 17,
+          paths: [
+            [segment(14, [9]), segment(13, [7, 6])],
+            [segment(14, [9]), segment(15, [7, 6])],
+          ],
+          total: 2,
+        },
+      ],
+    },
+    problems: [],
+  })
+  cases.add('docs/introduced-by', 'docs', Q.introducedBy('use', failureaccess, 'all'), {
+    ok: true,
+    value: { sort: 'subjects', kind: 'use', subjects: [[20, 19, 16, 13, 7], [20, 19, 16, 15, 7], [20, 19, 17, 14, 9]] },
+    problems: [],
+  })
+  cases.add('docs/dependents', 'docs', Q.dependents(older), { ok: true, value: { sort: 'nodes', nodes: [3, 4] }, problems: [] })
+  cases.add('docs/dependents-depth-1', 'docs', Q.dependents(older, 1), {
+    ok: true,
+    value: { sort: 'nodes', nodes: [3] },
+    problems: [],
+  })
+  cases.add('docs/variants', 'docs', Q.variants(), {
+    ok: true,
+    value: { sort: 'variants', listings: [{ workspace: [20, 19], package: 3, dependencies: [7, 11] }] },
+    problems: [],
+  })
+  const declared = { overlay: 'declarations', subject: [20, 19, 16, 7], value: { end: 961, file: 'a/pom.xml', start: 812 } }
+  const definedAt = (member: number, file: string) => ({ overlay: 'definedAt', subject: [20, 19, member], value: { file } })
+  const attributions = [
+    { state: 1, ...declared },
+    { state: 1, ...definedAt(16, 'a/pom.xml') },
+    { state: 2, ...definedAt(17, 'b/pom.xml') },
+    { state: 4, ...declared },
+    { state: 4, ...definedAt(16, 'a/pom.xml') },
+  ]
+  const states = [[13, 6], [13, 7], [14, 9], [15, 6], [15, 7]]
+  for (const [cross, edges] of [
+    ['all', [[1, 0], [2, 1], [2, 4], [4, 3]]],
+    ['matching', [[1, 0], [2, 1], [4, 3]]],
+  ] as const) {
+    cases.add(`docs/explain-${cross}`, 'docs', Q.explain(failureaccess, ['declarations', 'definedAt'], { cross }), {
+      ok: true,
+      value: { sort: 'explain', listings: [{ package: 2, states, edges, attributions }] },
+      problems: [],
+    })
+  }
+  cases.reference('why-matching', Q.why(failureaccess, 3, { cross: 'matching', total: true, bySource: true }))
+  cases.reference('member-dependencies', Q.subjects('memberDependency'))
+  cases.reference('explain/no-overlays', Q.explain(failureaccess))
+  cases.reference('explain/written-at', Q.explain(packages, ['definedAt', 'declarations', 'writtenAt'], { cross: 'all' }))
+  cases.reference('paths/count', Q.paths('group', members, dependenciesOf(failureaccess), 'all').count())
+  cases.reference('paths/all', Q.paths('group', members, dependenciesOf(packages), 'matching').all())
+  cases.reference('where/environment', Q.subjects('workspace').where(Q.overlay('environment').eq({ maven: '3.9.9', java: '21.0.3' })))
+  cases.reference('where/declarations', Q.subjects('memberDependency').where(Q.overlay('declarations').exists()).up('package'))
+
+  const id = (value: string) => Q.nodes('package', 'id', value)
+  cases.refused('c1/kind', Q.nodes('nope'), 'spec')
+  cases.refused('c1/field', Q.nodes('member', 'id', 'x'), 'spec')
+  cases.refused('c1/slot', packages.follow('dependsOn'), 'spec')
+  cases.refused('c1/subject-kind', Q.subjects('nope'), 'spec')
+  cases.refused('c1/walk', Q.paths('nope', groups, Q.nodes('dependency')).count(), 'spec')
+  cases.refused('c1/cross', Q.paths('unreached', Q.nodes('workspace'), Q.nodes('dependency'), 'all').count(), 'spec')
+  for (const [spec, query] of [
+    ['rich-sbom-without-uses', Q.introducedBy('use', packages)],
+    ['rich-sbom-without-unreached', Q.dependents(packages)],
+    ['rich-sbom-without-workspace', Q.variants()],
+    ['rich-sbom-without-reads', Q.variants()],
+  ] as const) {
+    cases.refused(`c1/${spec}`, query, 'spec', { spec })
+  }
+  cases.refused('c2/field-only', { op: 'nodes', kind: 'package', field: 'id' }, 'sort')
+  cases.refused('c2/match-only', { op: 'nodes', kind: 'package', match: { arg: 'literal', value: 'x' } }, 'sort')
+  cases.refused('c2/set-sorts', { op: 'set', operation: 'union', left: packages.node, right: Q.subjects('package').node }, 'sort')
+  cases.refused('c2/set-kinds', { op: 'set', operation: 'union', left: Q.subjects('use').node, right: Q.subjects('member').node }, 'sort')
+  cases.refused('c2/paths-sources', Q.paths('group', packages, Q.nodes('dependency')).count(), 'sort')
+  cases.refused('c2/paths-into-uncrossed', Q.paths('group', members, Q.nodes('dependency')).count(), 'sort')
+  cases.refused('c2/paths-targets', Q.paths('group', groups, packages).count(), 'sort')
+  cases.refused('c2/why-packages', Q.why(members, 1), 'sort')
+  cases.refused('c2/why-sources', Q.why(packages, 1, { sources: Q.nodes('dependency') }), 'sort')
+  cases.refused('c2/explain-sources', Q.explain(packages, [], { sources: Q.nodes('dependency') }), 'sort')
+  cases.refused('c2/explain-overlay-kind', Q.explain(packages, ['environment']), 'sort')
+  cases.refused('c2/introduced-by', Q.introducedBy('use', members), 'sort')
+  cases.refused('c2/dependents', Q.dependents(members), 'sort')
+  cases.refused('c2/variants', Q.variants(Q.subjects('member')), 'sort')
+  cases.refused('c2/ends', { op: 'ends', input: packages.node }, 'sort')
+  cases.refused('c3/where-missing', Q.subjects('member').where(Q.overlay('missing').exists()), 'overlay')
+  cases.refused('c3/where-kind', Q.subjects('use').where(Q.overlay('definedAt').exists()), 'overlay')
+  cases.refused('c3/explain-missing', Q.explain(packages, ['missing']), 'overlay')
+  cases.refused('c3/explain-twice', Q.explain(packages, ['definedAt', 'declarations', 'definedAt']), 'overlay')
+  cases.refused('c3/no-overlays', Q.subjects('member').where(Q.overlay('definedAt').exists()), 'overlay', {
+    withoutOverlays: true,
+  })
+  cases.refused('c5/ref', { op: 'ref', name: 'x' }, 'ref')
+  cases.refused('c5/ref-outside', packages.union(Q.let('x', members, x => x).withNode({ op: 'ref', name: 'x' })), 'ref')
+  cases.refused('c6/shortest-0', Q.paths('group', groups, Q.nodes('dependency')).shortest(0), 'limit')
+  cases.refused('c6/why-fraction', Q.why(packages, 1.5), 'limit')
+  cases.refused('c6/steps-depth-0', Q.steps('group', Q.nodes('dependency'), 0), 'limit')
+  cases.refused('c6/dependents-depth-0', Q.dependents(packages, 0), 'limit')
+  const deep = [id('a'), id('b'), id('c'), id('d')].reduce((all, next) => all.union(next))
+  cases.refused('c6/depth', deep, 'limit', { limits: { ...LIMITS, maxDepth: 2 } })
+  cases.refused('c6/nodes', deep, 'limit', { limits: { ...LIMITS, maxNodes: 3 } })
+
+  cases.add('build/marks-unknown', 'docs', packages, { refusedAtBuild: 'overlay' }, { unresolvedOverlays: ['missing'] })
+  cases.add('build/marks-without-overlays', 'docs', packages, { refusedAtBuild: 'overlay' }, {
+    unresolvedOverlays: ['definedAt'],
+    withoutOverlays: true,
+  })
+  cases.add('run/param', 'docs', Q.named('package', 'id', Q.param('id')), {
+    ok: false,
+    error: { kind: 'query', rule: 'param' },
+    problems: [],
+  })
+}
+
+function domainOnAtlas(cases: Cases): void {
+  const places = Q.nodes('place')
+  for (const [name, query] of [
+    ['introduced-by', Q.introducedBy('leg', places)],
+    ['dependents', Q.dependents(places)],
+    ['why', Q.why(places, 1)],
+    ['variants', Q.variants()],
+    ['explain', Q.explain(places)],
+  ] as const) {
+    cases.refused(`c1/no-domain/${name}`, query, 'spec')
+  }
+}
+
+// Shapes the brute force cannot count, by how they are built.
+function layerCases(cases: Cases, doc: readonly unknown[], layers: number): void {
+  const total = 2n ** BigInt(layers)
+  const at = (test: (fields: Fields) => boolean) => doc.findIndex((_, position) => test(fieldsAt(doc, position)))
+  const dependencyOf = (id: string) => {
+    const pkg = at(fields => fields['id'] === id)
+    return at(fields => fields['type'] === 'dependency' && fields['package'] === pkg)
+  }
+  const group = at(fields => fields['type'] === 'dependencyGroup')
+  const listed = [
+    ...Array.from({ length: layers }, (_, layer) => {
+      const below = layers - 1 - layer
+      return Math.min(dependencyOf(`a${below}@1`), dependencyOf(`b${below}@1`))
+    }),
+    dependencyOf('x@1'),
+  ]
+  const [target = -1] = listed.slice(-1)
+  const count = corpusCount(total)
+  const x = named('x@1')
+  cases.add('count', 'construction', Q.paths('group', groups, dependenciesOf(x)).count(), {
+    ok: true,
+    value: { sort: 'count', counts: [{ source: group, target, count }] },
+    problems: [],
+  })
+  cases.add('why-total', 'construction', Q.why(x, 1, { total: true }), {
+    ok: true,
+    value: { sort: 'why', listings: [{ package: at(fields => fields['id'] === 'x@1'), paths: [segmentsOf(listed.map(node => [group, node] as const))], total: count }] },
+    problems: [],
+  })
+  cases.add('shortest-1', 'construction', Q.paths('group', groups, dependenciesOf(x)).shortest(1), {
+    ok: true,
+    value: { sort: 'shortest', listings: [{ source: group, target, paths: [segmentsOf(listed.map(node => [group, node] as const))]}] },
+    problems: [],
+  })
+}
+
+function budgetCases(cases: Cases, layers: number): void {
+  const x = named('x@1')
+  const failed = { ok: false, error: { kind: 'steps' }, problems: [] }
+  const paths = 2 ** layers
+  // B1 charges each node of a listed path, and B3 checks a listing's bound before listing.
+  cases.add('budget/all', 'docs', Q.paths('group', groups, dependenciesOf(x)).all(), failed, { options: { budget: paths } })
+  cases.add('budget/why', 'docs', Q.why(x, paths, { total: true }), failed, { options: { budget: paths } })
+  cases.add('budget/shortest', 'docs', Q.paths('group', groups, dependenciesOf(x)).shortest(paths), failed, {
+    options: { budget: paths },
+  })
+}
+
+export const CORPUS_SEEDS = 5
+
+export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<Map<string, string>> {
+  const files: Generated[] = []
+  const suites = new Map<string, string[]>()
+  const documents: Document[] = []
+  const suite = (name: string, lines: readonly string[]) => {
+    suites.set(name, [...(suites.get(name) ?? []), ...lines])
+  }
+  const document = (name: string, doc: readonly unknown[], overlays?: ReadonlyMap<string, ReferenceOverlay>) => {
+    const found = { name, doc, ...(overlays ? { overlays } : {}) }
+    documents.push(found)
+    return found
+  }
+
+  const example = new Cases(document('spec-example', exampleDoc(), exampleOverlays()))
+  exampleCases(example)
+  suite('spec-example', example.lines)
+  const atlasCases = new Cases(document('atlas', atlas()), 'atlas')
+  domainOnAtlas(atlasCases)
+  suite('refusals', atlasCases.lines)
+
+  const shape = async (name: string, doc: unknown[], seed: number, ids: readonly string[]) => {
+    const cases = new Cases(document(name, doc, await hostOverlays(doc, seed)))
+    operatorCases(cases, ids)
+    return cases.lines
+  }
+  suite('shapes', await shape('flagged-example', flaggedExample(), 0, [FAILUREACCESS, 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar']))
+  suite('shapes', await shape('member-layers', await rebuilt(memberLayers(3)), 0, ['x@1']))
+  suite('shapes', await shape('short-beside-long', await rebuilt(shortBesideLong(3, 4)), 0, ['t0@1', 'c0@1']))
+  const bigDoc = await rebuilt(dependencyLayers(70))
+  const big = new Cases(document('layers-70', bigDoc))
+  layerCases(big, bigDoc, 70)
+  suite('shapes', big.lines)
+  const smallDoc = await rebuilt(dependencyLayers(8))
+  const small = new Cases(document('layers-8', smallDoc))
+  layerCases(small, smallDoc, 8)
+  budgetCases(small, 8)
+  small.reference('all', Q.paths('group', groups, dependenciesOf(named('x@1'))).all())
+  suite('shapes', small.lines)
+
+  for (let seed = 1; seed <= seeds; seed++) {
+    suite('generated', await shape(`modules-${seed}`, await lockfileDocument(seed, scale, false), seed, ['p0@1', 'p1@1']))
+    suite('generated', await shape(`workspaces-${seed}`, await lockfileDocument(seed, scale, true), seed, ['p1@1', 'p2@1']))
+  }
+
+  for (const [name, spec] of Object.entries(CORPUS_SPECS)) {
+    files.push({ path: `specs/${name}.json`, text: `${JSON.stringify(JSON.parse(spec().source), undefined, 2)}\n` })
+  }
+  for (const { name, doc, overlays } of documents) {
+    if (fieldsAt(doc, 0)['spec'] === 'rich-sbom') {
+      const problems = await validateRichSBOM(doc, CORPUS_REGISTRIES['rich-sbom'])
+      if (problems.length) {
+        throw new Error(`Document ${name} breaks ${problems.map(problem => problem.rule).join(', ')}`)
+      }
+    }
+    files.push({ path: `documents/${name}.json`, text: documentLines(doc) })
+    if (overlays) {
+      files.push({ path: `hosts/${name}.json`, text: hostFile(overlays) })
+    }
+  }
+  for (const [name, lines] of suites) {
+    files.push({ path: `queries/${name}.jsonl`, text: `${lines.join('\n')}\n` })
+  }
+  for (const file of await formatFiles()) {
+    files.push(file)
+  }
+  return new Map(files.map(({ path, text }) => [path, text]))
+}
