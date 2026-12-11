@@ -1,10 +1,13 @@
-use crate::query::counts::Count;
+use crate::query::counts::{Count, affords};
 use crate::query::hits::{Components, Lists};
 use crate::query::members::{Entry, enter_of, entered_from};
 use crate::query::model::{Model, components_of};
-use crate::query::subjects::sorted_unique;
+use crate::query::paths::sized;
+use crate::query::subjects::{charge_sort, sorted_unique};
 use crate::util::interner::Symbol;
-use crate::work::{Done, Work};
+use crate::util::js::number;
+use crate::work::{Done, Fail, Work};
+use num_bigint::BigUint;
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 /// A `paths` relation over §1's reading graph of its sources, crossed under `entry` when it has
@@ -13,6 +16,8 @@ use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 // enters, so each path of §1's graph is one path here.
 pub struct Relation {
     nodes: Vec<i32>,
+    // Per state, the source of its class when the class is one source's own, or -1.
+    own: Vec<i32>,
     edges: Lists,
     // Per edge entry, the source a crossing enters, or -1.
     enters: Vec<i32>,
@@ -33,6 +38,17 @@ pub struct SourceGraph {
     pub source: i32,
     pub states: Vec<(i32, i32)>,
     pub edges: Vec<(usize, usize)>,
+}
+
+pub struct PathSegment {
+    pub source: i32,
+    pub nodes: Vec<i32>,
+}
+
+pub struct PathListing {
+    pub source: i32,
+    pub target: i32,
+    pub paths: Vec<Vec<PathSegment>>,
 }
 
 pub struct Reach {
@@ -232,8 +248,16 @@ impl Relation {
             edges,
             enters,
             roots,
+            classes,
             ..
         } = graph;
+        let own = states
+            .iter()
+            .map(|&(class, _)| match classes[class].1 {
+                Class::Own(source) => source,
+                Class::Alike(..) => -1,
+            })
+            .collect();
         let nodes: Vec<i32> = states.into_iter().map(|(_, node)| node).collect();
         let count = components.members.count();
         let mut leaving = Vec::with_capacity(count);
@@ -256,21 +280,20 @@ impl Relation {
             leaving.push(out);
         }
         let wanted: FxSet<i32> = targets.iter().copied().collect();
-        let mut hit = vec![false; count];
-        for component in 0..count {
-            let members = components.members.of(component as i32);
-            work.steps(members.len() + below[component].len())?;
-            hit[component] = members
-                .iter()
-                .any(|&member| wanted.contains(&nodes[member as usize]))
-                || below[component].iter().any(|&to| hit[to]);
-        }
+        let hit = reaching(
+            &components,
+            &below,
+            &nodes,
+            |node| wanted.contains(&node),
+            work,
+        )?;
         let unresolved = nodes
             .iter()
             .map(|node| unresolved.binary_search(node).is_ok())
             .collect();
         Ok(Relation {
             nodes,
+            own,
             edges,
             enters,
             roots,
@@ -446,9 +469,480 @@ impl Relation {
             .of(state)
             .iter()
             .enumerate()
-            .map(move |(at, &to)| match self.enters[from + at] {
-                -1 => (to, read),
-                entered => (to, entered),
-            })
+            .map(move |(at, &to)| (to, self.read_across(from + at, read)))
     }
+
+    // The source a state is read under across an edge entry: the one a crossing enters.
+    fn read_across(&self, edge: usize, read: i32) -> i32 {
+        match self.enters[edge] {
+            -1 => read,
+            entered => entered,
+        }
+    }
+}
+
+// Per component, whether it reaches a state whose node is a target.
+fn reaching(
+    components: &Components,
+    below: &[Vec<usize>],
+    nodes: &[i32],
+    is_target: impl Fn(i32) -> bool,
+    work: &mut Work,
+) -> Done<Vec<bool>> {
+    let mut hit = vec![false; below.len()];
+    for (component, below) in below.iter().enumerate() {
+        let members = components.members.of(component as i32);
+        work.steps(members.len() + below.len())?;
+        hit[component] = members
+            .iter()
+            .any(|&member| is_target(nodes[member as usize]))
+            || below.iter().any(|&to| hit[to]);
+    }
+    Ok(hit)
+}
+
+const NONE: u32 = u32::MAX;
+
+// §4.5's canonical routes from one entry state: a prefix of a canonical route is canonical, so
+// they form a tree, found breadth first taking each state's least next states first.
+struct Tree {
+    order: Vec<i32>,
+    // Per place, the edge entry reaching it.
+    edge: Vec<u32>,
+    // Per place, where its children start in `order`; they end where the next place's start.
+    kids: Vec<u32>,
+    // Its first place among all trees' places.
+    base: usize,
+}
+
+// A condensed path is a path over places of the trees of the states it enters components at.
+struct Routes {
+    trees: Vec<Tree>,
+    size: usize,
+    // Per component, the first of its trees and how many.
+    of_component: Vec<(usize, usize)>,
+    tree_of: Vec<u32>,
+    // Per state, the edge entries leaving its component for a tree, with the tree.
+    exits: Lists,
+    exit_trees: Vec<u32>,
+}
+
+impl Routes {
+    fn exits(&self, state: i32) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let from = self.exits.start[state as usize] as usize;
+        self.exits
+            .of(state)
+            .iter()
+            .zip(&self.exit_trees[from..])
+            .map(|(&edge, &tree)| (edge as usize, tree as usize))
+    }
+}
+
+// Per place, the numbers of states of its paths to one target, ascending and at most `cap`
+// of them. A longer one is only listed after `cap` shorter paths with the same prefix.
+struct Lengths {
+    span: Vec<(u32, u32)>,
+    values: Vec<u32>,
+}
+
+impl Lengths {
+    fn of(&self, place: usize) -> &[u32] {
+        let (start, len) = self.span[place];
+        &self.values[start as usize..(start + len) as usize]
+    }
+
+    fn has(&self, place: usize, length: u32) -> bool {
+        self.of(place).binary_search(&length).is_ok()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Step {
+    source: i32,
+    node: i32,
+    edge: u32,
+    tree: usize,
+    place: u32,
+}
+
+fn listing_error(bound: &BigUint, left: f64) -> Fail {
+    Fail::Steps(format!(
+        "These paths need up to {} steps; {} are left",
+        sized(bound),
+        number(left)
+    ))
+}
+
+impl Relation {
+    /// Per source and target with a path, its first `cap` paths in path order (§4.4), bounded
+    /// before any is listed (B3).
+    pub fn listings(&self, cap: usize, work: &mut Work) -> Done<Vec<PathListing>> {
+        let counts = self.counts(work)?;
+        let longest = self.longest(work)?;
+        work.steps(self.roots.len())?;
+        // Per source, the most steps one of its paths takes to list.
+        let weights: Vec<u128> = self
+            .roots
+            .iter()
+            .map(|(_, roots)| {
+                let most = roots
+                    .iter()
+                    .map(|&(_, root)| longest[self.component(root)])
+                    .max()
+                    .unwrap_or(0);
+                2 * most as u128 + 1
+            })
+            .collect();
+        let at = |source: i32| {
+            self.roots
+                .binary_search_by_key(&source, |&(source, _)| source)
+                .expect("a source of the relation")
+        };
+        let most = BigUint::from(cap);
+        let mut bound = BigUint::ZERO;
+        for &(source, _, ref count) in &counts {
+            bound += count.big().min(most.clone()) * weights[at(source)];
+        }
+        if !affords(work, &bound) {
+            return Err(listing_error(&bound, work.left()));
+        }
+        let routes = self.routes(work)?;
+        let mut pairs: Vec<(i32, i32)> = counts
+            .iter()
+            .map(|&(source, target, _)| (target, source))
+            .collect();
+        charge_sort(pairs.len(), work)?;
+        pairs.sort_unstable();
+        let mut found = Vec::with_capacity(pairs.len());
+        for group in pairs.chunk_by(|a, b| a.0 == b.0) {
+            let target = group[0].0;
+            let lengths = self.lengths(&routes, target, cap, work)?;
+            let lister = Lister {
+                relation: self,
+                routes: &routes,
+                lengths: &lengths,
+                cap,
+            };
+            for &(_, source) in group {
+                found.push(PathListing {
+                    source,
+                    target,
+                    paths: lister.list(&self.roots[at(source)].1, work)?,
+                });
+            }
+        }
+        found.sort_unstable_by_key(|listing| (listing.source, listing.target));
+        Ok(found)
+    }
+
+    // Per component, at least the states of any path from it.
+    fn longest(&self, work: &mut Work) -> Done<Vec<usize>> {
+        let mut longest: Vec<usize> = Vec::with_capacity(self.below.len());
+        for (component, below) in self.below.iter().enumerate() {
+            work.steps(below.len() + 1)?;
+            let size = self.components.members.of(component as i32).len();
+            longest.push(size + below.iter().map(|&to| longest[to]).max().unwrap_or(0));
+        }
+        Ok(longest)
+    }
+
+    fn routes(&self, work: &mut Work) -> Done<Routes> {
+        let count = self.below.len();
+        let states = self.nodes.len();
+        let mut slot = vec![0u32; states];
+        work.steps(2 * (states + self.edges.targets.len()))?;
+        for component in 0..count {
+            for (at, &member) in self
+                .components
+                .members
+                .of(component as i32)
+                .iter()
+                .enumerate()
+            {
+                slot[member as usize] = at as u32;
+            }
+        }
+        let mut entries: Vec<(usize, i32)> = self
+            .roots
+            .iter()
+            .flat_map(|(_, roots)| roots.iter().map(|&(_, root)| root))
+            .chain(
+                (0..states as i32)
+                    .flat_map(|state| self.edges.of(state).iter().map(move |&to| (state, to)))
+                    .filter(|&(state, to)| self.component(state) != self.component(to))
+                    .map(|(_, to)| to),
+            )
+            .filter(|&state| self.on_path(state))
+            .map(|state| (self.component(state), state))
+            .collect();
+        charge_sort(entries.len(), work)?;
+        entries.sort_unstable();
+        entries.dedup();
+        let mut routes = Routes {
+            trees: Vec::with_capacity(entries.len()),
+            size: 0,
+            of_component: vec![(0, 0); count],
+            tree_of: vec![NONE; states],
+            exits: Lists {
+                start: vec![0],
+                targets: Vec::new(),
+            },
+            exit_trees: Vec::new(),
+        };
+        for &(component, entry) in &entries {
+            let at = routes.trees.len();
+            if routes.of_component[component].1 == 0 {
+                routes.of_component[component].0 = at;
+            }
+            routes.of_component[component].1 += 1;
+            let tree = self.tree(entry, routes.size, &slot, work)?;
+            routes.size += tree.order.len();
+            routes.trees.push(tree);
+            routes.tree_of[entry as usize] = at as u32;
+        }
+        for state in 0..states as i32 {
+            let first = self.edges.start[state as usize] as usize;
+            for (at, &to) in self.edges.of(state).iter().enumerate() {
+                let tree = routes.tree_of[to as usize];
+                if tree != NONE && self.component(to) != self.component(state) {
+                    routes.exits.targets.push((first + at) as i32);
+                    routes.exit_trees.push(tree);
+                }
+            }
+            routes.exits.start.push(routes.exits.targets.len() as i32);
+        }
+        Ok(routes)
+    }
+
+    fn tree(&self, entry: i32, base: usize, slot: &[u32], work: &mut Work) -> Done<Tree> {
+        let component = self.component(entry);
+        let mut place = vec![NONE; self.components.members.of(component as i32).len()];
+        place[slot[entry as usize] as usize] = 0;
+        let mut order = vec![entry];
+        let mut edge = vec![NONE];
+        let mut kids = Vec::new();
+        let mut found = Vec::new();
+        let mut head = 0;
+        while head < order.len() {
+            let state = order[head];
+            kids.push(order.len() as u32);
+            let first = self.edges.start[state as usize] as usize;
+            let out = self.edges.of(state);
+            work.steps(out.len() + 1)?;
+            found.clear();
+            for (at, &to) in out.iter().enumerate() {
+                if self.component(to) == component && place[slot[to as usize] as usize] == NONE {
+                    found.push((
+                        self.own[to as usize],
+                        self.nodes[to as usize],
+                        first + at,
+                        to,
+                    ));
+                }
+            }
+            charge_sort(found.len(), work)?;
+            found.sort_unstable();
+            for &(_, _, at, to) in &found {
+                let seen = &mut place[slot[to as usize] as usize];
+                if *seen == NONE {
+                    *seen = order.len() as u32;
+                    order.push(to);
+                    edge.push(at as u32);
+                }
+            }
+            head += 1;
+        }
+        kids.push(order.len() as u32);
+        Ok(Tree {
+            order,
+            edge,
+            kids,
+            base,
+        })
+    }
+
+    fn lengths(&self, routes: &Routes, target: i32, cap: usize, work: &mut Work) -> Done<Lengths> {
+        work.steps(routes.size)?;
+        let hit = reaching(
+            &self.components,
+            &self.below,
+            &self.nodes,
+            |node| node == target,
+            work,
+        )?;
+        let mut lengths = Lengths {
+            span: vec![(0, 0); routes.size],
+            values: Vec::new(),
+        };
+        let mut found: Vec<u32> = Vec::new();
+        for (component, &(first, trees)) in routes.of_component.iter().enumerate() {
+            if !hit[component] {
+                continue;
+            }
+            for Tree {
+                order, kids, base, ..
+            } in &routes.trees[first..first + trees]
+            {
+                for place in (0..order.len()).rev() {
+                    let state = order[place];
+                    found.clear();
+                    if self.nodes[state as usize] == target {
+                        found.push(1);
+                    }
+                    let next = (kids[place]..kids[place + 1])
+                        .map(|kid| base + kid as usize)
+                        .chain(routes.exits(state).map(|(_, tree)| routes.trees[tree].base));
+                    for next in next {
+                        work.one()?;
+                        found.extend(lengths.of(next).iter().map(|&length| length + 1));
+                    }
+                    charge_sort(found.len(), work)?;
+                    found.sort_unstable();
+                    found.dedup();
+                    found.truncate(cap);
+                    lengths.span[base + place] = (lengths.values.len() as u32, found.len() as u32);
+                    lengths.values.extend_from_slice(&found);
+                }
+            }
+        }
+        Ok(lengths)
+    }
+}
+
+struct Lister<'a> {
+    relation: &'a Relation,
+    routes: &'a Routes,
+    lengths: &'a Lengths,
+    cap: usize,
+}
+
+impl Lister<'_> {
+    // Lengths ascending, and each length's paths depth first in least next state order, is
+    // path order: within one length, the lexicographic order of their states.
+    fn list(&self, roots: &[(i32, i32)], work: &mut Work) -> Done<Vec<Vec<PathSegment>>> {
+        let mut starts: Vec<Step> = roots
+            .iter()
+            .filter_map(|&(walked, root)| {
+                let tree = self.routes.tree_of[root as usize];
+                (tree != NONE).then(|| Step {
+                    source: walked,
+                    node: self.relation.nodes[root as usize],
+                    edge: NONE,
+                    tree: tree as usize,
+                    place: 0,
+                })
+            })
+            .collect();
+        charge_sort(starts.len(), work)?;
+        starts.sort_unstable_by_key(|start| (start.source, start.node));
+        let mut sizes: Vec<(u32, usize)> = starts
+            .iter()
+            .enumerate()
+            .flat_map(|(at, start)| {
+                let base = self.routes.trees[start.tree].base;
+                self.lengths.of(base).iter().map(move |&size| (size, at))
+            })
+            .collect();
+        charge_sort(sizes.len(), work)?;
+        sizes.sort_unstable();
+        let mut found = Vec::new();
+        for (size, at) in sizes {
+            if found.len() == self.cap {
+                break;
+            }
+            self.list_from(starts[at], size, &mut found, work)?;
+        }
+        Ok(found)
+    }
+
+    fn list_from(
+        &self,
+        start: Step,
+        size: u32,
+        found: &mut Vec<Vec<PathSegment>>,
+        work: &mut Work,
+    ) -> Done<()> {
+        let mut path = vec![(start.source, start.node)];
+        if size == 1 {
+            found.push(segments(&path, work)?);
+            return Ok(());
+        }
+        let mut stack = vec![(self.steps(&start, size - 1, work)?, 0)];
+        while let Some((steps, at)) = stack.last_mut() {
+            let Some(&step) = steps.get(*at) else {
+                stack.pop();
+                path.pop();
+                continue;
+            };
+            *at += 1;
+            path.push((step.source, step.node));
+            let left = size - path.len() as u32;
+            if left == 0 {
+                found.push(segments(&path, work)?);
+                path.pop();
+                if found.len() == self.cap {
+                    return Ok(());
+                }
+                continue;
+            }
+            stack.push((self.steps(&step, left, work)?, 0));
+        }
+        Ok(())
+    }
+
+    // The next states from a place that have paths of `left` more states, in path order.
+    fn steps(&self, from: &Step, left: u32, work: &mut Work) -> Done<Vec<Step>> {
+        let relation = self.relation;
+        let Tree {
+            order,
+            edge,
+            kids,
+            base,
+        } = &self.routes.trees[from.tree];
+        let place = from.place as usize;
+        let mut found = Vec::new();
+        for kid in kids[place]..kids[place + 1] {
+            work.one()?;
+            if self.lengths.has(base + kid as usize, left) {
+                let at = edge[kid as usize];
+                found.push(Step {
+                    source: relation.read_across(at as usize, from.source),
+                    node: relation.nodes[order[kid as usize] as usize],
+                    edge: at,
+                    tree: from.tree,
+                    place: kid,
+                });
+            }
+        }
+        for (at, tree) in self.routes.exits(order[place]) {
+            work.one()?;
+            if self.lengths.has(self.routes.trees[tree].base, left) {
+                found.push(Step {
+                    source: relation.read_across(at, from.source),
+                    node: relation.nodes[relation.edges.targets[at] as usize],
+                    edge: at as u32,
+                    tree,
+                    place: 0,
+                });
+            }
+        }
+        charge_sort(found.len(), work)?;
+        found.sort_unstable_by_key(|step| (step.source, step.node, step.edge));
+        Ok(found)
+    }
+}
+
+fn segments(path: &[(i32, i32)], work: &mut Work) -> Done<Vec<PathSegment>> {
+    work.steps(path.len())?;
+    let mut segments: Vec<PathSegment> = Vec::new();
+    for &(source, node) in path {
+        match segments.last_mut() {
+            Some(last) if last.source == source => last.nodes.push(node),
+            _ => segments.push(PathSegment {
+                source,
+                nodes: vec![node],
+            }),
+        }
+    }
+    Ok(segments)
 }

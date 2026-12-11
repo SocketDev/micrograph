@@ -140,11 +140,16 @@ pub enum Node {
     },
     Shortest {
         input: Box<Node>,
+        #[serde(default, deserialize_with = "read_optional_number")]
+        k: Option<f64>,
     },
     Count {
         input: Box<Node>,
     },
     AllPaths {
+        input: Box<Node>,
+    },
+    All {
         input: Box<Node>,
     },
     FirstPaths {
@@ -212,6 +217,7 @@ impl Node {
             Node::Shortest { .. } => "shortest",
             Node::Count { .. } => "count",
             Node::AllPaths { .. } => "allPaths",
+            Node::All { .. } => "all",
             Node::FirstPaths { .. } => "firstPaths",
             Node::Paths { .. } => "paths",
             Node::Reaches { .. } => "reaches",
@@ -262,6 +268,8 @@ enum Sort {
     Chains,
     Relation { walk: String, sources: Vec<i32> },
     Count,
+    Shortest,
+    All,
     Reaches,
     Graph,
 }
@@ -280,6 +288,8 @@ impl Sort {
             Sort::Chains => "chains".into(),
             Sort::Relation { walk, .. } => format!("paths:{walk}"),
             Sort::Count => "count".into(),
+            Sort::Shortest => "shortest".into(),
+            Sort::All => "all".into(),
             Sort::Reaches => "reaches".into(),
             Sort::Graph => "graph".into(),
         }
@@ -689,9 +699,27 @@ impl Compiler<'_> {
                 Sort::Graph
             }
             Node::Sources { input } => Sort::Nodes(self.relation(input, deeper, op)?),
-            Node::Shortest { input } | Node::AllPaths { input } => {
+            Node::Shortest { input, k } => match self.sort_of(input, deeper)? {
+                Sort::Subgraphs if k.is_some() => {
+                    return query_error(Rule::Limit, format!("{op} over subgraphs takes no k"));
+                }
+                Sort::Subgraphs => Sort::Paths,
+                Sort::Relation { .. } => {
+                    let Some(k) = k else {
+                        return query_error(Rule::Limit, format!("{op} over paths takes a k"));
+                    };
+                    positive(*k, "k", op)?;
+                    Sort::Shortest
+                }
+                found => return takes(op, "paths", &found),
+            },
+            Node::AllPaths { input } => {
                 self.subgraphs(input, deeper, op)?;
                 Sort::Paths
+            }
+            Node::All { input } => {
+                self.relation(input, deeper, op)?;
+                Sort::All
             }
             Node::Count { input } => match self.sort_of(input, deeper)? {
                 Sort::Subgraphs => Sort::Counts,

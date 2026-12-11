@@ -173,7 +173,9 @@ export type NativeQueryValue =
     }
   | Extract<
       GraphQueryValue,
-      { readonly sort: 'paths' | 'counts' | 'intos' | 'chains' | 'rewrites' | 'count' | 'reaches' | 'graph' }
+      {
+        readonly sort: 'paths' | 'counts' | 'intos' | 'chains' | 'rewrites' | 'count' | 'shortest' | 'all' | 'reaches' | 'graph'
+      }
     >
 
 export type NativeQueryResult = (

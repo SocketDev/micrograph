@@ -20,7 +20,7 @@ use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
 use crate::query::paths::{
     ConeCache, Subgraph, all_paths, condense, count_paths, paths_with, shortest, subgraph,
 };
-use crate::query::relation::{Reach, Relation, SourceGraph};
+use crate::query::relation::{PathListing, Reach, Relation, SourceGraph};
 use crate::query::shortest::{ShortestPaths, shortest_paths_error};
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Operation, SetBuilder, Space, SubjectSet, charge_sort,
@@ -152,6 +152,8 @@ pub enum Value {
     PathCounts(Arc<Vec<(i32, i32, Count)>>),
     Reaches(Arc<Vec<Reach>>),
     Graphs(Arc<Vec<SourceGraph>>),
+    Shortest(Arc<Vec<PathListing>>),
+    All(Arc<Vec<PathListing>>),
 }
 
 impl Value {
@@ -170,6 +172,8 @@ impl Value {
             Value::PathCounts(_) => "count",
             Value::Reaches(_) => "reaches",
             Value::Graphs(_) => "graph",
+            Value::Shortest(_) => "shortest",
+            Value::All(_) => "all",
         }
     }
 }
@@ -927,15 +931,34 @@ impl Scope<'_> {
                 }
                 Ok(Value::Subgraphs(Arc::new(found)))
             }
-            Node::Shortest { input } => {
-                let graphs = self.subgraphs_of(engine, input, scope)?;
-                let mut found = Vec::new();
-                for graph in graphs.iter() {
-                    if let Some(path) = shortest(graph, self.work)? {
-                        found.push((graph.source, path));
-                    }
+            Node::Shortest { input, k } => match self.run(engine, input, scope)? {
+                Value::Relation(relation) => {
+                    let Some(k) = *k else {
+                        return query_error(Rule::Limit, "shortest over paths takes a k".into());
+                    };
+                    Ok(Value::Shortest(Arc::new(
+                        relation.listings(k as usize, self.work)?,
+                    )))
                 }
-                Ok(Value::Paths(Arc::new(found)))
+                Value::Subgraphs(graphs) => {
+                    let mut found = Vec::new();
+                    for graph in graphs.iter() {
+                        if let Some(path) = shortest(graph, self.work)? {
+                            found.push((graph.source, path));
+                        }
+                    }
+                    Ok(Value::Paths(Arc::new(found)))
+                }
+                other => query_error(
+                    Rule::Sort,
+                    format!("shortest takes paths, not {}", other.sort()),
+                ),
+            },
+            Node::All { input } => {
+                let relation = self.relation_of(engine, input, scope)?;
+                Ok(Value::All(Arc::new(
+                    relation.listings(usize::MAX, self.work)?,
+                )))
             }
             Node::Count { input } => match self.run(engine, input, scope)? {
                 Value::Relation(relation) => {

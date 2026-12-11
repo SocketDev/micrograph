@@ -1,4 +1,4 @@
-import type { GraphCrossingEntry } from '../query/graph-query.js'
+import type { GraphCrossingEntry, GraphPathSegment } from '../query/graph-query.js'
 import type { ReferenceWalk } from './test-walk-reference.js'
 
 type State = readonly [source: number, node: number]
@@ -8,9 +8,16 @@ export type ReferenceGraph = { readonly states: readonly State[]; readonly edges
 export type ReferencePaths = {
   /** Per target, the number of condensed paths from `source`; undefined past `most` steps of search. */
   counts(source: number, most: number): Map<number, bigint> | undefined
+  /** Per target, every condensed path from `source` as its states, in path order and parallel edges in list order. */
+  listings(source: number, most: number): Map<number, State[][]> | undefined
   reaches(source: number): boolean
   unresolved(source: number): number[]
   graph(source: number): ReferenceGraph | undefined
+}
+
+/** A listed path's states, read back from its segments. */
+export function pathStates(path: readonly GraphPathSegment[]): State[] {
+  return path.flatMap(segment => segment.nodes.map((node): State => [segment.source, node]))
 }
 
 function compareStates(a: State, b: State): number {
@@ -126,43 +133,82 @@ export function referencePaths(
     return true
   }
 
+  // Each condensed path from the source's roots to a target, with the list entry of each edge; false past `most` steps.
+  const search = (source: number, most: number, found: (path: number[], entries: number[]) => void): boolean => {
+    let left = most
+    const path: number[] = []
+    const entries: number[] = []
+    const visit = (state: number): boolean => {
+      if (--left < 0) {
+        return false
+      }
+      path.push(state)
+      if (isTarget(state) && condensed(path, entries)) {
+        found([...path], [...entries])
+      }
+      const next = edgesOf(state)
+      for (let entry = 0; entry < next.length; entry++) {
+        const to = next[entry] ?? -1
+        if (leads[to] && !path.includes(to)) {
+          entries.push(entry)
+          const within = visit(to)
+          entries.pop()
+          if (!within) {
+            return false
+          }
+        }
+      }
+      path.pop()
+      return true
+    }
+    for (const root of rootsOf.get(source) ?? []) {
+      if (leads[root] && !visit(root)) {
+        return false
+      }
+    }
+    return true
+  }
+
   const reachedFrom = (source: number) => reach(rootsOf.get(source) ?? [])
   return {
     counts(source, most) {
       const found = new Map<number, bigint>()
-      let left = most
-      const path: number[] = []
-      const entries: number[] = []
-      const visit = (state: number): boolean => {
-        if (--left < 0) {
-          return false
+      const searched = search(source, most, path => {
+        const node = stateAt(states, path[path.length - 1] ?? -1)[1]
+        found.set(node, (found.get(node) ?? 0n) + 1n)
+      })
+      return searched ? found : undefined
+    },
+    listings(source, most) {
+      const found = new Map<number, { states: State[]; entries: number[] }[]>()
+      const searched = search(source, most, (path, entries) => {
+        const node = stateAt(states, path[path.length - 1] ?? -1)[1]
+        const listed = found.get(node) ?? []
+        listed.push({ states: path.map(state => stateAt(states, state)), entries })
+        found.set(node, listed)
+      })
+      if (!searched) {
+        return undefined
+      }
+      const order = (a: { states: State[]; entries: number[] }, b: { states: State[]; entries: number[] }): number => {
+        if (a.states.length !== b.states.length) {
+          return a.states.length - b.states.length
         }
-        path.push(state)
-        if (isTarget(state) && condensed(path, entries)) {
-          const node = stateAt(states, state)[1]
-          found.set(node, (found.get(node) ?? 0n) + 1n)
-        }
-        const next = edgesOf(state)
-        for (let entry = 0; entry < next.length; entry++) {
-          const to = next[entry] ?? -1
-          if (leads[to] && !path.includes(to)) {
-            entries.push(entry)
-            const within = visit(to)
-            entries.pop()
-            if (!within) {
-              return false
-            }
+        for (let at = 0; at < a.states.length; at++) {
+          const by = compareStates(stateAt(a.states, at), stateAt(b.states, at))
+          if (by) {
+            return by
           }
         }
-        path.pop()
-        return true
-      }
-      for (const root of rootsOf.get(source) ?? []) {
-        if (leads[root] && !visit(root)) {
-          return undefined
+        for (let at = 0; at < a.entries.length; at++) {
+          const by = (a.entries[at] ?? 0) - (b.entries[at] ?? 0)
+          if (by) {
+            return by
+          }
         }
+        return 0
       }
-      return found
+      return new Map([...found].map(([target, paths]) => [target, paths.sort(order).map(path => path.states)]))
     },
     reaches: source => [...reachedFrom(source)].some(isTarget),
     unresolved: source =>

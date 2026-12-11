@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import { RICH_SBOM_HEADER, RICH_SBOM_SPEC } from '../format/document.js'
-import { GRAPH_QUERY_LIMITS, GraphQueryError, Q } from './graph-query.js'
+import { GRAPH_QUERY_LIMITS, GraphQueryError, Q, type GraphPathListing } from './graph-query.js'
 import { ATLAS, ATLAS_HEADER, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
 import { listedNodes, queryEngine, subjectPaths, universeNodes, valueOf } from '../testing/test-query.js'
-import { referencePaths } from '../testing/test-paths-reference.js'
+import { pathStates, referencePaths } from '../testing/test-paths-reference.js'
 import { answered, dependencyLayers, memberLayers, randomModules, withoutUniverse } from '../testing/test-utils.js'
 import {
   compareChains,
@@ -305,6 +305,7 @@ describe('paths over a walk, against brute force', () => {
     ]
   })
   let counted = 0
+  let listed = 0
 
   it.each(cases)('answers each selector, $label', async ({ engine: build, reference, walk, cross, sources, targets, isUnresolved }) => {
     const engine = build()
@@ -341,6 +342,42 @@ describe('paths over a walk, against brute force', () => {
 
   it('counts against the search for most cases', () => {
     expect(counted).toBeGreaterThan(cases.length / 2)
+  })
+
+  it.each(cases)('lists paths in path order, $label', async ({ engine: build, reference, walk, cross, sources, targets, isUnresolved }) => {
+    const engine = build()
+    const from = (await valueOf(engine, sources, 'nodes')).value.nodes
+    const to = (await valueOf(engine, targets, 'nodes')).value.nodes
+    const expected = referencePaths(reference(), from, to, cross, isUnresolved)
+    const searched = from.map(source => ({ source, found: expected.listings(source, 200_000) }))
+    if (!searched.every(({ found }) => found)) {
+      return
+    }
+    listed++
+    const listings = searched.flatMap(({ source, found }) =>
+      [...(found ?? [])].sort(([a], [b]) => a - b).map(([target, paths]) => ({ source, target, paths })),
+    )
+    const relation = Q.paths(walk, sources, targets, cross)
+    const states = (listing: GraphPathListing) => ({
+      source: listing.source,
+      target: listing.target,
+      paths: listing.paths.map(path => {
+        path.slice(1).forEach((segment, at) => expect(segment.source).not.toBe(path[at]?.source))
+        return pathStates(path)
+      }),
+    })
+    const all = await valueOf(engine, relation.all(), 'all')
+    expect(all.value.listings.map(states)).toEqual(listings)
+    for (const k of [1, 2, 3]) {
+      const shortest = await valueOf(engine, relation.shortest(k), 'shortest')
+      expect(shortest.value.listings.map(states)).toEqual(
+        listings.map(listing => ({ ...listing, paths: listing.paths.slice(0, k) })),
+      )
+    }
+  })
+
+  it('lists against the search for most cases', () => {
+    expect(listed).toBeGreaterThan(cases.length / 2)
   })
 })
 
@@ -614,6 +651,11 @@ describe('the paths relation', () => {
     expect((await valueOf(engine, relation.graph(), 'graph')).value.graphs).toEqual([
       { source: 6, states: [[6, 2], [6, 3]], edges: [[0, 1], [0, 1]] },
     ])
+    const along = { source: 6, nodes: [2, 3] }
+    expect((await valueOf(engine, relation.all(), 'all')).value.listings).toEqual([
+      { source: 6, target: 2, paths: [[{ source: 6, nodes: [2] }]] },
+      { source: 6, target: 3, paths: [[along], [along]] },
+    ])
   })
 
   it('reads alike sources once', async () => {
@@ -673,6 +715,12 @@ describe('the paths relation', () => {
       expect((await valueOf(engine, relation.graph(), 'graph')).value.graphs).toEqual(
         [7, 8].map(source => ({ source, ...expected.graph(source) })),
       )
+      expect(
+        (await valueOf(engine, relation.all(), 'all')).value.listings.map(({ source, paths }) => ({
+          source,
+          paths: paths.map(pathStates),
+        })),
+      ).toEqual([7, 8].map(source => ({ source, paths: expected.listings(source, 10_000)?.get(3) })))
     }
   })
 
@@ -688,6 +736,13 @@ describe('the paths relation', () => {
     expect(route(Q.nodes('route'), Q.nodes('place'))).toBe('sort')
     expect(refusal(() => atlasEngine.compile(Q.paths('route', Q.nodes('route'), Q.nodes('stop'))))).toBe('sort')
     expect(refusal(() => atlasEngine.compile({ op: 'count', input: Q.nodes('stop').node }))).toBe('sort')
+    const relation = Q.paths('route', Q.nodes('route'), Q.nodes('stop'))
+    expect(refusal(() => atlasEngine.compile({ op: 'shortest', input: relation.node }))).toBe('limit')
+    expect(refusal(() => atlasEngine.compile(relation.shortest(0)))).toBe('limit')
+    expect(refusal(() => atlasEngine.compile(relation.shortest(1.5)))).toBe('limit')
+    expect(refusal(() => atlasEngine.compile({ op: 'all', input: Q.nodes('stop').node }))).toBe('sort')
+    const subgraph = Q.subgraph('route', Q.subjects('route'), Q.nodes('stop')).node
+    expect(refusal(() => atlasEngine.compile({ op: 'shortest', input: subgraph, k: 2 }))).toBe('limit')
     expect(
       refusal(() =>
         modulesEngine.compile(Q.paths('unreached', Q.nodes('workspace'), Q.nodes('dependency'), 'all').count()),
@@ -977,6 +1032,20 @@ describe('query results', () => {
       error: { kind: 'steps', message: expect.stringMatching(/has about 2\^\d+ paths/) },
     })
     expect(failed.stats.steps).toBeLessThan(budget)
+  })
+
+  it('bound path listings before listing them', async () => {
+    const engine = queryEngine(RICH_SBOM_SPEC, dependencyLayers(80))
+    const relation = Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('package', 'id', 'x@1').listers('subject', 'dependency'))
+    const budget = 1e6
+    const failed = await engine.run(engine.compile(relation.all()), { budget })
+    expect(failed).toMatchObject({
+      ok: false,
+      error: { kind: 'steps', message: expect.stringMatching(/need up to about 2\^\d+ steps/) },
+    })
+    expect(failed.stats.steps).toBeLessThan(budget)
+    const shortest = await valueOf(engine, relation.shortest(3), 'shortest', { budget })
+    expect(shortest.value.listings.map(listing => listing.paths.map(path => path[0]?.nodes.length))).toEqual([[81, 81, 81]])
   })
 
   it('answer a run within its limits while another run on the same build fails', async () => {

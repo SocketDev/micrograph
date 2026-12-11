@@ -84,6 +84,7 @@ export type GraphQueryNode =
     }
   | { readonly op: 'shortest' | 'count' | 'allPaths'; readonly input: GraphQueryNode }
   | { readonly op: 'firstPaths'; readonly input: GraphQueryNode; readonly limit: number }
+  | { readonly op: 'shortest'; readonly input: GraphQueryNode; readonly k: number }
   | {
       readonly op: 'paths'
       readonly walk: string
@@ -91,7 +92,7 @@ export type GraphQueryNode =
       readonly sources: GraphQueryNode
       readonly targets: GraphQueryNode
     }
-  | { readonly op: 'reaches' | 'graph' | 'sources'; readonly input: GraphQueryNode }
+  | { readonly op: 'all' | 'reaches' | 'graph' | 'sources'; readonly input: GraphQueryNode }
   | {
       readonly op: 'into'
       readonly walk: string
@@ -117,6 +118,8 @@ export type GraphQuerySort =
   | 'chains'
   | 'rewrites'
   | 'count'
+  | 'shortest'
+  | 'all'
   | 'reaches'
   | 'graph'
   | `paths:${string}`
@@ -309,6 +312,13 @@ export class PathsExpr<W extends string> extends QueryExpr<`paths:${W}`> {
   }
   count(): QueryExpr<'count'> {
     return new QueryExpr({ op: 'count', input: this.node }, 'count')
+  }
+  /** The first `k` paths per source and target, in path order. */
+  shortest(k: number): QueryExpr<'shortest'> {
+    return new QueryExpr({ op: 'shortest', input: this.node, k }, 'shortest')
+  }
+  all(): QueryExpr<'all'> {
+    return new QueryExpr({ op: 'all', input: this.node }, 'all')
   }
   reaches(): QueryExpr<'reaches'> {
     return new QueryExpr({ op: 'reaches', input: this.node }, 'reaches')
@@ -569,6 +579,15 @@ export type GraphChains = {
 
 export type GraphPathCount = { readonly source: number; readonly target: number; readonly count: GraphCount }
 
+export type GraphPathSegment = { readonly source: number; readonly nodes: readonly number[] }
+
+/** Paths in path order, each as its runs of states of one source. */
+export type GraphPathListing = {
+  readonly source: number
+  readonly target: number
+  readonly paths: readonly (readonly GraphPathSegment[])[]
+}
+
 export type GraphReach = { readonly source: number; readonly reaches: boolean; readonly unresolved: readonly number[] }
 
 /** States as `[source, node]` in position order; edges index them, one per list entry. */
@@ -595,6 +614,8 @@ export type GraphQueryValue =
   | { readonly sort: 'chains'; readonly chains: readonly GraphChains[] }
   | { readonly sort: 'rewrites'; readonly rewrites: readonly GraphRewriteUse[] }
   | { readonly sort: 'count'; readonly counts: readonly GraphPathCount[] }
+  | { readonly sort: 'shortest'; readonly listings: readonly GraphPathListing[] }
+  | { readonly sort: 'all'; readonly listings: readonly GraphPathListing[] }
   | { readonly sort: 'reaches'; readonly reaches: readonly GraphReach[] }
   | { readonly sort: 'graph'; readonly graphs: readonly GraphSourceGraph[] }
 
@@ -709,6 +730,8 @@ function sortOf(sort: string): GraphQuerySort {
     case 'chains':
     case 'rewrites':
     case 'count':
+    case 'shortest':
+    case 'all':
     case 'reaches':
     case 'graph':
       return sort

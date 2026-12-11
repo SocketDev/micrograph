@@ -10,6 +10,7 @@ use crate::query::engine::{
     Answer, Failure, Listing, Nodes, Occurrences, Universe, UniverseNodes, Value,
 };
 use crate::query::members::Segment;
+use crate::query::relation::{PathListing, PathSegment};
 use crate::query::subjects::SubjectSet;
 use crate::work::Stats;
 
@@ -74,6 +75,25 @@ fn segment(value: &Segment) -> Json {
     json!({ "into": value.into, "source": value.source, "nodes": value.nodes })
 }
 
+fn listings(sort: &str, found: &[PathListing]) -> Json {
+    let path = |path: &Vec<PathSegment>| -> Json {
+        path.iter()
+            .map(|segment| json!({ "source": segment.source, "nodes": segment.nodes }))
+            .collect()
+    };
+    json!({
+        "sort": sort,
+        "listings": found
+            .iter()
+            .map(|listing| json!({
+                "source": listing.source,
+                "target": listing.target,
+                "paths": listing.paths.iter().map(path).collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
 fn value(value: &Value, handles: &mut Handles) -> Json {
     match value {
         Value::Nodes(value) => nodes(value, handles),
@@ -134,6 +154,8 @@ fn value(value: &Value, handles: &mut Handles) -> Json {
                 .map(|each| json!({ "source": each.source, "reaches": each.reaches, "unresolved": each.unresolved }))
                 .collect::<Vec<_>>(),
         }),
+        Value::Shortest(found) => listings("shortest", found),
+        Value::All(found) => listings("all", found),
         Value::Graphs(graphs) => json!({
             "sort": "graph",
             "graphs": graphs
