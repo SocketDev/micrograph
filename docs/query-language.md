@@ -41,7 +41,7 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
   - The lift from `K` to `K′` is the shortest chain of declared lifts, a chain of end lifts alone first. A spec in which two distinct shortest chains join one pair of kinds is refused (`spec`).
 - **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}, uses?, unreached?, workspace?, reads?}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`; `uses` is a subject kind whose last level is `walk`; `unreached` is a further walk over `kind` whose readings `dependents` also searches; `reads` is a subject kind ending in `kind` that `variants` groups by its `workspace` subjects.
   - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, some form of `kind` holds a node of `package` in `slot`, `uses`, if given, ends in `walk`, `unreached`, if given, is a walk over `kind`, and `reads`, if given, ends in `kind` and, with `workspace`, lifts to it by end lifts.
-  - `why`'s sources default to every node of the walk's `into`, or of `from` when it does not cross.
+  - `why`'s and `explain`'s sources default to every node of the walk's `into`, or of `from` when it does not cross.
 - **Unresolved nodes** of `W` (§7): nodes of `N` and `from` with `W`'s `unresolved` or `incomplete` flag, and nodes of `N` a host marks.
   - Refused (`spec`) where `unresolved` or `incomplete` is a flag of neither `N` nor `from`.
 
@@ -75,6 +75,8 @@ Answer   ::= { op: "count" | "all" | "reaches" | "graph", input: Paths }
            | { op: "why", packages: Nodes, k: Pos, sources?: Nodes, cross?: Entry,
                total: Bool, bySource: Bool }                                  -- §5
            | { op: "variants", workspaces?: Subjects }                         -- §5
+           | { op: "explain", packages: Nodes, overlays: [Name*], sources?: Nodes,
+               cross?: Entry }                                                -- §5
            | Let<Answer>
 Set<S>   ::= { op: "set", operation: "union" | "intersect" | "except", left: S, right: S }
 Let<S>   ::= { op: "let", name: Name, value: Nodes | Subjects | Paths, body: S }
@@ -118,9 +120,10 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - A set operation over two sorts, or over subjects of two kinds.
   - `at` whose nodes' kinds are not each at exactly one level of `K`.
   - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` kinds are not `N`.
-  - `why`, `introducedBy` or `dependents` whose `packages` are not of the domain's `package` kind, or `why` whose `sources` kinds are not `from` or `into`.
+  - `why`, `explain`, `introducedBy` or `dependents` whose `packages` are not of the domain's `package` kind, or `why` or `explain` whose `sources` kinds are not `from` or `into`.
+  - `explain` naming an overlay whose subject kind's last level is not of kind `N`, `from` or `into`.
   - `variants` whose `workspaces` are not of the domain's `workspace` kind.
-- **C3 `overlay`:** `where` naming an overlay the registry lacks or whose subject kind is not `K`. Also a host with no overlays.
+- **C3 `overlay`:** `where` or `explain` naming an overlay the registry lacks, `where` naming one whose subject kind is not `K`, or `explain` naming one twice. Also a host with no overlays.
 - **C4 `value`:** an `equals` that is not a JSON value, such as a non-finite number.
 - **C5 `ref`:** a `ref` no enclosing `let` binds. An inner `let` shadows an outer one.
 - **C6 `limit`:** a `Pos` that is not a whole number ≥ 1; nesting deeper, or more nodes, than the host's limits.
@@ -230,6 +233,12 @@ In Rich SBOM:
   - Per workspace subject (default: all), it lists each package named by two or more distinct dependencies that the workspace's `memberDependency` subjects end in, with those dependencies.
   - These are the packages the workspace reads in two ways (RS §5, "twice"). Package ids are opaque (RS §3), so versions of one name are not compared.
   - Cost: linear in the member-dependency walks.
+- **`explain(packages, overlays, sources, cross)`:** why each package is present, as one graph with what overlays say of it.
+  - Per package `x`, the states and edges of `graph` over `paths(W, cross, sources, deps(x))`, united over sources. Packages with no path are left out. `sources` are as in `why`.
+  - A state `(g, n)` carries the values of each overlay on its subjects of the overlay's kind `K`: those ending in `n` when `K` ends in `N`, and at a root state (`n ∈ roots(g)`) those ending in `g` or in a member entering `g`.
+  - A subject is the state's when each of its levels of kind `from` holds `g` and each of kind `into` holds a member entering `g`.
+  - Members enter `g` by the routes that reach it on a path: a member source entering `g`, the member a crossing into `g` names, and, for `g` as a source, every member whose `enter` lists `g`. Attributions belong to a state, not to a route.
+  - Cost: linear in the reading graphs per package, plus per state, edge, subject and value.
 
 **Compositions.** These need no direct operator:
 
@@ -262,7 +271,8 @@ Rule    ::= "param" | "limit"                              -- §9
 | `reaches` | `{source, reaches, unresolved: [Nat*], incomplete: [Nat*]}`, every source | source |
 | `graph` | `{source, states: [[source, node]+], edges: [[Nat, Nat]*]}` | source; states in position order; edges as indices into `states`, one per list entry, ascending |
 | `why` | `{package, source?, paths, total?}` | package, then source |
-| `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in §8 order, then package |
+| `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in RS §8 order, then package |
+| `explain` | `{package, states: [[source, node]+], edges: [[Nat, Nat]*], attributions: [{state: Nat, overlay, subject: path, value}*]}` | package; states and edges as `graph`; attributions by state, then overlay as given, then subject in RS §8 order |
 
 - Walk answers are keyed by node, not subject: a reading depends only on its source node (RS §5). `at(subjects(K), …)` maps nodes to subjects.
 - Counts are natural numbers of any size.
@@ -324,6 +334,10 @@ RS §10's micrograph.
 - `introducedBy` of the same package with `cross: "all"` is `[[20,19,16,13,7], [20,19,16,15,7], [20,19,17,14,9]]`.
 - `dependents` of failureaccess 1.0.1 is `[3, 4]`: in `b`'s reading, jimfs steps to the replacing guava (11), which brings in 1.0.1. With `depth: 1` it is `[3]`.
 - `variants()` is `[{"workspace":[20,19],"package":3,"dependencies":[7,11]}]`: guava is read with failureaccess 1.0.2 and with 1.0.1.
+- `explain` of failureaccess 1.0.2 with overlays `declarations` and `definedAt` and `cross: "all"` gives states `[[13,6],[13,7],[14,9],[15,6],[15,7]]` and edges `[[1,0],[2,1],[2,4],[4,3]]`.
+  - `a`'s declaration of guava, `[20,19,16,7]`, is on states 1 and 4, its reads of guava in `main` and `test`.
+  - `definedAt` of `a` is on the root states 1 and 4, and of `b` on state 2.
+  - With `cross: "matching"`, the edge `[2,4]` goes. State 4 keeps `a`'s values, since `a` is a source itself.
 
 ## 11. Earlier operators
 
@@ -352,4 +366,4 @@ RS §10's micrograph.
 | `into` | `reaches` over `paths` with `cross` | |
 | `chains` | `why`, or `shortest k` over `paths` with `cross` | packages as targets via `deps` |
 | `GraphAttribution`, `identityCounts` | dropped | |
-| — | `graph`, `sources`, `introducedBy`, `dependents`, `variants` | §4.4, §5 |
+| — | `graph`, `sources`, `introducedBy`, `dependents`, `variants`, `explain` | §4.4, §5 |

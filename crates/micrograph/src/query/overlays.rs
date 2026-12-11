@@ -20,10 +20,14 @@ pub struct OverlayValues {
 
 impl OverlayValues {
     pub fn each(&self) -> impl Iterator<Item = (&[i32], &str)> {
-        self.texts.iter().enumerate().map(|(at, text)| {
-            let path = &self.paths[self.starts[at] as usize..self.starts[at + 1] as usize];
-            (path, text.as_str())
-        })
+        self.texts
+            .iter()
+            .enumerate()
+            .map(|(at, text)| (self.path(at), text.as_str()))
+    }
+
+    pub fn path(&self, at: usize) -> &[i32] {
+        &self.paths[self.starts[at] as usize..self.starts[at + 1] as usize]
     }
 }
 

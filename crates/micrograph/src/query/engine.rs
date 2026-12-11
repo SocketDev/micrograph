@@ -9,6 +9,7 @@ use crate::graph::spec::{Domain, Level, Spec, UnionPart};
 use crate::overlay::subject_graph::Graph;
 use crate::query::counts::Count;
 use crate::query::ends::{Ends, Positions, words_for};
+use crate::query::explain::{Attributing, Explanation};
 use crate::query::members::{Crossings, Entry, Unresolved};
 use crate::query::model::Model;
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
@@ -141,6 +142,7 @@ pub enum Value {
     All(Arc<Vec<PathListing>>),
     Why(Arc<Vec<WhyListing>>),
     Variants(Arc<Vec<Variant>>),
+    Explain(Arc<Vec<Explanation>>),
 }
 
 impl Value {
@@ -156,6 +158,7 @@ impl Value {
             Value::Graphs(_) => "graph",
             Value::Why(_) => "why",
             Value::Variants(_) => "variants",
+            Value::Explain(_) => "explain",
             Value::Shortest(_) => "shortest",
             Value::All(_) => "all",
         }
@@ -1091,26 +1094,54 @@ impl Scope<'_> {
                 cross,
                 total,
                 by_source,
+            } => self.domain_paths(
+                engine,
+                (packages, sources, *cross),
+                scope,
+                |relation, named, work| {
+                    Ok(Value::Why(Arc::new(relation.why(
+                        &named,
+                        *k as usize,
+                        *total,
+                        *by_source,
+                        work,
+                    )?)))
+                },
+            ),
+            Node::Explain {
+                packages,
+                overlays,
+                sources,
+                cross,
             } => {
                 let spec = engine.spec.clone();
                 let (domain, walk) = spec.domain_walk()?;
-                let members = walk.cross.map_or(walk.from, |crossing| crossing.into);
-                let packages = self.nodes_of(engine, packages, scope)?;
-                let sources = match sources {
-                    Some(sources) => self.nodes_of(engine, sources, scope)?,
-                    None => Arc::new(self.matching(engine, members, None, None, false)?),
-                };
-                let listers = Self::named_by(engine, domain, self.work)?;
-                let (named, targets) = dependencies_of(&packages, &listers, self.work)?;
-                let relation =
-                    self.paths_relation(engine, &domain.walk, *cross, &sources, &targets)?;
-                Ok(Value::Why(Arc::new(relation.why(
-                    &named,
-                    *k as usize,
-                    *total,
-                    *by_source,
+                let attributing = Attributing::new(
+                    &spec,
+                    walk,
+                    &engine.overlays,
+                    overlays,
+                    &mut engine.space,
                     self.work,
-                )?)))
+                )?;
+                let model = engine.model(&domain.walk, self.work)?;
+                self.domain_paths(
+                    engine,
+                    (packages, sources, *cross),
+                    scope,
+                    |relation, named, work| {
+                        let mut found = Vec::new();
+                        for (package, targets) in named {
+                            let explained = relation.explained(targets, work)?;
+                            if !explained.states.is_empty() {
+                                found.push(
+                                    attributing.explain(&model, walk, package, explained, work)?,
+                                );
+                            }
+                        }
+                        Ok(Value::Explain(Arc::new(found)))
+                    },
+                )
             }
             Node::Graph { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
@@ -1121,6 +1152,28 @@ impl Scope<'_> {
                 Ok(Value::Nodes(Nodes::plain(relation.sources())))
             }
         }
+    }
+
+    // §5's paths from `sources` to every package's dependencies, given per package to `then`.
+    fn domain_paths<T>(
+        &mut self,
+        engine: &mut Engine,
+        (packages, sources, cross): (&Node, &Option<Box<Node>>, Option<node::Entry>),
+        scope: &mut HashMap<String, Value>,
+        then: impl FnOnce(&Relation, Named, &mut Work) -> Done<T>,
+    ) -> Done<T> {
+        let spec = engine.spec.clone();
+        let (domain, walk) = spec.domain_walk()?;
+        let members = walk.cross.map_or(walk.from, |crossing| crossing.into);
+        let packages = self.nodes_of(engine, packages, scope)?;
+        let sources = match sources {
+            Some(sources) => self.nodes_of(engine, sources, scope)?,
+            None => Arc::new(self.matching(engine, members, None, None, false)?),
+        };
+        let listers = Self::named_by(engine, domain, self.work)?;
+        let (named, targets) = dependencies_of(&packages, &listers, self.work)?;
+        let relation = self.paths_relation(engine, &domain.walk, cross, &sources, &targets)?;
+        then(&relation, named, self.work)
     }
 
     fn named_by(engine: &mut Engine, domain: &Domain, work: &mut Work) -> Done<Arc<Listers>> {
