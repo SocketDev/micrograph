@@ -1,4 +1,4 @@
-import type { GraphBlock, GraphCrossingEntry, GraphItem, GraphPathSegment } from '../query/graph-query.js'
+import type { GraphBlock, GraphChain, GraphChained, GraphCrossingEntry, GraphItem, GraphPathSegment } from '../query/graph-query.js'
 import type { ReferenceWalk } from './test-walk-reference.js'
 
 type State = readonly [source: number, node: number]
@@ -106,6 +106,63 @@ function blockAt(blocks: ReadonlyMap<number, GraphBlock>, read: number): GraphBl
 /** A listed path's states, read back from its segments. */
 export function pathStates(path: readonly GraphPathSegment[]): State[] {
   return path.flatMap(segment => segment.nodes.map((node): State => [segment.source, node]))
+}
+
+/** §6: each listing's paths as states, read back from the chains of the listings up to it. */
+export function expandedPaths(listings: readonly GraphChained[]): State[][][] {
+  const chains: GraphChain[] = []
+  return listings.map(listing => {
+    for (const chain of listing.chains) {
+      const next = chain[2]
+      if (next !== undefined && next >= chains.length) {
+        throw new Error(`Chain ${chains.length} names chain ${next}, not listed before it`)
+      }
+      chains.push(chain)
+    }
+    return listing.paths.map(head => {
+      const states: State[] = []
+      for (let at: number | undefined = head; at !== undefined; ) {
+        const chain: GraphChain | undefined = chains[at]
+        if (!chain) {
+          throw new Error(`No chain ${at}`)
+        }
+        states.push([chain[0], chain[1]])
+        at = chain[2]
+      }
+      return states
+    })
+  })
+}
+
+/** §6's chains of listed paths: per listing, per path from its last state back, each suffix not listed before; checked to read back. */
+export function chainedPaths(listings: readonly (readonly (readonly State[])[])[]): GraphChained[] {
+  const ids = new Map<string, number>()
+  const chained = listings.map(paths => {
+    const chains: GraphChain[] = []
+    const heads = paths.map(path => {
+      let next: number | undefined
+      for (let at = path.length - 1; at >= 0; at--) {
+        const [read, node] = stateAt(path, at)
+        const chain: GraphChain = next === undefined ? [read, node] : [read, node, next]
+        const key = chain.join()
+        next = ids.get(key)
+        if (next === undefined) {
+          next = ids.size
+          ids.set(key, next)
+          chains.push(chain)
+        }
+      }
+      if (next === undefined) {
+        throw new Error('A listed path has no states')
+      }
+      return next
+    })
+    return { chains, paths: heads }
+  })
+  if (JSON.stringify(expandedPaths(chained)) !== JSON.stringify(listings)) {
+    throw new Error('Chains do not read back as their paths')
+  }
+  return chained
 }
 
 function compareStates(a: State, b: State): number {

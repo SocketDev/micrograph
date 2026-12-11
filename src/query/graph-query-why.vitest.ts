@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_HEADER, MICRO_SBOM_SPEC } from '../format/document.js'
 import { Q, type GraphWhyListing } from './graph-query.js'
 import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
-import { pathStates, referencePaths, referenceWhy } from '../testing/test-paths-reference.js'
+import { chainedPaths, expandedPaths, referencePaths, referenceWhy } from '../testing/test-paths-reference.js'
 import { queryEngine, refusal, valueOf } from '../testing/test-query.js'
 import { dependencyLayers, randomModules } from '../testing/test-utils.js'
 import { FAILUREACCESS, dependenciesOf, example } from '../testing/test-domain.js'
@@ -20,12 +20,47 @@ function flaggedExample() {
   return queryEngine(MICRO_SBOM_SPEC, doc.map((record, at) => ({ ...fieldsAt(doc, at), ...flags.get(at) })))
 }
 
-const states = (listing: GraphWhyListing) => ({
-  package: listing.package,
-  ...(listing.source === undefined ? {} : { source: listing.source }),
-  paths: listing.paths.map(pathStates),
-  ...(listing.total === undefined ? {} : { total: Number(listing.total) }),
-})
+const states = (listings: readonly GraphWhyListing[]) => {
+  const paths = expandedPaths(listings)
+  return listings.map((listing, at) => ({
+    package: listing.package,
+    ...(listing.source === undefined ? {} : { source: listing.source }),
+    paths: paths[at],
+    ...(listing.total === undefined ? {} : { total: Number(listing.total) }),
+  }))
+}
+
+type Sources = ReturnType<typeof Q.nodes> | undefined
+
+async function matchesReference(doc: unknown[], cross: 'all' | 'matching' | undefined, sources: Sources, ks: readonly number[]) {
+  const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+  const from = (await valueOf(engine, sources ?? Q.nodes('member'), 'nodes')).value.nodes
+  const dependencies = dependenciesOf(doc)
+  const targets = [...dependencies.values()].flat().sort((a, b) => a - b)
+  const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
+  const paths = referencePaths(groupWalk(doc), from, targets, cross, isUnresolved)
+  const caveat = paths.caveat(from)
+  const reference = referenceWhy(paths, from, dependencies, 200_000)
+  if (!reference) {
+    return false
+  }
+  for (const bySource of [false, true]) {
+    const expected = bySource ? reference.bySource : reference.together
+    for (const k of ks) {
+      const options = { ...(sources ? { sources } : {}), ...(cross ? { cross } : {}), total: true, bySource }
+      const why = await valueOf(engine, Q.why(Q.nodes('package'), k, options), 'why')
+      expect(states(why.value.listings)).toEqual(
+        expected.map(listing => ({ ...listing, paths: listing.paths.slice(0, k), total: listing.paths.length })),
+      )
+      expect(why.value.listings.map(({ chains, paths }) => ({ chains, paths }))).toEqual(
+        chainedPaths(expected.map(listing => listing.paths.slice(0, k))),
+      )
+      expect(why.caveat).toEqual(caveat)
+      expect(why.incomplete).toEqual(caveat.filter(node => fieldsAt(doc, node)['incomplete'] === true))
+    }
+  }
+  return true
+}
 
 describe('why', () => {
   it('gives §10 why a package is present', async () => {
@@ -85,6 +120,32 @@ describe('why', () => {
     expect(refusal(() => engine.compile(Q.why(packages, 0)))).toBe('limit')
   })
 
+  it('lists paths through parallel entries once per copy, cut by k', async () => {
+    // Each group reads 7 as 6, so 8 has two entries to 6, which reaches 3 through 4 and through 5.
+    const doc: unknown[] = [
+      MICRO_SBOM_HEADER,
+      { type: 'package', id: 't@1' },
+      { type: 'package', id: 'p@1' },
+      { type: 'dependency', package: 1 },
+      { type: 'dependency', package: 2, dependsOn: [3] },
+      { type: 'dependency', package: 2, dependsOn: [3] },
+      { type: 'dependency', package: 2, dependsOn: [4, 5] },
+      { type: 'dependency', package: 2 },
+      { type: 'dependency', package: 2, dependsOn: [6, 7] },
+      { type: 'replacement', from: 7, to: 6 },
+      { type: 'dependencyGroup', name: 'main', direct: [8], replacements: [9] },
+      { type: 'dependencyGroup', name: 'main', direct: [8], replacements: [9] },
+      { type: 'member', key: 'm', dependencyGroups: [10] },
+      { type: 'member', key: 'n', dependencyGroups: [11] },
+      { type: 'workspace', root: 12, members: [12, 13] },
+      { type: 'producer', tool: 't', workspaces: [14] },
+    ]
+    const why = await valueOf(queryEngine(MICRO_SBOM_SPEC, doc), Q.why(Q.nodes('package', 'id', 't@1'), 3), 'why')
+    const [c, d] = [[8, 6, 4, 3], [8, 6, 5, 3]].map(nodes => nodes.map(node => [10, node]))
+    expect(expandedPaths(why.value.listings)).toEqual([[c, c, d]])
+    expect(await matchesReference(doc, undefined, undefined, [1, 2, 3, 4])).toBe(true)
+  })
+
   it('bounds its listing before listing', async () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, dependencyLayers(80))
     const budget = 1e6
@@ -114,29 +175,8 @@ describe('why, against brute force', () => {
   let searched = 0
 
   it.each(cases)('lists each package’s first paths, $label', async ({ doc, cross, sources }) => {
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
-    const from = (await valueOf(engine, sources ?? Q.nodes('member'), 'nodes')).value.nodes
-    const dependencies = dependenciesOf(doc)
-    const targets = [...dependencies.values()].flat().sort((a, b) => a - b)
-    const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
-    const paths = referencePaths(groupWalk(doc), from, targets, cross, isUnresolved)
-    const caveat = paths.caveat(from)
-    const reference = referenceWhy(paths, from, dependencies, 200_000)
-    if (!reference) {
-      return
-    }
-    searched++
-    for (const bySource of [false, true]) {
-      const expected = bySource ? reference.bySource : reference.together
-      for (const k of [1, 3, 1000]) {
-        const options = { ...(sources ? { sources } : {}), ...(cross ? { cross } : {}), total: true, bySource }
-        const why = await valueOf(engine, Q.why(Q.nodes('package'), k, options), 'why')
-        expect(why.value.listings.map(states)).toEqual(
-          expected.map(listing => ({ ...listing, paths: listing.paths.slice(0, k), total: listing.paths.length })),
-        )
-        expect(why.caveat).toEqual(caveat)
-        expect(why.incomplete).toEqual(caveat.filter(node => fieldsAt(doc, node)['incomplete'] === true))
-      }
+    if (await matchesReference(doc, cross, sources, [1, 3, 1000])) {
+      searched++
     }
   })
 

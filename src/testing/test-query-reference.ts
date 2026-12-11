@@ -1,6 +1,6 @@
 import { canonicalJson } from '../util/canonical-json.js'
 import { dependenciesOf as dependenciesByPackage } from './test-domain.js'
-import { type ReferencePaths, referenceGraphItems, referencePaths, referenceWhy } from './test-paths-reference.js'
+import { type ReferencePaths, chainedPaths, referenceGraphItems, referencePaths, referenceWhy } from './test-paths-reference.js'
 import { type SubjectKind, type SubjectPath, isSubjectKind, referenceSubjects } from './test-subjects-reference.js'
 import {
   type ReferenceWalk,
@@ -86,7 +86,7 @@ function globMatches(glob: string, text: string): boolean {
   return from(0, 0)
 }
 
-export function segmentsOf(path: readonly State[]): { source: number; nodes: number[] }[] {
+function segmentsOf(path: readonly State[]): { source: number; nodes: number[] }[] {
   const segments: { source: number; nodes: number[] }[] = []
   for (const [source, node] of path) {
     const last = segments.at(-1)
@@ -489,14 +489,16 @@ export function referenceAnswer(
           throw new Unanswerable()
         }
         const { k, total } = at
+        const listed = at.bySource ? found.bySource : found.together
+        const chained = chainedPaths(listed.map(listing => listing.paths.slice(0, k)))
         return {
           sort: 'answer',
           value: {
             sort: 'why',
-            listings: (at.bySource ? found.bySource : found.together).map(listing => ({
+            listings: listed.map((listing, index) => ({
               package: listing.package,
               ...(listing.source === undefined ? {} : { source: listing.source }),
-              paths: listing.paths.slice(0, k).map(segmentsOf),
+              ...chained[index],
               ...(total ? { total: corpusCount(listing.paths.length) } : {}),
             })),
           },
@@ -633,23 +635,20 @@ export function referenceAnswer(
           }),
         }
       case 'shortest':
-      case 'all':
-        return {
-          sort: op,
-          listings: sources.flatMap(source => {
-            const found = paths.listings(source, MOST)
-            if (!found) {
-              throw new Unanswerable()
-            }
-            return [...found]
-              .sort(([a], [b]) => a - b)
-              .map(([target, listed]) => ({
-                source,
-                target,
-                paths: listed.slice(0, k).map(segmentsOf),
-              }))
-          }),
+      case 'all': {
+        const listed = sources.flatMap(source => {
+          const found = paths.listings(source, MOST)
+          if (!found) {
+            throw new Unanswerable()
+          }
+          return [...found].sort(([a], [b]) => a - b).map(([target, paths]) => ({ source, target, paths: paths.slice(0, k) }))
+        })
+        if (op === 'all') {
+          return { sort: op, listings: listed.map(({ paths, ...listing }) => ({ ...listing, paths: paths.map(segmentsOf) })) }
         }
+        const chained = chainedPaths(listed.map(listing => listing.paths))
+        return { sort: op, listings: listed.map(({ source, target }, index) => ({ source, target, ...chained[index] })) }
+      }
       case 'reaches':
         return {
           sort: 'reaches',
