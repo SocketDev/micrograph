@@ -145,6 +145,7 @@ mod tests {
     use rustc_hash::{FxHashMap, FxHashSet};
 
     use super::{HeapBytes, arc_bytes, arc_slice_bytes};
+    use crate::util::packed::Packed;
 
     struct Counting;
 
@@ -212,6 +213,15 @@ mod tests {
             });
             let (list, bytes) = allocated(|| (0..count).collect::<Arc<[i32]>>());
             assert_eq!(arc_slice_bytes(&list), bytes);
+            for values in [
+                (0..count).collect::<Vec<i32>>(),
+                (0..count)
+                    .map(|at| at.wrapping_mul(-1_640_531_527))
+                    .collect(),
+            ] {
+                let (packed, bytes) = allocated(|| Packed::new(&values));
+                assert_eq!(packed.bytes(), bytes);
+            }
         }
         assert_eq!(allocated(|| Arc::new([0u8; 3])).1, arc_bytes::<[u8; 3]>());
         assert_eq!(allocated(|| Arc::new(0u128)).1, arc_bytes::<u128>());
