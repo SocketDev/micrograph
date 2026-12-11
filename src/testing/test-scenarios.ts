@@ -17,7 +17,7 @@ import {
 } from '../store/store.js'
 import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.js'
 import { LockfileContents, defineLockfile } from '../lockfile/lockfile.js'
-import { identity } from './test-utils.js'
+import { identity, push } from './test-utils.js'
 import { validateRichSBOM } from '../format/validate.js'
 
 import type { LockfileSubject } from '../lockfile/lockfile.js'
@@ -57,10 +57,6 @@ const HOST: GraphOverlayRegistry<HostValues> = defineGraphOverlayRegistry({
 
 function name(prefix: string, at: number): string {
   return `${prefix}${String(at).padStart(8, '0')}`
-}
-
-function push(doc: unknown[], record: unknown): number {
-  return doc.push(record) - 1
 }
 
 // One producer, workspace and member, whose group's direct dependencies are
