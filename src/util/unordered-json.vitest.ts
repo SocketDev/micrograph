@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto'
+
 import { describe, expect, it } from 'vitest'
 
-import { EVERY_LIST_UNORDERED, rankUnordered } from './unordered-json.js'
+import { EVERY_LIST_UNORDERED, rankUnordered, unorderedDigest } from './unordered-json.js'
 
 import type { JsonValue } from './canonical-json.js'
 import type { ListOrder } from './unordered-json.js'
@@ -73,4 +75,41 @@ describe('rankUnordered', () => {
     }
     expect(same(a, b)).toBe(true)
   }, 60_000)
+})
+
+describe('unorderedDigest', () => {
+  const ordered: ListOrder<boolean> = {
+    root: false,
+    member: (_, name) => name === 'set',
+    item: () => false,
+    unordered: state => state,
+  }
+  const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
+
+  it('digests values equal as unordered JSON alike, and others apart', () => {
+    const pairs: [JsonValue, JsonValue][] = [
+      [{ a: [1, [2, 3], { b: [4, 5] }] }, { a: [{ b: [5, 4] }, [3, 2], 1] }],
+      [{ a: 1, b: [] }, { a: 1 }],
+      [[1, 1, 2], [1, 2, 2]],
+      [[1, 1], [1]],
+      [{ a: [1] }, { a: 1 }],
+      [{ a: '1' }, { a: 1 }],
+      [{ a: [[]] }, { a: [] }],
+      [[[1, 2], [3, 4]], [[1, 3], [2, 4]]],
+    ]
+    for (const [a, b] of pairs) {
+      const alike = unorderedDigest(a, EVERY_LIST_UNORDERED) === unorderedDigest(b, EVERY_LIST_UNORDERED)
+      expect([a, b, alike]).toEqual([a, b, sameIn(EVERY_LIST_UNORDERED, a, b)])
+    }
+  })
+
+  it('writes each held container as its digest, sorting only unordered lists', () => {
+    const inner = sha256('[2,1]')
+    const set = sha256('[1,2]')
+    expect(unorderedDigest({ set: [2, 1], list: [2, 1], z: [] }, ordered)).toBe(
+      sha256(`{"list":"${inner}","set":"${set}","z":"${sha256('[]')}"}`),
+    )
+    expect(unorderedDigest({ set: [], b: 'x' }, ordered)).toBe(sha256('{"b":"x"}'))
+    expect(unorderedDigest('x', ordered)).toBe(sha256('"x"'))
+  })
 })

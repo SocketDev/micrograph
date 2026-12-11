@@ -142,10 +142,12 @@ class MacrographReader<Values> {
   private producer(value: unknown, at: string): MicroSBOMMacrographProducer {
     const given = fields(value, at)
     const source = optionalString(given, 'source', at)
+    const run = optionalString(given, 'run', at)
     const overlays = this.overlays(given, at, 'producer')
     return {
       tool: string(given, 'tool', at),
       ...(source === undefined ? {} : { source }),
+      ...(run === undefined ? {} : { run }),
       workspaces: required(given, 'workspaces', at, (workspace, place) =>
         this.workspace(workspace, place),
       ),
@@ -523,11 +525,12 @@ async function graphOf<Values>(
     const workspaces = producer.workspaces.map(workspace =>
       workspaceOf(batch, pkg, valued, at, workspace),
     )
-    const { tool, source } = producer
+    const { tool, source, run } = producer
     batch.define(at, {
       kind: 'producer',
       tool,
       ...(source === undefined ? {} : { source }),
+      ...(run === undefined ? {} : { run }),
       workspaces,
     })
     valued([at], producer.overlays)

@@ -1,4 +1,6 @@
-import { canonicalJson, compareCodeUnits, isJsonObject } from './canonical-json.js'
+import { hash } from 'node:crypto'
+
+import { canonicalJson, canonicalJsonOfTexts, compareCodeUnits, isJsonObject } from './canonical-json.js'
 import { firstDifference } from './json-difference.js'
 
 import type { JsonValue } from './canonical-json.js'
@@ -81,6 +83,31 @@ function compareSignatures(a: readonly Part[], b: readonly Part[]): number {
   }
   return a.length - b.length
 }
+
+/** The unordered digest of `value` (spec §6), equal for values equal as unordered JSON. */
+export function unorderedDigest<S extends Scalar>(value: JsonValue, order: ListOrder<S>): string {
+  // A held container is written as its digest, so a text grows with its own members, not with what they hold.
+  const digest = (value: JsonValue, state: S): string => {
+    if (Array.isArray(value)) {
+      const item = order.item(state)
+      const texts = value.map(element => written(element, item))
+      return sha256(`[${(order.unordered(state) ? texts.sort(compareCodeUnits) : texts).join(',')}]`)
+    }
+    if (!isJsonObject(value)) {
+      return sha256(canonicalJson(value))
+    }
+    const members = Object.entries(value).map(([name, member]): [string, string | undefined] => {
+      const place = order.member(state, name)
+      return [name, Array.isArray(member) && member.length === 0 && order.unordered(place) ? undefined : written(member, place)]
+    })
+    return sha256(canonicalJsonOfTexts(Object.fromEntries(members)))
+  }
+  const written = (value: JsonValue, state: S): string =>
+    typeof value === 'object' && value !== null ? `"${digest(value, state)}"` : canonicalJson(value)
+  return digest(value, order.root)
+}
+
+const sha256 = (text: string): string => hash('sha256', text, 'hex')
 
 /** Where two values first differ as unordered JSON, indexing unordered lists in canonical order. */
 export function unorderedDifference<S extends Scalar>(

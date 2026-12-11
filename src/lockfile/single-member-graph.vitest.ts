@@ -26,6 +26,7 @@ function documentOf(
   return {
     tool: 'test',
     source: undefined,
+    run: 'r',
     group: 'deps',
     root: 'root',
     refs: Object.keys(dependencies),

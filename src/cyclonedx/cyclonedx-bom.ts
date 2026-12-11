@@ -30,7 +30,6 @@ export type CycloneDXRule =
   | 'duplicateDependency'
   | 'conflictingCompositions'
   | 'signedOrder'
-  | 'sameProducer'
   | 'notRead'
   | 'unwritable'
 

@@ -166,10 +166,6 @@
       "types": "./dist/socket/socket-overlays.d.ts",
       "default": "./dist/socket/socket-overlays.js"
     },
-    "./source-reads": {
-      "types": "./dist/store/source-reads.d.ts",
-      "default": "./dist/store/source-reads.js"
-    },
     "./spdx-document": {
       "types": "./dist/spdx/spdx-document.d.ts",
       "default": "./dist/spdx/spdx-document.js"

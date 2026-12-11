@@ -26,14 +26,14 @@ MicroSBOM is a spec: one directed graph whose nodes have kinds. Producers each r
 
 - **Graph:** a MicroSBOM graph is a set of nodes. Nothing points at a producer, so its producers are where it is read from.
 - **Node:** a node has a kind, identity fields, and outgoing edges. Each edge kind has a fixed target kind.
-  - **Identity fields** are what make it that node: a producer's tool and source, a package's `id`, a member's key, a group's or dependency's `unresolved` and `incomplete`.
+  - **Identity fields** are what make it that node: a producer's tool, source and run, a package's `id`, a member's key, a group's or dependency's `unresolved` and `incomplete`.
   - A node has no data outside its identity and edges. Everything else known about the graph, such as where a file defines a member, is in an overlay (§8). An overlay is about subjects, not nodes: a node is shared by every group, member and producer that reaches it alike (§5), and a subject is one place it occurs.
 - **Edge:** an edge carries no data. A relation with its own data, or with more than two parties, is a node.
 - **What a projection sees:** only nodes reachable from a producer.
 
 | Kind | Identity fields | Outgoing edges (→ target kind) |
 |---|---|---|
-| `producer` | `tool`, `source` | `workspaces` → workspace (set) |
+| `producer` | `tool`, `source`, `run` | `workspaces` → workspace (set) |
 | `workspace` | — | `root` → member (one), `members` → member (ordered, root included), `unreached` → dependency (set) |
 | `member` | `key` | `package` → package (one, optional), `dependencyGroups` → dependencyGroup (ordered) |
 | `dependencyGroup` | `name`, `unresolved`, `incomplete` | `direct` → dependency (ordered), `replacements` → replacement (set) |
@@ -46,7 +46,7 @@ MicroSBOM is a spec: one directed graph whose nodes have kinds. Producers each r
   - `unresolved`: more may exist. The producer does not know all it brings in, as when a dependency names the package and could not resolve it, or its input does not state all it brings in. What it lists, it knows.
   - `unresolved` and `incomplete`: more exist.
 - **replacement:** two dependencies of one package or member. Reading a group that lists it, every `dependsOn` edge to `from` goes to `to`, in one step.
-- **producer:** one tool run on one input. Two runs of one tool on one input are one producer, so composing a graph with itself changes nothing; two inputs that happen to say the same stay two producers.
+- **producer:** one tool run on one input, named by its `tool` and, when given, its `source` and `run`. Runs named alike are one producer, so composing a graph with itself changes nothing. A host gives runs whose graphs may differ a `source` or `run` of their own; an importer's `run` is its input's digest (§8).
 - **package:** a package the resolution chose, identified by its `id` string as the producer gives it. Each package appears once, however many producers and dependencies name it.
 - **member:** a first-party unit of the workspace, with its dependency groups. A member that is itself a package (a published module, a workspace package) has a `package` edge. One output is one member: a module's published artifact and its test artifact are two members.
 - **Locations** are overlays (§8): where a file defines a member (`definedAt`), where a member declares or constrains a dependency (`declarations`), and where the package manager writes a member's dependency, such as a lockfile entry (`writtenAt`).
@@ -102,7 +102,7 @@ Member           ::= { type: "member", key: String, package?: PackageAt,
 Workspace        ::= { type: "workspace", root: MemberAt, members: [MemberAt+],
                        unreached?: [DependencyAt+] }
 Producer         ::= { type: "producer", tool: String, source?: Path,
-                       workspaces: [WorkspaceAt+] }
+                       run?: String, workspaces: [WorkspaceAt+] }
 
 Body             ::= { type: "overlay", name: String, value: Json }    -- §8, chunks too
 Overlay          ::= { type: "overlay", name: String, scope: [Nat*], subjects: Nat,
@@ -131,7 +131,8 @@ A macrograph is a view of a document for people to read: examples, test expectat
 Macrograph         ::= { spec: "micro-sbom", encoding: "macrograph", version: 1,
                          producers: [MacroProducer*],
                          packages?: [MacroPackageValues+] }   -- `package` subjects
-MacroProducer      ::= { tool: String, source?: Path, workspaces: [MacroWorkspace+],
+MacroProducer      ::= { tool: String, source?: Path, run?: String,
+                         workspaces: [MacroWorkspace+],
                          overlays?: MacroOverlays }
 MacroWorkspace     ::= { root: String, members: [MacroMember+],
                          dependencies?: [MacroDependency+], unreached?: [Index+],
@@ -230,7 +231,7 @@ A write the builder refuses, a node, a batch or a load, leaves the store as it w
 - **How it is computed:** the graph can be cyclic (W6), so "the same nodes" is computed by partition refinement over the whole graph, which is the coarsest such equivalence. Nodes off every cycle can be merged bottom-up as they are recorded.
 - **Order of edges:** ordered edges compare in order, and set edges compare as sets.
 - **Packages:** a package's identity is its `id` string. Two strings that differ are two packages; a host that wants them to be one package gives the builder one string for both.
-- **Keys:** a producer's `tool` and `source` and a member's `key` are identity fields, so producers and members merge only when they really are the same.
+- **Keys:** a producer's `tool`, `source` and `run` and a member's `key` are identity fields, so producers and members merge only when they really are the same.
 - **Unresolved:** `unresolved` and `incomplete` are identity fields, so a dependency or group whose list may not be all is never the same node as one whose list is, and one of which more exist never the same as one of which more may.
 - **Locations are no identity:** they are overlays, so two dependencies a lockfile writes in different places, or two members different files define, are one node when their structure is the same.
 - **This rule is part of MicroSBOM's meaning.** Changing it is a new version (§9).
@@ -262,6 +263,7 @@ Each workspace's dependencies stay in lockfile form (§5): it depends on that wo
 - The dependency block is numbered children first (W10), by a walk that goes through each producer in rank order, its `workspaces` in rank order, each workspace's `members` in order, each member's `dependencyGroups` in order with each group's `direct` in order and then its replacements in rank order, each followed by its `to`, then each workspace's `unreached`, and follows each dependency's `dependsOn` in rank order. A cycle's dependencies are numbered together, in rank order.
 - Bodies and chunks are ordered by level, then name, then the canonical JSON of their value as written, both in code-unit order. A record's level is 0 if its value holds no position, else one more than the highest level of the records it holds. So each value is written after those it holds, and its JSON depends only on earlier positions. Scoped overlay records follow §8's writing order.
 - Records are written as canonical JSON, so the same graph gives the same document, byte for byte. Canonical JSON is JSON with object members sorted by name in code-unit order, members with no value left out, no whitespace, and numbers and strings each in one fixed spelling, the one `canonicalJson` writes. Readers need not check the spelling.
+- **Unordered digest.** Given which lists of a JSON value have no order, a list's or object's digest is the SHA-256 (FIPS 180-4), in lowercase hex, of its canonical JSON, with each list or object it holds written as that one's digest, a string; each unordered list's elements sorted by their text so written, in code-unit order; and a member holding an empty unordered list left out. So values equal but for those lists' order, and for such a list being empty or absent, have one digest (`unorderedDigest`).
 
 **Overlays.** Each input's overlays are mapped onto the composed document: a subject's path of nodes becomes the path of the nodes they merged into, and its values are laid out again in the composed document's order (§8). Two inputs that give one subject different values of a single-valued overlay are refused (O3), unless its spec merges them. Bodies follow §5's rule: two inputs that carry an equal body give one body record. Bodies and chunks are written again from the composed values (§8).
 
@@ -420,7 +422,7 @@ What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYC
 | `cyclonedx.provides` | producerPackage | no | its dependencies entry's `provides` |
 | `cyclonedx.entry` | producerPackage | no | `true`: it has a dependencies entry with no `dependsOn`, and a composition states its dependencies |
 
-- **Producer.** Tool `cyclonedx`, and the source the host gives; a store takes one BOM per source. Its one workspace has one member, `metadata.component`, keyed by its bom-ref.
+- **Producer.** Tool `cyclonedx`, the source the host gives, and `run` the BOM's unordered digest (§6), with the lists **Equivalence** leaves unordered. So equivalent BOMs read with one source are one producer, and any other BOM another. Its one workspace has one member, `metadata.component`, keyed by its bom-ref.
 - **Packages.** Every component, `metadata.component` and nested ones included, is a package whose `id` is its bom-ref, which the schema makes unique within a BOM. Nesting is "not a dependency tree", so it is `cyclonedx.parent`, not an edge. A bom-ref is unique in its BOM only, so packages of two BOMs that use one bom-ref are one package.
 - **Dependencies.** A component is a dependency whose `dependsOn` are its entry's. A component that depends on `metadata.component` brings in the member, as a module dependency.
 - **Completeness.** A composition that lists a component in `dependencies` states its aggregate of that component's dependencies ("References do not cascade to transitive dependencies"):
@@ -431,7 +433,7 @@ What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYC
   - `assemblies` state nesting, not dependencies, so they mark nothing.
 - **The member's group.** `metadata.component`'s entry and compositions are the member's one group, `dependencies`, with its marks. Components the group does not reach are the workspace's `unreached`.
 - **Values.** Members are kept as the BOM gives them. A `purl` equal to the bom-ref is `cyclonedx.purlIsRef`, never `cyclonedx.purl`, so it is written once, as the package's `id`; `writeCycloneDX` writes it back, and refuses a component that also has another `cyclonedx.purl`. The reader checks what the core reads and the value types the registry declares, not the rest of the schema.
-- **Refused**, by a `CycloneDXError` naming the rule: a document that is not a CycloneDX 1.5–1.7 JSON BOM, or not I-JSON or nested past `GRAPH_MAX_DEPTH` (§3); a member that would nest an overlay value past `GRAPH_MAX_VALUE_DEPTH` (O3); no `metadata.component`; a component without a bom-ref, which the core could not name; a bom-ref that a component or service shares with another object; a component member no schema defines; a dependencies entry or `dependsOn` naming a service, or anything but a component; two entries for one ref; an aggregate the schemas do not define; a composition's `dependencies` naming a bom-ref no object of the BOM has, BOM-links aside; two compositions stating one component's dependencies two ways, `not_specified` aside; a signed BOM, or a signed component with a `components` member, as a JSF signature covers the order of their arrays (RFC 8785, section 3.2.3), which the writer does not keep; a second BOM with the source of one the store holds.
+- **Refused**, by a `CycloneDXError` naming the rule: a document that is not a CycloneDX 1.5–1.7 JSON BOM, or not I-JSON or nested past `GRAPH_MAX_DEPTH` (§3); a member that would nest an overlay value past `GRAPH_MAX_VALUE_DEPTH` (O3); no `metadata.component`; a component without a bom-ref, which the core could not name; a bom-ref that a component or service shares with another object; a component member no schema defines; a dependencies entry or `dependsOn` naming a service, or anything but a component; two entries for one ref; an aggregate the schemas do not define; a composition's `dependencies` naming a bom-ref no object of the BOM has, BOM-links aside; two compositions stating one component's dependencies two ways, `not_specified` aside; a signed BOM, or a signed component with a `components` member, as a JSF signature covers the order of their arrays (RFC 8785, section 3.2.3), which the writer does not keep.
 - **Equivalence** (`cycloneDXDifference`). Two BOMs are equivalent when they are equal as JSON values but for the order of `components` (top-level, `metadata.component`'s and each component's), of `dependencies` and of each entry's `dependsOn`, and for any of those lists being empty or absent. The schema gives those lists unique items and no order, and an empty `dependsOn` states no dependencies, as an absent one does. Every other list keeps its order. A BOM `writeCycloneDX` writes is equivalent to the one read; it lists components and entries by bom-ref, and leaves those lists out when empty. It writes an entry for a component whose dependency lists any, is unmarked with no composition stating it, or has `cyclonedx.entry`, and refuses a graph its entries and compositions would not read back as, and a BOM that would nest past `GRAPH_MAX_DEPTH`.
 
 #### Export
@@ -451,7 +453,7 @@ What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYC
 | `producer` | `metadata.tools.components`, `type` `application` | "The tool(s) used in the creation, enrichment, and validation of the BOM"; "classify as application if no more specific appropriate classification is available or cannot be determined" |
 | a record's files (§7) | the component's `evidence.occurrences`, `location` | "The location or path to where the component was found." |
 
-- **Lost:** groups and their names; replacements and exact edges; non-root members' membership; a member's key where it has a package; producer `tool` and `source`; `environment`; `declarations`, which say where a dependency is declared or constrained, not where the component is; a `Location`'s region, in a unit only the producer states; host overlays, but through the host's functions.
+- **Lost:** groups and their names; replacements and exact edges; non-root members' membership; a member's key where it has a package; producer `tool`, `source` and `run`; `environment`; `declarations`, which say where a dependency is declared or constrained, not where the component is; a `Location`'s region, in a unit only the producer states; host overlays, but through the host's functions.
 - **Scope** is written only by the host's functions. Without one, "'required' scope SHOULD be assumed by the consumer".
 - **Refused,** by a `CycloneDXError`: `invalidRef`, an id or key that is empty or starts with `urn:cdx:` (a bom-ref has "minLength": 1 and "SHOULD not start with the BOM-Link intro 'urn:cdx:'"); `duplicateBomRef`, a member's key that is a package's `id` in its workspace.
 - **Read back.** `addCycloneDX` reads the BOM as its root member, one package per component, and a dependency per component with its entry's `dependsOn` and the completeness its composition states.
@@ -467,13 +469,13 @@ What an SPDX 2.3 JSON document states beyond the core (`SPDX_OVERLAYS`, `src/spd
 | `spdx.<member>` | producerPackage | no | the package's member of that name; one overlay for each member the schema defines but `SPDXID` |
 | `spdx.dependencies` | producerPackage | no | the relationships stating the package's dependencies, unless the graph states them (below) |
 
-- **Producer.** Tool `spdx` and the host's source; one document per source. One workspace, one member: the package `DESCRIBES`, `DESCRIBED_BY` or `documentDescribes` names, keyed by its `id`.
+- **Producer.** Tool `spdx`, the host's source, and `run` the document's unordered digest (§6), with every list unordered (**Equivalence**). One workspace, one member: the package `DESCRIBES`, `DESCRIBED_BY` or `documentDescribes` names, keyed by its `id`.
 - **Packages.** `id` is `documentNamespace#SPDXID`, the element's URI (SPDX 2.3, 6.5).
 - **Dependencies.** The relationships stated are the graph. For a package A, `A DEPENDS_ON B` and `B DEPENDENCY_OF A`, `BUILD_`, `DEV_`, `OPTIONAL_`, `PROVIDED_`, `TEST_` or `RUNTIME_DEPENDENCY_OF A` are an edge A → B. `A DEPENDS_ON NOASSERTION` makes A `unresolved`, beside any edges: "there could be some, but the author is not asserting one way or another" (11.1.1). SPDX 2.3 has no way to state that more exist, so no reading is `incomplete`. `A DEPENDS_ON NONE`, or no relationship, gives no edges. Other types, `HAS_PREREQUISITE` and the links included, and dependencies of elements that are not packages, are not edges. So a missing path means the document states none: "If no relationship of a particular type is specified, then the document author is not presumed to be asserting whether or not there are relationships of that type" (11.1.1).
 - **The member's group.** `dependencies`, the root's edges, `unresolved` when the root is. Packages it does not reach are `unreached`.
 - **Stated by the graph.** A package has no `spdx.dependencies` when its relationships are exactly one `A DEPENDS_ON B` for each package B its dependency lists, and one `A DEPENDS_ON NOASSERTION` where it is `unresolved`, each with only those three members. `writeSPDX` writes those for a package with no `spdx.dependencies`.
 - **Values.** `filesAnalyzed` a boolean, `primaryPackagePurpose` the schema's enum, `attributionTexts`, `hasFiles` and `licenseInfoFromFiles` lists of strings, `annotations`, `checksums`, `externalRefs` and `packageVerificationCode` any JSON value, every other member a string.
-- **Refused**, by an `SPDXError` naming the rule: not SPDX 2.3 JSON, or not I-JSON or nested past `GRAPH_MAX_DEPTH` (§3); a member that would nest an overlay value past `GRAPH_MAX_VALUE_DEPTH` (O3); `NONE` or `NOASSERTION` as an `spdxElementId`, which 11.1.1 allows only on the right; a member the schema does not define on the document, a package or a relationship; a package with no `name` or `downloadLocation`, which the schema requires, or a member not of the type **Values** gives it; two elements with one SPDXID; no described package, several, or a described element that is not a package; a package depending on an element of another document, or on anything but a package; `NONE` on a package with edges or with `NOASSERTION`; a second document with the source of one the store holds. `writeSPDX` refuses a graph its overlays would not read back as, an `incomplete` one included.
+- **Refused**, by an `SPDXError` naming the rule: not SPDX 2.3 JSON, or not I-JSON or nested past `GRAPH_MAX_DEPTH` (§3); a member that would nest an overlay value past `GRAPH_MAX_VALUE_DEPTH` (O3); `NONE` or `NOASSERTION` as an `spdxElementId`, which 11.1.1 allows only on the right; a member the schema does not define on the document, a package or a relationship; a package with no `name` or `downloadLocation`, which the schema requires, or a member not of the type **Values** gives it; two elements with one SPDXID; no described package, several, or a described element that is not a package; a package depending on an element of another document, or on anything but a package; `NONE` on a package with edges or with `NOASSERTION`. `writeSPDX` refuses a graph its overlays would not read back as, an `incomplete` one included.
 - **Equivalence** (`spdxDifference`). Equal as JSON values but for the order of every list, and an empty list being absent. Translation to RDF must be lossless (4.4) and an RDF graph is a set of triples (RDF 1.1 Concepts, 3); the ontology's JSON-LD context makes each list a `@set`. Repeats count. The reader stores lists in one canonical order, so equivalent documents read alike.
 
 #### Export
@@ -495,7 +497,7 @@ What an SPDX 2.3 JSON document states beyond the core (`SPDX_OVERLAYS`, `src/spd
 | unknown, incomplete (§7) | `A DEPENDS_ON NOASSERTION`, beside the known | 11.1: "the author is not asserting whether there are other SPDX elements … connected by relationships or not" |
 | `producer` with a `version` | a creator `Tool: name-version` | 6.8: "If multiple participants or tools were involved, use multiple instances of this field."; "`Tool: toolidentifier-version`" |
 
-- **Lost:** that more dependencies exist, not only may: `NOASSERTION` states the latter; that a non-empty record's dependencies are complete: "If some relationships of a particular type are specified, then the document author is not presumed to be asserting whether there are more possible relationships of that type" (11.1); groups, replacements and exact edges; non-root members' membership; package ids and member keys, but through the host's `SPDXID` and `name`; a `producer` without `version`; producer `tool` and `source`; `environment`; `definedAt`, `declarations` and `writtenAt`, as a package has no location and a file needs a SHA1 checksum (8.4).
+- **Lost:** that more dependencies exist, not only may: `NOASSERTION` states the latter; that a non-empty record's dependencies are complete: "If some relationships of a particular type are specified, then the document author is not presumed to be asserting whether there are more possible relationships of that type" (11.1); groups, replacements and exact edges; non-root members' membership; package ids and member keys, but through the host's `SPDXID` and `name`; a `producer` without `version`; producer `tool`, `source` and `run`; `environment`; `definedAt`, `declarations` and `writtenAt`, as a package has no location and a file needs a SHA1 checksum (8.4).
 - **Scopes:** `DEPENDS_ON` only; a group's name states no scope (§7).
 - **Refused,** by an `SPDXError`: `malformed`, an `SPDXID` that is not `SPDXRef-` and letters, numbers, `.` or `-` (7.2), or a namespace with no scheme or with a `#` (6.5); `duplicateSpdxId`, two packages with one `SPDXID`, or one with `SPDXRef-DOCUMENT`.
 - **Read back.** `addSPDX` reads the document as its root member and one package per package, `id` `documentNamespace#SPDXID`, with the `DEPENDS_ON` edges; `NOASSERTION` reads as `unresolved`, beside them.

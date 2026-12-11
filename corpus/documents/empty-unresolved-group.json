@@ -12,5 +12,5 @@
   {"dependencyGroups":[7],"key":"b","type":"member"},
   {"dependencyGroups":[5],"key":"c","type":"member"},
   {"members":[9,10,11],"root":9,"type":"workspace"},
-  {"tool":"t","type":"producer","workspaces":[12]}
+  {"run":"r","tool":"t","type":"producer","workspaces":[12]}
 ]
