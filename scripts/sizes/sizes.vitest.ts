@@ -9,14 +9,14 @@ import { readmeSizes, sizesFingerprint, writeSizes } from './sizes.js'
 
 import type { SizesFormat } from './sizes.js'
 
-const README = fileURLToPath(new URL('../../README.md', import.meta.url))
+const README = fileURLToPath(new URL('../../docs/sizes.md', import.meta.url))
 const CACHE = fileURLToPath(new URL('../../.sizes', import.meta.url))
 const FIXTURES = [
   ['cyclonedx', CYCLONEDX_FULL],
   ['spdx', SPDX_FULL],
 ] as const satisfies readonly (readonly [SizesFormat, unknown])[]
 
-describe('the README size table', () => {
+describe('the size table', () => {
   it.runIf(process.env['MICROGRAPH_SIZES'] === '1')(
     'is written by `pnpm run sizes`',
     async () => {
