@@ -59,13 +59,14 @@ Nodes    ::= { op: "nodes", kind: Name, field?: Name, match?: Arg, exact?: true 
            | { op: "sources", input: Paths }
            | { op: "dependents", packages: Nodes, depth?: Pos, cross?: Entry }   -- §5
            | Set<Nodes> | Let<Nodes> | Ref
-Subjects ::= { op: "subjects", kind: Name }
+Subjects ::= { op: "subjects", kind: Name, field?: Name, match?: Arg }      -- field: §11
            | { op: "at", input: Subjects, nodes: Nodes }
            | { op: "direct", input: Subjects }
            | { op: "up" | "under", input: Subjects, kind: Name }
-           | { op: "where", input: Subjects, overlay: Name, test: "exists", negate: Bool }
+           | { op: "where", input: Subjects, overlay: Name, test: "exists", negate: Bool,
+               via?: Name }                                                   -- via: §11
            | { op: "where", input: Subjects, overlay: Name, test: "eq", equals: Json,
-               negate: Bool }
+               negate: Bool, via?: Name }                                     -- via: §11
            | { op: "introducedBy", packages: Nodes, cross?: Entry }            -- §5
            | Set<Subjects> | Let<Subjects> | Ref
 Paths    ::= { op: "paths", walk: Name, cross?: Entry, sources: Nodes, targets: Nodes }
@@ -292,6 +293,7 @@ Rule    ::= "param" | "limit"                              -- §9
   - `follow` and `steps` read the slot of each node they step from; `listers` reads it on every node of its kind.
   - `subjects` reads, below each path through the levels above a level: a walk level, alone or in a union, from each source it names, a slot level the slot of the node the path ends in, and a reach level each list its reach reads from the node the path ends in. `direct` reads the roots of its input's sources.
   - `under` reads as `subjects` does, below the paths in `⟦input⟧` or lifting into it when its lift starts with an end lift, and below every path otherwise.
+  - `subjects` with `field` and `where` with `via` (§11) read what their rewrites read.
   - An operator that asks what reaches a node adds what may hide a way to it: `reverseSteps` every unresolved node of `N`, and `dependents` every unresolved node and source of its walks.
   - `reaches` also gives each source's own caveat.
 - **Problems.** The run's caveat is its `problems`, kept on failure too: `incomplete` the nodes whose record carries a flag some walk declares as `incomplete`, of which more exist, and `unresolved` the rest, of which more may exist. Each is left out when empty. `reaches` splits each source's caveat the same way.
@@ -358,10 +360,10 @@ RS §10's micrograph.
 | `listers(slot, kind)` | kept | |
 | set operations, `let`, `ref`, params | kept | |
 | `subjects(kind)` | kept | |
-| `subjects(kind, field, glob)` | `at(subjects(kind), nodes(anchor, field, glob))` | selection on any level; defined on paths |
+| `subjects(kind, field, glob)` | `at(subjects(kind), nodes(anchor, field, glob))` | selection on any level; defined on paths; `anchor` is the kind of the last level, or of the one before it when the last walks or reaches |
 | `up`, `under` | kept; `under` is any lift's preimage | relational image and semi-join |
 | `where` | kept | |
-| `where(test.on(via))` | `∩ under(where(subjects(via), test), kind)` | redundant |
+| `where(test.on(via))` | `∩ under(where(subjects(via), test), kind)`; `∖` with `negate` | redundant |
 | `ends` | kept | |
 | `occurrences(kind, D)` | `at(subjects(kind), D)` | a semi-join on the last level |
 | `.direct()` | `direct` | |
