@@ -7,10 +7,9 @@ import { lockfileDocument } from './test-corpus-documents.js'
 import { FAILUREACCESS, exampleDoc } from './test-domain.js'
 import { type Generated, formatFiles } from './test-corpus-format.js'
 import { corpusCount, referenceAnswer, segmentsOf } from './test-query-reference.js'
-import { type SubjectKind, type SubjectPath, SUBJECT_KINDS, isSubjectKind, referenceSubjects } from './test-subjects-reference.js'
+import { type SubjectKind, type SubjectPath, SUBJECT_KINDS, referenceSubjects } from './test-subjects-reference.js'
 import { dependencyLayers, identity, memberLayers, shortBesideLong } from './test-utils.js'
 import { fieldsAt } from './test-walk-reference.js'
-import { RichSBOMOverlays } from '../overlay/overlay.js'
 import { validateRichSBOM } from '../format/validate.js'
 
 import type {
@@ -58,21 +57,6 @@ function nodeOf(query: Query): GraphQueryNode {
 
 function crossName(cross: GraphCrossingEntry | undefined): string {
   return cross ?? 'uncrossed'
-}
-
-function caseLine(found: QueryCase): string {
-  const { name, from, spec, document, host, query, params, options, expected } = found
-  return JSON.stringify({
-    name,
-    from,
-    spec,
-    document,
-    ...(host === undefined ? {} : { host }),
-    query,
-    ...(params === undefined ? {} : { params }),
-    ...(options === undefined ? {} : { options }),
-    expected,
-  })
 }
 
 function hostFile(overlays: ReadonlyMap<string, ReferenceOverlay>): string {
@@ -133,21 +117,6 @@ function testOverlays(doc: readonly unknown[], seed: number): Map<string, Refere
   return overlays
 }
 
-async function hostOverlays(doc: readonly unknown[], seed: number): Promise<Map<string, ReferenceOverlay>> {
-  const overlays = testOverlays(doc, seed)
-  const loaded = await RichSBOMOverlays.load(doc, identity, CORPUS_REGISTRIES['rich-sbom'])
-  for (const name of Object.keys(CORPUS_REGISTRIES['rich-sbom'])) {
-    const kind = loaded.subjectOf(name)
-    if (!kind || !isSubjectKind(kind)) {
-      continue
-    }
-    const values: [SubjectPath, string][] = []
-    await loaded.forEachText(name, (path, value) => values.push([[...path], value]))
-    overlays.set(name, { kind, values })
-  }
-  return overlays
-}
-
 type Fields = ReturnType<typeof fieldsAt>
 
 // The builder's document of `doc`'s graph: canonical, unreachable records left out.
@@ -173,6 +142,7 @@ class Cases {
   constructor(
     readonly document: Document,
     readonly spec = 'rich-sbom',
+    readonly allowGiveUp = false,
   ) {}
 
   private host(unresolvedOverlays: readonly string[], withoutOverlays: boolean): Host | undefined {
@@ -182,7 +152,6 @@ class Cases {
     return Object.keys(host).length ? host : undefined
   }
 
-  // None where the reference's search is too long.
   reference(
     name: string,
     query: Query,
@@ -196,7 +165,10 @@ class Cases {
     }
     const answer = referenceAnswer(this.document.doc, referenceHost, node, params, (limits ?? LIMITS).maxParamValues)
     if (!answer) {
-      return
+      if (this.allowGiveUp) {
+        return
+      }
+      throw new Error(`${this.document.name}/${name}: the reference gave up`)
     }
     const { problems, ...rest } = answer
     this.add(name, 'reference', node, problems === undefined ? rest : answer, {
@@ -220,26 +192,23 @@ class Cases {
     } = {},
   ): void {
     const host = this.host(options.unresolvedOverlays ?? [], options.withoutOverlays ?? false)
-    this.lines.push(
-      caseLine({
-        name: `${this.document.name}/${name}`,
-        from,
-        spec: options.spec ?? this.spec,
-        document: this.document.name,
-        ...(host === undefined ? {} : { host }),
-        query: nodeOf(query),
-        ...(options.params ? { params: options.params } : {}),
-        ...(options.options ? { options: options.options } : {}),
-        expected,
-      }),
-    )
+    const line: QueryCase = {
+      name: `${this.document.name}/${name}`,
+      from,
+      spec: options.spec ?? this.spec,
+      document: this.document.name,
+      ...(host === undefined ? {} : { host }),
+      query: nodeOf(query),
+      ...(options.params ? { params: options.params } : {}),
+      ...(options.options ? { options: options.options } : {}),
+      expected,
+    }
+    this.lines.push(JSON.stringify(line))
   }
 
   refused(name: string, query: Query, rule: string, options: { spec?: string; withoutOverlays?: boolean; limits?: GraphQueryLimits } = {}): void {
-    this.add(`refused/${name}`, 'docs', query, { refused: rule }, {
-      ...options,
-      ...(options.limits ? { options: { limits: options.limits } } : {}),
-    })
+    const { limits, ...rest } = options
+    this.add(`refused/${name}`, 'docs', query, { refused: rule }, { ...rest, ...(limits ? { options: { limits } } : {}) })
   }
 }
 
@@ -249,8 +218,7 @@ const dependenciesOf = (packages: NodesExpr) => packages.listers('subject', 'dep
 const groups = Q.nodes('dependencyGroup')
 const members = Q.nodes('member')
 
-function operatorCases(cases: Cases, ids: readonly string[]): void {
-  const [first = 'p0@1', second = first] = ids
+function operatorCases(cases: Cases, first: string, second = first): void {
   for (const kind of ['package', 'dependency', 'replacement', 'dependencyGroup', 'member', 'workspace', 'producer']) {
     cases.reference(`nodes/${kind}`, Q.nodes(kind))
   }
@@ -588,14 +556,14 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   domainOnAtlas(atlasCases)
   suite('refusals', atlasCases.lines)
 
-  const shape = async (name: string, doc: unknown[], seed: number, ids: readonly string[]) => {
-    const cases = new Cases(document(name, doc, await hostOverlays(doc, seed)))
-    operatorCases(cases, ids)
+  const shape = (name: string, doc: unknown[], seed: number, first: string, second?: string) => {
+    const cases = new Cases(document(name, doc, testOverlays(doc, seed)), 'rich-sbom', scale > 1)
+    operatorCases(cases, first, second)
     return cases.lines
   }
-  suite('shapes', await shape('flagged-example', flaggedExample(), 0, [FAILUREACCESS, 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar']))
-  suite('shapes', await shape('member-layers', await rebuilt(memberLayers(3)), 0, ['x@1']))
-  suite('shapes', await shape('short-beside-long', await rebuilt(shortBesideLong(3, 4)), 0, ['t0@1', 'c0@1']))
+  suite('shapes', shape('flagged-example', flaggedExample(), 0, FAILUREACCESS, 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar'))
+  suite('shapes', shape('member-layers', await rebuilt(memberLayers(3)), 0, 'x@1'))
+  suite('shapes', shape('short-beside-long', await rebuilt(shortBesideLong(3, 4)), 0, 't0@1', 'c0@1'))
   const bigDoc = await rebuilt(dependencyLayers(70))
   const big = new Cases(document('layers-70', bigDoc))
   layerCases(big, bigDoc, 70)
@@ -608,8 +576,8 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   suite('shapes', small.lines)
 
   for (let seed = 1; seed <= seeds; seed++) {
-    suite('generated', await shape(`modules-${seed}`, await lockfileDocument(seed, scale, false), seed, ['p0@1', 'p1@1']))
-    suite('generated', await shape(`workspaces-${seed}`, await lockfileDocument(seed, scale, true), seed, ['p1@1', 'p2@1']))
+    suite('generated', shape(`modules-${seed}`, await lockfileDocument(seed, scale, false), seed, 'p0@1', 'p1@1'))
+    suite('generated', shape(`workspaces-${seed}`, await lockfileDocument(seed, scale, true), seed, 'p1@1', 'p2@1'))
   }
 
   for (const [name, spec] of Object.entries(CORPUS_SPECS)) {

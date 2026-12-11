@@ -1,19 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import {
-  CORPUS_SPECS,
-  corpusFiles,
-  corpusHostOverlays,
-  corpusLines,
-  corpusParams,
-  corpusQuery,
-  corpusRunOptions,
-  field,
-  readCorpus,
-  text,
-  texts,
-  wrapperAnswer,
-} from '../testing/test-corpus.js'
+import { CORPUS_SPECS, corpusFiles, corpusHostOverlays, corpusLines, field, readCorpus, text, texts } from '../testing/test-corpus.js'
+import { corpusParams, corpusQuery, corpusRunOptions, wrapperAnswer } from '../testing/test-corpus-query.js'
 
 function specOf(name: string) {
   const spec = Object.hasOwn(CORPUS_SPECS, name) ? CORPUS_SPECS[name] : undefined
@@ -45,7 +33,7 @@ function memoized<T>(read: (name: string) => T): (name: string) => T {
 const documentBytes = memoized(name => new TextEncoder().encode(readCorpus(`documents/${name}.json`)))
 const hostOverlays = memoized(name => corpusHostOverlays(JSON.parse(readCorpus(`hosts/${name}.json`))))
 
-describe.each(corpusFiles('queries'))('the query corpus %s', file => {
+describe.each(corpusFiles('queries', '.jsonl'))('the query corpus %s', file => {
   const cases = corpusLines(`queries/${file}`)
   it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
     const host = field(each, 'host')

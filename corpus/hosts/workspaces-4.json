@@ -175,14 +175,5 @@
   ]},
   "test.unknown": {"kind": "package", "values": [
     [[1],"true"]
-  ]},
-  "producer": {"kind": "producer", "values": []},
-  "environment": {"kind": "workspace", "values": []},
-  "definedAt": {"kind": "member", "values": []},
-  "declarations": {"kind": "memberDependency", "values": [
-    [[36,34,31,5],"{\"file\":\"m-1\"}"],
-    [[36,35,30,5],"{\"file\":\"m-31\"}"],
-    [[37,34,31,5],"{\"file\":\"m-1\"}"]
-  ]},
-  "writtenAt": {"kind": "memberDependency", "values": []}
+  ]}
 }

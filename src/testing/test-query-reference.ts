@@ -29,7 +29,7 @@ export type ReferenceParams = Readonly<Record<string, string | readonly string[]
 
 type ReferenceProblem = { readonly kind: 'unresolved' | 'incomplete'; readonly nodes: readonly number[] }
 
-/** `problems` is undefined where the spec does not fix the caveat. */
+/** `problems` is undefined where the spec does not fix the caveat, or where the engine departs from it. */
 type ReferenceAnswer =
   | { readonly ok: true; readonly value: unknown; readonly problems: readonly ReferenceProblem[] | undefined }
   | { readonly ok: false; readonly error: { readonly kind: 'query'; readonly rule: 'param' | 'limit' }; readonly problems: readonly ReferenceProblem[] }
@@ -107,7 +107,7 @@ function paramNames(value: unknown, found: Set<string>): Set<string> {
     if ('arg' in value && value.arg === 'param' && 'name' in value && typeof value.name === 'string') {
       found.add(value.name)
     }
-    Object.values(value).forEach(item => paramNames(item, found))
+    Object.entries(value).forEach(([name, item]) => name === 'equals' || paramNames(item, found))
   }
   return found
 }
@@ -125,6 +125,8 @@ export function referenceAnswer(
 ): ReferenceAnswer | undefined {
   const type = (at: number) => fieldsAt(doc, at)['type']
   const of = (kind: string) => doc.flatMap((_, at) => (type(at) === kind ? [at] : []))
+  const slotFields = (node: number, slot: string) =>
+    type(node) !== 'dependency' ? [slot] : slot === 'subject' ? ['package', 'member'] : slot === 'dependsOn' ? [slot] : []
   const subjectOf = (dependency: number): number | undefined => {
     const fields = fieldsAt(doc, dependency)
     const named = fields['package'] ?? fields['member']
@@ -235,12 +237,11 @@ export function referenceAnswer(
       }
       case 'follow': {
         const input = nodesOf(evaluate(at.input, scope))
-        const fields = at.slot === 'subject' ? ['package', 'member'] : [at.slot]
         return {
           sort: 'nodes',
           nodes: sortedUnique(
             input.flatMap(node =>
-              fields.flatMap(field => {
+              slotFields(node, at.slot).flatMap(field => {
                 const value = fieldsAt(doc, node)[field]
                 return typeof value === 'number' ? [value] : numbers(value)
               }),
@@ -250,11 +251,10 @@ export function referenceAnswer(
       }
       case 'listers': {
         const input = new Set(nodesOf(evaluate(at.input, scope)))
-        const fields = at.slot === 'subject' ? ['package', 'member'] : [at.slot]
         return {
           sort: 'nodes',
           nodes: of(at.kind).filter(node =>
-            fields.some(field => {
+            slotFields(node, at.slot).some(field => {
               const value = fieldsAt(doc, node)[field]
               return (typeof value === 'number' ? [value] : numbers(value)).some(target => input.has(target))
             }),
@@ -305,6 +305,9 @@ export function referenceAnswer(
         }
         const a = subjectsOf(left)
         const b = subjectsOf(right)
+        if (a.kind !== b.kind) {
+          throw new Error(`set combines ${a.kind} and ${b.kind} subjects`)
+        }
         const keys = new Set(combine(a.paths.map(path => path.join()), b.paths.map(path => path.join())))
         return { sort: 'subjects', kind: a.kind, paths: subjects.of(a.kind).filter(path => keys.has(path.join())) }
       }
@@ -494,26 +497,17 @@ export function referenceAnswer(
         add(pathsOf(groups, chosenGroups, [], undefined).caveat(chosenGroups))
         add(pathsOf(unreached, chosenWorkspaces, [], undefined).caveat(chosenWorkspaces))
         const named = [...dependenciesOf(of('package'))]
-        const reading = (walk: ReferenceWalk, source: number) => {
-          const seen = new Set<number>()
-          const stack = [...walk.roots(source)]
-          for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
-            if (!seen.has(next)) {
-              seen.add(next)
-              stack.push(...walk.steps(source, next))
-            }
-          }
-          return seen
-        }
         return {
           sort: 'answer',
           value: {
             sort: 'variants',
             listings: chosen.flatMap(([p = -1, w = -1]) => {
-              const reads = new Set([
-                ...groupsOf(w).flatMap(group => [...reading(groups, group)]),
-                ...reading(unreached, w),
-              ])
+              const reads = new Set(
+                subjects
+                  .of('memberDependency')
+                  .filter(([q, v]) => q === p && v === w)
+                  .map(path => path.at(-1) ?? -1),
+              )
               return named
                 .map(([pkg, dependencies]) => ({
                   workspace: [p, w],

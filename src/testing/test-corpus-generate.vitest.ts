@@ -1,5 +1,5 @@
-import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
@@ -10,10 +10,10 @@ const COMMITTED = fileURLToPath(new URL('../../corpus/', import.meta.url))
 const OUT = process.env['MICROGRAPH_CORPUS_OUT']
 const HANDWRITTEN = new Set(['README.md', 'format/spec.jsonl'])
 
-function filesUnder(directory: string): string[] {
+function filesUnder(root: string, directory = root): string[] {
   return readdirSync(directory).filter(name => !name.startsWith('.')).flatMap(name => {
     const path = join(directory, name)
-    return statSync(path).isDirectory() ? filesUnder(path) : [relative(COMMITTED, path)]
+    return statSync(path).isDirectory() ? filesUnder(root, path) : [relative(root, path).split(sep).join('/')]
   })
 }
 
@@ -37,12 +37,16 @@ describe('the corpus generator', () => {
 
   it.runIf(OUT !== undefined)('writes the corpus', { timeout: 3_600_000 }, async () => {
     const files = await generatedCorpus(count('MICROGRAPH_CORPUS_SCALE', 1), count('MICROGRAPH_CORPUS_SEEDS', CORPUS_SEEDS))
-    for (const top of new Set([...files.keys()].map(path => path.split('/')[0] ?? path))) {
-      rmSync(join(OUT ?? '', top), { recursive: true, force: true })
+    const out = OUT ?? ''
+    const tops = new Set([...files.keys()].map(path => path.split('/')[0]))
+    for (const path of existsSync(out) ? filesUnder(out) : []) {
+      if (tops.has(path.split('/')[0]) && !HANDWRITTEN.has(path) && !files.has(path)) {
+        rmSync(join(out, path))
+      }
     }
     for (const [path, text] of files) {
-      mkdirSync(dirname(join(OUT ?? '', path)), { recursive: true })
-      writeFileSync(join(OUT ?? '', path), text)
+      mkdirSync(dirname(join(out, path)), { recursive: true })
+      writeFileSync(join(out, path), text)
     }
   })
 })

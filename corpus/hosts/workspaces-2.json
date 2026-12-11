@@ -203,17 +203,5 @@
   ]},
   "test.unknown": {"kind": "package", "values": [
     [[1],"true"]
-  ]},
-  "producer": {"kind": "producer", "values": []},
-  "environment": {"kind": "workspace", "values": []},
-  "definedAt": {"kind": "member", "values": []},
-  "declarations": {"kind": "memberDependency", "values": [
-    [[47,45,39,6],"{\"file\":\"m-29\"}"],
-    [[47,45,43,13],"{\"file\":\"m-31\"}"],
-    [[47,46,40,6],"{\"file\":\"m-1\"}"],
-    [[47,46,44,24],"{\"file\":\"m-3\"}"],
-    [[48,46,40,6],"{\"file\":\"m-1\"}"],
-    [[48,46,44,24],"{\"file\":\"m-3\"}"]
-  ]},
-  "writtenAt": {"kind": "memberDependency", "values": []}
+  ]}
 }

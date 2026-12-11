@@ -1,6 +1,6 @@
 //! The query cases of the language-neutral corpus (`corpus/`), run through the engine.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -52,10 +52,14 @@ fn unmetered() -> Meter {
     }
 }
 
-fn rule(fail: Fail) -> &'static str {
+fn unexpected(fail: Fail) -> String {
+    format!("the engine failed: {fail:?}")
+}
+
+fn rule(fail: Fail) -> Result<&'static str, String> {
     match fail {
-        Fail::Query { rule, .. } => rule.name(),
-        _ => panic!("expected a refusal with a rule"),
+        Fail::Query { rule, .. } => Ok(rule.name()),
+        other => Err(unexpected(other)),
     }
 }
 
@@ -98,25 +102,30 @@ fn listed(json: &str) -> Value {
     listing["value"].take()
 }
 
-fn corpus_value(mut value: Value, handles: &Handles, engine: &mut Engine) -> Value {
-    match text(&value["sort"]) {
+fn corpus_value(mut value: Value, handles: &Handles, engine: &mut Engine) -> Result<Value, String> {
+    Ok(match text(&value["sort"]) {
         "nodes" => {
             let nodes = value["nodes"].take();
             if value["complemented"] != true {
-                return json!({ "sort": "nodes", "nodes": nodes });
+                return Ok(json!({ "sort": "nodes", "nodes": nodes }));
             }
             let handle = value["universe"]["handle"].as_u64().expect("a universe");
             let universe = &handles.universes[usize::try_from(handle).expect("a handle")];
             let listing = engine
                 .universe_listing(universe, &unmetered())
-                .expect("a universe lists");
+                .map_err(unexpected)?;
             let all = listed(&encode::universe(&listing));
-            let out = nodes.as_array().cloned().unwrap_or_default();
+            let out: HashSet<u64> = nodes
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .collect();
             let kept: Vec<Value> = all
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|node| !out.contains(node))
+                .filter(|node| !node.as_u64().is_some_and(|node| out.contains(&node)))
                 .cloned()
                 .collect();
             json!({ "sort": "nodes", "nodes": kept })
@@ -127,11 +136,11 @@ fn corpus_value(mut value: Value, handles: &Handles, engine: &mut Engine) -> Val
             let found = &handles.sets[usize::try_from(handle).expect("a handle")];
             let listing = engine
                 .subject_paths(found, &unmetered())
-                .expect("a subject set lists");
+                .map_err(unexpected)?;
             json!({ "sort": "subjects", "kind": set["kind"], "subjects": listed(&encode::listing(&listing)) })
         }
         _ => value,
-    }
+    })
 }
 
 #[derive(Default)]
@@ -171,7 +180,7 @@ impl Inputs {
     }
 }
 
-fn answer(case: &Value, inputs: &mut Inputs) -> Value {
+fn answer(case: &Value, inputs: &mut Inputs) -> Result<Value, String> {
     let spec_name = text(&case["spec"]);
     let spec = inputs.spec(spec_name);
     let records = inputs.records(&spec, spec_name, text(&case["document"]));
@@ -181,9 +190,9 @@ fn answer(case: &Value, inputs: &mut Inputs) -> Value {
     let registry: Option<&dyn Fn(&str) -> bool> = overlays.present.then_some(&registered);
     let marks = match HostMarks::new(texts(&host["unresolvedOverlays"]), registry) {
         Ok(marks) => marks,
-        Err(fail) => return json!({ "refusedAtBuild": rule(fail) }),
+        Err(fail) => return Ok(json!({ "refusedAtBuild": rule(fail)? })),
     };
-    let mut engine = Engine::new(spec.clone(), records, marks).expect("an engine");
+    let mut engine = Engine::new(spec.clone(), records, marks).map_err(unexpected)?;
     let node = Node::parse(&case["query"].to_string()).expect("a query");
     let options = &case["options"];
     let limits: Limits = if options["limits"].is_null() {
@@ -194,7 +203,7 @@ fn answer(case: &Value, inputs: &mut Inputs) -> Value {
     let kind_of = |name: &str| overlays.kind_of(name).map(str::to_string);
     let plan = match compile(&spec, &node, &kind_of, limits) {
         Ok(plan) => plan,
-        Err(fail) => return json!({ "refused": rule(fail) }),
+        Err(fail) => return Ok(json!({ "refused": rule(fail)? })),
     };
     let params: Params = case["params"]
         .as_object()
@@ -218,14 +227,14 @@ fn answer(case: &Value, inputs: &mut Inputs) -> Value {
     };
     let answered = engine
         .run(&node, &plan, &run, overlays)
-        .expect("a run answers or fails");
+        .map_err(unexpected)?;
     let mut handles = Handles::default();
     let mut written: Value =
         serde_json::from_str(&encode::answer(&answered, &mut handles)).expect("an answer is JSON");
     let problems = written["problems"].take();
     if written["ok"] == true {
-        let value = corpus_value(written["value"].take(), &handles, &mut engine);
-        return json!({ "ok": true, "value": value, "problems": problems });
+        let value = corpus_value(written["value"].take(), &handles, &mut engine)?;
+        return Ok(json!({ "ok": true, "value": value, "problems": problems }));
     }
     let error = &written["error"];
     let mut failed = Map::new();
@@ -233,7 +242,7 @@ fn answer(case: &Value, inputs: &mut Inputs) -> Value {
     if let Some(rule) = error.get("rule") {
         failed.insert("rule".into(), rule.clone());
     }
-    json!({ "ok": false, "error": failed, "problems": problems })
+    Ok(json!({ "ok": false, "error": failed, "problems": problems }))
 }
 
 #[test]
@@ -255,11 +264,17 @@ fn query_corpus() {
         for line in lines.lines().filter(|line| !line.is_empty()) {
             let case: Value = serde_json::from_str(line).expect("a case is JSON");
             let expected = &case["expected"];
-            let mut found = answer(&case, &mut inputs);
+            run += 1;
+            let mut found = match answer(&case, &mut inputs) {
+                Ok(found) => found,
+                Err(problem) => {
+                    failed.push(format!("{}\n  {problem}", text(&case["name"])));
+                    continue;
+                }
+            };
             if expected.get("ok").is_some() && expected.get("problems").is_none() {
                 found.as_object_mut().map(|found| found.remove("problems"));
             }
-            run += 1;
             if &found != expected {
                 failed.push(format!(
                     "{}\n  expected {expected}\n  found    {found}",

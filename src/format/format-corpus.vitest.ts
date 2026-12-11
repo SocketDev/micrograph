@@ -80,8 +80,11 @@ describe('the format corpus: validation', () => {
   const cases = corpusLines('format/validate.jsonl')
   it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
     const lockfileForm = field(field(each, 'options'), 'lockfileForm')
+    if (lockfileForm !== undefined && typeof lockfileForm !== 'boolean') {
+      throw new Error(`lockfileForm is no boolean in ${text(each, 'name')}`)
+    }
     const problems = await validateRichSBOM(list(each, 'document'), registryOf(each), {
-      ...(typeof lockfileForm === 'boolean' ? { lockfileForm } : {}),
+      ...(lockfileForm === undefined ? {} : { lockfileForm }),
     })
     const expected = texts(field(each, 'expected'))
     const allowed = new Set([...expected, ...(field(each, 'also') === undefined ? [] : texts(field(each, 'also')))])
@@ -136,21 +139,27 @@ describe('the format corpus: micrograph and macrograph', () => {
 })
 
 describe('the corpus hosts', () => {
-  const hosted = corpusFiles('hosts').map(file => file.replace(/\.json$/, ''))
-  const documentOf = (name: string) => list(JSON.parse(`{"doc":${readCorpus(`documents/${name}.json`)}}`), 'doc')
-  const read = hosted.filter(name => documentOf(name).some(record => field(record, 'type') === 'overlay'))
-  it.each(read)('serve what %s’s own overlay records state', async name => {
-    const hosted = corpusHostOverlays(JSON.parse(readCorpus(`hosts/${name}.json`)))
-    const loaded = await RichSBOMOverlays.load(documentOf(name), identity, CORPUS_REGISTRIES['rich-sbom'])
+  const registry = CORPUS_REGISTRIES['rich-sbom']
+  const stating = corpusFiles('hosts', '.json')
+    .map(file => file.replace(/\.json$/, ''))
+    .map(name => [name, corpusHostOverlays(JSON.parse(readCorpus(`hosts/${name}.json`)))] as const)
+    .filter(([, host]) => Object.keys(registry).some(overlay => host.has(overlay)))
+  it('include one serving the rich-sbom overlays', () => {
+    expect(stating).not.toEqual([])
+  })
+  it.each(stating)('serve what %s’s own overlay records state', async (name, host) => {
+    const doc = list(JSON.parse(`{"doc":${readCorpus(`documents/${name}.json`)}}`), 'doc')
+    const loaded = await RichSBOMOverlays.load(doc, identity, registry)
     const stated = (values: readonly (readonly [readonly number[], string])[]) =>
       values.map(pair => JSON.stringify(pair)).sort()
-    let compared = 0
-    for (const overlay of Object.keys(CORPUS_REGISTRIES['rich-sbom'])) {
+    for (const overlay of Object.keys(registry)) {
       const found: (readonly [readonly number[], string])[] = []
       await loaded.forEachText(overlay, (path, value) => found.push([[...path], value]))
-      compared += found.length
-      expect(stated(hosted.get(overlay)?.values ?? []), overlay).toEqual(stated(found))
+      const hosted = host.get(overlay)
+      if (hosted) {
+        expect(hosted.kind, overlay).toBe(loaded.subjectOf(overlay))
+      }
+      expect(stated(hosted?.values ?? []), overlay).toEqual(stated(found))
     }
-    expect(compared).toBeGreaterThan(0)
   })
 })

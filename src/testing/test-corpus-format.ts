@@ -381,13 +381,17 @@ function bodiesCase(): WriteCase {
   const { nodes, values } = exampleInput()
   const section = readFileSync(new URL('../../docs/rich-sbom.md', import.meta.url), 'utf8')
   const block = matched(/adds two bodies.*?```json\n(.*?)```/s, section)
-  const [first, second, affects] = block
+  const lines = block
     .trim()
     .split('\n')
     .map(line => canonicalJson(JSON.parse(line.trim().replace(/,$/, ''))))
+  const [first, second, affects] = lines
+  if (lines.length !== 3 || first === undefined || second === undefined || affects === undefined) {
+    throw new Error('RS §8 no longer shows two bodies and a scoped record')
+  }
   const { graph, scoped } = exampleParts()
-  const expected = laidOut(graph, [first ?? '', second ?? ''], [...scoped.map(canonicalJson), affects ?? ''])
-  const advisory = (line: string | undefined) => JSON.parse(line ?? '{}')['value']
+  const expected = laidOut(graph, [first, second], [...scoped.map(canonicalJson), affects])
+  const advisory = (line: string): unknown => field(JSON.parse(line), 'value')
   return {
     name: 'bodies',
     from: 'docs',
