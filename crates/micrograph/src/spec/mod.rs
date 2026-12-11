@@ -461,6 +461,10 @@ impl Spec {
         self.subject_index.get(name).map(|&at| &self.subjects[at])
     }
 
+    pub fn slots(&self, kind: usize, form: usize) -> &[Slot] {
+        &self.kinds[kind].forms[form].slots
+    }
+
     pub fn kind(&self, index: i32) -> Option<&Kind> {
         paths::kind_at(&self.kinds, index)
     }

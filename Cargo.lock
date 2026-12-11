@@ -70,6 +70,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
 
 [[package]]
+name = "foldhash"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
 name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -162,6 +168,9 @@ name = "hashbrown"
 version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
+dependencies = [
+ "foldhash",
+]
 
 [[package]]
 name = "itoa"
@@ -208,7 +217,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "micrograph"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "hashbrown",
  "num-bigint",
@@ -220,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "micrograph-bench"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "cap",
  "micrograph",
@@ -231,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "micrograph-node"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "micrograph",
  "mimalloc",

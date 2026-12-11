@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import type { GraphOccurrences, GraphQueryEnd, GraphQueryValue } from './graph-query.js'
 
-export const GRAPH_QUERY_NATIVE_VERSION = '0.16.0'
+export const GRAPH_QUERY_NATIVE_VERSION = '0.17.0'
 
 export type NativeListOptions = {
   readonly budget: number
@@ -36,6 +36,15 @@ export type NativeEngine = {
 
 export type NativeSpec = { compiled(): string }
 
+// Rows name stored nodes or each other, `~at` for row `at`. Each row is its kind and form, each of
+// its kind's strings by its length in `text`, in turn, or -1 for none, then each of its form's
+// lists by length and targets. Gives each row's node; refusals start `record:<rule>` or `error:`
+// and a newline.
+export type NativeBuilder = {
+  readonly size: number
+  commit(rows: Int32Array, text: string): Int32Array
+}
+
 export type NativeProblem = { readonly rule: string; readonly at: number; readonly detail: string }
 
 export type GraphQueryNative = {
@@ -44,6 +53,7 @@ export type GraphQueryNative = {
   // Compiles a spec's JSON text as `compileGraphSpec` compiles its value, also refusing duplicate
   // names and numbers beyond binary64; refusals start `spec:` and a newline.
   NativeSpec: new (spec: string) => NativeSpec
+  NativeBuilder: new (spec: NativeSpec) => NativeBuilder
   NativeEngine: new (
     spec: NativeSpec,
     document: Uint8Array,
@@ -67,6 +77,8 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     typeof value.queryRules === 'function' &&
     'NativeSpec' in value &&
     typeof value.NativeSpec === 'function' &&
+    'NativeBuilder' in value &&
+    typeof value.NativeBuilder === 'function' &&
     'NativeEngine' in value &&
     typeof value.NativeEngine === 'function' &&
     'coreProblemsOf' in value &&

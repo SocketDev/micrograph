@@ -8,15 +8,15 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use napi::bindgen_prelude::{AsyncTask, Buffer, Int32Array, Uint32Array};
+use napi::bindgen_prelude::{AsyncTask, Buffer, Int32Array, Uint32Array, Utf16String};
 use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 use serde::Deserialize;
 
 use micrograph::{
-    Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues,
-    Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Rule, RunOptions, Spec,
-    SpecError, SubjectSet, Universe, compile, core_problems, read_optional_number,
+    Builder, Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node,
+    OverlayValues, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Rule, RunOptions,
+    Spec, SpecError, SubjectSet, Universe, compile, core_problems, read_optional_number,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -572,5 +572,31 @@ impl Task for ListTask {
 
     fn resolve(&mut self, _: Env, output: String) -> napi::Result<String> {
         Ok(output)
+    }
+}
+
+#[napi]
+pub struct NativeBuilder {
+    builder: Builder,
+}
+
+#[napi]
+impl NativeBuilder {
+    #[napi(constructor)]
+    pub fn new(spec: &NativeSpec) -> Self {
+        NativeBuilder {
+            builder: Builder::new(spec.spec.clone()),
+        }
+    }
+
+    #[napi(getter)]
+    pub fn size(&self) -> u32 {
+        self.builder.size() as u32
+    }
+
+    #[napi(catch_unwind)]
+    pub fn commit(&mut self, rows: Int32Array, text: Utf16String) -> napi::Result<Int32Array> {
+        let nodes = self.builder.commit(&rows, &text).map_err(thrown)?;
+        Ok(Int32Array::new(nodes))
     }
 }

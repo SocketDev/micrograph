@@ -1,3 +1,4 @@
+mod build;
 mod graph;
 mod overlay;
 mod query;
@@ -7,6 +8,7 @@ mod testing;
 mod util;
 mod work;
 
+pub use build::Builder;
 pub use graph::document::Problem;
 pub use graph::problems::core_problems;
 pub use graph::records::Records;
