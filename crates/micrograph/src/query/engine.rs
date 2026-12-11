@@ -1111,7 +1111,7 @@ impl Scope<'_> {
                 engine,
                 (packages, sources, *cross),
                 scope,
-                |relation, named, work| {
+                |relation, named, _, work| {
                     Ok(Value::Why(Arc::new(relation.why(
                         &named,
                         *k as usize,
@@ -1129,32 +1129,29 @@ impl Scope<'_> {
             } => {
                 let spec = engine.spec.clone();
                 let (domain, walk) = spec.domain_walk()?;
-                let attributing = Attributing::new(
-                    &spec,
-                    walk,
-                    &engine.overlays,
-                    overlays,
-                    &mut engine.space,
-                    self.work,
-                )?;
+                let attributing =
+                    Attributing::new(&spec, walk, &engine.overlays, overlays, self.work)?;
                 let model = engine.model(&domain.walk, self.work)?;
-                self.domain_paths(
+                let unranked = self.domain_paths(
                     engine,
                     (packages, sources, *cross),
                     scope,
-                    |relation, named, work| {
+                    |relation, named, space, work| {
                         let mut found = Vec::new();
                         for (package, targets) in named {
                             let explained = relation.explained(targets, work)?;
                             if !explained.states.is_empty() {
                                 found.push(
-                                    attributing.explain(&model, walk, package, explained, work)?,
+                                    attributing
+                                        .explain(&model, walk, package, explained, space, work)?,
                                 );
                             }
                         }
-                        Ok(Value::Explain(Arc::new(found)))
+                        Ok(found)
                     },
-                )
+                )?;
+                let found = attributing.attribute(&mut engine.space, unranked, self.work)?;
+                Ok(Value::Explain(Arc::new(found)))
             }
             Node::Graph { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
@@ -1173,7 +1170,7 @@ impl Scope<'_> {
         engine: &mut Engine,
         (packages, sources, cross): (&Node, &Option<Box<Node>>, Option<node::Entry>),
         scope: &mut HashMap<String, Value>,
-        then: impl FnOnce(&Relation, Named, &mut Work) -> Done<T>,
+        then: impl FnOnce(&Relation, Named, &mut Space, &mut Work) -> Done<T>,
     ) -> Done<T> {
         let spec = engine.spec.clone();
         let (domain, walk) = spec.domain_walk()?;
@@ -1186,7 +1183,7 @@ impl Scope<'_> {
         let listers = Self::named_by(engine, domain, self.work)?;
         let (named, targets) = dependencies_of(&packages, &listers, self.work)?;
         let relation = self.paths_relation(engine, &domain.walk, cross, &sources, &targets)?;
-        then(&relation, named, self.work)
+        then(&relation, named, &mut engine.space, self.work)
     }
 
     fn named_by(engine: &mut Engine, domain: &Domain, work: &mut Work) -> Done<Arc<Listers>> {

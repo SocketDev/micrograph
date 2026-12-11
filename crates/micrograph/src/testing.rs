@@ -59,4 +59,8 @@ impl Random {
         self.0 ^= self.0 << 17;
         self.0 % bound
     }
+
+    pub fn index(&mut self, bound: usize) -> usize {
+        self.below(bound as u64) as usize
+    }
 }

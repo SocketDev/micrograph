@@ -777,51 +777,83 @@ impl Space {
         paths: Vec<Vec<i32>>,
         work: &mut Work,
     ) -> Done<Vec<Vec<i32>>> {
-        let keys = self.subject_keys(kind, paths.iter().map(Vec::as_slice), work)?;
+        let slices: Vec<&[i32]> = paths.iter().map(Vec::as_slice).collect();
+        let ordered = self.subject_order(kind, &slices, work)?;
+        let mut paths: Vec<Option<Vec<i32>>> = paths.into_iter().map(Some).collect();
         let mut ranked = Vec::with_capacity(paths.len());
-        for (key, path) in keys.into_iter().zip(paths) {
-            let Some(key) = key else {
-                return error(format!("{kind} lists no subject {path:?}"));
-            };
-            ranked.push((key, path));
+        for &at in ordered.iter() {
+            ranked.extend(paths[at as usize].take());
         }
-        charge_sort(ranked.len(), work)?;
-        ranked.sort_unstable();
-        Ok(ranked.into_iter().map(|(_, path)| path).collect())
+        if let Some(path) = paths.into_iter().flatten().next() {
+            return error(format!("{kind} lists no subject {path:?}"));
+        }
+        Ok(ranked)
     }
 
-    /// Per path, its rank at each level among what the level above lists, or `None` when some
-    /// level does not list it.
-    pub fn subject_keys<'a>(
+    /// The indices of the paths that are subjects of `kind`, in subject order,
+    /// equal paths by index; a path of fewer or more levels than the kind's is
+    /// none.
+    pub fn subject_order(
         &mut self,
         kind: &str,
-        paths: impl Iterator<Item = &'a [i32]>,
+        paths: &[&[i32]],
         work: &mut Work,
-    ) -> Done<Vec<Option<Vec<usize>>>> {
-        let mut ranks: HashMap<Vec<i32>, HashMap<i32, usize>> = HashMap::default();
-        let mut keys = Vec::new();
-        for path in paths {
-            let mut key = Vec::with_capacity(path.len());
-            for (level, node) in path.iter().enumerate() {
-                let above = &path[..level];
-                work.one()?;
-                if !ranks.contains_key(above) {
-                    let listed = self.list_below(kind, above, work)?;
-                    work.steps(listed.len())?;
-                    let mut rank = HashMap::default();
-                    for (at, listed) in listed.iter().enumerate() {
-                        rank.entry(listed).or_insert(at);
-                    }
-                    ranks.insert(above.to_vec(), rank);
-                }
-                match ranks.get(above).and_then(|rank| rank.get(node)) {
-                    Some(&at) => key.push(at),
-                    None => break,
-                }
-            }
-            keys.push((key.len() == path.len()).then_some(key));
+    ) -> Done<Vec<u32>> {
+        let Ok(count) = u32::try_from(paths.len()) else {
+            return error(format!("Too many {kind} paths to order"));
+        };
+        let depth = self.levels(kind)?.len();
+        work.steps(paths.len())?;
+        let mut order: Vec<u32> = (0..count)
+            .filter(|&at| paths[at as usize].len() == depth)
+            .collect();
+        charge_sort(order.len(), work)?;
+        order.sort_unstable_by_key(|&at| (paths[at as usize], at));
+        let mut ordered = Vec::with_capacity(order.len());
+        self.order_below(kind, paths, &order, 0, &mut ordered, work)?;
+        Ok(ordered)
+    }
+
+    // `group` holds full paths sorted by path, sharing their first `level`
+    // positions.
+    fn order_below(
+        &mut self,
+        kind: &str,
+        paths: &[&[i32]],
+        group: &[u32],
+        level: usize,
+        ordered: &mut Vec<u32>,
+        work: &mut Work,
+    ) -> Done<()> {
+        let path = |at: u32| paths[at as usize];
+        let Some(&first) = group.first() else {
+            return Ok(());
+        };
+        if path(first).len() == level {
+            ordered.extend_from_slice(group);
+            return Ok(());
         }
-        Ok(keys)
+        let rest = group;
+        work.steps(rest.len())?;
+        let listed = self.list_below(kind, &path(first)[..level], work)?;
+        let mut runs: FxMap<i32, &[u32]> = rest
+            .chunk_by(|&x, &y| path(x)[level] == path(y)[level])
+            .map(|run| (path(run[0])[level], run))
+            .collect();
+        let mut placed = Vec::with_capacity(runs.len());
+        let mut read = 0;
+        for node in listed.iter() {
+            if runs.is_empty() {
+                break;
+            }
+            read += 1;
+            placed.extend(runs.remove(&node));
+        }
+        work.steps(read)?;
+        for run in placed {
+            self.order_below(kind, paths, run, level + 1, ordered, work)?;
+        }
+        Ok(())
     }
 
     /// The anchor, prefix and end of the subject `path` names, if it is one.
@@ -1655,6 +1687,84 @@ mod tests {
                         .cloned()
                         .collect();
                     assert_eq!(paths(&mut space, &down), expected, "{to} down to {from}");
+                }
+            }
+        }
+    }
+
+    fn brute_order(space: &mut Space, kind: &str, paths: &[Vec<i32>]) -> Vec<u32> {
+        let depth = space.levels(kind).expect("levels").len();
+        let mut keyed = Vec::new();
+        for (at, path) in paths
+            .iter()
+            .enumerate()
+            .filter(|(_, path)| path.len() == depth)
+        {
+            let mut key = Vec::new();
+            for level in 0..path.len() {
+                let listed = space
+                    .list_below(kind, &path[..level], &mut work())
+                    .expect("list");
+                match listed.iter().position(|node| node == path[level]) {
+                    Some(rank) => key.push(rank),
+                    None => break,
+                }
+            }
+            if key.len() == path.len() {
+                keyed.push((key, at as u32));
+            }
+        }
+        keyed.sort();
+        keyed.into_iter().map(|(_, at)| at).collect()
+    }
+
+    #[test]
+    fn orders_subjects_as_ranks_at_each_level_do() {
+        let mut random = Random(0x5851_f42d_4c95_7f2d);
+        let repeated = br#"[{ "type": "header" }, { "type": "item", "next": [3, 2, 3] }, { "type": "item", "next": [1] }, { "type": "item", "next": [2, 2] }]"#;
+        for round in 0..40 {
+            let mut space = if round == 0 {
+                let spec = Arc::new(Spec::compile(SPEC).expect("spec"));
+                let records = Arc::new(Records::parse(&spec, repeated).expect("records"));
+                Space::new(spec.clone(), Graph::new(&spec, records)).expect("space")
+            } else {
+                space(&mut random)
+            };
+            for kind in KINDS {
+                let universe = SubjectSet::universe(&space, kind, &mut work()).expect("universe");
+                let mut asked: Vec<Vec<i32>> = paths(&mut space, &universe).into_iter().collect();
+                for at in 0..asked.len() {
+                    let mut path = asked[at].clone();
+                    match random.index(5) {
+                        0 => asked.push(path),
+                        1 => {
+                            let level = random.index(path.len());
+                            path[level] = random.below(12) as i32;
+                            asked.push(path);
+                        }
+                        2 => {
+                            path.truncate(random.index(path.len()));
+                            asked.push(path);
+                        }
+                        3 => {
+                            path.push(random.below(12) as i32);
+                            asked.push(path);
+                        }
+                        _ => {}
+                    }
+                }
+                for at in (1..asked.len()).rev() {
+                    asked.swap(at, random.index(at + 1));
+                }
+                let slices: Vec<&[i32]> = asked.iter().map(Vec::as_slice).collect();
+                let ordered = space
+                    .subject_order(kind, &slices, &mut work())
+                    .expect("order");
+                assert_eq!(ordered, brute_order(&mut space, kind, &asked), "{kind}");
+                let depth = space.levels(kind).expect("levels").len();
+                if let Some(path) = asked.iter().find(|path| path.len() == depth && depth > 1) {
+                    let prefix = vec![path[..path.len() - 1].to_vec()];
+                    assert!(space.in_subject_order(kind, prefix, &mut work()).is_err());
                 }
             }
         }

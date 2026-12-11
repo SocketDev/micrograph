@@ -296,3 +296,54 @@ describe('explain, against brute force', () => {
     }
   })
 })
+
+describe('explain, on values that hold no JSON', () => {
+  function textView(texts: Map<string, (readonly [readonly number[], string])[]>): GraphOverlayView {
+    return {
+      revision: 1,
+      subjectOf: name => KINDS[name],
+      forEachText: async (name, visit) => {
+        for (const [path, text] of texts.get(name) ?? []) {
+          visit(path, text)
+        }
+      },
+    }
+  }
+
+  it('fails at the first in attribution order, and ignores those on no subject', async () => {
+    const doc = withUnresolved(randomModules(3))
+    const plain = queryEngine(RICH_SBOM_SPEC, doc)
+    const overlays = ['test.use', 'test.member']
+    const texts = new Map<string, (readonly [readonly number[], string])[]>()
+    for (const name of overlays) {
+      const subjects = await queryPaths(plain, Q.subjects(KINDS[name] ?? ''))
+      texts.set(
+        name,
+        subjects.map((path, at) => [path, JSON.stringify({ at })] as const),
+      )
+    }
+    const query = Q.explain(Q.nodes('package'), overlays, { cross: 'all' })
+    const valid = await valueOf(queryEngine(RICH_SBOM_SPEC, doc, { overlays: textView(texts) }), query, 'explain')
+    const attributions = valid.value.listings.flatMap(listing => listing.attributions)
+    const [first] = attributions
+    const later = attributions.find(each => each.overlay !== first?.overlay)
+    expect(first).toBeDefined()
+    expect(later).toBeDefined()
+    const broken = (attribution: GraphStateAttribution) => [attribution.subject, '{'] as const
+    const strays = new Map(texts)
+    for (const name of overlays) {
+      const stray = (texts.get(name) ?? []).map(([path]) => [[-1, ...path.slice(1)], '{'] as const)
+      strays.set(name, [...(texts.get(name) ?? []), ...stray])
+    }
+    const tolerant = queryEngine(RICH_SBOM_SPEC, doc, { overlays: textView(strays) })
+    expect((await valueOf(tolerant, query, 'explain')).value.listings).toEqual(valid.value.listings)
+    const malformed = new Map(texts)
+    for (const each of [later, first]) {
+      if (each !== undefined) {
+        malformed.set(each.overlay, [...(malformed.get(each.overlay) ?? []), broken(each)])
+      }
+    }
+    const failing = queryEngine(RICH_SBOM_SPEC, doc, { overlays: textView(malformed) })
+    await expect(failing.run(failing.compile(query))).rejects.toThrow(`Overlay ${first?.overlay} holds no JSON`)
+  })
+})
