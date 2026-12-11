@@ -7,16 +7,38 @@ function isNoncharacter(point: number): boolean {
 }
 
 /**
- * The first thing in a parsed JSON value that I-JSON (RFC 7493) refuses, in
- * the order JSON.parse built it: a lone surrogate or noncharacter (§2.1) or a
- * number past binary64's range (§2.2). A repeated member name (§2.3) is lost
- * to parsing.
+ * The first thing in a parsed JSON value that I-JSON (RFC 7493) refuses: a
+ * lone surrogate or noncharacter (§2.1) or a number past binary64's range
+ * (§2.2). A repeated member name (§2.3) is lost to parsing.
  */
 export async function iJsonBreak(value: unknown): Promise<string | undefined> {
+  const steps = breakSteps(value)
+  for (let step = steps.next(); ; step = steps.next()) {
+    if (step.done) {
+      return step.value
+    }
+    if (shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
+  }
+}
+
+/** As `iJsonBreak`, without yielding. */
+export function iJsonBreakNow(value: unknown): string | undefined {
+  const steps = breakSteps(value)
+  let step = steps.next()
+  while (!step.done) {
+    step = steps.next()
+  }
+  return step.value
+}
+
+// Pauses every few thousand values, where a caller may yield.
+function* breakSteps(value: unknown): Generator<void, string | undefined> {
   const pending: unknown[] = [value]
   for (let visited = 1; pending.length > 0; visited++) {
-    if (visited % 4096 === 0 && shouldYieldEventLoop()) {
-      await yieldEventLoop()
+    if (visited % 4096 === 0) {
+      yield
     }
     const next = pending.pop()
     if (next === Infinity || next === -Infinity) {

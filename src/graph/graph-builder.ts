@@ -859,7 +859,9 @@ export class GraphBuilder<
     for (const { name } of kind.strings) {
       const value = fields[name]
       if (typeof value === 'string') {
-        refuseNonIJsonString(value)
+        if (!this.stringIds.has(value)) {
+          refuseNonIJsonString(value)
+        }
         strings.push(this.string(value))
       } else {
         strings.push(ABSENT)

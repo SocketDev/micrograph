@@ -591,11 +591,18 @@ function textCases(): TextCase[] {
     { name: 'valid/escaped-pair', text: text('', '"pkg:generic/a\\ud83d\\ude00@1"'), expected: accepted },
     { name: 'valid/largest-number', text: text(',"n":-1.7976931348623157e308'), expected: accepted },
     { name: 'valid/underflow', text: text(',"n":1e-400'), expected: accepted },
+    { name: 'valid/long-number', text: text(`,"n":1${'0'.repeat(308)}`), expected: accepted },
+    { name: 'valid/range-edges', text: text('', '"pkg:generic/\\ufdcf\\ufdf0@1"'), expected: accepted },
     { name: 'lone-surrogate', text: text('', '"pkg:generic/\\ud800@1"'), expected: refused('has a lone surrogate') },
     { name: 'lone-surrogate/low', text: text('', '"pkg:generic/\\udc00@1"'), expected: refused('has a lone surrogate') },
     { name: 'lone-surrogate/reversed', text: text('', '"pkg:generic/\\ude00\\ud83d@1"'), expected: refused('has a lone surrogate') },
     { name: 'lone-surrogate/name', text: text(',"\\udfff":1'), expected: refused('has a lone surrogate') },
     { name: 'noncharacter/escaped', text: text('', '"pkg:generic/\\uffff@1"'), expected: refused('has noncharacter U+FFFF') },
+    {
+      name: 'noncharacter/escaped-pair',
+      text: text('', '"pkg:generic/\\udbff\\udfff@1"'),
+      expected: refused('has noncharacter U+10FFFF'),
+    },
     {
       name: 'noncharacter/after-pair',
       text: text('', '"pkg:generic/\\ud83d\\ude00\\ufdef@1"'),
@@ -605,6 +612,7 @@ function textCases(): TextCase[] {
     { name: 'number/exponent', text: text(',"n":-1e400'), expected: refused(beyond) },
     { name: 'number/digits', text: text(`,"n":1${'0'.repeat(309)}`), expected: refused(beyond) },
     { name: 'first-in-order', text: text(',"n":1e400', '"\\ud800"'), expected: refused(beyond) },
+    { name: 'text-before-rules', text: text(',"n":1e400', '1'), expected: refused(beyond) },
     {
       name: 'duplicate-name',
       text: text(`,"type":"header"`),
@@ -666,7 +674,7 @@ export async function formatFiles(): Promise<Generated[]> {
   const { cases, files } = await roundTrips()
   return [
     { path: 'format/validate.jsonl', text: `${[...validateCases(), ...overlayCases()].map(validateLine).join('\n')}\n` },
-    { path: 'format/text.jsonl', text: `${textCases().map(({ name, ...each }) => JSON.stringify({ name, from: 'construction', ...each })).join('\n')}\n` },
+    { path: 'format/text.jsonl', text: `${textCases().map(({ name, ...each }) => JSON.stringify({ name, from: 'construction', registry: 'rich-sbom', ...each })).join('\n')}\n` },
     { path: 'format/write.jsonl', text: `${writeCases().map(writeLine).join('\n')}\n` },
     { path: 'format/roundtrip.jsonl', text: `${cases.map(each => JSON.stringify(each)).join('\n')}\n` },
     ...files,

@@ -100,7 +100,7 @@ describe('the format corpus: document text', () => {
     }
     const answer = field(each, 'parsed') ?? field(each, 'expected')
     const refused = field(answer, 'refused')
-    const validated = validateRichSBOM(doc, CORPUS_REGISTRIES['rich-sbom'])
+    const validated = validateRichSBOM(doc, registryOf(each))
     if (typeof refused !== 'string') {
       expect((await validated).map(problem => problem.rule)).toEqual(texts(field(answer, 'rules')))
       return

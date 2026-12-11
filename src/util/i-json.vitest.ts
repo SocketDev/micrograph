@@ -10,9 +10,9 @@ describe('iJsonBreak', () => {
     ['a high surrogate alone', ['a\ud800'], 'has a lone surrogate'],
     ['a low surrogate alone', ['\udc00a'], 'has a lone surrogate'],
     ['a reversed pair', ['\ude00\ud83d'], 'has a lone surrogate'],
-    ['a noncharacter', [{ a: '﷐' }], 'has noncharacter U+FDD0'],
+    ['a noncharacter', [{ a: '\ufdd0' }], 'has noncharacter U+FDD0'],
     ['an astral noncharacter', ['\u{10ffff}'], 'has noncharacter U+10FFFF'],
-    ['a noncharacter in a name', { '￾': 1 }, 'has noncharacter U+FFFE'],
+    ['a noncharacter in a name', { '\ufffe': 1 }, 'has noncharacter U+FFFE'],
     ['an infinite number', [{ n: -Infinity }], "has a number beyond binary64's range"],
     ['two breaks', [{ n: Infinity, a: '\ud800' }], "has a number beyond binary64's range"],
   ])('reads %s', async (_, value, expected) => {
@@ -20,7 +20,7 @@ describe('iJsonBreak', () => {
   })
 
   it('reads values nested far past the call stack', async () => {
-    const deep = JSON.parse(`${'['.repeat(200_000)}"\\ud800"${']'.repeat(200_000)}`)
+    const deep: unknown = JSON.parse(`${'['.repeat(200_000)}"\\ud800"${']'.repeat(200_000)}`)
     expect(await iJsonBreak(deep)).toBe('has a lone surrogate')
   })
 

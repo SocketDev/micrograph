@@ -1,4 +1,5 @@
 import { compareCodeUnits, isJsonObject, isJsonValue } from '../util/canonical-json.js'
+import { iJsonBreakNow } from '../util/i-json.js'
 import { EVERY_LIST_UNORDERED, rankUnordered } from '../util/unordered-json.js'
 
 import type { JsonValue } from '../util/canonical-json.js'
@@ -214,6 +215,10 @@ function isSPDXFormat(json: JsonValue): json is SPDXJsonObject {
 export function parseSPDX(input: unknown): SPDXDocument {
   if (!isJsonValue(input)) {
     return malformed('The document holds a value JSON cannot')
+  }
+  const broken = iJsonBreakNow(input)
+  if (broken) {
+    return malformed(`The document ${broken}`)
   }
   checkMembers(input)
   // SPDX gives no list an order, so equivalent documents read alike.

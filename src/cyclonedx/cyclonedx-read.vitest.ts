@@ -246,6 +246,20 @@ describe('addCycloneDX', () => {
     expect(JSON.stringify(await overlays.document())).toBe(before)
   })
 
+  it('refuses a BOM that is not I-JSON before changing the store', async () => {
+    const { overlays } = await read(CYCLONEDX_1_5, 'other.json')
+    const before = JSON.stringify(await overlays.document())
+    const text = JSON.stringify(CYCLONEDX_FULL)
+    expect(text).toContain('"example-module"')
+    const broken: unknown = JSON.parse(text.replace('"example-module"', '"example-\\ud800"'))
+    await expect(addCycloneDX(overlays, broken, { source: 'bom.json' })).rejects.toMatchObject({
+      rule: 'malformed',
+      message: expect.stringContaining('The BOM has a lone surrogate'),
+    })
+    expect(JSON.stringify(await overlays.document())).toBe(before)
+    await addCycloneDX(overlays, CYCLONEDX_FULL, { source: 'bom.json' })
+  })
+
   it('refuses one of two reads of one source that overlap', async () => {
     const overlays = new RichSBOMOverlays(new RichSBOMStore((id: string) => id), REGISTRY)
     const reads = await Promise.allSettled([

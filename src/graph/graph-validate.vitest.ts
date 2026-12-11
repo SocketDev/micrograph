@@ -349,14 +349,26 @@ describe('the native core rules', () => {
       const read = NATIVE.coreProblemsOf(new NATIVE.NativeSpec(RICH_SBOM_SPEC.source), bytes)
       if (typeof refused === 'string') {
         await expect(read).rejects.toHaveProperty('message', `text:\n${refused}`)
-        const engine = () => new GraphQueryEngine(NATIVE, RICH_SBOM_SPEC, bytes)
-        expect(engine).toThrow(GraphTextError)
-        expect(engine).toThrow(new Error(refused))
+        let error: unknown
+        try {
+          new GraphQueryEngine(NATIVE, RICH_SBOM_SPEC, bytes)
+        } catch (thrown) {
+          error = thrown
+        }
+        expect(error).toBeInstanceOf(GraphTextError)
+        expect(error).toHaveProperty('message', refused)
       } else {
         expect((await read).map(({ rule }) => rule)).toEqual(texts(field(expected, 'rules')))
       }
     },
   )
+
+  it('refuses bytes that are not UTF-8 as text', async () => {
+    const bytes = Uint8Array.from([0x5b, 0x22, 0xed, 0xa0, 0x80, 0x22, 0x5d])
+    await expect(
+      NATIVE.coreProblemsOf(new NATIVE.NativeSpec(RICH_SBOM_SPEC.source), bytes),
+    ).rejects.toHaveProperty('message', 'text:\nDocument text: is not UTF-8')
+  })
 
   it('refuses text that is no JSON', async () => {
     await expect(

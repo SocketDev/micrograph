@@ -789,9 +789,12 @@ describe('Reading a document with records of unknown types', () => {
     const store = newStore()
     await store.loadWritten(later)
     const broken = [...later, { type: 'overlay', name: 'x\ud800', value: 1 }]
-    await expect(GraphOverlays.read(store, broken, HOST)).rejects.toThrow(
-      new GraphTextError('Document text: has a lone surrogate'),
+    const error = await GraphOverlays.read(store, broken, HOST).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
     )
+    expect(error).toBeInstanceOf(GraphTextError)
+    expect(error).toHaveProperty('message', 'Document text: has a lone surrogate')
   })
 
   it('lists values at the written positions once the store changes', async () => {
@@ -2342,6 +2345,20 @@ describe('defineGraphOverlayRegistry', () => {
       },
     }
     expect(() => defineGraphOverlayRegistry(slashed)).toThrow('Overlay example/flag has a / in its name')
+  })
+
+  it('refuses a name that is not I-JSON', () => {
+    const named: GraphOverlayRegistry<{ 'example.\ufdd0': true }> = {
+      'example.\ufdd0': {
+        subject: 'package',
+        repeatable: false,
+        value: { type: 'true' },
+        isValue: (value: unknown): value is true => value === true,
+      },
+    }
+    expect(() => defineGraphOverlayRegistry(named)).toThrow(
+      new TypeError('A string that has noncharacter U+FDD0 is not I-JSON'),
+    )
   })
 
   it('refuses a shared type its body is not registered as', () => {

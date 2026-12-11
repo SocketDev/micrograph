@@ -38,66 +38,76 @@ fn unit(bytes: &[u8], at: usize) -> Option<u32> {
 // Objects past this many members look names up in a set; smaller ones scan.
 const SCANNED: usize = 16;
 
-enum Frame<'a> {
-    Array,
-    Object {
-        first: usize,
-        set: Option<FxHashSet<Cow<'a, [u8]>>>,
-        name_next: bool,
-    },
+// Arrays hold no names, so an object counts those open in it rather than
+// keeping a frame each: memory follows object depth only.
+struct Object<'a> {
+    first: usize,
+    arrays: usize,
+    set: Option<Box<FxHashSet<Cow<'a, [u8]>>>>,
+    name_next: bool,
 }
 
 /// The first thing in a JSON text that I-JSON (RFC 7493) refuses, in text order:
-/// a lone surrogate or noncharacter (§2.1), a number past binary64's range (§2.2)
-/// or a repeated member name (§2.3). Text that is no JSON is left to its parser.
+/// bytes that are not UTF-8, a lone surrogate or noncharacter (§2.1), a number
+/// past binary64's range (§2.2) or a repeated member name (§2.3). Text that is
+/// no JSON may break here before its parser fails.
 pub fn i_json_break(json: &[u8]) -> Option<String> {
-    let mut frames: Vec<Frame> = Vec::new();
+    let Ok(text) = std::str::from_utf8(json) else {
+        return Some("is not UTF-8".into());
+    };
+    let mut objects: Vec<Object> = Vec::new();
     let mut names: Vec<Cow<[u8]>> = Vec::new();
     let mut at = 0;
     while at < json.len() {
+        let open = objects.last_mut().filter(|object| object.arrays == 0);
         match json[at] {
-            b'{' => frames.push(Frame::Object {
+            b'{' => objects.push(Object {
                 first: names.len(),
+                arrays: 0,
                 set: None,
                 name_next: true,
             }),
-            b'[' => frames.push(Frame::Array),
-            b'}' | b']' => {
-                if let Some(Frame::Object { first, .. }) = frames.pop() {
-                    names.truncate(first);
+            b'}' => {
+                if let Some(object) = objects.pop() {
+                    names.truncate(object.first);
                 }
             }
-            b',' | b':' => {
-                if let Some(Frame::Object { name_next, .. }) = frames.last_mut() {
-                    *name_next = json[at] == b',';
+            b'[' => {
+                if let Some(object) = objects.last_mut() {
+                    object.arrays += 1;
+                }
+            }
+            b']' => {
+                if let Some(object) = objects.last_mut() {
+                    object.arrays = object.arrays.saturating_sub(1);
+                }
+            }
+            byte @ (b',' | b':') => {
+                if let Some(object) = open {
+                    object.name_next = byte == b',';
                 }
             }
             b'"' => {
-                let (end, escaped) = match string_end(json, at + 1) {
+                let (end, escaped) = match string_end(json, text, at + 1) {
                     Ok(Some(found)) => found,
                     Ok(None) => return None,
                     Err(problem) => return Some(problem),
                 };
-                if let Some(Frame::Object {
-                    first,
-                    set,
-                    name_next: true,
-                }) = frames.last_mut()
-                {
+                if let Some(object) = open.filter(|object| object.name_next) {
                     let raw = &json[at + 1..end];
                     let name = if escaped {
                         Cow::Owned(unescaped(raw)?)
                     } else {
                         Cow::Borrowed(raw)
                     };
-                    let members = &names[*first..];
-                    let repeated = match set {
+                    let members = &names[object.first..];
+                    let repeated = match &mut object.set {
                         Some(set) => !set.insert(name.clone()),
                         None if members.len() < SCANNED => members.contains(&name),
                         None => {
-                            let mut found: FxHashSet<_> = members.iter().cloned().collect();
-                            let repeated = !found.insert(name.clone());
-                            *set = Some(found);
+                            let mut set: FxHashSet<_> = members.iter().cloned().collect();
+                            let repeated = !set.insert(name.clone());
+                            object.set = Some(Box::new(set));
                             repeated
                         }
                     };
@@ -108,7 +118,7 @@ pub fn i_json_break(json: &[u8]) -> Option<String> {
                             serde_json::to_string(&name).ok()?
                         ));
                     }
-                    if set.is_none() {
+                    if object.set.is_none() {
                         names.push(name);
                     }
                 }
@@ -121,13 +131,10 @@ pub fn i_json_break(json: &[u8]) -> Option<String> {
                         !matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
                     })
                     .map_or(json.len(), |length| at + length);
-                let token = &json[at..end];
+                let token = &text[at..end];
                 // Without an exponent, only more than 308 digits reach past binary64.
-                if (token.len() > 308 || token.iter().any(|byte| matches!(byte, b'e' | b'E')))
-                    && std::str::from_utf8(token)
-                        .ok()?
-                        .parse::<f64>()
-                        .is_ok_and(f64::is_infinite)
+                if (token.len() > 308 || token.contains(['e', 'E']))
+                    && token.parse::<f64>().is_ok_and(f64::is_infinite)
                 {
                     return Some("has a number beyond binary64's range".into());
                 }
@@ -149,7 +156,7 @@ pub(crate) fn text_break(json: &[u8]) -> Done<()> {
 
 // Where a string's closing quote is, and whether it has escapes; `None` for text
 // that is no JSON.
-fn string_end(json: &[u8], mut at: usize) -> Result<Option<(usize, bool)>, String> {
+fn string_end(json: &[u8], text: &str, mut at: usize) -> Result<Option<(usize, bool)>, String> {
     let mut escaped = false;
     loop {
         let Some(&byte) = json.get(at) else {
@@ -179,21 +186,12 @@ fn string_end(json: &[u8], mut at: usize) -> Result<Option<(usize, bool)>, Strin
                 at += 6;
             }
             byte if byte < 0x80 => at += 1,
-            byte => {
-                let width = match byte {
-                    0xF0.. => 4,
-                    0xE0.. => 3,
-                    _ => 2,
-                };
-                let Some(point) = json
-                    .get(at..at + width)
-                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                    .and_then(|text| text.chars().next())
-                else {
+            _ => {
+                let Some(char) = text.get(at..).and_then(|rest| rest.chars().next()) else {
                     return Ok(None);
                 };
-                noncharacter(point.into())?;
-                at += width;
+                noncharacter(char.into())?;
+                at += char.len_utf8();
             }
         }
     }
@@ -224,9 +222,9 @@ mod tests {
             (r#"["\udc00"]"#, Some("has a lone surrogate")),
             (r#"["😀", "😀"]"#, None),
             ("[\"\u{fdd0}\"]", Some("has noncharacter U+FDD0")),
-            (r#"["￿"]"#, Some("has noncharacter U+FFFF")),
-            (r#"["􏿿"]"#, Some("has noncharacter U+10FFFF")),
-            (r#"{"﷯": 1}"#, Some("has noncharacter U+FDEF")),
+            ("[\"\u{ffff}\"]", Some("has noncharacter U+FFFF")),
+            ("[\"\u{10ffff}\"]", Some("has noncharacter U+10FFFF")),
+            ("{\"\u{fdef}\": 1}", Some("has noncharacter U+FDEF")),
             ("[1e400]", Some("has a number beyond binary64's range")),
             ("[-1e400]", Some("has a number beyond binary64's range")),
             ("[1e-400, 1.7976931348623157e308]", None),
@@ -242,6 +240,12 @@ mod tests {
             ),
             (r#"{"a": {"a": 1}, "b": [{"a": 1}, {"a": 2}]}"#, None),
             (r#"{"a": "a", "b": "a"}"#, None),
+            (r#"{"a": ["a", "a"], "b": [[{"a": 1}]]}"#, None),
+            (
+                r#"{"a": [[1], {"a": 1}], "a": 2}"#,
+                Some(r#"duplicate member "a""#),
+            ),
+            (r#"["\udbff\udfff"]"#, Some("has noncharacter U+10FFFF")),
             ("[\"\\\"\", \"\\\\\"]", None),
             ("[\"\u{fffd}\"]", None),
             (
@@ -250,6 +254,18 @@ mod tests {
             ),
         ] {
             assert_eq!(i_json_break(text.as_bytes()).as_deref(), problem, "{text}");
+        }
+    }
+
+    #[test]
+    fn refuses_bytes_that_are_not_utf8_wherever_they_are() {
+        for bytes in [
+            &b"[\"\xed\xa0\x80\", {\"a\": 1, \"a\": 2}]"[..],
+            b"[\"\xc0\x80\"]",
+            b"[\"a\xe2\x82\"]",
+            b"[1, \xff]",
+        ] {
+            assert_eq!(i_json_break(bytes).as_deref(), Some("is not UTF-8"));
         }
     }
 
@@ -274,6 +290,7 @@ mod tests {
             ),
             (format!(r#"[{{{many}}}, {{{many}}}]"#), None),
             (format!("[{}]", digits(308)), None),
+            (format!("[1{}]", "0".repeat(308)), None),
             (
                 format!("[-{}.5]", digits(309)),
                 Some("has a number beyond binary64's range"),

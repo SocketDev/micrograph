@@ -1,4 +1,5 @@
 import { compareCodeUnits, isJsonObject, isJsonValue } from '../util/canonical-json.js'
+import { iJsonBreakNow } from '../util/i-json.js'
 import {
   CYCLONEDX_COMPONENT_ORDER,
   CYCLONEDX_OVERLAYS,
@@ -156,6 +157,10 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
   }
   if (!isJsonValue(json) || !isJsonObject(json)) {
     return refuse('malformed', 'The BOM holds a value JSON cannot')
+  }
+  const broken = iJsonBreakNow(json)
+  if (broken) {
+    return refuse('malformed', `The BOM ${broken}`)
   }
   const { components: topLevel, dependencies: entries, ...rest } = json
   const specVersion = rest['specVersion']
