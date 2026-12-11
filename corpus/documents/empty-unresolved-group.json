@@ -1,0 +1,16 @@
+[
+  {"spec":"rich-sbom","type":"header","version":1},
+  {"id":"p@1","type":"package"},
+  {"id":"q@1","type":"package"},
+  {"package":1,"type":"dependency"},
+  {"package":2,"type":"dependency","unresolved":true},
+  {"name":"dev","type":"dependencyGroup","unresolved":true},
+  {"direct":[3],"name":"main","type":"dependencyGroup"},
+  {"direct":[4],"name":"main","type":"dependencyGroup"},
+  {"name":"test","type":"dependencyGroup","unresolved":true},
+  {"dependencyGroups":[6,8],"key":"a","type":"member"},
+  {"dependencyGroups":[7],"key":"b","type":"member"},
+  {"dependencyGroups":[5],"key":"c","type":"member"},
+  {"members":[9,10,11],"root":9,"type":"workspace"},
+  {"tool":"t","type":"producer","workspaces":[12]}
+]

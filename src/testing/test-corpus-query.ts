@@ -133,6 +133,7 @@ function parsedQuery(value: unknown): GraphQueryNode {
         overlay: text(value, 'overlay'),
         test,
         ...(isObject(value) && 'equals' in value ? { equals: value['equals'] } : {}),
+        ...(isObject(value) && 'via' in value ? { via: text(value, 'via') } : {}),
         negate: flag(value, 'negate'),
       }
     }

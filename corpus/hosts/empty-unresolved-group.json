@@ -1,0 +1,31 @@
+{
+  "test.producer": {"kind": "producer", "values": []},
+  "test.workspace": {"kind": "workspace", "values": []},
+  "test.member": {"kind": "member", "values": [
+    [[13,12,10],"{\"at\":1,\"kind\":\"member\"}"],
+    [[13,12,11],"{\"at\":2,\"kind\":\"member\"}"]
+  ]},
+  "test.group": {"kind": "group", "values": [
+    [[13,12,9,8],"{\"at\":1,\"kind\":\"group\"}"],
+    [[13,12,10,7],"{\"at\":2,\"kind\":\"group\"}"]
+  ]},
+  "test.use": {"kind": "use", "values": [
+    [[13,12,10,7,4],"{\"at\":1,\"kind\":\"use\"}"]
+  ]},
+  "test.memberDependency": {"kind": "memberDependency", "values": [
+    [[13,12,10,4],"{\"at\":1,\"kind\":\"memberDependency\"}"]
+  ]},
+  "test.package": {"kind": "package", "values": [
+    [[2],"{\"at\":1,\"kind\":\"package\"}"]
+  ]},
+  "test.producerPackage": {"kind": "producerPackage", "values": [
+    [[13,2],"{\"at\":1,\"kind\":\"producerPackage\"}"]
+  ]},
+  "test.tags": {"kind": "use", "values": [
+    [[13,12,9,6,3],"\"a\""],
+    [[13,12,9,6,3],"\"b\""]
+  ]},
+  "test.unknown": {"kind": "package", "values": [
+    [[1],"true"]
+  ]}
+}

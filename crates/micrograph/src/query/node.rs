@@ -634,7 +634,7 @@ impl<'a> Compiler<'a> {
                 let tested = match via {
                     None => &input,
                     Some(via) => {
-                        self.subject(via)?;
+                        self.lifted(&input, via)?;
                         via
                     }
                 };

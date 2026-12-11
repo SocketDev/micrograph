@@ -1909,28 +1909,67 @@ impl Scope<'_> {
         if walks.is_empty() || read.is_empty() {
             return Ok(());
         }
-        let at = engine.space.shape(kind)?.at;
         for (walk, source) in walks {
-            let mut sources = Vec::new();
+            let mut sources = Counted::new(Vec::new(), self.work)?;
+            let mut last = None;
             for &(a, p) in read {
                 self.work.one()?;
-                match source {
-                    Source::Anchor => sources.push(a),
-                    Source::Slot(slot) => {
-                        let targets = engine.space.graph.targets(a, slot)?;
-                        self.work.steps(targets.len())?;
-                        sources.extend_from_slice(targets);
-                    }
-                    Source::Above => {
-                        let prefix = engine.space.prefix(kind, a, p, self.work)?;
-                        sources.extend(at.checked_sub(1).and_then(|above| prefix.get(above)));
-                    }
+                if !matches!(source, Source::Above) && last == Some(a) {
+                    continue;
                 }
+                last = Some(a);
+                self.source_at(engine, kind, source, a, p, &mut sources)?;
             }
-            let sources = sorted_unique(sources);
-            self.passed_from(engine, &walk, &sources)?;
+            self.passed_sources(engine, &walk, sources)?;
         }
         Ok(())
+    }
+
+    fn source_at(
+        &mut self,
+        engine: &mut Engine,
+        kind: &str,
+        source: Source,
+        a: i32,
+        p: u32,
+        sources: &mut Counted<Vec<i32>>,
+    ) -> Done<()> {
+        match source {
+            Source::Anchor => sources.push(a, self.work),
+            Source::Slot(slot) => {
+                let targets = engine.space.graph.targets(a, slot)?;
+                self.work.steps(targets.len())?;
+                sources.update(self.work, |sources, _| {
+                    sources.extend_from_slice(targets);
+                    Ok(())
+                })
+            }
+            Source::Above => {
+                let at = engine.space.shape(kind)?.at;
+                let prefix = engine.space.prefix(kind, a, p, self.work)?;
+                match at.checked_sub(1).and_then(|above| prefix.get(above)) {
+                    Some(&above) if sources.last() != Some(&above) => {
+                        sources.push(above, self.work)
+                    }
+                    _ => Ok(()),
+                }
+            }
+        }
+    }
+
+    fn passed_sources(
+        &mut self,
+        engine: &mut Engine,
+        walk: &str,
+        mut sources: Counted<Vec<i32>>,
+    ) -> Done<()> {
+        charge_sort(sources.len(), self.work)?;
+        sources.update(self.work, |sources, _| {
+            sources.sort_unstable();
+            sources.dedup();
+            Ok(())
+        })?;
+        self.passed_from(engine, walk, &sources)
     }
 
     // The lowering of a set whose complement is asked for: every anchor and
@@ -2411,15 +2450,8 @@ impl Scope<'_> {
     }
 
     fn direct(&mut self, engine: &mut Engine, occurrences: &Occurrences) -> Done<Occurrences> {
-        let walk = engine.walk_ending(&occurrences.kind)?;
-        let model = engine.model(&walk, self.work)?;
-        let reached = self.filtered(engine, &occurrences.reached, &mut |_, work, path| {
-            work.one()?;
-            let (a, b) = (path[path.len() - 2], path[path.len() - 1]);
-            Ok(model.roots.of(a).contains(&b))
-        })?;
         Ok(Occurrences {
-            reached,
+            reached: self.direct_subjects(engine, &occurrences.reached)?,
             crossed: SubjectSet::empty(&engine.space, &occurrences.kind, self.work)?,
             into: Arc::new(Vec::new()),
             ..occurrences.clone()
@@ -2596,28 +2628,31 @@ impl Scope<'_> {
         }
     }
 
-    // §7: `subjects` of a kind ending in a walk adds what the sources of the
-    // subjects it lists reach.
+    // §7 counts a source that lists no roots too.
     fn passed_all(&mut self, engine: &mut Engine, kind: &str) -> Done<()> {
         let walks = Self::walks_below(engine, kind)?;
-        let [(walk, Source::Anchor)] = &walks[..] else {
-            for (walk, _) in walks {
-                self.passed_everything(engine, &walk)?;
-            }
+        if walks.is_empty() {
             return Ok(());
-        };
+        }
         let shape = engine.space.shape_at(kind)?;
         let (anchor, _) = engine.space.cell_kinds(kind)?;
-        let model = engine.model(walk, self.work)?;
         let block = Counted::new(engine.space.graph.block(anchor).to_vec(), self.work)?;
-        let mut sources = Counted::new(Vec::new(), self.work)?;
-        for &a in block.iter() {
-            self.work.one()?;
-            if !model.roots.of(a).is_empty() && engine.space.total_by(shape, a, self.work)? > 0 {
-                sources.push(a, self.work)?;
+        for (walk, source) in walks {
+            let mut sources = Counted::new(Vec::new(), self.work)?;
+            for &a in block.iter() {
+                let total = engine.space.total_by(shape, a, self.work)?;
+                let read = match source {
+                    Source::Above => total,
+                    _ => total.min(1),
+                };
+                self.work.steps(read.max(1))?;
+                for p in 0..read as u32 {
+                    self.source_at(engine, kind, source, a, p, &mut sources)?;
+                }
             }
+            self.passed_sources(engine, &walk, sources)?;
         }
-        self.passed_from(engine, walk, &sources)
+        Ok(())
     }
 
     fn passed_everything(&mut self, engine: &mut Engine, walk: &str) -> Done<()> {

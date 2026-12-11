@@ -189,6 +189,25 @@ export function referenceAnswer(
     targets: readonly number[],
     cross: GraphCrossingEntry | undefined,
   ): ReferencePaths => referencePaths(walk, sources, targets, cross, isUnresolved)
+  const PREFIX: Partial<Record<SubjectKind, SubjectKind>> = { use: 'group', memberDependency: 'member' }
+  // §7 counts a source that lists no roots too.
+  const passedPrefixes = (kind: SubjectKind, keep: (prefix: SubjectPath) => boolean = () => true) => {
+    const prefix = PREFIX[kind]
+    if (!prefix) {
+      return
+    }
+    const prefixes = subjects.of(prefix).filter(keep)
+    const anchors = sortedUnique(prefixes.map(path => path.at(-1) ?? -1))
+    if (kind === 'use') {
+      add(pathsOf(groups, anchors, [], undefined).caveat(anchors))
+    }
+    if (kind === 'memberDependency') {
+      const sources = sortedUnique(anchors.flatMap(member => numbers(fieldsAt(doc, member)['dependencyGroups'])))
+      const workspaces = sortedUnique(prefixes.map(path => path[1] ?? -1))
+      add(pathsOf(groups, sources, [], undefined).caveat(sources))
+      add(pathsOf(unreached, workspaces, [], undefined).caveat(workspaces))
+    }
+  }
   const byPackage = dependenciesByPackage(doc)
   const dependenciesOf = (packages: readonly number[]) => new Map(packages.map(pkg => [pkg, byPackage.get(pkg) ?? []]))
   const ordered = (kind: SubjectKind, paths: Iterable<SubjectPath>): SubjectPath[] => {
@@ -328,19 +347,8 @@ export function referenceAnswer(
         if (!isSubjectKind(at.kind) || at.field !== undefined) {
           throw new Error(`No reference for subjects ${at.kind}`)
         }
-        const listed = subjects.of(at.kind)
-        if (at.kind === 'use') {
-          const sources = sortedUnique(listed.map(path => path.at(-2) ?? -1))
-          add(pathsOf(groups, sources, [], undefined).caveat(sources))
-        }
-        if (at.kind === 'memberDependency') {
-          const members = sortedUnique(listed.map(path => path.at(-2) ?? -1))
-          const sources = sortedUnique(members.flatMap(member => numbers(fieldsAt(doc, member)['dependencyGroups'])))
-          const workspaces = sortedUnique(listed.map(path => path[1] ?? -1))
-          add(pathsOf(groups, sources, [], undefined).caveat(sources))
-          add(pathsOf(unreached, workspaces, [], undefined).caveat(workspaces))
-        }
-        return { sort: 'subjects', kind: at.kind, paths: listed }
+        passedPrefixes(at.kind)
+        return { sort: 'subjects', kind: at.kind, paths: subjects.of(at.kind) }
       }
       case 'up':
       case 'under': {
@@ -366,10 +374,14 @@ export function referenceAnswer(
         if (!lift) {
           throw new Error(`No lift from ${at.kind} to ${input.kind}`)
         }
-        if (at.kind === 'use' || at.kind === 'memberDependency') {
-          unknown()
-        }
         const wanted = new Set(input.paths.map(path => path.join()))
+        const prefix = PREFIX[at.kind]
+        if (prefix && subjects.chain(at.kind, input.kind)?.[0] === 'end') {
+          const toInput = prefix === input.kind ? (path: SubjectPath) => path : subjects.lift(prefix, input.kind)
+          passedPrefixes(at.kind, path => wanted.has(toInput?.(path)?.join() ?? ''))
+        } else {
+          passedPrefixes(at.kind)
+        }
         return {
           sort: 'subjects',
           kind: at.kind,

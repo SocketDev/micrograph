@@ -167,6 +167,16 @@ describe('subject sets over the Rich SBOM spec', () => {
     expect(await queryPaths(engine, a.up('package'))).toEqual([[3]])
     expect(await queryPaths(engine, Q.subjects('workspace').up('producer'))).toEqual([[14]])
   })
+
+  it.each([1, 2, 3])('keep the direct occurrences of some dependencies, modules %i', async seed => {
+    const engine = queryEngine(RICH_SBOM_SPEC, randomModules(seed))
+    const dependencies = Q.named('package', 'id', 'p2@1').listers('subject', 'dependency')
+    const { value } = await valueOf(engine, Q.occurrences('use', dependencies).direct(), 'occurrences')
+    const reached = await subjectPaths({ sort: 'subjects', set: value.occurrences.reached })
+    expect(reached.length).toBeGreaterThan(0)
+    expect(reached.length).toBeLessThan((await queryPaths(engine, Q.subjects('use').direct())).length)
+    expect(reached).toEqual(await queryPaths(engine, Q.subjects('use').at(dependencies).direct()))
+  })
 })
 
 async function inSpecOrder(spec: GraphSpec, doc: readonly unknown[], kind: string): Promise<number[][]> {

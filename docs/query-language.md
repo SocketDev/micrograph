@@ -112,7 +112,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
 - **C1 `spec`:** a kind, subject kind, walk, field or slot the spec lacks.
   - `field` on a kind without it, or a slot on none of the input's kinds.
   - `cross` on a walk without `cross`.
-  - `up`/`under` with no lift between the kinds.
+  - `up`/`under` with no lift between the kinds, or an earlier `where` with `via` (§11) with none from the input's kind to `via`.
   - `direct` on a kind whose last level is not a walk.
   - A domain operator on a spec without `domain`, or whose `domain` lacks a field it reads: `uses` for `introducedBy`, `unreached` for `dependents`, `workspace` and `reads` for `variants`.
 - **C2 `sort`:** an operand of the wrong sort.
@@ -287,7 +287,8 @@ Rule    ::= "param" | "limit"                              -- §9
 - **Host marks.** A host names overlays whose subjects it could not resolve. A node of `N` is marked when such a subject ends in it, or when its `via` slot names a node one ends in.
   - Every name must be in the host's registry; a misspelt name is refused when the engine is built (`overlay`).
 - **What a node hides.** An unresolved node of `N` may have steps beyond those it lists, and an unresolved source roots beyond those it lists. An incomplete one has them. An answer is exact for the micrograph as stated, and the caveat lists the unresolved nodes that could change it.
-- **Caveat.** An operator that reads walks adds the unresolved nodes reachable from the sources its answer considers, through crossings when it crosses, and the unresolved sources it reads: a source it considers, each source an `into` source stands for, and each source a crossing it passes enters, whether or not it lists roots. `introducedBy` considers every source, and `subjects` of a kind ending in a walk the sources of the subjects it lists.
+- **Caveat.** An operator that reads walks adds the unresolved nodes reachable from the sources its answer considers, through crossings when it crosses, and the unresolved sources it reads: a source it considers, each source an `into` source stands for, and each source a crossing it passes enters, whether or not it lists roots. `introducedBy` considers every source.
+  - `subjects` of a kind whose last level walks, alone or in a union, considers every source that level reads from a path through the levels above it, whether or not the source lists roots. `under` into such a kind considers the sources from those paths that are in `⟦input⟧` or lift into it when its lift starts with an end lift, and from every path otherwise.
   - An operator that asks what reaches a node adds what may hide a way to it: `reverseSteps` every unresolved node of `N`, and `dependents` every unresolved node and source of its walks.
   - `reaches` also gives each source's own caveat.
 - **Problems.** The run's caveat is its `problems`, kept on failure too: `incomplete` the nodes whose record carries a flag some walk declares as `incomplete`, of which more exist, and `unresolved` the rest, of which more may exist. Each is left out when empty. `reaches` splits each source's caveat the same way.

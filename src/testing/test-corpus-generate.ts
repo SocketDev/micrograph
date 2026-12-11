@@ -1,3 +1,4 @@
+import { RICH_SBOM_HEADER } from '../format/document.js'
 import { Q } from '../query/graph-query.js'
 import { RichSBOMStore } from '../store/store.js'
 import { canonicalJson } from '../util/canonical-json.js'
@@ -135,6 +136,26 @@ function flaggedExample(): unknown[] {
     [15, { unresolved: true, incomplete: true }],
   ])
   return doc.map((record, at) => (flags.has(at) ? { ...fieldsAt(doc, at), ...flags.get(at) } : record))
+}
+
+// a's test group and c's only group are unresolved and list nothing (W5); b's group reaches an unresolved q.
+function emptyGroupDoc(): unknown[] {
+  return [
+    RICH_SBOM_HEADER,
+    { type: 'package', id: 'p@1' },
+    { type: 'package', id: 'q@1' },
+    { type: 'dependency', package: 1 },
+    { type: 'dependency', package: 2, unresolved: true },
+    { type: 'dependencyGroup', name: 'main', direct: [3] },
+    { type: 'dependencyGroup', name: 'test', unresolved: true },
+    { type: 'dependencyGroup', name: 'main', direct: [4] },
+    { type: 'dependencyGroup', name: 'dev', unresolved: true },
+    { type: 'member', key: 'a', dependencyGroups: [5, 6] },
+    { type: 'member', key: 'b', dependencyGroups: [7] },
+    { type: 'member', key: 'c', dependencyGroups: [8] },
+    { type: 'workspace', root: 9, members: [9, 10, 11] },
+    { type: 'producer', tool: 't', workspaces: [12] },
+  ]
 }
 
 class Cases {
@@ -455,6 +476,8 @@ function exampleCases(cases: Cases): void {
   cases.refused('c1/up-same-kind', Q.subjects('use').up('use'), 'spec')
   cases.refused('c1/under-same-kind', Q.subjects('member').under('member'), 'spec')
   cases.refused('c1/direct', Q.subjects('memberDependency').direct(), 'spec')
+  cases.refused('c1/where-via', Q.subjects('workspace').where(Q.overlay('definedAt').exists().on('member')), 'spec')
+  cases.refused('c1/where-via-same-kind', Q.subjects('member').where(Q.overlay('definedAt').exists().on('member')), 'spec')
   cases.refused('c1/cross', Q.paths('unreached', Q.nodes('workspace'), Q.nodes('dependency'), 'all').count(), 'spec')
   for (const [spec, query] of [
     ['rich-sbom-without-uses', Q.introducedBy('use', packages)],
@@ -638,6 +661,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
     return cases.lines
   }
   suite('shapes', shape('flagged-example', flaggedExample(), 0, FAILUREACCESS, 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar'))
+  suite('shapes', shape('empty-unresolved-group', await rebuilt(emptyGroupDoc()), 0, 'p@1', 'q@1'))
   suite('shapes', shape('member-layers', await rebuilt(memberLayers(3)), 0, 'x@1', undefined, true))
   suite('shapes', shape('short-beside-long', await rebuilt(shortBesideLong(3, 4)), 0, 't0@1', 'c0@1'))
   const bigDoc = await rebuilt(dependencyLayers(70))
