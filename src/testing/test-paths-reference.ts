@@ -12,6 +12,8 @@ export type ReferencePaths = {
   listings(source: number, most: number): Map<number, State[][]> | undefined
   reaches(source: number): boolean
   unresolved(source: number): number[]
+  /** The unresolved nodes any of `sources` reaches, ascending. */
+  caveat(sources: readonly number[]): number[]
   graph(source: number): ReferenceGraph | undefined
 }
 
@@ -183,6 +185,12 @@ export function referencePaths(
   }
 
   const reachedFrom = (source: number) => reach(rootsOf.get(source) ?? [])
+  const caveat = (sources: readonly number[]): number[] =>
+    [
+      ...new Set(
+        sources.flatMap(source => [...reachedFrom(source)].map(state => stateAt(states, state)[1]).filter(isUnresolved)),
+      ),
+    ].sort((a, b) => a - b)
   return {
     counts(source, most) {
       const found = new Map<number, bigint>()
@@ -219,10 +227,8 @@ export function referencePaths(
       return new Map([...found].map(([target, paths]) => [target, paths.sort(order).map(path => path.states)]))
     },
     reaches: source => [...reachedFrom(source)].some(isTarget),
-    unresolved: source =>
-      [...new Set([...reachedFrom(source)].map(state => stateAt(states, state)[1]).filter(isUnresolved))].sort(
-        (a, b) => a - b,
-      ),
+    unresolved: source => caveat([source]),
+    caveat,
     graph(source) {
       const on = [...reachedFrom(source)].filter(state => leads[state])
       if (!on.length) {

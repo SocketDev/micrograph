@@ -526,6 +526,21 @@ impl Relation {
         Ok((total, most))
     }
 
+    /// Each walked source and node of a root state that starts a path.
+    pub fn rooted(&self, work: &mut Work) -> Done<Vec<(i32, i32)>> {
+        let mut found = Vec::new();
+        for (_, roots) in &self.roots {
+            work.steps(roots.len())?;
+            found.extend(
+                roots
+                    .iter()
+                    .filter(|&&(_, root)| self.on_path(root))
+                    .map(|&(walked, root)| (walked, self.nodes[root as usize])),
+            );
+        }
+        Ok(found)
+    }
+
     pub fn sources(&self) -> Vec<i32> {
         self.roots
             .iter()

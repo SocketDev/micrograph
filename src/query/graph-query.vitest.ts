@@ -193,7 +193,7 @@ describe('paths over a walk, against brute force', () => {
     const to = (await valueOf(engine, targets, 'nodes')).value.nodes
     const expected = referencePaths(reference(), from, to, cross, isUnresolved)
     const relation = Q.paths(walk, sources, targets, cross)
-    const caveat = [...new Set(from.flatMap(source => expected.unresolved(source)))].sort((a, b) => a - b)
+    const caveat = expected.caveat(from)
 
     const reaches = await valueOf(engine, relation.reaches(), 'reaches')
     expect(reaches.value.reaches).toEqual(

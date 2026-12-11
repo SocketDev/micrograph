@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs'
-
 import { describe, expect, it } from 'vitest'
 
 import { RICH_SBOM_SPEC } from '../format/document.js'
@@ -8,27 +6,9 @@ import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
 import { pathStates, referencePaths, referenceWhy } from '../testing/test-paths-reference.js'
 import { queryEngine, refusal, valueOf } from '../testing/test-query.js'
 import { dependencyLayers, randomModules } from '../testing/test-utils.js'
+import { FAILUREACCESS, dependenciesOf, example } from '../testing/test-domain.js'
 import { fieldsAt, groupWalk, withUnresolved } from '../testing/test-walk-reference.js'
 
-
-const FAILUREACCESS = 'pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar'
-
-function example(file: string): string {
-  const text = readFileSync(new URL(`../../docs/${file}`, import.meta.url), 'utf8')
-  const [, block] = /```json\n(.*?)```/s.exec(text.slice(text.indexOf('## 10. Example'))) ?? []
-  return block ?? ''
-}
-
-function dependenciesOf(doc: readonly unknown[]): Map<number, number[]> {
-  const named = new Map<number, number[]>()
-  for (const at of doc.keys()) {
-    const fields = fieldsAt(doc, at)
-    if (fields['type'] === 'dependency' && typeof fields['package'] === 'number') {
-      named.set(fields['package'], [...(named.get(fields['package']) ?? []), at])
-    }
-  }
-  return named
-}
 
 const states = (listing: GraphWhyListing) => ({
   package: listing.package,
@@ -107,7 +87,7 @@ describe('why, against brute force', () => {
     const targets = [...dependencies.values()].flat().sort((a, b) => a - b)
     const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
     const paths = referencePaths(groupWalk(doc), from, targets, cross, isUnresolved)
-    const caveat = [...new Set(from.flatMap(source => paths.unresolved(source)))].sort((a, b) => a - b)
+    const caveat = paths.caveat(from)
     const reference = referenceWhy(paths, from, dependencies, 200_000)
     if (!reference) {
       return

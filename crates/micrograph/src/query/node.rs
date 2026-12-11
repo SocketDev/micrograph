@@ -150,6 +150,10 @@ pub enum Node {
         sources: Box<Node>,
         targets: Box<Node>,
     },
+    IntroducedBy {
+        packages: Box<Node>,
+        cross: Option<Entry>,
+    },
     Why {
         packages: Box<Node>,
         #[serde(deserialize_with = "read_number")]
@@ -201,6 +205,7 @@ impl Node {
             Node::All { .. } => "all",
             Node::Paths { .. } => "paths",
             Node::Why { .. } => "why",
+            Node::IntroducedBy { .. } => "introducedBy",
             Node::Reaches { .. } => "reaches",
             Node::Graph { .. } => "graph",
             Node::Sources { .. } => "sources",
@@ -643,6 +648,12 @@ impl Compiler<'_> {
                     walk: walk.clone(),
                     sources,
                 }
+            }
+            Node::IntroducedBy { packages, cross } => {
+                let (domain, walk) = self.spec.domain_walk()?;
+                crossed_into(walk, cross.is_some())?;
+                self.kinds_within(packages, &[domain.package], op, "packages", deeper)?;
+                Sort::Subjects(self.subject(&domain.uses)?.name.clone())
             }
             Node::Why {
                 packages,

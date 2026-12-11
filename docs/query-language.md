@@ -39,9 +39,9 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
   - **reach:** go to `[first position, node]` for the node the last node names; `to` is a block level and a `reach` over `from`'s walk, whose step is the walk's and whose roots include the walk's roots and rewrite targets.
   - **name:** go to `[node]`; `to` is a single block level of kind `k`, and `from`'s last node kind has exactly one slot that can hold `k`.
   - The lift from `K` to `K′` is the shortest chain of declared lifts, a chain of end lifts alone first. A spec in which two distinct shortest chains join one pair of kinds is refused (`spec`).
-- **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`.
-  - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, and some form of `kind` holds a node of `package` in `slot`.
-  - Domain operators' sources default to every node of the walk's `into`, or of `from` when it does not cross.
+- **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}, uses}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`; `uses` is a subject kind whose last level is `walk`.
+  - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, some form of `kind` holds a node of `package` in `slot`, and `uses` ends in `walk`.
+  - `why`'s sources default to every node of the walk's `into`, or of `from` when it does not cross.
 - **Unresolved nodes** of `W` (§7): nodes of `N` with `W`'s `unresolved` flag, and those a host marks.
 
 ## 2. Grammar
@@ -117,7 +117,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - A set operation over two sorts, or over subjects of two kinds.
   - `at` whose nodes' kinds are not each at exactly one level of `K`.
   - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` kinds are not `N`.
-  - `why` whose `packages` are not of the domain's `package` kind, or whose `sources` kinds are not `from` or `into`.
+  - `why` or `introducedBy` whose `packages` are not of the domain's `package` kind, or `why` whose `sources` kinds are not `from` or `into`.
 - **C3 `overlay`:** `where` naming an overlay the registry lacks or whose subject kind is not `K`. Also a host with no overlays.
 - **C4 `value`:** an `equals` that is not a JSON value, such as a non-finite number.
 - **C5 `ref`:** a `ref` no enclosing `let` binds. An inner `let` shadows an outer one.
@@ -207,7 +207,7 @@ In Rich SBOM:
   - level: `use`→`memberDependency`;
   - reach: `use`→`producerPackage`;
   - name: `use`, `memberDependency` and `member` → `package`.
-- **Domain:** walk `group`, package kind `package`, and dependencies `{dependency, subject}`, so `deps(x)` = `listers(x, "dependency", "subject")`.
+- **Domain:** walk `group`, package kind `package`, dependencies `{dependency, subject}` and uses `use`, so `deps(x)` = `listers(x, "dependency", "subject")`.
 
 **Direct operators.** These are not compositions of the core: each defines its answer, cost and budget behaviour, and its definition is the test oracle.
 
@@ -270,7 +270,7 @@ Rule    ::= "param" | "limit"                              -- §9
 - **Host marks.** A host names overlays whose subjects it could not resolve. A node of `N` is marked when such a subject ends in it, or when its `via` slot names a node one ends in.
   - Every name must be in the host's registry; a misspelt name is refused when the engine is built (`overlay`).
 - **What a node hides.** An unresolved node's steps are unknown. An answer is exact for the micrograph as stated, and the caveat lists the unresolved nodes that could change it.
-- **Caveat.** An operator that reads walks adds the unresolved nodes reachable from the sources its answer considers, through crossings when it crosses.
+- **Caveat.** An operator that reads walks adds the unresolved nodes reachable from the sources its answer considers, through crossings when it crosses. `introducedBy` considers every source.
   - An operator that asks what reaches a node (`reverseSteps`, `dependents`) adds every unresolved node of the walk, since any of them may hide a step to it.
   - `reaches` also gives each source's own caveat.
 - **Problems.** The run's caveat is its `problems`, kept on failure too.

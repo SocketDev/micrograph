@@ -98,6 +98,7 @@ pub struct Domain {
     pub walk: String,
     pub package: i32,
     pub dependencies: Dependencies,
+    pub uses: String,
 }
 
 #[derive(Deserialize)]
