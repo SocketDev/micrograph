@@ -243,13 +243,11 @@ export function graphRecordReader<Values>(
   registry: GraphOverlayRegistry<Values>,
   bodies: GraphOverlayBodies,
   itemBudget?: number,
-  texts?: GraphValueTexts,
 ): GraphRecordReader {
   return new GraphRecordReader(
     bodies,
     (name, value) => graphBodySpecOf(registry, name)?.isValue(value) === true,
     itemBudget,
-    texts,
   )
 }
 
@@ -991,7 +989,6 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       registry,
       bodies,
       itemBudget ?? graphItemBudget(doc),
-      this.texts,
     )
     for (const overlay of registeredGraphOverlays(registry, scoped)) {
       if (overlay instanceof GraphOverlayError) {
@@ -1017,7 +1014,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       subjectKinds(this.store.spec, kind).length,
       records,
       record => graphReadRecord(reader, overlay, record),
-      spec.repeatable ? this.texts.listText : this.texts.text,
+      spec.repeatable ? reader.texts.listText : reader.texts.text,
     )
     if (scopes instanceof GraphOverlayError) {
       throw scopes
@@ -1046,7 +1043,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       }
       return 0
     })
-    const check = graphOverlayValueCheck(overlay, this.texts.text)
+    const check = graphOverlayValueCheck(overlay, reader.texts.text)
     const loaded: LoadedRecord[] = []
     const scopeTrie: ScopeTrie = { below: new Map() }
     let valued = 0

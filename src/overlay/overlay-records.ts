@@ -451,12 +451,13 @@ export class GraphRecordReader {
   // Elements in place repeat across chunks, a list's positions most.
   private readonly digests = new Map<string, Buffer>()
   private used = 0
+  // Per reader: read values' texts spell out the shared bodies they hold.
+  readonly texts = new GraphValueTexts()
 
   constructor(
     private readonly records: GraphUnscoped,
     private readonly bodyCheck: (name: string, value: unknown) => boolean,
     private readonly itemBudget = GRAPH_ITEM_FLOOR,
-    readonly texts = new GraphValueTexts(),
   ) {}
 
   // As `graphDigest` hashes it.
