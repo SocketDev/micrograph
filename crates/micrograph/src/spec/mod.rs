@@ -124,6 +124,14 @@ pub struct EdgeSet {
     pub edges: Vec<Edge>,
 }
 
+impl EdgeSet {
+    pub fn edge(&self, kind: i32, form: usize, slot: usize) -> Option<&Edge> {
+        self.edges.iter().find(|edge| {
+            edge.kind == kind && edge.slot == slot && edge.form.is_none_or(|only| only == form)
+        })
+    }
+}
+
 pub struct ReachedWithin {
     pub rule: String,
     pub scope: i32,

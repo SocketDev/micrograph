@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
+import { RICH_SBOM_SPEC, isObject } from '../format/document.js'
+import richJson from '../format/rich-sbom-spec.json' with { type: 'json' }
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
-import { compileGraphSpec } from './graph-spec.js'
-import { validateGraph } from './graph-validate.js'
+import { corpusFiles, corpusLines, field, readCorpus, text } from '../testing/test-corpus.js'
+import { exampleDoc } from '../testing/test-domain.js'
+import { NATIVE, documentText } from '../testing/test-query.js'
+import { type Random, below, random } from '../testing/test-scenarios.js'
+import { type GraphSpec, compileGraphSpec } from './graph-spec.js'
+import { graphCoreProblems, validateGraph } from './graph-validate.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
 
@@ -58,7 +64,6 @@ describe('validating a document against a spec of its own', () => {
           detail:
             'A4: record 4 is unmapped only as a place stop with no next',
         },
-        { rule: 'A3', at: 5, detail: 'next names no stop at 4' },
       ],
     ],
     [
@@ -206,3 +211,137 @@ function shifted(record: Record<string, unknown>): Record<string, unknown> {
     ]),
   )
 }
+
+// Rich SBOM with no edge a cycle may pass through, so that W6 has cycles to report.
+const ACYCLIC_RICH = compileGraphSpec({ ...richJson, cycles: { ...richJson.cycles, through: [] } })
+
+const SPECS_NAMED: Readonly<Record<string, readonly (readonly [string, GraphSpec])[]>> = {
+  atlas: [['', ATLAS]],
+  'rich-sbom': [
+    ['', RICH_SBOM_SPEC],
+    [' with no cycles', ACYCLIC_RICH],
+  ],
+}
+
+const CORE_DOCUMENTS = corpusFiles('documents', '.json').flatMap(name => {
+  const doc: unknown = JSON.parse(readCorpus(`documents/${name}`))
+  if (!Array.isArray(doc)) {
+    throw new Error(`${name} is no array`)
+  }
+  const specs = SPECS_NAMED[String(field(doc[0], 'spec'))]
+  if (!specs) {
+    throw new Error(`${name} names no spec this test knows`)
+  }
+  return specs.map(([variant, spec]) => ({ name: `${name}${variant}`, spec, doc }))
+})
+
+const MEMBER_VALUES: readonly ((next: Random, size: number) => unknown)[] = [
+  (next, size) => below(next, size + 4) - 2,
+  (next, size) => [below(next, size + 2), below(next, size + 2)],
+  (next, size) => [below(next, size)],
+  () => [],
+  () => 2 ** 31,
+  () => 1.5,
+  () => 'x',
+  () => null,
+  () => true,
+  () => ({}),
+]
+
+function mutate(doc: unknown[], next: Random): void {
+  const at = below(next, doc.length)
+  const record = doc[at]
+  if (!isObject(record)) {
+    return
+  }
+  const names = Object.keys(record)
+  const name = names[below(next, names.length)] ?? ''
+  const value = record[name]
+  const choice = below(next, 14)
+  if (choice < 4) {
+    doc[at] = { ...record, [name]: MEMBER_VALUES[below(next, MEMBER_VALUES.length)]?.(next, doc.length) }
+  } else if (choice < 8) {
+    const other = doc.filter(each => isObject(each) && name in each)
+    const from = other[below(next, other.length)]
+    doc[at] = { ...record, [name]: isObject(from) ? from[name] : undefined }
+  } else if (choice < 9 && Array.isArray(value)) {
+    const other = doc.filter(each => isObject(each) && Array.isArray(each[name]))
+    const from = other[below(next, other.length)]
+    doc[at] = { ...record, [name]: [...value, ...(isObject(from) && Array.isArray(from[name]) ? from[name] : [])] }
+  } else if (choice < 10 && Array.isArray(value)) {
+    doc[at] = { ...record, [name]: [...value].reverse() }
+  } else if (choice < 12) {
+    const { [name]: _, ...rest } = record
+    doc[at] = rest
+  } else if (choice < 13) {
+    doc[at] = [doc[below(next, doc.length)], 'text', null, []][below(next, 4)]
+  } else {
+    doc.splice(at, 1)
+  }
+}
+
+async function bothCoreProblems(spec: GraphSpec, doc: readonly unknown[], bytes = documentText(doc)) {
+  const native = await NATIVE.coreProblemsOf(new NATIVE.NativeSpec(spec.source), bytes)
+  return {
+    native: native.map(({ rule, at, detail }) => ({ rule, at, detail })),
+    ts: (await graphCoreProblems(spec, doc)).problems,
+  }
+}
+
+// The rules the random edits break, so that a generator breaking fewer fails.
+const REACHED: readonly string[] = [
+  'A0', 'A10', 'A2', 'A3', 'A4', 'A6', 'A7', 'A8', 'A9', 'E3', 'E5', 'W0', 'W1', 'W10', 'W11', 'W12', 'W14', 'W2', 'W3', 'W3b', 'W3c', 'W3d', 'W4', 'W5', 'W6', 'W7', 'W8',
+]
+
+describe('the native core rules', () => {
+  it.each(corpusLines('format/validate.jsonl').map(each => [text(each, 'name'), each] as const))(
+    'agree on %s',
+    async (_, each) => {
+      const document = field(each, 'document')
+      if (!Array.isArray(document)) {
+        throw new Error('The case has no document')
+      }
+      const { native, ts } = await bothCoreProblems(RICH_SBOM_SPEC, document)
+      expect(native).toEqual(ts)
+    },
+  )
+
+  it.each(CORE_DOCUMENTS.map(each => [each.name, each] as const))('agree on %s', async (_, { spec, doc }) => {
+    const { native, ts } = await bothCoreProblems(spec, doc)
+    expect(native).toEqual(ts)
+  })
+
+  it('agree on randomly edited documents', { timeout: 60_000 }, async () => {
+    const reached = new Set<string>()
+    for (let seed = 1; seed <= 1000; seed++) {
+      const next = random(Math.imul(seed, 0x9e3779b1))
+      const source = CORE_DOCUMENTS[below(next, CORE_DOCUMENTS.length)]
+      if (!source) {
+        throw new Error('No corpus documents')
+      }
+      const doc = [...source.doc]
+      for (let edits = 1 + below(next, 3); edits > 0; edits--) {
+        mutate(doc, next)
+      }
+      const { native, ts } = await bothCoreProblems(source.spec, doc)
+      expect(native, `seed ${seed} on ${source.name}`).toEqual(ts)
+      for (const { rule } of ts) {
+        reached.add(rule)
+      }
+    }
+    expect([...reached].sort()).toEqual(REACHED)
+  })
+
+  it('agree on values nested far past the call stack', async () => {
+    const deep = `${'['.repeat(200_000)}1${']'.repeat(200_000)}`
+    const json = `${JSON.stringify(exampleDoc()).slice(0, -1)},{"type":"package","id":"x","more":${deep},"more":1},{"type":"dependency","package":${deep}}]`
+    const { native, ts } = await bothCoreProblems(RICH_SBOM_SPEC, JSON.parse(json), new TextEncoder().encode(json))
+    expect(native).toEqual(ts)
+  })
+
+  it('refuses text that is no JSON', async () => {
+    await expect(
+      NATIVE.coreProblemsOf(new NATIVE.NativeSpec(RICH_SBOM_SPEC.source), new TextEncoder().encode('[{')),
+    ).rejects.toThrow(/^error:\nThe document is no JSON/)
+  })
+})

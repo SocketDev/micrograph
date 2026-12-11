@@ -7,6 +7,8 @@ mod testing;
 mod util;
 mod work;
 
+pub use graph::document::Problem;
+pub use graph::problems::core_problems;
 pub use graph::records::Records;
 pub use query::cursor::{Chunk, Cursor};
 pub use query::encode;

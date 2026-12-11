@@ -541,8 +541,8 @@ describe('distinctByUnlessAlike', () => {
     expect(await rules('x')).toEqual(['W3d@5'])
   })
 
-  it('leaves alike targets to W8', async () => {
-    expect(await rules(undefined)).toEqual(['W8@4'])
+  it('reports alike targets under W8 as well', async () => {
+    expect(await rules(undefined)).toEqual(['W3d@5', 'W8@4'])
   })
 })
 
