@@ -1,11 +1,9 @@
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg">
-  <img src="docs/logo-light.svg" alt="μgraph" width="96">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
+  <img src="docs/banner-light.svg" alt="Socket μgraph: minimalist, lightweight, composable graphs" width="720">
 </picture>
 
-# Socket μgraph
-
-A spec language and engine for minimalist, lightweight, composable graphs. A spec declares node kinds, edges, walks and overlays; the engine builds, composes, validates and queries graphs of any spec.
+A spec language and engine for graphs. A spec declares node kinds, edges, walks and overlays; the engine builds, composes, validates and queries graphs of any spec.
 
 - **Micrograph** (μgraph): a graph's document, one flat JSON array; its header names the spec.
 - **Macrograph**: the same graph expanded for reading; imports back to its micrograph.
