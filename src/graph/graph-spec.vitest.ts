@@ -16,6 +16,17 @@ describe('a spec', () => {
     expect(compileGraphSpec(atlasJson).inputTypeMember).toBe('of')
   })
 
+  it('compiles the JSON its value writes', () => {
+    let deep: unknown = []
+    for (let depth = 0; depth < 4000; depth++) {
+      deep = [deep]
+    }
+    const spec = { ...atlasJson, unread: deep, later: () => 0 }
+    expect(compileGraphSpec(spec).source).toBe(JSON.stringify(spec))
+    expect(() => compileGraphSpec({ ...atlasJson, unread: 1n })).toThrow(new GraphSpecError('Spec root: is no JSON'))
+    expect(() => compileGraphSpec(undefined)).toThrow(new GraphSpecError('Spec root: is no object'))
+  })
+
   it('refuses a type member a kind also has', () => {
     for (const name of ['typeMember', 'inputTypeMember']) {
       for (const [member, kind] of [

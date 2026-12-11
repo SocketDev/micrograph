@@ -442,7 +442,13 @@ function rawKind(value: unknown, where: string): RawKind {
 }
 
 function compileKinds(raw: readonly RawKind[], blocks: readonly string[]) {
-  const kindIndex = new Map(raw.map((kind, index) => [kind.name, index]))
+  const kindIndex = new Map<string, number>()
+  for (const [index, kind] of raw.entries()) {
+    if (kindIndex.has(kind.name)) {
+      fail(`kind ${kind.name}`, 'is named twice')
+    }
+    kindIndex.set(kind.name, index)
+  }
   const indexOf = (name: string, where: string) =>
     kindIndex.get(name) ?? fail(where, `names no kind ${name}`)
   const kinds: GraphKind[] = raw.map((kind, index) => {
@@ -855,6 +861,59 @@ function valueType(
 }
 
 export function compileGraphSpec(json: unknown): GraphSpec {
+  let source: string | undefined
+  try {
+    source = JSON.stringify(json)
+  } catch (error) {
+    if (error instanceof TypeError) {
+      fail('root', 'is no JSON')
+    }
+    throw error
+  }
+  if (source === undefined) {
+    fail('root', 'is no object')
+  }
+  const value: unknown = JSON.parse(source)
+  refuseCharacters(value)
+  return compileParsed(value, source)
+}
+
+function refuseCharacters(value: unknown): void {
+  const strings = textsOf(value)
+  if (strings.some(text => /\p{Cs}/u.test(text))) {
+    fail('text', 'has a lone surrogate')
+  }
+  for (const text of strings) {
+    for (const char of text) {
+      const point = char.codePointAt(0) ?? 0
+      if ((point >= 0xfdd0 && point <= 0xfdef) || (point & 0xfffe) === 0xfffe) {
+        fail('text', `has noncharacter U+${point.toString(16).toUpperCase().padStart(4, '0')}`)
+      }
+    }
+  }
+}
+
+function textsOf(value: unknown): string[] {
+  const texts: string[] = []
+  const pending: unknown[] = [value]
+  while (pending.length > 0) {
+    const next = pending.pop()
+    if (typeof next === 'string') {
+      texts.push(next)
+    } else if (Array.isArray(next)) {
+      for (const element of next.toReversed()) {
+        pending.push(element)
+      }
+    } else if (isJson(next)) {
+      for (const [key, member] of Object.entries(next).toReversed()) {
+        pending.push(member, key)
+      }
+    }
+  }
+  return texts
+}
+
+function compileParsed(json: unknown, source: string): GraphSpec {
   const spec = object(json, 'root')
   const blockNames = texts(spec['blocks'], 'blocks')
   const raw = list(spec['kinds'], 'kinds').map((kind, at) =>
@@ -1402,7 +1461,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     domain,
     rebinding,
     extensions,
-    source: JSON.stringify(json),
+    source,
   }
 }
 

@@ -17,15 +17,80 @@ pub enum Json {
 pub type Members = [(String, Json)];
 
 impl Json {
-    /// Refuses lone surrogates (§2.1), numbers beyond binary64's range (§2.2) and
-    /// duplicate member names (§2.3), as RFC 7493 (I-JSON) asks.
-    pub fn parse(text: &str) -> Result<Json, serde_json::Error> {
+    /// Refuses lone surrogates and noncharacters (§2.1), numbers beyond binary64's range (§2.2)
+    /// and duplicate member names (§2.3), as RFC 7493 (I-JSON) asks.
+    pub fn parse(text: &str) -> Result<Json, String> {
+        if has_lone_surrogate(text) {
+            return Err("has a lone surrogate".to_string());
+        }
         let mut deserializer = serde_json::Deserializer::from_str(text);
         deserializer.disable_recursion_limit();
-        let json = Json::deserialize(serde_stacker::Deserializer::new(&mut deserializer))?;
-        deserializer.end()?;
-        Ok(json)
+        let json = Json::deserialize(serde_stacker::Deserializer::new(&mut deserializer))
+            .and_then(|json| deserializer.end().map(|()| json))
+            .map_err(|problem| problem.to_string())?;
+        match json.noncharacter() {
+            Some(point) => Err(format!("has noncharacter U+{point:04X}")),
+            None => Ok(json),
+        }
     }
+
+    fn noncharacter(&self) -> Option<u32> {
+        enum Part<'a> {
+            Text(&'a str),
+            Value(&'a Json),
+        }
+        let mut pending = vec![Part::Value(self)];
+        while let Some(part) = pending.pop() {
+            match part {
+                Part::Text(text) => {
+                    if let Some(point) = text.chars().map(u32::from).find(|&point| {
+                        (0xFDD0..=0xFDEF).contains(&point) || point & 0xFFFE == 0xFFFE
+                    }) {
+                        return Some(point);
+                    }
+                }
+                Part::Value(Json::String(text)) => pending.push(Part::Text(text)),
+                Part::Value(Json::Array(elements)) => {
+                    pending.extend(elements.iter().rev().map(Part::Value));
+                }
+                Part::Value(Json::Object(members)) => {
+                    for (key, value) in entries(members).into_iter().rev() {
+                        pending.push(Part::Value(value));
+                        pending.push(Part::Text(key));
+                    }
+                }
+                Part::Value(_) => {}
+            }
+        }
+        None
+    }
+}
+
+/// Text holds no raw surrogates, only escaped ones.
+fn has_lone_surrogate(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let unit = |at: usize| -> Option<u32> {
+        let digits = bytes.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+    };
+    let (mut at, mut in_string) = (0, false);
+    while at < bytes.len() {
+        match (in_string, bytes[at]) {
+            (_, b'"') => in_string = !in_string,
+            (true, b'\\') => match unit(at) {
+                Some(0xD800..=0xDBFF) => match unit(at + 6) {
+                    Some(0xDC00..=0xDFFF) => at += 11,
+                    _ => return true,
+                },
+                Some(0xDC00..=0xDFFF) => return true,
+                Some(_) => at += 5,
+                None => at += 1,
+            },
+            _ => {}
+        }
+        at += 1;
+    }
+    false
 }
 
 // JSON.parse takes any depth, so dropping one never recurses.
@@ -158,8 +223,26 @@ mod tests {
 
     #[test]
     fn refuses_what_i_json_refuses() {
-        for text in [r#"{"a":1,"a":2}"#, r#""\ud800""#, "1e400"] {
+        for text in [r#"{"a":1,"a":2}"#, "1e400"] {
             assert!(Json::parse(text).is_err(), "{text}");
+        }
+        for (text, problem) in [
+            (r#"["\\ud800", "\ufffe"]"#, "has noncharacter U+FFFE"),
+            (r#"{"a\udc00b":1}"#, "has a lone surrogate"),
+            (r#""\ud800\ud800\udc00""#, "has a lone surrogate"),
+            (r#"{"a":"\uFDD0","\ufffe":1}"#, "has noncharacter U+FDD0"),
+            (r#"{"b":"\uFDD0","0":"\ufffe"}"#, "has noncharacter U+FFFE"),
+            ("{\"\u{10FFFF}\":\"\u{FDD0}\"}", "has noncharacter U+10FFFF"),
+            (r#""\ud83f\udffe""#, "has noncharacter U+1FFFE"),
+        ] {
+            assert_eq!(Json::parse(text), Err(problem.to_string()), "{text}");
+        }
+        for text in [
+            r#""\\ud800""#,
+            r#""\ud83d\ude00""#,
+            r#""\ufdcf\ufdf0\ufffd""#,
+        ] {
+            assert!(Json::parse(text).is_ok(), "{text}");
         }
     }
 
