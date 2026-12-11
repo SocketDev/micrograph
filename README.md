@@ -7,6 +7,15 @@
 
 A spec language and engine for graphs. A spec declares node kinds, edges, walks and overlays; the engine builds, composes, validates and queries graphs of any spec.
 
+<table>
+<tr>
+<td align="center" width="25%"><img src="docs/mascot/minimal.svg" alt="Mu beside Mu reduced to eight nodes and seven edges" width="200"><br><b>Minimal</b><br>A spec's kinds and edges; everything else is optional overlays.</td>
+<td align="center" width="25%"><img src="docs/mascot/lightweight.svg" alt="Mu dangling below a pink balloon" width="200"><br><b>Lightweight</b><br>Flat and shared: small on disk and in memory.</td>
+<td align="center" width="25%"><img src="docs/mascot/composable.svg" alt="One giraffe body shared by two different necks and heads" width="200"><br><b>Composable</b><br>Graphs merge by union; equal parts are stored once.</td>
+<td align="center" width="25%"><img src="docs/mascot/fast.svg" alt="Mu galloping along a graph path that lights up behind it" width="200"><br><b>Fast</b><br>Queries run in Rust over bitsets.</td>
+</tr>
+</table>
+
 - **Micrograph** (μgraph): a graph's document, one flat JSON array; its header names the spec.
 - **Macrograph**: the same graph expanded for reading; imports back to its micrograph.
 - **Minimal core:** a spec's kinds and edges; everything else is overlays, named and optional. Readers skip ones they don't know; hosts add their own.
