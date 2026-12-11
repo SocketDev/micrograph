@@ -194,16 +194,14 @@ pub struct Hits {
     pub targets: Vec<i32>,
 }
 
-impl Hits {
-    fn push(&mut self, identity: i32, found: &mut Marked) {
-        if found.list.is_empty() {
-            return;
-        }
-        found.sort();
-        self.identities.push(identity);
-        self.targets.extend_from_slice(&found.list);
-        self.start.push(self.targets.len() as i32);
+pub type VisitHit<'a> = dyn FnMut(&mut Work, i32, &[i32]) -> Done<()> + 'a;
+
+fn found_by(identity: i32, found: &mut Marked, work: &mut Work, visit: &mut VisitHit) -> Done<()> {
+    if found.list.is_empty() {
+        return Ok(());
     }
+    found.sort();
+    visit(work, identity, &found.list)
 }
 
 impl Model {
@@ -213,8 +211,20 @@ impl Model {
             start: vec![0],
             targets: Vec::new(),
         };
+        self.each_hit(targets, work, &mut |_, identity, found| {
+            hits.identities.push(identity);
+            hits.targets.extend_from_slice(found);
+            hits.start.push(hits.targets.len() as i32);
+            Ok(())
+        })?;
+        Ok(hits)
+    }
+
+    /// Visits each identity that reaches a target with the targets it
+    /// reaches, ascending.
+    pub fn each_hit(&self, targets: &[i32], work: &mut Work, visit: &mut VisitHit) -> Done<()> {
         if targets.is_empty() {
-            return Ok(hits);
+            return Ok(());
         }
         let size = self.step.count();
         let mut scratch = Scratch {
@@ -238,10 +248,10 @@ impl Model {
                     self.collect(&full, root, &mut scratch, work)?;
                 }
             }
-            hits.push(identity, &mut scratch.found);
+            found_by(identity, &mut scratch.found, work, visit)?;
         }
         if rewritten.is_empty() {
-            return Ok(hits);
+            return Ok(());
         }
         let is_from = Some(self.is_from.as_slice());
         let cut = self.side(&self.cut, is_from, targets, &scratch.is_target, work)?;
@@ -294,9 +304,9 @@ impl Model {
                     }
                 }
             }
-            hits.push(identity, &mut scratch.found);
+            found_by(identity, &mut scratch.found, work, visit)?;
         }
-        Ok(hits)
+        Ok(())
     }
 
     fn identities_reaching(&self, nodes: &[i32]) -> (Vec<i32>, Vec<i32>) {
