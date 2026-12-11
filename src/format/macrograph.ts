@@ -7,6 +7,7 @@ import {
   RICH_SBOM_NAME,
   RICH_SBOM_SPEC,
   RICH_SBOM_VERSION,
+  isObject,
   richSBOMListFlags,
   richSBOMRole,
   richSBOMSlot,
@@ -14,7 +15,8 @@ import {
 import { TextChunks } from '../graph/graph-builder.js'
 import { graphScopedSpec } from '../overlay/overlay-registry.js'
 import {
-  forEachGraphSubject,
+  GraphSubjectIndex,
+  GraphTreeMeter,
   storeSubjectGraph,
 } from '../overlay/subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
@@ -121,7 +123,7 @@ export type RichSBOMMacrographWorkspace = Workspace<'array'>
 export type RichSBOMMacrographProducer = Producer<'array'>
 export type RichSBOMMacrograph = Macrograph<'array'>
 
-/** The macrograph of §3a, which no reader parses back. */
+/** The macrograph of §3a. */
 export async function richSBOMMacrograph<P, Values>(
   overlays: RichSBOMOverlays<P, Values>,
 ): Promise<RichSBOMMacrograph> {
@@ -151,9 +153,99 @@ export async function* macrographChunks<P, Values>(
   yield* chunks.end()
 }
 
+/** Where `macrograph` differs from the one `overlays` writes, if anywhere. */
+export async function macrographDifference<P, Values>(
+  overlays: RichSBOMOverlays<P, Values>,
+  macrograph: RichSBOMMacrograph,
+  meter: GraphTreeMeter,
+): Promise<string | undefined> {
+  const written = await macrographOf<P, Values, 'lazy'>(
+    overlays,
+    items => new LazyList(items),
+    meter,
+  )
+  return difference(written, macrograph, '')
+}
+
+function difference(
+  written: unknown,
+  given: unknown,
+  at: string,
+): string | undefined {
+  if (typeof written !== 'object' || written === null) {
+    return written === given ? undefined : at
+  }
+  if (isList(written)) {
+    if (!Array.isArray(given)) {
+      return at
+    }
+    const elements: unknown[] = given
+    let index = 0
+    for (const element of written) {
+      const found = difference(element, elements[index], `${at}[${index}]`)
+      if (found !== undefined) {
+        return found
+      }
+      index++
+    }
+    return index === elements.length ? undefined : `${at}[${index}]`
+  }
+  if (!isObject(written) || !isObject(given)) {
+    return at
+  }
+  const names = new Set([...Object.keys(written), ...Object.keys(given)])
+  for (const name of names) {
+    const path = `${at}.${name}`
+    const found =
+      name === 'overlays'
+        ? sameJson(written[name], given[name], path)
+        : difference(written[name], given[name], path)
+    if (found !== undefined) {
+      return found
+    }
+  }
+  return undefined
+}
+
+function sameJson(
+  written: unknown,
+  given: unknown,
+  at: string,
+): string | undefined {
+  const same =
+    written !== undefined &&
+    given !== undefined &&
+    (identical(written, given) ||
+      canonicalJson(written) === canonicalJson(given))
+  return same ? undefined : at
+}
+
+function identical(written: unknown, given: unknown): boolean {
+  if (!isObject(written) || !isObject(given)) {
+    return false
+  }
+  const names = Object.keys(written)
+  return (
+    names.length === Object.keys(given).length &&
+    names.every(name => {
+      const value = written[name]
+      const other = given[name]
+      if (Array.isArray(value) && Array.isArray(other)) {
+        const elements: unknown[] = other
+        return (
+          value.length === elements.length &&
+          value.every((element, index) => element === elements[index])
+        )
+      }
+      return Object.hasOwn(given, name) && value === other
+    })
+  )
+}
+
 async function macrographOf<P, Values, K extends ListKind>(
   overlays: RichSBOMOverlays<P, Values>,
   list: Lister<K>,
+  meter = new GraphTreeMeter(),
 ): Promise<Macrograph<K>> {
   const { store } = overlays
   const numbering = await store.numbering()
@@ -162,7 +254,7 @@ async function macrographOf<P, Values, K extends ListKind>(
     store,
     numbering,
     treeView(graph),
-    await subjectValues(overlays, graph, numbering),
+    await subjectValues(overlays, graph, numbering, meter),
     list,
   )
   return writer.macrograph()
@@ -190,7 +282,9 @@ async function subjectValues<P, Values>(
   overlays: RichSBOMOverlays<P, Values>,
   graph: GraphSubjectGraph,
   numbering: RichSBOMNumbering,
+  meter: GraphTreeMeter,
 ): Promise<SubjectValues> {
+  const index = new GraphSubjectIndex(graph, meter, RICH_SBOM_SPEC)
   type Named = { name: GraphOverlayName<Values>; repeatable: boolean }
   const names = new Map<string, Named[]>()
   for (const name of overlays.writtenNames) {
@@ -204,7 +298,7 @@ async function subjectValues<P, Values>(
     const byPrefix = new Map<string, Map<number, RichSBOMMacrographOverlays>>()
     values.set(kind, byPrefix)
     const written = new Map(ofKind.map(({ name }) => [name, 0]))
-    await forEachGraphSubject(RICH_SBOM_SPEC, graph, kind, path => {
+    await index.forEach(kind, path => {
       const nodes = path.map(position => numbering.node(position))
       const found: RichSBOMMacrographOverlays = {}
       for (const { name, repeatable } of ofKind) {

@@ -134,6 +134,10 @@
       "types": "./dist/format/rich-sbom-export.d.ts",
       "default": "./dist/format/rich-sbom-export.js"
     },
+    "./rich-sbom-import": {
+      "types": "./dist/format/rich-sbom-import.d.ts",
+      "default": "./dist/format/rich-sbom-import.js"
+    },
     "./rich-sbom-query": {
       "types": "./dist/query/rich-sbom-query.d.ts",
       "default": "./dist/query/rich-sbom-query.js"

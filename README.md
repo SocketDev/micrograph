@@ -3,7 +3,7 @@
 A spec language and engine for lightweight, information-rich graphs. A spec declares node kinds, edges, walks and overlays; the engine builds, composes, validates and queries graphs of any spec.
 
 - **Micrograph** (μgraph): a graph's document, one flat JSON array; its header names the spec.
-- **Macrograph**: the same graph expanded for reading; never parsed back.
+- **Macrograph**: the same graph expanded for reading; imports back to its micrograph.
 
 Its SBOM spec is Rich SBOM.
 
@@ -68,6 +68,7 @@ writes:
 - `RichSBOMOverlays.load` reads a document back.
 - `validateRichSBOM` checks it against the spec.
 - `exportRichSBOM` (`rich-sbom-export`) streams the micrograph or the macrograph as text.
+- `importRichSBOM` (`rich-sbom-import`) reads either back, telling which from the text.
 - `richSBOMMacrograph` (`macrograph`) gives the macrograph as an object; `macrographText` lays it out.
 
 ## Use
