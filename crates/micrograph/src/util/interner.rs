@@ -10,6 +10,8 @@ use crate::work::{Done, error};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Symbol(NonZeroU32);
 
+crate::util::bytes::flat!(Symbol);
+
 impl Symbol {
     pub const EMPTY: Symbol = Symbol(NonZeroU32::MIN);
 }

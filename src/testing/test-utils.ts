@@ -330,6 +330,24 @@ export function replacedRecords(): RichSBOM {
   ]
 }
 
+// Two dependencies per layer, each on both of the layer below, so one group
+// reaches x by 2^layers paths.
+export function dependencyLayers(layers: number): unknown[] {
+  const doc: unknown[] = [RICH_SBOM_HEADER, { type: 'package', id: 'x@1' }, { type: 'dependency', package: 1 }]
+  let below = [2]
+  for (let layer = 0; layer < layers; layer++) {
+    below = ['a', 'b'].map(side => {
+      const pkg = doc.push({ type: 'package', id: `${side}${layer}@1` }) - 1
+      return doc.push({ type: 'dependency', package: pkg, dependsOn: below }) - 1
+    })
+  }
+  const group = doc.push({ type: 'dependencyGroup', name: 'main', direct: below }) - 1
+  const member = doc.push({ type: 'member', key: 'm', dependencyGroups: [group] }) - 1
+  const workspace = doc.push({ type: 'workspace', root: member, members: [member] }) - 1
+  doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
+  return doc
+}
+
 // Two members per layer, each bringing in both of the layer below; the
 // bottom two depend on x.
 export function memberLayers(layers: number): unknown[] {

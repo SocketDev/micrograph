@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::hash::{BuildHasher, Hash};
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -5,7 +7,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::util::bytes::HeapBytes;
+use crate::util::bytes::{HeapBytes, table_bytes};
 use crate::util::js::number;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,7 +89,7 @@ pub fn budget_error(operator: &str, limit: f64, budget: Budget) -> Fail {
     let over = match budget {
         Budget::Steps => format!("needs more than {} steps", number(limit)),
         Budget::Time => format!("takes more than {} ms", number(limit)),
-        Budget::Memory => format!("keeps more than {} values", number(limit)),
+        Budget::Memory => format!("keeps more than {} bytes", number(limit)),
     };
     Fail::Budget {
         budget,
@@ -120,9 +122,8 @@ impl Meter {
     }
 }
 
-/// What a run took: its time, steps and the most it held at once: its new
-/// cache entries, its live subject sets and what builds them, and for a
-/// listing what it returns and ranks it by.
+/// What a run took: its time, steps and the most bytes it held at once: its
+/// new cache entries, its live subject sets and what builds them.
 #[derive(Serialize)]
 pub struct Stats {
     pub ms: f64,
@@ -270,9 +271,39 @@ impl Work {
         }
     }
 
-    pub fn hold(&mut self, values: f64) -> Done<()> {
-        self.kept += values;
+    pub fn keep(&mut self, bytes: usize) -> Done<()> {
+        self.kept += bytes as f64;
         self.peaked()
+    }
+
+    /// Caches `value` under `key`, keeping its slot, its key and the `bytes` it holds.
+    pub fn keep_entry<K: HeapBytes + Eq + Hash, V, S: BuildHasher>(
+        &mut self,
+        table: &mut HashMap<K, V, S>,
+        key: K,
+        value: V,
+        bytes: usize,
+    ) -> Done<()> {
+        self.keep_room(table, 1, key.heap_bytes() + bytes)?;
+        table.insert(key, value);
+        Ok(())
+    }
+
+    /// Makes room for `more` entries, keeping the slots it adds and `bytes` besides.
+    pub fn keep_room<K: Eq + Hash, V, S: BuildHasher>(
+        &mut self,
+        table: &mut HashMap<K, V, S>,
+        more: usize,
+        bytes: usize,
+    ) -> Done<()> {
+        let capacity = table.capacity();
+        table.reserve(more);
+        let slots = table_bytes::<(K, V)>(table.capacity()) - table_bytes::<(K, V)>(capacity);
+        if let Err(fail) = self.keep(slots + bytes) {
+            table.shrink_to(capacity);
+            return Err(fail);
+        }
+        Ok(())
     }
 
     pub fn take(&mut self, bytes: usize) -> Done<Ticket> {
@@ -353,7 +384,7 @@ mod tests {
     #[test]
     fn holds_the_most_kept_and_live_at_once() {
         let mut work = work(f64::INFINITY);
-        work.hold(10.0).expect("hold");
+        work.keep(10).expect("keep");
         let mut first = work.take(100).expect("take");
         let second = work.take(50).expect("take");
         assert_eq!(work.held, 160.0);

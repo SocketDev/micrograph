@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use crate::query::ends::Ends;
 use crate::query::subjects::{SetBuilder, Space, SubjectSet};
+use crate::util::bytes::{HeapBytes, table_bytes};
 use crate::util::js::canonical_json;
 use crate::work::{Done, Work, error};
 use rustc_hash::FxHashMap as FxMap;
@@ -90,6 +91,7 @@ impl OverlayIndex {
         {
             return Ok(self.indexes.get_mut(name).expect("indexed"));
         }
+        self.indexes.remove(name);
         let Some(kind) = overlays.kind_of(name) else {
             return error(format!("No overlay {name} names subjects"));
         };
@@ -121,14 +123,8 @@ impl OverlayIndex {
                 }
             }
         }
-        let values = built.by_text.len()
-            + built
-                .by_text
-                .iter()
-                .map(|subjects| 3 * subjects.len())
-                .sum::<usize>();
-        work.hold(values as f64)?;
-        self.indexes.insert(name.to_string(), built);
+        let bytes = built.heap_bytes();
+        work.keep_entry(&mut self.indexes, name.to_string(), built, bytes)?;
         Ok(self.indexes.get_mut(name).expect("indexed"))
     }
 
@@ -162,9 +158,18 @@ impl OverlayIndex {
             }
         }
         let set = out.done(space, work)?;
-        let values: usize = set.rows.iter().map(|row| 3 + row.ends.words()).sum();
-        work.hold(values as f64)?;
-        index.sets.insert(text, set.clone());
+        work.keep_entry(&mut index.sets, text, set.clone(), 0)?;
         Ok(set)
+    }
+}
+
+// Sets count their own bytes, so the index counts only their slots and keys.
+impl HeapBytes for ValueIndex {
+    fn heap_bytes(&self) -> usize {
+        self.kind.heap_bytes()
+            + self.texts.heap_bytes()
+            + self.by_text.heap_bytes()
+            + table_bytes::<(String, SubjectSet)>(self.sets.capacity())
+            + self.sets.keys().map(String::heap_bytes).sum::<usize>()
     }
 }

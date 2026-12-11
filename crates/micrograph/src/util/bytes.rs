@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::{align_of, size_of};
+use std::sync::OnceLock;
 
 /// Bytes a value holds on the heap, as its allocations size them.
 ///
@@ -13,7 +14,7 @@ pub trait HeapBytes {
 
 macro_rules! flat {
     ($($flat:ty),*) => {
-        $(impl HeapBytes for $flat {
+        $(impl $crate::util::bytes::HeapBytes for $flat {
             const FLAT: bool = true;
 
             fn heap_bytes(&self) -> usize {
@@ -22,6 +23,7 @@ macro_rules! flat {
         })*
     };
 }
+pub(crate) use flat;
 
 flat!(
     bool, u8, u16, u32, u64, usize, i8, i16, i32, i64, isize, f32, f64
@@ -48,6 +50,14 @@ impl<T: HeapBytes> HeapBytes for Option<T> {
 
     fn heap_bytes(&self) -> usize {
         self.as_ref().map_or(0, HeapBytes::heap_bytes)
+    }
+}
+
+impl<T: HeapBytes> HeapBytes for OnceLock<T> {
+    const FLAT: bool = T::FLAT;
+
+    fn heap_bytes(&self) -> usize {
+        self.get().map_or(0, HeapBytes::heap_bytes)
     }
 }
 
@@ -94,7 +104,7 @@ const GROUP_WIDTH: usize = if cfg!(all(
 
 /// The bytes of hashbrown's table for `capacity` entries of `T`: its buckets,
 /// then a control byte per bucket and a group more.
-fn table_bytes<T>(capacity: usize) -> usize {
+pub fn table_bytes<T>(capacity: usize) -> usize {
     if capacity == 0 {
         return 0;
     }

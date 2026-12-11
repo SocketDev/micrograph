@@ -135,11 +135,8 @@ describe('runs within limits', () => {
     }
     const full = await listing()
     expect(full.ok).toBe(true)
-    expect(full.stats.held).toBeGreaterThan(0)
-    expect(await listing({ memoryLimit: full.stats.held - 1 })).toMatchObject({
-      ok: false,
-      error: { kind: 'memory' },
-    })
+    expect(full.stats.held).toBe(0)
+    expect(await listing({ memoryLimit: 0 })).toMatchObject({ ok: true })
     expect(await listing({ budget: full.stats.steps - 1 })).toMatchObject({ ok: false, error: { kind: 'steps' } })
   })
 

@@ -1,4 +1,5 @@
 use crate::query::model::{Model, NONE};
+use crate::util::bytes::HeapBytes;
 use crate::util::order::NodeOrder;
 use crate::work::{Done, Work};
 
@@ -478,5 +479,29 @@ impl Model {
             }
         }
         Ok(())
+    }
+}
+
+impl HeapBytes for Lists {
+    fn heap_bytes(&self) -> usize {
+        self.start.heap_bytes() + self.targets.heap_bytes()
+    }
+}
+
+impl HeapBytes for Components {
+    fn heap_bytes(&self) -> usize {
+        self.of.heap_bytes() + self.members.heap_bytes()
+    }
+}
+
+impl HeapBytes for Replace {
+    fn heap_bytes(&self) -> usize {
+        self.0.heap_bytes()
+    }
+}
+
+impl HeapBytes for Hits {
+    fn heap_bytes(&self) -> usize {
+        self.identities.heap_bytes() + self.start.heap_bytes() + self.targets.heap_bytes()
     }
 }
