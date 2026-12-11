@@ -1,6 +1,6 @@
 {
   "name": "@socketsecurity/micrograph",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Socket μgraph: a spec language and engine for lightweight, information-rich graphs such as SBOMs",
   "license": "MIT",
