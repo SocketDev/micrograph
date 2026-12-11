@@ -358,3 +358,45 @@ fn validate_corpus_core_rules() {
         failed.join("\n")
     );
 }
+
+#[test]
+fn text_corpus() {
+    let spec = Spec::compile(&read("specs/rich-sbom.json")).expect("a spec");
+    let mut failed = Vec::new();
+    let mut run = 0;
+    for line in read("format/text.jsonl")
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        let case: Value = serde_json::from_str(line).expect("a case is JSON");
+        run += 1;
+        let json = text(&case["text"]).as_bytes();
+        let refused = case["expected"]["refused"].as_str();
+        let found = match core_problems(&spec, json) {
+            Ok(problems) => json!({ "rules": problems
+                .iter()
+                .map(|problem| problem.rule.as_str())
+                .collect::<BTreeSet<_>>() }),
+            Err(Fail::Text(message)) => json!({ "refused": message }),
+            Err(other) => json!({ "failed": unexpected(other) }),
+        };
+        let parsed = match Records::parse(&spec, json) {
+            Err(Fail::Text(message)) => Some(message),
+            _ => None,
+        };
+        if found != case["expected"] || parsed.as_deref() != refused {
+            failed.push(format!(
+                "{}\n  expected {}\n  found    {found}, parsing refused {parsed:?}",
+                text(&case["name"]),
+                case["expected"]
+            ));
+        }
+    }
+    assert!(run > 0, "the corpus has no text cases");
+    assert!(
+        failed.is_empty(),
+        "{} of {run} cases differ:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}

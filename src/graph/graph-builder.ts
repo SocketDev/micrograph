@@ -1,5 +1,9 @@
 import { arrayUniq, sortedUniq } from '../util/arrays.js'
-import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
+import {
+  canonicalJson,
+  compareCodeUnits,
+  refuseNonIJsonString,
+} from '../util/canonical-json.js'
 import {
   classifyGraphRecords,
   graphHeaderBreak,
@@ -12,7 +16,7 @@ import {
   graphFormOf,
 } from './graph-spec.js'
 import { graphRecordReader, parseGraphRecord } from './graph-records.js'
-import { graphRecordAccess } from './graph-validate.js'
+import { graphRecordAccess, refuseGraphText } from './graph-validate.js'
 import { IdTable, finishHash, hashInt, hashSeed } from '../util/int-list-index.js'
 import { IntColumn } from '../util/int-column.js'
 import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
@@ -610,7 +614,7 @@ export class GraphBuilder<
   private async loadInto(
     doc: readonly unknown[],
   ): Promise<GraphBuilderNumbering<Kind>> {
-    this.checkHeader(doc)
+    await this.checkDocument(doc)
     const { codes, outOfBlock } = classifyGraphRecords(doc, this.spec)
     // Overlay records are the overlays' to check.
     const first = outOfBlock.find(({ at }) => (codes[at] ?? -1) >= 0)
@@ -711,7 +715,7 @@ export class GraphBuilder<
 
   /** Unlike `load`, takes records in any order. */
   async addDocument(doc: readonly unknown[]): Promise<void> {
-    this.checkHeader(doc)
+    await this.checkDocument(doc)
     const { codes } = classifyGraphRecords(doc, this.spec)
     const batch = this.batch()
     const refs = Array.from(codes, code =>
@@ -768,7 +772,8 @@ export class GraphBuilder<
     await batch.commit()
   }
 
-  private checkHeader(doc: readonly unknown[]): void {
+  private async checkDocument(doc: readonly unknown[]): Promise<void> {
+    await refuseGraphText(doc)
     const broken = graphHeaderBreak(this.spec, doc)
     if (broken) {
       this.refuseBreak(broken)
@@ -853,7 +858,14 @@ export class GraphBuilder<
     const strings: number[] = []
     for (const { name } of kind.strings) {
       const value = fields[name]
-      strings.push(typeof value === 'string' ? this.string(value) : ABSENT)
+      if (typeof value === 'string') {
+        if (!this.stringIds.has(value)) {
+          refuseNonIJsonString(value)
+        }
+        strings.push(this.string(value))
+      } else {
+        strings.push(ABSENT)
+      }
     }
     const row = rows.begin(kind.index, form.index, strings)
     const { pool } = rows

@@ -12,6 +12,7 @@ import { graphEdgeIn } from './graph-spec.js'
 import { parseGraphRecord } from './graph-records.js'
 import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
 import { forEachStronglyConnected } from '../util/sharing.js'
+import { iJsonBreak } from '../util/i-json.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
 import type {
@@ -36,6 +37,9 @@ export class GraphRecordError extends Error {
     super(message)
   }
 }
+
+/** A document's text that is not I-JSON (RFC 7493). */
+export class GraphTextError extends Error {}
 
 export type GraphDocument = {
   readonly records: readonly (GraphRecord | undefined)[]
@@ -86,10 +90,18 @@ export function graphRecordAccess(
   }
 }
 
+export async function refuseGraphText(doc: unknown): Promise<void> {
+  const text = await iJsonBreak(doc)
+  if (text) {
+    throw new GraphTextError(`Document text: ${text}`)
+  }
+}
+
 /**
  * The spec's rules on the graph records; overlays are the host's. Breaks of
  * a record's members or targets are reported alone, as later rules read
- * edges, and no graph is given with any break.
+ * edges, and no graph is given with any break. Throws a `GraphTextError` for
+ * a document that is not I-JSON.
  */
 export async function graphCoreProblems(
   spec: GraphSpec,
@@ -98,6 +110,7 @@ export async function graphCoreProblems(
   problems: GraphProblem[]
   graph: GraphDocument | undefined
 }> {
+  await refuseGraphText(doc)
   const problems: GraphProblem[] = []
   const header = graphHeaderBreak(spec, doc)
   if (header) {

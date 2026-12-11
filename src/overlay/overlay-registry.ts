@@ -1,6 +1,7 @@
 import { RICH_SBOM_OVERLAY_SPECS } from './rich-sbom-overlays.generated.js'
 import { graphMemberType, sameGraphValueType } from '../graph/graph-spec.js'
 import { isObject } from '../format/document.js'
+import { refuseNonIJsonString } from '../util/canonical-json.js'
 
 import type { GraphValueType } from '../graph/graph-spec.js'
 import type { RichSBOMSubjectKind } from '../format/rich-sbom.generated.js'
@@ -154,8 +155,8 @@ export function graphSubjectValueType(
 }
 
 /**
- * Refuses a registry with a `/` in a name, or a shared type it does not
- * register as a body of that type.
+ * Refuses a registry with a `/` in a name, a name that is not I-JSON, or a
+ * shared type it does not register as a body of that type.
  */
 export function defineGraphOverlayRegistry<Values>(
   registry: GraphOverlayRegistry<Values>,
@@ -164,6 +165,7 @@ export function defineGraphOverlayRegistry<Values>(
     if (name.includes('/')) {
       throw new Error(`Overlay ${name} has a / in its name`)
     }
+    refuseNonIJsonString(name)
     const spec = registry[name]
     for (const [body, type] of graphSharedTypes(spec.value)) {
       if (!sameGraphValueType(graphReferencedSpec(registry, name, body).value, type)) {

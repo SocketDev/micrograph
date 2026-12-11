@@ -42,6 +42,14 @@ describe('canonicalJson', () => {
     expect(() => canonicalJson({ a: Number.NaN })).toThrow()
     expect(() => canonicalJson([undefined])).toThrow()
   })
+
+  it.each<[string, unknown, string]>([
+    ['a lone surrogate', ['a\ud800'], 'A string that has a lone surrogate is not I-JSON'],
+    ['a noncharacter in a name', { '\u{10ffff}': 1 }, 'A string that has noncharacter U+10FFFF is not I-JSON'],
+    ['a noncharacter deep down', JSON.parse(`${'['.repeat(300)}"\\ufdd0"${']'.repeat(300)}`), 'A string that has noncharacter U+FDD0 is not I-JSON'],
+  ])('refuses %s, as I-JSON does', (_, value, message) => {
+    expect(() => canonicalJson(value)).toThrow(new TypeError(message))
+  })
 })
 
 describe('isJsonValue', () => {

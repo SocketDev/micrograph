@@ -19,6 +19,7 @@ import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.
 import { LockfileContents, defineLockfile } from '../lockfile/lockfile.js'
 import { identity, push } from './test-utils.js'
 import { validateRichSBOM } from '../format/validate.js'
+import { GraphTextError } from '../graph/graph-validate.js'
 
 import type { LockfileSubject } from '../lockfile/lockfile.js'
 import type {
@@ -963,8 +964,8 @@ export const SCENARIOS = {
     return failures
   },
   // Readers refuse a broken document with a typed error naming a rule, never
-  // a valid one, and always one that breaks an overlay rule. Composition
-  // carries a W13 break (§4).
+  // a valid one, and always one that breaks an overlay rule, and one that is
+  // not I-JSON with a GraphTextError. Composition carries a W13 break (§4).
   async readerMutations(input: unknown) {
     const next = random(numberAt(input, 'seed') ?? 1)
     const odd = new Map<string, number>()
@@ -980,7 +981,26 @@ export const SCENARIOS = {
       for (let times = 1 + below(next, 3); times > 0; times--) {
         mutate(next, doc)
       }
-      const rules = rulesOf(await validateRichSBOM(doc, HOST))
+      const rules = await validateRichSBOM(doc, HOST).then(
+        rulesOf,
+        (error: unknown) => {
+          if (error instanceof GraphTextError) {
+            return undefined
+          }
+          throw error
+        },
+      )
+      if (!rules) {
+        refused++
+        const loadError = await RichSBOMOverlays.load(doc, identity, HOST).then(
+          () => new Error('accepts a document that is not I-JSON'),
+          (thrown: unknown) => thrown,
+        )
+        if (!(loadError instanceof GraphTextError)) {
+          note('load', loadError)
+        }
+        continue
+      }
       let overlays: RichSBOMOverlays<string, HostValues> | undefined
       try {
         overlays = await RichSBOMOverlays.load(doc, identity, HOST)

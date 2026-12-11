@@ -1,4 +1,4 @@
-import { canonicalJson, canonicalJsonOfTexts, compareCodeUnits } from '../util/canonical-json.js'
+import { canonicalJson, canonicalJsonOfTexts, compareCodeUnits, jsonString } from '../util/canonical-json.js'
 import {
   RECORD_BODY,
   RECORD_SCOPED,
@@ -6,6 +6,7 @@ import {
 } from '../format/core-rules.js'
 import { RICH_SBOM_SPEC, isObject, isPosition } from '../format/document.js'
 import { rebindGraphOverlays } from '../graph/graph-rebind.js'
+import { refuseGraphText } from '../graph/graph-validate.js'
 import { FixedListIndex } from '../util/int-list-index.js'
 import {
   GraphOverlayError,
@@ -783,7 +784,7 @@ function rootMember(ref: GraphRecordRef): WrittenMember<number> {
 }
 
 function columnMember(column: string): WrittenMember<string> {
-  return { json: () => column, settle: () => JSON.stringify(column) }
+  return { json: () => column, settle: () => jsonString(column) }
 }
 
 function positionsMember(
@@ -967,6 +968,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     registry: GraphOverlayRegistry<Values>,
     options: GraphOverlayLoadOptions = {},
   ): Promise<GraphOverlays<S, Values>> {
+    await refuseGraphText(doc)
     const overlays = new GraphOverlays(store, registry)
     await overlays.readDocument(doc, options)
     return overlays
@@ -1562,7 +1564,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       }
       yield canonicalJsonOfTexts({
         [typeMember]: type,
-        name: JSON.stringify(name),
+        name: jsonString(name),
         value: text,
       })
     }
@@ -1575,7 +1577,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
           Object.entries(members).map(([key, member]) => [key, settledText(member)]),
         ),
         [typeMember]: type,
-        name: JSON.stringify(name),
+        name: jsonString(name),
         scope: `[${scope.join(',')}]`,
         subjects: String(subjects),
       })

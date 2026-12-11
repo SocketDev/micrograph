@@ -3,12 +3,13 @@ import { describe, expect, it } from 'vitest'
 import { RICH_SBOM_SPEC, isObject } from '../format/document.js'
 import richJson from '../format/rich-sbom-spec.json' with { type: 'json' }
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
-import { corpusFiles, corpusLines, field, readCorpus, text } from '../testing/test-corpus.js'
+import { corpusFiles, corpusLines, field, readCorpus, text, texts } from '../testing/test-corpus.js'
 import { exampleDoc } from '../testing/test-domain.js'
 import { NATIVE, documentText } from '../testing/test-query.js'
 import { type Random, below, random } from '../testing/test-scenarios.js'
 import { type GraphSpec, compileGraphSpec } from './graph-spec.js'
-import { graphCoreProblems, validateGraph } from './graph-validate.js'
+import { GraphQueryEngine } from '../query/graph-query.js'
+import { GraphTextError, graphCoreProblems, validateGraph } from './graph-validate.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
 
@@ -334,9 +335,39 @@ describe('the native core rules', () => {
 
   it('agree on values nested far past the call stack', async () => {
     const deep = `${'['.repeat(200_000)}1${']'.repeat(200_000)}`
-    const json = `${JSON.stringify(exampleDoc()).slice(0, -1)},{"type":"package","id":"x","more":${deep},"more":1},{"type":"dependency","package":${deep}}]`
+    const json = `${JSON.stringify(exampleDoc()).slice(0, -1)},{"type":"package","id":"x","more":${deep}},{"type":"dependency","package":${deep}}]`
     const { native, ts } = await bothCoreProblems(RICH_SBOM_SPEC, JSON.parse(json), new TextEncoder().encode(json))
     expect(native).toEqual(ts)
+  })
+
+  it.each(corpusLines('format/text.jsonl').map(each => [text(each, 'name'), each] as const))(
+    'read the text of %s',
+    async (_, each) => {
+      const expected = field(each, 'expected')
+      const refused = field(expected, 'refused')
+      const bytes = new TextEncoder().encode(text(each, 'text'))
+      const read = NATIVE.coreProblemsOf(new NATIVE.NativeSpec(RICH_SBOM_SPEC.source), bytes)
+      if (typeof refused === 'string') {
+        await expect(read).rejects.toHaveProperty('message', `text:\n${refused}`)
+        let error: unknown
+        try {
+          new GraphQueryEngine(NATIVE, RICH_SBOM_SPEC, bytes)
+        } catch (thrown) {
+          error = thrown
+        }
+        expect(error).toBeInstanceOf(GraphTextError)
+        expect(error).toHaveProperty('message', refused)
+      } else {
+        expect((await read).map(({ rule }) => rule)).toEqual(texts(field(expected, 'rules')))
+      }
+    },
+  )
+
+  it('refuses bytes that are not UTF-8 as text', async () => {
+    const bytes = Uint8Array.from([0x5b, 0x22, 0xed, 0xa0, 0x80, 0x22, 0x5d])
+    await expect(
+      NATIVE.coreProblemsOf(new NATIVE.NativeSpec(RICH_SBOM_SPEC.source), bytes),
+    ).rejects.toHaveProperty('message', 'text:\nDocument text: is not UTF-8')
   })
 
   it('refuses text that is no JSON', async () => {

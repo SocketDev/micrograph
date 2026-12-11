@@ -4,6 +4,7 @@ use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess,
 use serde_json::{Map, Value};
 
 use crate::spec::{Arity, ParseStep, Slot, Spec};
+use crate::util::i_json::text_break;
 use crate::util::interner::{Interner, Symbol};
 use crate::util::js::number;
 use crate::work::{Done, Fail, error};
@@ -118,6 +119,7 @@ impl Records {
     }
 
     pub fn parse(spec: &Spec, json: &[u8]) -> Done<Records> {
+        text_break(json)?;
         let mut records = Records::default();
         let mut failed = None;
         let mut deserializer = serde_json::Deserializer::from_slice(json);

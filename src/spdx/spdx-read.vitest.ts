@@ -158,6 +158,20 @@ describe('addSPDX', () => {
     }
   })
 
+  it('refuses a document that is not I-JSON before changing the store', async () => {
+    const { overlays } = await read(SPDX_ROOT_ONLY, 'other.json')
+    const before = JSON.stringify(await overlays.document())
+    const text = JSON.stringify(SPDX_FULL)
+    expect(text).toContain('"A synthetic document."')
+    const broken: unknown = JSON.parse(text.replace('"A synthetic document."', '"A synthetic \\uffff"'))
+    await expect(addSPDX(overlays, broken, { source: 'a.json' })).rejects.toMatchObject({
+      rule: 'malformed',
+      message: expect.stringContaining('The document has noncharacter U+FFFF'),
+    })
+    expect(JSON.stringify(await overlays.document())).toBe(before)
+    await addSPDX(overlays, SPDX_FULL, { source: 'a.json' })
+  })
+
   it('refuses a second document with the source of one the store holds, or is reading', async () => {
     const { overlays } = await read(SPDX_FULL, 'a.json')
     await expect(addSPDX(overlays, SPDX_ROOT_ONLY, { source: 'a.json' })).rejects.toHaveProperty(

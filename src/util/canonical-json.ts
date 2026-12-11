@@ -1,6 +1,8 @@
+import { iJsonStringBreak } from './i-json.js'
+
 // A member whose value is `undefined` is absent, as in JSON. Any other object
 // is written by its own enumerable members, so a Map or a Set is `{}`, and
-// anything else JSON cannot hold throws.
+// anything else I-JSON cannot hold throws.
 export function canonicalJson(value: unknown): string {
   return shallowJson(value, 0, () => undefined)
 }
@@ -44,7 +46,7 @@ function shallowJson(value: unknown, depth: number, known: KnownTexts): string {
     .sort(([a], [b]) => compareCodeUnits(a, b))
     .map(
       ([key, member]) =>
-        `${JSON.stringify(key)}:${shallowJson(member, depth + 1, known)}`,
+        `${jsonString(key)}:${shallowJson(member, depth + 1, known)}`,
     )
     .join(',')}}`
 }
@@ -80,7 +82,7 @@ function deepJson(root: object, known: KnownTexts): string {
       throw new TypeError('An array element is undefined')
     }
     const key = frame.keys?.[index]
-    const prefix = key === undefined ? '' : `${JSON.stringify(key)}:`
+    const prefix = key === undefined ? '' : `${jsonString(key)}:`
     const container = jsonContainer(member)
     const text = container && known(container)
     if (text !== undefined) {
@@ -138,7 +140,7 @@ function jsonScalar(value: unknown): string {
       }
       return JSON.stringify(value)
     case 'string':
-      return JSON.stringify(value)
+      return jsonString(value)
     default:
       throw new TypeError(`A ${typeof value} is not JSON`)
   }
@@ -155,8 +157,21 @@ export function canonicalJsonOfTexts(
     }
   }
   present.sort(([a], [b]) => compareCodeUnits(a, b))
-  const written = present.map(([key, text]) => `${JSON.stringify(key)}:${text}`)
+  const written = present.map(([key, text]) => `${jsonString(key)}:${text}`)
   return `{${written.join(',')}}`
+}
+
+// Writers write only what readers take (RFC 7493 §2.1).
+export function refuseNonIJsonString(text: string): void {
+  const broken = iJsonStringBreak(text)
+  if (broken) {
+    throw new TypeError(`A string that ${broken} is not I-JSON`)
+  }
+}
+
+export function jsonString(text: string): string {
+  refuseNonIJsonString(text)
+  return JSON.stringify(text)
 }
 
 export function compareCodeUnits(a: string, b: string): number {

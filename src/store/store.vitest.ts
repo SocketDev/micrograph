@@ -315,6 +315,14 @@ describe('RichSBOMStore', () => {
     },
   )
 
+  it('refuses a string that is not I-JSON as it is added', () => {
+    const store = newStore()
+    expect(() => store.add({ kind: 'package', id: 'pkg:generic/\ud800@1' })).toThrow(
+      new TypeError('A string that has a lone surrogate is not I-JSON'),
+    )
+    expect(store.size).toBe(0)
+  })
+
   it('never cuts a piece inside a surrogate pair', async () => {
     const { store, workspace } = reactor(newStore())
     store.add({

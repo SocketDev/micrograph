@@ -241,6 +241,7 @@ mod tests {
     use super::*;
     use crate::graph::records::Records;
     use crate::testing::ROUTES;
+    use crate::work::Fail;
 
     fn problems(json: &str) -> Vec<(String, usize, String)> {
         let spec = Spec::compile(ROUTES).expect("a spec");
@@ -288,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn releases_a_deep_value_a_read_leaves_or_a_repeated_name_replaces() {
+    fn releases_a_deep_value_a_read_leaves_and_refuses_a_repeated_name() {
         let spec = Spec::compile(ROUTES).expect("a spec");
         let deep = format!("{}1{}", "[".repeat(200_000), "]".repeat(200_000));
         let broken = format!(r#"[{HEADER}, {{ "type": "stop", "more": {deep}, "x": }}]"#);
@@ -297,8 +298,13 @@ mod tests {
         let repeated = format!(
             r#"[{HEADER}, {{ "type": "stop", "more": {deep}, "more": 1 }}, {{ "type": "route", "starts": [1] }}]"#
         );
-        assert_eq!(problems(&repeated), []);
-        assert!(Records::parse(&spec, repeated.as_bytes()).is_ok());
+        let refused = r#"Document text: duplicate member "more""#;
+        assert!(
+            matches!(core_problems(&spec, repeated.as_bytes()), Err(Fail::Text(message)) if message == refused)
+        );
+        assert!(
+            matches!(Records::parse(&spec, repeated.as_bytes()), Err(Fail::Text(message)) if message == refused)
+        );
     }
 
     #[test]

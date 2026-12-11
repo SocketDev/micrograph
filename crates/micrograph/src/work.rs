@@ -39,6 +39,8 @@ pub enum Fail {
     Query { rule: Rule, message: String },
     // Thrown, not reported: a document or spec the engine cannot read.
     Record { rule: String, message: String },
+    // Thrown: a document's text that is not I-JSON.
+    Text(String),
     Error(String),
 }
 

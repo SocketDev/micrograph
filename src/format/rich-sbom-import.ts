@@ -5,6 +5,7 @@ import {
   isPosition,
   richSBOMListFlags,
 } from './document.js'
+import { refuseGraphText } from '../graph/graph-validate.js'
 import { macrographDifference } from './macrograph.js'
 import { RichSBOMOverlays } from '../overlay/overlay.js'
 import { GraphOverlayError } from '../overlay/overlay-forms.js'
@@ -69,6 +70,7 @@ export async function importRichSBOM<P, Values>(
       'The text is neither a micrograph nor a macrograph',
     )
   }
+  await refuseGraphText(parsed)
   const macrograph = new MacrographReader(registry).macrograph(parsed)
   const { store, values, nodeOf } = await graphOf(macrograph)
   const written = await store.numbering()
