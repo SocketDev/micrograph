@@ -1,0 +1,172 @@
+use std::fmt;
+
+use rustc_hash::FxHashSet;
+use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
+
+/// A JSON value with its members in the order the text gives them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Json {
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(String),
+    Array(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+pub type Members = [(String, Json)];
+
+impl Json {
+    /// Refuses lone surrogates (§2.1), numbers beyond binary64's range (§2.2) and
+    /// duplicate member names (§2.3), as RFC 7493 (I-JSON) asks.
+    pub fn parse(text: &str) -> Result<Json, serde_json::Error> {
+        let mut deserializer = serde_json::Deserializer::from_str(text);
+        deserializer.disable_recursion_limit();
+        let json = Json::deserialize(serde_stacker::Deserializer::new(&mut deserializer))?;
+        deserializer.end()?;
+        Ok(json)
+    }
+}
+
+// JSON.parse takes any depth, so dropping one never recurses.
+impl Drop for Json {
+    fn drop(&mut self) {
+        let mut pending = Vec::new();
+        let take = |value: &mut Json, pending: &mut Vec<Json>| match value {
+            Json::Array(elements) => pending.append(elements),
+            Json::Object(members) => pending.extend(members.drain(..).map(|(_, value)| value)),
+            _ => {}
+        };
+        take(self, &mut pending);
+        while let Some(mut value) = pending.pop() {
+            take(&mut value, &mut pending);
+        }
+    }
+}
+
+pub fn member<'a>(members: &'a Members, name: &str) -> Option<&'a Json> {
+    members
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+}
+
+/// Members in the order JavaScript enumerates them: array indexes ascending, then the rest as written.
+pub fn entries(members: &Members) -> Vec<(&str, &Json)> {
+    let mut indexed: Vec<(u32, &str, &Json)> = Vec::new();
+    let mut named: Vec<(&str, &Json)> = Vec::new();
+    for (key, value) in members {
+        match array_index(key) {
+            Some(index) => indexed.push((index, key, value)),
+            None => named.push((key, value)),
+        }
+    }
+    indexed.sort_by_key(|&(index, ..)| index);
+    indexed
+        .into_iter()
+        .map(|(_, key, value)| (key, value))
+        .chain(named)
+        .collect()
+}
+
+fn array_index(key: &str) -> Option<u32> {
+    let canonical = key == "0" || (!key.starts_with('0') && !key.is_empty());
+    if !canonical || !key.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    key.parse::<u32>().ok().filter(|&index| index != u32::MAX)
+}
+
+impl<'de> Deserialize<'de> for Json {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Json, D::Error> {
+        from.deserialize_any(JsonVisitor)
+    }
+}
+
+struct JsonVisitor;
+
+impl<'de> Visitor<'de> for JsonVisitor {
+    type Value = Json;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<Json, E> {
+        Ok(Json::Null)
+    }
+
+    fn visit_bool<E: Error>(self, value: bool) -> Result<Json, E> {
+        Ok(Json::Bool(value))
+    }
+
+    fn visit_i64<E: Error>(self, value: i64) -> Result<Json, E> {
+        Ok(Json::Number(value as f64))
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Json, E> {
+        Ok(Json::Number(value as f64))
+    }
+
+    fn visit_f64<E: Error>(self, value: f64) -> Result<Json, E> {
+        Ok(Json::Number(value))
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Json, E> {
+        Ok(Json::String(value.to_string()))
+    }
+
+    fn visit_string<E: Error>(self, value: String) -> Result<Json, E> {
+        Ok(Json::String(value))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
+        let mut elements = Vec::new();
+        while let Some(element) = seq.next_element()? {
+            elements.push(element);
+        }
+        Ok(Json::Array(elements))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
+        let mut members = Vec::new();
+        let mut seen = FxHashSet::default();
+        while let Some(key) = map.next_key::<String>()? {
+            if !seen.insert(key.clone()) {
+                return Err(A::Error::custom(format_args!("duplicate member {key:?}")));
+            }
+            let value = map.next_value()?;
+            members.push((key, value));
+        }
+        Ok(Json::Object(members))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Json, entries};
+
+    #[test]
+    fn enumerates_members_as_javascript_does() {
+        let Ok(Json::Object(ref members)) = Json::parse(r#"{"b":1,"10":2,"a":3,"2":4,"01":5}"#)
+        else {
+            panic!("an object");
+        };
+        let keys: Vec<&str> = entries(members).into_iter().map(|(key, _)| key).collect();
+        assert_eq!(keys, ["2", "10", "b", "a", "01"]);
+    }
+
+    #[test]
+    fn refuses_what_i_json_refuses() {
+        for text in [r#"{"a":1,"a":2}"#, r#""\ud800""#, "1e400"] {
+            assert!(Json::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn reads_and_drops_any_depth() {
+        let depth = 200_000;
+        let text = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        assert!(Json::parse(&text).is_ok());
+    }
+}

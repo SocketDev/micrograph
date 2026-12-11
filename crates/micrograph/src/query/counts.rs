@@ -4,7 +4,7 @@ use num_bigint::BigUint;
 
 use crate::work::Work;
 
-pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+pub use crate::util::js::MAX_SAFE_INTEGER;
 
 /// A path count as `GraphCount` holds it: a double while exact, a big
 /// integer from the first sum that would leave the doubles' exact range.

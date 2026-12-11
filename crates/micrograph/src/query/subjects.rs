@@ -3,10 +3,10 @@ use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::graph::spec::{Level, LiftForm, Spec, SpecLift, Subject, UnionPart};
 use crate::overlay::subject_graph::Graph;
 use crate::overlay::subject_index::SubjectIndex;
 use crate::query::ends::{Ends, Positions, words_for};
+use crate::spec::{Level, LiftForm, Spec, SpecLift, Subject, UnionPart};
 use crate::util::bytes::{HeapBytes, arc_bytes};
 use crate::util::order::sort_cost;
 use crate::work::{Cache, Counted, Done, Fail, Ticket, Work, error};
@@ -1408,56 +1408,39 @@ mod tests {
         Operation, Row, Rows, SetBuilder, Space, SubjectSet, combine_sets, lift_to, lower_to,
     };
     use crate::graph::records::Records;
-    use crate::graph::spec::Spec;
     use crate::overlay::subject_graph::Graph;
     use crate::query::ends::Ends;
+    use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES, Random};
     use crate::util::bytes::arc_bytes;
     use crate::work::{Counted, unmetered as work};
 
     const SPEC: &str = r#"{
-        "typeMember": "type",
-        "rules": { "record": "R1", "form": "R2", "member": "R3", "target": "R4" },
-        "kinds": [{
-            "index": 0, "name": "item", "strings": [], "flagNames": [], "roles": ["next"],
-            "forms": [{
-                "index": 0, "name": "item",
-                "slots": [{ "role": "next", "name": "next", "arity": "set", "targetKind": 0 }],
-                "flags": [], "parse": [{ "slot": 0 }], "required": [], "allowed": ["type", "next"]
-            }],
-            "defaultForm": 0, "discriminators": []
-        }],
-        "walks": [{
-            "name": "onward", "from": 0, "roots": 0, "step": 0, "node": 0,
-            "rewrite": null, "cross": null, "unresolved": null
-        }],
-        "subjects": [
-            { "name": "item", "levels": [{ "type": "block", "kind": 0 }], "keys": ["item"] },
-            {
-                "name": "reached",
-                "levels": [{ "type": "block", "kind": 0 }, { "type": "walk", "walk": "onward", "kind": 0 }],
-                "keys": ["item", "item.onward"]
-            },
-            {
-                "name": "child",
-                "levels": [{ "type": "block", "kind": 0 }, { "type": "slot", "slot": 0, "kind": 0 }],
-                "keys": ["item", "item.next"]
-            },
-            {
-                "name": "onward",
-                "levels": [
-                    { "type": "block", "kind": 0 },
-                    { "type": "slot", "slot": 0, "kind": 0 },
-                    { "type": "walk", "walk": "onward", "kind": 0 }
-                ],
-                "keys": ["item", "item.next", "item.next.onward"]
-            }
-        ],
+        "name": "items", "version": 1,
+        "typeMember": "type", "inputTypeMember": "kind", "headerType": "header", "overlayType": "overlay",
+        "rules": {
+            "header": "R0", "version": "R0", "record": "R1", "form": "R2", "member": "R3", "target": "R4",
+            "emptyList": "R5", "lists": "R5", "blocks": "R6", "shared": "R7", "reachable": "R8"
+        },
+        "blocks": ["item"],
+        "kinds": [{ "name": "item", "identity": [], "slots": [{ "role": "next", "arity": "set", "target": "item" }] }],
+        "roots": "item",
+        "nodeRules": [],
+        "cycles": { "rule": "R9", "through": [] },
+        "references": { "rule": "R9", "forward": [] },
+        "walks": { "onward": { "from": "item", "roots": "next", "step": "next" } },
+        "subjects": {
+            "item": [{ "block": "item" }],
+            "reached": [{ "block": "item" }, { "walk": "onward" }],
+            "child": [{ "block": "item" }, { "slot": "next" }],
+            "onward": [{ "block": "item" }, { "slot": "next" }, { "walk": "onward" }]
+        },
         "lifts": [
             { "from": "reached", "to": "item", "form": "end" },
             { "from": "child", "to": "item", "form": "end" },
             { "from": "onward", "to": "child", "form": "end" }
-        ]
+        ],
+        "extensions": []
     }"#;
 
     const KINDS: [&str; 4] = ["item", "reached", "child", "onward"];
@@ -1469,7 +1452,7 @@ mod tests {
     }
 
     fn space_of(random: &mut Random, items: usize) -> Space {
-        let spec = Arc::new(Spec::parse(SPEC).expect("spec"));
+        let spec = Arc::new(Spec::compile(SPEC).expect("spec"));
         let mut records = vec![r#"{ "type": "header" }"#.to_string()];
         for _ in 0..items {
             let next: Vec<String> = (1..=items)
@@ -1603,7 +1586,7 @@ mod tests {
 
     #[test]
     fn rebuilds_what_a_failed_run_kept() {
-        let spec = Arc::new(Spec::parse(ROUTES).expect("spec"));
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let records = Arc::new(Records::parse(&spec, ROUTE_DOCUMENT).expect("records"));
         let mut space = Space::new(spec.clone(), Graph::new(&spec, records)).expect("space");
         let list = |space: &mut Space| {
@@ -1679,7 +1662,7 @@ mod tests {
 
     #[test]
     fn lifts_a_complement_over_a_repeated_child() {
-        let spec = Arc::new(Spec::parse(SPEC).expect("spec"));
+        let spec = Arc::new(Spec::compile(SPEC).expect("spec"));
         let document = br#"[{ "type": "header" }, { "type": "item", "next": [3, 3] }, { "type": "item" }, { "type": "item" }]"#;
         let records = Arc::new(Records::parse(&spec, document).expect("records"));
         let mut space = Space::new(spec.clone(), Graph::new(&spec, records)).expect("space");

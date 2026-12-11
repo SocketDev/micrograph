@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::graph::records::Records;
-use crate::graph::spec::{Spec, Walk, WalkFlag};
 use crate::query::hits::{Components, Lists, Replace};
+use crate::spec::{Spec, Walk, WalkFlag};
 use crate::util::bytes::HeapBytes;
 use crate::util::interner::Symbol;
 use crate::work::{Cache, Done, Work, error};
@@ -736,13 +736,13 @@ mod tests {
 
     use super::Model;
     use crate::graph::records::Records;
-    use crate::graph::spec::Spec;
+    use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::work::unmetered;
 
     #[test]
     fn shares_a_shadow_between_contexts_and_drops_it_with_its_run() {
-        let spec = Spec::parse(ROUTES).expect("spec");
+        let spec = Spec::compile(ROUTES).expect("spec");
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
         let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let (Some(one), Some(other)) = (model.context_of(7), model.context_of(8)) else {

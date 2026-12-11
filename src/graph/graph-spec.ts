@@ -65,9 +65,19 @@ export type GraphNodeAccess = {
   stringOf(node: number, column: number): unknown
 }
 
+export type GraphNodeTest =
+  | { readonly check: 'nonEmpty'; readonly slot: number }
+  | { readonly check: 'listedIn'; readonly slot: number; readonly list: number }
+  | { readonly check: 'distinctBy'; readonly slot: number; readonly field: number }
+  | { readonly check: 'distinctByUnlessAlike'; readonly slot: number; readonly field: number }
+  | { readonly check: 'functionalPairs'; readonly slot: number; readonly from: number; readonly to: number }
+  | { readonly check: 'twoOfOne'; readonly from: number; readonly to: number; readonly via: number }
+
 export type GraphNodeRule = {
   readonly rule: string
+  readonly detail: string
   readonly builder: boolean
+  readonly test: GraphNodeTest
   readonly check: (
     nodes: GraphNodeAccess,
     node: number,
@@ -267,6 +277,8 @@ export type GraphSpec = {
   readonly domain: GraphDomain | undefined
   readonly rebinding: GraphRebinding | undefined
   readonly extensions: readonly GraphExtensionUse[]
+  // The spec's JSON text: the native build compiles this, not the fields above.
+  readonly source: string
 }
 
 export type GraphExtensionUse = {
@@ -449,7 +461,7 @@ function compileKinds(raw: readonly RawKind[], blocks: readonly string[]) {
         named(roles, member, 'slot', `${where}.${name}.members`)
       }
       const slots = kind.slots.map((slot): GraphSlot => {
-        const member = members[slot.role]
+        const member = Object.hasOwn(members, slot.role) ? members[slot.role] : undefined
         const named =
           member === undefined
             ? undefined
@@ -881,115 +893,47 @@ export function compileGraphSpec(json: unknown): GraphSpec {
       detail: text(rule['detail'], `${where}.detail`),
     }
     const builder = flag(rule['builder'], `${where}.builder`, true)
-    let check: GraphNodeRule['check']
-    switch (rule['check']) {
-      case 'nonEmpty': {
-        const of = slot('slot')
-        check = (nodes, node) =>
-          nodes.targetsOf(node, of).length ? undefined : broken
+    const check = text(rule['check'], `${where}.check`)
+    let test: GraphNodeTest
+    switch (check) {
+      case 'nonEmpty':
+        test = { check, slot: slot('slot') }
         break
-      }
-      case 'listedIn': {
-        const of = slot('slot')
-        const among = slot('list')
-        check = (nodes, node) => {
-          const [one] = nodes.targetsOf(node, of)
-          if (one === undefined) {
-            return broken
-          }
-          for (const listed of nodes.targetsOf(node, among)) {
-            if (listed === one) {
-              return undefined
-            }
-          }
-          return broken
-        }
+      case 'listedIn':
+        test = { check, slot: slot('slot'), list: slot('list') }
         break
-      }
-      case 'distinctBy': {
-        const of = slot('slot')
-        const by = column(
-          targetOf(kinds, kind, of, where),
-          text(rule['field'], `${where}.field`),
-          where,
-        )
-        check = (nodes, node) => {
-          const targets = nodes.targetsOf(node, of)
-          const seen = new Set<unknown>()
-          for (const target of targets) {
-            seen.add(nodes.stringOf(target, by))
-          }
-          return seen.size === targets.length ? undefined : broken
-        }
-        break
-      }
+      case 'distinctBy':
       case 'distinctByUnlessAlike': {
         const of = slot('slot')
-        const target = targetOf(kinds, kind, of, where)
-        const by = column(target, text(rule['field'], `${where}.field`), where)
-        const width = kinds[target]?.strings.length ?? 0
-        check = (nodes, node) =>
-          distinctUnlessAlike(
-            nodes.targetsOf(node, of),
-            target => nodes.stringOf(target, by),
-            (a, b) => alikeRecords(nodes, width, a, b),
-          )
-            ? undefined
-            : broken
+        test = {
+          check,
+          slot: of,
+          field: column(targetOf(kinds, kind, of, where), text(rule['field'], `${where}.field`), where),
+        }
         break
       }
       case 'functionalPairs': {
         const of = slot('slot')
         const pair = targetOf(kinds, kind, of, where)
-        const from = role(
-          kinds,
-          pair,
-          text(rule['from'], `${where}.from`),
-          where,
-        )
-        const to = role(kinds, pair, text(rule['to'], `${where}.to`), where)
-        check = (nodes, node) => {
-          const pairs = nodes.targetsOf(node, of)
-          const froms = new Set<number | undefined>()
-          const tos: (number | undefined)[] = []
-          for (const entry of pairs) {
-            froms.add(nodes.targetsOf(entry, from)[0])
-            tos.push(nodes.targetsOf(entry, to)[0])
-          }
-          return froms.size === pairs.length &&
-            !tos.some(target => froms.has(target))
-            ? undefined
-            : broken
-        }
+        const from = role(kinds, pair, text(rule['from'], `${where}.from`), where)
+        test = { check, slot: of, from, to: role(kinds, pair, text(rule['to'], `${where}.to`), where) }
         break
       }
       case 'twoOfOne': {
         const from = slot('from')
         const to = slot('to')
-        const via = role(
-          kinds,
-          targetOf(kinds, kind, from, where),
-          text(rule['via'], `${where}.via`),
-          where,
-        )
-        // Nodes of two kinds are two nodes, so the target alone tells its form.
-        const through = (nodes: GraphNodeAccess, target: number | undefined) =>
-          target === undefined ? undefined : nodes.targetsOf(target, via)[0]
-        check = (nodes, node) => {
-          const [left] = nodes.targetsOf(node, from)
-          const [right] = nodes.targetsOf(node, to)
-          return left !== undefined &&
-            left !== right &&
-            through(nodes, left) === through(nodes, right)
-            ? undefined
-            : broken
+        test = {
+          check,
+          from,
+          to,
+          via: role(kinds, targetOf(kinds, kind, from, where), text(rule['via'], `${where}.via`), where),
         }
         break
       }
       default:
-        fail(where, `has no check ${String(rule['check'])}`)
+        return fail(where, `has no check ${check}`)
     }
-    nodeRules[kind]?.push({ rule: broken.rule, builder, check })
+    nodeRules[kind]?.push({ ...broken, builder, test, check: nodeCheck(kinds, test, broken) })
   }
 
   const walks = new Map<string, GraphWalk>()
@@ -1432,7 +1376,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
   return {
     name: text(spec['name'], 'name'),
     version:
-      typeof spec['version'] === 'number'
+      typeof spec['version'] === 'number' && Number.isFinite(spec['version'])
         ? spec['version']
         : fail('version', 'is no number'),
     typeMember: text(spec['typeMember'], 'typeMember'),
@@ -1458,6 +1402,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     domain,
     rebinding,
     extensions,
+    source: JSON.stringify(json),
   }
 }
 
@@ -1563,10 +1508,11 @@ function hasPath(tries: readonly GraphPathTrie[], path: readonly number[]): bool
 function checkLiftChains(subjects: ReadonlyMap<string, GraphSubject>, lifts: readonly GraphLift[]): void {
   const pairs = new Set<string>()
   for (const [at, { from, to }] of lifts.entries()) {
-    if (pairs.has(`${from}\0${to}`)) {
+    const pair = JSON.stringify([from, to])
+    if (pairs.has(pair)) {
       fail(`lifts[${at}]`, `lifts ${from} to ${to} again`)
     }
-    pairs.add(`${from}\0${to}`)
+    pairs.add(pair)
   }
   const ends = lifts.filter(lift => lift.form === 'end')
   for (const from of subjects.keys()) {
@@ -1874,6 +1820,67 @@ export function distinctUnlessAlike(
     }
   }
   return true
+}
+
+function nodeCheck(kinds: readonly GraphKind[], test: GraphNodeTest, broken: GraphBreak): GraphNodeRule['check'] {
+  switch (test.check) {
+    case 'nonEmpty':
+      return (nodes, node) => (nodes.targetsOf(node, test.slot).length ? undefined : broken)
+    case 'listedIn':
+      return (nodes, node) => {
+        const [one] = nodes.targetsOf(node, test.slot)
+        if (one === undefined) {
+          return broken
+        }
+        for (const listed of nodes.targetsOf(node, test.list)) {
+          if (listed === one) {
+            return undefined
+          }
+        }
+        return broken
+      }
+    case 'distinctBy':
+      return (nodes, node) => {
+        const targets = nodes.targetsOf(node, test.slot)
+        const seen = new Set<unknown>()
+        for (const target of targets) {
+          seen.add(nodes.stringOf(target, test.field))
+        }
+        return seen.size === targets.length ? undefined : broken
+      }
+    case 'distinctByUnlessAlike':
+      return (nodes, node) =>
+        distinctUnlessAlike(
+          nodes.targetsOf(node, test.slot),
+          target => nodes.stringOf(target, test.field),
+          (a, b) => alikeRecords(nodes, kinds[nodes.kindOf(a)]?.strings.length ?? 0, a, b),
+        )
+          ? undefined
+          : broken
+    case 'functionalPairs':
+      return (nodes, node) => {
+        const pairs = nodes.targetsOf(node, test.slot)
+        const froms = new Set<number | undefined>()
+        const tos: (number | undefined)[] = []
+        for (const entry of pairs) {
+          froms.add(nodes.targetsOf(entry, test.from)[0])
+          tos.push(nodes.targetsOf(entry, test.to)[0])
+        }
+        return froms.size === pairs.length && !tos.some(target => froms.has(target)) ? undefined : broken
+      }
+    case 'twoOfOne': {
+      // Nodes of two kinds are two nodes, so the target alone tells its form.
+      const through = (nodes: GraphNodeAccess, target: number | undefined) =>
+        target === undefined ? undefined : nodes.targetsOf(target, test.via)[0]
+      return (nodes, node) => {
+        const [left] = nodes.targetsOf(node, test.from)
+        const [right] = nodes.targetsOf(node, test.to)
+        return left !== undefined && left !== right && through(nodes, left) === through(nodes, right)
+          ? undefined
+          : broken
+      }
+    }
+  }
 }
 
 // §5's one rule, edges compared by target: records of one kind alike in

@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use crate::graph::spec::{Level, PathTrie, Spec, UnionPart, Walk};
 use crate::overlay::subject_graph::Graph;
+use crate::spec::{Level, PathTrie, Spec, UnionPart, Walk};
 use crate::util::packed::Packed;
 use crate::work::{Cache, Done, Work, error};
 

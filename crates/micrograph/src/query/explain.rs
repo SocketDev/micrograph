@@ -3,11 +3,11 @@ use std::sync::Arc;
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 use serde_json::Value as Json;
 
-use crate::graph::spec::{Level, Spec, Walk};
 use crate::query::model::Model;
 use crate::query::overlays::{OverlayValues, Overlays};
 use crate::query::relation::{Explained, Route};
 use crate::query::subjects::{Space, charge_sort};
+use crate::spec::{Level, Spec, Walk};
 use crate::work::{Done, Fail, Rule, Work, error, query_error};
 
 /// A package's states on a path to it, and the overlay values their subjects hold.

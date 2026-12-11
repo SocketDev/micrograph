@@ -3,7 +3,7 @@ use std::fmt;
 use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use serde_json::Value;
 
-use crate::graph::spec::{Arity, ParseStep, Slot, Spec};
+use crate::spec::{Arity, ParseStep, Slot, Spec};
 use crate::util::interner::{Interner, Symbol};
 use crate::util::js::number;
 use crate::work::{Done, Fail, error};

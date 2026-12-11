@@ -1,11 +1,22 @@
 use rustc_hash::FxHashMap as HashMap;
 
-use serde::Deserialize;
-
 use crate::work::{Done, Rule, error, query_error};
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
+mod compile;
+mod describe;
+mod error;
+mod json;
+mod lifts;
+mod paths;
+mod read;
+mod rules;
+#[cfg(test)]
+mod tests;
+mod walks;
+
+pub use error::SpecError;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Arity {
     One,
     Optional,
@@ -13,69 +24,141 @@ pub enum Arity {
     Set,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl Arity {
+    pub fn name(self) -> &'static str {
+        match self {
+            Arity::One => "one",
+            Arity::Optional => "optional",
+            Arity::Ordered => "ordered",
+            Arity::Set => "set",
+        }
+    }
+}
+
 pub struct Slot {
     pub role: String,
+    /// The record member that holds the slot in this form.
     pub name: String,
     pub arity: Arity,
+    /// A record of the form always has it, empty or not.
+    pub required: bool,
+    pub target: String,
     pub target_kind: i32,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
+#[derive(Clone, Copy)]
 pub enum ParseStep {
     String { string: usize },
     Slot { slot: usize },
 }
 
-#[derive(Deserialize)]
 pub struct Form {
     pub index: usize,
+    pub name: String,
     pub slots: Vec<Slot>,
+    /// One per flag field of the kind.
     pub flags: Vec<bool>,
     pub parse: Vec<ParseStep>,
     pub required: Vec<String>,
     pub allowed: Vec<String>,
 }
 
-#[derive(Deserialize)]
 pub struct StringField {
     pub name: String,
     pub optional: bool,
+    /// Given to the builder as a host value, written as the host's string.
+    pub host: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy)]
+pub enum IdentityField {
+    String(usize),
+    Flag(usize),
+}
+
 pub struct Kind {
     pub index: usize,
     pub name: String,
+    pub block: usize,
     pub strings: Vec<StringField>,
     pub flag_names: Vec<String>,
+    pub identity: Vec<IdentityField>,
     pub roles: Vec<String>,
+    pub arities: Vec<Arity>,
     pub forms: Vec<Form>,
     pub default_form: usize,
     pub discriminators: Vec<String>,
+    /// Whether a cycle of kinds passes through it.
+    pub cyclic: bool,
 }
 
-#[derive(Deserialize, Clone, Copy)]
+/// What a node rule checks of a node, by slot and string column.
+#[derive(Clone, Copy)]
+pub enum NodeCheck {
+    NonEmpty { slot: usize },
+    ListedIn { slot: usize, list: usize },
+    DistinctBy { slot: usize, field: usize },
+    DistinctByUnlessAlike { slot: usize, field: usize },
+    FunctionalPairs { slot: usize, from: usize, to: usize },
+    TwoOfOne { from: usize, to: usize, via: usize },
+}
+
+pub struct NodeRule {
+    pub rule: String,
+    pub detail: String,
+    /// Whether the builder refuses a node that breaks it.
+    pub builder: bool,
+    pub check: NodeCheck,
+}
+
+pub struct Edge {
+    pub kind: i32,
+    pub slot: usize,
+    pub form: Option<usize>,
+    pub within_cycle: bool,
+}
+
+pub struct EdgeSet {
+    pub rule: String,
+    pub edges: Vec<Edge>,
+}
+
+pub struct ReachedWithin {
+    pub rule: String,
+    pub scope: i32,
+    pub within: usize,
+    pub listed: Vec<PathTrie>,
+    pub own: Vec<PathTrie>,
+    pub step: usize,
+    pub kind: i32,
+    pub form: usize,
+    pub target: usize,
+}
+
+pub struct Numbering {
+    pub rule: String,
+    pub kind: i32,
+    pub step: usize,
+    pub roots: Vec<PathTrie>,
+}
+
+#[derive(Clone, Copy)]
 pub struct Rewrite {
     pub slot: usize,
     pub from: usize,
     pub to: usize,
 }
 
-#[derive(Deserialize, Clone, Copy)]
-#[serde(rename_all = "camelCase")]
+/// A node whose `via` names an `into` continues the walk from every walk
+/// source the `into` lists in `enter`, or from those `match` names alike.
+#[derive(Clone, Copy)]
 pub struct Crossing {
     pub via: usize,
     pub into: i32,
     pub enter: usize,
-    #[serde(rename = "match")]
     pub match_: usize,
 }
 
-#[derive(Deserialize)]
 pub struct Walk {
     pub name: String,
     pub from: i32,
@@ -84,17 +167,15 @@ pub struct Walk {
     pub node: i32,
     pub rewrite: Option<Rewrite>,
     pub cross: Option<Crossing>,
+    /// Flags of a node or source whose list may not be all, and is not.
     pub unresolved: Option<WalkFlag>,
-    #[serde(default)]
     pub incomplete: Option<WalkFlag>,
 }
 
 /// A walk flag's index among the flags of `N` and of `from`, where each declares it.
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct WalkFlag {
-    #[serde(default)]
     pub node: Option<usize>,
-    #[serde(default)]
     pub from: Option<usize>,
 }
 
@@ -110,13 +191,12 @@ impl WalkFlag {
     }
 }
 
-#[derive(Deserialize, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Dependencies {
     pub kind: i32,
     pub slot: usize,
 }
 
-#[derive(Deserialize)]
 pub struct Domain {
     pub walk: String,
     pub package: i32,
@@ -152,22 +232,35 @@ fn bound<'a>(field: &'a Option<String>, name: &str) -> Done<&'a str> {
     }
 }
 
-#[derive(Deserialize)]
+/// A trie of slot paths: each step's targets in turn, every branch below a
+/// target before the next target.
 pub struct PathTrie {
     pub slot: usize,
     pub leaf: bool,
     pub below: Vec<PathTrie>,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
+impl Drop for PathTrie {
+    fn drop(&mut self) {
+        let mut below = std::mem::take(&mut self.below);
+        while let Some(mut trie) = below.pop() {
+            below.append(&mut trie.below);
+        }
+    }
+}
+
+/// Recursion as deep as a spec's paths, on a stack grown as it needs.
+fn deeper<T>(step: impl FnOnce() -> T) -> T {
+    stacker::maybe_grow(64 * 1024, 1024 * 1024, step)
+}
+
+/// A `Level` part walks from the level two above it.
+#[derive(PartialEq)]
 pub enum UnionPart {
     Each { each: usize, walk: String },
     Level { walk: String },
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
 pub enum Level {
     Block {
         kind: i32,
@@ -205,15 +298,14 @@ impl Level {
     }
 }
 
-#[derive(Deserialize)]
 pub struct Subject {
     pub name: String,
     pub levels: Vec<Level>,
+    pub kinds: Vec<String>,
     pub keys: Vec<String>,
 }
 
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(tag = "form", rename_all = "camelCase")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LiftForm {
     End,
     Level,
@@ -221,72 +313,96 @@ pub enum LiftForm {
     Name { slot: usize },
 }
 
+impl LiftForm {
+    pub fn name(self) -> &'static str {
+        match self {
+            LiftForm::End => "end",
+            LiftForm::Level => "level",
+            LiftForm::Reach => "reach",
+            LiftForm::Name { .. } => "name",
+        }
+    }
+}
+
 /// A name lift follows `slot` of the source's last node.
-#[derive(Deserialize)]
 pub struct SpecLift {
     pub from: String,
     pub to: String,
-    #[serde(flatten)]
     pub form: LiftForm,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Rules {
-    pub record: String,
-    pub form: String,
-    pub member: String,
-    pub target: String,
+pub enum Match {
+    Identity {
+        identity: Vec<usize>,
+        via: Option<usize>,
+    },
+    Position,
 }
 
-/// The parts of a compiled spec the engine reads, in the order the spec
-/// declares them.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+pub struct Rebinding {
+    pub matches: Vec<(i32, Match)>,
+    /// By the kind of node a walk reads: the slot its reading stands for.
+    pub via: Vec<(i32, usize)>,
+    /// The kinds subject paths pass through, which a cut may sit beneath.
+    pub prefixes: Vec<i32>,
+}
+
+pub enum Param {
+    One(String),
+    Many(Vec<String>),
+}
+
+pub struct Extension {
+    pub name: String,
+    pub rule: String,
+    pub params: Vec<(String, Param)>,
+}
+
+pub struct Rules {
+    pub header: String,
+    pub version: String,
+    pub record: String,
+    pub member: String,
+    pub target: String,
+    pub form: String,
+    pub empty_list: String,
+    pub lists: String,
+    pub blocks: String,
+    pub shared: String,
+    pub reachable: String,
+}
+
+/// A compiled spec, in the order the spec declares its parts.
 pub struct Spec {
+    pub name: String,
+    pub version: f64,
     pub type_member: String,
+    /// The member naming a builder input's kind.
+    pub input_type_member: String,
+    pub header_type: String,
+    pub overlay_type: String,
     pub rules: Rules,
     pub kinds: Vec<Kind>,
+    pub blocks: Vec<i32>,
+    pub roots: i32,
+    pub string_columns: usize,
+    pub node_rules: Vec<Vec<NodeRule>>,
+    pub cycles: EdgeSet,
+    pub references: EdgeSet,
+    pub reached_within: Option<ReachedWithin>,
+    pub numbering: Option<Numbering>,
     pub walks: Vec<Walk>,
     pub subjects: Vec<Subject>,
-    #[serde(default)]
     pub lifts: Vec<SpecLift>,
     pub domain: Option<Domain>,
-    #[serde(skip)]
+    pub rebinding: Option<Rebinding>,
+    pub extensions: Vec<Extension>,
     kind_index: HashMap<String, usize>,
-    #[serde(skip)]
     walk_index: HashMap<String, usize>,
-    #[serde(skip)]
     subject_index: HashMap<String, usize>,
 }
 
 impl Spec {
-    pub fn parse(json: &str) -> Done<Spec> {
-        let mut spec: Spec = match serde_json::from_str(json) {
-            Ok(spec) => spec,
-            Err(problem) => return error(format!("The engine cannot read the spec: {problem}")),
-        };
-        spec.kind_index = spec
-            .kinds
-            .iter()
-            .enumerate()
-            .map(|(at, kind)| (kind.name.clone(), at))
-            .collect();
-        spec.walk_index = spec
-            .walks
-            .iter()
-            .enumerate()
-            .map(|(at, walk)| (walk.name.clone(), at))
-            .collect();
-        spec.subject_index = spec
-            .subjects
-            .iter()
-            .enumerate()
-            .map(|(at, subject)| (subject.name.clone(), at))
-            .collect();
-        Ok(spec)
-    }
-
     pub fn kind_named(&self, name: &str) -> Option<usize> {
         self.kind_index.get(name).copied()
     }
@@ -322,9 +438,7 @@ impl Spec {
     }
 
     pub fn kind(&self, index: i32) -> Option<&Kind> {
-        usize::try_from(index)
-            .ok()
-            .and_then(|at| self.kinds.get(at))
+        paths::kind_at(&self.kinds, index)
     }
 }
 

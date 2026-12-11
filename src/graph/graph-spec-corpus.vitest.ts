@@ -1,0 +1,127 @@
+import { describe, expect, it } from 'vitest'
+
+import { RICH_SBOM_SPEC } from '../format/document.js'
+import { GraphQueryEngine } from '../query/graph-query.js'
+import { NATIVE } from '../testing/test-query.js'
+import { below, random } from '../testing/test-scenarios.js'
+import {
+  type SpecOutcome,
+  child,
+  editedSpec,
+  isRecord,
+  specBase,
+  specCorpus,
+  specCorpusText,
+  specOutcome,
+} from '../testing/test-spec-corpus.js'
+import { GraphSpecError } from './graph-spec.js'
+
+const CASES = specCorpus()
+
+function nativeOutcome(json: unknown): SpecOutcome {
+  try {
+    return { compiled: JSON.parse(new NATIVE.NativeSpec(JSON.stringify(json)).compiled()) }
+  } catch (error) {
+    const thrown = error instanceof Error ? error.message : ''
+    if (thrown.startsWith('spec:\n')) {
+      return { refused: thrown.slice('spec:\n'.length) }
+    }
+    throw error
+  }
+}
+
+describe('the spec corpus', () => {
+  it('is what compileGraphSpec makes of each case', async () => {
+    await expect(specCorpusText(CASES)).toMatchFileSnapshot('../../corpus/format/spec.jsonl')
+  })
+
+  it.each(CASES.map(entry => [entry.name, entry] as const))('compiles natively alike: %s', (_, entry) => {
+    expect(nativeOutcome(editedSpec(specBase(entry.base), entry.edits))).toEqual(entry.expected)
+  })
+})
+
+type Path = readonly (string | number)[]
+
+function places(value: unknown, path: Path = []): Path[] {
+  const members: [string | number, unknown][] = Array.isArray(value)
+    ? [...value.entries()]
+    : isRecord(value)
+      ? Object.entries(value)
+      : []
+  return [path, ...members.flatMap(([key, member]) => places(member, [...path, key]))]
+}
+
+function valueAt(value: unknown, path: Path): unknown {
+  return path.reduce(child, value)
+}
+
+function texts(value: unknown): string[] {
+  return places(value).flatMap(path => {
+    const at = valueAt(value, path)
+    const key = path.at(-1)
+    return [...(typeof at === 'string' ? [at] : []), ...(typeof key === 'string' ? [key] : [])]
+  })
+}
+
+describe('a spec compiled natively', () => {
+  it('compiles mutated specs as compileGraphSpec does', () => {
+    const next = random(0x2545f491)
+    const pick = (bound: number) => below(next, bound)
+    const bases = ['src/format/rich-sbom-spec.json', 'src/testing/test-atlas-spec.json'].map(specBase)
+    const pool: unknown[] = [null, true, false, 0, 1, 2, -1, 1.5, '', [], {}, [[]], ['reached'], 'cycle', '0', '10']
+    for (const base of bases) {
+      pool.push(...new Set(texts(base)))
+    }
+    const names = pool.filter(value => typeof value === 'string')
+    let compiled = 0
+    for (let round = 0; round < 4000; round++) {
+      const json = structuredClone(bases[pick(bases.length)])
+      const changes: string[] = []
+      for (let change = 1 + pick(3); change > 0; change--) {
+        const all = places(json).filter(path => path.length > 0)
+        const path = all[pick(all.length)] ?? []
+        const parent = valueAt(json, path.slice(0, -1))
+        const key = path.at(-1) ?? ''
+        const choice = pick(5)
+        const value = choice === 0 ? structuredClone(valueAt(json, all[pick(all.length)] ?? [])) : pool[pick(pool.length)]
+        if (choice === 4 && Array.isArray(parent)) {
+          parent.push(value)
+          changes.push(`${path.slice(0, -1).join('.')}.- = ${JSON.stringify(value)}`)
+        } else if (choice === 4 && isRecord(parent)) {
+          const name = names[pick(names.length)] ?? ''
+          parent[name] = value
+          changes.push(`${[...path.slice(0, -1), name].join('.')} = ${JSON.stringify(value)}`)
+        } else if (choice === 1 && isRecord(parent)) {
+          Reflect.deleteProperty(parent, String(key))
+          changes.push(`delete ${path.join('.')}`)
+        } else if (choice === 1 && Array.isArray(parent) && typeof key === 'number') {
+          parent.splice(key, 1)
+          changes.push(`remove ${path.join('.')}`)
+        } else if (Array.isArray(parent) && typeof key === 'number') {
+          parent[key] = value
+          changes.push(`${path.join('.')} = ${JSON.stringify(value)}`)
+        } else if (isRecord(parent)) {
+          parent[String(key)] = value
+          changes.push(`${path.join('.')} = ${JSON.stringify(value)}`)
+        }
+      }
+      const expected = specOutcome(json)
+      compiled += 'compiled' in expected ? 1 : 0
+      expect({ changes, outcome: nativeOutcome(json) }).toEqual({ changes, outcome: expected })
+    }
+    expect(compiled).toBeGreaterThan(100)
+  }, 60_000)
+
+  it('throws a refusal as a GraphSpecError', () => {
+    const spec = { ...RICH_SBOM_SPEC, source: '{}' }
+    expect(() => new GraphQueryEngine(NATIVE, spec, new Uint8Array())).toThrow(
+      new GraphSpecError('Spec blocks: is no list'),
+    )
+  })
+
+  it('refuses lone surrogates, numbers beyond binary64 and duplicate names', () => {
+    for (const text of ['{"name":"a","name":"b"}', '"\\ud800"', '{"version":1e400}', '[']) {
+      expect(() => new NATIVE.NativeSpec(text)).toThrow(/^spec:\nSpec text: /)
+    }
+  })
+})

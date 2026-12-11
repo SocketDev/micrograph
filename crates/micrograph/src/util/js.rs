@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+pub const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
 /// A number as JavaScript's `String(number)` writes it.
 pub fn number(value: f64) -> String {
     if value.is_nan() {

@@ -77,7 +77,9 @@ fn main() -> ExitCode {
 
 // One cold run on a fresh engine per process: the allocator's peak is never reset.
 fn measure(spec: &str, document: &str, queries: &str, name: &str) -> Result<(), String> {
-    let spec = Arc::new(Spec::parse(&read(spec, std::fs::read_to_string)?).map_err(failed)?);
+    let spec = Arc::new(
+        Spec::compile(&read(spec, std::fs::read_to_string)?).map_err(|error| error.to_string())?,
+    );
     let queries: Vec<Query> = serde_json::from_str(&read(queries, std::fs::read_to_string)?)
         .map_err(|problem| problem.to_string())?;
     let query = queries

@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 
 use crate::graph::records::Records;
-use crate::graph::spec::{Spec, Walk};
+use crate::spec::{Spec, Walk};
 use crate::util::bytes::shared_bytes;
 use crate::work::{Cache, Done, Work, error};
 

@@ -1403,14 +1403,14 @@ mod tests {
 
     use super::{Relation, crossed_cycles, read};
     use crate::graph::records::Records;
-    use crate::graph::spec::Spec;
     use crate::query::model::Model;
+    use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::work::{Meter, Work, unmetered};
 
     #[test]
     fn charges_building_beyond_its_reading() {
-        let spec = Spec::parse(ROUTES).expect("spec");
+        let spec = Spec::compile(ROUTES).expect("spec");
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
         let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
