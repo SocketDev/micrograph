@@ -181,6 +181,8 @@ Root states of a source `s` of kind `from` are `(s, r)` for `r ∈ roots(s)`. A 
 
 A path is written as its **segments**, the maximal runs of states of one source: `[{source, nodes}]`.
 
+The **graph** of `s` is the states and edges on some walk from a root state of `s` to a target. Its states fall into **reads**, the sources of kind `from` they belong to. The **block** of a read `r` is the states of `r` reached from its root states that reach a target, both over the crossed graph, with the edges between them. A block depends only on its read, so sources that share a read share its block.
+
 **Selectors**, per partition:
 
 | Selector | Partition | Answer per partition | Cost |
@@ -189,7 +191,7 @@ A path is written as its **segments**, the maximal runs of states of one source:
 | `shortest k` | `(s, t)` | the first `k` paths in path order | bounded before listing (§6) |
 | `all` | `(s, t)` | every path, in path order | count × length, bounded before listing |
 | `reaches` | `s` | whether any path exists, and the caveat from `s` (§7) | linear |
-| `graph` | `s` | the states and edges on some walk from a root state to a target | linear |
+| `graph` | `s` | the graph of `s`, as the blocks of its reads (§6) | linear |
 | `sources` | — | the sources with a path, as nodes | linear |
 
 **Path order:** fewer states first, then the lexicographically lesser sequence of `(source, node)` positions.
@@ -235,7 +237,7 @@ In MicroSBOM:
   - These are the packages the workspace reads in two ways (RS §5, "twice"). Package ids are opaque (RS §3), so versions of one name are not compared.
   - Cost: linear in the lists and walks the `reads` subjects read.
 - **`explain(packages, overlays, sources, cross)`:** why each package is present, as one graph with what overlays say of it.
-  - Per package `x`, the states and edges of `graph` over `paths(W, cross, sources, deps(x))`, united over sources. Packages with no path are left out. `sources` are as in `why`.
+  - Per package `x`, the graphs (§4.4) of `paths(W, cross, sources, deps(x))`, united over sources. Packages with no path are left out. `sources` are as in `why`.
   - A state `(g, n)` carries the values of each overlay on its subjects of the overlay's kind `K`: those ending in `n` when `K` ends in `N`, and at a root state (`n ∈ roots(g)`) those ending in `g` or in a member entering `g`.
   - A subject is the state's when each of its levels of kind `from` holds `g` and each of kind `into` holds a member entering `g`.
   - Members enter `g` by the routes that reach it on a path: a member source entering `g`, the member a crossing into `g` names, and, for `g` as a source, every member whose `enter` lists `g`. Attributions belong to a state, not to a route.
@@ -273,12 +275,16 @@ Rule    ::= "param" | "limit"                              -- §9
 | `count` | `{source, target, count}`, count exact | source, then target |
 | `shortest`, `all` | `{source, target, paths: [[Segment+]+]}` | source, target; paths in path order |
 | `reaches` | `{source, reaches, unresolved: [Nat*], incomplete: [Nat*]}`, every source | source |
-| `graph` | `{source, states: [[source, node]+], edges: [[Nat, Nat]*]}` | source; states in position order; edges as indices into `states`, one per list entry, ascending |
+| `graph` | `{read, nodes: [Nat+], edges: [[Nat, Nat]*], crossings: [[Nat, Nat, Nat]*]}` or `{source, reads: [Nat+]}` | by source: the blocks of its reads not listed before, by read, then the source; nodes ascending; edges and crossings ascending |
 | `why` | `{package, source?, paths, total?}` | package, then source |
 | `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in RS §8 order, then package |
-| `explain` | `{package, states: [[source, node]+], edges: [[Nat, Nat]*], attributions: [{state: Nat, overlay, subject: path, value}*]}` | package; states and edges as `graph`; attributions by state, then overlay as given, then subject in RS §8 order |
+| `explain` | `{package, states: [[source, node]+], edges: [[Nat, Nat]*], attributions: [{state: Nat, overlay, subject: path, value}*]}` | package; states in position order; edges as indices into `states`, one per list entry, ascending; attributions by state, then overlay as given, then subject in RS §8 order |
 
 - A value's items are its list entries, but a `subjects` or `occurrences` value, and a `nodes` value given as every node of a kind but some, is one item. A stream's `items` chunks hold them in order; joined, they are the value. Each holds at least one item, but an empty value is one chunk. A stream option bounds the bytes of a chunk's items in the engine's encoding, which one item may exceed; where chunks break is the engine's, only their join is specified.
+- A `graph` block of read `r` lists its states `(r, n)` as `nodes`, by `n`. `edges` are `[i, j]` per edge between them, as indices into `nodes`; a crossing from `r` into `r` is one of them. `crossings` are `[i, r′, j]` per edge into another read `r′`, `j` indexing `r′`'s `nodes`. Both are one per edge of the crossed graph (§1).
+- A source's `reads` are its graph's reads, ascending; every `r′` their blocks' crossings name is among them. Its graph is rebuilt from their blocks:
+  - states: `(r, n)` for each `r` in `reads` in order, then each `n` in `r`'s `nodes`;
+  - edges, ascending: `[o(r) + i, o(r) + j]` per `[i, j]` in `r`'s `edges`, and `[o(r) + i, o(r′) + j]` per `[i, r′, j]` in its `crossings`, where `o(r)` counts the states before `r`'s.
 - Walk answers are keyed by node, not subject: a reading depends only on its source node (RS §5). `at(subjects(K), …)` maps nodes to subjects.
 - Counts are natural numbers of any size.
 - `count`, `shortest` and `all` leave out pairs with no path; only `reaches` lists every source.
@@ -311,7 +317,7 @@ Rule    ::= "param" | "limit"                              -- §9
 - **B2 Past the step budget,** the run fails `steps`.
 - **B3 Listings check first.** `shortest k`, `all` and `why` bound their listing's steps before listing and fail if the budget left cannot pay.
 - **B4 Time limit:** wall-clock milliseconds from the run's start, checked at least once per fixed number of steps. Past it, the run fails `time`. A stream's clock stops in the pauses between its chunks.
-- **B5 Memory limit:** the bytes the run holds at once of everything that grows with its input or answer: subject sets, relations, graphs, listings, scratch, the answer, its record of the cache entries it builds or writes into (B6), and the chunk or listing being written; `held` is the most. Past it, the run fails `memory`; a listing fails as it is written, not after. The cache entries a run builds are the engine's, not the run's: their bytes are its `built`, entries a failure drops included, which no limit counts. Each engine counts its own bytes, so engines need not agree on `held` or `built`. A stream holds its answer until it is closed or fails, which releases it. An item, listing or `end` beyond the host's largest string fails `memory`, the `end` then without its problems; a failed listing or `end` still beyond it is thrown. The check counts a listing's or `end`'s stats at their longest in the engine's encoding, so no stat decides it. A run or listing whose host sets no limit gets the engine's default: 8 bytes per byte the engine holds for its document's records, overlays aside, at least 64 MB and at most 500 MB.
+- **B5 Memory limit:** the bytes the run holds at once of everything that grows with its input or answer: subject sets, relations, graphs, listings, scratch, the answer, its record of the cache entries it builds or writes into (B6), and the chunk or listing being written; `held` is the most. Past it, the run fails `memory`; a listing fails as it is written, not after. The cache entries a run builds are the engine's, not the run's: their bytes are its `built`, entries a failure drops included, which no limit counts. Each engine counts its own bytes, so engines need not agree on `held` or `built`. A stream holds its answer, or what it needs to write the rest of it, until it is closed or fails, which releases it. An item, listing or `end` beyond the host's largest string fails `memory`, the `end` then without its problems; a failed listing or `end` still beyond it is thrown. The check counts a listing's or `end`'s stats at their longest in the engine's encoding, so no stat decides it. A run or listing whose host sets no limit gets the engine's default: 8 bytes per byte the engine holds for its document's records, overlays aside, at least 64 MB and at most 500 MB.
 - **B6 Cache.** A run reuses entries earlier runs built, without charge, and a failed run's entries are dropped, unless a later run's entries live in them. An entry is built when a run first needs it. A run's steps, `held` and `built` depend on the cache; its value does not.
 - **B7 Fails whole.** A failed run returns no part of an answer. A stream ends with exactly one `end`, its last chunk, unless it is thrown (B5); items it yields before an error `end` or a throw are partial.
 

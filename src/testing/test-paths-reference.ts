@@ -1,9 +1,13 @@
-import type { GraphCrossingEntry, GraphPathSegment } from '../query/graph-query.js'
+import type { GraphBlock, GraphCrossingEntry, GraphItem, GraphPathSegment } from '../query/graph-query.js'
 import type { ReferenceWalk } from './test-walk-reference.js'
 
 type State = readonly [source: number, node: number]
 
 export type ReferenceGraph = { readonly states: readonly State[]; readonly edges: readonly (readonly [number, number])[] }
+
+type ReferenceBlock = Pick<GraphBlock, 'nodes' | 'edges'> & {
+  readonly crossings: readonly (readonly [from: number, into: number, node: number])[]
+}
 
 export type ReferencePaths = {
   /** Per target, the number of condensed paths from `source`; undefined past `most` steps of search. */
@@ -15,6 +19,88 @@ export type ReferencePaths = {
   /** The unresolved nodes any of `sources` reaches, ascending. */
   caveat(sources: readonly number[]): number[]
   graph(source: number): ReferenceGraph | undefined
+  /** `read`'s states on a path from its own roots, by node, with the edges from them; crossings name the entered state's node. */
+  block(read: number): ReferenceBlock
+}
+
+/** §6's `graph` items for `sources`, each source's graph checked against its blocks' union. */
+export function referenceGraphItems(paths: ReferencePaths, sources: readonly number[]): GraphItem[] {
+  const blocks = new Map<number, ReferenceBlock>()
+  const blockOf = (read: number): ReferenceBlock => {
+    const known = blocks.get(read) ?? paths.block(read)
+    blocks.set(read, known)
+    return known
+  }
+  const items: GraphItem[] = []
+  const listed = new Set<number>()
+  for (const source of sources) {
+    const graph = paths.graph(source)
+    if (!graph) {
+      continue
+    }
+    const reads = [...new Set(graph.states.map(([read]) => read))].sort((a, b) => a - b)
+    for (const read of reads.filter(read => !listed.has(read))) {
+      const { nodes, edges, crossings } = blockOf(read)
+      const ranked = crossings.map(([from, into, node]): [number, number, number] => [from, into, rankIn(blockOf(into), into, node)])
+      items.push({ read, nodes, edges, crossings: ranked.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) })
+      listed.add(read)
+    }
+    items.push({ source, reads })
+    const rebuilt = rebuiltGraph(items, source)
+    if (JSON.stringify(rebuilt) !== JSON.stringify(graph)) {
+      throw new Error(`Source ${source}'s graph is not the union of its reads' blocks`)
+    }
+  }
+  return items
+}
+
+/** §6: a source's graph from the blocks of its reads. */
+export function rebuiltGraph(items: readonly GraphItem[], source: number): ReferenceGraph | undefined {
+  const blocks = new Map<number, GraphBlock>()
+  for (const item of items) {
+    if ('read' in item) {
+      blocks.set(item.read, item)
+    } else if (item.source === source) {
+      const offsets = new Map<number, number>()
+      const states: State[] = []
+      for (const read of item.reads) {
+        offsets.set(read, states.length)
+        states.push(...blockAt(blocks, read).nodes.map((node): State => [read, node]))
+      }
+      const offset = (read: number) => {
+        const at = offsets.get(read)
+        if (at === undefined) {
+          throw new Error(`Read ${read} is crossed into but not among source ${source}'s reads`)
+        }
+        return at
+      }
+      const edges = item.reads.flatMap(read => {
+        const block = blockAt(blocks, read)
+        return [
+          ...block.edges.map(([from, to]): [number, number] => [offset(read) + from, offset(read) + to]),
+          ...block.crossings.map(([from, into, to]): [number, number] => [offset(read) + from, offset(into) + to]),
+        ]
+      })
+      return { states, edges: edges.sort(compareStates) }
+    }
+  }
+  return undefined
+}
+
+function rankIn(block: ReferenceBlock, read: number, node: number): number {
+  const at = block.nodes.indexOf(node)
+  if (at < 0) {
+    throw new Error(`Node ${node} is entered but not in read ${read}'s block`)
+  }
+  return at
+}
+
+function blockAt(blocks: ReadonlyMap<number, GraphBlock>, read: number): GraphBlock {
+  const block = blocks.get(read)
+  if (!block) {
+    throw new Error(`Read ${read} is not listed before its source`)
+  }
+  return block
 }
 
 /** A listed path's states, read back from its segments. */
@@ -264,8 +350,35 @@ export function referencePaths(
           }
         }
       })
-      edges.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      edges.sort(compareStates)
       return { states: on.map(state => stateAt(states, state)), edges }
+    },
+    block(read) {
+      const roots = walk.roots(read).map(root => {
+        const id = ids.get(`${read}:${root}`)
+        if (id === undefined) {
+          throw new Error(`Read ${read}'s root ${root} is no state`)
+        }
+        return id
+      })
+      const on = [...reach(roots)].filter(state => leads[state] && stateAt(states, state)[0] === read)
+      on.sort((a, b) => compareStates(stateAt(states, a), stateAt(states, b)))
+      const index = new Map(on.map((state, at) => [state, at]))
+      const edges: [number, number][] = []
+      const crossings: [number, number, number][] = []
+      on.forEach((state, from) => {
+        for (const next of edgesOf(state)) {
+          const [into, node] = stateAt(states, next)
+          const to = index.get(next)
+          if (to !== undefined) {
+            edges.push([from, to])
+          } else if (into !== read && leads[next]) {
+            crossings.push([from, into, node])
+          }
+        }
+      })
+      edges.sort(compareStates)
+      return { nodes: on.map(state => stateAt(states, state)[1]), edges, crossings }
     },
   }
 }
