@@ -182,7 +182,7 @@ class Cases {
     return Object.keys(host).length ? host : undefined
   }
 
-  /** A case whose answer the brute-force reference gives; none where its search is too long. */
+  // None where the reference's search is too long.
   reference(
     name: string,
     query: Query,

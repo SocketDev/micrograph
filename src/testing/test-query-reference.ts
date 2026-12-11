@@ -154,7 +154,7 @@ export function referenceAnswer(
 
   const read = paramNames(node, new Set())
   for (const name of read) {
-    if (!(name in params)) {
+    if (!Object.hasOwn(params, name)) {
       return { ok: false, error: { kind: 'query', rule: 'param' }, problems: [] }
     }
   }

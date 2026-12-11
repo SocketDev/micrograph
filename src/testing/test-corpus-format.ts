@@ -111,6 +111,14 @@ function referenceOverlayRecord(
   }
 }
 
+function matched(pattern: RegExp, text: string): string {
+  const [, found] = pattern.exec(text) ?? []
+  if (found === undefined) {
+    throw new Error(`The docs have no ${pattern}`)
+  }
+  return found
+}
+
 type BuilderNode = Readonly<Record<string, unknown>>
 
 type BuilderValue = { readonly overlay: string; readonly subject: readonly number[]; readonly value: unknown }
@@ -349,7 +357,7 @@ function exampleInput(): { nodes: BuilderNode[]; values: BuilderValue[] } {
 
 function readmeCase(): WriteCase {
   const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8')
-  const [, expected = ''] = /writes:\n\n```json\n(.*?)\n```/s.exec(readme) ?? []
+  const expected = matched(/writes:\n\n```json\n(.*?)\n```/s, readme)
   const nodes: BuilderNode[] = [
     { type: 'package', id: 'lodash@4.17.21' },
     { type: 'dependency', package: 0 },
@@ -372,7 +380,7 @@ function readmeCase(): WriteCase {
 function bodiesCase(): WriteCase {
   const { nodes, values } = exampleInput()
   const section = readFileSync(new URL('../../docs/rich-sbom.md', import.meta.url), 'utf8')
-  const [, block = ''] = /adds two bodies.*?```json\n(.*?)```/s.exec(section) ?? []
+  const block = matched(/adds two bodies.*?```json\n(.*?)```/s, section)
   const [first, second, affects] = block
     .trim()
     .split('\n')
@@ -551,7 +559,7 @@ function validateLine({ name, document, expected, also, lockfileForm, registry }
     registry: registry ?? 'rich-sbom',
     ...(lockfileForm === undefined ? {} : { options: { lockfileForm } }),
     document,
-    expected,
+    expected: [...expected].sort(),
     ...(also === undefined ? {} : { also }),
   })
 }
@@ -566,7 +574,7 @@ type RoundTrip = {
 
 function examplesMacrograph(): string {
   const section = readFileSync(new URL('../../docs/rich-sbom.md', import.meta.url), 'utf8')
-  const [, block = ''] = /The same document as a macrograph.*?```json\n(.*?)```/s.exec(section) ?? []
+  const block = matched(/The same document as a macrograph.*?```json\n(.*?)```/s, section)
   return block
 }
 

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -11,10 +11,19 @@ const OUT = process.env['MICROGRAPH_CORPUS_OUT']
 const HANDWRITTEN = new Set(['README.md', 'format/spec.jsonl'])
 
 function filesUnder(directory: string): string[] {
-  return readdirSync(directory).flatMap(name => {
+  return readdirSync(directory).filter(name => !name.startsWith('.')).flatMap(name => {
     const path = join(directory, name)
     return statSync(path).isDirectory() ? filesUnder(path) : [relative(COMMITTED, path)]
   })
+}
+
+function count(name: string, otherwise: number): number {
+  const given = process.env[name]
+  const found = given === undefined ? otherwise : Number(given)
+  if (!Number.isSafeInteger(found) || found < 1) {
+    throw new Error(`${name} is not a positive integer`)
+  }
+  return found
 }
 
 describe('the corpus generator', () => {
@@ -27,9 +36,10 @@ describe('the corpus generator', () => {
   })
 
   it.runIf(OUT !== undefined)('writes the corpus', { timeout: 3_600_000 }, async () => {
-    const scale = Number(process.env['MICROGRAPH_CORPUS_SCALE'] ?? '1')
-    const seeds = Number(process.env['MICROGRAPH_CORPUS_SEEDS'] ?? String(CORPUS_SEEDS))
-    const files = await generatedCorpus(scale, seeds)
+    const files = await generatedCorpus(count('MICROGRAPH_CORPUS_SCALE', 1), count('MICROGRAPH_CORPUS_SEEDS', CORPUS_SEEDS))
+    for (const top of new Set([...files.keys()].map(path => path.split('/')[0] ?? path))) {
+      rmSync(join(OUT ?? '', top), { recursive: true, force: true })
+    }
     for (const [path, text] of files) {
       mkdirSync(dirname(join(OUT ?? '', path)), { recursive: true })
       writeFileSync(join(OUT ?? '', path), text)

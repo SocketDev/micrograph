@@ -16,7 +16,7 @@ import {
 } from '../testing/test-corpus.js'
 
 function specOf(name: string) {
-  const spec = CORPUS_SPECS[name]
+  const spec = Object.hasOwn(CORPUS_SPECS, name) ? CORPUS_SPECS[name] : undefined
   if (!spec) {
     throw new Error(`The corpus has no spec ${name}`)
   }

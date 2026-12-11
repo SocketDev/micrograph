@@ -14,11 +14,10 @@ use micrograph::{
     Params, Records, RunOptions, Spec, compile,
 };
 
+// cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
 fn corpus() -> PathBuf {
-    std::env::var_os("MICROGRAPH_CORPUS").map_or_else(
-        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../corpus"),
-        PathBuf::from,
-    )
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    std::env::var_os("MICROGRAPH_CORPUS").map_or_else(|| root.join("corpus"), |dir| root.join(dir))
 }
 
 fn read(path: &str) -> String {
@@ -33,10 +32,15 @@ fn text(value: &Value) -> &str {
 }
 
 fn texts(value: &Value) -> Vec<String> {
+    if value.is_null() {
+        return Vec::new();
+    }
     value
         .as_array()
-        .map(|items| items.iter().map(|item| text(item).to_string()).collect())
-        .unwrap_or_default()
+        .unwrap_or_else(|| panic!("{value} is no list"))
+        .iter()
+        .map(|item| text(item).to_string())
+        .collect()
 }
 
 fn unmetered() -> Meter {
@@ -55,7 +59,6 @@ fn rule(fail: Fail) -> &'static str {
     }
 }
 
-/// A host file's overlays: each one's subject kind and its values' canonical texts by subject path.
 fn host_overlays(name: &str) -> Overlays {
     let hosted: Map<String, Value> =
         serde_json::from_str(&read(&format!("hosts/{name}.json"))).expect("a host file is JSON");
@@ -95,7 +98,6 @@ fn listed(json: &str) -> Value {
     listing["value"].take()
 }
 
-/// An answer as the corpus states it: no stats, no messages, every set listed.
 fn corpus_value(mut value: Value, handles: &Handles, engine: &mut Engine) -> Value {
     match text(&value["sort"]) {
         "nodes" => {
@@ -239,6 +241,10 @@ fn query_corpus() {
     let mut files: Vec<PathBuf> = fs::read_dir(corpus().join("queries"))
         .expect("the corpus has queries")
         .map(|entry| entry.expect("an entry").path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "jsonl")
+        })
         .collect();
     files.sort();
     let mut failed = Vec::new();

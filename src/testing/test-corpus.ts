@@ -107,7 +107,7 @@ export const CORPUS_REGISTRIES: Readonly<Record<CorpusRegistryName, GraphOverlay
 }
 
 export function isCorpusRegistryName(name: unknown): name is CorpusRegistryName {
-  return typeof name === 'string' && name in CORPUS_REGISTRIES
+  return typeof name === 'string' && Object.hasOwn(CORPUS_REGISTRIES, name)
 }
 
 export function readCorpus(path: string): string {
@@ -115,7 +115,9 @@ export function readCorpus(path: string): string {
 }
 
 export function corpusFiles(directory: string): string[] {
-  return readdirSync(join(CORPUS_DIR, directory)).sort()
+  return readdirSync(join(CORPUS_DIR, directory))
+    .filter(name => /\.jsonl?$/.test(name))
+    .sort()
 }
 
 export function corpusLines(path: string): unknown[] {
@@ -440,7 +442,6 @@ async function corpusValue(value: GraphQueryValue): Promise<unknown> {
   }
 }
 
-/** A run's result as the corpus states it: no stats, no messages, every set listed. */
 async function corpusResult(result: GraphQueryResult): Promise<unknown> {
   const { problems } = result
   if (!result.ok) {
