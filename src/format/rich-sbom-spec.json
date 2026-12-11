@@ -561,7 +561,9 @@
       "slot": "subject"
     },
     "uses": "use",
-    "unreached": "unreached"
+    "unreached": "unreached",
+    "workspace": "workspace",
+    "reads": "memberDependency"
   },
   "rebinding": {
     "match": {

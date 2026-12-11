@@ -114,6 +114,12 @@ pub struct Occurrences {
     pub into: Arc<Vec<i32>>,
 }
 
+pub struct Variant {
+    pub workspace: Vec<i32>,
+    pub package: i32,
+    pub dependencies: Vec<i32>,
+}
+
 pub struct RewriteUse {
     pub pair: i32,
     pub from: i32,
@@ -134,6 +140,7 @@ pub enum Value {
     Shortest(Arc<Vec<PathListing>>),
     All(Arc<Vec<PathListing>>),
     Why(Arc<Vec<WhyListing>>),
+    Variants(Arc<Vec<Variant>>),
 }
 
 impl Value {
@@ -148,10 +155,21 @@ impl Value {
             Value::Reaches(_) => "reaches",
             Value::Graphs(_) => "graph",
             Value::Why(_) => "why",
+            Value::Variants(_) => "variants",
             Value::Shortest(_) => "shortest",
             Value::All(_) => "all",
         }
     }
+}
+
+fn packages_named(graph: &Graph, domain: &Domain, node: i32, work: &mut Work) -> Done<Vec<i32>> {
+    let listed = graph.targets(node, domain.dependencies.slot)?;
+    work.steps(listed.len() + 1)?;
+    Ok(listed
+        .iter()
+        .copied()
+        .filter(|&listed| graph.kind_of(listed) == domain.package)
+        .collect())
 }
 
 fn sorted_set(operation: SetOperation, left: &[i32], right: &[i32]) -> Vec<i32> {
@@ -782,14 +800,7 @@ impl Scope<'_> {
             }
             Node::Under { input, kind } => {
                 let set = self.set_of(engine, input, scope)?;
-                if !set.complemented {
-                    return Ok(Value::Subjects(self.lowered(engine, &set, kind)?));
-                }
-                let lowered = self.lowered_all_but(engine, &set.plain(), kind)?;
-                Ok(Value::Subjects(SubjectSet {
-                    complemented: true,
-                    ..lowered
-                }))
+                Ok(Value::Subjects(self.under(engine, &set, kind)?))
             }
             Node::Ends { input } => {
                 let set = self.set_of(engine, input, scope)?;
@@ -936,6 +947,69 @@ impl Scope<'_> {
                 }
                 Ok(Value::Subjects(found.done(&mut engine.space, self.work)?))
             }
+            Node::Variants { workspaces } => {
+                let spec = engine.spec.clone();
+                let (domain, _) = spec.domain_walk()?;
+                let (workspace, reads) = (domain.workspace()?, domain.reads()?);
+                let workspaces = match workspaces {
+                    Some(workspaces) => self.set_of(engine, workspaces, scope)?,
+                    None => SubjectSet::universe(&engine.space, workspace, self.work)?,
+                };
+                let read = self.under(engine, &workspaces, reads)?;
+                let width = spec.subjects[engine.space.shape(workspace)?.subject]
+                    .levels
+                    .len();
+                let mut by: FxMap<Vec<i32>, Vec<i32>> = FxMap::default();
+                read.each_path(&mut engine.space, self.work, &mut |work, path| {
+                    let (Some(prefix), Some(&dependency)) = (path.get(..width), path.last()) else {
+                        return error(format!("{reads} has no {workspace} prefix"));
+                    };
+                    work.steps(width)?;
+                    match by.get_mut(prefix) {
+                        Some(read) => read.push(dependency),
+                        None => {
+                            by.insert(prefix.to_vec(), vec![dependency]);
+                        }
+                    }
+                    Ok(())
+                })?;
+                self.work.steps(by.len() * width)?;
+                let ordered = engine.space.in_subject_order(
+                    workspace,
+                    by.keys().cloned().collect(),
+                    self.work,
+                )?;
+                let mut found = Vec::new();
+                for prefix in ordered {
+                    let Some(read) = by.remove(&prefix) else {
+                        continue;
+                    };
+                    charge_sort(read.len(), self.work)?;
+                    let mut named = Vec::new();
+                    for dependency in sorted_unique(read) {
+                        let packages =
+                            packages_named(&engine.space.graph, domain, dependency, self.work)?;
+                        named.extend(packages.into_iter().map(|package| (package, dependency)));
+                    }
+                    charge_sort(named.len(), self.work)?;
+                    named.sort_unstable();
+                    named.dedup();
+                    for group in named.chunk_by(|a, b| a.0 == b.0) {
+                        self.work.steps(group.len())?;
+                        if let [(package, _), _, ..] = *group {
+                            found.push(Variant {
+                                workspace: prefix.clone(),
+                                package,
+                                dependencies: group
+                                    .iter()
+                                    .map(|&(_, dependency)| dependency)
+                                    .collect(),
+                            });
+                        }
+                    }
+                }
+                Ok(Value::Variants(Arc::new(found)))
+            }
             Node::Dependents {
                 packages,
                 depth,
@@ -961,14 +1035,7 @@ impl Scope<'_> {
                 let graph = &engine.space.graph;
                 let mut named = Vec::new();
                 for node in found {
-                    let listed = graph.targets(node, domain.dependencies.slot)?;
-                    self.work.steps(listed.len() + 1)?;
-                    named.extend(
-                        listed
-                            .iter()
-                            .copied()
-                            .filter(|&listed| graph.kind_of(listed) == domain.package),
-                    );
+                    named.extend(packages_named(graph, domain, node, self.work)?);
                 }
                 charge_sort(named.len(), self.work)?;
                 Ok(Value::Nodes(Nodes::plain(sorted_unique(named))))
@@ -1323,6 +1390,17 @@ impl Scope<'_> {
         let graph = &engine.space.graph;
         let at = Self::slot_of(engine, graph.kind_of(node), slot)?;
         Ok(graph.targets(node, at)?.to_vec())
+    }
+
+    fn under(&mut self, engine: &mut Engine, set: &SubjectSet, kind: &str) -> Done<SubjectSet> {
+        if !set.complemented {
+            return self.lowered(engine, set, kind);
+        }
+        let lowered = self.lowered_all_but(engine, &set.plain(), kind)?;
+        Ok(SubjectSet {
+            complemented: true,
+            ..lowered
+        })
     }
 
     fn lowered(&mut self, engine: &mut Engine, set: &SubjectSet, kind: &str) -> Done<SubjectSet> {

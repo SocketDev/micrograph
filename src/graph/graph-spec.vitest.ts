@@ -270,14 +270,17 @@ describe('the domain binding', () => {
       dependencies: { kind: dependency, slot: spec.kinds[dependency ?? -1]?.roles.indexOf('subject') },
       uses: 'use',
       unreached: 'unreached',
+      workspace: 'workspace',
+      reads: 'memberDependency',
     })
     expect(compileGraphSpec(atlasJson).domain).toBeUndefined()
   })
 
-  it('binds a domain without uses or unreached readings', () => {
+  it('binds a domain with none of the fields only some operators read', () => {
     const bare = richWith(json => {
-      Reflect.deleteProperty(json.domain, 'uses')
-      Reflect.deleteProperty(json.domain, 'unreached')
+      for (const field of ['uses', 'unreached', 'workspace', 'reads']) {
+        Reflect.deleteProperty(json.domain, field)
+      }
     })
     expect(compileGraphSpec(bare).domain).toEqual({
       walk: 'group',
@@ -356,6 +359,27 @@ describe('the domain binding', () => {
       }),
       'domain.unreached: is not a walk over dependency',
     ],
+    [
+      'reads ending in no dependency',
+      richWith(json => {
+        json.domain.reads = 'member'
+      }),
+      'domain.reads: ends in no dependency',
+    ],
+    [
+      'reads below no workspace',
+      richWith(json => {
+        json.domain.workspace = 'group'
+      }),
+      'domain.reads: lies below no group',
+    ],
+    [
+      'reads that are the workspaces themselves',
+      richWith(json => {
+        json.domain.workspace = 'memberDependency'
+      }),
+      'domain.reads: lies below no memberDependency',
+    ],
   ])
 })
 
@@ -372,7 +396,8 @@ describe('lifts', () => {
     const lift = (to: string) => spec.lifts.find(each => each.from === 'use' && each.to === to)
     expect(lift('package')).toEqual({ from: 'use', to: 'package', form: 'name', slot: subject })
     expect(lift('producerPackage')).toEqual({ from: 'use', to: 'producerPackage', form: 'reach' })
-    expect(compileGraphSpec({ ...richJson, lifts: undefined }).lifts).toEqual([])
+    const unlifted = { ...richJson, lifts: undefined, domain: { ...richJson.domain, workspace: undefined, reads: undefined } }
+    expect(compileGraphSpec(unlifted).lifts).toEqual([])
   })
 
   const walkRoots = [

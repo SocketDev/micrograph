@@ -10,7 +10,7 @@ import type {
   GraphQueryValue,
 } from './graph-query.js'
 
-export const GRAPH_QUERY_NATIVE_VERSION = '0.7.0'
+export const GRAPH_QUERY_NATIVE_VERSION = '0.8.0'
 
 export type NativeListOptions = {
   readonly budget: number
@@ -168,7 +168,7 @@ export type NativeQueryValue =
   | Extract<
       GraphQueryValue,
       {
-        readonly sort: 'rewrites' | 'count' | 'shortest' | 'all' | 'reaches' | 'graph' | 'why'
+        readonly sort: 'rewrites' | 'count' | 'shortest' | 'all' | 'reaches' | 'graph' | 'why' | 'variants'
       }
     >
 

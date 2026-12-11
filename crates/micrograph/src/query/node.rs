@@ -154,6 +154,9 @@ pub enum Node {
         packages: Box<Node>,
         cross: Option<Entry>,
     },
+    Variants {
+        workspaces: Option<Box<Node>>,
+    },
     Dependents {
         packages: Box<Node>,
         #[serde(default, deserialize_with = "read_optional_number")]
@@ -213,6 +216,7 @@ impl Node {
             Node::Why { .. } => "why",
             Node::IntroducedBy { .. } => "introducedBy",
             Node::Dependents { .. } => "dependents",
+            Node::Variants { .. } => "variants",
             Node::Reaches { .. } => "reaches",
             Node::Graph { .. } => "graph",
             Node::Sources { .. } => "sources",
@@ -259,6 +263,7 @@ enum Sort {
     Reaches,
     Graph,
     Why,
+    Variants,
 }
 
 impl Sort {
@@ -275,6 +280,7 @@ impl Sort {
             Sort::Reaches => "reaches".into(),
             Sort::Graph => "graph".into(),
             Sort::Why => "why".into(),
+            Sort::Variants => "variants".into(),
         }
     }
 }
@@ -662,6 +668,21 @@ impl Compiler<'_> {
                 crossed_into(walk, cross.is_some())?;
                 self.kinds_within(packages, &[domain.package], op, "packages", deeper)?;
                 Sort::Subjects(uses)
+            }
+            Node::Variants { workspaces } => {
+                let (domain, _) = self.spec.domain_walk()?;
+                let workspace = self.subject(domain.workspace()?)?.name.clone();
+                self.subject(domain.reads()?)?;
+                if let Some(workspaces) = workspaces {
+                    let kind = self.subjects(workspaces, deeper, op)?;
+                    if kind != workspace {
+                        return query_error(
+                            Rule::Sort,
+                            format!("{op} takes workspaces of {workspace}, not {kind}"),
+                        );
+                    }
+                }
+                Sort::Variants
             }
             Node::Dependents {
                 packages,

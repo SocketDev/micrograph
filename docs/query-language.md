@@ -39,8 +39,8 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
   - **reach:** go to `[first position, node]` for the node the last node names; `to` is a block level and a `reach` over `from`'s walk, whose step is the walk's and whose roots include the walk's roots and rewrite targets.
   - **name:** go to `[node]`; `to` is a single block level of kind `k`, and `from`'s last node kind has exactly one slot that can hold `k`.
   - The lift from `K` to `K′` is the shortest chain of declared lifts, a chain of end lifts alone first. A spec in which two distinct shortest chains join one pair of kinds is refused (`spec`).
-- **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}, uses?, unreached?}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`; `uses` is a subject kind whose last level is `walk`; `unreached` is a further walk over `kind` whose readings `dependents` also searches.
-  - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, some form of `kind` holds a node of `package` in `slot`, `uses`, if given, ends in `walk`, and `unreached`, if given, is a walk over `kind`.
+- **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}, uses?, unreached?, workspace?, reads?}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`; `uses` is a subject kind whose last level is `walk`; `unreached` is a further walk over `kind` whose readings `dependents` also searches; `reads` is a subject kind ending in `kind` that `variants` groups by its `workspace` subjects.
+  - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, some form of `kind` holds a node of `package` in `slot`, `uses`, if given, ends in `walk`, `unreached`, if given, is a walk over `kind`, and `reads`, if given, ends in `kind` and, with `workspace`, lifts to it by end lifts.
   - `why`'s sources default to every node of the walk's `into`, or of `from` when it does not cross.
 - **Unresolved nodes** of `W` (§7): nodes of `N` with `W`'s `unresolved` flag, and those a host marks.
 
@@ -111,13 +111,14 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - `cross` on a walk without `cross`.
   - `up`/`under` with no lift between the kinds.
   - `direct` on a kind whose last level is not a walk.
-  - A domain operator on a spec without `domain`, or whose `domain` lacks a field it reads: `uses` for `introducedBy`, `unreached` for `dependents`.
+  - A domain operator on a spec without `domain`, or whose `domain` lacks a field it reads: `uses` for `introducedBy`, `unreached` for `dependents`, `workspace` and `reads` for `variants`.
 - **C2 `sort`:** an operand of the wrong sort.
   - `nodes` with only one of `field` and `match`.
   - A set operation over two sorts, or over subjects of two kinds.
   - `at` whose nodes' kinds are not each at exactly one level of `K`.
   - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` kinds are not `N`.
   - `why`, `introducedBy` or `dependents` whose `packages` are not of the domain's `package` kind, or `why` whose `sources` kinds are not `from` or `into`.
+  - `variants` whose `workspaces` are not of the domain's `workspace` kind.
 - **C3 `overlay`:** `where` naming an overlay the registry lacks or whose subject kind is not `K`. Also a host with no overlays.
 - **C4 `value`:** an `equals` that is not a JSON value, such as a non-finite number.
 - **C5 `ref`:** a `ref` no enclosing `let` binds. An inner `let` shadows an outer one.
@@ -207,7 +208,7 @@ In Rich SBOM:
   - level: `use`→`memberDependency`;
   - reach: `use`→`producerPackage`;
   - name: `use`, `memberDependency` and `member` → `package`.
-- **Domain:** walk `group`, package kind `package`, dependencies `{dependency, subject}`, uses `use` and unreached `unreached`, so `deps(x)` = `listers(x, "dependency", "subject")`.
+- **Domain:** walk `group`, package kind `package`, dependencies `{dependency, subject}`, uses `use`, unreached `unreached`, workspace `workspace` and reads `memberDependency`, so `deps(x)` = `listers(x, "dependency", "subject")`.
 
 **Direct operators.** These are not compositions of the core: each defines its answer, cost and budget behaviour, and its definition is the test oracle.
 
@@ -225,7 +226,7 @@ In Rich SBOM:
   - Reachability is per reading, because two dependencies of one package differ below (RS §5). So it is not `reverseSteps` lifted to packages.
   - Cost: linear in the reading graphs.
 - **`variants(workspaces)`:** packages that one workspace reads in several ways.
-  - Per workspace subject (default: all), it lists each package that the workspace's `memberDependency` subjects end in through two or more distinct dependencies, with those dependencies.
+  - Per workspace subject (default: all), it lists each package named by two or more distinct dependencies that the workspace's `memberDependency` subjects end in, with those dependencies.
   - These are the packages the workspace reads in two ways (RS §5, "twice"). Package ids are opaque (RS §3), so versions of one name are not compared.
   - Cost: linear in the member-dependency walks.
 

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { RICH_SBOM_SPEC } from '../format/document.js'
 import { Q } from './graph-query.js'
 import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
-import { FAILUREACCESS, dependenciesOf, example, richSpecWithout } from '../testing/test-domain.js'
+import { FAILUREACCESS, dependenciesOf, exampleDoc, richSpecWithout } from '../testing/test-domain.js'
 import { type ReferenceGraph, referencePaths } from '../testing/test-paths-reference.js'
 import { queryEngine, refusal, subjectPaths, valueOf } from '../testing/test-query.js'
 import { randomModules } from '../testing/test-utils.js'
@@ -17,10 +17,6 @@ import {
 } from '../testing/test-walk-reference.js'
 
 const FAILUREACCESS_1 = 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar'
-
-function exampleDoc(): unknown[] {
-  return JSON.parse(example('rich-sbom.md'))
-}
 
 describe('dependents', () => {
   it('gives §10 the packages that bring a package in, per reading', async () => {

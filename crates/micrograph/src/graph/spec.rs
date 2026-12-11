@@ -100,6 +100,8 @@ pub struct Domain {
     pub dependencies: Dependencies,
     pub uses: Option<String>,
     pub unreached: Option<String>,
+    pub workspace: Option<String>,
+    pub reads: Option<String>,
 }
 
 impl Domain {
@@ -109,6 +111,14 @@ impl Domain {
 
     pub fn unreached(&self) -> Done<&str> {
         bound(&self.unreached, "unreached")
+    }
+
+    pub fn workspace(&self) -> Done<&str> {
+        bound(&self.workspace, "workspace")
+    }
+
+    pub fn reads(&self) -> Done<&str> {
+        bound(&self.reads, "reads")
     }
 }
 

@@ -87,6 +87,7 @@ export type GraphQueryNode =
     }
   | { readonly op: 'all' | 'reaches' | 'graph' | 'sources'; readonly input: GraphQueryNode }
   | { readonly op: 'introducedBy'; readonly packages: GraphQueryNode; readonly cross?: GraphCrossingEntry }
+  | { readonly op: 'variants'; readonly workspaces?: GraphQueryNode }
   | {
       readonly op: 'dependents'
       readonly packages: GraphQueryNode
@@ -112,6 +113,7 @@ export type GraphQuerySort =
   | 'reaches'
   | 'graph'
   | 'why'
+  | 'variants'
   | `paths:${string}`
   | `subjects:${string}`
   | `occurrences:${string}`
@@ -408,6 +410,10 @@ export const Q = {
       'why',
     )
   },
+  /** Per workspace subject, the packages named by two or more distinct dependencies it reads; `workspaces` defaults to all. */
+  variants(workspaces?: SubjectsExpr<string>): QueryExpr<'variants'> {
+    return new QueryExpr({ op: 'variants', ...(workspaces === undefined ? {} : { workspaces: workspaces.node }) }, 'variants')
+  },
   overlay(name: string): { eq(value: unknown): OverlayTest; exists(): OverlayTest } {
     return {
       eq: value => new OverlayTest(name, 'eq', value, false, undefined),
@@ -545,6 +551,12 @@ export type GraphWhyListing = {
   readonly total?: GraphCount
 }
 
+export type GraphVariant = {
+  readonly workspace: readonly number[]
+  readonly package: number
+  readonly dependencies: readonly number[]
+}
+
 export type GraphReach = { readonly source: number; readonly reaches: boolean; readonly unresolved: readonly number[] }
 
 /** States as `[source, node]` in position order; edges index them, one per list entry. */
@@ -565,6 +577,7 @@ export type GraphQueryValue =
   | { readonly sort: 'reaches'; readonly reaches: readonly GraphReach[] }
   | { readonly sort: 'graph'; readonly graphs: readonly GraphSourceGraph[] }
   | { readonly sort: 'why'; readonly listings: readonly GraphWhyListing[] }
+  | { readonly sort: 'variants'; readonly listings: readonly GraphVariant[] }
 
 // The unresolved nodes the search passed, each of which may hide matches.
 export type GraphQueryProblem = { readonly kind: 'unresolved'; readonly nodes: readonly number[] }
@@ -664,6 +677,8 @@ function childrenOf(node: GraphQueryNode): readonly GraphQueryNode[] {
       return [node.packages]
     case 'why':
       return node.sources ? [node.packages, node.sources] : [node.packages]
+    case 'variants':
+      return node.workspaces ? [node.workspaces] : []
     default:
       return unknownOp(node)
   }
@@ -711,6 +726,7 @@ function sortOf(sort: string): GraphQuerySort {
     case 'reaches':
     case 'graph':
     case 'why':
+    case 'variants':
       return sort
   }
   const at = sort.indexOf(':')
