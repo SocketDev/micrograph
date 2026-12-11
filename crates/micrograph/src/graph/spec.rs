@@ -346,7 +346,11 @@ impl Kind {
     }
 
     /// Why a record of this kind has none of its forms, as `graphFormFailure` says.
-    pub fn form_failure(&self, has: impl Fn(&str) -> bool) -> String {
+    pub fn form_failure(
+        &self,
+        has: impl Fn(&str) -> bool,
+        is_true: impl Fn(&str) -> bool,
+    ) -> String {
         let is_flag = |member: &str| self.flag_names.iter().any(|name| name == member);
         let mut variants: Vec<&str> = Vec::new();
         for form in &self.forms {
@@ -356,35 +360,74 @@ impl Kind {
                 }
             }
         }
-        if variants.iter().filter(|member| has(member)).count() != 1 {
+        if !variants.is_empty() && variants.iter().filter(|member| has(member)).count() != 1 {
             return format!("names exactly one of {}", variants.join(" and "));
         }
-        let flag = self.flag_names.iter().position(|name| has(name));
-        let form = self.forms.iter().find(|candidate| {
-            flag.and_then(|at| candidate.flags.get(at).copied())
-                .unwrap_or(false)
-        });
-        let (Some(flag), Some(form)) = (flag, form) else {
+        let set: Vec<&str> = self
+            .flag_names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| has(name))
+            .collect();
+        if let Some(untrue) = set.iter().find(|name| !is_true(name)) {
+            return format!("has {untrue} other than true");
+        }
+        let sets = |form: &Form| -> Vec<&str> {
+            self.flag_names
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| form.flags.get(*at).copied().unwrap_or(false))
+                .map(|(_, name)| name.as_str())
+                .collect()
+        };
+        let form = self
+            .forms
+            .iter()
+            .filter(|candidate| {
+                let flags = sets(candidate);
+                set.iter().all(|name| flags.contains(name))
+            })
+            .min_by_key(|candidate| sets(candidate).len());
+        let Some(form) = form.filter(|_| !set.is_empty()) else {
             return "has none of its forms".to_string();
         };
+        let missing: Vec<&str> = sets(form)
+            .into_iter()
+            .filter(|name| !set.contains(name))
+            .collect();
+        if !missing.is_empty() {
+            return format!(
+                "is {} only when {} too",
+                set.join(" and "),
+                missing.join(" and ")
+            );
+        }
         let others: Vec<&str> = self
             .discriminators
             .iter()
-            .filter(|member| !form.allowed.contains(member) && !variants.contains(&member.as_str()))
             .map(String::as_str)
+            .filter(|member| {
+                !form.allowed.iter().any(|allowed| allowed == member)
+                    && !variants.contains(member)
+                    && !is_flag(member)
+            })
             .collect();
         let slots: Vec<&str> = form
             .required
             .iter()
-            .filter(|member| !is_flag(member))
             .map(String::as_str)
+            .filter(|member| !is_flag(member))
             .collect();
+        let without = if others.is_empty() {
+            String::new()
+        } else {
+            format!(" with no {}", others.join(" or "))
+        };
         format!(
-            "is {} only as a {} {} with no {}",
-            self.flag_names[flag],
+            "is {} only as a {} {}{without}",
+            set.join(" and "),
             slots.join(" and "),
-            self.name,
-            others.join(" or ")
+            self.name
         )
     }
 }

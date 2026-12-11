@@ -3,7 +3,8 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-import { RICH_SBOM_SPEC } from '../format/document.js'
+import { RICH_SBOM_HEADER, RICH_SBOM_SPEC } from '../format/document.js'
+import { graphFormFailure } from '../graph/graph-spec.js'
 import { GRAPH_QUERY_NATIVE_VERSION, loadGraphQueryNative } from './graph-query-native.js'
 import { GRAPH_QUERY_RULES, Q } from './graph-query.js'
 import { ATLAS, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
@@ -346,5 +347,39 @@ describe('runs over a host', () => {
     })
     const { stats } = await engine.run(engine.compile(scenicRoutes))
     expect(stats.ms).toBeGreaterThanOrEqual(20)
+  })
+})
+
+describe('A Rich SBOM opened natively', () => {
+  it.each([
+    { type: 'dependency', package: 1, member: 4 },
+    { type: 'dependency', package: 1, incomplete: true },
+    { type: 'dependency', package: 1, unresolved: false },
+    { type: 'dependency', package: 1, unresolved: true, incomplete: 'yes' },
+    { type: 'dependency', member: 4, unresolved: true },
+    { type: 'dependency', member: 4, unresolved: true, incomplete: true },
+    { type: 'dependencyGroup', name: 'main', incomplete: true },
+    { type: 'dependencyGroup', name: 'main', unresolved: false },
+  ])('refuses a record of none of its forms as graphFormFailure says, %j', record => {
+    const doc: unknown[] = [
+      RICH_SBOM_HEADER,
+      { type: 'package', id: 'a' },
+      { type: 'dependency', package: 1 },
+      { type: 'dependencyGroup', name: 'main', direct: [2] },
+      { type: 'member', key: 'app', dependencyGroups: [3] },
+      { type: 'workspace', root: 4, members: [4] },
+      { type: 'producer', tool: 't', workspaces: [5] },
+    ]
+    const at = record.type === 'dependency' ? 2 : 3
+    doc[at] = record
+    const kind = RICH_SBOM_SPEC.kinds.find(({ name }) => name === record.type)
+    if (!kind) {
+      throw new Error(`No kind ${record.type}`)
+    }
+    const fields: Record<string, unknown> = record
+    const failure = graphFormFailure(kind, member => member in fields, member => fields[member] === true)
+    expect(() => queryEngine(RICH_SBOM_SPEC, doc)).toThrow(
+      expect.objectContaining({ rule: 'W2', message: `W2: record ${at} ${failure}` }),
+    )
   })
 })
