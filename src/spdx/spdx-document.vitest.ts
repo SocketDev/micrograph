@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { SPDX_FULL, SPDX_ROOT_ONLY } from '../testing/test-spdx.js'
 import { SPDXError, parseSPDX, spdxJson, spdxStatesOnlyTheGraph } from './spdx-document.js'
 import { spdxDifference } from './spdx-equivalence.js'
+import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
+import { GRAPH_MAX_VALUE_DEPTH } from '../overlay/overlay-records.js'
 
 import type { SPDXJsonObject, SPDXRule } from './spdx-document.js'
 
@@ -158,13 +160,37 @@ describe('parseSPDX', () => {
     expect(spdxDifference(SPDX_FULL, spdxJson(parseSPDX(SPDX_FULL)))).toBeUndefined()
   })
 
-  it('reads values nested as deep as JSON.parse reads, in time linear in their depth', () => {
-    const depth = 100_000
-    let nested: SPDXJsonObject = { leaf: true }
-    for (let at = 0; at < depth; at++) {
-      nested = { at: [nested] }
+  it('reads a value as deep as an overlay value may nest, and refuses deeper', () => {
+    // The document's members are one value, with `comment` one below it.
+    const withComment = (depth: number) => {
+      let nested: SPDXJsonObject = { leaf: true }
+      for (let at = 1; at < depth; at++) {
+        nested = { at: nested }
+      }
+      return { ...BASE, comment: nested }
     }
-    const json = { ...BASE, comment: nested }
+    const json = withComment(GRAPH_MAX_VALUE_DEPTH - 1)
     expect(spdxDifference(json, spdxJson(parseSPDX(json)))).toBeUndefined()
-  }, 60_000)
+    expect(() => parseSPDX(withComment(GRAPH_MAX_VALUE_DEPTH))).toThrow(
+      new SPDXError('malformed', `The document's members nest deeper than ${GRAPH_MAX_VALUE_DEPTH}`),
+    )
+    expect(() => parseSPDX(withComment(GRAPH_MAX_DEPTH))).toThrow(
+      new SPDXError('malformed', `The document nests deeper than ${GRAPH_MAX_DEPTH}`),
+    )
+  })
+
+  it("refuses a package member nesting deeper than its overlay's value may", () => {
+    const withAnnotations = (depth: number) => {
+      let nested: SPDXJsonObject = { leaf: true }
+      for (let at = 1; at < depth; at++) {
+        nested = { at: nested }
+      }
+      return { ...BASE, packages: [{ ...ONE, annotations: nested }] }
+    }
+    const json = withAnnotations(GRAPH_MAX_VALUE_DEPTH)
+    expect(spdxDifference(json, spdxJson(parseSPDX(json)))).toBeUndefined()
+    expect(() => parseSPDX(withAnnotations(GRAPH_MAX_VALUE_DEPTH + 1))).toThrow(
+      new SPDXError('malformed', `The annotations of SPDXRef-one nests deeper than ${GRAPH_MAX_VALUE_DEPTH}`),
+    )
+  })
 })

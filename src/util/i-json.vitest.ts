@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { iJsonBreak } from './i-json.js'
+import { GRAPH_MAX_DEPTH, iJsonBreak } from './i-json.js'
 import { setYieldHook } from './yield.js'
 
 describe('iJsonBreak', () => {
@@ -19,9 +19,25 @@ describe('iJsonBreak', () => {
     expect(await iJsonBreak(value)).toBe(expected)
   })
 
-  it('reads values nested far past the call stack', async () => {
-    const deep: unknown = JSON.parse(`${'['.repeat(200_000)}"\\ud800"${']'.repeat(200_000)}`)
-    expect(await iJsonBreak(deep)).toBe('has a lone surrogate')
+  it('reads values as deep as the limit and refuses deeper ones', async () => {
+    const nested = (depth: number, inner: string): unknown =>
+      JSON.parse(`${'['.repeat(depth)}${inner}${']'.repeat(depth)}`)
+    expect(await iJsonBreak(nested(GRAPH_MAX_DEPTH, '1'))).toBeUndefined()
+    expect(await iJsonBreak(nested(GRAPH_MAX_DEPTH, '{}'))).toBe(
+      `nests deeper than ${GRAPH_MAX_DEPTH}`,
+    )
+    expect(await iJsonBreak([nested(GRAPH_MAX_DEPTH, '1'), '\ud800'])).toBe(
+      `nests deeper than ${GRAPH_MAX_DEPTH}`,
+    )
+    expect(await iJsonBreak(nested(200_000, '1'))).toBe(
+      `nests deeper than ${GRAPH_MAX_DEPTH}`,
+    )
+  })
+
+  it('ends on a value that holds itself', async () => {
+    const cycle: unknown[] = []
+    cycle.push(cycle)
+    expect(await iJsonBreak(cycle)).toBe(`nests deeper than ${GRAPH_MAX_DEPTH}`)
   })
 
   it('yields to its host during a long walk', async () => {

@@ -15,6 +15,7 @@ import {
   specOutcome,
 } from '../testing/test-spec-corpus.js'
 import { GraphSpecError } from './graph-spec.js'
+import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
 
 const CASES = specCorpus()
 
@@ -140,6 +141,26 @@ describe('a spec compiled natively', () => {
         expect(expected).toEqual(refused === undefined ? { compiled: expect.anything() } : { refused })
         expect(nativeOutcome(json)).toEqual(expected)
       }
+    }
+  })
+
+  it('refuses a spec nested past the limit as compileGraphSpec does', () => {
+    const base = specBase('src/testing/test-atlas-spec.json')
+    // An unread root member holds the nesting below the root.
+    const nested = (depth: number) => {
+      let value: unknown = 1
+      for (let level = 1; level < depth; level++) {
+        value = [value]
+      }
+      return editedSpec(base, [{ path: ['unread'], value }])
+    }
+    for (const [depth, expected] of [
+      [GRAPH_MAX_DEPTH, { compiled: expect.anything() }],
+      [GRAPH_MAX_DEPTH + 1, { refused: `Spec text: nests deeper than ${GRAPH_MAX_DEPTH}` }],
+    ] as const) {
+      const json = nested(depth)
+      expect(specOutcome(json)).toEqual(expected)
+      expect(nativeOutcome(json)).toEqual(specOutcome(json))
     }
   })
 

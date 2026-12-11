@@ -6,6 +6,9 @@ import { isObject } from './document.js'
 import { macrographText, microSBOMMacrograph } from './macrograph.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
+import { GRAPH_MAX_VALUE_DEPTH } from '../overlay/overlay-records.js'
+import { GraphOverlayError } from '../overlay/overlay-forms.js'
+import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
 import {
   FAILUREACCESS,
   app,
@@ -473,24 +476,44 @@ describe('macrographText', () => {
     )
   })
 
-  it('writes a value nested far past the call stack', async () => {
+  it('writes a value as deep as values nest, and refuses a deeper one', async () => {
     const { store, producer } = replaced(newStore())
     const overlays = new MicroSBOMOverlays(store, ANY)
-    const depth = 200_000
-    let deep: unknown = 1
-    for (let level = 0; level < depth; level++) {
-      deep = level % 2 ? { a: deep } : [deep]
+    const nested = (depth: number) => {
+      let deep: unknown = 1
+      for (let level = 0; level < depth; level++) {
+        deep = level % 2 ? { a: deep } : [deep]
+      }
+      return deep
     }
-    overlays.set('example.any', [producer], deep)
+    overlays.set('example.any', [producer], nested(GRAPH_MAX_VALUE_DEPTH))
     const text = macrographText(await microSBOMMacrograph(overlays))
     const parsed: MicroSBOMMacrograph = JSON.parse(text)
     const example = parsed.producers[0]?.overlays?.['example']
     let read = isObject(example) ? example['any'] : undefined
-    for (let level = 0; level < depth; level++) {
+    for (let level = 0; level < GRAPH_MAX_VALUE_DEPTH; level++) {
       read = Array.isArray(read) ? read[0] : isObject(read) ? read['a'] : read
     }
     expect(read).toBe(1)
-    expect(text).toContain('[{ "a": [{ "a": [{ "a": [')
+    expect(() => overlays.set('example.any', [producer], nested(GRAPH_MAX_VALUE_DEPTH + 1))).toThrow(
+      new GraphOverlayError('O3', 'example.any', `has a value nesting deeper than ${GRAPH_MAX_VALUE_DEPTH}`),
+    )
+  })
+
+  it('lays out a macrograph as deep as the limit, and refuses one deeper', () => {
+    // The root, producers, a producer and its overlays hold the value.
+    const nested = (depth: number): MicroSBOMMacrograph => {
+      let deep: unknown = 1
+      for (let level = 4; level < depth; level++) {
+        deep = [deep]
+      }
+      const producers = [{ tool: 'example', workspaces: [], overlays: { deep } }]
+      return { spec: 'micro-sbom', encoding: 'macrograph', version: 1, producers }
+    }
+    expect(() => macrographText(nested(GRAPH_MAX_DEPTH))).not.toThrow()
+    expect(() => macrographText(nested(GRAPH_MAX_DEPTH + 1))).toThrow(
+      new TypeError(`A macrograph nests deeper than ${GRAPH_MAX_DEPTH}`),
+    )
   })
 
   it('writes an empty list or object as one, however deep', async () => {

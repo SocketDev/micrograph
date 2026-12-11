@@ -18,6 +18,8 @@ import {
   reorderedSPDX,
 } from '../testing/test-spdx.js'
 import { SPDX_OVERLAYS } from './spdx-overlays.js'
+import { GRAPH_MAX_VALUE_DEPTH } from '../overlay/overlay-records.js'
+import { nestedObjectText } from '../testing/test-utils.js'
 import { addSPDX } from './spdx-read.js'
 
 import type { MicroSBOMListFlags } from '../format/document.js'
@@ -159,15 +161,23 @@ describe('addSPDX', () => {
     }
   })
 
-  it('refuses a document that is not I-JSON before changing the store', async () => {
+  // The document's members are one value, with its comment one below it.
+  it.for([
+    ['is not I-JSON', '"A synthetic \\uffff"', 'The document has noncharacter U+FFFF'],
+    [
+      'nests a value too deep for an overlay',
+      nestedObjectText(GRAPH_MAX_VALUE_DEPTH),
+      `The document's members nest deeper than ${GRAPH_MAX_VALUE_DEPTH}`,
+    ],
+  ])('refuses a document that %s before changing the store', async ([, replacement = '', message = '']) => {
     const { overlays } = await read(SPDX_ROOT_ONLY, 'other.json')
     const before = JSON.stringify(await overlays.document())
     const text = JSON.stringify(SPDX_FULL)
     expect(text).toContain('"A synthetic document."')
-    const broken: unknown = JSON.parse(text.replace('"A synthetic document."', '"A synthetic \\uffff"'))
+    const broken: unknown = JSON.parse(text.replace('"A synthetic document."', replacement))
     await expect(addSPDX(overlays, broken, { source: 'a.json' })).rejects.toMatchObject({
       rule: 'malformed',
-      message: expect.stringContaining('The document has noncharacter U+FFFF'),
+      message: expect.stringContaining(message),
     })
     expect(JSON.stringify(await overlays.document())).toBe(before)
     await addSPDX(overlays, SPDX_FULL, { source: 'a.json' })

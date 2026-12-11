@@ -1,8 +1,8 @@
-import { iJsonStringBreak } from './i-json.js'
+import { GRAPH_MAX_DEPTH, iJsonStringBreak } from './i-json.js'
 
 // A member whose value is `undefined` is absent, as in JSON. Any other object
 // is written by its own enumerable members, so a Map or a Set is `{}`, and
-// anything else I-JSON cannot hold throws.
+// anything else I-JSON cannot hold, or nesting past `GRAPH_MAX_DEPTH`, throws.
 export function canonicalJson(value: unknown): string {
   return shallowJson(value, 0, () => undefined)
 }
@@ -15,10 +15,6 @@ export function canonicalJsonKnowing(value: unknown, known: KnownTexts): string 
 /** A container's canonical JSON where its caller already has it. */
 export type KnownTexts = (container: object) => string | undefined
 
-// Deeper nesting goes to an explicit stack, so any depth JSON.parse accepts
-// fits.
-export const RECURSION_DEPTH = 256
-
 function shallowJson(value: unknown, depth: number, known: KnownTexts): string {
   const container = jsonContainer(value)
   if (!container) {
@@ -28,8 +24,8 @@ function shallowJson(value: unknown, depth: number, known: KnownTexts): string {
   if (text !== undefined) {
     return text
   }
-  if (depth === RECURSION_DEPTH) {
-    return deepJson(container, known)
+  if (depth === GRAPH_MAX_DEPTH) {
+    throw new TypeError(`A JSON value nests deeper than ${GRAPH_MAX_DEPTH}`)
   }
   if (Array.isArray(container)) {
     const elements: unknown[] = container
@@ -49,78 +45,6 @@ function shallowJson(value: unknown, depth: number, known: KnownTexts): string {
         `${jsonString(key)}:${shallowJson(member, depth + 1, known)}`,
     )
     .join(',')}}`
-}
-
-function deepJson(root: object, known: KnownTexts): string {
-  const stack: JsonFrame[] = []
-  const onPath = new Set<object>()
-  const open = (container: object, prefix: string) => {
-    if (onPath.has(container)) {
-      throw new TypeError('A JSON value contains itself')
-    }
-    onPath.add(container)
-    stack.push(jsonFrame(container, prefix))
-  }
-  open(root, '')
-  for (let frame = stack.at(-1); frame; frame = stack.at(-1)) {
-    const index = frame.at++
-    if (index === frame.values.length) {
-      stack.pop()
-      onPath.delete(frame.container)
-      const text = frame.keys
-        ? `{${frame.parts.join(',')}}`
-        : `[${frame.parts.join(',')}]`
-      const parent = stack.at(-1)
-      if (!parent) {
-        return text
-      }
-      parent.parts.push(frame.prefix + text)
-      continue
-    }
-    const member = frame.values[index]
-    if (member === undefined) {
-      throw new TypeError('An array element is undefined')
-    }
-    const key = frame.keys?.[index]
-    const prefix = key === undefined ? '' : `${jsonString(key)}:`
-    const container = jsonContainer(member)
-    const text = container && known(container)
-    if (text !== undefined) {
-      frame.parts.push(prefix + text)
-    } else if (container) {
-      open(container, prefix)
-    } else {
-      frame.parts.push(prefix + jsonScalar(member))
-    }
-  }
-  throw new Error('No JSON value written')
-}
-
-type JsonFrame = {
-  readonly container: object
-  readonly keys: readonly string[] | undefined
-  readonly values: readonly unknown[]
-  readonly prefix: string
-  readonly parts: string[]
-  at: number
-}
-
-function jsonFrame(container: object, prefix: string): JsonFrame {
-  if (Array.isArray(container)) {
-    const values: unknown[] = container
-    return { container, keys: undefined, values, prefix, parts: [], at: 0 }
-  }
-  const members: [string, unknown][] = Object.entries(container)
-    .filter(([, member]) => member !== undefined)
-    .sort(([a], [b]) => compareCodeUnits(a, b))
-  return {
-    container,
-    keys: members.map(([key]) => key),
-    values: members.map(([, member]) => member),
-    prefix,
-    parts: [],
-    at: 0,
-  }
 }
 
 function jsonContainer(value: unknown): object | undefined {

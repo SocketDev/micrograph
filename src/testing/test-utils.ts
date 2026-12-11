@@ -31,6 +31,10 @@ export function answered(result: GraphQueryResult): {
   }
 }
 
+export function nestedObjectText(depth: number): string {
+  return `${'{"notes":'.repeat(depth - 1)}{}${'}'.repeat(depth - 1)}`
+}
+
 export function identity(id: string): string {
   return id
 }

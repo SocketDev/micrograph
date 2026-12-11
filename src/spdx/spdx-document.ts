@@ -1,9 +1,12 @@
 import { compareCodeUnits, isJsonObject, isJsonValue } from '../util/canonical-json.js'
 import { iJsonBreakNow } from '../util/i-json.js'
+import { GRAPH_MAX_VALUE_DEPTH, graphDeepValueError } from '../overlay/overlay-records.js'
+import { graphScopedSpec } from '../overlay/overlay-registry.js'
 import { EVERY_LIST_UNORDERED, rankUnordered } from '../util/unordered-json.js'
 import { SPDX_OVERLAYS, SPDX_PACKAGE_MEMBERS, SPDX_PACKAGE_VALUE_MEMBERS, spdxPackageOverlay } from './spdx-overlays.js'
 
 import type { JsonValue } from '../util/canonical-json.js'
+import type { SPDXOverlayValues } from './spdx-overlays.generated.js'
 
 export const SPDX_VERSION = 'SPDX-2.3'
 export const SPDX_DOCUMENT_ID = 'SPDXRef-DOCUMENT'
@@ -342,6 +345,24 @@ function structureOf(json: SPDXJsonObject): SPDXDocument {
       throw new SPDXError('noneWithDependencies', `Package ${spdxId} depends on NONE and on more`)
     }
     dependencies.set(spdxId, { statements, dependsOn: [...dependsOn], unresolved })
+  }
+  const tooDeep = (name: keyof SPDXOverlayValues & string, value: JsonValue, what: string) => {
+    if (graphDeepValueError(name, graphScopedSpec(SPDX_OVERLAYS, name), value)) {
+      malformed(`${what} deeper than ${GRAPH_MAX_VALUE_DEPTH}`)
+    }
+  }
+  tooDeep('spdx.document', rest, "The document's members nest")
+  tooDeep('spdx.relationships', relationships, "The document's relationships nest")
+  for (const { spdxId, members } of packages) {
+    for (const member of SPDX_PACKAGE_VALUE_MEMBERS) {
+      const value = members[member]
+      if (value !== undefined) {
+        tooDeep(spdxPackageOverlay(member), value, `The ${member} of ${spdxId} nests`)
+      }
+    }
+  }
+  for (const [spdxId, { statements }] of dependencies) {
+    tooDeep('spdx.dependencies', statements, `The dependency relationships of ${spdxId} nest`)
   }
   return { rest, namespace, root, packages, dependencies, relationships }
 }

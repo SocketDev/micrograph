@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
 import { canonicalJson } from '../util/canonical-json.js'
+import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
+import { GRAPH_MAX_VALUE_DEPTH } from '../overlay/overlay-records.js'
 import { MICRO_SBOM_HEADER } from './document.js'
 import {
   MICRO_SBOM_OVERLAYS,
@@ -776,9 +778,9 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
   const deep = (depth: number) =>
     `${'{"a":'.repeat(depth)}1${'}'.repeat(depth)}`
 
-  it('reads a body nested far past the call stack', async ({ expect }) => {
-    const text = textWith(
-      `{"type":"overlay","name":"example.advisory","value":${deep(200_000)}}`,
+  const body = (value: string) =>
+    textWith(
+      `{"type":"overlay","name":"example.advisory","value":${value}}`,
       JSON.stringify({
         type: 'overlay',
         name: 'example.affects',
@@ -788,6 +790,10 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
         entries: [[11], [11]],
       }),
     )
+
+  // A repeatable subject's value as read is the list of its values.
+  it('reads a body as deep as a repeatable value lets it nest', async ({ expect }) => {
+    const text = body(deep(GRAPH_MAX_VALUE_DEPTH - 1))
     expect(await run('validate', { text })).toMatchObject(rules())
     expect(await run('canonical', { text })).toMatchObject({ kind: 'returned' })
     expect(await run('compose', { text })).toMatchObject(
@@ -795,11 +801,20 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
     )
   })
 
-  it('refuses a value nested far past the call stack', async ({ expect }) => {
+  it('refuses a body nesting deeper than its value lets it', async ({ expect }) => {
+    const text = body(deep(GRAPH_MAX_VALUE_DEPTH))
+    expect(await run('validate', { text })).toMatchObject(rules('O3'))
+  })
+
+  it('refuses a document nested far past the call stack', async ({ expect }) => {
     const text = textWith(
       `{"type":"overlay","name":"producer","scope":[],"subjects":1,"at":[0],"entries":[${deep(200_000)}]}`,
     )
-    expect(await run('validate', { text })).toMatchObject(rules('O3'))
+    expect(await run('validate', { text })).toMatchObject({
+      kind: 'threw',
+      error: 'GraphTextError',
+      message: `Document text: nests deeper than ${GRAPH_MAX_DEPTH}`,
+    })
   })
 
   it('keeps __proto__ and constructor as plain names', async ({ expect }) => {

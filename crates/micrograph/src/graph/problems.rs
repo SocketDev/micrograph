@@ -241,6 +241,7 @@ mod tests {
     use super::*;
     use crate::graph::records::Records;
     use crate::testing::ROUTES;
+    use crate::util::i_json::GRAPH_MAX_DEPTH;
     use crate::work::Fail;
 
     fn problems(json: &str) -> Vec<(String, usize, String)> {
@@ -273,30 +274,34 @@ mod tests {
     }
 
     #[test]
-    fn reads_values_nested_far_past_the_call_stack() {
-        let deep = format!("{}1{}", "[".repeat(200_000), "]".repeat(200_000));
-        let doc = format!(
-            r#"[{HEADER}, {{ "type": "stop", "more": {deep} }}, {{ "type": "route", "starts": {deep} }}]"#
+    fn reads_values_as_deep_as_the_limit_and_refuses_deeper() {
+        let spec = Spec::compile(ROUTES).expect("a spec");
+        let nested = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+        let doc = |depth: usize| {
+            format!(
+                r#"[{HEADER}, {{ "type": "stop", "more": {} }}, {{ "type": "route", "starts": [1] }}]"#,
+                nested(depth)
+            )
+        };
+        assert_eq!(problems(&doc(GRAPH_MAX_DEPTH - 2)), []);
+        let refused = format!("Document text: nests deeper than {GRAPH_MAX_DEPTH}");
+        let deeper = doc(GRAPH_MAX_DEPTH - 1);
+        assert!(
+            matches!(core_problems(&spec, deeper.as_bytes()), Err(Fail::Text(message)) if message == refused)
         );
-        assert_eq!(
-            problems(&doc),
-            [found(
-                "R3",
-                2,
-                "Record 2 has no starts as its form gives it"
-            )]
+        assert!(
+            matches!(Records::parse(&spec, deeper.as_bytes()), Err(Fail::Text(message)) if message == refused)
         );
     }
 
     #[test]
-    fn refuses_a_broken_or_repeated_record_past_a_deep_value() {
+    fn refuses_a_repeated_name_and_text_that_is_no_json() {
         let spec = Spec::compile(ROUTES).expect("a spec");
-        let deep = format!("{}1{}", "[".repeat(200_000), "]".repeat(200_000));
-        let broken = format!(r#"[{HEADER}, {{ "type": "stop", "more": {deep}, "x": }}]"#);
+        let broken = format!(r#"[{HEADER}, {{ "type": "stop", "more": [1], "x": }}]"#);
         assert!(core_problems(&spec, broken.as_bytes()).is_err());
         assert!(Records::parse(&spec, broken.as_bytes()).is_err());
         let repeated = format!(
-            r#"[{HEADER}, {{ "type": "stop", "more": {deep}, "more": 1 }}, {{ "type": "route", "starts": [1] }}]"#
+            r#"[{HEADER}, {{ "type": "stop", "more": [1], "more": 1 }}, {{ "type": "route", "starts": [1] }}]"#
         );
         let refused = r#"Document text: duplicate member "more""#;
         assert!(

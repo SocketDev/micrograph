@@ -2,7 +2,7 @@ use std::fmt;
 
 use rustc_hash::FxHashSet;
 
-use crate::util::i_json::{has_lone_surrogate, is_noncharacter};
+use crate::util::i_json::{GRAPH_MAX_DEPTH, has_lone_surrogate, is_noncharacter, nests_too_deep};
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
 /// A JSON value with its members in the order the text gives them.
@@ -20,14 +20,17 @@ pub type Members = [(String, Json)];
 
 impl Json {
     /// Refuses lone surrogates and noncharacters (§2.1), numbers beyond binary64's range (§2.2)
-    /// and duplicate member names (§2.3), as RFC 7493 (I-JSON) asks.
+    /// and duplicate member names (§2.3), as RFC 7493 (I-JSON) asks, and nesting past
+    /// `GRAPH_MAX_DEPTH`.
     pub fn parse(text: &str) -> Result<Json, String> {
+        if nests_too_deep(text.as_bytes()) {
+            return Err(format!("nests deeper than {GRAPH_MAX_DEPTH}"));
+        }
         if has_lone_surrogate(text.as_bytes()) {
             return Err("has a lone surrogate".to_string());
         }
         let mut deserializer = serde_json::Deserializer::from_str(text);
-        deserializer.disable_recursion_limit();
-        let json = Json::deserialize(serde_stacker::Deserializer::new(&mut deserializer))
+        let json = Json::deserialize(&mut deserializer)
             .and_then(|json| deserializer.end().map(|()| json))
             .map_err(|problem| problem.to_string())?;
         match json.noncharacter() {
@@ -67,22 +70,6 @@ impl Json {
             }
         }
         None
-    }
-}
-
-// JSON.parse takes any depth, so dropping one never recurses.
-impl Drop for Json {
-    fn drop(&mut self) {
-        let mut pending = Vec::new();
-        let take = |value: &mut Json, pending: &mut Vec<Json>| match value {
-            Json::Array(elements) => pending.append(elements),
-            Json::Object(members) => pending.extend(members.drain(..).map(|(_, value)| value)),
-            _ => {}
-        };
-        take(self, &mut pending);
-        while let Some(mut value) = pending.pop() {
-            take(&mut value, &mut pending);
-        }
     }
 }
 
@@ -186,7 +173,7 @@ impl<'de> Visitor<'de> for JsonVisitor {
 
 #[cfg(test)]
 mod tests {
-    use super::{Json, entries};
+    use super::{GRAPH_MAX_DEPTH, Json, entries};
 
     #[test]
     fn enumerates_members_as_javascript_does() {
@@ -224,9 +211,18 @@ mod tests {
     }
 
     #[test]
-    fn reads_and_drops_any_depth() {
-        let depth = 200_000;
-        let text = format!("{}{}", "[".repeat(depth), "]".repeat(depth));
-        assert!(Json::parse(&text).is_ok());
+    fn refuses_nesting_past_the_limit() {
+        let nested = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+        assert!(Json::parse(&nested(GRAPH_MAX_DEPTH)).is_ok());
+        assert_eq!(
+            Json::parse(&format!(r#"{{"a":"[{{","b":{}}}"#, nested(GRAPH_MAX_DEPTH))),
+            Err(format!("nests deeper than {GRAPH_MAX_DEPTH}"))
+        );
+        assert!(Json::parse(&format!(r#"["\"[[[",{}]"#, nested(GRAPH_MAX_DEPTH - 1))).is_ok());
+        assert!(Json::parse(&format!(r#"["\\",{}]"#, nested(GRAPH_MAX_DEPTH - 1))).is_ok());
+        assert_eq!(
+            Json::parse(&format!(r#"["\\",{}]"#, nested(GRAPH_MAX_DEPTH))),
+            Err(format!("nests deeper than {GRAPH_MAX_DEPTH}"))
+        );
     }
 }

@@ -10,6 +10,7 @@ import {
 } from './overlay-registry.js'
 import {
   GRAPH_ITEM_FLOOR,
+  GRAPH_MAX_VALUE_DEPTH,
   GraphRecordPool,
   GraphRecordReader,
   GraphRecordRef,
@@ -19,6 +20,7 @@ import {
   graphRecordPosition,
 } from './overlay-records.js'
 import { GraphBudgetError } from './subject-index.js'
+import { GraphOverlayError } from './overlay-forms.js'
 import { MicroSBOMOverlays, composeMicroSBOMOverlays } from './overlay.js'
 import { validateMicroSBOM } from '../format/validate.js'
 import { app, dep, identity, newStore, pkg } from '../testing/test-utils.js'
@@ -620,6 +622,60 @@ describe('Bounding values as read', () => {
     await expect(MicroSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toThrow(
       'O4: overlay example.lines/value is not chunked as §8 says',
     )
+  })
+})
+
+describe('Reading values as deep as they nest', () => {
+  const deeper = new GraphOverlayError(
+    'O3',
+    'x',
+    `has a value nesting deeper than ${GRAPH_MAX_VALUE_DEPTH}`,
+  )
+  const properties = new Map<string, GraphValueType>()
+  const NODE: GraphValueType = { type: 'object', properties, required: [] }
+  properties.set('next', { type: 'shared', name: 'x', value: NODE })
+
+  // Body k names body k - 1, so as read it nests k + 1 deep.
+  function chain(length: number): GraphRecordReader {
+    const records = new Map(
+      Array.from({ length }, (_, k) => [k, { name: 'x', value: k ? { next: k - 1 } : {} }]),
+    )
+    return new GraphRecordReader(records, () => true)
+  }
+
+  it('refuses a chain of bodies past the limit as read, each body shallow', () => {
+    const reader = chain(GRAPH_MAX_VALUE_DEPTH + 1)
+    expect(reader.body('x', GRAPH_MAX_VALUE_DEPTH - 1, NODE, Infinity).plain).toBeTruthy()
+    expect(() => reader.body('x', GRAPH_MAX_VALUE_DEPTH, NODE, Infinity)).toThrow(deeper)
+  })
+
+  it('refuses a chain far past the call stack before building it, each time', () => {
+    const reader = chain(200_000)
+    expect(() => reader.body('x', 199_999, NODE, Infinity)).toThrow(deeper)
+    expect(() => reader.body('x', 199_998, NODE, Infinity)).toThrow(deeper)
+  })
+
+  it('counts a chunked list as one list, however tall its tree', () => {
+    const pool = new GraphRecordPool()
+    const nested = (depth: number): unknown => (depth ? [nested(depth - 1)] : 1)
+    const type: GraphValueType = { type: 'json' }
+    for (const [depth, refused] of [
+      [GRAPH_MAX_VALUE_DEPTH, false],
+      [GRAPH_MAX_VALUE_DEPTH + 1, true],
+    ] as const) {
+      const root = pool.list('x/values', Array.from({ length: 600 }, (_, at) => [at, nested(depth - 1)]))
+      const placed = pool.place(0)
+      const records = new Map(
+        placed.map(({ name, text, ref }) => [graphRecordPosition(ref), { name, value: JSON.parse(text) }]),
+      )
+      const position = root instanceof GraphRecordRef ? graphRecordPosition(root) : -1
+      const read = () => new GraphRecordReader(records, () => true).values('x/values', position, Infinity, 'x', type)
+      if (refused) {
+        expect(read).toThrow(deeper)
+      } else {
+        expect(read()).toHaveLength(600)
+      }
+    }
   })
 })
 

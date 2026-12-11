@@ -52,8 +52,8 @@ export type GraphQueryNative = {
     unresolvedKinds: Record<string, string>,
   ) => NativeEngine
   // `graphCoreProblems` on a document's JSON text, read off the main thread: the bytes must not
-  // change until it settles. Throws `text:` for text with an I-JSON break, `error:` for other
-  // text that is no JSON.
+  // change until it settles. Throws `text:` for text with an I-JSON break or nesting past
+  // `GRAPH_MAX_DEPTH`, `error:` for other text that is no JSON.
   coreProblemsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeProblem[]>
 }
 

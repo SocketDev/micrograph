@@ -1,5 +1,7 @@
 import { compareCodeUnits, isJsonObject, isJsonValue } from '../util/canonical-json.js'
-import { iJsonBreakNow } from '../util/i-json.js'
+import { GRAPH_MAX_DEPTH, iJsonBreakNow, nestsDeeperThan } from '../util/i-json.js'
+import { GRAPH_MAX_VALUE_DEPTH, graphDeepValueError } from '../overlay/overlay-records.js'
+import { graphScopedSpec } from '../overlay/overlay-registry.js'
 import {
   CYCLONEDX_COMPONENT_ORDER,
   CYCLONEDX_OVERLAYS,
@@ -10,6 +12,7 @@ import {
 import type { SBOMCompleteness } from '../projection/sbom-projection.js'
 import type { JsonValue } from '../util/canonical-json.js'
 import type { CycloneDXComponentMember } from './cyclonedx-overlays.js'
+import type { CycloneDXOverlayValues } from './cyclonedx-overlays.generated.js'
 
 export const CYCLONEDX_SPEC_VERSIONS: readonly string[] = ['1.5', '1.6', '1.7']
 
@@ -150,6 +153,11 @@ function isCycloneDXFormat(json: unknown): boolean {
   )
 }
 
+// A refused import changes nothing, so what reading will state is checked first.
+function stateTooDeep(name: keyof CycloneDXOverlayValues & string, value: JsonValue): boolean {
+  return graphDeepValueError(name, graphScopedSpec(CYCLONEDX_OVERLAYS, name), value) !== undefined
+}
+
 /** Checks what the core holds; every other member is kept as the BOM gives it. */
 export function parseCycloneDX(json: unknown): CycloneDXBom {
   if (!isCycloneDXFormat(json)) {
@@ -234,8 +242,19 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
     }
     dependencies.set(ref, { dependsOn, provides })
   }
+  const bom = { ...rest, metadata }
+  if (stateTooDeep('cyclonedx.bom', bom)) {
+    refuse('malformed', `The BOM's members nest deeper than ${GRAPH_MAX_VALUE_DEPTH}`)
+  }
+  for (const { bomRef, members } of components) {
+    for (const [member, value] of members) {
+      if (stateTooDeep(cycloneDXComponentOverlay(member), value)) {
+        refuse('malformed', `The ${member} of ${bomRef} nests deeper than ${GRAPH_MAX_VALUE_DEPTH}`)
+      }
+    }
+  }
   return {
-    rest: { ...rest, metadata },
+    rest: bom,
     root: root.component.bomRef,
     components,
     dependencies,
@@ -416,12 +435,16 @@ export function cycloneDXJson(bom: CycloneDXBom): CycloneDXJsonObject {
         provides,
       }),
     )
-  return inOrder(BOM_RANKS, {
+  const json = inOrder(BOM_RANKS, {
     ...bom.rest,
     metadata: { ...metadata, component: writtenAt(bom.root) },
     components: topLevel.length ? topLevel : undefined,
     dependencies: dependencies.length ? dependencies : undefined,
   })
+  if (nestsDeeperThan(json, GRAPH_MAX_DEPTH)) {
+    return refuse('unwritable', `The BOM would nest deeper than ${GRAPH_MAX_DEPTH}`)
+  }
+  return json
 }
 
 function nestedFirst(

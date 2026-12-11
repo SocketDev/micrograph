@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import { CYCLONEDX_FULL } from '../testing/test-cyclonedx.js'
 import { cycloneDXDifference } from './cyclonedx-equivalence.js'
-import { cycloneDXJson, parseCycloneDX } from './cyclonedx-bom.js'
+import { CycloneDXError, cycloneDXJson, parseCycloneDX } from './cyclonedx-bom.js'
+import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
+import { GRAPH_MAX_VALUE_DEPTH } from '../overlay/overlay-records.js'
 
 import type { CycloneDXJsonObject, CycloneDXRule } from './cyclonedx-bom.js'
 import type { JsonValue } from '../util/canonical-json.js'
@@ -148,15 +150,51 @@ describe('parseCycloneDX', () => {
     ])
   })
 
-  it('reads components nested as deep as JSON.parse reads, in time linear in their number', () => {
-    const depth = 100_000
-    let nested: CycloneDXJsonObject = { type: 'file', 'bom-ref': `c${depth}`, name: 'leaf' }
-    for (let at = depth - 1; at > 0; at--) {
+  // Each level of components nests two deeper, below the BOM at depth 1.
+  function nestedComponents(levels: number): CycloneDXJsonObject {
+    let nested: CycloneDXJsonObject = { type: 'file', 'bom-ref': `c${levels}`, name: 'leaf' }
+    for (let at = levels - 1; at > 0; at--) {
       nested = { type: 'file', 'bom-ref': `c${at}`, name: 'part', components: [nested] }
     }
-    const deep = bom({ components: [nested], dependencies: [] })
+    return bom({ components: [nested], dependencies: [] })
+  }
+
+  it('reads components nested as deep as a document may', () => {
+    const levels = Math.floor((GRAPH_MAX_DEPTH - 1) / 2)
+    const deep = nestedComponents(levels)
     const parsed = parseCycloneDX(deep)
-    expect(parsed.components).toHaveLength(depth + 1)
+    expect(parsed.components).toHaveLength(levels + 1)
     expect(cycloneDXDifference(deep, cycloneDXJson(parsed))).toBeUndefined()
-  }, 60_000)
+    expect(() => parseCycloneDX(nestedComponents(levels + 1))).toThrow(
+      new CycloneDXError('malformed', `The BOM nests deeper than ${GRAPH_MAX_DEPTH}`),
+    )
+    const leaf = `c${levels}`
+    const deeper = {
+      ...parsed,
+      components: parsed.components.map(component =>
+        component.bomRef === leaf
+          ? { ...component, members: new Map([...component.members, ['name', { a: {} }] as const]) }
+          : component,
+      ),
+    }
+    expect(() => cycloneDXJson(deeper)).toThrow(
+      new CycloneDXError('unwritable', `The BOM would nest deeper than ${GRAPH_MAX_DEPTH}`),
+    )
+  })
+
+  it('refuses a member nesting deeper than an overlay value may', () => {
+    const pedigree = (depth: number) => {
+      let value: JsonValue = {}
+      for (let level = 1; level < depth; level++) {
+        value = { notes: value }
+      }
+      return value
+    }
+    const withPedigree = (depth: number) =>
+      bom({ components: [{ type: 'library', 'bom-ref': 'c', name: 'c', pedigree: pedigree(depth) }], dependencies: [] })
+    expect(parseCycloneDX(withPedigree(GRAPH_MAX_VALUE_DEPTH)).components).toHaveLength(2)
+    expect(() => parseCycloneDX(withPedigree(GRAPH_MAX_VALUE_DEPTH + 1))).toThrow(
+      new CycloneDXError('malformed', `The pedigree of c nests deeper than ${GRAPH_MAX_VALUE_DEPTH}`),
+    )
+  })
 })

@@ -30,6 +30,7 @@ import {
   GraphRecordReader,
   GraphRecordRef,
   graphChunkSpot,
+  graphDeepValueError,
   graphItemBudget,
   graphRecordPosition,
   graphWrittenJson,
@@ -1691,12 +1692,18 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     const accepted = (value: unknown) =>
       spec.isValue(value) &&
       graphSharedValuesAccepted(this.registry, spec.value, value)
-    if (!checked && !accepted(value)) {
-      throw new GraphOverlayError(
-        'O3',
-        name,
-        `refuses the value ${canonicalJson(value)}`,
-      )
+    if (!checked) {
+      const deeper = graphDeepValueError(name, spec, value)
+      if (deeper) {
+        throw deeper
+      }
+      if (!accepted(value)) {
+        throw new GraphOverlayError(
+          'O3',
+          name,
+          `refuses the value ${canonicalJson(value)}`,
+        )
+      }
     }
     const shares = this.holdsShared(spec)
     const written = this.heldText(shares, text ?? canonicalJson(value))
@@ -1756,6 +1763,10 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
         name,
         `has two values for one ${spec.subject}`,
       )
+    }
+    const deeper = graphDeepValueError(name, spec, merged)
+    if (deeper) {
+      throw deeper
     }
     if (!accepted(merged)) {
       throw new GraphOverlayError(

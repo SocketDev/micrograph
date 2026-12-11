@@ -35,6 +35,30 @@ fn unit(bytes: &[u8], at: usize) -> Option<u32> {
     u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
 
+/// The deepest a document nests: each array or object one deeper than what holds it, the
+/// outermost at 1 (MicroSBOM §3).
+pub const GRAPH_MAX_DEPTH: usize = 64;
+
+pub fn nests_too_deep(json: &[u8]) -> bool {
+    let (mut depth, mut in_string, mut escaped) = (0, false, false);
+    for &byte in json {
+        match (in_string, byte) {
+            (true, _) if escaped => escaped = false,
+            (true, b'\\') => escaped = true,
+            (_, b'"') => in_string = !in_string,
+            (false, b'[' | b'{') => {
+                depth += 1;
+                if depth > GRAPH_MAX_DEPTH {
+                    return true;
+                }
+            }
+            (false, b']' | b'}') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    false
+}
+
 // Most records are small objects, so they scan their names rather than allocate a set.
 const SCANNED: usize = 16;
 
@@ -50,34 +74,44 @@ struct Object<'a> {
 /// The text, or the first thing in it that I-JSON (RFC 7493) refuses, in text order:
 /// bytes that are not UTF-8, a lone surrogate or noncharacter (§2.1), a number
 /// past binary64's range (§2.2's SHOULD NOT, required here) or a repeated member
-/// name (§2.3). Text that is no JSON may break here before its parser fails.
+/// name (§2.3); or nesting past `GRAPH_MAX_DEPTH`. Text that is no JSON may break
+/// here before its parser fails.
 fn i_json_text(json: &[u8]) -> Result<&str, String> {
     let Ok(text) = std::str::from_utf8(json) else {
         return Err("is not UTF-8".into());
     };
     let mut objects: Vec<Object> = Vec::new();
     let mut names: Vec<Cow<[u8]>> = Vec::new();
-    let mut at = 0;
+    let (mut at, mut depth) = (0, 0);
     while at < json.len() {
         let open = objects.last_mut().filter(|object| object.arrays == 0);
         match json[at] {
-            b'{' => objects.push(Object {
-                first: names.len(),
-                arrays: 0,
-                set: None,
-                name_next: true,
-            }),
+            b'{' | b'[' if depth == GRAPH_MAX_DEPTH => {
+                return Err(format!("nests deeper than {GRAPH_MAX_DEPTH}"));
+            }
+            b'{' => {
+                depth += 1;
+                objects.push(Object {
+                    first: names.len(),
+                    arrays: 0,
+                    set: None,
+                    name_next: true,
+                });
+            }
             b'}' => {
+                depth = depth.saturating_sub(1);
                 if let Some(object) = objects.pop() {
                     names.truncate(object.first);
                 }
             }
             b'[' => {
+                depth += 1;
                 if let Some(object) = objects.last_mut() {
                     object.arrays += 1;
                 }
             }
             b']' => {
+                depth = depth.saturating_sub(1);
                 if let Some(object) = objects.last_mut() {
                     object.arrays = object.arrays.saturating_sub(1);
                 }
@@ -214,10 +248,32 @@ fn unescaped(raw: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::i_json_text;
+    use super::{GRAPH_MAX_DEPTH, i_json_text};
 
     fn i_json_break(json: &[u8]) -> Option<String> {
         i_json_text(json).err()
+    }
+
+    #[test]
+    fn refuses_nesting_past_the_limit() {
+        let nested = |depth: usize, open: &str, close: &str| {
+            format!("{}1{}", open.repeat(depth), close.repeat(depth))
+        };
+        let deep = format!("nests deeper than {GRAPH_MAX_DEPTH}");
+        let below = nested(GRAPH_MAX_DEPTH - 1, "[", "]");
+        for (text, problem) in [
+            (nested(GRAPH_MAX_DEPTH, "[", "]"), None),
+            (nested(GRAPH_MAX_DEPTH + 1, "[", "]"), Some(deep.as_str())),
+            (nested(GRAPH_MAX_DEPTH, r#"{"a":"#, "}"), None),
+            (
+                nested(GRAPH_MAX_DEPTH + 1, r#"{"a":"#, "}"),
+                Some(deep.as_str()),
+            ),
+            (format!("[{below},{below}]"), None),
+            (format!(r#"["{}"]"#, "[".repeat(GRAPH_MAX_DEPTH)), None),
+        ] {
+            assert_eq!(i_json_break(text.as_bytes()).as_deref(), problem, "{text}");
+        }
     }
 
     #[test]

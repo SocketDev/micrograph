@@ -4,6 +4,7 @@ import { MICRO_SBOM_HEADER } from '../format/document.js'
 import { validateMicroSBOM } from '../format/validate.js'
 import { graphScopedSpec, graphSubjectValueType } from '../overlay/overlay-registry.js'
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
+import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
 import { compactDocument, documentLines, field } from './test-corpus.js'
 import { below, random } from './test-scenarios.js'
 import { example, exampleDoc } from './test-domain.js'
@@ -619,11 +620,15 @@ function textCases(): TextCase[] {
   const refused = (problem: string) => ({ refused: `Document text: ${problem}` })
   const accepted = { rules: [] }
   const beyond = "has a number beyond binary64's range"
+  // The header object is at depth 2.
+  const nested = (depth: number) => `,"n":${'['.repeat(depth - 2)}1${']'.repeat(depth - 2)}`
+  const deep = `nests deeper than ${GRAPH_MAX_DEPTH}`
   return [
     { name: 'valid/escaped-pair', text: text('', '"pkg:generic/a\\ud83d\\ude00@1"'), expected: accepted },
     { name: 'valid/largest-number', text: text(',"n":-1.7976931348623157e308'), expected: accepted },
     { name: 'valid/underflow', text: text(',"n":1e-400'), expected: accepted },
     { name: 'valid/long-number', text: text(`,"n":1${'0'.repeat(308)}`), expected: accepted },
+    { name: 'valid/deepest', text: text(nested(GRAPH_MAX_DEPTH)), expected: accepted },
     { name: 'valid/range-edges', text: text('', '"pkg:generic/\\ufdcf\\ufdf0@1"'), expected: accepted },
     { name: 'lone-surrogate', text: text('', '"pkg:generic/\\ud800@1"'), expected: refused('has a lone surrogate') },
     { name: 'lone-surrogate/low', text: text('', '"pkg:generic/\\udc00@1"'), expected: refused('has a lone surrogate') },
@@ -644,6 +649,8 @@ function textCases(): TextCase[] {
     { name: 'number/exponent', text: text(',"n":-1e400'), expected: refused(beyond) },
     { name: 'number/digits', text: text(`,"n":1${'0'.repeat(309)}`), expected: refused(beyond) },
     { name: 'first-in-order', text: text(',"n":1e400', '"\\ud800"'), expected: refused(beyond) },
+    { name: 'depth', text: text(nested(GRAPH_MAX_DEPTH + 1)), expected: refused(deep) },
+    { name: 'depth/first-in-order', text: text(nested(GRAPH_MAX_DEPTH + 1), '"\\ud800"'), expected: refused(deep) },
     { name: 'text-before-rules', text: text(',"n":1e400', '1'), expected: refused(beyond) },
     {
       name: 'duplicate-name',

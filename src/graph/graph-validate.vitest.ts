@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
 import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import microSBOMJson from '../format/micro-sbom-spec.json' with { type: 'json' }
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
@@ -333,8 +334,8 @@ describe('the native core rules', () => {
     expect([...reached].sort()).toEqual(REACHED)
   })
 
-  it('agree on values nested far past the call stack', async () => {
-    const deep = `${'['.repeat(200_000)}1${']'.repeat(200_000)}`
+  it('agree on values nested as deep as a document may', async () => {
+    const deep = `${'['.repeat(GRAPH_MAX_DEPTH - 2)}1${']'.repeat(GRAPH_MAX_DEPTH - 2)}`
     const json = `${JSON.stringify(exampleDoc()).slice(0, -1)},{"type":"package","id":"x","more":${deep}},{"type":"dependency","package":${deep}}]`
     const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, JSON.parse(json), new TextEncoder().encode(json))
     expect(native).toEqual(ts)
