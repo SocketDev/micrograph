@@ -4,7 +4,7 @@
 {"name":"example-dependency-groups","from":"snapshot","registry":"example","micrograph":"example-dependency-groups","macrograph":"example-dependency-groups"}
 {"name":"example-replacement","from":"snapshot","registry":"micro-sbom","micrograph":"example-replacement","macrograph":"example-replacement"}
 {"name":"example-cycle","from":"snapshot","registry":"micro-sbom","micrograph":"example-cycle","macrograph":"example-cycle"}
-{"name":"example-shared-body","from":"snapshot","registry":"example","micrograph":"example-shared-body","macrograph":"example-shared-body"}
+{"name":"example-shared-type","from":"snapshot","registry":"example","micrograph":"example-shared-type","macrograph":"example-shared-type"}
 {"name":"example-composition","from":"snapshot","registry":"micro-sbom","micrograph":"example-composition","macrograph":"example-composition"}
 {"name":"generated-1","from":"snapshot","registry":"test","micrograph":"generated-1","macrograph":"generated-1"}
 {"name":"generated-2","from":"snapshot","registry":"test","micrograph":"generated-2","macrograph":"generated-2"}

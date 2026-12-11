@@ -226,14 +226,14 @@ export type MicroSBOMOverlayRecord = {
   subjects: number
 } & GraphWrittenForm
 
-export type MicroSBOMOverlayBody = {
+export type MicroSBOMOverlayChunk = {
   type: 'overlay'
   name: string
   value: unknown
 }
 
 export type MicroSBOMRecord =
-  MicroSBOMHeader | MicroSBOMNode | MicroSBOMOverlayBody | MicroSBOMOverlayRecord
+  MicroSBOMHeader | MicroSBOMNode | MicroSBOMOverlayChunk | MicroSBOMOverlayRecord
 
 export type MicroSBOM = MicroSBOMRecord[]
 
@@ -251,7 +251,7 @@ export function isMicroSBOMKind(type: unknown): type is MicroSBOMKind {
   return KIND_NAMES.some(kind => kind === type)
 }
 
-export function isMicroSBOMOverlayBody(
+export function isMicroSBOMOverlayChunk(
   record: Record<string, unknown>,
 ): boolean {
   return !('scope' in record)

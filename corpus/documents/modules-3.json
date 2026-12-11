@@ -29,6 +29,7 @@
   {"dependencyGroups":[22,24,19],"key":"m2","type":"member"},
   {"members":[25,26,27],"root":25,"type":"workspace","unreached":[13,14,15,16]},
   {"tool":"t","type":"producer","workspaces":[28]},
-  {"at":[0],"entries":[[{"file":"m-1"}]],"name":"declarations","scope":[29,28,25],"subjects":10,"type":"overlay"},
-  {"at":[1],"entries":[[{"file":"m-3"}]],"name":"declarations","scope":[29,28,27],"subjects":13,"type":"overlay"}
+  {"at":[0],"entries":[[0]],"name":"declarations","scope":[29,28,25],"subjects":10,"type":"overlay"},
+  {"at":[1],"entries":[[1]],"name":"declarations","scope":[29,28,27],"subjects":13,"type":"overlay"},
+  {"entries":["m-1","m-3"],"name":"declarations//file","scope":[],"subjects":2,"type":"overlay"}
 ]

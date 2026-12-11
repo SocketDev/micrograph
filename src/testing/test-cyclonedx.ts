@@ -119,7 +119,7 @@ export const CYCLONEDX_FULL: CycloneDXJsonObject = {
         'chat',
         'social',
         'release-notes',
-      ].map(type => ({ type, url: `https://zeta.example/${type}` })),
+      ].map(type => ({ type, url: `https://zeta.example/${type}/${'page/'.repeat(24)}` })),
     },
     { type: 'application', 'bom-ref': 'eta', name: 'eta', purl: 'pkg:generic/eta@1', components: [] },
     { type: 'data', 'bom-ref': 'theta', name: 'theta', data: [{ type: 'dataset', name: 'rows' }] },

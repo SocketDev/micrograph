@@ -52,7 +52,15 @@
           "ref": "hashAlg"
         },
         "content": {
-          "type": "string"
+          "type": "union",
+          "alternatives": {
+            "hex": {
+              "type": "hex"
+            },
+            "string": {
+              "type": "string"
+            }
+          }
         }
       },
       "required": [

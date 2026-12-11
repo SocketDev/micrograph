@@ -142,6 +142,10 @@
       "types": "./dist/overlay/overlay-records.d.ts",
       "default": "./dist/overlay/overlay-records.js"
     },
+    "./overlay-items": {
+      "types": "./dist/overlay/overlay-items.d.ts",
+      "default": "./dist/overlay/overlay-items.js"
+    },
     "./overlay-registry": {
       "types": "./dist/overlay/overlay-registry.d.ts",
       "default": "./dist/overlay/overlay-registry.js"
@@ -209,6 +213,10 @@
     "./value-texts": {
       "types": "./dist/overlay/value-texts.d.ts",
       "default": "./dist/overlay/value-texts.js"
+    },
+    "./xxh32": {
+      "types": "./dist/util/xxh32.d.ts",
+      "default": "./dist/util/xxh32.js"
     },
     "./yield": {
       "types": "./dist/util/yield.d.ts",

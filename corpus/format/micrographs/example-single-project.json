@@ -10,5 +10,6 @@
   {"dependencyGroups":[7],"key":".","type":"member"},
   {"members":[8],"root":8,"type":"workspace"},
   {"source":"project.manifest","tool":"example-tool","type":"producer","workspaces":[9]},
-  {"entries":[[{"file":"project.manifest"}]],"name":"definedAt","scope":[10,9],"subjects":1,"type":"overlay"}
+  {"entries":[[0]],"name":"definedAt","scope":[10,9],"subjects":1,"type":"overlay"},
+  {"entries":["project.manifest"],"name":"definedAt//file","scope":[],"subjects":1,"type":"overlay"}
 ]

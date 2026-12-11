@@ -568,7 +568,7 @@ function jsonTypeOf(value: unknown): string {
 }
 
 export const RECORD_OTHER = -1
-export const RECORD_BODY = -2
+export const RECORD_CHUNK = -2
 export const RECORD_SCOPED = -3
 
 // A record's kind index, or one of the codes above.
@@ -590,9 +590,9 @@ export function classifyGraphRecords(
         continue
       }
       if (scoped) {
-        outOfBlock.push({ at, detail: 'a body after a scoped overlay' })
+        outOfBlock.push({ at, detail: 'a chunk after a scoped overlay' })
       }
-      codes[at] = RECORD_BODY
+      codes[at] = RECORD_CHUNK
       continue
     }
     const kind = typeof type === 'string' ? spec.kindIndex.get(type) : undefined
@@ -610,7 +610,7 @@ export function classifyGraphRecords(
   return { codes, outOfBlock }
 }
 
-export type MicroSBOMRecordClass = MicroSBOMKind | 'body' | 'scoped' | undefined
+export type MicroSBOMRecordClass = MicroSBOMKind | 'chunk' | 'scoped' | undefined
 
 export function classifyMicroSBOMRecords(doc: readonly unknown[]): {
   classes: MicroSBOMRecordClass[]
@@ -618,8 +618,8 @@ export function classifyMicroSBOMRecords(doc: readonly unknown[]): {
 } {
   const { codes, outOfBlock } = classifyGraphRecords(doc)
   const classes = Array.from(codes, (code): MicroSBOMRecordClass =>
-    code === RECORD_BODY
-      ? 'body'
+    code === RECORD_CHUNK
+      ? 'chunk'
       : code === RECORD_SCOPED
         ? 'scoped'
         : MICRO_SBOM_KINDS[code],

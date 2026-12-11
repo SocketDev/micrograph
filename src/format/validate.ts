@@ -8,7 +8,7 @@ import { LOCKFILE_FORM } from '../lockfile/lockfile-form.js'
 import {
   GraphOverlayError,
   documentSubjectGraph,
-  graphRecordReader,
+  graphItemReader,
   registeredGraphOverlays,
   microSBOMOverlayRecords,
   graphOverlayValueCheck,
@@ -16,13 +16,13 @@ import {
 } from '../overlay/overlay.js'
 import {
   defineGraphOverlayRegistry,
-  isGraphBodySpec,
+  isGraphSharedSpec,
   isGraphOverlayName,
 } from '../overlay/overlay-registry.js'
-import { graphItemBudget } from '../overlay/overlay-records.js'
+import { GraphRecordReader, graphItemBudget } from '../overlay/overlay-records.js'
 import { MicroSBOMRecordError } from '../store/store.js'
 
-import type { GraphValueType } from '../graph/graph-spec.js'
+import type { GraphItemReader } from '../overlay/overlay-items.js'
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
 
 const SPEC = MICRO_SBOM_SPEC
@@ -103,81 +103,68 @@ export async function validateMicroSBOM<Values>(
     }
     return [{ rule: error.rule, detail: error.message }]
   }
-  const { scoped: scopedRecords, bodies } = overlays
-  const reader = graphRecordReader(
-    registry,
-    bodies,
-    itemBudget ?? graphItemBudget(doc),
-  )
-  // Values first, so a body they read is counted once.
-  const registered = registeredGraphOverlays(registry, scopedRecords)
-  const known = registered.flatMap(overlay =>
-    overlay instanceof GraphOverlayError ? [] : [overlay],
-  )
-  const walked = await microSBOMOverlayValues(
-    documentSubjectGraph(doc, nodes),
-    known,
-    reader,
-  )
-  const bodyAt = new Map<string, number>()
-  const checks: { at: number; name: string; type: GraphValueType; slot: number }[] = []
-  for (const [at, { name, value }] of bodies) {
+  const { scoped: scopedRecords, chunks } = overlays
+  const reader = new GraphRecordReader(chunks, itemBudget ?? graphItemBudget(doc))
+  const chunkAt = new Map<string, number>()
+  for (const [at, { name, value }] of chunks) {
     const text = jsonText(value, reader.texts.listText)
     if (text === undefined) {
       problems.push({
         rule: 'O3',
         at,
-        detail: `overlay ${name} has a body with no JSON value`,
+        detail: `overlay ${name} has a chunk with no JSON value`,
       })
       continue
     }
     const key = `${name}|${text}`
-    const first = bodyAt.get(key)
+    const first = chunkAt.get(key)
     if (first !== undefined) {
       problems.push({
         rule: 'W8',
         at,
-        detail: `a body equal to record ${first}`,
+        detail: `a chunk equal to record ${first}`,
       })
     }
-    bodyAt.set(key, at)
-    if (!isGraphOverlayName(registry, name)) {
-      continue
-    }
-    const spec = registry[name]
-    if (!isGraphBodySpec(spec)) {
+    chunkAt.set(key, at)
+    const owner = name.split('/')[0] ?? name
+    if (isGraphOverlayName(registry, owner) && !/\/chunks?$/.test(name)) {
       problems.push({
         rule: 'O1',
         at,
-        detail: `overlay ${name} has a body, not a scope`,
+        detail: `overlay ${name} has a record with no scope that is no chunk`,
       })
-    } else {
-      checks.push({ at, name, type: spec.value, slot: problems.length })
     }
   }
-  // Holders before the bodies they hold, as values read them, so each body
-  // is counted once.
-  for (const { at, name, type, slot } of checks.toReversed()) {
-    try {
-      reader.body(name, at, type, Number.POSITIVE_INFINITY)
-    } catch (error) {
-      if (!(error instanceof GraphOverlayError)) {
-        throw error
-      }
-      problems.splice(slot, 0, { rule: error.rule, at, detail: error.message })
+  const failed = (error: unknown) => {
+    if (!(error instanceof GraphOverlayError)) {
+      throw error
     }
+    problems.push({ rule: error.rule, detail: error.message })
   }
-  for (const overlay of registered) {
-    if (overlay instanceof GraphOverlayError) {
-      problems.push({ rule: overlay.rule, detail: overlay.message })
-      continue
-    }
-    const values = walked[known.indexOf(overlay)]
+  let items: GraphItemReader | undefined
+  try {
+    items = await graphItemReader(registry, scopedRecords, reader)
+  } catch (error) {
+    failed(error)
+  }
+  const registered = registeredGraphOverlays(registry, scopedRecords)
+  const walked = items
+    ? await microSBOMOverlayValues(
+        documentSubjectGraph(doc, nodes),
+        registered,
+        reader,
+        items,
+      )
+    : []
+  let everyValueRead = true
+  for (const [at, overlay] of items ? registered.entries() : []) {
+    const values = walked[at]
     if (values === undefined) {
       throw new Error(`Overlay ${overlay.name} was not walked`)
     }
     if (values instanceof GraphOverlayError) {
       problems.push({ rule: values.rule, detail: values.message })
+      everyValueRead = false
       continue
     }
     const check = graphOverlayValueCheck(overlay, reader.texts.text)
@@ -192,6 +179,12 @@ export async function validateMicroSBOM<Values>(
     }
   }
 
+  try {
+    items?.finish(everyValueRead)
+  } catch (error) {
+    failed(error)
+  }
+
   if (!lockfileForm) {
     return problems
   }
@@ -203,11 +196,11 @@ export async function validateMicroSBOM<Values>(
         return undefined
       }
       const spec = registry[name]
-      const subject = isGraphBodySpec(spec)
+      const subject = isGraphSharedSpec(spec)
         ? undefined
         : SPEC.subjects.get(spec.subject)
       const values = scopedRecords.has(name)
-        ? walked[known.findIndex(overlay => overlay.name === name)]
+        ? walked[registered.findIndex(overlay => overlay.name === name)]
         : []
       return subject && Array.isArray(values)
         ? { subject, paths: values.map(({ path }) => path) }

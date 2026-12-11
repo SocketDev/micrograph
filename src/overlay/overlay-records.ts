@@ -1,13 +1,13 @@
 import { hash } from 'node:crypto'
 
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
-import { isObject, isPosition } from '../format/document.js'
+import { isPosition } from '../format/document.js'
 import { GraphOverlayError } from './overlay-forms.js'
 import { GraphBudgetError } from './subject-index.js'
-import { graphMemberType, graphValueStructured } from '../graph/graph-spec.js'
 import { pointerToken } from '../util/json-difference.js'
 import { nestsDeeperThan } from '../util/i-json.js'
 import { GraphValueTexts } from './value-texts.js'
+import { xxh32 } from '../util/xxh32.js'
 
 import type { GraphValueType } from '../graph/graph-spec.js'
 
@@ -24,19 +24,22 @@ const DIGEST_TEXT_BYTES = 66
 
 const symbolBytes = (width: number): number => width + 2
 
-type Measured = { readonly text: string | undefined; readonly size: number }
+// An element's text as its digest counts it (§8 Chunks): a reference's is its digest's.
+type Measured = { readonly text: string; readonly size: number; readonly ref: GraphRecordRef | undefined }
 
-function measured(item: unknown): Measured {
+// `text`, if given, is `item`'s canonical JSON, used where `item` holds no reference.
+function measured(item: unknown, text: string | undefined): Measured {
   if (item instanceof GraphRecordRef) {
-    return { text: undefined, size: DIGEST_TEXT_BYTES }
+    return { text: JSON.stringify(item.digest.toString('hex')), size: DIGEST_TEXT_BYTES, ref: item }
   }
-  const text = refText(item)
-  return { text, size: Buffer.byteLength(text) }
+  const known = text !== undefined && !holdsRefs(item) ? text : refText(item)
+  return { text: known, size: Buffer.byteLength(known), ref: undefined }
 }
 
 // An element of `size` bytes ends a leaf with odds size / 4096.
-function leafCuts(digest: Buffer, size: number): boolean {
-  return digest.readUInt32BE(0) < size * 2 ** 20
+function leafCuts(ref: GraphRecordRef | undefined, text: string, size: number): boolean {
+  const cut = ref ? ref.digest.readUInt32BE(0) : xxh32(text, size)
+  return cut < size * 2 ** 20
 }
 
 function leafEnds(cuts: boolean, total: number): boolean {
@@ -48,14 +51,17 @@ function inPlaceSized(count: number, bytes: () => number): boolean {
 }
 
 // The first elements' measures, through the one past 1024 bytes; none if the list stays in place.
-function heldUntilChunked(items: readonly unknown[]): Measured[] | undefined {
+function heldUntilChunked(
+  items: readonly unknown[],
+  texts: readonly string[] | undefined,
+): Measured[] | undefined {
   if (items.length <= GRAPH_CHUNK_INLINE) {
     return undefined
   }
   const held: Measured[] = []
   let total = 0
-  for (const item of items) {
-    const each = measured(item)
+  for (const [at, item] of items.entries()) {
+    const each = measured(item, texts?.[at])
     held.push(each)
     total += each.size
     if (total > INLINE_BYTES) {
@@ -65,15 +71,20 @@ function heldUntilChunked(items: readonly unknown[]): Measured[] | undefined {
   return undefined
 }
 
-// Where each leaf ends: the index after its last element.
-function leafBoundaries(items: readonly unknown[], held: readonly Measured[]): number[] {
+// Each leaf's end, the index after its last element; `held` gains every element's measure.
+function leafBoundaries(
+  items: readonly unknown[],
+  texts: readonly string[] | undefined,
+  held: Measured[],
+): number[] {
   const boundaries: number[] = []
   let total = 0
   for (const [at, item] of items.entries()) {
-    const { text, size } = held[at] ?? measured(item)
+    const each = held[at] ?? measured(item, texts?.[at])
+    held[at] = each
+    const { text, size, ref } = each
     total += size
-    const digest = text === undefined ? graphDigest(item) : sha256(text)
-    if (at === items.length - 1 || leafEnds(leafCuts(digest, size), total)) {
+    if (at === items.length - 1 || leafEnds(leafCuts(ref, text, size), total)) {
       boundaries.push(at + 1)
       total = 0
     }
@@ -91,12 +102,12 @@ export const GRAPH_MAX_VALUE_DEPTH = 48
 
 /** The default `itemBudget` of a document, by the JSON values it holds. */
 export function graphItemBudget(doc: readonly unknown[]): number {
-  return Math.max(GRAPH_ITEM_FLOOR, GRAPH_ITEMS_PER_VALUE * jsonCounted(doc).items)
+  return Math.max(GRAPH_ITEM_FLOOR, GRAPH_ITEMS_PER_VALUE * graphJsonCounted(doc).items)
 }
 
 const sha256 = (text: string): Buffer => hash('sha256', text, 'buffer')
 
-/** A body or chunk record, as a writer builds it or a reader finds it. */
+/** A chunk record, as a writer builds it or a reader finds it. */
 export class GraphRecordRef {
   position = -1
   #text: string | undefined
@@ -146,14 +157,6 @@ function writtenContainer<T extends object>(container: T): T {
     holdingRefs.add(container)
   }
   return container
-}
-
-function writtenObject(entries: Iterable<readonly [string, unknown]>): object {
-  return writtenContainer(Object.fromEntries(entries))
-}
-
-function withinInlineCount(list: readonly unknown[]): boolean {
-  return list.length <= GRAPH_CHUNK_INLINE
 }
 
 function mapRefs(
@@ -221,18 +224,22 @@ export function graphChunkSpot(owner: string, path: readonly string[]): string {
   ].join('/')
 }
 
-type Chunker = (name: string, value: unknown) => GraphRecordRef
+type Chunker = (name: string, value: unknown, text?: string) => GraphRecordRef
 
 function chunkTree(
   spot: string,
   items: readonly unknown[],
-  held: readonly Measured[],
+  texts: readonly string[] | undefined,
+  held: Measured[],
   make: Chunker,
   pack: (chunk: unknown[]) => unknown,
+  // A leaf's text from its elements' texts, where `pack` keeps them apart.
+  packText?: (texts: string[]) => string,
 ): GraphRecordRef {
   let start = 0
-  const bottom = leafBoundaries(items, held).map(end => {
-    const leaf = make(`${spot}/chunk`, pack(items.slice(start, end)))
+  const bottom = leafBoundaries(items, texts, held).map(end => {
+    const texts = packText && held.slice(start, end).map(({ text }) => text)
+    const leaf = make(`${spot}/chunk`, pack(items.slice(start, end)), texts && packText?.(texts))
     start = end
     return leaf
   })
@@ -265,6 +272,7 @@ function indexTree(spot: string, bottom: readonly GraphRecordRef[], make: Chunke
 
 const asList = (chunk: unknown[]): unknown => writtenContainer(chunk)
 const asSymbols = (chunk: unknown[]): unknown => chunk.join('')
+const listText = (texts: string[]): string => `[${texts.join(',')}]`
 
 function symbolsOf(column: string, width: number): string[] {
   return column.match(new RegExp(`.{${width}}`, 'gs')) ?? []
@@ -285,19 +293,12 @@ function newRecord(name: string, value: unknown, text?: string): GraphRecordRef 
   return new GraphRecordRef(name, value, levelOf(value), text)
 }
 
-/** The bodies and chunks a writer adds, each once (W8). */
+/** The chunks a writer adds, each once. */
 export class GraphRecordPool {
-  // `textOf` gives a value's canonical JSON where its host already has it.
-  constructor(
-    private readonly textOf: (value: object) => string | undefined = () =>
-      undefined,
-  ) {}
-
   private readonly records = new Map<string, GraphRecordRef>()
-  private readonly shared = new Map<string, Map<unknown, GraphRecordRef>>()
-  private readonly make: Chunker = (name, value) => this.record(name, value)
+  private readonly make: Chunker = (name, value, text) => this.record(name, value, text)
 
-  /** `text`, if given, is `value`'s canonical JSON, which holds no reference. */
+  /** `text`, if given, is `value`'s as `GraphRecordRef` gives it. */
   record(name: string, value: unknown, text?: string): GraphRecordRef {
     const made = newRecord(
       name,
@@ -315,93 +316,26 @@ export class GraphRecordPool {
     return made
   }
 
-  list<T>(spot: string, items: readonly T[]): readonly T[] | GraphRecordRef {
-    const held = heldUntilChunked(items)
-    return held ? chunkTree(spot, items, held, this.make, asList) : items
+  /** `texts`, if given, are the canonical JSON of `items` that hold no reference. */
+  list<T>(spot: string, items: readonly T[], texts?: readonly string[]): readonly T[] | GraphRecordRef {
+    const held = heldUntilChunked(items, texts)
+    return held ? chunkTree(spot, items, texts, held, this.make, asList, listText) : items
   }
 
   column(spot: string, column: string, width: number): string | GraphRecordRef {
     const count = column.length / width
     return inPlaceSized(count, () => count * symbolBytes(width))
       ? column
-      : chunkTree(spot, symbolsOf(column, width), [], this.make, asSymbols)
+      : chunkTree(spot, symbolsOf(column, width), undefined, [], this.make, asSymbols)
   }
 
+  /** `value` as written (§8 Items): a list of item numbers in chunks where long. */
   value(owner: string, value: unknown, type: GraphValueType): unknown {
-    return this.encode(owner, value, type, ['value'])
-  }
-
-  private encode(
-    owner: string,
-    value: unknown,
-    type: GraphValueType,
-    path: readonly string[],
-  ): unknown {
-    if (!graphValueStructured(type)) {
+    if (type.type !== 'list' || !Array.isArray(value)) {
       return value
     }
-    switch (type.type) {
-      case 'shared': {
-        let bodies = this.shared.get(type.name)
-        if (!bodies) {
-          bodies = new Map()
-          this.shared.set(type.name, bodies)
-        }
-        const key = isObject(value) || Array.isArray(value) ? value : canonicalJson(value)
-        let body = bodies.get(key)
-        if (!body) {
-          const written = this.value(type.name, value, type.value)
-          body = this.record(
-            type.name,
-            written,
-            isObject(value) && !holdsRefs(written) ? this.textOf(value) : undefined,
-          )
-          bodies.set(key, body)
-        }
-        return body
-      }
-      case 'ref':
-        return this.encode(owner, value, type.value, path)
-      case 'list': {
-        if (!Array.isArray(value)) {
-          throw new Error(`${graphChunkSpot(owner, path)} holds no list`)
-        }
-        const items: unknown[] = value
-        if (!graphValueStructured(type.items)) {
-          return withinInlineCount(items) ? items : this.list(graphChunkSpot(owner, path), items)
-        }
-        const inner = [...path, '']
-        const encoded = items.map(item => this.encode(owner, item, type.items, inner))
-        const kept = encoded.every((item, at) => item === items[at])
-        return this.list(
-          graphChunkSpot(owner, path),
-          kept ? items : writtenContainer(encoded),
-        )
-      }
-      case 'map':
-      case 'object': {
-        if (!isObject(value)) {
-          return value
-        }
-        let changed = false
-        const encoded = Object.entries(value).flatMap(([key, member]) => {
-          if (member === undefined) {
-            changed = true
-            return []
-          }
-          const below = graphMemberType(type, key)
-          const written =
-            below && graphValueStructured(below.type)
-              ? this.encode(owner, member, below.type, [...path, below.step])
-              : member
-          changed ||= written !== member
-          return [[key, written] as const]
-        })
-        return changed ? writtenObject(encoded) : value
-      }
-      default:
-        return value
-    }
+    const items: unknown[] = value
+    return this.list(graphChunkSpot(owner, ['value']), items)
   }
 
   /**
@@ -506,39 +440,36 @@ function cutsOf(digests: readonly Buffer[]): { inner: boolean; ends: boolean } {
   }
 }
 
-// A record whose items are not yet counted: a body, or a chunk whose leaves
-// count as `leaf` says.
-type Uncounted =
-  | {
-      readonly position: number
-      readonly body: string
-      readonly type: GraphValueType
-    }
-  | {
-      readonly position: number
-      readonly spot: string
-      readonly leaf: LeafItems
-      readonly counted: Map<number, Counted>
-    }
+// A chunk whose items are not yet counted, its leaves as `leaf` counts them.
+type Uncounted = {
+  readonly position: number
+  readonly spot: string
+  readonly leaf: LeafItems
+  readonly counted: Map<number, Counted>
+}
 
-type Counted = { readonly items: number; readonly depth: number }
+/** Items as read (§8), and how deep they nest. */
+export type GraphCounted = { readonly items: number; readonly depth: number }
 
-const NOTHING: Counted = { items: 0, depth: 0 }
-const SCALAR: Counted = { items: 1, depth: 0 }
+type Counted = GraphCounted
 
-const beside = (one: Counted, other: Counted): Counted => ({
+export const GRAPH_NOTHING: Counted = { items: 0, depth: 0 }
+export const GRAPH_SCALAR: Counted = { items: 1, depth: 0 }
+
+export const graphBeside = (one: Counted, other: Counted): Counted => ({
   items: one.items + other.items,
   depth: Math.max(one.depth, other.depth),
 })
 
-const holding = ({ items, depth }: Counted): Counted => ({
+export const graphHolding = ({ items, depth }: Counted): Counted => ({
   items: items + 1,
   depth: depth + 1,
 })
 
 type LeafItems = (value: unknown, position: number, uncounted: Uncounted[]) => Counted
 
-function jsonCounted(value: unknown): Counted {
+/** What a JSON value counts as read (§8 Size as read), and how deep it nests. */
+export function graphJsonCounted(value: unknown): Counted {
   let items = 0
   let deepest = 0
   const pending = [value]
@@ -557,51 +488,30 @@ function jsonCounted(value: unknown): Counted {
   return { items, depth: deepest }
 }
 
-// Must count as `items` does; only types holding no list or shared body.
-function flatCounted(written: unknown, type: GraphValueType): Counted {
-  switch (type.type) {
-    case 'ref':
-      return flatCounted(written, type.value)
-    case 'map':
-    case 'object': {
-      if (!isObject(written)) {
-        return SCALAR
-      }
-      let count = NOTHING
-      for (const [key, member] of Object.entries(written)) {
-        const below = graphMemberType(type, key)
-        count = beside(count, below ? flatCounted(member, below.type) : jsonCounted(member))
-      }
-      return holding(count)
-    }
-    case 'json':
-      return jsonCounted(written)
-    default:
-      return SCALAR
-  }
+function writtenCounted(written: unknown, type: GraphValueType): Counted {
+  return type.type === 'json' ? graphJsonCounted(written) : GRAPH_SCALAR
 }
 
 /**
- * Reads values from a document's bodies and chunks, checking each reference
- * (O4) and that each list is chunked as §8 says. Past `itemBudget` items as
- * read, counted before they are built, it throws a `GraphBudgetError`; at a
- * value nesting past `GRAPH_MAX_VALUE_DEPTH` as read, a `GraphOverlayError`.
+ * Reads the lists of a document's scoped records out of their chunks,
+ * checking each reference (O4) and that each list is chunked as §8 says.
+ * Past `itemBudget` items as read, counted before they are built, it throws a
+ * `GraphBudgetError`; at a value nesting past `GRAPH_MAX_VALUE_DEPTH` as
+ * read, a `GraphOverlayError`.
  */
 export class GraphRecordReader {
-  private readonly decoded = new Map<number, GraphDecoded>()
-  private readonly bodyItems = new Map<number, Counted>()
   private readonly lists = newCache()
   private readonly columns = new Map<number, ChunkCache>()
-  // Elements in place repeat across chunks, a list's positions most.
-  private readonly digests = new Map<string, Buffer>()
   private used = 0
+  readonly texts: GraphValueTexts
 
   constructor(
     private readonly records: GraphUnscoped,
-    private readonly bodyCheck: (name: string, value: unknown) => boolean,
     private readonly itemBudget = GRAPH_ITEM_FLOOR,
-    readonly texts = new GraphValueTexts(),
-  ) {}
+    texts = new GraphValueTexts(),
+  ) {
+    this.texts = texts.reading()
+  }
 
   // As `graphDigest` hashes it.
   private readText(value: unknown): string {
@@ -611,7 +521,7 @@ export class GraphRecordReader {
   /** A record member's list of numbers, as written. */
   list(spot: string, written: unknown, before: number): GraphDecoded[] {
     this.charge(spot, uncounted =>
-      this.listItems(spot, written, before, uncounted, () => SCALAR),
+      this.listItems(spot, written, before, uncounted, () => GRAPH_SCALAR),
     )
     return this.listed(spot, written, before, element => ({
       plain: element,
@@ -619,7 +529,7 @@ export class GraphRecordReader {
     })).items
   }
 
-  /** A record member's list of `owner`'s values, each of `type`. */
+  /** A record member's list of `owner`'s values as written, each of `type` (§8 Items). */
   values(
     spot: string,
     written: unknown,
@@ -634,43 +544,16 @@ export class GraphRecordReader {
         before,
         uncounted,
         (element, from, below) =>
-          beside(SCALAR, this.items(owner, element, type, ['value'], from, below)),
+          graphBeside(GRAPH_SCALAR, this.items(owner, element, type, from, below)),
       ),
     )
     return this.listed(spot, written, before, (element, from) =>
-      this.decode(owner, element, type, ['value'], from),
+      this.decode(owner, element, type, from),
     ).items
   }
 
-  body(
-    name: string,
-    position: unknown,
-    type: GraphValueType,
-    before: number,
-  ): GraphDecoded {
-    // A value or body that named it has counted it already, though it was
-    // refused.
-    const counted = isPosition(position) ? this.bodyItems.get(position) : undefined
-    if (!counted) {
-      this.charge(name, uncounted =>
-        this.items(name, position, { type: 'shared', name, value: type }, [], before, uncounted),
-      )
-    } else if (counted.depth > GRAPH_MAX_VALUE_DEPTH) {
-      throw deeper(name)
-    }
-    return this.bodyAt(name, position, type, before)
-  }
-
-  private charge(owner: string, count: (uncounted: Uncounted[]) => Counted): void {
-    let counted: Counted
-    for (;;) {
-      const uncounted: Uncounted[] = []
-      counted = count(uncounted)
-      if (uncounted.length === 0) {
-        break
-      }
-      this.countAll(uncounted)
-    }
+  /** Charges what the values read from item spaces hold beyond their item numbers. */
+  chargeItems(owner: string, counted: Counted): void {
     if (counted.depth > GRAPH_MAX_VALUE_DEPTH) {
       throw deeper(owner)
     }
@@ -680,20 +563,29 @@ export class GraphRecordReader {
     }
   }
 
+  private charge(owner: string, count: (uncounted: Uncounted[]) => Counted): void {
+    for (;;) {
+      const uncounted: Uncounted[] = []
+      const counted = count(uncounted)
+      if (uncounted.length === 0) {
+        this.chargeItems(owner, counted)
+        return
+      }
+      this.countAll(uncounted)
+    }
+  }
+
   // Each record names only earlier ones, so this ends, however deep the trees.
   private countAll(pending: Uncounted[]): void {
     for (let next = pending.at(-1); next; next = pending.at(-1)) {
-      const counted = 'body' in next ? this.bodyItems : next.counted
+      const { counted } = next
       if (counted.has(next.position)) {
         pending.pop()
         continue
       }
       const uncounted: Uncounted[] = []
       const value = this.records.get(next.position)?.value
-      const items =
-        'body' in next
-          ? this.items(next.body, value, next.type, ['value'], next.position, uncounted)
-          : this.chunkItems(next.spot, value, next.position, next.leaf, counted, uncounted)
+      const items = this.chunkItems(next.spot, value, next.position, next.leaf, counted, uncounted)
       if (uncounted.length === 0) {
         counted.set(next.position, items)
         pending.pop()
@@ -705,69 +597,26 @@ export class GraphRecordReader {
     }
   }
 
-  // Items as read: the value, and each list item and member at any depth.
+  // Items of a value as written: a list of item numbers, or a scalar.
   private items(
     owner: string,
     written: unknown,
     type: GraphValueType,
-    path: readonly string[],
     before: number,
     uncounted: Uncounted[],
   ): Counted {
-    if (!graphValueStructured(type)) {
-      return flatCounted(written, type)
+    if (type.type !== 'list') {
+      return writtenCounted(written, type)
     }
-    switch (type.type) {
-      case 'shared':
-        if (
-          isPosition(written) &&
-          written < before &&
-          this.records.get(written)?.name === type.name
-        ) {
-          return this.countedAt(written, this.bodyItems, uncounted, {
-            position: written,
-            body: type.name,
-            type: type.value,
-          })
-        }
-        return SCALAR
-      case 'ref':
-        return this.items(owner, written, type.value, path, before, uncounted)
-      case 'list': {
-        const inner = [...path, '']
-        return holding(
-          this.listItems(
-            graphChunkSpot(owner, path),
-            written,
-            before,
-            uncounted,
-            (element, from, below) =>
-              this.items(owner, element, type.items, inner, from, below),
-          ),
-        )
-      }
-      case 'map':
-      case 'object': {
-        if (!isObject(written)) {
-          return SCALAR
-        }
-        let count = NOTHING
-        for (const [key, member] of Object.entries(written)) {
-          const below = graphMemberType(type, key)
-          count = beside(
-            count,
-            !below
-              ? jsonCounted(member)
-              : graphValueStructured(below.type)
-                ? this.items(owner, member, below.type, [...path, below.step], before, uncounted)
-                : flatCounted(member, below.type),
-          )
-        }
-        return holding(count)
-      }
-      default:
-        return flatCounted(written, type)
-    }
+    return graphHolding(
+      this.listItems(
+        graphChunkSpot(owner, ['value']),
+        written,
+        before,
+        uncounted,
+        () => GRAPH_SCALAR,
+      ),
+    )
   }
 
   private listItems(
@@ -778,11 +627,11 @@ export class GraphRecordReader {
     item: (element: unknown, before: number, uncounted: Uncounted[]) => Counted,
   ): Counted {
     const leaf: LeafItems = (value, position, below) => {
-      let count = NOTHING
+      let count = GRAPH_NOTHING
       if (Array.isArray(value)) {
         const elements: unknown[] = value
         for (const element of elements) {
-          count = beside(count, item(element, position, below))
+          count = graphBeside(count, item(element, position, below))
         }
       }
       return count
@@ -808,7 +657,7 @@ export class GraphRecordReader {
           leaf,
           counted,
         })
-      : NOTHING
+      : GRAPH_NOTHING
   }
 
   private chunkItems(
@@ -822,12 +671,12 @@ export class GraphRecordReader {
     if (this.records.get(position)?.name === `${spot}/chunk`) {
       return leaf(value, position, uncounted)
     }
-    let count = NOTHING
+    let count = GRAPH_NOTHING
     if (Array.isArray(value)) {
       const children: unknown[] = value
       for (const child of children) {
         if (isPosition(child)) {
-          count = beside(count, this.rootItems(spot, child, position, leaf, counted, uncounted))
+          count = graphBeside(count, this.rootItems(spot, child, position, leaf, counted, uncounted))
         }
       }
     }
@@ -843,7 +692,7 @@ export class GraphRecordReader {
     const count = counted.get(position)
     if (count === undefined) {
       uncounted.push(pending)
-      return NOTHING
+      return GRAPH_NOTHING
     }
     return count
   }
@@ -975,8 +824,7 @@ export class GraphRecordReader {
           const size = Buffer.byteLength(text)
           texts.push(text)
           bytes += size
-          const digest = each instanceof GraphRecordRef ? each.digest : this.digestOf(text)
-          ends = leafEnds(leafCuts(digest, size), bytes)
+          ends = leafEnds(leafCuts(each instanceof GraphRecordRef ? each : undefined, text, size), bytes)
           inner &&= !ends || at === written.length - 1
         }
         const packed = pack(written)
@@ -984,7 +832,7 @@ export class GraphRecordReader {
           ref: newRecord(
             record.name,
             packed,
-            Array.isArray(packed) ? `[${texts.join(',')}]` : undefined,
+            Array.isArray(packed) ? listText(texts) : undefined,
           ),
           items,
           bytes,
@@ -1035,120 +883,35 @@ export class GraphRecordReader {
     return known(root) ?? refuse('O4', spot, `names ${shown(root)}, no earlier chunk`)
   }
 
-  private digestOf(text: string): Buffer {
-    let digest = this.digests.get(text)
-    if (!digest) {
-      digest = sha256(text)
-      this.digests.set(text, digest)
-    }
-    return digest
-  }
-
   private decode(
     owner: string,
     written: unknown,
     type: GraphValueType,
-    path: readonly string[],
     before: number,
   ): GraphDecoded {
-    if (!graphValueStructured(type)) {
+    if (type.type !== 'list') {
       return { plain: written, written }
     }
-    switch (type.type) {
-      case 'shared':
-        if (!isPosition(written)) {
-          return refuse('O3', owner, 'holds no position where it shares a value')
-        }
-        return this.bodyAt(type.name, written, type.value, before)
-      case 'ref':
-        return this.decode(owner, written, type.value, path, before)
-      case 'list': {
-        if (!Array.isArray(written) && !isPosition(written)) {
-          return refuse('O3', owner, 'holds no list where its type has one')
-        }
-        const flat = !graphValueStructured(type.items)
-        if (flat && Array.isArray(written) && written.length <= INLINE_BYTES) {
-          const elements: unknown[] = written
-          // Elements hold no position: their texts are the list's, less brackets and commas.
-          const bytes = () => Buffer.byteLength(this.texts.text(elements)) - elements.length - 1
-          if (!inPlaceSized(elements.length, bytes)) {
-            refuse('O4', graphChunkSpot(owner, path), `has ${elements.length} elements of ${bytes()} bytes in place`)
-          }
-          return { plain: written, written }
-        }
-        const inner = [...path, '']
-        const { items, written: list } = this.listed(
-          graphChunkSpot(owner, path),
-          written,
-          before,
-          (element, from) => this.decode(owner, element, type.items, inner, from),
-        )
-        const kept =
-          list === written && items.every(({ plain, written: item }) => plain === item)
-        return kept
-          ? { plain: written, written }
-          : { plain: items.map(({ plain }) => plain), written: list }
-      }
-      case 'map':
-      case 'object': {
-        if (!isObject(written)) {
-          return { plain: written, written }
-        }
-        let changed = false
-        const read = Object.entries(written).map(([key, member]) => {
-          const below = graphMemberType(type, key)
-          const decoded =
-            below && graphValueStructured(below.type)
-              ? this.decode(owner, member, below.type, [...path, below.step], before)
-              : { plain: member, written: member }
-          changed ||= decoded.plain !== member || decoded.written !== member
-          return [key, decoded] as const
-        })
-        if (!changed) {
-          return { plain: written, written }
-        }
-        return {
-          plain: Object.fromEntries(read.map(([key, { plain }]) => [key, plain])),
-          written: writtenObject(read.map(([key, { written }]) => [key, written])),
-        }
-      }
-      default:
-        return { plain: written, written }
+    if (!Array.isArray(written) && !isPosition(written)) {
+      return refuse('O3', owner, 'holds no list where its type has one')
     }
+    const spot = graphChunkSpot(owner, ['value'])
+    if (Array.isArray(written) && written.length <= INLINE_BYTES) {
+      const elements: unknown[] = written
+      // Elements hold no position: their texts are the list's, less brackets and commas.
+      const bytes = () => Buffer.byteLength(this.texts.text(elements)) - elements.length - 1
+      if (!inPlaceSized(elements.length, bytes)) {
+        refuse('O4', spot, `has ${elements.length} elements of ${bytes()} bytes in place`)
+      }
+      return { plain: written, written }
+    }
+    const { items, written: list } = this.listed(spot, written, before, element => ({
+      plain: element,
+      written: element,
+    }))
+    return list === written
+      ? { plain: written, written }
+      : { plain: items.map(({ plain }) => plain), written: list }
   }
 
-  private bodyAt(
-    name: string,
-    position: unknown,
-    type: GraphValueType,
-    before: number,
-  ): GraphDecoded {
-    const record =
-      isPosition(position) && position < before
-        ? this.records.get(position)
-        : undefined
-    if (!isPosition(position) || record?.name !== name) {
-      return refuse(
-        'O4',
-        name,
-        `is named by ${shown(position)}, no earlier body of it`,
-      )
-    }
-    const known = this.decoded.get(position)
-    if (known) {
-      return known
-    }
-    const read = this.decode(name, record.value, type, ['value'], position)
-    if (!this.bodyCheck(name, read.plain)) {
-      refuse('O3', name, `has a body at ${position} its spec refuses`)
-    }
-    // A body is read once and named by many values, so its text is too.
-    const text = holdsRefs(read.written) ? undefined : this.texts.text(read.plain)
-    const decoded = {
-      plain: read.plain,
-      written: newRecord(name, read.written, text),
-    }
-    this.decoded.set(position, decoded)
-    return decoded
-  }
 }

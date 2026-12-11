@@ -46,9 +46,10 @@
   {"members":[38,42],"root":38,"type":"workspace","unreached":[24,26]},
   {"tool":"t","type":"producer","workspaces":[43,44]},
   {"tool":"u","type":"producer","workspaces":[43]},
-  {"at":[4],"entries":[[{"file":"m-2"}]],"name":"declarations","scope":[45,43,40],"subjects":12,"type":"overlay"},
-  {"at":[1],"entries":[[{"file":"m-3"}]],"name":"declarations","scope":[45,43,41],"subjects":17,"type":"overlay"},
-  {"at":[1],"entries":[[{"file":"m-32"}]],"name":"declarations","scope":[45,44,42],"subjects":12,"type":"overlay"},
-  {"at":[4],"entries":[[{"file":"m-2"}]],"name":"declarations","scope":[46,43,40],"subjects":12,"type":"overlay"},
-  {"at":[1],"entries":[[{"file":"m-3"}]],"name":"declarations","scope":[46,43,41],"subjects":17,"type":"overlay"}
+  {"at":[4],"entries":[[0]],"name":"declarations","scope":[45,43,40],"subjects":12,"type":"overlay"},
+  {"at":[1],"entries":[[1]],"name":"declarations","scope":[45,43,41],"subjects":17,"type":"overlay"},
+  {"at":[1],"entries":[[2]],"name":"declarations","scope":[45,44,42],"subjects":12,"type":"overlay"},
+  {"at":[4],"entries":[[0]],"name":"declarations","scope":[46,43,40],"subjects":12,"type":"overlay"},
+  {"at":[1],"entries":[[1]],"name":"declarations","scope":[46,43,41],"subjects":17,"type":"overlay"},
+  {"entries":["m-2","m-3","m-32"],"name":"declarations//file","scope":[],"subjects":3,"type":"overlay"}
 ]

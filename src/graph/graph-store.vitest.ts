@@ -45,9 +45,10 @@ describe('overlays on a document of another format', () => {
     overlays.set('atlas.closed', [2], true)
     const doc = await overlays.document()
     expect(doc.slice(0, 9)).toEqual(atlas())
-    expect(doc.slice(9).map(record => isObject(record) && record['is'])).toEqual(
-      ['note', 'note', 'note', 'note'],
+    expect(doc.slice(9).map(record => isObject(record) && record['name'])).toEqual(
+      ['atlas.closed', 'atlas.open', 'atlas.open/', 'atlas.scenic', 'atlas.toll'],
     )
+    expect(doc.slice(9).every(record => isObject(record) && record['is'] === 'note')).toBe(true)
     const read = await overlaysOf(doc)
     expect(read.get('atlas.scenic', [8, 6, 5])).toBe(true)
     expect(read.get('atlas.scenic', [8, 7, 5])).toBeUndefined()
@@ -101,7 +102,7 @@ describe('overlays on a document of another format', () => {
     await expect(overlaysOf(doc)).rejects.toMatchObject({ rule: 'O3' })
   })
 
-  it('refuses a body after a scoped overlay by the spec’s block rule', async () => {
+  it('refuses a chunk after a scoped overlay by the spec’s block rule', async () => {
     const doc = [
       ...atlas(),
       {

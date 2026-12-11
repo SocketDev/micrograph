@@ -223,7 +223,7 @@ describe('addCycloneDX', () => {
     expect(cycloneDXPurl(overlays, at('theta'), 'theta')).toBeUndefined()
   })
 
-  it('holds typed members as the BOM gives them, a long list in chunks', async () => {
+  it('holds typed members as the BOM gives them, long lists in chunks', async () => {
     const { overlays, producer } = await read(CYCLONEDX_FULL)
     const at = (id: string) => [producer, packageNode(overlays, id)]
     const alpha = parseCycloneDX(CYCLONEDX_FULL).components.find(({ bomRef }) => bomRef === 'pkg:npm/alpha@1.0.0')
@@ -235,7 +235,7 @@ describe('addCycloneDX', () => {
     }
     expect(overlays.get('cyclonedx.externalReferences', at('pkg:npm/zeta@1.0.0'))).toHaveLength(9)
     expect(await overlays.document()).toContainEqual(
-      expect.objectContaining({ name: 'cyclonedx.externalReferences/value/chunk' }),
+      expect.objectContaining({ name: 'cyclonedx.externalReferences//url/entries/chunk' }),
     )
   })
 

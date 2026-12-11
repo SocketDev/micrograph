@@ -10,7 +10,7 @@ import {
 import { ATLAS_SUBJECT_KINDS } from './test-atlas.generated.js'
 import json from './test-atlas-overlays.json' with { type: 'json' }
 
-import type { GraphBodySpec, GraphOverlaySpec } from '../overlay/overlay-registry.js'
+import type { GraphSharedSpec, GraphOverlaySpec } from '../overlay/overlay-registry.js'
 
 export type AtlasSeason =
   | 'summer'
@@ -58,7 +58,7 @@ export const ATLAS_OVERLAY_SPECS: {
   readonly 'atlas.landmarks': GraphOverlaySpec<AtlasOverlayValues['atlas.landmarks']> & {
     readonly subject: 'place'
   }
-  readonly landmark: GraphBodySpec<AtlasOverlayValues['landmark']>
+  readonly landmark: GraphSharedSpec<AtlasOverlayValues['landmark']>
 } = {
   'atlas.scenic': {
     subject: 'route',
@@ -101,7 +101,7 @@ export const ATLAS_OVERLAY_SPECS: {
       IS_ATLAS_LANDMARKS(value),
   },
   landmark: {
-    body: true,
+    shared: true,
     value: graphSharedType(SET, 'landmark'),
     isValue: (value: unknown): value is AtlasOverlayValues['landmark'] =>
       IS_LANDMARK(value),

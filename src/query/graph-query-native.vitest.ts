@@ -283,8 +283,8 @@ describe('runs over overlays', () => {
         ? [record.name]
         : [],
     )
-    expect(names).toContain('landmark')
-    expect(names).toContain('landmark/value/tags/chunk')
+    expect(names).toContain('landmark/name')
+    expect(names).toContain('landmark/tags//entries/chunk')
     const engine = queryEngine(ATLAS, written, { overlays })
     const { value } = await valueOf(engine, Q.subjects('place').where(landmarks), 'subjects')
     const places = written.flatMap((record, at) => (record && typeof record === 'object' && 'code' in record ? [at] : []))

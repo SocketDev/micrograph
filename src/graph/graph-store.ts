@@ -1,5 +1,5 @@
 import { canonicalJson } from '../util/canonical-json.js'
-import { RECORD_BODY, RECORD_SCOPED, classifyGraphRecords } from '../format/core-rules.js'
+import { RECORD_CHUNK, RECORD_SCOPED, classifyGraphRecords } from '../format/core-rules.js'
 import { bindGraphExtensions } from './graph-extensions.js'
 import {
   GraphRecordError,
@@ -53,7 +53,7 @@ export class GraphDocumentStore implements GraphOverlayStore {
     }
     const { codes } = classifyGraphRecords(doc, spec)
     const end = codes.findIndex(
-      code => code === RECORD_BODY || code === RECORD_SCOPED,
+      code => code === RECORD_CHUNK || code === RECORD_SCOPED,
     )
     return new GraphDocumentStore(
       spec,

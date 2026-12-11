@@ -11,107 +11,13 @@ import { example, exampleDoc } from './test-domain.js'
 import { exportedText, withValues } from './test-generated-values.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { fieldsAt } from './test-walk-reference.js'
-import { ReferenceWriter } from './test-chunks-reference.js'
+import { ReferenceWriter, referenceOverlayRecord } from './test-chunks-reference.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 
 import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
 import type { ReferenceRecord } from './test-chunks-reference.js'
 
 export type Generated = { readonly path: string; readonly text: string }
-
-const BASE62 = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
-
-function base62(index: number): string {
-  let digits = ''
-  for (let left = index; ; left = Math.floor(left / 62)) {
-    digits = (BASE62[left % 62] ?? '') + digits
-    if (left < 62) {
-      return digits
-    }
-  }
-}
-
-function symbols(indices: readonly number[], largest: number): string[] {
-  const width = base62(largest).length
-  return indices.map(index => base62(index).padStart(width, '0'))
-}
-
-function decimalDigits(value: number): number {
-  return String(Math.floor(value)).length
-}
-
-/**
- * RS §8's record of one overlay over one scope's subjects, `values` a value, a repeatable overlay's
- * list or undefined per subject, by its rules for choosing a form; undefined where no subject has one.
- */
-function referenceOverlayRecord(
-  name: string,
-  scope: readonly number[],
-  values: readonly unknown[],
-): ReferenceRecord | undefined {
-  const listed = values.map(value =>
-    Array.isArray(value)
-      ? [...new Map(value.map(each => [canonicalJson(each), each])).entries()]
-          .sort(([a], [b]) => compareCodeUnits(a, b))
-          .map(([, each]) => each)
-      : value,
-  )
-  const texts = listed.map(value => (value === undefined ? undefined : canonicalJson(value)))
-  const distinct = [...new Set(texts.filter(text => text !== undefined))].sort(compareCodeUnits)
-  const n = values.length
-  const s = texts.filter(text => text !== undefined).length
-  const k = distinct.length
-  if (s === 0) {
-    return undefined
-  }
-  const head: ReferenceRecord = { name, scope, subjects: n, type: 'overlay' }
-  const at = texts.flatMap((text, position) => (text === undefined ? [] : [position]))
-  const gaps = at.map((position, index) => (index === 0 ? position : position - (at[index - 1] ?? 0)))
-  const indexOf = (text: string | undefined) => (text === undefined ? k : distinct.indexOf(text))
-  const parsed = distinct.map(text => JSON.parse(text))
-  if (3 * k > s) {
-    const entries = at.map(position => listed[position])
-    return s === n ? { ...head, entries } : { ...head, at: gaps, entries }
-  }
-  const runs: { index: number; length: number }[] = []
-  for (const text of texts) {
-    const index = indexOf(text)
-    const last = runs.at(-1)
-    if (last && last.index === index) {
-      last.length++
-    } else {
-      runs.push({ index, length: 1 })
-    }
-  }
-  const r = runs.length
-  const w = base62(k).length
-  const sparseWidth = base62(Math.max(k - 1, 0)).length
-  const sizes = [n * w, r * (w + decimalDigits(n / r) + 1), s * (sparseWidth + decimalDigits(n / s) + 1)]
-  const smallest = sizes.indexOf(Math.min(...sizes))
-  if (smallest === 0) {
-    return { ...head, column: symbols(texts.map(indexOf), k), values: parsed }
-  }
-  if (smallest === 1) {
-    return {
-      ...head,
-      column: symbols(
-        runs.map(run => run.index),
-        k,
-      ),
-      lengths: runs.map(run => run.length),
-      values: parsed,
-    }
-  }
-  return {
-    ...head,
-    at: gaps,
-    column: symbols(
-      at.map(position => indexOf(texts[position])),
-      Math.max(k - 1, 0),
-    ),
-    values: parsed,
-  }
-}
 
 function matched(pattern: RegExp, text: string): string {
   const [, found] = pattern.exec(text) ?? []
@@ -252,7 +158,7 @@ function formCases(): WriteCase[] {
       registry: 'test',
       nodes: core.nodes,
       values: repeatable ? useValues(core, overlay, perSubject) : producerPackageValues(core, overlay, perSubject),
-      expected: writtenDocument('test', core.records, [referenceOverlayRecord(overlay, scope, perSubject)]),
+      expected: writtenDocument('test', core.records, [referenceOverlayRecord(overlay, scope, perSubject, repeatable)]),
     })
   }
   const wide = flatCore(200)
@@ -263,7 +169,7 @@ function formCases(): WriteCase[] {
     registry: 'test',
     nodes: wide.nodes,
     values: producerPackageValues(wide, 'test.producerPackage', values),
-    expected: writtenDocument('test', wide.records, [referenceOverlayRecord('test.producerPackage', [2 * 200 + 4], values)]),
+    expected: writtenDocument('test', wide.records, [referenceOverlayRecord('test.producerPackage', [2 * 200 + 4], values, false)]),
   })
   return cases
 }
@@ -305,7 +211,7 @@ function chunkCases(): WriteCase[] {
       registry: 'test',
       nodes: core.nodes,
       values: producerPackageValues(core, 'test.lists', lists),
-      expected: writtenDocument('test', core.records, [referenceOverlayRecord('test.lists', producer, lists)]),
+      expected: writtenDocument('test', core.records, [referenceOverlayRecord('test.lists', producer, lists, false)]),
     },
     {
       name: 'chunks/spots',
@@ -314,8 +220,8 @@ function chunkCases(): WriteCase[] {
       nodes: core.nodes,
       values: [...useValues(core, 'chunks.items', items), ...producerPackageValues(core, 'chunks.tags', tags)],
       expected: writtenDocument('chunks', core.records, [
-        referenceOverlayRecord('chunks.items', group, items),
-        referenceOverlayRecord('chunks.tags', producer, tags),
+        referenceOverlayRecord('chunks.items', group, items, true),
+        referenceOverlayRecord('chunks.tags', producer, tags, false),
       ]),
     },
   ]
@@ -384,32 +290,36 @@ function readmeCase(): WriteCase {
   }
 }
 
-// RS §8's example: §10 with two advisories as bodies, failureaccess 1.0.1 and 1.0.2 sharing the first.
-function bodiesCase(): WriteCase {
+// RS §8's example: §10 with two advisories of a shared type, failureaccess 1.0.1 and 1.0.2 sharing the first.
+function sharedTypeCase(): WriteCase {
   const { nodes, values } = exampleInput()
   const section = readFileSync(new URL('../../docs/micro-sbom.md', import.meta.url), 'utf8')
-  const block = matched(/adds two bodies.*?```json\n(.*?)```/s, section)
+  const block = matched(/adds its space's two items.*?```json\n(.*?)```/s, section)
   const lines = block
     .trim()
     .split('\n')
     .map(line => canonicalJson(JSON.parse(line.trim().replace(/,$/, ''))))
-  const [first, second, affects] = lines
-  if (lines.length !== 3 || first === undefined || second === undefined || affects === undefined) {
-    throw new Error('RS §8 no longer shows two bodies and a scoped record')
+  const [ids, summaries, affects] = lines
+  if (lines.length !== 3 || ids === undefined || summaries === undefined || affects === undefined) {
+    throw new Error("RS §8 no longer shows a shared type's two member records and a scoped record")
   }
   const { graph, scoped } = exampleParts()
-  const expected = laidOut(graph, [first, second], [...scoped.map(canonicalJson), affects])
-  const advisory = (line: string): unknown => field(JSON.parse(line), 'value')
+  const expected = laidOut(graph, [], [...scoped.map(canonicalJson), ids, summaries, affects])
+  const member = (line: string, at: number): unknown => {
+    const entries = field(JSON.parse(line), 'entries')
+    return Array.isArray(entries) ? entries[at] : undefined
+  }
+  const advisory = (at: number) => ({ id: member(ids, at), summary: member(summaries, at) })
   return {
-    name: 'bodies',
+    name: 'shared-type',
     from: 'docs',
     registry: 'example',
     nodes,
     values: [
       ...values,
-      { overlay: 'example.affects', subject: [0], value: advisory(first) },
-      { overlay: 'example.affects', subject: [1], value: advisory(first) },
-      { overlay: 'example.affects', subject: [2], value: advisory(second) },
+      { overlay: 'example.affects', subject: [0], value: advisory(0) },
+      { overlay: 'example.affects', subject: [1], value: advisory(0) },
+      { overlay: 'example.affects', subject: [2], value: advisory(1) },
     ],
     expected,
   }
@@ -434,7 +344,7 @@ function advisoriesCase(): WriteCase {
       ...values,
       ...perPackage.flatMap((list, at) => (list ?? []).map(value => ({ overlay: 'example.affects', subject: [at], value }))),
     ],
-    expected: writtenDocument('example', graph, [referenceOverlayRecord('example.affects', [], perPackage)], scoped),
+    expected: writtenDocument('example', graph, [referenceOverlayRecord('example.affects', [], perPackage, true)], scoped),
   }
 }
 
@@ -443,7 +353,7 @@ function writeCases(): WriteCase[] {
   return [
     readmeCase(),
     { name: 'spec-example', from: 'docs', registry: 'micro-sbom', nodes, values, expected: compactDocument(example('micro-sbom.md')) },
-    bodiesCase(),
+    sharedTypeCase(),
     ...formCases(),
     advisoriesCase(),
     ...chunkCases(),
@@ -508,82 +418,130 @@ function validateCases(): ValidateCase[] {
   ]
 }
 
-// RS §10 with `unscoped` after its graph and an `example.affects` record holding `entries` for guava.
-function withAffects(unscoped: readonly unknown[], entries: readonly unknown[], at: readonly number[] = [2]): unknown[] {
-  return withAffectsForm(unscoped, { at, entries })
+// RS §10 with `example.affects` and `example.hash` on its packages, as the reference writes them.
+function exampleWith(affects: readonly unknown[], hashes: readonly unknown[] = []): unknown[] {
+  const { graph, scoped } = exampleParts()
+  return JSON.parse(
+    writtenDocument(
+      'example',
+      graph,
+      [referenceOverlayRecord('example.affects', [], affects, true), referenceOverlayRecord('example.hash', [], hashes, false)],
+      scoped,
+    ),
+  )
 }
 
-function withAffectsForm(unscoped: readonly unknown[], form: Record<string, unknown>): unknown[] {
-  const { graph, scoped } = exampleParts()
-  const affects = { ...form, name: 'example.affects', scope: [], subjects: 5, type: 'overlay' }
-  return JSON.parse(laidOut(graph, unscoped.map(canonicalJson), [...scoped, affects].map(canonicalJson)))
+type Edit = (record: Record<string, unknown>) => unknown
+
+// `doc` with each overlay record `edits` names changed, or dropped where its edit gives undefined;
+// `chunks` before its scoped records and `scoped` after them.
+function editedOverlays(
+  doc: readonly unknown[],
+  edits: Readonly<Record<string, Edit>>,
+  { chunks = [], scoped = [] }: { chunks?: readonly unknown[]; scoped?: readonly unknown[] } = {},
+): unknown[] {
+  const first = doc.findIndex(record => field(record, 'scope') !== undefined)
+  const edited = doc.flatMap(record => {
+    const edit = edits[String(field(record, 'name'))]
+    if (!edit || field(record, 'scope') === undefined) {
+      return [record]
+    }
+    const changed = edit({ ...fieldsAt(doc, doc.indexOf(record)) })
+    return changed === undefined ? [] : [changed]
+  })
+  return [...edited.slice(0, first), ...chunks, ...edited.slice(first), ...scoped]
+}
+
+// Where `doc`'s scoped records start: the position the first of `chunks` added before them takes.
+function scopedStart(doc: readonly unknown[]): number {
+  return doc.findIndex(record => field(record, 'scope') !== undefined)
 }
 
 function overlayCases(): ValidateCase[] {
-  const advisory = (fields: Record<string, unknown>) => ({
-    name: 'example.advisory',
-    type: 'overlay',
-    value: { id: 'EX-1', summary: 'A flaw', ...fields },
-  })
-  const chunk = (name: string, value: unknown) => ({ name: `example.advisory/value/aliases/${name}`, type: 'overlay', value })
-  const aliases = words('alias-'.padEnd(128, '-'), 9)
-  const reference = writtenDocument('example', exampleParts().graph, [
-    referenceOverlayRecord('example.affects', [], [undefined, undefined, [{ id: 'EX-1', summary: 'A flaw', aliases }], undefined, undefined]),
-  ])
-  const leaves = JSON.parse(reference).filter((record: unknown) => String(field(record, 'name')).includes('/chunk'))
-  if (leaves.length !== 1) {
-    throw new Error('The split case needs aliases the reference keeps in one chunk')
+  const set = (fields: Record<string, unknown>) => (record: Record<string, unknown>) => ({ ...record, ...fields })
+  const at = (position: number, value: unknown) => [undefined, undefined, undefined, undefined, undefined].map((none, each) => (each === position ? value : none))
+  const flaw = (fields: Record<string, unknown> = {}) => ({ id: 'EX-1', summary: 'A flaw', ...fields })
+  const valid = exampleWith(at(2, [flaw({ aliases: ['a', 'b'] })]))
+  const two = exampleWith([[flaw()], undefined, [flaw({ id: 'EX-2' })], undefined, undefined])
+  const many = words('alias-', 400)
+  const chunked = exampleWith(at(2, [flaw({ aliases: many })]))
+  const leaves = chunked.filter(record => String(field(record, 'name')).endsWith('/chunk'))
+  if (!leaves.some(record => field(record, 'name') === 'example.advisory/aliases/value/chunk')) {
+    throw new Error('The chunk cases need aliases the reference writes in chunks')
   }
+  const aliasesChunk = (value: unknown) => ({ name: 'example.advisory/aliases/value/chunk', type: 'overlay', value })
+  const numbers = (count: number) => Array.from({ length: count }, (_, each) => each)
+  const nine = exampleWith(at(2, [flaw({ aliases: words('a', 9) })]))
+  const ninePlaced = (value: unknown) => set({ entries: [value] })
+  const hashes = exampleWith([], at(1, { alg: 'SHA-1', content: 'ab01' }).map((value, each) => (each === 2 ? { alg: 'X', content: 'Not hex' } : value)))
   const cases: ValidateCase[] = [
-    { name: 'O/valid', document: withAffects([advisory({ aliases: ['a', 'b'] })], [[21]]), expected: [] },
-    { name: 'O/valid-chunked', document: JSON.parse(reference), expected: [] },
-    { name: 'O3/body-value', document: withAffects([{ name: 'example.advisory', type: 'overlay', value: 'text' }], [[21]]), expected: ['O3'] },
+    { name: 'O/valid', document: valid, expected: [] },
+    { name: 'O/valid-chunked', document: chunked, expected: [] },
+    { name: 'O/valid-hashes', document: hashes, expected: [] },
     {
-      name: 'O3/position-order',
-      document: withAffects([advisory({ id: 'EX-2' }), chunk('chunk', aliases), advisory({ aliases: 22 })], [[21, 23]]),
-      expected: ['O3'],
-    },
-    {
-      name: 'O3/read-order',
-      document: withAffects([advisory({ id: 'EX-2' }), chunk('chunk', aliases), advisory({ aliases: 22 })], [[23, 21]]),
+      name: 'O/shared-unheld',
+      document: editedOverlays(valid, {
+        'example.advisory/aliases': set({ at: [0], subjects: 2 }),
+        'example.advisory/id': set({ entries: ['EX-1', 'EX-2'], subjects: 2 }),
+        'example.advisory/summary': set({ entries: ['A flaw', 'A flaw'], subjects: 2 }),
+      }),
       expected: [],
     },
+    { name: 'O/small-in-place', document: nine, expected: [] },
+    { name: 'O1/space-scope', document: editedOverlays(valid, { 'example.advisory/id': set({ scope: [20] }) }), expected: ['O1'] },
     {
-      name: 'O/valid-every-subject',
-      document: withAffectsForm([advisory({})], { entries: [[21], [21], [21], [21], [21]] }),
-      expected: [],
+      name: 'O1/space-twice',
+      document: editedOverlays(valid, {}, { scoped: [{ entries: ['EX-1'], name: 'example.advisory/id', scope: [], subjects: 1, type: 'overlay' }] }),
+      expected: ['O1'],
     },
-    { name: 'O2/entries-short', document: withAffectsForm([advisory({})], { entries: [[21], [21], [21], [21]] }), expected: ['O2'] },
+    {
+      name: 'O1/unknown-spot',
+      document: editedOverlays(valid, {}, { scoped: [{ entries: ['x'], name: 'example.advisory/nope', scope: [], subjects: 1, type: 'overlay' }] }),
+      expected: ['O1'],
+    },
+    { name: 'O2/space-count', document: editedOverlays(valid, { 'example.advisory/summary': set({ entries: ['A flaw', 'B'], subjects: 2 }) }), expected: ['O2'] },
+    { name: 'O2/entries-short', document: editedOverlays(valid, { 'example.affects': set({ at: undefined, entries: [[0], [0], [0], [0]] }) }), expected: ['O2'] },
     {
       name: 'O2/entries-with-column',
-      document: withAffectsForm([advisory({})], { entries: [[21], [21], [21], [21], [21]], column: '00000' }),
+      document: editedOverlays(valid, { 'example.affects': set({ at: undefined, entries: [[0], [0], [0], [0], [0]], column: '00000' }) }),
       expected: ['O2'],
     },
-    { name: 'O4/inline-long', document: withAffects([advisory({ aliases })], [[21]]), expected: ['O4'] },
+    { name: 'O/valid-every-subject', document: editedOverlays(valid, { 'example.affects': set({ at: undefined, entries: [[0], [0], [0], [0], [0]] }) }), expected: [] },
+    { name: 'O3/shared-member-type', document: editedOverlays(valid, { 'example.advisory/id': set({ entries: [7] }) }), expected: ['O3'] },
+    { name: 'O3/item-order', document: editedOverlays(two, { 'example.advisory/id': set({ entries: ['EX-2', 'EX-1'] }) }), expected: ['O3'] },
+    { name: 'O3/item-range', document: editedOverlays(valid, { 'example.affects': set({ entries: [[3]] }) }), expected: ['O3'] },
+    { name: 'O3/unheld-item', document: editedOverlays(valid, { 'example.advisory/aliases/': set({ entries: ['a', 'b', 'c'], subjects: 3 }) }), expected: ['O3'] },
+    { name: 'O3/union-both', document: editedOverlays(hashes, { 'example.hash/content/text': set({ at: undefined, entries: ['Text', 'Not hex'] }) }), expected: ['O3'] },
+    { name: 'O3/union-later', document: editedOverlays(hashes, { 'example.hash/content/text': set({ entries: ['cafe'] }) }), expected: ['O3'] },
+    { name: 'O3/hex-spelling', document: editedOverlays(hashes, { 'example.hash/content/hex': set({ entries: ['qwE'] }) }), expected: ['O3'] },
+    { name: 'O3/hex-empty', document: editedOverlays(hashes, { 'example.hash/content/hex': set({ entries: [''] }) }), expected: ['O3'] },
+    { name: 'O4/inline-long', document: editedOverlays(chunked, { 'example.advisory/aliases': set({ entries: [numbers(400)] }) }), expected: ['O4'] },
     {
       name: 'O4/short-chunk',
-      document: withAffects([chunk('chunk', ['a', 'b']), advisory({ aliases: 21 })], [[22]]),
+      document: editedOverlays(nine, { 'example.advisory/aliases': ninePlaced(scopedStart(nine)) }, { chunks: [aliasesChunk([0, 1])] }),
       expected: ['O4'],
     },
     {
       name: 'O4/small-chunk',
-      document: withAffects([chunk('chunk', words('a', 9)), advisory({ aliases: 21 })], [[22]]),
+      document: editedOverlays(nine, { 'example.advisory/aliases': ninePlaced(scopedStart(nine)) }, { chunks: [aliasesChunk(numbers(9))] }),
       expected: ['O4'],
     },
     {
-      name: 'O/small-in-place',
-      document: withAffects([advisory({ aliases: words('a', 9) })], [[21]]),
-      expected: [],
-    },
-    { name: 'O4/not-a-body', document: withAffects([], [[3]]), expected: ['O4'] },
-    {
       name: 'O4/other-split',
-      document: withAffects(
-        [chunk('chunk', aliases.slice(0, 5)), chunk('chunk', aliases.slice(5)), chunk('chunks', [21, 22]), advisory({ aliases: 23 })],
-        [[24]],
+      document: editedOverlays(
+        chunked,
+        { 'example.advisory/aliases': ninePlaced(scopedStart(chunked) + 2) },
+        {
+          chunks: [
+            aliasesChunk(numbers(200)),
+            aliasesChunk(numbers(400).slice(200)),
+            { name: 'example.advisory/aliases/value/chunks', type: 'overlay', value: [scopedStart(chunked), scopedStart(chunked) + 1] },
+          ],
+        },
       ),
       expected: ['O4'],
     },
+    { name: 'O4/not-a-chunk', document: editedOverlays(chunked, { 'example.advisory/aliases': ninePlaced(3) }), expected: ['O4'] },
   ]
   return cases.map(each => ({ ...each, registry: 'example' }))
 }
@@ -681,7 +639,7 @@ function examplesMacrograph(): string {
   return block
 }
 
-const EXAMPLES = ['single-project', 'workspace-modules', 'dependency-groups', 'replacement', 'cycle', 'shared-body', 'composition']
+const EXAMPLES = ['single-project', 'workspace-modules', 'dependency-groups', 'replacement', 'cycle', 'shared-type', 'composition']
 
 async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }> {
   const files: Generated[] = []
@@ -698,7 +656,7 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
   await add('spec-example', 'docs', 'micro-sbom', documentLines(exampleDoc()), examplesMacrograph())
   for (const name of EXAMPLES) {
     const read = (file: string) => readFileSync(new URL(`../../examples/${name}/${file}`, import.meta.url), 'utf8')
-    await add(`example-${name}`, 'snapshot', name === 'shared-body' || name === 'dependency-groups' ? 'example' : 'micro-sbom', read('micrograph.json'), read('macrograph.json'))
+    await add(`example-${name}`, 'snapshot', name === 'shared-type' || name === 'dependency-groups' ? 'example' : 'micro-sbom', read('micrograph.json'), read('macrograph.json'))
   }
   for (const seed of [1, 2, 3, 4]) {
     const overlays = await withValues(await lockfileDocument(seed, 1 + (seed % 2), seed % 2 === 0), seed)

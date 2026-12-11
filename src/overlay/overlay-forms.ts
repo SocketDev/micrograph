@@ -22,12 +22,20 @@ function unfit(name: string, detail: string): GraphOverlayError {
 async function readValues(
   name: string,
   values: unknown,
-  textOf: (value: unknown) => string,
+  textOf: ((value: unknown) => string) | undefined,
 ): Promise<unknown[]> {
   if (!Array.isArray(values) || values.length === 0) {
     throw unfit(name, 'has no values')
   }
   const listed: unknown[] = values
+  return textOf ? graphValuesInOrder(name, listed, textOf) : listed
+}
+
+async function graphValuesInOrder(
+  name: string,
+  listed: unknown[],
+  textOf: (value: unknown) => string,
+): Promise<unknown[]> {
   let before: string | undefined
   for (const value of listed) {
     if (shouldYieldEventLoop()) {
@@ -128,46 +136,45 @@ export function layOutGraphOverlay(
   texts: readonly (string | undefined)[],
   valueOf: ReadonlyMap<string, unknown>,
 ): Promise<GraphOverlayForm | undefined> {
-  return layOut(texts, valueOf.keys(), text => valueOf.get(text))
+  return layOut(texts, text => valueOf.get(text))
 }
 
 /** As `layOutGraphOverlay`, each value given as its text. */
 export function layOutGraphOverlayTexts(
   texts: readonly (string | undefined)[],
-  distinct: Iterable<string>,
 ): Promise<GraphOverlayForm<string> | undefined> {
-  return layOut(texts, distinct, text => text)
+  return layOut(texts, text => text)
 }
 
 async function layOut<Value>(
   texts: readonly (string | undefined)[],
-  distinct: Iterable<string>,
   valueOf: (text: string) => Value,
 ): Promise<GraphOverlayForm<Value> | undefined> {
-  const sorted = [...distinct].sort(compareCodeUnits)
-  const indexOf = new Map(sorted.map((text, index) => [text, index]))
+  // Values are numbered as first listed, and sorted only where `values` is written.
+  const listed = new Map<string, number>()
   const n = texts.length
-  const none = sorted.length
   const indices = new Int32Array(n)
   const at: number[] = []
   const stated: number[] = []
   const runSymbols: number[] = []
   const lengths: number[] = []
   let last = -1
-  for (const [position, text] of texts.entries()) {
+  for (let position = 0; position < n; position++) {
     if (shouldYieldEventLoop()) {
       await yieldEventLoop()
     }
-    const index = text === undefined ? none : (indexOf.get(text) ?? -1)
-    if (index < 0) {
-      throw new Error('A value laid out without its text')
-    }
-    indices[position] = index
-    if (index !== none) {
+    const text = texts[position]
+    let index = -1
+    if (text !== undefined) {
+      index = listed.get(text) ?? listed.size
+      if (index === listed.size) {
+        listed.set(text, index)
+      }
       at.push(last < 0 ? position : position - last)
       stated.push(index)
       last = position
     }
+    indices[position] = index
     const run = lengths.length - 1
     if (runSymbols[run] === index) {
       lengths[run] = (lengths[run] ?? 0) + 1
@@ -177,13 +184,13 @@ async function layOut<Value>(
     }
   }
   const s = stated.length
-  const k = sorted.length
+  const k = listed.size
   if (s === 0) {
     return undefined
   }
-  const values = () => sorted.map(valueOf)
   if (3 * k > s) {
-    const entries = stated.map(index => valueOf(sorted[index] ?? ''))
+    const distinct = [...listed.keys()]
+    const entries = stated.map(index => valueOf(distinct[index] ?? ''))
     return s === n ? { entries } : { at, entries }
   }
   const r = runSymbols.length
@@ -194,19 +201,25 @@ async function layOut<Value>(
     s * (widthOf(k) + decimalDigits(n / s) + 1),
   ]
   const smallest = sizes.indexOf(Math.min(...sizes))
-  if (smallest === 0) {
-    return { values: values(), column: await symbolsOf(indices, k + 1) }
-  }
-  if (smallest === 1) {
-    return {
-      values: values(),
-      column: await symbolsOf(runSymbols, k + 1),
-      lengths,
+  // The default order compares code units.
+  const sorted = [...listed.keys()].sort()
+  const rank = new Int32Array(k)
+  for (const [index, text] of sorted.entries()) {
+    const first = listed.get(text)
+    if (first !== undefined) {
+      rank[first] = index
     }
   }
-  return { values: values(), at, column: await symbolsOf(stated, k) }
+  const symbols = (of: ArrayLike<number>) => Int32Array.from(of, index => (index < 0 ? k : (rank[index] ?? k)))
+  const values = sorted.map(valueOf)
+  if (smallest === 0) {
+    return { values, column: await symbolsOf(symbols(indices), k + 1) }
+  }
+  if (smallest === 1) {
+    return { values, column: await symbolsOf(symbols(runSymbols), k + 1), lengths }
+  }
+  return { values, at, column: await symbolsOf(symbols(stated), k) }
 }
-
 
 async function readSymbols(
   name: string,
@@ -305,11 +318,12 @@ function firstUses(
   return { used, valued }
 }
 
+/** `textOf` undefined, the caller checks the order of `values` as read. */
 export async function readGraphOverlay(
   name: string,
   overlay: Record<string, unknown>,
   subjects: number,
-  textOf: (value: unknown) => string = canonicalJson,
+  textOf: ((value: unknown) => string) | undefined,
 ): Promise<GraphOverlayReading> {
   const { values, column, lengths, at, entries } = overlay
   if (at !== undefined) {
@@ -467,7 +481,7 @@ export async function readGraphOverlayForm(
   overlay: Record<string, unknown>,
   subjects: number,
 ): Promise<(position: number) => unknown> {
-  const { listed, indexAt } = await readGraphOverlay(name, overlay, subjects)
+  const { listed, indexAt } = await readGraphOverlay(name, overlay, subjects, canonicalJson)
   return position => listed[indexAt(position)]
 }
 

@@ -292,7 +292,7 @@ async function bothCoreProblems(spec: GraphSpec, doc: readonly unknown[], bytes 
 
 // The rules the random edits break, so that a generator breaking fewer fails.
 const REACHED: readonly string[] = [
-  'A0', 'A10', 'A2', 'A3', 'A4', 'A6', 'A7', 'A8', 'A9', 'E3', 'E5', 'W0', 'W1', 'W10', 'W11', 'W12', 'W14', 'W2', 'W3', 'W3b', 'W3c', 'W3d', 'W4', 'W5', 'W6', 'W7', 'W8',
+  'A0', 'A10', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'E3', 'E5', 'W0', 'W1', 'W10', 'W11', 'W12', 'W14', 'W2', 'W3', 'W3b', 'W3c', 'W3d', 'W4', 'W5', 'W6', 'W7', 'W8',
 ]
 
 describe('the native core rules', () => {
@@ -315,7 +315,7 @@ describe('the native core rules', () => {
 
   it('agree on randomly edited documents', { timeout: 60_000 }, async () => {
     const reached = new Set<string>()
-    for (let seed = 1; seed <= 1000; seed++) {
+    for (let seed = 1; seed <= 2000; seed++) {
       const next = random(Math.imul(seed, 0x9e3779b1))
       const source = CORE_DOCUMENTS[below(next, CORE_DOCUMENTS.length)]
       if (!source) {

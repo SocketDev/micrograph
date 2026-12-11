@@ -14,7 +14,7 @@ Each directory shows one idea of MicroSBOM:
 | [dependency-groups](dependency-groups) | two dependency groups of one member, and an overlay on a use |
 | [replacement](replacement) | one member resolving a package differently from the rest |
 | [cycle](cycle) | two packages that depend on each other |
-| [shared-body](shared-body) | one overlay value shared by several packages |
+| [shared-type](shared-type) | one overlay value shared by several packages |
 | [composition](composition) | two producers' documents composed into one |
 
 `pnpm run examples` rewrites the `.json` files from the scripts; `pnpm test` fails when they differ.

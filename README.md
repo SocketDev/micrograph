@@ -125,9 +125,7 @@ writes:
   {
     "entries": [
       [
-        {
-          "file": "package.json"
-        }
+        0
       ]
     ],
     "name": "definedAt",
@@ -135,6 +133,15 @@ writes:
       6,
       5
     ],
+    "subjects": 1,
+    "type": "overlay"
+  },
+  {
+    "entries": [
+      "package.json"
+    ],
+    "name": "definedAt//file",
+    "scope": [],
     "subjects": 1,
     "type": "overlay"
   }

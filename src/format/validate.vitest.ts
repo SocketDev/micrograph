@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_HEADER } from './document.js'
+import { MICRO_SBOM_HEADER, isObject } from './document.js'
 import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import {
@@ -426,13 +426,13 @@ const SHARED: GraphOverlayRegistry<{
   'example.affects': Advisory
 }> = {
   'example.advisory': {
-    body: true,
+    shared: true,
     value: { type: 'json' },
     isValue: (value: unknown): value is Advisory =>
       typeof value === 'object' && value !== null && 'id' in value,
   },
   'example.note': {
-    body: true,
+    shared: true,
     value: { type: 'json' },
     isValue: (value: unknown): value is Advisory =>
       typeof value === 'object' && value !== null && 'id' in value,
@@ -446,15 +446,17 @@ const SHARED: GraphOverlayRegistry<{
   },
 }
 
-async function withBodies(): Promise<MicroSBOM> {
+async function withShared(ids: readonly string[] = ['EX-1', 'EX-2']): Promise<MicroSBOM> {
   const { store } = reactor(newStore())
   const overlays = new MicroSBOMOverlays(store, SHARED)
   const numbering = await store.numbering()
-  for (const pkg of numbering.table('package')) {
+  const [first = -1, ...rest] = numbering.table('package')
+  for (const pkg of rest) {
     overlays.set('example.affects', [pkg], { id: 'EX-1' })
   }
-  const [first = -1] = numbering.table('package')
-  overlays.set('example.affects', [first], { id: 'EX-2' })
+  for (const id of ids) {
+    overlays.set('example.affects', [first], { id })
+  }
   return overlays.document()
 }
 
@@ -462,95 +464,78 @@ async function sharedRules(doc: readonly unknown[]): Promise<MicroSBOMRule[]> {
   return (await validateMicroSBOM(doc, SHARED)).map(({ rule }) => rule)
 }
 
-describe('validateMicroSBOM on shared bodies', () => {
-  it('accepts the bodies and references a store writes', async () => {
-    expect(await sharedRules(await withBodies())).toEqual([])
+function named(doc: readonly unknown[], name: string): number {
+  const at = doc.findIndex(record => isObject(record) && record['name'] === name)
+  if (at < 0) {
+    throw new Error(`No record named ${name}`)
+  }
+  return at
+}
+
+function recordAt(doc: readonly unknown[], at: number): Record<string, unknown> {
+  const record = doc[at]
+  if (!isObject(record)) {
+    throw new Error(`No record at ${at}`)
+  }
+  return record
+}
+
+describe('validateMicroSBOM on shared types', () => {
+  it("accepts the item spaces a store writes, and items of a shared type no value holds", async () => {
+    const doc = await withShared()
+    expect(await sharedRules(doc)).toEqual([])
+    const unheld = { type: 'overlay', name: 'example.note', scope: [], subjects: 1, entries: [{ id: 'EX-3' }] }
+    expect(await sharedRules([...doc, unheld])).toEqual([])
   })
 
-  it('reports a reference to a record that is no body of its name as O4', async () => {
-    const doc = await withBodies()
-    const at = doc.findIndex(
-      record => record.type === 'overlay' && 'scope' in record,
-    )
-    const record = doc[at]
-    if (
-      record?.type !== 'overlay' ||
-      !('entries' in record) ||
-      !Array.isArray(record.entries)
-    ) {
-      throw new Error('A scoped overlay with entries in place')
-    }
-    const toPackages = withRecord(doc, at, {
-      ...record,
-      entries: record.entries.map(() => [1]),
-    })
-    expect(await sharedRules(toPackages)).toEqual(['O4'])
-    const body = doc.findIndex(
-      record => record.type === 'overlay' && 'value' in record,
-    )
-    const renamed = withRecord(doc, body, { ...doc[body], name: 'example.note' })
-    expect(await sharedRules(renamed)).toContain('O4')
+  it('reports an item number past its space, or an item its spec refuses, as O3', async () => {
+    const doc = await withShared()
+    const affects = named(doc, 'example.affects')
+    const record = recordAt(doc, affects)
+    const entries = Array.isArray(record['entries']) ? record['entries'] : []
+    expect(await sharedRules(withRecord(doc, affects, { ...record, entries: entries.map(() => [2]) }))).toEqual(['O3'])
+    const refused = { type: 'overlay', name: 'example.note', scope: [], subjects: 1, entries: ['EX-3'] }
+    expect(await sharedRules([...doc, refused])).toEqual(['O3'])
   })
 
-  it('reports two equal bodies as W8, and a body after a scoped overlay as W11', async () => {
-    const doc = await withBodies()
-    const scoped = doc.findIndex(
-      record => record.type === 'overlay' && 'scope' in record,
-    )
-    const body = doc[scoped - 1]
-    expect(
-      await sharedRules([...doc.slice(0, scoped), body, ...doc.slice(scoped)]),
-    ).toEqual(['W8'])
-    const late = { type: 'overlay', name: 'example.note', value: { id: 'EX-3' } }
+  it('reports two equal chunks as W8, and a chunk after a scoped overlay as W11', async () => {
+    const doc = await withShared(Array.from({ length: 12 }, (_, at) => `EX-${at}`.padEnd(200, '.')))
+    const chunk = doc.findIndex((record: unknown) => isObject(record) && String(record['name']).endsWith('/chunk'))
+    expect(chunk).toBeGreaterThan(0)
+    expect(await sharedRules([...doc.slice(0, chunk), doc[chunk], ...doc.slice(chunk)])).toEqual(['W8'])
+    const late = { type: 'overlay', name: 'example.affects/entries/chunk', value: [[0]] }
     expect(await sharedRules([...doc, late])).toEqual(['W11'])
   })
 
-  it('reports a body of an overlay with subjects as O1, and a body its spec refuses as O3', async () => {
-    const doc = await withBodies()
-    const scoped = doc.findIndex(
-      record => record.type === 'overlay' && 'scope' in record,
-    )
-    const insert = (name: string, value: unknown) => [
-      ...doc.slice(0, scoped),
-      { type: 'overlay', name, value },
-      ...doc.slice(scoped),
-    ]
-    expect(
-      await sharedRules(insert('example.affects', { id: 'EX-3' })),
-    ).toEqual(['O1'])
-    expect(await sharedRules(insert('example.note', 'EX-3'))).toEqual(['O3'])
+  it('reports a space record with a scope, a second one, or one of no spot, as O1', async () => {
+    const doc = await withShared()
+    const space = named(doc, 'example.advisory')
+    const record = recordAt(doc, space)
+    expect(await sharedRules(withRecord(doc, space, { ...record, scope: [0] }))).toEqual(['O1'])
+    expect(await sharedRules([...doc, record])).toEqual(['O1'])
+    expect(await sharedRules([...doc, { ...record, name: 'example.advisory/id' }])).toEqual(['O1'])
   })
 
-  it('reports a body with no value, or one JSON cannot hold, as O3', async () => {
-    const doc = await withBodies()
-    const scoped = doc.findIndex(
-      record => record.type === 'overlay' && 'scope' in record,
-    )
-    for (const body of [
-      { type: 'overlay', name: 'example.note' },
-      { type: 'overlay', name: 'example.note', value: Number.NaN },
-      { type: 'overlay', name: 'example.unknown', value: [undefined] },
+  it('reports an unscoped record that is no chunk as O1, and one with no JSON value as O3', async () => {
+    const doc = await withShared()
+    const scoped = doc.findIndex(record => isObject(record) && 'scope' in record)
+    const insert = (record: unknown) => [...doc.slice(0, scoped), record, ...doc.slice(scoped)]
+    expect(await sharedRules(insert({ type: 'overlay', name: 'example.note', value: { id: 'EX-3' } }))).toEqual(['O1'])
+    for (const chunk of [
+      { type: 'overlay', name: 'example.affects/entries/chunk' },
+      { type: 'overlay', name: 'example.affects/entries/chunk', value: Number.NaN },
+      { type: 'overlay', name: 'example.unknown/entries/chunk', value: [undefined] },
     ]) {
-      const changed = [...doc.slice(0, scoped), body, ...doc.slice(scoped)]
-      expect(await sharedRules(changed)).toEqual(['O3'])
+      expect(await sharedRules(insert(chunk))).toEqual(['O3'])
     }
   })
 
-  it('reports a body with a subject count, or a scoped record without one, as O2', async () => {
-    const doc = await withBodies()
-    const body = doc.findIndex(
-      record => record.type === 'overlay' && 'value' in record,
-    )
-    const counted = withRecord(doc, body, { ...doc[body], subjects: 1 })
-    expect(await sharedRules(counted)).toEqual(['O2'])
-    const scoped = doc.findIndex(
-      record => record.type === 'overlay' && 'scope' in record,
-    )
-    const record = doc[scoped]
-    if (record?.type !== 'overlay' || !('scope' in record)) {
-      throw new Error('A scoped overlay')
+  it('reports a space record, or a scoped record, without a subject count as O2', async () => {
+    const doc = await withShared()
+    for (const name of ['example.advisory', 'example.affects']) {
+      const at = named(doc, name)
+      const { subjects: _, ...uncounted } = recordAt(doc, at)
+      expect(await sharedRules(withRecord(doc, at, uncounted))).toEqual(['O2'])
     }
-    const { subjects: _, ...uncounted } = record
-    expect(await sharedRules(withRecord(doc, scoped, uncounted))).toEqual(['O2'])
   })
 })

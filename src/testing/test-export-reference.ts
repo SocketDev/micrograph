@@ -2,7 +2,7 @@ import { build as composition } from '../../examples/composition/build.js'
 import { build as cycle } from '../../examples/cycle/build.js'
 import { build as dependencyGroups } from '../../examples/dependency-groups/build.js'
 import { build as replacement } from '../../examples/replacement/build.js'
-import { build as sharedBody } from '../../examples/shared-body/build.js'
+import { build as sharedType } from '../../examples/shared-type/build.js'
 import { build as singleProject } from '../../examples/single-project/build.js'
 import { build as workspaceModules } from '../../examples/workspace-modules/build.js'
 import { newStore, randomModules } from './test-utils.js'
@@ -160,7 +160,7 @@ export const EXPORT_EXAMPLES = {
   'dependency-groups': dependencyGroups,
   replacement,
   cycle,
-  'shared-body': sharedBody,
+  'shared-type': sharedType,
   composition,
 }
 

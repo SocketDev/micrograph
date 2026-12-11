@@ -13,7 +13,7 @@ import { build as composition } from './composition/build.js'
 import { build as cycle } from './cycle/build.js'
 import { build as dependencyGroups } from './dependency-groups/build.js'
 import { build as replacement } from './replacement/build.js'
-import { build as sharedBody } from './shared-body/build.js'
+import { build as sharedType } from './shared-type/build.js'
 import { build as singleProject } from './single-project/build.js'
 import { build as workspaceModules } from './workspace-modules/build.js'
 
@@ -70,6 +70,6 @@ describe('the examples', () => {
   example('dependency-groups', dependencyGroups)
   example('replacement', replacement)
   example('cycle', cycle)
-  example('shared-body', sharedBody)
+  example('shared-type', sharedType)
   example('composition', composition)
 })

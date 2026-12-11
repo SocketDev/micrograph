@@ -335,6 +335,7 @@ function valueTypeSource(
     case 'shared':
       return `${prefix}${pascal(type.name)}`
     case 'string':
+    case 'hex':
       return 'string'
     case 'natural':
       return 'number'
@@ -352,6 +353,14 @@ function valueTypeSource(
       return `readonly (${valueTypeSource(type.items, prefix)})[]`
     case 'json':
       return 'JsonValue'
+    case 'union':
+      return [
+        ...new Set(
+          [...type.alternatives.values()].map(alternative =>
+            valueTypeSource(alternative, prefix),
+          ),
+        ),
+      ].join(' | ')
     case 'object': {
       const fields = [...type.properties].map(
         ([name, property]) =>
@@ -384,7 +393,7 @@ export function overlayTypesSource(
       `import { ${names.subjectKinds} } from '${names.subjectKindsFrom}'`,
       `import json from './${source}' with { type: 'json' }`,
       '',
-      `import type { ${set.shared.length ? 'GraphBodySpec, ' : ''}GraphOverlaySpec } from '${moduleFrom(names.folder, 'overlay', 'overlay-registry')}'`,
+      `import type { ${set.shared.length ? 'GraphSharedSpec, ' : ''}GraphOverlaySpec } from '${moduleFrom(names.folder, 'overlay', 'overlay-registry')}'`,
       ...(usesJson(set)
         ? [`import type { JsonValue } from '${moduleFrom(names.folder, 'util', 'canonical-json')}'`]
         : []),
@@ -432,7 +441,7 @@ export function overlayTypesSource(
     ),
     ...set.shared.map(
       name =>
-        `  readonly ${key(name)}: GraphBodySpec<${values}[${quoted(name)}]>\n`,
+        `  readonly ${key(name)}: GraphSharedSpec<${values}[${quoted(name)}]>\n`,
     ),
   ]
   const entries = set.overlays.map(overlay =>
@@ -448,10 +457,10 @@ export function overlayTypesSource(
       '',
     ].join('\n'),
   )
-  const bodies = set.shared.map(name =>
+  const shared = set.shared.map(name =>
     [
       `  ${key(name)}: {`,
-      '    body: true,',
+      '    shared: true,',
       `    value: graphSharedType(SET, ${quoted(name)}),`,
       `    isValue: (value: unknown): value is ${values}[${quoted(name)}] =>`,
       `      ${checkName(name)}(value),`,
@@ -460,7 +469,7 @@ export function overlayTypesSource(
     ].join('\n'),
   )
   parts.push(
-    `export const ${specs}: {\n${typed.join('')}} = {\n${[...entries, ...bodies].join('')}}\n`,
+    `export const ${specs}: {\n${typed.join('')}} = {\n${[...entries, ...shared].join('')}}\n`,
   )
   return parts.join('\n')
 }
@@ -489,6 +498,9 @@ function usesJson(set: GraphOverlaySet): boolean {
         break
       case 'object':
         pending.push(...type.properties.values())
+        break
+      case 'union':
+        pending.push(...type.alternatives.values())
         break
     }
   }

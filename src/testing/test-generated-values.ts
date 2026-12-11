@@ -51,7 +51,7 @@ const KINDS = [
 
 export const GENERATED_REGISTRY: GraphOverlayRegistry<GeneratedValues> = {
   ...MICRO_SBOM_OVERLAYS,
-  'test.note': { body: true, value: { type: 'json' }, isValue: isObject },
+  'test.note': { shared: true, value: { type: 'json' }, isValue: isObject },
   'test.producer': { subject: 'producer', repeatable: false, value: { type: 'json' }, isValue: isObject },
   'test.workspace': { subject: 'workspace', repeatable: false, value: { type: 'json' }, isValue: isObject },
   'test.member': { subject: 'member', repeatable: true, value: { type: 'json' }, isValue: isObject },
