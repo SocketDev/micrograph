@@ -227,6 +227,7 @@ impl<'a> Reader<'a> {
             } else {
                 enter_of(model, source)
             };
+            work.steps(walked.len())?;
             let mut ids = Vec::new();
             for &walked in walked {
                 let class = self.class(walked);
@@ -235,6 +236,7 @@ impl<'a> Reader<'a> {
                     ids.push((walked, self.id(class, root, work)?));
                 }
             }
+            charge_sort(ids.len(), work)?;
             ids.sort_unstable();
             ids.dedup();
             roots.push((source, ids));
@@ -311,7 +313,7 @@ fn read(
 // Sharing on a cycle through a crossing would join states of different sources into one
 // component, so such a class is split into its sources.
 fn crossed_cycles(graph: &Graph, components: &Components, work: &mut Work) -> Done<FxSet<Class>> {
-    work.steps(graph.crossings.len())?;
+    charge_sort(graph.crossings.len(), work)?;
     let crossed = sorted_unique(graph.crossings.iter().filter_map(|&(state, at)| {
         let component = components.of[state as usize];
         (components.of[graph.edges.targets[at] as usize] == component).then_some(component)
@@ -360,6 +362,7 @@ impl Relation {
             classes,
             ..
         } = graph;
+        work.steps(2 * states.len())?;
         let own = states
             .iter()
             .map(|&(class, _)| match classes[class].1 {
@@ -371,6 +374,7 @@ impl Relation {
         let count = components.members.count();
         let mut leaving = Vec::with_capacity(count);
         let mut below: Vec<Vec<usize>> = Vec::with_capacity(count);
+        work.steps(count + nodes.len() + edges.targets.len())?;
         for component in 0..count {
             let out: Vec<usize> = components
                 .members
@@ -380,6 +384,7 @@ impl Relation {
                 .map(|&to| components.of[to as usize] as usize)
                 .filter(|&to| to != component)
                 .collect();
+            charge_sort(out.len(), work)?;
             below.push(
                 sorted_unique(out.iter().map(|&to| to as i32))
                     .into_iter()
@@ -388,6 +393,7 @@ impl Relation {
             );
             leaving.push(out);
         }
+        work.steps(targets.len())?;
         let wanted: FxSet<i32> = targets.iter().copied().collect();
         let hit = reaching(
             &components,
@@ -396,6 +402,7 @@ impl Relation {
             |node| wanted.contains(&node),
             work,
         )?;
+        work.steps(nodes.len())?;
         let unresolved = nodes
             .iter()
             .map(|node| unresolved.binary_search(node).is_ok())
@@ -1219,4 +1226,52 @@ fn segments(path: &[(i32, i32)], work: &mut Work) -> Done<Vec<PathSegment>> {
         }
     }
     Ok(segments)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use rustc_hash::FxHashSet as FxSet;
+
+    use super::{Relation, crossed_cycles, read};
+    use crate::graph::records::Records;
+    use crate::graph::spec::Spec;
+    use crate::query::model::Model;
+    use crate::testing::{ROUTE_DOCUMENT, ROUTES};
+    use crate::work::{Meter, Work, unmetered};
+
+    #[test]
+    fn charges_building_beyond_its_reading() {
+        let spec = Spec::parse(ROUTES).expect("spec");
+        let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
+        let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let from = spec.walks[model.walk].from;
+        let sources = [7, 8];
+        let mut reading = unmetered();
+        let (graph, components) = read(
+            &model,
+            from,
+            &sources,
+            None,
+            &FxSet::default(),
+            &mut reading,
+        )
+        .expect("read");
+        crossed_cycles(&graph, &components, &mut reading).expect("cycles");
+        model.drop_run(reading.run());
+        let build =
+            |work: &mut Work| Relation::build(&model, from, &sources, &[3], None, &[], work);
+        let mut free = unmetered();
+        let relation = build(&mut free).expect("build");
+        model.drop_run(free.run());
+        let searching = relation.nodes.len() + relation.below.iter().map(Vec::len).sum::<usize>();
+        let meter = Meter {
+            budget: reading.spent + searching as f64,
+            time_limit_ms: f64::INFINITY,
+            memory_limit: f64::INFINITY,
+            asked: Instant::now(),
+        };
+        assert!(build(&mut Work::new("test", &meter)).is_err());
+    }
 }
