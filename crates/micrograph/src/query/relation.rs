@@ -40,6 +40,7 @@ pub struct SourceGraph {
     pub edges: Vec<(usize, usize)>,
 }
 
+#[derive(Clone)]
 pub struct PathSegment {
     pub source: i32,
     pub nodes: Vec<i32>,
@@ -585,6 +586,8 @@ struct Step {
     edge: u32,
     tree: usize,
     place: u32,
+    // Parallel list entries to this state, which lead to the same place.
+    count: u64,
 }
 
 fn listing_error(bound: &BigUint, left: f64) -> Fail {
@@ -826,6 +829,7 @@ impl Lister<'_> {
                     edge: NONE,
                     tree: tree as usize,
                     place: 0,
+                    count: 1,
                 })
             })
             .collect();
@@ -860,29 +864,47 @@ impl Lister<'_> {
     ) -> Done<()> {
         let mut path = vec![(start.source, start.node)];
         if size == 1 {
-            found.push(segments(&path, work)?);
-            return Ok(());
+            return self.found(&path, 1, found, work);
         }
+        let mut counts = vec![1u64];
         let mut stack = vec![(self.steps(&start, size - 1, work)?, 0)];
         while let Some((steps, at)) = stack.last_mut() {
             let Some(&step) = steps.get(*at) else {
                 stack.pop();
                 path.pop();
+                counts.pop();
                 continue;
             };
             *at += 1;
             path.push((step.source, step.node));
+            let count = counts[counts.len() - 1].saturating_mul(step.count);
             let left = size - path.len() as u32;
             if left == 0 {
-                found.push(segments(&path, work)?);
+                self.found(&path, count, found, work)?;
                 path.pop();
                 if found.len() == self.cap {
                     return Ok(());
                 }
                 continue;
             }
+            counts.push(count);
             stack.push((self.steps(&step, left, work)?, 0));
         }
+        Ok(())
+    }
+
+    // Paths through parallel entries have the same states, so they are listed together.
+    fn found(
+        &self,
+        path: &[(i32, i32)],
+        count: u64,
+        found: &mut Vec<Vec<PathSegment>>,
+        work: &mut Work,
+    ) -> Done<()> {
+        let listed = segments(path, work)?;
+        let copies = (self.cap - found.len()).min(usize::try_from(count).unwrap_or(usize::MAX));
+        work.steps(path.len().saturating_mul(copies - 1))?;
+        found.extend(std::iter::repeat_n(listed, copies));
         Ok(())
     }
 
@@ -907,6 +929,7 @@ impl Lister<'_> {
                     edge: at,
                     tree: from.tree,
                     place: kid,
+                    count: 1,
                 });
             }
         }
@@ -919,11 +942,19 @@ impl Lister<'_> {
                     edge: at as u32,
                     tree,
                     place: 0,
+                    count: 1,
                 });
             }
         }
         charge_sort(found.len(), work)?;
         found.sort_unstable_by_key(|step| (step.source, step.node, step.edge));
+        found.dedup_by(|step, kept| {
+            let parallel = (step.source, step.node) == (kept.source, kept.node);
+            if parallel {
+                kept.count = kept.count.saturating_add(step.count);
+            }
+            parallel
+        });
         Ok(found)
     }
 }
