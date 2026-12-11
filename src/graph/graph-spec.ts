@@ -1,5 +1,5 @@
 import { isJsonValue } from '../util/canonical-json.js'
-import { isNoncharacter } from '../util/i-json.js'
+import { iJsonStringBreak } from '../util/i-json.js'
 
 export type GraphArity = 'one' | 'optional' | 'ordered' | 'set'
 
@@ -890,11 +890,9 @@ function refuseCharacters(value: unknown): void {
     fail('text', 'has a lone surrogate')
   }
   for (const text of strings) {
-    for (const char of text) {
-      const point = char.codePointAt(0) ?? 0
-      if (isNoncharacter(point)) {
-        fail('text', `has noncharacter U+${point.toString(16).toUpperCase().padStart(4, '0')}`)
-      }
+    const broken = iJsonStringBreak(text)
+    if (broken) {
+      fail('text', broken)
     }
   }
 }

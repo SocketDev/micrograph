@@ -981,22 +981,24 @@ export const SCENARIOS = {
       for (let times = 1 + below(next, 3); times > 0; times--) {
         mutate(next, doc)
       }
-      let rules: string[]
-      try {
-        rules = rulesOf(await validateRichSBOM(doc, HOST))
-      } catch (error) {
-        if (!(error instanceof GraphTextError)) {
+      const rules = await validateRichSBOM(doc, HOST).then(
+        rulesOf,
+        (error: unknown) => {
+          if (error instanceof GraphTextError) {
+            return undefined
+          }
           throw error
-        }
+        },
+      )
+      if (!rules) {
         refused++
-        await RichSBOMOverlays.load(doc, identity, HOST).then(
-          () => note('load', new Error('accepts a document that is not I-JSON')),
-          (loadError: unknown) => {
-            if (!(loadError instanceof GraphTextError)) {
-              note('load', loadError)
-            }
-          },
+        const loadError = await RichSBOMOverlays.load(doc, identity, HOST).then(
+          () => new Error('accepts a document that is not I-JSON'),
+          (thrown: unknown) => thrown,
         )
+        if (!(loadError instanceof GraphTextError)) {
+          note('load', loadError)
+        }
         continue
       }
       let overlays: RichSBOMOverlays<string, HostValues> | undefined

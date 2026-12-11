@@ -4,8 +4,9 @@ use rustc_hash::FxHashMap;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
-use crate::graph::records::{Records, Releasing, kind_of, no_object, release, text_break};
+use crate::graph::records::{Records, Releasing, kind_of, no_object, release};
 use crate::spec::Spec;
+use crate::util::i_json::text_break;
 use crate::util::js::number;
 use crate::work::{Done, Fail};
 

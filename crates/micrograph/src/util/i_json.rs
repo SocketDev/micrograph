@@ -2,6 +2,8 @@ use std::borrow::Cow;
 
 use rustc_hash::FxHashSet;
 
+use crate::work::{Done, Fail};
+
 pub fn is_noncharacter(point: u32) -> bool {
     (0xFDD0..=0xFDEF).contains(&point) || point & 0xFFFE == 0xFFFE
 }
@@ -106,7 +108,9 @@ pub fn i_json_break(json: &[u8]) -> Option<String> {
                             serde_json::to_string(&name).ok()?
                         ));
                     }
-                    names.push(name);
+                    if set.is_none() {
+                        names.push(name);
+                    }
                 }
                 at = end;
             }
@@ -134,6 +138,13 @@ pub fn i_json_break(json: &[u8]) -> Option<String> {
         at += 1;
     }
     None
+}
+
+pub(crate) fn text_break(json: &[u8]) -> Done<()> {
+    match i_json_break(json) {
+        Some(problem) => Err(Fail::Text(format!("Document text: {problem}"))),
+        None => Ok(()),
+    }
 }
 
 // Where a string's closing quote is, and whether it has escapes; `None` for text

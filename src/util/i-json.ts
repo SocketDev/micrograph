@@ -2,7 +2,7 @@ import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
 
 const REFUSED = /[\p{Cs}\p{Noncharacter_Code_Point}]/u
 
-export function isNoncharacter(point: number): boolean {
+function isNoncharacter(point: number): boolean {
   return (point >= 0xfdd0 && point <= 0xfdef) || (point & 0xfffe) === 0xfffe
 }
 
@@ -28,17 +28,29 @@ export async function iJsonBreak(value: unknown): Promise<string | undefined> {
       }
     } else if (Array.isArray(next)) {
       for (let at = next.length - 1; at >= 0; at--) {
-        pending.push(next[at])
+        pushMayBreak(pending, next[at])
       }
     } else if (typeof next === 'object' && next !== null) {
       const names = Object.keys(next)
       const members = Object.values(next)
       for (let at = names.length - 1; at >= 0; at--) {
-        pending.push(members[at], names[at])
+        pushMayBreak(pending, members[at])
+        pending.push(names[at])
       }
     }
   }
   return undefined
+}
+
+function pushMayBreak(pending: unknown[], value: unknown): void {
+  if (
+    typeof value === 'string' ||
+    typeof value === 'object' ||
+    value === Infinity ||
+    value === -Infinity
+  ) {
+    pending.push(value)
+  }
 }
 
 export function iJsonStringBreak(text: string): string | undefined {

@@ -4,7 +4,7 @@ use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess,
 use serde_json::{Map, Value};
 
 use crate::spec::{Arity, ParseStep, Slot, Spec};
-use crate::util::i_json::i_json_break;
+use crate::util::i_json::text_break;
 use crate::util::interner::{Interner, Symbol};
 use crate::util::js::number;
 use crate::work::{Done, Fail, error};
@@ -306,13 +306,6 @@ impl Records {
         }
         self.strings.extend(parsed.strings);
         self.close();
-    }
-}
-
-pub(crate) fn text_break(json: &[u8]) -> Done<()> {
-    match i_json_break(json) {
-        Some(problem) => Err(Fail::Text(format!("Document text: {problem}"))),
-        None => Ok(()),
     }
 }
 
