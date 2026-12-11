@@ -124,9 +124,13 @@ impl std::ops::Deref for Rows {
 
 impl Rows {
     fn of(rows: Counted<Vec<Row>>, work: &mut Work) -> Done<Arc<Rows>> {
-        let ticket = work.take(arc_bytes::<Rows>() + size_of::<Row>() * rows.len())?;
+        let boxed = size_of::<Row>() * rows.len();
+        let copies = rows.len() < rows.capacity();
+        let mut ticket = work.take(arc_bytes::<Rows>() + if copies { boxed } else { 0 })?;
+        let rows = rows.into_inner().into_boxed_slice();
+        ticket.resize(work, arc_bytes::<Rows>() + boxed)?;
         Ok(Arc::new(Rows {
-            rows: rows.into_inner().into_boxed_slice(),
+            rows,
             _ticket: ticket,
         }))
     }
@@ -1347,11 +1351,15 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use super::{Operation, SetBuilder, Space, SubjectSet, combine_sets, lift_to, lower_to};
+    use super::{
+        Operation, Row, Rows, SetBuilder, Space, SubjectSet, combine_sets, lift_to, lower_to,
+    };
     use crate::graph::records::Records;
     use crate::graph::spec::Spec;
     use crate::overlay::subject_graph::Graph;
-    use crate::work::unmetered as work;
+    use crate::query::ends::Ends;
+    use crate::util::bytes::arc_bytes;
+    use crate::work::{Counted, unmetered as work};
 
     const SPEC: &str = r#"{
         "typeMember": "type",
@@ -1512,6 +1520,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn counts_rows_boxed_in_place_once() {
+        let work = &mut work();
+        let mut rows = Counted::new(Vec::with_capacity(4), work).expect("rows");
+        for a in 0..4 {
+            let row = Row {
+                a,
+                p: 0,
+                ends: Ends::Every,
+            };
+            rows.push(row, work).expect("row");
+        }
+        let rows = Rows::of(rows, work).expect("rows");
+        assert_eq!(
+            work.held,
+            (arc_bytes::<Rows>() + size_of_val(&**rows)) as f64
+        );
     }
 
     #[test]
