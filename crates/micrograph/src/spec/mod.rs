@@ -314,6 +314,21 @@ pub struct Subject {
     pub keys: Vec<String>,
 }
 
+impl Subject {
+    pub fn paired(&self) -> bool {
+        matches!(
+            self.levels.last(),
+            Some(Level::Walk { .. } | Level::Union { .. } | Level::Reach { .. })
+        )
+    }
+
+    pub fn anchor(&self) -> Option<usize> {
+        self.levels
+            .len()
+            .checked_sub(if self.paired() { 2 } else { 1 })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LiftForm {
     End,
