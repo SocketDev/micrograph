@@ -125,6 +125,14 @@ export function layOutGraphOverlay(
   return layOut(texts, valueOf.keys(), text => valueOf.get(text))
 }
 
+/** As `layOutGraphOverlay`, each value given as its text. */
+export function layOutGraphOverlayTexts(
+  texts: readonly (string | undefined)[],
+  distinct: Iterable<string>,
+): Promise<GraphOverlayForm<string> | undefined> {
+  return layOut(texts, distinct, text => text)
+}
+
 async function layOut<Value>(
   texts: readonly (string | undefined)[],
   distinct: Iterable<string>,

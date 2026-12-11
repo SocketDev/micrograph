@@ -10,7 +10,7 @@ import { FixedListIndex } from '../util/int-list-index.js'
 import {
   GraphOverlayError,
   graphColumnWidth,
-  layOutGraphOverlay,
+  layOutGraphOverlayTexts,
   readGraphOverlay,
 } from './overlay-forms.js'
 import {
@@ -32,6 +32,7 @@ import {
   graphItemBudget,
   graphRecordPosition,
   graphWrittenJson,
+  graphWrittenText,
 } from './overlay-records.js'
 import {
   RichSBOMRecordError,
@@ -60,7 +61,6 @@ import type { GraphRecord } from '../graph/graph-records.js'
 import type {
   GraphMatch,
   GraphSpec,
-  GraphValueType,
   GraphWalk,
 } from '../graph/graph-spec.js'
 import type {
@@ -670,38 +670,55 @@ export async function graphOverlayRecordsOf(
   layouts: readonly GraphOverlayLayout[],
   start: number,
 ): Promise<GraphEncodedOverlays> {
-  const pool = new GraphRecordPool(value => knownTexts.get(value))
-  const laid: {
-    name: string
-    scope: number[]
-    subjects: number
-    form: () => GraphWrittenForm
-  }[] = []
-  for (const { name, spec, scope, texts, valueOf } of layouts) {
-    const form = await layOutGraphOverlay(texts, valueOf)
-    if (form) {
-      laid.push({
-        name,
-        scope,
-        subjects: texts.length,
-        form: writtenForm(pool, name, graphSubjectValueType(spec), form),
-      })
-    }
-  }
-  const bodies = pool
-    .place(start)
-    .map(({ name, text, ref }) => ({
+  const { bodies, scoped } = await pooledRecords(layouts, start)
+  return {
+    bodies: bodies.map(({ name, text, ref }) => ({
       name,
       value: graphWrittenJson(ref.value),
       text,
-    }))
-  const scoped = laid.map(({ name, scope, subjects, form }) => ({
-    name,
-    scope,
-    subjects,
-    form: form(),
-  }))
-  return { bodies, scoped }
+    })),
+    scoped: scoped.map(({ name, scope, subjects, written }) => ({
+      name,
+      scope,
+      subjects,
+      form: written.form(),
+    })),
+  }
+}
+
+type PooledRecord = {
+  readonly name: string
+  readonly scope: number[]
+  readonly subjects: number
+  readonly written: WrittenForm
+}
+
+// Every body and chunk precedes the scoped records and is placed by its
+// text, so all are pooled before any is written.
+async function pooledRecords(
+  layouts: readonly GraphOverlayLayout[],
+  start: number,
+): Promise<{
+  bodies: ReturnType<GraphRecordPool['place']>
+  scoped: PooledRecord[]
+}> {
+  const pool = new GraphRecordPool(value => knownTexts.get(value))
+  const scoped: PooledRecord[] = []
+  for (const { name, spec, scope, texts, valueOf } of layouts) {
+    const form = await layOutGraphOverlayTexts(texts, valueOf.keys())
+    if (form) {
+      const type = graphSubjectValueType(spec)
+      scoped.push({
+        name,
+        scope,
+        subjects: texts.length,
+        written: writtenForm(pool, name, form, listed =>
+          listed.map(text => pool.value(name, valueOf.get(text), type)),
+        ),
+      })
+    }
+  }
+  return { bodies: pool.place(start), scoped }
 }
 
 const sharing = new WeakMap<GraphOverlaySpec<unknown>, boolean>()
@@ -735,61 +752,151 @@ function subjectValue(
   }
 }
 
-// A form's lists as §8 writes them, once the pool's records have positions:
-// values with their shared values and long lists as records, and long
-// members as chunk roots.
+// Once the pool's records have positions. Settled, a member holds nothing of
+// the pool, which writing lets go of first.
+type WrittenMember<T> = {
+  readonly json: () => T
+  readonly settle: () => SettledMember
+}
+
+type SettledMember = string | readonly (string | number)[]
+
+type WrittenForm = {
+  readonly form: () => GraphWrittenForm
+  readonly settle: () => Readonly<Record<string, SettledMember | undefined>>
+}
+
+function rootMember(ref: GraphRecordRef): WrittenMember<number> {
+  return {
+    json: () => graphRecordPosition(ref),
+    settle: () => String(graphRecordPosition(ref)),
+  }
+}
+
+function columnMember(column: string): WrittenMember<string> {
+  return { json: () => column, settle: () => JSON.stringify(column) }
+}
+
+function positionsMember(
+  pooled: readonly number[] | GraphRecordRef,
+): WrittenMember<number[] | number> {
+  if (pooled instanceof GraphRecordRef) {
+    return rootMember(pooled)
+  }
+  return { json: () => [...pooled], settle: () => pooled }
+}
+
+function valuesMember(
+  pooled: readonly unknown[] | GraphRecordRef,
+  texts: readonly string[],
+): WrittenMember<unknown[] | number> {
+  if (pooled instanceof GraphRecordRef) {
+    return rootMember(pooled)
+  }
+  return {
+    json: () => pooled.map(graphWrittenJson),
+    settle: () => texts.map((text, at) => graphWrittenText(pooled[at], text)),
+  }
+}
+
 function writtenForm(
   pool: GraphRecordPool,
   name: string,
-  type: GraphValueType,
-  form: GraphOverlayForm,
-): () => GraphWrittenForm {
+  form: GraphOverlayForm<string>,
+  written: (listed: readonly string[]) => unknown[],
+): WrittenForm {
   const spot = (member: string) => graphChunkSpot(name, [member])
-  const values = (member: string, listed: readonly unknown[]) => {
-    const pooled = pool.list(
-      spot(member),
-      listed.map(value => pool.value(name, value, type)),
-    )
-    return () => writtenList(pooled, graphWrittenJson)
-  }
-  const positions = (member: string, listed: readonly number[]) => {
-    const pooled = pool.list(spot(member), listed)
-    return () => writtenList(pooled, position => position)
-  }
+  const values = (member: string, listed: readonly string[]) =>
+    valuesMember(pool.list(spot(member), written(listed)), listed)
+  const positions = (member: string, listed: readonly number[]) =>
+    positionsMember(pool.list(spot(member), listed))
   if ('entries' in form) {
-    const at = positions('at', form.at)
-    const entries = values('entries', form.entries)
-    return () => ({ at: at(), entries: entries() })
+    return entriesForm(positions('at', form.at), values('entries', form.entries))
   }
   const pooledColumn = pool.column(
     spot('column'),
     form.column,
     graphColumnWidth(form.values.length, 'at' in form),
   )
-  const column = () =>
+  const column =
     typeof pooledColumn === 'string'
-      ? pooledColumn
-      : graphRecordPosition(pooledColumn)
+      ? columnMember(pooledColumn)
+      : rootMember(pooledColumn)
   const listed = values('values', form.values)
   if ('at' in form) {
-    const at = positions('at', form.at)
-    return () => ({ at: at(), values: listed(), column: column() })
+    return sparseForm(positions('at', form.at), listed, column)
   }
-  const lengths = form.lengths && positions('lengths', form.lengths)
-  return () => ({
-    values: listed(),
-    column: column(),
-    ...(lengths ? { lengths: lengths() } : {}),
-  })
+  return columnForm(
+    listed,
+    column,
+    form.lengths && positions('lengths', form.lengths),
+  )
 }
 
-function writtenList<T, U>(
-  list: readonly T[] | GraphRecordRef,
-  item: (element: T) => U,
-): U[] | number {
-  return list instanceof GraphRecordRef
-    ? graphRecordPosition(list)
-    : list.map(item)
+// Apart from `writtenForm`, so a form keeps only its members, not the pool.
+function entriesForm(
+  at: WrittenMember<number[] | number>,
+  entries: WrittenMember<unknown[] | number>,
+): WrittenForm {
+  return {
+    form: () => ({ at: at.json(), entries: entries.json() }),
+    settle: () => ({ at: at.settle(), entries: entries.settle() }),
+  }
+}
+
+function sparseForm(
+  at: WrittenMember<number[] | number>,
+  values: WrittenMember<unknown[] | number>,
+  column: WrittenMember<string | number>,
+): WrittenForm {
+  return {
+    form: () => ({ at: at.json(), values: values.json(), column: column.json() }),
+    settle: () => ({
+      at: at.settle(),
+      values: values.settle(),
+      column: column.settle(),
+    }),
+  }
+}
+
+function columnForm(
+  values: WrittenMember<unknown[] | number>,
+  column: WrittenMember<string | number>,
+  lengths: WrittenMember<number[] | number> | undefined,
+): WrittenForm {
+  return {
+    form: () => ({
+      values: values.json(),
+      column: column.json(),
+      ...(lengths ? { lengths: lengths.json() } : {}),
+    }),
+    settle: () => ({
+      values: values.settle(),
+      column: column.settle(),
+      lengths: lengths?.settle(),
+    }),
+  }
+}
+
+function settledRecords({
+  bodies,
+  scoped,
+}: Awaited<ReturnType<typeof pooledRecords>>) {
+  return {
+    bodies: bodies.map(({ name, text }) => ({ name, text })),
+    scoped: scoped.map(({ name, scope, subjects, written }) => ({
+      name,
+      scope,
+      subjects,
+      members: written.settle(),
+    })),
+  }
+}
+
+function settledText(member: SettledMember | undefined): string | undefined {
+  return member === undefined || typeof member === 'string'
+    ? member
+    : `[${member.join(',')}]`
 }
 
 export type GraphOverlayLoadOptions = {
@@ -1417,22 +1524,34 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   async *records(): AsyncGenerator<string> {
     yield* this.store.records()
     const { typeMember, overlayType } = this.store.spec
-    const { bodies, scoped } = await this.encoded()
+    const type = JSON.stringify(overlayType)
+    const numbering = await this.store.numbering()
+    const { bodies, scoped } = settledRecords(
+      await pooledRecords(await this.laidOut(numbering), numbering.end),
+    )
     for (const { name, text } of bodies) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }
       yield canonicalJsonOfTexts({
-        [typeMember]: JSON.stringify(overlayType),
+        [typeMember]: type,
         name: JSON.stringify(name),
         value: text,
       })
     }
-    for (const record of this.recordsOf({ bodies: [], scoped })) {
+    for (const { name, scope, subjects, members } of scoped) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }
-      yield canonicalJson(record)
+      yield canonicalJsonOfTexts({
+        ...Object.fromEntries(
+          Object.entries(members).map(([key, member]) => [key, settledText(member)]),
+        ),
+        [typeMember]: type,
+        name: JSON.stringify(name),
+        scope: `[${scope.join(',')}]`,
+        subjects: String(subjects),
+      })
     }
   }
 

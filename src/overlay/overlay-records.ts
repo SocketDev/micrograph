@@ -134,6 +134,10 @@ export function graphWrittenJson(value: unknown): unknown {
   return mapRefs(value, graphRecordPosition)
 }
 
+export function graphWrittenText(written: unknown, text: string): string {
+  return holdsRefs(written) ? canonicalJson(graphWrittenJson(written)) : text
+}
+
 // Member names are escaped as in JSON Pointer (RFC 6901, section 3).
 export function graphChunkSpot(owner: string, path: readonly string[]): string {
   return [
