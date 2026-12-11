@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 
 use serde::Serialize;
@@ -126,7 +128,7 @@ pub struct Stats {
 }
 
 /// A run's meter: steps, wall time from when the run was asked for, and the
-/// values it holds.
+/// most it held at once: what it keeps, and what its tickets take while alive.
 pub struct Work {
     pub operator: String,
     pub limit: f64,
@@ -134,8 +136,42 @@ pub struct Work {
     pub memory_limit: f64,
     pub spent: f64,
     pub held: f64,
+    kept: f64,
+    live: Arc<AtomicUsize>,
     started: Instant,
     clock_at: f64,
+}
+
+/// Bytes a value takes from the run that made it, given back when the ticket
+/// is dropped; after that run, a ticket counts toward nothing.
+pub struct Ticket {
+    live: Weak<AtomicUsize>,
+    bytes: usize,
+}
+
+impl Ticket {
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub fn resize(&mut self, work: &mut Work, bytes: usize) -> Done<()> {
+        if let Some(live) = self.live.upgrade() {
+            match bytes >= self.bytes {
+                true => live.fetch_add(bytes - self.bytes, Ordering::Relaxed),
+                false => live.fetch_sub(self.bytes - bytes, Ordering::Relaxed),
+            };
+        }
+        self.bytes = bytes;
+        work.peaked()
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        if let Some(live) = self.live.upgrade() {
+            live.fetch_sub(self.bytes, Ordering::Relaxed);
+        }
+    }
 }
 
 impl Work {
@@ -147,6 +183,8 @@ impl Work {
             memory_limit: meter.memory_limit,
             spent: 0.0,
             held: 0.0,
+            kept: 0.0,
+            live: Arc::default(),
             started: meter.asked,
             clock_at: if meter.time_limit_ms == f64::INFINITY {
                 f64::INFINITY
@@ -165,8 +203,23 @@ impl Work {
     }
 
     pub fn hold(&mut self, values: f64) -> Done<()> {
-        self.held += values;
-        if self.held > self.memory_limit {
+        self.kept += values;
+        self.peaked()
+    }
+
+    pub fn take(&mut self, bytes: usize) -> Done<Ticket> {
+        let mut ticket = Ticket {
+            live: Arc::downgrade(&self.live),
+            bytes: 0,
+        };
+        ticket.resize(self, bytes)?;
+        Ok(ticket)
+    }
+
+    fn peaked(&mut self) -> Done<()> {
+        let now = self.kept + self.live.load(Ordering::Relaxed) as f64;
+        self.held = self.held.max(now);
+        if now > self.memory_limit {
             return Err(budget_error(
                 &self.operator,
                 self.memory_limit,
@@ -208,5 +261,63 @@ impl Work {
 
     pub fn left(&self) -> f64 {
         (self.limit - self.spent).max(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::{Meter, Work};
+
+    fn work(memory_limit: f64) -> Work {
+        Work::new(
+            "test",
+            &Meter {
+                budget: f64::INFINITY,
+                time_limit_ms: f64::INFINITY,
+                memory_limit,
+                asked: Instant::now(),
+            },
+        )
+    }
+
+    #[test]
+    fn holds_the_most_kept_and_live_at_once() {
+        let mut work = work(f64::INFINITY);
+        work.hold(10.0).expect("hold");
+        let mut first = work.take(100).expect("take");
+        let second = work.take(50).expect("take");
+        assert_eq!(work.held, 160.0);
+        drop(second);
+        first.resize(&mut work, 120).expect("resize");
+        assert_eq!(work.held, 160.0);
+        first.resize(&mut work, 200).expect("resize");
+        assert_eq!(work.held, 210.0);
+        drop(first);
+        work.take(30).expect("take");
+        assert_eq!(work.held, 210.0);
+        assert_eq!(work.stats().held, 210.0);
+    }
+
+    #[test]
+    fn fails_past_the_limit_and_gives_back_what_failed() {
+        let mut work = work(100.0);
+        let kept = work.take(60).expect("take");
+        assert!(work.take(41).is_err());
+        drop(kept);
+        assert!(work.take(100).is_ok());
+    }
+
+    #[test]
+    fn counts_a_ticket_toward_its_own_run_only() {
+        let mut first = work(f64::INFINITY);
+        let ticket = first.take(70).expect("take");
+        drop(first);
+        let mut second = work(f64::INFINITY);
+        second.take(5).expect("take");
+        drop(ticket);
+        assert_eq!(second.take(0).map(|ticket| ticket.bytes()).ok(), Some(0));
+        assert_eq!(second.held, 5.0);
     }
 }
