@@ -181,6 +181,29 @@ impl SubjectSet {
         }
     }
 
+    pub fn holds_at(&self, space: &mut Space, a: i32, work: &mut Work) -> Done<bool> {
+        work.one()?;
+        if !self.complemented {
+            let at = self.rows.partition_point(|row| row.a < a);
+            return Ok(self.rows.get(at).is_some_and(|row| row.a == a));
+        }
+        let shape = space.shape_at(&self.kind)?;
+        let paired = space.shape_by(shape).paired;
+        let total = space.total_by(shape, a, work)?;
+        for p in 0..total as u32 {
+            work.one()?;
+            let len = if paired {
+                space.end_list(shape, a, p, work)?.len() as u32
+            } else {
+                1
+            };
+            if self.row(a, p).map_or(0, |row| row.ends.count(len)) < len {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn row(&self, a: i32, p: u32) -> Option<&Row> {
         self.rows
             .binary_search_by(|row| row.key().cmp(&(a, p)))
@@ -716,6 +739,38 @@ impl Space {
             }
         }
         Ok(rows)
+    }
+
+    pub fn has_path(&mut self, kind: &str, level: usize, node: i32, work: &mut Work) -> Done<bool> {
+        let spec = self.spec.clone();
+        let levels = &spec.subjects[self.shape(kind)?.subject].levels;
+        if levels.get(level).map(Level::kind) != Some(self.graph.kind_of(node)) {
+            return Ok(false);
+        }
+        self.listed_from_top(levels, level, node, work)
+    }
+
+    fn listed_from_top(
+        &mut self,
+        levels: &[Level],
+        level: usize,
+        node: i32,
+        work: &mut Work,
+    ) -> Done<bool> {
+        let (Some(here), Some(above)) = (
+            levels.get(level),
+            level.checked_sub(1).and_then(|at| levels.get(at)),
+        ) else {
+            return Ok(true);
+        };
+        let listers = self.listers_of(here, above, work)?;
+        for &parent in listers.get(&node).map_or(&[][..], Vec::as_slice) {
+            work.one()?;
+            if self.listed_from_top(levels, level - 1, parent, work)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub fn prefix(&mut self, kind: &str, a: i32, p: u32, work: &mut Work) -> Done<Vec<i32>> {

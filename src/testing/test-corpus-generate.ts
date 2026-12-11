@@ -1,3 +1,4 @@
+import { RICH_SBOM_HEADER } from '../format/document.js'
 import { Q } from '../query/graph-query.js'
 import { RichSBOMStore } from '../store/store.js'
 import { canonicalJson } from '../util/canonical-json.js'
@@ -137,6 +138,26 @@ function flaggedExample(): unknown[] {
   return doc.map((record, at) => (flags.has(at) ? { ...fieldsAt(doc, at), ...flags.get(at) } : record))
 }
 
+// a's test group and c's only group are unresolved and list nothing (W5); b's group reaches an unresolved q.
+function emptyGroupDoc(): unknown[] {
+  return [
+    RICH_SBOM_HEADER,
+    { type: 'package', id: 'p@1' },
+    { type: 'package', id: 'q@1' },
+    { type: 'dependency', package: 1 },
+    { type: 'dependency', package: 2, unresolved: true },
+    { type: 'dependencyGroup', name: 'main', direct: [3] },
+    { type: 'dependencyGroup', name: 'test', unresolved: true },
+    { type: 'dependencyGroup', name: 'main', direct: [4] },
+    { type: 'dependencyGroup', name: 'dev', unresolved: true },
+    { type: 'member', key: 'a', dependencyGroups: [5, 6] },
+    { type: 'member', key: 'b', dependencyGroups: [7] },
+    { type: 'member', key: 'c', dependencyGroups: [8] },
+    { type: 'workspace', root: 9, members: [9, 10, 11] },
+    { type: 'producer', tool: 't', workspaces: [12] },
+  ]
+}
+
 class Cases {
   readonly lines: string[] = []
   constructor(
@@ -156,10 +177,16 @@ class Cases {
   reference(
     name: string,
     query: Query,
-    options: { params?: ReferenceParams; unresolvedOverlays?: readonly string[]; limits?: GraphQueryLimits; spec?: string } = {},
+    options: {
+      params?: ReferenceParams
+      unresolvedOverlays?: readonly string[]
+      limits?: GraphQueryLimits
+      spec?: string
+      rewrite?: Query
+    } = {},
   ): void {
-    const node = nodeOf(query)
-    const { params, unresolvedOverlays = [], limits, spec = this.spec } = options
+    const { params, unresolvedOverlays = [], limits, spec = this.spec, rewrite = query } = options
+    const node = nodeOf(rewrite)
     const referenceHost: ReferenceHost = {
       ...(this.document.overlays ? { overlays: this.document.overlays } : {}),
       unresolvedOverlays,
@@ -172,8 +199,7 @@ class Cases {
       }
       throw new Error(`${this.document.name}/${name}: the reference gave up`)
     }
-    const { problems, ...rest } = answer
-    this.add(name, 'reference', node, problems === undefined ? rest : answer, {
+    this.add(name, 'reference', query, answer, {
       ...(params ? { params } : {}),
       ...(limits ? { options: { limits } } : {}),
       unresolvedOverlays,
@@ -242,6 +268,9 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   cases.reference('follow/groups', members.follow('dependencyGroups'))
   cases.reference('listers/subject', dependenciesOf(named(first)))
   cases.reference('listers/members', members.listers('members', 'workspace'))
+  cases.reference('listers/direct', dependenciesOf(named(first)).listers('direct', 'dependencyGroup'))
+  cases.reference('listers/depends-on', dependenciesOf(named(first)).listers('dependsOn', 'dependency'))
+  cases.reference('follow/depends-on', Q.nodes('dependency').follow('dependsOn'))
   cases.reference('set/union', dependenciesOf(named(first)).union(dependenciesOf(named(second))))
   cases.reference('set/intersect', Q.nodes('dependency').intersect(groups.follow('direct')))
   cases.reference('set/except', Q.nodes('dependency').except(groups.follow('direct')))
@@ -279,6 +308,14 @@ function operatorCases(cases: Cases, first: string, second = first): void {
     cases.reference(`up/${from}-${to}`, Q.subjects(from).where(Q.overlay(`test.${from}`).exists()).up(to))
     cases.reference(`under/${to}-${from}`, Q.subjects(to).where(Q.overlay(`test.${to}`).exists()).under(from))
   }
+  for (const [kind, anchor, field] of [['use', 'dependencyGroup', 'name'], ['producerPackage', 'producer', 'tool']] as const) {
+    for (const glob of ['t*', 'none*']) {
+      cases.reference(`subjects/${kind}/${field}-${glob}`, Q.subjects(kind, field, glob), {
+        rewrite: Q.subjects(kind).at(Q.nodes(anchor, field, glob)),
+      })
+    }
+  }
+  cases.reference('under/all-but-producer-producerPackage', Q.subjects('producer').except(Q.subjects('producer').at(Q.nodes('producer', 'tool', 't*'))).under('producerPackage'))
   cases.reference('under/all-but-package-use', Q.subjects('package').where(Q.overlay('test.package').exists().not()).under('use'))
   const marked = Q.subjects('use').where(Q.overlay('test.use').exists())
   const unmarked = Q.subjects('use').except(marked)
@@ -455,6 +492,8 @@ function exampleCases(cases: Cases): void {
   cases.refused('c1/up-same-kind', Q.subjects('use').up('use'), 'spec')
   cases.refused('c1/under-same-kind', Q.subjects('member').under('member'), 'spec')
   cases.refused('c1/direct', Q.subjects('memberDependency').direct(), 'spec')
+  cases.refused('c1/where-via', Q.subjects('workspace').where(Q.overlay('definedAt').exists().on('member')), 'spec')
+  cases.refused('c1/where-via-same-kind', Q.subjects('member').where(Q.overlay('definedAt').exists().on('member')), 'spec')
   cases.refused('c1/cross', Q.paths('unreached', Q.nodes('workspace'), Q.nodes('dependency'), 'all').count(), 'spec')
   for (const [spec, query] of [
     ['rich-sbom-without-uses', Q.introducedBy('use', packages)],
@@ -523,6 +562,19 @@ function domainOnAtlas(cases: Cases): void {
   }
   cases.refused('c2/at-two-levels', Q.subjects('hop').at(Q.nodes('stop')), 'sort', { spec: 'atlas-with-hops' })
   cases.refused('c1/direct-no-walk', Q.subjects('hop').direct(), 'spec', { spec: 'atlas-with-hops' })
+  const unmapped = [{ kind: 'unresolved', nodes: [5] }]
+  const stops = Q.nodes('stop')
+  cases.add('caveat/slot-level', 'docs', Q.subjects('hop'), {
+    ok: true,
+    value: { sort: 'subjects', kind: 'hop', subjects: [[7, 6], [8, 7], [9, 6]] },
+    problems: unmapped,
+  }, { spec: 'atlas-with-hops' })
+  cases.add('caveat/follow', 'docs', stops.follow('next'), { ok: true, value: { sort: 'nodes', nodes: [6, 7] }, problems: unmapped })
+  cases.add('caveat/listers', 'docs', stops.listers('next', 'stop'), {
+    ok: true,
+    value: { sort: 'nodes', nodes: [7, 8, 9] },
+    problems: unmapped,
+  })
 }
 
 // Shapes the brute force cannot count, by how they are built.
@@ -638,6 +690,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
     return cases.lines
   }
   suite('shapes', shape('flagged-example', flaggedExample(), 0, FAILUREACCESS, 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar'))
+  suite('shapes', shape('empty-unresolved-group', await rebuilt(emptyGroupDoc()), 0, 'p@1', 'q@1'))
   suite('shapes', shape('member-layers', await rebuilt(memberLayers(3)), 0, 'x@1', undefined, true))
   suite('shapes', shape('short-beside-long', await rebuilt(shortBesideLong(3, 4)), 0, 't0@1', 'c0@1'))
   const bigDoc = await rebuilt(dependencyLayers(70))

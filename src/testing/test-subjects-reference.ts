@@ -48,6 +48,8 @@ type ReferenceSubjects = {
   of(kind: SubjectKind): SubjectPath[]
   /** The lift from one kind to another (§1), or undefined where none joins them. */
   lift(from: SubjectKind, to: SubjectKind): ((path: SubjectPath) => SubjectPath | undefined) | undefined
+  /** The forms of that lift's chain. */
+  chain(from: SubjectKind, to: SubjectKind): readonly LiftForm[] | undefined
 }
 
 /** RS §8's subjects of a document, in its order, and query language §1's lifts between them, by brute force. */
@@ -179,6 +181,7 @@ export function referenceSubjects(doc: readonly unknown[]): ReferenceSubjects {
   }
   return {
     of: kind => subjects[kind],
+    chain,
     lift(from, to) {
       const forms = chain(from, to)
       if (forms === undefined) {

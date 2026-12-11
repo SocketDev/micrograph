@@ -7,7 +7,7 @@ use crate::spec::{Level, PathTrie, Spec, UnionPart, Walk};
 use crate::util::bytes::arc_slice_bytes;
 use crate::util::order::sort_cost;
 use crate::util::packed::Packed;
-use crate::work::{Cache, Done, Work, error};
+use crate::work::{Cache, Counted, Done, Work, error};
 
 pub type List = Packed;
 
@@ -353,6 +353,49 @@ impl SubjectIndex {
     }
 }
 
+impl SubjectIndex {
+    #[allow(clippy::too_many_arguments)]
+    pub fn reach_reads(
+        &mut self,
+        graph: &Graph,
+        roots: &[PathTrie],
+        step: usize,
+        collect: &[PathTrie],
+        reached: usize,
+        from: &[i32],
+        work: &mut Work,
+        read: &mut dyn FnMut(i32, usize),
+    ) -> Done<()> {
+        let turn = self.next_turn();
+        let mut pending = Counted::new(Vec::new(), work)?;
+        for &from in from {
+            pending.update(work, |pending, work| {
+                each_leaf_reading(graph, from, roots, work, read, &mut |targets| {
+                    pending.extend(
+                        targets
+                            .iter()
+                            .copied()
+                            .filter(|&node| self.mark(node, turn)),
+                    );
+                })
+            })?;
+            each_leaf_reading(graph, from, collect, work, read, &mut |_| {})?;
+        }
+        while let Some(node) = pending.update(work, |pending, _| Ok(pending.pop()))? {
+            read(node, reached);
+            read(node, step);
+            let next = graph.targets(node, step)?;
+            work.steps(1 + next.len())?;
+            for &next in next {
+                if self.mark(next, turn) {
+                    pending.push(next, work)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Frame<'a> {
     from: i32,
     tries: std::slice::Iter<'a, PathTrie>,
@@ -378,6 +421,17 @@ fn each_leaf(
     work: &mut Work,
     visit: &mut dyn FnMut(&[i32]),
 ) -> Done<()> {
+    each_leaf_reading(graph, from, tries, work, &mut |_, _| {}, visit)
+}
+
+fn each_leaf_reading(
+    graph: &Graph,
+    from: i32,
+    tries: &[PathTrie],
+    work: &mut Work,
+    read: &mut dyn FnMut(i32, usize),
+    visit: &mut dyn FnMut(&[i32]),
+) -> Done<()> {
     let mut path = vec![Frame::at(from, tries)];
     while let Some(at) = path.last_mut() {
         if let Some(&target) = at.targets.next() {
@@ -389,6 +443,7 @@ fn each_leaf(
             path.pop();
             continue;
         };
+        read(at.from, trie.slot);
         let targets = graph.targets(at.from, trie.slot)?;
         work.steps(1 + targets.len())?;
         if trie.leaf {
