@@ -101,12 +101,12 @@
   {"at":[1],"entries":[{"10":2,"9":["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",{"a":[],"b":1}],"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}],"name":"test.producerPackage","scope":[37],"subjects":3,"type":"overlay"},
   {"at":[2],"entries":[[{"id":"n0"}]],"name":"test.use","scope":[36,34,31,27],"subjects":3,"type":"overlay"},
   {"at":[1],"entries":[[{"10":0,"9":["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",{"a":[],"b":1}],"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}]],"name":"test.use","scope":[36,34,32,24],"subjects":2,"type":"overlay"},
-  {"at":[0],"entries":[[{"id":"n0"}]],"name":"test.use","scope":[36,34,32,28],"subjects":1,"type":"overlay"},
+  {"entries":[[{"id":"n0"}]],"name":"test.use","scope":[36,34,32,28],"subjects":1,"type":"overlay"},
   {"at":[1],"entries":[[{"id":"n1"}]],"name":"test.use","scope":[36,34,32,23],"subjects":3,"type":"overlay"},
-  {"at":[0],"entries":[[{"id":"n2"}]],"name":"test.use","scope":[36,34,33,25],"subjects":1,"type":"overlay"},
+  {"entries":[[{"id":"n2"}]],"name":"test.use","scope":[36,34,33,25],"subjects":1,"type":"overlay"},
   {"at":[2],"entries":[[{"id":"n1"}]],"name":"test.use","scope":[36,35,30,26],"subjects":3,"type":"overlay"},
   {"at":[2],"entries":[[{"id":"n0"}]],"name":"test.use","scope":[37,34,31,29],"subjects":3,"type":"overlay"},
   {"at":[0],"entries":[[{"10":0,"9":["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",{"a":[],"b":1}],"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}]],"name":"test.use","scope":[37,34,32,24],"subjects":2,"type":"overlay"},
   {"at":[0,2],"entries":[[{"10":2,"9":["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",{"a":[],"b":1}],"text":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}],[{"id":"n2"}]],"name":"test.use","scope":[37,34,32,23],"subjects":3,"type":"overlay"},
-  {"at":[0],"entries":[[{"id":"n2"}]],"name":"test.use","scope":[37,34,33,25],"subjects":1,"type":"overlay"}
+  {"entries":[[{"id":"n2"}]],"name":"test.use","scope":[37,34,33,25],"subjects":1,"type":"overlay"}
 ]

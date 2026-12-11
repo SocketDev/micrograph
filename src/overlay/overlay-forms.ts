@@ -59,6 +59,7 @@ export type GraphColumnForm<Value = unknown> = {
 
 export type GraphSparseForm<Value = unknown> =
   | { at: number[]; entries: Value[] }
+  | { entries: Value[] }
   | { at: number[]; values: Value[]; column: string }
 
 export type GraphOverlayForm<Value = unknown> =
@@ -73,6 +74,7 @@ export type GraphWrittenForm =
       lengths?: number[] | number
     }
   | { at: number[] | number; entries: unknown[] | number }
+  | { entries: unknown[] | number }
   | { at: number[] | number; values: unknown[] | number; column: string | number }
 
 const DIGITS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
@@ -181,10 +183,8 @@ async function layOut<Value>(
   }
   const values = () => sorted.map(valueOf)
   if (3 * k > s) {
-    return {
-      at,
-      entries: stated.map(index => valueOf(sorted[index] ?? '')),
-    }
+    const entries = stated.map(index => valueOf(sorted[index] ?? ''))
+    return s === n ? { entries } : { at, entries }
   }
   const r = runSymbols.length
   const columnWidth = widthOf(k + 1)
@@ -362,7 +362,28 @@ export async function readGraphOverlay(
     }
   }
   if (entries !== undefined) {
-    throw unfit(name, 'is in no form')
+    if (
+      !Array.isArray(entries) ||
+      values !== undefined ||
+      column !== undefined ||
+      lengths !== undefined
+    ) {
+      throw unfit(name, 'is in no form')
+    }
+    if (entries.length === 0 || entries.length !== subjects) {
+      throw unfit(name, `has ${entries.length} entries for ${subjects} subjects`)
+    }
+    const listed: unknown[] = entries
+    return {
+      listed,
+      valued: subjects,
+      used: Array.from(listed.keys()),
+      indexAt: position =>
+        Number.isInteger(position) && position >= 0 && position < subjects ? position : -1,
+      *positions() {
+        yield* listed.keys()
+      },
+    }
   }
   const listed = await readValues(name, values, textOf)
   const none = listed.length

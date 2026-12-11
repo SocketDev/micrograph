@@ -640,7 +640,6 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
     name: 'example.affects',
     scope: [PRODUCER],
     subjects: 2,
-    at: [0, 1],
     entries: [positions, positions],
   })
 

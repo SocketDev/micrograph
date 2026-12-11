@@ -12,5 +12,5 @@
   {"tool":"example-tool","type":"producer","workspaces":[9]},
   {"name":"example.advisory","type":"overlay","value":{"id":"EX-1","summary":"A flaw in alpha before 1.2"}},
   {"name":"example.advisory","type":"overlay","value":{"id":"EX-2","summary":"A flaw in beta 2"}},
-  {"at":[0,1,1],"entries":[[11],[11],[12]],"name":"example.affects","scope":[],"subjects":3,"type":"overlay"}
+  {"entries":[[11],[11],[12]],"name":"example.affects","scope":[],"subjects":3,"type":"overlay"}
 ]

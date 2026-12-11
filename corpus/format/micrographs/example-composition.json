@@ -14,5 +14,5 @@
   {"members":[10],"root":10,"type":"workspace"},
   {"tool":"tool-one","type":"producer","workspaces":[11]},
   {"tool":"tool-two","type":"producer","workspaces":[12]},
-  {"at":[0,1],"entries":[{"name":"tool-one","version":"1.0.0"},{"name":"tool-two","version":"1.0.0"}],"name":"producer","scope":[],"subjects":2,"type":"overlay"}
+  {"entries":[{"name":"tool-one","version":"1.0.0"},{"name":"tool-two","version":"1.0.0"}],"name":"producer","scope":[],"subjects":2,"type":"overlay"}
 ]

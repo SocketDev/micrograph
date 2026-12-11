@@ -38,6 +38,14 @@ describe('Rich SBOM overlay forms', () => {
     })
   })
 
+  it('lists values with no positions when every subject has one', async () => {
+    const values = ['a', 'b', 'c']
+    expect(await laidOut(values)).toEqual({
+      form: { entries: ['a', 'b', 'c'] },
+      read: values,
+    })
+  })
+
   it('writes a symbol per subject where values change often', async () => {
     const values = Array.from({ length: 12 }, (_, at) =>
       at % 3 === 2 ? undefined : at % 2 === 0,
@@ -96,5 +104,9 @@ describe('Rich SBOM overlay forms', () => {
     await refuses({ at: [0], values: [true], column: '1' }, 3)
     await refuses({ at: [0], entries: [true], column: '0' }, 3)
     await refuses({ at: [0], entries: [true], lengths: [1] }, 3)
+    await refuses({ entries: [true, true] }, 3)
+    await refuses({ entries: [] }, 0)
+    await refuses({ entries: [true, true, true, true] }, 3)
+    await refuses({ entries: [true, true, true], column: '000' }, 3)
   })
 })

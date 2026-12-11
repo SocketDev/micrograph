@@ -821,7 +821,10 @@ function writtenForm(
   const positions = (member: string, listed: readonly number[]) =>
     positionsMember(pool.list(spot(member), listed))
   if ('entries' in form) {
-    return entriesForm(positions('at', form.at), values('entries', form.entries))
+    return entriesForm(
+      'at' in form ? positions('at', form.at) : undefined,
+      values('entries', form.entries),
+    )
   }
   const pooledColumn = pool.column(
     spot('column'),
@@ -845,12 +848,14 @@ function writtenForm(
 
 // Apart from `writtenForm`, so a form keeps only its members, not the pool.
 function entriesForm(
-  at: WrittenMember<number[] | number>,
+  at: WrittenMember<number[] | number> | undefined,
   entries: WrittenMember<unknown[] | number>,
 ): WrittenForm {
   return {
-    form: () => ({ at: at.json(), entries: entries.json() }),
-    settle: () => ({ at: at.settle(), entries: entries.settle() }),
+    form: () =>
+      at ? { at: at.json(), entries: entries.json() } : { entries: entries.json() },
+    settle: () =>
+      at ? { at: at.settle(), entries: entries.settle() } : { entries: entries.settle() },
   }
 }
 
