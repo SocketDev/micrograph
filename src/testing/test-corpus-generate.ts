@@ -156,15 +156,16 @@ class Cases {
   reference(
     name: string,
     query: Query,
-    options: { params?: ReferenceParams; unresolvedOverlays?: readonly string[]; limits?: GraphQueryLimits } = {},
+    options: { params?: ReferenceParams; unresolvedOverlays?: readonly string[]; limits?: GraphQueryLimits; spec?: string } = {},
   ): void {
     const node = nodeOf(query)
-    const { params, unresolvedOverlays = [], limits } = options
+    const { params, unresolvedOverlays = [], limits, spec = this.spec } = options
     const referenceHost: ReferenceHost = {
       ...(this.document.overlays ? { overlays: this.document.overlays } : {}),
       unresolvedOverlays,
     }
-    const answer = referenceAnswer(this.document.doc, referenceHost, node, params, (limits ?? LIMITS).maxParamValues)
+    const reads = CORPUS_SPECS[spec]?.().domain?.reads
+    const answer = referenceAnswer(this.document.doc, referenceHost, node, params, (limits ?? LIMITS).maxParamValues, reads)
     if (!answer) {
       if (this.allowGiveUp) {
         return
@@ -176,6 +177,7 @@ class Cases {
       ...(params ? { params } : {}),
       ...(limits ? { options: { limits } } : {}),
       unresolvedOverlays,
+      spec,
     })
   }
 
@@ -347,6 +349,10 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   cases.reference('dependents/depth-2', Q.dependents(packages, 2))
   cases.reference('variants/all', Q.variants())
   cases.reference('variants/marked', Q.variants(Q.subjects('workspace').where(Q.overlay('test.workspace').exists())))
+  cases.reference('variants/reading-direct/all', Q.variants(), { spec: 'rich-sbom-reading-direct' })
+  cases.reference('variants/reading-direct/marked', Q.variants(Q.subjects('workspace').where(Q.overlay('test.workspace').exists())), {
+    spec: 'rich-sbom-reading-direct',
+  })
   cases.reference('explain/none', Q.explain(named('nothing')))
 
   const marks = { unresolvedOverlays: ['test.unknown'] }

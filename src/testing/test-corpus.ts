@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { RICH_SBOM_SPEC, isObject } from '../format/document.js'
 import { RICH_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS, ATLAS_HOPS, ATLAS_REACH } from './test-atlas-docs.js'
-import { richSpecWithout } from './test-domain.js'
+import { richSpecReadingDirect, richSpecWithout } from './test-domain.js'
 import { GENERATED_REGISTRY } from './test-generated-values.js'
 import { canonicalJson } from '../util/canonical-json.js'
 
@@ -24,6 +24,7 @@ export const CORPUS_SPECS: Readonly<Record<string, () => GraphSpec>> = {
   'rich-sbom-without-unreached': () => richSpecWithout('unreached'),
   'rich-sbom-without-workspace': () => richSpecWithout('workspace'),
   'rich-sbom-without-reads': () => richSpecWithout('reads'),
+  'rich-sbom-reading-direct': richSpecReadingDirect,
   atlas: () => ATLAS,
   'atlas-reach': () => ATLAS_REACH,
   'atlas-with-hops': () => ATLAS_HOPS,

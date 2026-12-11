@@ -23,6 +23,15 @@ export function richSpecWithout(field: 'uses' | 'unreached' | 'workspace' | 'rea
   return compileGraphSpec(json)
 }
 
+export function richSpecReadingDirect(): GraphSpec {
+  return compileGraphSpec({
+    ...specJson,
+    subjects: { ...specJson.subjects, directDependency: [...specJson.subjects.group, { slot: 'direct' }] },
+    lifts: [...specJson.lifts, { from: 'directDependency', to: 'group', form: 'end' }],
+    domain: { ...specJson.domain, reads: 'directDependency' },
+  })
+}
+
 export function dependenciesOf(doc: readonly unknown[]): Map<number, number[]> {
   const named = new Map<number, number[]>()
   for (const at of doc.keys()) {

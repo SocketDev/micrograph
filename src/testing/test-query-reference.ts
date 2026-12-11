@@ -122,6 +122,7 @@ export function referenceAnswer(
   node: GraphQueryNode,
   params: ReferenceParams = {},
   maxParamValues = Infinity,
+  reads?: string,
 ): ReferenceAnswer | undefined {
   const type = (at: number) => fieldsAt(doc, at)['type']
   const of = (kind: string) => doc.flatMap((_, at) => (type(at) === kind ? [at] : []))
@@ -508,21 +509,30 @@ export function referenceAnswer(
       }
       case 'variants': {
         const chosen = at.workspaces ? subjectsOf(evaluate(at.workspaces, scope)).paths : subjects.of('workspace')
-        const groupsOf = (workspace: number) =>
-          numbers(fieldsAt(doc, workspace)['members']).flatMap(member => numbers(fieldsAt(doc, member)['dependencyGroups']))
-        const chosenGroups = sortedUnique(chosen.flatMap(([, workspace = -1]) => groupsOf(workspace)))
-        const chosenWorkspaces = sortedUnique(chosen.map(([, workspace = -1]) => workspace))
-        add(pathsOf(groups, chosenGroups, [], undefined).caveat(chosenGroups))
-        add(pathsOf(unreached, chosenWorkspaces, [], undefined).caveat(chosenWorkspaces))
+        let readPaths: SubjectPath[]
+        if (reads === 'memberDependency') {
+          readPaths = subjects.of('memberDependency')
+          const groupsOf = (workspace: number) =>
+            numbers(fieldsAt(doc, workspace)['members']).flatMap(member => numbers(fieldsAt(doc, member)['dependencyGroups']))
+          const chosenGroups = sortedUnique(chosen.flatMap(([, workspace = -1]) => groupsOf(workspace)))
+          const chosenWorkspaces = sortedUnique(chosen.map(([, workspace = -1]) => workspace))
+          add(pathsOf(groups, chosenGroups, [], undefined).caveat(chosenGroups))
+          add(pathsOf(unreached, chosenWorkspaces, [], undefined).caveat(chosenWorkspaces))
+        } else if (reads === 'directDependency') {
+          readPaths = subjects.of('group').flatMap(path => numbers(fieldsAt(doc, path.at(-1) ?? -1)['direct']).map(d => [...path, d]))
+          // §7 does not say what an unresolved group's direct list hides from a read of no walk.
+          caveat = undefined
+        } else {
+          throw new Unanswerable()
+        }
         const named = [...dependenciesOf(of('package'))]
         return {
           sort: 'answer',
           value: {
             sort: 'variants',
             listings: chosen.flatMap(([p = -1, w = -1]) => {
-              const reads = new Set(
-                subjects
-                  .of('memberDependency')
+              const ends = new Set(
+                readPaths
                   .filter(([q, v]) => q === p && v === w)
                   .map(path => path.at(-1) ?? -1),
               )
@@ -530,7 +540,7 @@ export function referenceAnswer(
                 .map(([pkg, dependencies]) => ({
                   workspace: [p, w],
                   package: pkg,
-                  dependencies: dependencies.filter(dependency => reads.has(dependency)),
+                  dependencies: dependencies.filter(dependency => ends.has(dependency)),
                 }))
                 .filter(variant => variant.dependencies.length > 1)
             }),
