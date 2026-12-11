@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::{align_of, size_of};
-use std::sync::OnceLock;
+use std::sync::Arc;
 
 /// Bytes a value holds on the heap, as its allocations size them.
 ///
@@ -53,14 +53,6 @@ impl<T: HeapBytes> HeapBytes for Option<T> {
     }
 }
 
-impl<T: HeapBytes> HeapBytes for OnceLock<T> {
-    const FLAT: bool = T::FLAT;
-
-    fn heap_bytes(&self) -> usize {
-        self.get().map_or(0, HeapBytes::heap_bytes)
-    }
-}
-
 impl HeapBytes for String {
     fn heap_bytes(&self) -> usize {
         self.capacity()
@@ -89,7 +81,22 @@ impl<T: HeapBytes> HeapBytes for Box<[T]> {
 
 /// The bytes of an `Arc`'s allocation of a `T`, its counts included.
 pub fn arc_bytes<T>() -> usize {
-    2 * size_of::<usize>() + size_of::<T>()
+    arc_allocation(size_of::<T>(), align_of::<T>())
+}
+
+fn arc_allocation(size: usize, align: usize) -> usize {
+    let counts = (2 * size_of::<usize>()).next_multiple_of(align);
+    (counts + size).next_multiple_of(align.max(align_of::<usize>()))
+}
+
+/// The bytes of a shared value's allocation and what it holds.
+pub fn shared_bytes<T: HeapBytes>(value: &Arc<T>) -> usize {
+    arc_bytes::<T>() + value.heap_bytes()
+}
+
+/// The bytes of an `Arc`'s allocation of a slice, its counts included.
+pub fn arc_slice_bytes<T>(slice: &[T]) -> usize {
+    arc_allocation(size_of_val(slice), align_of::<T>())
 }
 
 // The control bytes hashbrown reads a group at a time past its last bucket.
@@ -133,10 +140,11 @@ impl<T: HeapBytes, S> HeapBytes for HashSet<T, S> {
 mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
+    use std::sync::Arc;
 
     use rustc_hash::{FxHashMap, FxHashSet};
 
-    use super::HeapBytes;
+    use super::{HeapBytes, arc_bytes, arc_slice_bytes};
 
     struct Counting;
 
@@ -165,7 +173,7 @@ mod tests {
     #[global_allocator]
     static ALLOCATOR: Counting = Counting;
 
-    fn allocated<T: HeapBytes>(build: impl FnOnce() -> T) -> (T, usize) {
+    fn allocated<T>(build: impl FnOnce() -> T) -> (T, usize) {
         let before = LIVE.with(Cell::get);
         let value = build();
         let after = LIVE.with(Cell::get);
@@ -202,6 +210,10 @@ mod tests {
                     .map(|at| (at as u8, at.to_string()))
                     .collect::<Vec<(u8, String)>>()
             });
+            let (list, bytes) = allocated(|| (0..count).collect::<Arc<[i32]>>());
+            assert_eq!(arc_slice_bytes(&list), bytes);
         }
+        assert_eq!(allocated(|| Arc::new([0u8; 3])).1, arc_bytes::<[u8; 3]>());
+        assert_eq!(allocated(|| Arc::new(0u128)).1, arc_bytes::<u128>());
     }
 }

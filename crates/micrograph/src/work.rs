@@ -2,13 +2,13 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash};
 use std::ops::Deref;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::util::bytes::{HeapBytes, arc_bytes, table_bytes};
+use crate::util::bytes::{HeapBytes, shared_bytes, table_bytes};
 use crate::util::js::number;
 use rustc_hash::FxBuildHasher;
 
@@ -298,8 +298,38 @@ impl<K: HeapBytes + Eq + Hash, V> Cache<K, V> {
 impl<K: HeapBytes + Eq + Hash, T: HeapBytes> Cache<K, Arc<T>> {
     /// Caches a shared value, keeping its allocation and the bytes it holds.
     pub fn keep_arc(&mut self, work: &mut Work, key: K, value: Arc<T>) -> Done<()> {
-        let bytes = arc_bytes::<T>() + value.heap_bytes();
+        let bytes = shared_bytes(&value);
         self.keep(work, key, value, bytes)
+    }
+}
+
+impl<K: HeapBytes + Eq + Hash, J: HeapBytes + Eq + Hash, V> Cache<K, Cache<J, V>> {
+    /// Caches `value` under `inner` in the cache under `outer`, keeping that
+    /// cache too when it is new.
+    pub fn keep_within<Q: ToOwned<Owned = K> + Eq + Hash + ?Sized>(
+        &mut self,
+        work: &mut Work,
+        outer: &Q,
+        inner: J,
+        value: V,
+        bytes: usize,
+    ) -> Done<()>
+    where
+        K: Borrow<Q>,
+    {
+        if let Some(within) = self.get_mut(outer) {
+            return within.keep(work, inner, value, bytes);
+        }
+        let mut within = Cache::default();
+        within.keep(work, inner, value, bytes)?;
+        self.keep(work, outer.to_owned(), within, 0)
+    }
+
+    pub fn drop_run_within(&mut self, run: u64) {
+        self.drop_run(run);
+        for within in self.values_mut() {
+            within.drop_run(run);
+        }
     }
 }
 
@@ -395,20 +425,6 @@ impl Work {
         }
         self.kept = kept;
         self.peaked()
-    }
-
-    /// The value in `cell`, built and kept by the first run that asks for it.
-    pub fn keep_once<'a, T: HeapBytes>(
-        &mut self,
-        cell: &'a OnceLock<T>,
-        build: impl FnOnce(&mut Work) -> Done<T>,
-    ) -> Done<&'a T> {
-        if let Some(known) = cell.get() {
-            return Ok(known);
-        }
-        let built = build(self)?;
-        self.keep(built.heap_bytes())?;
-        Ok(cell.get_or_init(|| built))
     }
 
     /// Caches `value` under `key`, keeping its slot, its key and the `bytes` it holds.
@@ -549,6 +565,22 @@ mod tests {
         work.keep(60).expect("keep");
         assert!(work.keep(41).is_err());
         assert_eq!(work.stats().held, 60.0);
+    }
+
+    #[test]
+    fn keeps_within_a_new_or_known_cache() {
+        let mut work = work(f64::INFINITY);
+        let mut cache: Cache<String, Cache<i32, u32>> = Cache::default();
+        for (at, value) in [(1, 10), (2, 20)] {
+            cache
+                .keep_within(&mut work, "walk", at, value, 0)
+                .expect("keep");
+        }
+        assert_eq!(cache.keys().count(), 1);
+        assert_eq!(
+            cache.get("walk").and_then(|within| within.get(&2)),
+            Some(&20)
+        );
     }
 
     #[test]

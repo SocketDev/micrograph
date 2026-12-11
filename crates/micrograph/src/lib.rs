@@ -1,6 +1,8 @@
 mod graph;
 mod overlay;
 mod query;
+#[cfg(test)]
+mod testing;
 mod util;
 mod work;
 

@@ -1,11 +1,11 @@
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::graph::records::Records;
 use crate::graph::spec::{Spec, Walk};
 use crate::query::hits::{Components, Lists, Replace};
 use crate::util::bytes::HeapBytes;
 use crate::util::interner::Symbol;
-use crate::work::{Done, Work, error};
+use crate::work::{Cache, Done, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 pub const MANY: i32 = -1;
@@ -214,6 +214,7 @@ pub struct Context {
     pub pairs: Vec<i32>,
     pub to_keys: Vec<i32>,
     pub from_keys: Vec<i32>,
+    pub shadow: usize,
 }
 
 fn first_seen(values: impl Iterator<Item = i32>) -> Vec<i32> {
@@ -254,7 +255,7 @@ pub struct Model {
     pub cut: Components,
     pub frontiers: Lists,
     pub frontier_of: Vec<i32>,
-    shadows: Vec<OnceLock<Vec<i32>>>,
+    shadows: Mutex<Cache<usize, Arc<Vec<i32>>>>,
 }
 
 impl Model {
@@ -375,7 +376,7 @@ impl Model {
             },
             frontiers: no_lists(),
             frontier_of: Vec::new(),
-            shadows: Vec::new(),
+            shadows: Mutex::default(),
         }
     }
 
@@ -412,7 +413,6 @@ impl Model {
             phase(&model, linear, work)?;
             model.index_frontiers();
         }
-        model.shadows = (0..model.contexts.len()).map(|_| OnceLock::new()).collect();
         phase(&model, if model.has_rewrites() { linear } else { 0 }, work)?;
         Ok(model)
     }
@@ -424,6 +424,7 @@ impl Model {
             pairs: Vec::new(),
             to_keys: Vec::new(),
             from_keys: Vec::new(),
+            shadow: 0,
         });
         let mut identity_of_key: FxMap<(usize, Vec<i32>), usize> = FxMap::default();
         let mut roots: Vec<Vec<i32>> = Vec::new();
@@ -456,6 +457,7 @@ impl Model {
                             pairs.as_chunks::<2>().0.iter().map(|[_, from]| *from),
                         ),
                         pairs: pairs.clone(),
+                        shadow: 0,
                     });
                     context_of.insert(pairs, context);
                     context
@@ -491,6 +493,11 @@ impl Model {
             .iter()
             .map(|context| Replace::new(&context.pairs))
             .collect();
+        let mut shadows: FxMap<Vec<i32>, usize> = FxMap::default();
+        for (context, replace) in self.contexts.iter_mut().zip(&self.replace) {
+            let next = shadows.len();
+            context.shadow = *shadows.entry(replace.nodes().collect()).or_insert(next);
+        }
     }
 
     fn cut_edges(&self) -> Lists {
@@ -576,39 +583,52 @@ impl Model {
     }
 
     /// The nodes that reach, unrewritten, a node with a step into one the
-    /// context rewrites. Built on first use.
-    pub fn shadow(&self, context: usize, work: &mut Work) -> Done<&[i32]> {
-        let Some(cell) = self.shadows.get(context) else {
-            return Ok(&[]);
+    /// context rewrites. Built on first use, once for all contexts rewriting
+    /// the same nodes.
+    pub fn shadow(&self, context: usize, work: &mut Work) -> Done<Arc<Vec<i32>>> {
+        let Some(of) = self.contexts.get(context) else {
+            return error(format!("The walk has no context {context}"));
         };
-        let found = work.keep_once(cell, |work| {
-            let mut marked = vec![false; self.size];
-            let mut found: Vec<i32> = Vec::new();
-            let add_parents = |node: i32, marked: &mut Vec<bool>, found: &mut Vec<i32>| -> usize {
-                let parents = self.reverse_step.of(node);
-                for &parent in parents {
-                    if let Some(mark) = marked.get_mut(parent as usize)
-                        && !*mark
-                    {
-                        *mark = true;
-                        found.push(parent);
-                    }
+        let key = of.shadow;
+        let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = shadows.get(&key) {
+            return Ok(known.clone());
+        }
+        let mut marked = vec![false; self.size];
+        let mut found: Vec<i32> = Vec::new();
+        let add_parents = |node: i32, marked: &mut Vec<bool>, found: &mut Vec<i32>| -> usize {
+            let parents = self.reverse_step.of(node);
+            for &parent in parents {
+                if let Some(mark) = marked.get_mut(parent as usize)
+                    && !*mark
+                {
+                    *mark = true;
+                    found.push(parent);
                 }
-                parents.len()
-            };
-            for &from in &self.contexts[context].to_keys {
-                work.steps(add_parents(from, &mut marked, &mut found))?;
             }
-            let mut at = 0;
-            while at < found.len() {
-                let node = found[at];
-                work.steps(add_parents(node, &mut marked, &mut found) + 1)?;
-                at += 1;
-            }
-            found.sort_unstable();
-            Ok(found)
-        })?;
+            parents.len()
+        };
+        for &from in &of.to_keys {
+            work.steps(add_parents(from, &mut marked, &mut found))?;
+        }
+        let mut at = 0;
+        while at < found.len() {
+            let node = found[at];
+            work.steps(add_parents(node, &mut marked, &mut found) + 1)?;
+            at += 1;
+        }
+        found.sort_unstable();
+        found.shrink_to_fit();
+        let found = Arc::new(found);
+        shadows.keep_arc(work, key, found.clone())?;
         Ok(found)
+    }
+
+    pub fn drop_run(&self, run: u64) {
+        self.shadows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drop_run(run);
     }
 
     pub fn positions_of(&self, kind: i32) -> Vec<i32> {
@@ -704,6 +724,40 @@ impl HeapBytes for Model {
             + self.replace.heap_bytes()
             + self.full.heap_bytes()
             + self.cut.heap_bytes()
-            + self.shadows.heap_bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::Model;
+    use crate::graph::records::Records;
+    use crate::graph::spec::Spec;
+    use crate::testing::{ROUTE_DOCUMENT, ROUTES};
+    use crate::work::unmetered;
+
+    #[test]
+    fn shares_a_shadow_between_contexts_and_drops_it_with_its_run() {
+        let spec = Spec::parse(ROUTES).expect("spec");
+        let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
+        let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let (Some(one), Some(other)) = (model.context_of(7), model.context_of(8)) else {
+            panic!("both routes rewrite");
+        };
+        assert_ne!(one, other);
+        let mut work = unmetered();
+        let first = model.shadow(one, &mut work).expect("shadow");
+        let held = work.held;
+        assert!(held > 0.0);
+        let second = model.shadow(other, &mut work).expect("shadow");
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(*first, vec![1]);
+        assert_eq!(work.held, held);
+        model.drop_run(work.run());
+        let mut retry = unmetered();
+        let rebuilt = model.shadow(other, &mut retry).expect("shadow");
+        assert!(!Arc::ptr_eq(&first, &rebuilt));
+        assert_eq!(retry.held, held);
     }
 }
