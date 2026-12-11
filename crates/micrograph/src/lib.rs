@@ -7,7 +7,9 @@ mod work;
 pub use graph::records::Records;
 pub use graph::spec::Spec;
 pub use query::encode;
-pub use query::engine::{Answer, Engine, Listing, ParamValue, Params, RunOptions, Universe};
+pub use query::engine::{
+    Answer, Engine, HostMarks, Listing, ParamValue, Params, RunOptions, Universe,
+};
 pub use query::node::{LIMITS, Limits, Node, Plan, compile};
 pub use query::overlays::{OverlayValues, Overlays};
 pub use query::subjects::SubjectSet;

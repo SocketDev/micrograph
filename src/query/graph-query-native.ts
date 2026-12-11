@@ -46,6 +46,7 @@ export type GraphQueryNative = {
     document: Uint8Array,
     hasOverlays: boolean,
     unresolvedOverlays: string[],
+    unresolvedKinds: Record<string, string>,
   ) => NativeEngine
 }
 

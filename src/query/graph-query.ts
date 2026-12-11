@@ -402,8 +402,9 @@ export type GraphOverlayView = {
 
 export type GraphQueryHost = {
   readonly overlays?: GraphOverlayView
-  // Overlays naming what the host could not resolve: a walk node that is
-  // such a subject, or names one, counts as unresolved beside the spec's flag.
+  // Overlays naming what the host could not resolve: a walk node such a
+  // subject ends in, or whose via names one's end, counts as unresolved,
+  // beside the spec's flag.
   readonly unresolvedOverlays?: readonly string[]
 }
 
@@ -674,13 +675,17 @@ export class GraphQueryEngine {
     document: Uint8Array,
     readonly host: GraphQueryHost = {},
   ) {
+    const unresolved = [...(host.unresolvedOverlays ?? [])]
+    const kinds: Record<string, string> = {}
+    for (const name of unresolved) {
+      const kind = host.overlays?.subjectOf(name)
+      if (kind !== undefined) {
+        kinds[name] = kind
+        this.kinds.add(name)
+      }
+    }
     try {
-      this.engine = new native.NativeEngine(
-        nativeSpec(spec),
-        document,
-        host.overlays !== undefined,
-        [...(host.unresolvedOverlays ?? [])],
-      )
+      this.engine = new native.NativeEngine(nativeSpec(spec), document, host.overlays !== undefined, unresolved, kinds)
     } catch (error) {
       throw rethrown(error)
     }

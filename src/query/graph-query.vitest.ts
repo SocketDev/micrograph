@@ -10,6 +10,7 @@ import { compareChains, crossingPaths, groupWalk, routeWalk, sourcePaths } from 
 import type {
   GraphChains,
   GraphQueryEngine,
+  GraphQueryHost,
   GraphQuerySort,
   GraphQueryValue,
   GraphRunOptions,
@@ -460,6 +461,17 @@ describe('the query language over a spec of another format', () => {
     expect(() =>
       engine.compile(Q.subjects('leg').where(Q.overlay('atlas.fare').exists())),
     ).toThrow(GraphQueryError)
+  })
+
+  it('refuses a host mark its registry lacks when the engine is built', async () => {
+    const { written, overlays } = await atlasOverlaid(atlas(), () => {})
+    const build = (host: GraphQueryHost) => () => queryEngine(ATLAS, written, host)
+    const refused = expect.objectContaining({ rule: 'overlay', message: 'No overlay atlas.closd names subjects' })
+    expect(build({ overlays, unresolvedOverlays: ['atlas.closed'] })).not.toThrow()
+    expect(build({ overlays, unresolvedOverlays: ['atlas.closed', 'atlas.closd'] })).toThrow(refused)
+    expect(build({ unresolvedOverlays: ['atlas.closed'] })).toThrow(
+      expect.objectContaining({ rule: 'overlay', message: 'The engine has no overlays, so none names atlas.closed' }),
+    )
   })
 
   it('refuses an overlay of another subject kind than it tests', async () => {

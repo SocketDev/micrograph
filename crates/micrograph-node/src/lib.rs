@@ -14,8 +14,9 @@ use serde::Deserialize;
 
 use micrograph::encode::Handles;
 use micrograph::{
-    Done, Engine, Fail, LIMITS, Limits, Meter, Node, OverlayValues, Overlays, ParamValue, Plan,
-    Records, Rule, RunOptions, Spec, SubjectSet, Universe, compile, encode, read_optional_number,
+    Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues, Overlays,
+    ParamValue, Plan, Records, Rule, RunOptions, Spec, SubjectSet, Universe, compile, encode,
+    read_optional_number,
 };
 
 #[napi]
@@ -91,22 +92,28 @@ fn locked<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[napi]
 impl NativeEngine {
-    /// A document's engine: the spec as the wrapper compiles it, and the
-    /// document's JSON text.
+    /// A document's engine: the spec as the wrapper compiles it, the
+    /// document's JSON text, and the subject kinds of the host's marks that
+    /// its registry names.
     #[napi(constructor, catch_unwind)]
     pub fn new(
         spec: String,
         document: Buffer,
         has_overlays: bool,
         unresolved_overlays: Vec<String>,
+        unresolved_kinds: HashMap<String, String>,
     ) -> napi::Result<Self> {
         let spec = Arc::new(Spec::parse(&spec).map_err(thrown)?);
         let records = Arc::new(Records::parse(&spec, &document).map_err(thrown)?);
-        let engine = Engine::new(spec.clone(), records, unresolved_overlays).map_err(thrown)?;
-        let overlays = Overlays {
+        let registered = |name: &str| unresolved_kinds.contains_key(name);
+        let registry: Option<&dyn Fn(&str) -> bool> = has_overlays.then_some(&registered);
+        let marks = HostMarks::new(unresolved_overlays, registry).map_err(thrown)?;
+        let engine = Engine::new(spec.clone(), records, marks).map_err(thrown)?;
+        let mut overlays = Overlays {
             present: has_overlays,
             ..Overlays::default()
         };
+        overlays.kinds.extend(unresolved_kinds);
         Ok(NativeEngine {
             spec,
             overlays: Mutex::new(overlays),
