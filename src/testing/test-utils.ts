@@ -348,6 +348,29 @@ export function dependencyLayers(layers: number): unknown[] {
   return doc
 }
 
+// One group with direct dependencies t0..t(targets-1) and, beside them, a
+// cycle c0 -> c1 -> ... -> c0.
+export function shortBesideLong(targets: number, cycle: number): unknown[] {
+  const doc: unknown[] = [RICH_SBOM_HEADER]
+  const first = 1 + cycle
+  for (let at = 0; at < cycle; at++) {
+    doc.push({ type: 'package', id: `c${at}@1` })
+  }
+  for (let at = 0; at < cycle; at++) {
+    doc.push({ type: 'dependency', package: 1 + at, dependsOn: [first + ((at + 1) % cycle)] })
+  }
+  const direct = [first]
+  for (let at = 0; at < targets; at++) {
+    const pkg = doc.push({ type: 'package', id: `t${at}@1` }) - 1
+    direct.push(doc.push({ type: 'dependency', package: pkg }) - 1)
+  }
+  const group = doc.push({ type: 'dependencyGroup', name: 'main', direct }) - 1
+  const member = doc.push({ type: 'member', key: 'm', dependencyGroups: [group] }) - 1
+  const workspace = doc.push({ type: 'workspace', root: member, members: [member] }) - 1
+  doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
+  return doc
+}
+
 // Two members per layer, each bringing in both of the layer below; the
 // bottom two depend on x.
 export function memberLayers(layers: number): unknown[] {
