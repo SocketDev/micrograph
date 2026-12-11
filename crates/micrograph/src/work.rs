@@ -94,7 +94,7 @@ pub fn budget_error(operator: &str, limit: f64, budget: Budget) -> Fail {
     let over = match budget {
         Budget::Steps => format!("needs more than {} steps", number(limit)),
         Budget::Time => format!("takes more than {} ms", number(limit)),
-        Budget::Memory => format!("keeps more than {} bytes", number(limit)),
+        Budget::Memory => format!("holds more than {} bytes", number(limit)),
     };
     Fail::Budget {
         budget,
@@ -103,6 +103,14 @@ pub fn budget_error(operator: &str, limit: f64, budget: Budget) -> Fail {
 }
 
 const STEPS_PER_CLOCK: f64 = 4096.0;
+
+const MEMORY_FLOOR: f64 = 64e6;
+const MEMORY_CEILING: f64 = 500e6;
+const MEMORY_PER_DOCUMENT_BYTE: f64 = 8.0;
+
+pub fn default_memory_limit(document_bytes: usize) -> f64 {
+    (MEMORY_PER_DOCUMENT_BYTE * document_bytes as f64).clamp(MEMORY_FLOOR, MEMORY_CEILING)
+}
 
 /// The limits a run is metered against, its time counted from when it was asked for.
 pub struct Meter {
@@ -127,17 +135,20 @@ impl Meter {
     }
 }
 
-/// What a run took: its time, steps and the most bytes it held at once: its
-/// new cache entries, its live subject sets and what builds them.
+/// What a run took: its time, steps, the most bytes it held at once, and the
+/// bytes of the cache entries it built (B5).
 #[derive(Serialize)]
 pub struct Stats {
     pub ms: f64,
     pub steps: f64,
     pub held: f64,
+    pub built: f64,
 }
 
-/// A run's meter: steps, wall time from when the run was asked for, and the
-/// most it held at once: what it keeps, and what its tickets take while alive.
+/// A run's meter: steps, wall time from when the run was asked for, the most
+/// it held at once (its log of the entries it built or wrote into, and what
+/// its tickets take while alive), and the cache entries it built, which its
+/// memory limit leaves out.
 pub struct Work {
     pub operator: String,
     pub limit: f64,
@@ -145,7 +156,8 @@ pub struct Work {
     pub memory_limit: f64,
     pub spent: f64,
     pub held: f64,
-    kept: f64,
+    pub built: f64,
+    logged: f64,
     live: Arc<AtomicUsize>,
     started: Instant,
     paused_ms: f64,
@@ -294,22 +306,21 @@ impl<K: HeapBytes + Clone + Eq + Hash + Send + 'static, V> Cache<K, V> {
             return Ok(None);
         };
         if *built != work.run {
-            work.entered(self.id, self.table.capacity(), known)?;
+            work.log_entered(self.id, self.table.capacity(), known)?;
         }
         Ok(self.table.get_mut(key).map(|(_, value)| value))
     }
 
     /// Makes room for `more` entries, keeping the slots it adds.
-    pub fn reserve(&mut self, work: &mut Work, more: usize) -> Done<()> {
+    pub fn reserve(&mut self, work: &mut Work, more: usize) {
         work.wrote::<K>(self.id, self.table.capacity());
-        work.keep_room(&mut self.table, more, 0)?;
+        work.keep_room(&mut self.table, more, 0);
         work.grew::<K>(self.id, self.table.capacity());
-        Ok(())
     }
 
     /// Inserts into room `reserve` kept.
     pub fn insert(&mut self, work: &mut Work, key: K, value: V) -> Done<()> {
-        work.built(self.id, self.table.capacity(), &key)?;
+        work.log_built(self.id, self.table.capacity(), &key)?;
         let room = self.table.capacity();
         self.table.insert(key, (work.run, value));
         debug_assert_eq!(self.table.capacity(), room, "inserted past the room kept");
@@ -318,9 +329,10 @@ impl<K: HeapBytes + Clone + Eq + Hash + Send + 'static, V> Cache<K, V> {
 
     /// Caches `value`, keeping its slot, its key and the `bytes` it holds.
     pub fn keep(&mut self, work: &mut Work, key: K, value: V, bytes: usize) -> Done<()> {
-        work.built(self.id, self.table.capacity(), &key)?;
+        work.log_built(self.id, self.table.capacity(), &key)?;
         let run = work.run;
-        work.keep_entry(&mut self.table, key, (run, value), bytes)?;
+        work.keep_room(&mut self.table, 1, key.heap_bytes() + bytes);
+        self.table.insert(key, (run, value));
         work.grew::<K>(self.id, self.table.capacity());
         Ok(())
     }
@@ -609,7 +621,8 @@ impl Work {
             memory_limit: meter.memory_limit,
             spent: 0.0,
             held: 0.0,
-            kept: 0.0,
+            built: 0.0,
+            logged: 0.0,
             live: Arc::default(),
             started: meter.asked,
             paused_ms: 0.0,
@@ -662,7 +675,7 @@ impl Work {
     }
 
     // The run holds its log of what it built until it ends.
-    fn built<K: HeapBytes + Clone + Eq + Hash + Send + 'static>(
+    fn log_built<K: HeapBytes + Clone + Eq + Hash + Send + 'static>(
         &mut self,
         cache: u64,
         capacity: usize,
@@ -672,10 +685,10 @@ impl Work {
         let had = built.capacity();
         built.push(key.clone());
         let slots = (built.capacity() - had) * size_of::<K>();
-        self.keep(slots + key.heap_bytes())
+        self.log(slots + key.heap_bytes())
     }
 
-    fn entered<K: HeapBytes + Clone + Eq + Hash + Send + 'static>(
+    fn log_entered<K: HeapBytes + Clone + Eq + Hash + Send + 'static>(
         &mut self,
         cache: u64,
         capacity: usize,
@@ -688,7 +701,7 @@ impl Work {
         let had = table_bytes::<K>(entered.capacity());
         entered.insert(key.clone());
         let slots = table_bytes::<K>(entered.capacity()) - had;
-        self.keep(slots + key.heap_bytes())
+        self.log(slots + key.heap_bytes())
     }
 
     pub fn run(&self) -> u64 {
@@ -700,46 +713,35 @@ impl Work {
             ms: self.ms(),
             steps: self.spent,
             held: self.held,
+            built: self.built,
         }
     }
 
-    pub fn keep(&mut self, bytes: usize) -> Done<()> {
-        let kept = self.kept + bytes as f64;
-        if kept + self.live.load(Ordering::Relaxed) as f64 > self.memory_limit {
+    /// Counts a shared build the engine keeps: the engine's bytes, not the run's.
+    pub fn keep(&mut self, bytes: usize) {
+        self.built += bytes as f64;
+    }
+
+    fn log(&mut self, bytes: usize) -> Done<()> {
+        let logged = self.logged + bytes as f64;
+        if logged + self.live.load(Ordering::Relaxed) as f64 > self.memory_limit {
             return Err(self.over_memory());
         }
-        self.kept = kept;
+        self.logged = logged;
         self.peaked()
     }
 
-    /// Caches `value` under `key`, keeping its slot, its key and the `bytes` it holds.
-    pub fn keep_entry<K: HeapBytes + Eq + Hash, V, S: BuildHasher>(
-        &mut self,
-        table: &mut HashMap<K, V, S>,
-        key: K,
-        value: V,
-        bytes: usize,
-    ) -> Done<()> {
-        self.keep_room(table, 1, key.heap_bytes() + bytes)?;
-        table.insert(key, value);
-        Ok(())
-    }
-
     /// Makes room for `more` entries, keeping the slots it adds and `bytes` besides.
-    pub fn keep_room<K: Eq + Hash, V, S: BuildHasher>(
+    fn keep_room<K: Eq + Hash, V, S: BuildHasher>(
         &mut self,
         table: &mut HashMap<K, V, S>,
         more: usize,
         bytes: usize,
-    ) -> Done<()> {
+    ) {
         let capacity = table.capacity();
         table.reserve(more);
         let slots = table_bytes::<(K, V)>(table.capacity()) - table_bytes::<(K, V)>(capacity);
-        if let Err(fail) = self.keep(slots + bytes) {
-            table.shrink_to(capacity);
-            return Err(fail);
-        }
-        Ok(())
+        self.keep(slots + bytes);
     }
 
     pub fn ticket(&self) -> Ticket {
@@ -756,7 +758,7 @@ impl Work {
     }
 
     fn peaked(&mut self) -> Done<()> {
-        let now = self.kept + self.live.load(Ordering::Relaxed) as f64;
+        let now = self.logged + self.live.load(Ordering::Relaxed) as f64;
         self.held = self.held.max(now);
         if now > self.memory_limit {
             return Err(self.over_memory());
@@ -819,8 +821,6 @@ impl Work {
 mod tests {
     use std::time::Instant;
 
-    use std::collections::HashMap;
-
     use super::{Cache, Meter, Work};
     use crate::util::bytes::HeapBytes;
 
@@ -837,21 +837,19 @@ mod tests {
     }
 
     #[test]
-    fn holds_the_most_kept_and_live_at_once() {
+    fn holds_the_most_live_at_once() {
         let mut work = work(f64::INFINITY);
-        work.keep(10).expect("keep");
         let mut first = work.take(100).expect("take");
         let second = work.take(50).expect("take");
-        assert_eq!(work.held, 160.0);
+        assert_eq!(work.held, 150.0);
         drop(second);
         first.resize(&mut work, 120).expect("resize");
-        assert_eq!(work.held, 160.0);
+        assert_eq!(work.held, 150.0);
         first.resize(&mut work, 200).expect("resize");
-        assert_eq!(work.held, 210.0);
+        assert_eq!(work.held, 200.0);
         drop(first);
         work.take(30).expect("take");
-        assert_eq!(work.held, 210.0);
-        assert_eq!(work.stats().held, 210.0);
+        assert_eq!(work.stats().held, 200.0);
     }
 
     #[test]
@@ -864,11 +862,14 @@ mod tests {
     }
 
     #[test]
-    fn holds_no_bytes_a_keep_failed_to_keep() {
+    fn counts_shared_builds_apart_from_the_limit() {
         let mut work = work(100.0);
-        work.keep(60).expect("keep");
-        assert!(work.keep(41).is_err());
-        assert_eq!(work.stats().held, 60.0);
+        work.keep(60);
+        work.keep(41);
+        let _held = work.take(100).expect("take");
+        let stats = work.stats();
+        assert_eq!((stats.held, stats.built), (100.0, 101.0));
+        assert!(work.take(1).is_err());
     }
 
     #[test]
@@ -947,7 +948,7 @@ mod tests {
             for key in 0..40 {
                 cache.keep(&mut retry, key, key, 0).expect("keep");
             }
-            (retry.held, cache.slot_bytes())
+            (retry.held, retry.built, cache.slot_bytes())
         };
         assert_eq!(retried(true), retried(false));
     }
@@ -995,7 +996,7 @@ mod tests {
     #[test]
     fn keeps_the_room_earlier_runs_paid_for() {
         let mut cache: Cache<String, u32> = Cache::default();
-        cache.reserve(&mut work(f64::INFINITY), 8).expect("reserve");
+        cache.reserve(&mut work(f64::INFINITY), 8);
         let paid = cache.slot_bytes();
         let mut failed = work(f64::INFINITY);
         cache
@@ -1009,7 +1010,7 @@ mod tests {
     fn gives_back_the_room_a_failed_run_reserved() {
         let mut cache: Cache<String, u32> = Cache::default();
         let mut failed = work(f64::INFINITY);
-        cache.reserve(&mut failed, 8).expect("reserve");
+        cache.reserve(&mut failed, 8);
         assert!(cache.slot_bytes() > 0);
         cache.drop_run(&failed);
         assert_eq!(cache.slot_bytes(), 0);
@@ -1050,7 +1051,7 @@ mod tests {
         let mut cache: Cache<i32, i32> = Cache::default();
         let (mut failed, mut later) = (work(f64::INFINITY), work(f64::INFINITY));
         cache.keep(&mut failed, -1, 0, 0).expect("keep");
-        cache.reserve(&mut later, 1000).expect("reserve");
+        cache.reserve(&mut later, 1000);
         for key in 0..40 {
             cache.insert(&mut later, key, key).expect("insert");
         }
@@ -1061,21 +1062,24 @@ mod tests {
     }
 
     #[test]
+    fn holds_nothing_a_failed_log_would_have_held() {
+        let mut cache: Cache<String, u32> = Cache::default();
+        let mut work = work(1.0);
+        assert!(cache.keep(&mut work, "key".into(), 1, 0).is_err());
+        assert_eq!((work.held, work.built), (0.0, 0.0));
+        assert!(!cache.contains_key("key"));
+        cache.drop_run(&work);
+    }
+
+    #[test]
     fn holds_the_keys_it_logs() {
         let mut cache: Cache<String, u32> = Cache::default();
         let mut logged = work(f64::INFINITY);
         let key = "a long enough key to own heap bytes".to_string();
         let bytes = key.heap_bytes();
         cache.keep(&mut logged, key, 1, 0).expect("keep");
-        let mut kept = work(f64::INFINITY);
-        kept.keep_entry(
-            &mut HashMap::<String, u32>::default(),
-            "a long enough key to own heap bytes".into(),
-            1,
-            0,
-        )
-        .expect("keep");
-        assert!(logged.held >= kept.held + bytes as f64);
+        assert!(logged.held >= bytes as f64);
+        assert!(logged.built >= bytes as f64);
     }
 
     #[test]
@@ -1088,5 +1092,15 @@ mod tests {
         drop(ticket);
         assert_eq!(second.take(0).map(|ticket| ticket.bytes()).ok(), Some(0));
         assert_eq!(second.held, 5.0);
+    }
+
+    #[test]
+    fn default_memory_limit_scales_within_its_bounds() {
+        use super::default_memory_limit;
+        assert_eq!(default_memory_limit(0), 64e6);
+        assert_eq!(default_memory_limit(8_000_000), 64e6);
+        assert_eq!(default_memory_limit(10_000_000), 80e6);
+        assert_eq!(default_memory_limit(62_500_000), 500e6);
+        assert_eq!(default_memory_limit(usize::MAX), 500e6);
     }
 }

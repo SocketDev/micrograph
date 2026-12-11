@@ -110,28 +110,28 @@ impl Cursor {
         Ok(())
     }
 
+    // The end is held at its longest before its stats are read, so `held` counts it.
     fn end(&mut self, engine: &mut Engine, largest: usize) -> Done<Chunk> {
         self.ended = true;
-        self.fit(engine, largest)?;
-        let mut json = self.end_json(&self.work.stats());
-        if let Err(fail) = self.writing.resize(&mut self.work, json.capacity()) {
+        let longest = self.fit(engine, largest)?;
+        if let Err(fail) = self.writing.resize(&mut self.work, longest) {
             if self.outcome.is_ok() {
                 self.fail(engine, fail)?;
             }
             self.fit(engine, largest)?;
-            json = self.end_json(&self.work.stats());
         }
         Ok(Chunk {
-            json,
+            json: self.end_json(&self.work.stats()),
             handles: Handles::default(),
             end: true,
         })
     }
 
     // Measured with its stats at their longest, so its stats never decide.
-    fn fit(&mut self, engine: &mut Engine, largest: usize) -> Done<()> {
-        if self.end_json(&encode::LONGEST_STATS).len() <= largest {
-            return Ok(());
+    fn fit(&mut self, engine: &mut Engine, largest: usize) -> Done<usize> {
+        let longest = self.end_json(&encode::LONGEST_STATS).len();
+        if longest <= largest {
+            return Ok(longest);
         }
         if self.outcome.is_ok() {
             self.fail(engine, encode::too_long(largest))?;
@@ -139,11 +139,10 @@ impl Cursor {
         self.unresolved.clear();
         self.incomplete.clear();
         self.caveat.shrink(0);
+        let longest = self.end_json(&encode::LONGEST_STATS).len();
         match &self.outcome {
-            Err(failure) if self.end_json(&encode::LONGEST_STATS).len() > largest => {
-                encode::unheld(failure, largest)
-            }
-            _ => Ok(()),
+            Err(failure) if longest > largest => encode::unheld(failure, largest),
+            _ => Ok(longest),
         }
     }
 
@@ -391,7 +390,10 @@ mod tests {
         assert!(!items(&chunks, "nodes").is_empty());
         assert_eq!(ends_once_last(&chunks)["status"], "error");
         let again = ran(&mut kept, &stream).stats;
-        assert_eq!((again.steps, again.held), (expected.steps, expected.held));
+        assert_eq!(
+            (again.steps, again.held, again.built),
+            (expected.steps, expected.held, expected.built)
+        );
     }
 
     #[test]
@@ -453,11 +455,19 @@ mod tests {
         let (_, whole) = texts(engine(), &query, usize::MAX);
         let sizes: Vec<usize> = runs(usize::MAX).concat();
         let frame = whole[0].len() - sizes.iter().sum::<usize>() - (sizes.len() - 1);
-        let two = frame + sizes[0] + 1 + sizes[1];
-        let (_, cut) = texts(engine(), &query, two);
-        assert_eq!(cut[0].len(), two);
+        let longest = encode::end_chunk(Ok(()), &[], &[], &encode::LONGEST_STATS).len();
+        let mut fit = frame + sizes[0];
+        for size in &sizes[1..] {
+            if fit >= longest {
+                break;
+            }
+            fit += 1 + size;
+        }
+        assert!(fit >= longest);
+        let (_, cut) = texts(engine(), &query, fit);
+        assert_eq!(cut[0].len(), fit);
         assert!(cut.len() > 2);
-        assert!(cut.iter().all(|text| text.len() <= two));
+        assert!(cut.iter().all(|text| text.len() <= fit));
         let parsed: Vec<Json> = cut
             .iter()
             .map(|text| serde_json::from_str(text).expect("JSON"))
@@ -479,7 +489,10 @@ mod tests {
         assert_eq!(end["error"]["kind"], "memory");
         let again = ran(&mut kept, &query).stats;
         let fresh = ran(&mut long_route(), &query).stats;
-        assert_eq!((again.steps, again.held), (fresh.steps, fresh.held));
+        assert_eq!(
+            (again.steps, again.held, again.built),
+            (fresh.steps, fresh.held, fresh.built)
+        );
     }
 
     #[test]

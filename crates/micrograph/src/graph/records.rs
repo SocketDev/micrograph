@@ -4,7 +4,7 @@ use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 
 use crate::graph::members::{Light, Members};
 use crate::spec::{Arity, ParseStep, Slot, Spec};
-use crate::util::bytes::exact;
+use crate::util::bytes::{HeapBytes, exact};
 use crate::util::i_json::text_break;
 use crate::util::interner::{Interner, Symbol};
 use crate::util::js::number;
@@ -22,6 +22,30 @@ pub struct Records {
     string_at: Vec<u32>,
     strings: Vec<Option<Symbol>>,
     interner: Interner,
+}
+
+impl HeapBytes for Records {
+    fn heap_bytes(&self) -> usize {
+        let Records {
+            size: _,
+            kinds,
+            forms,
+            list_at,
+            list_start,
+            targets,
+            string_at,
+            strings,
+            interner,
+        } = self;
+        kinds.heap_bytes()
+            + forms.heap_bytes()
+            + list_at.heap_bytes()
+            + list_start.heap_bytes()
+            + targets.heap_bytes()
+            + string_at.heap_bytes()
+            + strings.heap_bytes()
+            + interner.heap_bytes()
+    }
 }
 
 impl Default for Records {

@@ -24,7 +24,10 @@ use crate::spec::{Domain, Level, PathTrie, Spec, UnionPart};
 use crate::util::bytes::{HeapBytes, arc_bytes, shared_bytes, table_bytes};
 use crate::util::interner::Symbol;
 use crate::util::order::NodeSet;
-use crate::work::{Cache, Counted, Done, Fail, Held, Meter, Rule, Stats, Work, error, query_error};
+use crate::work::{
+    Cache, Counted, Done, Fail, Held, Meter, Rule, Stats, Work, default_memory_limit, error,
+    query_error,
+};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 pub type Params = HashMap<String, ParamValue>;
@@ -304,6 +307,7 @@ pub struct Engine {
     unresolved_revision: f64,
     // The (kind, form) pairs that carry some walk's `incomplete` flag.
     incomplete_forms: FxSet<(i32, usize)>,
+    default_memory_limit: f64,
 }
 
 #[derive(Serialize)]
@@ -345,7 +349,12 @@ pub struct RunOptions {
 }
 
 impl Engine {
+    pub fn default_memory_limit(&self) -> f64 {
+        self.default_memory_limit
+    }
+
     pub fn new(spec: Arc<Spec>, records: Arc<Records>, host_marks: HostMarks) -> Done<Engine> {
+        let default_memory_limit = default_memory_limit(records.heap_bytes());
         let graph = Graph::new(&spec, records.clone());
         let space = Space::new(spec.clone(), graph)?;
         let mut incomplete_forms = FxSet::default();
@@ -378,6 +387,7 @@ impl Engine {
             unresolved: Cache::default(),
             unresolved_revision: 0.0,
             incomplete_forms,
+            default_memory_limit,
         })
     }
 
@@ -402,15 +412,13 @@ impl Engine {
         )
     }
 
-    // A cache entry is charged to the run that builds it, and dropped if that
-    // run cannot hold it, so a retry pays for it again.
     pub fn model(&mut self, walk: &str, work: &mut Work) -> Done<Arc<Model>> {
         if let Some(model) = self.models.entered(work, walk)? {
             return Ok(model.clone());
         }
         let model = Arc::new(Model::load(&self.spec, walk, &self.records, work)?);
         self.models
-            .keep(work, walk.to_string(), model.clone(), arc_bytes::<Model>())?;
+            .keep_arc(work, walk.to_string(), model.clone())?;
         Ok(model)
     }
 
@@ -2135,7 +2143,7 @@ impl Scope<'_> {
                 .end_totals
                 .entered(self.work, kind)?
                 .expect("made above");
-            known.reserve(self.work, missing.len())?;
+            known.reserve(self.work, missing.len());
             for node in missing {
                 let total = engine.space.total_by(shape_at, node, self.work)? as f64;
                 known.insert(self.work, node, total)?;
@@ -2183,23 +2191,15 @@ impl Scope<'_> {
                 }
             })?;
         }
-        self.grow_totals(engine, kind, found.len())?;
         let known = engine
             .end_totals
             .entered(self.work, kind)?
             .expect("made above");
+        known.reserve(self.work, found.len());
         for (node, total) in found {
             known.insert(self.work, node, total)?;
         }
         Ok(Self::totals_of(known, ends))
-    }
-
-    fn grow_totals(&mut self, engine: &mut Engine, kind: &str, more: usize) -> Done<()> {
-        let known = engine
-            .end_totals
-            .entered(self.work, kind)?
-            .expect("made above");
-        known.reserve(self.work, more)
     }
 
     fn totals_of(known: &Cache<i32, f64>, ends: &[i32]) -> Vec<f64> {
