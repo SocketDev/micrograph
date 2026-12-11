@@ -123,7 +123,7 @@ A macrograph is a view of a document for people to read: examples, test expectat
 - **Numbered:** dependencies, the kind every cycle passes through (W6), are not. Each workspace lists the dependencies it reaches, and edges to them are indices into that list. So a dependency is written once per workspace, however many paths reach it, and a cycle is written as indices.
 - **Modules by key:** a module dependency names its member by key, which is distinct within the workspace (W3c).
 - **Values on their subjects:** each overlay value (§8) is written on the object of its subject, under `overlays`, as read: each shared value and chunked list in full, wherever it occurs. A producer package's values are on a package object of its producer, so its `id` is not written again.
-- **Names by namespace:** a namespaced overlay is written in an object for its namespace, the name up to its first `.`: `cyclonedx.name` as `name` in `cyclonedx`. No registered overlay is named as the namespace of another; the writer refuses such a registry. A reader takes a key its registry names as that overlay, and any other key as a namespace.
+- **Names by namespace:** a namespaced overlay is written in an object for its namespace, the name up to its first `.`: `cyclonedx.name` as `name` in `cyclonedx`. No registered overlay is named as the namespace of another; the writer refuses such a registry. A reader takes a key its registry names as that overlay and a namespace of its names as that namespace's object, and skips any other key (E3).
 
 ```ebnf
 Macrograph         ::= { spec: "micro-sbom", encoding: "macrograph", version: 1,

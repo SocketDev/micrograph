@@ -194,7 +194,7 @@ describe('importMicroSBOM', () => {
     const text = withWorkspace(macrograph, workspace => ({
       ...workspace,
       later: [1],
-      overlays: { example: { unknown: { a: 1 } }, other: {} },
+      overlays: { example: { unknown: { a: 1 } }, other: {}, more: 5 },
       members: workspace.members.map(member => ({ ...member, extra: true })),
     }))
     expect(await asMicrograph(await imported(text))).toBe(expected)
@@ -327,6 +327,10 @@ describe('importMicroSBOM', () => {
       [withWorkspace(macrograph, workspace => ({ ...workspace, overlays: {} })), MicroSBOMMacrographError, 'grammar'],
       [
         withWorkspace(macrograph, workspace => ({ ...workspace, overlays: { test: {} } })),
+        MicroSBOMMacrographError, 'grammar',
+      ],
+      [
+        withWorkspace(macrograph, workspace => ({ ...workspace, overlays: { test: 5 } })),
         MicroSBOMMacrographError, 'grammar',
       ],
       [

@@ -297,10 +297,10 @@ class MacrographReader<Values> {
         if (this.keeps(name, at, kind)) {
           kept.push([name, values])
         }
-      } else if (isObject(values)) {
-        const entries = Object.entries(values)
-        if (!entries.length && this.namespaces.has(name)) {
-          throw shape(`${at}.overlays.${name}`, 'is empty')
+      } else if (this.namespaces.has(name)) {
+        const entries = isObject(values) ? Object.entries(values) : []
+        if (!entries.length) {
+          throw shape(`${at}.overlays.${name}`, 'is no object with members')
         }
         const members = entries.filter(([member]) => {
           const full = `${name}.${member}`
