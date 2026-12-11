@@ -1,4 +1,4 @@
-<picture>
+<picture align="center">
   <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
   <img src="docs/banner-light.svg" alt="Socket μgraph: minimalist, lightweight, composable graphs" width="720">
 </picture>
