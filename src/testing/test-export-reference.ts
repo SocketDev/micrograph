@@ -8,13 +8,14 @@ import { build as workspaceModules } from '../../examples/workspace-modules/buil
 import { newStore, randomModules } from './test-utils.js'
 
 import type { RichSBOM } from '../format/document.js'
+import type { SBOMCompleteness } from '../projection/sbom-projection.js'
 
 type Fields = { readonly [name: string]: unknown }
 
 export type ReferenceComponent = {
-  // Undefined when no reading of it is resolved.
+  // Undefined when no reading of it is resolved or lists any.
   dependsOn: Set<string> | undefined
-  unknown: boolean
+  completeness: SBOMCompleteness
 }
 
 export type ReferenceProjection = {
@@ -56,14 +57,12 @@ export function referenceProjection(doc: readonly unknown[], workspaceAt: number
     }
     return text(pkg, 'id')
   }
-  const components = new Map<string, ReferenceComponent>()
-  const component = (ref: string) => {
-    let found = components.get(ref)
-    if (!found) {
-      found = { dependsOn: undefined, unknown: false }
-      components.set(ref, found)
-    }
-    return found
+  type Reading = { readonly listed: Set<string>; readonly unresolved: boolean; readonly incomplete: boolean }
+  const readings = new Map<string, Reading[]>()
+  const read = (ref: string, listed: readonly string[], fields: Fields) => {
+    const found = readings.get(ref) ?? []
+    found.push({ listed: new Set(listed), unresolved: fields['unresolved'] === true, incomplete: fields['incomplete'] === true })
+    readings.set(ref, found)
   }
   const reached = new Set<number>()
   const walk = (roots: readonly number[], replaced: ReadonlyMap<number, number>) => {
@@ -82,13 +81,10 @@ export function referenceProjection(doc: readonly unknown[], workspaceAt: number
   }
   const workspace = record(workspaceAt)
   for (const member of numbers(workspace['members'])) {
-    const own = component(memberRef(member))
-    own.dependsOn ??= new Set()
+    read(memberRef(member), [], {})
     for (const group of numbers(record(member)['dependencyGroups'])) {
       const direct = numbers(record(group)['direct'])
-      for (const dependency of direct) {
-        own.dependsOn.add(refOf(dependency))
-      }
+      read(memberRef(member), direct.map(refOf), record(group))
       const replaced = new Map<number, number>()
       for (const replacement of numbers(record(group)['replacements'])) {
         const from = record(replacement)['from']
@@ -102,15 +98,21 @@ export function referenceProjection(doc: readonly unknown[], workspaceAt: number
   }
   walk(numbers(workspace['unreached']), new Map())
   for (const dependency of reached) {
-    const into = component(refOf(dependency))
-    if (record(dependency)['unresolved'] === true) {
-      into.unknown = true
-      continue
-    }
-    into.dependsOn ??= new Set()
-    for (const child of numbers(record(dependency)['dependsOn'])) {
-      into.dependsOn.add(refOf(child))
-    }
+    read(refOf(dependency), numbers(record(dependency)['dependsOn']).map(refOf), record(dependency))
+  }
+  const components = new Map<string, ReferenceComponent>()
+  for (const [ref, of] of readings) {
+    const stating = of.filter(({ listed, unresolved }) => !unresolved || listed.size)
+    const dependsOn = stating.length ? new Set(stating.flatMap(({ listed }) => [...listed])) : undefined
+    const all = dependsOn ?? new Set<string>()
+    components.set(ref, {
+      dependsOn,
+      completeness: !of.some(({ unresolved }) => unresolved)
+        ? 'complete'
+        : of.some(({ incomplete, listed }) => incomplete && [...all].every(target => listed.has(target)))
+          ? 'incomplete'
+          : 'unknown',
+    })
   }
   const root = workspace['root']
   if (typeof root !== 'number') {
@@ -159,7 +161,14 @@ export const EXPORT_EXAMPLES = {
   composition,
 }
 
-export function dependenciesIn(graph: RichSBOM, nameOf: (idOrKey: string) => string): Map<string, string[] | 'unresolved'> {
+export type ReadBack = { readonly dependsOn: string[]; readonly completeness: SBOMCompleteness }
+
+function completenessOf(record: Fields): SBOMCompleteness {
+  return record['incomplete'] === true ? 'incomplete' : record['unresolved'] === true ? 'unknown' : 'complete'
+}
+
+/** Each record's dependencies as a reader of one member and one group gives them. */
+export function dependenciesIn(graph: RichSBOM, nameOf: (idOrKey: string) => string): Map<string, ReadBack> {
   const fields: readonly Fields[] = graph
   const nameAt = (at: number) => {
     const record = fields[at]
@@ -171,8 +180,8 @@ export function dependenciesIn(graph: RichSBOM, nameOf: (idOrKey: string) => str
     }
     return nameOf(ref)
   }
-  const found = new Map<string, string[] | 'unresolved'>()
-  const set = (name: string, dependencies: string[] | 'unresolved') => {
+  const found = new Map<string, ReadBack>()
+  const set = (name: string, dependencies: ReadBack) => {
     if (found.has(name)) {
       throw new Error(`Two records are ${name}`)
     }
@@ -180,16 +189,22 @@ export function dependenciesIn(graph: RichSBOM, nameOf: (idOrKey: string) => str
   }
   for (const record of graph) {
     if (record.type === 'member') {
-      const direct = (record.dependencyGroups ?? []).flatMap(group => {
-        const stored = graph[group]
-        return stored?.type === 'dependencyGroup' ? (stored.direct ?? []).map(nameAt) : []
+      const [group, ...more] = (record.dependencyGroups ?? []).map(at => fields[at] ?? {})
+      if (!group || more.length) {
+        throw new Error(`Member ${record.key} has no one group`)
+      }
+      set(nameOf(record.key), {
+        dependsOn: numbers(group['direct']).map(nameAt).sort(),
+        completeness: completenessOf(group),
       })
-      set(nameOf(record.key), direct.sort())
     }
   }
   for (const [at, record] of graph.entries()) {
     if (record.type === 'dependency' && 'package' in record) {
-      set(nameAt(at), 'unresolved' in record ? 'unresolved' : (record.dependsOn ?? []).map(nameAt).sort())
+      set(nameAt(at), {
+        dependsOn: (record.dependsOn ?? []).map(nameAt).sort(),
+        completeness: completenessOf(fields[at] ?? {}),
+      })
     }
   }
   return found

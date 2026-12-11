@@ -1,8 +1,14 @@
+import { richSBOMListFlags } from '../format/document.js'
 import { compareCodeUnits } from '../util/canonical-json.js'
 import { LockfileWorkspace, lockfileGraph } from './lockfile-encoding.js'
 import { LockfileContents, defineLockfile } from './lockfile.js'
 
+import type { RichSBOMListFlags } from '../format/document.js'
 import type { RichSBOMStore } from '../store/store.js'
+
+export type SingleMemberDependencies = {
+  readonly dependsOn: readonly string[]
+} & RichSBOMListFlags
 
 export type SingleMemberDocument = {
   readonly tool: string
@@ -11,8 +17,7 @@ export type SingleMemberDocument = {
   readonly root: string
   readonly refs: readonly string[]
   readonly idOf: (ref: string) => string
-  // Undefined when the document does not know them.
-  readonly dependsOn: (ref: string) => readonly string[] | undefined
+  readonly dependencies: (ref: string) => SingleMemberDependencies
 }
 
 export async function addSingleMemberProducer(
@@ -44,9 +49,7 @@ export async function addSingleMemberProducer(
         contents.content(
           ref === doc.root
             ? { member: rootKey }
-            : doc.dependsOn(ref) === undefined
-              ? { package: packageAt(ref), unresolved: true }
-              : { package: packageAt(ref) },
+            : { package: packageAt(ref), ...richSBOMListFlags(doc.dependencies(ref)) },
         ),
       )
     }
@@ -57,20 +60,20 @@ export async function addSingleMemberProducer(
       position(ref)
     }
   }
+  const rootDependencies = doc.dependencies(doc.root)
   // A format's dependencies have no order; a group's `direct` has one.
-  const direct = doc
-    .dependsOn(doc.root)
-    ?.map(ref => ({ ref, id: doc.idOf(ref) }))
+  const direct = rootDependencies.dependsOn
+    .map(ref => ({ ref, id: doc.idOf(ref) }))
     .sort((x, y) => compareCodeUnits(x.id, y.id))
     .map(({ ref }) => position(ref))
   const children: number[][] = []
   // Visits the root's position too when a dependency adds it.
   for (const [ref, at] of positions) {
-    children[at] = ref === doc.root ? [] : (doc.dependsOn(ref) ?? []).map(position)
+    children[at] = ref === doc.root ? [] : doc.dependencies(ref).dependsOn.map(position)
   }
 
   const encoder = new LockfileWorkspace(contents)
-  const { groups } = await encoder.addMember(await lockfileGraph(subjects, children), direct ? [direct] : [])
+  const { groups } = await encoder.addMember(await lockfileGraph(subjects, children), [direct])
   const encoding = await encoder.finish()
   const batch = store.batch()
   const member = batch.reserve()
@@ -85,7 +88,13 @@ export async function addSingleMemberProducer(
         throw new Error(`The lockfile encoding has no group ${id}`)
       }
       const { direct, replacements } = group
-      return batch.add({ kind: 'dependencyGroup', name: doc.group, direct, replacements })
+      return batch.add({
+        kind: 'dependencyGroup',
+        name: doc.group,
+        ...richSBOMListFlags(rootDependencies),
+        direct,
+        replacements,
+      })
     }),
   })
   const workspace = batch.add({
@@ -106,7 +115,7 @@ export async function addSingleMemberProducer(
 
 export type SingleMemberPackage = {
   readonly node: number
-  readonly dependsOn: readonly string[] | undefined
+  readonly dependencies: SingleMemberDependencies
 }
 
 export function packageIdOf<P>(store: RichSBOMStore<P>, node: number, unwritable: (message: string) => never): string {
@@ -143,12 +152,13 @@ export function singleMemberGraph<P>(
   const groupNode = first === undefined ? undefined : store.readStored(first)
   if (
     groups.length ||
-    (groupNode !== undefined &&
-      (groupNode.kind !== 'dependencyGroup' || groupNode.name !== group || groupNode.replacements?.length))
+    groupNode?.kind !== 'dependencyGroup' ||
+    groupNode.name !== group ||
+    groupNode.replacements?.length
   ) {
     return unwritable(`The root member has one group, ${group}, with no replacements`)
   }
-  const direct = groupNode?.kind === 'dependencyGroup' ? (groupNode.direct ?? []) : undefined
+  const direct = groupNode.direct ?? []
 
   const dependencyOf = (node: number) => {
     const stored = store.readStored(node)
@@ -159,10 +169,10 @@ export function singleMemberGraph<P>(
     return dependency.member === undefined ? idOf(dependency.package) : root
   }
   const packages = new Map<string, SingleMemberPackage>([
-    [root, { node: rootNode.package, dependsOn: direct?.map(targetOf) }],
+    [root, { node: rootNode.package, dependencies: { ...richSBOMListFlags(groupNode), dependsOn: direct.map(targetOf) } }],
   ])
   const seen = new Set<number>()
-  const pending = [...(direct ?? []), ...(workspaceNode.unreached ?? [])]
+  const pending = [...direct, ...(workspaceNode.unreached ?? [])]
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
     if (seen.has(node)) {
       continue
@@ -179,9 +189,12 @@ export function singleMemberGraph<P>(
     if (packages.has(id)) {
       return unwritable(`Package ${id} has two dependencies`)
     }
-    const dependsOn = dependency.unresolved === true ? undefined : (dependency.dependsOn ?? [])
-    packages.set(id, { node: dependency.package, dependsOn: dependsOn?.map(targetOf) })
-    for (const target of dependsOn ?? []) {
+    const dependsOn = dependency.dependsOn ?? []
+    packages.set(id, {
+      node: dependency.package,
+      dependencies: { ...richSBOMListFlags(dependency), dependsOn: dependsOn.map(targetOf) },
+    })
+    for (const target of dependsOn) {
       pending.push(target)
     }
   }

@@ -10,6 +10,7 @@ import { referenceProjection, workspaceSubjects } from '../testing/test-export-r
 import { dep, identity, moduleDep, newStore, pkg, reactor } from '../testing/test-utils.js'
 import { projectSBOM, projectSBOMs } from './sbom-projection.js'
 
+import type { RichSBOMListFlags } from '../format/document.js'
 import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { ReferenceProjection } from '../testing/test-export-reference.js'
 import type { SBOMProjection } from './sbom-projection.js'
@@ -25,9 +26,9 @@ function named(
   return {
     root: name(records[0]?.node ?? -1),
     components: new Map(
-      records.map(({ node, dependsOn, unknown }) => [
+      records.map(({ node, dependsOn, completeness }) => [
         name(node),
-        { dependsOn: dependsOn && new Set(Array.from(dependsOn, name)), unknown },
+        { dependsOn: dependsOn && new Set(Array.from(dependsOn, name)), completeness },
       ]),
     ),
   }
@@ -60,6 +61,54 @@ describe('projectSBOMs', () => {
     const files = new Map(records.map(({ node, files }) => [node, [...files]]))
     expect(files.get(aPackage)).toEqual(['a/pom.xml'])
     expect(files.get(guava)).toEqual(['a.lock'])
+  })
+
+  // p is read through two groups as listing `fromGroup` and `fromOther`, with `flags` on the first.
+  async function completenessOfP(
+    flags: RichSBOMListFlags,
+    fromGroup: readonly string[],
+    fromOther: readonly string[],
+  ) {
+    const store = newStore()
+    const deps = (ids: readonly string[]) => ids.map(id => store.add(dep(store.add(pkg(id)))))
+    const p = store.add(pkg('p'))
+    const first = store.add({ kind: 'dependencyGroup', name: 'main', direct: [store.add({ kind: 'dependency', package: p, dependsOn: deps(fromGroup), ...flags })] })
+    const second = store.add({ kind: 'dependencyGroup', name: 'test', direct: [store.add(dep(p, ...deps(fromOther)))] })
+    const app = store.add({ kind: 'member', key: 'app', dependencyGroups: [first, second] })
+    const workspace = store.add({ kind: 'workspace', root: app, members: [app] })
+    const producer = store.add({ kind: 'producer', tool: 't', workspaces: [workspace] })
+    const { records } = await projectSBOM(new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS), producer, workspace)
+    const found = records.find(({ node }) => node === p)
+    return { completeness: found?.completeness, listed: found?.dependsOn?.size }
+  }
+
+  it('gives a record more that exist only where an incomplete reading lists all the others list', async () => {
+    const incomplete = { unresolved: true, incomplete: true } as const
+    expect(await completenessOfP({}, ['a'], ['b'])).toEqual({ completeness: 'complete', listed: 2 })
+    expect(await completenessOfP(incomplete, ['a', 'b'], ['a'])).toEqual({ completeness: 'incomplete', listed: 2 })
+    expect(await completenessOfP(incomplete, ['a'], ['a', 'b'])).toEqual({ completeness: 'unknown', listed: 2 })
+    expect(await completenessOfP({ unresolved: true }, ['a', 'b'], ['a'])).toEqual({ completeness: 'unknown', listed: 2 })
+    expect(await completenessOfP({ unresolved: true }, [], [])).toEqual({ completeness: 'unknown', listed: 0 })
+  })
+
+  it('gives a member the completeness of its groups', async () => {
+    const store = newStore()
+    const a = store.add(dep(store.add(pkg('a'))))
+    const member = (key: string, flags: RichSBOMListFlags) =>
+      store.add({
+        kind: 'member',
+        key,
+        dependencyGroups: [store.add({ kind: 'dependencyGroup', name: key, direct: [a], ...flags })],
+      })
+    const members = [member('complete', {}), member('unknown', { unresolved: true }), member('incomplete', { unresolved: true, incomplete: true })]
+    const workspace = store.add({ kind: 'workspace', root: members[0] ?? -1, members })
+    const producer = store.add({ kind: 'producer', tool: 't', workspaces: [workspace] })
+    const { records } = await projectSBOM(new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS), producer, workspace)
+    expect(members.map(node => records.find(record => record.node === node)?.completeness)).toEqual([
+      'complete',
+      'unknown',
+      'incomplete',
+    ])
   })
 
   it('refuses a module dependency on a member outside the workspace (W3b)', async () => {

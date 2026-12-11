@@ -1,10 +1,17 @@
+import { richSBOMListFlags } from '../format/document.js'
 import { compareCodeUnits } from '../util/canonical-json.js'
 import type { LockfileEncoding, LockfileOrder } from './lockfile-encoding.js'
+import type { RichSBOMListFlags } from '../format/document.js'
 import type { RichSBOMBatch, RichSBOMStore } from '../store/store.js'
 
 export type LockfileSubject =
-  | { package: number; unresolved?: true }
+  | ({ package: number } & RichSBOMListFlags)
   | { member: string }
+
+const UNRESOLVED = 1
+const INCOMPLETE = 2
+const FLAG_BITS = 2
+const FLAG_MASK = (1 << FLAG_BITS) - 1
 
 type Content = {
   readonly subject: LockfileSubject
@@ -19,11 +26,15 @@ export class LockfileContents<P> implements LockfileOrder {
 
   constructor(private readonly store: RichSBOMStore<P>) {}
 
-  // A dependency's content is its package or member and whether it is
-  // unresolved: locations are overlays, no identity.
+  // A dependency's content is its package or member and its flags:
+  // locations are overlays, no identity.
   content(subject: LockfileSubject): number {
-    const unresolved = 'package' in subject && subject.unresolved === true
-    return this.label(subject) * 2 + Number(unresolved)
+    const bits =
+      'package' in subject
+        ? (subject.unresolved ? UNRESOLVED : 0) |
+          (subject.incomplete ? INCOMPLETE : 0)
+        : 0
+    return (this.label(subject) << FLAG_BITS) | bits
   }
 
   private label(subject: LockfileSubject): number {
@@ -46,22 +57,23 @@ export class LockfileContents<P> implements LockfileOrder {
   }
 
   of(content: number): Content {
-    const label = content >> 1
+    const label = content >> FLAG_BITS
     const subject = this.subjects[label]
     if (!subject) {
       throw new Error(`No content ${content}`)
     }
-    return {
-      subject:
-        content & 1 && 'package' in subject
-          ? { package: subject.package, unresolved: true }
-          : subject,
-      label,
+    if (!('package' in subject)) {
+      return { subject, label }
     }
+    const flags = richSBOMListFlags({
+      unresolved: (content & UNRESOLVED) !== 0,
+      incomplete: (content & INCOMPLETE) !== 0,
+    })
+    return { subject: { package: subject.package, ...flags }, label }
   }
 
   labelOf(content: number): number {
-    return content >> 1
+    return content >> FLAG_BITS
   }
 
   compareLabels(a: number, b: number): number {
@@ -83,7 +95,10 @@ export class LockfileContents<P> implements LockfileOrder {
   }
 
   compareContents(a: number, b: number): number {
-    return this.compareLabels(a >> 1, b >> 1) || (a & 1) - (b & 1)
+    return (
+      this.compareLabels(a >> FLAG_BITS, b >> FLAG_BITS) ||
+      (a & FLAG_MASK) - (b & FLAG_MASK)
+    )
   }
 
   private id(pkg: number): string {
@@ -123,21 +138,10 @@ export function defineLockfile<P>(
   for (const [index, content] of encoding.contents.entries()) {
     const { subject } = contents.of(content)
     const dependsOn = Array.from(encoding.dependsOn[index] ?? [], dependency)
-    if ('package' in subject && subject.unresolved) {
-      if (dependsOn.length) {
-        throw new Error(`Unresolved dependency ${index} brings in dependencies`)
-      }
-      batch.define(dependency(index), {
-        kind: 'dependency',
-        package: subject.package,
-        unresolved: true,
-      })
-      continue
-    }
     batch.define(
       dependency(index),
       'package' in subject
-        ? { kind: 'dependency', package: subject.package, dependsOn }
+        ? { kind: 'dependency', ...subject, dependsOn }
         : { kind: 'dependency', member: member(subject.member), dependsOn },
     )
   }

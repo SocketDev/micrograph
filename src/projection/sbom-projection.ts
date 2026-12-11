@@ -1,15 +1,18 @@
 import { GraphTreeMeter, RichSBOMSubjectIndex, storeSubjectGraph } from '../overlay/subject-index.js'
 import { RichSBOMRecordError } from '../store/store.js'
 
+import type { RichSBOMListFlags } from '../format/document.js'
 import type { GraphOverlayNumbering, RichSBOMLoadOptions, RichSBOMOverlays } from '../overlay/overlay.js'
 import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
+
+export type SBOMCompleteness = 'complete' | 'unknown' | 'incomplete'
 
 /** One record of §7's flat SBOM: a package, or a member that is no package. */
 export type SBOMRecord = {
   readonly node: number
-  // Records, by node; undefined when no reading of it is resolved.
+  // Records, by node; undefined when no reading of it is resolved or lists any.
   readonly dependsOn: ReadonlySet<number> | undefined
-  readonly unknown: boolean
+  readonly completeness: SBOMCompleteness
   // `definedAt` of its member, `writtenAt` of its dependencies.
   readonly files: ReadonlySet<string>
 }
@@ -68,7 +71,22 @@ export async function projectSBOM<P, Values extends RichSBOMOverlayValues>(
   return project(overlays, producer, workspace, await walksOf(overlays, options))
 }
 
-type Building = { dependsOn: Set<number> | undefined; unknown: boolean; readonly files: Set<string> }
+type Building = {
+  dependsOn: Set<number> | undefined
+  unresolved: boolean
+  // The most records one incomplete reading lists; -1 for none.
+  incomplete: number
+  readonly files: Set<string>
+}
+
+// An incomplete reading has more than it lists, which may be what another
+// lists; so the union surely has more only when that reading lists all of it.
+function completenessOf({ dependsOn, unresolved, incomplete }: Building): SBOMCompleteness {
+  if (!unresolved) {
+    return 'complete'
+  }
+  return incomplete === (dependsOn?.size ?? 0) ? 'incomplete' : 'unknown'
+}
 
 async function project<P, Values extends RichSBOMOverlayValues>(
   overlays: RichSBOMOverlays<P, Values>,
@@ -94,7 +112,7 @@ async function project<P, Values extends RichSBOMOverlayValues>(
   const building = (record: number) => {
     let found = records.get(record)
     if (!found) {
-      found = { dependsOn: undefined, unknown: false, files: new Set() }
+      found = { dependsOn: undefined, unresolved: false, incomplete: -1, files: new Set() }
       records.set(record, found)
     }
     return found
@@ -120,23 +138,34 @@ async function project<P, Values extends RichSBOMOverlayValues>(
     }
     return record
   }
-  const dependOn = (record: number, targets: readonly number[]) => {
+  const dependOn = (record: number, targets: readonly number[], flags: RichSBOMListFlags) => {
     const into = building(record)
-    into.dependsOn ??= new Set()
-    for (const target of targets) {
-      into.dependsOn.add(recordOf(target))
+    if (!flags.unresolved || targets.length) {
+      into.dependsOn ??= new Set()
+      for (const target of targets) {
+        into.dependsOn.add(recordOf(target))
+      }
+    }
+    if (flags.unresolved) {
+      into.unresolved = true
+    }
+    if (flags.incomplete) {
+      into.incomplete = Math.max(into.incomplete, new Set(targets.map(recordOf)).size)
     }
   }
 
   const path = [numbering.position(producer), numbering.position(workspace)]
   const listed = new Map<number, readonly number[]>()
   for (const [member, { record, groups }] of members) {
-    dependOn(record, [])
+    dependOn(record, [], {})
     for (const group of groups) {
       const groupNode = store.readStored(group)
-      const direct = groupNode.kind === 'dependencyGroup' ? (groupNode.direct ?? []) : []
+      if (groupNode.kind !== 'dependencyGroup') {
+        throw new Error(`Node ${group} is not a dependency group`)
+      }
+      const direct = groupNode.direct ?? []
       meter.charge(direct.length)
-      dependOn(record, direct)
+      dependOn(record, direct, groupNode)
     }
     listed.set(member, await index.listBelow('memberDependency', [...path, numbering.position(member)]))
   }
@@ -148,12 +177,10 @@ async function project<P, Values extends RichSBOMOverlayValues>(
         continue
       }
       reached.add(dependency)
-      const stored = store.readStored(dependency)
       const record = recordOf(dependency)
-      if (stored.kind === 'dependency' && stored.unresolved === true) {
-        building(record).unknown = true
-      } else if (stored.kind === 'dependency') {
-        dependOn(record, stored.dependsOn ?? [])
+      const stored = store.readStored(dependency)
+      if (stored.kind === 'dependency') {
+        dependOn(record, stored.dependsOn ?? [], stored)
       }
     }
   }
@@ -181,6 +208,11 @@ async function project<P, Values extends RichSBOMOverlayValues>(
   return {
     producer,
     workspace,
-    records: Array.from(records, ([node, { dependsOn, unknown, files }]) => ({ node, dependsOn, unknown, files })),
+    records: Array.from(records, ([node, found]) => ({
+      node,
+      dependsOn: found.dependsOn,
+      completeness: completenessOf(found),
+      files: found.files,
+    })),
   }
 }

@@ -195,6 +195,24 @@ describe('richSBOMMacrograph', () => {
     ])
   })
 
+  it('writes the flags of a dependency beside what it lists, and of a group', async () => {
+    const store = newStore()
+    const k = store.add(dep(store.add(pkg('k'))))
+    const more = store.add({ kind: 'dependency', package: store.add(pkg('m')), unresolved: true, incomplete: true, dependsOn: [k] })
+    const main = store.add({ kind: 'dependencyGroup', name: 'main', unresolved: true, direct: [more] })
+    const member = store.add({ kind: 'member', key: 'app', dependencyGroups: [main] })
+    const workspace = store.add({ kind: 'workspace', root: member, members: [member] })
+    store.add({ kind: 'producer', tool: 't', workspaces: [workspace] })
+    const macrograph = await macrographOf(store)
+    const [written] = macrograph.producers[0]?.workspaces ?? []
+    expect(written?.dependencies).toEqual([
+      { package: { id: 'k' } },
+      { package: { id: 'm' }, unresolved: true, incomplete: true, dependsOn: [0] },
+    ])
+    expect(written?.members[0]?.dependencyGroups).toEqual([{ name: 'main', unresolved: true, direct: [1] }])
+    expect(macrographText(macrograph)).toContain('{ "name": "main", "unresolved": true, "direct": [1] }')
+  })
+
   it('writes a cycle of package dependencies by their numbers', async () => {
     const store = newStore()
     const x = store.add(pkg('x'))

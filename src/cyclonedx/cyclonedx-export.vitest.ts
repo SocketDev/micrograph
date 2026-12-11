@@ -35,7 +35,8 @@ import { writeCycloneDX } from './cyclonedx-write.js'
 
 import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { RichSBOMLoadOptions } from '../overlay/overlay.js'
-import type { ReferenceProjection } from '../testing/test-export-reference.js'
+import type { ReadBack, ReferenceComponent, ReferenceProjection } from '../testing/test-export-reference.js'
+import type { JsonValue } from '../util/canonical-json.js'
 import type { CycloneDXJsonObject } from './cyclonedx-bom.js'
 import type { CycloneDXComponentsOf } from './cyclonedx-export.js'
 import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
@@ -57,16 +58,24 @@ async function loaded(doc: readonly unknown[], options: RichSBOMLoadOptions = {}
   return RichSBOMOverlays.load(JSON.parse(JSON.stringify(doc)), identity, REGISTRY, options)
 }
 
+const COMPLETENESS: ReadonlyMap<JsonValue | undefined, ReferenceComponent['completeness']> = new Map([
+  ['complete', 'complete'],
+  ['unknown', 'unknown'],
+  ['incomplete', 'incomplete'],
+])
+
 function statedBy(bom: CycloneDXJsonObject): ReferenceProjection {
   const { root, components, dependencies, rest } = parseCycloneDX(bom)
-  const unknown = new Set<string>()
+  const stated = new Map<string, ReferenceComponent['completeness']>()
   const compositions = rest['compositions']
   for (const composition of Array.isArray(compositions) ? compositions : []) {
     const { aggregate, dependencies: refs } = isJsonObject(composition) ? composition : {}
-    if (aggregate === 'unknown' && Array.isArray(refs)) {
-      for (const ref of refs) {
-        unknown.add(String(ref))
-      }
+    const completeness = COMPLETENESS.get(aggregate)
+    if (completeness === undefined || !Array.isArray(refs)) {
+      throw new Error(`Unexpected composition ${JSON.stringify(composition)}`)
+    }
+    for (const ref of refs) {
+      stated.set(String(ref), completeness)
     }
   }
   return {
@@ -74,16 +83,17 @@ function statedBy(bom: CycloneDXJsonObject): ReferenceProjection {
     components: new Map(
       components.map(({ bomRef }) => {
         const entry = dependencies.get(bomRef)
-        return [
-          bomRef,
-          { dependsOn: entry && new Set(entry.dependsOn), unknown: unknown.has(bomRef) },
-        ]
+        const completeness = stated.get(bomRef)
+        if (completeness === undefined) {
+          throw new Error(`No composition states the dependencies of ${bomRef}`)
+        }
+        return [bomRef, { dependsOn: entry && new Set(entry.dependsOn), completeness }]
       }),
     ),
   }
 }
 
-async function readBack(bom: CycloneDXJsonObject): Promise<Map<string, string[] | 'unresolved'>> {
+async function readBack(bom: CycloneDXJsonObject): Promise<Map<string, ReadBack>> {
   const overlays = new RichSBOMOverlays(new RichSBOMStore(identity), REGISTRY)
   await addCycloneDX(overlays, bom)
   return dependenciesIn(await overlays.store.document(), ref => ref)
@@ -103,7 +113,12 @@ async function checked(doc: readonly unknown[]): Promise<CycloneDXJsonObject[]> 
   expect(await Promise.all(boms.map(readBack))).toEqual(
     references.map(
       ({ components }) =>
-        new Map(Array.from(components, ([ref, { dependsOn }]) => [ref, dependsOn ? [...dependsOn].sort() : 'unresolved'])),
+        new Map(
+          Array.from(components, ([ref, { dependsOn, completeness }]) => [
+            ref,
+            { dependsOn: [...(dependsOn ?? [])].sort(), completeness },
+          ]),
+        ),
     ),
   )
   return boms

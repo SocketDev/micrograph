@@ -71,7 +71,11 @@ export function parseGraphRecord(
   if (!form) {
     return fail(
       rules.form,
-      `${rules.form}: record ${at} ${graphFormFailure(kind, member => member in record)}`,
+      `${rules.form}: record ${at} ${graphFormFailure(
+        kind,
+        member => member in record,
+        member => record[member] === true,
+      )}`,
     )
   }
   const missing = (member: string): never =>

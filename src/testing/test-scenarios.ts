@@ -673,14 +673,16 @@ async function randomLockfile(
         ? { member: `m${pick(memberCount)}` }
         : {
             package: pkgs[pick(packageCount)] ?? 0,
-            ...(roll < 0.3 ? { unresolved: true } : {}),
+            ...(roll < 0.25
+              ? { unresolved: true }
+              : roll < 0.3
+                ? { unresolved: true, incomplete: true }
+                : {}),
           }
     })
     const graph = subjects.map(subject => contents.content(subject))
-    const children = subjects.map(subject =>
-      'package' in subject && subject.unresolved
-        ? []
-        : Array.from({ length: pick(3) }, () => pick(size)),
+    const children = subjects.map(() =>
+      Array.from({ length: pick(3) }, () => pick(size)),
     )
     const groups = Array.from({ length: pick(3) }, () =>
       Array.from({ length: 1 + pick(2) }, () => pick(size)),

@@ -30,7 +30,7 @@ type Shape = {
   readonly dependency: number
   readonly dependsOn: number
   readonly via: number
-  readonly flag: number
+  readonly flags: readonly number[]
   readonly labels: readonly number[]
   readonly declarations: string
 }
@@ -68,7 +68,7 @@ function shapeOf(params: GraphExtensionParams): Shape {
     dependency: walk.node,
     dependsOn: walk.step,
     via,
-    flag: params.flag(walk.node, 'flag'),
+    flags: params.flags(walk.node, 'flags'),
     labels: params.kinds('labels'),
     declarations: params.text('declarations'),
   }
@@ -85,14 +85,16 @@ type Document = {
 }
 
 // Labels are numbered in §5's order of the subjects' kinds, then their
-// identities, so they compare as numbers. A content is its label, doubled,
-// plus one when unresolved.
+// identities, so they compare as numbers. A content is its label, shifted
+// left by the number of flags, plus a bit for each flag set.
 class Labels implements LockfileOrder {
   private readonly contents: Int32Array
+  private readonly shift: number
 
   constructor({ nodes, shape }: Document, dependencies: readonly number[]) {
+    this.shift = shape.flags.length
     const texts = dependencies.map(
-      (dependency): [number, number, string, boolean] => {
+      (dependency): [number, number, string, number] => {
         const [subject] = nodes.targetsOf(dependency, shape.via)
         const order = shape.labels.indexOf(
           subject === undefined ? -1 : nodes.kindOf(subject),
@@ -102,11 +104,15 @@ class Labels implements LockfileOrder {
         if (order < 0 || typeof identity !== 'string') {
           throw new Error(`Record ${dependency} is no dependency`)
         }
+        const { flags } = nodes.formOf(dependency)
         return [
           dependency,
           order,
           identity,
-          nodes.formOf(dependency).flags[shape.flag] === true,
+          shape.flags.reduce(
+            (bits, flag, bit) => bits | (flags[flag] === true ? 1 << bit : 0),
+            0,
+          ),
         ]
       },
     )
@@ -122,9 +128,9 @@ class Labels implements LockfileOrder {
     this.contents = new Int32Array(
       dependencies.reduce((most, at) => Math.max(most, at + 1), 0),
     )
-    for (const [dependency, order, identity, unresolved] of texts) {
-      this.contents[dependency] =
-        (labelOf.get(`${order} ${identity}`) ?? -1) * 2 + Number(unresolved)
+    for (const [dependency, order, identity, bits] of texts) {
+      const label = labelOf.get(`${order} ${identity}`) ?? -1
+      this.contents[dependency] = label < 0 ? -1 : (label << this.shift) | bits
     }
   }
 
@@ -133,7 +139,7 @@ class Labels implements LockfileOrder {
   }
 
   labelOf(content: number): number {
-    return content >> 1
+    return content >> this.shift
   }
 
   compareLabels(a: number, b: number): number {

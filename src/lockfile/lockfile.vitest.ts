@@ -19,6 +19,18 @@ describe('LockfileContents', () => {
     expect(contents.compareContents(resolved, unresolved)).toBeLessThan(0)
   })
 
+  it('gives an incomplete package a content of its own, after its unresolved one', () => {
+    const store = newStore()
+    const k = store.add(pkg('pkg:npm/k@1'))
+    const contents = new LockfileContents(store)
+    const unresolved = contents.content({ package: k, unresolved: true })
+    const incomplete = contents.content({ package: k, unresolved: true, incomplete: true })
+    expect(incomplete).not.toBe(unresolved)
+    expect(contents.of(incomplete).subject).toEqual({ package: k, unresolved: true, incomplete: true })
+    expect(contents.labelOf(incomplete)).toBe(contents.labelOf(unresolved))
+    expect(contents.compareContents(unresolved, incomplete)).toBeLessThan(0)
+  })
+
   it('writes a package one group resolves and another does not as one replacement', async () => {
     const store = newStore()
     const p = store.add(pkg('pkg:npm/p@1'))

@@ -121,6 +121,15 @@ describe('writeSPDX', () => {
         const producer = producerOf(rooted(overlays.store, [], [dependency]))
         overlays.set('spdx.package', [producer, two], pkg)
       }],
+      ['a dependency of more than it lists, which SPDX 2.3 cannot state', (overlays, producerOf) => {
+        const two = overlays.store.add({ kind: 'package', id: id('two') })
+        const dependency = overlays.store.add({ kind: 'dependency', package: two, unresolved: true, incomplete: true })
+        const producer = producerOf(rooted(overlays.store, [], [dependency]))
+        overlays.set('spdx.package', [producer, two], pkg)
+        overlays.set('spdx.dependencies', [producer, two], [
+          { spdxElementId: 'SPDXRef-two', relationshipType: 'DEPENDS_ON', relatedSpdxElement: 'NOASSERTION' },
+        ])
+      }],
       ['a package of another namespace', (overlays, producerOf) => {
         const two = overlays.store.add({ kind: 'package', id: 'https://example.com/other#SPDXRef-two' })
         const dependency = overlays.store.add({ kind: 'dependency', package: two })

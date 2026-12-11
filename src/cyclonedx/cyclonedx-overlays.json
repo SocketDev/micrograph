@@ -412,6 +412,16 @@
       },
       "merge": "agree",
       "written": true
+    },
+    {
+      "name": "cyclonedx.entry",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "true"
+      },
+      "merge": "agree",
+      "written": true
     }
   ]
 }

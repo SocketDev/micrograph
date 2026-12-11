@@ -1,10 +1,12 @@
 import { addSingleMemberProducer } from '../lockfile/single-member-graph.js'
 import { readOncePerSource } from '../store/source-reads.js'
-import { CycloneDXError, parseCycloneDX } from './cyclonedx-bom.js'
+import { CycloneDXError, cycloneDXCompleteness, parseCycloneDX } from './cyclonedx-bom.js'
 import { cycloneDXComponentOverlay } from './cyclonedx-overlays.js'
 
+import type { SingleMemberDependencies } from '../lockfile/single-member-graph.js'
 import type { RichSBOMOverlays } from '../overlay/overlay.js'
-import type { CycloneDXBom } from './cyclonedx-bom.js'
+import type { SBOMCompleteness } from '../projection/sbom-projection.js'
+import type { CycloneDXBom, CycloneDXDependency } from './cyclonedx-bom.js'
 import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
 
 export const CYCLONEDX_TOOL = 'cyclonedx'
@@ -38,19 +40,37 @@ export async function addCycloneDX<Values extends CycloneDXOverlayValues>(
   )
 }
 
+export function cycloneDXDependencies(
+  entries: ReadonlyMap<string, CycloneDXDependency>,
+  completeness: ReadonlyMap<string, SBOMCompleteness>,
+  ref: string,
+): SingleMemberDependencies {
+  const entry = entries.get(ref)
+  const dependsOn = entry?.dependsOn ?? []
+  const stated = completeness.get(ref)
+  if (stated === 'incomplete') {
+    return { dependsOn, unresolved: true, incomplete: true }
+  }
+  return stated === 'unknown' || (stated === undefined && entry === undefined)
+    ? { dependsOn, unresolved: true }
+    : { dependsOn }
+}
+
 async function read<Values extends CycloneDXOverlayValues>(
   overlays: RichSBOMOverlays<string, Values>,
   bom: CycloneDXBom,
   options: CycloneDXReadOptions,
 ): Promise<number> {
+  const refs = bom.components.map(({ bomRef }) => bomRef)
+  const completeness = cycloneDXCompleteness(bom.rest, new Set(refs))
   const { producer, packageAt } = await addSingleMemberProducer(overlays.store, {
     tool: CYCLONEDX_TOOL,
     source: options.source,
     group: CYCLONEDX_GROUP,
     root: bom.root,
-    refs: bom.components.map(({ bomRef }) => bomRef),
+    refs,
     idOf: ref => ref,
-    dependsOn: ref => bom.dependencies.get(ref)?.dependsOn,
+    dependencies: ref => cycloneDXDependencies(bom.dependencies, completeness, ref),
   })
   overlays.state('cyclonedx.bom', [producer], bom.rest)
   for (const { bomRef, members, parent } of bom.components) {
@@ -61,9 +81,12 @@ async function read<Values extends CycloneDXOverlayValues>(
     if (parent !== undefined) {
       overlays.state('cyclonedx.parent', path, parent)
     }
-    const provides = bom.dependencies.get(bomRef)?.provides
-    if (provides !== undefined) {
-      overlays.state('cyclonedx.provides', path, provides)
+    const entry = bom.dependencies.get(bomRef)
+    if (entry?.provides !== undefined) {
+      overlays.state('cyclonedx.provides', path, entry.provides)
+    }
+    if (entry !== undefined && !entry.dependsOn.length && completeness.has(bomRef)) {
+      overlays.state('cyclonedx.entry', path, true)
     }
   }
   return producer

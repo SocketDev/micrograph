@@ -32,7 +32,7 @@ describe('spec extensions', () => {
     [{ groups: 'package' }, 'walks from no group its members list'],
     [{ via: 'origin' }, 'names no slot origin'],
     [{ unreached: 'group' }, 'reads its unreached otherwise than its groups'],
-    [{ flag: 'dev' }, 'names no flag dev'],
+    [{ flags: ['unresolved', 'dev'] }, 'names no flag dev'],
     [{ labels: ['package', 'nothing'] }, 'names no kind nothing'],
   ])('refuses parameters that do not fit the spec: %o', (params, detail) => {
     const spec = compileGraphSpec(withParams(params))

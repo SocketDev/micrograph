@@ -31,6 +31,7 @@ export type RichSBOMModuleDependency = {
   member: number
   dependsOn?: number[]
   unresolved?: never
+  incomplete?: never
   package?: never
 }
 
@@ -39,14 +40,25 @@ export type RichSBOMPackageDependency = {
   package: number
   dependsOn?: number[]
   unresolved?: never
+  incomplete?: never
   member?: never
 }
 
 export type RichSBOMUnresolvedDependency = {
   type: 'dependency'
   package: number
+  dependsOn?: number[]
   unresolved: true
-  dependsOn?: never
+  incomplete?: never
+  member?: never
+}
+
+export type RichSBOMIncompleteDependency = {
+  type: 'dependency'
+  package: number
+  dependsOn?: number[]
+  unresolved: true
+  incomplete: true
   member?: never
 }
 
@@ -54,6 +66,7 @@ export type RichSBOMDependency =
   | RichSBOMModuleDependency
   | RichSBOMPackageDependency
   | RichSBOMUnresolvedDependency
+  | RichSBOMIncompleteDependency
 
 export type RichSBOMReplacement = {
   type: 'replacement'
@@ -61,12 +74,37 @@ export type RichSBOMReplacement = {
   to: number
 }
 
-export type RichSBOMDependencyGroup = {
+export type RichSBOMResolvedDependencyGroup = {
   type: 'dependencyGroup'
   name: string
   direct?: number[]
   replacements?: number[]
+  unresolved?: never
+  incomplete?: never
 }
+
+export type RichSBOMUnresolvedDependencyGroup = {
+  type: 'dependencyGroup'
+  name: string
+  direct?: number[]
+  replacements?: number[]
+  unresolved: true
+  incomplete?: never
+}
+
+export type RichSBOMIncompleteDependencyGroup = {
+  type: 'dependencyGroup'
+  name: string
+  direct?: number[]
+  replacements?: number[]
+  unresolved: true
+  incomplete: true
+}
+
+export type RichSBOMDependencyGroup =
+  | RichSBOMResolvedDependencyGroup
+  | RichSBOMUnresolvedDependencyGroup
+  | RichSBOMIncompleteDependencyGroup
 
 export type RichSBOMMember = {
   type: 'member'
@@ -102,10 +140,13 @@ export type RichSBOMNodeInput<P> =
   | { kind: 'producer'; tool: string; source?: string; workspaces: number[] }
   | { kind: 'workspace'; root: number; members: number[]; unreached?: number[] }
   | { kind: 'member'; key: string; package?: number; dependencyGroups?: number[] }
-  | { kind: 'dependencyGroup'; name: string; direct?: number[]; replacements?: number[] }
-  | { kind: 'dependency'; member: number; dependsOn?: number[]; unresolved?: never; package?: never }
-  | { kind: 'dependency'; package: number; dependsOn?: number[]; unresolved?: never; member?: never }
-  | { kind: 'dependency'; package: number; unresolved: true; dependsOn?: never; member?: never }
+  | { kind: 'dependencyGroup'; name: string; direct?: number[]; replacements?: number[]; unresolved?: never; incomplete?: never }
+  | { kind: 'dependencyGroup'; name: string; direct?: number[]; replacements?: number[]; unresolved: true; incomplete?: never }
+  | { kind: 'dependencyGroup'; name: string; direct?: number[]; replacements?: number[]; unresolved: true; incomplete: true }
+  | { kind: 'dependency'; member: number; dependsOn?: number[]; unresolved?: never; incomplete?: never; package?: never }
+  | { kind: 'dependency'; package: number; dependsOn?: number[]; unresolved?: never; incomplete?: never; member?: never }
+  | { kind: 'dependency'; package: number; dependsOn?: number[]; unresolved: true; incomplete?: never; member?: never }
+  | { kind: 'dependency'; package: number; dependsOn?: number[]; unresolved: true; incomplete: true; member?: never }
   | { kind: 'replacement'; from: number; to: number }
   | { kind: 'package'; id: P }
 
@@ -180,14 +221,37 @@ export function richSBOMNodeInputOf(
         dependencyGroups: read.list(1),
       }
     }
-    case 'dependencyGroup': {
-      return {
-        kind: 'dependencyGroup',
-        name: read.string(0),
-        direct: read.list(0),
-        replacements: read.list(1),
+    case 'dependencyGroup':
+      switch (read.form) {
+        case 'resolved': {
+          return {
+            kind: 'dependencyGroup',
+            name: read.string(0),
+            direct: read.list(0),
+            replacements: read.list(1),
+          }
+        }
+        case 'unresolved': {
+          return {
+            kind: 'dependencyGroup',
+            name: read.string(0),
+            direct: read.list(0),
+            replacements: read.list(1),
+            unresolved: true,
+          }
+        }
+        case 'incomplete': {
+          return {
+            kind: 'dependencyGroup',
+            name: read.string(0),
+            direct: read.list(0),
+            replacements: read.list(1),
+            unresolved: true,
+            incomplete: true,
+          }
+        }
       }
-    }
+      break
     case 'dependency':
       switch (read.form) {
         case 'module': {
@@ -208,7 +272,17 @@ export function richSBOMNodeInputOf(
           return {
             kind: 'dependency',
             package: read.one(0),
+            dependsOn: read.list(1),
             unresolved: true,
+          }
+        }
+        case 'incomplete': {
+          return {
+            kind: 'dependency',
+            package: read.one(0),
+            dependsOn: read.list(1),
+            unresolved: true,
+            incomplete: true,
           }
         }
       }

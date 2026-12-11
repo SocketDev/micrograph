@@ -10,7 +10,6 @@ import {
 import {
   graphFormFailure,
   graphFormOf,
-  graphUnresolvedFlags,
 } from './graph-spec.js'
 import { graphRecordReader, parseGraphRecord } from './graph-records.js'
 import { graphRecordAccess } from './graph-validate.js'
@@ -97,6 +96,7 @@ export function graphInputForm(
     const failure = graphFormFailure(
       kind,
       member => fields[member] !== undefined,
+      member => fields[member] === true,
     )
     throw new Error(`${spec.rules.form}: a ${kind.name} ${failure}`)
   }
@@ -124,7 +124,6 @@ function slotsOfRow(
 
 class BuilderTables {
   readonly stepIsSet: boolean
-  readonly unresolved: readonly number[][]
   readonly header: string
   readonly fields: (readonly Field[])[][]
 
@@ -133,7 +132,6 @@ class BuilderTables {
     this.stepIsSet =
       numbering !== undefined &&
       graphKindAt(spec, numbering.kind).arities[numbering.step] === 'set'
-    this.unresolved = graphUnresolvedFlags(spec)
     this.header = canonicalJson({
       [spec.typeMember]: spec.headerType,
       spec: spec.name,
@@ -518,13 +516,6 @@ export class GraphBuilder<
     const { flagNames } = graphKindAt(this.spec, this.rows.kindOf(node))
     const { flags } = this.rows.formOf(node)
     return flagNames.filter((_, at) => flags[at] === true)
-  }
-
-  isUnresolved(node: number): boolean {
-    const { flags } = this.rows.formOf(node)
-    return (this.tables.unresolved[this.rows.kindOf(node)] ?? []).some(
-      flag => flags[flag] === true,
-    )
   }
 
   refuse(rule: string, message: string): never {

@@ -239,6 +239,28 @@ describe('validateRichSBOM', () => {
     ).toContain('W2')
   })
 
+  it('reports incomplete without unresolved, a flag other than true, or a flagged module dependency as W2', async () => {
+    const records = (dependency: object, group: object): unknown[] => [
+      RICH_SBOM_HEADER,
+      { type: 'package', id: 'a' },
+      { type: 'dependency', package: 1, ...dependency },
+      { type: 'dependencyGroup', name: 'main', direct: [2], ...group },
+      { type: 'member', key: 'app', dependencyGroups: [3] },
+      { type: 'workspace', root: 4, members: [4] },
+      { type: 'producer', tool: 't', workspaces: [5] },
+    ]
+    const w2 = async (doc: unknown[]) =>
+      (await check(doc)).filter(({ rule }) => rule === 'W2').map(({ detail }) => detail)
+    expect(await w2(records({ incomplete: true }, { unresolved: false }))).toEqual([
+      'W2: record 2 is incomplete only when unresolved too',
+      'W2: record 3 has unresolved other than true',
+    ])
+    expect(await w2(records({ unresolved: true, incomplete: true, dependsOn: [] }, { unresolved: true, incomplete: true }))).toEqual([])
+    const flaggedModule = records({}, {})
+    flaggedModule[2] = { type: 'dependency', member: 4, unresolved: true }
+    expect(await w2(flaggedModule)).toEqual(['W2: record 2 is unresolved only as a package dependency'])
+  })
+
   it('reports a document that is no array as W0', async () => {
     const parsed = JSON.parse(JSON.stringify({ header: RICH_SBOM_HEADER }))
     expect(await validateRichSBOM(parsed, RICH_SBOM_OVERLAYS)).toEqual([

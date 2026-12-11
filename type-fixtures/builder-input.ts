@@ -5,9 +5,14 @@ const pkg = store.add({ kind: 'package', id: 'p' })
 const dependency = store.add({ kind: 'dependency', package: pkg })
 const member = store.add({ kind: 'member', key: 'app' })
 store.add({ kind: 'dependency', package: pkg, unresolved: true })
+store.add({ kind: 'dependency', package: pkg, unresolved: true, dependsOn: [dependency] })
+store.add({ kind: 'dependency', package: pkg, unresolved: true, incomplete: true })
 store.add({ kind: 'dependency', member, dependsOn: [dependency] })
+store.add({ kind: 'dependencyGroup', name: 'main', unresolved: true, incomplete: true })
 
-store.add({ kind: 'dependency', package: pkg, unresolved: true, dependsOn: [dependency] }) // error TS2322
+store.add({ kind: 'dependency', package: pkg, incomplete: true }) // error TS2345
+store.add({ kind: 'dependency', member, unresolved: true }) // error TS2322
+store.add({ kind: 'dependencyGroup', name: 'main', incomplete: true }) // error TS2345
 store.add({ kind: 'dependency', package: pkg, unresolved: false }) // error TS2322
 store.add({ kind: 'dependency', subject: pkg }) // error TS2353
 store.add({ kind: 'dependency', member, package: pkg }) // error TS2322

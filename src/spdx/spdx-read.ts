@@ -57,9 +57,9 @@ async function read<Values extends SPDXOverlayValues>(
     root: doc.root,
     refs: doc.packages.map(({ spdxId }) => spdxId),
     idOf: spdxId => spdxPackageId(doc.namespace, spdxId),
-    dependsOn: spdxId => {
+    dependencies: spdxId => {
       const { unresolved, dependsOn } = dependenciesOf(spdxId)
-      return unresolved ? undefined : dependsOn
+      return unresolved ? { dependsOn, unresolved } : { dependsOn }
     },
   })
   overlays.state('spdx.document', [producer], doc.rest)

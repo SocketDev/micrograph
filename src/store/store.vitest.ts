@@ -944,7 +944,7 @@ describe('RichSBOMStore', () => {
     expect(await textOf(loaded)).toBe(text)
   })
 
-  it('refuses unresolved on a module dependency, or with dependsOn, as W2', async () => {
+  it('refuses unresolved on a module dependency, or incomplete without unresolved, as W2', async () => {
     const records = (dependency: unknown): unknown[] => [
       RICH_SBOM_HEADER,
       { type: 'package', id: 'pkg:npm/k@1' },
@@ -955,8 +955,9 @@ describe('RichSBOMStore', () => {
       { type: 'producer', tool: 'npm', workspaces: [5] },
     ]
     for (const dependency of [
-      { type: 'dependency', package: 1, unresolved: true, dependsOn: [2] },
+      { type: 'dependency', package: 1, incomplete: true, dependsOn: [2] },
       { type: 'dependency', member: 4, unresolved: true },
+      { type: 'dependency', member: 4, unresolved: true, incomplete: true },
       { type: 'dependency', package: 1, unresolved: false },
     ]) {
       const doc = records(dependency)
