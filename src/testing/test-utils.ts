@@ -330,6 +330,38 @@ export function replacedRecords(): RichSBOM {
   ]
 }
 
+export function push(doc: unknown[], record: unknown): number {
+  return doc.push(record) - 1
+}
+
+// g1 reads a unrewritten; g2 and g3 rewrite key, below top, differently, and read a and c
+// outside their shadows; c crosses into m2, whose test group also reads b.
+export function rewrittenCrossedCycle(): unknown[] {
+  const doc: unknown[] = [RICH_SBOM_HEADER]
+  const [p, q, r] = ['p@1', 'q@1', 'r@1'].map(id => push(doc, { type: 'package', id }))
+  const target = push(doc, { type: 'dependency', package: q })
+  const a = doc.length
+  const c = a + 1
+  push(doc, { type: 'dependency', package: p, dependsOn: [c, target] })
+  push(doc, {})
+  const b = push(doc, { type: 'dependency', package: p, dependsOn: [a, target] })
+  const key = push(doc, { type: 'dependency', package: r, dependsOn: [target] })
+  const top = push(doc, { type: 'dependency', package: p, dependsOn: [key, a] })
+  const toLeaf = push(doc, { type: 'replacement', from: key, to: push(doc, { type: 'dependency', package: r }) })
+  const toTarget = push(doc, { type: 'replacement', from: key, to: target })
+  const g1 = push(doc, { type: 'dependencyGroup', name: 'main', direct: [a] })
+  const g2 = push(doc, { type: 'dependencyGroup', name: 'main', direct: [b, top], replacements: [toLeaf] })
+  const test = push(doc, { type: 'dependencyGroup', name: 'test', direct: [b] })
+  const g3 = push(doc, { type: 'dependencyGroup', name: 'main', direct: [top], replacements: [toTarget] })
+  const m1 = push(doc, { type: 'member', key: 'm1', dependencyGroups: [g1] })
+  const m2 = push(doc, { type: 'member', key: 'm2', dependencyGroups: [g2, test] })
+  const m3 = push(doc, { type: 'member', key: 'm3', dependencyGroups: [g3] })
+  doc[c] = { type: 'dependency', member: m2, dependsOn: [target] }
+  const workspace = push(doc, { type: 'workspace', root: m1, members: [m1, m2, m3] })
+  push(doc, { type: 'producer', tool: 't', workspaces: [workspace] })
+  return doc
+}
+
 // Two dependencies per layer, each on both of the layer below, so one group
 // reaches x by 2^layers paths.
 export function dependencyLayers(layers: number): unknown[] {

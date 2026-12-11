@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::query::counts::{Count, affords, sized};
 use crate::query::hits::{Components, Lists};
 use crate::query::members::{Entry, enter_of, entered_from};
@@ -58,7 +60,8 @@ pub struct Reach {
 }
 
 // Sources with one rewrite context, and one match name when crossings match on it, read
-// alike: their states have the same edges.
+// alike: their states have the same edges. A context's shadow is closed under predecessors,
+// so below a node outside it the reading is the context-free one.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Class {
     Alike(Option<usize>, Option<Symbol>),
@@ -82,36 +85,111 @@ struct Reader<'a> {
     split: &'a FxSet<Class>,
     ids: FxMap<Class, usize>,
     classes: Vec<(i32, Class)>,
+    leaving: Vec<Option<Leaving>>,
     states: Vec<(usize, i32)>,
     at: FxMap<(usize, i32), i32>,
 }
 
-impl Reader<'_> {
-    fn class(&mut self, source: i32) -> usize {
-        let name = match self.entry {
+// How a class's states leave their context: at a node outside its shadow, into `free`.
+struct Leaving {
+    context: usize,
+    name: Option<Symbol>,
+    shadow: Option<Arc<Vec<i32>>>,
+    free: Option<usize>,
+}
+
+impl<'a> Reader<'a> {
+    fn name(&self, source: i32) -> Option<Symbol> {
+        match self.entry {
             Some(Entry::Matching) => self.model.name(source),
             _ => None,
-        };
-        let alike = Class::Alike(self.model.context_of(source), name);
+        }
+    }
+
+    fn class(&mut self, source: i32) -> usize {
+        let context = self
+            .model
+            .context_of(source)
+            .filter(|&context| !self.model.contexts[context].to_keys.is_empty());
+        let alike = Class::Alike(context, self.name(source));
         let class = if self.split.contains(&alike) {
             Class::Own(source)
         } else {
             alike
         };
+        self.intern(source, class)
+    }
+
+    fn intern(&mut self, source: i32, class: Class) -> usize {
         let next = self.classes.len();
         let id = *self.ids.entry(class).or_insert(next);
         if id == next {
             self.classes.push((source, class));
+            let leaving = self.leaving_of(source, class);
+            self.leaving.push(leaving);
         }
         id
     }
 
-    fn id(&mut self, class: usize, node: i32) -> i32 {
+    fn leaving_of(&self, source: i32, class: Class) -> Option<Leaving> {
+        let (context, name) = match class {
+            Class::Alike(context, name) => (context?, name),
+            Class::Own(_) => (self.model.context_of(source)?, self.name(source)),
+        };
+        (!self.split.contains(&Class::Alike(None, name))).then_some(Leaving {
+            context,
+            name,
+            shadow: None,
+            free: None,
+        })
+    }
+
+    fn id(&mut self, class: usize, node: i32, work: &mut Work) -> Done<i32> {
+        let class = if self.keeps(class, node, work)? {
+            class
+        } else {
+            self.free(class)
+        };
         let state = (class, node);
-        *self.at.entry(state).or_insert_with(|| {
+        Ok(*self.at.entry(state).or_insert_with(|| {
             self.states.push(state);
             self.states.len() as i32 - 1
-        })
+        }))
+    }
+
+    fn keeps(&mut self, class: usize, node: i32, work: &mut Work) -> Done<bool> {
+        let model = self.model;
+        let Some(leaving) = &mut self.leaving[class] else {
+            return Ok(true);
+        };
+        let context = leaving.context;
+        let shadow = match &mut leaving.shadow {
+            Some(shadow) => shadow,
+            empty => empty.insert(model.shadow(context, work)?),
+        };
+        Ok(shadow.binary_search(&node).is_ok())
+    }
+
+    fn free(&mut self, class: usize) -> usize {
+        let source = self.classes[class].0;
+        let Some(leaving) = &self.leaving[class] else {
+            return class;
+        };
+        if let Some(free) = leaving.free {
+            return free;
+        }
+        let free = self.intern(source, Class::Alike(None, leaving.name));
+        if let Some(leaving) = &mut self.leaving[class] {
+            leaving.free = Some(free);
+        }
+        free
+    }
+
+    fn context(&self, class: usize) -> Option<usize> {
+        match self.classes[class] {
+            (_, Class::Alike(context, _)) => context,
+            (source, Class::Own(_)) => self.model.context_of(source),
+        }
     }
 
     fn read(mut self, from: i32, sources: &[i32], work: &mut Work) -> Done<Graph> {
@@ -129,7 +207,7 @@ impl Reader<'_> {
                 let class = self.class(walked);
                 for &root in model.roots.of(walked) {
                     work.one()?;
-                    ids.push((walked, self.id(class, root)));
+                    ids.push((walked, self.id(class, root, work)?));
                 }
             }
             ids.sort_unstable();
@@ -145,11 +223,11 @@ impl Reader<'_> {
             let (class, node) = self.states[next];
             let source = self.classes[class].0;
             work.one()?;
-            let context = model.context_of(source);
+            let context = self.context(class);
             for &child in model.step.of(node) {
                 work.one()?;
                 let child = context.map_or(child, |context| model.rewritten(context, child));
-                targets.push(self.id(class, child));
+                targets.push(self.id(class, child, work)?);
                 enters.push(-1);
             }
             if let Some(entry) = self.entry
@@ -162,7 +240,7 @@ impl Reader<'_> {
                     for &root in model.roots.of(entered) {
                         work.one()?;
                         crossings.push((next as i32, targets.len()));
-                        targets.push(self.id(class, root));
+                        targets.push(self.id(class, root, work)?);
                         enters.push(entered);
                     }
                 }
@@ -197,6 +275,7 @@ fn read(
         classes: Vec::new(),
         states: Vec::new(),
         at: FxMap::default(),
+        leaving: Vec::new(),
     };
     let graph = reader.read(from, sources, work)?;
     work.steps(2 * (graph.states.len() + graph.edges.targets.len()))?;
@@ -237,12 +316,17 @@ impl Relation {
         unresolved: &[i32],
         work: &mut Work,
     ) -> Done<Relation> {
-        let none = FxSet::default();
-        let (mut graph, mut components) = read(model, from, sources, entry, &none, work)?;
-        let split = crossed_cycles(&graph, &components, work)?;
-        if !split.is_empty() {
-            (graph, components) = read(model, from, sources, entry, &split, work)?;
-        }
+        let mut split = FxSet::default();
+        // Splitting a context-free class keeps its contexts below their shadows, which may
+        // put them on a crossing cycle in turn.
+        let (graph, components) = loop {
+            let (graph, components) = read(model, from, sources, entry, &split, work)?;
+            let found = crossed_cycles(&graph, &components, work)?;
+            if found.is_empty() {
+                break (graph, components);
+            }
+            split.extend(found);
+        };
         let Graph {
             states,
             edges,
