@@ -1,9 +1,9 @@
-<picture>
-  <p align="center">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
-  <img src="docs/banner-light.svg" alt="Socket μgraph: minimalist, lightweight, composable graphs" width="720">
-  </p>
-</picture>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.svg">
+    <img src="docs/banner-light.svg" alt="Socket μgraph: minimalist, lightweight, composable graphs" width="720">
+  </picture>
+</p>
 
 A spec language and engine for graphs. A spec declares node kinds, edges, walks and overlays; the engine builds, composes, validates and queries graphs of any spec.
 
