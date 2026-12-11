@@ -477,7 +477,7 @@ impl Engine {
         meter: &Meter,
         largest: usize,
     ) -> Done<String> {
-        self.listing(meter, |engine, work| {
+        self.listing(meter, largest, |engine, work| {
             let mut paths = Held::new(work);
             set.each_path(&mut engine.space, work, &mut |work, path| {
                 paths.push(path.to_vec(), work)
@@ -497,7 +497,7 @@ impl Engine {
         meter: &Meter,
         largest: usize,
     ) -> Done<String> {
-        self.listing(meter, |engine, work| {
+        self.listing(meter, largest, |engine, work| {
             let nodes = engine.universe_nodes(universe, work)?;
             work.steps(nodes.nodes.len())?;
             encode::listing_value(&nodes.nodes, work, largest)
@@ -507,6 +507,7 @@ impl Engine {
     fn listing(
         &mut self,
         meter: &Meter,
+        largest: usize,
         list: impl FnOnce(&mut Engine, &mut Work) -> Done<Vec<u8>>,
     ) -> Done<String> {
         let mut work = Work::new("listing", meter);
@@ -514,7 +515,7 @@ impl Engine {
         if outcome.is_err() {
             self.drop_run(&work);
         }
-        Ok(encode::listing(reported(outcome)?, &work.stats()))
+        encode::listing(reported(outcome)?, &work.stats(), largest)
     }
 
     fn universe_nodes(&mut self, universe: &Universe, work: &mut Work) -> Done<Arc<UniverseNodes>> {

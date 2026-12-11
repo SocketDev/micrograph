@@ -293,7 +293,8 @@ impl QueryCursor {
     /// The next chunk of at most `max_bytes` of items, or one item, as JSON
     /// naming its sets and universes by their index in `sets` and `universes`.
     /// A chunk longer than `largest_bytes`, or than a JS string can be, fails
-    /// the run `memory`. A throw closes the cursor.
+    /// the run `memory`, and throws if that failure cannot fit either. A throw
+    /// closes the cursor.
     #[napi(ts_return_type = "Promise<NativeChunk>")]
     pub fn next(
         &self,

@@ -56,8 +56,9 @@ impl Cursor {
 
     /// The next run of items, of at most `max_bytes` or one item, then the end,
     /// on the engine that started it. An empty value is one run. A chunk's JSON
-    /// is at most `largest` bytes, or the run fails `memory`. The items written
-    /// before a failure are one more run. The run's clock stops between calls.
+    /// is at most `largest` bytes, or the run fails `memory`, and errs if its
+    /// failure cannot fit either. The items written before a failure are one
+    /// more run. The run's clock stops between calls.
     pub fn next(&mut self, engine: &mut Engine, max_bytes: usize, largest: usize) -> Done<Chunk> {
         if self.ended {
             return error("The query's stream has ended");
@@ -109,24 +110,15 @@ impl Cursor {
         Ok(())
     }
 
-    // Only its caveat can make the end long; a run that cannot end in
-    // `largest` drops it, and fails unless it already has. The end is
-    // measured with its stats at their longest, so its stats never decide.
     fn end(&mut self, engine: &mut Engine, largest: usize) -> Done<Chunk> {
         self.ended = true;
-        if self.end_json(&encode::LONGEST_STATS).len() > largest {
-            if self.outcome.is_ok() {
-                self.fail(engine, encode::too_long(largest))?;
-            }
-            self.unresolved.clear();
-            self.incomplete.clear();
-            self.caveat.shrink(0);
-        }
+        self.fit(engine, largest)?;
         let mut json = self.end_json(&self.work.stats());
         if let Err(fail) = self.writing.resize(&mut self.work, json.capacity()) {
             if self.outcome.is_ok() {
                 self.fail(engine, fail)?;
             }
+            self.fit(engine, largest)?;
             json = self.end_json(&self.work.stats());
         }
         Ok(Chunk {
@@ -134,6 +126,25 @@ impl Cursor {
             handles: Handles::default(),
             end: true,
         })
+    }
+
+    // Measured with its stats at their longest, so its stats never decide.
+    fn fit(&mut self, engine: &mut Engine, largest: usize) -> Done<()> {
+        if self.end_json(&encode::LONGEST_STATS).len() <= largest {
+            return Ok(());
+        }
+        if self.outcome.is_ok() {
+            self.fail(engine, encode::too_long(largest))?;
+        }
+        self.unresolved.clear();
+        self.incomplete.clear();
+        self.caveat.shrink(0);
+        match &self.outcome {
+            Err(failure) if self.end_json(&encode::LONGEST_STATS).len() > largest => {
+                encode::unheld(failure, largest)
+            }
+            _ => Ok(()),
+        }
     }
 
     fn end_json(&self, stats: &Stats) -> String {
@@ -164,7 +175,7 @@ mod tests {
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::util::bytes::HeapBytes;
     use crate::work::Work;
-    use crate::work::{Counted, Meter};
+    use crate::work::{Counted, Done, Fail, Meter};
 
     const STOPS: &str = r#"{"op":"nodes","kind":"stop"}"#;
 
@@ -175,9 +186,29 @@ mod tests {
     }
 
     fn engine() -> Engine {
+        engine_of(ROUTE_DOCUMENT)
+    }
+
+    fn engine_of(document: &[u8]) -> Engine {
         let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
-        let records = Arc::new(Records::parse(&spec, ROUTE_DOCUMENT).expect("records"));
+        let records = Arc::new(Records::parse(&spec, document).expect("records"));
         Engine::new(spec, records, HostMarks::default()).expect("engine")
+    }
+
+    // A memory failure's end fits; the path to stop 2, through every stop, does not.
+    const HOLDS_A_FAILURE: usize = 400;
+
+    fn long_route() -> Engine {
+        let stops = 200;
+        let mut records = vec![
+            r#"{"type":"header"}"#.to_string(),
+            r#"{"type":"stop","next":[3]}"#.to_string(),
+            r#"{"type":"stop"}"#.to_string(),
+        ];
+        records.extend((3..stops).map(|at| format!(r#"{{"type":"stop","next":[{}]}}"#, at + 1)));
+        records.push(r#"{"type":"stop","next":[2]}"#.to_string());
+        records.push(r#"{"type":"route","starts":[1]}"#.to_string());
+        engine_of(format!("[{}]", records.join(",")).as_bytes())
     }
 
     fn options(budget: f64) -> RunOptions {
@@ -402,8 +433,7 @@ mod tests {
         assert!(answer.upgrade().is_none());
     }
 
-    fn texts(query: &str, largest: usize) -> (Engine, Vec<String>) {
-        let mut engine = engine();
+    fn texts(mut engine: Engine, query: &str, largest: usize) -> (Engine, Vec<String>) {
         let mut cursor = started(&mut engine, query, f64::INFINITY);
         let mut texts = Vec::new();
         loop {
@@ -420,11 +450,12 @@ mod tests {
     #[test]
     fn keeps_each_chunk_within_the_largest_string_or_fails_memory() {
         let query = all_paths();
-        let (_, whole) = texts(&query, usize::MAX);
+        let (_, whole) = texts(engine(), &query, usize::MAX);
         let sizes: Vec<usize> = runs(usize::MAX).concat();
         let frame = whole[0].len() - sizes.iter().sum::<usize>() - (sizes.len() - 1);
         let two = frame + sizes[0] + 1 + sizes[1];
-        let (_, cut) = texts(&query, two);
+        let (_, cut) = texts(engine(), &query, two);
+        assert_eq!(cut[0].len(), two);
         assert!(cut.len() > 2);
         assert!(cut.iter().all(|text| text.len() <= two));
         let parsed: Vec<Json> = cut
@@ -436,9 +467,8 @@ mod tests {
             items(&streamed(&query, f64::INFINITY, usize::MAX), "listings")
         );
 
-        let one = frame + sizes[0];
-        assert!(sizes[1] > sizes[0]);
-        let (mut kept, failed) = texts(&query, one);
+        let (mut kept, failed) = texts(long_route(), &query, HOLDS_A_FAILURE);
+        assert!(failed.iter().all(|text| text.len() <= HOLDS_A_FAILURE));
         let failed: Vec<Json> = failed
             .iter()
             .map(|text| serde_json::from_str(text).expect("JSON"))
@@ -448,49 +478,63 @@ mod tests {
         assert_eq!(end["status"], "error");
         assert_eq!(end["error"]["kind"], "memory");
         let again = ran(&mut kept, &query).stats;
-        let fresh = ran(&mut engine(), &query).stats;
+        let fresh = ran(&mut long_route(), &query).stats;
         assert_eq!((again.steps, again.held), (fresh.steps, fresh.held));
     }
 
     #[test]
-    fn checks_each_call_s_largest_string_for_what_it_carried_or_frames() {
-        let ended = |engine: &mut Engine, cursor: &mut Cursor, largest: usize| {
-            let next = cursor.next(engine, 0, largest).expect("chunk");
-            assert!(next.end);
-            let end: Json = serde_json::from_str(&next.json).expect("JSON");
-            assert_eq!(end["error"]["kind"], "memory");
-            assert_eq!(end["problems"], json!([]));
+    fn checks_each_call_s_largest_string_for_what_it_carried() {
+        let second = |largest: usize| {
+            let mut engine = long_route();
+            let mut cursor = started(&mut engine, &all_paths(), f64::INFINITY);
+            assert!(!cursor.next(&mut engine, 0, usize::MAX).expect("chunk").end);
+            cursor.next(&mut engine, 0, largest).expect("chunk")
         };
-        let sizes: Vec<usize> = runs(usize::MAX).concat();
+        let carried = second(usize::MAX).json.len();
+        assert!(!second(carried).end);
+        let next = second(carried - 1);
+        assert!(next.end && next.json.len() < carried);
+        let end: Json = serde_json::from_str(&next.json).expect("JSON");
+        assert_eq!(end["error"]["kind"], "memory");
+        assert_eq!(end["problems"], json!([]));
+    }
+
+    fn assert_unheld(written: Done<String>) {
+        let Err(Fail::Error(message)) = written else {
+            panic!("Expected the failure not to fit");
+        };
+        assert!(message.contains("not even that fits"));
+    }
+
+    #[test]
+    fn throws_when_not_even_its_failure_fits() {
         let mut engine = engine();
-        let mut cursor = started(&mut engine, &all_paths(), f64::INFINITY);
-        let first = cursor.next(&mut engine, 0, usize::MAX).expect("chunk");
-        ended(
-            &mut engine,
-            &mut cursor,
-            first.json.len() - sizes[0] + sizes[1] - 1,
-        );
         let empty =
             format!(r#"{{"op":"set","operation":"except","left":{STOPS},"right":{STOPS}}}"#);
         let mut cursor = started(&mut engine, &empty, f64::INFINITY);
-        ended(&mut engine, &mut cursor, 1);
+        assert_unheld(cursor.next(&mut engine, 0, 1).map(|chunk| chunk.json));
+        assert!(cursor.next(&mut engine, 0, usize::MAX).is_err());
     }
 
     #[test]
     fn decides_the_end_without_its_time() {
         let longest = encode::end_chunk(Ok(()), &[], &[], &encode::LONGEST_STATS).len();
-        let end = |largest: usize| {
-            let (_, texts) = texts(STOPS, largest);
-            let last: Json = serde_json::from_str(texts.last().expect("an end")).expect("JSON");
-            last["status"].clone()
+        let ended = |largest: usize| {
+            let mut engine = engine();
+            let mut cursor = started(&mut engine, STOPS, f64::INFINITY);
+            let items = cursor
+                .next(&mut engine, usize::MAX, largest)
+                .expect("items");
+            assert!(!items.end);
+            cursor.next(&mut engine, usize::MAX, largest).is_ok()
         };
-        assert_eq!(end(longest), "ok");
-        assert_eq!(end(longest - 1), "error");
+        assert!(ended(longest));
+        assert!(!ended(longest - 1));
     }
 
     #[test]
     fn holds_a_listing_and_fails_memory_past_the_largest_string() {
-        let mut engine = engine();
+        let mut engine = long_route();
         let Ok(Value::Subjects(set)) =
             ran(&mut engine, r#"{"op":"subjects","kind":"leg"}"#).outcome
         else {
@@ -504,8 +548,9 @@ mod tests {
         assert_eq!(whole["ok"], true);
         assert!(whole["stats"]["held"].as_f64().expect("held") >= text.len() as f64);
         let failed = engine
-            .subject_paths(&set, &meter, text.len())
+            .subject_paths(&set, &meter, text.len() - 1)
             .expect("listing");
+        assert!(failed.len() < text.len());
         let failed: Json = serde_json::from_str(&failed).expect("JSON");
         assert_eq!(failed["error"]["kind"], "memory");
 
@@ -517,10 +562,6 @@ mod tests {
         let text = engine
             .subject_paths(&empty, &meter, usize::MAX)
             .expect("listing");
-        let failed = engine
-            .subject_paths(&empty, &meter, text.len() - 1)
-            .expect("listing");
-        let failed: Json = serde_json::from_str(&failed).expect("JSON");
-        assert_eq!(failed["error"]["kind"], "memory");
+        assert_unheld(engine.subject_paths(&empty, &meter, text.len() - 1));
     }
 }

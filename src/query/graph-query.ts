@@ -661,7 +661,7 @@ export type GraphQueryEnd = (
  */
 export type GraphQueryItems = { readonly chunk: 'items'; readonly value: GraphQueryValue }
 
-/** A stream yields runs of items, then exactly one `end`, last; runs before an error `end` are partial. */
+/** A stream yields runs of items, then exactly one `end`, last, unless it throws; runs before an error `end` or a throw are partial. */
 export type GraphQueryChunk = GraphQueryItems | GraphQueryEnd
 
 export type GraphQueryParams = Readonly<Record<string, string | readonly string[]>>
@@ -900,7 +900,7 @@ export class GraphQueryEngine {
     return turn
   }
 
-  /** Fails with a result, not a throw, for what the query or the data rule out. */
+  /** Fails with a result, not a throw, for what the query or the data rule out, unless not even the failure fits the host's largest string. */
   run(plan: GraphQueryPlan, options: GraphRunOptions = {}): Promise<GraphQueryResult> {
     return this.inTurn(async waitedMs => {
       const cursor = await this.started(plan, options, waitedMs)

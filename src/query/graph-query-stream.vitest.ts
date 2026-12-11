@@ -393,6 +393,13 @@ describe('stream', () => {
     expect(result.stats.steps).toBe(endOf(chunks).stats.steps)
   })
 
+  it('throws when not even its failure fits the largest string the host holds', async () => {
+    const { native, started, closed } = counted(1)
+    const engine = new GraphQueryEngine(native, RICH_SBOM_SPEC, documentText(randomModules(3)))
+    await expect(engine.run(engine.compile(packages))).rejects.toThrow('The run failed memory, and not even that fits')
+    expect([started(), closed()]).toEqual([1, 1])
+  })
+
   it('fails memory on an item past the largest string the host holds', async () => {
     const doc = documentText(randomModules(3, 6))
     const explained = Q.explain(packages)
