@@ -29,8 +29,9 @@ export class GraphDocumentStore implements GraphOverlayStore {
   ) {}
 
   /**
-   * Throws a `GraphTextError` for text that is not I-JSON, else a
-   * `GraphRecordError` for the first rule the document breaks.
+   * Throws a `GraphTextError` for text that is not I-JSON or nests past
+   * `GRAPH_MAX_DEPTH`, else a `GraphRecordError` for the first rule the
+   * document breaks.
    */
   static async read(
     spec: GraphSpec,

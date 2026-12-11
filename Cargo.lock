@@ -208,20 +208,19 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "micrograph"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "hashbrown",
  "num-bigint",
  "rustc-hash",
  "serde",
  "serde_json",
- "serde_stacker",
  "stacker",
 ]
 
 [[package]]
 name = "micrograph-bench"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "cap",
  "micrograph",
@@ -232,7 +231,7 @@ dependencies = [
 
 [[package]]
 name = "micrograph-node"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "micrograph",
  "mimalloc",
@@ -440,17 +439,6 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
-]
-
-[[package]]
-name = "serde_stacker"
-version = "0.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4936375d50c4be7eff22293a9344f8e46f323ed2b3c243e52f89138d9bb0f4a"
-dependencies = [
- "serde",
- "serde_core",
- "stacker",
 ]
 
 [[package]]

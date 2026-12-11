@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
+import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
 import { MICRO_SBOM_HEADER, MICRO_SBOM_SPEC } from '../format/document.js'
 import { graphFormFailure } from '../graph/graph-spec.js'
 import { GRAPH_QUERY_NATIVE_VERSION, loadGraphQueryNative } from './graph-query-native.js'
@@ -301,13 +302,13 @@ describe('runs over records the spec does not expect', () => {
     Q.occurrences('leg', atP0).reaching(),
   ]
 
-  it('answer past a deeply nested extra member as without it', async () => {
+  it('answer past an extra member nested as deep as a document may as without it', async () => {
     const doc = randomAtlas(5)
     const [header, place, ...rest] = doc
     if (typeof place !== 'object' || place === null) {
       throw new Error('Expected a record')
     }
-    const nestedDoc = [header, { ...place, extra: nested(300) }, ...rest]
+    const nestedDoc = [header, { ...place, extra: nested(GRAPH_MAX_DEPTH - 2) }, ...rest]
     const plain = queryEngine(ATLAS, doc)
     const found = queryEngine(ATLAS, nestedDoc)
     for (const query of edgeQueries) {

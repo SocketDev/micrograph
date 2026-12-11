@@ -18,6 +18,8 @@ import {
   reorderedCycloneDX,
 } from '../testing/test-cyclonedx.js'
 import { CYCLONEDX_OVERLAYS } from './cyclonedx-overlays.js'
+import { GRAPH_MAX_VALUE_DEPTH } from '../overlay/overlay-records.js'
+import { nestedObjectText } from '../testing/test-utils.js'
 import { addCycloneDX, cycloneDXPurl } from './cyclonedx-read.js'
 
 import type { MicroSBOMListFlags } from '../format/document.js'
@@ -255,15 +257,24 @@ describe('addCycloneDX', () => {
     expect(JSON.stringify(await overlays.document())).toBe(before)
   })
 
-  it('refuses a BOM that is not I-JSON before changing the store', async () => {
+  // The BOM's members are one value, with metadata.properties[0].value four below it.
+  it.for([
+    ['is not I-JSON', '"example-module"', '"example-\\ud800"', 'The BOM has a lone surrogate'],
+    [
+      'nests a value too deep for an overlay',
+      '"kept"',
+      nestedObjectText(GRAPH_MAX_VALUE_DEPTH - 3),
+      `The BOM's members nest deeper than ${GRAPH_MAX_VALUE_DEPTH}`,
+    ],
+  ])('refuses a BOM that %s before changing the store', async ([, found = '', replacement = '', message = '']) => {
     const { overlays } = await read(CYCLONEDX_1_5, 'other.json')
     const before = JSON.stringify(await overlays.document())
     const text = JSON.stringify(CYCLONEDX_FULL)
-    expect(text).toContain('"example-module"')
-    const broken: unknown = JSON.parse(text.replace('"example-module"', '"example-\\ud800"'))
+    expect(text).toContain(found)
+    const broken: unknown = JSON.parse(text.replace(found, replacement))
     await expect(addCycloneDX(overlays, broken, { source: 'bom.json' })).rejects.toMatchObject({
       rule: 'malformed',
-      message: expect.stringContaining('The BOM has a lone surrogate'),
+      message: expect.stringContaining(message),
     })
     expect(JSON.stringify(await overlays.document())).toBe(before)
     await addCycloneDX(overlays, CYCLONEDX_FULL, { source: 'bom.json' })

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { canonicalJson } from '../util/canonical-json.js'
+import { canonicalJson, isJsonValue } from '../util/canonical-json.js'
+import { GRAPH_MAX_VALUE_DEPTH } from './overlay-records.js'
 import { GraphTextError } from '../graph/graph-validate.js'
 import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import {
@@ -10,6 +11,7 @@ import {
   graphScopedSpec,
 } from './overlay-registry.js'
 import {
+  GraphOverlayError,
   layOutGraphOverlay,
   readGraphOverlayForm,
 } from './overlay-forms.js'
@@ -67,6 +69,7 @@ import type {
   MicroSBOMLoadOptions,
 } from './overlay.js'
 import type { Adder } from '../testing/test-utils.js'
+import type { JsonValue } from '../util/canonical-json.js'
 import type { MicroSBOMNodeInput } from '../store/store.js'
 import type { Random } from '../testing/test-scenarios.js'
 
@@ -982,6 +985,53 @@ describe('Merging the values of positions one use stands for', () => {
       /merges to 15, which its spec refuses/,
     )
     expect(overlays.get('test.digit', use)).toBe(9)
+  })
+})
+
+describe('Values as deep as the limit', () => {
+  const nested = (depth: number): JsonValue => (depth ? [nested(depth - 1)] : 1)
+  const registry = defineGraphOverlayRegistry({
+    'test.single': { subject: 'package', repeatable: false, value: { type: 'json' }, isValue: isJsonValue },
+    'test.many': { subject: 'package', repeatable: true, value: { type: 'json' }, isValue: isJsonValue },
+    'test.wrapped': {
+      subject: 'use',
+      repeatable: false,
+      value: { type: 'json' },
+      isValue: isJsonValue,
+      merge: values => ({ merged: values.filter(isJsonValue) }),
+    },
+  })
+
+  it.for<{ name: 'test.single' | 'test.many'; deepest: number }>([
+    { name: 'test.single', deepest: GRAPH_MAX_VALUE_DEPTH },
+    { name: 'test.many', deepest: GRAPH_MAX_VALUE_DEPTH - 1 },
+  ])('writes and reads $name values $deepest deep, and refuses deeper', async ({ name, deepest }) => {
+    const { store } = reactor(newStore())
+    const overlays = new MicroSBOMOverlays(store, registry)
+    const [pkg = -1] = (await store.numbering()).table('package')
+    expect(() => overlays.set(name, [pkg], nested(deepest + 1))).toThrow(
+      new GraphOverlayError('O3', name, `has a value nesting deeper than ${GRAPH_MAX_VALUE_DEPTH}`),
+    )
+    overlays.set(name, [pkg], nested(deepest))
+    const read = await MicroSBOMOverlays.load(await overlays.document(), identity, registry)
+    const encoded = await overlays.encode()
+    expect(JSON.stringify(encoded)).toContain(JSON.stringify(nested(deepest)))
+    expect(await read.encode()).toEqual(encoded)
+  })
+
+  it('refuses a merged value that nests past the limit', async () => {
+    const { store } = reactor(newStore())
+    const overlays = new MicroSBOMOverlays(store, registry)
+    const [use] = await storeSubjects(store, 'use')
+    if (!use) {
+      throw new Error('The reactor has uses')
+    }
+    const deepest = nested(GRAPH_MAX_VALUE_DEPTH - 1)
+    overlays.set('test.wrapped', use, deepest)
+    expect(() => overlays.set('test.wrapped', use, 'other')).toThrow(
+      `has a value nesting deeper than ${GRAPH_MAX_VALUE_DEPTH}`,
+    )
+    expect(overlays.get('test.wrapped', use)).toEqual(deepest)
   })
 })
 

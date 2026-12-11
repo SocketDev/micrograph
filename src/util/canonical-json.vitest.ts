@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest'
 
 import { canonicalJson, isJsonValue } from './canonical-json.js'
+import { GRAPH_MAX_DEPTH } from './i-json.js'
 
 describe('canonicalJson', () => {
-  it('writes nesting as deep as JSON.parse reads', () => {
-    const depth = 100_000
-    const text = `${'['.repeat(depth)}1${']'.repeat(depth)}`
+  it('writes nesting as deep as a document may, and refuses deeper', () => {
+    const nested = (depth: number) => `${'['.repeat(depth)}1${']'.repeat(depth)}`
+    const text = nested(GRAPH_MAX_DEPTH)
     expect(canonicalJson(JSON.parse(text))).toBe(text)
+    expect(() => canonicalJson(JSON.parse(nested(GRAPH_MAX_DEPTH + 1)))).toThrow(
+      new TypeError(`A JSON value nests deeper than ${GRAPH_MAX_DEPTH}`),
+    )
   })
 
   it('refuses an array with a hole', () => {
@@ -18,7 +22,7 @@ describe('canonicalJson', () => {
   it('refuses a value that contains itself', () => {
     const list: unknown[] = []
     list.push(list)
-    expect(() => canonicalJson(list)).toThrow(/contains itself/)
+    expect(() => canonicalJson(list)).toThrow(/nests deeper than/)
   })
 
   it('writes a value reached twice, but not on one path, each time', () => {
@@ -46,7 +50,7 @@ describe('canonicalJson', () => {
   it.each<[string, unknown, string]>([
     ['a lone surrogate', ['a\ud800'], 'A string that has a lone surrogate is not I-JSON'],
     ['a noncharacter in a name', { '\u{10ffff}': 1 }, 'A string that has noncharacter U+10FFFF is not I-JSON'],
-    ['a noncharacter deep down', JSON.parse(`${'['.repeat(300)}"\\ufdd0"${']'.repeat(300)}`), 'A string that has noncharacter U+FDD0 is not I-JSON'],
+    ['a noncharacter deep down', JSON.parse(`${'['.repeat(GRAPH_MAX_DEPTH)}"\\ufdd0"${']'.repeat(GRAPH_MAX_DEPTH)}`), 'A string that has noncharacter U+FDD0 is not I-JSON'],
   ])('refuses %s, as I-JSON does', (_, value, message) => {
     expect(() => canonicalJson(value)).toThrow(new TypeError(message))
   })

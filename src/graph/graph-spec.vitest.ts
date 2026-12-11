@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import microSBOMJson from '../format/micro-sbom-spec.json' with { type: 'json' }
 import { MICRO_SBOM_HEADER } from '../format/document.js'
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
+import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
 import { graphCoreProblems } from './graph-validate.js'
 import {
   GraphSpecError,
@@ -18,11 +19,14 @@ describe('a spec', () => {
 
   it('compiles the JSON its value writes', () => {
     let deep: unknown = []
-    for (let depth = 0; depth < 4000; depth++) {
+    for (let depth = 2; depth < GRAPH_MAX_DEPTH; depth++) {
       deep = [deep]
     }
     const spec = { ...atlasJson, unread: deep, later: () => 0 }
     expect(compileGraphSpec(spec).source).toBe(JSON.stringify(spec))
+    expect(() => compileGraphSpec({ ...spec, unread: [deep] })).toThrow(
+      new GraphSpecError(`Spec text: nests deeper than ${GRAPH_MAX_DEPTH}`),
+    )
     expect(() => compileGraphSpec({ ...atlasJson, unread: 1n })).toThrow(new GraphSpecError('Spec root: is no JSON'))
     expect(() => compileGraphSpec(undefined)).toThrow(new GraphSpecError('Spec root: is no object'))
   })

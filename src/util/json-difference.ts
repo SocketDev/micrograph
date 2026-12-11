@@ -29,11 +29,16 @@ export function firstDifference(a: unknown, b: unknown): string | undefined {
           ...(missing ? { missing } : {}),
         })
       }
-    } else if (canonicalJson(next.a) !== canonicalJson(next.b)) {
+    } else if (isContainer(next.a) || isContainer(next.b) || canonicalJson(next.a) !== canonicalJson(next.b)) {
       return at
     }
   }
   return undefined
+}
+
+// Past the cases above, a container differs from what it is compared with.
+function isContainer(value: unknown): boolean {
+  return typeof value === 'object' && value !== null
 }
 
 // RFC 6901, section 3.

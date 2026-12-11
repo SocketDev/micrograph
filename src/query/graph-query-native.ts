@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import type { GraphOccurrences, GraphQueryEnd, GraphQueryValue } from './graph-query.js'
 
-export const GRAPH_QUERY_NATIVE_VERSION = '0.15.0'
+export const GRAPH_QUERY_NATIVE_VERSION = '0.16.0'
 
 export type NativeListOptions = {
   readonly budget: number
@@ -51,8 +51,8 @@ export type GraphQueryNative = {
     unresolvedKinds: Record<string, string>,
   ) => NativeEngine
   // `graphCoreProblems` on a document's JSON text, read off the main thread: the bytes must not
-  // change until it settles. Throws `text:` for text with an I-JSON break, `error:` for other
-  // text that is no JSON.
+  // change until it settles. Throws `text:` for text with an I-JSON break or nesting past
+  // `GRAPH_MAX_DEPTH`, `error:` for other text that is no JSON.
   coreProblemsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeProblem[]>
 }
 

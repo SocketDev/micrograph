@@ -1,8 +1,5 @@
-import {
-  RECURSION_DEPTH,
-  canonicalJson,
-  compareCodeUnits,
-} from '../util/canonical-json.js'
+import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
+import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
 import {
   MICRO_SBOM_NAME,
   MICRO_SBOM_SPEC,
@@ -792,9 +789,9 @@ class MacrographWriter<P, K extends ListKind> {
 const WIDTH = 80
 
 /**
- * JSON, each object and list on one line where it fits in 80 columns or is
- * nested too deep to indent. Overlay values have their members in code-unit
- * order, whatever order the host gave them in.
+ * JSON, each object and list on one line where it fits in 80 columns.
+ * Overlay values have their members in code-unit order, whatever order the
+ * host gave them in.
  */
 export function macrographText(macrograph: MicroSBOMMacrograph): string {
   return [...layOut(macrograph)].join('')
@@ -835,10 +832,10 @@ function* layOut(root: object): Generator<string> {
     if (typeof value !== 'object' || value === null) {
       return canonicalJson(value)
     }
-    const line =
-      depth === RECURSION_DEPTH
-        ? deepLine(value, sorted)
-        : oneLine(value, sorted, room)
+    if (depth === GRAPH_MAX_DEPTH) {
+      throw new TypeError(`A macrograph nests deeper than ${GRAPH_MAX_DEPTH}`)
+    }
+    const line = oneLine(value, sorted, room)
     if (line !== undefined) {
       return line
     }
@@ -929,52 +926,3 @@ function oneLine(
   return text ? `{ ${text} }` : '{}'
 }
 
-type LineFrame = {
-  readonly value: object
-  readonly entries: readonly Entry[]
-  readonly sorted: boolean
-  readonly list: boolean
-  at: number
-}
-
-// The one-line form `oneLine` writes, however long.
-function deepLine(root: object, sorted: boolean): string {
-  const out: string[] = []
-  const stack: LineFrame[] = []
-  const onPath = new Set<object>()
-  const open = (value: object, sorted: boolean) => {
-    if (onPath.has(value)) {
-      throw new TypeError('A JSON value contains itself')
-    }
-    const entries = [...membersOf(value, sorted)]
-    const list = isList(value)
-    if (!entries.length) {
-      out.push(list ? '[]' : '{}')
-      return
-    }
-    out.push(list ? '[' : '{ ')
-    onPath.add(value)
-    stack.push({ value, entries, sorted, list, at: 0 })
-  }
-  open(root, sorted)
-  for (let frame = stack.at(-1); frame; frame = stack.at(-1)) {
-    const entry = frame.entries[frame.at]
-    if (!entry) {
-      stack.pop()
-      onPath.delete(frame.value)
-      out.push(frame.list ? ']' : ' }')
-      continue
-    }
-    const [name, member] = entry
-    out.push(frame.at++ ? ', ' : '')
-    if (name !== undefined) {
-      out.push(`${canonicalJson(name)}: `)
-    }
-    if (typeof member === 'object' && member !== null) {
-      open(member, sortsBelow(frame.sorted, name))
-    } else {
-      out.push(canonicalJson(member))
-    }
-  }
-  return out.join('')
-}

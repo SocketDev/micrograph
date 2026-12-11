@@ -1,5 +1,5 @@
 import { isJsonValue } from '../util/canonical-json.js'
-import { iJsonStringBreak } from '../util/i-json.js'
+import { GRAPH_MAX_DEPTH, iJsonStringBreak, nestsDeeperThan } from '../util/i-json.js'
 
 export type GraphArity = 'one' | 'optional' | 'ordered' | 'set'
 
@@ -880,6 +880,9 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     fail('root', 'is no object')
   }
   const value: unknown = JSON.parse(source)
+  if (nestsDeeperThan(value, GRAPH_MAX_DEPTH)) {
+    fail('text', `nests deeper than ${GRAPH_MAX_DEPTH}`)
+  }
   refuseCharacters(value)
   return compileParsed(value, source)
 }

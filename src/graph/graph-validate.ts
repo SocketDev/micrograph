@@ -101,7 +101,7 @@ export async function refuseGraphText(doc: unknown): Promise<void> {
  * The spec's rules on the graph records; overlays are the host's. Breaks of
  * a record's members or targets are reported alone, as later rules read
  * edges, and no graph is given with any break. Throws a `GraphTextError` for
- * a document that is not I-JSON.
+ * a document that is not I-JSON or nests past `GRAPH_MAX_DEPTH`.
  */
 export async function graphCoreProblems(
   spec: GraphSpec,
