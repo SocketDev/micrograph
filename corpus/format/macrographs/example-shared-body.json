@@ -27,23 +27,25 @@
     {
       "package": { "id": "alpha@1.0.0" },
       "overlays": {
-        "example.affects": [
-          { "id": "EX-1", "summary": "A flaw in alpha before 1.2" }
-        ]
+        "example": {
+          "affects": [{ "id": "EX-1", "summary": "A flaw in alpha before 1.2" }]
+        }
       }
     },
     {
       "package": { "id": "alpha@1.1.0" },
       "overlays": {
-        "example.affects": [
-          { "id": "EX-1", "summary": "A flaw in alpha before 1.2" }
-        ]
+        "example": {
+          "affects": [{ "id": "EX-1", "summary": "A flaw in alpha before 1.2" }]
+        }
       }
     },
     {
       "package": { "id": "beta@2.0.0" },
       "overlays": {
-        "example.affects": [{ "id": "EX-2", "summary": "A flaw in beta 2" }]
+        "example": {
+          "affects": [{ "id": "EX-2", "summary": "A flaw in beta 2" }]
+        }
       }
     }
   ]

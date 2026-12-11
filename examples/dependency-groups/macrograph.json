@@ -19,7 +19,7 @@
                   "uses": [
                     {
                       "dependency": 0,
-                      "overlays": { "example.optional": true }
+                      "overlays": { "example": { "optional": true } }
                     }
                   ]
                 }

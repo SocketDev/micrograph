@@ -259,16 +259,16 @@ describe('microSBOMMacrograph', () => {
     const [written] = macrograph.producers
     const [writtenWorkspace] = written?.workspaces ?? []
     expect(written?.overlays).toEqual({ producer: { name: 'example-tool' } })
-    expect(written?.packages).toEqual([
-      {
-        package: { id: 'pkg:maven/x/c@2' },
-        overlays: { 'example.notes': 'pinned' },
-      },
+    const packages = (writtenWorkspace?.dependencies ?? []).flatMap(dependency =>
+      'package' in dependency ? [dependency.package] : [],
+    )
+    expect(packages.filter(({ overlays }) => overlays)).toEqual([
+      { id: 'pkg:maven/x/c@2', overlays: { example: { notes: 'pinned' } } },
     ])
     expect(macrograph.packages).toEqual([
       {
         package: { id: 'pkg:maven/x/a' },
-        overlays: { 'example.affects': [{ id: 'EX-1' }] },
+        overlays: { example: { affects: [{ id: 'EX-1' }] } },
       },
     ])
     expect(writtenWorkspace?.overlays).toEqual({
@@ -281,9 +281,9 @@ describe('microSBOMMacrograph', () => {
           name: 'main',
           direct: [2],
           replacements: [{ from: 1, to: 4 }],
-          overlays: { 'example.dev': true },
+          overlays: { example: { dev: true } },
           uses: [
-            { dependency: 4, overlays: { 'example.paths': ['y', 'z'] } },
+            { dependency: 4, overlays: { example: { paths: ['y', 'z'] } } },
           ],
         },
       ],
@@ -333,15 +333,15 @@ describe('microSBOMMacrograph', () => {
     expect((await microSBOMMacrograph(loaded)).packages).toEqual([
       {
         package: { id: 'pkg:maven/x/a' },
-        overlays: { 'example.affects': [{ id: 'EX-1' }] },
+        overlays: { example: { affects: [{ id: 'EX-1' }] } },
       },
       {
         package: { id: 'pkg:maven/x/b' },
-        overlays: { 'example.affects': [{ id: 'EX-1' }, { id: 'EX-2' }] },
+        overlays: { example: { affects: [{ id: 'EX-1' }, { id: 'EX-2' }] } },
       },
       {
         package: { id: 'pkg:maven/x/c@1' },
-        overlays: { 'example.affects': [{ id: 'EX-1' }] },
+        overlays: { example: { affects: [{ id: 'EX-1' }] } },
       },
     ])
   })
@@ -444,6 +444,35 @@ describe('macrographText', () => {
     )
   })
 
+  it('groups overlays in namespaces named like object members', async () => {
+    const { store, producer } = replaced(newStore())
+    const overlays = new MicroSBOMOverlays(store, {
+      ...MICRO_SBOM_OVERLAYS,
+      '__proto__.a': { subject: 'producer', repeatable: false, value: { type: 'json' }, isValue: isString },
+      'toString.b': { subject: 'producer', repeatable: false, value: { type: 'json' }, isValue: isString },
+    })
+    overlays.set('__proto__.a', [producer], 'x')
+    overlays.set('toString.b', [producer], 'y')
+    const written = (await microSBOMMacrograph(overlays)).producers[0]?.overlays ?? {}
+    expect(Object.entries(written)).toEqual([
+      ['__proto__', { a: 'x' }],
+      ['toString', { b: 'y' }],
+    ])
+    expect(Object.getPrototypeOf(written)).toBe(Object.prototype)
+  })
+
+  it('refuses a registry naming an overlay as the namespace of another', async () => {
+    const { store, producer, workspace } = replaced(newStore())
+    const overlays = new MicroSBOMOverlays(store, {
+      ...MICRO_SBOM_OVERLAYS,
+      'producer.notes': { subject: 'workspace', repeatable: false, value: { type: 'json' }, isValue: isString },
+    })
+    overlays.set('producer.notes', [producer, workspace], 'y')
+    await expect(microSBOMMacrograph(overlays)).rejects.toThrow(
+      /Overlay producer is named as the namespace of producer.notes/,
+    )
+  })
+
   it('writes a value nested far past the call stack', async () => {
     const { store, producer } = replaced(newStore())
     const overlays = new MicroSBOMOverlays(store, ANY)
@@ -455,7 +484,8 @@ describe('macrographText', () => {
     overlays.set('example.any', [producer], deep)
     const text = macrographText(await microSBOMMacrograph(overlays))
     const parsed: MicroSBOMMacrograph = JSON.parse(text)
-    let read = parsed.producers[0]?.overlays?.['example.any']
+    const example = parsed.producers[0]?.overlays?.['example']
+    let read = isObject(example) ? example['any'] : undefined
     for (let level = 0; level < depth; level++) {
       read = Array.isArray(read) ? read[0] : isObject(read) ? read['a'] : read
     }
