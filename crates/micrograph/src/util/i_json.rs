@@ -35,7 +35,7 @@ fn unit(bytes: &[u8], at: usize) -> Option<u32> {
     u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
 
-// Objects past this many members look names up in a set; smaller ones scan.
+// Most records are small objects, so they scan their names rather than allocate a set.
 const SCANNED: usize = 16;
 
 // Arrays hold no names, so an object counts those open in it rather than
