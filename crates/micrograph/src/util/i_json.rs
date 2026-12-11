@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use rustc_hash::FxHashSet;
+use foldhash::HashSet;
 
 use crate::work::{Done, Fail};
 
@@ -67,7 +67,7 @@ const SCANNED: usize = 16;
 struct Object<'a> {
     first: usize,
     arrays: usize,
-    set: Option<Box<FxHashSet<Cow<'a, [u8]>>>>,
+    set: Option<Box<HashSet<Cow<'a, [u8]>>>>,
     name_next: bool,
 }
 
@@ -142,7 +142,7 @@ fn i_json_text(json: &[u8]) -> Result<&str, String> {
                         Some(set) => !set.insert(name.clone()),
                         None if members.len() < SCANNED => members.contains(&name),
                         None => {
-                            let mut set: FxHashSet<_> = members.iter().cloned().collect();
+                            let mut set: HashSet<_> = members.iter().cloned().collect();
                             let repeated = !set.insert(name.clone());
                             object.set = Some(Box::new(set));
                             repeated
