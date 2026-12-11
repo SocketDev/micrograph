@@ -69,7 +69,8 @@ const tests = Q.subjects('group', 'name', 'test').under('use')
 const ends = uses.except(tests).ends()
 const packages = (subjects: typeof uses) => subjects.ends().follow('subject')
 const dependencies = Q.nodes('dependency')
-const graphs = Q.subgraph('group', Q.subjects('group'), dependencies)
+const groupPaths = Q.paths('group', Q.nodes('dependencyGroup'), dependencies)
+const crossed = Q.paths('group', Q.nodes('member'), dependencies, 'matching')
 
 const queries: QueryExpr<GraphQuerySort>[] = [
   ends,
@@ -88,16 +89,13 @@ const queries: QueryExpr<GraphQuerySort>[] = [
   Q.steps('group', dependencies, 2),
   Q.reverseSteps('group', dependencies),
   Q.rewrites('group', dependencies),
-  graphs,
-  graphs.shortest(),
-  graphs.count(),
-  graphs.paths(5),
-  graphs.allPaths(),
-  Q.into('group', dependencies),
-  Q.into('group', dependencies, 'matching'),
-  Q.chains('group', Q.nodes('package'), 3),
-  Q.chains('group', Q.nodes('package'), 2, { total: true }),
-  Q.chains('group', Q.nodes('package'), 4, { together: true, entry: 'matching' }),
+  groupPaths.count(),
+  groupPaths.shortest(5),
+  groupPaths.all(),
+  groupPaths.graph(),
+  crossed.reaches(),
+  crossed.sources(),
+  crossed.shortest(3),
   Q.let('all', Q.subjects('use'), all => all.except(all.except(tests)).ends()),
 ]
 
@@ -194,11 +192,10 @@ const atlasQueries: { query: QueryExpr<GraphQuerySort>; params: GraphQueryParams
   { query: Q.occurrences('leg', atP0).reaching(), params: {} },
   { query: Q.occurrences('leg', atD).reaching().up('region'), params: {} },
   { query: Q.occurrences('leg', atP0).direct(), params: {} },
-  { query: Q.into('route', atP0), params: {} },
-  { query: Q.into('route', atD, 'matching'), params: {} },
-  { query: Q.chains('route', Q.nodes('place', 'code', 'p3'), 2, { total: true }), params: {} },
-  { query: Q.subgraph('route', Q.subjects('route'), atP0).count(), params: {} },
-  { query: Q.subgraph('route', Q.subjects('route'), atD).paths(3), params: {} },
+  { query: Q.paths('route', Q.nodes('region'), atP0, 'all').reaches(), params: {} },
+  { query: Q.paths('route', Q.nodes('region'), atD, 'matching').shortest(2), params: {} },
+  { query: Q.paths('route', Q.nodes('route'), atP0).count(), params: {} },
+  { query: Q.paths('route', Q.nodes('route'), atD).all(), params: {} },
 ]
 
 async function overlaid(doc: unknown[], seed: number): Promise<{ written: unknown[]; overlays: AtlasOverlays }> {

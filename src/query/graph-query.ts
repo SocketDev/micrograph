@@ -76,14 +76,7 @@ export type GraphQueryNode =
       readonly depth?: number
     }
   | { readonly op: 'rewrites'; readonly walk: string; readonly input: GraphQueryNode }
-  | {
-      readonly op: 'subgraph'
-      readonly walk: string
-      readonly sources: GraphQueryNode
-      readonly targets: GraphQueryNode
-    }
-  | { readonly op: 'shortest' | 'count' | 'allPaths'; readonly input: GraphQueryNode }
-  | { readonly op: 'firstPaths'; readonly input: GraphQueryNode; readonly limit: number }
+  | { readonly op: 'count'; readonly input: GraphQueryNode }
   | { readonly op: 'shortest'; readonly input: GraphQueryNode; readonly k: number }
   | {
       readonly op: 'paths'
@@ -93,29 +86,9 @@ export type GraphQueryNode =
       readonly targets: GraphQueryNode
     }
   | { readonly op: 'all' | 'reaches' | 'graph' | 'sources'; readonly input: GraphQueryNode }
-  | {
-      readonly op: 'into'
-      readonly walk: string
-      readonly targets: GraphQueryNode
-      readonly entry: GraphCrossingEntry
-    }
-  | {
-      readonly op: 'chains'
-      readonly walk: string
-      readonly targets: GraphQueryNode
-      readonly k: number
-      readonly entry: GraphCrossingEntry
-      readonly total: boolean
-      readonly together: boolean
-    }
 
 export type GraphQuerySort =
   | 'nodes'
-  | 'subgraphs'
-  | 'paths'
-  | 'counts'
-  | 'intos'
-  | 'chains'
   | 'rewrites'
   | 'count'
   | 'shortest'
@@ -278,27 +251,6 @@ export class OccurrencesExpr<K extends string> extends QueryExpr<`occurrences:${
   }
 }
 
-export class SubgraphsExpr extends QueryExpr<'subgraphs'> {
-  constructor(node: GraphQueryNode) {
-    super(node, 'subgraphs')
-  }
-  override withNode(node: GraphQueryNode): SubgraphsExpr {
-    return new SubgraphsExpr(node)
-  }
-  shortest(): QueryExpr<'paths'> {
-    return new QueryExpr({ op: 'shortest', input: this.node }, 'paths')
-  }
-  count(): QueryExpr<'counts'> {
-    return new QueryExpr({ op: 'count', input: this.node }, 'counts')
-  }
-  paths(limit: number): QueryExpr<'paths'> {
-    return new QueryExpr({ op: 'firstPaths', input: this.node, limit }, 'paths')
-  }
-  allPaths(): QueryExpr<'paths'> {
-    return new QueryExpr({ op: 'allPaths', input: this.node }, 'paths')
-  }
-}
-
 /** The paths of a walk from sources to targets (§4.4), read through a selector. */
 export class PathsExpr<W extends string> extends QueryExpr<`paths:${W}`> {
   constructor(
@@ -391,44 +343,11 @@ export const Q = {
   rewrites(walk: string, nodes: NodesExpr): QueryExpr<'rewrites'> {
     return new QueryExpr({ op: 'rewrites', walk, input: nodes.node }, 'rewrites')
   },
-  subgraph<K extends string>(
-    walk: string,
-    sources: SubjectsExpr<K>,
-    targets: NodesExpr,
-  ): SubgraphsExpr {
-    return new SubgraphsExpr({ op: 'subgraph', walk, sources: sources.node, targets: targets.node })
-  },
   /** Without `cross`, nothing is crossed. */
   paths<W extends string>(walk: W, sources: NodesExpr, targets: NodesExpr, cross?: GraphCrossingEntry): PathsExpr<W> {
     return new PathsExpr(
       { op: 'paths', walk, ...(cross === undefined ? {} : { cross }), sources: sources.node, targets: targets.node },
       walk,
-    )
-  },
-  into(walk: string, targets: NodesExpr, entry: GraphCrossingEntry = 'all'): QueryExpr<'intos'> {
-    return new QueryExpr({ op: 'into', walk, targets: targets.node, entry }, 'intos')
-  },
-  /**
-   * Per target subject, the first `k` paths to it from each `into`, or from
-   * all intos together, shortest first; with the exact total when asked.
-   */
-  chains(
-    walk: string,
-    targets: NodesExpr,
-    k: number,
-    options: { entry?: GraphCrossingEntry; total?: boolean; together?: boolean } = {},
-  ): QueryExpr<'chains'> {
-    return new QueryExpr(
-      {
-        op: 'chains',
-        walk,
-        targets: targets.node,
-        k,
-        entry: options.entry ?? 'all',
-        total: options.total ?? false,
-        together: options.together ?? false,
-      },
-      'chains',
     )
   },
   overlay(name: string): { eq(value: unknown): OverlayTest; exists(): OverlayTest } {
@@ -547,35 +466,7 @@ export type GraphRewriteUse = {
   readonly sources: readonly number[]
 }
 
-export type GraphSubgraph = {
-  readonly source: number
-  readonly roots: readonly number[]
-  readonly nodes: readonly number[]
-  readonly targets: readonly number[]
-  readonly edges: ReadonlyMap<number, readonly number[]>
-}
-
 export type GraphCount = number | bigint
-
-export type GraphIntoAnswer = {
-  readonly into: number
-  readonly reaches: boolean
-  readonly unresolved: readonly number[]
-}
-
-export type GraphSegment = {
-  readonly into: number
-  readonly source: number
-  readonly nodes: readonly number[]
-}
-
-/** One target's first paths, from one `into` or, when absent, from all together. */
-export type GraphChains = {
-  readonly target: number
-  readonly into?: number
-  readonly paths: readonly (readonly GraphSegment[])[]
-  readonly total?: GraphCount
-}
 
 export type GraphPathCount = { readonly source: number; readonly target: number; readonly count: GraphCount }
 
@@ -601,17 +492,6 @@ export type GraphQueryValue =
   | GraphNodes
   | { readonly sort: 'subjects'; readonly set: GraphSubjectSet }
   | { readonly sort: 'occurrences'; readonly occurrences: GraphOccurrences }
-  | { readonly sort: 'subgraphs'; readonly subgraphs: readonly GraphSubgraph[] }
-  | {
-      readonly sort: 'paths'
-      readonly paths: readonly { readonly source: number; readonly path: readonly number[] }[]
-    }
-  | {
-      readonly sort: 'counts'
-      readonly counts: readonly { readonly source: number; readonly count: GraphCount }[]
-    }
-  | { readonly sort: 'intos'; readonly intos: readonly GraphIntoAnswer[] }
-  | { readonly sort: 'chains'; readonly chains: readonly GraphChains[] }
   | { readonly sort: 'rewrites'; readonly rewrites: readonly GraphRewriteUse[] }
   | { readonly sort: 'count'; readonly counts: readonly GraphPathCount[] }
   | { readonly sort: 'shortest'; readonly listings: readonly GraphPathListing[] }
@@ -723,11 +603,6 @@ function isWhere(holder: unknown): holder is { readonly op: 'where'; readonly eq
 function sortOf(sort: string): GraphQuerySort {
   switch (sort) {
     case 'nodes':
-    case 'subgraphs':
-    case 'paths':
-    case 'counts':
-    case 'intos':
-    case 'chains':
     case 'rewrites':
     case 'count':
     case 'shortest':
@@ -906,11 +781,6 @@ export class GraphQueryEngine {
           },
         }
       }
-      case 'subgraphs':
-        return {
-          sort: 'subgraphs',
-          subgraphs: value.subgraphs.map(graph => ({ ...graph, edges: new Map(graph.edges) })),
-        }
       default:
         return value
     }

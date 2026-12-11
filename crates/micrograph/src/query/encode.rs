@@ -9,7 +9,6 @@ use crate::query::counts::Count;
 use crate::query::engine::{
     Answer, Failure, Listing, Nodes, Occurrences, Universe, UniverseNodes, Value,
 };
-use crate::query::members::Segment;
 use crate::query::relation::{PathListing, PathSegment};
 use crate::query::subjects::SubjectSet;
 use crate::work::Stats;
@@ -71,10 +70,6 @@ fn count(value: &Count) -> Json {
     }
 }
 
-fn segment(value: &Segment) -> Json {
-    json!({ "into": value.into, "source": value.source, "nodes": value.nodes })
-}
-
 fn listings(sort: &str, found: &[PathListing]) -> Json {
     let path = |path: &Vec<PathSegment>| -> Json {
         path.iter()
@@ -108,37 +103,6 @@ fn value(value: &Value, handles: &mut Handles) -> Json {
                 .map(|each| json!({ "pair": each.pair, "from": each.from, "to": each.to, "sources": each.sources }))
                 .collect::<Vec<_>>(),
         }),
-        Value::Subgraphs(graphs) => json!({
-            "sort": "subgraphs",
-            "subgraphs": graphs
-                .iter()
-                .map(|graph| json!({
-                    "source": graph.source,
-                    "roots": graph.roots,
-                    "nodes": graph.nodes,
-                    "targets": graph.targets,
-                    "edges": graph.edges,
-                }))
-                .collect::<Vec<_>>(),
-        }),
-        Value::Paths(paths) => json!({
-            "sort": "paths",
-            "paths": paths.iter().map(|(source, path)| json!({ "source": source, "path": path })).collect::<Vec<_>>(),
-        }),
-        Value::Counts(counts) => json!({
-            "sort": "counts",
-            "counts": counts
-                .iter()
-                .map(|(source, found)| json!({ "source": source, "count": count(found) }))
-                .collect::<Vec<_>>(),
-        }),
-        Value::Intos(intos) => json!({
-            "sort": "intos",
-            "intos": intos
-                .iter()
-                .map(|answer| json!({ "into": answer.into, "reaches": answer.reaches, "unresolved": answer.unresolved }))
-                .collect::<Vec<_>>(),
-        }),
         Value::Relation(_) => unreachable!("compile refuses a relation as an answer"),
         Value::PathCounts(counts) => json!({
             "sort": "count",
@@ -161,25 +125,6 @@ fn value(value: &Value, handles: &mut Handles) -> Json {
             "graphs": graphs
                 .iter()
                 .map(|graph| json!({ "source": graph.source, "states": graph.states, "edges": graph.edges }))
-                .collect::<Vec<_>>(),
-        }),
-        Value::Chains(chains) => json!({
-            "sort": "chains",
-            "chains": chains
-                .iter()
-                .map(|chain| {
-                    let mut out = Map::new();
-                    out.insert("target".into(), json!(chain.target));
-                    if let Some(into) = chain.into {
-                        out.insert("into".into(), json!(into));
-                    }
-                    let paths: Vec<Json> = chain.paths.iter().map(|path| Json::Array(path.iter().map(segment).collect())).collect();
-                    out.insert("paths".into(), Json::Array(paths));
-                    if let Some(total) = &chain.total {
-                        out.insert("total".into(), bigint(total));
-                    }
-                    Json::Object(out)
-                })
                 .collect::<Vec<_>>(),
         }),
     }
