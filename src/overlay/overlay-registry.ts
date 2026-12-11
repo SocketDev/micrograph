@@ -1,7 +1,9 @@
 import { MICRO_SBOM_OVERLAY_SPECS } from './micro-sbom-overlays.generated.js'
 import {
+  graphAlternativeOf,
   graphMemberType,
   graphValueStructured,
+  isGraphUnion,
   sameGraphValueType,
 } from '../graph/graph-spec.js'
 import { isObject } from '../format/document.js'
@@ -31,23 +33,23 @@ export type GraphOverlaySpec<Value> = {
   readonly written?: boolean
 }
 
-export type GraphBodySpec<Value> = {
-  readonly body: true
+export type GraphSharedSpec<Value> = {
+  readonly shared: true
   readonly isValue: (value: unknown) => value is Value
   readonly value: GraphValueType
 }
 
 export type GraphOverlayDeclaration<Value> =
-  GraphOverlaySpec<Value> | GraphBodySpec<Value>
+  GraphOverlaySpec<Value> | GraphSharedSpec<Value>
 
 export type GraphOverlayRegistry<Values> = {
   readonly [Name in keyof Values]: GraphOverlayDeclaration<Values[Name]>
 }
 
-export function isGraphBodySpec<Value>(
+export function isGraphSharedSpec<Value>(
   spec: GraphOverlayDeclaration<Value>,
-): spec is GraphBodySpec<Value> {
-  return 'body' in spec
+): spec is GraphSharedSpec<Value> {
+  return 'shared' in spec
 }
 
 export function graphScopedSpec<Values, Name extends keyof Values & string>(
@@ -55,29 +57,29 @@ export function graphScopedSpec<Values, Name extends keyof Values & string>(
   name: Name,
 ): GraphOverlaySpec<Values[Name]> {
   const spec = registry[name]
-  if (isGraphBodySpec(spec)) {
-    throw new Error(`Overlay ${name} holds bodies, not values of subjects`)
+  if (isGraphSharedSpec(spec)) {
+    throw new Error(`Overlay ${name} is a shared type, not an overlay of subjects`)
   }
   return spec
 }
 
-export function graphBodySpecOf<Values>(
+export function graphSharedSpecOf<Values>(
   registry: GraphOverlayRegistry<Values>,
   name: string,
-): GraphBodySpec<unknown> | undefined {
+): GraphSharedSpec<unknown> | undefined {
   const spec = isGraphOverlayName(registry, name) ? registry[name] : undefined
-  return spec && isGraphBodySpec(spec) ? spec : undefined
+  return spec && isGraphSharedSpec(spec) ? spec : undefined
 }
 
 export function graphReferencedSpec<Values>(
   registry: GraphOverlayRegistry<Values>,
   name: string,
   references: string,
-): GraphBodySpec<unknown> {
-  const spec = graphBodySpecOf(registry, references)
+): GraphSharedSpec<unknown> {
+  const spec = graphSharedSpecOf(registry, references)
   if (!spec) {
     throw new Error(
-      `Overlay ${name} references ${references}, which holds no bodies`,
+      `Overlay ${name} references ${references}, which is no shared type`,
     )
   }
   return spec
@@ -103,6 +105,11 @@ export function graphSharedTypes(
     case 'list':
       graphSharedTypes(type.items, found)
       break
+    case 'union':
+      for (const alternative of type.alternatives.values()) {
+        graphSharedTypes(alternative, found)
+      }
+      break
     case 'object':
       for (const property of type.properties.values()) {
         graphSharedTypes(property, found)
@@ -112,7 +119,7 @@ export function graphSharedTypes(
   return found
 }
 
-/** Whether every shared value in `value` is one its body spec accepts. */
+/** Whether every shared value in `value` is one its type's spec accepts. */
 export function graphSharedValuesAccepted<Values>(
   registry: GraphOverlayRegistry<Values>,
   type: GraphValueType,
@@ -124,11 +131,15 @@ export function graphSharedValuesAccepted<Values>(
   switch (type.type) {
     case 'shared':
       return (
-        graphBodySpecOf(registry, type.name)?.isValue(value) === true &&
+        graphSharedSpecOf(registry, type.name)?.isValue(value) === true &&
         graphSharedValuesAccepted(registry, type.value, value)
       )
     case 'ref':
       return graphSharedValuesAccepted(registry, type.value, value)
+    case 'union': {
+      const chosen = [...type.alternatives.values()][graphAlternativeOf(type, value)]
+      return chosen !== undefined && graphSharedValuesAccepted(registry, chosen, value)
+    }
     case 'list':
       return (
         Array.isArray(value) &&
@@ -162,8 +173,9 @@ export function graphSubjectValueType(
 }
 
 /**
- * Refuses a registry with a `/` in a name, a name that is not I-JSON, or a
- * shared type it does not register as a body of that type.
+ * Refuses a registry with a `/` in a name, a name that is not I-JSON, a
+ * single-valued overlay whose value is a union, or a shared type it does not
+ * register as that type.
  */
 export function defineGraphOverlayRegistry<Values>(
   registry: GraphOverlayRegistry<Values>,
@@ -174,9 +186,12 @@ export function defineGraphOverlayRegistry<Values>(
     }
     refuseNonIJsonString(name)
     const spec = registry[name]
-    for (const [body, type] of graphSharedTypes(spec.value)) {
-      if (!sameGraphValueType(graphReferencedSpec(registry, name, body).value, type)) {
-        throw new Error(`Overlay ${name} gives body ${body} another type`)
+    if (!isGraphSharedSpec(spec) && !spec.repeatable && isGraphUnion(spec.value)) {
+      throw new Error(`Overlay ${name} has a union for its value, which no record of its own holds`)
+    }
+    for (const [shared, type] of graphSharedTypes(spec.value)) {
+      if (!sameGraphValueType(graphReferencedSpec(registry, name, shared).value, type)) {
+        throw new Error(`Overlay ${name} gives shared type ${shared} another type`)
       }
     }
   }
@@ -187,11 +202,11 @@ export type MicroSBOMOverlaySpec<Value> = GraphOverlaySpec<Value> & {
   readonly subject: MicroSBOMSubjectKind
 }
 
-export type MicroSBOMBodySpec<Value> = GraphBodySpec<Value>
+export type MicroSBOMSharedSpec<Value> = GraphSharedSpec<Value>
 
 export type MicroSBOMSpec<Value> =
   | MicroSBOMOverlaySpec<Value>
-  | MicroSBOMBodySpec<Value>
+  | MicroSBOMSharedSpec<Value>
 
 export type MicroSBOMRegistry<Values> = {
   readonly [Name in keyof Values]: MicroSBOMSpec<Values[Name]>
@@ -212,21 +227,21 @@ export function microSBOMScopedSpec<Values, Name extends keyof Values & string>(
   name: Name,
 ): MicroSBOMOverlaySpec<Values[Name]> {
   const spec = registry[name]
-  if (isGraphBodySpec(spec)) {
-    throw new Error(`Overlay ${name} holds bodies, not values of subjects`)
+  if (isGraphSharedSpec(spec)) {
+    throw new Error(`Overlay ${name} is a shared type, not an overlay of subjects`)
   }
   return spec
 }
 
-export const isMicroSBOMBodySpec: <Value>(
+export const isMicroSBOMSharedSpec: <Value>(
   spec: MicroSBOMSpec<Value>,
-) => spec is MicroSBOMBodySpec<Value> = isGraphBodySpec
+) => spec is MicroSBOMSharedSpec<Value> = isGraphSharedSpec
 
 export const microSBOMReferencedSpec: <Values>(
   registry: MicroSBOMRegistry<Values>,
   name: string,
   references: string,
-) => MicroSBOMBodySpec<unknown> = graphReferencedSpec
+) => MicroSBOMSharedSpec<unknown> = graphReferencedSpec
 
 export type GraphOverlayName<Values> = keyof Values & string
 

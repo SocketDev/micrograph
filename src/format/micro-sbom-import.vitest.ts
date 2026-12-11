@@ -160,12 +160,12 @@ describe('importMicroSBOM', () => {
     for (const [at, doc] of docs.entries()) {
       written.push(await expectRoundTrip(await withValues(doc, at + 1)))
     }
-    // Bodies, and chunk trees of values and of a record's own lists.
+    // A shared type's space, and chunk trees of values and of a record's own lists.
     for (const name of [
       'test.note',
-      'test.lists/value/notes/chunk',
-      'test.lists/value/lines/chunks',
-      'test.use/entries/chunk',
+      'test.lists/lines/value/chunk',
+      'test.lists/lines//entries/chunk',
+      'test.use//entries/chunk',
     ]) {
       expect(written.join('')).toContain(`"name":"${name}"`)
     }

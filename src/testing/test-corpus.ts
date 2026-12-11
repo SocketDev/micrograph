@@ -44,6 +44,24 @@ const ADVISORY: GraphValueType = {
   required: ['id', 'summary'],
 }
 
+const HASH: GraphValueType = {
+  type: 'object',
+  properties: new Map<string, GraphValueType>([
+    ['alg', { type: 'string' }],
+    [
+      'content',
+      {
+        type: 'union',
+        alternatives: new Map<string, GraphValueType>([
+          ['hex', { type: 'hex' }],
+          ['text', { type: 'string' }],
+        ]),
+      },
+    ],
+  ]),
+  required: ['alg', 'content'],
+}
+
 const EXAMPLE_REGISTRY = defineGraphOverlayRegistry({
   ...MICRO_SBOM_OVERLAYS,
   'example.optional': {
@@ -52,11 +70,17 @@ const EXAMPLE_REGISTRY = defineGraphOverlayRegistry({
     value: { type: 'true' },
     isValue: (value: unknown): value is true => value === true,
   },
-  'example.advisory': { body: true, value: ADVISORY, isValue: isJsonObject },
+  'example.advisory': { shared: true, value: ADVISORY, isValue: isJsonObject },
   'example.affects': {
     subject: 'package',
     repeatable: true,
     value: { type: 'shared', name: 'example.advisory', value: ADVISORY },
+    isValue: isJsonObject,
+  },
+  'example.hash': {
+    subject: 'package',
+    repeatable: false,
+    value: HASH,
     isValue: isJsonObject,
   },
 })

@@ -25,7 +25,9 @@ type FieldMember = Exclude<CycloneDXComponentMember, 'evidence'>
 export type CycloneDXComponentFields = {
   readonly type: CycloneDXComponentType
   readonly name: string
-} & { readonly [Member in Exclude<FieldMember, 'type' | 'name'>]?: JsonValue }
+} & {
+  readonly [Member in Exclude<FieldMember, 'type' | 'name'>]?: CycloneDXOverlayValues[`cyclonedx.${Member}`]
+}
 
 // Nodes; the BOM is the workspace subject `[producer, workspace]`.
 export type CycloneDXExported = { readonly node: number; readonly producer: number; readonly workspace: number }

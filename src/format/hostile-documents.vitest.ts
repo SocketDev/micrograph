@@ -171,8 +171,6 @@ function withRecords(...records: Record<string, unknown>[]): Doc {
   return [...base(), ...records]
 }
 
-const FILE = { file: 'manifest' }
-
 // A record of member locations over the workspace's three members.
 function definedAt(form: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -182,6 +180,19 @@ function definedAt(form: Record<string, unknown>): Record<string, unknown> {
     subjects: 3,
     ...form,
   }
+}
+
+// An item space record of `spot`, holding `entries`.
+function items(spot: string, entries: readonly unknown[]): Record<string, unknown> {
+  return { type: 'overlay', name: spot, scope: [], subjects: entries.length, entries }
+}
+
+// definedAt's record and its locations' files, the first item `manifest`.
+function located(
+  form: Record<string, unknown>,
+  files: readonly unknown[] = ['manifest'],
+): Record<string, unknown>[] {
+  return [definedAt(form), items('definedAt//file', files)]
 }
 
 function run(
@@ -218,7 +229,7 @@ describe.concurrent('a well-formed document', { timeout: 60_000 }, () => {
   it('is the same after composing it with itself many times', async ({
     expect,
   }) => {
-    const doc = withRecords(definedAt({ values: [[FILE]], column: '000' }))
+    const doc = withRecords(...located({ values: [[0]], column: '000' }))
     const written = canonicalJson(doc)
     expect(await run('compose', { docs: [doc] })).toMatchObject(
       returned({ text: written }),
@@ -237,14 +248,17 @@ describe.concurrent('a well-formed document', { timeout: 60_000 }, () => {
 
   it('refuses two values of one single-valued subject', async ({ expect }) => {
     const generatedBy = (name: string) =>
-      withRecords({
-        type: 'overlay',
-        name: 'producer',
-        scope: [],
-        subjects: 1,
-        at: [0],
-        entries: [{ name }],
-      })
+      withRecords(
+        {
+          type: 'overlay',
+          name: 'producer',
+          scope: [],
+          subjects: 1,
+          at: [0],
+          entries: [0],
+        },
+        items('producer/name', [name]),
+      )
     expect(
       await run('compose', { docs: [generatedBy('a'), generatedBy('b')] }),
     ).toMatchObject(threw('GraphOverlayError', 'O3'))
@@ -400,6 +414,12 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     expect(await run('validate', doc)).toMatchObject(rules('W13'))
   })
 
+  it('reports W13 past a space record it cannot read', async ({ expect }) => {
+    const doc = [...copiedTree(), items('definedAt//nothing', ['x'])]
+    const problems = await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)
+    expect(problems.map(({ rule }) => rule)).toEqual(['O1', 'W13'])
+  })
+
   it('counts every group for the usual dependency', async ({ expect }) => {
     expect(await run('validate', lockfile())).toMatchObject(rules())
     const third = (doc: Doc) =>
@@ -473,12 +493,12 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
   it('reads around records of unknown types', async ({ expect }) => {
     const unknown = { type: 'example.extra', note: 1 }
     let doc = withRecords(
-      definedAt({ at: [0, 1, 1], entries: [[FILE], [FILE], [FILE]] }),
+      ...located({ at: [0, 1, 1], entries: [[0], [0], [0]] }),
     )
     for (const at of [12, 11, 7, 3, 1]) {
       doc = inserted(doc, at, unknown)
     }
-    const written = withRecords(definedAt({ values: [[FILE]], column: '000' }))
+    const written = withRecords(...located({ values: [[0]], column: '000' }))
     expect(await run('validate', doc)).toMatchObject(rules())
     expect(await run('compose', doc)).toMatchObject(
       returned({ rules: [], text: canonicalJson(written) }),
@@ -503,32 +523,32 @@ describe.concurrent('claimed sizes', { timeout: 60_000 }, () => {
   it.for([
     [
       'far more subjects, sparse',
-      { subjects: 2 ** 52, at: [0], entries: [[FILE]] },
+      { subjects: 2 ** 52, at: [0], entries: [[0]] },
     ],
     [
       'far more subjects, a column',
-      { subjects: 2 ** 52, values: [[FILE]], column: '000' },
+      { subjects: 2 ** 52, values: [[0]], column: '000' },
     ],
     [
       'far more subjects, in one run',
-      { subjects: 2 ** 52, values: [[FILE]], column: '0', lengths: [2 ** 52] },
+      { subjects: 2 ** 52, values: [[0]], column: '0', lengths: [2 ** 52] },
     ],
     [
       'a run past every number',
-      { values: [[FILE]], column: '01', lengths: [3, 2 ** 53] },
+      { values: [[0]], column: '01', lengths: [3, 2 ** 53] },
     ],
     [
       'a gap past 2^32',
-      { subjects: 2 ** 33, at: [2 ** 32], entries: [[FILE]] },
+      { subjects: 2 ** 33, at: [2 ** 32], entries: [[0]] },
     ],
-    ['a negative gap', { at: [-1], entries: [[FILE]] }],
-    ['a negative count', { subjects: -1, at: [0], entries: [[FILE]] }],
-    ['a fractional count', { subjects: 1.5, at: [0], entries: [[FILE]] }],
-    ['a count as a string', { subjects: '3', at: [0], entries: [[FILE]] }],
-    ['too few subjects', { subjects: 2, at: [0], entries: [[FILE]] }],
-    ['too many subjects', { subjects: 4, at: [0], entries: [[FILE]] }],
+    ['a negative gap', { at: [-1], entries: [[0]] }],
+    ['a negative count', { subjects: -1, at: [0], entries: [[0]] }],
+    ['a fractional count', { subjects: 1.5, at: [0], entries: [[0]] }],
+    ['a count as a string', { subjects: '3', at: [0], entries: [[0]] }],
+    ['too few subjects', { subjects: 2, at: [0], entries: [[0]] }],
+    ['too many subjects', { subjects: 4, at: [0], entries: [[0]] }],
   ] as const)('refuses %s', async ([, form], { expect }) => {
-    const doc = withRecords(definedAt(form))
+    const doc = withRecords(...located(form))
     const limits = { ms: 5000 }
     expect(await run('validate', doc, limits)).toMatchObject(rules('O2'))
     expect(await run('loadOverlays', doc, limits)).toMatchObject(
@@ -545,7 +565,7 @@ describe.concurrent('claimed sizes', { timeout: 60_000 }, () => {
     ['a scope of a string', ['__proto__']],
     ['a scope that is no list', PRODUCER],
   ] as const)('refuses %s', async ([, scope], { expect }) => {
-    const doc = withRecords(definedAt({ scope, at: [0], entries: [[FILE]] }))
+    const doc = withRecords(...located({ scope, at: [0], entries: [[0]] }))
     expect(await run('validate', doc)).toMatchObject(rules('O1'))
     expect(await run('loadOverlays', doc)).toMatchObject(
       threw('GraphOverlayError', 'O1'),
@@ -553,45 +573,45 @@ describe.concurrent('claimed sizes', { timeout: 60_000 }, () => {
   })
 })
 
-describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
+describe.concurrent('overlay forms and items', { timeout: 60_000 }, () => {
   it.for([
-    ['positions with runs', { at: [0], entries: [[FILE]], lengths: [1] }],
-    ['entries with values', { at: [0], entries: [[FILE]], values: [[FILE]] }],
+    ['positions with runs', { at: [0], entries: [[0]], lengths: [1] }],
+    ['entries with values', { at: [0], entries: [[0]], values: [[0]] }],
     [
       'a column with entries',
-      { values: [[FILE]], column: '000', entries: [[FILE]] },
+      { values: [[0]], column: '000', entries: [[0]] },
     ],
-    ['a short column', { values: [[FILE]], column: '00' }],
-    ['a long column', { values: [[FILE]], column: '0000' }],
-    ['a symbol past no value', { values: [[FILE]], column: '002' }],
-    ['a symbol that is no digit', { values: [[FILE]], column: '0-0' }],
-    ['a symbol past ASCII', { values: [[FILE]], column: '0é0' }],
-    ['a run of none', { values: [[FILE]], column: '01', lengths: [3, 0] }],
+    ['a short column', { values: [[0]], column: '00' }],
+    ['a long column', { values: [[0]], column: '0000' }],
+    ['a symbol past no value', { values: [[0]], column: '002' }],
+    ['a symbol that is no digit', { values: [[0]], column: '0-0' }],
+    ['a symbol past ASCII', { values: [[0]], column: '0é0' }],
+    ['a run of none', { values: [[0]], column: '01', lengths: [3, 0] }],
     [
       'two alike runs side by side',
-      { values: [[FILE]], column: '00', lengths: [1, 2] },
+      { values: [[0]], column: '00', lengths: [1, 2] },
     ],
     [
       'runs short of the count',
-      { values: [[FILE]], column: '0', lengths: [2] },
+      { values: [[0]], column: '0', lengths: [2] },
     ],
-    ['runs that are no list', { values: [[FILE]], column: '0', lengths: 'x' }],
-    ['a repeated position', { at: [0, 0], entries: [[FILE], [FILE]] }],
-    ['fewer entries than positions', { at: [0, 1], entries: [[FILE]] }],
-    ['positions that are no list', { at: 'x', entries: [[FILE]] }],
-    ['a column that is no string', { values: [[FILE]], column: true }],
+    ['runs that are no list', { values: [[0]], column: '0', lengths: 'x' }],
+    ['a repeated position', { at: [0, 0], entries: [[0], [0]] }],
+    ['fewer entries than positions', { at: [0, 1], entries: [[0]] }],
+    ['positions that are no list', { at: 'x', entries: [[0]] }],
+    ['a column that is no string', { values: [[0]], column: true }],
     [
       'a sparse symbol past the values',
-      { at: [0], values: [[FILE]], column: '1' },
+      { at: [0], values: [[0]], column: '1' },
     ],
     ['values that are no list', { values: 'x', column: '000' }],
     ['no form at all', {}],
     ['no positions', { at: [], entries: [] }],
     ['no values in a column', { values: [], column: '000' }],
     ['no values in a sparse form', { at: [0], values: [], column: '' }],
-    ['no runs', { values: [[FILE]], column: '', lengths: [] }],
+    ['no runs', { values: [[0]], column: '', lengths: [] }],
   ] as const)('refuses %s', async ([, form], { expect }) => {
-    const doc = withRecords(definedAt(form))
+    const doc = withRecords(...located(form))
     expect(await run('validate', doc)).toMatchObject(rules('O2'))
     expect(await run('loadOverlays', doc)).toMatchObject(
       threw('GraphOverlayError', 'O2'),
@@ -599,21 +619,25 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
   })
 
   it.for([
-    ['a value its spec refuses', [[{ file: 5 }]], 'O3'],
-    ['a repeatable value that is no list', [FILE], 'O3'],
-    ['an empty list', [[]], 'O3'],
-    ['a list out of order', [[{ file: 'b' }, { file: 'a' }]], 'O3'],
-    ['a list with repeats', [[FILE, FILE]], 'O3'],
-  ] as const)('refuses %s', async ([, entries, rule], { expect }) => {
-    const doc = withRecords(definedAt({ at: [0], entries }))
+    ['a value its spec refuses', [[0]], [5]],
+    ['a repeatable value that is no list', ['x'], ['manifest']],
+    ['an empty list', [[]], ['manifest']],
+    ['a list out of order', [[1, 0]], ['a', 'b']],
+    ['a list with repeats', [[0, 0]], ['manifest']],
+    ['an item number past its space', [[1]], ['manifest']],
+    ['items out of order', [[0, 1]], ['b', 'a']],
+    ['an item that no value holds', [[0]], ['a', 'b']],
+  ] as const)('refuses %s', async ([, entries, files], { expect }) => {
+    const rule = 'O3'
+    const doc = withRecords(...located({ at: [0], entries }, files))
     expect(await run('validate', doc)).toMatchObject(rules(rule))
     expect(await run('loadOverlays', doc)).toMatchObject(
       threw('GraphOverlayError', rule),
     )
   })
 
-  const A = [{ file: 'a' }]
-  const B = [{ file: 'b' }]
+  const A = [0]
+  const B = [1]
   it.for([
     ['a column of values out of order', { values: [B, A], column: '010' }],
     ['a column of repeated values', { values: [A, A], column: '010' }],
@@ -623,30 +647,25 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
     ],
     ['repeated sparse values', { at: [0, 1], values: [A, A], column: '01' }],
   ] as const)('refuses %s', async ([, form], { expect }) => {
-    const doc = withRecords(definedAt(form))
+    const doc = withRecords(...located(form, ['a', 'b']))
     expect(await run('validate', doc)).toMatchObject(rules('O3'))
     expect(await run('loadOverlays', doc)).toMatchObject(
       threw('GraphOverlayError', 'O3'),
     )
   })
 
-  const BODY = 11
-  const advisory = (value: unknown) => ({
-    type: 'overlay',
-    name: 'example.advisory',
-    value,
-  })
-  // Both of the producer's packages reference these positions.
-  const affects = (...positions: unknown[]) => ({
+  const advisories = (...values: unknown[]) => items('example.advisory', values)
+  // Both of the producer's packages hold these items.
+  const affects = (...numbers: unknown[]) => ({
     type: 'overlay',
     name: 'example.affects',
     scope: [PRODUCER],
     subjects: 2,
-    entries: [positions, positions],
+    entries: [numbers, numbers],
   })
 
-  it('reads values that reference a body', async ({ expect }) => {
-    const doc = withRecords(advisory({ id: 'EX-1' }), affects(BODY))
+  it('reads values that hold an item of a shared type', async ({ expect }) => {
+    const doc = withRecords(advisories({ id: 'EX-1' }), affects(0))
     expect(await run('validate', doc)).toMatchObject(rules())
     expect(await run('compose', doc)).toMatchObject(
       returned({ rules: [], text: canonicalJson(doc) }),
@@ -654,28 +673,24 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
   })
 
   it.for([
-    ['a record that is no body', [4], 'O4'],
-    ['a body of another name', [BODY + 1], 'O4'],
-    ['a position past the end', [1e6], 'O4'],
-    ['a negative position', [-1], 'O3'],
-    ['a fractional position', [1.5], 'O3'],
+    ['past its space', [1]],
+    ['far past its space', [1e6]],
+    ['that is negative', [-1]],
+    ['that is fractional', [1.5]],
+    ['that is a string', ['0']],
   ] as const)(
-    'refuses a reference to %s',
-    async ([, positions, rule], { expect }) => {
-      const doc = withRecords(
-        advisory({ id: 'EX-1' }),
-        { type: 'overlay', name: 'example.other', value: { id: 'EX-2' } },
-        affects(...positions),
-      )
-      expect(await run('validate', doc)).toMatchObject(rules(rule))
+    'refuses an item number %s',
+    async ([, numbers], { expect }) => {
+      const doc = withRecords(advisories({ id: 'EX-1' }), affects(...numbers))
+      expect(await run('validate', doc)).toMatchObject(rules('O3'))
       expect(await run('loadOverlays', doc)).toMatchObject(
-        threw('GraphOverlayError', rule),
+        threw('GraphOverlayError', 'O3'),
       )
     },
   )
 
-  it('refuses a body its spec refuses', async ({ expect }) => {
-    const doc = withRecords(advisory('not an object'), affects(BODY))
+  it('refuses an item its spec refuses', async ({ expect }) => {
+    const doc = withRecords(advisories('not an object'), affects(0))
     expect(await run('validate', doc)).toMatchObject(rules('O3'))
     expect(await run('loadOverlays', doc)).toMatchObject(
       threw('GraphOverlayError', 'O3'),
@@ -683,50 +698,59 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
   })
 
   it.for([
-    ['a body with a subject count', [{ ...advisory({}), subjects: 1 }], 'O2'],
     [
-      'a body with no value',
-      [{ type: 'overlay', name: 'example.advisory' }],
-      'O3',
-    ],
-    [
-      'a body of a scoped overlay',
-      [{ type: 'overlay', name: 'definedAt', value: FILE }],
+      'a record with no scope that is no chunk',
+      [{ type: 'overlay', name: 'example.advisory', value: {} }],
       'O1',
     ],
     [
-      'a scoped record of a body overlay',
+      'a record of a scoped overlay with no scope',
+      [{ type: 'overlay', name: 'definedAt', value: [0] }],
+      'O1',
+    ],
+    [
+      'an item space record with a scope',
       [
         {
-          ...definedAt({ at: [0], entries: [[FILE]] }),
+          ...definedAt({ at: [0], entries: [{}] }),
           name: 'example.advisory',
         },
       ],
       'O1',
     ],
     [
+      'two records of one item space',
+      [advisories({}), advisories({})],
+      'O1',
+    ],
+    [
       'two records of one scope',
       [
-        definedAt({ at: [0], entries: [[FILE]] }),
-        definedAt({ at: [1], entries: [[FILE]] }),
+        definedAt({ at: [0], entries: [[0]] }),
+        definedAt({ at: [1], entries: [[0]] }),
+        items('definedAt//file', ['manifest']),
       ],
       'O1',
     ],
     [
       'a record under the scope of another',
       [
-        definedAt({ at: [0], entries: [[FILE]] }),
+        definedAt({ at: [0], entries: [[0]] }),
         {
-          ...definedAt({ at: [0], entries: [[FILE]] }),
+          ...definedAt({ at: [0], entries: [[0]] }),
           scope: [PRODUCER],
           subjects: 3,
         },
+        items('definedAt//file', ['manifest']),
       ],
       'O1',
     ],
     [
-      'a body after a scoped record',
-      [definedAt({ at: [0], entries: [[FILE]] }), advisory({})],
+      'a chunk after a scoped record',
+      [
+        ...located({ at: [0], entries: [[0]] }),
+        { type: 'overlay', name: 'definedAt/entries/chunk', value: [[0]] },
+      ],
       'W11',
     ],
   ] as const)('reports %s', async ([, records, rule], { expect }) => {
@@ -735,19 +759,18 @@ describe.concurrent('overlay forms and bodies', { timeout: 60_000 }, () => {
     )
   })
 
-  it('takes a body whose value names another body as plain data', async ({
+  it('takes an item whose value names another item as plain data, and writes only items held', async ({
     expect,
   }) => {
     const doc = withRecords(
-      advisory({ see: BODY + 1 }),
-      advisory({ id: 'EX-2' }),
-      affects(BODY),
+      advisories({ id: 'EX-2' }, { see: 0 }),
+      affects(1),
     )
     expect(await run('validate', doc)).toMatchObject(rules())
     const written = canonicalJson([
       ...base(),
-      advisory({ see: BODY + 1 }),
-      affects(BODY),
+      advisories({ see: 0 }),
+      affects(0),
     ])
     expect(await run('compose', doc)).toMatchObject(
       returned({ rules: [], text: written }),
@@ -778,22 +801,22 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
   const deep = (depth: number) =>
     `${'{"a":'.repeat(depth)}1${'}'.repeat(depth)}`
 
-  const body = (value: string) =>
+  const item = (value: string) =>
     textWith(
-      `{"type":"overlay","name":"example.advisory","value":${value}}`,
+      `{"type":"overlay","name":"example.advisory","scope":[],"subjects":1,"entries":[${value}]}`,
       JSON.stringify({
         type: 'overlay',
         name: 'example.affects',
         scope: [PRODUCER],
         subjects: 2,
         at: [0, 1],
-        entries: [[11], [11]],
+        entries: [[0], [0]],
       }),
     )
 
   // A repeatable subject's value as read is the list of its values.
-  it('reads a body as deep as a repeatable value lets it nest', async ({ expect }) => {
-    const text = body(deep(GRAPH_MAX_VALUE_DEPTH - 1))
+  it('reads an item as deep as a repeatable value lets it nest', async ({ expect }) => {
+    const text = item(deep(GRAPH_MAX_VALUE_DEPTH - 1))
     expect(await run('validate', { text })).toMatchObject(rules())
     expect(await run('canonical', { text })).toMatchObject({ kind: 'returned' })
     expect(await run('compose', { text })).toMatchObject(
@@ -801,8 +824,8 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
     )
   })
 
-  it('refuses a body nesting deeper than its value lets it', async ({ expect }) => {
-    const text = body(deep(GRAPH_MAX_VALUE_DEPTH))
+  it('refuses an item nesting deeper than its value lets it', async ({ expect }) => {
+    const text = item(deep(GRAPH_MAX_VALUE_DEPTH))
     expect(await run('validate', { text })).toMatchObject(rules('O3'))
   })
 
@@ -819,12 +842,15 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
 
   it('keeps __proto__ and constructor as plain names', async ({ expect }) => {
     const text = textWith(
-      '{"type":"overlay","name":"environment","scope":[10],"subjects":1,"at":[0],"entries":[{"__proto__":"1.0","constructor":"2.0"}]}',
+      '{"type":"overlay","name":"environment","scope":[10],"subjects":1,"at":[0],"entries":[[0,1]]}',
+      '{"type":"overlay","name":"environment//key","scope":[],"subjects":2,"entries":["__proto__","constructor"]}',
+      '{"type":"overlay","name":"environment//value","scope":[],"subjects":2,"entries":["1.0","2.0"]}',
     )
+    expect(await run('validate', { text })).toMatchObject(rules())
     const outcome = await run('compose', { text })
     expect(outcome).toMatchObject(returned({ rules: [] }))
     expect(JSON.stringify(outcome)).toContain(
-      String.raw`{\"__proto__\":\"1.0\",\"constructor\":\"2.0\"}`,
+      String.raw`[\"__proto__\",\"constructor\"]`,
     )
     const inRecord = JSON.stringify(base()).replace(
       '{"type":"package","id":"alpha@1"}',
@@ -838,6 +864,18 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
     expect(await run('compose', named)).toMatchObject(
       returned({ rules: [], text: canonicalJson(named) }),
     )
+  })
+
+  it.for([
+    ['out of key order', [[1, 0]], ['a', 'b']],
+    ['with a key twice', [[0, 1]], ['a', 'a']],
+  ] as const)('refuses map entries %s', async ([, entries, keys], { expect }) => {
+    const doc = withRecords(
+      { type: 'overlay', name: 'environment', scope: [PRODUCER], subjects: 1, at: [0], entries },
+      items('environment//key', keys),
+      items('environment//value', ['1', '2']),
+    )
+    expect(await run('validate', doc)).toMatchObject(rules('O3'))
   })
 
   it('orders pairs by code unit', async ({ expect }) => {
@@ -896,13 +934,16 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
 
   it('writes numbers in one spelling', async ({ expect }) => {
     const doc = withRecords(
-      definedAt({ at: [0], entries: [[{ file: 'f', start: -0, end: 1e21 }]] }),
+      definedAt({ at: [0], entries: [[0]] }),
+      items('definedAt//end', [1e21]),
+      items('definedAt//file', ['f']),
+      items('definedAt//start', [-0]),
     )
     expect(await run('validate', doc)).toMatchObject(rules())
     const outcome = await run('compose', doc)
     expect(outcome).toMatchObject(returned({ rules: [] }))
-    expect(JSON.stringify(outcome)).toContain(String.raw`\"end\":1e+21,`)
-    expect(JSON.stringify(outcome)).toContain(String.raw`\"start\":0}`)
+    expect(JSON.stringify(outcome)).toContain(String.raw`\"entries\":[1e+21]`)
+    expect(JSON.stringify(outcome)).toContain(String.raw`\"entries\":[0]`)
   })
 })
 
@@ -1022,18 +1063,18 @@ describe('documents built in memory', () => {
 describe('registries', () => {
   const location = MICRO_SBOM_OVERLAYS.definedAt
 
-  it('refuses a reference to a name with no bodies', () => {
+  it('refuses a reference to a name that is no shared type', () => {
     expect(() =>
       defineGraphOverlayRegistry({
         affects: { ...location, value: { type: 'shared', name: 'missing', value: { type: 'json' } } },
       }),
-    ).toThrow('holds no bodies')
+    ).toThrow('is no shared type')
     expect(() =>
       defineGraphOverlayRegistry({
         located: location,
         affects: { ...location, value: { type: 'shared', name: 'located', value: { type: 'json' } } },
       }),
-    ).toThrow('holds no bodies')
+    ).toThrow('is no shared type')
   })
 
   it('reads overlays named like object members', async () => {
@@ -1043,10 +1084,10 @@ describe('registries', () => {
       hasOwnProperty: location,
     })
     const doc = withRecords(
-      ...['__proto__', 'constructor', 'hasOwnProperty'].map(name => ({
-        ...definedAt({ at: [0], entries: [[FILE]] }),
-        name,
-      })),
+      ...['__proto__', 'constructor', 'hasOwnProperty'].flatMap(name => [
+        { ...definedAt({ at: [0], entries: [[0]] }), name },
+        items(`${name}//file`, ['manifest']),
+      ]),
     )
     expect(await validateMicroSBOM(doc, registry)).toEqual([])
     const refused = withRecords({
@@ -1117,11 +1158,11 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     ['a version given as text', [{ ...MICRO_SBOM_HEADER, version: '1' }], 'E5'],
     ['a header of no version', [{ type: 'header', spec: 'micro-sbom' }], 'E5'],
     [
-      'a body after a scoped record',
-      withRecords(definedAt({ at: [0], entries: [[FILE]] }), {
+      'a chunk after a scoped record',
+      withRecords(...located({ at: [0], entries: [[0]] }), {
         type: 'overlay',
-        name: 'example.advisory',
-        value: {},
+        name: 'definedAt/entries/chunk',
+        value: [[0]],
       }),
       'W11',
     ],
@@ -1229,13 +1270,13 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
 })
 
 // One at a time, so each time limit measures the code, not its neighbours.
-describe('shared bodies', { timeout: 120_000 }, () => {
-  // The document holds the body once; a reader holding it once per subject
+describe('shared items', { timeout: 120_000 }, () => {
+  // The document holds the item once; a reader holding it once per subject
   // holds `n` copies, far past its heap limit.
-  const input = { shape: 'sharedBody', n: 20_000, chars: 2_000_000 }
+  const input = { shape: 'sharedItem', n: 20_000, chars: 2_000_000 }
   const limits = { ms: 30_000, heapMb: 256 }
 
-  it('are read once however many subjects reference them', async ({
+  it('are read once however many subjects hold them', async ({
     expect,
   }) => {
     expect(await run('validate', input, limits)).toMatchObject(rules())

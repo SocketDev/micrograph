@@ -33,5 +33,6 @@
   {"dependencyGroups":[25,27],"key":"m2","type":"member"},
   {"members":[29,30,31],"root":29,"type":"workspace","unreached":[10,11,12,13,14,15,16,17,18,19,20,21]},
   {"tool":"t","type":"producer","workspaces":[32]},
-  {"at":[0],"entries":[[{"file":"m-1"}]],"name":"declarations","scope":[33,32,29],"subjects":18,"type":"overlay"}
+  {"at":[0],"entries":[[0]],"name":"declarations","scope":[33,32,29],"subjects":18,"type":"overlay"},
+  {"entries":["m-1"],"name":"declarations//file","scope":[],"subjects":1,"type":"overlay"}
 ]

@@ -164,7 +164,7 @@ impl Reader<'_> {
                 self.out_of_block.push(Problem::at(
                     &spec.rules.blocks,
                     at,
-                    "a body after a scoped overlay",
+                    "a chunk after a scoped overlay",
                 ));
             }
             return -1;

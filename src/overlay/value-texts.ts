@@ -1,19 +1,31 @@
-import { canonicalJson, canonicalJsonKnowing } from '../util/canonical-json.js'
+import {
+  canonicalJsonKnowing,
+  canonicalJsonOfIJson,
+  type KnownTexts,
+} from '../util/canonical-json.js'
 
 // A value is not changed once held or read, so an object's text is kept for
 // as long as what holds or reads it.
 export class GraphValueTexts {
-  private readonly texts = new WeakMap<object, string>()
+  constructor(
+    private readonly texts = new WeakMap<object, string>(),
+    private readonly json: (value: unknown, known: KnownTexts) => string = canonicalJsonKnowing,
+  ) {}
+
+  // Documents are found I-JSON before they are read.
+  reading(): GraphValueTexts {
+    return new GraphValueTexts(this.texts, canonicalJsonOfIJson)
+  }
 
   readonly known = (value: object): string | undefined => this.texts.get(value)
 
   readonly text = (value: unknown): string => {
     if (typeof value !== 'object' || value === null) {
-      return canonicalJson(value)
+      return this.json(value, this.known)
     }
     let text = this.texts.get(value)
     if (text === undefined) {
-      text = canonicalJsonKnowing(value, this.known)
+      text = this.json(value, this.known)
       this.texts.set(value, text)
     }
     return text

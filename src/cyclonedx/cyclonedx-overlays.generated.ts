@@ -53,13 +53,157 @@ export const CYCLONE_DX_COMPONENT_SCOPE_VALUES: readonly CycloneDXComponentScope
   'excluded',
 ]
 
+export type CycloneDXHashAlg =
+  | 'MD5'
+  | 'SHA-1'
+  | 'SHA-256'
+  | 'SHA-384'
+  | 'SHA-512'
+  | 'SHA3-256'
+  | 'SHA3-384'
+  | 'SHA3-512'
+  | 'BLAKE2b-256'
+  | 'BLAKE2b-384'
+  | 'BLAKE2b-512'
+  | 'BLAKE3'
+  | 'Streebog-256'
+  | 'Streebog-512'
+
+export const CYCLONE_DX_HASH_ALG_VALUES: readonly CycloneDXHashAlg[] = [
+  'MD5',
+  'SHA-1',
+  'SHA-256',
+  'SHA-384',
+  'SHA-512',
+  'SHA3-256',
+  'SHA3-384',
+  'SHA3-512',
+  'BLAKE2b-256',
+  'BLAKE2b-384',
+  'BLAKE2b-512',
+  'BLAKE3',
+  'Streebog-256',
+  'Streebog-512',
+]
+
+export type CycloneDXHash = { alg: CycloneDXHashAlg; content: string }
+
+export type CycloneDXExternalReferenceType =
+  | 'vcs'
+  | 'issue-tracker'
+  | 'website'
+  | 'advisories'
+  | 'bom'
+  | 'mailing-list'
+  | 'social'
+  | 'chat'
+  | 'documentation'
+  | 'support'
+  | 'source-distribution'
+  | 'distribution'
+  | 'distribution-intake'
+  | 'license'
+  | 'build-meta'
+  | 'build-system'
+  | 'release-notes'
+  | 'security-contact'
+  | 'model-card'
+  | 'log'
+  | 'configuration'
+  | 'evidence'
+  | 'formulation'
+  | 'attestation'
+  | 'threat-model'
+  | 'adversary-model'
+  | 'risk-assessment'
+  | 'vulnerability-assertion'
+  | 'exploitability-statement'
+  | 'pentest-report'
+  | 'static-analysis-report'
+  | 'dynamic-analysis-report'
+  | 'runtime-analysis-report'
+  | 'component-analysis-report'
+  | 'maturity-report'
+  | 'certification-report'
+  | 'codified-infrastructure'
+  | 'quality-metrics'
+  | 'poam'
+  | 'electronic-signature'
+  | 'digital-signature'
+  | 'rfc-9116'
+  | 'patent'
+  | 'patent-family'
+  | 'patent-assertion'
+  | 'citation'
+  | 'other'
+
+export const CYCLONE_DX_EXTERNAL_REFERENCE_TYPE_VALUES: readonly CycloneDXExternalReferenceType[] = [
+  'vcs',
+  'issue-tracker',
+  'website',
+  'advisories',
+  'bom',
+  'mailing-list',
+  'social',
+  'chat',
+  'documentation',
+  'support',
+  'source-distribution',
+  'distribution',
+  'distribution-intake',
+  'license',
+  'build-meta',
+  'build-system',
+  'release-notes',
+  'security-contact',
+  'model-card',
+  'log',
+  'configuration',
+  'evidence',
+  'formulation',
+  'attestation',
+  'threat-model',
+  'adversary-model',
+  'risk-assessment',
+  'vulnerability-assertion',
+  'exploitability-statement',
+  'pentest-report',
+  'static-analysis-report',
+  'dynamic-analysis-report',
+  'runtime-analysis-report',
+  'component-analysis-report',
+  'maturity-report',
+  'certification-report',
+  'codified-infrastructure',
+  'quality-metrics',
+  'poam',
+  'electronic-signature',
+  'digital-signature',
+  'rfc-9116',
+  'patent',
+  'patent-family',
+  'patent-assertion',
+  'citation',
+  'other',
+]
+
+export type CycloneDXProperty = { name?: string; value?: string }
+
+export type CycloneDXExternalReference = { url: string; comment?: string; type: CycloneDXExternalReferenceType; hashes?: readonly (CycloneDXHash)[]; properties?: readonly (CycloneDXProperty)[] }
+
+export type CycloneDXOrganizationalContact = { 'bom-ref'?: string; name?: string; email?: string; phone?: string }
+
+export type CycloneDXPostalAddress = { 'bom-ref'?: string; country?: string; region?: string; locality?: string; postOfficeBoxNumber?: string; postalCode?: string; streetAddress?: string }
+
+export type CycloneDXOrganizationalEntity = { 'bom-ref'?: string; name?: string; address?: CycloneDXPostalAddress; url?: readonly (string)[]; contact?: readonly (CycloneDXOrganizationalContact)[] }
+
 export type CycloneDXOverlayValues = {
   'cyclonedx.bom': Readonly<Record<string, JsonValue>>
   'cyclonedx.type': CycloneDXComponentType
   'cyclonedx.mime-type': string
-  'cyclonedx.supplier': JsonValue
-  'cyclonedx.manufacturer': JsonValue
-  'cyclonedx.authors': JsonValue
+  'cyclonedx.supplier': CycloneDXOrganizationalEntity
+  'cyclonedx.manufacturer': CycloneDXOrganizationalEntity
+  'cyclonedx.authors': readonly (CycloneDXOrganizationalContact)[]
   'cyclonedx.author': string
   'cyclonedx.publisher': string
   'cyclonedx.group': string
@@ -69,7 +213,7 @@ export type CycloneDXOverlayValues = {
   'cyclonedx.isExternal': boolean
   'cyclonedx.description': string
   'cyclonedx.scope': CycloneDXComponentScope
-  'cyclonedx.hashes': JsonValue
+  'cyclonedx.hashes': readonly (CycloneDXHash)[]
   'cyclonedx.licenses': JsonValue
   'cyclonedx.copyright': string
   'cyclonedx.patentAssertions': JsonValue
@@ -80,13 +224,13 @@ export type CycloneDXOverlayValues = {
   'cyclonedx.swid': JsonValue
   'cyclonedx.modified': boolean
   'cyclonedx.pedigree': JsonValue
-  'cyclonedx.externalReferences': JsonValue
+  'cyclonedx.externalReferences': readonly (CycloneDXExternalReference)[]
   'cyclonedx.evidence': JsonValue
   'cyclonedx.releaseNotes': JsonValue
   'cyclonedx.modelCard': JsonValue
   'cyclonedx.data': JsonValue
   'cyclonedx.cryptoProperties': JsonValue
-  'cyclonedx.properties': JsonValue
+  'cyclonedx.properties': readonly (CycloneDXProperty)[]
   'cyclonedx.tags': readonly (string)[]
   'cyclonedx.signature': JsonValue
   'cyclonedx.purlIsRef': true

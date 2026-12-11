@@ -17,7 +17,8 @@ import {
   CYCLONEDX_ROOT_UNSTATED,
   reorderedCycloneDX,
 } from '../testing/test-cyclonedx.js'
-import { CYCLONEDX_OVERLAYS } from './cyclonedx-overlays.js'
+import { parseCycloneDX } from './cyclonedx-bom.js'
+import { CYCLONEDX_OVERLAYS, cycloneDXComponentOverlay } from './cyclonedx-overlays.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../overlay/overlay-records.js'
 import { nestedObjectText } from '../testing/test-utils.js'
 import { cycloneDXRun } from './cyclonedx-equivalence.js'
@@ -27,7 +28,7 @@ import type { MicroSBOMListFlags } from '../format/document.js'
 import type { MicroSBOMMacrographWorkspace } from '../format/macrograph.js'
 import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { JsonValue } from '../util/canonical-json.js'
-import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
+import type { CycloneDXComponentMember, CycloneDXOverlayValues } from './cyclonedx-overlays.js'
 
 type Values = MicroSBOMOverlayValues & CycloneDXOverlayValues
 
@@ -220,6 +221,22 @@ describe('addCycloneDX', () => {
     )
     expect(cycloneDXPurl(overlays, at('eta'), 'eta')).toBe('pkg:generic/eta@1')
     expect(cycloneDXPurl(overlays, at('theta'), 'theta')).toBeUndefined()
+  })
+
+  it('holds typed members as the BOM gives them, long lists in chunks', async () => {
+    const { overlays, producer } = await read(CYCLONEDX_FULL)
+    const at = (id: string) => [producer, packageNode(overlays, id)]
+    const alpha = parseCycloneDX(CYCLONEDX_FULL).components.find(({ bomRef }) => bomRef === 'pkg:npm/alpha@1.0.0')
+    const typed: readonly CycloneDXComponentMember[] = ['supplier', 'manufacturer', 'authors', 'hashes', 'externalReferences']
+    for (const member of typed) {
+      const value = alpha?.members.get(member)
+      expect(value).toBeDefined()
+      expect(overlays.get(cycloneDXComponentOverlay(member), at('pkg:npm/alpha@1.0.0'))).toEqual(value)
+    }
+    expect(overlays.get('cyclonedx.externalReferences', at('pkg:npm/zeta@1.0.0'))).toHaveLength(9)
+    expect(await overlays.document()).toContainEqual(
+      expect.objectContaining({ name: 'cyclonedx.externalReferences//url/entries/chunk' }),
+    )
   })
 
   it('writes documents the validator accepts, lockfile form included', async () => {

@@ -7,13 +7,10 @@ import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import {
   MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
-  isGraphOverlayName,
   graphScopedSpec,
 } from './overlay-registry.js'
 import {
   GraphOverlayError,
-  layOutGraphOverlay,
-  readGraphOverlayForm,
 } from './overlay-forms.js'
 import {
   GraphOverlays,
@@ -21,8 +18,6 @@ import {
   composeMicroSBOMOverlays,
   documentSubjectGraph,
   graphOverlayRecordsOf,
-  graphReadRecord,
-  graphRecordReader,
   rebindMicroSBOMOverlays,
   storeSubjectGraph,
 } from './overlay.js'
@@ -55,7 +50,7 @@ import { validateMicroSBOM } from '../format/validate.js'
 import type {
   MicroSBOM,
   MicroSBOMKind,
-  MicroSBOMOverlayBody,
+  MicroSBOMOverlayChunk,
   MicroSBOMOverlayRecord,
 } from '../format/document.js'
 import type {
@@ -70,6 +65,7 @@ import type {
 } from './overlay.js'
 import type { Adder } from '../testing/test-utils.js'
 import type { JsonValue } from '../util/canonical-json.js'
+import type { GraphValueType } from '../graph/graph-spec.js'
 import type { MicroSBOMNodeInput } from '../store/store.js'
 import type { Random } from '../testing/test-scenarios.js'
 
@@ -106,7 +102,7 @@ function isChoice(value: unknown): value is Choice {
 
 const HOST: GraphOverlayRegistry<HostValues> = {
   ...MICRO_SBOM_OVERLAYS,
-  'example.advisory': { body: true, value: { type: 'json' }, isValue: isAdvisory },
+  'example.advisory': { shared: true, value: { type: 'json' }, isValue: isAdvisory },
   'example.affects': {
     subject: 'package',
     repeatable: true,
@@ -528,7 +524,14 @@ describe('MicroSBOMOverlays', () => {
         name: 'producer',
         scope: [],
         subjects: 1,
-        entries: [{ name: 'example-tool' }],
+        entries: [0],
+      },
+      {
+        type: 'overlay',
+        name: 'producer/name',
+        scope: [],
+        subjects: 1,
+        entries: ['example-tool'],
       },
       {
         type: 'overlay',
@@ -548,7 +551,7 @@ describe('MicroSBOMOverlays', () => {
       },
     ])
     const doc: MicroSBOM = JSON.parse(JSON.stringify(await overlays.document()))
-    expect(doc.slice(-3)).toEqual(encoded)
+    expect(doc.slice(-4)).toEqual(encoded)
     const read = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect(await read.encode()).toEqual(encoded)
     const loaded = await read.store.numbering()
@@ -593,13 +596,21 @@ describe('MicroSBOMOverlays', () => {
       encoded.map(({ name, scope, subjects }) => [name, scope, subjects]),
     ).toEqual([
       ['definedAt', at([producer, workspace]), 2],
+      ['definedAt//file', [], 1],
       ['environment', at([producer]), 1],
+      ['environment//key', [], 1],
+      ['environment//value', [], 1],
       ['producer', [], 1],
+      ['producer/name', [], 1],
       ['test.dev', at([producer, workspace, lib]), 1],
       ['test.labels', [], 4],
+      ['test.labels/', [], 1],
       ['test.notes', at([producer]), 4],
       ['test.paths', at([producer, workspace, lib, libMain]), 3],
+      ['test.paths/', [], 1],
       ['writtenAt', at([producer, workspace, lib]), 3],
+      ['writtenAt//file', [], 1],
+      ['writtenAt//start', [], 1],
     ])
     const scopes = encoded.flatMap(({ scope }) =>
       Array.isArray(scope) ? scope : [],
@@ -615,16 +626,18 @@ describe('MicroSBOMOverlays', () => {
     overlays.set('test.labels', [guava], { type: 2, key: 'b' })
     overlays.set('test.labels', [guava], { type: 1, key: 'a' })
     overlays.set('test.labels', [guava], { type: 1, key: 'a' })
-    const [encoded] = await overlays.encode()
+    const [encoded, items] = await overlays.encode()
     expect(encoded).toMatchObject({
       scope: [],
       subjects: 3,
       at: [1],
+      entries: [[0, 1]],
+    })
+    expect(items).toMatchObject({
+      name: 'test.labels/',
       entries: [
-        [
-          { key: 'a', type: 1 },
-          { key: 'b', type: 2 },
-        ],
+        { key: 'a', type: 1 },
+        { key: 'b', type: 2 },
       ],
     })
   })
@@ -635,21 +648,21 @@ describe('MicroSBOMOverlays', () => {
     overlays.set('test.labels', [guava], { type: 2, key: 'b' })
     overlays.set('test.labels', [guava], { type: 1, key: 'a' })
     const doc = await overlays.document()
-    const last = doc.length - 1
+    const labels = doc.findIndex(record => record.type === 'overlay' && record.name === 'test.labels')
     const listed = (entries: unknown[]): unknown[] => {
       const copy: unknown[] = [...doc]
-      copy[last] = { ...doc[last], entries: [entries] }
+      copy[labels] = { ...doc[labels], entries: [entries] }
       return copy
     }
     const [a, b] = overlays.all('test.labels', [guava])
     await expect(
-      MicroSBOMOverlays.load(listed([b, a]), identity, HOST),
+      MicroSBOMOverlays.load(listed([1, 0]), identity, HOST),
     ).rejects.toThrow(/O3/)
     await expect(
-      MicroSBOMOverlays.load(listed([a, a]), identity, HOST),
+      MicroSBOMOverlays.load(listed([0, 0]), identity, HOST),
     ).rejects.toThrow(/O3/)
     expect(
-      (await MicroSBOMOverlays.load(listed([a, b]), identity, HOST)).all(
+      (await MicroSBOMOverlays.load(listed([0, 1]), identity, HOST)).all(
         'test.labels',
         [guava],
       ),
@@ -679,12 +692,12 @@ describe('MicroSBOMOverlays', () => {
     const overlays = overlaysOf(store)
     overlays.set('producer', [producer], { name: 'example-tool' })
     const doc = await overlays.document()
-    const last = doc.length - 1
-    const changed = (change: Record<string, unknown>): unknown[] => {
-      const copy: unknown[] = [...doc]
-      copy[last] = { ...doc[last], ...change }
-      return copy
-    }
+    const [record, items] = doc.slice(-2)
+    const changed = (change: Record<string, unknown>, space?: Record<string, unknown>): unknown[] => [
+      ...doc.slice(0, -2),
+      { ...record, ...change },
+      { ...items, ...space },
+    ]
     await expect(
       MicroSBOMOverlays.load(changed({ subjects: 2 }), identity, HOST),
     ).rejects.toThrow(/2 subjects/)
@@ -692,7 +705,7 @@ describe('MicroSBOMOverlays', () => {
       MicroSBOMOverlays.load(changed({ scope: [0] }), identity, HOST),
     ).rejects.toThrow(/O1/)
     const unknown = await MicroSBOMOverlays.load(
-      changed({ name: 'x.unknown' }),
+      changed({ name: 'x.unknown' }, { name: 'x.unknown/name' }),
       identity,
       HOST,
     )
@@ -1972,49 +1985,23 @@ async function readings(overlays: Overlays) {
   return read
 }
 
-// The document with each overlay's records merged under scopes of one
+// The document with each overlay's values laid out under scopes of one
 // random length, from the empty scope to full paths.
 async function rescoped(doc: MicroSBOM, next: Random): Promise<MicroSBOM> {
+  const nodes = doc.filter(record => record.type !== 'overlay')
   const graph = documentSubjectGraph(doc)
-  const nodes: MicroSBOM = []
-  const bodies = new Map<number, { name: string; value: unknown }>()
-  const byName = new Map<string, MicroSBOMOverlayRecord[]>()
-  for (const [at, record] of doc.entries()) {
-    if (record.type === 'overlay' && 'scope' in record) {
-      byName.set(record.name, [...(byName.get(record.name) ?? []), record])
-    } else if (record.type === 'overlay') {
-      bodies.set(at, record)
-    } else {
-      nodes.push(record)
-    }
-  }
-  const reader = graphRecordReader(HOST, bodies)
+  const loaded = await MicroSBOMOverlays.load(doc, identity, HOST)
+  const numbering = await loaded.store.numbering()
   const layouts: GraphOverlayLayout[] = []
-  for (const [name, records] of byName) {
-    if (!isGraphOverlayName(HOST, name)) {
-      continue
-    }
+  for (const name of loaded.names) {
     const spec = graphScopedSpec(HOST, name)
     const levels = MICRO_SBOM_SPEC.subjects.get(spec.subject)?.kinds.length ?? 0
     const length = below(next, levels + 1)
-    const readers = new Map<
-      string,
-      { valueAt: (at: number) => unknown; at: number }
-    >()
-    for (const record of records) {
-      readers.set(record.scope.join(), {
-        valueAt: await readGraphOverlayForm(
-          name,
-          graphReadRecord(reader, { name, spec }, { ...record }),
-          record.subjects,
-        ),
-        at: 0,
-      })
-    }
     const laid = new Map<string, GraphOverlayLayout>()
     await forEachGraphSubject(MICRO_SBOM_SPEC, graph, spec.subject, path => {
-      const read = readers.get(path.slice(0, -1).join())
-      const value = read?.valueAt(read.at++)
+      const subject = path.map(at => numbering.nodeAt(at) ?? -1)
+      const all = loaded.all(name, subject)
+      const value = spec.repeatable ? (all.length > 0 ? all : undefined) : loaded.get(name, subject)
       const scope = path.slice(0, length)
       let into = laid.get(scope.join())
       if (!into) {
@@ -2032,8 +2019,8 @@ async function rescoped(doc: MicroSBOM, next: Random): Promise<MicroSBOM> {
   const written = await graphOverlayRecordsOf(layouts, nodes.length)
   return [
     ...nodes,
-    ...written.bodies.map(
-      ({ name, value }): MicroSBOMOverlayBody => ({
+    ...written.chunks.map(
+      ({ name, value }): MicroSBOMOverlayChunk => ({
         type: 'overlay',
         name,
         value,
@@ -2110,21 +2097,18 @@ describe('Loading overlays in their forms', () => {
     },
   )
 
-  it('refuses equal bodies a subject lists as a repeated value', async () => {
+  it('refuses equal items a subject lists as a repeated value', async () => {
     const { store, guava } = reactor(newStore())
     const overlays = overlaysOf(store)
     overlays.set('example.affects', [guava], advisory('EX-1'))
-    const doc: MicroSBOM = JSON.parse(JSON.stringify(await overlays.document()))
-    const body = doc.findIndex(
-      record => record.type === 'overlay' && 'value' in record,
+    const doc: unknown[] = JSON.parse(JSON.stringify(await overlays.document()))
+    const [items, affects] = doc.slice(-2)
+    doc.splice(
+      -2,
+      2,
+      { ...isObject(items) && items, subjects: 2, entries: [advisory('EX-1'), advisory('EX-1')] },
+      { ...isObject(affects) && affects, entries: [[0, 1]] },
     )
-    const record = doc[body]
-    const affects = doc.at(-1)
-    if (!record || !affects || !('entries' in affects)) {
-      throw new Error('No body to repeat')
-    }
-    doc.splice(body + 1, 0, { ...record })
-    doc[doc.length - 1] = { ...affects, entries: [[body, body + 1]] }
     await expect(MicroSBOMOverlays.load(doc, identity, HOST)).rejects.toThrow(
       /O3: overlay example.affects holds values out of order or repeated/,
     )
@@ -2206,14 +2190,16 @@ function advisory(id: string): Advisory {
   return { id, summary: `About ${id}` }
 }
 
-function bodiesOf(doc: MicroSBOM): unknown[] {
+function advisoriesOf(doc: MicroSBOM): unknown[] {
   return doc.flatMap(record =>
-    record.type === 'overlay' && 'value' in record ? [record.value] : [],
+    record.type === 'overlay' && record.name === 'example.advisory' && 'entries' in record && Array.isArray(record.entries)
+      ? record.entries
+      : [],
   )
 }
 
-describe('Shared bodies', () => {
-  it('writes each body once, before the overlays whose values are its position', async () => {
+describe('Shared types', () => {
+  it("writes each value once, in its type's space, and overlays hold its number", async () => {
     const { store, a, b, c1 } = replaced(newStore())
     const numbering = await store.numbering()
     const overlays = overlaysOf(store)
@@ -2221,17 +2207,21 @@ describe('Shared bodies', () => {
       overlays.set('example.affects', [subject], advisory('EX-1'))
     }
     overlays.set('example.affects', [b], advisory('EX-2'))
-    const first = numbering.end
     expect(await overlays.encode()).toEqual([
-      { type: 'overlay', name: 'example.advisory', value: advisory('EX-1') },
-      { type: 'overlay', name: 'example.advisory', value: advisory('EX-2') },
+      {
+        type: 'overlay',
+        name: 'example.advisory',
+        scope: [],
+        subjects: 2,
+        entries: [advisory('EX-1'), advisory('EX-2')],
+      },
       {
         type: 'overlay',
         name: 'example.affects',
         scope: [],
         subjects: 4,
         at: [0, 1, 1],
-        entries: [[first], [first, first + 1], [first]],
+        entries: [[0], [0, 1], [0]],
       },
     ])
     const doc: MicroSBOM = JSON.parse(JSON.stringify(await overlays.document()))
@@ -2265,7 +2255,7 @@ describe('Shared bodies', () => {
     expect(await validateMicroSBOM(doc, HOST)).toEqual([])
   })
 
-  it('composes documents that carry one body into a document with it once', async () => {
+  it('composes documents that carry one value into a document with it once', async () => {
     const parts = await Promise.all(
       [reactor(newStore()), guavaUser(newStore(), ['main'])].map(
         async ({ store }, at) => {
@@ -2284,7 +2274,7 @@ describe('Shared bodies', () => {
     )
     const composed = await composeMicroSBOMOverlays(HOST, identity, ...parts)
     const doc = await composed.document()
-    expect(bodiesOf(doc)).toEqual([advisory('EX-0'), advisory('EX-5')])
+    expect(advisoriesOf(doc)).toEqual([advisory('EX-0'), advisory('EX-5')])
     expect(await validateMicroSBOM(doc, HOST)).toEqual([])
     const read = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect(
@@ -2292,7 +2282,7 @@ describe('Shared bodies', () => {
     ).toEqual([advisory('EX-0'), advisory('EX-5')])
   })
 
-  it('keeps only the bodies of subjects a cut leaves', async () => {
+  it('keeps only the items of subjects a cut leaves', async () => {
     const before = await storeOf(sharedGroup)
     const values = overlaysOf(before)
     for (const path of await storeSubjects(before, 'use')) {
@@ -2302,14 +2292,14 @@ describe('Shared bodies', () => {
     const target = overlaysOf(await storeOf(sharedGroupCut))
     await rebindMicroSBOMOverlays(values, target, await cutOf(before, ['a']))
     const doc = await target.document()
-    expect(bodiesOf(doc)).toEqual([
+    expect(advisoriesOf(doc)).toEqual([
       advisory('member x main b -> a'),
       advisory('member y main b -> a'),
     ])
     expect(await validateMicroSBOM(doc, HOST)).toEqual([])
   })
 
-  it("refuses a merged value its body's spec refuses", async () => {
+  it("refuses a merged value its shared type's spec refuses", async () => {
     const { store } = reactor(newStore())
     const isNumber = (value: unknown): value is number =>
       typeof value === 'number'
@@ -2318,7 +2308,7 @@ describe('Shared bodies', () => {
       'example.levelOf': number
     }> = {
       'example.level': {
-        body: true,
+        shared: true,
         value: { type: 'json' },
         isValue: (value: unknown): value is number =>
           isNumber(value) && value < 10,
@@ -2346,12 +2336,12 @@ describe('Shared bodies', () => {
     )
   })
 
-  it('refuses a value for a body name, and a reference to no body of its name', async () => {
+  it("refuses a value for a shared type's name, and an item number past its space", async () => {
     const { store, a } = replaced(newStore())
     const overlays = overlaysOf(store)
     expect(() =>
       overlays.set('example.advisory', [a], advisory('EX-1')),
-    ).toThrow(/holds bodies/)
+    ).toThrow(/is a shared type/)
     overlays.set('example.affects', [a], advisory('EX-1'))
     const doc: unknown[] = JSON.parse(JSON.stringify(await overlays.document()))
     const record = doc.at(-1)
@@ -2359,13 +2349,125 @@ describe('Shared bodies', () => {
       ? { ...record, entries: [[1]] }
       : record
     await expect(MicroSBOMOverlays.load(doc, identity, HOST)).rejects.toThrow(
-      /O4: overlay example.advisory is named by 1, no earlier body of it/,
+      /O3: overlay example.affects holds item 1 of example.advisory, which has 1/,
     )
+  })
+
+  it('reads a values form of more than ten items in their order as read', async () => {
+    const store = newStore()
+    app(store, Array.from({ length: 40 }, (_, at) => store.add(dep(store.add(pkg(`pkg:maven/x/p${at}`))))))
+    const overlays = overlaysOf(store)
+    const uses = await storeSubjects(store, 'use')
+    for (const [at, use] of uses.entries()) {
+      overlays.set('example.fixedBy', use, advisory(`EX-${at % 12}`))
+    }
+    const doc = await overlays.document()
+    const fixedBy = doc.find(record => record.type === 'overlay' && record.name === 'example.fixedBy')
+    expect(fixedBy && 'values' in fixedBy ? fixedBy.values : undefined).toHaveLength(12)
+    expect(await validateMicroSBOM(doc, HOST)).toEqual([])
+    const read = await MicroSBOMOverlays.load(doc, identity, HOST)
+    expect(await read.encode()).toEqual(await overlays.encode())
+  })
+})
+
+describe('Lists of items', () => {
+  const LINES = defineGraphOverlayRegistry({
+    ...MICRO_SBOM_OVERLAYS,
+    'test.lines': {
+      subject: 'producerPackage',
+      repeatable: false,
+      value: { type: 'list', items: { type: 'string' } },
+      isValue: (value: unknown): value is readonly string[] =>
+        Array.isArray(value) && value.every(each => typeof each === 'string'),
+    },
+  })
+
+  // Each producer's lines on guava, read back from the two composed.
+  async function composed(
+    lines: readonly (readonly string[] | undefined)[],
+  ): Promise<(readonly string[] | undefined)[]> {
+    const parts = [reactor(newStore()), guavaUser(newStore(), ['main'])].map(
+      ({ store, producer, guava }, at) => {
+        const overlays = new MicroSBOMOverlays(store, LINES)
+        const value = lines[at]
+        if (value) {
+          overlays.set('test.lines', [producer, guava], value)
+        }
+        return overlays
+      },
+    )
+    const doc = await (await composeMicroSBOMOverlays(LINES, identity, ...parts)).document()
+    expect(await validateMicroSBOM(doc, LINES)).toEqual([])
+    const read = await MicroSBOMOverlays.load(doc, identity, LINES)
+    const guava = await packageIn(read.store, GUAVA)
+    return (await read.store.numbering())
+      .table('producer')
+      .map(producer => read.get('test.lines', [producer, guava]))
+  }
+
+  it("keeps each producer's equal lists its own, in order, with repeats", async () => {
+    const lines = ['b', 'a', 'b']
+    expect(await composed([lines, [...lines]])).toEqual([lines, lines])
+  })
+
+  it('keeps lists that differ only in order apart', async () => {
+    const read = await composed([['a', 'b'], ['b', 'a']])
+    expect(read.toSorted((x, y) => canonicalJson(x).localeCompare(canonicalJson(y)))).toEqual([
+      ['a', 'b'],
+      ['b', 'a'],
+    ])
+  })
+
+  it('keeps an empty list apart from no list', async () => {
+    const read = await composed([[], undefined])
+    expect(read).toHaveLength(2)
+    expect(read).toContainEqual([])
+    expect(read).toContain(undefined)
   })
 })
 
 describe('defineGraphOverlayRegistry', () => {
-  it('refuses an overlay that references no registered body name', () => {
+  it('refuses a single-valued overlay whose value is a union, and writes a repeatable one', async () => {
+    const either: GraphValueType = {
+      type: 'union',
+      alternatives: new Map<string, GraphValueType>([
+        ['count', { type: 'natural' }],
+        ['text', { type: 'string' }],
+      ]),
+    }
+    const isEither = (value: unknown): value is number | string =>
+      typeof value === 'number' || typeof value === 'string'
+    const single: GraphOverlayRegistry<{ 'example.either': number | string }> = {
+      'example.either': { subject: 'package', repeatable: false, value: either, isValue: isEither },
+    }
+    expect(() => defineGraphOverlayRegistry(single)).toThrow(
+      'Overlay example.either has a union for its value, which no record of its own holds',
+    )
+    const repeatable = defineGraphOverlayRegistry({
+      ...MICRO_SBOM_OVERLAYS,
+      'example.either': { subject: 'package', repeatable: true, value: either, isValue: isEither },
+    })
+    const { store, guava } = reactor(newStore())
+    const overlays = new MicroSBOMOverlays(store, repeatable)
+    for (const value of [7, 'seven']) {
+      overlays.set('example.either', [guava], value)
+    }
+    const doc = await overlays.document()
+    expect(
+      doc.flatMap(record => (record.type === 'overlay' ? [record.name] : [])),
+    ).toEqual(['example.either', 'example.either//count', 'example.either//text'])
+    expect(await validateMicroSBOM(doc, repeatable)).toEqual([])
+    const read = await MicroSBOMOverlays.load(doc, identity, repeatable)
+    expect(read.all('example.either', [await packageIn(read.store, GUAVA)])).toEqual(['seven', 7])
+    const misplaced = doc.map(record =>
+      record.type === 'overlay' && record.name === 'example.either//count' ? { ...record, entries: ['six'] } : record,
+    )
+    expect(await validateMicroSBOM(misplaced, repeatable)).toMatchObject([
+      { rule: 'O3', detail: expect.stringContaining('in an alternative not the first that accepts it') },
+    ])
+  })
+
+  it('refuses an overlay that references no registered shared type', () => {
     const dangling: GraphOverlayRegistry<{ 'example.affects': Advisory }> = {
       'example.affects': {
         subject: 'package',
@@ -2375,11 +2477,11 @@ describe('defineGraphOverlayRegistry', () => {
       },
     }
     expect(() => defineGraphOverlayRegistry(dangling)).toThrow(
-      /references example.advisory, which holds no bodies/,
+      /references example.advisory, which is no shared type/,
     )
     const store = new MicroSBOMStore(identity)
     expect(() => new MicroSBOMOverlays(store, dangling)).toThrow(
-      /holds no bodies/,
+      /is no shared type/,
     )
     expect(defineGraphOverlayRegistry(HOST)).toBe(HOST)
   })
@@ -2410,9 +2512,9 @@ describe('defineGraphOverlayRegistry', () => {
     )
   })
 
-  it('refuses a shared type its body is not registered as', () => {
+  it('refuses a shared type its overlay gives another type', () => {
     const other: GraphOverlayRegistry<{ 'example.advisory': Advisory; 'example.affects': Advisory }> = {
-      'example.advisory': { body: true, value: { type: 'string' }, isValue: isAdvisory },
+      'example.advisory': { shared: true, value: { type: 'string' }, isValue: isAdvisory },
       'example.affects': {
         subject: 'package',
         repeatable: true,
@@ -2420,6 +2522,6 @@ describe('defineGraphOverlayRegistry', () => {
         isValue: isAdvisory,
       },
     }
-    expect(() => defineGraphOverlayRegistry(other)).toThrow('Overlay example.affects gives body example.advisory another type')
+    expect(() => defineGraphOverlayRegistry(other)).toThrow('Overlay example.affects gives shared type example.advisory another type')
   })
 })

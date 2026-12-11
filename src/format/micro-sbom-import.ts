@@ -11,7 +11,7 @@ import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import { GraphOverlayError } from '../overlay/overlay-forms.js'
 import {
   graphScopedSpec,
-  isGraphBodySpec,
+  isGraphSharedSpec,
   isGraphOverlayName,
 } from '../overlay/overlay-registry.js'
 import { GraphTreeMeter } from '../overlay/subject-index.js'
@@ -322,8 +322,8 @@ class MacrographReader<Values> {
     kind: MicroSBOMSubjectKind,
   ): boolean {
     const spec = this.registry[name]
-    if (isGraphBodySpec(spec)) {
-      throw new GraphOverlayError('O1', name, `holds bodies, but has a value at ${at}`)
+    if (isGraphSharedSpec(spec)) {
+      throw new GraphOverlayError('O1', name, `is a shared type, but has a value at ${at}`)
     }
     if (spec.written === false) {
       return false

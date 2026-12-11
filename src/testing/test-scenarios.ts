@@ -40,7 +40,7 @@ function isString(value: unknown): value is string {
 
 const HOST: GraphOverlayRegistry<HostValues> = defineGraphOverlayRegistry({
   ...MICRO_SBOM_OVERLAYS,
-  'example.advisory': { body: true, value: { type: 'json' }, isValue: isObject },
+  'example.advisory': { shared: true, value: { type: 'json' }, isValue: isObject },
   'example.affects': {
     subject: 'producerPackage',
     repeatable: true,
@@ -366,8 +366,8 @@ const SHAPES = {
     })
     return doc
   },
-  // n members, each labelled with one shared body of `chars` characters.
-  sharedBody(n: number, chars = 0): unknown[] {
+  // n members, each labelled with one shared item of `chars` characters.
+  sharedItem(n: number, chars = 0): unknown[] {
     const doc: unknown[] = [MICRO_SBOM_HEADER]
     const group = push(doc, { type: 'dependencyGroup', name: 'main' })
     const first = doc.length
@@ -388,17 +388,19 @@ const SHAPES = {
       tool: 'example',
       workspaces: [workspace],
     })
-    const body = push(doc, {
+    doc.push({
       type: 'overlay',
       name: 'example.advisory',
-      value: { summary: 'x'.repeat(chars) },
+      scope: [],
+      subjects: 1,
+      entries: [{ summary: 'x'.repeat(chars) }],
     })
     doc.push({
       type: 'overlay',
       name: 'example.label',
       scope: [producer, workspace],
       subjects: n,
-      values: [body],
+      values: [0],
       column: '0',
       lengths: [n],
     })

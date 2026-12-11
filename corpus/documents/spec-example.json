@@ -20,8 +20,16 @@
   {"key":"org.example:parent","type":"member"},
   {"members":[18,16,17],"root":18,"type":"workspace"},
   {"source":"pom.xml","tool":"maven","type":"producer","workspaces":[19]},
-  {"at":[0],"entries":[[{"end":961,"file":"a/pom.xml","start":812}]],"name":"declarations","scope":[20,19,16],"subjects":2,"type":"overlay"},
-  {"entries":[[{"file":"pom.xml"}],[{"file":"a/pom.xml"}],[{"file":"b/pom.xml"}]],"name":"definedAt","scope":[20,19],"subjects":3,"type":"overlay"},
-  {"entries":[{"java":"21.0.3","maven":"3.9.9"}],"name":"environment","scope":[20],"subjects":1,"type":"overlay"},
-  {"entries":[{"name":"example-tool","version":"1.0.0"}],"name":"producer","scope":[],"subjects":1,"type":"overlay"}
+  {"at":[0],"entries":[[0]],"name":"declarations","scope":[20,19,16],"subjects":2,"type":"overlay"},
+  {"entries":[961],"name":"declarations//end","scope":[],"subjects":1,"type":"overlay"},
+  {"entries":["a/pom.xml"],"name":"declarations//file","scope":[],"subjects":1,"type":"overlay"},
+  {"entries":[812],"name":"declarations//start","scope":[],"subjects":1,"type":"overlay"},
+  {"entries":[[2],[0],[1]],"name":"definedAt","scope":[20,19],"subjects":3,"type":"overlay"},
+  {"entries":["a/pom.xml","b/pom.xml","pom.xml"],"name":"definedAt//file","scope":[],"subjects":3,"type":"overlay"},
+  {"entries":[[0,1]],"name":"environment","scope":[20],"subjects":1,"type":"overlay"},
+  {"entries":["java","maven"],"name":"environment//key","scope":[],"subjects":2,"type":"overlay"},
+  {"entries":["21.0.3","3.9.9"],"name":"environment//value","scope":[],"subjects":2,"type":"overlay"},
+  {"entries":[0],"name":"producer","scope":[],"subjects":1,"type":"overlay"},
+  {"entries":["example-tool"],"name":"producer/name","scope":[],"subjects":1,"type":"overlay"},
+  {"entries":["1.0.0"],"name":"producer/version","scope":[],"subjects":1,"type":"overlay"}
 ]

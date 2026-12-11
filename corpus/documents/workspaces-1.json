@@ -58,13 +58,14 @@
   {"members":[50,52,54],"root":50,"type":"workspace","unreached":[22,29,30,31,32,33]},
   {"tool":"t","type":"producer","workspaces":[55,56]},
   {"tool":"u","type":"producer","workspaces":[55]},
-  {"at":[1],"entries":[[{"file":"m-1"}]],"name":"declarations","scope":[57,55,49],"subjects":14,"type":"overlay"},
-  {"at":[7],"entries":[[{"file":"m-2"}]],"name":"declarations","scope":[57,55,51],"subjects":16,"type":"overlay"},
-  {"at":[5],"entries":[[{"file":"m-3"}]],"name":"declarations","scope":[57,55,53],"subjects":12,"type":"overlay"},
-  {"at":[1],"entries":[[{"file":"m-33"}]],"name":"declarations","scope":[57,56,50],"subjects":14,"type":"overlay"},
-  {"at":[7],"entries":[[{"file":"m-34"}]],"name":"declarations","scope":[57,56,52],"subjects":16,"type":"overlay"},
-  {"at":[5],"entries":[[{"file":"m-35"}]],"name":"declarations","scope":[57,56,54],"subjects":12,"type":"overlay"},
-  {"at":[1],"entries":[[{"file":"m-1"}]],"name":"declarations","scope":[58,55,49],"subjects":14,"type":"overlay"},
-  {"at":[7],"entries":[[{"file":"m-2"}]],"name":"declarations","scope":[58,55,51],"subjects":16,"type":"overlay"},
-  {"at":[5],"entries":[[{"file":"m-3"}]],"name":"declarations","scope":[58,55,53],"subjects":12,"type":"overlay"}
+  {"at":[1],"entries":[[0]],"name":"declarations","scope":[57,55,49],"subjects":14,"type":"overlay"},
+  {"at":[7],"entries":[[1]],"name":"declarations","scope":[57,55,51],"subjects":16,"type":"overlay"},
+  {"at":[5],"entries":[[2]],"name":"declarations","scope":[57,55,53],"subjects":12,"type":"overlay"},
+  {"at":[1],"entries":[[3]],"name":"declarations","scope":[57,56,50],"subjects":14,"type":"overlay"},
+  {"at":[7],"entries":[[4]],"name":"declarations","scope":[57,56,52],"subjects":16,"type":"overlay"},
+  {"at":[5],"entries":[[5]],"name":"declarations","scope":[57,56,54],"subjects":12,"type":"overlay"},
+  {"at":[1],"entries":[[0]],"name":"declarations","scope":[58,55,49],"subjects":14,"type":"overlay"},
+  {"at":[7],"entries":[[1]],"name":"declarations","scope":[58,55,51],"subjects":16,"type":"overlay"},
+  {"at":[5],"entries":[[2]],"name":"declarations","scope":[58,55,53],"subjects":12,"type":"overlay"},
+  {"entries":["m-1","m-2","m-3","m-33","m-34","m-35"],"name":"declarations//file","scope":[],"subjects":6,"type":"overlay"}
 ]

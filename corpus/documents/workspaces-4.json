@@ -37,7 +37,8 @@
   {"members":[30,33],"root":30,"type":"workspace","unreached":[9,11,12,13,14,15,20,21]},
   {"tool":"t","type":"producer","workspaces":[34,35]},
   {"tool":"u","type":"producer","workspaces":[34]},
-  {"at":[0],"entries":[[{"file":"m-1"}]],"name":"declarations","scope":[36,34,31],"subjects":18,"type":"overlay"},
-  {"at":[0],"entries":[[{"file":"m-31"}]],"name":"declarations","scope":[36,35,30],"subjects":13,"type":"overlay"},
-  {"at":[0],"entries":[[{"file":"m-1"}]],"name":"declarations","scope":[37,34,31],"subjects":18,"type":"overlay"}
+  {"at":[0],"entries":[[0]],"name":"declarations","scope":[36,34,31],"subjects":18,"type":"overlay"},
+  {"at":[0],"entries":[[1]],"name":"declarations","scope":[36,35,30],"subjects":13,"type":"overlay"},
+  {"at":[0],"entries":[[0]],"name":"declarations","scope":[37,34,31],"subjects":18,"type":"overlay"},
+  {"entries":["m-1","m-31"],"name":"declarations//file","scope":[],"subjects":2,"type":"overlay"}
 ]

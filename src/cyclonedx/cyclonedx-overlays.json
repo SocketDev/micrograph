@@ -25,6 +25,210 @@
         "optional",
         "excluded"
       ]
+    },
+    "hashAlg": {
+      "type": "enum",
+      "values": [
+        "MD5",
+        "SHA-1",
+        "SHA-256",
+        "SHA-384",
+        "SHA-512",
+        "SHA3-256",
+        "SHA3-384",
+        "SHA3-512",
+        "BLAKE2b-256",
+        "BLAKE2b-384",
+        "BLAKE2b-512",
+        "BLAKE3",
+        "Streebog-256",
+        "Streebog-512"
+      ]
+    },
+    "hash": {
+      "type": "object",
+      "properties": {
+        "alg": {
+          "ref": "hashAlg"
+        },
+        "content": {
+          "type": "union",
+          "alternatives": {
+            "hex": {
+              "type": "hex"
+            },
+            "string": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "required": [
+        "alg",
+        "content"
+      ]
+    },
+    "externalReferenceType": {
+      "type": "enum",
+      "values": [
+        "vcs",
+        "issue-tracker",
+        "website",
+        "advisories",
+        "bom",
+        "mailing-list",
+        "social",
+        "chat",
+        "documentation",
+        "support",
+        "source-distribution",
+        "distribution",
+        "distribution-intake",
+        "license",
+        "build-meta",
+        "build-system",
+        "release-notes",
+        "security-contact",
+        "model-card",
+        "log",
+        "configuration",
+        "evidence",
+        "formulation",
+        "attestation",
+        "threat-model",
+        "adversary-model",
+        "risk-assessment",
+        "vulnerability-assertion",
+        "exploitability-statement",
+        "pentest-report",
+        "static-analysis-report",
+        "dynamic-analysis-report",
+        "runtime-analysis-report",
+        "component-analysis-report",
+        "maturity-report",
+        "certification-report",
+        "codified-infrastructure",
+        "quality-metrics",
+        "poam",
+        "electronic-signature",
+        "digital-signature",
+        "rfc-9116",
+        "patent",
+        "patent-family",
+        "patent-assertion",
+        "citation",
+        "other"
+      ]
+    },
+    "property": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      }
+    },
+    "externalReference": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "comment": {
+          "type": "string"
+        },
+        "type": {
+          "ref": "externalReferenceType"
+        },
+        "hashes": {
+          "type": "list",
+          "items": {
+            "ref": "hash"
+          }
+        },
+        "properties": {
+          "type": "list",
+          "items": {
+            "ref": "property"
+          }
+        }
+      },
+      "required": [
+        "url",
+        "type"
+      ]
+    },
+    "organizationalContact": {
+      "type": "object",
+      "properties": {
+        "bom-ref": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "phone": {
+          "type": "string"
+        }
+      }
+    },
+    "postalAddress": {
+      "type": "object",
+      "properties": {
+        "bom-ref": {
+          "type": "string"
+        },
+        "country": {
+          "type": "string"
+        },
+        "region": {
+          "type": "string"
+        },
+        "locality": {
+          "type": "string"
+        },
+        "postOfficeBoxNumber": {
+          "type": "string"
+        },
+        "postalCode": {
+          "type": "string"
+        },
+        "streetAddress": {
+          "type": "string"
+        }
+      }
+    },
+    "organizationalEntity": {
+      "type": "object",
+      "properties": {
+        "bom-ref": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "address": {
+          "ref": "postalAddress"
+        },
+        "url": {
+          "type": "list",
+          "items": {
+            "type": "string"
+          }
+        },
+        "contact": {
+          "type": "list",
+          "items": {
+            "ref": "organizationalContact"
+          }
+        }
+      }
     }
   },
   "overlays": [
@@ -66,7 +270,7 @@
       "subject": "producerPackage",
       "repeatable": false,
       "value": {
-        "type": "json"
+        "ref": "organizationalEntity"
       },
       "merge": "agree",
       "written": true
@@ -76,7 +280,7 @@
       "subject": "producerPackage",
       "repeatable": false,
       "value": {
-        "type": "json"
+        "ref": "organizationalEntity"
       },
       "merge": "agree",
       "written": true
@@ -86,7 +290,10 @@
       "subject": "producerPackage",
       "repeatable": false,
       "value": {
-        "type": "json"
+        "type": "list",
+        "items": {
+          "ref": "organizationalContact"
+        }
       },
       "merge": "agree",
       "written": true
@@ -186,7 +393,10 @@
       "subject": "producerPackage",
       "repeatable": false,
       "value": {
-        "type": "json"
+        "type": "list",
+        "items": {
+          "ref": "hash"
+        }
       },
       "merge": "agree",
       "written": true
@@ -302,7 +512,10 @@
       "subject": "producerPackage",
       "repeatable": false,
       "value": {
-        "type": "json"
+        "type": "list",
+        "items": {
+          "ref": "externalReference"
+        }
       },
       "merge": "agree",
       "written": true
@@ -362,7 +575,10 @@
       "subject": "producerPackage",
       "repeatable": false,
       "value": {
-        "type": "json"
+        "type": "list",
+        "items": {
+          "ref": "property"
+        }
       },
       "merge": "agree",
       "written": true

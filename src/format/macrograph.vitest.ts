@@ -51,7 +51,7 @@ function isString(value: unknown): value is string {
 
 const HOST: GraphOverlayRegistry<HostValues> = {
   ...MICRO_SBOM_OVERLAYS,
-  'example.advisory': { body: true, value: { type: 'json' }, isValue: isAdvisory },
+  'example.advisory': { shared: true, value: { type: 'json' }, isValue: isAdvisory },
   'example.affects': {
     subject: 'package',
     repeatable: true,
@@ -323,7 +323,7 @@ describe('microSBOMMacrograph', () => {
     expect(macrographText(macrograph)).not.toContain('kept in memory')
   })
 
-  it('writes a shared body in full in every value that references it', async () => {
+  it('writes a shared value in full in every value that holds it', async () => {
     const { store, a, b, c1 } = replaced(newStore())
     const overlays = new MicroSBOMOverlays(store, HOST)
     for (const node of [a, b, c1]) {
@@ -331,7 +331,9 @@ describe('microSBOMMacrograph', () => {
     }
     overlays.set('example.affects', [b], { id: 'EX-2' })
     const doc = await overlays.document()
-    expect(doc.filter(record => 'value' in record)).toHaveLength(2)
+    expect(doc.filter((record: unknown) => isObject(record) && record['name'] === 'example.advisory')).toEqual([
+      expect.objectContaining({ entries: [{ id: 'EX-1' }, { id: 'EX-2' }], subjects: 2 }),
+    ])
     const loaded = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect((await microSBOMMacrograph(loaded)).packages).toEqual([
       {

@@ -229,12 +229,14 @@ export type GraphRebinding = {
 
 export type GraphValueType =
   | {
-      // `shared`: written as a body of the type's name, held by position.
+      // `shared`: an item of the type's own space (§8 Items).
       readonly type: 'ref' | 'shared'
       readonly name: string
       readonly value: GraphValueType
     }
   | { readonly type: 'string' }
+  // Lowercase hex digits, a byte's two at a time; written base64 (§8).
+  | { readonly type: 'hex' }
   | { readonly type: 'natural' }
   | { readonly type: 'true' }
   | { readonly type: 'boolean' }
@@ -242,6 +244,11 @@ export type GraphValueType =
   | { readonly type: 'map'; readonly values: GraphValueType }
   | { readonly type: 'list'; readonly items: GraphValueType }
   | { readonly type: 'json' }
+  | {
+      // A value is written as the first alternative that accepts it.
+      readonly type: 'union'
+      readonly alternatives: ReadonlyMap<string, GraphValueType>
+    }
   | {
       readonly type: 'object'
       readonly properties: ReadonlyMap<string, GraphValueType>
@@ -833,11 +840,26 @@ function valueType(
     valueType(member, declared, at, resolving)
   switch (spec['type']) {
     case 'string':
+    case 'hex':
     case 'natural':
     case 'true':
     case 'boolean':
     case 'json':
       return { type: spec['type'] }
+    case 'union': {
+      const alternatives = new Map(
+        entries(spec['alternatives'], `${where}.alternatives`).map(
+          ([name, alternative]) => {
+            refuseSlash(name, `${where}.alternatives.${name}`)
+            return [name, below(alternative, `${where}.${name}`)]
+          },
+        ),
+      )
+      if (alternatives.size < 2) {
+        fail(`${where}.alternatives`, 'names fewer than two')
+      }
+      return { type: 'union', alternatives }
+    }
     case 'enum':
       return { type: 'enum', values: texts(spec['values'], `${where}.values`) }
     case 'map':
@@ -1675,17 +1697,40 @@ export function compileOverlaySet(
       if (!subjects.includes(subject)) {
         fail(where, `has no subject kind ${subject}`)
       }
+      const value = valueType(spec['value'], declared, `${where}.value`)
+      const repeatable = flag(spec['repeatable'], `${where}.repeatable`, false)
+      if (!repeatable && isGraphUnion(value)) {
+        fail(`${where}.value`, 'is a union, which no record of its own holds')
+      }
       return {
         name,
         subject,
-        repeatable: flag(spec['repeatable'], `${where}.repeatable`, false),
-        value: valueType(spec['value'], declared, `${where}.value`),
+        repeatable,
+        value,
         merge: 'agree',
         written: flag(spec['written'], `${where}.written`, true),
       }
     },
   )
   return { types, shared, overlays }
+}
+
+export function isGraphUnion(type: GraphValueType): boolean {
+  return type.type === 'union' || (type.type === 'ref' && isGraphUnion(type.value))
+}
+
+type GraphUnionType = Extract<GraphValueType, { type: 'union' }>
+
+const alternativeChecks = new WeakMap<GraphUnionType, ((value: unknown) => boolean)[]>()
+
+/** The first of a union's alternatives that accepts `value` (§8 Union), or -1. */
+export function graphAlternativeOf(union: GraphUnionType, value: unknown): number {
+  let checks = alternativeChecks.get(union)
+  if (!checks) {
+    checks = [...union.alternatives.values()].map(graphValueCheck)
+    alternativeChecks.set(union, checks)
+  }
+  return checks.findIndex(check => check(value))
 }
 
 // Chunk names (§8) start with their owner's name and a `/`.
@@ -1748,6 +1793,15 @@ export function sameGraphValueType(
       return y.type === 'map' && sameGraphValueType(x.values, y.values)
     case 'list':
       return y.type === 'list' && sameGraphValueType(x.items, y.items)
+    case 'union':
+      return (
+        y.type === 'union' &&
+        y.alternatives.size === x.alternatives.size &&
+        [...x.alternatives].every(([name, alternative], at) => {
+          const other = [...y.alternatives][at]
+          return other?.[0] === name && sameGraphValueType(alternative, other[1])
+        })
+      )
     case 'object':
       return (
         y.type === 'object' &&
@@ -1785,7 +1839,7 @@ export function graphMemberType(
 
 const structuredTypes = new WeakMap<GraphValueType, boolean>()
 
-// Only lists and shared bodies are written apart from the value holding them.
+// Whether a value of the type may hold a list or a shared value.
 export function graphValueStructured(type: GraphValueType): boolean {
   switch (type.type) {
     case 'list':
@@ -1794,6 +1848,7 @@ export function graphValueStructured(type: GraphValueType): boolean {
     case 'ref':
     case 'map':
     case 'object':
+    case 'union':
       break
     default:
       return false
@@ -1814,8 +1869,29 @@ function holdsStructure(type: GraphValueType): boolean {
       return graphValueStructured(type.values)
     case 'object':
       return [...type.properties.values()].some(graphValueStructured)
+    case 'union':
+      return [...type.alternatives.values()].some(graphValueStructured)
     default:
       return false
+  }
+}
+
+export function isGraphHex(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length % 2 === 0 && /^[0-9a-f]*$/.test(value)
+}
+
+function checkCost(type: GraphValueType): number {
+  switch (type.type) {
+    case 'string':
+    case 'natural':
+    case 'true':
+    case 'boolean':
+    case 'enum':
+      return 0
+    case 'hex':
+      return 1
+    default:
+      return 2
   }
 }
 
@@ -1828,6 +1904,15 @@ export function graphValueCheck(
       return graphValueCheck(type.value)
     case 'string':
       return value => typeof value === 'string'
+    case 'hex':
+      return isGraphHex
+    case 'union': {
+      // Any alternative accepting will do, so the cheapest are tried first.
+      const checks = [...type.alternatives.values()]
+        .sort((x, y) => checkCost(x) - checkCost(y))
+        .map(graphValueCheck)
+      return value => checks.some(check => check(value))
+    }
     case 'natural':
       return value =>
         typeof value === 'number' && Number.isInteger(value) && value >= 0

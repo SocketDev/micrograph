@@ -4,21 +4,31 @@ import { GRAPH_MAX_DEPTH, iJsonStringBreak } from './i-json.js'
 // is written by its own enumerable members, so a Map or a Set is `{}`, and
 // anything else I-JSON cannot hold, or nesting past `GRAPH_MAX_DEPTH`, throws.
 export function canonicalJson(value: unknown): string {
-  return shallowJson(value, 0, () => undefined)
+  return shallowJson(value, 0, () => undefined, jsonString)
 }
 
 /** As `canonicalJson`, taking each container's text `known` gives. */
 export function canonicalJsonKnowing(value: unknown, known: KnownTexts): string {
-  return shallowJson(value, 0, known)
+  return shallowJson(value, 0, known, jsonString)
+}
+
+/** As `canonicalJsonKnowing`, of a value whose strings are I-JSON. */
+export function canonicalJsonOfIJson(value: unknown, known: KnownTexts): string {
+  return shallowJson(value, 0, known, JSON.stringify)
 }
 
 /** A container's canonical JSON where its caller already has it. */
 export type KnownTexts = (container: object) => string | undefined
 
-function shallowJson(value: unknown, depth: number, known: KnownTexts): string {
+function shallowJson(
+  value: unknown,
+  depth: number,
+  known: KnownTexts,
+  quote: (text: string) => string,
+): string {
   const container = jsonContainer(value)
   if (!container) {
-    return jsonScalar(value)
+    return jsonScalar(value, quote)
   }
   const text = known(container)
   if (text !== undefined) {
@@ -33,7 +43,7 @@ function shallowJson(value: unknown, depth: number, known: KnownTexts): string {
       if (element === undefined) {
         throw new TypeError('An array element is undefined')
       }
-      return shallowJson(element, depth + 1, known)
+      return shallowJson(element, depth + 1, known, quote)
     }).join(',')}]`
   }
   const members: [string, unknown][] = Object.entries(container)
@@ -42,7 +52,7 @@ function shallowJson(value: unknown, depth: number, known: KnownTexts): string {
     .sort(([a], [b]) => compareCodeUnits(a, b))
     .map(
       ([key, member]) =>
-        `${jsonString(key)}:${shallowJson(member, depth + 1, known)}`,
+        `${quote(key)}:${shallowJson(member, depth + 1, known, quote)}`,
     )
     .join(',')}}`
 }
@@ -51,7 +61,7 @@ function jsonContainer(value: unknown): object | undefined {
   return typeof value === 'object' && value !== null ? value : undefined
 }
 
-function jsonScalar(value: unknown): string {
+function jsonScalar(value: unknown, quote: (text: string) => string): string {
   if (value === null) {
     return 'null'
   }
@@ -64,7 +74,7 @@ function jsonScalar(value: unknown): string {
       }
       return JSON.stringify(value)
     case 'string':
-      return jsonString(value)
+      return quote(value)
     default:
       throw new TypeError(`A ${typeof value} is not JSON`)
   }
