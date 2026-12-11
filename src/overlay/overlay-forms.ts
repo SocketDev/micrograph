@@ -1,13 +1,7 @@
-import {
-  canonicalJson,
-  canonicalJsonOfTexts,
-  compareCodeUnits,
-} from '../util/canonical-json.js'
+import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import { lastAtMost } from '../util/arrays.js'
-import { RICH_SBOM_SPEC } from '../format/document.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
-import type { GraphSpec } from '../graph/graph-spec.js'
 
 export type GraphOverlayRule = 'O1' | 'O2' | 'O3' | 'O4'
 
@@ -67,6 +61,16 @@ export type GraphOverlayForm<Value = unknown> =
   | GraphColumnForm<Value>
   | GraphSparseForm<Value>
 
+/** A form as written: each list a chunk root's position where it is long (§8). */
+export type GraphWrittenForm =
+  | {
+      values: unknown[] | number
+      column: string | number
+      lengths?: number[] | number
+    }
+  | { at: number[] | number; entries: unknown[] | number }
+  | { at: number[] | number; values: unknown[] | number; column: string | number }
+
 const DIGITS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ'
 const BASE = DIGITS.length
 const DIGIT_OF = (() => {
@@ -83,6 +87,10 @@ function widthOf(symbols: number): number {
     width++
   }
   return width
+}
+
+export function graphColumnWidth(values: number, sparse: boolean): number {
+  return widthOf(sparse ? values : values + 1)
 }
 
 function decimalDigits(x: number): number {
@@ -115,13 +123,6 @@ export function layOutGraphOverlay(
   valueOf: ReadonlyMap<string, unknown>,
 ): Promise<GraphOverlayForm | undefined> {
   return layOut(texts, valueOf.keys(), text => valueOf.get(text))
-}
-
-export function layOutGraphOverlayTexts(
-  texts: readonly (string | undefined)[],
-  distinct: Iterable<string>,
-): Promise<GraphOverlayForm<string> | undefined> {
-  return layOut(texts, distinct, text => text)
 }
 
 async function layOut<Value>(
@@ -194,40 +195,6 @@ async function layOut<Value>(
   return { values: values(), at, column: await symbolsOf(stated, k) }
 }
 
-export type GraphOverlayType = Pick<GraphSpec, 'typeMember' | 'overlayType'>
-
-export function graphOverlayRecordText(
-  type: GraphOverlayType,
-  name: string,
-  scope: readonly number[],
-  subjects: number,
-  form: GraphOverlayForm<string>,
-): string {
-  const list = (texts: readonly (number | string)[]) => `[${texts.join(',')}]`
-  return canonicalJsonOfTexts({
-    [type.typeMember]: JSON.stringify(type.overlayType),
-    name: JSON.stringify(name),
-    scope: list(scope),
-    subjects: String(subjects),
-    at: 'at' in form ? list(form.at) : undefined,
-    column: 'column' in form ? JSON.stringify(form.column) : undefined,
-    entries: 'entries' in form ? list(form.entries) : undefined,
-    lengths: 'lengths' in form && form.lengths ? list(form.lengths) : undefined,
-    values: 'values' in form ? list(form.values) : undefined,
-  })
-}
-
-export function graphOverlayBodyText(
-  type: GraphOverlayType,
-  name: string,
-  text: string,
-): string {
-  return canonicalJsonOfTexts({
-    [type.typeMember]: JSON.stringify(type.overlayType),
-    name: JSON.stringify(name),
-    value: text,
-  })
-}
 
 async function readSymbols(
   name: string,
@@ -479,20 +446,6 @@ export type RichSBOMOverlayReading = GraphOverlayReading
 export {
   GraphOverlayError as RichSBOMOverlayError,
   layOutGraphOverlay as layOutRichSBOMOverlay,
-  layOutGraphOverlayTexts as layOutRichSBOMOverlayTexts,
   readGraphOverlay as readRichSBOMOverlay,
   readGraphOverlayForm as readRichSBOMOverlayForm,
-}
-
-export function richSBOMOverlayRecordText(
-  name: string,
-  scope: readonly number[],
-  subjects: number,
-  form: GraphOverlayForm<string>,
-): string {
-  return graphOverlayRecordText(RICH_SBOM_SPEC, name, scope, subjects, form)
-}
-
-export function richSBOMOverlayBodyText(name: string, text: string): string {
-  return graphOverlayBodyText(RICH_SBOM_SPEC, name, text)
 }

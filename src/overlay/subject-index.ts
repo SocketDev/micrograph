@@ -172,11 +172,13 @@ export function storeSubjectGraph(
 
 export class GraphBudgetError extends Error {
   constructor(
-    readonly budget: 'treeBudget',
+    readonly budget: 'treeBudget' | 'itemBudget',
     readonly limit: number,
   ) {
     super(
-      `The subject trees take more than the host's ${budget} of ${limit}`,
+      budget === 'treeBudget'
+        ? `The subject trees take more than the host's ${budget} of ${limit}`
+        : `The values as read hold more than the host's ${budget} of ${limit} items`,
     )
   }
 }

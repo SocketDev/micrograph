@@ -1,6 +1,10 @@
 // Generated from cyclonedx-overlays.json by `pnpm run generate`.
 
-import { compileOverlaySet, graphOverlayCheck } from '../graph/graph-spec.js'
+import {
+  compileOverlaySet,
+  graphOverlayCheck,
+  graphOverlayType,
+} from '../graph/graph-spec.js'
 import { RICH_SBOM_SUBJECT_KINDS } from '../format/rich-sbom.generated.js'
 import json from './cyclonedx-overlays.json' with { type: 'json' }
 
@@ -131,6 +135,7 @@ const IS_CYCLONEDX_PARENT = graphOverlayCheck(SET, 'cyclonedx.parent')
 const IS_CYCLONEDX_PROVIDES = graphOverlayCheck(SET, 'cyclonedx.provides')
 const IS_CYCLONEDX_ENTRY = graphOverlayCheck(SET, 'cyclonedx.entry')
 
+
 export const CYCLONEDX_OVERLAY_SPECS: {
   readonly 'cyclonedx.bom': GraphOverlaySpec<CycloneDXOverlayValues['cyclonedx.bom']> & {
     readonly subject: 'producer'
@@ -251,6 +256,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producer',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.bom'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.bom'] =>
       IS_CYCLONEDX_BOM(value),
   },
@@ -258,6 +264,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.type'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.type'] =>
       IS_CYCLONEDX_TYPE(value),
   },
@@ -265,6 +272,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.mime-type'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.mime-type'] =>
       IS_CYCLONEDX_MIME_TYPE(value),
   },
@@ -272,6 +280,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.supplier'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.supplier'] =>
       IS_CYCLONEDX_SUPPLIER(value),
   },
@@ -279,6 +288,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.manufacturer'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.manufacturer'] =>
       IS_CYCLONEDX_MANUFACTURER(value),
   },
@@ -286,6 +296,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.authors'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.authors'] =>
       IS_CYCLONEDX_AUTHORS(value),
   },
@@ -293,6 +304,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.author'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.author'] =>
       IS_CYCLONEDX_AUTHOR(value),
   },
@@ -300,6 +312,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.publisher'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.publisher'] =>
       IS_CYCLONEDX_PUBLISHER(value),
   },
@@ -307,6 +320,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.group'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.group'] =>
       IS_CYCLONEDX_GROUP(value),
   },
@@ -314,6 +328,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.name'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.name'] =>
       IS_CYCLONEDX_NAME(value),
   },
@@ -321,6 +336,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.version'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.version'] =>
       IS_CYCLONEDX_VERSION(value),
   },
@@ -328,6 +344,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.versionRange'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.versionRange'] =>
       IS_CYCLONEDX_VERSION_RANGE(value),
   },
@@ -335,6 +352,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.isExternal'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.isExternal'] =>
       IS_CYCLONEDX_IS_EXTERNAL(value),
   },
@@ -342,6 +360,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.description'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.description'] =>
       IS_CYCLONEDX_DESCRIPTION(value),
   },
@@ -349,6 +368,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.scope'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.scope'] =>
       IS_CYCLONEDX_SCOPE(value),
   },
@@ -356,6 +376,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.hashes'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.hashes'] =>
       IS_CYCLONEDX_HASHES(value),
   },
@@ -363,6 +384,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.licenses'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.licenses'] =>
       IS_CYCLONEDX_LICENSES(value),
   },
@@ -370,6 +392,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.copyright'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.copyright'] =>
       IS_CYCLONEDX_COPYRIGHT(value),
   },
@@ -377,6 +400,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.patentAssertions'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.patentAssertions'] =>
       IS_CYCLONEDX_PATENT_ASSERTIONS(value),
   },
@@ -384,6 +408,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.cpe'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.cpe'] =>
       IS_CYCLONEDX_CPE(value),
   },
@@ -391,6 +416,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.purl'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.purl'] =>
       IS_CYCLONEDX_PURL(value),
   },
@@ -398,6 +424,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.omniborId'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.omniborId'] =>
       IS_CYCLONEDX_OMNIBOR_ID(value),
   },
@@ -405,6 +432,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.swhid'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.swhid'] =>
       IS_CYCLONEDX_SWHID(value),
   },
@@ -412,6 +440,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.swid'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.swid'] =>
       IS_CYCLONEDX_SWID(value),
   },
@@ -419,6 +448,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.modified'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.modified'] =>
       IS_CYCLONEDX_MODIFIED(value),
   },
@@ -426,6 +456,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.pedigree'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.pedigree'] =>
       IS_CYCLONEDX_PEDIGREE(value),
   },
@@ -433,6 +464,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.externalReferences'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.externalReferences'] =>
       IS_CYCLONEDX_EXTERNAL_REFERENCES(value),
   },
@@ -440,6 +472,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.evidence'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.evidence'] =>
       IS_CYCLONEDX_EVIDENCE(value),
   },
@@ -447,6 +480,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.releaseNotes'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.releaseNotes'] =>
       IS_CYCLONEDX_RELEASE_NOTES(value),
   },
@@ -454,6 +488,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.modelCard'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.modelCard'] =>
       IS_CYCLONEDX_MODEL_CARD(value),
   },
@@ -461,6 +496,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.data'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.data'] =>
       IS_CYCLONEDX_DATA(value),
   },
@@ -468,6 +504,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.cryptoProperties'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.cryptoProperties'] =>
       IS_CYCLONEDX_CRYPTO_PROPERTIES(value),
   },
@@ -475,6 +512,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.properties'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.properties'] =>
       IS_CYCLONEDX_PROPERTIES(value),
   },
@@ -482,6 +520,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.tags'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.tags'] =>
       IS_CYCLONEDX_TAGS(value),
   },
@@ -489,6 +528,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.signature'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.signature'] =>
       IS_CYCLONEDX_SIGNATURE(value),
   },
@@ -496,6 +536,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.parent'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.parent'] =>
       IS_CYCLONEDX_PARENT(value),
   },
@@ -503,6 +544,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.provides'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.provides'] =>
       IS_CYCLONEDX_PROVIDES(value),
   },
@@ -510,6 +552,7 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
+    value: graphOverlayType(SET, 'cyclonedx.entry'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.entry'] =>
       IS_CYCLONEDX_ENTRY(value),
   },

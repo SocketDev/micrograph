@@ -6,8 +6,28 @@
         "summer",
         "winter"
       ]
+    },
+    "landmark": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "list",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "name"
+      ]
     }
   },
+  "shared": [
+    "landmark"
+  ],
   "overlays": [
     {
       "name": "atlas.scenic",
@@ -45,6 +65,16 @@
       "repeatable": false,
       "value": {
         "type": "true"
+      },
+      "merge": "agree",
+      "written": true
+    },
+    {
+      "name": "atlas.landmarks",
+      "subject": "place",
+      "repeatable": true,
+      "value": {
+        "ref": "landmark"
       },
       "merge": "agree",
       "written": true

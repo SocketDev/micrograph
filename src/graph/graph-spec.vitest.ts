@@ -583,6 +583,36 @@ describe('an overlay set', () => {
     )
   })
 
+  const declaring = (shared: unknown, name = 'cited') =>
+    compileOverlaySet(
+      {
+        types: { advisory: { type: 'object', properties: { id: { type: 'string' } } } },
+        shared,
+        overlays: [{ name, subject: 'package', repeatable: true, value: { ref: 'advisory' } }],
+      },
+      ['package'],
+    )
+
+  it('types a reference to a shared type apart from a named one', () => {
+    expect(declaring(['advisory']).overlays[0]?.value).toMatchObject({ type: 'shared', name: 'advisory' })
+    expect(declaring([]).overlays[0]?.value).toMatchObject({ type: 'ref', name: 'advisory' })
+    expect(declaring(undefined).shared).toEqual([])
+  })
+
+  it.each([
+    ['a shared type it does not declare', ['notice'], 'cited', 'Spec shared: names no type notice'],
+    ['an overlay named as a shared type', ['advisory'], 'advisory', 'Spec overlay advisory: is named as a shared type'],
+    ['a / in an overlay name', [], 'a/b', 'Spec overlay a/b: has a / in its name'],
+  ])('refuses %s', (_, shared, name, message) => {
+    expect(() => declaring(shared, name)).toThrow(new GraphSpecError(message))
+  })
+
+  it('refuses a / in a shared type name', () => {
+    expect(() =>
+      compileOverlaySet({ types: { 'a/b': { type: 'string' } }, shared: ['a/b'], overlays: [] }, ['package']),
+    ).toThrow(new GraphSpecError('Spec shared a/b: has a / in its name'))
+  })
+
   it('refuses a list with no item type', () => {
     expect(() =>
       compileOverlaySet(

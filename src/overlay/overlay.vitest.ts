@@ -17,6 +17,9 @@ import {
   RichSBOMOverlays,
   composeRichSBOMOverlays,
   documentSubjectGraph,
+  graphOverlayRecordsOf,
+  graphReadRecord,
+  graphRecordReader,
   rebindRichSBOMOverlays,
   storeSubjectGraph,
 } from './overlay.js'
@@ -49,6 +52,7 @@ import { validateRichSBOM } from '../format/validate.js'
 import type {
   RichSBOM,
   RichSBOMKind,
+  RichSBOMOverlayBody,
   RichSBOMOverlayRecord,
 } from '../format/document.js'
 import type {
@@ -56,7 +60,11 @@ import type {
   GraphOverlayRegistry,
   RichSBOMSubjectKind,
 } from './overlay-registry.js'
-import type { RichSBOMCut, RichSBOMLoadOptions } from './overlay.js'
+import type {
+  GraphOverlayLayout,
+  RichSBOMCut,
+  RichSBOMLoadOptions,
+} from './overlay.js'
 import type { Adder } from '../testing/test-utils.js'
 import type { RichSBOMNodeInput } from '../store/store.js'
 import type { Random } from '../testing/test-scenarios.js'
@@ -94,32 +102,35 @@ function isChoice(value: unknown): value is Choice {
 
 const HOST: GraphOverlayRegistry<HostValues> = {
   ...RICH_SBOM_OVERLAYS,
-  'example.advisory': { body: true, isValue: isAdvisory },
+  'example.advisory': { body: true, value: { type: 'json' }, isValue: isAdvisory },
   'example.affects': {
     subject: 'package',
     repeatable: true,
+    value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
     isValue: isAdvisory,
-    references: 'example.advisory',
   },
   'example.fixedBy': {
     subject: 'use',
     repeatable: false,
+    value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
     isValue: isAdvisory,
-    references: 'example.advisory',
   },
   'test.dev': {
     subject: 'group',
     repeatable: false,
+    value: { type: 'json' },
     isValue: (value: unknown): value is true => value === true,
   },
   'test.notes': {
     subject: 'producerPackage',
     repeatable: false,
+    value: { type: 'json' },
     isValue: (value: unknown): value is string => typeof value === 'string',
   },
   'test.labels': {
     subject: 'package',
     repeatable: true,
+    value: { type: 'json' },
     isValue: (value: unknown): value is { type: number; key: string } =>
       isObject(value) &&
       typeof value['type'] === 'number' &&
@@ -128,12 +139,14 @@ const HOST: GraphOverlayRegistry<HostValues> = {
   'test.paths': {
     subject: 'use',
     repeatable: true,
+    value: { type: 'json' },
     isValue: (value: unknown): value is { path: string } =>
       isObject(value) && typeof value['path'] === 'string',
   },
   'test.choices': {
     subject: 'use',
     repeatable: false,
+    value: { type: 'json' },
     isValue: isChoice,
     merge: values => {
       const [first] = values
@@ -884,12 +897,14 @@ describe('Writing overlay records', () => {
       'test.unwritten': {
         subject: 'package',
         repeatable: false,
+        value: { type: 'json' },
         written: false,
         isValue: isString,
       },
       'test.written': {
         subject: 'package',
         repeatable: false,
+        value: { type: 'json' },
         isValue: isString,
       },
     })
@@ -924,6 +939,7 @@ describe('Merging the values of positions one use stands for', () => {
       'test.digit': {
         subject: 'use',
         repeatable: false,
+        value: { type: 'json' },
         isValue: (value: unknown): value is number =>
           typeof value === 'number' && value >= 0 && value < 10,
         merge: values =>
@@ -1889,21 +1905,26 @@ async function readings(overlays: Overlays) {
 // random length, from the empty scope to full paths.
 async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
   const graph = documentSubjectGraph(doc)
-  const kept: RichSBOM = []
+  const nodes: RichSBOM = []
+  const bodies = new Map<number, { name: string; value: unknown }>()
   const byName = new Map<string, RichSBOMOverlayRecord[]>()
-  for (const record of doc) {
+  for (const [at, record] of doc.entries()) {
     if (record.type === 'overlay' && 'scope' in record) {
       byName.set(record.name, [...(byName.get(record.name) ?? []), record])
+    } else if (record.type === 'overlay') {
+      bodies.set(at, record)
     } else {
-      kept.push(record)
+      nodes.push(record)
     }
   }
+  const reader = graphRecordReader(HOST, bodies)
+  const layouts: GraphOverlayLayout[] = []
   for (const [name, records] of byName) {
     if (!isGraphOverlayName(HOST, name)) {
       continue
     }
-    const { subject } = graphScopedSpec(HOST, name)
-    const levels = RICH_SBOM_SPEC.subjects.get(subject)?.kinds.length ?? 0
+    const spec = graphScopedSpec(HOST, name)
+    const levels = RICH_SBOM_SPEC.subjects.get(spec.subject)?.kinds.length ?? 0
     const length = below(next, levels + 1)
     const readers = new Map<
       string,
@@ -1913,25 +1934,20 @@ async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
       readers.set(record.scope.join(), {
         valueAt: await readGraphOverlayForm(
           name,
-          { ...record },
+          graphReadRecord(reader, { name, spec }, { ...record }),
           record.subjects,
         ),
         at: 0,
       })
     }
-    type Laid = {
-      scope: number[]
-      texts: (string | undefined)[]
-      valueOf: Map<string, unknown>
-    }
-    const laid = new Map<string, Laid>()
-    await forEachGraphSubject(RICH_SBOM_SPEC, graph, subject, path => {
-      const reader = readers.get(path.slice(0, -1).join())
-      const value = reader?.valueAt(reader.at++)
+    const laid = new Map<string, GraphOverlayLayout>()
+    await forEachGraphSubject(RICH_SBOM_SPEC, graph, spec.subject, path => {
+      const read = readers.get(path.slice(0, -1).join())
+      const value = read?.valueAt(read.at++)
       const scope = path.slice(0, length)
       let into = laid.get(scope.join())
       if (!into) {
-        into = { scope, texts: [], valueOf: new Map() }
+        into = { name, spec, scope, texts: [], valueOf: new Map() }
         laid.set(scope.join(), into)
       }
       const text = value === undefined ? undefined : canonicalJson(value)
@@ -1940,20 +1956,28 @@ async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
         into.valueOf.set(text, value)
       }
     })
-    for (const { scope, texts, valueOf } of laid.values()) {
-      const form = await layOutGraphOverlay(texts, valueOf)
-      if (form) {
-        kept.push({
-          type: 'overlay',
-          name,
-          scope,
-          subjects: texts.length,
-          ...form,
-        })
-      }
-    }
+    layouts.push(...laid.values())
   }
-  return kept
+  const written = await graphOverlayRecordsOf(layouts, nodes.length)
+  return [
+    ...nodes,
+    ...written.bodies.map(
+      ({ name, value }): RichSBOMOverlayBody => ({
+        type: 'overlay',
+        name,
+        value,
+      }),
+    ),
+    ...written.scoped.map(
+      ({ name, scope, subjects, form }): RichSBOMOverlayRecord => ({
+        type: 'overlay',
+        name,
+        scope,
+        subjects,
+        ...form,
+      }),
+    ),
+  ]
 }
 
 describe('Loading overlays in their forms', () => {
@@ -2015,7 +2039,7 @@ describe('Loading overlays in their forms', () => {
     },
   )
 
-  it('reads equal bodies a subject lists as one value', async () => {
+  it('refuses equal bodies a subject lists as a repeated value', async () => {
     const { store, guava } = reactor(newStore())
     const overlays = overlaysOf(store)
     overlays.set('example.affects', [guava], advisory('EX-1'))
@@ -2030,17 +2054,9 @@ describe('Loading overlays in their forms', () => {
     }
     doc.splice(body + 1, 0, { ...record })
     doc[doc.length - 1] = { ...affects, entries: [[body, body + 1]] }
-    const loaded = await RichSBOMOverlays.load(doc, identity, HOST)
-    const loadedGuava = await packageIn(loaded.store, GUAVA)
-    expect(loaded.all('example.affects', [loadedGuava])).toEqual([
-      advisory('EX-1'),
-    ])
-    const again = await RichSBOMOverlays.load(
-      JSON.parse(JSON.stringify(await loaded.document())),
-      identity,
-      HOST,
+    await expect(RichSBOMOverlays.load(doc, identity, HOST)).rejects.toThrow(
+      /O3: overlay example.affects holds values out of order or repeated/,
     )
-    expect(again.size('example.affects')).toBe(1)
   })
 
   it('fails at the host budget for walking distinct trees, naming it', async () => {
@@ -2163,23 +2179,19 @@ describe('Shared bodies', () => {
     ])
   })
 
-  it("orders a subject's positions by their canonical JSON", async () => {
+  it("orders a subject's values by their canonical JSON, not their positions", async () => {
     const { store, a } = replaced(newStore())
-    const numbering = await store.numbering()
     const overlays = overlaysOf(store)
-    const ids = Array.from(
-      { length: 120 },
-      (_, at) => `EX-${String(at).padStart(3, '0')}`,
-    )
+    const ids = Array.from({ length: 12 }, (_, at) => `EX-${at}`)
     for (const id of ids) {
       overlays.set('example.affects', [a], advisory(id))
     }
-    const encoded = await overlays.encode()
-    const record = encoded.at(-1)
-    const positions = ids.map((_, at) => numbering.end + at)
-    expect(record && 'entries' in record ? record.entries : []).toEqual([
-      positions.toSorted((x, y) => (String(x) < String(y) ? -1 : 1)),
-    ])
+    const doc = await overlays.document()
+    const read = await RichSBOMOverlays.load(doc, identity, HOST)
+    expect(
+      read.all('example.affects', [await packageIn(read.store, 'pkg:maven/x/a')]),
+    ).toEqual(ids.toSorted().map(advisory))
+    expect(await validateRichSBOM(doc, HOST)).toEqual([])
   })
 
   it('composes documents that carry one body into a document with it once', async () => {
@@ -2236,14 +2248,15 @@ describe('Shared bodies', () => {
     }> = {
       'example.level': {
         body: true,
+        value: { type: 'json' },
         isValue: (value: unknown): value is number =>
           isNumber(value) && value < 10,
       },
       'example.levelOf': {
         subject: 'use',
         repeatable: false,
+        value: { type: 'shared', name: 'example.level', value: { type: 'json' } },
         isValue: isNumber,
-        references: 'example.level',
         merge: values =>
           values.reduce<number>(
             (sum, value) => sum + (isNumber(value) ? value : 0),
@@ -2275,7 +2288,7 @@ describe('Shared bodies', () => {
       ? { ...record, entries: [[1]] }
       : record
     await expect(RichSBOMOverlays.load(doc, identity, HOST)).rejects.toThrow(
-      /O4: overlay example.affects names 1, no body of example.advisory/,
+      /O4: overlay example.advisory is named by 1, no earlier body of it/,
     )
   })
 })
@@ -2286,8 +2299,8 @@ describe('defineGraphOverlayRegistry', () => {
       'example.affects': {
         subject: 'package',
         repeatable: true,
+        value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
         isValue: isAdvisory,
-        references: 'example.advisory',
       },
     }
     expect(() => defineGraphOverlayRegistry(dangling)).toThrow(
@@ -2298,5 +2311,30 @@ describe('defineGraphOverlayRegistry', () => {
       /holds no bodies/,
     )
     expect(defineGraphOverlayRegistry(HOST)).toBe(HOST)
+  })
+
+  it('refuses a / in a name', () => {
+    const slashed: GraphOverlayRegistry<{ 'example/flag': true }> = {
+      'example/flag': {
+        subject: 'package',
+        repeatable: false,
+        value: { type: 'true' },
+        isValue: (value: unknown): value is true => value === true,
+      },
+    }
+    expect(() => defineGraphOverlayRegistry(slashed)).toThrow('Overlay example/flag has a / in its name')
+  })
+
+  it('refuses a shared type its body is not registered as', () => {
+    const other: GraphOverlayRegistry<{ 'example.advisory': Advisory; 'example.affects': Advisory }> = {
+      'example.advisory': { body: true, value: { type: 'string' }, isValue: isAdvisory },
+      'example.affects': {
+        subject: 'package',
+        repeatable: true,
+        value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
+        isValue: isAdvisory,
+      },
+    }
+    expect(() => defineGraphOverlayRegistry(other)).toThrow('Overlay example.affects gives body example.advisory another type')
   })
 })

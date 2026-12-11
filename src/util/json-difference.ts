@@ -37,6 +37,6 @@ export function firstDifference(a: unknown, b: unknown): string | undefined {
 }
 
 // RFC 6901, section 3.
-function pointerToken(name: string): string {
+export function pointerToken(name: string): string {
   return name.replaceAll('~', '~0').replaceAll('/', '~1')
 }

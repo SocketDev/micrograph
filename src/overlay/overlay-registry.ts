@@ -1,5 +1,8 @@
 import { RICH_SBOM_OVERLAY_SPECS } from './rich-sbom-overlays.generated.js'
+import { graphMemberType, sameGraphValueType } from '../graph/graph-spec.js'
+import { isObject } from '../format/document.js'
 
+import type { GraphValueType } from '../graph/graph-spec.js'
 import type { RichSBOMSubjectKind } from '../format/rich-sbom.generated.js'
 import type { RichSBOMOverlayValues } from './rich-sbom-overlays.generated.js'
 
@@ -15,9 +18,10 @@ export type GraphOverlaySpec<Value> = {
   readonly subject: string
   readonly repeatable: boolean
   readonly isValue: (value: unknown) => value is Value
+  // Where a value holds lists and shared values (§8).
+  readonly value: GraphValueType
   // Absent, the positions' values must agree.
   readonly merge?: (values: readonly unknown[]) => Value | undefined
-  readonly references?: string
   // False, writers leave the overlay's values out.
   readonly written?: boolean
 }
@@ -25,6 +29,7 @@ export type GraphOverlaySpec<Value> = {
 export type GraphBodySpec<Value> = {
   readonly body: true
   readonly isValue: (value: unknown) => value is Value
+  readonly value: GraphValueType
 }
 
 export type GraphOverlayDeclaration<Value> =
@@ -51,15 +56,21 @@ export function graphScopedSpec<Values, Name extends keyof Values & string>(
   return spec
 }
 
+export function graphBodySpecOf<Values>(
+  registry: GraphOverlayRegistry<Values>,
+  name: string,
+): GraphBodySpec<unknown> | undefined {
+  const spec = isGraphOverlayName(registry, name) ? registry[name] : undefined
+  return spec && isGraphBodySpec(spec) ? spec : undefined
+}
+
 export function graphReferencedSpec<Values>(
   registry: GraphOverlayRegistry<Values>,
   name: string,
   references: string,
 ): GraphBodySpec<unknown> {
-  const spec = isGraphOverlayName(registry, references)
-    ? registry[references]
-    : undefined
-  if (!spec || !isGraphBodySpec(spec)) {
+  const spec = graphBodySpecOf(registry, references)
+  if (!spec) {
     throw new Error(
       `Overlay ${name} references ${references}, which holds no bodies`,
     )
@@ -67,13 +78,97 @@ export function graphReferencedSpec<Values>(
   return spec
 }
 
+export function graphSharedTypes(
+  type: GraphValueType,
+  found: Map<string, GraphValueType> = new Map(),
+): Map<string, GraphValueType> {
+  switch (type.type) {
+    case 'shared':
+      if (!found.has(type.name)) {
+        found.set(type.name, type.value)
+        graphSharedTypes(type.value, found)
+      }
+      break
+    case 'ref':
+      graphSharedTypes(type.value, found)
+      break
+    case 'map':
+      graphSharedTypes(type.values, found)
+      break
+    case 'list':
+      graphSharedTypes(type.items, found)
+      break
+    case 'object':
+      for (const property of type.properties.values()) {
+        graphSharedTypes(property, found)
+      }
+      break
+  }
+  return found
+}
+
+/** Whether every shared value in `value` is one its body spec accepts. */
+export function graphSharedValuesAccepted<Values>(
+  registry: GraphOverlayRegistry<Values>,
+  type: GraphValueType,
+  value: unknown,
+): boolean {
+  switch (type.type) {
+    case 'shared':
+      return (
+        graphBodySpecOf(registry, type.name)?.isValue(value) === true &&
+        graphSharedValuesAccepted(registry, type.value, value)
+      )
+    case 'ref':
+      return graphSharedValuesAccepted(registry, type.value, value)
+    case 'list':
+      return (
+        Array.isArray(value) &&
+        value.every((item: unknown) =>
+          graphSharedValuesAccepted(registry, type.items, item),
+        )
+      )
+    case 'map':
+    case 'object':
+      return (
+        !isObject(value) ||
+        Object.entries(value).every(([key, member]) => {
+          const below = graphMemberType(type, key)
+          return (
+            !below ||
+            member === undefined ||
+            graphSharedValuesAccepted(registry, below.type, member)
+          )
+        })
+      )
+    default:
+      return true
+  }
+}
+
+/** A subject's value: a repeatable overlay's is the list of its values. */
+export function graphSubjectValueType(
+  spec: GraphOverlaySpec<unknown>,
+): GraphValueType {
+  return spec.repeatable ? { type: 'list', items: spec.value } : spec.value
+}
+
+/**
+ * Refuses a registry with a `/` in a name, or a shared type it does not
+ * register as a body of that type.
+ */
 export function defineGraphOverlayRegistry<Values>(
   registry: GraphOverlayRegistry<Values>,
 ): GraphOverlayRegistry<Values> {
   for (const name of graphOverlayNames(registry)) {
+    if (name.includes('/')) {
+      throw new Error(`Overlay ${name} has a / in its name`)
+    }
     const spec = registry[name]
-    if (!isGraphBodySpec(spec) && spec.references !== undefined) {
-      graphReferencedSpec(registry, name, spec.references)
+    for (const [body, type] of graphSharedTypes(spec.value)) {
+      if (!sameGraphValueType(graphReferencedSpec(registry, name, body).value, type)) {
+        throw new Error(`Overlay ${name} gives body ${body} another type`)
+      }
     }
   }
   return registry

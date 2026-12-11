@@ -49,26 +49,28 @@ const KINDS = [
 
 export const GENERATED_REGISTRY: GraphOverlayRegistry<GeneratedValues> = {
   ...RICH_SBOM_OVERLAYS,
-  'test.note': { body: true, isValue: isObject },
-  'test.producer': { subject: 'producer', repeatable: false, isValue: isObject },
-  'test.workspace': { subject: 'workspace', repeatable: false, isValue: isObject },
-  'test.member': { subject: 'member', repeatable: true, isValue: isObject },
-  'test.group': { subject: 'group', repeatable: false, isValue: isObject },
-  'test.use': { subject: 'use', repeatable: true, isValue: isObject },
+  'test.note': { body: true, value: { type: 'json' }, isValue: isObject },
+  'test.producer': { subject: 'producer', repeatable: false, value: { type: 'json' }, isValue: isObject },
+  'test.workspace': { subject: 'workspace', repeatable: false, value: { type: 'json' }, isValue: isObject },
+  'test.member': { subject: 'member', repeatable: true, value: { type: 'json' }, isValue: isObject },
+  'test.group': { subject: 'group', repeatable: false, value: { type: 'json' }, isValue: isObject },
+  'test.use': { subject: 'use', repeatable: true, value: { type: 'json' }, isValue: isObject },
   'test.memberDependency': {
     subject: 'memberDependency',
     repeatable: false,
+    value: { type: 'json' },
     isValue: isObject,
   },
   'test.package': {
     subject: 'package',
     repeatable: true,
+    value: { type: 'shared', name: 'test.note', value: { type: 'json' } },
     isValue: isObject,
-    references: 'test.note',
   },
   'test.producerPackage': {
     subject: 'producerPackage',
     repeatable: false,
+    value: { type: 'json' },
     isValue: isObject,
   },
 }

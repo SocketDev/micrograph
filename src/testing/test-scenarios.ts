@@ -39,20 +39,20 @@ function isString(value: unknown): value is string {
 
 const HOST: GraphOverlayRegistry<HostValues> = defineGraphOverlayRegistry({
   ...RICH_SBOM_OVERLAYS,
-  'example.advisory': { body: true, isValue: isObject },
+  'example.advisory': { body: true, value: { type: 'json' }, isValue: isObject },
   'example.affects': {
     subject: 'producerPackage',
     repeatable: true,
+    value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
     isValue: isObject,
-    references: 'example.advisory',
   },
   'example.label': {
     subject: 'member',
     repeatable: false,
+    value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
     isValue: isObject,
-    references: 'example.advisory',
   },
-  'example.note': { subject: 'use', repeatable: false, isValue: isString },
+  'example.note': { subject: 'use', repeatable: false, value: { type: 'json' }, isValue: isString },
 })
 
 function name(prefix: string, at: number): string {

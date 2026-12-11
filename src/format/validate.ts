@@ -1,4 +1,3 @@
-import { canonicalJson } from '../util/canonical-json.js'
 import { RICH_SBOM_SPEC } from './document.js'
 import { bindGraphExtensions } from '../graph/graph-extensions.js'
 import {
@@ -9,9 +8,11 @@ import { LOCKFILE_FORM } from '../lockfile/lockfile-form.js'
 import {
   GraphOverlayError,
   documentSubjectGraph,
+  graphRecordReader,
   registeredGraphOverlays,
   richSBOMOverlayRecords,
   graphOverlayValueCheck,
+  graphValueText,
   richSBOMOverlayValues,
 } from '../overlay/overlay.js'
 import {
@@ -65,6 +66,8 @@ export type RichSBOMValidateOptions = {
   // W13 costs the size of every group's tree, which an untrusted document can
   // make far larger than itself.
   readonly lockfileForm?: boolean
+  // As loading takes it (`GraphOverlayLoadOptions`).
+  readonly itemBudget?: number
 }
 
 /**
@@ -74,7 +77,7 @@ export type RichSBOMValidateOptions = {
 export async function validateRichSBOM<Values>(
   doc: readonly unknown[],
   registry: GraphOverlayRegistry<Values>,
-  { lockfileForm = true }: RichSBOMValidateOptions = {},
+  { lockfileForm = true, itemBudget }: RichSBOMValidateOptions = {},
 ): Promise<RichSBOMProblem[]> {
   defineGraphOverlayRegistry(registry)
   const core = await graphCoreProblems(SPEC, doc)
@@ -100,6 +103,7 @@ export async function validateRichSBOM<Values>(
     return [{ rule: error.rule, detail: error.message }]
   }
   const { scoped: scopedRecords, bodies } = overlays
+  const reader = graphRecordReader(registry, bodies, itemBudget)
   const bodyAt = new Map<string, number>()
   for (const [at, { name, value }] of bodies) {
     const text = jsonText(value)
@@ -131,12 +135,15 @@ export async function validateRichSBOM<Values>(
         at,
         detail: `overlay ${name} has a body, not a scope`,
       })
-    } else if (!spec.isValue(value)) {
-      problems.push({
-        rule: 'O3',
-        at,
-        detail: `overlay ${name} holds a body its spec refuses`,
-      })
+    } else {
+      try {
+        reader.body(name, at, spec.value, Number.POSITIVE_INFINITY)
+      } catch (error) {
+        if (!(error instanceof GraphOverlayError)) {
+          throw error
+        }
+        problems.push({ rule: error.rule, at, detail: error.message })
+      }
     }
   }
 
@@ -147,6 +154,7 @@ export async function validateRichSBOM<Values>(
   const walked = await richSBOMOverlayValues(
     documentSubjectGraph(doc, nodes),
     known,
+    reader,
   )
   for (const overlay of registered) {
     if (overlay instanceof GraphOverlayError) {
@@ -161,7 +169,7 @@ export async function validateRichSBOM<Values>(
       problems.push({ rule: values.rule, detail: values.message })
       continue
     }
-    const check = graphOverlayValueCheck(overlay, bodies)
+    const check = graphOverlayValueCheck(overlay)
     for (const { path, value } of values) {
       const refused = check(value)
       if (refused instanceof GraphOverlayError) {
@@ -213,7 +221,7 @@ function jsonText(value: unknown): string | undefined {
     return undefined
   }
   try {
-    return canonicalJson(value)
+    return graphValueText(value)
   } catch {
     return undefined
   }

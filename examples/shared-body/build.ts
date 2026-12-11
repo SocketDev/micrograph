@@ -28,12 +28,12 @@ function isAdvisory(value: unknown): value is Advisory {
 
 const REGISTRY: GraphOverlayRegistry<Values> = defineGraphOverlayRegistry({
   ...RICH_SBOM_OVERLAYS,
-  'example.advisory': { body: true, isValue: isAdvisory },
+  'example.advisory': { body: true, value: { type: 'json' }, isValue: isAdvisory },
   'example.affects': {
     subject: 'package',
     repeatable: true,
+    value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
     isValue: isAdvisory,
-    references: 'example.advisory',
   },
 })
 
