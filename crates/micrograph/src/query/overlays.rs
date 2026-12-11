@@ -5,9 +5,9 @@ use serde_json::Value;
 
 use crate::query::ends::Ends;
 use crate::query::subjects::{SetBuilder, Space, SubjectSet};
-use crate::util::bytes::{HeapBytes, table_bytes};
+use crate::util::bytes::HeapBytes;
 use crate::util::js::canonical_json;
-use crate::work::{Done, Work, error};
+use crate::work::{Cache, Done, Work, error};
 use rustc_hash::FxHashMap as FxMap;
 
 /// One overlay's values as the host holds them: each subject path with the
@@ -54,7 +54,7 @@ struct ValueIndex {
     kind: String,
     texts: FxMap<String, usize>,
     by_text: Vec<Vec<(i32, u32, i32)>>,
-    sets: HashMap<String, SubjectSet>,
+    sets: Cache<String, SubjectSet>,
 }
 
 pub fn cell_of_path(space: &Space, kind: &str, path: &[i32]) -> Done<(i32, i32, Vec<i32>)> {
@@ -72,10 +72,17 @@ pub fn cell_of_path(space: &Space, kind: &str, path: &[i32]) -> Done<(i32, i32, 
 /// overlays change.
 #[derive(Default)]
 pub struct OverlayIndex {
-    indexes: HashMap<String, ValueIndex>,
+    indexes: Cache<String, ValueIndex>,
 }
 
 impl OverlayIndex {
+    pub fn drop_run(&mut self, run: u64) {
+        self.indexes.drop_run(run);
+        for index in self.indexes.values_mut() {
+            index.sets.drop_run(run);
+        }
+    }
+
     fn index(
         &mut self,
         space: &mut Space,
@@ -100,7 +107,7 @@ impl OverlayIndex {
             kind: kind.to_string(),
             texts: FxMap::default(),
             by_text: Vec::new(),
-            sets: HashMap::default(),
+            sets: Cache::default(),
         };
         let mut record = |text: &str, subject: (i32, u32, i32)| {
             let at = match built.texts.get(text) {
@@ -124,7 +131,7 @@ impl OverlayIndex {
             }
         }
         let bytes = built.heap_bytes();
-        work.keep_entry(&mut self.indexes, name.to_string(), built, bytes)?;
+        self.indexes.keep(work, name.to_string(), built, bytes)?;
         Ok(self.indexes.get_mut(name).expect("indexed"))
     }
 
@@ -158,7 +165,7 @@ impl OverlayIndex {
             }
         }
         let set = out.done(space, work)?;
-        work.keep_entry(&mut index.sets, text, set.clone(), 0)?;
+        index.sets.keep(work, text, set.clone(), 0)?;
         Ok(set)
     }
 }
@@ -169,7 +176,7 @@ impl HeapBytes for ValueIndex {
         self.kind.heap_bytes()
             + self.texts.heap_bytes()
             + self.by_text.heap_bytes()
-            + table_bytes::<(String, SubjectSet)>(self.sets.capacity())
+            + self.sets.slot_bytes()
             + self.sets.keys().map(String::heap_bytes).sum::<usize>()
     }
 }

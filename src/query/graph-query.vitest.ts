@@ -1007,6 +1007,23 @@ describe('query results', () => {
     expect(withoutUniverse(answered(retried).value)).toEqual(withoutUniverse(answered(first).value))
   })
 
+  it('drop what a failed run kept', async () => {
+    const doc = memberLayers(6)
+    const query = Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('dependency'), 'all').count()
+    const fresh = queryEngine(RICH_SBOM_SPEC, doc)
+    const first = await fresh.run(fresh.compile(query))
+    expect(first.stats.held).toBeGreaterThan(0)
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const plan = engine.compile(query)
+    expect(await engine.run(plan, { budget: first.stats.steps - 1 })).toMatchObject({
+      ok: false,
+      error: { kind: 'steps' },
+    })
+    const retried = await engine.run(plan)
+    expect(retried.stats.held).toBe(first.stats.held)
+    expect(answered(retried).value).toEqual(answered(first).value)
+  })
+
   it('charge a universe listed after its run to the work listing it', async () => {
     const doc = memberLayers(4)
     const engine = queryEngine(RICH_SBOM_SPEC, doc)

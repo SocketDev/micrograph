@@ -1,14 +1,16 @@
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hash};
 use std::ops::Deref;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::util::bytes::{HeapBytes, table_bytes};
+use crate::util::bytes::{HeapBytes, arc_bytes, table_bytes};
 use crate::util::js::number;
+use rustc_hash::FxBuildHasher;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Budget {
@@ -144,7 +146,10 @@ pub struct Work {
     live: Arc<AtomicUsize>,
     started: Instant,
     clock_at: f64,
+    run: u64,
 }
+
+static RUNS: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 pub fn unmetered() -> Work {
@@ -188,6 +193,113 @@ impl Ticket {
 impl Drop for Ticket {
     fn drop(&mut self) {
         self.live.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+/// A cache whose entries name the run that built them, so a failed run's can be dropped (B6).
+pub struct Cache<K, V> {
+    table: HashMap<K, (u64, V), FxBuildHasher>,
+    // The last run that touched it, and its capacity before.
+    touched: Option<(u64, usize)>,
+}
+
+impl<K, V> Default for Cache<K, V> {
+    fn default() -> Self {
+        Cache {
+            table: HashMap::default(),
+            touched: None,
+        }
+    }
+}
+
+impl<K: Eq + Hash, V> Cache<K, V> {
+    pub fn get<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> Option<&V>
+    where
+        K: Borrow<Q>,
+    {
+        self.table.get(key).map(|(_, value)| value)
+    }
+
+    pub fn get_mut<Q: Eq + Hash + ?Sized>(&mut self, key: &Q) -> Option<&mut V>
+    where
+        K: Borrow<Q>,
+    {
+        self.table.get_mut(key).map(|(_, value)| value)
+    }
+
+    pub fn contains_key<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> bool
+    where
+        K: Borrow<Q>,
+    {
+        self.table.contains_key(key)
+    }
+
+    pub fn remove<Q: Eq + Hash + ?Sized>(&mut self, key: &Q)
+    where
+        K: Borrow<Q>,
+    {
+        self.table.remove(key);
+    }
+
+    pub fn clear(&mut self) {
+        self.table.clear();
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &K> {
+        self.table.keys()
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.table.values_mut().map(|(_, value)| value)
+    }
+
+    pub fn slot_bytes(&self) -> usize {
+        table_bytes::<(K, (u64, V))>(self.table.capacity())
+    }
+
+    // Shrinks back too, so a later run that needs the failed run's slots pays for them.
+    pub fn drop_run(&mut self, run: u64) {
+        if let Some((touched, capacity)) = self.touched
+            && touched == run
+        {
+            self.table.retain(|_, (built, _)| *built != run);
+            self.table.shrink_to(capacity);
+            self.touched = None;
+        }
+    }
+
+    fn touch(&mut self, run: u64) {
+        if self.touched.is_none_or(|(touched, _)| touched != run) {
+            self.touched = Some((run, self.table.capacity()));
+        }
+    }
+
+    /// Makes room for `more` entries, keeping the slots it adds.
+    pub fn reserve(&mut self, work: &mut Work, more: usize) -> Done<()> {
+        self.touch(work.run);
+        work.keep_room(&mut self.table, more, 0)
+    }
+
+    /// Inserts into room `reserve` kept.
+    pub fn insert(&mut self, work: &Work, key: K, value: V) {
+        self.table.insert(key, (work.run, value));
+    }
+}
+
+impl<K: HeapBytes + Eq + Hash, V> Cache<K, V> {
+    /// Caches `value`, keeping its slot, its key and the `bytes` it holds.
+    pub fn keep(&mut self, work: &mut Work, key: K, value: V, bytes: usize) -> Done<()> {
+        let run = work.run;
+        self.touch(run);
+        work.keep_entry(&mut self.table, key, (run, value), bytes)
+    }
+}
+
+impl<K: HeapBytes + Eq + Hash, T: HeapBytes> Cache<K, Arc<T>> {
+    /// Caches a shared value, keeping its allocation and the bytes it holds.
+    pub fn keep_arc(&mut self, work: &mut Work, key: K, value: Arc<T>) -> Done<()> {
+        let bytes = arc_bytes::<T>() + value.heap_bytes();
+        self.keep(work, key, value, bytes)
     }
 }
 
@@ -260,7 +372,12 @@ impl Work {
             } else {
                 STEPS_PER_CLOCK
             },
+            run: RUNS.fetch_add(1, Ordering::Relaxed),
         }
+    }
+
+    pub fn run(&self) -> u64 {
+        self.run
     }
 
     pub fn stats(&self) -> Stats {
@@ -272,7 +389,11 @@ impl Work {
     }
 
     pub fn keep(&mut self, bytes: usize) -> Done<()> {
-        self.kept += bytes as f64;
+        let kept = self.kept + bytes as f64;
+        if kept + self.live.load(Ordering::Relaxed) as f64 > self.memory_limit {
+            return Err(self.over_memory());
+        }
+        self.kept = kept;
         self.peaked()
     }
 
@@ -333,13 +454,13 @@ impl Work {
         let now = self.kept + self.live.load(Ordering::Relaxed) as f64;
         self.held = self.held.max(now);
         if now > self.memory_limit {
-            return Err(budget_error(
-                &self.operator,
-                self.memory_limit,
-                Budget::Memory,
-            ));
+            return Err(self.over_memory());
         }
         Ok(())
+    }
+
+    fn over_memory(&self) -> Fail {
+        budget_error(&self.operator, self.memory_limit, Budget::Memory)
     }
 
     pub fn step(&mut self, count: f64) -> Done<()> {
@@ -381,7 +502,7 @@ impl Work {
 mod tests {
     use std::time::Instant;
 
-    use super::{Meter, Work};
+    use super::{Cache, Meter, Work};
 
     fn work(memory_limit: f64) -> Work {
         Work::new(
@@ -420,6 +541,51 @@ mod tests {
         assert!(work.take(41).is_err());
         drop(kept);
         assert!(work.take(100).is_ok());
+    }
+
+    #[test]
+    fn holds_no_bytes_a_keep_failed_to_keep() {
+        let mut work = work(100.0);
+        work.keep(60).expect("keep");
+        assert!(work.keep(41).is_err());
+        assert_eq!(work.stats().held, 60.0);
+    }
+
+    #[test]
+    fn drops_only_the_entries_of_the_run_dropped() {
+        let mut cache: Cache<String, u32> = Cache::default();
+        let mut earlier = work(f64::INFINITY);
+        cache.keep(&mut earlier, "kept".into(), 1, 0).expect("keep");
+        let mut failed = work(f64::INFINITY);
+        cache
+            .keep(&mut failed, "dropped".into(), 2, 0)
+            .expect("keep");
+        cache.drop_run(failed.run());
+        assert_eq!(cache.get("kept"), Some(&1));
+        assert_eq!(cache.get("dropped"), None);
+    }
+
+    #[test]
+    fn keeps_the_room_earlier_runs_paid_for() {
+        let mut cache: Cache<String, u32> = Cache::default();
+        cache.reserve(&mut work(f64::INFINITY), 8).expect("reserve");
+        let paid = cache.slot_bytes();
+        let mut failed = work(f64::INFINITY);
+        cache
+            .keep(&mut failed, "dropped".into(), 1, 0)
+            .expect("keep");
+        cache.drop_run(failed.run());
+        assert_eq!(cache.slot_bytes(), paid);
+    }
+
+    #[test]
+    fn gives_back_the_room_a_failed_run_reserved() {
+        let mut cache: Cache<String, u32> = Cache::default();
+        let mut failed = work(f64::INFINITY);
+        cache.reserve(&mut failed, 8).expect("reserve");
+        assert!(cache.slot_bytes() > 0);
+        cache.drop_run(failed.run());
+        assert_eq!(cache.slot_bytes(), 0);
     }
 
     #[test]
