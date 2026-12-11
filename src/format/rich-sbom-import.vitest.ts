@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { isObject } from './document.js'
 import { richSBOMMacrograph } from './macrograph.js'
 import { RichSBOMMacrographError, importRichSBOM } from './rich-sbom-import.js'
+import { GraphTextError } from '../graph/graph-validate.js'
 import { RichSBOMOverlays } from '../overlay/overlay.js'
 import { GraphOverlayError } from '../overlay/overlay-forms.js'
 import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
@@ -333,6 +334,21 @@ describe('importRichSBOM', () => {
       await expect(
         importRichSBOM(text, identity, GENERATED_REGISTRY, { treeBudget: 1 }),
       ).rejects.toThrow(RichSBOMBudgetError)
+    }
+  })
+
+  it('refuses a micrograph or macrograph that is not I-JSON, where it would skip the member too', async () => {
+    const [doc = []] = await generatedDocuments(1)
+    const overlays = await withValues(doc, 2)
+    const micrograph = await asMicrograph(overlays)
+    const macrograph = await asMacrograph(overlays)
+    for (const text of [
+      `${micrograph.trimEnd().slice(0, -1)},{"type":"example.unknown","x":"\\ud800"}]`,
+      `{"x":"\\ud800",${macrograph.trimStart().slice(1)}`,
+    ]) {
+      const error = await refusal(text)
+      expect(error).toBeInstanceOf(GraphTextError)
+      expect(error).toHaveProperty('message', 'Document text: has a lone surrogate')
     }
   })
 

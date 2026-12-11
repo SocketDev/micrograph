@@ -1,3 +1,5 @@
+import { shouldYieldEventLoop, yieldEventLoop } from './yield.js'
+
 const REFUSED = /[\p{Cs}\p{Noncharacter_Code_Point}]/u
 
 export function isNoncharacter(point: number): boolean {
@@ -10,9 +12,12 @@ export function isNoncharacter(point: number): boolean {
  * number past binary64's range (§2.2). A repeated member name (§2.3) is lost
  * to parsing.
  */
-export function iJsonBreak(value: unknown): string | undefined {
+export async function iJsonBreak(value: unknown): Promise<string | undefined> {
   const pending: unknown[] = [value]
-  while (pending.length > 0) {
+  for (let visited = 1; pending.length > 0; visited++) {
+    if (visited % 4096 === 0 && shouldYieldEventLoop()) {
+      await yieldEventLoop()
+    }
     const next = pending.pop()
     if (next === Infinity || next === -Infinity) {
       return "has a number beyond binary64's range"

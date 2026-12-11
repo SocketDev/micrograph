@@ -33,10 +33,14 @@ fn unit(bytes: &[u8], at: usize) -> Option<u32> {
     u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
 
+// Objects past this many members look names up in a set; smaller ones scan.
+const SCANNED: usize = 16;
+
 enum Frame<'a> {
     Array,
     Object {
-        names: FxHashSet<Cow<'a, [u8]>>,
+        first: usize,
+        set: Option<FxHashSet<Cow<'a, [u8]>>>,
         name_next: bool,
     },
 }
@@ -46,16 +50,20 @@ enum Frame<'a> {
 /// or a repeated member name (§2.3). Text that is no JSON is left to its parser.
 pub fn i_json_break(json: &[u8]) -> Option<String> {
     let mut frames: Vec<Frame> = Vec::new();
+    let mut names: Vec<Cow<[u8]>> = Vec::new();
     let mut at = 0;
     while at < json.len() {
         match json[at] {
             b'{' => frames.push(Frame::Object {
-                names: FxHashSet::default(),
+                first: names.len(),
+                set: None,
                 name_next: true,
             }),
             b'[' => frames.push(Frame::Array),
             b'}' | b']' => {
-                frames.pop();
+                if let Some(Frame::Object { first, .. }) = frames.pop() {
+                    names.truncate(first);
+                }
             }
             b',' | b':' => {
                 if let Some(Frame::Object { name_next, .. }) = frames.last_mut() {
@@ -68,8 +76,11 @@ pub fn i_json_break(json: &[u8]) -> Option<String> {
                     Ok(None) => return None,
                     Err(problem) => return Some(problem),
                 };
-                if let Some(Frame::Object { names, name_next }) = frames.last_mut()
-                    && *name_next
+                if let Some(Frame::Object {
+                    first,
+                    set,
+                    name_next: true,
+                }) = frames.last_mut()
                 {
                     let raw = &json[at + 1..end];
                     let name = if escaped {
@@ -77,13 +88,25 @@ pub fn i_json_break(json: &[u8]) -> Option<String> {
                     } else {
                         Cow::Borrowed(raw)
                     };
-                    if names.contains(&name) {
+                    let members = &names[*first..];
+                    let repeated = match set {
+                        Some(set) => !set.insert(name.clone()),
+                        None if members.len() < SCANNED => members.contains(&name),
+                        None => {
+                            let mut found: FxHashSet<_> = members.iter().cloned().collect();
+                            let repeated = !found.insert(name.clone());
+                            *set = Some(found);
+                            repeated
+                        }
+                    };
+                    if repeated {
+                        let name = String::from_utf8_lossy(&name);
                         return Some(format!(
-                            "duplicate member {:?}",
-                            String::from_utf8_lossy(&name)
+                            "duplicate member {}",
+                            serde_json::to_string(&name).ok()?
                         ));
                     }
-                    names.insert(name);
+                    names.push(name);
                 }
                 at = end;
             }
@@ -94,8 +117,14 @@ pub fn i_json_break(json: &[u8]) -> Option<String> {
                         !matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
                     })
                     .map_or(json.len(), |length| at + length);
-                let number = std::str::from_utf8(&json[at..end]).ok()?.parse::<f64>();
-                if number.is_ok_and(f64::is_infinite) {
+                let token = &json[at..end];
+                // Without an exponent, only more than 308 digits reach past binary64.
+                if (token.len() > 308 || token.iter().any(|byte| matches!(byte, b'e' | b'E')))
+                    && std::str::from_utf8(token)
+                        .ok()?
+                        .parse::<f64>()
+                        .is_ok_and(f64::is_infinite)
+                {
                     return Some("has a number beyond binary64's range".into());
                 }
                 at = end - 1;
@@ -195,13 +224,47 @@ mod tests {
                 Some("has a number beyond binary64's range"),
             ),
             (r#"{"a": 1, "a": 2}"#, Some(r#"duplicate member "a""#)),
-            (r#"{"a": 1, "a": 2}"#, Some(r#"duplicate member "a""#)),
+            (r#"{"a": 1, "\u0061": 2}"#, Some(r#"duplicate member "a""#)),
+            (
+                "{\"a\u{7f}\": 1, \"a\u{7f}\": 2}",
+                Some("duplicate member \"a\u{7f}\""),
+            ),
             (r#"{"a": {"a": 1}, "b": [{"a": 1}, {"a": 2}]}"#, None),
             (r#"{"a": "a", "b": "a"}"#, None),
             ("[\"\\\"\", \"\\\\\"]", None),
             ("[\"\u{fffd}\"]", None),
             (
                 r#"[{"a": 1e400"#,
+                Some("has a number beyond binary64's range"),
+            ),
+        ] {
+            assert_eq!(i_json_break(text.as_bytes()).as_deref(), problem, "{text}");
+        }
+    }
+
+    #[test]
+    fn finds_repeats_among_many_members_and_long_numbers() {
+        let members = |count: usize| {
+            (0..count)
+                .map(|at| format!(r#""m{at}": 1"#))
+                .collect::<Vec<_>>()
+        };
+        let many = members(40).join(", ");
+        let digits = |count: usize| "9".repeat(count);
+        for (text, problem) in [
+            (format!("{{{many}}}"), None),
+            (
+                format!(r#"{{{many}, "m3": 2}}"#),
+                Some(r#"duplicate member "m3""#),
+            ),
+            (
+                format!(r#"{{{many}, "m39": 2}}"#),
+                Some(r#"duplicate member "m39""#),
+            ),
+            (format!(r#"[{{{many}}}, {{{many}}}]"#), None),
+            (format!("[{}]", digits(308)), None),
+            (
+                format!("[-{}.5]", digits(309)),
                 Some("has a number beyond binary64's range"),
             ),
         ] {

@@ -90,8 +90,8 @@ export function graphRecordAccess(
   }
 }
 
-export function refuseGraphText(doc: readonly unknown[]): void {
-  const text = iJsonBreak(doc)
+export async function refuseGraphText(doc: unknown): Promise<void> {
+  const text = await iJsonBreak(doc)
   if (text) {
     throw new GraphTextError(`Document text: ${text}`)
   }
@@ -110,7 +110,7 @@ export async function graphCoreProblems(
   problems: GraphProblem[]
   graph: GraphDocument | undefined
 }> {
-  refuseGraphText(doc)
+  await refuseGraphText(doc)
   const problems: GraphProblem[] = []
   const header = graphHeaderBreak(spec, doc)
   if (header) {

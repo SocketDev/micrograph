@@ -614,7 +614,7 @@ export class GraphBuilder<
   private async loadInto(
     doc: readonly unknown[],
   ): Promise<GraphBuilderNumbering<Kind>> {
-    this.checkDocument(doc)
+    await this.checkDocument(doc)
     const { codes, outOfBlock } = classifyGraphRecords(doc, this.spec)
     // Overlay records are the overlays' to check.
     const first = outOfBlock.find(({ at }) => (codes[at] ?? -1) >= 0)
@@ -715,7 +715,7 @@ export class GraphBuilder<
 
   /** Unlike `load`, takes records in any order. */
   async addDocument(doc: readonly unknown[]): Promise<void> {
-    this.checkDocument(doc)
+    await this.checkDocument(doc)
     const { codes } = classifyGraphRecords(doc, this.spec)
     const batch = this.batch()
     const refs = Array.from(codes, code =>
@@ -772,8 +772,8 @@ export class GraphBuilder<
     await batch.commit()
   }
 
-  private checkDocument(doc: readonly unknown[]): void {
-    refuseGraphText(doc)
+  private async checkDocument(doc: readonly unknown[]): Promise<void> {
+    await refuseGraphText(doc)
     const broken = graphHeaderBreak(this.spec, doc)
     if (broken) {
       this.refuseBreak(broken)
@@ -833,7 +833,6 @@ export class GraphBuilder<
   private string(text: string): number {
     let id = this.stringIds.get(text)
     if (id === undefined) {
-      refuseNonIJsonString(text)
       id = this.strings.push(text) - 1
       this.stringIds.set(text, id)
     }
@@ -859,7 +858,12 @@ export class GraphBuilder<
     const strings: number[] = []
     for (const { name } of kind.strings) {
       const value = fields[name]
-      strings.push(typeof value === 'string' ? this.string(value) : ABSENT)
+      if (typeof value === 'string') {
+        refuseNonIJsonString(value)
+        strings.push(this.string(value))
+      } else {
+        strings.push(ABSENT)
+      }
     }
     const row = rows.begin(kind.index, form.index, strings)
     const { pool } = rows

@@ -2,7 +2,7 @@ import { iJsonStringBreak } from './i-json.js'
 
 // A member whose value is `undefined` is absent, as in JSON. Any other object
 // is written by its own enumerable members, so a Map or a Set is `{}`, and
-// anything else JSON cannot hold throws.
+// anything else I-JSON cannot hold throws.
 export function canonicalJson(value: unknown): string {
   return shallowJson(value, 0, () => undefined)
 }
@@ -161,7 +161,7 @@ export function canonicalJsonOfTexts(
   return `{${written.join(',')}}`
 }
 
-// Writers write only what readers take: I-JSON (RFC 7493 §2.1).
+// Writers write only what readers take (RFC 7493 §2.1).
 export function refuseNonIJsonString(text: string): void {
   const broken = iJsonStringBreak(text)
   if (broken) {

@@ -968,7 +968,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     registry: GraphOverlayRegistry<Values>,
     options: GraphOverlayLoadOptions = {},
   ): Promise<GraphOverlays<S, Values>> {
-    refuseGraphText(doc)
+    await refuseGraphText(doc)
     const overlays = new GraphOverlays(store, registry)
     await overlays.readDocument(doc, options)
     return overlays

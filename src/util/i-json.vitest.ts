@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { iJsonBreak } from './i-json.js'
+import { setYieldHook } from './yield.js'
 
 describe('iJsonBreak', () => {
   it.each([
@@ -14,12 +15,23 @@ describe('iJsonBreak', () => {
     ['a noncharacter in a name', { '￾': 1 }, 'has noncharacter U+FFFE'],
     ['an infinite number', [{ n: -Infinity }], "has a number beyond binary64's range"],
     ['two breaks', [{ n: Infinity, a: '\ud800' }], "has a number beyond binary64's range"],
-  ])('reads %s', (_, value, expected) => {
-    expect(iJsonBreak(value)).toBe(expected)
+  ])('reads %s', async (_, value, expected) => {
+    expect(await iJsonBreak(value)).toBe(expected)
   })
 
-  it('reads values nested far past the call stack', () => {
+  it('reads values nested far past the call stack', async () => {
     const deep = JSON.parse(`${'['.repeat(200_000)}"\\ud800"${']'.repeat(200_000)}`)
-    expect(iJsonBreak(deep)).toBe('has a lone surrogate')
+    expect(await iJsonBreak(deep)).toBe('has a lone surrogate')
+  })
+
+  it('yields to its host during a long walk', async () => {
+    let yields = 0
+    setYieldHook({ shouldYield: () => true, yield: async () => void yields++ })
+    try {
+      expect(await iJsonBreak(Array.from({ length: 10_000 }, () => 'a'))).toBeUndefined()
+    } finally {
+      setYieldHook({ shouldYield: () => false, yield: () => Promise.resolve() })
+    }
+    expect(yields).toBe(2)
   })
 })
