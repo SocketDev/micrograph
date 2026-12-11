@@ -33,7 +33,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/lightweight-banner-light.svg" alt="Lightweight" height="110">
   </picture>
   <br>
-  One flat JSON array<br>Each string and subtree written once<br>Expands for reading, imports back losslessly
+  References are positions, not repeated ids<br>Each string and subtree written once<br>Expands for reading, imports back losslessly
 </p>
 
 <p align="center">
