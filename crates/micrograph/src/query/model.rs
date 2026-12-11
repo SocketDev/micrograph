@@ -147,11 +147,7 @@ pub fn for_each_strongly_connected(edges: &Lists, visit: &mut dyn FnMut(&mut Vec
             if edge < edges.start[node as usize + 1] {
                 next_edge[depth] = edge + 1;
                 let target = edges.targets[edge as usize];
-                // A dangling target names no node of the walk.
-                let Some(&seen) = usize::try_from(target).ok().and_then(|at| order.get(at)) else {
-                    continue;
-                };
-                if seen == -1 {
+                if order[target as usize] == -1 {
                     enter(
                         target,
                         &mut order,
@@ -552,7 +548,7 @@ impl Model {
                     .of(at as i32)
                     .iter()
                     .copied()
-                    .filter(|&target| self.is_from.get(target as usize).copied().unwrap_or(0) == 0)
+                    .filter(|&target| self.is_from[target as usize] == 0)
                     .collect(),
             )
         })
@@ -579,17 +575,13 @@ impl Model {
             let mut below: Vec<i32> = Vec::new();
             for &at in self.cut.members.of(component as i32) {
                 for &target in self.step.of(at) {
-                    if self.is_from.get(target as usize).copied().unwrap_or(0) != 0 {
+                    if self.is_from[target as usize] != 0 {
                         own.push(target);
                         continue;
                     }
-                    let child = self.cut.of.get(target as usize).copied().unwrap_or(-1);
+                    let child = self.cut.of[target as usize];
                     if child != component as i32 {
-                        let known = usize::try_from(child)
-                            .ok()
-                            .and_then(|at| frontier_of.get(at))
-                            .copied()
-                            .unwrap_or(NONE);
+                        let known = frontier_of[child as usize];
                         let has = known == MANY || (known >= 0 && !sets.of(known).is_empty());
                         if has && !below.contains(&known) {
                             below.push(known);

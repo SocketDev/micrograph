@@ -171,6 +171,7 @@ pub struct Rules {
     pub record: String,
     pub form: String,
     pub member: String,
+    pub target: String,
 }
 
 /// The parts of a compiled spec the engine reads, in the order the spec

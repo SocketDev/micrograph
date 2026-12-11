@@ -308,22 +308,16 @@ describe('runs over records the spec does not expect', () => {
     }
   })
 
-  it('answer over a dangling place', async () => {
+  it.each([
+    [{ is: 'stop', place: 99 }, "record 12's place names no place at 99"],
+    [{ is: 'stop', place: 6 }, "record 12's place names no place at 6"],
+    [{ is: 'stop', place: 3, next: [99] }, "record 12's next names no stop at 99"],
+    [{ is: 'stop', place: 3, next: [-1] }, "record 12's next names no stop at -1"],
+    [{ is: 'stop', place: 2 ** 32 }, "record 12's place names no place at 4294967296"],
+  ])('refuse at open a reference to no record of its kind, %j', (record, message) => {
     const doc = randomAtlas(5)
-    doc[12] = { is: 'stop', place: 99 }
-    const engine = queryEngine(ATLAS, doc)
-    for (const query of edgeQueries) {
-      expect((await engine.run(engine.compile(query))).ok).toBe(true)
-    }
-  })
-
-  it.each([99, -1])('refuse to list a walk through a step to %i, which is no node', async missing => {
-    const doc = randomAtlas(5)
-    doc[12] = { is: 'stop', place: 3, next: [missing] }
-    const engine = queryEngine(ATLAS, doc)
-    await expect(engine.run(engine.compile(Q.occurrences('leg', atP0).reaching()))).rejects.toThrow(
-      `The document has no node at ${missing}`,
-    )
+    doc[12] = record
+    expect(() => queryEngine(ATLAS, doc)).toThrow(expect.objectContaining({ rule: 'A3', message: `A3: ${message}` }))
   })
 })
 
