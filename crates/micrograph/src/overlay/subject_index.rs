@@ -553,26 +553,25 @@ mod tests {
         let spec = Spec::compile(ROUTES).expect("spec");
         for _ in 0..60 {
             let (stops, detours) = (1 + random.below(5), 1 + random.below(3));
-            let mut records = vec![r#"{ "type": "header" }"#.to_string()];
-            for _ in 0..stops {
-                let next = pick(&mut random, 1, stops, 3);
-                records.push(format!(r#"{{ "type": "stop", "next": [{next}] }}"#));
-            }
-            for _ in 0..detours {
-                let (skip, take) = (1 + random.below(stops), 1 + random.below(stops));
-                records.push(format!(
-                    r#"{{ "type": "detour", "skip": {skip}, "take": {take} }}"#
-                ));
-            }
-            let starts = pick(&mut random, 1, stops, 3);
-            let detoured = pick(&mut random, 1 + stops, detours, 2);
-            records.push(format!(
-                r#"{{ "type": "route", "starts": [{starts}], "detours": [{detoured}] }}"#
-            ));
-            let document = format!("[{}]", records.join(","));
+            let stop_records: Vec<String> = (0..stops)
+                .map(|_| format!(r#"{{ "n": [{}] }}"#, pick(&mut random, 0, stops, 3)))
+                .collect();
+            let detour_records: Vec<String> = (0..detours)
+                .map(|_| {
+                    let (skip, take) = (random.below(stops), random.below(stops));
+                    format!(r#"{{ "s": {skip}, "t": {take} }}"#)
+                })
+                .collect();
+            let starts = pick(&mut random, 0, stops, 3);
+            let detoured = pick(&mut random, 0, detours, 2);
+            let document = format!(
+                r#"{{ "spec": "routes", "version": 1, "s": [{}], "d": [{}], "r": [{{ "s": [{starts}], "d": [{detoured}] }}] }}"#,
+                stop_records.join(","),
+                detour_records.join(",")
+            );
             let records = Arc::new(Records::parse(&spec, document.as_bytes()).expect("records"));
             let graph = Graph::new(&spec, records);
-            let route = (1 + stops + detours) as i32;
+            let route = (stops + detours) as i32;
             let tries = random_tries(&spec, &mut random, "route", 4);
             let mut expected = Vec::new();
             recursively(&graph, route, &tries, &mut expected);
@@ -588,7 +587,8 @@ mod tests {
     #[test]
     fn reads_a_path_of_any_depth() {
         let spec = Spec::compile(ROUTES).expect("spec");
-        let document = br#"[{ "type": "header" }, { "type": "stop", "next": [1] }, { "type": "route", "starts": [1] }]"#;
+        let document =
+            br#"{ "spec": "routes", "version": 1, "s": [{ "n": [0] }], "r": [{ "s": [0] }] }"#;
         let records = Arc::new(Records::parse(&spec, document).expect("records"));
         let graph = Graph::new(&spec, records);
         let mut trie = PathTrie {
@@ -604,17 +604,17 @@ mod tests {
             };
         }
         let mut visited = Vec::new();
-        each_leaf(&graph, 1, &[trie], &mut work(), &mut |targets| {
+        each_leaf(&graph, 0, &[trie], &mut work(), &mut |targets| {
             visited.push(targets.to_vec())
         })
         .expect("leaves");
-        assert_eq!(visited, [[1]]);
+        assert_eq!(visited, [[0]]);
     }
 
     #[test]
     fn stops_a_branching_path_at_its_budget() {
         let spec = Spec::compile(ROUTES).expect("spec");
-        let document = br#"[{ "type": "header" }, { "type": "stop", "next": [1, 2] }, { "type": "stop", "next": [1, 2] }, { "type": "route", "starts": [1] }]"#;
+        let document = br#"{ "spec": "routes", "version": 1, "s": [{ "n": [0, 1] }, { "n": [0, 1] }], "r": [{ "s": [0] }] }"#;
         let records = Arc::new(Records::parse(&spec, document).expect("records"));
         let graph = Graph::new(&spec, records);
         let mut trie = PathTrie {
@@ -636,7 +636,7 @@ mod tests {
             asked: std::time::Instant::now(),
         };
         let mut work = Work::new("test", &meter);
-        let read = each_leaf(&graph, 1, &[trie], &mut work, &mut |_| {});
+        let read = each_leaf(&graph, 0, &[trie], &mut work, &mut |_| {});
         assert!(matches!(
             read,
             Err(Fail::Budget {

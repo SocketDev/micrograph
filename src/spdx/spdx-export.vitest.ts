@@ -12,7 +12,7 @@ import {
 } from '../testing/test-export-reference.js'
 import { SPDX_NAMESPACE, SPDX_FULL } from '../testing/test-spdx.js'
 import { spdx23Errors } from '../testing/test-spdx-schema.js'
-import { dep, identity, newStore, pkg, reactor, unresolvedDep } from '../testing/test-utils.js'
+import { dep, identity, microSBOMOf, newStore, pkg, reactor, unresolvedDep } from '../testing/test-utils.js'
 import { isJsonObject } from '../util/canonical-json.js'
 import { exportSPDX, projectSPDX } from './spdx-export.js'
 import { SPDX_OVERLAYS } from './spdx-overlays.js'
@@ -103,8 +103,8 @@ async function readBack(doc: SPDXJsonObject): Promise<Map<string, ReadBack>> {
   })
 }
 
-async function checked(doc: readonly unknown[]): Promise<SPDXJsonObject[]> {
-  const overlays = await MicroSBOMOverlays.load(JSON.parse(JSON.stringify(doc)), identity, REGISTRY)
+async function checked(doc: unknown): Promise<SPDXJsonObject[]> {
+  const overlays = await MicroSBOMOverlays.load(microSBOMOf(JSON.parse(JSON.stringify(doc))), identity, REGISTRY)
   const numbering = await overlays.store.documentNumbering()
   const subjects = workspaceSubjects(doc)
   const docs: SPDXJsonObject[] = []

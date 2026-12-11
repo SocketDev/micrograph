@@ -16,7 +16,7 @@ One query language for graphs of any spec. A query is a JSON tree (§2) that `Q`
 
 ## 1. Model
 
-A spec declares node kinds with identity fields and slots, subject kinds (RS §8), and walks. A micrograph numbers its records; a node is a record's position.
+A spec declares node kinds with identity fields and slots, subject kinds (RS §8), and walks. A node is its record's position: its place among the records of the node blocks (RS §3), in block order, from 0.
 
 - **Walk** `W`: `from` (source kind), `roots` (a slot of `from`), `step` (a slot of the node kind `N`, the target kind of `roots`), and optionally:
   - `rewrite {slot, from, to}`;
@@ -32,7 +32,7 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
   - Edges are `s`'s reading edges, plus `(s, n) → (s′, r)` for each source `s′` that `n` enters and each `r` in `roots(s′)`.
   - A crossing node's own steps are still followed.
   - Without `e`, crossing nodes are ordinary nodes and states are `(s, n)` of one source.
-- **Subjects:** a subject of kind `K` is a path of positions, one per level of `K` (RS §8). Subjects of `K` are ordered as RS §8 orders them.
+- **Subjects:** a subject of kind `K` is a path of positions, one per level of `K` (RS §8, which writes each as an index in its block). Subjects of `K` are ordered as RS §8 orders them.
 - **Lifts** take a subject to one subject of another kind, or to none. A spec declares each lift in `lifts` as `{from, to, form}`, and is refused (`spec`) where a lift's kinds do not fit its form:
   - **end:** drop the last position; `to`'s levels are `from`'s without the last.
   - **level:** drop the second-to-last position; `to` replaces a slot level and the walk below it with a union that walks each entry of that slot.
@@ -349,21 +349,21 @@ No well-sorted query is refused for its shape. An engine that cannot answer a sh
 
 RS §10's micrograph.
 
-- `at(subjects("use"), nodes("dependencyGroup", "name", "test"))` is `[[20,19,16,15,7], [20,19,16,15,6]]`: `a`'s `test` group reads guava, then failureaccess 1.0.2.
+- `at(subjects("use"), nodes("dependencyGroup", "name", "test"))` is `[[19,18,15,14,6], [19,18,15,14,5]]`: `a`'s `test` group reads guava, then failureaccess 1.0.2.
 - `why(named("package", "id", "pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar"), k: 3, cross: "all", total: true, bySource: true)` gives:
 
   ```json
-  [{"package":2,"source":16,"chains":[[13,6],[13,7,0],[15,6],[15,7,2]],"paths":[1,3],"total":2},
-   {"package":2,"source":17,"chains":[[14,9,1],[14,9,3]],"paths":[4,5],"total":2}]
+  [{"package":1,"source":15,"chains":[[12,5],[12,6,0],[14,5],[14,6,2]],"paths":[1,3],"total":2},
+   {"package":1,"source":16,"chains":[[13,8,1],[13,8,3]],"paths":[4,5],"total":2}]
   ```
 
-  - `a` reads 1.0.2 through guava (7) in `main` (13) and `test` (15). `b` reaches it only by crossing from its dependency on `a` (9) into both, so its paths continue `a`'s chains 1 and 3. Its own reading rewrites jimfs's guava (7) to 11, which brings in 1.0.1.
-  - With `cross: "matching"`, `b`'s `main` enters only `a`'s `main` (13), and `b`'s total is 1.
-- `introducedBy` of the same package with `cross: "all"` is `[[20,19,16,13,7], [20,19,16,15,7], [20,19,17,14,9]]`.
-- `dependents` of failureaccess 1.0.1 is `[3, 4]`: in `b`'s reading, jimfs steps to the replacing guava (11), which brings in 1.0.1. With `depth: 1` it is `[3]`.
-- `variants()` is `[{"workspace":[20,19],"package":3,"dependencies":[7,11]}]`: guava is read with failureaccess 1.0.2 and with 1.0.1.
-- `explain` of failureaccess 1.0.2 with overlays `declarations` and `definedAt` and `cross: "all"` gives states `[[13,6],[13,7],[14,9],[15,6],[15,7]]` and edges `[[1,0],[2,1],[2,4],[4,3]]`.
-  - `a`'s declaration of guava, `[20,19,16,7]`, is on states 1 and 4, its reads of guava in `main` and `test`.
+  - `a` reads 1.0.2 through guava (6) in `main` (12) and `test` (14). `b` reaches it only by crossing from its dependency on `a` (8) into both, so its paths continue `a`'s chains 1 and 3. Its own reading rewrites jimfs's guava (6) to 10, which brings in 1.0.1.
+  - With `cross: "matching"`, `b`'s `main` enters only `a`'s `main` (12), and `b`'s total is 1.
+- `introducedBy` of the same package with `cross: "all"` is `[[19,18,15,12,6], [19,18,15,14,6], [19,18,16,13,8]]`.
+- `dependents` of failureaccess 1.0.1 is `[2, 3]`: in `b`'s reading, jimfs steps to the replacing guava (10), which brings in 1.0.1. With `depth: 1` it is `[2]`.
+- `variants()` is `[{"workspace":[19,18],"package":2,"dependencies":[6,10]}]`: guava is read with failureaccess 1.0.2 and with 1.0.1.
+- `explain` of failureaccess 1.0.2 with overlays `declarations` and `definedAt` and `cross: "all"` gives states `[[12,5],[12,6],[13,8],[14,5],[14,6]]` and edges `[[1,0],[2,1],[2,4],[4,3]]`.
+  - `a`'s declaration of guava, `[19,18,15,6]`, is on states 1 and 4, its reads of guava in `main` and `test`.
   - `definedAt` of `a` is on the root states 1 and 4, and of `b` on state 2.
   - With `cross: "matching"`, the edge `[2,4]` goes. State 4 keeps `a`'s values, since `a` is a source itself.
 

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
 import microSBOMJson from '../format/micro-sbom-spec.json' with { type: 'json' }
-import { MICRO_SBOM_HEADER } from '../format/document.js'
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
+import { laidOut } from '../testing/test-record-list.js'
 import { graphCoreProblems } from './graph-validate.js'
 import {
   GraphSpecError,
@@ -32,7 +32,7 @@ describe('a spec', () => {
   })
 
   it('refuses a type member a kind also has', () => {
-    for (const name of ['typeMember', 'inputTypeMember']) {
+    for (const name of ['inputTypeMember']) {
       for (const [member, kind] of [
         ['label', 'route'],
         ['next', 'stop'],
@@ -154,6 +154,7 @@ describe('a spec naming what it does not have', () => {
 
 describe('a spec letting records name later ones', () => {
   const dependsOn = { kind: 'dependency', slot: 'dependsOn' }
+  const fromModule = { ...dependsOn, form: 'module' }
   const module = { kind: 'dependency', slot: 'subject', form: 'module' }
   const forward = (edges: unknown[]) => ({
     ...microSBOMJson,
@@ -162,7 +163,7 @@ describe('a spec letting records name later ones', () => {
   refuses([
     [
       'an edge within a cycle of one form',
-      forward([{ ...module, within: 'cycle' }]),
+      forward([{ ...fromModule, within: 'cycle' }]),
       'references.forward[0].form: limits an edge within a cycle to one form',
     ],
     [
@@ -172,15 +173,20 @@ describe('a spec letting records name later ones', () => {
     ],
     [
       "an edge of every form after one of a form's",
-      forward([module, { kind: 'dependency', slot: 'subject' }]),
+      forward([fromModule, dependsOn]),
       'references.forward[1]: overlaps references.forward[0]',
+    ],
+    [
+      'an edge to another kind',
+      forward([module]),
+      'references.forward[0]: is an edge to another kind',
     ],
   ])
 
   it('accepts one edge per form', () => {
     expect(() =>
       compileGraphSpec(
-        forward([module, { ...module, form: 'package' }, dependsOn]),
+        forward([fromModule, { ...dependsOn, form: 'package' }]),
       ),
     ).not.toThrow()
   })
@@ -375,7 +381,10 @@ describe('the domain binding', () => {
         if (!member) {
           throw new Error('No member kind')
         }
-        Object.assign(member, { slots: [...member.slots, { role: 'next', arity: 'set', target: 'member' }] })
+        Object.assign(member, {
+          slots: [...member.slots, { role: 'next', arity: 'set', target: 'member' }],
+          keys: { ...member.keys, next: 'n' },
+        })
         Object.assign(json.walks, { members: { from: 'workspace', roots: 'members', step: 'next' } })
         json.domain.unreached = 'members'
       }),
@@ -433,7 +442,13 @@ describe('lifts', () => {
   const reaching = (step: string) => ({
     ...atlasJson,
     kinds: atlasJson.kinds.map(kind =>
-      kind.name === 'stop' ? { ...kind, slots: [...kind.slots, { role: 'shortcut', arity: 'set', target: 'stop' }] } : kind,
+      kind.name === 'stop'
+        ? {
+            ...kind,
+            slots: [...kind.slots, { role: 'shortcut', arity: 'set', target: 'stop' }],
+            keys: { ...kind.keys, shortcut: 'h' },
+          }
+        : kind,
     ),
     subjects: { ...atlasJson.subjects, mapPlace: reachOver(walkRoots, step) },
     lifts: [{ from: 'leg', to: 'mapPlace', form: 'reach' }],
@@ -517,36 +532,36 @@ describe('distinctByUnlessAlike', () => {
               ...kind.identity,
               { name: 'label', type: 'string', optional: true },
             ],
+            keys: { ...kind.keys, label: 'l' },
           }
         : kind,
     ),
   })
   const doc = (label: string | undefined) => [
-    MICRO_SBOM_HEADER,
     { type: 'package', id: 'a' },
-    { type: 'dependency', package: 1 },
-    { type: 'dependencyGroup', name: 'main', direct: [2] },
+    { type: 'dependency', package: 0 },
+    { type: 'dependencyGroup', name: 'main', direct: [1] },
     {
       type: 'dependencyGroup',
       name: 'main',
-      direct: [2],
+      direct: [1],
       ...(label === undefined ? {} : { label }),
     },
-    { type: 'member', key: 'app', dependencyGroups: [3, 4] },
-    { type: 'workspace', root: 5, members: [5] },
-    { type: 'producer', tool: 'example', workspaces: [6] },
+    { type: 'member', key: 'app', dependencyGroups: [2, 3] },
+    { type: 'workspace', root: 4, members: [4] },
+    { type: 'producer', tool: 'example', workspaces: [5] },
   ]
   const rules = async (label: string | undefined) =>
-    (await graphCoreProblems(labelled, doc(label))).problems.map(
-      ({ rule, at }) => `${rule}@${at}`,
+    (await graphCoreProblems(labelled, laidOut(labelled, doc(label)))).problems.map(
+      ({ rule, block, at }) => `${rule}@${block} ${at}`,
     )
 
   it('names apart targets that differ in any identity field', async () => {
-    expect(await rules('x')).toEqual(['W3d@5'])
+    expect(await rules('x')).toEqual(['W3d@member 0'])
   })
 
   it('reports alike targets under W8 as well', async () => {
-    expect(await rules(undefined)).toEqual(['W3d@5', 'W8@4'])
+    expect(await rules(undefined)).toEqual(['W3d@member 0', 'W8@dependencyGroup 1'])
   })
 })
 

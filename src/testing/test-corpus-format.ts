@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 
-import { MICRO_SBOM_HEADER, isObject } from '../format/document.js'
+import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import { validateMicroSBOM } from '../format/validate.js'
+import { graphKeyedRecord } from '../overlay/overlay-declarations.js'
 import { graphScopedSpec, graphSubjectValueType } from '../overlay/overlay-registry.js'
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
@@ -10,12 +11,14 @@ import { below, random } from './test-scenarios.js'
 import { example, exampleDoc } from './test-domain.js'
 import { exportedText, withValues } from './test-generated-values.js'
 import { lockfileDocument } from './test-corpus-documents.js'
+import { RecordList, laidOut } from './test-record-list.js'
 import { fieldsAt } from './test-walk-reference.js'
 import { ReferenceWriter, referenceOverlayRecord } from './test-chunks-reference.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { referenceDeclarations } from './test-declarations-reference.js'
 
 import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
+import type { GraphRecordBlock } from '../graph/graph-spec.js'
 import type { ReferenceRecord } from './test-chunks-reference.js'
 
 export type Generated = { readonly path: string; readonly text: string }
@@ -46,8 +49,8 @@ function writeLine({ name, from, registry, nodes, values, expected }: WriteCase)
 }
 
 // One producer, workspace, member and group, the group reading `count` packages directly: canonical
-// by inspection, since nothing below a dependency differs.
-function flatCore(count: number): { nodes: BuilderNode[]; records: unknown[]; subjects: Record<string, number[]> } {
+// by inspection, since nothing below a dependency differs, so its input is its record list.
+function flatCore(count: number): { nodes: BuilderNode[]; subjects: Record<string, number[]> } {
   const ids = Array.from({ length: count }, (_, at) => `p${String(at).padStart(4, '0')}@1`)
   const nodes: BuilderNode[] = [
     ...ids.map(id => ({ type: 'package', id })),
@@ -57,19 +60,8 @@ function flatCore(count: number): { nodes: BuilderNode[]; records: unknown[]; su
   const member = nodes.push({ type: 'member', key: 'm', dependencyGroups: [group] }) - 1
   const workspace = nodes.push({ type: 'workspace', root: member, members: [member] }) - 1
   const producer = nodes.push({ type: 'producer', tool: 't', workspaces: [workspace] }) - 1
-  const position = (index: number) => index + 1
-  const records = [
-    MICRO_SBOM_HEADER,
-    ...ids.map(id => ({ id, type: 'package' })),
-    ...ids.map((_, at) => ({ package: position(at), type: 'dependency' })),
-    { direct: ids.map((_, at) => position(count + at)), name: 'main', type: 'dependencyGroup' },
-    { dependencyGroups: [position(group)], key: 'm', type: 'member' },
-    { members: [position(member)], root: position(member), type: 'workspace' },
-    { tool: 't', type: 'producer', workspaces: [position(workspace)] },
-  ]
   return {
     nodes,
-    records,
     subjects: {
       group: [producer, workspace, member, group],
       producer: [producer],
@@ -79,41 +71,70 @@ function flatCore(count: number): { nodes: BuilderNode[]; records: unknown[]; su
   }
 }
 
-// A document's text in RS W11's block order, scoped records by declaration, then name (RS §8's writing).
-function laidOut(graph: readonly unknown[], unscoped: readonly string[], scoped: readonly string[]): string {
+// A micrograph's text as its writer writes it: the node blocks of `graph`, a record list, then the
+// declaration, chunk and overlay blocks, each record canonical JSON; scoped records by declaration,
+// then name (RS §8's writing).
+function writtenText(
+  graph: readonly unknown[],
+  declarations: readonly string[],
+  chunks: readonly string[],
+  scoped: readonly string[],
+): string {
   const named = scoped
     .map(text => {
       const record = JSON.parse(text)
-      const declaration = field(record, 'declaration')
-      return { text, name: String(field(record, 'name')), declaration: typeof declaration === 'number' ? declaration : -1 }
+      const declaration = field(record, OVERLAY_KEYS.declaration)
+      return { text, name: String(field(record, OVERLAY_KEYS.name)), declaration: typeof declaration === 'number' ? declaration : -1 }
     })
     .sort((a, b) => a.declaration - b.declaration || compareCodeUnits(a.name, b.name))
-  return `[${[...graph.map(canonicalJson), ...unscoped, ...named.map(({ text }) => text)].join(',')}]`
+  const blocks: [string, readonly string[]][] = [
+    ...Object.entries(laidOut(MICRO_SBOM_SPEC, graph)).flatMap(([key, value]): [string, string[]][] =>
+      Array.isArray(value) ? [[key, value.map(record => canonicalJson(record))]] : [],
+    ),
+    [MICRO_SBOM_SPEC.declarations.key, declarations],
+    [MICRO_SBOM_SPEC.chunks.key, chunks],
+    [MICRO_SBOM_SPEC.overlays.key, named.map(({ text }) => text)],
+  ]
+  const members = blocks.flatMap(([key, records]) => (records.length ? [`${JSON.stringify(key)}:[${records.join(',')}]`] : []))
+  return `{"spec":${JSON.stringify(MICRO_SBOM_SPEC.name)},"version":${MICRO_SBOM_SPEC.version}${members.map(member => `,${member}`).join('')}}`
 }
 
+const OVERLAY_KEYS = {
+  name: MICRO_SBOM_SPEC.overlays.keys.get('name') ?? 'name',
+  declaration: MICRO_SBOM_SPEC.overlays.keys.get('declaration') ?? 'declaration',
+  entries: MICRO_SBOM_SPEC.overlays.keys.get('entries') ?? 'entries',
+  scope: MICRO_SBOM_SPEC.overlays.keys.get('scope') ?? 'scope',
+}
+
+// `records`' scopes are list positions in `graph`, a record list.
 function writtenDocument(
   registry: CorpusRegistryName,
   graph: readonly unknown[],
   records: readonly (ReferenceRecord | undefined)[],
-  others: readonly unknown[] = [],
+  others: readonly string[] = [],
 ): string {
+  const list = new RecordList(MICRO_SBOM_SPEC, graph)
   const writer = new ReferenceWriter()
   const names: string[] = []
   for (const record of records) {
     if (record) {
-      writer.scoped(record, graphSubjectValueType(graphScopedSpec(CORPUS_REGISTRIES[registry], record.name)))
+      writer.scoped(
+        { ...record, scope: record.scope.map(position => list.place(position).at) },
+        graphSubjectValueType(graphScopedSpec(CORPUS_REGISTRIES[registry], record.name)),
+      )
       names.push(record.name)
     }
   }
-  const declarations = referenceDeclarations(CORPUS_REGISTRIES[registry], names, graph.length)
-  const { unscoped, scoped } = writer.records(graph.length + declarations.lines.length, declarations.declarationOf)
-  return laidOut(graph, [...declarations.lines, ...unscoped], [...others.map(canonicalJson), ...scoped])
+  const declarations = referenceDeclarations(CORPUS_REGISTRIES[registry], names)
+  const { chunks, scoped } = writer.records(declarations.declarationOf)
+  return writtenText(graph, declarations.lines, chunks, [...others, ...scoped])
 }
 
-function exampleParts(): { graph: unknown[]; scoped: unknown[] } {
-  const doc = exampleDoc()
-  const at = doc.findIndex(record => field(record, 'type') === 'overlay')
-  return { graph: doc.slice(0, at), scoped: doc.slice(at) }
+// RS §10's node records as a record list, and its scoped records as written.
+function exampleParts(): { graph: unknown[]; scoped: string[] } {
+  const doc: unknown = JSON.parse(example('micro-sbom.md'))
+  const scoped = field(doc, MICRO_SBOM_SPEC.overlays.key)
+  return { graph: exampleDoc(), scoped: Array.isArray(scoped) ? scoped.map(record => canonicalJson(record)) : [] }
 }
 
 type Core = ReturnType<typeof flatCore>
@@ -159,14 +180,14 @@ function formCases(): WriteCase[] {
     const repeatable = label === 'repeatable'
     const overlay = repeatable ? 'test.use' : 'test.producerPackage'
     const perSubject = Array.from({ length: count }, (_, at) => valueAt(at))
-    const scope = repeatable ? [2 * count + 4, 2 * count + 3, 2 * count + 2, 2 * count + 1] : [2 * count + 4]
+    const scope = (repeatable ? core.subjects['group'] : core.subjects['producer']) ?? []
     cases.push({
       name: `forms/${label}`,
       from: 'reference',
       registry: 'test',
       nodes: core.nodes,
       values: repeatable ? useValues(core, overlay, perSubject) : producerPackageValues(core, overlay, perSubject),
-      expected: writtenDocument('test', core.records, [referenceOverlayRecord(overlay, scope, perSubject, repeatable)]),
+      expected: writtenDocument('test', core.nodes, [referenceOverlayRecord(overlay, scope, perSubject, repeatable)]),
     })
   }
   const wide = flatCore(200)
@@ -177,7 +198,7 @@ function formCases(): WriteCase[] {
     registry: 'test',
     nodes: wide.nodes,
     values: producerPackageValues(wide, 'test.producerPackage', values),
-    expected: writtenDocument('test', wide.records, [referenceOverlayRecord('test.producerPackage', [2 * 200 + 4], values, false)]),
+    expected: writtenDocument('test', wide.nodes, [referenceOverlayRecord('test.producerPackage', wide.subjects['producer'] ?? [], values, false)]),
   })
   return cases
 }
@@ -195,8 +216,8 @@ function words(prefix: string, length: number): string[] {
 function chunkCases(): WriteCase[] {
   const count = 12
   const core = flatCore(count)
-  const producer = [2 * count + 4]
-  const group = [2 * count + 4, 2 * count + 3, 2 * count + 2, 2 * count + 1]
+  const producer = core.subjects['producer'] ?? []
+  const group = core.subjects['group'] ?? []
   const note = (at: number) => (at % 3 ? { id: `n${at % 4}` } : { text: 'x'.repeat(at), '10': at, '9': [{ b: 1, a: [] }] })
   const lists = Array.from({ length: count }, (_, at) =>
     at % 4 === 3
@@ -219,7 +240,7 @@ function chunkCases(): WriteCase[] {
       registry: 'test',
       nodes: core.nodes,
       values: producerPackageValues(core, 'test.lists', lists),
-      expected: writtenDocument('test', core.records, [referenceOverlayRecord('test.lists', producer, lists, false)]),
+      expected: writtenDocument('test', core.nodes, [referenceOverlayRecord('test.lists', producer, lists, false)]),
     },
     {
       name: 'chunks/spots',
@@ -227,7 +248,7 @@ function chunkCases(): WriteCase[] {
       registry: 'chunks',
       nodes: core.nodes,
       values: [...useValues(core, 'chunks.items', items), ...producerPackageValues(core, 'chunks.tags', tags)],
-      expected: writtenDocument('chunks', core.records, [
+      expected: writtenDocument('chunks', core.nodes, [
         referenceOverlayRecord('chunks.items', group, items, true),
         referenceOverlayRecord('chunks.tags', producer, tags, false),
       ]),
@@ -319,9 +340,9 @@ function sharedTypeCase(): WriteCase {
     throw new Error("RS §8 no longer shows two declarations, a shared type's two member records and a scoped record")
   }
   const { graph, scoped } = exampleParts()
-  const expected = laidOut(graph, [advisoryType, affectsType], [...scoped.map(canonicalJson), ids, summaries, affects])
+  const expected = writtenText(graph, [advisoryType, affectsType], [], [...scoped, ids, summaries, affects])
   const member = (line: string, at: number): unknown => {
-    const entries = field(JSON.parse(line), 'entries')
+    const entries = field(JSON.parse(line), OVERLAY_KEYS.entries)
     return Array.isArray(entries) ? entries[at] : undefined
   }
   const advisory = (at: number) => ({ id: member(ids, at), summary: member(summaries, at) })
@@ -375,16 +396,21 @@ function writeCases(): WriteCase[] {
   ]
 }
 
+type Doc = { [member: string]: unknown }
+
 type ValidateCase = {
   readonly name: string
-  readonly document: readonly unknown[]
+  readonly document: unknown
   readonly expected: readonly string[]
   readonly lockfileForm?: false
   readonly registry?: CorpusRegistryName
+  readonly problems?: readonly ProblemPlace[]
 }
 
-// RS §10's document with each record `edit` names changed, or dropped where it gives undefined.
-function edited(edit: Readonly<Record<number, (record: Record<string, unknown>) => unknown>>): unknown[] {
+type ProblemPlace = { readonly rule: string; readonly block?: string; readonly at?: number }
+
+// RS §10's node records with each record `edit` names changed, or dropped where it gives undefined.
+function editedList(edit: Readonly<Record<number, (record: Record<string, unknown>) => unknown>>): unknown[] {
   const doc = exampleDoc()
   return doc.flatMap((record, at) => {
     const change = edit[at]
@@ -396,45 +422,124 @@ function edited(edit: Readonly<Record<number, (record: Record<string, unknown>) 
   })
 }
 
+function edited(edit: Readonly<Record<number, (record: Record<string, unknown>) => unknown>>): Doc {
+  return laidOut(MICRO_SBOM_SPEC, editedList(edit))
+}
+
+function rewritten(doc: Doc, entries: (members: [string, unknown][]) => [string, unknown][]): Doc {
+  return Object.fromEntries(entries(Object.entries(doc)))
+}
+
 function validateCases(): ValidateCase[] {
   const set = (fields: Record<string, unknown>) => (record: Record<string, unknown>) => ({ ...record, ...fields })
   const without = (name: string) => (record: Record<string, unknown>) => {
     const { [name]: _, ...rest } = record
     return rest
   }
-  return [
-    { name: 'valid', document: exampleDoc(), expected: [] },
-    { name: 'valid-without-lockfile-form', document: exampleDoc(), expected: [], lockfileForm: false },
-    { name: 'W0/spec', document: edited({ 0: set({ spec: 'other' }) }), expected: ['W0'] },
-    { name: 'W0/second-header', document: [...exampleDoc(), MICRO_SBOM_HEADER], expected: ['W0'] },
-    { name: 'E5/version', document: edited({ 0: set({ version: 2 }) }), expected: ['E5'] },
-    { name: 'E3/not-an-object', document: [...exampleDoc(), 'text'], expected: ['E3'] },
-    { name: 'W1/target', document: edited({ 6: set({ package: 7 }) }), expected: ['W1'] },
-    { name: 'W2/both-forms', document: edited({ 6: set({ member: 16 }) }), expected: ['W2'] },
-    { name: 'W2/incomplete-alone', document: edited({ 6: set({ incomplete: true }) }), expected: ['W2'] },
-    { name: 'W2/module-unresolved', document: edited({ 9: set({ unresolved: true }) }), expected: ['W2'] },
-    { name: 'W3/root', document: edited({ 19: set({ root: 16, members: [18, 17] }) }), expected: ['W3', 'W3b'] },
-    { name: 'W3c/keys', document: edited({ 17: set({ key: 'org.example:a' }) }), expected: ['W3c'] },
-    { name: 'W3d/group-names', document: edited({ 15: set({ name: 'main', unresolved: true }) }), expected: ['W3d'] },
-    { name: 'W4/ordered-repeat', document: edited({ 15: set({ direct: [7, 7] }) }), expected: ['W4'] },
+  const valid = laidOut(MICRO_SBOM_SPEC, exampleDoc())
+  const key = (kind: string) => MICRO_SBOM_SPEC.kinds[MICRO_SBOM_SPEC.kindIndex.get(kind) ?? -1]?.blockKey ?? kind
+  const [packages, dependencies, replacements] = [key('package'), key('dependency'), key('replacement')]
+  const block = (name: string): unknown[] => {
+    const found = valid[name]
+    return Array.isArray(found) ? found : []
+  }
+  const patched = (name: string, at: number, fields: Record<string, unknown>): Doc => ({
+    ...valid,
+    [name]: block(name).map((record, each) => (each === at && isObject(record) ? { ...record, ...fields } : record)),
+  })
+  const list = new RecordList(MICRO_SBOM_SPEC, exampleDoc())
+  const on = (rule: string, position: number): ProblemPlace => {
+    const { block: key, at } = list.place(position)
+    const kind = MICRO_SBOM_SPEC.kinds.find(each => each.blockKey === key)
+    return { rule, block: kind?.name ?? key, at }
+  }
+  const places = new Map<string, readonly ProblemPlace[]>([
+    ['W0/spec', [{ rule: 'W0' }]],
+    ['W0/list', [{ rule: 'W0' }]],
+    ['E5/version', [{ rule: 'E5' }]],
+    ['E5/no-version', [{ rule: 'E5' }]],
+    ['W11/block-order', [{ rule: 'W11' }]],
+    ['W11/header-after-block', [{ rule: 'W11' }]],
+    ['W11/block-not-a-list', [{ rule: 'W11' }]],
+    ['W11/empty-block', [{ rule: 'W11' }]],
+    ['E3/not-an-object', [{ rule: 'E3', block: 'package', at: block(packages).length }]],
+    ['W1/target', [on('W1', 5)]],
+    ['W1/long-name', [on('W1', 2)]],
+    ['W2/long-name', [on('W2', 5)]],
+    ['W2/both-forms', [on('W2', 5)]],
+    ['W2/incomplete-alone', [on('W2', 5)]],
+    ['W2/module-unresolved', [on('W2', 8)]],
+    ['W3c/keys', [on('W3c', 18)]],
+    ['W3d/group-names', [on('W3d', 15)]],
+    ['W4/ordered-repeat', [on('W4', 14)]],
+    ['W4/set-order', [on('W4', 18)]],
+    ['W5/empty-list', [on('W5', 12)]],
+    ['W7/unreachable', [on('W7', 4)]],
+    ['W10/later-dependency', [on('W10', 5)]],
+  ])
+  const cases: ValidateCase[] = [
+    { name: 'valid', document: valid, expected: [] },
+    { name: 'valid-without-lockfile-form', document: valid, expected: [], lockfileForm: false },
+    { name: 'valid/unknown-member', document: { ...valid, x: [1] }, expected: [] },
+    { name: 'W0/spec', document: { ...valid, spec: 'other' }, expected: ['W0'] },
+    { name: 'W0/list', document: [valid], expected: ['W0'] },
+    { name: 'E5/version', document: { ...valid, version: 2 }, expected: ['E5'] },
+    { name: 'E5/no-version', document: rewritten(valid, members => members.filter(([name]) => name !== 'version')), expected: ['E5'] },
+    {
+      name: 'W11/block-order',
+      document: rewritten(valid, members => {
+        const at = members.findIndex(([name]) => name === packages)
+        const moved = members[at]
+        return moved ? [...members.slice(0, at), ...members.slice(at + 1), moved] : members
+      }),
+      expected: ['W11'],
+    },
+    {
+      name: 'W11/header-after-block',
+      document: rewritten(valid, members => [...members.filter(([name]) => name !== 'version'), ['version', 1]]),
+      expected: ['W11'],
+    },
+    { name: 'W11/block-not-a-list', document: { ...valid, [dependencies]: { ...block(dependencies) } }, expected: ['W11'] },
+    {
+      name: 'W11/empty-block',
+      document: rewritten(valid, members => members.flatMap(member => (member[0] === dependencies ? [member, [replacements, []]] : member[0] === replacements ? [] : [member]))),
+      expected: ['W11'],
+    },
+    { name: 'E3/not-an-object', document: { ...valid, [packages]: [...block(packages), 'text'] }, expected: ['E3'] },
+    { name: 'E3/unknown-key', document: edited({ 5: set({ x: 1 }) }), expected: [] },
+    { name: 'W1/target', document: patched(dependencies, 0, { p: block(packages).length }), expected: ['W1'] },
+    { name: 'W1/long-name', document: { ...valid, [packages]: block(packages).map((record, at) => (at === 2 && isObject(record) ? { id: record['i'] } : record)) }, expected: ['W1'] },
+    { name: 'W2/long-name', document: { ...valid, [dependencies]: block(dependencies).map((record, at) => (at === 0 && isObject(record) ? { package: record['p'] } : record)) }, expected: ['W2'] },
+    { name: 'W2/both-forms', document: edited({ 5: set({ member: 15 }) }), expected: ['W2'] },
+    { name: 'W2/incomplete-alone', document: edited({ 5: set({ incomplete: true }) }), expected: ['W2'] },
+    { name: 'W2/module-unresolved', document: edited({ 8: set({ unresolved: true }) }), expected: ['W2'] },
+    { name: 'W3/root', document: edited({ 18: set({ root: 15, members: [17, 16] }) }), expected: ['W3', 'W3b'] },
+    { name: 'W3c/keys', document: edited({ 16: set({ key: 'org.example:a' }) }), expected: ['W3c'] },
+    { name: 'W3d/group-names', document: edited({ 14: set({ name: 'main', unresolved: true }) }), expected: ['W3d'] },
+    { name: 'W4/ordered-repeat', document: edited({ 14: set({ direct: [6, 6] }) }), expected: ['W4'] },
     {
       name: 'W4/set-order',
-      document: edited({ 19: set({ unreached: [10, 6] }) }),
+      document: edited({ 18: set({ unreached: [9, 5] }) }),
       expected: ['W4'],
       lockfileForm: false,
     },
-    { name: 'W5/empty-list', document: edited({ 13: set({ direct: [7], replacements: [] }) }), expected: ['W5'] },
-    { name: 'W7/unreachable', document: edited({ 16: without('package') }), expected: ['W7'] },
-    { name: 'W8/alike-groups', document: edited({ 15: set({ name: 'main' }) }), expected: ['W3d', 'W8'] },
-    { name: 'W8/equal-packages', document: edited({ 1: set({ id: 'pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar' }) }), expected: ['W8'] },
-    { name: 'W12/same-ends', document: edited({ 12: set({ to: 7 }) }), expected: ['W12', 'W7'] },
-    { name: 'W12/other-package', document: edited({ 12: set({ to: 10 }) }), expected: ['W12', 'W7'] },
-    { name: 'W14/no-workspace', document: edited({ 20: without('workspaces') }), expected: ['W14', 'W7'] },
+    { name: 'W5/empty-list', document: edited({ 12: set({ direct: [6], replacements: [] }) }), expected: ['W5'] },
+    { name: 'W7/unreachable', document: edited({ 15: without('package') }), expected: ['W7'] },
+    { name: 'W8/alike-groups', document: edited({ 14: set({ name: 'main' }) }), expected: ['W3d', 'W8'] },
+    { name: 'W8/equal-packages', document: edited({ 0: set({ id: 'pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar' }) }), expected: ['W8'] },
+    { name: 'W10/later-dependency', document: edited({ 5: set({ dependsOn: [10] }) }), expected: ['W10'] },
+    { name: 'W12/same-ends', document: edited({ 11: set({ to: 6 }) }), expected: ['W12', 'W7'] },
+    { name: 'W12/other-package', document: edited({ 11: set({ to: 9 }) }), expected: ['W12', 'W7'] },
+    { name: 'W14/no-workspace', document: edited({ 19: without('workspaces') }), expected: ['W14', 'W7'] },
   ]
+  return cases.map(each => {
+    const problems = places.get(each.name)
+    return problems === undefined ? each : { ...each, problems }
+  })
 }
 
 // RS §10 with `example.affects` and `example.hash` on its packages, as the reference writes them.
-function exampleWith(affects: readonly unknown[], hashes: readonly unknown[] = []): unknown[] {
+function exampleWith(affects: readonly unknown[], hashes: readonly unknown[] = []): Doc {
   const { graph, scoped } = exampleParts()
   return JSON.parse(
     writtenDocument(
@@ -448,39 +553,58 @@ function exampleWith(affects: readonly unknown[], hashes: readonly unknown[] = [
 
 type Edit = (record: Record<string, unknown>) => unknown
 
+function named(block: GraphRecordBlock, record: unknown): Record<string, unknown> {
+  const names = new Map([...block.keys].map(([name, key]) => [key, name]))
+  return isObject(record) ? Object.fromEntries(Object.entries(record).map(([key, value]) => [names.get(key) ?? key, value])) : {}
+}
+
+function blockOf(doc: Doc, block: GraphRecordBlock): unknown[] {
+  const found = doc[block.key]
+  return Array.isArray(found) ? found : []
+}
+
 // `doc` with each overlay record `edits` names changed, or dropped where its edit gives undefined;
-// `chunks` before its scoped records and `scoped` after them, each naming its overlay's declaration.
+// `chunks` after its chunks and `scoped` after its scoped records, each naming its overlay's
+// declaration. Records are given and edited by their members' names.
 function editedOverlays(
-  doc: readonly unknown[],
+  doc: Doc,
   edits: Readonly<Record<string, Edit>>,
-  { chunks = [], scoped = [] }: { chunks?: readonly unknown[]; scoped?: readonly unknown[] } = {},
-): unknown[] {
-  const first = doc.findIndex(record => field(record, 'scope') !== undefined)
-  const ownerOf = (record: unknown) => String(field(record, 'name')).split('/')[0]
+  { chunks = [], scoped = [] }: { chunks?: readonly Record<string, unknown>[]; scoped?: readonly Record<string, unknown>[] } = {},
+): Doc {
+  const { overlays, chunks: chunkBlock } = MICRO_SBOM_SPEC
+  const records = blockOf(doc, overlays).map(record => named(overlays, record))
+  const ownerOf = (record: Record<string, unknown>) => String(record['name']).split('/')[0]
   const declarations = new Map(
-    doc.flatMap(record => {
-      const declaration = field(record, 'declaration')
+    records.flatMap(record => {
+      const declaration = record['declaration']
       return declaration === undefined ? [] : [[ownerOf(record), declaration]]
     }),
   )
-  const declared = (record: unknown) => {
+  const declared = (record: Record<string, unknown>) => {
     const declaration = declarations.get(ownerOf(record))
-    return declaration === undefined || !isObject(record) ? record : { ...record, declaration }
+    return declaration === undefined ? record : { ...record, declaration }
   }
-  const edited = doc.flatMap(record => {
-    const edit = edits[String(field(record, 'name'))]
-    if (!edit || field(record, 'scope') === undefined) {
+  const edited = records.flatMap(record => {
+    const edit = edits[String(record['name'])]
+    if (!edit) {
       return [record]
     }
-    const changed = edit({ ...fieldsAt(doc, doc.indexOf(record)) })
+    const changed = edit({ ...record })
     return changed === undefined ? [] : [changed]
   })
-  return [...edited.slice(0, first), ...chunks.map(declared), ...edited.slice(first), ...scoped.map(declared)]
+  const keyed = (block: GraphRecordBlock, record: unknown) =>
+    isObject(record) ? graphKeyedRecord(block, record) : record
+  const replaced: [string, unknown][] = [
+    [chunkBlock.key, [...blockOf(doc, chunkBlock), ...chunks.map(record => keyed(chunkBlock, declared(record)))]],
+    [overlays.key, [...edited, ...scoped.map(declared)].map(record => keyed(overlays, record))],
+  ]
+  const kept = Object.entries(doc).filter(([key]) => key !== chunkBlock.key && key !== overlays.key)
+  return Object.fromEntries([...kept, ...replaced].filter(([, value]) => !Array.isArray(value) || value.length > 0))
 }
 
-// Where `doc`'s scoped records start: the position the first of `chunks` added before them takes.
-function scopedStart(doc: readonly unknown[]): number {
-  return doc.findIndex(record => field(record, 'scope') !== undefined)
+// The index the first of chunks added to `doc` takes.
+function chunkCount(doc: Doc): number {
+  return blockOf(doc, MICRO_SBOM_SPEC.chunks).length
 }
 
 function overlayCases(): ValidateCase[] {
@@ -491,11 +615,11 @@ function overlayCases(): ValidateCase[] {
   const two = exampleWith([[flaw()], undefined, [flaw({ id: 'EX-2' })], undefined, undefined])
   const many = words('alias-', 400)
   const chunked = exampleWith(at(2, [flaw({ aliases: many })]))
-  const leaves = chunked.filter(record => String(field(record, 'name')).endsWith('/chunk'))
-  if (!leaves.some(record => field(record, 'name') === 'example.advisory/aliases/value/chunk')) {
+  const chunkNames = blockOf(chunked, MICRO_SBOM_SPEC.chunks).map(record => named(MICRO_SBOM_SPEC.chunks, record)['name'])
+  if (!chunkNames.includes('example.advisory/aliases/value/chunk')) {
     throw new Error('The chunk cases need aliases the reference writes in chunks')
   }
-  const aliasesChunk = (value: unknown) => ({ name: 'example.advisory/aliases/value/chunk', type: 'overlay', value })
+  const aliasesChunk = (value: unknown) => ({ name: 'example.advisory/aliases/value/chunk', value })
   const numbers = (count: number) => Array.from({ length: count }, (_, each) => each)
   const nine = exampleWith(at(2, [flaw({ aliases: words('a', 9) })]))
   const ninePlaced = (value: unknown) => set({ entries: [value] })
@@ -514,15 +638,15 @@ function overlayCases(): ValidateCase[] {
       expected: [],
     },
     { name: 'O/small-in-place', document: nine, expected: [] },
-    { name: 'O1/space-scope', document: editedOverlays(valid, { 'example.advisory/id': set({ scope: [20] }) }), expected: ['O1'] },
+    { name: 'O1/space-scope', document: editedOverlays(valid, { 'example.advisory/id': set({ scope: [0] }) }), expected: ['O1'] },
     {
       name: 'O1/space-twice',
-      document: editedOverlays(valid, {}, { scoped: [{ entries: ['EX-1'], name: 'example.advisory/id', scope: [], subjects: 1, type: 'overlay' }] }),
+      document: editedOverlays(valid, {}, { scoped: [{ entries: ['EX-1'], name: 'example.advisory/id', scope: [], subjects: 1 }] }),
       expected: ['O1'],
     },
     {
       name: 'O1/unknown-spot',
-      document: editedOverlays(valid, {}, { scoped: [{ entries: ['x'], name: 'example.advisory/nope', scope: [], subjects: 1, type: 'overlay' }] }),
+      document: editedOverlays(valid, {}, { scoped: [{ entries: ['x'], name: 'example.advisory/nope', scope: [], subjects: 1 }] }),
       expected: ['O1'],
     },
     { name: 'O2/space-count', document: editedOverlays(valid, { 'example.advisory/summary': set({ entries: ['A flaw', 'B'], subjects: 2 }) }), expected: ['O2'] },
@@ -544,35 +668,35 @@ function overlayCases(): ValidateCase[] {
     { name: 'O4/inline-long', document: editedOverlays(chunked, { 'example.advisory/aliases': set({ entries: [numbers(400)] }) }), expected: ['O4'] },
     {
       name: 'O4/short-chunk',
-      document: editedOverlays(nine, { 'example.advisory/aliases': ninePlaced(scopedStart(nine)) }, { chunks: [aliasesChunk([0, 1])] }),
+      document: editedOverlays(nine, { 'example.advisory/aliases': ninePlaced(chunkCount(nine)) }, { chunks: [aliasesChunk([0, 1])] }),
       expected: ['O4'],
     },
     {
       name: 'O4/small-chunk',
-      document: editedOverlays(nine, { 'example.advisory/aliases': ninePlaced(scopedStart(nine)) }, { chunks: [aliasesChunk(numbers(9))] }),
+      document: editedOverlays(nine, { 'example.advisory/aliases': ninePlaced(chunkCount(nine)) }, { chunks: [aliasesChunk(numbers(9))] }),
       expected: ['O4'],
     },
     {
       name: 'O4/other-split',
       document: editedOverlays(
         chunked,
-        { 'example.advisory/aliases': ninePlaced(scopedStart(chunked) + 2) },
+        { 'example.advisory/aliases': ninePlaced(chunkCount(chunked) + 2) },
         {
           chunks: [
             aliasesChunk(numbers(200)),
             aliasesChunk(numbers(400).slice(200)),
-            { name: 'example.advisory/aliases/value/chunks', type: 'overlay', value: [scopedStart(chunked), scopedStart(chunked) + 1] },
+            { name: 'example.advisory/aliases/value/chunks', value: [chunkCount(chunked), chunkCount(chunked) + 1] },
           ],
         },
       ),
       expected: ['O4'],
     },
-    { name: 'O4/not-a-chunk', document: editedOverlays(chunked, { 'example.advisory/aliases': ninePlaced(3) }), expected: ['O4'] },
+    { name: 'O4/no-chunk', document: editedOverlays(chunked, { 'example.advisory/aliases': ninePlaced(chunkCount(chunked)) }), expected: ['O4'] },
   ]
   return cases.map(each => ({ ...each, registry: 'example' }))
 }
 
-function validateLine({ name, document, expected, lockfileForm, registry }: ValidateCase): string {
+function validateLine({ name, document, expected, lockfileForm, registry, problems }: ValidateCase): string {
   return JSON.stringify({
     name,
     from: 'construction',
@@ -580,6 +704,7 @@ function validateLine({ name, document, expected, lockfileForm, registry }: Vali
     ...(lockfileForm === undefined ? {} : { options: { lockfileForm } }),
     document,
     expected: [...expected].sort(),
+    ...(problems === undefined ? {} : { problems }),
   })
 }
 
@@ -592,36 +717,46 @@ type TextCase = {
   readonly parsed?: TextAnswer
 }
 
-// RS §10's text with the header's members, and the first package's id, as written here.
+// RS §10's text with members after its version, and the first package's id, as written here.
 function textCases(): TextCase[] {
-  const doc = JSON.stringify(exampleDoc())
-  const header = '"type":"header"'
+  const valid = laidOut(MICRO_SBOM_SPEC, exampleDoc())
+  const doc = JSON.stringify(valid)
+  const version = `"version":${MICRO_SBOM_SPEC.version}`
   const id = '"pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar"'
-  if (!doc.includes(header) || !doc.includes(id)) {
+  if (!doc.includes(version) || !doc.includes(id)) {
     throw new Error('The text cases need RS §10 as written')
   }
-  const text = (members: string, value = id) => doc.replace(header, `${header}${members}`).replace(id, value)
+  const text = (members: string, value = id) => doc.replace(version, `${version}${members}`).replace(id, value)
   const refused = (problem: string) => ({ refused: `Document text: ${problem}` })
   const accepted = { rules: [] }
   const beyond = "has a number beyond binary64's range"
-  // The header object is at depth 2.
-  const nested = (depth: number) => `,"n":${'['.repeat(depth - 2)}1${']'.repeat(depth - 2)}`
+  // The document object is at depth 1.
+  const nested = (depth: number) => `,"n":${'['.repeat(depth - 1)}1${']'.repeat(depth - 1)}`
   const deep = `nests deeper than ${GRAPH_MAX_DEPTH}`
-  const records = exampleDoc()
-  const overlays = records.findIndex(record => field(record, 'type') === 'overlay')
-  const producer = overlays - 1
-  const flag = { name: 'example.flag', subject: 'producer', type: 'declaration', value: { type: 'true' } }
-  const flagged = (declaration: number) => ({ declaration, entries: [true], name: 'example.flag', scope: [], subjects: 1, type: 'overlay' })
+  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const flag = graphKeyedRecord(declarations, { name: 'example.flag', subject: 'producer', value: { type: 'true' } })
+  const flagged = graphKeyedRecord(overlays, { declaration: 0, entries: [true], name: 'example.flag', scope: [], subjects: 1 })
+  const withFlag = (order: (members: [string, unknown][]) => [string, unknown][]) =>
+    JSON.stringify(
+      rewritten({ ...valid, [declarations.key]: [flag], [overlays.key]: [...blockOf(valid, overlays), flagged] }, order),
+    )
+  const moved = (name: string, after: string) => (members: [string, unknown][]) => {
+    const found = members.find(([each]) => each === name)
+    const rest = members.filter(([each]) => each !== name)
+    const at = rest.findIndex(([each]) => each === after)
+    return found ? [...rest.slice(0, at + 1), found, ...rest.slice(at + 1)] : members
+  }
+  const producers = MICRO_SBOM_SPEC.kinds[MICRO_SBOM_SPEC.kindIndex.get('producer') ?? -1]?.blockKey ?? 'producer'
   return [
+    { name: 'blocks/declaration', text: withFlag(moved(declarations.key, producers)), expected: accepted },
     {
-      name: 'blocks/declaration',
-      text: JSON.stringify([...records.slice(0, overlays), flag, ...records.slice(overlays), flagged(overlays)]),
-      expected: accepted,
+      name: 'blocks/declaration-after-overlay',
+      text: withFlag(moved(declarations.key, overlays.key)),
+      expected: { rules: ['W11'] },
     },
-    { name: 'blocks/declaration-after-overlay', text: JSON.stringify([...records, flag]), expected: { rules: ['W11'] } },
     {
       name: 'blocks/producer-after-declaration',
-      text: JSON.stringify([...records.slice(0, producer), flag, records[producer], flagged(producer)]),
+      text: withFlag(members => moved(producers, declarations.key)(moved(declarations.key, producers)(members))),
       expected: { rules: ['W11'] },
     },
     { name: 'valid/escaped-pair', text: text('', '"pkg:generic/a\\ud83d\\ude00@1"'), expected: accepted },
@@ -654,14 +789,14 @@ function textCases(): TextCase[] {
     { name: 'text-before-rules', text: text(',"n":1e400', '1'), expected: refused(beyond) },
     {
       name: 'duplicate-name',
-      text: text(`,"type":"header"`),
-      expected: refused('duplicate member "type"'),
+      text: text(`,${version}`),
+      expected: refused('duplicate member "version"'),
       parsed: accepted,
     },
     {
       name: 'duplicate-name/escaped',
-      text: text(`,"\\u0074ype":"header"`),
-      expected: refused('duplicate member "type"'),
+      text: text(`,"\\u0076ersion":${MICRO_SBOM_SPEC.version}`),
+      expected: refused('duplicate member "version"'),
       parsed: accepted,
     },
   ]
@@ -695,13 +830,13 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
     files.push({ path: `format/macrographs/${name}.json`, text: macrograph })
     cases.push({ name, from, registry, micrograph: name, macrograph: name })
   }
-  await add('spec-example', 'docs', 'micro-sbom', documentLines(exampleDoc()), examplesMacrograph())
+  await add('spec-example', 'docs', 'micro-sbom', documentLines(JSON.parse(example('micro-sbom.md'))), examplesMacrograph())
   for (const name of EXAMPLES) {
     const read = (file: string) => readFileSync(new URL(`../../examples/${name}/${file}`, import.meta.url), 'utf8')
     await add(`example-${name}`, 'snapshot', name === 'shared-type' || name === 'dependency-groups' ? 'example' : 'micro-sbom', read('micrograph.json'), read('macrograph.json'))
   }
   for (const seed of [1, 2, 3, 4]) {
-    const overlays = await withValues(await lockfileDocument(seed, 1 + (seed % 2), seed % 2 === 0), seed)
+    const overlays = await withValues((await lockfileDocument(seed, 1 + (seed % 2), seed % 2 === 0)).written, seed)
     const micrograph = await exportedText(overlays, { encoding: 'micrograph' })
     const macrograph = await exportedText(overlays, { encoding: 'macrograph' })
     await add(`generated-${seed}`, 'snapshot', 'test', documentLines(JSON.parse(micrograph)), macrograph)

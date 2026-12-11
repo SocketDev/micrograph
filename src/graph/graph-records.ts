@@ -1,6 +1,8 @@
-import { graphFormFailure, graphFormOf } from './graph-spec.js'
+import { graphNodeNamed } from './graph-layout.js'
+import { graphFormFailure, graphFormOf, graphMemberKey } from './graph-spec.js'
 
-import type { GraphForm, GraphKind, GraphSpec } from './graph-spec.js'
+import type { GraphLayout } from './graph-layout.js'
+import type { GraphForm, GraphKind } from './graph-spec.js'
 
 export type GraphRecord = {
   readonly kind: GraphKind
@@ -45,41 +47,40 @@ function isRecord(
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** Reads only the members the spec names; undefined for no node kind. */
+/** A target its block holds no record at, as the record writes it. */
+export type GraphUnboundTarget = { readonly slot: number; readonly to: number }
+
+/**
+ * Reads only the members the spec names, by their keys. Each target is a
+ * position; one past its block is -1, and listed in `unbound`.
+ */
 export function parseGraphRecord(
-  spec: GraphSpec,
-  record: unknown,
-  at: number,
+  layout: GraphLayout,
+  kind: GraphKind,
+  position: number,
   refuseEmptyLists: boolean,
   fail: GraphRecordFailure,
-): GraphRecord | undefined {
+  unbound?: GraphUnboundTarget[],
+): GraphRecord {
+  const { spec, starts, counts } = layout
   const { rules } = spec
+  const record = layout.nodes[position]
+  const where = () => graphNodeNamed(layout, position)
   if (!isRecord(record)) {
-    return fail(rules.record, `${rules.record}: record ${at} is no JSON object`)
+    return fail(rules.record, `${rules.record}: ${where()} is no JSON object`)
   }
-  const type = record[spec.typeMember]
-  const index = typeof type === 'string' ? spec.kindIndex.get(type) : undefined
-  const kind = index === undefined ? undefined : spec.kinds[index]
-  if (!kind) {
-    return undefined
-  }
-  const form = graphFormOf(
-    kind,
-    member => member in record,
-    member => record[member] === true,
-  )
+  const { keys } = kind
+  const has = (member: string) => graphMemberKey(keys, member) in record
+  const isTrue = (member: string) => record[graphMemberKey(keys, member)] === true
+  const form = graphFormOf(kind, has, isTrue)
   if (!form) {
     return fail(
       rules.form,
-      `${rules.form}: record ${at} ${graphFormFailure(
-        kind,
-        member => member in record,
-        member => record[member] === true,
-      )}`,
+      `${rules.form}: ${where()} ${graphFormFailure(kind, has, isTrue)}`,
     )
   }
   const missing = (member: string): never =>
-    fail(rules.member, `Record ${at} has no ${member} as its form gives it`)
+    fail(rules.member, `${rules.member}: ${where()} has no ${member} as its form gives it`)
   const strings: (string | undefined)[] = []
   const lists: (readonly number[])[] = form.slots.map(() => [])
   for (const step of form.parse) {
@@ -88,7 +89,7 @@ export function parseGraphRecord(
       if (!field) {
         continue
       }
-      const value = record[field.name]
+      const value = record[field.key]
       if (value === undefined && field.optional) {
         strings[step.string] = undefined
       } else if (typeof value === 'string') {
@@ -102,15 +103,30 @@ export function parseGraphRecord(
     if (!slot) {
       continue
     }
-    const value: unknown = record[slot.name]
+    const start = starts[slot.targetKind] ?? 0
+    const count = counts[slot.targetKind] ?? 0
+    const target = (entry: unknown): number => {
+      if (typeof entry !== 'number' || !Number.isInteger(entry)) {
+        return missing(slot.name)
+      }
+      if (entry >= 0 && entry < count) {
+        return start + entry
+      }
+      if (!unbound) {
+        return fail(
+          rules.target,
+          `${rules.target}: ${where()}'s ${slot.name} names no ${slot.target} at ${entry}`,
+        )
+      }
+      unbound.push({ slot: step.slot, to: entry })
+      return -1
+    }
+    const value: unknown = record[slot.key]
     if (slot.arity === 'one' || slot.arity === 'optional') {
       if (value === undefined && slot.arity === 'optional') {
         continue
       }
-      lists[step.slot] =
-        typeof value === 'number' && Number.isInteger(value)
-          ? [value]
-          : missing(slot.name)
+      lists[step.slot] = value === undefined ? missing(slot.name) : [target(value)]
       continue
     }
     if (value === undefined) {
@@ -121,16 +137,9 @@ export function parseGraphRecord(
     }
     const entries: readonly unknown[] = Array.isArray(value) ? value : []
     if (refuseEmptyLists && entries.length === 0) {
-      fail(
-        rules.emptyList,
-        `${rules.emptyList}: record ${at} has no ${slot.name}`,
-      )
+      fail(rules.emptyList, `${rules.emptyList}: ${where()} has no ${slot.name}`)
     }
-    lists[step.slot] = entries.map(entry =>
-      typeof entry === 'number' && Number.isInteger(entry)
-        ? entry
-        : missing(slot.name),
-    )
+    lists[step.slot] = entries.map(target)
   }
   return { kind, form, strings, lists }
 }

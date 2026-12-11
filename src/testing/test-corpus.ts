@@ -140,16 +140,29 @@ export function corpusLines(path: string): unknown[] {
     .map(line => JSON.parse(line))
 }
 
-export function documentLines(doc: readonly unknown[]): string {
-  return `[\n${doc.map(record => `  ${canonicalJson(record)}`).join(',\n')}\n]\n`
+/** A document as text, one record per line, as the examples lay it out. */
+export function documentLines(doc: unknown): string {
+  if (!isObject(doc)) {
+    throw new TypeError('The document is no object')
+  }
+  const members = Object.entries(doc).map(([key, value]) =>
+    Array.isArray(value)
+      ? `  ${JSON.stringify(key)}: [\n${value.map(record => `    ${canonicalJson(record)}`).join(',\n')}\n  ]`
+      : `  ${JSON.stringify(key)}: ${JSON.stringify(value)}`,
+  )
+  return `{\n${members.join(',\n')}\n}\n`
 }
 
+/** A document's text as its writer writes it. */
 export function compactDocument(text: string): string {
-  const lines = text.trim().split('\n')
-  return `[${lines
-    .slice(1, -1)
-    .map(line => line.trim().replace(/,$/, ''))
-    .join(',')}]`
+  const doc: unknown = JSON.parse(text)
+  if (!isObject(doc)) {
+    throw new TypeError('The document is no object')
+  }
+  const members = Object.entries(doc).map(([key, value]) =>
+    `${JSON.stringify(key)}:${Array.isArray(value) ? `[${value.map(record => canonicalJson(record)).join(',')}]` : JSON.stringify(value)}`,
+  )
+  return `{${members.join(',')}}`
 }
 
 export function field(value: unknown, name: string): unknown {

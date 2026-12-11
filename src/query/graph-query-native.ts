@@ -45,7 +45,12 @@ export type NativeBuilder = {
   commit(rows: Int32Array, text: string): Int32Array
 }
 
-export type NativeProblem = { readonly rule: string; readonly at: number; readonly detail: string }
+export type NativeProblem = {
+  readonly rule: string
+  readonly block?: string
+  readonly at?: number
+  readonly detail: string
+}
 
 export type GraphQueryNative = {
   version(): string

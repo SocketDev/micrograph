@@ -5,44 +5,49 @@ import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import microSBOMJson from '../format/micro-sbom-spec.json' with { type: 'json' }
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import { corpusFiles, corpusLines, field, readCorpus, text, texts } from '../testing/test-corpus.js'
-import { exampleDoc } from '../testing/test-domain.js'
+import { example } from '../testing/test-domain.js'
 import { NATIVE, documentText } from '../testing/test-query.js'
 import { type Random, below, random } from '../testing/test-scenarios.js'
+import { laidOut } from '../testing/test-record-list.js'
 import { type GraphSpec, compileGraphSpec } from './graph-spec.js'
 import { GraphQueryEngine } from '../query/graph-query.js'
 import { GraphTextError, graphCoreProblems, validateGraph } from './graph-validate.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
 
-const HEADER = { is: 'atlas-header', spec: 'atlas', version: 1 }
+type Doc = { [member: string]: unknown }
 
 // Two routes of one region from A through B; the second detours from B to
 // a stop at C, past which nothing is mapped.
-function atlas(): Record<string, unknown>[] {
+function atlasList(): Record<string, unknown>[] {
   return [
-    HEADER,
-    { is: 'place', code: 'A' },
-    { is: 'place', code: 'B' },
-    { is: 'place', code: 'C' },
-    { is: 'stop', place: 3, unmapped: true },
-    { is: 'stop', place: 2, next: [4] },
-    { is: 'stop', place: 1, next: [5] },
-    { is: 'stop', place: 3 },
-    { is: 'detour', skip: 5, take: 7 },
-    { is: 'route', label: 'main', starts: [6] },
-    { is: 'route', label: 'alt', starts: [6], detours: [8] },
-    { is: 'region', name: 'north', routes: [9, 10] },
-    { is: 'map', title: 't', regions: [11] },
+    { type: 'place', code: 'A' },
+    { type: 'place', code: 'B' },
+    { type: 'place', code: 'C' },
+    { type: 'stop', place: 2, unmapped: true },
+    { type: 'stop', place: 1, next: [3] },
+    { type: 'stop', place: 0, next: [4] },
+    { type: 'stop', place: 2 },
+    { type: 'detour', skip: 4, take: 6 },
+    { type: 'route', label: 'main', starts: [5] },
+    { type: 'route', label: 'alt', starts: [5], detours: [7] },
+    { type: 'region', name: 'north', routes: [8, 9] },
+    { type: 'map', title: 't', regions: [10] },
   ]
 }
 
-function changed(
-  at: number,
-  record: Record<string, unknown>,
-): Record<string, unknown>[] {
-  const doc = atlas()
-  doc[at] = record
-  return doc
+function atlas(): Doc {
+  return laidOut(ATLAS, atlasList())
+}
+
+function changed(at: number, record: Record<string, unknown>): Doc {
+  const list = atlasList()
+  list[at] = record
+  return laidOut(ATLAS, list)
+}
+
+function unreachable(...places: [string, number][]) {
+  return places.map(([block, at]) => ({ rule: 'A9', block, at, detail: 'not reachable from a map' }))
 }
 
 describe('validating a document against a spec of its own', () => {
@@ -52,83 +57,70 @@ describe('validating a document against a spec of its own', () => {
 
   it.each([
     [
-      'a header of another spec',
-      changed(0, { ...HEADER, spec: 'other' }),
-      [{ rule: 'A0', at: 0, detail: "the header's spec is not atlas" }],
+      'a document of another spec',
+      { ...atlas(), spec: 'other' },
+      [{ rule: 'A0', detail: "the document's spec is not atlas" }],
     ],
     [
       'an unmapped stop that goes on',
-      changed(4, { is: 'stop', place: 3, unmapped: true, next: [1] }),
-      [
-        {
-          rule: 'A4',
-          at: 4,
-          detail:
-            'A4: record 4 is unmapped only as a place stop with no next',
-        },
-      ],
+      changed(3, { type: 'stop', place: 2, unmapped: true, next: [4] }),
+      [{ rule: 'A4', block: 'stop', at: 0, detail: 'A4: stop 0 is unmapped only as a place stop with no next' }],
     ],
     [
-      'a stop that names a route',
-      changed(5, { is: 'stop', place: 9, next: [4] }),
-      [{ rule: 'A3', at: 5, detail: 'place names no place at 9' }],
+      'a stop that names a place past the place block',
+      { ...atlas(), s: [{ p: 2, u: true }, { n: [0], p: 9 }, { n: [1], p: 0 }, { p: 2 }] },
+      [{ rule: 'A3', block: 'stop', at: 1, detail: 'place names no place at 9' }],
     ],
     [
       'a map with no region',
-      changed(12, { is: 'map', title: 't', regions: [] }),
+      changed(11, { type: 'map', title: 't', regions: [] }),
       [
-        { rule: 'A10', at: 12, detail: 'the map has no region' },
-        { rule: 'A5', at: 12, detail: 'regions is empty' },
-        { rule: 'A9', at: 1, detail: 'not reachable from a map' },
-        { rule: 'A9', at: 2, detail: 'not reachable from a map' },
-        { rule: 'A9', at: 3, detail: 'not reachable from a map' },
-        { rule: 'A9', at: 4, detail: 'not reachable from a map' },
-        { rule: 'A9', at: 5, detail: 'not reachable from a map' },
-        { rule: 'A9', at: 6, detail: 'not reachable from a map' },
-        { rule: 'A9', at: 7, detail: 'not reachable from a map' },
-        { rule: 'A9', at: 8, detail: 'not reachable from a map' },
-        { rule: 'A9', at: 9, detail: 'not reachable from a map' },
-        { rule: 'A9', at: 10, detail: 'not reachable from a map' },
-        { rule: 'A9', at: 11, detail: 'not reachable from a map' },
+        { rule: 'A10', block: 'map', at: 0, detail: 'the map has no region' },
+        { rule: 'A5', block: 'map', at: 0, detail: 'regions is empty' },
+        ...unreachable(
+          ['place', 0], ['place', 1], ['place', 2],
+          ['stop', 0], ['stop', 1], ['stop', 2], ['stop', 3],
+          ['detour', 0], ['route', 0], ['route', 1], ['region', 0],
+        ),
       ],
     ],
     [
       'a stop that names a later one',
-      changed(5, { is: 'stop', place: 2, next: [7] }),
+      changed(4, { type: 'stop', place: 1, next: [6] }),
       [
-        { rule: 'A13', at: 5, detail: 'next names the later record 7' },
-        { rule: 'A9', at: 4, detail: 'not reachable from a map' },
+        { rule: 'A13', block: 'stop', at: 1, detail: 'next names the later stop 3' },
+        ...unreachable(['stop', 0]),
       ],
     ],
     [
       'a detour that takes the stop it skips',
-      changed(8, { is: 'detour', skip: 5, take: 5 }),
+      changed(7, { type: 'detour', skip: 4, take: 4 }),
       [
         {
           rule: 'A11',
-          at: 10,
+          block: 'route',
+          at: 1,
           detail: 'two detours of the route share a skip, or a take is a skip',
         },
-        { rule: 'A9', at: 7, detail: 'not reachable from a map' },
+        ...unreachable(['stop', 3]),
       ],
     ],
     [
       'two equal routes',
-      changed(10, { is: 'route', label: 'main', starts: [6] }),
+      changed(9, { type: 'route', label: 'main', starts: [5] }),
       [
-        { rule: 'A9', at: 7, detail: 'not reachable from a map' },
-        { rule: 'A9', at: 8, detail: 'not reachable from a map' },
-        { rule: 'A8', at: 10, detail: 'equal to record 9' },
+        ...unreachable(['stop', 3], ['detour', 0]),
+        { rule: 'A8', block: 'route', at: 1, detail: 'equal to route 0' },
       ],
     ],
     [
       'a place no stop is at',
-      [...atlas().slice(0, 4), { is: 'place', code: 'D' }].concat(
-        atlas()
-          .slice(4)
-          .map(record => shifted(record)),
-      ),
-      [{ rule: 'A9', at: 4, detail: 'not reachable from a map' }],
+      laidOut(ATLAS, [
+        ...atlasList().slice(0, 3),
+        { type: 'place', code: 'D' },
+        ...atlasList().slice(3).map(record => shifted(record)),
+      ]),
+      unreachable(['place', 3]),
     ],
   ])('reports %s', async (_, doc, problems) => {
     expect(await validateGraph(ATLAS, doc)).toEqual(problems)
@@ -140,14 +132,40 @@ describe('validating a document against a spec of its own', () => {
       rules: { ...atlasJson.rules, member: 'A14' },
     })
     expect(
-      await validateGraph(spec, changed(12, { is: 'map', regions: [11] })),
+      await validateGraph(spec, changed(11, { type: 'map', regions: [10] })),
     ).toEqual([
       {
         rule: 'A14',
-        at: 12,
-        detail: 'Record 12 has no title as its form gives it',
+        block: 'map',
+        at: 0,
+        detail: 'A14: map 0 has no title as its form gives it',
       },
     ])
+  })
+
+  it('reads records by their short keys, ignoring members of none and unknown blocks', async () => {
+    const doc = atlas()
+    expect(await validateGraph(ATLAS, { ...doc, extra: [1], p: [{ c: 'A' }, { c: 'B', code: 'X' }, { c: 'C' }] })).toEqual([])
+    expect(await validateGraph(ATLAS, { ...doc, p: [{ code: 'A' }, { c: 'B' }, { c: 'C' }] })).toEqual([
+      { rule: 'A3', block: 'place', at: 0, detail: 'A3: place 0 has no code as its form gives it' },
+    ])
+  })
+
+  it.each([
+    ['a block before the version', { spec: 'atlas', p: [{ c: 'A' }], version: 1 }, 'version is out of its place'],
+    ['blocks out of order', { spec: 'atlas', version: 1, s: [{ p: 0 }], p: [{ c: 'A' }] }, 'p is out of its place'],
+    ['a block that is no list', { ...atlas(), p: { c: 'A' } }, 'block p is no list of records'],
+    ['an empty block', { ...atlas(), d: [] }, 'block d is empty'],
+  ])('refuses %s alone, under the block rule', async (_, doc, detail) => {
+    expect(await validateGraph(ATLAS, doc)).toEqual([{ rule: 'A7', detail }])
+  })
+
+  it.each([
+    ['no object', [], 'A0', 'the document is no JSON object'],
+    ['no version', { spec: 'atlas' }, 'A1', 'the document has no version'],
+    ['another version', { spec: 'atlas', version: 2 }, 'A1', 'no reader for version 2'],
+  ])('refuses a document with %s alone', async (_, doc, rule, detail) => {
+    expect(await validateGraph(ATLAS, doc)).toEqual([{ rule, detail }])
   })
 })
 
@@ -165,6 +183,7 @@ describe('later records within a cycle', () => {
                   ...kind.slots,
                   { role: 'near', arity: 'set', target: 'region' },
                 ],
+                keys: { ...kind.keys, near: 'e' },
               }
             : kind,
         ),
@@ -177,24 +196,26 @@ describe('later records within a cycle', () => {
         },
         references: { ...atlasJson.references, forward },
       })
-    const doc = [
-      HEADER,
-      { is: 'place', code: 'A' },
-      { is: 'stop', place: 1 },
-      { is: 'route', label: 'main', starts: [2] },
-      { is: 'route', label: 'alt', starts: [2] },
-      { is: 'region', name: 'north', routes: [3], near: [6] },
-      { is: 'region', name: 'south', routes: [4], near: [5] },
-      { is: 'map', title: 't', regions: [5, 6] },
+    const list = [
+      { type: 'place', code: 'A' },
+      { type: 'stop', place: 0 },
+      { type: 'route', label: 'main', starts: [1] },
+      { type: 'route', label: 'alt', starts: [1] },
+      { type: 'region', name: 'north', routes: [2], near: [5] },
+      { type: 'region', name: 'south', routes: [3], near: [4] },
+      { type: 'map', title: 't', regions: [4, 5] },
     ]
+    const spec = withNear([near])
+    const doc = laidOut(spec, list)
     const forward = atlasJson.references.forward
     expect(await validateGraph(withNear([...forward, near]), doc)).toEqual([])
     expect(await validateGraph(withNear([near, ...forward]), doc)).toEqual([])
-    const oneWay = doc.map((record, at) =>
-      at === 6 ? { is: 'region', name: 'south', routes: [4] } : record,
+    const oneWay = laidOut(
+      spec,
+      list.map((record, at) => (at === 5 ? { type: 'region', name: 'south', routes: [3] } : record)),
     )
     expect(await validateGraph(withNear([near, ...forward]), oneWay)).toEqual([
-      { rule: 'A13', at: 5, detail: 'near names the later record 6' },
+      { rule: 'A13', block: 'region', at: 0, detail: 'near names the later region 1' },
     ])
   })
 })
@@ -203,12 +224,12 @@ function shifted(record: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(
     Object.entries(record).map(([name, value]) => [
       name,
-      name === 'is' || name === 'label' || name === 'name' || name === 'title'
+      name === 'type' || name === 'label' || name === 'name' || name === 'title'
         ? value
         : typeof value === 'number'
-          ? value + (value >= 4 ? 1 : 0)
+          ? value + (value >= 3 ? 1 : 0)
           : Array.isArray(value)
-            ? value.map(entry => entry + (entry >= 4 ? 1 : 0))
+            ? value.map(entry => entry + (entry >= 3 ? 1 : 0))
             : value,
     ]),
   )
@@ -227,10 +248,10 @@ const SPECS_NAMED: Readonly<Record<string, readonly (readonly [string, GraphSpec
 
 const CORE_DOCUMENTS = corpusFiles('documents', '.json').flatMap(name => {
   const doc: unknown = JSON.parse(readCorpus(`documents/${name}`))
-  if (!Array.isArray(doc)) {
-    throw new Error(`${name} is no array`)
+  if (!isObject(doc)) {
+    throw new Error(`${name} is no object`)
   }
-  const specs = SPECS_NAMED[String(field(doc[0], 'spec'))]
+  const specs = SPECS_NAMED[String(doc['spec'])]
   if (!specs) {
     throw new Error(`${name} names no spec this test knows`)
   }
@@ -250,49 +271,76 @@ const MEMBER_VALUES: readonly ((next: Random, size: number) => unknown)[] = [
   () => ({}),
 ]
 
-function mutate(doc: unknown[], next: Random): void {
-  const at = below(next, doc.length)
-  const record = doc[at]
+function blocksOf(doc: Doc): unknown[][] {
+  return Object.values(doc).flatMap(block => (Array.isArray(block) ? [block] : []))
+}
+
+function mutate(doc: Doc, next: Random): void {
+  const choice = below(next, 18)
+  if (choice >= 16) {
+    const member = choice === 16 ? 'spec' : 'version'
+    doc[member] = MEMBER_VALUES[below(next, MEMBER_VALUES.length)]?.(next, 2)
+    return
+  }
+  const keys = Object.keys(doc).filter(key => Array.isArray(doc[key]))
+  const key = keys[below(next, keys.length)] ?? ''
+  const found = doc[key]
+  const block: unknown[] = Array.isArray(found) ? [...found] : []
+  doc[key] = block
+  if (choice === 14) {
+    const { [key]: moved, ...rest } = doc
+    for (const name of Object.keys(doc)) {
+      Reflect.deleteProperty(doc, name)
+    }
+    Object.assign(doc, { [key]: moved }, rest)
+    return
+  }
+  if (choice === 15) {
+    doc[key] = block.length ? block.slice(0, 1) : 'text'
+    return
+  }
+  const at = below(next, block.length)
+  const record = block[at]
   if (!isObject(record)) {
     return
   }
   const names = Object.keys(record)
   const name = names[below(next, names.length)] ?? ''
   const value = record[name]
-  const choice = below(next, 14)
+  const records = blocksOf(doc).flat()
   if (choice < 4) {
-    doc[at] = { ...record, [name]: MEMBER_VALUES[below(next, MEMBER_VALUES.length)]?.(next, doc.length) }
+    block[at] = { ...record, [name]: MEMBER_VALUES[below(next, MEMBER_VALUES.length)]?.(next, block.length) }
   } else if (choice < 8) {
-    const other = doc.filter(each => isObject(each) && name in each)
+    const other = records.filter(each => isObject(each) && name in each)
     const from = other[below(next, other.length)]
-    doc[at] = { ...record, [name]: isObject(from) ? from[name] : undefined }
+    block[at] = { ...record, [name]: isObject(from) ? from[name] : undefined }
   } else if (choice < 9 && Array.isArray(value)) {
-    const other = doc.filter(each => isObject(each) && Array.isArray(each[name]))
+    const other = records.filter(each => isObject(each) && Array.isArray(each[name]))
     const from = other[below(next, other.length)]
-    doc[at] = { ...record, [name]: [...value, ...(isObject(from) && Array.isArray(from[name]) ? from[name] : [])] }
+    block[at] = { ...record, [name]: [...value, ...(isObject(from) && Array.isArray(from[name]) ? from[name] : [])] }
   } else if (choice < 10 && Array.isArray(value)) {
-    doc[at] = { ...record, [name]: [...value].reverse() }
+    block[at] = { ...record, [name]: [...value].reverse() }
   } else if (choice < 12) {
     const { [name]: _, ...rest } = record
-    doc[at] = rest
+    block[at] = rest
   } else if (choice < 13) {
-    doc[at] = [doc[below(next, doc.length)], 'text', null, []][below(next, 4)]
+    block[at] = [block[below(next, block.length)], 'text', null, []][below(next, 4)]
   } else {
-    doc.splice(at, 1)
+    block.splice(at, 1)
   }
 }
 
-async function bothCoreProblems(spec: GraphSpec, doc: readonly unknown[], bytes = documentText(doc)) {
+async function bothCoreProblems(spec: GraphSpec, doc: unknown, bytes = documentText(doc)) {
   const native = await NATIVE.coreProblemsOf(new NATIVE.NativeSpec(spec.source), bytes)
   return {
-    native: native.map(({ rule, at, detail }) => ({ rule, at, detail })),
+    native: native.map(({ rule, block, at, detail }) => ({ rule, block, at, detail })),
     ts: (await graphCoreProblems(spec, doc)).problems,
   }
 }
 
 // The rules the random edits break, so that a generator breaking fewer fails.
 const REACHED: readonly string[] = [
-  'A0', 'A10', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'E3', 'E5', 'W0', 'W1', 'W10', 'W11', 'W12', 'W14', 'W2', 'W3', 'W3b', 'W3c', 'W3d', 'W4', 'W5', 'W6', 'W7', 'W8',
+  'A0', 'A1', 'A10', 'A11', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'E3', 'E5', 'W0', 'W1', 'W10', 'W11', 'W12', 'W14', 'W2', 'W3', 'W3b', 'W3c', 'W3d', 'W4', 'W5', 'W6', 'W7', 'W8',
 ]
 
 describe('the native core rules', () => {
@@ -300,9 +348,6 @@ describe('the native core rules', () => {
     'agree on %s',
     async (_, each) => {
       const document = field(each, 'document')
-      if (!Array.isArray(document)) {
-        throw new Error('The case has no document')
-      }
       const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, document)
       expect(native).toEqual(ts)
     },
@@ -321,7 +366,7 @@ describe('the native core rules', () => {
       if (!source) {
         throw new Error('No corpus documents')
       }
-      const doc = [...source.doc]
+      const doc: Doc = { ...source.doc }
       for (let edits = 1 + below(next, 3); edits > 0; edits--) {
         mutate(doc, next)
       }
@@ -334,9 +379,47 @@ describe('the native core rules', () => {
     expect([...reached].sort()).toEqual(REACHED)
   })
 
+  it('agree on breaks of the micro-sbom layout, ignoring a member of no block', async () => {
+    const { spec, version, k, ...rest }: Doc = JSON.parse(example('micro-sbom.md'))
+    const doc = { spec, version, k, ...rest }
+    const problems = async (edited: Doc) => {
+      const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, edited)
+      expect(native).toEqual(ts)
+      return ts
+    }
+    const broken = (detail: string) => [{ rule: 'W11', detail }]
+    expect(await problems({ spec, version, ...rest, k })).toEqual(broken('k is out of its place'))
+    expect(await problems({ ...doc, k: { i: 'a' } })).toEqual(broken('block k is no list of records'))
+    expect(await problems({ ...doc, k: [] })).toEqual(broken('block k is empty'))
+    expect(await problems({ spec, version, x: [{ i: 'a' }], k, ...rest, y: 1 })).toEqual(await problems(doc))
+  })
+
+  it('agree that a reference within one kind points at an earlier record (W10)', async () => {
+    const doc = (d: Doc[], direct: number) => ({
+      spec: 'micro-sbom',
+      version: 1,
+      k: [{ i: 'pkg:npm/a@1' }, { i: 'pkg:npm/b@1' }],
+      d,
+      g: [{ n: 'main', d: [direct] }],
+      m: [{ k: 'app', d: [0] }],
+      w: [{ r: 0, m: [0] }],
+      p: [{ t: 'npm', w: [0] }],
+    })
+    for (const [edited, expected] of [
+      [doc([{ p: 1 }, { p: 0, d: [0] }], 1), []],
+      [doc([{ p: 0, d: [1] }, { p: 1 }], 0), [{ rule: 'W10', block: 'dependency', at: 0 }]],
+    ] as const) {
+      const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, edited)
+      expect(native).toEqual(ts)
+      expect(ts).toMatchObject(expected)
+    }
+  })
+
   it('agree on values nested as deep as a document may', async () => {
-    const deep = `${'['.repeat(GRAPH_MAX_DEPTH - 2)}1${']'.repeat(GRAPH_MAX_DEPTH - 2)}`
-    const json = `${JSON.stringify(exampleDoc()).slice(0, -1)},{"type":"package","id":"x","more":${deep}},{"type":"dependency","package":${deep}}]`
+    const deep = `${'['.repeat(GRAPH_MAX_DEPTH - 3)}1${']'.repeat(GRAPH_MAX_DEPTH - 3)}`
+    const json = example('micro-sbom.md')
+      .replace('"k": [', `"k": [{"i":"x","more":${deep}},`)
+      .replace('"d": [', `"d": [{"p":${deep}},`)
     const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, JSON.parse(json), new TextEncoder().encode(json))
     expect(native).toEqual(ts)
   })
@@ -372,12 +455,12 @@ describe('the native core rules', () => {
   })
 
   it('agree on escaped member names', async () => {
-    const records = [
-      String.raw`{"type":"package","\u0069d":"a"}`,
-      String.raw`{"\u0074ype":"dependency","package":1,"dependsOn":[1.5]}`,
-      String.raw`{"type":"dependency","package":1,"dir\u0065ct":true,"dependsOn":[]}`,
-    ]
-    const json = `${JSON.stringify(exampleDoc()).slice(0, -1)},${records.join(',')}]`
+    const json = example('micro-sbom.md')
+      .replace('"k": [', String.raw`"k": [{"\u0069":"a"},`)
+      .replace(
+        '"d": [',
+        String.raw`"d": [{"\u0070":0,"d":[1.5]},{"p":0,"dir\u0065ct":true,"\u0064":[]},`,
+      )
     const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, JSON.parse(json), new TextEncoder().encode(json))
     expect(native).toEqual(ts)
     expect(ts.length).toBeGreaterThan(0)

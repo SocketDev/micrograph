@@ -1,14 +1,13 @@
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import {
-  classifyGraphRecords,
   graphForwardBreak,
-  graphHeaderBreak,
   graphListBreak,
   graphNodeBreaks,
   graphReachedWithinBreaks,
 } from '../format/core-rules.js'
 import { bindGraphExtensions } from './graph-extensions.js'
 import { graphEdgeIn } from './graph-spec.js'
+import { graphLayout, graphLayoutNodes, graphNodeNamed, graphNodePlace } from './graph-layout.js'
 import { parseGraphRecord } from './graph-records.js'
 import { RankableEdges, rankInOrder } from '../util/refine-in-order.js'
 import { forEachStronglyConnected } from '../util/sharing.js'
@@ -20,10 +19,20 @@ import type {
   GraphExtension,
   GraphExtensionInput,
 } from './graph-extensions.js'
-import type { GraphRecord } from './graph-records.js'
-import type { GraphNodeAccess, GraphSpec } from './graph-spec.js'
+import type { GraphLayout } from './graph-layout.js'
+import type { GraphRecord, GraphUnboundTarget } from './graph-records.js'
+import type { GraphNodeAccess, GraphRecordBlock, GraphSpec } from './graph-spec.js'
 
+/** A break, at the record of `block` it names by its index there. */
 export type GraphProblem = {
+  readonly rule: string
+  readonly block?: string
+  readonly at?: number
+  readonly detail: string
+}
+
+// A break at a node, by its position.
+type NodeProblem = {
   readonly rule: string
   readonly at?: number
   readonly detail: string
@@ -42,6 +51,7 @@ export class GraphRecordError extends Error {
 export class GraphTextError extends Error {}
 
 export type GraphDocument = {
+  readonly layout: GraphLayout
   readonly records: readonly (GraphRecord | undefined)[]
   readonly access: GraphNodeAccess
   ofKind(kind: number): readonly number[]
@@ -55,12 +65,14 @@ function fail(rule: string, message: string): never {
   throw new GraphRecordError(rule, message)
 }
 
-export function graphRecordOf(
-  spec: GraphSpec,
-  record: unknown,
-  at: number,
-): GraphRecord | undefined {
-  return parseGraphRecord(spec, record, at, false, fail)
+/** The breaks given by node position, each at its block and index. */
+export function graphPlacedProblems(
+  layout: GraphLayout,
+  problems: readonly NodeProblem[],
+): GraphProblem[] {
+  return problems.map(({ rule, at, detail }) =>
+    at === undefined ? { rule, detail } : { rule, ...graphNodePlace(layout, at), detail },
+  )
 }
 
 // Edges are compared by refinement, not here.
@@ -105,68 +117,69 @@ export async function refuseGraphText(doc: unknown): Promise<void> {
  */
 export async function graphCoreProblems(
   spec: GraphSpec,
-  doc: readonly unknown[],
+  doc: unknown,
 ): Promise<{
   problems: GraphProblem[]
   graph: GraphDocument | undefined
 }> {
   await refuseGraphText(doc)
-  const problems: GraphProblem[] = []
-  const header = graphHeaderBreak(spec, doc)
-  if (header) {
-    return { problems: [{ ...header, at: 0 }], graph: undefined }
+  const layout = graphLayout(spec, doc)
+  if ('rule' in layout) {
+    return { problems: [layout], graph: undefined }
   }
-  const failed = () => ({ problems, graph: undefined })
+  const problems: NodeProblem[] = []
+  const placed = (): GraphProblem[] => [
+    ...graphPlacedProblems(layout, problems),
+    ...unscoped,
+  ]
+  const failed = () => ({ problems: placed(), graph: undefined })
+  const { rules } = spec
+  const unscoped: GraphProblem[] = []
+  const unscopedBlocks: [GraphRecordBlock, readonly unknown[]][] = [
+    [spec.declarations, layout.declarations],
+    [spec.chunks, layout.chunks],
+    [spec.overlays, layout.overlays],
+  ]
+  for (const [block, records] of unscopedBlocks) {
+    for (const [at, record] of records.entries()) {
+      if (!isObject(record)) {
+        unscoped.push({
+          rule: rules.record,
+          block: block.name,
+          at,
+          detail: `${rules.record}: ${block.name} ${at} is no JSON object`,
+        })
+      }
+    }
+  }
 
-  const { codes, outOfBlock } = classifyGraphRecords(doc, spec)
-  for (const { at, detail } of outOfBlock) {
-    problems.push({ rule: spec.rules.blocks, at, detail })
-  }
   const nodes: (GraphRecord | undefined)[] = []
-  for (const [at, record] of doc.entries()) {
+  for (const { kind, position } of graphLayoutNodes(layout)) {
     if (shouldYieldEventLoop()) {
       await yieldEventLoop()
     }
-    if (
-      at > 0 &&
-      isObject(record) &&
-      record[spec.typeMember] === spec.headerType
-    ) {
-      problems.push({ rule: spec.rules.header, at, detail: 'a second header' })
-    }
+    const unbound: GraphUnboundTarget[] = []
     try {
-      nodes.push(graphRecordOf(spec, record, at))
+      const record = parseGraphRecord(layout, kind, position, false, fail, unbound)
+      nodes.push(record)
+      for (const { slot, to } of unbound) {
+        const { name, target } = record.form.slots[slot] ?? { name: '', target: '' }
+        problems.push({
+          rule: rules.target,
+          at: position,
+          detail: `${name} names no ${target} at ${to}`,
+        })
+      }
     } catch (error) {
       if (!(error instanceof GraphRecordError)) {
         throw error
       }
       nodes.push(undefined)
-      problems.push({ rule: error.rule, at, detail: error.message })
+      problems.push({ rule: error.rule, at: position, detail: error.message })
     }
   }
   const access = graphRecordAccess(nodes)
-
-  // A target's kind is its type, so a record its form refuses still has one.
-  for (const [at, node] of nodes.entries()) {
-    for (const [slot, { name, target, targetKind }] of (
-      node?.form.slots ?? []
-    ).entries()) {
-      for (const to of access.targetsOf(at, slot)) {
-        if (codes[to] !== targetKind) {
-          problems.push({
-            rule: spec.rules.target,
-            at,
-            detail: `${name} names no ${target} at ${to}`,
-          })
-        }
-      }
-    }
-  }
-  const stopping = new Set([
-    spec.rules.target,
-    spec.rules.member,
-    spec.rules.form,
-  ])
+  const stopping = new Set([rules.target, rules.member, rules.form])
   if (problems.some(problem => stopping.has(problem.rule))) {
     return failed()
   }
@@ -180,9 +193,9 @@ export async function graphCoreProblems(
     if (unordered) {
       problems.push({ ...unordered, at })
     }
-    const record = doc[at]
-    for (const { name } of node.form.slots) {
-      const value = isObject(record) ? record[name] : undefined
+    const record = layout.nodes[at]
+    for (const { name, key } of node.form.slots) {
+      const value = isObject(record) ? record[key] : undefined
       if (Array.isArray(value) && value.length === 0) {
         problems.push({
           rule: spec.rules.emptyList,
@@ -210,7 +223,7 @@ export async function graphCoreProblems(
       problems.push({
         rule: within.rule,
         at: workspace,
-        detail: `a ${form?.name} ${kind?.name} names ${target} ${member} of no ${target} here`,
+        detail: `a ${form?.name} ${kind?.name} names ${graphNodeNamed(layout, member)} of no ${target} here`,
       })
     }
   }
@@ -272,6 +285,7 @@ export async function graphCoreProblems(
       access,
       at,
       (from, to) => component[from] === component[to],
+      position => graphNodeNamed(layout, position),
     )
     if (later) {
       problems.push({ ...later, at })
@@ -336,12 +350,12 @@ export async function graphCoreProblems(
     problems.push({
       rule: spec.rules.shared,
       at,
-      detail: `equal to record ${first}`,
+      detail: `equal to ${graphNodeNamed(layout, first)}`,
     })
   }
-  return problems.length
+  return problems.length || unscoped.length
     ? failed()
-    : { problems, graph: { records: nodes, access, ofKind } }
+    : { problems: [], graph: { layout, records: nodes, access, ofKind } }
 }
 
 export async function graphExtensionProblems(
@@ -355,19 +369,19 @@ export async function graphExtensionProblems(
     ofKind: graph.ofKind,
     overlayPaths,
   }
-  const problems: GraphProblem[] = []
+  const problems: NodeProblem[] = []
   for (const { rule, check } of extensions) {
     for (const { at, detail } of await check(input)) {
       problems.push({ rule, at, detail })
     }
   }
-  return problems
+  return graphPlacedProblems(graph.layout, problems)
 }
 
 /** A spec's own rules and extensions, for a spec with no overlays. */
 export async function validateGraph(
   spec: GraphSpec,
-  doc: readonly unknown[],
+  doc: unknown,
   extensions: readonly GraphExtension[] = [],
 ): Promise<GraphProblem[]> {
   const bound = bindGraphExtensions(spec, extensions)

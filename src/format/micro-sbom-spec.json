@@ -1,11 +1,7 @@
 {
   "name": "micro-sbom",
   "version": 1,
-  "typeMember": "type",
   "inputTypeMember": "kind",
-  "headerType": "header",
-  "overlayType": "overlay",
-  "declarationType": "declaration",
   "rules": {
     "header": "W0",
     "version": "E5",
@@ -45,7 +41,13 @@
           "target": "workspace",
           "required": true
         }
-      ]
+      ],
+      "keys": {
+        "tool": "t",
+        "source": "s",
+        "run": "r",
+        "workspaces": "w"
+      }
     },
     {
       "name": "workspace",
@@ -67,7 +69,12 @@
           "arity": "set",
           "target": "dependency"
         }
-      ]
+      ],
+      "keys": {
+        "root": "r",
+        "members": "m",
+        "unreached": "u"
+      }
     },
     {
       "name": "member",
@@ -88,7 +95,12 @@
           "arity": "ordered",
           "target": "dependencyGroup"
         }
-      ]
+      ],
+      "keys": {
+        "key": "k",
+        "package": "p",
+        "dependencyGroups": "d"
+      }
     },
     {
       "name": "dependencyGroup",
@@ -118,6 +130,13 @@
           "target": "replacement"
         }
       ],
+      "keys": {
+        "name": "n",
+        "unresolved": "u",
+        "incomplete": "i",
+        "direct": "d",
+        "replacements": "r"
+      },
       "forms": [
         {
           "name": "resolved"
@@ -161,6 +180,13 @@
           "target": "dependency"
         }
       ],
+      "keys": {
+        "member": "m",
+        "package": "p",
+        "unresolved": "u",
+        "incomplete": "i",
+        "dependsOn": "d"
+      },
       "forms": [
         {
           "name": "module",
@@ -238,7 +264,11 @@
           "arity": "one",
           "target": "dependency"
         }
-      ]
+      ],
+      "keys": {
+        "from": "f",
+        "to": "t"
+      }
     },
     {
       "name": "package",
@@ -249,18 +279,78 @@
           "host": true
         }
       ],
-      "slots": []
+      "slots": [],
+      "keys": {
+        "id": "i"
+      }
     }
   ],
   "blocks": [
-    "package",
-    "dependency",
-    "replacement",
-    "dependencyGroup",
-    "member",
-    "workspace",
-    "producer"
+    {
+      "kind": "package",
+      "key": "k"
+    },
+    {
+      "kind": "dependency",
+      "key": "d"
+    },
+    {
+      "kind": "replacement",
+      "key": "r"
+    },
+    {
+      "kind": "dependencyGroup",
+      "key": "g"
+    },
+    {
+      "kind": "member",
+      "key": "m"
+    },
+    {
+      "kind": "workspace",
+      "key": "w"
+    },
+    {
+      "kind": "producer",
+      "key": "p"
+    }
   ],
+  "declarations": {
+    "name": "declaration",
+    "key": "e",
+    "keys": {
+      "name": "n",
+      "subject": "s",
+      "repeatable": "r",
+      "shared": "h",
+      "value": "v",
+      "uses": "u"
+    }
+  },
+  "chunks": {
+    "name": "chunk",
+    "key": "c",
+    "keys": {
+      "name": "n",
+      "declaration": "d",
+      "value": "v"
+    }
+  },
+  "overlays": {
+    "name": "overlay",
+    "key": "o",
+    "keys": {
+      "name": "n",
+      "scope": "s",
+      "subjects": "u",
+      "values": "v",
+      "column": "c",
+      "lengths": "l",
+      "at": "a",
+      "entries": "e",
+      "declaration": "d"
+    }
+  },
   "roots": "producer",
   "nodeRules": [
     {
@@ -331,11 +421,6 @@
   "references": {
     "rule": "W10",
     "forward": [
-      {
-        "kind": "dependency",
-        "slot": "subject",
-        "form": "module"
-      },
       {
         "kind": "dependency",
         "slot": "dependsOn",

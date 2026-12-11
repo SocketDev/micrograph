@@ -9,6 +9,7 @@ import { microSBOMNodeInputOf } from '../format/micro-sbom.generated.js'
 import { MicroSBOMStore } from '../store/store.js'
 import { setYieldHook } from '../util/yield.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../testing/test-atlas.generated.js'
+import { laidOut } from '../testing/test-record-list.js'
 
 import type { MicroSBOMKind } from '../format/document.js'
 import type { GraphBuilderSpec } from './graph-builder.js'
@@ -36,14 +37,29 @@ function builder(): AtlasBuilder {
 
 async function textOf(store: AtlasBuilder): Promise<string[]> {
   const texts: string[] = []
-  for await (const text of store.records()) {
-    texts.push(text)
+  for await (const { block, text } of store.records()) {
+    texts.push(`${block} ${text}`)
   }
   return texts
 }
 
-function documentOf(texts: readonly string[]): unknown[] {
-  return texts.map(text => JSON.parse(text))
+type Doc = { [member: string]: unknown }
+
+async function documentOf(store: AtlasBuilder): Promise<Doc> {
+  let text = ''
+  for await (const chunk of store.chunks()) {
+    text += chunk
+  }
+  return JSON.parse(text)
+}
+
+// `doc` with a block's record at `at` written again at the block's end.
+function repeated(doc: Doc, key: string, at: number): Doc {
+  const block = doc[key]
+  if (!Array.isArray(block)) {
+    throw new Error(`No block ${key}`)
+  }
+  return { ...doc, [key]: [...block, block.at(at)] }
 }
 
 // A map whose regions share one route, the route's stops a cycle.
@@ -77,8 +93,9 @@ describe('a builder over another spec', () => {
   it('writes a document its spec accepts, and reads it back', async () => {
     const store = builder()
     await addMap(store, 't', ['A', 'B', 'C'])
-    const doc = documentOf(await textOf(store))
-    expect(doc[0]).toEqual({ is: 'atlas-header', spec: 'atlas', version: 1 })
+    const doc = await documentOf(store)
+    expect(Object.keys(doc)).toEqual(['spec', 'version', 'p', 's', 'r', 'e', 'm'])
+    expect(doc['p']).toEqual([{ c: 'A' }, { c: 'B' }, { c: 'C' }])
     expect(await validateGraph(ATLAS, doc)).toEqual([])
     const loaded = builder()
     const numbering = await loaded.loadWritten(doc)
@@ -117,12 +134,12 @@ describe('a builder over another spec', () => {
 
   it("refuses by the spec's own rule names", async () => {
     await expect(
-      builder().loadWritten([{ is: 'header', spec: 'atlas', version: 1 }]),
+      builder().loadWritten({ spec: 'micro-sbom', version: 1 }),
     ).rejects.toMatchObject({ rule: 'A0' })
     const store = builder()
     await addMap(store, 't', ['A'])
-    const doc = documentOf(await textOf(store))
-    await expect(builder().loadWritten([...doc, doc[1]])).rejects.toThrow(
+    const doc = await documentOf(store)
+    await expect(builder().loadWritten(repeated(doc, 'p', 0))).rejects.toThrow(
       GraphRecordError,
     )
   })
@@ -130,9 +147,9 @@ describe('a builder over another spec', () => {
   it('leaves the store as it was when a load fails', async () => {
     const source = builder()
     await addMap(source, 't', ['A', 'B'])
-    const doc = documentOf(await textOf(source))
+    const doc = await documentOf(source)
     const store = builder()
-    await expect(store.loadWritten([...doc, doc.at(-1)])).rejects.toThrow(
+    await expect(store.loadWritten(repeated(doc, 'm', -1))).rejects.toThrow(
       /repeats/,
     )
     expect(store.size).toBe(0)
@@ -144,7 +161,7 @@ describe('a builder over another spec', () => {
   it('takes no other write while it loads', async () => {
     const source = builder()
     await addMap(source, 't', ['A'])
-    const doc = documentOf(await textOf(source))
+    const doc = await documentOf(source)
     const store = builder()
     let resume = () => {}
     const paused = new Promise<void>(resolve => {
@@ -264,6 +281,7 @@ describe('a builder over another spec', () => {
                 ...kind.identity,
                 { name: 'name', type: 'string', optional: true },
               ],
+              keys: { ...kind.keys, name: 'a' },
             }
           : kind,
       ),
@@ -279,19 +297,19 @@ describe('a builder over another spec', () => {
         },
       ],
     })
-    // Stop 4 runs to the later stops 5 and 6, which run back to it.
-    const doc = (second: string) => [
-      { is: 'atlas-header', spec: 'atlas', version: 1 },
-      { is: 'place', code: 'A' },
-      { is: 'place', code: 'B' },
-      { is: 'place', code: 'C' },
-      { is: 'stop', place: 1, name: 'a', next: [5, 6] },
-      { is: 'stop', place: 2, name: 'b', next: [4] },
-      { is: 'stop', place: 3, name: second, next: [4] },
-      { is: 'route', label: 'main', starts: [4] },
-      { is: 'region', name: 'north', routes: [7] },
-      { is: 'map', title: 't', regions: [8] },
-    ]
+    // Stop 0 runs to the later stops 1 and 2, which run back to it.
+    const doc = (second: string) =>
+      laidOut(named, [
+        { type: 'place', code: 'A' },
+        { type: 'place', code: 'B' },
+        { type: 'place', code: 'C' },
+        { type: 'stop', place: 0, name: 'a', next: [4, 5] },
+        { type: 'stop', place: 1, name: 'b', next: [3] },
+        { type: 'stop', place: 2, name: second, next: [3] },
+        { type: 'route', label: 'main', starts: [3] },
+        { type: 'region', name: 'north', routes: [6] },
+        { type: 'map', title: 't', regions: [7] },
+      ])
     const store = new GraphBuilder(
       { ...ATLAS_BUILDER, spec: named },
       (node: AtlasNodeInput<string>) => node,

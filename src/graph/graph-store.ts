@@ -1,11 +1,6 @@
 import { canonicalJson } from '../util/canonical-json.js'
-import {
-  RECORD_CHUNK,
-  RECORD_DECLARATION,
-  RECORD_SCOPED,
-  classifyGraphRecords,
-} from '../format/core-rules.js'
 import { bindGraphExtensions } from './graph-extensions.js'
+import { graphLayoutNodes } from './graph-layout.js'
 import {
   GraphRecordError,
   graphCoreProblems,
@@ -13,6 +8,7 @@ import {
 } from './graph-validate.js'
 
 import type { GraphExtension } from './graph-extensions.js'
+import type { GraphLayout, GraphWrittenRecord } from './graph-layout.js'
 import type { GraphRecord } from './graph-records.js'
 import type { GraphSpec } from './graph-spec.js'
 import type { GraphOverlayNumbering, GraphOverlayStore } from '../overlay/overlay.js'
@@ -21,13 +17,12 @@ const NO_TARGETS: readonly number[] = []
 
 /**
  * The graph records of a document of any spec, as read: each node is its
- * position, and the records before the first declaration or overlay are
- * written back as they were.
+ * position, and its records are written back as they were.
  */
 export class GraphDocumentStore implements GraphOverlayStore {
   private constructor(
     readonly spec: GraphSpec,
-    private readonly doc: readonly unknown[],
+    private readonly layout: GraphLayout,
     private readonly nodes: readonly (GraphRecord | undefined)[],
     private readonly tables: readonly (readonly number[])[],
     readonly size: number,
@@ -40,7 +35,7 @@ export class GraphDocumentStore implements GraphOverlayStore {
    */
   static async read(
     spec: GraphSpec,
-    doc: readonly unknown[],
+    doc: unknown,
     extensions: readonly GraphExtension[] = [],
   ): Promise<GraphDocumentStore> {
     const { problems, graph } = await graphCoreProblems(spec, doc)
@@ -53,22 +48,15 @@ export class GraphDocumentStore implements GraphOverlayStore {
       : problems
     if (first || !graph) {
       const rule = first?.rule ?? spec.rules.record
-      const at = first?.at === undefined ? '' : `record ${first.at}: `
+      const at = first?.at === undefined ? '' : `${first.block} ${first.at}: `
       throw new GraphRecordError(rule, `${rule}: ${at}${first?.detail}`)
     }
-    const { codes } = classifyGraphRecords(doc, spec)
-    const end = codes.findIndex(
-      code =>
-        code === RECORD_DECLARATION ||
-        code === RECORD_CHUNK ||
-        code === RECORD_SCOPED,
-    )
     return new GraphDocumentStore(
       spec,
-      doc,
+      graph.layout,
       graph.records,
       spec.kinds.map(kind => graph.ofKind(kind.index)),
-      end === -1 ? doc.length : end,
+      graph.records.length,
     )
   }
 
@@ -85,7 +73,7 @@ export class GraphDocumentStore implements GraphOverlayStore {
   }
 
   numbering(): Promise<GraphOverlayNumbering> {
-    const { size, nodes, tables } = this
+    const { size, nodes, tables, layout } = this
     const nodeAt = (position: number) =>
       Number.isInteger(position) && position < size && nodes[position]
         ? position
@@ -113,6 +101,7 @@ export class GraphDocumentStore implements GraphOverlayStore {
         return true
       },
       tableOf: kind => tables[kind] ?? NO_TARGETS,
+      start: kind => layout.starts[kind] ?? 0,
     })
   }
 
@@ -120,9 +109,9 @@ export class GraphDocumentStore implements GraphOverlayStore {
     return this.numbering()
   }
 
-  async *records(): AsyncGenerator<string> {
-    for (let at = 0; at < this.size; at++) {
-      yield canonicalJson(this.doc[at])
+  async *records(): AsyncGenerator<GraphWrittenRecord> {
+    for (const { kind, position } of graphLayoutNodes(this.layout)) {
+      yield { block: kind.blockKey, text: canonicalJson(this.layout.nodes[position]) }
     }
   }
 

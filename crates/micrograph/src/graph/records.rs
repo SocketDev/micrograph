@@ -1,17 +1,16 @@
-use std::fmt;
+use rustc_hash::FxHashMap;
 
-use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
-
+use crate::graph::layout::{Layout, Sink, read_layout};
 use crate::graph::members::{Light, Members};
-use crate::spec::{Arity, ParseStep, Slot, Spec};
+use crate::spec::{Arity, ParseStep, Spec};
 use crate::util::bytes::{HeapBytes, exact};
 use crate::util::i_json::text_break;
 use crate::util::interner::{Interner, Symbol};
 use crate::util::js::number;
-use crate::work::{Done, Fail, error};
+use crate::work::{Done, Fail};
 
-/// A document's records by position, flat: the header and records of no
-/// node kind left as no record.
+/// A document's node records by position, numbered across the node blocks;
+/// a record a reader refuses is left as no record.
 pub struct Records {
     pub size: usize,
     kinds: Vec<i32>,
@@ -70,7 +69,7 @@ pub(crate) struct Parsed {
     form: usize,
     strings: Vec<Option<Symbol>>,
     lists: Vec<Vec<i32>>,
-    /// Targets no 32-bit position holds, by slot and index, kept as `i32::MIN`.
+    /// Targets no 32-bit index holds, by slot and index, kept as `i32::MIN`.
     pub far: Vec<(usize, usize, f64)>,
     /// Slots the record writes as an empty list.
     pub empty: Vec<usize>,
@@ -143,31 +142,85 @@ impl Records {
         self.interner.get(text)
     }
 
+    /// Reads the node records, refusing the first a loader refuses, as
+    /// `parseGraphRecord` does in record order.
     pub fn parse(spec: &Spec, json: &[u8]) -> Done<Records> {
         let text = text_break(json)?;
-        let mut records = Records::default();
-        let mut failed = None;
-        let mut deserializer = serde_json::Deserializer::from_str(text);
-        // Readers nest a few levels; deeper values are skipped without recursing.
-        let read = deserializer
-            .deserialize_seq(RecordsVisitor {
-                spec,
-                records: &mut records,
-                failed: &mut failed,
-            })
-            .and_then(|()| deserializer.end());
-        // A record the spec refuses stops the read before the array ends.
-        if let Some(fail) = failed {
+        let mut loader = Loader {
+            records: Records::default(),
+            far: FxHashMap::default(),
+            failed: None,
+        };
+        let layout = match read_layout(spec, text, &mut loader)? {
+            Ok(layout) => layout,
+            Err(broken) => {
+                return Err(Fail::Record {
+                    message: format!("{}: {}", broken.rule, broken.detail),
+                    rule: broken.rule,
+                });
+            }
+        };
+        let mut records = loader.records;
+        let unbound = records.bind(spec, &layout, &loader.far);
+        if let Some(first) = unbound.first() {
+            return Err(first.refused(spec, &layout, &records));
+        }
+        if let Some(fail) = loader.failed {
             return Err(fail);
         }
-        if let Err(problem) = read {
-            return Err(Fail::Error(format!(
-                "The document is no JSON array: {problem}"
-            )));
-        }
-        records.check_targets(spec)?;
         records.shrink_to_fit();
         Ok(records)
+    }
+
+    /// Turns each target from its index in its kind's block into its position,
+    /// in the order a record's form parses its slots; those past their block
+    /// become -1 and are returned.
+    pub(crate) fn bind(
+        &mut self,
+        spec: &Spec,
+        layout: &Layout,
+        far: &FxHashMap<(usize, usize, usize), f64>,
+    ) -> Vec<Unbound> {
+        let mut unbound = Vec::new();
+        for at in 0..self.size {
+            let Some(kind) = spec.kind(self.kinds[at]) else {
+                continue;
+            };
+            let form = &kind.forms[self.forms[at] as usize];
+            let first = self.list_at[at] as usize;
+            for step in &form.parse {
+                let ParseStep::Slot { slot } = *step else {
+                    continue;
+                };
+                let Some(declared) = form.slots.get(slot) else {
+                    continue;
+                };
+                let target = declared.target_kind as usize;
+                let start = layout.starts.get(target).copied().unwrap_or(0);
+                let count = layout.counts.get(target).copied().unwrap_or(0);
+                let from = self.list_start[first + slot] as usize;
+                let to = self.list_start[first + slot + 1] as usize;
+                for (index, entry) in self.targets[from..to].iter_mut().enumerate() {
+                    let far = (*entry == i32::MIN)
+                        .then(|| far.get(&(at, slot, index)))
+                        .flatten();
+                    match usize::try_from(*entry) {
+                        Ok(local) if far.is_none() && local < count => {
+                            *entry = (start + local) as i32;
+                        }
+                        _ => {
+                            unbound.push(Unbound {
+                                at,
+                                slot,
+                                to: far.map_or_else(|| entry.to_string(), |&far| number(far)),
+                            });
+                            *entry = -1;
+                        }
+                    }
+                }
+            }
+        }
+        unbound
     }
 
     fn shrink_to_fit(&mut self) {
@@ -179,32 +232,6 @@ impl Records {
         exact(&mut self.string_at);
         exact(&mut self.strings);
         self.interner.shrink_to_fit();
-    }
-
-    fn check_targets(&self, spec: &Spec) -> Done<()> {
-        for at in 0..self.size {
-            let Some(kind) = spec.kind(self.kinds[at]) else {
-                continue;
-            };
-            let form = &kind.forms[self.forms[at] as usize];
-            for (slot, declared) in form.slots.iter().enumerate() {
-                let targets = self.list(at as i32, slot);
-                if targets.is_empty() {
-                    continue;
-                }
-                if spec.kind(declared.target_kind).is_none() {
-                    return error(format!("Slot {} names no kind", declared.name));
-                }
-                let Some(&to) = targets
-                    .iter()
-                    .find(|&&to| self.kind_of(to) != declared.target_kind)
-                else {
-                    continue;
-                };
-                return Err(no_record(spec, at, declared, to));
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn push_none(&mut self) {
@@ -219,49 +246,43 @@ impl Records {
         self.string_at.push(self.strings.len() as u32);
     }
 
-    fn push(&mut self, spec: &Spec, record: Option<&Members>, at: usize) -> Done<()> {
-        let Some(record) = record else {
-            return Err(Fail::Record {
-                rule: spec.rules.record.clone(),
-                message: no_object(spec, at),
-            });
-        };
-        match kind_of(spec, record) {
-            Some(kind) => {
-                let parsed = self.read(spec, record, kind, at, true)?;
-                self.add(parsed);
-            }
-            None => self.push_none(),
-        }
-        Ok(())
-    }
-
-    /// A record of `kind` parsed by its form; a target past 32 bits fails when `far_fails`.
+    /// A record of `kind`, the `index`th of its block, parsed by its form, by
+    /// its members' keys; each target is its index in its kind's block until `bind`.
     pub(crate) fn read(
         &mut self,
         spec: &Spec,
-        record: &Members,
+        record: Option<&Members>,
         kind: usize,
-        at: usize,
-        far_fails: bool,
-    ) -> Done<Parsed> {
+        index: usize,
+    ) -> Result<Parsed, Refused> {
         let rules = &spec.rules;
         let kind = &spec.kinds[kind];
-        let has = |member: &str| record.has(member);
-        let is_true = |member: &str| matches!(record.get(member), Some(Light::Bool(true)));
+        let Some(record) = record else {
+            return Err(Refused::whole(Fail::Record {
+                rule: rules.record.clone(),
+                message: format!("{}: {} {index} is no JSON object", rules.record, kind.name),
+            }));
+        };
+        let has = |member: &str| record.has(kind.key(member));
+        let is_true =
+            |member: &str| matches!(record.get(kind.key(member)), Some(Light::Bool(true)));
         let Some(form) = kind.form_of(has, is_true) else {
-            return Err(Fail::Record {
+            return Err(Refused::whole(Fail::Record {
                 rule: rules.form.clone(),
                 message: format!(
-                    "{}: record {at} {}",
+                    "{}: {} {index} {}",
                     rules.form,
+                    kind.name,
                     kind.form_failure(has, is_true)
                 ),
-            });
+            }));
         };
         let missing = |member: &str| Fail::Record {
             rule: rules.member.clone(),
-            message: format!("Record {at} has no {member} as its form gives it"),
+            message: format!(
+                "{}: {} {index} has no {member} as its form gives it",
+                rules.member, kind.name
+            ),
         };
         let mut parsed = Parsed {
             kind: kind.index,
@@ -271,67 +292,74 @@ impl Records {
             far: Vec::new(),
             empty: Vec::new(),
         };
-        let target =
-            |parsed: &mut Parsed, slot: usize, declared: &Slot, value: Option<f64>| match value
-                .and_then(integer)
-            {
-                Some(Ok(target)) => Ok(target),
-                Some(Err(far)) if far_fails => Err(no_record(spec, at, declared, number(far))),
-                Some(Err(far)) => {
-                    parsed.far.push((slot, parsed.lists[slot].len(), far));
-                    Ok(i32::MIN)
-                }
-                None => Err(missing(&declared.name)),
-            };
-        for step in &form.parse {
-            match *step {
-                ParseStep::String { string } => {
-                    let Some(field) = kind.strings.get(string) else {
-                        continue;
-                    };
-                    match record.get(&field.name) {
-                        None if field.optional => parsed.strings[string] = None,
-                        Some(Light::Str(value)) => {
-                            parsed.strings[string] = Some(self.interner.intern(value)?);
+        let target = |parsed: &mut Parsed, slot: usize, name: &str, value: Option<f64>| match value
+            .and_then(integer)
+        {
+            Some(Ok(target)) => Ok(target),
+            Some(Err(far)) => {
+                parsed.far.push((slot, parsed.lists[slot].len(), far));
+                Ok(i32::MIN)
+            }
+            None => Err(missing(name)),
+        };
+        let mut fill = || -> Done<()> {
+            for step in &form.parse {
+                match *step {
+                    ParseStep::String { string } => {
+                        let Some(field) = kind.strings.get(string) else {
+                            continue;
+                        };
+                        match record.get(&field.key) {
+                            None if field.optional => parsed.strings[string] = None,
+                            Some(Light::Str(value)) => {
+                                parsed.strings[string] = Some(self.interner.intern(value)?);
+                            }
+                            _ => return Err(missing(&field.name)),
                         }
-                        _ => return Err(missing(&field.name)),
                     }
-                }
-                ParseStep::Slot { slot } => {
-                    let Some(declared) = form.slots.get(slot) else {
-                        continue;
-                    };
-                    let value = record.get(&declared.name);
-                    if matches!(declared.arity, Arity::One | Arity::Optional) {
-                        if value.is_none() && declared.arity == Arity::Optional {
+                    ParseStep::Slot { slot } => {
+                        let Some(declared) = form.slots.get(slot) else {
+                            continue;
+                        };
+                        let value = record.get(&declared.key);
+                        if matches!(declared.arity, Arity::One | Arity::Optional) {
+                            if value.is_none() && declared.arity == Arity::Optional {
+                                continue;
+                            }
+                            let Some(value) = value else {
+                                return Err(missing(&declared.name));
+                            };
+                            let one = target(&mut parsed, slot, &declared.name, value.number())?;
+                            parsed.lists[slot] = vec![one];
                             continue;
                         }
                         let Some(value) = value else {
+                            continue;
+                        };
+                        let Light::Array(entries) = value else {
                             return Err(missing(&declared.name));
                         };
-                        let one = target(&mut parsed, slot, declared, value.number())?;
-                        parsed.lists[slot] = vec![one];
-                        continue;
-                    }
-                    let Some(value) = value else {
-                        continue;
-                    };
-                    let Light::Array(entries) = value else {
-                        return Err(missing(&declared.name));
-                    };
-                    let entries = record.entries(entries);
-                    if entries.is_empty() {
-                        parsed.empty.push(slot);
-                    }
-                    parsed.lists[slot] = Vec::with_capacity(entries.len());
-                    for entry in entries {
-                        let next = target(&mut parsed, slot, declared, *entry)?;
-                        parsed.lists[slot].push(next);
+                        let entries = record.entries(entries);
+                        if entries.is_empty() {
+                            parsed.empty.push(slot);
+                        }
+                        parsed.lists[slot] = Vec::with_capacity(entries.len());
+                        for entry in entries {
+                            let next = target(&mut parsed, slot, &declared.name, *entry)?;
+                            parsed.lists[slot].push(next);
+                        }
                     }
                 }
             }
+            Ok(())
+        };
+        match fill() {
+            Ok(()) => Ok(parsed),
+            Err(fail) => Err(Refused {
+                fail,
+                partial: Some(Box::new(parsed)),
+            }),
         }
-        Ok(parsed)
     }
 
     pub(crate) fn push_row<'a>(
@@ -380,26 +408,76 @@ impl Records {
         self.interner.truncate(count);
     }
 
+    pub(crate) fn add_read(
+        &mut self,
+        parsed: Parsed,
+        far: &mut FxHashMap<(usize, usize, usize), f64>,
+    ) {
+        for &(slot, index, target) in &parsed.far {
+            far.insert((self.size, slot, index), target);
+        }
+        self.add(parsed);
+    }
+
     pub(crate) fn add(&mut self, parsed: Parsed) {
         let lists = parsed.lists.iter().map(Vec::as_slice);
         self.push_row(parsed.kind, parsed.form, &parsed.strings, lists);
     }
 }
 
-pub(crate) fn no_object(spec: &Spec, at: usize) -> String {
-    format!("{}: record {at} is no JSON object", spec.rules.record)
+/// A record a loader refuses, with what it parsed of it before the refusal.
+pub(crate) struct Refused {
+    pub fail: Fail,
+    pub partial: Option<Box<Parsed>>,
 }
 
-/// The node kind a record's type names, if it is one.
-pub(crate) fn kind_of(spec: &Spec, record: &Members) -> Option<usize> {
-    match record.get(&spec.type_member) {
-        Some(Light::Str(name)) => spec.kind_named(name),
-        _ => None,
+impl Refused {
+    fn whole(fail: Fail) -> Refused {
+        Refused {
+            fail,
+            partial: None,
+        }
     }
 }
 
-// A JSON integer, as `Number.isInteger` takes it; positions are 32-bit.
-// A whole number past 32 bits is the position of no record.
+/// A target its block holds no record at, as the record writes it.
+pub(crate) struct Unbound {
+    pub at: usize,
+    pub slot: usize,
+    pub to: String,
+}
+
+impl Unbound {
+    fn slot<'s>(&self, spec: &'s Spec, records: &Records) -> Option<&'s crate::spec::Slot> {
+        let kind = spec.kind(records.kinds[self.at])?;
+        kind.forms[records.forms[self.at] as usize]
+            .slots
+            .get(self.slot)
+    }
+
+    /// As a validator gives it, the record left to its place.
+    pub fn detail(&self, spec: &Spec, records: &Records) -> String {
+        let (name, target) = self
+            .slot(spec, records)
+            .map_or(("", ""), |slot| (slot.name.as_str(), slot.target.as_str()));
+        format!("{name} names no {target} at {}", self.to)
+    }
+
+    fn refused(&self, spec: &Spec, layout: &Layout, records: &Records) -> Fail {
+        let rule = &spec.rules.target;
+        Fail::Record {
+            rule: rule.clone(),
+            message: format!(
+                "{rule}: {}'s {}",
+                layout.named(spec, self.at),
+                self.detail(spec, records)
+            ),
+        }
+    }
+}
+
+// A JSON integer, as `Number.isInteger` takes it; indexes are 32-bit.
+// A whole number past 32 bits is the index of no record.
 fn integer(float: f64) -> Option<Result<i32, f64>> {
     if float.fract() != 0.0 {
         return None;
@@ -411,48 +489,41 @@ fn integer(float: f64) -> Option<Result<i32, f64>> {
     })
 }
 
-fn no_record(spec: &Spec, at: usize, slot: &Slot, to: impl fmt::Display) -> Fail {
-    let Some(target) = spec.kind(slot.target_kind) else {
-        return Fail::Error(format!("Slot {} names no kind", slot.name));
-    };
-    let rule = &spec.rules.target;
-    Fail::Record {
-        rule: rule.clone(),
-        message: format!(
-            "{rule}: record {at}'s {} names no {} at {to}",
-            slot.name, target.name
-        ),
-    }
+/// Rows of the records a loader reads until the first it refuses, by position.
+struct Loader {
+    records: Records,
+    far: FxHashMap<(usize, usize, usize), f64>,
+    failed: Option<Fail>,
 }
 
-struct RecordsVisitor<'a> {
-    spec: &'a Spec,
-    records: &'a mut Records,
-    failed: &'a mut Option<Fail>,
-}
-
-impl<'de> Visitor<'de> for RecordsVisitor<'_> {
-    type Value = ();
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a JSON array of records")
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        if seq.next_element::<IgnoredAny>()?.is_none() {
+impl Sink for Loader {
+    fn node(
+        &mut self,
+        spec: &Spec,
+        kind: usize,
+        index: usize,
+        record: Option<&Members>,
+    ) -> Done<()> {
+        if self.failed.is_some() {
             return Ok(());
         }
-        self.records.push_none();
-        let mut members = Members::default();
-        let mut at = 1;
-        while let Some(record) = members.read_next(&mut seq)? {
-            let pushed = self.records.push(self.spec, record, at);
-            if let Err(fail) = pushed {
-                *self.failed = Some(fail);
-                return Ok(());
+        match self.records.read(spec, record, kind, index) {
+            Ok(parsed) => {
+                self.records.add_read(parsed, &mut self.far);
+                Ok(())
             }
-            at += 1;
+            Err(Refused {
+                fail: fail @ Fail::Record { .. },
+                partial,
+            }) => {
+                // An out-of-range target parsed before the refusal is reported instead.
+                if let Some(partial) = partial {
+                    self.records.add_read(*partial, &mut self.far);
+                }
+                self.failed = Some(fail);
+                Ok(())
+            }
+            Err(Refused { fail, .. }) => Err(fail),
         }
-        Ok(())
     }
 }

@@ -1,4 +1,6 @@
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { MICRO_SBOM_BUILT_INS } from '../format/micro-sbom-built-ins.js'
+import { graphKeyedRecord } from '../overlay/overlay-declarations.js'
 import { isGraphSharedSpec } from '../overlay/overlay-registry.js'
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 
@@ -68,20 +70,19 @@ function declarationOf(name: string, spec: GraphOverlayDeclaration<unknown>): Sp
 }
 
 export type ReferenceDeclarations = {
-  // Canonical JSON, in block order.
+  // Canonical JSON under the block's keys, in block order.
   readonly lines: readonly string[]
   // The declaration a spot's records name, if its owner is declared.
   declarationOf(spot: string): number | undefined
 }
 
 /**
- * RS §3's declaration block from `start` for the registry's overlays `names`: each one not
- * equal to the built-in of its name, and the types they name; by level, then canonical JSON.
+ * RS §3's declaration block for the registry's overlays `names`: each one not equal to the
+ * built-in of its name, and the types they name; by level, then canonical JSON as written.
  */
 export function referenceDeclarations(
   registry: GraphOverlayRegistry<Record<string, unknown>>,
   names: Iterable<string>,
-  start: number,
 ): ReferenceDeclarations {
   const owners = new Map<string, Spelled>()
   for (const name of names) {
@@ -114,11 +115,12 @@ export function referenceDeclarations(
       .filter(each => each.level === level)
       .map(each => {
         const uses = each.uses.map(use => positions.get(use.key) ?? Number.NaN).sort((x, y) => x - y)
-        return { each, text: canonicalJson({ type: 'declaration', ...each.content, ...(uses.length ? { uses } : {}) }) }
+        const record = { ...each.content, ...(uses.length ? { uses } : {}) }
+        return { each, text: canonicalJson(graphKeyedRecord(MICRO_SBOM_SPEC.declarations, record)) }
       })
       .sort((x, y) => compareCodeUnits(x.text, y.text))
     for (const { each, text } of ordered) {
-      positions.set(each.key, start + lines.length)
+      positions.set(each.key, lines.length)
       lines.push(text)
     }
   }

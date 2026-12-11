@@ -47,11 +47,8 @@ describe('SOCKET_OVERLAYS', () => {
     const [use = []] = uses
     overlays.set('socket.dev', use, true)
     const doc = await overlays.document()
-    const at = doc.findIndex(record => record.type === 'declaration')
-    expect(doc[at]).toEqual({ type: 'declaration', name: 'socket.dev', subject: 'use', value: { type: 'true' } })
-    expect(doc.filter(record => record.type === 'overlay')).toEqual([
-      expect.objectContaining({ name: 'socket.dev', declaration: at }),
-    ])
+    expect(doc.e).toEqual([{ n: 'socket.dev', s: 'use', v: { type: 'true' } }])
+    expect(doc.o).toEqual([expect.objectContaining({ n: 'socket.dev', d: 0 })])
   })
 
   it('refuses a Maven scope outside the five, and a dev or tooling value other than true', async () => {

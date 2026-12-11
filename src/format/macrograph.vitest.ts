@@ -331,8 +331,8 @@ describe('microSBOMMacrograph', () => {
     }
     overlays.set('example.affects', [b], { id: 'EX-2' })
     const doc = await overlays.document()
-    expect(doc.filter((record: unknown) => isObject(record) && record['type'] === 'overlay' && record['name'] === 'example.advisory')).toEqual([
-      expect.objectContaining({ entries: [{ id: 'EX-1' }, { id: 'EX-2' }], subjects: 2 }),
+    expect((doc.o ?? []).filter(record => record.n === 'example.advisory')).toEqual([
+      expect.objectContaining({ e: [{ id: 'EX-1' }, { id: 'EX-2' }], u: 2 }),
     ])
     const loaded = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect((await microSBOMMacrograph(loaded)).packages).toEqual([

@@ -11,7 +11,7 @@ import {
 } from '../overlay/subject-index.js'
 import { randomDocuments } from './test-export-reference.js'
 import { below, random } from './test-scenarios.js'
-import { identity } from './test-utils.js'
+import { identity, microSBOMOf } from './test-utils.js'
 import { withUnresolved } from './test-walk-reference.js'
 
 import type { MicroSBOMExportOptions } from '../format/micro-sbom-export.js'
@@ -99,10 +99,10 @@ function note(next: Random): Note {
 
 /** `doc` with values on about a third of its subjects of each kind. */
 export async function withValues(
-  doc: readonly unknown[],
+  doc: unknown,
   seed: number,
 ): Promise<MicroSBOMOverlays<string, GeneratedValues>> {
-  const overlays = await MicroSBOMOverlays.load(doc, identity, GENERATED_REGISTRY)
+  const overlays = await MicroSBOMOverlays.load(microSBOMOf(doc), identity, GENERATED_REGISTRY)
   const { store } = overlays
   const numbering = await store.numbering()
   const graph = storeSubjectGraph(store, numbering)

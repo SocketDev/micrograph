@@ -4,13 +4,14 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
-import { MICRO_SBOM_HEADER, MICRO_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import { graphFormFailure } from '../graph/graph-spec.js'
 import { GRAPH_QUERY_NATIVE_VERSION, loadGraphQueryNative } from './graph-query-native.js'
 import { GRAPH_QUERY_RULES, Q } from './graph-query.js'
 import { ATLAS, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
 import { NATIVE, listedResult, queryEngine, subjectPaths, valueOf } from '../testing/test-query.js'
 import { randomModules } from '../testing/test-utils.js'
+import { nodeListOf } from '../testing/test-record-list.js'
 
 import type {
   GraphOverlayView,
@@ -213,7 +214,7 @@ const atlasQueries: { query: QueryExpr<GraphQuerySort>; params: GraphQueryParams
   { query: Q.paths('route', Q.nodes('route'), atD).all(), params: {} },
 ]
 
-async function overlaid(doc: unknown[], seed: number): Promise<{ written: unknown[]; overlays: AtlasOverlays }> {
+async function overlaid(doc: unknown[], seed: number): Promise<{ written: unknown; overlays: AtlasOverlays }> {
   const random = atlasRandom(seed)
   const routes = await subjectPathsOf(doc, 'route')
   const legs = await subjectPathsOf(doc, 'leg')
@@ -278,16 +279,17 @@ describe('runs over overlays', () => {
   it('read a document whose overlays share values and chunk lists', async () => {
     const doc = randomAtlas(3, true)
     const { written, overlays } = await overlaid(doc, 3)
-    const names = written.flatMap(record =>
-      record && typeof record === 'object' && 'is' in record && record.is === 'note' && 'name' in record
-        ? [record.name]
-        : [],
-    )
+    const names = [ATLAS.chunks, ATLAS.overlays].flatMap(({ key, keys }) => {
+      const block = isObject(written) ? written[key] : undefined
+      return (Array.isArray(block) ? block : []).map(record =>
+        isObject(record) ? record[keys.get('name') ?? ''] : undefined,
+      )
+    })
     expect(names).toContain('landmark/name')
     expect(names).toContain('landmark/tags//entries/chunk')
     const engine = queryEngine(ATLAS, written, { overlays })
     const { value } = await valueOf(engine, Q.subjects('place').where(landmarks), 'subjects')
-    const places = written.flatMap((record, at) => (record && typeof record === 'object' && 'code' in record ? [at] : []))
+    const places = nodeListOf(ATLAS, written).flatMap((record, at) => ('code' in record ? [at] : []))
     const expected = places.filter(place => overlays.all('atlas.landmarks', [place]).length).map(place => [place])
     expect(expected.length).toBeGreaterThan(0)
     expect(await subjectPaths(value)).toEqual(expected)
@@ -333,11 +335,11 @@ describe('runs over records the spec does not expect', () => {
 
   it('answer past an extra member nested as deep as a document may as without it', async () => {
     const doc = randomAtlas(5)
-    const [header, place, ...rest] = doc
+    const [place, ...rest] = doc
     if (typeof place !== 'object' || place === null) {
       throw new Error('Expected a record')
     }
-    const nestedDoc = [header, { ...place, extra: nested(GRAPH_MAX_DEPTH - 2) }, ...rest]
+    const nestedDoc = [{ ...place, extra: nested(GRAPH_MAX_DEPTH - 3) }, ...rest]
     const plain = queryEngine(ATLAS, doc)
     const found = queryEngine(ATLAS, nestedDoc)
     for (const query of edgeQueries) {
@@ -348,14 +350,14 @@ describe('runs over records the spec does not expect', () => {
   })
 
   it.each([
-    [{ is: 'stop', place: 99 }, "record 12's place names no place at 99"],
-    [{ is: 'stop', place: 6 }, "record 12's place names no place at 6"],
-    [{ is: 'stop', place: 3, next: [99] }, "record 12's next names no stop at 99"],
-    [{ is: 'stop', place: 3, next: [-1] }, "record 12's next names no stop at -1"],
-    [{ is: 'stop', place: 2 ** 32 }, "record 12's place names no place at 4294967296"],
+    [{ type: 'stop', place: 99 }, "stop 7's place names no place at 99"],
+    [{ type: 'stop', place: 2, next: [99] }, "stop 7's next names no stop at 99"],
+    [{ type: 'stop', place: 2, next: [-1] }, "stop 7's next names no stop at -1"],
+    [{ type: 'stop', place: 2 ** 32 }, "stop 7's place names no place at 4294967296"],
+    [{ type: 'stop', place: 2, next: [99, 1.5] }, "stop 7's next names no stop at 99"],
   ])('refuse at open a reference to no record of its kind, %j', (record, message) => {
     const doc = randomAtlas(5)
-    doc[12] = record
+    doc[11] = record
     expect(() => queryEngine(ATLAS, doc)).toThrow(expect.objectContaining({ rule: 'A3', message: `A3: ${message}` }))
   })
 })
@@ -390,26 +392,24 @@ describe('runs over a host', () => {
 
 describe('A MicroSBOM opened natively', () => {
   it.each([
-    { type: 'dependency', package: 1, member: 4 },
-    { type: 'dependency', package: 1, incomplete: true },
-    { type: 'dependency', package: 1, unresolved: false },
-    { type: 'dependency', package: 1, unresolved: true, incomplete: 'yes' },
-    { type: 'dependency', member: 4, unresolved: true },
-    { type: 'dependency', member: 4, unresolved: true, incomplete: true },
+    { type: 'dependency', package: 0, member: 3 },
+    { type: 'dependency', package: 0, incomplete: true },
+    { type: 'dependency', package: 0, unresolved: false },
+    { type: 'dependency', package: 0, unresolved: true, incomplete: 'yes' },
+    { type: 'dependency', member: 3, unresolved: true },
+    { type: 'dependency', member: 3, unresolved: true, incomplete: true },
     { type: 'dependencyGroup', name: 'main', incomplete: true },
     { type: 'dependencyGroup', name: 'main', unresolved: false },
   ])('refuses a record of none of its forms as graphFormFailure says, %j', record => {
     const doc: unknown[] = [
-      MICRO_SBOM_HEADER,
       { type: 'package', id: 'a' },
-      { type: 'dependency', package: 1 },
-      { type: 'dependencyGroup', name: 'main', direct: [2] },
-      { type: 'member', key: 'app', dependencyGroups: [3] },
-      { type: 'workspace', root: 4, members: [4] },
-      { type: 'producer', tool: 't', workspaces: [5] },
+      { type: 'dependency', package: 0 },
+      { type: 'dependencyGroup', name: 'main', direct: [1] },
+      { type: 'member', key: 'app', dependencyGroups: [2] },
+      { type: 'workspace', root: 3, members: [3] },
+      { type: 'producer', tool: 't', workspaces: [4] },
     ]
-    const at = record.type === 'dependency' ? 2 : 3
-    doc[at] = record
+    doc[record.type === 'dependency' ? 1 : 2] = record
     const kind = MICRO_SBOM_SPEC.kinds.find(({ name }) => name === record.type)
     if (!kind) {
       throw new Error(`No kind ${record.type}`)
@@ -417,7 +417,7 @@ describe('A MicroSBOM opened natively', () => {
     const fields: Record<string, unknown> = record
     const failure = graphFormFailure(kind, member => member in fields, member => fields[member] === true)
     expect(() => queryEngine(MICRO_SBOM_SPEC, doc)).toThrow(
-      expect.objectContaining({ rule: 'W2', message: `W2: record ${at} ${failure}` }),
+      expect.objectContaining({ rule: 'W2', message: `W2: ${record.type} 0 ${failure}` }),
     )
   })
 })

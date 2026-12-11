@@ -118,6 +118,7 @@ fn compiles_paths_of_any_length() {
         .as_array_mut()
         .expect("slots")
         .push(serde_json::json!({ "role": "shortcut", "arity": "set", "target": "stop" }));
+    spec["kinds"][1]["keys"]["shortcut"] = serde_json::json!("h");
     let mut path = vec!["regions", "routes", "starts"];
     path.extend(std::iter::repeat_n("next", 100_000));
     spec["subjects"]["mapPlace"] = serde_json::json!([

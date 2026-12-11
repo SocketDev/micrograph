@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 
 import specJson from '../format/micro-sbom-spec.json' with { type: 'json' }
 import { type GraphSpec, compileGraphSpec } from '../graph/graph-spec.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
+import { nodeListOf } from './test-record-list.js'
 import { fieldsAt } from './test-walk-reference.js'
 
 export const FAILUREACCESS = 'pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar'
@@ -13,8 +15,9 @@ export function example(file: string): string {
   return block ?? ''
 }
 
-export function exampleDoc(): unknown[] {
-  return JSON.parse(example('micro-sbom.md'))
+/** §10's node records as a record list (`test-record-list.ts`). */
+export function exampleDoc(): Record<string, unknown>[] {
+  return nodeListOf(MICRO_SBOM_SPEC, JSON.parse(example('micro-sbom.md')))
 }
 
 export function microSBOMSpecWithout(field: 'uses' | 'unreached' | 'workspace' | 'reads'): GraphSpec {

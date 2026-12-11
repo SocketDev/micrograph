@@ -7,6 +7,8 @@ export type GraphSlot = {
   readonly role: string
   // The record member that holds the slot in this form.
   readonly name: string
+  // The member's short key in the micrograph.
+  readonly key: string
   readonly arity: GraphArity
   // A record of the form always has it, empty or not.
   readonly required: boolean
@@ -30,6 +32,7 @@ export type GraphForm = {
 
 export type GraphStringField = {
   readonly name: string
+  readonly key: string
   readonly optional: boolean
   // Given to the builder as a host value, written as the host's string.
   readonly host: boolean
@@ -42,8 +45,12 @@ export type GraphKind = {
   readonly index: number
   readonly name: string
   readonly block: number
+  readonly blockKey: string
   readonly strings: readonly GraphStringField[]
   readonly flagNames: readonly string[]
+  readonly flagKeys: readonly string[]
+  // Each member a record of the kind may have, by name: its short key.
+  readonly keys: ReadonlyMap<string, string>
   readonly identity: readonly GraphIdentityField[]
   readonly roles: readonly string[]
   readonly arities: readonly GraphArity[]
@@ -265,19 +272,48 @@ export type GraphDeclaredOverlay = {
   readonly written: boolean
 }
 
+// The members every micrograph and its overlay records have (§3, §8).
+export const GRAPH_HEADER_MEMBERS: readonly string[] = ['spec', 'version']
+export const GRAPH_DECLARATION_MEMBERS: readonly string[] = [
+  'name',
+  'subject',
+  'repeatable',
+  'shared',
+  'value',
+  'uses',
+]
+export const GRAPH_CHUNK_MEMBERS: readonly string[] = ['name', 'declaration', 'value']
+export const GRAPH_OVERLAY_MEMBERS: readonly string[] = [
+  'name',
+  'declaration',
+  'scope',
+  'subjects',
+  'values',
+  'column',
+  'lengths',
+  'at',
+  'entries',
+]
+
+// A block of records of no node kind, and its records' members' short keys.
+export type GraphRecordBlock = {
+  readonly name: string
+  readonly key: string
+  readonly keys: ReadonlyMap<string, string>
+}
+
 export type GraphSpec = {
   readonly name: string
   readonly version: number
-  readonly typeMember: string
   // The member naming a builder input's kind.
   readonly inputTypeMember: string
-  readonly headerType: string
-  readonly overlayType: string
-  readonly declarationType: string
   readonly rules: GraphRuleNames
   readonly kinds: readonly GraphKind[]
   readonly kindIndex: ReadonlyMap<string, number>
   readonly blocks: readonly number[]
+  readonly declarations: GraphRecordBlock
+  readonly chunks: GraphRecordBlock
+  readonly overlays: GraphRecordBlock
   readonly roots: number
   readonly stringColumns: number
   readonly nodeRules: readonly (readonly GraphNodeRule[])[]
@@ -316,6 +352,23 @@ export type GraphRuleNames = {
 }
 
 export class GraphSpecError extends Error {}
+
+export function graphKindAt(spec: GraphSpec, kind: number): GraphKind {
+  const found = spec.kinds[kind]
+  if (!found) {
+    throw new Error(`No ${spec.name} kind ${kind}`)
+  }
+  return found
+}
+
+/** The key a record writes a member under (§3). */
+export function graphMemberKey(keys: ReadonlyMap<string, string>, member: string): string {
+  const key = keys.get(member)
+  if (key === undefined) {
+    throw new GraphSpecError(`The spec gives ${member} no key`)
+  }
+  return key
+}
 
 type Json = { readonly [name: string]: unknown }
 
@@ -385,6 +438,7 @@ type RawSlot = {
 
 type RawKind = {
   name: string
+  keys: ReadonlyMap<string, string>
   strings: GraphStringField[]
   flagNames: string[]
   identity: GraphIdentityField[]
@@ -395,6 +449,9 @@ type RawKind = {
 
 function rawKind(value: unknown, where: string): RawKind {
   const kind = object(value, where)
+  const keys = keyMap(kind['keys'], `${where}.keys`)
+  const keyOf = (name: string) =>
+    keys.get(name) ?? fail(`${where}.keys`, `gives ${name} no key`)
   const strings: GraphStringField[] = []
   const flagNames: string[] = []
   const identity: GraphIdentityField[] = []
@@ -411,6 +468,7 @@ function rawKind(value: unknown, where: string): RawKind {
         string:
           strings.push({
             name,
+            key: keyOf(name),
             optional: flag(field['optional'], `${where}.${name}`, false),
             host: flag(field['host'], `${where}.${name}`, false),
           }) - 1,
@@ -443,6 +501,7 @@ function rawKind(value: unknown, where: string): RawKind {
   const defaultForm = kind['defaultForm']
   return {
     name: text(kind['name'], `${where}.name`),
+    keys,
     strings,
     flagNames,
     identity,
@@ -455,7 +514,49 @@ function rawKind(value: unknown, where: string): RawKind {
   }
 }
 
-function compileKinds(raw: readonly RawKind[], blocks: readonly string[]) {
+// Short keys are declared, never derived, so a released key never changes.
+function keyMap(value: unknown, where: string): ReadonlyMap<string, string> {
+  const keys = new Map<string, string>()
+  const taken = new Set<string>()
+  for (const [name, key] of entries(value, where)) {
+    const short = text(key, `${where}.${name}`)
+    if (!short) {
+      fail(`${where}.${name}`, 'is empty')
+    }
+    if (taken.has(short)) {
+      fail(`${where}.${name}`, `repeats the key ${short}`)
+    }
+    taken.add(short)
+    keys.set(name, short)
+  }
+  return keys
+}
+
+function recordBlock(
+  value: unknown,
+  where: string,
+  members: readonly string[],
+): GraphRecordBlock {
+  const block = object(value, where)
+  const keys = keyMap(block['keys'], `${where}.keys`)
+  for (const member of members) {
+    if (!keys.has(member)) {
+      fail(`${where}.keys`, `gives ${member} no key`)
+    }
+  }
+  for (const name of keys.keys()) {
+    named(members, name, 'member', `${where}.keys`)
+  }
+  return {
+    name: text(block['name'], `${where}.name`),
+    key: text(block['key'], `${where}.key`),
+    keys,
+  }
+}
+
+type RawBlock = { readonly kind: string; readonly key: string }
+
+function compileKinds(raw: readonly RawKind[], blocks: readonly RawBlock[]) {
   const kindIndex = new Map<string, number>()
   for (const [index, kind] of raw.entries()) {
     if (kindIndex.has(kind.name)) {
@@ -489,11 +590,13 @@ function compileKinds(raw: readonly RawKind[], blocks: readonly string[]) {
         const target = named
           ? text(named['target'], `${where}.${name}.${slot.role}.target`)
           : (slot.target ?? fail(`${where}.${slot.role}`, 'has no target'))
+        const written = named
+          ? text(named['name'], `${where}.${name}.${slot.role}.name`)
+          : slot.role
         return {
           role: slot.role,
-          name: named
-            ? text(named['name'], `${where}.${name}.${slot.role}.name`)
-            : slot.role,
+          name: written,
+          key: kind.keys.get(written) ?? '',
           arity: slot.arity,
           required: slot.required,
           target,
@@ -565,16 +668,36 @@ function compileKinds(raw: readonly RawKind[], blocks: readonly string[]) {
       kind.defaultForm === undefined
         ? forms[0]
         : forms.find(form => form.name === kind.defaultForm)
-    const block = blocks.indexOf(kind.name)
+    const block = blocks.findIndex(({ kind: name }) => name === kind.name)
     if (block < 0) {
       fail(where, 'is in no block')
+    }
+    const written = new Set([
+      ...kind.strings.map(({ name: string }) => string),
+      ...kind.flagNames,
+      ...forms.flatMap(form => [...form.allowed]),
+    ])
+    for (const member of written) {
+      if (!kind.keys.has(member)) {
+        fail(`${where}.keys`, `gives ${member} no key`)
+      }
+    }
+    for (const member of kind.keys.keys()) {
+      if (!written.has(member)) {
+        fail(`${where}.keys`, `names no member ${member}`)
+      }
     }
     return {
       index,
       name: kind.name,
       block,
+      blockKey: blocks[block]?.key ?? '',
+      keys: kind.keys,
       strings: kind.strings,
       flagNames: kind.flagNames,
+      flagKeys: kind.flagNames.map(
+        flagName => kind.keys.get(flagName) ?? fail(`${where}.keys`, `gives ${flagName} no key`),
+      ),
       identity: kind.identity,
       roles: kind.slots.map(({ role }) => role),
       arities: kind.slots.map(slot => slot.arity),
@@ -786,10 +909,19 @@ function edgeSet(
 }
 
 // A builder writing blocks in rank order cannot keep a form's edges alone
-// within cycles, and overlapping entries would give one edge two rules.
-function forwardEdges(set: GraphEdgeSet): GraphEdgeSet {
+// within cycles, and overlapping entries would give one edge two rules. An
+// edge to another kind's block needs no entry, as W10 orders none (§4).
+function forwardEdges(kinds: readonly GraphKind[], set: GraphEdgeSet): GraphEdgeSet {
   for (const [at, edge] of set.edges.entries()) {
     const here = `references.forward[${at}]`
+    const across = (kinds[edge.kind]?.forms ?? []).some(
+      form =>
+        (edge.form === undefined || form.index === edge.form) &&
+        form.slots[edge.slot]?.targetKind !== edge.kind,
+    )
+    if (across) {
+      fail(here, 'is an edge to another kind')
+    }
     if (edge.withinCycle && edge.form !== undefined) {
       fail(`${here}.form`, 'limits an edge within a cycle to one form')
     }
@@ -962,21 +1094,45 @@ function textsOf(value: unknown): string[] {
 
 function compileParsed(json: unknown, source: string): GraphSpec {
   const spec = object(json, 'root')
-  const blockNames = texts(spec['blocks'], 'blocks')
+  const rawBlocks = list(spec['blocks'], 'blocks').map((entry, at): RawBlock => {
+    const block = object(entry, `blocks[${at}]`)
+    return {
+      kind: text(block['kind'], `blocks[${at}].kind`),
+      key: text(block['key'], `blocks[${at}].key`),
+    }
+  })
   const raw = list(spec['kinds'], 'kinds').map((kind, at) =>
     rawKind(kind, `kinds[${at}]`),
   )
-  const { kinds, kindIndex } = compileKinds(raw, blockNames)
-  for (const name of ['typeMember', 'inputTypeMember']) {
-    const member = text(spec[name], name)
-    for (const kind of kinds) {
-      if (
-        kind.strings.some(field => field.name === member) ||
-        kind.forms.some(form => form.allowed.has(member))
-      ) {
-        fail(name, `is a member of ${kind.name}`)
-      }
+  const { kinds, kindIndex } = compileKinds(raw, rawBlocks)
+  const inputTypeMember = text(spec['inputTypeMember'], 'inputTypeMember')
+  for (const kind of kinds) {
+    if (
+      kind.strings.some(field => field.name === inputTypeMember) ||
+      kind.forms.some(form => form.allowed.has(inputTypeMember))
+    ) {
+      fail('inputTypeMember', `is a member of ${kind.name}`)
     }
+  }
+  const declarations = recordBlock(
+    spec['declarations'],
+    'declarations',
+    GRAPH_DECLARATION_MEMBERS,
+  )
+  const chunks = recordBlock(spec['chunks'], 'chunks', GRAPH_CHUNK_MEMBERS)
+  const overlays = recordBlock(spec['overlays'], 'overlays', GRAPH_OVERLAY_MEMBERS)
+  const blockKeys = new Set(GRAPH_HEADER_MEMBERS)
+  const placed: [string, string][] = [
+    ...rawBlocks.map(({ key }, at): [string, string] => [`blocks[${at}].key`, key]),
+    ['declarations.key', declarations.key],
+    ['chunks.key', chunks.key],
+    ['overlays.key', overlays.key],
+  ]
+  for (const [where, key] of placed) {
+    if (blockKeys.has(key)) {
+      fail(where, `repeats the key ${key}`)
+    }
+    blockKeys.add(key)
   }
   const kindNamed = (name: unknown, where: string) =>
     kindIndex.get(text(name, where)) ??
@@ -1485,20 +1641,25 @@ function compileParsed(json: unknown, source: string): GraphSpec {
       typeof spec['version'] === 'number' && Number.isFinite(spec['version'])
         ? spec['version']
         : fail('version', 'is no number'),
-    typeMember: text(spec['typeMember'], 'typeMember'),
-    inputTypeMember: text(spec['inputTypeMember'], 'inputTypeMember'),
-    headerType: text(spec['headerType'], 'headerType'),
-    overlayType: text(spec['overlayType'], 'overlayType'),
-    declarationType: text(spec['declarationType'], 'declarationType'),
+    inputTypeMember,
     rules: ruleNames(spec['rules']),
     kinds,
     kindIndex,
-    blocks: blockNames.map(name => kindNamed(name, 'blocks')),
+    blocks: rawBlocks.map(({ kind }, at) => {
+      const index = kindNamed(kind, `blocks[${at}].kind`)
+      return rawBlocks.findIndex(other => other.kind === kind) === at
+        ? index
+        : fail(`blocks[${at}].kind`, `repeats ${kind}`)
+    }),
+    declarations,
+    chunks,
+    overlays,
     roots,
     stringColumns: Math.max(0, ...kinds.map(kind => kind.strings.length)),
     nodeRules,
     cycles: edgeSet(kinds, kindIndex, spec['cycles'], 'through', 'cycles'),
     references: forwardEdges(
+      kinds,
       edgeSet(kinds, kindIndex, spec['references'], 'forward', 'references'),
     ),
     reachedWithin,

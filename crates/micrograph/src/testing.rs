@@ -1,34 +1,44 @@
-pub const ROUTE_DOCUMENT: &[u8] = br#"[
-    { "type": "header" },
-    { "type": "stop", "next": [2] },
-    { "type": "stop" },
-    { "type": "stop" },
-    { "type": "stop" },
-    { "type": "detour", "skip": 2, "take": 3 },
-    { "type": "detour", "skip": 2, "take": 4 },
-    { "type": "route", "starts": [1], "detours": [5] },
-    { "type": "route", "starts": [1], "detours": [6] }
-]"#;
+pub const ROUTE_DOCUMENT: &[u8] = br#"{
+    "spec": "routes", "version": 1,
+    "s": [{ "n": [1] }, {}, {}, {}],
+    "d": [{ "s": 1, "t": 2 }, { "s": 1, "t": 3 }],
+    "r": [{ "s": [0], "d": [0] }, { "s": [0], "d": [1] }]
+}"#;
 
 pub const ROUTES: &str = r#"{
     "name": "routes", "version": 1,
-    "typeMember": "type", "inputTypeMember": "kind", "headerType": "header", "overlayType": "overlay", "declarationType": "declaration",
+    "inputTypeMember": "kind",
     "rules": {
         "header": "R0", "version": "R0", "record": "R1", "form": "R2", "member": "R3", "target": "R4",
         "emptyList": "R5", "lists": "R5", "blocks": "R6", "shared": "R7", "reachable": "R8"
     },
-    "blocks": ["stop", "detour", "route"],
+    "blocks": [{ "kind": "stop", "key": "s" }, { "kind": "detour", "key": "d" }, { "kind": "route", "key": "r" }],
+    "declarations": {
+        "name": "declaration", "key": "e",
+        "keys": { "name": "n", "subject": "s", "repeatable": "r", "shared": "h", "value": "v", "uses": "u" }
+    },
+    "chunks": { "name": "chunk", "key": "c", "keys": { "name": "n", "declaration": "d", "value": "v" } },
+    "overlays": {
+        "name": "overlay", "key": "o",
+        "keys": {
+            "name": "n", "declaration": "d", "scope": "s", "subjects": "u", "values": "v",
+            "column": "c", "lengths": "l", "at": "a", "entries": "e"
+        }
+    },
     "kinds": [
-        { "name": "stop", "identity": [], "slots": [{ "role": "next", "arity": "set", "target": "stop" }] },
         {
-            "name": "detour", "identity": [],
+            "name": "stop", "keys": { "next": "n" }, "identity": [],
+            "slots": [{ "role": "next", "arity": "set", "target": "stop" }]
+        },
+        {
+            "name": "detour", "keys": { "skip": "s", "take": "t" }, "identity": [],
             "slots": [
                 { "role": "skip", "arity": "one", "target": "stop" },
                 { "role": "take", "arity": "one", "target": "stop" }
             ]
         },
         {
-            "name": "route", "identity": [],
+            "name": "route", "keys": { "starts": "s", "detours": "d" }, "identity": [],
             "slots": [
                 { "role": "starts", "arity": "ordered", "target": "stop" },
                 { "role": "detours", "arity": "set", "target": "detour" }

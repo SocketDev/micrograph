@@ -5,7 +5,7 @@ import { type GraphOverlayView, Q } from './graph-query.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
-import { FAILUREACCESS, dependenciesOf, exampleDoc } from '../testing/test-domain.js'
+import { FAILUREACCESS, dependenciesOf, example as exampleText, exampleDoc } from '../testing/test-domain.js'
 import { referencePaths } from '../testing/test-paths-reference.js'
 import { queryEngine, queryPaths, refusal, valueOf } from '../testing/test-query.js'
 import { identity, randomModules } from '../testing/test-utils.js'
@@ -16,7 +16,7 @@ import type { GraphCrossingEntry, GraphStateAttribution, NodesExpr } from './gra
 const PACKAGE = Q.nodes('package', 'id', FAILUREACCESS)
 
 async function example() {
-  const doc = exampleDoc()
+  const doc = JSON.parse(exampleText('micro-sbom.md'))
   const overlays = await MicroSBOMOverlays.load(doc, identity, defineGraphOverlayRegistry(MICRO_SBOM_OVERLAYS))
   return queryEngine(MICRO_SBOM_SPEC, doc, { overlays })
 }
@@ -24,22 +24,22 @@ async function example() {
 describe('explain', () => {
   it('gives §10 the states on a path to a package, with the overlays on them', async () => {
     const engine = await example()
-    const declared = { overlay: 'declarations', subject: [20, 19, 16, 7], value: { end: 961, file: 'a/pom.xml', start: 812 } }
-    const definedAt = (member: number, file: string) => ({ overlay: 'definedAt', subject: [20, 19, member], value: { file } })
+    const declared = { overlay: 'declarations', subject: [19, 18, 15, 6], value: { end: 961, file: 'a/pom.xml', start: 812 } }
+    const definedAt = (member: number, file: string) => ({ overlay: 'definedAt', subject: [19, 18, member], value: { file } })
     const attributions = [
       { state: 1, ...declared },
-      { state: 1, ...definedAt(16, 'a/pom.xml') },
-      { state: 2, ...definedAt(17, 'b/pom.xml') },
+      { state: 1, ...definedAt(15, 'a/pom.xml') },
+      { state: 2, ...definedAt(16, 'b/pom.xml') },
       { state: 4, ...declared },
-      { state: 4, ...definedAt(16, 'a/pom.xml') },
+      { state: 4, ...definedAt(15, 'a/pom.xml') },
     ]
-    const states = [[13, 6], [13, 7], [14, 9], [15, 6], [15, 7]]
+    const states = [[12, 5], [12, 6], [13, 8], [14, 5], [14, 6]]
     const explain = (cross: GraphCrossingEntry) => Q.explain(PACKAGE, ['declarations', 'definedAt'], { cross })
     expect((await valueOf(engine, explain('all'), 'explain')).value.listings).toEqual([
-      { package: 2, states, edges: [[1, 0], [2, 1], [2, 4], [4, 3]], attributions },
+      { package: 1, states, edges: [[1, 0], [2, 1], [2, 4], [4, 3]], attributions },
     ])
     expect((await valueOf(engine, explain('matching'), 'explain')).value.listings).toEqual([
-      { package: 2, states, edges: [[1, 0], [2, 1], [4, 3]], attributions },
+      { package: 1, states, edges: [[1, 0], [2, 1], [4, 3]], attributions },
     ])
   })
 
@@ -59,7 +59,7 @@ describe('explain', () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
     expect(refusal(() => engine.compile(Q.explain(PACKAGE, ['definedAt'])))).toBe('overlay')
     const [listing] = (await valueOf(engine, Q.explain(PACKAGE), 'explain')).value.listings
-    expect(listing?.states).toEqual([[13, 6], [13, 7], [15, 6], [15, 7]])
+    expect(listing?.states).toEqual([[12, 5], [12, 6], [14, 5], [14, 6]])
     expect(listing?.attributions).toEqual([])
   })
 })

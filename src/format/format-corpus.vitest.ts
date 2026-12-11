@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import { GraphTextError } from '../graph/graph-validate.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
-import { MicroSBOMStore, microSBOMNodeOf } from '../store/store.js'
+import { MICRO_SBOM_SPEC } from './document.js'
+import { MicroSBOMStore, microSBOMNodesOf } from '../store/store.js'
 import {
   CORPUS_REGISTRIES,
   compactDocument,
@@ -17,6 +18,7 @@ import {
   texts,
 } from '../testing/test-corpus.js'
 import { exportedText } from '../testing/test-generated-values.js'
+import { laidOut } from '../testing/test-record-list.js'
 import { identity } from '../testing/test-utils.js'
 import { importMicroSBOM } from './micro-sbom-import.js'
 import { validateMicroSBOM } from './validate.js'
@@ -77,6 +79,29 @@ function remapped(node: MicroSBOMNodeInput<string>, handle: (index: number) => n
   }
 }
 
+// Builder input in input order, each reference an earlier input's index: read as the nodes of a
+// document holding them in block order.
+function inputNodes(inputs: readonly unknown[]): MicroSBOMNodeInput<string>[] {
+  const rank = (at: number) => MICRO_SBOM_SPEC.kinds[MICRO_SBOM_SPEC.kindIndex.get(text(inputs[at], 'type')) ?? -1]?.block ?? -1
+  const order = inputs.map((_, at) => at).sort((x, y) => rank(x) - rank(y) || x - y)
+  const positionOf = new Map(order.map((at, position) => [at, position]))
+  const moved = (value: unknown) => (typeof value === 'number' ? (positionOf.get(value) ?? value) : value)
+  const records = order.map(at => {
+    const record = inputs[at]
+    return typeof record === 'object' && record !== null
+      ? Object.fromEntries(Object.entries(record).map(([name, value]) => [name, Array.isArray(value) ? value.map(moved) : moved(value)]))
+      : record
+  })
+  const nodes = microSBOMNodesOf(laidOut(MICRO_SBOM_SPEC, records))
+  return inputs.map((_, at) => {
+    const node = nodes[positionOf.get(at) ?? -1]
+    if (!node) {
+      throw new Error(`Input ${at} is no node`)
+    }
+    return remapped(node, position => order[position] ?? -1)
+  })
+}
+
 describe('the format corpus: validation', () => {
   const cases = corpusLines('format/validate.jsonl')
   it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
@@ -84,10 +109,16 @@ describe('the format corpus: validation', () => {
     if (lockfileForm !== undefined && typeof lockfileForm !== 'boolean') {
       throw new Error(`lockfileForm is no boolean in ${text(each, 'name')}`)
     }
-    const problems = await validateMicroSBOM(list(each, 'document'), registryOf(each), {
+    const problems = await validateMicroSBOM(field(each, 'document'), registryOf(each), {
       ...(lockfileForm === undefined ? {} : { lockfileForm }),
     })
     expect([...new Set(problems.map(problem => problem.rule))].sort()).toEqual(texts(field(each, 'expected')))
+    const places = field(each, 'problems')
+    if (places !== undefined) {
+      expect(
+        problems.map(({ rule, block, at }) => ({ rule, ...(block === undefined ? {} : { block }), ...(at === undefined ? {} : { at }) })),
+      ).toEqual(places)
+    }
   })
 })
 
@@ -95,9 +126,6 @@ describe('the format corpus: document text', () => {
   const cases = corpusLines('format/text.jsonl')
   it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
     const doc: unknown = JSON.parse(text(each, 'text'))
-    if (!Array.isArray(doc)) {
-      throw new Error(`No document in ${text(each, 'name')}`)
-    }
     const answer = field(each, 'parsed') ?? field(each, 'expected')
     const refused = field(answer, 'refused')
     const validated = validateMicroSBOM(doc, registryOf(each))
@@ -126,11 +154,7 @@ describe('the format corpus: writing', () => {
       }
       return found
     }
-    for (const [at, record] of list(input, 'nodes').entries()) {
-      const node = microSBOMNodeOf(record, at)
-      if (!node) {
-        throw new Error(`Input ${at} is no node`)
-      }
+    for (const node of inputNodes(list(input, 'nodes'))) {
       handles.push(store.add(remapped(node, handle)))
     }
     const registry = registryOf(each)
@@ -168,7 +192,7 @@ describe('the corpus hosts', () => {
     expect(stating).not.toEqual([])
   })
   it.each(stating)('serve what %s’s own overlay records state', async (name, host) => {
-    const doc = list(JSON.parse(`{"doc":${readCorpus(`documents/${name}.json`)}}`), 'doc')
+    const doc: unknown = JSON.parse(readCorpus(`documents/${name}.json`))
     const loaded = await MicroSBOMOverlays.load(doc, identity, registry)
     const stated = (values: readonly (readonly [readonly number[], string])[]) =>
       values.map(pair => JSON.stringify(pair)).sort()

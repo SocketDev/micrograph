@@ -259,7 +259,7 @@ async function macrographOf<P, Values, K extends ListKind>(
   const numbering = await store.numbering()
   const graph = storeSubjectGraph(store, numbering)
   const keys = overlays.writtenKeys
-  const placed = graphDeclarationsOf(MICRO_SBOM_SPEC, overlays.owners, keys, 0)
+  const placed = graphDeclarationsOf(MICRO_SBOM_SPEC, overlays.owners, keys)
   const writer = new MacrographWriter(
     store,
     numbering,

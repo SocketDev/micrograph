@@ -101,7 +101,7 @@ export const GRAPH_ITEMS_PER_VALUE = 256
 export const GRAPH_MAX_VALUE_DEPTH = 48
 
 /** The default `itemBudget` of a document, by the JSON values it holds. */
-export function graphItemBudget(doc: readonly unknown[]): number {
+export function graphItemBudget(doc: unknown): number {
   return Math.max(GRAPH_ITEM_FLOOR, GRAPH_ITEMS_PER_VALUE * graphJsonCounted(doc).items)
 }
 
@@ -339,13 +339,12 @@ export class GraphRecordPool {
   }
 
   /**
-   * Gives each record its position from `start`: by level, then declaration,
-   * none first, then name, then canonical JSON as written (§6), so each refers
-   * only to earlier ones. `writtenAs` gives a record's name and declaration
-   * for the name it is pooled by.
+   * Gives each record its index in the chunk block: by level, then
+   * declaration, none first, then name, then canonical JSON as written (§6),
+   * so each refers only to earlier ones. `writtenAs` gives a record's name and
+   * declaration for the name it is pooled by.
    */
   place(
-    start: number,
     writtenAs: (name: string) => { readonly name: string; readonly declaration: number | undefined } = name => ({
       name,
       declaration: undefined,
@@ -373,7 +372,7 @@ export class GraphRecordPool {
           compareCodeUnits(x.text, y.text),
       )
       for (const { ref, name, declaration, text } of written) {
-        ref.position = start + placed.length
+        ref.position = placed.length
         placed.push({ name, declaration, text, ref })
       }
     }

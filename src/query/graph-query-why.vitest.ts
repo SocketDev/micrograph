@@ -1,21 +1,21 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_HEADER, MICRO_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { Q, type GraphWhyListing } from './graph-query.js'
 import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
 import { chainedPaths, expandedPaths, referencePaths, referenceWhy } from '../testing/test-paths-reference.js'
 import { queryEngine, refusal, valueOf } from '../testing/test-query.js'
 import { dependencyLayers, randomModules } from '../testing/test-utils.js'
-import { FAILUREACCESS, dependenciesOf, example } from '../testing/test-domain.js'
+import { FAILUREACCESS, dependenciesOf, example, exampleDoc } from '../testing/test-domain.js'
 import { fieldsAt, groupWalk, withUnresolved } from '../testing/test-walk-reference.js'
 
 
 // §10 with b's main group unresolved and a's test group incomplete.
 function flaggedExample() {
-  const doc: unknown[] = JSON.parse(example('micro-sbom.md'))
+  const doc = exampleDoc()
   const flags = new Map<number, object>([
-    [14, { unresolved: true }],
-    [15, { unresolved: true, incomplete: true }],
+    [13, { unresolved: true }],
+    [14, { unresolved: true, incomplete: true }],
   ])
   return queryEngine(MICRO_SBOM_SPEC, doc.map((record, at) => ({ ...fieldsAt(doc, at), ...flags.get(at) })))
 }
@@ -71,8 +71,8 @@ describe('why', () => {
     expect(all.value.listings).toEqual(JSON.parse(example('query-language.md')))
     const matching = await valueOf(engine, Q.why(packages, 3, { cross: 'matching', total: true, bySource: true }), 'why')
     expect(matching.value.listings.map(({ source, total }) => [source, total])).toEqual([
-      [16, 2],
-      [17, 1],
+      [15, 2],
+      [16, 1],
     ])
   })
 
@@ -81,18 +81,18 @@ describe('why', () => {
     const problems = async (cross: 'all' | 'matching') =>
       (await engine.run(engine.compile(Q.why(Q.nodes('package', 'id', FAILUREACCESS), 1, { sources: Q.nodes('member', 'key', 'org.example:b'), cross })))).problems
     expect(await problems('all')).toEqual([
-      { kind: 'unresolved', nodes: [14] },
-      { kind: 'incomplete', nodes: [15] },
+      { kind: 'unresolved', nodes: [13] },
+      { kind: 'incomplete', nodes: [14] },
     ])
-    expect(await problems('matching')).toEqual([{ kind: 'unresolved', nodes: [14] }])
+    expect(await problems('matching')).toEqual([{ kind: 'unresolved', nodes: [13] }])
   })
 
   it('reports flagged groups for the uses it reads, and not for steps, which read no roots', async () => {
     const engine = flaggedExample()
     const problems = async (query: Parameters<typeof engine.compile>[0]) => (await engine.run(engine.compile(query))).problems
     expect(await problems(Q.subjects('use'))).toEqual([
-      { kind: 'unresolved', nodes: [14] },
-      { kind: 'incomplete', nodes: [15] },
+      { kind: 'unresolved', nodes: [13] },
+      { kind: 'incomplete', nodes: [14] },
     ])
     expect(await problems(Q.subjects('use', 'name', 'test'))).toEqual(await problems(Q.subjects('use')))
     expect(await problems(Q.steps('group', Q.nodes('dependencyGroup')))).toEqual([])
@@ -121,27 +121,26 @@ describe('why', () => {
   })
 
   it('lists paths through parallel entries once per copy, cut by k', async () => {
-    // Each group reads 7 as 6, so 8 has two entries to 6, which reaches 3 through 4 and through 5.
+    // Each group reads 6 as 5, so 7 has two entries to 5, which reaches 2 through 3 and through 4.
     const doc: unknown[] = [
-      MICRO_SBOM_HEADER,
       { type: 'package', id: 't@1' },
       { type: 'package', id: 'p@1' },
+      { type: 'dependency', package: 0 },
+      { type: 'dependency', package: 1, dependsOn: [2] },
+      { type: 'dependency', package: 1, dependsOn: [2] },
+      { type: 'dependency', package: 1, dependsOn: [3, 4] },
       { type: 'dependency', package: 1 },
-      { type: 'dependency', package: 2, dependsOn: [3] },
-      { type: 'dependency', package: 2, dependsOn: [3] },
-      { type: 'dependency', package: 2, dependsOn: [4, 5] },
-      { type: 'dependency', package: 2 },
-      { type: 'dependency', package: 2, dependsOn: [6, 7] },
-      { type: 'replacement', from: 7, to: 6 },
-      { type: 'dependencyGroup', name: 'main', direct: [8], replacements: [9] },
-      { type: 'dependencyGroup', name: 'main', direct: [8], replacements: [9] },
-      { type: 'member', key: 'm', dependencyGroups: [10] },
-      { type: 'member', key: 'n', dependencyGroups: [11] },
-      { type: 'workspace', root: 12, members: [12, 13] },
-      { type: 'producer', tool: 't', workspaces: [14] },
+      { type: 'dependency', package: 1, dependsOn: [5, 6] },
+      { type: 'replacement', from: 6, to: 5 },
+      { type: 'dependencyGroup', name: 'main', direct: [7], replacements: [8] },
+      { type: 'dependencyGroup', name: 'main', direct: [7], replacements: [8] },
+      { type: 'member', key: 'm', dependencyGroups: [9] },
+      { type: 'member', key: 'n', dependencyGroups: [10] },
+      { type: 'workspace', root: 11, members: [11, 12] },
+      { type: 'producer', tool: 't', workspaces: [13] },
     ]
     const why = await valueOf(queryEngine(MICRO_SBOM_SPEC, doc), Q.why(Q.nodes('package', 'id', 't@1'), 3), 'why')
-    const [c, d] = [[8, 6, 4, 3], [8, 6, 5, 3]].map(nodes => nodes.map(node => [10, node]))
+    const [c, d] = [[7, 5, 3, 2], [7, 5, 4, 2]].map(nodes => nodes.map(node => [9, node]))
     expect(expandedPaths(why.value.listings)).toEqual([[c, c, d]])
     expect(await matchesReference(doc, undefined, undefined, [1, 2, 3, 4])).toBe(true)
   })

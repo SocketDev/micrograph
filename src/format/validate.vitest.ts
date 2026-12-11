@@ -1,22 +1,24 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_HEADER, isObject } from './document.js'
+import { MICRO_SBOM_SPEC, isObject } from './document.js'
 import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import {
   FAILUREACCESS,
   GUAVA,
   MODULE_A,
+  microSBOMOf,
   newStore,
   reactor,
   reactorRecords,
 } from '../testing/test-utils.js'
-import { declaredIn } from '../testing/test-declarations.js'
+import { declaredDocument } from '../testing/test-declarations.js'
 import { validateMicroSBOM } from './validate.js'
 
-import type { MicroSBOM } from './document.js'
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import type { MicroSBOMRule } from './validate.js'
+
+type Doc = { [member: string]: unknown }
 
 function withRecord(
   doc: readonly unknown[],
@@ -28,30 +30,29 @@ function withRecord(
   return changed
 }
 
-async function rulesBroken(doc: readonly unknown[]): Promise<MicroSBOMRule[]> {
+async function rulesBroken(doc: unknown): Promise<MicroSBOMRule[]> {
   return [
     ...new Set(
-      (await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)).map(({ rule }) => rule),
+      (await validateMicroSBOM(microSBOMOf(doc), MICRO_SBOM_OVERLAYS)).map(({ rule }) => rule),
     ),
   ]
 }
 
-function check(doc: readonly unknown[]) {
-  return validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)
+function check(doc: unknown) {
+  return validateMicroSBOM(microSBOMOf(doc), MICRO_SBOM_OVERLAYS)
 }
 
 // A workspace whose members a and b depend on each other as modules.
-function mutualRecords(source: string): MicroSBOM {
+function mutualRecords(source: string): unknown[] {
   return [
-    MICRO_SBOM_HEADER,
-    { type: 'dependency', member: 6 },
     { type: 'dependency', member: 5 },
+    { type: 'dependency', member: 4 },
+    { type: 'dependencyGroup', name: 'main', direct: [0] },
     { type: 'dependencyGroup', name: 'main', direct: [1] },
-    { type: 'dependencyGroup', name: 'main', direct: [2] },
-    { type: 'member', key: 'a', dependencyGroups: [3] },
-    { type: 'member', key: 'b', dependencyGroups: [4] },
-    { type: 'workspace', root: 5, members: [5, 6] },
-    { type: 'producer', tool: 'maven', source, workspaces: [7] },
+    { type: 'member', key: 'a', dependencyGroups: [2] },
+    { type: 'member', key: 'b', dependencyGroups: [3] },
+    { type: 'workspace', root: 4, members: [4, 5] },
+    { type: 'producer', tool: 'maven', source, workspaces: [6] },
   ]
 }
 
@@ -68,13 +69,13 @@ describe('validateMicroSBOM', () => {
 
   it('accepts cycles through dependsOn', async () => {
     const doc = withRecord(
-      withRecord(reactorRecords(), 4, {
+      withRecord(reactorRecords(), 3, {
         type: 'dependency',
-        package: 1,
-        dependsOn: [5],
+        package: 0,
+        dependsOn: [4],
       }),
-      5,
-      { type: 'dependency', package: 2, dependsOn: [4] },
+      4,
+      { type: 'dependency', package: 1, dependsOn: [3] },
     )
     expect(await check(doc)).toEqual([])
   })
@@ -82,19 +83,19 @@ describe('validateMicroSBOM', () => {
   it.for<{
     rule: MicroSBOMRule
     title: string
-    broken: (doc: MicroSBOM) => unknown[]
+    broken: (doc: unknown[]) => unknown[]
   }>([
     {
       rule: 'W1',
-      title: 'an index past its table',
+      title: 'an index past its block',
       broken: doc =>
-        withRecord(doc, 5, { type: 'dependency', package: 2, dependsOn: [11] }),
+        withRecord(doc, 4, { type: 'dependency', package: 1, dependsOn: [99] }),
     },
     {
       rule: 'W3',
       title: 'a root that is not a member',
       broken: doc =>
-        withRecord(doc, 13, { type: 'workspace', root: 12, members: [10, 11] }),
+        withRecord(doc, 12, { type: 'workspace', root: 11, members: [9, 10] }),
     },
     {
       rule: 'W14',
@@ -105,33 +106,33 @@ describe('validateMicroSBOM', () => {
       rule: 'W3c',
       title: 'two members of one key in a workspace',
       broken: doc =>
-        withRecord(doc, 12, {
+        withRecord(doc, 11, {
           type: 'member',
           key: 'org.example:a',
-          dependencyGroups: [9],
+          dependencyGroups: [8],
         }),
     },
     {
       rule: 'W4',
       title: 'a set out of order',
       broken: doc =>
-        withRecord(doc, 5, { type: 'dependency', package: 2, dependsOn: [6, 4] }),
+        withRecord(doc, 4, { type: 'dependency', package: 1, dependsOn: [5, 3] }),
     },
     {
       rule: 'W4',
       title: 'an ordered list with a repeat',
       broken: doc =>
-        withRecord(doc, 13, {
+        withRecord(doc, 12, {
           type: 'workspace',
-          root: 10,
-          members: [10, 11, 12, 11],
+          root: 9,
+          members: [9, 10, 11, 10],
         }),
     },
     {
       rule: 'W5',
       title: 'an empty edge list',
       broken: doc =>
-        withRecord(doc, 10, {
+        withRecord(doc, 9, {
           type: 'member',
           key: 'org.example:parent',
           dependencyGroups: [],
@@ -141,91 +142,90 @@ describe('validateMicroSBOM', () => {
       rule: 'W5',
       title: 'an empty direct',
       broken: doc =>
-        withRecord(doc, 7, { type: 'dependencyGroup', name: 'main', direct: [] }),
+        withRecord(doc, 6, { type: 'dependencyGroup', name: 'main', direct: [] }),
     },
     {
       rule: 'W7',
       title: 'a node no start reaches',
       broken: doc => [
-        ...doc.slice(0, 13),
+        ...doc.slice(0, 12),
         { type: 'member', key: 'org.example:c' },
-        { type: 'workspace', root: 10, members: [10, 11, 12] },
-        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [14] },
+        { type: 'workspace', root: 9, members: [9, 10, 11] },
+        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [13] },
       ],
     },
     {
       rule: 'W8',
       title: 'two equal nodes',
       broken: doc => [
-        ...doc.slice(0, 6),
-        { type: 'dependency', member: 12 },
-        ...doc.slice(7, 10),
-        { type: 'dependencyGroup', name: 'main', direct: [5] },
+        ...doc.slice(0, 5),
+        { type: 'dependency', member: 11 },
+        ...doc.slice(6, 9),
+        { type: 'dependencyGroup', name: 'main', direct: [4] },
         { type: 'member', key: 'org.example:parent' },
-        { type: 'member', key: 'org.example:a', package: 3, dependencyGroups: [10, 8] },
-        { type: 'member', key: 'org.example:b', dependencyGroups: [9] },
-        { type: 'workspace', root: 11, members: [11, 12, 13] },
-        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [14] },
+        { type: 'member', key: 'org.example:a', package: 2, dependencyGroups: [9, 7] },
+        { type: 'member', key: 'org.example:b', dependencyGroups: [8] },
+        { type: 'workspace', root: 10, members: [10, 11, 12] },
+        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [13] },
       ],
     },
     {
       rule: 'W8',
       title: 'two packages of one id',
       broken: () => [
-        MICRO_SBOM_HEADER,
         { type: 'package', id: FAILUREACCESS },
         { type: 'package', id: GUAVA },
         { type: 'package', id: MODULE_A },
         { type: 'package', id: GUAVA },
-        { type: 'dependency', package: 1 },
-        { type: 'dependency', package: 2, dependsOn: [5] },
-        { type: 'dependency', member: 13 },
-        { type: 'dependency', package: 4 },
-        { type: 'dependencyGroup', name: 'main', direct: [6] },
-        { type: 'dependencyGroup', name: 'test', direct: [6] },
-        { type: 'dependencyGroup', name: 'main', direct: [6, 7] },
+        { type: 'dependency', package: 0 },
+        { type: 'dependency', package: 1, dependsOn: [4] },
+        { type: 'dependency', member: 12 },
+        { type: 'dependency', package: 3 },
+        { type: 'dependencyGroup', name: 'main', direct: [5] },
+        { type: 'dependencyGroup', name: 'test', direct: [5] },
+        { type: 'dependencyGroup', name: 'main', direct: [5, 6] },
         { type: 'member', key: 'org.example:parent' },
-        { type: 'member', key: 'org.example:a', package: 3, dependencyGroups: [9, 10] },
-        { type: 'member', key: 'org.example:b', dependencyGroups: [11] },
-        { type: 'workspace', root: 12, members: [12, 13, 14], unreached: [8] },
-        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [15] },
+        { type: 'member', key: 'org.example:a', package: 2, dependencyGroups: [8, 9] },
+        { type: 'member', key: 'org.example:b', dependencyGroups: [10] },
+        { type: 'workspace', root: 11, members: [11, 12, 13], unreached: [7] },
+        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [14] },
       ],
     },
     {
       rule: 'W12',
       title: 'a replacement between two packages',
       broken: doc => [
-        ...doc.slice(0, 6),
-        { type: 'dependency', member: 12 },
-        { type: 'replacement', from: 4, to: 5 },
-        { type: 'dependencyGroup', name: 'main', direct: [5], replacements: [7] },
-        { type: 'dependencyGroup', name: 'test', direct: [5] },
-        { type: 'dependencyGroup', name: 'main', direct: [5, 6] },
+        ...doc.slice(0, 5),
+        { type: 'dependency', member: 11 },
+        { type: 'replacement', from: 3, to: 4 },
+        { type: 'dependencyGroup', name: 'main', direct: [4], replacements: [6] },
+        { type: 'dependencyGroup', name: 'test', direct: [4] },
+        { type: 'dependencyGroup', name: 'main', direct: [4, 5] },
         { type: 'member', key: 'org.example:parent' },
-        { type: 'member', key: 'org.example:a', package: 3, dependencyGroups: [8, 9] },
-        { type: 'member', key: 'org.example:b', dependencyGroups: [10] },
-        { type: 'workspace', root: 11, members: [11, 12, 13] },
-        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [14] },
+        { type: 'member', key: 'org.example:a', package: 2, dependencyGroups: [7, 8] },
+        { type: 'member', key: 'org.example:b', dependencyGroups: [9] },
+        { type: 'workspace', root: 10, members: [10, 11, 12] },
+        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [13] },
       ],
     },
     {
       rule: 'W3b',
       title: 'a module dependency on a member of another workspace',
       broken: doc => [
-        ...doc.slice(0, 6),
-        { type: 'dependency', member: 13 },
-        { type: 'dependency', member: 13 },
-        { type: 'dependencyGroup', name: 'main', direct: [5] },
-        { type: 'dependencyGroup', name: 'test', direct: [5] },
-        { type: 'dependencyGroup', name: 'main', direct: [5, 6] },
-        { type: 'dependencyGroup', name: 'main', direct: [7] },
+        ...doc.slice(0, 5),
+        { type: 'dependency', member: 12 },
+        { type: 'dependency', member: 12 },
+        { type: 'dependencyGroup', name: 'main', direct: [4] },
+        { type: 'dependencyGroup', name: 'test', direct: [4] },
+        { type: 'dependencyGroup', name: 'main', direct: [4, 5] },
+        { type: 'dependencyGroup', name: 'main', direct: [6] },
         { type: 'member', key: 'org.example:parent' },
-        { type: 'member', key: 'org.example:a', package: 3, dependencyGroups: [8, 9] },
-        { type: 'member', key: 'org.example:b', dependencyGroups: [10] },
-        { type: 'member', key: 'org.example:d', dependencyGroups: [11] },
-        { type: 'workspace', root: 12, members: [12, 13, 14] },
-        { type: 'workspace', root: 15, members: [15] },
-        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [16, 17] },
+        { type: 'member', key: 'org.example:a', package: 2, dependencyGroups: [7, 8] },
+        { type: 'member', key: 'org.example:b', dependencyGroups: [9] },
+        { type: 'member', key: 'org.example:d', dependencyGroups: [10] },
+        { type: 'workspace', root: 11, members: [11, 12, 13] },
+        { type: 'workspace', root: 14, members: [14] },
+        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [15, 16] },
       ],
     },
   ])('reports $title as $rule', async ({ rule, broken }) => {
@@ -233,88 +233,127 @@ describe('validateMicroSBOM', () => {
   })
 
   it('reports a dependency of both forms as W2', async () => {
-    const both: Record<string, unknown> = { type: 'dependency', package: 1, member: 8 }
-    const broken: unknown[] = withRecord(reactorRecords(), 4, both)
-    expect(
-      (await validateMicroSBOM(broken, MICRO_SBOM_OVERLAYS)).map(({ rule }) => rule),
-    ).toContain('W2')
+    const both: Record<string, unknown> = { type: 'dependency', package: 0, member: 10 }
+    const broken: unknown[] = withRecord(reactorRecords(), 3, both)
+    expect((await check(broken)).map(({ rule }) => rule)).toContain('W2')
   })
 
   it('reports incomplete without unresolved, a flag other than true, or a flagged module dependency as W2', async () => {
     const records = (dependency: object, group: object): unknown[] => [
-      MICRO_SBOM_HEADER,
       { type: 'package', id: 'a' },
-      { type: 'dependency', package: 1, ...dependency },
-      { type: 'dependencyGroup', name: 'main', direct: [2], ...group },
-      { type: 'member', key: 'app', dependencyGroups: [3] },
-      { type: 'workspace', root: 4, members: [4] },
-      { type: 'producer', tool: 't', workspaces: [5] },
+      { type: 'dependency', package: 0, ...dependency },
+      { type: 'dependencyGroup', name: 'main', direct: [1], ...group },
+      { type: 'member', key: 'app', dependencyGroups: [2] },
+      { type: 'workspace', root: 3, members: [3] },
+      { type: 'producer', tool: 't', workspaces: [4] },
     ]
     const w2 = async (doc: unknown[]) =>
       (await check(doc)).filter(({ rule }) => rule === 'W2').map(({ detail }) => detail)
     expect(await w2(records({ incomplete: true }, { unresolved: false }))).toEqual([
-      'W2: record 2 is incomplete only when unresolved too',
-      'W2: record 3 has unresolved other than true',
+      'W2: dependency 0 is incomplete only when unresolved too',
+      'W2: dependencyGroup 0 has unresolved other than true',
     ])
     expect(await w2(records({ unresolved: true, incomplete: true, dependsOn: [] }, { unresolved: true, incomplete: true }))).toEqual([])
     const flaggedModule = records({}, {})
-    flaggedModule[2] = { type: 'dependency', member: 4, unresolved: true }
-    expect(await w2(flaggedModule)).toEqual(['W2: record 2 is unresolved only as a package dependency'])
+    flaggedModule[1] = { type: 'dependency', member: 3, unresolved: true }
+    expect(await w2(flaggedModule)).toEqual(['W2: dependency 0 is unresolved only as a package dependency'])
   })
 
-  it('reports a document that is no array as W0', async () => {
-    const parsed = JSON.parse(JSON.stringify({ header: MICRO_SBOM_HEADER }))
-    expect(await validateMicroSBOM(parsed, MICRO_SBOM_OVERLAYS)).toEqual([
-      { rule: 'W0', at: 0, detail: 'the document is no array of records' },
-    ])
-    await expect(
-      MicroSBOMOverlays.load(parsed, (id: string) => id, MICRO_SBOM_OVERLAYS),
-    ).rejects.toMatchObject({ rule: 'W0' })
-  })
-
-  it('reports a second header, none or another spec as W0, another version as E5', async () => {
-    const doc = reactorRecords()
-    expect(
-      await rulesBroken([MICRO_SBOM_HEADER, ...doc]),
-    ).toContain('W0')
-    expect(await rulesBroken(doc.slice(1))).toEqual(['W0'])
-    const bare: object = Object.create(null)
-    for (const [header, rule] of [
-      [{ type: 'header', spec: 'micro-sbom-v1' }, 'W0'],
-      [{ ...MICRO_SBOM_HEADER, spec: 'other' }, 'W0'],
-      [{ ...MICRO_SBOM_HEADER, version: 2 }, 'E5'],
-      [{ type: 'header', spec: 'micro-sbom' }, 'E5'],
-      [{ ...MICRO_SBOM_HEADER, version: Symbol('1') }, 'E5'],
-      [{ ...MICRO_SBOM_HEADER, version: bare }, 'E5'],
-    ] as const) {
-      const other: unknown[] = withRecord(doc, 0, header)
-      expect(await validateMicroSBOM(other, MICRO_SBOM_OVERLAYS)).toMatchObject([
-        { rule, at: 0 },
+  it('reports a document that is no object as W0', async () => {
+    for (const parsed of [JSON.parse('[]'), JSON.parse('null'), 'micro-sbom']) {
+      expect(await validateMicroSBOM(parsed, MICRO_SBOM_OVERLAYS)).toEqual([
+        { rule: 'W0', detail: 'the document is no JSON object' },
       ])
+      await expect(
+        MicroSBOMOverlays.load(parsed, (id: string) => id, MICRO_SBOM_OVERLAYS),
+      ).rejects.toMatchObject({ rule: 'W0' })
     }
   })
 
-  it('reports a record out of its block as W11', async () => {
-    const [header, first, ...rest] = reactorRecords()
-    expect(await rulesBroken([header, ...rest, first])).toContain('W11')
+  it('reports no spec or another as W0, and no version or another as E5, alone', async () => {
+    const doc: Doc = { ...microSBOMDoc(reactorRecords()) }
+    const bare: object = Object.create(null)
+    for (const [changed, rule] of [
+      [{ spec: 'micro-sbom-v1' }, 'W0'],
+      [{ spec: undefined }, 'W0'],
+      [{ version: 2 }, 'E5'],
+      [{ version: undefined }, 'E5'],
+      [{ version: '1' }, 'E5'],
+      [{ version: Symbol('1') }, 'E5'],
+      [{ version: bare }, 'E5'],
+    ] as const) {
+      const other: Doc = { ...doc, ...changed }
+      for (const [member, value] of Object.entries(changed)) {
+        if (value === undefined) {
+          delete other[member]
+        }
+      }
+      expect(await validateMicroSBOM(other, MICRO_SBOM_OVERLAYS)).toMatchObject([{ rule }])
+    }
   })
 
-  it('reports a reference to a later record as W10, but for the two edges that may', async () => {
+  it('reports a block out of its place, one that is no list, or an empty one as W11, alone', async () => {
+    const doc = microSBOMDoc(reactorRecords())
+    const { k: packages, ...rest } = doc
+    for (const broken of [
+      { ...rest, k: packages },
+      { k: packages, ...doc },
+      { ...doc, d: {} },
+      Object.fromEntries(
+        Object.entries(doc).flatMap(([key, value]): [string, unknown][] =>
+          key === 'g' ? [['r', []], [key, value]] : [[key, value]],
+        ),
+      ),
+    ]) {
+      expect(await validateMicroSBOM(broken, MICRO_SBOM_OVERLAYS)).toMatchObject([{ rule: 'W11' }])
+    }
+    expect(await validateMicroSBOM({ ...doc, x: [] }, MICRO_SBOM_OVERLAYS)).toEqual([])
+  })
+
+  it('reports a reference to a later record of its own kind as W10, but for the edges that may', async () => {
     expect(await check(mutualRecords('.'))).toEqual([])
-    const doc: MicroSBOM = [
-      MICRO_SBOM_HEADER,
+    const doc: unknown[] = [
       { type: 'package', id: 'pkg:npm/a' },
       { type: 'package', id: 'pkg:npm/b' },
-      { type: 'dependency', package: 1, dependsOn: [4] },
-      { type: 'dependency', package: 2 },
-      { type: 'dependencyGroup', name: 'main', direct: [3] },
-      { type: 'member', key: 'm', dependencyGroups: [5] },
-      { type: 'workspace', root: 6, members: [6] },
-      { type: 'producer', tool: 'npm', workspaces: [7] },
+      { type: 'dependency', package: 0, dependsOn: [3] },
+      { type: 'dependency', package: 1 },
+      { type: 'dependencyGroup', name: 'main', direct: [2] },
+      { type: 'member', key: 'm', dependencyGroups: [4] },
+      { type: 'workspace', root: 5, members: [5] },
+      { type: 'producer', tool: 'npm', workspaces: [6] },
     ]
-    expect(await rulesBroken(doc)).toEqual(['W10'])
+    expect(await check(doc)).toMatchObject([{ rule: 'W10', block: 'dependency', at: 0 }])
   })
 })
+
+function microSBOMDoc(list: readonly unknown[]): Doc {
+  const doc = microSBOMOf(list)
+  if (!isObject(doc)) {
+    throw new Error('No document')
+  }
+  return { ...doc }
+}
+
+const KEYS = {
+  name: MICRO_SBOM_SPEC.overlays.keys.get('name') ?? '',
+  scope: MICRO_SBOM_SPEC.overlays.keys.get('scope') ?? '',
+  subjects: MICRO_SBOM_SPEC.overlays.keys.get('subjects') ?? '',
+  at: MICRO_SBOM_SPEC.overlays.keys.get('at') ?? '',
+  entries: MICRO_SBOM_SPEC.overlays.keys.get('entries') ?? '',
+  declaration: MICRO_SBOM_SPEC.overlays.keys.get('declaration') ?? '',
+  value: MICRO_SBOM_SPEC.chunks.keys.get('value') ?? '',
+}
+const OVERLAYS = MICRO_SBOM_SPEC.overlays.key
+const CHUNKS = MICRO_SBOM_SPEC.chunks.key
+
+function blockOf(doc: Doc, key: string): Record<string, unknown>[] {
+  const block = doc[key]
+  return Array.isArray(block) ? block.filter(isObject) : []
+}
+
+function withBlock(doc: Doc, key: string, records: readonly unknown[]): Doc {
+  return { ...doc, [key]: records }
+}
 
 type Flag = true
 
@@ -334,7 +373,7 @@ const FLAGGED: GraphOverlayRegistry<{ flag: Flag; locations: { file: string } }>
   },
 }
 
-async function withOverlays(): Promise<MicroSBOM> {
+async function withOverlays(): Promise<Doc> {
   const { store } = reactor(newStore())
   const overlays = new MicroSBOMOverlays(store, FLAGGED)
   const numbering = await store.numbering()
@@ -347,7 +386,35 @@ async function withOverlays(): Promise<MicroSBOM> {
       overlays.set('flag', [producer, workspace, member, group], true)
     }
   }
-  return overlays.document()
+  return documentOf(overlays)
+}
+
+async function documentOf<Values>(overlays: MicroSBOMOverlays<string, Values>): Promise<Doc> {
+  const doc = await overlays.document()
+  if (!isObject(doc)) {
+    throw new Error('No document')
+  }
+  return { ...doc }
+}
+
+function named(doc: Doc, name: string): number {
+  const at = blockOf(doc, OVERLAYS).findIndex(record => record[KEYS.name] === name)
+  if (at < 0) {
+    throw new Error(`No record named ${name}`)
+  }
+  return at
+}
+
+function overlayAt(doc: Doc, at: number): Record<string, unknown> {
+  const record = blockOf(doc, OVERLAYS)[at]
+  if (!record) {
+    throw new Error(`No overlay record ${at}`)
+  }
+  return record
+}
+
+function withOverlay(doc: Doc, at: number, record: unknown): Doc {
+  return withBlock(doc, OVERLAYS, withRecord(blockOf(doc, OVERLAYS), at, record))
 }
 
 describe('validateMicroSBOM on overlays', () => {
@@ -362,18 +429,17 @@ describe('validateMicroSBOM on overlays', () => {
 
   it('reports a scope that is no subject path, or two over one subject, as O1', async () => {
     const doc = await withOverlays()
-    const at = doc.findIndex(
-      record => record.type === 'overlay' && record.name === 'flag',
-    )
-    const record = doc[at]
-    if (record?.type !== 'overlay' || !('scope' in record)) {
-      throw new Error('A flag overlay')
-    }
-    const strayed: unknown[] = withRecord(doc, at, { ...record, scope: [0] })
+    const at = named(doc, 'flag')
+    const record = overlayAt(doc, at)
+    const strayed = withOverlay(doc, at, { ...record, [KEYS.scope]: [1] })
     expect(
       (await validateMicroSBOM(strayed, FLAGGED)).map(({ rule }) => rule),
     ).toEqual(['O1'])
-    const over: unknown[] = [...doc, { ...record, scope: record.scope.slice(0, 2) }]
+    const scope = record[KEYS.scope]
+    const over = withBlock(doc, OVERLAYS, [
+      ...blockOf(doc, OVERLAYS),
+      { ...record, [KEYS.scope]: Array.isArray(scope) ? scope.slice(0, 2) : [] },
+    ])
     expect(
       (await validateMicroSBOM(over, FLAGGED)).map(({ rule }) => rule),
     ).toEqual(['O1'])
@@ -381,14 +447,11 @@ describe('validateMicroSBOM on overlays', () => {
 
   it('reports a subject count other than its scope has as O2', async () => {
     const doc = await withOverlays()
-    const at = doc.findIndex(record => record.type === 'overlay')
-    const record = doc[at]
-    if (record?.type !== 'overlay' || !('scope' in record)) {
-      throw new Error('An overlay')
-    }
-    const miscounted: unknown[] = withRecord(doc, at, {
+    const record = overlayAt(doc, 0)
+    const subjects = record[KEYS.subjects]
+    const miscounted = withOverlay(doc, 0, {
       ...record,
-      subjects: record.subjects + 1,
+      [KEYS.subjects]: typeof subjects === 'number' ? subjects + 1 : 0,
     })
     expect(
       (await validateMicroSBOM(miscounted, FLAGGED)).map(({ rule }) => rule),
@@ -397,26 +460,18 @@ describe('validateMicroSBOM on overlays', () => {
 
   it('reports a value its spec refuses as O3', async () => {
     const doc = await withOverlays()
-    const at = doc.findIndex(
-      record => record.type === 'overlay' && record.name === 'flag',
-    )
-    const record = doc[at]
-    if (record?.type !== 'overlay' || !('scope' in record)) {
-      throw new Error('A flag overlay')
-    }
-    const { scope, subjects } = record
-    const refused: unknown[] = withRecord(doc, at, {
-      type: 'overlay',
-      name: 'flag',
-      scope,
-      subjects,
-      at: [0],
-      entries: ['yes'],
+    const at = named(doc, 'flag')
+    const record = overlayAt(doc, at)
+    const refused = withOverlay(doc, at, {
+      [KEYS.name]: 'flag',
+      [KEYS.declaration]: record[KEYS.declaration],
+      [KEYS.scope]: record[KEYS.scope],
+      [KEYS.subjects]: record[KEYS.subjects],
+      [KEYS.at]: [0],
+      [KEYS.entries]: ['yes'],
     })
     expect(
-      (await validateMicroSBOM(declaredIn(FLAGGED, refused), FLAGGED)).map(
-        ({ rule }) => rule,
-      ),
+      (await validateMicroSBOM(refused, FLAGGED)).map(({ rule }) => rule),
     ).toEqual(['O3'])
   })
 })
@@ -449,7 +504,7 @@ const SHARED: GraphOverlayRegistry<{
   },
 }
 
-async function withShared(ids: readonly string[] = ['EX-1', 'EX-2']): Promise<MicroSBOM> {
+async function withShared(ids: readonly string[] = ['EX-1', 'EX-2']): Promise<Doc> {
   const { store } = reactor(newStore())
   const overlays = new MicroSBOMOverlays(store, SHARED)
   const numbering = await store.numbering()
@@ -460,91 +515,94 @@ async function withShared(ids: readonly string[] = ['EX-1', 'EX-2']): Promise<Mi
   for (const id of ids) {
     overlays.set('example.affects', [first], { id })
   }
-  return overlays.document()
+  return documentOf(overlays)
 }
 
-async function sharedRules(doc: readonly unknown[]): Promise<MicroSBOMRule[]> {
-  return (await validateMicroSBOM(declaredIn(SHARED, doc), SHARED)).map(
+async function sharedRules(doc: Doc): Promise<MicroSBOMRule[]> {
+  return (await validateMicroSBOM(declaredDocument(SHARED, doc), SHARED)).map(
     ({ rule }) => rule,
   )
 }
 
-function named(doc: readonly unknown[], name: string): number {
-  const at = doc.findIndex(
-    record =>
-      isObject(record) && record['type'] === 'overlay' && record['name'] === name,
-  )
-  if (at < 0) {
-    throw new Error(`No record named ${name}`)
-  }
-  return at
+function appended(doc: Doc, ...records: unknown[]): Doc {
+  return withBlock(doc, OVERLAYS, [...blockOf(doc, OVERLAYS), ...records])
 }
 
-function recordAt(doc: readonly unknown[], at: number): Record<string, unknown> {
-  const record = doc[at]
-  if (!isObject(record)) {
-    throw new Error(`No record at ${at}`)
-  }
-  return record
+function withChunks(doc: Doc, ...records: unknown[]): Doc {
+  const chunks = blockOf(doc, CHUNKS)
+  const { [OVERLAYS]: overlays, ...rest } = doc
+  return { ...rest, [CHUNKS]: [...chunks, ...records], [OVERLAYS]: overlays }
 }
 
 describe('validateMicroSBOM on shared types', () => {
   it("accepts the item spaces a store writes, and items of a shared type no value holds", async () => {
     const doc = await withShared()
     expect(await sharedRules(doc)).toEqual([])
-    const unheld = { type: 'overlay', name: 'example.note', scope: [], subjects: 1, entries: [{ id: 'EX-3' }] }
-    expect(await sharedRules([...doc, unheld])).toEqual([])
+    const unheld = { [KEYS.name]: 'example.note', [KEYS.scope]: [], [KEYS.subjects]: 1, [KEYS.entries]: [{ id: 'EX-3' }] }
+    expect(await sharedRules(appended(doc, unheld))).toEqual([])
   })
 
   it('reports an item number past its space, or an item its spec refuses, as O3', async () => {
     const doc = await withShared()
     const affects = named(doc, 'example.affects')
-    const record = recordAt(doc, affects)
-    const entries = Array.isArray(record['entries']) ? record['entries'] : []
-    expect(await sharedRules(withRecord(doc, affects, { ...record, entries: entries.map(() => [2]) }))).toEqual(['O3'])
-    const refused = { type: 'overlay', name: 'example.note', scope: [], subjects: 1, entries: ['EX-3'] }
-    expect(await sharedRules([...doc, refused])).toEqual(['O3'])
+    const record = overlayAt(doc, affects)
+    const entries = record[KEYS.entries]
+    const past = { ...record, [KEYS.entries]: Array.isArray(entries) ? entries.map(() => [2]) : [] }
+    expect(await sharedRules(withOverlay(doc, affects, past))).toEqual(['O3'])
+    const refused = { [KEYS.name]: 'example.note', [KEYS.scope]: [], [KEYS.subjects]: 1, [KEYS.entries]: ['EX-3'] }
+    expect(await sharedRules(appended(doc, refused))).toEqual(['O3'])
   })
 
-  it('reports two equal chunks as W8, and a chunk after a scoped overlay as W11', async () => {
+  it('reads a declaration by its keys, never by a member spelled as a name', async () => {
+    const doc = declaredDocument(SHARED, await withShared())
+    const DECLARATIONS = MICRO_SBOM_SPEC.declarations.key
+    const nameKey = MICRO_SBOM_SPEC.declarations.keys.get('name') ?? ''
+    const rules = async (records: Record<string, unknown>[]) =>
+      (await validateMicroSBOM({ ...doc, [DECLARATIONS]: records }, SHARED)).map(({ rule }) => rule)
+    const declarations = blockOf(doc, DECLARATIONS)
+    expect(await rules(declarations.map(record => ({ ...record, name: 'example.other' })))).toEqual([])
+    const [first = {}, ...rest] = declarations
+    const { [nameKey]: name, ...unnamed } = first
+    expect(await rules([{ ...unnamed, name }, ...rest])).toEqual(['O1'])
+  })
+
+  it('reports two equal chunks as W8, and the chunks after the overlays as W11', async () => {
     const doc = await withShared(Array.from({ length: 12 }, (_, at) => `EX-${at}`.padEnd(200, '.')))
-    const chunk = doc.findIndex((record: unknown) => isObject(record) && String(record['name']).endsWith('/chunk'))
-    expect(chunk).toBeGreaterThan(0)
-    expect(await sharedRules([...doc.slice(0, chunk), doc[chunk], ...doc.slice(chunk)])).toEqual(['W8'])
-    const late = { type: 'overlay', name: 'example.affects/entries/chunk', value: [[0]] }
-    expect(await sharedRules([...doc, late])).toEqual(['W11'])
+    const [chunk] = blockOf(doc, CHUNKS).filter(record => String(record[KEYS.name]).endsWith('/chunk'))
+    expect(chunk).toBeDefined()
+    expect(await sharedRules(withChunks(doc, chunk))).toEqual(['W8'])
+    const { [CHUNKS]: chunks, ...rest } = doc
+    expect(await sharedRules({ ...rest, [CHUNKS]: chunks })).toEqual(['W11'])
   })
 
   it('reports a space record with a scope, a second one, or one of no spot, as O1', async () => {
     const doc = await withShared()
     const space = named(doc, 'example.advisory')
-    const record = recordAt(doc, space)
-    expect(await sharedRules(withRecord(doc, space, { ...record, scope: [0] }))).toEqual(['O1'])
-    expect(await sharedRules([...doc, record])).toEqual(['O1'])
-    expect(await sharedRules([...doc, { ...record, name: 'example.advisory/id' }])).toEqual(['O1'])
+    const record = overlayAt(doc, space)
+    expect(await sharedRules(withOverlay(doc, space, { ...record, [KEYS.scope]: [0] }))).toEqual(['O1'])
+    expect(await sharedRules(appended(doc, record))).toEqual(['O1'])
+    expect(await sharedRules(appended(doc, { ...record, [KEYS.name]: 'example.advisory/id' }))).toEqual(['O1'])
   })
 
-  it('reports an unscoped record that is no chunk as O1, and one with no JSON value as O3, but skips one of no declared overlay', async () => {
+  it('reports a chunk that is no chunk of a list as O1, and one with no JSON value as O3, but skips one of no declared overlay', async () => {
     const doc = await withShared()
-    const scoped = doc.findIndex(record => isObject(record) && 'scope' in record)
-    const insert = (record: unknown) => [...doc.slice(0, scoped), record, ...doc.slice(scoped)]
-    expect(await sharedRules(insert({ type: 'overlay', name: 'example.note', value: { id: 'EX-3' } }))).toEqual(['O1'])
+    expect(await sharedRules(withChunks(doc, { [KEYS.name]: 'example.note', [KEYS.value]: { id: 'EX-3' } }))).toEqual(['O1'])
     for (const chunk of [
-      { type: 'overlay', name: 'example.affects/entries/chunk' },
-      { type: 'overlay', name: 'example.affects/entries/chunk', value: Number.NaN },
+      { [KEYS.name]: 'example.affects/entries/chunk' },
+      { [KEYS.name]: 'example.affects/entries/chunk', [KEYS.value]: Number.NaN },
     ]) {
-      expect(await sharedRules(insert(chunk))).toEqual(['O3'])
+      expect(await sharedRules(withChunks(doc, chunk))).toEqual(['O3'])
     }
-    const undeclared = { type: 'overlay', name: 'example.unknown/entries/chunk', value: [undefined] }
-    expect(await sharedRules(insert(undeclared))).toEqual([])
+    const undeclared = { [KEYS.name]: 'example.unknown/entries/chunk', [KEYS.value]: [undefined] }
+    expect(await sharedRules(withChunks(doc, undeclared))).toEqual([])
   })
 
   it('reports a space record, or a scoped record, without a subject count as O2', async () => {
     const doc = await withShared()
     for (const name of ['example.advisory', 'example.affects']) {
       const at = named(doc, name)
-      const { subjects: _, ...uncounted } = recordAt(doc, at)
-      expect(await sharedRules(withRecord(doc, at, uncounted))).toEqual(['O2'])
+      const { [KEYS.subjects]: _, ...uncounted } = overlayAt(doc, at)
+      expect(await sharedRules(withOverlay(doc, at, uncounted))).toEqual(['O2'])
     }
   })
 })

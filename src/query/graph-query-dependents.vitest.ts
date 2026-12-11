@@ -23,18 +23,18 @@ describe('dependents', () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
     const of = async (id: string, depth?: number, cross?: 'all') =>
       (await valueOf(engine, Q.dependents(Q.nodes('package', 'id', id), depth, cross), 'nodes')).value.nodes
-    expect(await of(FAILUREACCESS_1)).toEqual([3, 4])
-    expect(await of(FAILUREACCESS_1, 1)).toEqual([3])
-    expect(await of(FAILUREACCESS)).toEqual([3])
-    expect(await of(FAILUREACCESS, undefined, 'all')).toEqual([3])
+    expect(await of(FAILUREACCESS_1)).toEqual([2, 3])
+    expect(await of(FAILUREACCESS_1, 1)).toEqual([2])
+    expect(await of(FAILUREACCESS)).toEqual([2])
+    expect(await of(FAILUREACCESS, undefined, 'all')).toEqual([2])
   })
 
   it('searches the readings of what a workspace leaves unreached', async () => {
     const example = exampleDoc()
-    const doc = example.map((record, at) => (at === 19 ? { ...fieldsAt(example, at), unreached: [8] } : record))
+    const doc = example.map((record, at) => (at === 18 ? { ...fieldsAt(example, at), unreached: [7] } : record))
     const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const found = await valueOf(engine, Q.dependents(Q.nodes('package', 'id', FAILUREACCESS)), 'nodes')
-    expect(found.value.nodes).toEqual([3, 4])
+    expect(found.value.nodes).toEqual([2, 3])
   })
 
   it('refuses a spec with no domain, packages of another kind and a depth below 1', async () => {

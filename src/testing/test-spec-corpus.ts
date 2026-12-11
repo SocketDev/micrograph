@@ -116,6 +116,7 @@ const reachOver = (roots: readonly (readonly string[])[], step: string) => [
 
 const atlasReaching = (step: string): SpecEdit[] => [
   set('kinds.1.slots.-', { role: 'shortcut', arity: 'set', target: 'stop' }),
+  set('kinds.1.keys.shortcut', 'h'),
   set('subjects.mapPlace', reachOver(WALK_ROOTS, step)),
   set('lifts', [{ from: 'leg', to: 'mapPlace', form: 'reach' }]),
 ]
@@ -123,7 +124,6 @@ const atlasReaching = (step: string): SpecEdit[] => [
 const microSBOMLifting = (from: string, to: string, form: string): SpecEdit[] => [set('lifts', [{ from, to, form }])]
 
 const DEPENDS_ON = { kind: 'dependency', slot: 'dependsOn' }
-const MODULE = { kind: 'dependency', slot: 'subject', form: 'module' }
 
 const ACCEPTED: readonly Authored[] = [
   ['micro-sbom', MICRO_SBOM, []],
@@ -154,20 +154,25 @@ const ACCEPTED: readonly Authored[] = [
     set('lifts', [{ from: 'reachedRoute', to: 'reachedRegion', form: 'end' }]),
   ]],
   ['one forward edge per form', MICRO_SBOM, [
-    set('references.forward', [MODULE, { ...MODULE, form: 'package' }, DEPENDS_ON]),
+    set('references.forward', [{ ...DEPENDS_ON, form: 'module' }, { ...DEPENDS_ON, form: 'package' }]),
   ]],
   ['a distinctBy rule over a host-given name', ATLAS, [
     set('kinds.1.identity.-', { name: 'name', type: 'string', optional: true, host: true }),
+    set('kinds.1.keys.name', 'a'),
     set('nodeRules.-', {
       rule: 'A14', check: 'distinctBy', kind: 'stop', slot: 'next', field: 'name', detail: 'two next stops share a name',
     }),
   ]],
   ['an edge within a cycle of kinds', ATLAS, [
     set('kinds.4.slots.-', { role: 'near', arity: 'set', target: 'region' }),
+    set('kinds.4.keys.near', 'a'),
     set('cycles.through.-', { kind: 'region', slot: 'near' }),
     set('references.forward.-', { kind: 'region', slot: 'near', within: 'cycle' }),
   ]],
-  ['a group label', MICRO_SBOM, [set('kinds.3.identity.-', { name: 'label', type: 'string', optional: true })]],
+  ['a group label', MICRO_SBOM, [
+    set('kinds.3.identity.-', { name: 'label', type: 'string', optional: true }),
+    set('kinds.3.keys.label', 'l'),
+  ]],
   ['subject kinds named by array indexes, which JavaScript lists first', ATLAS, [
     set('subjects.10', [{ block: 'place' }]),
     set('subjects.2', [{ block: 'map' }]),
@@ -183,15 +188,19 @@ const ACCEPTED: readonly Authored[] = [
   ['a fractional version', ATLAS, [set('version', 1.5)]],
   ['a slot no form renames, of a name objects inherit', ATLAS, [
     set('kinds.1.slots.-', { role: 'constructor', arity: 'set', target: 'stop' }),
+    set('kinds.1.keys.constructor', 'c'),
   ]],
 ]
 
 const REFUSED: readonly Authored[] = [
   ['a spec of no object', MICRO_SBOM, [set('', [])], 'Spec root: is no object'],
   ['no blocks', MICRO_SBOM, [drop('blocks')], 'Spec blocks: is no list'],
-  ['a block of no name', MICRO_SBOM, [set('blocks.1', 5)], 'Spec blocks[1]: is no string'],
-  ['two kinds of one name', ATLAS, [set('kinds.-', { name: 'place', identity: [], slots: [] })], 'Spec kind place: is named twice'],
-  ['a block of no kind', MICRO_SBOM, [set('blocks.-', 'nothing')], 'Spec blocks: names no kind nothing'],
+  ['a block of no object', MICRO_SBOM, [set('blocks.1', 'dependency')], 'Spec blocks[1]: is no object'],
+  ['a block of no kind name', MICRO_SBOM, [set('blocks.1.kind', 5)], 'Spec blocks[1].kind: is no string'],
+  ['a block of no key', MICRO_SBOM, [drop('blocks.1.key')], 'Spec blocks[1].key: is no string'],
+  ['two kinds of one name', ATLAS, [set('kinds.-', { name: 'place', identity: [], slots: [], keys: {} })], 'Spec kind place: is named twice'],
+  ['a block of no kind', MICRO_SBOM, [set('blocks.-', { kind: 'nothing', key: 'x' })], 'Spec blocks[7].kind: names no kind nothing'],
+  ['a kind in two blocks', MICRO_SBOM, [set('blocks.-', { kind: 'package', key: 'x' })], 'Spec blocks[7].kind: repeats package'],
   ['no kinds', MICRO_SBOM, [drop('kinds')], 'Spec kinds: is no list'],
   ['a kind of no object', MICRO_SBOM, [set('kinds.2', 'member')], 'Spec kinds[2]: is no object'],
   ['a kind of no identity', MICRO_SBOM, [drop('kinds.0.identity')], 'Spec kinds[0].identity: is no list'],
@@ -222,14 +231,30 @@ const REFUSED: readonly Authored[] = [
   ['a flag', MICRO_SBOM, [set('kinds.4.forms.2.flags', ['unresolvd'])], 'Spec kind dependency.unresolved.flags: names no flag unresolvd'],
   ['an absent slot', MICRO_SBOM, [set('kinds.4.forms.2.absent', ['dependsOnn'])], 'Spec kind dependency.unresolved.absent: names no slot dependsOnn'],
   ['a parsed slot', MICRO_SBOM, [set('kinds.4.forms.0.parse', ['dependsOn', 'subjects'])], 'Spec kind dependency.module.parse: names no slot subjects'],
-  ['a kind in no block', MICRO_SBOM, [set('blocks', ['dependency', 'replacement', 'dependencyGroup', 'member', 'workspace', 'producer'])], 'Spec kind package: is in no block'],
+  ['a kind in no block', MICRO_SBOM, [set('blocks', [
+    { kind: 'dependency', key: 'd' }, { kind: 'replacement', key: 'r' }, { kind: 'dependencyGroup', key: 'g' },
+    { kind: 'member', key: 'm' }, { kind: 'workspace', key: 'w' }, { kind: 'producer', key: 'p' },
+  ])], 'Spec kind package: is in no block'],
   ['no default form', MICRO_SBOM, [set('kinds.3.defaultForm', 'resolvd')], 'Spec kind dependencyGroup: has no default form'],
-  ['no type member', MICRO_SBOM, [drop('typeMember')], 'Spec typeMember: is no string'],
-  ...['typeMember', 'inputTypeMember'].flatMap((name): Authored[] => [
-    [`a ${name} a string field also is`, ATLAS, [set(name, 'label')], `Spec ${name}: is a member of route`],
-    [`a ${name} a slot also is`, ATLAS, [set(name, 'next')], `Spec ${name}: is a member of stop`],
-    [`a ${name} a flag also is`, ATLAS, [set(name, 'unmapped')], `Spec ${name}: is a member of stop`],
-  ]),
+  ['no input type member', MICRO_SBOM, [drop('inputTypeMember')], 'Spec inputTypeMember: is no string'],
+  ['an inputTypeMember a string field also is', ATLAS, [set('inputTypeMember', 'label')], 'Spec inputTypeMember: is a member of route'],
+  ['an inputTypeMember a slot also is', ATLAS, [set('inputTypeMember', 'next')], 'Spec inputTypeMember: is a member of stop'],
+  ['an inputTypeMember a flag also is', ATLAS, [set('inputTypeMember', 'unmapped')], 'Spec inputTypeMember: is a member of stop'],
+  ['a member of no key', MICRO_SBOM, [drop('kinds.4.keys.dependsOn')], 'Spec kind dependency.keys: gives dependsOn no key'],
+  ['a key of no member', MICRO_SBOM, [set('kinds.6.keys.version', 'v')], 'Spec kind package.keys: names no member version'],
+  ['a key twice in a record', MICRO_SBOM, [set('kinds.4.keys.dependsOn', 'p')], 'Spec kinds[4].keys.dependsOn: repeats the key p'],
+  ['an empty key', MICRO_SBOM, [set('kinds.6.keys.id', '')], 'Spec kinds[6].keys.id: is empty'],
+  ['a block key twice', MICRO_SBOM, [set('blocks.1.key', 'k')], 'Spec blocks[1].key: repeats the key k'],
+  ['a block keyed spec', MICRO_SBOM, [set('blocks.0.key', 'spec')], 'Spec blocks[0].key: repeats the key spec'],
+  ['a block keyed version', MICRO_SBOM, [set('chunks.key', 'version')], 'Spec chunks.key: repeats the key version'],
+  ['an overlay block keyed as a node block', MICRO_SBOM, [set('overlays.key', 'p')], 'Spec overlays.key: repeats the key p'],
+  ['a declaration member of no key', MICRO_SBOM, [drop('declarations.keys.uses')], 'Spec declarations.keys: gives uses no key'],
+  ['a declaration key of no member', MICRO_SBOM, [set('declarations.keys.label', 'l')], 'Spec declarations.keys: names no member label'],
+  ['a chunk member of no key', MICRO_SBOM, [drop('chunks.keys.declaration')], 'Spec chunks.keys: gives declaration no key'],
+  ['a chunk key of no member', MICRO_SBOM, [set('chunks.keys.scope', 's')], 'Spec chunks.keys: names no member scope'],
+  ['an overlay member of no key', MICRO_SBOM, [drop('overlays.keys.lengths')], 'Spec overlays.keys: gives lengths no key'],
+  ['an overlay key of no member', MICRO_SBOM, [set('overlays.keys.kind', 'k')], 'Spec overlays.keys: names no member kind'],
+  ['an overlay key twice', MICRO_SBOM, [set('overlays.keys.at', 'e')], 'Spec overlays.keys.entries: repeats the key e'],
 
   ['no node rules', MICRO_SBOM, [drop('nodeRules')], 'Spec nodeRules: is no list'],
   ['a node rule of no object', MICRO_SBOM, [set('nodeRules.0', null)], 'Spec nodeRules[0]: is no object'],
@@ -297,6 +322,7 @@ const REFUSED: readonly Authored[] = [
   ], 'Spec subjects.memberDependency[3].union[1]: walks from no workspace'],
   ['a union of walks over two kinds', MICRO_SBOM, [
     set('kinds.2.slots.-', { role: 'next', arity: 'set', target: 'member' }),
+    set('kinds.2.keys.next', 'n'),
     set('walks.members', { from: 'workspace', roots: 'members', step: 'next' }),
     set('subjects.memberDependency.3', { union: [{ each: 'dependencyGroups', walk: 'group' }, { level: 1, walk: 'members' }] }),
   ], 'Spec subjects.memberDependency[3]: unions walks of more than one kind'],
@@ -356,6 +382,7 @@ const REFUSED: readonly Authored[] = [
   ['unreached readings of no walk', MICRO_SBOM, [set('domain.unreached', 'unread')], 'Spec domain.unreached: names no walk unread'],
   ['unreached readings over another kind', MICRO_SBOM, [
     set('kinds.2.slots.-', { role: 'next', arity: 'set', target: 'member' }),
+    set('kinds.2.keys.next', 'n'),
     set('walks.members', { from: 'workspace', roots: 'members', step: 'next' }),
     set('domain.unreached', 'members'),
   ], 'Spec domain.unreached: is not a walk over dependency'],
@@ -403,9 +430,6 @@ const REFUSED: readonly Authored[] = [
 
   ['no name', MICRO_SBOM, [drop('name')], 'Spec name: is no string'],
   ['a version of no number', MICRO_SBOM, [set('version', '1')], 'Spec version: is no number'],
-  ['no header type', MICRO_SBOM, [drop('headerType')], 'Spec headerType: is no string'],
-  ['no overlay type', MICRO_SBOM, [set('overlayType', ['overlay'])], 'Spec overlayType: is no string'],
-  ['no declaration type', MICRO_SBOM, [drop('declarationType')], 'Spec declarationType: is no string'],
   ['no rules', MICRO_SBOM, [drop('rules')], 'Spec rules: is no object'],
   ['a rule of no name', MICRO_SBOM, [drop('rules.reachable')], 'Spec rules.reachable: is no string'],
 
@@ -416,10 +440,11 @@ const REFUSED: readonly Authored[] = [
   ['an edge of no kind', MICRO_SBOM, [set('cycles.through.0.kind', 'dependencies')], 'Spec cycles.through[0].kind: names no kind'],
   ['an edge of no slot', MICRO_SBOM, [set('cycles.through.0.slot', 'dependents')], 'Spec cycles.through[0]: names no slot dependents of dependency'],
   ["an edge's form", MICRO_SBOM, [set('cycles.through.1', { kind: 'dependency', slot: 'subject', form: 'modul' })], 'Spec cycles.through[1].form: names no form modul'],
-  ['a within', MICRO_SBOM, [set('references.forward.1', { kind: 'dependency', slot: 'dependsOn', within: 'cylce' })], 'Spec references.forward[1].within: is no cycle'],
-  ['an edge within a cycle of one form', MICRO_SBOM, [set('references.forward', [{ ...MODULE, within: 'cycle' }])], 'Spec references.forward[0].form: limits an edge within a cycle to one form'],
+  ['a within', MICRO_SBOM, [set('references.forward.0.within', 'cylce')], 'Spec references.forward[0].within: is no cycle'],
+  ['an edge within a cycle of one form', MICRO_SBOM, [set('references.forward', [{ ...DEPENDS_ON, form: 'package', within: 'cycle' }])], 'Spec references.forward[0].form: limits an edge within a cycle to one form'],
   ['an edge listed twice', MICRO_SBOM, [set('references.forward', [{ ...DEPENDS_ON, within: 'cycle' }, DEPENDS_ON])], 'Spec references.forward[1]: overlaps references.forward[0]'],
-  ["an edge of every form after one of a form's", MICRO_SBOM, [set('references.forward', [MODULE, { kind: 'dependency', slot: 'subject' }])], 'Spec references.forward[1]: overlaps references.forward[0]'],
+  ['a forward edge to another kind', MICRO_SBOM, [set('references.forward.-', { kind: 'dependencyGroup', slot: 'direct' })], 'Spec references.forward[1]: is an edge to another kind'],
+  ["an edge of every form after one of a form's", MICRO_SBOM, [set('references.forward', [{ ...DEPENDS_ON, form: 'module' }, DEPENDS_ON])], 'Spec references.forward[1]: overlaps references.forward[0]'],
 ]
 
 /** Each case of `corpus/format/spec.jsonl`, checked against `compileGraphSpec`. */

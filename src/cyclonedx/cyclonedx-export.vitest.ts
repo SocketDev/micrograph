@@ -21,6 +21,7 @@ import {
   dep,
   identity,
   memberLayers,
+  microSBOMOf,
   moduleDep,
   newStore,
   pkg,
@@ -54,8 +55,8 @@ const FIELDS: CycloneDXComponentsOf = {
 }
 
 
-async function loaded(doc: readonly unknown[], options: MicroSBOMLoadOptions = {}) {
-  return MicroSBOMOverlays.load(JSON.parse(JSON.stringify(doc)), identity, REGISTRY, options)
+async function loaded(doc: unknown, options: MicroSBOMLoadOptions = {}) {
+  return MicroSBOMOverlays.load(microSBOMOf(JSON.parse(JSON.stringify(doc))), identity, REGISTRY, options)
 }
 
 const COMPLETENESS: ReadonlyMap<JsonValue | undefined, ReferenceComponent['completeness']> = new Map([
@@ -99,7 +100,7 @@ async function readBack(bom: CycloneDXJsonObject): Promise<Map<string, ReadBack>
   return dependenciesIn(await overlays.store.document(), ref => ref)
 }
 
-async function checked(doc: readonly unknown[]): Promise<CycloneDXJsonObject[]> {
+async function checked(doc: unknown): Promise<CycloneDXJsonObject[]> {
   const overlays = await loaded(doc)
   const numbering = await overlays.store.documentNumbering()
   const boms: CycloneDXJsonObject[] = []

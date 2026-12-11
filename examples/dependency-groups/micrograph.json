@@ -1,14 +1,31 @@
-[
-  {"spec":"micro-sbom","type":"header","version":1},
-  {"id":"alpha@1.0.0","type":"package"},
-  {"id":"checker@4.0.0","type":"package"},
-  {"package":1,"type":"dependency"},
-  {"dependsOn":[3],"package":2,"type":"dependency"},
-  {"direct":[3],"name":"main","type":"dependencyGroup"},
-  {"direct":[4],"name":"test","type":"dependencyGroup"},
-  {"dependencyGroups":[5,6],"key":".","type":"member"},
-  {"members":[7],"root":7,"type":"workspace"},
-  {"tool":"example-tool","type":"producer","workspaces":[8]},
-  {"name":"example.optional","subject":"use","type":"declaration","value":{"type":"json"}},
-  {"at":[1],"declaration":10,"entries":[true],"name":"example.optional","scope":[9,8,7,6],"subjects":2,"type":"overlay"}
-]
+{
+  "spec": "micro-sbom",
+  "version": 1,
+  "k": [
+    {"i":"alpha@1.0.0"},
+    {"i":"checker@4.0.0"}
+  ],
+  "d": [
+    {"p":0},
+    {"d":[0],"p":1}
+  ],
+  "g": [
+    {"d":[0],"n":"main"},
+    {"d":[1],"n":"test"}
+  ],
+  "m": [
+    {"d":[0,1],"k":"."}
+  ],
+  "w": [
+    {"m":[0],"r":0}
+  ],
+  "p": [
+    {"t":"example-tool","w":[0]}
+  ],
+  "e": [
+    {"n":"example.optional","s":"use","v":{"type":"json"}}
+  ],
+  "o": [
+    {"a":[1],"d":0,"e":[true],"n":"example.optional","s":[0,0,0,1],"u":2}
+  ]
+}

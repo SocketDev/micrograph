@@ -20,32 +20,28 @@ export const ATLAS_KIND_NAMES: readonly AtlasKind[] = [
 ]
 
 export type AtlasPlace = {
-  is: 'place'
-  code: string
+  c: string
 }
 
 export type AtlasVisitStop = {
-  is: 'stop'
-  place: number
-  next?: number[]
-  unmapped?: never
-  region?: never
+  p: number
+  n?: number[]
+  u?: never
+  r?: never
 }
 
 export type AtlasTransferStop = {
-  is: 'stop'
-  region: number
-  next?: number[]
-  unmapped?: never
-  place?: never
+  r: number
+  n?: number[]
+  u?: never
+  p?: never
 }
 
 export type AtlasUnmappedStop = {
-  is: 'stop'
-  place: number
-  unmapped: true
-  next?: never
-  region?: never
+  p: number
+  u: true
+  n?: never
+  r?: never
 }
 
 export type AtlasStop =
@@ -54,28 +50,24 @@ export type AtlasStop =
   | AtlasUnmappedStop
 
 export type AtlasDetour = {
-  is: 'detour'
-  skip: number
-  take: number
+  s: number
+  t: number
 }
 
 export type AtlasRoute = {
-  is: 'route'
-  label: string
-  starts?: number[]
-  detours?: number[]
+  l: string
+  s?: number[]
+  d?: number[]
 }
 
 export type AtlasRegion = {
-  is: 'region'
-  name: string
-  routes?: number[]
+  n: string
+  r?: number[]
 }
 
 export type AtlasMap = {
-  is: 'map'
-  title: string
-  regions: number[]
+  t: string
+  r: number[]
 }
 
 export type AtlasNode =
@@ -85,6 +77,47 @@ export type AtlasNode =
   | AtlasRoute
   | AtlasRegion
   | AtlasMap
+
+export type AtlasDeclaration = {
+  n: string
+  s?: string
+  r?: true
+  h?: true
+  v: unknown
+  u?: number[]
+}
+
+export type AtlasChunk = {
+  n: string
+  d?: number
+  v: unknown
+}
+
+export type AtlasOverlayRecord = {
+  n: string
+  d?: number
+  s: number[]
+  u: number
+} & (
+  | { v: unknown[] | number; c: string | number; l?: number[] | number }
+  | { a: number[] | number; e: unknown[] | number }
+  | { e: unknown[] | number }
+  | { a: number[] | number; v: unknown[] | number; c: string | number }
+)
+
+export type Atlas = {
+  spec: 'atlas'
+  version: 1
+  p?: AtlasPlace[]
+  s?: AtlasStop[]
+  d?: AtlasDetour[]
+  r?: AtlasRoute[]
+  e?: AtlasRegion[]
+  m?: AtlasMap[]
+  l?: AtlasDeclaration[]
+  c?: AtlasChunk[]
+  n?: AtlasOverlayRecord[]
+}
 
 export type AtlasNodeInput<P> =
   | { of: 'place'; code: string }

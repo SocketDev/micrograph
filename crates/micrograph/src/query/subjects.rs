@@ -1532,13 +1532,28 @@ mod tests {
 
     const SPEC: &str = r#"{
         "name": "items", "version": 1,
-        "typeMember": "type", "inputTypeMember": "kind", "headerType": "header", "overlayType": "overlay", "declarationType": "declaration",
+        "inputTypeMember": "kind",
         "rules": {
             "header": "R0", "version": "R0", "record": "R1", "form": "R2", "member": "R3", "target": "R4",
             "emptyList": "R5", "lists": "R5", "blocks": "R6", "shared": "R7", "reachable": "R8"
         },
-        "blocks": ["item"],
-        "kinds": [{ "name": "item", "identity": [], "slots": [{ "role": "next", "arity": "set", "target": "item" }] }],
+        "blocks": [{ "kind": "item", "key": "i" }],
+        "declarations": {
+            "name": "declaration", "key": "e",
+            "keys": { "name": "n", "subject": "s", "repeatable": "r", "shared": "h", "value": "v", "uses": "u" }
+        },
+        "chunks": { "name": "chunk", "key": "c", "keys": { "name": "n", "declaration": "d", "value": "v" } },
+        "overlays": {
+            "name": "overlay", "key": "o",
+            "keys": {
+                "name": "n", "declaration": "d", "scope": "s", "subjects": "u", "values": "v",
+                "column": "c", "lengths": "l", "at": "a", "entries": "e"
+            }
+        },
+        "kinds": [{
+            "name": "item", "keys": { "next": "n" }, "identity": [],
+            "slots": [{ "role": "next", "arity": "set", "target": "item" }]
+        }],
         "roots": "item",
         "nodeRules": [],
         "cycles": { "rule": "R9", "through": [] },
@@ -1568,18 +1583,18 @@ mod tests {
 
     fn space_of(random: &mut Random, items: usize) -> Space {
         let spec = Arc::new(Spec::compile(SPEC).expect("spec"));
-        let mut records = vec![r#"{ "type": "header" }"#.to_string()];
+        let mut records = Vec::new();
         for _ in 0..items {
-            let next: Vec<String> = (1..=items)
+            let next: Vec<String> = (0..items)
                 .filter(|_| random.below(4) == 0)
                 .map(|at| at.to_string())
                 .collect();
-            records.push(format!(
-                r#"{{ "type": "item", "next": [{}] }}"#,
-                next.join(",")
-            ));
+            records.push(format!(r#"{{ "n": [{}] }}"#, next.join(",")));
         }
-        let document = format!("[{}]", records.join(","));
+        let document = format!(
+            r#"{{ "spec": "items", "version": 1, "i": [{}] }}"#,
+            records.join(",")
+        );
         let records = Arc::new(Records::parse(&spec, document.as_bytes()).expect("records"));
         Space::new(spec.clone(), Graph::new(&spec, records)).expect("space")
     }
@@ -1807,7 +1822,7 @@ mod tests {
     #[test]
     fn orders_subjects_as_ranks_at_each_level_do() {
         let mut random = Random(0x5851_f42d_4c95_7f2d);
-        let repeated = br#"[{ "type": "header" }, { "type": "item", "next": [3, 2, 3] }, { "type": "item", "next": [1] }, { "type": "item", "next": [2, 2] }]"#;
+        let repeated = br#"{ "spec": "items", "version": 1, "i": [{ "n": [2, 1, 2] }, { "n": [0] }, { "n": [1, 1] }] }"#;
         for round in 0..40 {
             let mut space = if round == 0 {
                 let spec = Arc::new(Spec::compile(SPEC).expect("spec"));
@@ -1859,7 +1874,7 @@ mod tests {
     #[test]
     fn ends_at_roots_where_their_walks_list_them() {
         let mut random = Random(0x0bad_5eed_1234_5678);
-        let repeated = br#"[{ "type": "header" }, { "type": "item", "next": [3, 2, 3] }, { "type": "item", "next": [1] }, { "type": "item", "next": [2, 2] }]"#;
+        let repeated = br#"{ "spec": "items", "version": 1, "i": [{ "n": [2, 1, 2] }, { "n": [0] }, { "n": [1, 1] }] }"#;
         for round in 0..60 {
             let mut space = if round == 0 {
                 let spec = Arc::new(Spec::compile(SPEC).expect("spec"));
@@ -1919,10 +1934,10 @@ mod tests {
     #[test]
     fn lifts_a_complement_over_a_repeated_child() {
         let spec = Arc::new(Spec::compile(SPEC).expect("spec"));
-        let document = br#"[{ "type": "header" }, { "type": "item", "next": [3, 3] }, { "type": "item" }, { "type": "item" }]"#;
+        let document = br#"{ "spec": "items", "version": 1, "i": [{ "n": [2, 2] }, {}, {}] }"#;
         let records = Arc::new(Records::parse(&spec, document).expect("records"));
         let mut space = Space::new(spec.clone(), Graph::new(&spec, records)).expect("space");
-        let only = set_of(&mut space, "child", &Paths::from([vec![1, 3]]), true);
+        let only = set_of(&mut space, "child", &Paths::from([vec![0, 2]]), true);
         let lifted = lift_to(&mut space, &only, "item", &mut work()).expect("lift");
         assert!(paths(&mut space, &lifted).is_empty());
     }

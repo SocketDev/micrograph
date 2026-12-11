@@ -1,10 +1,10 @@
 import { sortedUniq } from '../util/arrays.js'
-import { MICRO_SBOM_KINDS, MICRO_SBOM_SPEC, isObject } from './document.js'
+import { MICRO_SBOM_SPEC } from './document.js'
 import { graphEdgeIn } from '../graph/graph-spec.js'
+import { graphLayoutBreak } from '../graph/graph-layout.js'
 import { forEachStronglyConnected } from '../util/sharing.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
-import type { MicroSBOMKind } from './document.js'
 import type {
   GraphBreak,
   GraphNodeAccess,
@@ -138,20 +138,26 @@ export function breaksW10(
   nodes: GraphNodeAccess,
   node: number,
   inOneCycle: (from: number, to: number) => boolean,
+  named: (node: number) => string = String,
 ): MicroSBOMBreak | undefined {
-  const broken = graphForwardBreak(SPEC, nodes, node, inOneCycle)
+  const broken = graphForwardBreak(SPEC, nodes, node, inOneCycle, named)
   return broken && microSBOMBreak(broken)
 }
 
+// W10 orders references within a block only; one to another block needs no order.
 export function graphForwardBreak(
   spec: GraphSpec,
   nodes: GraphNodeAccess,
   node: number,
   inOneCycle: (from: number, to: number) => boolean,
+  named: (node: number) => string,
 ): GraphBreak | undefined {
   const kind = nodes.kindOf(node)
   const form = nodes.formOf(node)
-  for (const [slot, { name }] of form.slots.entries()) {
+  for (const [slot, { name, targetKind }] of form.slots.entries()) {
+    if (targetKind !== kind) {
+      continue
+    }
     const forward = graphEdgeIn(spec.references, kind, form.index, slot)
     if (forward && !forward.withinCycle) {
       continue
@@ -160,7 +166,7 @@ export function graphForwardBreak(
       if (to >= node && !(forward && inOneCycle(node, to))) {
         return {
           rule: spec.references.rule,
-          detail: `${name} names the later record ${to}`,
+          detail: `${name} names the later ${named(to)}`,
         }
       }
     }
@@ -510,138 +516,7 @@ function includes(sorted: readonly number[], member: number): boolean {
   return sorted[low] === member
 }
 
-export function microSBOMHeaderBreak(
-  doc: readonly unknown[],
-): MicroSBOMBreak | undefined {
-  const broken = graphHeaderBreak(SPEC, doc)
+export function microSBOMLayoutBreak(doc: unknown): MicroSBOMBreak | undefined {
+  const broken = graphLayoutBreak(SPEC, doc)
   return broken && microSBOMBreak(broken)
-}
-
-export function graphHeaderBreak(
-  spec: GraphSpec,
-  doc: unknown,
-): GraphBreak | undefined {
-  const { header, version: versionRule } = spec.rules
-  if (!Array.isArray(doc)) {
-    return { rule: header, detail: 'the document is no array of records' }
-  }
-  const [first]: unknown[] = doc
-  if (!isObject(first) || first[spec.typeMember] !== spec.headerType) {
-    return {
-      rule: header,
-      detail: 'the first record is no header',
-    }
-  }
-  if (first['spec'] !== spec.name) {
-    return {
-      rule: header,
-      detail: `the header's spec is not ${spec.name}`,
-    }
-  }
-  if (!('version' in first)) {
-    return {
-      rule: versionRule,
-      detail: 'the header has no version',
-    }
-  }
-  const version = first['version']
-  if (version === spec.version) {
-    return undefined
-  }
-  return {
-    rule: versionRule,
-    detail:
-      typeof version === 'number'
-        ? `no reader for version ${version}`
-        : `the header's version is ${jsonTypeOf(version)}, not a number`,
-  }
-}
-
-function jsonTypeOf(value: unknown): string {
-  if (value === null || value === undefined) {
-    return `${value}`
-  }
-  if (Array.isArray(value)) {
-    return 'an array'
-  }
-  return typeof value === 'object' ? 'an object' : `a ${typeof value}`
-}
-
-export const RECORD_OTHER = -1
-export const RECORD_CHUNK = -2
-export const RECORD_SCOPED = -3
-export const RECORD_DECLARATION = -4
-
-// A record's kind index, or one of the codes above. Declarations follow every
-// kind's block, overlays follow declarations.
-export function classifyGraphRecords(
-  doc: readonly unknown[],
-  spec: GraphSpec = SPEC,
-): { codes: Int32Array; outOfBlock: { at: number; detail: string }[] } {
-  const codes = new Int32Array(doc.length)
-  const outOfBlock: { at: number; detail: string }[] = []
-  const declarations = spec.blocks.length
-  const overlays = declarations + 1
-  let block = 0
-  let scoped = false
-  for (const [at, record] of doc.entries()) {
-    const type = isObject(record) ? record[spec.typeMember] : undefined
-    if (type === spec.declarationType && isObject(record)) {
-      if (block > declarations) {
-        outOfBlock.push({ at, detail: 'a declaration after an overlay' })
-      }
-      block = Math.max(block, declarations)
-      codes[at] = RECORD_DECLARATION
-      continue
-    }
-    if (type === spec.overlayType && isObject(record)) {
-      block = overlays
-      if ('scope' in record) {
-        scoped = true
-        codes[at] = RECORD_SCOPED
-        continue
-      }
-      if (scoped) {
-        outOfBlock.push({ at, detail: 'a chunk after a scoped overlay' })
-      }
-      codes[at] = RECORD_CHUNK
-      continue
-    }
-    const kind = typeof type === 'string' ? spec.kindIndex.get(type) : undefined
-    if (kind === undefined) {
-      codes[at] = RECORD_OTHER
-      continue
-    }
-    const order = spec.kinds[kind]?.block ?? 0
-    if (order < block) {
-      outOfBlock.push({ at, detail: `a ${String(type)} out of its block` })
-    }
-    block = Math.max(block, order)
-    codes[at] = kind
-  }
-  return { codes, outOfBlock }
-}
-
-export type MicroSBOMRecordClass =
-  | MicroSBOMKind
-  | 'declaration'
-  | 'chunk'
-  | 'scoped'
-  | undefined
-
-export function classifyMicroSBOMRecords(doc: readonly unknown[]): {
-  classes: MicroSBOMRecordClass[]
-  outOfBlock: { at: number; detail: string }[]
-} {
-  const { codes, outOfBlock } = classifyGraphRecords(doc)
-  const classes = Array.from(codes, (code): MicroSBOMRecordClass =>
-    code === RECORD_DECLARATION
-      ? 'declaration'
-      : code === RECORD_CHUNK
-        ? 'chunk'
-        : code === RECORD_SCOPED
-          ? 'scoped'
-          : MICRO_SBOM_KINDS[code],
-  )
-  return { classes, outOfBlock }
 }

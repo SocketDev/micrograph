@@ -20,7 +20,7 @@ import {
 describe('variants', () => {
   it('gives §10 the package one workspace reads two ways', async () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
-    const expected = [{ workspace: [20, 19], package: 3, dependencies: [7, 11] }]
+    const expected = [{ workspace: [19, 18], package: 2, dependencies: [6, 10] }]
     expect((await valueOf(engine, Q.variants(), 'variants')).value.listings).toEqual(expected)
     const named = Q.variants(Q.subjects('workspace'))
     expect((await valueOf(engine, named, 'variants')).value.listings).toEqual(expected)
