@@ -26,10 +26,10 @@ use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Operation, SetBuilder, Space, SubjectSet, charge_sort,
     combine_sets, lift_to, lower_one, lower_to, sorted_unique,
 };
-use crate::util::bytes::HeapBytes;
+use crate::util::bytes::{HeapBytes, arc_bytes};
 use crate::util::interner::Symbol;
 use crate::util::order::NodeSet;
-use crate::work::{Done, Fail, Meter, Rule, Stats, Work, error, query_error};
+use crate::work::{Cache, Done, Fail, Meter, Rule, Stats, Work, error, query_error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 pub type Params = HashMap<String, ParamValue>;
@@ -247,15 +247,15 @@ pub struct Engine {
     pub overlays: Overlays,
     overlay_index: OverlayIndex,
     host_marks: HostMarks,
-    models: HashMap<String, Arc<Model>>,
-    ends: HashMap<String, Arc<Vec<i32>>>,
-    universes: HashMap<String, Arc<UniverseNodes>>,
+    models: Cache<String, Arc<Model>>,
+    ends: Cache<String, Arc<Vec<i32>>>,
+    universes: Cache<String, Arc<UniverseNodes>>,
     // Per subject kind, how many subjects end in each end node asked about.
-    end_totals: HashMap<String, FxMap<i32, f64>>,
+    end_totals: Cache<String, Cache<i32, f64>>,
     // Per slot name, the nodes that list each node in it; built on first use.
-    listers_by_slot: HashMap<String, FxMap<i32, Vec<i32>>>,
-    crossings: HashMap<String, Arc<Crossings>>,
-    unresolved: HashMap<String, Arc<Unresolved>>,
+    listers_by_slot: Cache<String, FxMap<i32, Vec<i32>>>,
+    crossings: Cache<String, Arc<Crossings>>,
+    unresolved: Cache<String, Arc<Unresolved>>,
     unresolved_revision: f64,
 }
 
@@ -312,15 +312,29 @@ impl Engine {
             overlays: Overlays::default(),
             overlay_index: OverlayIndex::default(),
             host_marks,
-            models: HashMap::default(),
-            ends: HashMap::default(),
-            universes: HashMap::default(),
-            end_totals: HashMap::default(),
-            listers_by_slot: HashMap::default(),
-            crossings: HashMap::default(),
-            unresolved: HashMap::default(),
+            models: Cache::default(),
+            ends: Cache::default(),
+            universes: Cache::default(),
+            end_totals: Cache::default(),
+            listers_by_slot: Cache::default(),
+            crossings: Cache::default(),
+            unresolved: Cache::default(),
             unresolved_revision: 0.0,
         })
+    }
+
+    fn drop_run(&mut self, run: u64) {
+        self.models.drop_run(run);
+        self.ends.drop_run(run);
+        self.universes.drop_run(run);
+        self.end_totals.drop_run(run);
+        for totals in self.end_totals.values_mut() {
+            totals.drop_run(run);
+        }
+        self.listers_by_slot.drop_run(run);
+        self.crossings.drop_run(run);
+        self.unresolved.drop_run(run);
+        self.overlay_index.drop_run(run);
     }
 
     pub fn fresh(&self) -> Done<Engine> {
@@ -338,7 +352,8 @@ impl Engine {
             return Ok(model.clone());
         }
         let model = Arc::new(Model::load(&self.spec, walk, &self.records, work)?);
-        work.keep_entry(&mut self.models, walk.to_string(), model.clone(), 0)?;
+        self.models
+            .keep(work, walk.to_string(), model.clone(), arc_bytes::<Model>())?;
         Ok(model)
     }
 
@@ -364,6 +379,9 @@ impl Engine {
             .and_then(|()| evaluation.evaluate(node, plan, &options.limits));
         let mut problems: Vec<i32> = evaluation.caveat.into_iter().collect();
         problems.sort_unstable();
+        if outcome.is_err() {
+            self.drop_run(work.run());
+        }
         Ok(Answer {
             outcome: reported(outcome)?,
             problems,
@@ -406,7 +424,11 @@ impl Engine {
         list: impl FnOnce(&mut Engine, &mut Work) -> Done<T>,
     ) -> Done<Listing<T>> {
         let mut work = Work::new("listing", meter);
-        let outcome = reported(meter.checked().and_then(|()| list(self, &mut work)))?;
+        let outcome = meter.checked().and_then(|()| list(self, &mut work));
+        if outcome.is_err() {
+            self.drop_run(work.run());
+        }
+        let outcome = reported(outcome)?;
         Ok(Listing {
             outcome,
             stats: work.stats(),
@@ -420,13 +442,8 @@ impl Engine {
         let nodes = self.list_universe(universe, work)?;
         let has = nodes.iter().copied().collect();
         let built = Arc::new(UniverseNodes { nodes, has });
-        let bytes = built.heap_bytes();
-        work.keep_entry(
-            &mut self.universes,
-            universe.key.clone(),
-            built.clone(),
-            bytes,
-        )?;
+        self.universes
+            .keep_arc(work, universe.key.clone(), built.clone())?;
         Ok(built)
     }
 
@@ -436,12 +453,7 @@ impl Engine {
             return Ok(known.clone());
         }
         let ends = Arc::new(self.list_ends(kind, work)?);
-        work.keep_entry(
-            &mut self.ends,
-            kind.to_string(),
-            ends.clone(),
-            ends.heap_bytes(),
-        )?;
+        self.ends.keep_arc(work, kind.to_string(), ends.clone())?;
         Ok(ends)
     }
 
@@ -493,12 +505,8 @@ impl Engine {
         }
         let model = self.model(walk, work)?;
         let built = Arc::new(Crossings::build(&model, work)?);
-        work.keep_entry(
-            &mut self.crossings,
-            walk.to_string(),
-            built.clone(),
-            built.heap_bytes(),
-        )?;
+        self.crossings
+            .keep_arc(work, walk.to_string(), built.clone())?;
         Ok(built)
     }
 
@@ -522,12 +530,8 @@ impl Engine {
         }
         let marks = self.unresolved_marks(&model);
         let built = Arc::new(Unresolved::load(&model, work, &marks)?);
-        work.keep_entry(
-            &mut self.unresolved,
-            walk.to_string(),
-            built.clone(),
-            built.heap_bytes(),
-        )?;
+        self.unresolved
+            .keep_arc(work, walk.to_string(), built.clone())?;
         Ok((model, built))
     }
 
@@ -1420,10 +1424,14 @@ impl Scope<'_> {
             }
             self.work.steps(graph.size())?;
             let bytes = index.heap_bytes();
-            self.work
-                .keep_entry(&mut engine.listers_by_slot, slot.to_string(), index, bytes)?;
+            engine
+                .listers_by_slot
+                .keep(self.work, slot.to_string(), index, bytes)?;
         }
-        Ok(engine.listers_by_slot[slot]
+        Ok(engine
+            .listers_by_slot
+            .get(slot)
+            .expect("listed above")
             .get(&node)
             .cloned()
             .unwrap_or_default())
@@ -1590,14 +1598,11 @@ impl Scope<'_> {
 
     fn end_totals(&mut self, engine: &mut Engine, kind: &str, ends: &[i32]) -> Done<Vec<f64>> {
         if !engine.end_totals.contains_key(kind) {
-            self.work.keep_entry(
-                &mut engine.end_totals,
-                kind.to_string(),
-                FxMap::default(),
-                0,
-            )?;
+            engine
+                .end_totals
+                .keep(self.work, kind.to_string(), Cache::default(), 0)?;
         }
-        let known = &engine.end_totals[kind];
+        let known = engine.end_totals.get(kind).expect("made above");
         let missing: Vec<i32> = ends
             .iter()
             .copied()
@@ -1617,9 +1622,12 @@ impl Scope<'_> {
                     .end_totals
                     .get_mut(kind)
                     .expect("made above")
-                    .insert(node, total);
+                    .insert(self.work, node, total);
             }
-            return Ok(Self::totals_of(&engine.end_totals[kind], ends));
+            return Ok(Self::totals_of(
+                engine.end_totals.get(kind).expect("made above"),
+                ends,
+            ));
         }
         let spec = engine.spec.clone();
         let last = spec.subjects[subject].levels.last();
@@ -1627,7 +1635,10 @@ impl Scope<'_> {
             self.passed_everything(engine, &walk)?;
         }
         if missing.is_empty() {
-            return Ok(Self::totals_of(&engine.end_totals[kind], ends));
+            return Ok(Self::totals_of(
+                engine.end_totals.get(kind).expect("made above"),
+                ends,
+            ));
         }
         let mut found: Vec<(i32, f64)> = missing.iter().map(|&node| (node, 0.0)).collect();
         let slot_of: FxMap<i32, usize> = missing
@@ -1662,17 +1673,17 @@ impl Scope<'_> {
         self.grow_totals(engine, kind, found.len())?;
         let known = engine.end_totals.get_mut(kind).expect("made above");
         for (node, total) in found {
-            known.insert(node, total);
+            known.insert(self.work, node, total);
         }
         Ok(Self::totals_of(known, ends))
     }
 
     fn grow_totals(&mut self, engine: &mut Engine, kind: &str, more: usize) -> Done<()> {
         let known = engine.end_totals.get_mut(kind).expect("made above");
-        self.work.keep_room(known, more, 0)
+        known.reserve(self.work, more)
     }
 
-    fn totals_of(known: &FxMap<i32, f64>, ends: &[i32]) -> Vec<f64> {
+    fn totals_of(known: &Cache<i32, f64>, ends: &[i32]) -> Vec<f64> {
         ends.iter()
             .map(|node| known.get(node).copied().unwrap_or(0.0))
             .collect()
