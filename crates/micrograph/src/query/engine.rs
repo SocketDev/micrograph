@@ -328,13 +328,14 @@ impl Engine {
     }
 
     fn drop_run(&mut self, run: u64) {
+        for model in self.models.values_mut() {
+            model.drop_run(run);
+        }
         self.models.drop_run(run);
+        self.space.drop_run(run);
         self.ends.drop_run(run);
         self.universes.drop_run(run);
-        self.end_totals.drop_run(run);
-        for totals in self.end_totals.values_mut() {
-            totals.drop_run(run);
-        }
+        self.end_totals.drop_run_within(run);
         self.listers_by_slot.drop_run(run);
         self.crossings.drop_run(run);
         self.unresolved.drop_run(run);

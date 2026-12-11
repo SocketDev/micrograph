@@ -1111,6 +1111,24 @@ describe('query results', () => {
     expect(answered(retried).value).toEqual(answered(first).value)
   })
 
+  it('drop the subject caches a failed run kept', async () => {
+    const doc = memberLayers(6)
+    const uses = Q.subjects('group').under('use')
+    const query = uses.except(Q.subjects('group', 'name', 'test').under('use')).ends()
+    const fresh = queryEngine(RICH_SBOM_SPEC, doc)
+    const first = await fresh.run(fresh.compile(query))
+    expect(first.stats.held).toBeGreaterThan(0)
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const plan = engine.compile(query)
+    expect(await engine.run(plan, { budget: first.stats.steps - 1 })).toMatchObject({
+      ok: false,
+      error: { kind: 'steps' },
+    })
+    const retried = await engine.run(plan)
+    expect(retried.stats.held).toBe(first.stats.held)
+    expect(answered(retried).value).toEqual(answered(first).value)
+  })
+
   it('charge a universe listed after its run to the work listing it', async () => {
     const doc = memberLayers(4)
     const engine = queryEngine(RICH_SBOM_SPEC, doc)

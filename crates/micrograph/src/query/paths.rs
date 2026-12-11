@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use std::sync::Arc;
 
 use num_bigint::BigUint;
 
@@ -158,16 +159,16 @@ pub fn unrewritten_cone(
 }
 
 /// Whether a node reaches an end under one context.
-pub enum Cone<'a> {
+pub enum Cone {
     Plain(Rc<Vec<u8>>),
     Shadowed {
         plain: Rc<Vec<u8>>,
-        shadow: &'a [i32],
+        shadow: Arc<Vec<i32>>,
         cone: FxSet<i32>,
     },
 }
 
-impl Cone<'_> {
+impl Cone {
     pub fn has(&self, node: i64) -> bool {
         let plain_has =
             |plain: &[u8]| usize::try_from(node).ok().and_then(|at| plain.get(at)) == Some(&1);
@@ -195,15 +196,15 @@ fn in_shadow(shadow: &[i32], node: i64) -> bool {
 /// The cone under a context as walks from `roots` meet it, stopping at
 /// `stops`: outside the context's shadow it is the unrewritten cone, and
 /// inside only the nodes the walks reach are read again.
-pub fn walk_cone<'a>(
-    model: &'a Model,
+pub fn walk_cone(
+    model: &Model,
     plain: Rc<Vec<u8>>,
     ends: &FxSet<i32>,
     context: usize,
     roots: &[i32],
     stops: &FxSet<i32>,
     work: &mut Work,
-) -> Done<Cone<'a>> {
+) -> Done<Cone> {
     if model
         .contexts
         .get(context)
@@ -217,7 +218,7 @@ pub fn walk_cone<'a>(
     let mut cone: FxSet<i32> = FxSet::default();
     let mut pending = Vec::new();
     for &root in roots {
-        if in_shadow(shadow, i64::from(root)) && seen.insert(root) {
+        if in_shadow(&shadow, i64::from(root)) && seen.insert(root) {
             pending.push(root);
         }
     }
@@ -238,7 +239,7 @@ pub fn walk_cone<'a>(
         work.steps(children.len())?;
         for &child in children {
             let read = model.rewritten(context, child);
-            if in_shadow(shadow, i64::from(read)) {
+            if in_shadow(&shadow, i64::from(read)) {
                 parents.entry(read).or_default().push(node);
                 if seen.insert(read) {
                     pending.push(read);

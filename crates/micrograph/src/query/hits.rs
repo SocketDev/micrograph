@@ -56,6 +56,10 @@ impl Replace {
         Replace(sorted)
     }
 
+    pub fn nodes(&self) -> impl Iterator<Item = i32> + '_ {
+        self.0.iter().map(|&(from, _)| from)
+    }
+
     pub fn get(&self, node: i32) -> i32 {
         self.0
             .binary_search_by_key(&node, |&(from, _)| from)

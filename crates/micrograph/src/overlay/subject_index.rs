@@ -3,17 +3,20 @@ use std::sync::Arc;
 
 use crate::graph::spec::{Level, PathTrie, Spec, UnionPart, Walk};
 use crate::overlay::subject_graph::Graph;
-use crate::work::{Done, Work, error};
+use crate::util::bytes::arc_slice_bytes;
+use crate::work::{Cache, Done, Work, error};
 
 pub type List = Arc<[i32]>;
 
 /// The lists of `GraphSubjectIndex` the engine reads: each distinct tree
 /// listed once.
 pub struct SubjectIndex {
-    lists: HashMap<String, HashMap<i32, List>>,
-    union_lists: HashMap<String, HashMap<i32, HashMap<i32, List>>>,
-    walks: HashMap<String, HashMap<i32, List>>,
-    unions: HashMap<String, List>,
+    // A list below the top is kept by the prefix's last position, which alone
+    // fixes it, but a union's, which the level above fixes too.
+    lists: Cache<String, Cache<i32, List>>,
+    union_lists: Cache<String, Cache<(i32, i32), List>>,
+    walks: Cache<String, Cache<i32, List>>,
+    unions: Cache<String, List>,
     marks: Vec<u32>,
     turn: u32,
 }
@@ -21,13 +24,20 @@ pub struct SubjectIndex {
 impl SubjectIndex {
     pub fn new(size: usize) -> SubjectIndex {
         SubjectIndex {
-            lists: HashMap::default(),
-            union_lists: HashMap::default(),
-            walks: HashMap::default(),
-            unions: HashMap::default(),
+            lists: Cache::default(),
+            union_lists: Cache::default(),
+            walks: Cache::default(),
+            unions: Cache::default(),
             marks: vec![0; size],
             turn: 0,
         }
+    }
+
+    pub fn drop_run(&mut self, run: u64) {
+        self.lists.drop_run_within(run);
+        self.union_lists.drop_run_within(run);
+        self.walks.drop_run_within(run);
+        self.unions.drop_run(run);
     }
 
     /// The positions one level below `prefix`, listed and charged on first use.
@@ -70,16 +80,27 @@ impl SubjectIndex {
             let walk = walk_named(spec, walk)?;
             return self.walk_of(graph, key, walk, work);
         }
-        let memo_key = subject.keys.get(level).cloned().unwrap_or_default();
+        let memo_key = subject.keys.get(level).map_or("", String::as_str);
         let above = level
             .checked_sub(2)
             .and_then(|at| prefix.get(at))
             .copied()
             .unwrap_or(-1);
-        if let Some(found) = self
-            .memo(at, &memo_key, above)
-            .and_then(|memo| memo.get(&key))
-        {
+        if let Level::Union { parts, .. } = at {
+            if let Some(found) = self
+                .union_lists
+                .get(memo_key)
+                .and_then(|memo| memo.get(&(above, key)))
+            {
+                return Ok(found.clone());
+            }
+            let list = self.union(spec, graph, parts, above, key, work)?;
+            // `unions` holds this list's bytes.
+            self.union_lists
+                .keep_within(work, memo_key, (above, key), list.clone(), 0)?;
+            return Ok(list);
+        }
+        if let Some(found) = self.lists.get(memo_key).and_then(|memo| memo.get(&key)) {
             return Ok(found.clone());
         }
         let list: List = match at {
@@ -88,7 +109,6 @@ impl SubjectIndex {
                 work.steps(targets.len())?;
                 targets.into()
             }
-            Level::Union { parts, .. } => self.union(spec, graph, parts, above, key, work)?,
             Level::Reach {
                 roots,
                 step,
@@ -96,28 +116,12 @@ impl SubjectIndex {
                 reached,
                 kind,
             } => self.reach(graph, roots, *step, collect, *reached, *kind, key, work)?,
-            Level::Block { .. } | Level::Walk { .. } => unreachable!(),
+            Level::Block { .. } | Level::Walk { .. } | Level::Union { .. } => unreachable!(),
         };
-        let memo = match at {
-            Level::Union { .. } => self
-                .union_lists
-                .entry(memo_key)
-                .or_default()
-                .entry(above)
-                .or_default(),
-            _ => self.lists.entry(memo_key).or_default(),
-        };
-        memo.insert(key, list.clone());
+        let bytes = arc_slice_bytes(&list);
+        self.lists
+            .keep_within(work, memo_key, key, list.clone(), bytes)?;
         Ok(list)
-    }
-
-    // A list below the top is kept by the prefix's last position, which alone
-    // fixes it, but a union's, which the level above fixes too.
-    fn memo(&self, level: &Level, key: &str, above: i32) -> Option<&HashMap<i32, List>> {
-        match level {
-            Level::Union { .. } => self.union_lists.get(key)?.get(&above),
-            _ => self.lists.get(key),
-        }
     }
 
     fn walk_of(
@@ -127,19 +131,22 @@ impl SubjectIndex {
         walk: &Walk,
         work: &mut Work,
     ) -> Done<List> {
-        if let Some(found) = self.walks.get(&walk.name).and_then(|memo| memo.get(&node)) {
+        if let Some(found) = self
+            .walks
+            .get(walk.name.as_str())
+            .and_then(|memo| memo.get(&node))
+        {
             return Ok(found.clone());
         }
         let replaced = match walk.rewrite {
-            Some(_) => Some(graph.rewrites(node, walk)?),
+            Some(_) => Some(graph.rewrites(node, walk, work)?),
             None => None,
         };
         let roots = graph.targets(node, walk.roots)?.to_vec();
         let found = self.walk(graph, &roots, replaced.as_deref(), walk, work)?;
+        let bytes = arc_slice_bytes(&found);
         self.walks
-            .entry(walk.name.clone())
-            .or_default()
-            .insert(node, found.clone());
+            .keep_within(work, walk.name.as_str(), node, found.clone(), bytes)?;
         Ok(found)
     }
 
@@ -197,7 +204,8 @@ impl SubjectIndex {
             }
         }
         let union: List = union.into();
-        self.unions.insert(key, union.clone());
+        self.unions
+            .keep(work, key, union.clone(), arc_slice_bytes(&union))?;
         Ok(union)
     }
 

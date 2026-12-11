@@ -1,7 +1,7 @@
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::collections::VecDeque;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use crate::graph::spec::{Level, LiftForm, Spec, SpecLift, Subject, UnionPart};
 use crate::overlay::subject_graph::Graph;
@@ -9,7 +9,7 @@ use crate::overlay::subject_index::SubjectIndex;
 use crate::query::ends::{Ends, Positions, words_for};
 use crate::util::bytes::{HeapBytes, arc_bytes};
 use crate::util::order::sort_cost;
-use crate::work::{Counted, Done, Fail, Ticket, Work, error};
+use crate::work::{Cache, Counted, Done, Fail, Ticket, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 pub use crate::overlay::subject_index::List;
@@ -31,12 +31,11 @@ pub struct Prefixes {
     pub flat: Vec<i32>,
     pub width: usize,
     pub count: usize,
-    by_last: OnceLock<FxMap<i32, Vec<usize>>>,
 }
 
 impl HeapBytes for Prefixes {
     fn heap_bytes(&self) -> usize {
-        self.flat.heap_bytes() + self.by_last.heap_bytes()
+        self.flat.heap_bytes()
     }
 }
 
@@ -86,6 +85,7 @@ pub fn charge_sort(len: usize, work: &mut Work) -> Done<()> {
 type Ranks = FxMap<i32, i32>;
 type VisitPath<'a> = dyn FnMut(&mut Space, &mut Work, &[i32]) -> Done<()> + 'a;
 type Listers = FxMap<i32, Vec<i32>>;
+type ByLast = FxMap<i32, Vec<usize>>;
 type RowLists = FxMap<(i32, u32), usize>;
 type ListMaps = FxMap<usize, PositionMap>;
 
@@ -470,13 +470,23 @@ pub struct Space {
     shapes: Vec<Shape>,
     shape_index: HashMap<String, usize>,
     // Kinds sharing an anchor share its prefixes.
-    prefixes: Vec<FxMap<i32, Arc<Prefixes>>>,
-    listers: HashMap<(i32, usize), Arc<Listers>>,
-    ranks: HashMap<(i32, usize, i32), Ranks>,
+    prefixes: Cache<(usize, i32), Arc<Prefixes>>,
+    by_last: Cache<(usize, i32), Arc<ByLast>>,
+    listers: Cache<(i32, usize), Arc<Listers>>,
+    ranks: Cache<(i32, usize, i32), Ranks>,
     pub lifts: Vec<Lift>,
 }
 
 impl Space {
+    pub fn drop_run(&mut self, run: u64) {
+        self.prefixes.drop_run(run);
+        self.by_last.drop_run(run);
+        self.listers.drop_run(run);
+        self.ranks.drop_run(run);
+        self.index.drop_run(run);
+        self.graph.drop_run(run);
+    }
+
     pub fn new(spec: Arc<Spec>, graph: Graph) -> Done<Space> {
         let mut shapes = Vec::new();
         let mut anchors = Vec::new();
@@ -500,9 +510,10 @@ impl Space {
             index: SubjectIndex::new(size),
             shapes,
             shape_index,
-            prefixes: vec![FxMap::default(); anchors.len()],
-            listers: HashMap::default(),
-            ranks: HashMap::default(),
+            prefixes: Cache::default(),
+            by_last: Cache::default(),
+            listers: Cache::default(),
+            ranks: Cache::default(),
             lifts,
         })
     }
@@ -579,9 +590,8 @@ impl Space {
                 }
             }
         }
-        let bytes = arc_bytes::<Listers>() + found.heap_bytes();
         let found = Arc::new(found);
-        work.keep_entry(&mut self.listers, key, found.clone(), bytes)?;
+        self.listers.keep_arc(work, key, found.clone())?;
         Ok(found)
     }
 
@@ -606,7 +616,7 @@ impl Space {
         }
         let rank = ranks.get(&child).copied().unwrap_or(-1);
         let bytes = ranks.heap_bytes();
-        work.keep_entry(&mut self.ranks, key, ranks, bytes)?;
+        self.ranks.keep(work, key, ranks, bytes)?;
         Ok(rank)
     }
 
@@ -618,7 +628,7 @@ impl Space {
             subject,
             ..
         } = self.shapes[shape];
-        if let Some(known) = self.prefixes[anchor].get(&a) {
+        if let Some(known) = self.prefixes.get(&(anchor, a)) {
             return Ok(known.clone());
         }
         let spec = self.spec.clone();
@@ -630,15 +640,12 @@ impl Space {
         for (nodes, _) in &rows {
             flat.extend_from_slice(nodes);
         }
-        let found = Prefixes {
+        let found = Arc::new(Prefixes {
             flat,
             width: at,
             count: rows.len(),
-            by_last: OnceLock::new(),
-        };
-        let bytes = arc_bytes::<Prefixes>() + found.heap_bytes();
-        let found = Arc::new(found);
-        work.keep_entry(&mut self.prefixes[anchor], a, found.clone(), bytes)?;
+        });
+        self.prefixes.keep_arc(work, (anchor, a), found.clone())?;
         Ok(found)
     }
 
@@ -819,6 +826,30 @@ impl Space {
         self.prefix_index_by(self.shape_at(kind)?, a, prefix, work)
     }
 
+    fn by_last_of(
+        &mut self,
+        anchor: usize,
+        a: i32,
+        prefixes: &Prefixes,
+        work: &mut Work,
+    ) -> Done<Arc<ByLast>> {
+        if let Some(known) = self.by_last.get(&(anchor, a)) {
+            return Ok(known.clone());
+        }
+        let Prefixes { flat, width, count } = prefixes;
+        work.steps(*count)?;
+        let mut by_last: ByLast = FxMap::default();
+        for index in 0..*count {
+            by_last
+                .entry(flat[index * width + width - 1])
+                .or_default()
+                .push(index);
+        }
+        let by_last = Arc::new(by_last);
+        self.by_last.keep_arc(work, (anchor, a), by_last.clone())?;
+        Ok(by_last)
+    }
+
     /// Which of `a`'s prefixes `prefix` is, if any.
     fn prefix_index_by(
         &mut self,
@@ -838,17 +869,7 @@ impl Space {
         if prefix.len() != width {
             return Ok(None);
         }
-        let by_last = work.keep_once(&prefixes.by_last, |work| {
-            work.steps(count)?;
-            let mut by_last: FxMap<i32, Vec<usize>> = FxMap::default();
-            for index in 0..count {
-                by_last
-                    .entry(flat[index * width + width - 1])
-                    .or_default()
-                    .push(index);
-            }
-            Ok(by_last)
-        })?;
+        let by_last = self.by_last_of(self.shapes[shape].anchor, a, &prefixes, work)?;
         let candidates = by_last
             .get(&prefix[width - 1])
             .map_or(&[][..], Vec::as_slice);
@@ -1366,6 +1387,7 @@ mod tests {
     use crate::graph::spec::Spec;
     use crate::overlay::subject_graph::Graph;
     use crate::query::ends::Ends;
+    use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::util::bytes::arc_bytes;
     use crate::work::{Counted, unmetered as work};
 
@@ -1564,6 +1586,24 @@ mod tests {
         };
         let (first, again) = (held(), held());
         assert!(first > again);
+    }
+
+    #[test]
+    fn rebuilds_what_a_failed_run_kept() {
+        let spec = Arc::new(Spec::parse(ROUTES).expect("spec"));
+        let records = Arc::new(Records::parse(&spec, ROUTE_DOCUMENT).expect("records"));
+        let mut space = Space::new(spec.clone(), Graph::new(&spec, records)).expect("space");
+        let list = |space: &mut Space| {
+            let work = &mut work();
+            let legs = SubjectSet::universe(space, "leg", work).expect("universe");
+            legs.each_path(space, work, &mut |_, _| Ok(()))
+                .expect("paths");
+            (work.held, work.run())
+        };
+        let (first, failed) = list(&mut space);
+        assert!(first > 0.0);
+        space.drop_run(failed);
+        assert_eq!(list(&mut space).0, first);
     }
 
     #[test]

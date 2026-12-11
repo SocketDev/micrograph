@@ -3,13 +3,14 @@ use std::sync::Arc;
 
 use crate::graph::records::Records;
 use crate::graph::spec::{Spec, Walk};
-use crate::work::{Done, error};
+use crate::util::bytes::shared_bytes;
+use crate::work::{Cache, Done, Work, error};
 
 /// A document's nodes by position, as `graphSubjectGraph` reads them.
 pub struct Graph {
     pub records: Arc<Records>,
     blocks: Vec<Vec<i32>>,
-    rewrites: HashMap<String, HashMap<i32, Arc<HashMap<i32, i32>>>>,
+    rewrites: Cache<String, Cache<i32, Arc<HashMap<i32, i32>>>>,
 }
 
 impl Graph {
@@ -26,8 +27,12 @@ impl Graph {
         Graph {
             records,
             blocks,
-            rewrites: HashMap::default(),
+            rewrites: Cache::default(),
         }
+    }
+
+    pub fn drop_run(&mut self, run: u64) {
+        self.rewrites.drop_run_within(run);
     }
 
     pub fn size(&self) -> usize {
@@ -54,17 +59,24 @@ impl Graph {
 
     /// What a walk source rewrites, each pair's `from` to its `to`, the last
     /// pair for a `from` winning.
-    pub fn rewrites(&mut self, position: i32, walk: &Walk) -> Done<Arc<HashMap<i32, i32>>> {
+    pub fn rewrites(
+        &mut self,
+        position: i32,
+        walk: &Walk,
+        work: &mut Work,
+    ) -> Done<Arc<HashMap<i32, i32>>> {
         if let Some(found) = self
             .rewrites
-            .get(&walk.name)
+            .get(walk.name.as_str())
             .and_then(|memo| memo.get(&position))
         {
             return Ok(found.clone());
         }
         let mut found = HashMap::default();
         if let Some(rewrite) = walk.rewrite {
-            for &pair in self.targets(position, rewrite.slot)? {
+            let pairs = self.targets(position, rewrite.slot)?;
+            work.steps(pairs.len())?;
+            for &pair in pairs {
                 let from = self
                     .targets(pair, rewrite.from)?
                     .first()
@@ -79,10 +91,9 @@ impl Graph {
             }
         }
         let found = Arc::new(found);
+        let bytes = shared_bytes(&found);
         self.rewrites
-            .entry(walk.name.clone())
-            .or_default()
-            .insert(position, found.clone());
+            .keep_within(work, walk.name.as_str(), position, found.clone(), bytes)?;
         Ok(found)
     }
 }
