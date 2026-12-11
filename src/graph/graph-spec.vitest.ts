@@ -260,6 +260,57 @@ describe('a spec whose paths meet the wrong kinds', () => {
   ])
 })
 
+describe('the domain binding', () => {
+  it('reads the walk, package kind and naming slot', () => {
+    const spec = compileGraphSpec(richJson)
+    const dependency = spec.kindIndex.get('dependency')
+    expect(spec.domain).toEqual({
+      walk: 'group',
+      package: spec.kindIndex.get('package'),
+      dependencies: { kind: dependency, slot: spec.kinds[dependency ?? -1]?.roles.indexOf('subject') },
+    })
+    expect(compileGraphSpec(atlasJson).domain).toBeUndefined()
+  })
+
+  refuses([
+    [
+      'a domain over no walk',
+      richWith(json => {
+        json.domain.walk = 'groups'
+      }),
+      'domain.walk: names no walk groups',
+    ],
+    [
+      'a domain over no package kind',
+      richWith(json => {
+        json.domain.package = 'packages'
+      }),
+      'domain.package: names no kind packages',
+    ],
+    [
+      'dependencies the walk does not visit',
+      richWith(json => {
+        json.domain.dependencies.kind = 'member'
+      }),
+      'domain.dependencies.kind: is not the node kind of walk group',
+    ],
+    [
+      'dependencies naming by no slot',
+      richWith(json => {
+        json.domain.dependencies.slot = 'names'
+      }),
+      'domain.dependencies.slot: names no slot names of dependency',
+    ],
+    [
+      'dependencies naming no package',
+      richWith(json => {
+        json.domain.dependencies.slot = 'dependsOn'
+      }),
+      'domain.dependencies.slot: leads to no package',
+    ],
+  ])
+})
+
 describe('lifts', () => {
   const lifting = (from: string, to: string, form: string) =>
     richWith(json => {

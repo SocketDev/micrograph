@@ -139,6 +139,12 @@ export type GraphLift =
   | { readonly from: string; readonly to: string; readonly form: 'end' | 'level' | 'reach' }
   | { readonly from: string; readonly to: string; readonly form: 'name'; readonly slot: number }
 
+export type GraphDomain = {
+  readonly walk: string
+  readonly package: number
+  readonly dependencies: { readonly kind: number; readonly slot: number }
+}
+
 export type GraphEdgeSet = {
   readonly rule: string
   readonly edges: readonly {
@@ -246,6 +252,7 @@ export type GraphSpec = {
   readonly walks: ReadonlyMap<string, GraphWalk>
   readonly subjects: ReadonlyMap<string, GraphSubject>
   readonly lifts: readonly GraphLift[]
+  readonly domain: GraphDomain | undefined
   readonly rebinding: GraphRebinding | undefined
   readonly extensions: readonly GraphExtensionUse[]
 }
@@ -1195,6 +1202,21 @@ export function compileGraphSpec(json: unknown): GraphSpec {
         )
   checkLiftChains(subjects, lifts)
 
+  const compileDomain = (entry: unknown): GraphDomain => {
+    const domain = object(entry, 'domain')
+    const walk = walkNamed(domain['walk'], 'domain.walk')
+    const packageKind = kindNamed(domain['package'], 'domain.package')
+    const dependencies = object(domain['dependencies'], 'domain.dependencies')
+    const kind = kindNamed(dependencies['kind'], 'domain.dependencies.kind')
+    if (kind !== walk.node) {
+      fail('domain.dependencies.kind', `is not the node kind of walk ${walk.name}`)
+    }
+    const where = 'domain.dependencies.slot'
+    const slot = leadsTo(kinds, kind, role(kinds, kind, text(dependencies['slot'], where), where), packageKind, where)
+    return { walk: walk.name, package: packageKind, dependencies: { kind, slot } }
+  }
+  const domain = spec['domain'] === undefined ? undefined : compileDomain(spec['domain'])
+
   const compileReachedWithin = (): GraphReachedWithin => {
     const within = object(spec['reachedWithin'], 'reachedWithin')
     const scope = kindNamed(within['scope'], 'reachedWithin.scope')
@@ -1381,6 +1403,7 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     walks,
     subjects,
     lifts,
+    domain,
     rebinding,
     extensions,
   }
