@@ -87,12 +87,6 @@ writes:
 - `importMicroSBOM` (`micro-sbom-import`) reads either back, telling which from the text.
 - `microSBOMMacrograph` (`macrograph`) gives the macrograph as an object; `macrographText` lays it out.
 
-## Use
-
-- Hosts use it as a git submodule and pnpm workspace package, `@socketsecurity/micrograph`.
-- No runtime dependencies; imports nothing from its host. `setYieldHook` (`yield`) lets a host yield during long walks.
-- Node 22.12+, so CommonJS hosts can `require()` it.
-
 ## Modules
 
 Subpaths of `@socketsecurity/micrograph`.
