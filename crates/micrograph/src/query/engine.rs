@@ -935,6 +935,43 @@ impl Scope<'_> {
                 }
                 Ok(Value::Subjects(found.done(&mut engine.space, self.work)?))
             }
+            Node::Dependents {
+                packages,
+                depth,
+                cross,
+            } => {
+                let spec = engine.spec.clone();
+                let (domain, walk) = spec.domain_walk()?;
+                let unreached = spec.walk_named(&domain.unreached)?;
+                let packages = self.nodes_of(engine, packages, scope)?;
+                let listers = Self::named_by(engine, domain, self.work)?;
+                let (_, targets) = dependencies_of(&packages, &listers, self.work)?;
+                let walks = [(walk, *cross), (unreached, None)];
+                for (walk, _) in walks {
+                    self.passed_everything(engine, &walk.name)?;
+                }
+                let mut found = Vec::new();
+                for (walk, cross) in walks {
+                    let sources = self.matching(engine, walk.from, None, None, false)?;
+                    let relation =
+                        self.paths_relation(engine, &walk.name, cross, &sources, &targets)?;
+                    found.extend(relation.within(*depth, self.work)?);
+                }
+                let graph = &engine.space.graph;
+                let mut named = Vec::new();
+                for node in found {
+                    let listed = graph.targets(node, domain.dependencies.slot)?;
+                    self.work.steps(listed.len() + 1)?;
+                    named.extend(
+                        listed
+                            .iter()
+                            .copied()
+                            .filter(|&listed| graph.kind_of(listed) == domain.package),
+                    );
+                }
+                charge_sort(named.len(), self.work)?;
+                Ok(Value::Nodes(Nodes::plain(sorted_unique(named))))
+            }
             Node::Why {
                 packages,
                 k,
@@ -2076,6 +2113,7 @@ impl Scope<'_> {
 
     fn passed_everything(&mut self, engine: &mut Engine, walk: &str) -> Done<()> {
         let (_, unresolved) = engine.unresolved_of(walk, self.work)?;
+        self.work.steps(unresolved.nodes.len())?;
         self.caveat.extend(unresolved.nodes.iter().copied());
         Ok(())
     }

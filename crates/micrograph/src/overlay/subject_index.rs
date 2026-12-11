@@ -77,7 +77,7 @@ impl SubjectIndex {
             .copied()
             .unwrap_or(-1);
         if let Level::Walk { walk, .. } = at {
-            let walk = walk_named(spec, walk)?;
+            let walk = spec.walk_named(walk)?;
             return self.walk_of(graph, key, walk, work);
         }
         let memo_key = subject.keys.get(level).map_or("", String::as_str);
@@ -180,13 +180,13 @@ impl SubjectIndex {
         for part in parts {
             match part {
                 UnionPart::Each { each, walk } => {
-                    let walk = walk_named(spec, walk)?;
+                    let walk = spec.walk_named(walk)?;
                     for each in graph.targets(node, *each)?.to_vec() {
                         lists.push(self.walk_of(graph, each, walk, work)?);
                     }
                 }
                 UnionPart::Level { walk, .. } => {
-                    let walk = walk_named(spec, walk)?;
+                    let walk = spec.walk_named(walk)?;
                     lists.push(self.walk_of(graph, above, walk, work)?);
                 }
             }
@@ -324,13 +324,6 @@ impl SubjectIndex {
         let mut found: Vec<i32> = found.into_iter().collect();
         found.sort_unstable();
         Ok(found.into())
-    }
-}
-
-fn walk_named<'a>(spec: &'a Spec, name: &str) -> Done<&'a Walk> {
-    match spec.walk(name) {
-        Some(walk) => Ok(walk),
-        None => error(format!("The spec has no walk {name}")),
     }
 }
 

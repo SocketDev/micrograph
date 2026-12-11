@@ -39,8 +39,8 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
   - **reach:** go to `[first position, node]` for the node the last node names; `to` is a block level and a `reach` over `from`'s walk, whose step is the walk's and whose roots include the walk's roots and rewrite targets.
   - **name:** go to `[node]`; `to` is a single block level of kind `k`, and `from`'s last node kind has exactly one slot that can hold `k`.
   - The lift from `K` to `K′` is the shortest chain of declared lifts, a chain of end lifts alone first. A spec in which two distinct shortest chains join one pair of kinds is refused (`spec`).
-- **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}, uses}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`; `uses` is a subject kind whose last level is `walk`.
-  - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, some form of `kind` holds a node of `package` in `slot`, and `uses` ends in `walk`.
+- **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}, uses, unreached}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`; `uses` is a subject kind whose last level is `walk`; `unreached` is a further walk over `kind` whose readings `dependents` also searches.
+  - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, some form of `kind` holds a node of `package` in `slot`, `uses` ends in `walk`, and `unreached` is a walk over `kind`.
   - `why`'s sources default to every node of the walk's `into`, or of `from` when it does not cross.
 - **Unresolved nodes** of `W` (§7): nodes of `N` with `W`'s `unresolved` flag, and those a host marks.
 
@@ -117,7 +117,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - A set operation over two sorts, or over subjects of two kinds.
   - `at` whose nodes' kinds are not each at exactly one level of `K`.
   - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` kinds are not `N`.
-  - `why` or `introducedBy` whose `packages` are not of the domain's `package` kind, or `why` whose `sources` kinds are not `from` or `into`.
+  - `why`, `introducedBy` or `dependents` whose `packages` are not of the domain's `package` kind, or `why` whose `sources` kinds are not `from` or `into`.
 - **C3 `overlay`:** `where` naming an overlay the registry lacks or whose subject kind is not `K`. Also a host with no overlays.
 - **C4 `value`:** an `equals` that is not a JSON value, such as a non-finite number.
 - **C5 `ref`:** a `ref` no enclosing `let` binds. An inner `let` shadows an outer one.
@@ -207,7 +207,7 @@ In Rich SBOM:
   - level: `use`→`memberDependency`;
   - reach: `use`→`producerPackage`;
   - name: `use`, `memberDependency` and `member` → `package`.
-- **Domain:** walk `group`, package kind `package`, dependencies `{dependency, subject}` and uses `use`, so `deps(x)` = `listers(x, "dependency", "subject")`.
+- **Domain:** walk `group`, package kind `package`, dependencies `{dependency, subject}`, uses `use` and unreached `unreached`, so `deps(x)` = `listers(x, "dependency", "subject")`.
 
 **Direct operators.** These are not compositions of the core: each defines its answer, cost and budget behaviour, and its definition is the test oracle.
 
@@ -221,7 +221,7 @@ In Rich SBOM:
   - It gives the `use` subjects `(…, g, r)` with `r ∈ direct(g)` such that some path of `P(g, ·, ⋃ deps(x))` starts at `r`. The case `r ∈ deps(x)` counts.
   - Composing it from `all` would list paths. It is answered by one backward reachability per reading graph, at linear cost.
 - **`dependents(packages, depth, cross)`:** packages that bring a package in.
-  - It gives the packages named by a node `a` in some source's reading, or in a workspace's `unreached` walk, with a path of 1 to `depth` edges from `a` to `deps(x)` in that reading.
+  - It gives the packages named by a node `a` in some source's reading, or in a workspace's `unreached` walk, with a path of 1 to `depth` edges (∞ without `depth`) from `a` to `deps(x)` in that reading, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
   - Reachability is per reading, because two dependencies of one package differ below (RS §5). So it is not `reverseSteps` lifted to packages.
   - Cost: linear in the reading graphs.
 - **`variants(workspaces)`:** packages that one workspace reads in several ways.
@@ -319,6 +319,7 @@ RS §10's micrograph.
   - `b` reaches 1.0.2 only by crossing into module `a`. Its own reading rewrites jimfs's guava (7) to 11, which brings in 1.0.1.
   - With `cross: "matching"`, `b`'s `main` enters only `a`'s `main` (13), and `b`'s total is 1.
 - `introducedBy` of the same package with `cross: "all"` is `[[20,19,16,13,7], [20,19,16,15,7], [20,19,17,14,9]]`.
+- `dependents` of failureaccess 1.0.1 is `[3, 4]`: in `b`'s reading, jimfs steps to the replacing guava (11), which brings in 1.0.1. With `depth: 1` it is `[3]`.
 - `variants()` is `[{"workspace":[20,19],"package":3,"dependencies":[7,11]}]`: guava is read with failureaccess 1.0.2 and with 1.0.1.
 
 ## 11. Earlier operators

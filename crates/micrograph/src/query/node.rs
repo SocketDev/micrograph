@@ -154,6 +154,12 @@ pub enum Node {
         packages: Box<Node>,
         cross: Option<Entry>,
     },
+    Dependents {
+        packages: Box<Node>,
+        #[serde(default, deserialize_with = "read_optional_number")]
+        depth: Option<f64>,
+        cross: Option<Entry>,
+    },
     Why {
         packages: Box<Node>,
         #[serde(deserialize_with = "read_number")]
@@ -206,6 +212,7 @@ impl Node {
             Node::Paths { .. } => "paths",
             Node::Why { .. } => "why",
             Node::IntroducedBy { .. } => "introducedBy",
+            Node::Dependents { .. } => "dependents",
             Node::Reaches { .. } => "reaches",
             Node::Graph { .. } => "graph",
             Node::Sources { .. } => "sources",
@@ -654,6 +661,20 @@ impl Compiler<'_> {
                 crossed_into(walk, cross.is_some())?;
                 self.kinds_within(packages, &[domain.package], op, "packages", deeper)?;
                 Sort::Subjects(self.subject(&domain.uses)?.name.clone())
+            }
+            Node::Dependents {
+                packages,
+                depth,
+                cross,
+            } => {
+                let (domain, walk) = self.spec.domain_walk()?;
+                self.walk_of(&domain.unreached)?;
+                crossed_into(walk, cross.is_some())?;
+                if let Some(depth) = depth {
+                    positive(*depth, "depth", op)?;
+                }
+                self.kinds_within(packages, &[domain.package], op, "packages", deeper)?;
+                Sort::Nodes(vec![domain.package])
             }
             Node::Why {
                 packages,
