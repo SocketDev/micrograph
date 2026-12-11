@@ -277,10 +277,10 @@ impl Work {
     }
 
     /// Caches `value` under `key`, keeping its slot, its key and the `bytes` it holds.
-    pub fn keep_entry<V, S: BuildHasher>(
+    pub fn keep_entry<K: HeapBytes + Eq + Hash, V, S: BuildHasher>(
         &mut self,
-        table: &mut HashMap<String, V, S>,
-        key: String,
+        table: &mut HashMap<K, V, S>,
+        key: K,
         value: V,
         bytes: usize,
     ) -> Done<()> {
