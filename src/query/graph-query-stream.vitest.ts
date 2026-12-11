@@ -394,10 +394,20 @@ describe('stream', () => {
   })
 
   it('fails memory on an item past the largest string the host holds', async () => {
-    const engine = new GraphQueryEngine(counted(200).native, RICH_SBOM_SPEC, documentText(randomModules(3, 3)))
-    expect(await engine.run(engine.compile(groupPaths.all()))).toMatchObject({
+    const doc = documentText(randomModules(3, 6))
+    const explained = Q.explain(packages)
+    const whole = new GraphQueryEngine(NATIVE, RICH_SBOM_SPEC, doc)
+    const { problems, ...result } = await whole.run(whole.compile(explained))
+    if (!result.ok || result.value.sort !== 'explain') {
+      throw new Error('Expected an explain answer')
+    }
+    expect(Math.max(...result.value.listings.map(bytesOf))).toBeGreaterThan(500)
+    expect(problems.length).toBeGreaterThan(0)
+    const engine = new GraphQueryEngine(counted(500).native, RICH_SBOM_SPEC, doc)
+    expect(await engine.run(engine.compile(explained))).toMatchObject({
       ok: false,
-      error: { kind: 'memory', message: expect.stringContaining("the host's largest, 200 bytes") },
+      error: { kind: 'memory', message: expect.stringContaining("the host's largest, 500 bytes") },
+      problems,
     })
     expect(await engine.run(engine.compile(packages))).toMatchObject({ ok: true })
   })
