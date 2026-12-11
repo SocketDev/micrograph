@@ -1,0 +1,703 @@
+{
+  "name": "atlas",
+  "version": 1,
+  "typeMember": "is",
+  "inputTypeMember": "of",
+  "headerType": "atlas-header",
+  "overlayType": "note",
+  "rules": {
+    "header": "A0",
+    "version": "A1",
+    "record": "A2",
+    "member": "A3",
+    "target": "A3",
+    "form": "A4",
+    "emptyList": "A5",
+    "lists": "A6",
+    "blocks": "A7",
+    "shared": "A8",
+    "reachable": "A9"
+  },
+  "kinds": [
+    {
+      "name": "place",
+      "identity": [
+        {
+          "name": "code",
+          "type": "string"
+        }
+      ],
+      "slots": []
+    },
+    {
+      "name": "stop",
+      "identity": [
+        {
+          "name": "unmapped",
+          "type": "flag"
+        }
+      ],
+      "slots": [
+        {
+          "role": "at",
+          "arity": "one"
+        },
+        {
+          "role": "next",
+          "arity": "set",
+          "target": "stop"
+        }
+      ],
+      "forms": [
+        {
+          "name": "visit",
+          "members": {
+            "at": {
+              "name": "place",
+              "target": "place"
+            }
+          },
+          "parse": [
+            "next",
+            "at"
+          ]
+        },
+        {
+          "name": "transfer",
+          "members": {
+            "at": {
+              "name": "region",
+              "target": "region"
+            }
+          },
+          "parse": [
+            "next",
+            "at"
+          ]
+        },
+        {
+          "name": "unmapped",
+          "members": {
+            "at": {
+              "name": "place",
+              "target": "place"
+            }
+          },
+          "flags": [
+            "unmapped"
+          ],
+          "absent": [
+            "next"
+          ]
+        }
+      ],
+      "defaultForm": "visit"
+    },
+    {
+      "name": "detour",
+      "identity": [],
+      "slots": [
+        {
+          "role": "skip",
+          "arity": "one",
+          "target": "stop"
+        },
+        {
+          "role": "take",
+          "arity": "one",
+          "target": "stop"
+        }
+      ]
+    },
+    {
+      "name": "route",
+      "identity": [
+        {
+          "name": "label",
+          "type": "string"
+        }
+      ],
+      "slots": [
+        {
+          "role": "starts",
+          "arity": "ordered",
+          "target": "stop"
+        },
+        {
+          "role": "detours",
+          "arity": "set",
+          "target": "detour"
+        }
+      ]
+    },
+    {
+      "name": "region",
+      "identity": [
+        {
+          "name": "name",
+          "type": "string"
+        }
+      ],
+      "slots": [
+        {
+          "role": "routes",
+          "arity": "ordered",
+          "target": "route"
+        }
+      ]
+    },
+    {
+      "name": "map",
+      "identity": [
+        {
+          "name": "title",
+          "type": "string"
+        }
+      ],
+      "slots": [
+        {
+          "role": "regions",
+          "arity": "set",
+          "target": "region",
+          "required": true
+        }
+      ]
+    }
+  ],
+  "blocks": [
+    "place",
+    "stop",
+    "detour",
+    "route",
+    "region",
+    "map"
+  ],
+  "roots": "map",
+  "nodeRules": [
+    {
+      "rule": "A10",
+      "check": "nonEmpty",
+      "kind": "map",
+      "slot": "regions",
+      "detail": "the map has no region"
+    },
+    {
+      "rule": "A11",
+      "check": "functionalPairs",
+      "kind": "route",
+      "slot": "detours",
+      "from": "skip",
+      "to": "take",
+      "detail": "two detours of the route share a skip, or a take is a skip"
+    }
+  ],
+  "cycles": {
+    "rule": "A12",
+    "through": [
+      {
+        "kind": "stop",
+        "slot": "next"
+      },
+      {
+        "kind": "stop",
+        "slot": "at",
+        "form": "transfer"
+      }
+    ]
+  },
+  "references": {
+    "rule": "A13",
+    "forward": [
+      {
+        "kind": "stop",
+        "slot": "at",
+        "form": "transfer"
+      },
+      {
+        "kind": "stop",
+        "slot": "next",
+        "within": "cycle"
+      }
+    ]
+  },
+  "walks": {
+    "route": {
+      "from": "route",
+      "roots": "starts",
+      "step": "next",
+      "rewrite": {
+        "slot": "detours",
+        "from": "skip",
+        "to": "take"
+      },
+      "cross": {
+        "via": "at",
+        "into": "region",
+        "enter": "routes",
+        "match": "label"
+      },
+      "unresolved": "unmapped"
+    }
+  },
+  "subjects": {
+    "map": [
+      {
+        "block": "map"
+      }
+    ],
+    "region": [
+      {
+        "block": "map"
+      },
+      {
+        "slot": "regions"
+      }
+    ],
+    "route": [
+      {
+        "block": "map"
+      },
+      {
+        "slot": "regions"
+      },
+      {
+        "slot": "routes"
+      }
+    ],
+    "leg": [
+      {
+        "block": "map"
+      },
+      {
+        "slot": "regions"
+      },
+      {
+        "slot": "routes"
+      },
+      {
+        "walk": "route"
+      }
+    ],
+    "place": [
+      {
+        "block": "place"
+      }
+    ],
+    "farPlace": [
+      {
+        "block": "map"
+      },
+      {
+        "reach": {
+          "roots": [
+            [
+              "regions",
+              "routes",
+              "starts",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next"
+            ]
+          ],
+          "step": "next",
+          "collect": [
+            [
+              "reached",
+              "at"
+            ]
+          ],
+          "kind": "place"
+        }
+      }
+    ],
+    "widePlace": [
+      {
+        "block": "map"
+      },
+      {
+        "reach": {
+          "roots": [
+            [
+              "regions",
+              "routes",
+              "starts",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next",
+              "next"
+            ]
+          ],
+          "step": "next",
+          "collect": [
+            [
+              "reached",
+              "at"
+            ]
+          ],
+          "kind": "place"
+        }
+      }
+    ]
+  },
+  "lifts": [
+    {
+      "from": "leg",
+      "to": "route",
+      "form": "end"
+    },
+    {
+      "from": "route",
+      "to": "region",
+      "form": "end"
+    },
+    {
+      "from": "region",
+      "to": "map",
+      "form": "end"
+    },
+    {
+      "from": "leg",
+      "to": "place",
+      "form": "name"
+    }
+  ],
+  "rebinding": {
+    "match": {
+      "map": {
+        "identity": [
+          "title"
+        ]
+      },
+      "region": {
+        "identity": [
+          "name"
+        ]
+      },
+      "route": {
+        "position": true
+      },
+      "place": {
+        "identity": [
+          "code"
+        ]
+      }
+    },
+    "readings": {
+      "via": "at"
+    }
+  },
+  "extensions": []
+}

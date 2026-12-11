@@ -322,20 +322,16 @@ impl SubjectIndex {
         let turn = self.next_turn();
         let mut found = HashSet::default();
         let mut pending = Vec::new();
-        let mut starts = Vec::new();
-        each_leaf(graph, from, roots, &mut |targets| {
-            starts.extend_from_slice(targets)
-        })?;
-        work.steps(starts.len())?;
-        for node in starts {
-            if self.mark(node, turn) {
-                pending.push(node);
+        each_leaf(graph, from, roots, work, &mut |targets| {
+            for &node in targets {
+                if self.mark(node, turn) {
+                    pending.push(node);
+                }
             }
-        }
-        each_leaf(graph, from, collect, &mut |targets| {
+        })?;
+        each_leaf(graph, from, collect, work, &mut |targets| {
             found.extend(targets.iter().copied())
         })?;
-        work.steps(found.len())?;
         while let Some(node) = pending.pop() {
             let collected = graph.targets(node, reached)?;
             let next = graph.targets(node, step)?;
@@ -357,21 +353,50 @@ impl SubjectIndex {
     }
 }
 
+struct Frame<'a> {
+    from: i32,
+    tries: std::slice::Iter<'a, PathTrie>,
+    targets: std::slice::Iter<'a, i32>,
+    below: &'a [PathTrie],
+}
+
+impl<'a> Frame<'a> {
+    fn at(from: i32, tries: &'a [PathTrie]) -> Frame<'a> {
+        Frame {
+            from,
+            tries: tries.iter(),
+            targets: [].iter(),
+            below: &[],
+        }
+    }
+}
+
 fn each_leaf(
     graph: &Graph,
     from: i32,
     tries: &[PathTrie],
+    work: &mut Work,
     visit: &mut dyn FnMut(&[i32]),
 ) -> Done<()> {
-    for trie in tries {
-        let targets = graph.targets(from, trie.slot)?;
+    let mut path = vec![Frame::at(from, tries)];
+    while let Some(at) = path.last_mut() {
+        if let Some(&target) = at.targets.next() {
+            let below = at.below;
+            path.push(Frame::at(target, below));
+            continue;
+        }
+        let Some(trie) = at.tries.next() else {
+            path.pop();
+            continue;
+        };
+        let targets = graph.targets(at.from, trie.slot)?;
+        work.steps(1 + targets.len())?;
         if trie.leaf {
             visit(targets);
         }
         if !trie.below.is_empty() {
-            for &target in targets {
-                each_leaf(graph, target, &trie.below, visit)?;
-            }
+            at.targets = targets.iter();
+            at.below = &trie.below;
         }
     }
     Ok(())
@@ -410,4 +435,159 @@ fn roots_at(
         first_at.sort_unstable();
     }
     Ok(first_at.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::graph::records::Records;
+    use crate::testing::{ROUTES, Random};
+    use crate::work::{Budget, Fail, Meter, unmetered as work};
+
+    fn recursively(graph: &Graph, from: i32, tries: &[PathTrie], visited: &mut Vec<Vec<i32>>) {
+        for trie in tries {
+            let targets = graph.targets(from, trie.slot).expect("targets");
+            if trie.leaf {
+                visited.push(targets.to_vec());
+            }
+            for &target in targets {
+                recursively(graph, target, &trie.below, visited);
+            }
+        }
+    }
+
+    const SLOTS: [(&str, &[(&str, &str)]); 3] = [
+        ("stop", &[("next", "stop")]),
+        ("detour", &[("skip", "stop"), ("take", "stop")]),
+        ("route", &[("starts", "stop"), ("detours", "detour")]),
+    ];
+
+    fn random_tries(spec: &Spec, random: &mut Random, kind: &str, depth: u64) -> Vec<PathTrie> {
+        let (_, slots) = SLOTS.iter().find(|(name, _)| *name == kind).expect("kind");
+        let of = spec
+            .kind(spec.kind_named(kind).expect("kind") as i32)
+            .expect("kind");
+        (0..random.below(3))
+            .map(|_| {
+                let (role, target) = slots[random.below(slots.len() as u64) as usize];
+                PathTrie {
+                    slot: of.role(role).expect("role"),
+                    leaf: random.below(2) == 0,
+                    below: if depth == 0 {
+                        Vec::new()
+                    } else {
+                        random_tries(spec, random, target, depth - 1)
+                    },
+                }
+            })
+            .collect()
+    }
+
+    fn pick(random: &mut Random, first: u64, count: u64, most: u64) -> String {
+        (0..random.below(most + 1))
+            .map(|_| (first + random.below(count)).to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    #[test]
+    fn visits_leaves_in_path_order() {
+        let mut random = Random(0x5eed_f1ea_7c0d_e123);
+        let spec = Spec::compile(ROUTES).expect("spec");
+        for _ in 0..60 {
+            let (stops, detours) = (1 + random.below(5), 1 + random.below(3));
+            let mut records = vec![r#"{ "type": "header" }"#.to_string()];
+            for _ in 0..stops {
+                let next = pick(&mut random, 1, stops, 3);
+                records.push(format!(r#"{{ "type": "stop", "next": [{next}] }}"#));
+            }
+            for _ in 0..detours {
+                let (skip, take) = (1 + random.below(stops), 1 + random.below(stops));
+                records.push(format!(
+                    r#"{{ "type": "detour", "skip": {skip}, "take": {take} }}"#
+                ));
+            }
+            let starts = pick(&mut random, 1, stops, 3);
+            let detoured = pick(&mut random, 1 + stops, detours, 2);
+            records.push(format!(
+                r#"{{ "type": "route", "starts": [{starts}], "detours": [{detoured}] }}"#
+            ));
+            let document = format!("[{}]", records.join(","));
+            let records = Arc::new(Records::parse(&spec, document.as_bytes()).expect("records"));
+            let graph = Graph::new(&spec, records);
+            let route = (1 + stops + detours) as i32;
+            let tries = random_tries(&spec, &mut random, "route", 4);
+            let mut expected = Vec::new();
+            recursively(&graph, route, &tries, &mut expected);
+            let mut visited = Vec::new();
+            each_leaf(&graph, route, &tries, &mut work(), &mut |targets| {
+                visited.push(targets.to_vec())
+            })
+            .expect("leaves");
+            assert_eq!(visited, expected);
+        }
+    }
+
+    #[test]
+    fn reads_a_path_of_any_depth() {
+        let spec = Spec::compile(ROUTES).expect("spec");
+        let document = br#"[{ "type": "header" }, { "type": "stop", "next": [1] }, { "type": "route", "starts": [1] }]"#;
+        let records = Arc::new(Records::parse(&spec, document).expect("records"));
+        let graph = Graph::new(&spec, records);
+        let mut trie = PathTrie {
+            slot: 0,
+            leaf: true,
+            below: Vec::new(),
+        };
+        for _ in 0..100_000 {
+            trie = PathTrie {
+                slot: 0,
+                leaf: false,
+                below: vec![trie],
+            };
+        }
+        let mut visited = Vec::new();
+        each_leaf(&graph, 1, &[trie], &mut work(), &mut |targets| {
+            visited.push(targets.to_vec())
+        })
+        .expect("leaves");
+        assert_eq!(visited, [[1]]);
+    }
+
+    #[test]
+    fn stops_a_branching_path_at_its_budget() {
+        let spec = Spec::compile(ROUTES).expect("spec");
+        let document = br#"[{ "type": "header" }, { "type": "stop", "next": [1, 2] }, { "type": "stop", "next": [1, 2] }, { "type": "route", "starts": [1] }]"#;
+        let records = Arc::new(Records::parse(&spec, document).expect("records"));
+        let graph = Graph::new(&spec, records);
+        let mut trie = PathTrie {
+            slot: 0,
+            leaf: true,
+            below: Vec::new(),
+        };
+        for _ in 0..20 {
+            trie = PathTrie {
+                slot: 0,
+                leaf: false,
+                below: vec![trie],
+            };
+        }
+        let meter = Meter {
+            budget: 1e6,
+            time_limit_ms: f64::INFINITY,
+            memory_limit: f64::INFINITY,
+            asked: std::time::Instant::now(),
+        };
+        let mut work = Work::new("test", &meter);
+        let read = each_leaf(&graph, 1, &[trie], &mut work, &mut |_| {});
+        assert!(matches!(
+            read,
+            Err(Fail::Budget {
+                budget: Budget::Steps,
+                ..
+            })
+        ));
+    }
 }
