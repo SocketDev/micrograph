@@ -47,13 +47,13 @@ struct Object<'a> {
     name_next: bool,
 }
 
-/// The first thing in a JSON text that I-JSON (RFC 7493) refuses, in text order:
+/// The text, or the first thing in it that I-JSON (RFC 7493) refuses, in text order:
 /// bytes that are not UTF-8, a lone surrogate or noncharacter (§2.1), a number
 /// past binary64's range (§2.2's SHOULD NOT, required here) or a repeated member
 /// name (§2.3). Text that is no JSON may break here before its parser fails.
-pub fn i_json_break(json: &[u8]) -> Option<String> {
+fn i_json_text(json: &[u8]) -> Result<&str, String> {
     let Ok(text) = std::str::from_utf8(json) else {
-        return Some("is not UTF-8".into());
+        return Err("is not UTF-8".into());
     };
     let mut objects: Vec<Object> = Vec::new();
     let mut names: Vec<Cow<[u8]>> = Vec::new();
@@ -90,13 +90,16 @@ pub fn i_json_break(json: &[u8]) -> Option<String> {
             b'"' => {
                 let (end, escaped) = match string_end(json, text, at + 1) {
                     Ok(Some(found)) => found,
-                    Ok(None) => return None,
-                    Err(problem) => return Some(problem),
+                    Ok(None) => return Ok(text),
+                    Err(problem) => return Err(problem),
                 };
                 if let Some(object) = open.filter(|object| object.name_next) {
                     let raw = &json[at + 1..end];
                     let name = if escaped {
-                        Cow::Owned(unescaped(raw)?)
+                        let Some(name) = unescaped(raw) else {
+                            return Ok(text);
+                        };
+                        Cow::Owned(name)
                     } else {
                         Cow::Borrowed(raw)
                     };
@@ -113,10 +116,10 @@ pub fn i_json_break(json: &[u8]) -> Option<String> {
                     };
                     if repeated {
                         let name = String::from_utf8_lossy(&name);
-                        return Some(format!(
-                            "duplicate member {}",
-                            serde_json::to_string(&name).ok()?
-                        ));
+                        let Ok(name) = serde_json::to_string(&name) else {
+                            return Ok(text);
+                        };
+                        return Err(format!("duplicate member {name}"));
                     }
                     if object.set.is_none() {
                         names.push(name);
@@ -136,7 +139,7 @@ pub fn i_json_break(json: &[u8]) -> Option<String> {
                 if (token.len() > 308 || token.contains(['e', 'E']))
                     && token.parse::<f64>().is_ok_and(f64::is_infinite)
                 {
-                    return Some("has a number beyond binary64's range".into());
+                    return Err("has a number beyond binary64's range".into());
                 }
                 at = end - 1;
             }
@@ -144,14 +147,12 @@ pub fn i_json_break(json: &[u8]) -> Option<String> {
         }
         at += 1;
     }
-    None
+    Ok(text)
 }
 
-pub(crate) fn text_break(json: &[u8]) -> Done<()> {
-    match i_json_break(json) {
-        Some(problem) => Err(Fail::Text(format!("Document text: {problem}"))),
-        None => Ok(()),
-    }
+/// The text, unless I-JSON refuses it.
+pub(crate) fn text_break(json: &[u8]) -> Done<&str> {
+    i_json_text(json).map_err(|problem| Fail::Text(format!("Document text: {problem}")))
 }
 
 // Where a string's closing quote is, and whether it has escapes; `None` for text
@@ -213,7 +214,11 @@ fn unescaped(raw: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::i_json_break;
+    use super::i_json_text;
+
+    fn i_json_break(json: &[u8]) -> Option<String> {
+        i_json_text(json).err()
+    }
 
     #[test]
     fn finds_the_first_break_in_text_order() {

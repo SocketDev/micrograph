@@ -2,9 +2,9 @@ use std::fmt;
 
 use rustc_hash::FxHashMap;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Value};
 
-use crate::graph::records::{Records, Releasing, kind_of, no_object, release};
+use crate::graph::members::{Light, Members};
+use crate::graph::records::{Records, kind_of, no_object};
 use crate::spec::Spec;
 use crate::util::i_json::text_break;
 use crate::util::js::number;
@@ -46,7 +46,7 @@ pub enum Read {
 
 /// Reads every record, keeping going past a record its form refuses.
 pub fn read_document(spec: &Spec, json: &[u8]) -> Done<Read> {
-    text_break(json)?;
+    let text = text_break(json)?;
     let mut reader = Reader {
         spec,
         document: Document {
@@ -62,9 +62,8 @@ pub fn read_document(spec: &Spec, json: &[u8]) -> Done<Read> {
         scoped: false,
         failed: None,
     };
-    let mut deserializer = serde_json::Deserializer::from_slice(json);
-    deserializer.disable_recursion_limit();
-    let read = serde_stacker::Deserializer::new(&mut deserializer)
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    let read = deserializer
         .deserialize_any(&mut reader)
         .and_then(|()| deserializer.end());
     if let Some(fail) = reader.failed {
@@ -102,18 +101,14 @@ impl Reader<'_> {
         ));
     }
 
-    fn record(&mut self, record: &Value, at: usize) -> Done<()> {
+    fn record(&mut self, object: Option<&Members>, at: usize) -> Done<()> {
         let spec = self.spec;
-        let object = match record {
-            Value::Object(object) => Some(object),
-            _ => None,
-        };
         let code = self.classify(object, at);
         self.document.codes.push(code);
         if at > 0
             && matches!(
                 object.and_then(|object| object.get(&spec.type_member)),
-                Some(Value::String(name)) if *name == spec.header_type
+                Some(Light::Str(name)) if *name == spec.header_type
             )
         {
             self.document
@@ -154,14 +149,14 @@ impl Reader<'_> {
         Ok(())
     }
 
-    fn classify(&mut self, record: Option<&Map<String, Value>>, at: usize) -> i32 {
+    fn classify(&mut self, record: Option<&Members>, at: usize) -> i32 {
         let spec = self.spec;
         let kind_type = record.and_then(|record| record.get(&spec.type_member));
-        if let (Some(record), Some(Value::String(name))) = (record, kind_type)
+        if let (Some(record), Some(Light::Str(name))) = (record, kind_type)
             && *name == spec.overlay_type
         {
             self.block = spec.blocks.len();
-            if record.contains_key("scope") {
+            if record.has("scope") {
                 self.scoped = true;
                 return -1;
             }
@@ -179,7 +174,7 @@ impl Reader<'_> {
         };
         let order = spec.kinds[kind].block;
         if order < self.block
-            && let Some(Value::String(name)) = kind_type
+            && let Some(Light::Str(name)) = kind_type
         {
             self.out_of_block.push(Problem::at(
                 &spec.rules.blocks,
@@ -192,21 +187,21 @@ impl Reader<'_> {
     }
 }
 
-fn header_break(spec: &Spec, first: Option<&Value>) -> Option<Problem> {
+fn header_break(spec: &Spec, first: Option<&Members>) -> Option<Problem> {
     let rules = &spec.rules;
     let broken = |rule: &str, detail: String| Some(Problem::at(rule, 0, detail));
     let header = match first {
-        Some(Value::Object(header))
+        Some(header)
             if matches!(
                 header.get(&spec.type_member),
-                Some(Value::String(name)) if *name == spec.header_type
+                Some(Light::Str(name)) if *name == spec.header_type
             ) =>
         {
             header
         }
         _ => return broken(&rules.header, "the first record is no header".into()),
     };
-    if !matches!(header.get("spec"), Some(Value::String(name)) if *name == spec.name) {
+    if !matches!(header.get("spec"), Some(Light::Str(name)) if *name == spec.name) {
         return broken(
             &rules.header,
             format!("the header's spec is not {}", spec.name),
@@ -214,32 +209,18 @@ fn header_break(spec: &Spec, first: Option<&Value>) -> Option<Problem> {
     }
     match header.get("version") {
         None => broken(&rules.version, "the header has no version".into()),
-        Some(Value::Number(version)) if version.as_f64() == Some(spec.version) => None,
-        Some(Value::Number(version)) => broken(
+        Some(Light::Number(version)) if *version == spec.version => None,
+        Some(Light::Number(version)) => broken(
             &rules.version,
-            format!(
-                "no reader for version {}",
-                number(version.as_f64().unwrap_or(f64::NAN))
-            ),
+            format!("no reader for version {}", number(*version)),
         ),
         Some(other) => broken(
             &rules.version,
             format!(
                 "the header's version is {}, not a number",
-                json_type_of(other)
+                other.type_name()
             ),
         ),
-    }
-}
-
-fn json_type_of(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "null",
-        Value::Array(_) => "an array",
-        Value::Object(_) => "an object",
-        Value::String(_) => "a string",
-        Value::Bool(_) => "a boolean",
-        Value::Number(_) => "a number",
     }
 }
 
@@ -251,23 +232,22 @@ impl<'de> Visitor<'de> for &mut Reader<'_> {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        let Some(first) = seq.next_element_seed(Releasing)? else {
+        let mut members = Members::default();
+        let Some(first) = members.read_next(&mut seq)? else {
             self.header = header_break(self.spec, None);
             return Ok(());
         };
-        self.header = header_break(self.spec, Some(&first));
+        self.header = header_break(self.spec, first);
         let mut read = match self.header {
             Some(_) => Ok(()),
-            None => self.record(&first, 0),
+            None => self.record(first, 0),
         };
-        release(first);
         let mut at = 1;
         while self.header.is_none() && read.is_ok() {
-            let Some(record) = seq.next_element_seed(Releasing)? else {
+            let Some(record) = members.read_next(&mut seq)? else {
                 return Ok(());
             };
-            read = self.record(&record, at);
-            release(record);
+            read = self.record(record, at);
             at += 1;
         }
         if let Err(fail) = read {

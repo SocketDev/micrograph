@@ -370,6 +370,18 @@ describe('the native core rules', () => {
     ).rejects.toHaveProperty('message', 'text:\nDocument text: is not UTF-8')
   })
 
+  it('agree on escaped member names', async () => {
+    const records = [
+      String.raw`{"type":"package","\u0069d":"a"}`,
+      String.raw`{"\u0074ype":"dependency","package":1,"dependsOn":[1.5]}`,
+      String.raw`{"type":"dependency","package":1,"dir\u0065ct":true,"dependsOn":[]}`,
+    ]
+    const json = `${JSON.stringify(exampleDoc()).slice(0, -1)},${records.join(',')}]`
+    const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, JSON.parse(json), new TextEncoder().encode(json))
+    expect(native).toEqual(ts)
+    expect(ts.length).toBeGreaterThan(0)
+  })
+
   it('refuses text that is no JSON', async () => {
     await expect(
       NATIVE.coreProblemsOf(new NATIVE.NativeSpec(MICRO_SBOM_SPEC.source), new TextEncoder().encode('[{')),
