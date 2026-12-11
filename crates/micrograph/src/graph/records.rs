@@ -1,9 +1,10 @@
 use std::fmt;
 
-use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
-use serde_json::{Map, Value};
+use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 
+use crate::graph::members::{Light, Members};
 use crate::spec::{Arity, ParseStep, Slot, Spec};
+use crate::util::bytes::exact;
 use crate::util::i_json::text_break;
 use crate::util::interner::{Interner, Symbol};
 use crate::util::js::number;
@@ -119,13 +120,12 @@ impl Records {
     }
 
     pub fn parse(spec: &Spec, json: &[u8]) -> Done<Records> {
-        text_break(json)?;
+        let text = text_break(json)?;
         let mut records = Records::default();
         let mut failed = None;
-        let mut deserializer = serde_json::Deserializer::from_slice(json);
-        // JSON.parse takes any depth; the stack grows on the heap to match.
-        deserializer.disable_recursion_limit();
-        let read = serde_stacker::Deserializer::new(&mut deserializer)
+        let mut deserializer = serde_json::Deserializer::from_str(text);
+        // Readers nest a few levels; deeper values are skipped without recursing.
+        let read = deserializer
             .deserialize_seq(RecordsVisitor {
                 spec,
                 records: &mut records,
@@ -142,7 +142,19 @@ impl Records {
             )));
         }
         records.check_targets(spec)?;
+        records.shrink_to_fit();
         Ok(records)
+    }
+
+    fn shrink_to_fit(&mut self) {
+        exact(&mut self.kinds);
+        exact(&mut self.forms);
+        exact(&mut self.list_at);
+        exact(&mut self.list_start);
+        exact(&mut self.targets);
+        exact(&mut self.string_at);
+        exact(&mut self.strings);
+        self.interner.shrink_to_fit();
     }
 
     fn check_targets(&self, spec: &Spec) -> Done<()> {
@@ -183,11 +195,10 @@ impl Records {
         self.string_at.push(self.strings.len() as u32);
     }
 
-    fn push(&mut self, spec: &Spec, record: &Value, at: usize) -> Done<()> {
-        let rules = &spec.rules;
-        let Value::Object(record) = record else {
+    fn push(&mut self, spec: &Spec, record: Option<&Members>, at: usize) -> Done<()> {
+        let Some(record) = record else {
             return Err(Fail::Record {
-                rule: rules.record.clone(),
+                rule: spec.rules.record.clone(),
                 message: no_object(spec, at),
             });
         };
@@ -205,15 +216,15 @@ impl Records {
     pub(crate) fn read(
         &mut self,
         spec: &Spec,
-        record: &Map<String, Value>,
+        record: &Members,
         kind: usize,
         at: usize,
         far_fails: bool,
     ) -> Done<Parsed> {
         let rules = &spec.rules;
         let kind = &spec.kinds[kind];
-        let has = |member: &str| record.contains_key(member);
-        let is_true = |member: &str| record.get(member) == Some(&Value::Bool(true));
+        let has = |member: &str| record.has(member);
+        let is_true = |member: &str| matches!(record.get(member), Some(Light::Bool(true)));
         let Some(form) = kind.form_of(has, is_true) else {
             return Err(Fail::Record {
                 rule: rules.form.clone(),
@@ -237,7 +248,8 @@ impl Records {
             empty: Vec::new(),
         };
         let target =
-            |parsed: &mut Parsed, slot: usize, declared: &Slot, value: &Value| match integer(value)
+            |parsed: &mut Parsed, slot: usize, declared: &Slot, value: Option<f64>| match value
+                .and_then(integer)
             {
                 Some(Ok(target)) => Ok(target),
                 Some(Err(far)) if far_fails => Err(no_record(spec, at, declared, number(far))),
@@ -255,7 +267,7 @@ impl Records {
                     };
                     match record.get(&field.name) {
                         None if field.optional => parsed.strings[string] = None,
-                        Some(Value::String(value)) => {
+                        Some(Light::Str(value)) => {
                             parsed.strings[string] = Some(self.interner.intern(value)?);
                         }
                         _ => return Err(missing(&field.name)),
@@ -273,22 +285,23 @@ impl Records {
                         let Some(value) = value else {
                             return Err(missing(&declared.name));
                         };
-                        let one = target(&mut parsed, slot, declared, value)?;
+                        let one = target(&mut parsed, slot, declared, value.number())?;
                         parsed.lists[slot] = vec![one];
                         continue;
                     }
                     let Some(value) = value else {
                         continue;
                     };
-                    let Value::Array(entries) = value else {
+                    let Light::Array(entries) = value else {
                         return Err(missing(&declared.name));
                     };
+                    let entries = record.entries(entries);
                     if entries.is_empty() {
                         parsed.empty.push(slot);
                     }
                     parsed.lists[slot] = Vec::with_capacity(entries.len());
                     for entry in entries {
-                        let next = target(&mut parsed, slot, declared, entry)?;
+                        let next = target(&mut parsed, slot, declared, *entry)?;
                         parsed.lists[slot].push(next);
                     }
                 }
@@ -313,141 +326,25 @@ pub(crate) fn no_object(spec: &Spec, at: usize) -> String {
     format!("{}: record {at} is no JSON object", spec.rules.record)
 }
 
-/// Reads a value as `Value` does, releasing what a failed read built so far
-/// and what a repeated name replaces, which serde would drop recursively.
-pub(crate) struct Releasing;
-
-impl<'de> DeserializeSeed<'de> for Releasing {
-    type Value = Value;
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Releasing {
-    type Value = Value;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a JSON value")
-    }
-
-    fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
-        Ok(Value::Bool(value))
-    }
-
-    fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
-        Ok(Value::from(value))
-    }
-
-    fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
-        Ok(Value::from(value))
-    }
-
-    fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
-        Ok(Value::from(value))
-    }
-
-    fn visit_str<E>(self, value: &str) -> Result<Value, E> {
-        Ok(Value::String(value.to_string()))
-    }
-
-    fn visit_string<E>(self, value: String) -> Result<Value, E> {
-        Ok(Value::String(value))
-    }
-
-    fn visit_unit<E>(self) -> Result<Value, E> {
-        Ok(Value::Null)
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-        let mut items = Vec::new();
-        loop {
-            match seq.next_element_seed(Releasing) {
-                Ok(Some(item)) => items.push(item),
-                Ok(None) => return Ok(Value::Array(items)),
-                Err(problem) => {
-                    release(Value::Array(items));
-                    return Err(problem);
-                }
-            }
-        }
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        let mut members = Map::new();
-        loop {
-            let read = match map.next_key::<String>() {
-                Ok(Some(name)) => map
-                    .next_value_seed(Releasing)
-                    .map(|value| Some((name, value))),
-                Ok(None) => Ok(None),
-                Err(problem) => Err(problem),
-            };
-            match read {
-                Ok(Some((name, value))) => {
-                    if let Some(replaced) = members.insert(name, value) {
-                        release(replaced);
-                    }
-                }
-                Ok(None) => return Ok(Value::Object(members)),
-                Err(problem) => {
-                    release(Value::Object(members));
-                    return Err(problem);
-                }
-            }
-        }
-    }
-}
-
-/// Drops a value without recursing, as the reader takes any depth.
-pub(crate) fn release(value: Value) {
-    let flat = |value: &Value| !matches!(value, Value::Array(_) | Value::Object(_));
-    let shallow = match &value {
-        Value::Object(members) => members.values().all(|member| match member {
-            Value::Array(items) => items.iter().all(flat),
-            member => flat(member),
-        }),
-        _ => false,
-    };
-    if shallow {
-        return;
-    }
-    let mut pending = vec![value];
-    while let Some(value) = pending.pop() {
-        match value {
-            Value::Array(items) => pending.extend(items),
-            Value::Object(members) => pending.extend(members.into_iter().map(|(_, value)| value)),
-            _ => {}
-        }
-    }
-}
-
 /// The node kind a record's type names, if it is one.
-pub(crate) fn kind_of(spec: &Spec, record: &Map<String, Value>) -> Option<usize> {
+pub(crate) fn kind_of(spec: &Spec, record: &Members) -> Option<usize> {
     match record.get(&spec.type_member) {
-        Some(Value::String(name)) => spec.kind_named(name),
+        Some(Light::Str(name)) => spec.kind_named(name),
         _ => None,
     }
 }
 
 // A JSON integer, as `Number.isInteger` takes it; positions are 32-bit.
 // A whole number past 32 bits is the position of no record.
-fn integer(value: &Value) -> Option<Result<i32, f64>> {
-    let Value::Number(number) = value else {
-        return None;
-    };
-    let float = number.as_f64()?;
+fn integer(float: f64) -> Option<Result<i32, f64>> {
     if float.fract() != 0.0 {
         return None;
     }
-    Some(
-        match number.as_i64().and_then(|whole| i32::try_from(whole).ok()) {
-            Some(whole) => Ok(whole),
-            None if float >= i32::MIN as f64 && float <= i32::MAX as f64 => Ok(float as i32),
-            None => Err(float),
-        },
-    )
+    Some(if float >= i32::MIN as f64 && float <= i32::MAX as f64 {
+        Ok(float as i32)
+    } else {
+        Err(float)
+    })
 }
 
 fn no_record(spec: &Spec, at: usize, slot: &Slot, to: impl fmt::Display) -> Fail {
@@ -482,10 +379,10 @@ impl<'de> Visitor<'de> for RecordsVisitor<'_> {
             return Ok(());
         }
         self.records.push_none();
+        let mut members = Members::default();
         let mut at = 1;
-        while let Some(record) = seq.next_element_seed(Releasing)? {
-            let pushed = self.records.push(self.spec, &record, at);
-            release(record);
+        while let Some(record) = members.read_next(&mut seq)? {
+            let pushed = self.records.push(self.spec, record, at);
             if let Err(fail) = pushed {
                 *self.failed = Some(fail);
                 return Ok(());

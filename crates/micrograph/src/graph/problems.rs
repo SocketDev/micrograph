@@ -289,7 +289,7 @@ mod tests {
     }
 
     #[test]
-    fn releases_a_deep_value_a_read_leaves_and_refuses_a_repeated_name() {
+    fn refuses_a_broken_or_repeated_record_past_a_deep_value() {
         let spec = Spec::compile(ROUTES).expect("a spec");
         let deep = format!("{}1{}", "[".repeat(200_000), "]".repeat(200_000));
         let broken = format!(r#"[{HEADER}, {{ "type": "stop", "more": {deep}, "x": }}]"#);

@@ -2,6 +2,13 @@ use std::collections::{HashMap, HashSet};
 use std::mem::{align_of, size_of};
 use std::sync::Arc;
 
+// An allocator may keep a shrunk block whole, so a list is copied to fit.
+pub fn exact<T: Copy>(list: &mut Vec<T>) {
+    if list.capacity() > list.len() {
+        *list = list.to_vec();
+    }
+}
+
 /// Bytes a value holds on the heap, as its allocations size them.
 ///
 /// `Arc` has no impl: a shared allocation is counted once, by whoever shares it.
