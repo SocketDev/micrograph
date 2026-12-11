@@ -15,7 +15,15 @@ const CHUNK_MAX = 64
 const CHUNK_AVERAGE = 4
 const BOUNDARY = (2 ** 32 * CHUNK_AVERAGE) / CHUNK_MAX
 
-export const GRAPH_ITEM_BUDGET = 10_000_000
+export const GRAPH_ITEM_FLOOR = 10_000_000
+// Past the floor, a document resolving more items per JSON value it holds
+// than this is refused, as a chunk tree's exponential reach is.
+export const GRAPH_ITEMS_PER_VALUE = 256
+
+/** The default `itemBudget` of a document, by the JSON values it holds. */
+export function graphItemBudget(doc: readonly unknown[]): number {
+  return Math.max(GRAPH_ITEM_FLOOR, GRAPH_ITEMS_PER_VALUE * jsonItems(doc))
+}
 
 /** A body or chunk record, as a writer builds it or a reader finds it. */
 export class GraphRecordRef {
@@ -417,7 +425,7 @@ export class GraphRecordReader {
   constructor(
     private readonly records: GraphUnscoped,
     private readonly bodyCheck: (name: string, value: unknown) => boolean,
-    private readonly itemBudget = GRAPH_ITEM_BUDGET,
+    private readonly itemBudget = GRAPH_ITEM_FLOOR,
   ) {}
 
   /** `before`: the position of the record holding the value. */

@@ -29,6 +29,7 @@ import {
   GraphRecordReader,
   GraphRecordRef,
   graphChunkSpot,
+  graphItemBudget,
   graphRecordPosition,
   graphWrittenJson,
 } from './overlay-records.js'
@@ -799,7 +800,7 @@ export type GraphOverlayLoadOptions = {
   /**
    * The most items the values as read may hold (§8), counted before they are
    * built, past which reading throws a `GraphBudgetError`; by default
-   * `GRAPH_ITEM_BUDGET`. A host limit, not a rule of the spec.
+   * `graphItemBudget` of the document. A host limit, not a rule of the spec.
    */
   itemBudget?: number
 } & (
@@ -872,7 +873,11 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       store.spec,
     )
     const loaded = new Map<GraphOverlayName<Values>, Loaded>()
-    const reader = graphRecordReader(registry, bodies, itemBudget)
+    const reader = graphRecordReader(
+      registry,
+      bodies,
+      itemBudget ?? graphItemBudget(doc),
+    )
     // Values read from one body are one object, so they share its text too.
     const textOfShared = new Map<unknown, string>()
     for (const overlay of registeredGraphOverlays(registry, scoped)) {

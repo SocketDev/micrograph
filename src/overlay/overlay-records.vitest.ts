@@ -9,12 +9,13 @@ import {
   defineGraphOverlayRegistry,
 } from './overlay-registry.js'
 import {
-  GRAPH_ITEM_BUDGET,
+  GRAPH_ITEM_FLOOR,
   GraphRecordPool,
   GraphRecordReader,
   GraphRecordRef,
   graphChunkSpot,
   graphDigest,
+  graphItemBudget,
   graphRecordPosition,
 } from './overlay-records.js'
 import { GraphBudgetError } from './subject-index.js'
@@ -339,10 +340,38 @@ describe('Bounding values as read', () => {
   it('refuses a small document holding more items than its budget, before building them', async () => {
     const doc = await repeated(5)
     expect(JSON.stringify(doc).length).toBeLessThan(2000)
-    const refused = new GraphBudgetError('itemBudget', GRAPH_ITEM_BUDGET)
+    const refused = new GraphBudgetError('itemBudget', GRAPH_ITEM_FLOOR)
     await expect(RichSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toEqual(refused)
     await expect(validateRichSBOM(doc, REGISTRY)).rejects.toEqual(refused)
   })
+
+  it('reads a large document past the floor, its budget scaled by its size', async () => {
+    const store = newStore()
+    const packages = Array.from({ length: 160 }, (_, at) =>
+      store.add(pkg(`pkg:npm/q${at}@1`)),
+    )
+    app(
+      store,
+      packages.map(at => store.add(dep(at))),
+    )
+    const overlays = new RichSBOMOverlays(store, REGISTRY)
+    const links = Array.from({ length: 300 }, (_, k) => ({
+      url: `https://example.com/${k}`,
+    }))
+    for (const [at, node] of packages.entries()) {
+      for (let k = 0; k < 130; k++) {
+        overlays.set('example.affects', [node], { id: `EX-${at}-${k}`, links })
+      }
+    }
+    const doc = await overlays.document()
+    expect(graphItemBudget(doc)).toBeGreaterThan(GRAPH_ITEM_FLOOR)
+    await expect(
+      RichSBOMOverlays.load(doc, identity, REGISTRY, { itemBudget: GRAPH_ITEM_FLOOR }),
+    ).rejects.toEqual(new GraphBudgetError('itemBudget', GRAPH_ITEM_FLOOR))
+    expect(await rules(doc)).toEqual([])
+    const read = await RichSBOMOverlays.load(doc, identity, REGISTRY)
+    expect([...read.subjects('example.affects')]).toHaveLength(160)
+  }, 60_000)
 
   it('counts the elements of a record’s own repeated chunks', async () => {
     const written = await lines(3)
@@ -358,7 +387,7 @@ describe('Bounding values as read', () => {
     }
     const doc = withChunks(written, chunks, written.scoped + 4)
     await expect(RichSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toEqual(
-      new GraphBudgetError('itemBudget', GRAPH_ITEM_BUDGET),
+      new GraphBudgetError('itemBudget', GRAPH_ITEM_FLOOR),
     )
   })
 

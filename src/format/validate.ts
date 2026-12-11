@@ -20,6 +20,7 @@ import {
   isGraphBodySpec,
   isGraphOverlayName,
 } from '../overlay/overlay-registry.js'
+import { graphItemBudget } from '../overlay/overlay-records.js'
 import { RichSBOMRecordError } from '../store/store.js'
 
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
@@ -103,7 +104,11 @@ export async function validateRichSBOM<Values>(
     return [{ rule: error.rule, detail: error.message }]
   }
   const { scoped: scopedRecords, bodies } = overlays
-  const reader = graphRecordReader(registry, bodies, itemBudget)
+  const reader = graphRecordReader(
+    registry,
+    bodies,
+    itemBudget ?? graphItemBudget(doc),
+  )
   const bodyAt = new Map<string, number>()
   for (const [at, { name, value }] of bodies) {
     const text = jsonText(value)
