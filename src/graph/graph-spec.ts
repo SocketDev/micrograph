@@ -1780,6 +1780,42 @@ export function graphMemberType(
   return below && { type: below, step: key }
 }
 
+const structuredTypes = new WeakMap<GraphValueType, boolean>()
+
+// Only lists and shared bodies are written apart from the value holding them.
+export function graphValueStructured(type: GraphValueType): boolean {
+  switch (type.type) {
+    case 'list':
+    case 'shared':
+      return true
+    case 'ref':
+    case 'map':
+    case 'object':
+      break
+    default:
+      return false
+  }
+  let found = structuredTypes.get(type)
+  if (found === undefined) {
+    found = holdsStructure(type)
+    structuredTypes.set(type, found)
+  }
+  return found
+}
+
+function holdsStructure(type: GraphValueType): boolean {
+  switch (type.type) {
+    case 'ref':
+      return graphValueStructured(type.value)
+    case 'map':
+      return graphValueStructured(type.values)
+    case 'object':
+      return [...type.properties.values()].some(graphValueStructured)
+    default:
+      return false
+  }
+}
+
 export function graphValueCheck(
   type: GraphValueType,
 ): (value: unknown) => boolean {
@@ -1797,8 +1833,8 @@ export function graphValueCheck(
     case 'boolean':
       return value => typeof value === 'boolean'
     case 'enum': {
-      const values = type.values
-      return value => values.some(allowed => allowed === value)
+      const values: ReadonlySet<string> = new Set(type.values)
+      return value => typeof value === 'string' && values.has(value)
     }
     case 'map': {
       const check = graphValueCheck(type.values)
@@ -1827,23 +1863,23 @@ export function graphValueCheck(
           graphValueCheck(property),
         ]),
       )
-      const required = type.required
+      const required: ReadonlySet<string> = new Set(type.required)
       return value => {
         if (!isJson(value)) {
           return false
         }
+        let present = 0
         for (const key of Object.keys(value)) {
-          if (!checks.has(key)) {
+          const check = checks.get(key)
+          const member = value[key]
+          if (!check || (member !== undefined && !check(member))) {
             return false
           }
-        }
-        for (const [name, check] of checks) {
-          const member = value[name]
-          if (member === undefined ? required.includes(name) : !check(member)) {
-            return false
+          if (member !== undefined && required.has(key)) {
+            present++
           }
         }
-        return true
+        return present === required.size
       }
     }
   }

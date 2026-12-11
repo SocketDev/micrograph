@@ -1,5 +1,9 @@
 import { RICH_SBOM_OVERLAY_SPECS } from './rich-sbom-overlays.generated.js'
-import { graphMemberType, sameGraphValueType } from '../graph/graph-spec.js'
+import {
+  graphMemberType,
+  graphValueStructured,
+  sameGraphValueType,
+} from '../graph/graph-spec.js'
 import { isObject } from '../format/document.js'
 import { refuseNonIJsonString } from '../util/canonical-json.js'
 
@@ -114,6 +118,9 @@ export function graphSharedValuesAccepted<Values>(
   type: GraphValueType,
   value: unknown,
 ): boolean {
+  if (!graphValueStructured(type)) {
+    return true
+  }
   switch (type.type) {
     case 'shared':
       return (
