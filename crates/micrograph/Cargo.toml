@@ -7,6 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+hashbrown = { version = "0.16", default-features = false }
 num-bigint = "0.4"
 rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }

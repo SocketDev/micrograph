@@ -4,6 +4,7 @@ use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 
 use crate::graph::members::{Light, Members};
 use crate::spec::{Arity, ParseStep, Slot, Spec};
+use crate::util::bytes::exact;
 use crate::util::i_json::text_break;
 use crate::util::interner::{Interner, Symbol};
 use crate::util::js::number;
@@ -141,7 +142,19 @@ impl Records {
             )));
         }
         records.check_targets(spec)?;
+        records.shrink_to_fit();
         Ok(records)
+    }
+
+    fn shrink_to_fit(&mut self) {
+        exact(&mut self.kinds);
+        exact(&mut self.forms);
+        exact(&mut self.list_at);
+        exact(&mut self.list_start);
+        exact(&mut self.targets);
+        exact(&mut self.string_at);
+        exact(&mut self.strings);
+        self.interner.shrink_to_fit();
     }
 
     fn check_targets(&self, spec: &Spec) -> Done<()> {
