@@ -764,7 +764,6 @@ impl Space {
                 if !ranks.contains_key(above) {
                     let listed = self.list_below(kind, above, work)?;
                     work.steps(listed.len())?;
-                    work.hold(listed.len() as f64)?;
                     let mut rank = HashMap::default();
                     for (at, &listed) in listed.iter().enumerate() {
                         rank.entry(listed).or_insert(at);

@@ -5,7 +5,7 @@ import { GRAPH_QUERY_LIMITS, GraphQueryError, Q } from './graph-query.js'
 import { ATLAS, ATLAS_HEADER, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
 import { listedNodes, queryEngine, subjectPaths, universeNodes, valueOf } from '../testing/test-query.js'
 import { referencePaths } from '../testing/test-paths-reference.js'
-import { answered, memberLayers, randomModules, withoutUniverse } from '../testing/test-utils.js'
+import { answered, dependencyLayers, memberLayers, randomModules, withoutUniverse } from '../testing/test-utils.js'
 import {
   compareChains,
   crossingPaths,
@@ -907,6 +907,18 @@ describe('query results', () => {
     expect(answered(await engine.run(plan, { budget: 1e6 + 0.5 })).value.sort).toBe('chains')
   })
 
+  it('fail a listing the steps left cannot pay before listing it', async () => {
+    const engine = queryEngine(RICH_SBOM_SPEC, dependencyLayers(80))
+    const graphs = Q.subgraph('group', Q.subjects('group'), Q.nodes('package', 'id', 'x@1').listers('subject', 'dependency'))
+    const budget = 1e6
+    const failed = await engine.run(engine.compile(graphs.allPaths()), { budget })
+    expect(failed).toMatchObject({
+      ok: false,
+      error: { kind: 'steps', message: expect.stringMatching(/has about 2\^\d+ paths/) },
+    })
+    expect(failed.stats.steps).toBeLessThan(budget)
+  })
+
   it('answer a run within its limits while another run on the same build fails', async () => {
     const doc = memberLayers(12)
     const engine = queryEngine(RICH_SBOM_SPEC, doc)
@@ -946,12 +958,12 @@ describe('query results', () => {
     }
     const { nodes, steps, held } = await universeNodes(value.universe)
     expect(steps).toBeGreaterThan(0)
-    expect(held).toBeGreaterThanOrEqual(2 * nodes.length)
+    expect(held).toBeGreaterThanOrEqual(8 * nodes.length)
     const again = await universeNodes(value.universe)
     expect(again.steps).toBeGreaterThanOrEqual(nodes.length)
-    expect(again.held).toBeGreaterThanOrEqual(nodes.length)
+    expect(again.held).toBe(0)
     expect(await value.universe.nodes({ budget: 0 })).toMatchObject({ ok: false, error: { kind: 'steps' } })
-    expect(await value.universe.nodes({ memoryLimit: 0 })).toMatchObject({ ok: false, error: { kind: 'memory' } })
+    expect(await value.universe.nodes({ memoryLimit: 0 })).toMatchObject({ ok: true })
   })
 
   it('charge the overlay index to the run that inverts it', async () => {

@@ -5,6 +5,7 @@ use crate::query::counts::Count;
 use crate::query::hits::{Hits, Lists};
 use crate::query::model::{Model, for_each_strongly_connected};
 use crate::query::paths::{Condensed, Cone, Subgraph, condense, unrewritten_cone, walk_cone};
+use crate::util::bytes::{HeapBytes, flat};
 use crate::util::interner::Symbol;
 use crate::work::{Done, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
@@ -71,17 +72,6 @@ pub struct Crossings {
 }
 
 impl Crossings {
-    pub fn held(&self) -> f64 {
-        let mut held = 0;
-        for (_, uses) in &self.by_into {
-            held += 2 * uses.len() + 1;
-        }
-        for (_, nodes) in self.by_identity.iter() {
-            held += nodes.len() + 1;
-        }
-        held as f64
-    }
-
     pub fn by_into(&self, into: i32) -> &[CrossingUse] {
         self.into_at
             .get(&into)
@@ -199,14 +189,6 @@ pub struct Unresolved {
 }
 
 impl Unresolved {
-    pub fn held(&self) -> f64 {
-        let mut held = self.nodes.len();
-        for (_, hit) in self.hits.iter() {
-            held += hit.len() + 1;
-        }
-        held as f64
-    }
-
     pub fn load(model: &Model, work: &mut Work, marked: &[i32]) -> Done<Unresolved> {
         let mut nodes: Vec<i32> = (0..model.size)
             .filter(|&at| model.unresolved[at] != 0)
@@ -617,5 +599,25 @@ impl IntoPathsIndex {
             entry_base,
             entry_sources,
         })
+    }
+}
+
+impl HeapBytes for IdentityHits {
+    fn heap_bytes(&self) -> usize {
+        self.hits.heap_bytes() + self.index.heap_bytes()
+    }
+}
+
+flat!(CrossingUse);
+
+impl HeapBytes for Crossings {
+    fn heap_bytes(&self) -> usize {
+        self.by_into.heap_bytes() + self.into_at.heap_bytes() + self.by_identity.heap_bytes()
+    }
+}
+
+impl HeapBytes for Unresolved {
+    fn heap_bytes(&self) -> usize {
+        self.nodes.heap_bytes() + self.hits.heap_bytes()
     }
 }

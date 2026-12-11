@@ -3,6 +3,7 @@ use std::sync::OnceLock;
 use crate::graph::records::Records;
 use crate::graph::spec::{Spec, Walk};
 use crate::query::hits::{Components, Lists, Replace};
+use crate::util::bytes::HeapBytes;
 use crate::util::interner::Symbol;
 use crate::work::{Done, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
@@ -248,8 +249,6 @@ pub struct Model {
     pub is_from: Vec<u8>,
     pub replace: Vec<Replace>,
     pub replacing_to: Lists,
-    // Each key `replacing_to` lists and its identities, as `held` counts them.
-    replacing_held: usize,
     pub full: Components,
     // Empty when the walk rewrites nothing, and the cut graph is the full one.
     pub cut: Components,
@@ -366,7 +365,6 @@ impl Model {
             is_from: vec![0; size],
             replace: Vec::new(),
             replacing_to: no_lists(),
-            replacing_held: 0,
             full: Components {
                 of: Vec::new(),
                 members: no_lists(),
@@ -381,38 +379,6 @@ impl Model {
         }
     }
 
-    /// The values the model holds at a point of its load.
-    fn held(&self, loaded: Loaded) -> f64 {
-        let adjacency = |lists: &Lists| lists.start.len() + lists.targets.len();
-        let size = self.size;
-        let mut held = adjacency(&self.step)
-            + adjacency(&self.reverse_step)
-            + adjacency(&self.roots)
-            + adjacency(&self.root_listers)
-            + adjacency(&self.rewrites)
-            + self.enter.as_ref().map_or(0, adjacency)
-            + self.owners.as_ref().map_or(0, adjacency)
-            + adjacency(&self.by_subject)
-            + adjacency(&self.by_into)
-            // kinds, pairFrom, pairTo, subjectOf, crossing, unresolved, identityOf, isFrom, names
-            + 9 * size;
-        if loaded.full {
-            held += adjacency(&self.full.members) + self.full.of.len();
-        }
-        if loaded.cut {
-            held += adjacency(&self.cut.members) + self.cut.of.len();
-        }
-        for context in &self.contexts {
-            held += context.pairs.len() + 2 * (context.to_keys.len() + context.from_keys.len());
-        }
-        held += self.identity_roots.targets.len()
-            + self.identity_sources.targets.len()
-            + self.identity_context.len();
-        held += self.replacing_held;
-        held += self.frontiers.targets.len() + self.frontier_of.len();
-        held as f64
-    }
-
     pub fn has_rewrites(&self) -> bool {
         self.contexts.len() > 1
     }
@@ -423,41 +389,31 @@ impl Model {
             return error(format!("The spec has no walk {walk_name}"));
         };
         let mut model = Model::new(spec, walk_at, records);
-        let mut charged = 0.0;
-        let mut loaded = Loaded::default();
-        let mut phase =
-            |model: &Model, loaded: Loaded, steps: usize, work: &mut Work| -> Done<()> {
-                work.steps(steps)?;
-                let held = model.held(loaded);
-                work.hold(held - charged)?;
-                charged = held;
-                Ok(())
-            };
+        let mut charged = 0;
+        let mut phase = |model: &Model, steps: usize, work: &mut Work| -> Done<()> {
+            work.steps(steps)?;
+            let bytes = model.heap_bytes();
+            work.keep(bytes - charged)?;
+            charged = bytes;
+            Ok(())
+        };
         let linear = model.size + model.step.targets.len();
         phase(
             &model,
-            loaded,
             linear + model.roots.targets.len() + model.rewrites.targets.len(),
             work,
         )?;
         model.index_identities(&spec.walks[walk_at]);
-        phase(&model, loaded, model.size, work)?;
+        phase(&model, model.size, work)?;
         model.full = components_of(model.size, &model.step);
-        loaded.full = true;
-        phase(&model, loaded, linear, work)?;
+        phase(&model, linear, work)?;
         if model.has_rewrites() {
             model.cut = components_of(model.size, &model.cut_edges());
-            loaded.cut = true;
-            phase(&model, loaded, linear, work)?;
+            phase(&model, linear, work)?;
             model.index_frontiers();
         }
-        phase(
-            &model,
-            loaded,
-            if model.has_rewrites() { linear } else { 0 },
-            work,
-        )?;
         model.shadows = (0..model.contexts.len()).map(|_| OnceLock::new()).collect();
+        phase(&model, if model.has_rewrites() { linear } else { 0 }, work)?;
         Ok(model)
     }
 
@@ -524,10 +480,6 @@ impl Model {
                 replacing.entry(to).or_default().push(identity as i32);
             }
         }
-        self.replacing_held = replacing
-            .values()
-            .map(|identities| identities.len() + 1)
-            .sum();
         self.replacing_to = lists_of(self.size, |at| {
             replacing.get(&(at as i32)).map(Vec::as_slice)
         });
@@ -656,7 +608,7 @@ impl Model {
             at += 1;
         }
         found.sort_unstable();
-        work.hold(found.len() as f64)?;
+        work.keep(found.heap_bytes())?;
         Ok(cell.get_or_init(|| found))
     }
 
@@ -711,8 +663,48 @@ impl Model {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Loaded {
-    full: bool,
-    cut: bool,
+impl HeapBytes for Context {
+    fn heap_bytes(&self) -> usize {
+        self.pairs.heap_bytes() + self.to_keys.heap_bytes() + self.from_keys.heap_bytes()
+    }
+}
+
+impl HeapBytes for Model {
+    fn heap_bytes(&self) -> usize {
+        let lists = [
+            &self.step,
+            &self.reverse_step,
+            &self.roots,
+            &self.root_listers,
+            &self.rewrites,
+            &self.by_subject,
+            &self.by_into,
+            &self.identity_roots,
+            &self.identity_sources,
+            &self.replacing_to,
+            &self.frontiers,
+        ];
+        let flat = [
+            &self.kinds,
+            &self.pair_from,
+            &self.pair_to,
+            &self.subject_of,
+            &self.identity_of,
+            &self.identity_context,
+            &self.frontier_of,
+        ];
+        lists.iter().map(|lists| lists.heap_bytes()).sum::<usize>()
+            + flat.iter().map(|values| values.heap_bytes()).sum::<usize>()
+            + self.crossing.heap_bytes()
+            + self.unresolved.heap_bytes()
+            + self.is_from.heap_bytes()
+            + self.enter.heap_bytes()
+            + self.owners.heap_bytes()
+            + self.names.heap_bytes()
+            + self.contexts.heap_bytes()
+            + self.replace.heap_bytes()
+            + self.full.heap_bytes()
+            + self.cut.heap_bytes()
+            + self.shadows.heap_bytes()
+    }
 }

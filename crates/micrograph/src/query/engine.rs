@@ -26,6 +26,7 @@ use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Operation, SetBuilder, Space, SubjectSet, charge_sort,
     combine_sets, lift_to, lower_one, lower_to, sorted_unique,
 };
+use crate::util::bytes::HeapBytes;
 use crate::util::interner::Symbol;
 use crate::util::order::NodeSet;
 use crate::work::{Done, Fail, Meter, Rule, Stats, Work, error, query_error};
@@ -83,6 +84,12 @@ enum UniverseSource {
 pub struct UniverseNodes {
     pub nodes: Vec<i32>,
     has: FxSet<i32>,
+}
+
+impl HeapBytes for UniverseNodes {
+    fn heap_bytes(&self) -> usize {
+        self.nodes.heap_bytes() + self.has.heap_bytes()
+    }
 }
 
 #[derive(Clone)]
@@ -331,7 +338,7 @@ impl Engine {
             return Ok(model.clone());
         }
         let model = Arc::new(Model::load(&self.spec, walk, &self.records, work)?);
-        self.models.insert(walk.to_string(), model.clone());
+        work.keep_entry(&mut self.models, walk.to_string(), model.clone(), 0)?;
         Ok(model)
     }
 
@@ -372,8 +379,7 @@ impl Engine {
     ) -> Done<Listing<Vec<Vec<i32>>>> {
         self.listing(meter, |engine, work| {
             let mut paths = Vec::new();
-            set.each_path(&mut engine.space, work, &mut |work, path| {
-                work.hold(path.len() as f64)?;
+            set.each_path(&mut engine.space, work, &mut |_, path| {
                 paths.push(path.to_vec());
                 Ok(())
             })?;
@@ -390,7 +396,6 @@ impl Engine {
         self.listing(meter, |engine, work| {
             let nodes = engine.universe_nodes(universe, work)?;
             work.steps(nodes.nodes.len())?;
-            work.hold(nodes.nodes.len() as f64)?;
             Ok(nodes)
         })
     }
@@ -413,10 +418,15 @@ impl Engine {
             return Ok(known.clone());
         }
         let nodes = self.list_universe(universe, work)?;
-        work.hold(2.0 * nodes.len() as f64)?;
         let has = nodes.iter().copied().collect();
         let built = Arc::new(UniverseNodes { nodes, has });
-        self.universes.insert(universe.key.clone(), built.clone());
+        let bytes = built.heap_bytes();
+        work.keep_entry(
+            &mut self.universes,
+            universe.key.clone(),
+            built.clone(),
+            bytes,
+        )?;
         Ok(built)
     }
 
@@ -426,8 +436,12 @@ impl Engine {
             return Ok(known.clone());
         }
         let ends = Arc::new(self.list_ends(kind, work)?);
-        work.hold(ends.len() as f64)?;
-        self.ends.insert(kind.to_string(), ends.clone());
+        work.keep_entry(
+            &mut self.ends,
+            kind.to_string(),
+            ends.clone(),
+            ends.heap_bytes(),
+        )?;
         Ok(ends)
     }
 
@@ -478,10 +492,13 @@ impl Engine {
             return Ok(known.clone());
         }
         let model = self.model(walk, work)?;
-        let built = Crossings::build(&model, work)?;
-        work.hold(built.held())?;
-        let built = Arc::new(built);
-        self.crossings.insert(walk.to_string(), built.clone());
+        let built = Arc::new(Crossings::build(&model, work)?);
+        work.keep_entry(
+            &mut self.crossings,
+            walk.to_string(),
+            built.clone(),
+            built.heap_bytes(),
+        )?;
         Ok(built)
     }
 
@@ -504,10 +521,13 @@ impl Engine {
             return Ok((model, known.clone()));
         }
         let marks = self.unresolved_marks(&model);
-        let built = Unresolved::load(&model, work, &marks)?;
-        work.hold(built.held())?;
-        let built = Arc::new(built);
-        self.unresolved.insert(walk.to_string(), built.clone());
+        let built = Arc::new(Unresolved::load(&model, work, &marks)?);
+        work.keep_entry(
+            &mut self.unresolved,
+            walk.to_string(),
+            built.clone(),
+            built.heap_bytes(),
+        )?;
         Ok((model, built))
     }
 
@@ -1399,9 +1419,9 @@ impl Scope<'_> {
                 }
             }
             self.work.steps(graph.size())?;
-            let values = index.len() + index.values().map(Vec::len).sum::<usize>();
-            self.work.hold(values as f64)?;
-            engine.listers_by_slot.insert(slot.to_string(), index);
+            let bytes = index.heap_bytes();
+            self.work
+                .keep_entry(&mut engine.listers_by_slot, slot.to_string(), index, bytes)?;
         }
         Ok(engine.listers_by_slot[slot]
             .get(&node)
@@ -1569,7 +1589,15 @@ impl Scope<'_> {
     }
 
     fn end_totals(&mut self, engine: &mut Engine, kind: &str, ends: &[i32]) -> Done<Vec<f64>> {
-        let known = engine.end_totals.entry(kind.to_string()).or_default();
+        if !engine.end_totals.contains_key(kind) {
+            self.work.keep_entry(
+                &mut engine.end_totals,
+                kind.to_string(),
+                FxMap::default(),
+                0,
+            )?;
+        }
+        let known = &engine.end_totals[kind];
         let missing: Vec<i32> = ends
             .iter()
             .copied()
@@ -1582,7 +1610,7 @@ impl Scope<'_> {
             (shape.paired, shape.subject)
         };
         if !paired {
-            self.work.hold(2.0 * missing.len() as f64)?;
+            self.grow_totals(engine, kind, missing.len())?;
             for node in missing {
                 let total = engine.space.total_by(shape_at, node, self.work)? as f64;
                 engine
@@ -1631,12 +1659,17 @@ impl Scope<'_> {
                 }
             })?;
         }
-        self.work.hold(2.0 * found.len() as f64)?;
+        self.grow_totals(engine, kind, found.len())?;
         let known = engine.end_totals.get_mut(kind).expect("made above");
         for (node, total) in found {
             known.insert(node, total);
         }
         Ok(Self::totals_of(known, ends))
+    }
+
+    fn grow_totals(&mut self, engine: &mut Engine, kind: &str, more: usize) -> Done<()> {
+        let known = engine.end_totals.get_mut(kind).expect("made above");
+        self.work.keep_room(known, more, 0)
     }
 
     fn totals_of(known: &FxMap<i32, f64>, ends: &[i32]) -> Vec<f64> {
