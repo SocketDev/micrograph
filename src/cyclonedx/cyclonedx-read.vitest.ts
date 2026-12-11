@@ -95,7 +95,7 @@ describe('addCycloneDX', () => {
     ])
     const [workspace] = producers[0]?.workspaces ?? []
     expect(workspace?.root).toBe('app')
-    expect(workspace?.members.map(member => member.package)).toEqual([{ id: 'app' }])
+    expect(workspace?.members.map(member => member.package)).toEqual([{ id: 'app', overlays: { cyclonedx: expect.objectContaining({ name: 'example-app', version: '1.0.0' }) } }])
     expect(graphOf(workspace)).toEqual({
       groups: [
         {

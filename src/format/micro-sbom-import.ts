@@ -24,6 +24,7 @@ import type {
   MicroSBOMMacrographDependencyValues,
   MicroSBOMMacrographMember,
   MicroSBOMMacrographOverlays,
+  MicroSBOMMacrographPackage,
   MicroSBOMMacrographPackageValues,
   MicroSBOMMacrographProducer,
   MicroSBOMMacrographReplacement,
@@ -32,6 +33,7 @@ import type {
 import type { MicroSBOMListFlags } from './document.js'
 import type { MicroSBOMLoadOptions } from '../overlay/overlay.js'
 import type {
+  GraphOverlayName,
   GraphOverlayRegistry,
   MicroSBOMSubjectKind,
 } from '../overlay/overlay-registry.js'
@@ -72,7 +74,7 @@ export async function importMicroSBOM<P, Values>(
   }
   await refuseGraphText(parsed)
   const macrograph = new MacrographReader(registry).macrograph(parsed)
-  const { store, values, nodeOf } = await graphOf(macrograph)
+  const { store, values, nodeOf } = await graphOf(macrograph, registry)
   const written = await store.numbering()
   const meter = options.meter ?? new GraphTreeMeter(options.treeBudget)
   const overlays = await MicroSBOMOverlays.load(
@@ -99,7 +101,16 @@ export async function importMicroSBOM<P, Values>(
 type Fields = Record<string, unknown>
 
 class MacrographReader<Values> {
-  constructor(private readonly registry: GraphOverlayRegistry<Values>) {}
+  private readonly namespaces: ReadonlySet<string>
+
+  constructor(private readonly registry: GraphOverlayRegistry<Values>) {
+    this.namespaces = new Set(
+      Object.keys(registry).flatMap(name => {
+        const dot = name.indexOf('.')
+        return dot < 0 ? [] : [name.slice(0, dot)]
+      }),
+    )
+  }
 
   macrograph(given: Fields): MicroSBOMMacrograph {
     if (given['spec'] !== MICRO_SBOM_NAME) {
@@ -116,7 +127,7 @@ class MacrographReader<Values> {
       throw shape('.producers', 'is no list')
     }
     const listed: unknown[] = producers
-    const packages = this.packageValues(given, '', 'package')
+    const packages = this.packageValues(given, '')
     return {
       spec: MICRO_SBOM_NAME,
       encoding: 'macrograph',
@@ -132,7 +143,6 @@ class MacrographReader<Values> {
     const given = fields(value, at)
     const source = optionalString(given, 'source', at)
     const overlays = this.overlays(given, at, 'producer')
-    const packages = this.packageValues(given, at, 'producerPackage')
     return {
       tool: string(given, 'tool', at),
       ...(source === undefined ? {} : { source }),
@@ -140,7 +150,6 @@ class MacrographReader<Values> {
         this.workspace(workspace, place),
       ),
       ...(overlays ? { overlays } : {}),
-      ...(packages ? { packages } : {}),
     }
   }
 
@@ -149,7 +158,7 @@ class MacrographReader<Values> {
     const listed = given['dependencies']
     const index = indexIn(Array.isArray(listed) ? listed.length : 0)
     const dependencies = optional(given, 'dependencies', at, (entry, place) =>
-      dependency(entry, place, index),
+      dependency(entry, place, index, this.packageIn),
     )
     const unreached = optional(given, 'unreached', at, index)
     const overlays = this.overlays(given, at, 'workspace')
@@ -180,7 +189,7 @@ class MacrographReader<Values> {
     )
     return {
       key: string(given, 'key', at),
-      ...(pkg === undefined ? {} : { package: packageOf(pkg, `${at}.package`) }),
+      ...(pkg === undefined ? {} : { package: this.package(pkg, `${at}.package`) }),
       ...(groups ? { dependencyGroups: groups } : {}),
       ...(overlays ? { overlays } : {}),
       ...(dependencies ? { dependencies } : {}),
@@ -218,12 +227,19 @@ class MacrographReader<Values> {
     }
   }
 
+  private readonly packageIn = (value: unknown, at: string) => this.package(value, at)
+
+  private package(value: unknown, at: string): MicroSBOMMacrographPackage {
+    const given = fields(value, at)
+    const overlays = this.overlays(given, at, 'producerPackage')
+    return { id: string(given, 'id', at), ...(overlays ? { overlays } : {}) }
+  }
+
   private packageValues(
     given: Fields,
     at: string,
-    kind: 'package' | 'producerPackage',
   ): MicroSBOMMacrographPackageValues[] | undefined {
-    return this.valuesOf(given, 'packages', at, kind, (entry, place) => ({
+    return this.valuesOf(given, 'packages', at, 'package', (entry, place) => ({
       package: packageOf(entry['package'], `${place}.package`),
     }))
   }
@@ -277,26 +293,47 @@ class MacrographReader<Values> {
     }
     const kept: [string, unknown][] = []
     for (const [name, values] of named) {
-      if (!isGraphOverlayName(this.registry, name)) {
-        continue
+      if (isGraphOverlayName(this.registry, name)) {
+        if (this.keeps(name, at, kind)) {
+          kept.push([name, values])
+        }
+      } else if (this.namespaces.has(name)) {
+        const entries = isObject(values) ? Object.entries(values) : []
+        if (!entries.length) {
+          throw shape(`${at}.overlays.${name}`, 'is no object with members')
+        }
+        const members = entries.filter(([member]) => {
+          const full = `${name}.${member}`
+          return isGraphOverlayName(this.registry, full) && this.keeps(full, at, kind)
+        })
+        if (members.length) {
+          kept.push([name, Object.fromEntries(members)])
+        }
       }
-      const spec = this.registry[name]
-      if (isGraphBodySpec(spec)) {
-        throw new GraphOverlayError('O1', name, `holds bodies, but has a value at ${at}`)
-      }
-      if (spec.written === false) {
-        continue
-      }
-      if (spec.subject !== kind) {
-        throw new GraphOverlayError(
-          'O1',
-          name,
-          `is of ${spec.subject} subjects, but has a value on a ${kind} at ${at}`,
-        )
-      }
-      kept.push([name, values])
     }
     return kept.length ? Object.fromEntries(kept) : undefined
+  }
+
+  private keeps(
+    name: GraphOverlayName<Values>,
+    at: string,
+    kind: MicroSBOMSubjectKind,
+  ): boolean {
+    const spec = this.registry[name]
+    if (isGraphBodySpec(spec)) {
+      throw new GraphOverlayError('O1', name, `holds bodies, but has a value at ${at}`)
+    }
+    if (spec.written === false) {
+      return false
+    }
+    if (spec.subject !== kind) {
+      throw new GraphOverlayError(
+        'O1',
+        name,
+        `is of ${spec.subject} subjects, but has a value on a ${kind} at ${at}`,
+      )
+    }
+    return true
   }
 }
 
@@ -335,10 +372,27 @@ function packageOf(value: unknown, at: string): { id: string } {
   return { id: string(fields(value, at), 'id', at) }
 }
 
+// Kept overlays name a registered overlay, or a namespace of registered ones.
+function* flatOverlays<Values>(
+  registry: GraphOverlayRegistry<Values>,
+  overlays: MicroSBOMMacrographOverlays,
+): Generator<readonly [string, unknown]> {
+  for (const [name, value] of Object.entries(overlays)) {
+    if (isGraphOverlayName(registry, name) || !isObject(value)) {
+      yield [name, value]
+    } else {
+      for (const [member, held] of Object.entries(value)) {
+        yield [`${name}.${member}`, held]
+      }
+    }
+  }
+}
+
 function dependency(
   value: unknown,
   at: string,
   index: Index,
+  packageIn: (value: unknown, at: string) => MicroSBOMMacrographPackage,
 ): MicroSBOMMacrographDependency {
   const given = fields(value, at)
   const member = optionalString(given, 'member', at)
@@ -353,7 +407,7 @@ function dependency(
     )
   }
   if (member === undefined) {
-    return { package: packageOf(pkg, `${at}.package`), ...flags, ...rest }
+    return { package: packageIn(pkg, `${at}.package`), ...flags, ...rest }
   }
   if (flags.unresolved) {
     throw new MicroSBOMRecordError('W2', `W2: macrograph${at} is an unresolved module`)
@@ -433,8 +487,9 @@ function required<T>(
 
 type Value = { name: string; path: readonly number[]; value: unknown }
 
-async function graphOf(
+async function graphOf<Values>(
   macrograph: MicroSBOMMacrograph,
+  registry: GraphOverlayRegistry<Values>,
 ): Promise<{
   store: MicroSBOMStore<string>
   values: Value[]
@@ -457,8 +512,10 @@ async function graphOf(
     path: readonly number[],
     overlays: MicroSBOMMacrographOverlays | undefined,
   ) => {
-    for (const [name, value] of Object.entries(overlays ?? {})) {
-      values.push({ name, path, value })
+    if (overlays) {
+      for (const [name, value] of flatOverlays(registry, overlays)) {
+        values.push({ name, path, value })
+      }
     }
   }
   const producers = macrograph.producers.map(producer => {
@@ -476,11 +533,6 @@ async function graphOf(
     valued([at], producer.overlays)
     return at
   })
-  for (const [index, producer] of macrograph.producers.entries()) {
-    for (const entry of producer.packages ?? []) {
-      valued([nth(producers, index), known(packages, entry.package.id)], entry.overlays)
-    }
-  }
   for (const entry of macrograph.packages ?? []) {
     valued([known(packages, entry.package.id)], entry.overlays)
   }
@@ -538,12 +590,14 @@ function workspaceOf(
         ...rest,
       })
     } else {
+      const node = pkg(written.package.id)
       batch.define(ref, {
         kind: 'dependency',
-        package: pkg(written.package.id),
+        package: node,
         ...microSBOMListFlags(written),
         ...rest,
       })
+      valued([producer, node], written.package.overlays)
     }
   }
   const path = [producer, at]
@@ -572,12 +626,16 @@ function workspaceOf(
       }
       return added
     })
+    const node = member.package && pkg(member.package.id)
     batch.define(ref, {
       kind: 'member',
       key: member.key,
-      ...(member.package ? { package: pkg(member.package.id) } : {}),
+      ...(node === undefined ? {} : { package: node }),
       ...(groups.length ? { dependencyGroups: groups } : {}),
     })
+    if (node !== undefined) {
+      valued([producer, node], member.package?.overlays)
+    }
     valued(memberPath, member.overlays)
     for (const entry of member.dependencies ?? []) {
       valued([...memberPath, dependencyAt(entry.dependency)], entry.overlays)

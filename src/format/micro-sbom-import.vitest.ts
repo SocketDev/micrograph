@@ -96,6 +96,44 @@ function withWorkspace(
   })
 }
 
+function packageObjects(producer: unknown): Record<string, unknown>[] {
+  const found: Record<string, unknown>[] = []
+  const add = (value: unknown) => {
+    if (isObject(value)) {
+      found.push(value)
+    }
+  }
+  const workspaces = isObject(producer) ? producer['workspaces'] : undefined
+  for (const workspace of Array.isArray(workspaces) ? workspaces : []) {
+    const { members, dependencies } = isObject(workspace) ? workspace : {}
+    for (const member of Array.isArray(members) ? members : []) {
+      add(isObject(member) ? member['package'] : undefined)
+    }
+    for (const dependency of Array.isArray(dependencies) ? dependencies : []) {
+      add(isObject(dependency) ? dependency['package'] : undefined)
+    }
+  }
+  return found
+}
+
+function movesToSecond(macrograph: Record<string, unknown>): boolean {
+  const producers = macrograph['producers']
+  for (const producer of Array.isArray(producers) ? producers : []) {
+    const first = new Map<unknown, Record<string, unknown>>()
+    for (const pkg of packageObjects(producer)) {
+      const earlier = first.get(pkg['id'])
+      if (!earlier) {
+        first.set(pkg['id'], pkg)
+      } else if (earlier['overlays'] !== undefined) {
+        pkg['overlays'] = earlier['overlays']
+        delete earlier['overlays']
+        return true
+      }
+    }
+  }
+  return false
+}
+
 describe('importMicroSBOM', () => {
   it('reads a micrograph as MicroSBOMOverlays.load does', async () => {
     const [doc = []] = await generatedDocuments(1)
@@ -156,9 +194,20 @@ describe('importMicroSBOM', () => {
     const text = withWorkspace(macrograph, workspace => ({
       ...workspace,
       later: [1],
-      overlays: { 'example.unknown': { a: 1 } },
+      overlays: { example: { unknown: { a: 1 } }, other: {}, more: 5 },
       members: workspace.members.map(member => ({ ...member, extra: true })),
     }))
+    expect(await asMicrograph(await imported(text))).toBe(expected)
+  })
+
+  it('skips values on a package object outside a producer (E3)', async () => {
+    const macrograph = await modules()
+    const listed = (pkg: object) => JSON.stringify({
+      ...macrograph,
+      packages: [{ package: pkg, overlays: { test: { package: [{}] } } }],
+    })
+    const expected = await asMicrograph(await imported(listed({ id: 'beta@2.0.0' })))
+    const text = listed({ id: 'beta@2.0.0', overlays: { test: { producerPackage: {} } } })
     expect(await asMicrograph(await imported(text))).toBe(expected)
   })
 
@@ -235,21 +284,21 @@ describe('importMicroSBOM', () => {
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
-          overlays: { 'test.member': [{ a: 1 }] },
+          overlays: { test: { member: [{ a: 1 }] } },
         })),
         GraphOverlayError, 'O1',
       ],
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
-          overlays: { 'test.workspace': 'text' },
+          overlays: { test: { workspace: 'text' } },
         })),
         GraphOverlayError, 'O3',
       ],
       [
         JSON.stringify({
           ...macrograph,
-          packages: [{ package: { id: 'none' }, overlays: { 'test.package': [{}] } }],
+          packages: [{ package: { id: 'none' }, overlays: { test: { package: [{}] } } }],
         }),
         MicroSBOMMacrographError, 'unknownPackage',
       ],
@@ -259,7 +308,7 @@ describe('importMicroSBOM', () => {
           ...workspace,
           members: workspace.members.map(member => ({
             ...member,
-            dependencies: [{ dependency: 9, overlays: { 'example.unknown': 1 } }],
+            dependencies: [{ dependency: 9, overlays: { example: { unknown: 1 } } }],
           })),
         })),
         MicroSBOMRecordError, 'W1',
@@ -276,6 +325,25 @@ describe('importMicroSBOM', () => {
         MicroSBOMMacrographError, 'grammar',
       ],
       [withWorkspace(macrograph, workspace => ({ ...workspace, overlays: {} })), MicroSBOMMacrographError, 'grammar'],
+      [
+        withWorkspace(macrograph, workspace => ({ ...workspace, overlays: { test: {} } })),
+        MicroSBOMMacrographError, 'grammar',
+      ],
+      [
+        withWorkspace(macrograph, workspace => ({ ...workspace, overlays: { test: 5 } })),
+        MicroSBOMMacrographError, 'grammar',
+      ],
+      [
+        withWorkspace(macrograph, workspace => ({
+          ...workspace,
+          dependencies: (workspace.dependencies ?? []).map(entry =>
+            'package' in entry
+              ? { ...entry, package: { ...entry.package, overlays: { test: { package: [{}] } } } }
+              : entry,
+          ),
+        })),
+        GraphOverlayError, 'O1',
+      ],
     ]
     for (const [text, kind, rule] of refused) {
       const error = await refusal(text)
@@ -313,10 +381,10 @@ describe('importMicroSBOM', () => {
       })),
       withWorkspace(macrograph, workspace => ({
         ...workspace,
-        overlays: { 'test.workspace': {} },
+        overlays: { test: { workspace: {} } },
         members: workspace.members.map(member => ({
           ...member,
-          overlays: { 'test.member': [{ b: 1 }, { a: 1 }] },
+          overlays: { test: { member: [{ b: 1 }, { a: 1 }] } },
         })),
       })),
     ]
@@ -325,6 +393,21 @@ describe('importMicroSBOM', () => {
       expect(error).toBeInstanceOf(MicroSBOMMacrographError)
       expect(error).toHaveProperty('rule', 'notCanonical')
     }
+  })
+
+  it('refuses producer package values off the first object of their package', async () => {
+    let moved = 0
+    for (const [at, doc] of (await generatedDocuments(10)).entries()) {
+      const parsed: unknown = JSON.parse(await asMacrograph(await withValues(doc, at + 1)))
+      if (!isObject(parsed) || !movesToSecond(parsed)) {
+        continue
+      }
+      const error = await refusal(JSON.stringify(parsed))
+      expect(error).toBeInstanceOf(MicroSBOMMacrographError)
+      expect(error).toHaveProperty('rule', 'notCanonical')
+      moved++
+    }
+    expect(moved).toBeGreaterThan(0)
   })
 
   it('charges its walks to the budget it is given', async () => {

@@ -122,15 +122,15 @@ A macrograph is a view of a document for people to read: examples, test expectat
 - **In place:** every node of a kind no cycle passes through is written where an edge leads to it, so a node two edges lead to is written twice.
 - **Numbered:** dependencies, the kind every cycle passes through (W6), are not. Each workspace lists the dependencies it reaches, and edges to them are indices into that list. So a dependency is written once per workspace, however many paths reach it, and a cycle is written as indices.
 - **Modules by key:** a module dependency names its member by key, which is distinct within the workspace (W3c).
-- **Values on their subjects:** each overlay value (§8) is written on the object of its subject, under `overlays`, as read: each shared value and chunked list in full, wherever it occurs.
+- **Values on their subjects:** each overlay value (§8) is written on the object of its subject, under `overlays`, as read: each shared value and chunked list in full, wherever it occurs. A producer package's values are on a package object of its producer, so its `id` is not written again.
+- **Names by namespace:** a namespaced overlay is written in an object for its namespace, the name up to its first `.`: `cyclonedx.name` as `name` in `cyclonedx`. No registered overlay is named as the namespace of another; the writer refuses such a registry. A reader takes a key its registry names as that overlay and a namespace of its names as that namespace's object, and skips any other key (E3).
 
 ```ebnf
 Macrograph         ::= { spec: "micro-sbom", encoding: "macrograph", version: 1,
                          producers: [MacroProducer*],
                          packages?: [MacroPackageValues+] }   -- `package` subjects
 MacroProducer      ::= { tool: String, source?: Path, workspaces: [MacroWorkspace+],
-                         overlays?: MacroOverlays,
-                         packages?: [MacroPackageValues+] }   -- `producerPackage` subjects
+                         overlays?: MacroOverlays }
 MacroWorkspace     ::= { root: String, members: [MacroMember+],
                          dependencies?: [MacroDependency+], unreached?: [Index+],
                          overlays?: MacroOverlays }
@@ -149,18 +149,20 @@ MacroMemberDependency
                    ::= { member: String, dependsOn?: [Index+] }  -- a module, by its key
 MacroPackageDependency
                    ::= { package: MacroPackage, Listed?, dependsOn?: [Index+] }
-MacroPackage       ::= { id: String }
-MacroPackageValues ::= { package: MacroPackage, overlays: MacroOverlays }
+MacroPackage       ::= { id: String, overlays?: MacroOverlays }
+                                                      -- `producerPackage` subjects
+MacroPackageValues ::= { package: { id: String }, overlays: MacroOverlays }
 MacroDependencyValues
                    ::= { dependency: Index, overlays: MacroOverlays }
-MacroOverlays      ::= Json   -- an object: each overlay the subject has a value of, by name
+MacroOverlays      ::= Json   -- an object: each overlay the subject has a value of, by name,
+                              -- a namespaced one in its namespace's object
 Index              ::= Nat    -- a position in the enclosing workspace's dependencies
 ```
 
 - **Header.** `spec` and `version` are the micrograph header's.
 - **A workspace's dependencies** are those its members' groups reach through `direct` and their replacements' `from` and `to`, and its `unreached`, then everything their `dependsOn` reach, in document order: children first, except within a cycle. A dependency two workspaces reach is written in each.
 - **Order.** Producers are in block order and a producer's `workspaces` ascending; ordered lists keep their order. `dependsOn` and `unreached` are ascending, and `replacements` are by `from`.
-- **Subjects.** A producer, workspace, member or group has its values on its own object. A use is listed in its group's `uses`, and a member dependency in its member's `dependencies`, by its dependency's index, ascending. A producer package is listed in its producer's `packages`, and a package in the top-level `packages`, in the order of the package block. Only subjects with a value are listed.
+- **Subjects.** A producer, workspace, member or group has its values on its own object. A use is listed in its group's `uses`, and a member dependency in its member's `dependencies`, by its dependency's index, ascending. A producer package has its values on its producer's first object of the package: through the producer's `workspaces` in order, each workspace's members' `package`, then its `dependencies`, each in order. A package is listed in the top-level `packages`, in the order of the package block, its `package` with no values. Only subjects with a value are listed.
 - **Values.** A repeatable overlay's value is the list of its values, sorted by their canonical JSON (§6). `overlays` and every value in it have their object members in code-unit order, whatever order the writer gave them in.
 - **Writing.** `exportMicroSBOM`, with encoding `macrograph`, writes the macrograph of a loaded overlay set (`MicroSBOMOverlays`): of what a builder recorded without writing the micrograph, or of a micrograph a reader loaded. It refuses a value of a subject the document does not have, as the document's writer does. It writes JSON, each object and list on one line where that fits in 80 columns or where it is nested 256 or more deep, and the rest of an object's members in the grammar's order. It streams: of the text, it holds only the chunk and the line it writes. `microSBOMMacrograph` gives the macrograph as an object, and `macrographText` lays that out the same way.
 - **Reading.** `importMicroSBOM` reads a micrograph, an array, or a macrograph, an object whose `encoding` is `macrograph`, into a loaded overlay set. A macrograph reads back to the micrograph it was written from. Its layout and member order are free. It skips members and overlay names it does not know (E3) and values of overlays writers leave out, and refuses what the micrograph's reader refuses, and text that is not I-JSON (§3). It refuses a macrograph that is not the one its graph writes: one listing a dependency or value twice, or out of the orders above.
