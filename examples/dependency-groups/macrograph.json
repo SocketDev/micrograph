@@ -1,5 +1,5 @@
 {
-  "spec": "rich-sbom",
+  "spec": "micro-sbom",
   "encoding": "macrograph",
   "version": 1,
   "producers": [

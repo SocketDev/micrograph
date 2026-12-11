@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { RICH_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { Q } from './graph-query.js'
 import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
-import { FAILUREACCESS, dependenciesOf, example, richSpecWithout } from '../testing/test-domain.js'
+import { FAILUREACCESS, dependenciesOf, example, microSBOMSpecWithout } from '../testing/test-domain.js'
 import { referencePaths } from '../testing/test-paths-reference.js'
 import { queryEngine, refusal, subjectPaths, valueOf } from '../testing/test-query.js'
 import { randomModules } from '../testing/test-utils.js'
@@ -11,7 +11,7 @@ import { fieldsAt, groupWalk, withUnresolved } from '../testing/test-walk-refere
 
 describe('introducedBy', () => {
   it('gives §10 the direct dependencies that bring a package in', async () => {
-    const engine = queryEngine(RICH_SBOM_SPEC, JSON.parse(example('rich-sbom.md')))
+    const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(example('micro-sbom.md')))
     const packages = Q.nodes('package', 'id', FAILUREACCESS)
     const crossed = await valueOf(engine, Q.introducedBy('use', packages, 'all'), 'subjects')
     expect(await subjectPaths(crossed.value)).toEqual([
@@ -27,7 +27,7 @@ describe('introducedBy', () => {
   })
 
   it('refuses a spec with no domain and packages of another kind', async () => {
-    const engine = queryEngine(RICH_SBOM_SPEC, JSON.parse(example('rich-sbom.md')))
+    const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(example('micro-sbom.md')))
     expect(refusal(() => engine.compile(Q.introducedBy('use', Q.nodes('package'))))).toBeUndefined()
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.introducedBy('leg', Q.nodes('place'))))).toBe('spec')
     expect(refusal(() => engine.compile(Q.introducedBy('use', Q.nodes('member'))))).toBe('sort')
@@ -35,9 +35,9 @@ describe('introducedBy', () => {
   })
 
   it('refuses a domain that binds no uses, which why and dependents do not read', async () => {
-    const doc = JSON.parse(example('rich-sbom.md'))
-    const bare = queryEngine(richSpecWithout('uses'), doc)
-    const full = queryEngine(RICH_SBOM_SPEC, doc)
+    const doc = JSON.parse(example('micro-sbom.md'))
+    const bare = queryEngine(microSBOMSpecWithout('uses'), doc)
+    const full = queryEngine(MICRO_SBOM_SPEC, doc)
     expect(refusal(() => bare.compile(Q.introducedBy('use', Q.nodes('package'))))).toBe('spec')
     const packages = Q.nodes('package', 'id', FAILUREACCESS)
     const why = Q.why(packages, 3, { cross: 'all', total: true })
@@ -52,7 +52,7 @@ describe('introducedBy, against brute force', () => {
 
   it.each(seeds)('finds the uses that bring a third of the packages in, modules %i', async seed => {
     const doc = withUnresolved(randomModules(seed))
-    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const walk = groupWalk(doc)
     const dependencies = [...dependenciesOf(doc)].filter(([pkg]) => pkg % 3 === seed % 3)
     const ids = dependencies.map(([pkg]) => String(fieldsAt(doc, pkg)['id']))

@@ -1,19 +1,19 @@
 import { macrographChunks } from './macrograph.js'
 import { CHUNK_SIZE } from '../graph/graph-builder.js'
 
-import type { RichSBOMOverlays } from '../overlay/overlay.js'
+import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 
-export type RichSBOMEncoding = 'micrograph' | 'macrograph'
+export type MicroSBOMEncoding = 'micrograph' | 'macrograph'
 
-export type RichSBOMExportOptions = {
-  readonly encoding: RichSBOMEncoding
+export type MicroSBOMExportOptions = {
+  readonly encoding: MicroSBOMEncoding
   readonly size?: number
 }
 
 /** The document of `overlays` in `encoding`, as text in chunks of `size`. */
-export function exportRichSBOM<P, Values>(
-  overlays: RichSBOMOverlays<P, Values>,
-  { encoding, size = CHUNK_SIZE }: RichSBOMExportOptions,
+export function exportMicroSBOM<P, Values>(
+  overlays: MicroSBOMOverlays<P, Values>,
+  { encoding, size = CHUNK_SIZE }: MicroSBOMExportOptions,
 ): AsyncGenerator<string> {
   switch (encoding) {
     case 'micrograph':

@@ -1,18 +1,18 @@
 import { describe, expect, it } from 'vitest'
 
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
-import { RICH_SBOM_KINDS, RICH_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_KINDS, MICRO_SBOM_SPEC } from '../format/document.js'
 import { GraphBuilder } from './graph-builder.js'
 import { compileGraphSpec } from './graph-spec.js'
 import { GraphRecordError, validateGraph } from './graph-validate.js'
-import { richSBOMNodeInputOf } from '../format/rich-sbom.generated.js'
-import { RichSBOMStore } from '../store/store.js'
+import { microSBOMNodeInputOf } from '../format/micro-sbom.generated.js'
+import { MicroSBOMStore } from '../store/store.js'
 import { setYieldHook } from '../util/yield.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../testing/test-atlas.generated.js'
 
-import type { RichSBOMKind } from '../format/document.js'
+import type { MicroSBOMKind } from '../format/document.js'
 import type { GraphBuilderSpec } from './graph-builder.js'
-import type { RichSBOMNodeInput } from '../format/rich-sbom.generated.js'
+import type { MicroSBOMNodeInput } from '../format/micro-sbom.generated.js'
 import type { AtlasKind, AtlasNodeInput } from '../testing/test-atlas.generated.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
@@ -228,22 +228,22 @@ describe('a builder over another spec', () => {
 
   it('takes no store of another spec', async () => {
     const foreign = new GraphBuilder<
-      RichSBOMKind,
+      MicroSBOMKind,
       never,
-      RichSBOMNodeInput<string>
+      MicroSBOMNodeInput<string>
     >(
       {
         spec: ATLAS,
-        kinds: RICH_SBOM_KINDS,
-        inputOf: richSBOMNodeInputOf,
+        kinds: MICRO_SBOM_KINDS,
+        inputOf: microSBOMNodeInputOf,
         refuse: (rule, message) => new GraphRecordError(rule, message),
       },
       node => node,
     )
-    const rich = new RichSBOMStore((id: string) => id)
-    expect(rich.spec).toBe(RICH_SBOM_SPEC)
-    await expect(rich.addStore(foreign)).rejects.toThrow(
-      'A store of atlas adds to no store of rich-sbom',
+    const microSBOM = new MicroSBOMStore((id: string) => id)
+    expect(microSBOM.spec).toBe(MICRO_SBOM_SPEC)
+    await expect(microSBOM.addStore(foreign)).rejects.toThrow(
+      'A store of atlas adds to no store of micro-sbom',
     )
   })
 })

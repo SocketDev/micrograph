@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 
-import specJson from '../format/rich-sbom-spec.json' with { type: 'json' }
+import specJson from '../format/micro-sbom-spec.json' with { type: 'json' }
 import { type GraphSpec, compileGraphSpec } from '../graph/graph-spec.js'
 import { fieldsAt } from './test-walk-reference.js'
 
@@ -14,16 +14,16 @@ export function example(file: string): string {
 }
 
 export function exampleDoc(): unknown[] {
-  return JSON.parse(example('rich-sbom.md'))
+  return JSON.parse(example('micro-sbom.md'))
 }
 
-export function richSpecWithout(field: 'uses' | 'unreached' | 'workspace' | 'reads'): GraphSpec {
+export function microSBOMSpecWithout(field: 'uses' | 'unreached' | 'workspace' | 'reads'): GraphSpec {
   const json = structuredClone(specJson)
   Reflect.deleteProperty(json.domain, field)
   return compileGraphSpec(json)
 }
 
-export function richSpecReadingDirect(): GraphSpec {
+export function microSBOMSpecReadingDirect(): GraphSpec {
   return compileGraphSpec({
     ...specJson,
     subjects: { ...specJson.subjects, directDependency: [...specJson.subjects.group, { slot: 'direct' }] },

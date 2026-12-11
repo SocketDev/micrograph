@@ -2,10 +2,10 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { RICH_SBOM_SPEC, isObject } from '../format/document.js'
-import { RICH_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
+import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
+import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS, ATLAS_HOPS, ATLAS_REACH } from './test-atlas-docs.js'
-import { richSpecReadingDirect, richSpecWithout } from './test-domain.js'
+import { microSBOMSpecReadingDirect, microSBOMSpecWithout } from './test-domain.js'
 import { GENERATED_REGISTRY } from './test-generated-values.js'
 import { canonicalJson } from '../util/canonical-json.js'
 
@@ -19,12 +19,12 @@ const CORPUS_DIR =
 export type CorpusFrom = 'docs' | 'reference' | 'construction' | 'snapshot'
 
 export const CORPUS_SPECS: Readonly<Record<string, () => GraphSpec>> = {
-  'rich-sbom': () => RICH_SBOM_SPEC,
-  'rich-sbom-without-uses': () => richSpecWithout('uses'),
-  'rich-sbom-without-unreached': () => richSpecWithout('unreached'),
-  'rich-sbom-without-workspace': () => richSpecWithout('workspace'),
-  'rich-sbom-without-reads': () => richSpecWithout('reads'),
-  'rich-sbom-reading-direct': richSpecReadingDirect,
+  'micro-sbom': () => MICRO_SBOM_SPEC,
+  'micro-sbom-without-uses': () => microSBOMSpecWithout('uses'),
+  'micro-sbom-without-unreached': () => microSBOMSpecWithout('unreached'),
+  'micro-sbom-without-workspace': () => microSBOMSpecWithout('workspace'),
+  'micro-sbom-without-reads': () => microSBOMSpecWithout('reads'),
+  'micro-sbom-reading-direct': microSBOMSpecReadingDirect,
   atlas: () => ATLAS,
   'atlas-reach': () => ATLAS_REACH,
   'atlas-with-hops': () => ATLAS_HOPS,
@@ -45,7 +45,7 @@ const ADVISORY: GraphValueType = {
 }
 
 const EXAMPLE_REGISTRY = defineGraphOverlayRegistry({
-  ...RICH_SBOM_OVERLAYS,
+  ...MICRO_SBOM_OVERLAYS,
   'example.optional': {
     subject: 'use',
     repeatable: false,
@@ -64,7 +64,7 @@ const EXAMPLE_REGISTRY = defineGraphOverlayRegistry({
 const TAGS: GraphValueType = { type: 'list', items: { type: 'string' } }
 
 const CHUNKS_REGISTRY = defineGraphOverlayRegistry({
-  ...RICH_SBOM_OVERLAYS,
+  ...MICRO_SBOM_OVERLAYS,
   'chunks.tags': {
     subject: 'producerPackage',
     repeatable: false,
@@ -86,10 +86,10 @@ const CHUNKS_REGISTRY = defineGraphOverlayRegistry({
   },
 })
 
-export type CorpusRegistryName = 'rich-sbom' | 'test' | 'example' | 'chunks'
+export type CorpusRegistryName = 'micro-sbom' | 'test' | 'example' | 'chunks'
 
 export const CORPUS_REGISTRIES: Readonly<Record<CorpusRegistryName, GraphOverlayRegistry<Record<string, unknown>>>> = {
-  'rich-sbom': defineGraphOverlayRegistry(RICH_SBOM_OVERLAYS),
+  'micro-sbom': defineGraphOverlayRegistry(MICRO_SBOM_OVERLAYS),
   test: GENERATED_REGISTRY,
   example: EXAMPLE_REGISTRY,
   chunks: CHUNKS_REGISTRY,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { RICH_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { GraphQueryEngine } from '../query/graph-query.js'
 import { NATIVE } from '../testing/test-query.js'
 import { below, random } from '../testing/test-scenarios.js'
@@ -77,7 +77,7 @@ describe('a spec compiled natively', () => {
   it('compiles mutated specs as compileGraphSpec does', () => {
     const next = random(0x2545f491)
     const pick = (bound: number) => below(next, bound)
-    const bases = ['src/format/rich-sbom-spec.json', 'src/testing/test-atlas-spec.json'].map(specBase)
+    const bases = ['src/format/micro-sbom-spec.json', 'src/testing/test-atlas-spec.json'].map(specBase)
     const pool: unknown[] = [null, true, false, 0, 1, 2, -1, 1.5, '', [], {}, [[]], ['reached'], 'cycle', '0', '10', ...TEXTS.map(([text]) => text)]
     for (const base of bases) {
       pool.push(...new Set(texts(base)))
@@ -123,7 +123,7 @@ describe('a spec compiled natively', () => {
   }, 60_000)
 
   it('throws a refusal as a GraphSpecError', () => {
-    const spec = { ...RICH_SBOM_SPEC, source: '{}' }
+    const spec = { ...MICRO_SBOM_SPEC, source: '{}' }
     expect(() => new GraphQueryEngine(NATIVE, spec, new Uint8Array())).toThrow(
       new GraphSpecError('Spec blocks: is no list'),
     )

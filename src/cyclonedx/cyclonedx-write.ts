@@ -6,7 +6,7 @@ import {
 } from './cyclonedx-overlays.js'
 import { CYCLONEDX_GROUP, cycloneDXDependencies } from './cyclonedx-read.js'
 
-import type { RichSBOMOverlays } from '../overlay/overlay.js'
+import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 import type { SBOMCompleteness } from '../projection/sbom-projection.js'
 import type { JsonValue } from '../util/canonical-json.js'
 import type {
@@ -26,14 +26,14 @@ function unwritable(message: string): never {
 
 /** The CycloneDX JSON BOM `addCycloneDX` read as `producer`. */
 export async function writeCycloneDX<P, Values extends CycloneDXOverlayValues>(
-  overlays: RichSBOMOverlays<P, Values>,
+  overlays: MicroSBOMOverlays<P, Values>,
   producer: number,
 ): Promise<CycloneDXJsonObject> {
   return cycloneDXJson(await cycloneDXBomOf(overlays, producer))
 }
 
 export async function cycloneDXBomOf<P, Values extends CycloneDXOverlayValues>(
-  overlays: RichSBOMOverlays<P, Values>,
+  overlays: MicroSBOMOverlays<P, Values>,
   producer: number,
 ): Promise<CycloneDXBom> {
   if (overlays.store.kindOf(producer) !== 'producer') {
@@ -79,7 +79,7 @@ export async function cycloneDXBomOf<P, Values extends CycloneDXOverlayValues>(
 }
 
 async function componentValues<P, Values extends CycloneDXOverlayValues>(
-  overlays: RichSBOMOverlays<P, Values>,
+  overlays: MicroSBOMOverlays<P, Values>,
   producer: number,
 ): Promise<{
   members: Map<number, Map<CycloneDXComponentMember, JsonValue>>

@@ -1,6 +1,6 @@
-import { RichSBOMStore } from '../src/store/store.js'
+import { MicroSBOMStore } from '../src/store/store.js'
 
-const store = new RichSBOMStore((id: string) => id)
+const store = new MicroSBOMStore((id: string) => id)
 const pkg = store.add({ kind: 'package', id: 'p' })
 const dependency = store.add({ kind: 'dependency', package: pkg })
 const member = store.add({ kind: 'member', key: 'app' })

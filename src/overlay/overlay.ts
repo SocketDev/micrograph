@@ -4,7 +4,7 @@ import {
   RECORD_SCOPED,
   classifyGraphRecords,
 } from '../format/core-rules.js'
-import { RICH_SBOM_SPEC, isObject, isPosition } from '../format/document.js'
+import { MICRO_SBOM_SPEC, isObject, isPosition } from '../format/document.js'
 import { rebindGraphOverlays } from '../graph/graph-rebind.js'
 import { refuseGraphText } from '../graph/graph-validate.js'
 import { FixedListIndex } from '../util/int-list-index.js'
@@ -37,11 +37,11 @@ import {
 } from './overlay-records.js'
 import { GraphValueTexts } from './value-texts.js'
 import {
-  RichSBOMRecordError,
-  RichSBOMStore,
+  MicroSBOMRecordError,
+  MicroSBOMStore,
   documentChunks,
-  richSBOMRecordOf,
-  richSBOMRecordRule,
+  microSBOMRecordOf,
+  microSBOMRecordRule,
 } from '../store/store.js'
 import {
   GraphSubjectIndex,
@@ -54,9 +54,9 @@ import {
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
 import type {
-  RichSBOM,
-  RichSBOMOverlayBody,
-  RichSBOMOverlayRecord,
+  MicroSBOM,
+  MicroSBOMOverlayBody,
+  MicroSBOMOverlayRecord,
 } from '../format/document.js'
 import type { GraphRebound } from '../graph/graph-rebind.js'
 import type { GraphRecord } from '../graph/graph-records.js'
@@ -75,12 +75,12 @@ import type {
   GraphOverlayName,
   GraphOverlayRegistry,
   GraphOverlaySpec,
-  RichSBOMRegistry,
+  MicroSBOMRegistry,
 } from './overlay-registry.js'
 import type { GraphUnscoped } from './overlay-records.js'
 import type { GraphSubjectGraph } from './subject-index.js'
 
-const SPEC = RICH_SBOM_SPEC
+const SPEC = MICRO_SBOM_SPEC
 
 /** Where each node of a store falls in the document it writes. */
 export type GraphOverlayNumbering = {
@@ -136,7 +136,7 @@ function subjectKinds(spec: GraphSpec, subject: string): readonly string[] {
 export function documentSubjectGraph(
   doc: readonly unknown[],
   nodes: readonly (GraphRecord | undefined)[] = doc.map((record, at) =>
-    richSBOMRecordOf(record, at),
+    microSBOMRecordOf(record, at),
   ),
 ): GraphSubjectGraph {
   return graphSubjectGraph(SPEC, nodes)
@@ -146,19 +146,19 @@ export { storeSubjectGraph }
 
 export {
   GraphOverlayError,
-  GraphOverlayError as RichSBOMOverlayError,
+  GraphOverlayError as MicroSBOMOverlayError,
   type GraphOverlayRule,
-  type GraphOverlayRule as RichSBOMOverlayRule,
+  type GraphOverlayRule as MicroSBOMOverlayRule,
 } from './overlay-forms.js'
 
 export type GraphOverlayBodies = GraphUnscoped
 
-export function richSBOMOverlayRecords(doc: readonly unknown[]): {
+export function microSBOMOverlayRecords(doc: readonly unknown[]): {
   scoped: Map<string, Record<string, unknown>[]>
   bodies: GraphOverlayBodies
 } {
   return graphOverlayRecords(SPEC, doc, (rule, message) => {
-    throw new RichSBOMRecordError(richSBOMRecordRule(rule), message)
+    throw new MicroSBOMRecordError(microSBOMRecordRule(rule), message)
   })
 }
 
@@ -384,7 +384,7 @@ type Walked = {
 
 // One walk per subject kind serves every overlay; one whose records do not
 // fit the walk gives its error in place of values.
-export function richSBOMOverlayValues(
+export function microSBOMOverlayValues(
   graph: GraphSubjectGraph,
   overlays: readonly GraphRegisteredOverlay[],
   reader: GraphRecordReader,
@@ -1769,9 +1769,9 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   }
 }
 
-/** The overlays of a Rich SBOM store. */
-export class RichSBOMOverlays<P, Values> extends GraphOverlays<
-  RichSBOMStore<P>,
+/** The overlays of a MicroSBOM store. */
+export class MicroSBOMOverlays<P, Values> extends GraphOverlays<
+  MicroSBOMStore<P>,
   Values
 > {
   /** Keeps values of `doc` itself, so the host must not change it afterwards. */
@@ -1780,27 +1780,27 @@ export class RichSBOMOverlays<P, Values> extends GraphOverlays<
     idOf: (id: P) => string,
     registry: GraphOverlayRegistry<Values>,
     options: GraphOverlayLoadOptions = {},
-  ): Promise<RichSBOMOverlays<P, Values>> {
-    const { store } = await RichSBOMStore.load(doc, idOf)
-    const overlays = new RichSBOMOverlays(store, registry)
+  ): Promise<MicroSBOMOverlays<P, Values>> {
+    const { store } = await MicroSBOMStore.load(doc, idOf)
+    const overlays = new MicroSBOMOverlays(store, registry)
     await overlays.readDocument(doc, options)
     return overlays
   }
 
   override async encode(): Promise<
-    (RichSBOMOverlayBody | RichSBOMOverlayRecord)[]
+    (MicroSBOMOverlayBody | MicroSBOMOverlayRecord)[]
   > {
     const { bodies, scoped } = await this.encoded()
     return [
       ...bodies.map(
-        ({ name, value }): RichSBOMOverlayBody => ({
+        ({ name, value }): MicroSBOMOverlayBody => ({
           type: 'overlay',
           name,
           value,
         }),
       ),
       ...scoped.map(
-        ({ name, scope, subjects, form }): RichSBOMOverlayRecord => ({
+        ({ name, scope, subjects, form }): MicroSBOMOverlayRecord => ({
           type: 'overlay',
           name,
           scope,
@@ -1811,8 +1811,8 @@ export class RichSBOMOverlays<P, Values> extends GraphOverlays<
     ]
   }
 
-  override async document(): Promise<RichSBOM> {
-    const doc: RichSBOM = []
+  override async document(): Promise<MicroSBOM> {
+    const doc: MicroSBOM = []
     for await (const text of this.records()) {
       doc.push(JSON.parse(text))
     }
@@ -1820,12 +1820,12 @@ export class RichSBOMOverlays<P, Values> extends GraphOverlays<
   }
 }
 
-export async function composeRichSBOMOverlays<P, Values>(
+export async function composeMicroSBOMOverlays<P, Values>(
   registry: GraphOverlayRegistry<Values>,
   idOf: (id: P) => string,
-  ...parts: RichSBOMOverlays<P, Values>[]
-): Promise<RichSBOMOverlays<P, Values>> {
-  const composed = new RichSBOMOverlays(new RichSBOMStore(idOf), registry)
+  ...parts: MicroSBOMOverlays<P, Values>[]
+): Promise<MicroSBOMOverlays<P, Values>> {
+  const composed = new MicroSBOMOverlays(new MicroSBOMStore(idOf), registry)
   for (const part of parts) {
     part.copyTo(composed, await composed.store.addStore(part.store))
   }
@@ -1833,17 +1833,17 @@ export async function composeRichSBOMOverlays<P, Values>(
 }
 // Positions in `from`'s document: the dependencies cut out of each workspace,
 // by the workspace's position.
-export type RichSBOMCut = ReadonlyMap<number, readonly number[]>
+export type MicroSBOMCut = ReadonlyMap<number, readonly number[]>
 
-export type RichSBOMRebinding = GraphRebound
+export type MicroSBOMRebinding = GraphRebound
 
 /** `to`'s store must be `from`'s graph with `cut` cut out (§6). */
-export async function rebindRichSBOMOverlays<P, Q, Values>(
-  from: RichSBOMOverlays<P, Values>,
-  to: RichSBOMOverlays<Q, Values>,
-  cut: RichSBOMCut,
+export async function rebindMicroSBOMOverlays<P, Q, Values>(
+  from: MicroSBOMOverlays<P, Values>,
+  to: MicroSBOMOverlays<Q, Values>,
+  cut: MicroSBOMCut,
   options: GraphOverlayLoadOptions = {},
-): Promise<RichSBOMRebinding> {
+): Promise<MicroSBOMRebinding> {
   const numbering = await from.store.documentNumbering()
   const kindAt = (at: number) => {
     const node = numbering.nodeAt(at)
@@ -1862,18 +1862,18 @@ export async function rebindRichSBOMOverlays<P, Q, Values>(
   return rebindGraphOverlays(from, to, cut, options)
 }
 
-export type RichSBOMBodies = GraphOverlayBodies
-export type RichSBOMLoadOptions = GraphOverlayLoadOptions
+export type MicroSBOMBodies = GraphOverlayBodies
+export type MicroSBOMLoadOptions = GraphOverlayLoadOptions
 
-export type RichSBOMRegisteredOverlay<Name extends string = string> =
+export type MicroSBOMRegisteredOverlay<Name extends string = string> =
   GraphRegisteredOverlay<Name>
 
-export const registeredRichSBOMOverlays: <Values>(
-  registry: RichSBOMRegistry<Values>,
+export const registeredMicroSBOMOverlays: <Values>(
+  registry: MicroSBOMRegistry<Values>,
   scoped: ReadonlyMap<string, readonly Record<string, unknown>[]>,
 ) => (GraphRegisteredOverlay<GraphOverlayName<Values>> | GraphOverlayError)[] =
   registeredGraphOverlays
 
-export const richSBOMOverlayValueCheck: (
-  overlay: Omit<RichSBOMRegisteredOverlay, 'records'>,
+export const microSBOMOverlayValueCheck: (
+  overlay: Omit<MicroSBOMRegisteredOverlay, 'records'>,
 ) => (raw: unknown) => unknown[] | GraphOverlayError = graphOverlayValueCheck

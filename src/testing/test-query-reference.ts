@@ -112,7 +112,7 @@ function paramNames(value: unknown, found: Set<string>): Set<string> {
 }
 
 /**
- * The answer query language §4–§7 give `node` over a Rich SBOM document, by brute force; undefined where
+ * The answer query language §4–§7 give `node` over a MicroSBOM document, by brute force; undefined where
  * the search would be too long.
  */
 export function referenceAnswer(
@@ -414,7 +414,7 @@ export function referenceAnswer(
       case 'at': {
         const input = subjectsOf(evaluate(at.input, scope))
         const wanted = new Set(nodesOf(evaluate(at.nodes, scope)))
-        // Each node kind is at one level of a Rich SBOM subject kind at most.
+        // Each node kind is at one level of a MicroSBOM subject kind at most.
         return { sort: 'subjects', kind: input.kind, paths: input.paths.filter(path => path.some(node => wanted.has(node))) }
       }
       case 'direct': {

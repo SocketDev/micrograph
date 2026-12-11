@@ -1,5 +1,5 @@
 [
-  {"spec":"rich-sbom","type":"header","version":1},
+  {"spec":"micro-sbom","type":"header","version":1},
   {"id":"pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar","type":"package"},
   {"id":"pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar","type":"package"},
   {"id":"pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar","type":"package"},

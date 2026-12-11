@@ -1,11 +1,11 @@
-import { richSBOMListFlags } from '../format/document.js'
+import { microSBOMListFlags } from '../format/document.js'
 import { compareCodeUnits } from '../util/canonical-json.js'
 import type { LockfileEncoding, LockfileOrder } from './lockfile-encoding.js'
-import type { RichSBOMListFlags } from '../format/document.js'
-import type { RichSBOMBatch, RichSBOMStore } from '../store/store.js'
+import type { MicroSBOMListFlags } from '../format/document.js'
+import type { MicroSBOMBatch, MicroSBOMStore } from '../store/store.js'
 
 export type LockfileSubject =
-  | ({ package: number } & RichSBOMListFlags)
+  | ({ package: number } & MicroSBOMListFlags)
   | { member: string }
 
 const UNRESOLVED = 1
@@ -24,7 +24,7 @@ export class LockfileContents<P> implements LockfileOrder {
   private readonly subjects: LockfileSubject[] = []
   private readonly ids = new Map<number, string>()
 
-  constructor(private readonly store: RichSBOMStore<P>) {}
+  constructor(private readonly store: MicroSBOMStore<P>) {}
 
   // A dependency's content is its package or member and its flags:
   // locations are overlays, no identity.
@@ -65,7 +65,7 @@ export class LockfileContents<P> implements LockfileOrder {
     if (!('package' in subject)) {
       return { subject, label }
     }
-    const flags = richSBOMListFlags({
+    const flags = microSBOMListFlags({
       unresolved: (content & UNRESOLVED) !== 0,
       incomplete: (content & INCOMPLETE) !== 0,
     })
@@ -122,7 +122,7 @@ export type LockfileRefs = {
 }
 
 export function defineLockfile<P>(
-  batch: RichSBOMBatch<P>,
+  batch: MicroSBOMBatch<P>,
   contents: LockfileContents<P>,
   encoding: LockfileEncoding,
   member: (key: string) => number,

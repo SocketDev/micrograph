@@ -1,19 +1,19 @@
 import { isObject } from '@socketsecurity/micrograph/document'
-import { RichSBOMOverlays } from '@socketsecurity/micrograph/overlay'
+import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import {
-  RICH_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
 } from '@socketsecurity/micrograph/overlay-registry'
-import { RichSBOMStore } from '@socketsecurity/micrograph/store'
+import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
 
 import type {
-  RichSBOMOverlayValues,
+  MicroSBOMOverlayValues,
   GraphOverlayRegistry,
 } from '@socketsecurity/micrograph/overlay-registry'
 
 type Advisory = { id: string; summary: string }
 
-type Values = RichSBOMOverlayValues & {
+type Values = MicroSBOMOverlayValues & {
   'example.advisory': Advisory
   'example.affects': Advisory
 }
@@ -27,7 +27,7 @@ function isAdvisory(value: unknown): value is Advisory {
 }
 
 const REGISTRY: GraphOverlayRegistry<Values> = defineGraphOverlayRegistry({
-  ...RICH_SBOM_OVERLAYS,
+  ...MICRO_SBOM_OVERLAYS,
   'example.advisory': { body: true, value: { type: 'json' }, isValue: isAdvisory },
   'example.affects': {
     subject: 'package',
@@ -41,7 +41,7 @@ const FLAW_IN_ALPHA_1 = { id: 'EX-1', summary: 'A flaw in alpha before 1.2' }
 const FLAW_IN_BETA = { id: 'EX-2', summary: 'A flaw in beta 2' }
 
 export async function build() {
-  const store = new RichSBOMStore((id: string) => id)
+  const store = new MicroSBOMStore((id: string) => id)
   const alpha10 = store.add({ kind: 'package', id: 'alpha@1.0.0' })
   const alpha11 = store.add({ kind: 'package', id: 'alpha@1.1.0' })
   const beta = store.add({ kind: 'package', id: 'beta@2.0.0' })
@@ -68,7 +68,7 @@ export async function build() {
     members: [project],
   })
   store.add({ kind: 'producer', tool: 'example-tool', workspaces: [workspace] })
-  const overlays = new RichSBOMOverlays(store, REGISTRY)
+  const overlays = new MicroSBOMOverlays(store, REGISTRY)
   overlays.set('example.affects', [alpha10], FLAW_IN_ALPHA_1)
   overlays.set('example.affects', [alpha11], FLAW_IN_ALPHA_1)
   overlays.set('example.affects', [beta], FLAW_IN_BETA)

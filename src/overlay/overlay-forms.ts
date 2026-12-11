@@ -471,15 +471,15 @@ export async function readGraphOverlayForm(
   return position => listed[indexAt(position)]
 }
 
-export type RichSBOMOverlayRule = GraphOverlayRule
-export type RichSBOMColumnForm<Value = unknown> = GraphColumnForm<Value>
-export type RichSBOMSparseForm<Value = unknown> = GraphSparseForm<Value>
-export type RichSBOMOverlayForm<Value = unknown> = GraphOverlayForm<Value>
-export type RichSBOMOverlayReading = GraphOverlayReading
+export type MicroSBOMOverlayRule = GraphOverlayRule
+export type MicroSBOMColumnForm<Value = unknown> = GraphColumnForm<Value>
+export type MicroSBOMSparseForm<Value = unknown> = GraphSparseForm<Value>
+export type MicroSBOMOverlayForm<Value = unknown> = GraphOverlayForm<Value>
+export type MicroSBOMOverlayReading = GraphOverlayReading
 
 export {
-  GraphOverlayError as RichSBOMOverlayError,
-  layOutGraphOverlay as layOutRichSBOMOverlay,
-  readGraphOverlay as readRichSBOMOverlay,
-  readGraphOverlayForm as readRichSBOMOverlayForm,
+  GraphOverlayError as MicroSBOMOverlayError,
+  layOutGraphOverlay as layOutMicroSBOMOverlay,
+  readGraphOverlay as readMicroSBOMOverlay,
+  readGraphOverlayForm as readMicroSBOMOverlayForm,
 }

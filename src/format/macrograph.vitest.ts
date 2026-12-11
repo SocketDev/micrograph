@@ -3,9 +3,9 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 import { isObject } from './document.js'
-import { macrographText, richSBOMMacrograph } from './macrograph.js'
-import { RichSBOMOverlays } from '../overlay/overlay.js'
-import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
+import { macrographText, microSBOMMacrograph } from './macrograph.js'
+import { MicroSBOMOverlays } from '../overlay/overlay.js'
+import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 import {
   FAILUREACCESS,
   app,
@@ -21,16 +21,16 @@ import {
   replaced,
 } from '../testing/test-utils.js'
 
-import type { RichSBOMMacrograph } from './macrograph.js'
+import type { MicroSBOMMacrograph } from './macrograph.js'
 import type {
-  RichSBOMOverlayValues,
+  MicroSBOMOverlayValues,
   GraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
-import type { RichSBOMStore } from '../store/store.js'
+import type { MicroSBOMStore } from '../store/store.js'
 
 type Advisory = { id: string }
 
-type HostValues = RichSBOMOverlayValues & {
+type HostValues = MicroSBOMOverlayValues & {
   'example.advisory': Advisory
   'example.affects': Advisory
   'example.dev': true
@@ -47,7 +47,7 @@ function isString(value: unknown): value is string {
 }
 
 const HOST: GraphOverlayRegistry<HostValues> = {
-  ...RICH_SBOM_OVERLAYS,
+  ...MICRO_SBOM_OVERLAYS,
   'example.advisory': { body: true, value: { type: 'json' }, isValue: isAdvisory },
   'example.affects': {
     subject: 'package',
@@ -70,10 +70,10 @@ const HOST: GraphOverlayRegistry<HostValues> = {
   'example.paths': { subject: 'use', repeatable: true, value: { type: 'json' }, isValue: isString },
 }
 
-type AnyValues = RichSBOMOverlayValues & { 'example.any': unknown }
+type AnyValues = MicroSBOMOverlayValues & { 'example.any': unknown }
 
 const ANY: GraphOverlayRegistry<AnyValues> = {
-  ...RICH_SBOM_OVERLAYS,
+  ...MICRO_SBOM_OVERLAYS,
   'example.any': {
     subject: 'producer',
     repeatable: false,
@@ -82,14 +82,14 @@ const ANY: GraphOverlayRegistry<AnyValues> = {
   },
 }
 
-function macrographOf(store: RichSBOMStore<string>): Promise<RichSBOMMacrograph> {
-  return richSBOMMacrograph(new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS))
+function macrographOf(store: MicroSBOMStore<string>): Promise<MicroSBOMMacrograph> {
+  return microSBOMMacrograph(new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS))
 }
 
-describe('richSBOMMacrograph', () => {
+describe('microSBOMMacrograph', () => {
   it('writes each node in place and numbers each workspace its own dependencies', async () => {
     expect(await macrographOf(reactor(newStore()).store)).toEqual({
-      spec: 'rich-sbom',
+      spec: 'micro-sbom',
       encoding: 'macrograph',
       version: 1,
       producers: [
@@ -240,7 +240,7 @@ describe('richSBOMMacrograph', () => {
   it('writes each value on the object of its subject', async () => {
     const nodes = replaced(newStore())
     const { store, producer, workspace, lib, libMain, bOnC2, a, c2 } = nodes
-    const overlays = new RichSBOMOverlays(store, HOST)
+    const overlays = new MicroSBOMOverlays(store, HOST)
     overlays.set('producer', [producer], { name: 'example-tool' })
     overlays.set('environment', [producer, workspace], { runtime: '1' })
     overlays.set('definedAt', [producer, workspace, lib], { file: 'lib/b' })
@@ -255,7 +255,7 @@ describe('richSBOMMacrograph', () => {
     })
     overlays.set('example.notes', [producer, c2], 'pinned')
     overlays.set('example.affects', [a], { id: 'EX-1' })
-    const macrograph = await richSBOMMacrograph(overlays)
+    const macrograph = await microSBOMMacrograph(overlays)
     const [written] = macrograph.producers
     const [writtenWorkspace] = written?.workspaces ?? []
     expect(written?.overlays).toEqual({ producer: { name: 'example-tool' } })
@@ -299,9 +299,9 @@ describe('richSBOMMacrograph', () => {
 
   it('leaves out the values of an overlay that is not written', async () => {
     const registry: GraphOverlayRegistry<
-      RichSBOMOverlayValues & { 'example.hidden': string }
+      MicroSBOMOverlayValues & { 'example.hidden': string }
     > = {
-      ...RICH_SBOM_OVERLAYS,
+      ...MICRO_SBOM_OVERLAYS,
       'example.hidden': {
         subject: 'package',
         repeatable: false,
@@ -311,10 +311,10 @@ describe('richSBOMMacrograph', () => {
       },
     }
     const { store } = reactor(newStore())
-    const overlays = new RichSBOMOverlays(store, registry)
+    const overlays = new MicroSBOMOverlays(store, registry)
     const [first = -1] = (await store.numbering()).table('package')
     overlays.set('example.hidden', [first], 'kept in memory')
-    const macrograph = await richSBOMMacrograph(overlays)
+    const macrograph = await microSBOMMacrograph(overlays)
     expect(overlays.get('example.hidden', [first])).toBe('kept in memory')
     expect(macrograph.packages).toBeUndefined()
     expect(macrographText(macrograph)).not.toContain('kept in memory')
@@ -322,15 +322,15 @@ describe('richSBOMMacrograph', () => {
 
   it('writes a shared body in full in every value that references it', async () => {
     const { store, a, b, c1 } = replaced(newStore())
-    const overlays = new RichSBOMOverlays(store, HOST)
+    const overlays = new MicroSBOMOverlays(store, HOST)
     for (const node of [a, b, c1]) {
       overlays.set('example.affects', [node], { id: 'EX-1' })
     }
     overlays.set('example.affects', [b], { id: 'EX-2' })
     const doc = await overlays.document()
     expect(doc.filter(record => 'value' in record)).toHaveLength(2)
-    const loaded = await RichSBOMOverlays.load(doc, identity, HOST)
-    expect((await richSBOMMacrograph(loaded)).packages).toEqual([
+    const loaded = await MicroSBOMOverlays.load(doc, identity, HOST)
+    expect((await microSBOMMacrograph(loaded)).packages).toEqual([
       {
         package: { id: 'pkg:maven/x/a' },
         overlays: { 'example.affects': [{ id: 'EX-1' }] },
@@ -348,15 +348,15 @@ describe('richSBOMMacrograph', () => {
 
   it('writes a loaded document as the store that wrote it', async () => {
     const { store, producer, workspace } = reactor(newStore())
-    const overlays = new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS)
+    const overlays = new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS)
     overlays.set('environment', [producer, workspace], { runtime: '1' })
-    const loaded = await RichSBOMOverlays.load(
+    const loaded = await MicroSBOMOverlays.load(
       await overlays.document(),
       identity,
-      RICH_SBOM_OVERLAYS,
+      MICRO_SBOM_OVERLAYS,
     )
-    expect(await richSBOMMacrograph(loaded)).toEqual(
-      await richSBOMMacrograph(overlays),
+    expect(await microSBOMMacrograph(loaded)).toEqual(
+      await microSBOMMacrograph(overlays),
     )
   })
 
@@ -364,10 +364,10 @@ describe('richSBOMMacrograph', () => {
     const { store, producer, workspace, app, appMain, bOnC2 } = replaced(
       newStore(),
     )
-    const overlays = new RichSBOMOverlays(store, HOST)
+    const overlays = new MicroSBOMOverlays(store, HOST)
     const use = [producer, workspace, app, appMain, bOnC2]
     overlays.set('example.paths', use, 'x')
-    await expect(richSBOMMacrograph(overlays)).rejects.toThrow(
+    await expect(microSBOMMacrograph(overlays)).rejects.toThrow(
       /example.paths has 1 values for subjects the document has no use for/,
     )
   })
@@ -376,27 +376,27 @@ describe('richSBOMMacrograph', () => {
 describe('the spec', () => {
   it('gives §10 the macrograph its micrograph has', async () => {
     const spec = readFileSync(
-      new URL('../../docs/rich-sbom.md', import.meta.url),
+      new URL('../../docs/micro-sbom.md', import.meta.url),
       'utf8',
     )
     const example = spec.slice(spec.indexOf('## 10. Example'))
     const [document, expected] = [...example.matchAll(/```json\n(.*?)```/gs)].map(
       ([, text]) => text ?? '',
     )
-    const overlays = await RichSBOMOverlays.load(
+    const overlays = await MicroSBOMOverlays.load(
       JSON.parse(document ?? ''),
       identity,
-      RICH_SBOM_OVERLAYS,
+      MICRO_SBOM_OVERLAYS,
     )
-    expect(macrographText(await richSBOMMacrograph(overlays))).toBe(expected)
+    expect(macrographText(await microSBOMMacrograph(overlays))).toBe(expected)
   })
 })
 
 describe('macrographText', () => {
   it('writes values with their members in code-unit order', async () => {
     const { store, producer, workspace, app } = replaced(newStore())
-    const overlays = new RichSBOMOverlays(store, {
-      ...RICH_SBOM_OVERLAYS,
+    const overlays = new MicroSBOMOverlays(store, {
+      ...MICRO_SBOM_OVERLAYS,
       '9': { subject: 'producer', repeatable: false, value: { type: 'json' }, isValue: isString },
       '10': { subject: 'producer', repeatable: false, value: { type: 'json' }, isValue: isString },
     })
@@ -407,22 +407,22 @@ describe('macrographText', () => {
       start: 1,
       file: 'app',
     })
-    const text = macrographText(await richSBOMMacrograph(overlays))
+    const text = macrographText(await microSBOMMacrograph(overlays))
     expect(text).toContain('"overlays": { "10": "ten", "9": "nine" }')
     expect(text).toContain('{ "environment": { "alpha": "2", "zeta": "1" } }')
     expect(text).toContain('[{ "file": "app", "start": 1 }]')
-    const loaded = await RichSBOMOverlays.load(
+    const loaded = await MicroSBOMOverlays.load(
       await overlays.document(),
       identity,
       overlays.registry,
     )
-    expect(macrographText(await richSBOMMacrograph(loaded))).toBe(text)
+    expect(macrographText(await microSBOMMacrograph(loaded))).toBe(text)
   })
 
   it('writes overlays named like object members', async () => {
     const { store, producer } = replaced(newStore())
-    const overlays = new RichSBOMOverlays(store, {
-      ...RICH_SBOM_OVERLAYS,
+    const overlays = new MicroSBOMOverlays(store, {
+      ...MICRO_SBOM_OVERLAYS,
       ['__proto__']: {
         subject: 'producer',
         repeatable: false,
@@ -433,7 +433,7 @@ describe('macrographText', () => {
     })
     overlays.set('__proto__', [producer], 'prototype')
     overlays.set('constructor', [producer], 'made')
-    const macrograph = await richSBOMMacrograph(overlays)
+    const macrograph = await microSBOMMacrograph(overlays)
     const written = macrograph.producers[0]?.overlays ?? {}
     expect(Object.entries(written)).toEqual([
       ['__proto__', 'prototype'],
@@ -446,15 +446,15 @@ describe('macrographText', () => {
 
   it('writes a value nested far past the call stack', async () => {
     const { store, producer } = replaced(newStore())
-    const overlays = new RichSBOMOverlays(store, ANY)
+    const overlays = new MicroSBOMOverlays(store, ANY)
     const depth = 200_000
     let deep: unknown = 1
     for (let level = 0; level < depth; level++) {
       deep = level % 2 ? { a: deep } : [deep]
     }
     overlays.set('example.any', [producer], deep)
-    const text = macrographText(await richSBOMMacrograph(overlays))
-    const parsed: RichSBOMMacrograph = JSON.parse(text)
+    const text = macrographText(await microSBOMMacrograph(overlays))
+    const parsed: MicroSBOMMacrograph = JSON.parse(text)
     let read = parsed.producers[0]?.overlays?.['example.any']
     for (let level = 0; level < depth; level++) {
       read = Array.isArray(read) ? read[0] : isObject(read) ? read['a'] : read
@@ -465,13 +465,13 @@ describe('macrographText', () => {
 
   it('writes an empty list or object as one, however deep', async () => {
     const { store, producer } = replaced(newStore())
-    const overlays = new RichSBOMOverlays(store, ANY)
+    const overlays = new MicroSBOMOverlays(store, ANY)
     let deep: unknown = { list: [], object: {} }
     for (let level = 0; level < 40; level++) {
       deep = { a: deep }
     }
     overlays.set('example.any', [producer], deep)
-    const text = macrographText(await richSBOMMacrograph(overlays))
+    const text = macrographText(await microSBOMMacrograph(overlays))
     expect(text).toMatch(/"list": \[\]/)
     expect(text).toMatch(/"object": \{\}/)
   })
@@ -479,7 +479,7 @@ describe('macrographText', () => {
   it('counts the comma after a value in its line', () => {
     const id = 'a'.repeat(41)
     const lines = macrographText({
-      spec: 'rich-sbom',
+      spec: 'micro-sbom',
       encoding: 'macrograph',
       version: 1,
       producers: [
@@ -500,7 +500,7 @@ describe('macrographText', () => {
 
   it('writes each object and list on one line where it fits', () => {
     const text = macrographText({
-      spec: 'rich-sbom',
+      spec: 'micro-sbom',
       encoding: 'macrograph',
       version: 1,
       producers: [
@@ -521,7 +521,7 @@ describe('macrographText', () => {
     expect(text).toBe(
       [
         '{',
-        '  "spec": "rich-sbom",',
+        '  "spec": "micro-sbom",',
         '  "encoding": "macrograph",',
         '  "version": 1,',
         '  "producers": [',

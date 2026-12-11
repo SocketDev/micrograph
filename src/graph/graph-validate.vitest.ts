@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { RICH_SBOM_SPEC, isObject } from '../format/document.js'
-import richJson from '../format/rich-sbom-spec.json' with { type: 'json' }
+import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
+import microSBOMJson from '../format/micro-sbom-spec.json' with { type: 'json' }
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import { corpusFiles, corpusLines, field, readCorpus, text, texts } from '../testing/test-corpus.js'
 import { exampleDoc } from '../testing/test-domain.js'
@@ -213,14 +213,14 @@ function shifted(record: Record<string, unknown>): Record<string, unknown> {
   )
 }
 
-// Rich SBOM with no edge a cycle may pass through, so that W6 has cycles to report.
-const ACYCLIC_RICH = compileGraphSpec({ ...richJson, cycles: { ...richJson.cycles, through: [] } })
+// MicroSBOM with no edge a cycle may pass through, so that W6 has cycles to report.
+const ACYCLIC_MICRO_SBOM = compileGraphSpec({ ...microSBOMJson, cycles: { ...microSBOMJson.cycles, through: [] } })
 
 const SPECS_NAMED: Readonly<Record<string, readonly (readonly [string, GraphSpec])[]>> = {
   atlas: [['', ATLAS]],
-  'rich-sbom': [
-    ['', RICH_SBOM_SPEC],
-    [' with no cycles', ACYCLIC_RICH],
+  'micro-sbom': [
+    ['', MICRO_SBOM_SPEC],
+    [' with no cycles', ACYCLIC_MICRO_SBOM],
   ],
 }
 
@@ -302,7 +302,7 @@ describe('the native core rules', () => {
       if (!Array.isArray(document)) {
         throw new Error('The case has no document')
       }
-      const { native, ts } = await bothCoreProblems(RICH_SBOM_SPEC, document)
+      const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, document)
       expect(native).toEqual(ts)
     },
   )
@@ -336,7 +336,7 @@ describe('the native core rules', () => {
   it('agree on values nested far past the call stack', async () => {
     const deep = `${'['.repeat(200_000)}1${']'.repeat(200_000)}`
     const json = `${JSON.stringify(exampleDoc()).slice(0, -1)},{"type":"package","id":"x","more":${deep}},{"type":"dependency","package":${deep}}]`
-    const { native, ts } = await bothCoreProblems(RICH_SBOM_SPEC, JSON.parse(json), new TextEncoder().encode(json))
+    const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, JSON.parse(json), new TextEncoder().encode(json))
     expect(native).toEqual(ts)
   })
 
@@ -346,12 +346,12 @@ describe('the native core rules', () => {
       const expected = field(each, 'expected')
       const refused = field(expected, 'refused')
       const bytes = new TextEncoder().encode(text(each, 'text'))
-      const read = NATIVE.coreProblemsOf(new NATIVE.NativeSpec(RICH_SBOM_SPEC.source), bytes)
+      const read = NATIVE.coreProblemsOf(new NATIVE.NativeSpec(MICRO_SBOM_SPEC.source), bytes)
       if (typeof refused === 'string') {
         await expect(read).rejects.toHaveProperty('message', `text:\n${refused}`)
         let error: unknown
         try {
-          new GraphQueryEngine(NATIVE, RICH_SBOM_SPEC, bytes)
+          new GraphQueryEngine(NATIVE, MICRO_SBOM_SPEC, bytes)
         } catch (thrown) {
           error = thrown
         }
@@ -366,13 +366,13 @@ describe('the native core rules', () => {
   it('refuses bytes that are not UTF-8 as text', async () => {
     const bytes = Uint8Array.from([0x5b, 0x22, 0xed, 0xa0, 0x80, 0x22, 0x5d])
     await expect(
-      NATIVE.coreProblemsOf(new NATIVE.NativeSpec(RICH_SBOM_SPEC.source), bytes),
+      NATIVE.coreProblemsOf(new NATIVE.NativeSpec(MICRO_SBOM_SPEC.source), bytes),
     ).rejects.toHaveProperty('message', 'text:\nDocument text: is not UTF-8')
   })
 
   it('refuses text that is no JSON', async () => {
     await expect(
-      NATIVE.coreProblemsOf(new NATIVE.NativeSpec(RICH_SBOM_SPEC.source), new TextEncoder().encode('[{')),
+      NATIVE.coreProblemsOf(new NATIVE.NativeSpec(MICRO_SBOM_SPEC.source), new TextEncoder().encode('[{')),
     ).rejects.toThrow(/^error:\nThe document is no JSON/)
   })
 })

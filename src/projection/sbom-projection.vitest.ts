@@ -3,20 +3,20 @@ import { describe, expect, it } from 'vitest'
 import { build as composition } from '../../examples/composition/build.js'
 import { build as replacement } from '../../examples/replacement/build.js'
 import { build as workspaceModules } from '../../examples/workspace-modules/build.js'
-import { RichSBOMOverlays } from '../overlay/overlay.js'
-import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
+import { MicroSBOMOverlays } from '../overlay/overlay.js'
+import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 import { GraphBudgetError } from '../overlay/subject-index.js'
 import { referenceProjection, workspaceSubjects } from '../testing/test-export-reference.js'
 import { dep, identity, moduleDep, newStore, pkg, reactor } from '../testing/test-utils.js'
 import { projectSBOM, projectSBOMs } from './sbom-projection.js'
 
-import type { RichSBOMListFlags } from '../format/document.js'
-import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
+import type { MicroSBOMListFlags } from '../format/document.js'
+import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { ReferenceProjection } from '../testing/test-export-reference.js'
 import type { SBOMProjection } from './sbom-projection.js'
 
 function named(
-  overlays: RichSBOMOverlays<string, RichSBOMOverlayValues>,
+  overlays: MicroSBOMOverlays<string, MicroSBOMOverlayValues>,
   { records }: SBOMProjection,
 ): ReferenceProjection {
   const name = (node: number) => {
@@ -38,7 +38,7 @@ describe('projectSBOMs', () => {
   it('projects each workspace as the reference does', async () => {
     for (const build of [composition, replacement, workspaceModules]) {
       const doc = await (await build()).document()
-      const overlays = await RichSBOMOverlays.load(doc, identity, RICH_SBOM_OVERLAYS)
+      const overlays = await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS)
       const numbering = await overlays.store.documentNumbering()
       const subjects = workspaceSubjects(doc)
       const projections: SBOMProjection[] = []
@@ -53,7 +53,7 @@ describe('projectSBOMs', () => {
 
   it('lists the root first, and the files that define members and write dependencies', async () => {
     const { store, producer, workspace, a, usesGuava, guava, aPackage, parent } = reactor(newStore())
-    const overlays = new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS)
+    const overlays = new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS)
     overlays.state('definedAt', [producer, workspace, a], { file: 'a/pom.xml' })
     overlays.state('writtenAt', [producer, workspace, a, usesGuava], { file: 'a.lock' })
     const { records } = await projectSBOM(overlays, producer, workspace)
@@ -65,7 +65,7 @@ describe('projectSBOMs', () => {
 
   // p is read through two groups as listing `fromGroup` and `fromOther`, with `flags` on the first.
   async function completenessOfP(
-    flags: RichSBOMListFlags,
+    flags: MicroSBOMListFlags,
     fromGroup: readonly string[],
     fromOther: readonly string[],
   ) {
@@ -77,7 +77,7 @@ describe('projectSBOMs', () => {
     const app = store.add({ kind: 'member', key: 'app', dependencyGroups: [first, second] })
     const workspace = store.add({ kind: 'workspace', root: app, members: [app] })
     const producer = store.add({ kind: 'producer', tool: 't', workspaces: [workspace] })
-    const { records } = await projectSBOM(new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS), producer, workspace)
+    const { records } = await projectSBOM(new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS), producer, workspace)
     const found = records.find(({ node }) => node === p)
     return { completeness: found?.completeness, listed: found?.dependsOn?.size }
   }
@@ -94,7 +94,7 @@ describe('projectSBOMs', () => {
   it('gives a member the completeness of its groups', async () => {
     const store = newStore()
     const a = store.add(dep(store.add(pkg('a'))))
-    const member = (key: string, flags: RichSBOMListFlags) =>
+    const member = (key: string, flags: MicroSBOMListFlags) =>
       store.add({
         kind: 'member',
         key,
@@ -103,7 +103,7 @@ describe('projectSBOMs', () => {
     const members = [member('complete', {}), member('unknown', { unresolved: true }), member('incomplete', { unresolved: true, incomplete: true })]
     const workspace = store.add({ kind: 'workspace', root: members[0] ?? -1, members })
     const producer = store.add({ kind: 'producer', tool: 't', workspaces: [workspace] })
-    const { records } = await projectSBOM(new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS), producer, workspace)
+    const { records } = await projectSBOM(new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS), producer, workspace)
     expect(members.map(node => records.find(record => record.node === node)?.completeness)).toEqual([
       'complete',
       'unknown',
@@ -118,7 +118,7 @@ describe('projectSBOMs', () => {
     const app = store.add({ kind: 'member', key: 'app', dependencyGroups: [main] })
     const workspace = store.add({ kind: 'workspace', root: app, members: [app] })
     const producer = store.add({ kind: 'producer', tool: 't', workspaces: [workspace] })
-    await expect(projectSBOMs(new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS), producer)).rejects.toMatchObject({
+    await expect(projectSBOMs(new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS), producer)).rejects.toMatchObject({
       rule: 'W3b',
     })
   })
@@ -137,7 +137,7 @@ describe('projectSBOMs', () => {
     const workspace = store.add({ kind: 'workspace', root, members })
     const producer = store.add({ kind: 'producer', tool: 't', workspaces: [workspace] })
     await expect(
-      projectSBOMs(new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS), producer, { treeBudget: 5000 }),
+      projectSBOMs(new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS), producer, { treeBudget: 5000 }),
     ).rejects.toBeInstanceOf(GraphBudgetError)
   })
 })

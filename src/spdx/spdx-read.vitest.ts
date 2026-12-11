@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
-import { richSBOMMacrograph } from '../format/macrograph.js'
-import { validateRichSBOM } from '../format/validate.js'
-import { RichSBOMOverlays } from '../overlay/overlay.js'
+import { microSBOMMacrograph } from '../format/macrograph.js'
+import { validateMicroSBOM } from '../format/validate.js'
+import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import {
-  RICH_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
-import { RichSBOMStore } from '../store/store.js'
+import { MicroSBOMStore } from '../store/store.js'
 import {
   SPDX_DOCUMENTS,
   SPDX_FULL,
@@ -20,20 +20,20 @@ import {
 import { SPDX_OVERLAYS } from './spdx-overlays.js'
 import { addSPDX } from './spdx-read.js'
 
-import type { RichSBOMListFlags } from '../format/document.js'
-import type { RichSBOMMacrographWorkspace } from '../format/macrograph.js'
-import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
+import type { MicroSBOMListFlags } from '../format/document.js'
+import type { MicroSBOMMacrographWorkspace } from '../format/macrograph.js'
+import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { SPDXOverlayValues } from './spdx-overlays.js'
 
-type Values = RichSBOMOverlayValues & SPDXOverlayValues
+type Values = MicroSBOMOverlayValues & SPDXOverlayValues
 
 const REGISTRY = defineGraphOverlayRegistry<Values>({
-  ...RICH_SBOM_OVERLAYS,
+  ...MICRO_SBOM_OVERLAYS,
   ...SPDX_OVERLAYS,
 })
 
 function emptyOverlays() {
-  return new RichSBOMOverlays(new RichSBOMStore((id: string) => id), REGISTRY)
+  return new MicroSBOMOverlays(new MicroSBOMStore((id: string) => id), REGISTRY)
 }
 
 async function read(json: unknown, source?: string) {
@@ -44,11 +44,11 @@ async function read(json: unknown, source?: string) {
 
 // Each dependency by its package's SPDXID, `?` when unresolved, or `member:` its SPDXID.
 // `?`: more may exist; `+`: more do.
-function suffix(listed: RichSBOMListFlags): string {
+function suffix(listed: MicroSBOMListFlags): string {
   return listed.incomplete ? '+' : listed.unresolved ? '?' : ''
 }
 
-function graphOf(workspace: RichSBOMMacrographWorkspace | undefined) {
+function graphOf(workspace: MicroSBOMMacrographWorkspace | undefined) {
   const local = (id: string) => id.slice(id.indexOf('#') + 1)
   const dependencies = workspace?.dependencies ?? []
   const name = (index: number) => {
@@ -82,7 +82,7 @@ function graphOf(workspace: RichSBOMMacrographWorkspace | undefined) {
 describe('addSPDX', () => {
   it('reads a document as one producer, the package it describes as its one member', async () => {
     const { overlays } = await read(SPDX_FULL, 'app.spdx.json')
-    const { producers } = await richSBOMMacrograph(overlays)
+    const { producers } = await microSBOMMacrograph(overlays)
     expect(producers.map(({ tool, source }) => ({ tool, source }))).toEqual([
       { tool: 'spdx', source: 'app.spdx.json' },
     ])
@@ -113,19 +113,19 @@ describe('addSPDX', () => {
   })
 
   it('gives a root of unknown dependencies an unresolved group, and one with none an empty one', async () => {
-    const unknown = (await richSBOMMacrograph((await read(SPDX_ROOT_UNKNOWN)).overlays)).producers[0]
+    const unknown = (await microSBOMMacrograph((await read(SPDX_ROOT_UNKNOWN)).overlays)).producers[0]
     expect(graphOf(unknown?.workspaces[0])).toMatchObject({
       groups: [{ key: 'SPDXRef-one', groups: [{ group: 'dependencies', direct: [], more: '?' }] }],
       unreached: ['SPDXRef-two'],
     })
-    const none = (await richSBOMMacrograph((await read(SPDX_ROOT_ONLY)).overlays)).producers[0]
+    const none = (await microSBOMMacrograph((await read(SPDX_ROOT_ONLY)).overlays)).producers[0]
     expect(graphOf(none?.workspaces[0])).toMatchObject({
       groups: [{ key: 'SPDXRef-one', groups: [{ group: 'dependencies', direct: [], more: '' }] }],
     })
   })
 
   it('reads NOASSERTION beside stated dependencies as more that may exist', async () => {
-    const { producers } = await richSBOMMacrograph((await read(SPDX_NOASSERTION_BESIDE)).overlays)
+    const { producers } = await microSBOMMacrograph((await read(SPDX_NOASSERTION_BESIDE)).overlays)
     expect(graphOf(producers[0]?.workspaces[0])).toEqual({
       groups: [{ key: 'SPDXRef-one', groups: [{ group: 'dependencies', direct: ['SPDXRef-two?'], more: '?' }] }],
       dependsOn: { 'SPDXRef-two?': ['SPDXRef-three'], 'SPDXRef-three': [] },
@@ -146,7 +146,7 @@ describe('addSPDX', () => {
   it('writes documents the validator accepts, lockfile form included', async () => {
     for (const [, json] of SPDX_DOCUMENTS) {
       const { overlays } = await read(json)
-      expect(await validateRichSBOM(await overlays.document(), REGISTRY)).toEqual([])
+      expect(await validateMicroSBOM(await overlays.document(), REGISTRY)).toEqual([])
     }
   })
 
@@ -185,6 +185,6 @@ describe('addSPDX', () => {
     ])
     expect(reads.map(({ status }) => status)).toEqual(['fulfilled', 'rejected'])
     await addSPDX(both, SPDX_ROOT_ONLY, { source: 'c.json' })
-    expect((await richSBOMMacrograph(both)).producers.map(({ source }) => source)).toEqual(['b.json', 'c.json'])
+    expect((await microSBOMMacrograph(both)).producers.map(({ source }) => source)).toEqual(['b.json', 'c.json'])
   })
 })

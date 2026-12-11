@@ -1,8 +1,8 @@
-// Generated from rich-sbom-spec.json by `pnpm run generate`.
+// Generated from micro-sbom-spec.json by `pnpm run generate`.
 
 import type { GraphRecordReader } from '../graph/graph-records.js'
 
-export type RichSBOMKind =
+export type MicroSBOMKind =
   | 'producer'
   | 'workspace'
   | 'member'
@@ -11,7 +11,7 @@ export type RichSBOMKind =
   | 'replacement'
   | 'package'
 
-export const RICH_SBOM_KIND_NAMES: readonly RichSBOMKind[] = [
+export const MICRO_SBOM_KIND_NAMES: readonly MicroSBOMKind[] = [
   'producer',
   'workspace',
   'member',
@@ -21,12 +21,12 @@ export const RICH_SBOM_KIND_NAMES: readonly RichSBOMKind[] = [
   'package',
 ]
 
-export type RichSBOMPackage = {
+export type MicroSBOMPackage = {
   type: 'package'
   id: string
 }
 
-export type RichSBOMModuleDependency = {
+export type MicroSBOMModuleDependency = {
   type: 'dependency'
   member: number
   dependsOn?: number[]
@@ -35,7 +35,7 @@ export type RichSBOMModuleDependency = {
   package?: never
 }
 
-export type RichSBOMPackageDependency = {
+export type MicroSBOMPackageDependency = {
   type: 'dependency'
   package: number
   dependsOn?: number[]
@@ -44,7 +44,7 @@ export type RichSBOMPackageDependency = {
   member?: never
 }
 
-export type RichSBOMUnresolvedDependency = {
+export type MicroSBOMUnresolvedDependency = {
   type: 'dependency'
   package: number
   dependsOn?: number[]
@@ -53,7 +53,7 @@ export type RichSBOMUnresolvedDependency = {
   member?: never
 }
 
-export type RichSBOMIncompleteDependency = {
+export type MicroSBOMIncompleteDependency = {
   type: 'dependency'
   package: number
   dependsOn?: number[]
@@ -62,19 +62,19 @@ export type RichSBOMIncompleteDependency = {
   member?: never
 }
 
-export type RichSBOMDependency =
-  | RichSBOMModuleDependency
-  | RichSBOMPackageDependency
-  | RichSBOMUnresolvedDependency
-  | RichSBOMIncompleteDependency
+export type MicroSBOMDependency =
+  | MicroSBOMModuleDependency
+  | MicroSBOMPackageDependency
+  | MicroSBOMUnresolvedDependency
+  | MicroSBOMIncompleteDependency
 
-export type RichSBOMReplacement = {
+export type MicroSBOMReplacement = {
   type: 'replacement'
   from: number
   to: number
 }
 
-export type RichSBOMResolvedDependencyGroup = {
+export type MicroSBOMResolvedDependencyGroup = {
   type: 'dependencyGroup'
   name: string
   direct?: number[]
@@ -83,7 +83,7 @@ export type RichSBOMResolvedDependencyGroup = {
   incomplete?: never
 }
 
-export type RichSBOMUnresolvedDependencyGroup = {
+export type MicroSBOMUnresolvedDependencyGroup = {
   type: 'dependencyGroup'
   name: string
   direct?: number[]
@@ -92,7 +92,7 @@ export type RichSBOMUnresolvedDependencyGroup = {
   incomplete?: never
 }
 
-export type RichSBOMIncompleteDependencyGroup = {
+export type MicroSBOMIncompleteDependencyGroup = {
   type: 'dependencyGroup'
   name: string
   direct?: number[]
@@ -101,42 +101,42 @@ export type RichSBOMIncompleteDependencyGroup = {
   incomplete: true
 }
 
-export type RichSBOMDependencyGroup =
-  | RichSBOMResolvedDependencyGroup
-  | RichSBOMUnresolvedDependencyGroup
-  | RichSBOMIncompleteDependencyGroup
+export type MicroSBOMDependencyGroup =
+  | MicroSBOMResolvedDependencyGroup
+  | MicroSBOMUnresolvedDependencyGroup
+  | MicroSBOMIncompleteDependencyGroup
 
-export type RichSBOMMember = {
+export type MicroSBOMMember = {
   type: 'member'
   key: string
   package?: number
   dependencyGroups?: number[]
 }
 
-export type RichSBOMWorkspace = {
+export type MicroSBOMWorkspace = {
   type: 'workspace'
   root: number
   members: number[]
   unreached?: number[]
 }
 
-export type RichSBOMProducer = {
+export type MicroSBOMProducer = {
   type: 'producer'
   tool: string
   source?: string
   workspaces: number[]
 }
 
-export type RichSBOMNode =
-  | RichSBOMPackage
-  | RichSBOMDependency
-  | RichSBOMReplacement
-  | RichSBOMDependencyGroup
-  | RichSBOMMember
-  | RichSBOMWorkspace
-  | RichSBOMProducer
+export type MicroSBOMNode =
+  | MicroSBOMPackage
+  | MicroSBOMDependency
+  | MicroSBOMReplacement
+  | MicroSBOMDependencyGroup
+  | MicroSBOMMember
+  | MicroSBOMWorkspace
+  | MicroSBOMProducer
 
-export type RichSBOMNodeInput<P> =
+export type MicroSBOMNodeInput<P> =
   | { kind: 'producer'; tool: string; source?: string; workspaces: number[] }
   | { kind: 'workspace'; root: number; members: number[]; unreached?: number[] }
   | { kind: 'member'; key: string; package?: number; dependencyGroups?: number[] }
@@ -150,7 +150,7 @@ export type RichSBOMNodeInput<P> =
   | { kind: 'replacement'; from: number; to: number }
   | { kind: 'package'; id: P }
 
-export type RichSBOMSlotNames = {
+export type MicroSBOMSlotNames = {
   producer: 'workspaces'
   workspace: 'root' | 'members' | 'unreached'
   member: 'package' | 'dependencyGroups'
@@ -160,7 +160,7 @@ export type RichSBOMSlotNames = {
   package: never
 }
 
-export type RichSBOMRoles = {
+export type MicroSBOMRoles = {
   producer: 'workspaces'
   workspace: 'root' | 'members' | 'unreached'
   member: 'package' | 'dependencyGroups'
@@ -170,7 +170,7 @@ export type RichSBOMRoles = {
   package: never
 }
 
-export type RichSBOMSubjectKind =
+export type MicroSBOMSubjectKind =
   | 'producer'
   | 'workspace'
   | 'member'
@@ -180,7 +180,7 @@ export type RichSBOMSubjectKind =
   | 'package'
   | 'producerPackage'
 
-export const RICH_SBOM_SUBJECT_KINDS: readonly RichSBOMSubjectKind[] = [
+export const MICRO_SBOM_SUBJECT_KINDS: readonly MicroSBOMSubjectKind[] = [
   'producer',
   'workspace',
   'member',
@@ -191,9 +191,9 @@ export const RICH_SBOM_SUBJECT_KINDS: readonly RichSBOMSubjectKind[] = [
   'producerPackage',
 ]
 
-export function richSBOMNodeInputOf(
+export function microSBOMNodeInputOf(
   read: GraphRecordReader,
-): RichSBOMNodeInput<string> {
+): MicroSBOMNodeInput<string> {
   switch (read.kind) {
     case 'producer': {
       const string1 = read.optionalString(1)
@@ -301,13 +301,13 @@ export function richSBOMNodeInputOf(
       }
     }
   }
-  throw new Error(`No RichSBOM record of kind ${read.kind} and form ${read.form}`)
+  throw new Error(`No MicroSBOM record of kind ${read.kind} and form ${read.form}`)
 }
 
-export function richSBOMNodeWithHost<P, Q>(
-  node: RichSBOMNodeInput<P>,
+export function microSBOMNodeWithHost<P, Q>(
+  node: MicroSBOMNodeInput<P>,
   host: (value: P) => Q,
-): RichSBOMNodeInput<Q> {
+): MicroSBOMNodeInput<Q> {
   if (node.kind === 'package') {
     return {
       kind: 'package',

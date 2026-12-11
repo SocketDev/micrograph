@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
-import { RICH_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { Q } from './graph-query.js'
 import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
-import { FAILUREACCESS, dependenciesOf, exampleDoc, richSpecWithout } from '../testing/test-domain.js'
+import { FAILUREACCESS, dependenciesOf, exampleDoc, microSBOMSpecWithout } from '../testing/test-domain.js'
 import { type ReferenceGraph, referencePaths } from '../testing/test-paths-reference.js'
 import { queryEngine, refusal, subjectPaths, valueOf } from '../testing/test-query.js'
 import { randomModules } from '../testing/test-utils.js'
@@ -20,7 +20,7 @@ const FAILUREACCESS_1 = 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar
 
 describe('dependents', () => {
   it('gives §10 the packages that bring a package in, per reading', async () => {
-    const engine = queryEngine(RICH_SBOM_SPEC, exampleDoc())
+    const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
     const of = async (id: string, depth?: number, cross?: 'all') =>
       (await valueOf(engine, Q.dependents(Q.nodes('package', 'id', id), depth, cross), 'nodes')).value.nodes
     expect(await of(FAILUREACCESS_1)).toEqual([3, 4])
@@ -32,13 +32,13 @@ describe('dependents', () => {
   it('searches the readings of what a workspace leaves unreached', async () => {
     const example = exampleDoc()
     const doc = example.map((record, at) => (at === 19 ? { ...fieldsAt(example, at), unreached: [8] } : record))
-    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const found = await valueOf(engine, Q.dependents(Q.nodes('package', 'id', FAILUREACCESS)), 'nodes')
     expect(found.value.nodes).toEqual([3, 4])
   })
 
   it('refuses a spec with no domain, packages of another kind and a depth below 1', async () => {
-    const engine = queryEngine(RICH_SBOM_SPEC, exampleDoc())
+    const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
     expect(refusal(() => engine.compile(Q.dependents(Q.nodes('package'), 2, 'matching')))).toBeUndefined()
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.dependents(Q.nodes('place'))))).toBe('spec')
     expect(refusal(() => engine.compile(Q.dependents(Q.nodes('member'))))).toBe('sort')
@@ -46,8 +46,8 @@ describe('dependents', () => {
   })
 
   it('refuses a domain that binds no unreached readings, which introducedBy does not read', async () => {
-    const bare = queryEngine(richSpecWithout('unreached'), exampleDoc())
-    const full = queryEngine(RICH_SBOM_SPEC, exampleDoc())
+    const bare = queryEngine(microSBOMSpecWithout('unreached'), exampleDoc())
+    const full = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
     expect(refusal(() => bare.compile(Q.dependents(Q.nodes('package'))))).toBe('spec')
     const query = Q.introducedBy('use', Q.nodes('package', 'id', FAILUREACCESS), 'all')
     const found = await subjectPaths((await valueOf(bare, query, 'subjects')).value)
@@ -75,7 +75,7 @@ describe('dependents, against brute force', () => {
       fieldsAt(modules, at)['type'] === 'dependency' && at % 4 === seed % 4 ? [at] : [],
     )
     const doc = modules.map((record, at) => (at === workspace ? { ...fieldsAt(modules, at), unreached } : record))
-    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
     const caveat = doc.flatMap((_, at) => (isUnresolved(at) ? [at] : []))
     const groups = groupWalk(doc)

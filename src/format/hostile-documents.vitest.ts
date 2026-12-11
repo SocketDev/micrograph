@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import { canonicalJson } from '../util/canonical-json.js'
-import { RICH_SBOM_HEADER } from './document.js'
+import { MICRO_SBOM_HEADER } from './document.js'
 import {
-  RICH_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
 import { isolated } from '../testing/test-isolation.js'
-import { validateRichSBOM } from './validate.js'
+import { validateMicroSBOM } from './validate.js'
 
 import type { Isolated, Limits } from '../testing/test-isolation.js'
 import type { ScenarioName } from '../testing/test-scenarios.js'
@@ -21,7 +21,7 @@ const WORKSPACE = 9
 // beta.
 function base(): Doc {
   return [
-    RICH_SBOM_HEADER,
+    MICRO_SBOM_HEADER,
     { type: 'package', id: 'alpha@1' },
     { type: 'package', id: 'beta@1' },
     { type: 'dependency', package: 2 },
@@ -45,7 +45,7 @@ function base(): Doc {
 // children is the usual one.
 function lockfile(): Doc {
   return [
-    RICH_SBOM_HEADER,
+    MICRO_SBOM_HEADER,
     { type: 'package', id: 'alpha@1' },
     { type: 'package', id: 'beta@1' },
     { type: 'package', id: 'gamma@1' },
@@ -133,7 +133,7 @@ const REFERENCES = new Set([
 // App's group brings in a module dependency on lib, a member of another
 // workspace.
 const W3B: Doc = [
-  RICH_SBOM_HEADER,
+  MICRO_SBOM_HEADER,
   { type: 'dependency', member: 4 },
   { type: 'dependencyGroup', name: 'main', direct: [1] },
   { type: 'member', key: 'app', dependencyGroups: [2] },
@@ -370,7 +370,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     expect,
   }) => {
     const doc: Doc = [
-      RICH_SBOM_HEADER,
+      MICRO_SBOM_HEADER,
       { type: 'package', id: 'alpha@1' },
       { type: 'dependency', member: 7 },
       { type: 'dependency', package: 1, dependsOn: [4] },
@@ -383,7 +383,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
       { type: 'workspace', root: 8, members: [8, 6] },
       { type: 'producer', tool: 'example', workspaces: [9, 10] },
     ]
-    const problems = await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)
+    const problems = await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)
     expect(problems.map(({ rule, at }) => ({ rule, at }))).toEqual([
       { rule: 'W3b', at: 10 },
     ])
@@ -434,7 +434,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     expect(await run('validate', swapped)).toMatchObject(
       returned({ rules: expect.arrayContaining(['W11']) }),
     )
-    expect(await run('validate', [...doc, RICH_SBOM_HEADER])).toMatchObject(
+    expect(await run('validate', [...doc, MICRO_SBOM_HEADER])).toMatchObject(
       returned({ rules: expect.arrayContaining(['W0']) }),
     )
   })
@@ -442,8 +442,8 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
   it.for([
     ['an empty document', []],
     ['a document of no header', base().slice(1)],
-    ['a header of an unknown version', [{ ...RICH_SBOM_HEADER, version: 2 }]],
-    ['a header of a version given as text', [{ ...RICH_SBOM_HEADER, version: '1' }]],
+    ['a header of an unknown version', [{ ...MICRO_SBOM_HEADER, version: 2 }]],
+    ['a header of a version given as text', [{ ...MICRO_SBOM_HEADER, version: '1' }]],
     ['a header of no spec', [{ type: 'header' }]],
   ] as const)('refuses %s', async ([, doc], { expect }) => {
     const outcome = await run('validate', doc)
@@ -490,7 +490,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
       expect(await run('validate', doc)).toMatchObject(rules('E3'))
       for (const scenario of ['load', 'loadOverlays'] as const) {
         expect(await run(scenario, doc)).toMatchObject(
-          threw('RichSBOMRecordError', 'E3'),
+          threw('MicroSBOMRecordError', 'E3'),
         )
       }
     },
@@ -998,14 +998,14 @@ describe('documents built in memory', () => {
     'reports values JSON cannot hold, such as %s',
     async value => {
       const doc = withRecords(definedAt({ values: [value], column: '000' }))
-      const problems = await validateRichSBOM(doc, RICH_SBOM_OVERLAYS)
+      const problems = await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)
       expect(problems.map(({ rule }) => rule)).toEqual(['O3'])
     },
   )
 })
 
 describe('registries', () => {
-  const location = RICH_SBOM_OVERLAYS.definedAt
+  const location = MICRO_SBOM_OVERLAYS.definedAt
 
   it('refuses a reference to a name with no bodies', () => {
     expect(() =>
@@ -1033,12 +1033,12 @@ describe('registries', () => {
         name,
       })),
     )
-    expect(await validateRichSBOM(doc, registry)).toEqual([])
+    expect(await validateMicroSBOM(doc, registry)).toEqual([])
     const refused = withRecords({
       ...definedAt({ at: [0], entries: [['x']] }),
       name: '__proto__',
     })
-    expect(await validateRichSBOM(refused, registry)).toMatchObject([
+    expect(await validateMicroSBOM(refused, registry)).toMatchObject([
       { rule: 'O3' },
     ])
   })
@@ -1084,23 +1084,23 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     ['no header', base().slice(1), 'W0'],
     [
       'a header of another spec',
-      [{ ...RICH_SBOM_HEADER, spec: 'example' }],
+      [{ ...MICRO_SBOM_HEADER, spec: 'example' }],
       'W0',
     ],
     [
       'a header of the unreleased versioned spec',
-      [{ type: 'header', spec: 'rich-sbom-v1' }],
+      [{ type: 'header', spec: 'micro-sbom-v1' }],
       'W0',
     ],
     [
       'a header that names its spec as a format',
-      [{ type: 'header', format: 'rich-sbom', version: 1 }],
+      [{ type: 'header', format: 'micro-sbom', version: 1 }],
       'W0',
     ],
-    ['an unknown version', [{ ...RICH_SBOM_HEADER, version: 2 }], 'E5'],
-    ['a version that is no integer', [{ ...RICH_SBOM_HEADER, version: 1.5 }], 'E5'],
-    ['a version given as text', [{ ...RICH_SBOM_HEADER, version: '1' }], 'E5'],
-    ['a header of no version', [{ type: 'header', spec: 'rich-sbom' }], 'E5'],
+    ['an unknown version', [{ ...MICRO_SBOM_HEADER, version: 2 }], 'E5'],
+    ['a version that is no integer', [{ ...MICRO_SBOM_HEADER, version: 1.5 }], 'E5'],
+    ['a version given as text', [{ ...MICRO_SBOM_HEADER, version: '1' }], 'E5'],
+    ['a header of no version', [{ type: 'header', spec: 'micro-sbom' }], 'E5'],
     [
       'a body after a scoped record',
       withRecords(definedAt({ at: [0], entries: [[FILE]] }), {
@@ -1112,7 +1112,7 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     ],
   ] as const)('refuses %s with its rule', async ([, doc, rule], { expect }) => {
     expect(await run('loadOverlays', doc)).toMatchObject(
-      threw('RichSBOMRecordError', rule),
+      threw('MicroSBOMRecordError', rule),
     )
   })
 
@@ -1123,7 +1123,7 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
       returned({ size: 10 }),
     )
     expect(await run('addDocument', changed(4, 'dependsOn', []))).toMatchObject(
-      threw('RichSBOMRecordError', 'W5'),
+      threw('MicroSBOMRecordError', 'W5'),
     )
   })
 
@@ -1131,7 +1131,7 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     expect,
   }) => {
     expect(await run('addDocument', twoMains())).toMatchObject(
-      threw('RichSBOMRecordError', 'W3d'),
+      threw('MicroSBOMRecordError', 'W3d'),
     )
   })
 
@@ -1146,7 +1146,7 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
   }) => {
     for (const scenario of ['compose', 'addDocument'] as const) {
       expect(await run(scenario, W3B)).toMatchObject(
-        threw('RichSBOMRecordError', 'W3b'),
+        threw('MicroSBOMRecordError', 'W3b'),
       )
     }
   })

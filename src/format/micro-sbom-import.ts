@@ -1,13 +1,13 @@
 import {
-  RICH_SBOM_NAME,
-  RICH_SBOM_VERSION,
+  MICRO_SBOM_NAME,
+  MICRO_SBOM_VERSION,
   isObject,
   isPosition,
-  richSBOMListFlags,
+  microSBOMListFlags,
 } from './document.js'
 import { refuseGraphText } from '../graph/graph-validate.js'
 import { macrographDifference } from './macrograph.js'
-import { RichSBOMOverlays } from '../overlay/overlay.js'
+import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import { GraphOverlayError } from '../overlay/overlay-forms.js'
 import {
   graphScopedSpec,
@@ -15,37 +15,37 @@ import {
   isGraphOverlayName,
 } from '../overlay/overlay-registry.js'
 import { GraphTreeMeter } from '../overlay/subject-index.js'
-import { RichSBOMRecordError, RichSBOMStore } from '../store/store.js'
+import { MicroSBOMRecordError, MicroSBOMStore } from '../store/store.js'
 
 import type {
-  RichSBOMMacrograph,
-  RichSBOMMacrographDependency,
-  RichSBOMMacrographDependencyGroup,
-  RichSBOMMacrographDependencyValues,
-  RichSBOMMacrographMember,
-  RichSBOMMacrographOverlays,
-  RichSBOMMacrographPackageValues,
-  RichSBOMMacrographProducer,
-  RichSBOMMacrographReplacement,
-  RichSBOMMacrographWorkspace,
+  MicroSBOMMacrograph,
+  MicroSBOMMacrographDependency,
+  MicroSBOMMacrographDependencyGroup,
+  MicroSBOMMacrographDependencyValues,
+  MicroSBOMMacrographMember,
+  MicroSBOMMacrographOverlays,
+  MicroSBOMMacrographPackageValues,
+  MicroSBOMMacrographProducer,
+  MicroSBOMMacrographReplacement,
+  MicroSBOMMacrographWorkspace,
 } from './macrograph.js'
-import type { RichSBOMListFlags } from './document.js'
-import type { RichSBOMLoadOptions } from '../overlay/overlay.js'
+import type { MicroSBOMListFlags } from './document.js'
+import type { MicroSBOMLoadOptions } from '../overlay/overlay.js'
 import type {
   GraphOverlayRegistry,
-  RichSBOMSubjectKind,
+  MicroSBOMSubjectKind,
 } from '../overlay/overlay-registry.js'
-import type { RichSBOMBatch } from '../store/store.js'
+import type { MicroSBOMBatch } from '../store/store.js'
 
-export type RichSBOMMacrographRule =
+export type MicroSBOMMacrographRule =
   | 'encoding'
   | 'grammar'
   | 'unknownPackage'
   | 'notCanonical'
 
-export class RichSBOMMacrographError extends Error {
+export class MicroSBOMMacrographError extends Error {
   constructor(
-    readonly rule: RichSBOMMacrographRule,
+    readonly rule: MicroSBOMMacrographRule,
     message: string,
   ) {
     super(message)
@@ -53,19 +53,19 @@ export class RichSBOMMacrographError extends Error {
 }
 
 /** The overlays of a micrograph or a macrograph, whichever `text` is. */
-export async function importRichSBOM<P, Values>(
+export async function importMicroSBOM<P, Values>(
   text: string,
   idOf: (id: P) => string,
   registry: GraphOverlayRegistry<Values>,
-  options: RichSBOMLoadOptions = {},
-): Promise<RichSBOMOverlays<P, Values>> {
+  options: MicroSBOMLoadOptions = {},
+): Promise<MicroSBOMOverlays<P, Values>> {
   const parsed: unknown = JSON.parse(text)
   if (Array.isArray(parsed)) {
     const doc: unknown[] = parsed
-    return RichSBOMOverlays.load(doc, idOf, registry, options)
+    return MicroSBOMOverlays.load(doc, idOf, registry, options)
   }
   if (!isObject(parsed) || parsed['encoding'] !== 'macrograph') {
-    throw new RichSBOMMacrographError(
+    throw new MicroSBOMMacrographError(
       'encoding',
       'The text is neither a micrograph nor a macrograph',
     )
@@ -75,7 +75,7 @@ export async function importRichSBOM<P, Values>(
   const { store, values, nodeOf } = await graphOf(macrograph)
   const written = await store.numbering()
   const meter = options.meter ?? new GraphTreeMeter(options.treeBudget)
-  const overlays = await RichSBOMOverlays.load(
+  const overlays = await MicroSBOMOverlays.load(
     await store.document(),
     idOf,
     registry,
@@ -88,7 +88,7 @@ export async function importRichSBOM<P, Values>(
   }
   const differs = await macrographDifference(overlays, macrograph, meter)
   if (differs !== undefined) {
-    throw new RichSBOMMacrographError(
+    throw new MicroSBOMMacrographError(
       'notCanonical',
       `The macrograph is not the one its graph writes, at macrograph${differs}`,
     )
@@ -101,14 +101,14 @@ type Fields = Record<string, unknown>
 class MacrographReader<Values> {
   constructor(private readonly registry: GraphOverlayRegistry<Values>) {}
 
-  macrograph(given: Fields): RichSBOMMacrograph {
-    if (given['spec'] !== RICH_SBOM_NAME) {
-      throw new RichSBOMRecordError('W0', `W0: the macrograph is no ${RICH_SBOM_NAME}`)
+  macrograph(given: Fields): MicroSBOMMacrograph {
+    if (given['spec'] !== MICRO_SBOM_NAME) {
+      throw new MicroSBOMRecordError('W0', `W0: the macrograph is no ${MICRO_SBOM_NAME}`)
     }
-    if (given['version'] !== RICH_SBOM_VERSION) {
-      throw new RichSBOMRecordError(
+    if (given['version'] !== MICRO_SBOM_VERSION) {
+      throw new MicroSBOMRecordError(
         'E5',
-        `E5: the macrograph is not of version ${RICH_SBOM_VERSION}`,
+        `E5: the macrograph is not of version ${MICRO_SBOM_VERSION}`,
       )
     }
     const producers = given['producers']
@@ -118,9 +118,9 @@ class MacrographReader<Values> {
     const listed: unknown[] = producers
     const packages = this.packageValues(given, '', 'package')
     return {
-      spec: RICH_SBOM_NAME,
+      spec: MICRO_SBOM_NAME,
       encoding: 'macrograph',
-      version: RICH_SBOM_VERSION,
+      version: MICRO_SBOM_VERSION,
       producers: listed.map((producer, index) =>
         this.producer(producer, `.producers[${index}]`),
       ),
@@ -128,7 +128,7 @@ class MacrographReader<Values> {
     }
   }
 
-  private producer(value: unknown, at: string): RichSBOMMacrographProducer {
+  private producer(value: unknown, at: string): MicroSBOMMacrographProducer {
     const given = fields(value, at)
     const source = optionalString(given, 'source', at)
     const overlays = this.overlays(given, at, 'producer')
@@ -144,7 +144,7 @@ class MacrographReader<Values> {
     }
   }
 
-  private workspace(value: unknown, at: string): RichSBOMMacrographWorkspace {
+  private workspace(value: unknown, at: string): MicroSBOMMacrographWorkspace {
     const given = fields(value, at)
     const listed = given['dependencies']
     const index = indexIn(Array.isArray(listed) ? listed.length : 0)
@@ -164,7 +164,7 @@ class MacrographReader<Values> {
     }
   }
 
-  private member(value: unknown, at: string, index: Index): RichSBOMMacrographMember {
+  private member(value: unknown, at: string, index: Index): MicroSBOMMacrographMember {
     const given = fields(value, at)
     const pkg = given['package']
     const groups = optional(given, 'dependencyGroups', at, (group, place) =>
@@ -191,14 +191,14 @@ class MacrographReader<Values> {
     value: unknown,
     at: string,
     index: Index,
-  ): RichSBOMMacrographDependencyGroup {
+  ): MicroSBOMMacrographDependencyGroup {
     const given = fields(value, at)
     const direct = optional(given, 'direct', at, index)
     const replacements = optional(
       given,
       'replacements',
       at,
-      (replacement, place): RichSBOMMacrographReplacement => {
+      (replacement, place): MicroSBOMMacrographReplacement => {
         const pair = fields(replacement, place)
         return {
           from: index(pair['from'], `${place}.from`),
@@ -222,7 +222,7 @@ class MacrographReader<Values> {
     given: Fields,
     at: string,
     kind: 'package' | 'producerPackage',
-  ): RichSBOMMacrographPackageValues[] | undefined {
+  ): MicroSBOMMacrographPackageValues[] | undefined {
     return this.valuesOf(given, 'packages', at, kind, (entry, place) => ({
       package: packageOf(entry['package'], `${place}.package`),
     }))
@@ -234,7 +234,7 @@ class MacrographReader<Values> {
     at: string,
     kind: 'use' | 'memberDependency',
     index: Index,
-  ): RichSBOMMacrographDependencyValues[] | undefined {
+  ): MicroSBOMMacrographDependencyValues[] | undefined {
     return this.valuesOf(given, name, at, kind, (entry, place) => ({
       dependency: index(entry['dependency'], `${place}.dependency`),
     }))
@@ -244,9 +244,9 @@ class MacrographReader<Values> {
     given: Fields,
     name: string,
     at: string,
-    kind: RichSBOMSubjectKind,
+    kind: MicroSBOMSubjectKind,
     subject: (entry: Fields, at: string) => Subject,
-  ): (Subject & { overlays: RichSBOMMacrographOverlays })[] | undefined {
+  ): (Subject & { overlays: MicroSBOMMacrographOverlays })[] | undefined {
     const listed = optional(given, name, at, (value, place) => {
       const entry = fields(value, place)
       const read = subject(entry, place)
@@ -265,8 +265,8 @@ class MacrographReader<Values> {
   private overlays(
     given: Fields,
     at: string,
-    kind: RichSBOMSubjectKind,
-  ): RichSBOMMacrographOverlays | undefined {
+    kind: MicroSBOMSubjectKind,
+  ): MicroSBOMMacrographOverlays | undefined {
     const value = given['overlays']
     if (value === undefined) {
       return undefined
@@ -300,8 +300,8 @@ class MacrographReader<Values> {
   }
 }
 
-function shape(at: string, detail: string): RichSBOMMacrographError {
-  return new RichSBOMMacrographError('grammar', `Macrograph${at} ${detail}`)
+function shape(at: string, detail: string): MicroSBOMMacrographError {
+  return new MicroSBOMMacrographError('grammar', `Macrograph${at} ${detail}`)
 }
 
 function fields(value: unknown, at: string): Fields {
@@ -339,7 +339,7 @@ function dependency(
   value: unknown,
   at: string,
   index: Index,
-): RichSBOMMacrographDependency {
+): MicroSBOMMacrographDependency {
   const given = fields(value, at)
   const member = optionalString(given, 'member', at)
   const pkg = given['package']
@@ -347,7 +347,7 @@ function dependency(
   const dependsOn = optional(given, 'dependsOn', at, index)
   const rest = dependsOn ? { dependsOn } : {}
   if ((member === undefined) === (pkg === undefined)) {
-    throw new RichSBOMRecordError(
+    throw new MicroSBOMRecordError(
       'W2',
       `W2: macrograph${at} names ${member === undefined ? 'neither' : 'both'} a member and a package`,
     )
@@ -356,27 +356,27 @@ function dependency(
     return { package: packageOf(pkg, `${at}.package`), ...flags, ...rest }
   }
   if (flags.unresolved) {
-    throw new RichSBOMRecordError('W2', `W2: macrograph${at} is an unresolved module`)
+    throw new MicroSBOMRecordError('W2', `W2: macrograph${at} is an unresolved module`)
   }
   return { member, ...rest }
 }
 
-function listFlags(given: Fields, at: string): RichSBOMListFlags {
+function listFlags(given: Fields, at: string): MicroSBOMListFlags {
   const unresolved = flag(given, 'unresolved', at)
   const incomplete = flag(given, 'incomplete', at)
   if (incomplete && !unresolved) {
-    throw new RichSBOMRecordError(
+    throw new MicroSBOMRecordError(
       'W2',
       `W2: macrograph${at} is incomplete only when unresolved too`,
     )
   }
-  return richSBOMListFlags({ unresolved, incomplete })
+  return microSBOMListFlags({ unresolved, incomplete })
 }
 
 function flag(given: Fields, name: string, at: string): boolean {
   const value = given[name]
   if (value !== undefined && value !== true) {
-    throw new RichSBOMRecordError('W2', `W2: macrograph${at}.${name} is other than true`)
+    throw new MicroSBOMRecordError('W2', `W2: macrograph${at}.${name} is other than true`)
   }
   return value === true
 }
@@ -389,7 +389,7 @@ function indexIn(size: number): Index {
       throw shape(at, 'is no index')
     }
     if (index >= size) {
-      throw new RichSBOMRecordError(
+      throw new MicroSBOMRecordError(
         'W1',
         `W1: macrograph${at} is ${index}, past the workspace's ${size} dependencies`,
       )
@@ -413,7 +413,7 @@ function optional<T>(
   }
   const listed: unknown[] = value
   if (!listed.length) {
-    throw new RichSBOMRecordError('W5', `W5: macrograph${at}.${name} is empty`)
+    throw new MicroSBOMRecordError('W5', `W5: macrograph${at}.${name} is empty`)
   }
   return listed.map((element, index) => read(element, `${at}.${name}[${index}]`))
 }
@@ -434,13 +434,13 @@ function required<T>(
 type Value = { name: string; path: readonly number[]; value: unknown }
 
 async function graphOf(
-  macrograph: RichSBOMMacrograph,
+  macrograph: MicroSBOMMacrograph,
 ): Promise<{
-  store: RichSBOMStore<string>
+  store: MicroSBOMStore<string>
   values: Value[]
   nodeOf: (ref: number) => number
 }> {
-  const store = new RichSBOMStore((id: string) => id)
+  const store = new MicroSBOMStore((id: string) => id)
   const batch = store.batch()
   const packages = new Map<string, number>()
   const pkg = (id: string) => {
@@ -455,7 +455,7 @@ async function graphOf(
   const values: Value[] = []
   const valued = (
     path: readonly number[],
-    overlays: RichSBOMMacrographOverlays | undefined,
+    overlays: MicroSBOMMacrographOverlays | undefined,
   ) => {
     for (const [name, value] of Object.entries(overlays ?? {})) {
       values.push({ name, path, value })
@@ -490,7 +490,7 @@ async function graphOf(
 function known(packages: ReadonlyMap<string, number>, id: string): number {
   const found = packages.get(id)
   if (found === undefined) {
-    throw new RichSBOMMacrographError(
+    throw new MicroSBOMMacrographError(
       'unknownPackage',
       `The macrograph has values of package ${id}, which it has not`,
     )
@@ -499,28 +499,28 @@ function known(packages: ReadonlyMap<string, number>, id: string): number {
 }
 
 function workspaceOf(
-  batch: RichSBOMBatch<string>,
+  batch: MicroSBOMBatch<string>,
   pkg: (id: string) => number,
   valued: (
     path: readonly number[],
-    overlays: RichSBOMMacrographOverlays | undefined,
+    overlays: MicroSBOMMacrographOverlays | undefined,
   ) => void,
   producer: number,
-  workspace: RichSBOMMacrographWorkspace,
+  workspace: MicroSBOMMacrographWorkspace,
 ): number {
   const at = batch.reserve()
   const members = workspace.members.map(() => batch.reserve())
   const keys = new Map<string, number>()
   for (const [index, { key }] of workspace.members.entries()) {
     if (keys.has(key)) {
-      throw new RichSBOMRecordError('W3c', `W3c: a workspace has two members ${key}`)
+      throw new MicroSBOMRecordError('W3c', `W3c: a workspace has two members ${key}`)
     }
     keys.set(key, nth(members, index))
   }
   const keyed = (key: string, rule: 'W3' | 'W3b') => {
     const member = keys.get(key)
     if (member === undefined) {
-      throw new RichSBOMRecordError(rule, `${rule}: a workspace has no member ${key}`)
+      throw new MicroSBOMRecordError(rule, `${rule}: a workspace has no member ${key}`)
     }
     return member
   }
@@ -541,7 +541,7 @@ function workspaceOf(
       batch.define(ref, {
         kind: 'dependency',
         package: pkg(written.package.id),
-        ...richSBOMListFlags(written),
+        ...microSBOMListFlags(written),
         ...rest,
       })
     }
@@ -562,7 +562,7 @@ function workspaceOf(
       const added = batch.add({
         kind: 'dependencyGroup',
         name: group.name,
-        ...richSBOMListFlags(group),
+        ...microSBOMListFlags(group),
         ...(direct ? { direct } : {}),
         ...(replacements ? { replacements } : {}),
       })
@@ -603,7 +603,7 @@ function nth(refs: readonly number[], index: number): number {
 }
 
 function set<P, Values>(
-  overlays: RichSBOMOverlays<P, Values>,
+  overlays: MicroSBOMOverlays<P, Values>,
   name: string,
   path: readonly number[],
   value: unknown,

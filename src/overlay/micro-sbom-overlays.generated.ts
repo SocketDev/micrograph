@@ -1,29 +1,29 @@
-// Generated from rich-sbom-overlays.json by `pnpm run generate`.
+// Generated from micro-sbom-overlays.json by `pnpm run generate`.
 
 import {
   compileOverlaySet,
   graphOverlayCheck,
   graphOverlayType,
 } from '../graph/graph-spec.js'
-import { RICH_SBOM_SUBJECT_KINDS } from '../format/rich-sbom.generated.js'
-import json from './rich-sbom-overlays.json' with { type: 'json' }
+import { MICRO_SBOM_SUBJECT_KINDS } from '../format/micro-sbom.generated.js'
+import json from './micro-sbom-overlays.json' with { type: 'json' }
 
 import type { GraphOverlaySpec } from './overlay-registry.js'
 
-export type RichSBOMGeneratedBy = { name: string; version?: string }
+export type MicroSBOMGeneratedBy = { name: string; version?: string }
 
 // `file` is relative to the producer's input.
-export type RichSBOMLocation = { file: string; start?: number; end?: number }
+export type MicroSBOMLocation = { file: string; start?: number; end?: number }
 
-export type RichSBOMOverlayValues = {
-  producer: RichSBOMGeneratedBy
+export type MicroSBOMOverlayValues = {
+  producer: MicroSBOMGeneratedBy
   environment: Readonly<Record<string, string>>
-  definedAt: RichSBOMLocation
-  declarations: RichSBOMLocation
-  writtenAt: RichSBOMLocation
+  definedAt: MicroSBOMLocation
+  declarations: MicroSBOMLocation
+  writtenAt: MicroSBOMLocation
 }
 
-const SET = compileOverlaySet(json, RICH_SBOM_SUBJECT_KINDS)
+const SET = compileOverlaySet(json, MICRO_SBOM_SUBJECT_KINDS)
 
 const IS_PRODUCER = graphOverlayCheck(SET, 'producer')
 const IS_ENVIRONMENT = graphOverlayCheck(SET, 'environment')
@@ -32,20 +32,20 @@ const IS_DECLARATIONS = graphOverlayCheck(SET, 'declarations')
 const IS_WRITTEN_AT = graphOverlayCheck(SET, 'writtenAt')
 
 
-export const RICH_SBOM_OVERLAY_SPECS: {
-  readonly producer: GraphOverlaySpec<RichSBOMOverlayValues['producer']> & {
+export const MICRO_SBOM_OVERLAY_SPECS: {
+  readonly producer: GraphOverlaySpec<MicroSBOMOverlayValues['producer']> & {
     readonly subject: 'producer'
   }
-  readonly environment: GraphOverlaySpec<RichSBOMOverlayValues['environment']> & {
+  readonly environment: GraphOverlaySpec<MicroSBOMOverlayValues['environment']> & {
     readonly subject: 'workspace'
   }
-  readonly definedAt: GraphOverlaySpec<RichSBOMOverlayValues['definedAt']> & {
+  readonly definedAt: GraphOverlaySpec<MicroSBOMOverlayValues['definedAt']> & {
     readonly subject: 'member'
   }
-  readonly declarations: GraphOverlaySpec<RichSBOMOverlayValues['declarations']> & {
+  readonly declarations: GraphOverlaySpec<MicroSBOMOverlayValues['declarations']> & {
     readonly subject: 'memberDependency'
   }
-  readonly writtenAt: GraphOverlaySpec<RichSBOMOverlayValues['writtenAt']> & {
+  readonly writtenAt: GraphOverlaySpec<MicroSBOMOverlayValues['writtenAt']> & {
     readonly subject: 'memberDependency'
   }
 } = {
@@ -54,7 +54,7 @@ export const RICH_SBOM_OVERLAY_SPECS: {
     repeatable: false,
     written: true,
     value: graphOverlayType(SET, 'producer'),
-    isValue: (value: unknown): value is RichSBOMOverlayValues['producer'] =>
+    isValue: (value: unknown): value is MicroSBOMOverlayValues['producer'] =>
       IS_PRODUCER(value),
   },
   environment: {
@@ -62,7 +62,7 @@ export const RICH_SBOM_OVERLAY_SPECS: {
     repeatable: false,
     written: true,
     value: graphOverlayType(SET, 'environment'),
-    isValue: (value: unknown): value is RichSBOMOverlayValues['environment'] =>
+    isValue: (value: unknown): value is MicroSBOMOverlayValues['environment'] =>
       IS_ENVIRONMENT(value),
   },
   definedAt: {
@@ -70,7 +70,7 @@ export const RICH_SBOM_OVERLAY_SPECS: {
     repeatable: true,
     written: true,
     value: graphOverlayType(SET, 'definedAt'),
-    isValue: (value: unknown): value is RichSBOMOverlayValues['definedAt'] =>
+    isValue: (value: unknown): value is MicroSBOMOverlayValues['definedAt'] =>
       IS_DEFINED_AT(value),
   },
   declarations: {
@@ -78,7 +78,7 @@ export const RICH_SBOM_OVERLAY_SPECS: {
     repeatable: true,
     written: true,
     value: graphOverlayType(SET, 'declarations'),
-    isValue: (value: unknown): value is RichSBOMOverlayValues['declarations'] =>
+    isValue: (value: unknown): value is MicroSBOMOverlayValues['declarations'] =>
       IS_DECLARATIONS(value),
   },
   writtenAt: {
@@ -86,7 +86,7 @@ export const RICH_SBOM_OVERLAY_SPECS: {
     repeatable: true,
     written: true,
     value: graphOverlayType(SET, 'writtenAt'),
-    isValue: (value: unknown): value is RichSBOMOverlayValues['writtenAt'] =>
+    isValue: (value: unknown): value is MicroSBOMOverlayValues['writtenAt'] =>
       IS_WRITTEN_AT(value),
   },
 }

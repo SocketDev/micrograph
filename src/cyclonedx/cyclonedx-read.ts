@@ -4,7 +4,7 @@ import { CycloneDXError, cycloneDXCompleteness, parseCycloneDX } from './cyclone
 import { cycloneDXComponentOverlay } from './cyclonedx-overlays.js'
 
 import type { SingleMemberDependencies } from '../lockfile/single-member-graph.js'
-import type { RichSBOMOverlays } from '../overlay/overlay.js'
+import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 import type { SBOMCompleteness } from '../projection/sbom-projection.js'
 import type { CycloneDXBom, CycloneDXDependency } from './cyclonedx-bom.js'
 import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
@@ -22,7 +22,7 @@ export type CycloneDXReadOptions = {
  * producer's node.
  */
 export async function addCycloneDX<Values extends CycloneDXOverlayValues>(
-  overlays: RichSBOMOverlays<string, Values>,
+  overlays: MicroSBOMOverlays<string, Values>,
   json: unknown,
   options: CycloneDXReadOptions = {},
 ): Promise<number> {
@@ -57,7 +57,7 @@ export function cycloneDXDependencies(
 }
 
 async function read<Values extends CycloneDXOverlayValues>(
-  overlays: RichSBOMOverlays<string, Values>,
+  overlays: MicroSBOMOverlays<string, Values>,
   bom: CycloneDXBom,
   options: CycloneDXReadOptions,
 ): Promise<number> {

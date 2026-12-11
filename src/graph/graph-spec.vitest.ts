@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import richJson from '../format/rich-sbom-spec.json' with { type: 'json' }
-import { RICH_SBOM_HEADER } from '../format/document.js'
+import microSBOMJson from '../format/micro-sbom-spec.json' with { type: 'json' }
+import { MICRO_SBOM_HEADER } from '../format/document.js'
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import { graphCoreProblems } from './graph-validate.js'
 import {
@@ -42,15 +42,15 @@ describe('a spec', () => {
   })
 })
 
-type RichJson = typeof richJson
+type MicroSBOMJson = typeof microSBOMJson
 
-function richWith(edit: (json: RichJson) => void): RichJson {
-  const json = structuredClone(richJson)
+function microSBOMWith(edit: (json: MicroSBOMJson) => void): MicroSBOMJson {
+  const json = structuredClone(microSBOMJson)
   edit(json)
   return json
 }
 
-function unresolvedForm(json: RichJson) {
+function unresolvedForm(json: MicroSBOMJson) {
   const form = json.kinds
     .find(kind => kind.name === 'dependency')
     ?.forms?.find(candidate => candidate.name === 'unresolved')
@@ -60,7 +60,7 @@ function unresolvedForm(json: RichJson) {
   return form
 }
 
-function reachLevel(json: RichJson) {
+function reachLevel(json: MicroSBOMJson) {
   const level = json.subjects.producerPackage[1]
   if (!level || !('reach' in level)) {
     throw new Error('No reach level')
@@ -80,21 +80,21 @@ describe('a spec naming what it does not have', () => {
   refuses([
     [
       'a flag',
-      richWith(json => {
+      microSBOMWith(json => {
         unresolvedForm(json).flags = ['unresolvd']
       }),
       'kind dependency.unresolved.flags: names no flag unresolvd',
     ],
     [
       'a walk flag',
-      richWith(json => {
+      microSBOMWith(json => {
         Object.assign(json.walks.unreached, { incomplete: 'missing' })
       }),
       'walks.unreached.incomplete: names no flag of dependency or workspace',
     ],
     [
       'an absent slot',
-      richWith(json => {
+      microSBOMWith(json => {
         Object.assign(unresolvedForm(json), { absent: ['dependsOnn'] })
       }),
       'kind dependency.unresolved.absent: names no slot dependsOnn',
@@ -118,7 +118,7 @@ describe('a spec naming what it does not have', () => {
     ],
     [
       "an edge's form",
-      richWith(json => {
+      microSBOMWith(json => {
         json.cycles.through[1] = {
           kind: 'dependency',
           slot: 'subject',
@@ -129,7 +129,7 @@ describe('a spec naming what it does not have', () => {
     ],
     [
       'a within',
-      richWith(json => {
+      microSBOMWith(json => {
         json.references.forward[1] = {
           kind: 'dependency',
           slot: 'dependsOn',
@@ -140,7 +140,7 @@ describe('a spec naming what it does not have', () => {
     ],
     [
       "a reached node's form",
-      richWith(json => {
+      microSBOMWith(json => {
         json.reachedWithin.node.form = 'modul'
       }),
       'reachedWithin.node.form: names no form modul',
@@ -152,7 +152,7 @@ describe('a spec letting records name later ones', () => {
   const dependsOn = { kind: 'dependency', slot: 'dependsOn' }
   const module = { kind: 'dependency', slot: 'subject', form: 'module' }
   const forward = (edges: unknown[]) => ({
-    ...richJson,
+    ...microSBOMJson,
     references: { rule: 'W10', forward: edges },
   })
   refuses([
@@ -186,7 +186,7 @@ describe('a spec whose paths meet the wrong kinds', () => {
   refuses([
     [
       'a union part walking from what its slot lists not',
-      richWith(json => {
+      microSBOMWith(json => {
         json.subjects.memberDependency[3] = {
           union: [{ each: 'dependencyGroups', walk: 'unreached' }],
         }
@@ -195,7 +195,7 @@ describe('a spec whose paths meet the wrong kinds', () => {
     ],
     [
       'a union part walking from what its level holds not',
-      richWith(json => {
+      microSBOMWith(json => {
         json.subjects.memberDependency[3] = {
           union: [
             { each: 'dependencyGroups', walk: 'group' },
@@ -207,70 +207,70 @@ describe('a spec whose paths meet the wrong kinds', () => {
     ],
     [
       'reach roots ending at two kinds',
-      richWith(json => {
+      microSBOMWith(json => {
         reachLevel(json).roots.push(['workspaces', 'members'])
       }),
       'subjects.producerPackage[1].roots: end at more than one kind',
     ],
     [
       'collecting no package',
-      richWith(json => {
+      microSBOMWith(json => {
         reachLevel(json).collect[0] = ['workspaces', 'members']
       }),
       'subjects.producerPackage[1].collect: end at no package',
     ],
     [
       'collecting no package from what it reaches',
-      richWith(json => {
+      microSBOMWith(json => {
         reachLevel(json).collect[1] = ['reached', 'dependsOn']
       }),
       'subjects.producerPackage[1].collect: leads to no package',
     ],
     [
       'numbering roots ending at no dependency',
-      richWith(json => {
+      microSBOMWith(json => {
         json.numbering.roots = [['workspaces', 'members']]
       }),
       'numbering.roots: end at no dependency',
     ],
     [
       'numbering with no roots',
-      richWith(json => {
+      microSBOMWith(json => {
         json.numbering.roots = []
       }),
       'numbering.roots: is empty',
     ],
     [
       'reached roots ending at no dependency',
-      richWith(json => {
+      microSBOMWith(json => {
         json.reachedWithin.roots = [['members', 'package']]
       }),
       'reachedWithin.roots: end at no dependency',
     ],
     [
       'a reached node naming no member',
-      richWith(json => {
+      microSBOMWith(json => {
         json.reachedWithin.target = 'dependsOn'
       }),
       'reachedWithin.target: leads to no member',
     ],
     [
       'a crossing through no member',
-      richWith(json => {
+      microSBOMWith(json => {
         json.walks.group.cross.via = 'dependsOn'
       }),
       'walks.group.cross.via: leads to no member',
     ],
     [
       'a subject stepping to two kinds',
-      richWith(json => {
+      microSBOMWith(json => {
         json.subjects.use[5] = { slot: 'subject' }
       }),
       'subjects.use[5]: steps through subject of dependency to more than one kind',
     ],
     [
       'a walk stepping to another kind',
-      richWith(json => {
+      microSBOMWith(json => {
         json.walks.unreached.step = 'subject'
       }),
       'walks.unreached.step: steps through subject of dependency to more than one kind',
@@ -280,7 +280,7 @@ describe('a spec whose paths meet the wrong kinds', () => {
 
 describe('the domain binding', () => {
   it('reads the walk, package kind and naming slot', () => {
-    const spec = compileGraphSpec(richJson)
+    const spec = compileGraphSpec(microSBOMJson)
     const dependency = spec.kindIndex.get('dependency')
     expect(spec.domain).toEqual({
       walk: 'group',
@@ -295,78 +295,78 @@ describe('the domain binding', () => {
   })
 
   it('binds a domain with none of the fields only some operators read', () => {
-    const bare = richWith(json => {
+    const bare = microSBOMWith(json => {
       for (const field of ['uses', 'unreached', 'workspace', 'reads']) {
         Reflect.deleteProperty(json.domain, field)
       }
     })
     expect(compileGraphSpec(bare).domain).toEqual({
       walk: 'group',
-      package: compileGraphSpec(richJson).domain?.package,
-      dependencies: compileGraphSpec(richJson).domain?.dependencies,
+      package: compileGraphSpec(microSBOMJson).domain?.package,
+      dependencies: compileGraphSpec(microSBOMJson).domain?.dependencies,
     })
   })
 
   refuses([
     [
       'a domain over no walk',
-      richWith(json => {
+      microSBOMWith(json => {
         json.domain.walk = 'groups'
       }),
       'domain.walk: names no walk groups',
     ],
     [
       'a domain over no package kind',
-      richWith(json => {
+      microSBOMWith(json => {
         json.domain.package = 'packages'
       }),
       'domain.package: names no kind packages',
     ],
     [
       'dependencies the walk does not visit',
-      richWith(json => {
+      microSBOMWith(json => {
         json.domain.dependencies.kind = 'member'
       }),
       'domain.dependencies.kind: is not the node kind of walk group',
     ],
     [
       'dependencies naming by no slot',
-      richWith(json => {
+      microSBOMWith(json => {
         json.domain.dependencies.slot = 'names'
       }),
       'domain.dependencies.slot: names no slot names of dependency',
     ],
     [
       'dependencies naming no package',
-      richWith(json => {
+      microSBOMWith(json => {
         json.domain.dependencies.slot = 'dependsOn'
       }),
       'domain.dependencies.slot: leads to no package',
     ],
     [
       'uses of no subject kind',
-      richWith(json => {
+      microSBOMWith(json => {
         json.domain.uses = 'usage'
       }),
       'domain.uses: names no subject kind usage',
     ],
     [
       'uses ending in no walk',
-      richWith(json => {
+      microSBOMWith(json => {
         json.domain.uses = 'group'
       }),
       'domain.uses: ends in no walk group',
     ],
     [
       'unreached readings of no walk',
-      richWith(json => {
+      microSBOMWith(json => {
         json.domain.unreached = 'unread'
       }),
       'domain.unreached: names no walk unread',
     ],
     [
       'unreached readings over another kind',
-      richWith(json => {
+      microSBOMWith(json => {
         const member = json.kinds.find(kind => kind.name === 'member')
         if (!member) {
           throw new Error('No member kind')
@@ -379,21 +379,21 @@ describe('the domain binding', () => {
     ],
     [
       'reads ending in no dependency',
-      richWith(json => {
+      microSBOMWith(json => {
         json.domain.reads = 'member'
       }),
       'domain.reads: ends in no dependency',
     ],
     [
       'reads below no workspace',
-      richWith(json => {
+      microSBOMWith(json => {
         json.domain.workspace = 'group'
       }),
       'domain.reads: lies below no group',
     ],
     [
       'reads that are the workspaces themselves',
-      richWith(json => {
+      microSBOMWith(json => {
         json.domain.workspace = 'memberDependency'
       }),
       'domain.reads: lies below no memberDependency',
@@ -403,18 +403,18 @@ describe('the domain binding', () => {
 
 describe('lifts', () => {
   const lifting = (from: string, to: string, form: string) =>
-    richWith(json => {
+    microSBOMWith(json => {
       json.lifts = [{ from, to, form }]
     })
 
   it('reads what a reach or name lift follows', () => {
-    const spec = compileGraphSpec(richJson)
+    const spec = compileGraphSpec(microSBOMJson)
     const subject = spec.kinds.find(kind => kind.name === 'dependency')?.roles.indexOf('subject')
     expect(subject).toBeGreaterThanOrEqual(0)
     const lift = (to: string) => spec.lifts.find(each => each.from === 'use' && each.to === to)
     expect(lift('package')).toEqual({ from: 'use', to: 'package', form: 'name', slot: subject })
     expect(lift('producerPackage')).toEqual({ from: 'use', to: 'producerPackage', form: 'reach' })
-    const unlifted = { ...richJson, lifts: undefined, domain: { ...richJson.domain, workspace: undefined, reads: undefined } }
+    const unlifted = { ...microSBOMJson, lifts: undefined, domain: { ...microSBOMJson.domain, workspace: undefined, reads: undefined } }
     expect(compileGraphSpec(unlifted).lifts).toEqual([])
   })
 
@@ -442,7 +442,7 @@ describe('lifts', () => {
 
   it('lifts across a union level the two kinds share', () => {
     const spec = compileGraphSpec(
-      richWith(json => {
+      microSBOMWith(json => {
         Object.assign(json.subjects, { dependencyNext: [...json.subjects.memberDependency, { slot: 'dependsOn' }] })
         json.lifts.push({ from: 'dependencyNext', to: 'memberDependency', form: 'end' })
       }),
@@ -475,17 +475,17 @@ describe('lifts', () => {
     ['a reach by another step', reaching('shortcut'), 'lifts[0]: cannot lift leg to mapPlace by reach'],
     [
       'a reach missing a walk root',
-      richWith(json => {
+      microSBOMWith(json => {
         reachLevel(json).roots.splice(1, 1)
       }),
-      `lifts[${richJson.lifts.findIndex(lift => lift.to === 'producerPackage')}]: cannot lift use to producerPackage by reach`,
+      `lifts[${microSBOMJson.lifts.findIndex(lift => lift.to === 'producerPackage')}]: cannot lift use to producerPackage by reach`,
     ],
     [
       'a lift declared twice',
-      richWith(json => {
+      microSBOMWith(json => {
         json.lifts.push({ from: 'use', to: 'group', form: 'end' })
       }),
-      `lifts[${richJson.lifts.length}]: lifts use to group again`,
+      `lifts[${microSBOMJson.lifts.length}]: lifts use to group again`,
     ],
     [
       'two shortest chains between two kinds',
@@ -504,8 +504,8 @@ describe('lifts', () => {
 
 describe('distinctByUnlessAlike', () => {
   const labelled = compileGraphSpec({
-    ...richJson,
-    kinds: richJson.kinds.map(kind =>
+    ...microSBOMJson,
+    kinds: microSBOMJson.kinds.map(kind =>
       kind.name === 'dependencyGroup'
         ? {
             ...kind,
@@ -518,7 +518,7 @@ describe('distinctByUnlessAlike', () => {
     ),
   })
   const doc = (label: string | undefined) => [
-    RICH_SBOM_HEADER,
+    MICRO_SBOM_HEADER,
     { type: 'package', id: 'a' },
     { type: 'dependency', package: 1 },
     { type: 'dependencyGroup', name: 'main', direct: [2] },

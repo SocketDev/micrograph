@@ -1,4 +1,4 @@
-import { RICH_SBOM_OVERLAY_SPECS } from './rich-sbom-overlays.generated.js'
+import { MICRO_SBOM_OVERLAY_SPECS } from './micro-sbom-overlays.generated.js'
 import {
   graphMemberType,
   graphValueStructured,
@@ -8,16 +8,16 @@ import { isObject } from '../format/document.js'
 import { refuseNonIJsonString } from '../util/canonical-json.js'
 
 import type { GraphValueType } from '../graph/graph-spec.js'
-import type { RichSBOMSubjectKind } from '../format/rich-sbom.generated.js'
-import type { RichSBOMOverlayValues } from './rich-sbom-overlays.generated.js'
+import type { MicroSBOMSubjectKind } from '../format/micro-sbom.generated.js'
+import type { MicroSBOMOverlayValues } from './micro-sbom-overlays.generated.js'
 
 export type {
-  RichSBOMGeneratedBy,
-  RichSBOMLocation,
-  RichSBOMOverlayValues,
-} from './rich-sbom-overlays.generated.js'
-export type { RichSBOMSubjectKind } from '../format/rich-sbom.generated.js'
-export { RICH_SBOM_OVERLAY_SPECS }
+  MicroSBOMGeneratedBy,
+  MicroSBOMLocation,
+  MicroSBOMOverlayValues,
+} from './micro-sbom-overlays.generated.js'
+export type { MicroSBOMSubjectKind } from '../format/micro-sbom.generated.js'
+export { MICRO_SBOM_OVERLAY_SPECS }
 
 export type GraphOverlaySpec<Value> = {
   readonly subject: string
@@ -183,34 +183,34 @@ export function defineGraphOverlayRegistry<Values>(
   return registry
 }
 
-export type RichSBOMOverlaySpec<Value> = GraphOverlaySpec<Value> & {
-  readonly subject: RichSBOMSubjectKind
+export type MicroSBOMOverlaySpec<Value> = GraphOverlaySpec<Value> & {
+  readonly subject: MicroSBOMSubjectKind
 }
 
-export type RichSBOMBodySpec<Value> = GraphBodySpec<Value>
+export type MicroSBOMBodySpec<Value> = GraphBodySpec<Value>
 
-export type RichSBOMSpec<Value> =
-  | RichSBOMOverlaySpec<Value>
-  | RichSBOMBodySpec<Value>
+export type MicroSBOMSpec<Value> =
+  | MicroSBOMOverlaySpec<Value>
+  | MicroSBOMBodySpec<Value>
 
-export type RichSBOMRegistry<Values> = {
-  readonly [Name in keyof Values]: RichSBOMSpec<Values[Name]>
+export type MicroSBOMRegistry<Values> = {
+  readonly [Name in keyof Values]: MicroSBOMSpec<Values[Name]>
 }
 
-export function defineRichSBOMRegistry<Values>(
-  registry: RichSBOMRegistry<Values>,
-): RichSBOMRegistry<Values> {
+export function defineMicroSBOMRegistry<Values>(
+  registry: MicroSBOMRegistry<Values>,
+): MicroSBOMRegistry<Values> {
   defineGraphOverlayRegistry(registry)
   return registry
 }
 
-export const RICH_SBOM_OVERLAYS: RichSBOMRegistry<RichSBOMOverlayValues> =
-  defineRichSBOMRegistry(RICH_SBOM_OVERLAY_SPECS)
+export const MICRO_SBOM_OVERLAYS: MicroSBOMRegistry<MicroSBOMOverlayValues> =
+  defineMicroSBOMRegistry(MICRO_SBOM_OVERLAY_SPECS)
 
-export function richSBOMScopedSpec<Values, Name extends keyof Values & string>(
-  registry: RichSBOMRegistry<Values>,
+export function microSBOMScopedSpec<Values, Name extends keyof Values & string>(
+  registry: MicroSBOMRegistry<Values>,
   name: Name,
-): RichSBOMOverlaySpec<Values[Name]> {
+): MicroSBOMOverlaySpec<Values[Name]> {
   const spec = registry[name]
   if (isGraphBodySpec(spec)) {
     throw new Error(`Overlay ${name} holds bodies, not values of subjects`)
@@ -218,15 +218,15 @@ export function richSBOMScopedSpec<Values, Name extends keyof Values & string>(
   return spec
 }
 
-export const isRichSBOMBodySpec: <Value>(
-  spec: RichSBOMSpec<Value>,
-) => spec is RichSBOMBodySpec<Value> = isGraphBodySpec
+export const isMicroSBOMBodySpec: <Value>(
+  spec: MicroSBOMSpec<Value>,
+) => spec is MicroSBOMBodySpec<Value> = isGraphBodySpec
 
-export const richSBOMReferencedSpec: <Values>(
-  registry: RichSBOMRegistry<Values>,
+export const microSBOMReferencedSpec: <Values>(
+  registry: MicroSBOMRegistry<Values>,
   name: string,
   references: string,
-) => RichSBOMBodySpec<unknown> = graphReferencedSpec
+) => MicroSBOMBodySpec<unknown> = graphReferencedSpec
 
 export type GraphOverlayName<Values> = keyof Values & string
 
@@ -245,13 +245,13 @@ export function graphOverlayNames<Values>(
     .sort()
 }
 
-export type RichSBOMOverlayName<Values> = GraphOverlayName<Values>
+export type MicroSBOMOverlayName<Values> = GraphOverlayName<Values>
 
-export const isRichSBOMOverlayName: <Values>(
-  registry: RichSBOMRegistry<Values>,
+export const isMicroSBOMOverlayName: <Values>(
+  registry: MicroSBOMRegistry<Values>,
   name: string,
-) => name is RichSBOMOverlayName<Values> = isGraphOverlayName
+) => name is MicroSBOMOverlayName<Values> = isGraphOverlayName
 
-export const richSBOMOverlayNames: <Values>(
-  registry: RichSBOMRegistry<Values>,
-) => RichSBOMOverlayName<Values>[] = graphOverlayNames
+export const microSBOMOverlayNames: <Values>(
+  registry: MicroSBOMRegistry<Values>,
+) => MicroSBOMOverlayName<Values>[] = graphOverlayNames

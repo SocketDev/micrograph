@@ -1,8 +1,8 @@
 import { describe, it } from 'vitest'
 
-import { richSBOMW3bBreaks } from './core-rules.js'
+import { microSBOMW3bBreaks } from './core-rules.js'
 import { isObject } from './document.js'
-import { richSBOMInputAccess, richSBOMNodeOf } from '../store/store.js'
+import { microSBOMInputAccess, microSBOMNodeOf } from '../store/store.js'
 import { below as within, random } from '../testing/test-scenarios.js'
 
 function randomRecords(seed: number): unknown[] {
@@ -121,20 +121,20 @@ function walkedBreaks(records: readonly unknown[]): string[] {
   return breaks
 }
 
-describe('richSBOMW3bBreaks', () => {
+describe('microSBOMW3bBreaks', () => {
   it.for(Array.from({ length: 400 }, (_, seed) => seed + 1))(
     'finds what a walk from each workspace finds, seed %i',
     async (seed, { expect }) => {
       const records = randomRecords(seed)
-      const inputs = records.map((record, at) => richSBOMNodeOf(record, at))
-      const { access } = richSBOMInputAccess(inputs)
+      const inputs = records.map((record, at) => microSBOMNodeOf(record, at))
+      const { access } = microSBOMInputAccess(inputs)
       const ofType = (type: string) =>
         records.flatMap((record, at) =>
           isObject(record) && record['type'] === type ? [at] : [],
         )
       const dependencies = ofType('dependency')
       const workspaces = ofType('workspace')
-      const breaks = await richSBOMW3bBreaks(
+      const breaks = await microSBOMW3bBreaks(
         access,
         records.length,
         dependencies,
@@ -143,7 +143,7 @@ describe('richSBOMW3bBreaks', () => {
       expect(
         breaks.map(({ workspace, member }) => `${workspace} ${member}`),
       ).toEqual(walkedBreaks(records))
-      const limited = await richSBOMW3bBreaks(
+      const limited = await microSBOMW3bBreaks(
         access,
         records.length,
         dependencies,

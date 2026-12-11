@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import specJson from '../format/rich-sbom-spec.json' with { type: 'json' }
+import specJson from '../format/micro-sbom-spec.json' with { type: 'json' }
 import { bindGraphExtensions } from './graph-extensions.js'
 import { GraphSpecError, compileGraphSpec } from './graph-spec.js'
 import { LOCKFILE_FORM } from '../lockfile/lockfile-form.js'

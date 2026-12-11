@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { RichSBOMOverlays } from '../overlay/overlay.js'
-import { RICH_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
-import { RichSBOMStore } from '../store/store.js'
+import { MicroSBOMOverlays } from '../overlay/overlay.js'
+import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
+import { MicroSBOMStore } from '../store/store.js'
 import {
   EXPORT_EXAMPLES,
   dependenciesIn,
@@ -19,16 +19,16 @@ import { SPDX_OVERLAYS } from './spdx-overlays.js'
 import { addSPDX, spdxPackageId } from './spdx-read.js'
 import { writeSPDX } from './spdx-write.js'
 
-import type { RichSBOMOverlayValues } from '../overlay/overlay-registry.js'
+import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { ReadBack, ReferenceComponent, ReferenceProjection } from '../testing/test-export-reference.js'
 import type { JsonValue } from '../util/canonical-json.js'
 import type { SPDXJsonObject, SPDXRule } from './spdx-document.js'
 import type { SPDXElementsOf } from './spdx-export.js'
 import type { SPDXOverlayValues } from './spdx-overlays.js'
 
-type Values = RichSBOMOverlayValues & SPDXOverlayValues
+type Values = MicroSBOMOverlayValues & SPDXOverlayValues
 
-const REGISTRY = defineGraphOverlayRegistry<Values>({ ...RICH_SBOM_OVERLAYS, ...SPDX_OVERLAYS })
+const REGISTRY = defineGraphOverlayRegistry<Values>({ ...MICRO_SBOM_OVERLAYS, ...SPDX_OVERLAYS })
 
 // SPDXIDs by the order the host is asked, so the test needs no id syntax.
 function elements(): SPDXElementsOf {
@@ -90,7 +90,7 @@ function statedBy(doc: SPDXJsonObject): ReferenceProjection {
 }
 
 async function readBack(doc: SPDXJsonObject): Promise<Map<string, ReadBack>> {
-  const overlays = new RichSBOMOverlays(new RichSBOMStore(identity), REGISTRY)
+  const overlays = new MicroSBOMOverlays(new MicroSBOMStore(identity), REGISTRY)
   await addSPDX(overlays, doc)
   const names = namesOf(doc)
   const prefix = spdxPackageId(String(doc['documentNamespace']), '')
@@ -104,7 +104,7 @@ async function readBack(doc: SPDXJsonObject): Promise<Map<string, ReadBack>> {
 }
 
 async function checked(doc: readonly unknown[]): Promise<SPDXJsonObject[]> {
-  const overlays = await RichSBOMOverlays.load(JSON.parse(JSON.stringify(doc)), identity, REGISTRY)
+  const overlays = await MicroSBOMOverlays.load(JSON.parse(JSON.stringify(doc)), identity, REGISTRY)
   const numbering = await overlays.store.documentNumbering()
   const subjects = workspaceSubjects(doc)
   const docs: SPDXJsonObject[] = []
@@ -185,7 +185,7 @@ describe('exportSPDX', () => {
 
   it('writes the fixed members, the host’s, the defaults, and the generating tool as a creator', async () => {
     const { store, producer } = reactor(newStore())
-    const overlays = new RichSBOMOverlays(store, REGISTRY)
+    const overlays = new MicroSBOMOverlays(store, REGISTRY)
     overlays.state('producer', [producer], { name: 'example-tool', version: '1.0.0' })
     const host = elements()
     const [exported] = await exportSPDX(overlays, producer, {
@@ -218,7 +218,7 @@ describe('exportSPDX', () => {
   it('writes no member SPDX does not define for a package, nor one about files', async () => {
     const { store, producer } = reactor(newStore())
     const host = elements()
-    const [exported] = await exportSPDX(new RichSBOMOverlays(store, REGISTRY), producer, {
+    const [exported] = await exportSPDX(new MicroSBOMOverlays(store, REGISTRY), producer, {
       ...host,
       package: subject => {
         const fields = { ...host.package(subject), purl: 'pkg:maven/x', filesAnalyzed: true, hasFiles: ['SPDXRef-f'] }
@@ -234,7 +234,7 @@ describe('exportSPDX', () => {
 
   it('names the generating tool once', async () => {
     const { store, producer } = reactor(newStore())
-    const overlays = new RichSBOMOverlays(store, REGISTRY)
+    const overlays = new MicroSBOMOverlays(store, REGISTRY)
     overlays.state('producer', [producer], { name: 'example-tool', version: '1.0.0' })
     const host = elements()
     const [exported] = await exportSPDX(overlays, producer, {
@@ -248,14 +248,14 @@ describe('exportSPDX', () => {
   })
 
   it('writes a document read from SPDX back as read', async () => {
-    const overlays = new RichSBOMOverlays(new RichSBOMStore(identity), REGISTRY)
+    const overlays = new MicroSBOMOverlays(new MicroSBOMStore(identity), REGISTRY)
     const producer = await addSPDX(overlays, SPDX_FULL)
     expect(await exportSPDX(overlays, producer, elements())).toEqual([await writeSPDX(overlays, producer)])
   })
 
   it('refuses an SPDXID SPDX does not allow, or two packages with one', async () => {
     const { store, producer } = reactor(newStore())
-    const overlays = new RichSBOMOverlays(store, REGISTRY)
+    const overlays = new MicroSBOMOverlays(store, REGISTRY)
     const cases: [string, SPDXRule][] = [
       ['SPDXRef-a b', 'malformed'],
       ['pkg', 'malformed'],
@@ -271,7 +271,7 @@ describe('exportSPDX', () => {
 
   it('refuses a namespace with no scheme or with a "#"', async () => {
     const { store, producer } = reactor(newStore())
-    const overlays = new RichSBOMOverlays(store, REGISTRY)
+    const overlays = new MicroSBOMOverlays(store, REGISTRY)
     const host = elements()
     for (const documentNamespace of ['', 'example.org/x', `${SPDX_NAMESPACE}#x`]) {
       await expect(
@@ -285,7 +285,7 @@ describe('exportSPDX', () => {
 
   it('projects with a registry of the format’s overlays alone', async () => {
     const { store, producer, workspace } = reactor(newStore())
-    const exported = await projectSPDX(new RichSBOMOverlays(store, RICH_SBOM_OVERLAYS), producer, workspace, elements())
+    const exported = await projectSPDX(new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS), producer, workspace, elements())
     expect(spdx23Errors(exported)).toEqual([])
   })
 })

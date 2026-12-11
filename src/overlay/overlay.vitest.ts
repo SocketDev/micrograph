@@ -2,9 +2,9 @@ import { describe, expect, it } from 'vitest'
 
 import { canonicalJson } from '../util/canonical-json.js'
 import { GraphTextError } from '../graph/graph-validate.js'
-import { RICH_SBOM_SPEC, isObject } from '../format/document.js'
+import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import {
-  RICH_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
   isGraphOverlayName,
   graphScopedSpec,
@@ -15,22 +15,22 @@ import {
 } from './overlay-forms.js'
 import {
   GraphOverlays,
-  RichSBOMOverlays,
-  composeRichSBOMOverlays,
+  MicroSBOMOverlays,
+  composeMicroSBOMOverlays,
   documentSubjectGraph,
   graphOverlayRecordsOf,
   graphReadRecord,
   graphRecordReader,
-  rebindRichSBOMOverlays,
+  rebindMicroSBOMOverlays,
   storeSubjectGraph,
 } from './overlay.js'
-import { RichSBOMStore } from '../store/store.js'
+import { MicroSBOMStore } from '../store/store.js'
 import {
-  RICH_SBOM_SUBJECT_PATHS,
+  MICRO_SBOM_SUBJECT_PATHS,
   GraphBudgetError,
   GraphTreeMeter,
   forEachGraphSubject,
-  forEachRichSBOMSubject,
+  forEachMicroSBOMSubject,
 } from './subject-index.js'
 import { below, random } from '../testing/test-scenarios.js'
 import {
@@ -48,32 +48,32 @@ import {
   replaced,
   unresolvedDep,
 } from '../testing/test-utils.js'
-import { validateRichSBOM } from '../format/validate.js'
+import { validateMicroSBOM } from '../format/validate.js'
 
 import type {
-  RichSBOM,
-  RichSBOMKind,
-  RichSBOMOverlayBody,
-  RichSBOMOverlayRecord,
+  MicroSBOM,
+  MicroSBOMKind,
+  MicroSBOMOverlayBody,
+  MicroSBOMOverlayRecord,
 } from '../format/document.js'
 import type {
-  RichSBOMOverlayValues,
+  MicroSBOMOverlayValues,
   GraphOverlayRegistry,
-  RichSBOMSubjectKind,
+  MicroSBOMSubjectKind,
 } from './overlay-registry.js'
 import type {
   GraphOverlayLayout,
-  RichSBOMCut,
-  RichSBOMLoadOptions,
+  MicroSBOMCut,
+  MicroSBOMLoadOptions,
 } from './overlay.js'
 import type { Adder } from '../testing/test-utils.js'
-import type { RichSBOMNodeInput } from '../store/store.js'
+import type { MicroSBOMNodeInput } from '../store/store.js'
 import type { Random } from '../testing/test-scenarios.js'
 
 // Overlays a host would register, for these tests only.
 type Choice = { pick: string } | { conflict: true }
 
-type HostValues = RichSBOMOverlayValues & {
+type HostValues = MicroSBOMOverlayValues & {
   'test.dev': true
   'test.notes': string
   'test.labels': { type: number; key: string }
@@ -102,7 +102,7 @@ function isChoice(value: unknown): value is Choice {
 }
 
 const HOST: GraphOverlayRegistry<HostValues> = {
-  ...RICH_SBOM_OVERLAYS,
+  ...MICRO_SBOM_OVERLAYS,
   'example.advisory': { body: true, value: { type: 'json' }, isValue: isAdvisory },
   'example.affects': {
     subject: 'package',
@@ -161,27 +161,27 @@ const HOST: GraphOverlayRegistry<HostValues> = {
   },
 }
 
-type Overlays = RichSBOMOverlays<string, HostValues>
+type Overlays = MicroSBOMOverlays<string, HostValues>
 
-function overlaysOf(store: RichSBOMStore<string>): Overlays {
-  return new RichSBOMOverlays(store, HOST)
+function overlaysOf(store: MicroSBOMStore<string>): Overlays {
+  return new MicroSBOMOverlays(store, HOST)
 }
 
-type Fixture = (store: RichSBOMStore<string>) => unknown
+type Fixture = (store: MicroSBOMStore<string>) => unknown
 
-async function storeOf(fixture: Fixture): Promise<RichSBOMStore<string>> {
+async function storeOf(fixture: Fixture): Promise<MicroSBOMStore<string>> {
   const store = newStore()
   await fixture(store)
   return store
 }
 
 async function subjects(
-  store: RichSBOMStore<string>,
-  kind: RichSBOMSubjectKind,
+  store: MicroSBOMStore<string>,
+  kind: MicroSBOMSubjectKind,
 ): Promise<number[][]> {
   const numbering = await store.numbering()
   const paths: number[][] = []
-  await forEachRichSBOMSubject(
+  await forEachMicroSBOMSubject(
     documentSubjectGraph(await store.document()),
     kind,
     path => {
@@ -192,11 +192,11 @@ async function subjects(
 }
 
 async function positionPaths(
-  doc: RichSBOM,
-  kind: RichSBOMSubjectKind,
+  doc: MicroSBOM,
+  kind: MicroSBOMSubjectKind,
 ): Promise<number[][]> {
   const paths: number[][] = []
-  await forEachRichSBOMSubject(documentSubjectGraph(doc), kind, path => {
+  await forEachMicroSBOMSubject(documentSubjectGraph(doc), kind, path => {
     paths.push([...path])
   })
   return paths
@@ -218,7 +218,7 @@ function workspaceOf(
 }
 
 // Members x and y list one group node.
-function sharedGroup(store: RichSBOMStore<string>) {
+function sharedGroup(store: MicroSBOMStore<string>) {
   const usesA = store.add(dep(store.add(pkg('pkg:maven/x/a'))))
   const usesB = store.add(dep(store.add(pkg('pkg:maven/x/b')), usesA))
   const main = store.add({
@@ -232,7 +232,7 @@ function sharedGroup(store: RichSBOMStore<string>) {
 }
 
 // sharedGroup() with b alone left of its group.
-function sharedGroupCut(store: RichSBOMStore<string>) {
+function sharedGroupCut(store: MicroSBOMStore<string>) {
   const main = store.add({
     kind: 'dependencyGroup',
     name: 'main',
@@ -244,7 +244,7 @@ function sharedGroupCut(store: RichSBOMStore<string>) {
 }
 
 // Member b depends on module a, which brings in package c here.
-function moduleBringingIn(store: RichSBOMStore<string>) {
+function moduleBringingIn(store: MicroSBOMStore<string>) {
   const a = store.add({ kind: 'member', key: 'a' })
   const usesC = store.add(dep(store.add(pkg('pkg:maven/x/c'))))
   const usesA = store.add(moduleDep(a, usesC))
@@ -258,7 +258,7 @@ function moduleBringingIn(store: RichSBOMStore<string>) {
 }
 
 // a and b depend on each other; app's main group uses a, its test group b.
-async function cyclePair(store: RichSBOMStore<string>) {
+async function cyclePair(store: MicroSBOMStore<string>) {
   const a = store.add(pkg('pkg:maven/x/a'))
   const b = store.add(pkg('pkg:maven/x/b'))
   const batch = store.batch()
@@ -298,7 +298,7 @@ async function cyclePair(store: RichSBOMStore<string>) {
 }
 
 // Two dependencies of b under a, one in a cycle back to a.
-async function twoCopies(store: RichSBOMStore<string>) {
+async function twoCopies(store: MicroSBOMStore<string>) {
   const a = store.add(pkg('pkg:maven/x/a'))
   const b = store.add(pkg('pkg:maven/x/b'))
   const c = store.add(pkg('pkg:maven/x/c'))
@@ -313,7 +313,7 @@ async function twoCopies(store: RichSBOMStore<string>) {
 
 // Two copies of p0 under the root, one over 30 levels of two packages that
 // each depend on both of the next level.
-function diamondLadder(store: RichSBOMStore<string>) {
+function diamondLadder(store: MicroSBOMStore<string>) {
   const p = (at: number) => store.add(pkg(`pkg:maven/x/p${at}`))
   let level: number[] = []
   for (let at = 58; at >= 0; at -= 2) {
@@ -324,7 +324,7 @@ function diamondLadder(store: RichSBOMStore<string>) {
 }
 
 // Every path round the cycle meets two copies at each level.
-async function cyclicLadder(store: RichSBOMStore<string>) {
+async function cyclicLadder(store: MicroSBOMStore<string>) {
   const leaf = store.add(dep(store.add(pkg('pkg:maven/x/leaf'))))
   const batch = store.batch()
   const root = batch.reserve()
@@ -368,7 +368,7 @@ function copiesReadAlike(parents: readonly string[], members = 1): Fixture {
   }
 }
 
-describe('Rich SBOM subjects', () => {
+describe('MicroSBOM subjects', () => {
   it("lists a group's uses through its replacements, each the first time", async () => {
     const { store, producer, workspace, ...node } = replaced(newStore())
     const inApp = [producer, workspace, node.app, node.appMain]
@@ -473,7 +473,7 @@ describe('Rich SBOM subjects', () => {
       const store = await storeOf(fixture)
       const graph = storeSubjectGraph(store, await store.numbering())
       const written = await store.document()
-      const kinds: RichSBOMSubjectKind[] = [
+      const kinds: MicroSBOMSubjectKind[] = [
         'use',
         'memberDependency',
         'producerPackage',
@@ -481,7 +481,7 @@ describe('Rich SBOM subjects', () => {
       ]
       for (const kind of kinds) {
         const paths: number[][] = []
-        await forEachRichSBOMSubject(graph, kind, path => {
+        await forEachMicroSBOMSubject(graph, kind, path => {
           paths.push([...path])
         })
         expect(paths).toEqual(await positionPaths(written, kind))
@@ -490,7 +490,7 @@ describe('Rich SBOM subjects', () => {
   })
 })
 
-function groupsOf(store: RichSBOMStore<string>, member: number): number[] {
+function groupsOf(store: MicroSBOMStore<string>, member: number): number[] {
   const read = store.readStored(member)
   if (read.kind !== 'member') {
     throw new Error(`Node ${member} is not a member`)
@@ -498,7 +498,7 @@ function groupsOf(store: RichSBOMStore<string>, member: number): number[] {
   return read.dependencyGroups ?? []
 }
 
-describe('RichSBOMOverlays', () => {
+describe('MicroSBOMOverlays', () => {
   it('refuses a value that is not I-JSON as it is set', () => {
     const { store, producer } = reactor(newStore())
     const overlays = overlaysOf(store)
@@ -544,12 +544,12 @@ describe('RichSBOMOverlays', () => {
         entries: ['C0', 'C1'],
       },
     ])
-    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    const doc: MicroSBOM = JSON.parse(JSON.stringify(await overlays.document()))
     expect(doc.slice(-3)).toEqual(encoded)
-    const read = await RichSBOMOverlays.load(doc, identity, HOST)
+    const read = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect(await read.encode()).toEqual(encoded)
     const loaded = await read.store.numbering()
-    const nodeAt = (kind: RichSBOMKind, index: number) =>
+    const nodeAt = (kind: MicroSBOMKind, index: number) =>
       loaded.table(kind)[index] ?? -1
     const [loadedMain, loadedTest] = groupsOf(read.store, nodeAt('member', 0))
     const loadedA = [
@@ -602,7 +602,7 @@ describe('RichSBOMOverlays', () => {
       Array.isArray(scope) ? scope : [],
     )
     expect(scopes.every(at => at < numbering.end)).toBe(true)
-    const read = await RichSBOMOverlays.load(doc, identity, HOST)
+    const read = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect(await read.encode()).toEqual(encoded)
   })
 
@@ -640,13 +640,13 @@ describe('RichSBOMOverlays', () => {
     }
     const [a, b] = overlays.all('test.labels', [guava])
     await expect(
-      RichSBOMOverlays.load(listed([b, a]), identity, HOST),
+      MicroSBOMOverlays.load(listed([b, a]), identity, HOST),
     ).rejects.toThrow(/O3/)
     await expect(
-      RichSBOMOverlays.load(listed([a, a]), identity, HOST),
+      MicroSBOMOverlays.load(listed([a, a]), identity, HOST),
     ).rejects.toThrow(/O3/)
     expect(
-      (await RichSBOMOverlays.load(listed([a, b]), identity, HOST)).all(
+      (await MicroSBOMOverlays.load(listed([a, b]), identity, HOST)).all(
         'test.labels',
         [guava],
       ),
@@ -683,12 +683,12 @@ describe('RichSBOMOverlays', () => {
       return copy
     }
     await expect(
-      RichSBOMOverlays.load(changed({ subjects: 2 }), identity, HOST),
+      MicroSBOMOverlays.load(changed({ subjects: 2 }), identity, HOST),
     ).rejects.toThrow(/2 subjects/)
     await expect(
-      RichSBOMOverlays.load(changed({ scope: [0] }), identity, HOST),
+      MicroSBOMOverlays.load(changed({ scope: [0] }), identity, HOST),
     ).rejects.toThrow(/O1/)
-    const unknown = await RichSBOMOverlays.load(
+    const unknown = await MicroSBOMOverlays.load(
       changed({ name: 'x.unknown' }),
       identity,
       HOST,
@@ -700,7 +700,7 @@ describe('RichSBOMOverlays', () => {
     const { store, producer } = reactor(newStore())
     const overlays = overlaysOf(store)
     overlays.set('producer', [producer], { name: 'example-tool' })
-    const composed = new RichSBOMStore(identity)
+    const composed = new MicroSBOMStore(identity)
     const nodeOf = await composed.addStore(store)
     const mapped = overlaysOf(composed)
     overlays.copyTo(mapped, nodeOf)
@@ -731,7 +731,7 @@ const REFERENCES = new Set([
   'scope',
 ])
 
-function withRecordAt(doc: RichSBOM, at: number, record: unknown): unknown[] {
+function withRecordAt(doc: MicroSBOM, at: number, record: unknown): unknown[] {
   const shift = (value: unknown): unknown =>
     typeof value === 'number'
       ? value >= at
@@ -763,15 +763,15 @@ describe('Reading a document with records of unknown types', () => {
       type: 'example.future',
       note: 'a record type from a later version',
     })
-    expect(await validateRichSBOM(later, HOST)).toEqual([])
-    const read = await RichSBOMOverlays.load(later, identity, HOST)
+    expect(await validateMicroSBOM(later, HOST)).toEqual([])
+    const read = await MicroSBOMOverlays.load(later, identity, HOST)
     expect(await read.encode()).toEqual(await overlays.encode())
     expect(await read.document()).toEqual(doc)
   })
 
   it('lists values at the positions of the document they were read from', async () => {
     const later = await definedAtLater()
-    const read = await RichSBOMOverlays.load(later, identity, HOST)
+    const read = await MicroSBOMOverlays.load(later, identity, HOST)
     expect(await listedIn(read, 'definedAt', later)).toEqual(DEFINED_AT)
   })
 
@@ -797,7 +797,7 @@ describe('Reading a document with records of unknown types', () => {
   })
 
   it('lists values at the written positions once the store changes', async () => {
-    const read = await RichSBOMOverlays.load(
+    const read = await MicroSBOMOverlays.load(
       await definedAtLater(),
       identity,
       HOST,
@@ -848,7 +848,7 @@ async function definedAtLater(): Promise<unknown[]> {
 }
 
 async function listedIn(
-  overlays: GraphOverlays<RichSBOMStore<string>, HostValues>,
+  overlays: GraphOverlays<MicroSBOMStore<string>, HostValues>,
   name: string,
   doc: readonly unknown[],
 ): Promise<unknown[]> {
@@ -892,12 +892,12 @@ describe('Writing overlay records', () => {
       overlays.set('test.choices', use, { pick: at % 2 ? 'two' : 'one' })
       overlays.set('example.fixedBy', use, advisory('EX-1'))
     }
-    const read = await RichSBOMOverlays.load(
+    const read = await MicroSBOMOverlays.load(
       await overlays.document(),
       identity,
       HOST,
     )
-    const composed = await composeRichSBOMOverlays(
+    const composed = await composeMicroSBOMOverlays(
       HOST,
       identity,
       overlays,
@@ -930,7 +930,7 @@ describe('Writing overlay records', () => {
       },
     })
     const { store } = reactor(newStore())
-    const overlays = new RichSBOMOverlays(store, registry)
+    const overlays = new MicroSBOMOverlays(store, registry)
     const [pkg = -1] = (await store.numbering()).table('package')
     overlays.set('test.unwritten', [pkg], 'kept')
     overlays.set('test.written', [pkg], 'written')
@@ -970,7 +970,7 @@ describe('Merging the values of positions one use stands for', () => {
           ),
       },
     }
-    const overlays = new RichSBOMOverlays(store, digits)
+    const overlays = new MicroSBOMOverlays(store, digits)
     const [use] = await storeSubjects(store, 'use')
     if (!use) {
       throw new Error('The reactor has uses')
@@ -986,13 +986,13 @@ describe('Merging the values of positions one use stands for', () => {
 })
 
 async function storeSubjects(
-  store: RichSBOMStore<string>,
-  kind: RichSBOMSubjectKind,
+  store: MicroSBOMStore<string>,
+  kind: MicroSBOMSubjectKind,
 ): Promise<number[][]> {
   const numbering = await store.numbering()
-  const kinds = RICH_SBOM_SUBJECT_PATHS[kind]
+  const kinds = MICRO_SBOM_SUBJECT_PATHS[kind]
   const paths: number[][] = []
-  await forEachRichSBOMSubject(
+  await forEachMicroSBOMSubject(
     storeSubjectGraph(store, numbering),
     kind,
     path => {
@@ -1012,7 +1012,7 @@ async function storeSubjects(
 
 // A use as `member group dependency -> its dependencies`.
 function labelOfUse(
-  store: RichSBOMStore<string>,
+  store: MicroSBOMStore<string>,
   path: readonly number[],
 ): string {
   const [, , member, group, dependency] = path
@@ -1041,9 +1041,9 @@ function labelOfUse(
 // Every workspace's dependencies on the named packages, or named as
 // `package -> packages below`.
 async function cutOf(
-  store: RichSBOMStore<string>,
+  store: MicroSBOMStore<string>,
   names: readonly string[],
-): Promise<RichSBOMCut> {
+): Promise<MicroSBOMCut> {
   const doc = await store.document()
   const packageOf = (at: number) => {
     const record = doc[at]
@@ -1084,7 +1084,7 @@ async function rebinding(
   to: Fixture,
   cut: readonly string[] = [],
   gap = false,
-  options: RichSBOMLoadOptions = {},
+  options: MicroSBOMLoadOptions = {},
 ): Promise<{ uses: string[]; ambiguous: number }> {
   const before = await storeOf(from)
   const after = await storeOf(to)
@@ -1095,8 +1095,8 @@ async function rebinding(
   const target = overlaysOf(after)
   const cutAt = await cutOf(before, cut)
   const { ambiguous } = gap
-    ? await rebindRichSBOMOverlays(
-        await RichSBOMOverlays.load(
+    ? await rebindMicroSBOMOverlays(
+        await MicroSBOMOverlays.load(
           withRecordAt(await values.document(), 1, { type: 'example.future' }),
           identity,
           HOST,
@@ -1107,7 +1107,7 @@ async function rebinding(
         ),
         options,
       )
-    : await rebindRichSBOMOverlays(values, target, cutAt, options)
+    : await rebindMicroSBOMOverlays(values, target, cutAt, options)
   const uses = (await storeSubjects(after, 'use')).map(
     path =>
       `${labelOfUse(after, path)}: ${target
@@ -1126,7 +1126,7 @@ async function boundToItself(fixture: Fixture): Promise<string[]> {
   })
 }
 
-describe('rebindRichSBOMOverlays', () => {
+describe('rebindMicroSBOMOverlays', () => {
   const vectors: [string, Fixture][] = [
     ['a cycle', cyclePair],
     ['a replacement', replaced],
@@ -1279,7 +1279,7 @@ describe('rebindRichSBOMOverlays', () => {
         }
       }
     // The key of the last member of a workspace, or of a producer's first.
-    const lastMember = (store: RichSBOMStore<string>, node: number) => {
+    const lastMember = (store: MicroSBOMStore<string>, node: number) => {
       const read = store.readStored(node)
       const workspace =
         read.kind === 'producer'
@@ -1299,7 +1299,7 @@ describe('rebindRichSBOMOverlays', () => {
       const before = await storeOf(runs(libs, true, oneProducer))
       const after = await storeOf(runs(nowLibs, cut.length === 0, oneProducer))
       const values = overlaysOf(before)
-      const useLabel = (store: RichSBOMStore<string>, path: number[]) =>
+      const useLabel = (store: MicroSBOMStore<string>, path: number[]) =>
         `${lastMember(store, path[1] ?? -1)} ${labelOfUse(store, path)}`
       for (const [producer = -1] of await storeSubjects(before, 'producer')) {
         values.set('producer', [producer], {
@@ -1315,7 +1315,7 @@ describe('rebindRichSBOMOverlays', () => {
         values.set('test.paths', path, { path: useLabel(before, path) })
       }
       const target = overlaysOf(after)
-      const { ambiguous } = await rebindRichSBOMOverlays(
+      const { ambiguous } = await rebindMicroSBOMOverlays(
         values,
         target,
         await cutOf(before, cut),
@@ -1556,7 +1556,7 @@ describe('rebindRichSBOMOverlays', () => {
           ],
         })
       }
-    const rootOf = (store: RichSBOMStore<string>, workspace: number) => {
+    const rootOf = (store: MicroSBOMStore<string>, workspace: number) => {
       const read = store.readStored(workspace)
       const root = read.kind === 'workspace' ? store.readStored(read.root) : read
       return root.kind === 'member' ? root.key : ''
@@ -1570,7 +1570,7 @@ describe('rebindRichSBOMOverlays', () => {
       })
     }
     const target = overlaysOf(after)
-    await rebindRichSBOMOverlays(values, target, new Map())
+    await rebindMicroSBOMOverlays(values, target, new Map())
     const bound = (await storeSubjects(after, 'member')).map(path => [
       rootOf(after, path[1] ?? -1),
       target.all('definedAt', path),
@@ -1592,7 +1592,7 @@ describe('rebindRichSBOMOverlays', () => {
         const bOnC1 = store.add(dep(b, store.add(dep(store.add(pkg('pkg:maven/x/c@1'))))))
         const bOnC2 = store.add(dep(b, store.add(dep(store.add(pkg('pkg:maven/x/c@2'))))))
         const usesA = store.add(dep(a, bOnC1))
-        const test: RichSBOMNodeInput<string> = replacing
+        const test: MicroSBOMNodeInput<string> = replacing
           ? {
               kind: 'dependencyGroup',
               name: 'test',
@@ -1616,7 +1616,7 @@ describe('rebindRichSBOMOverlays', () => {
         })
         workspaceOf(store, member, [member])
       }
-    const label = (store: RichSBOMStore<string>, path: readonly number[]) => {
+    const label = (store: MicroSBOMStore<string>, path: readonly number[]) => {
       const dependency = store.readStored(path.at(-1) ?? -1)
       const read =
         dependency.kind === 'dependency' && 'package' in dependency
@@ -1631,7 +1631,7 @@ describe('rebindRichSBOMOverlays', () => {
       values.set('declarations', path, { file: label(before, path) })
     }
     const target = overlaysOf(after)
-    await rebindRichSBOMOverlays(values, target, new Map())
+    await rebindMicroSBOMOverlays(values, target, new Map())
     expect(
       (await storeSubjects(after, 'memberDependency')).map(path => [
         label(after, path),
@@ -1699,7 +1699,7 @@ describe('rebindRichSBOMOverlays', () => {
       }
       return { store, x, a: producer('a', cut ? [y] : [x, y]), b: producer('b', [x]) }
     }
-    const label = (store: RichSBOMStore<string>, path: readonly number[]) => {
+    const label = (store: MicroSBOMStore<string>, path: readonly number[]) => {
       const producer = store.readStored(path[0] ?? -1)
       const read = store.readStored(path[1] ?? -1)
       return `${producer.kind === 'producer' ? producer.source : ''} ${read.kind === 'package' ? nameOf(read.id) : ''}`
@@ -1716,7 +1716,7 @@ describe('rebindRichSBOMOverlays', () => {
       [numbering.position(before.a), [numbering.position(before.x)]],
     ])
 
-    expect(await rebindRichSBOMOverlays(values, target, cut)).toEqual({
+    expect(await rebindMicroSBOMOverlays(values, target, cut)).toEqual({
       ambiguous: 0,
     })
 
@@ -1729,12 +1729,12 @@ describe('rebindRichSBOMOverlays', () => {
       ['a y', 'a y'],
       ['b x', 'b x'],
     ])
-    expect(await validateRichSBOM(await target.document(), HOST)).toEqual([])
+    expect(await validateMicroSBOM(await target.document(), HOST)).toEqual([])
   })
 })
 
 async function packageIn(
-  store: RichSBOMStore<string>,
+  store: MicroSBOMStore<string>,
   id: string,
 ): Promise<number> {
   const doc = await store.document()
@@ -1853,7 +1853,7 @@ async function randomShared(next: Random): Promise<Overlays> {
     const { subject, repeatable } = graphScopedSpec(HOST, name)
     const density = [0.1, 0.6, 1][pick(3)] ?? 1
     const paths: number[][] = []
-    await forEachGraphSubject(RICH_SBOM_SPEC, graph, subject, path => {
+    await forEachGraphSubject(MICRO_SBOM_SPEC, graph, subject, path => {
       if (next() < density) {
         paths.push(path.map(position => numbering.nodeAt(position) ?? -1))
       }
@@ -1896,7 +1896,7 @@ async function readings(overlays: Overlays) {
     const { subject, repeatable } = graphScopedSpec(HOST, name)
     const values: unknown[] = []
     const parents = new Map<string, number[]>()
-    await forEachGraphSubject(RICH_SBOM_SPEC, graph, subject, path => {
+    await forEachGraphSubject(MICRO_SBOM_SPEC, graph, subject, path => {
       const nodes = path.map(position => numbering.nodeAt(position) ?? -1)
       values.push(
         repeatable ? overlays.all(name, nodes) : overlays.get(name, nodes),
@@ -1924,11 +1924,11 @@ async function readings(overlays: Overlays) {
 
 // The document with each overlay's records merged under scopes of one
 // random length, from the empty scope to full paths.
-async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
+async function rescoped(doc: MicroSBOM, next: Random): Promise<MicroSBOM> {
   const graph = documentSubjectGraph(doc)
-  const nodes: RichSBOM = []
+  const nodes: MicroSBOM = []
   const bodies = new Map<number, { name: string; value: unknown }>()
-  const byName = new Map<string, RichSBOMOverlayRecord[]>()
+  const byName = new Map<string, MicroSBOMOverlayRecord[]>()
   for (const [at, record] of doc.entries()) {
     if (record.type === 'overlay' && 'scope' in record) {
       byName.set(record.name, [...(byName.get(record.name) ?? []), record])
@@ -1945,7 +1945,7 @@ async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
       continue
     }
     const spec = graphScopedSpec(HOST, name)
-    const levels = RICH_SBOM_SPEC.subjects.get(spec.subject)?.kinds.length ?? 0
+    const levels = MICRO_SBOM_SPEC.subjects.get(spec.subject)?.kinds.length ?? 0
     const length = below(next, levels + 1)
     const readers = new Map<
       string,
@@ -1962,7 +1962,7 @@ async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
       })
     }
     const laid = new Map<string, GraphOverlayLayout>()
-    await forEachGraphSubject(RICH_SBOM_SPEC, graph, spec.subject, path => {
+    await forEachGraphSubject(MICRO_SBOM_SPEC, graph, spec.subject, path => {
       const read = readers.get(path.slice(0, -1).join())
       const value = read?.valueAt(read.at++)
       const scope = path.slice(0, length)
@@ -1983,14 +1983,14 @@ async function rescoped(doc: RichSBOM, next: Random): Promise<RichSBOM> {
   return [
     ...nodes,
     ...written.bodies.map(
-      ({ name, value }): RichSBOMOverlayBody => ({
+      ({ name, value }): MicroSBOMOverlayBody => ({
         type: 'overlay',
         name,
         value,
       }),
     ),
     ...written.scoped.map(
-      ({ name, scope, subjects, form }): RichSBOMOverlayRecord => ({
+      ({ name, scope, subjects, form }): MicroSBOMOverlayRecord => ({
         type: 'overlay',
         name,
         scope,
@@ -2012,14 +2012,14 @@ describe('Loading overlays in their forms', () => {
           JSON.parse(JSON.stringify(await built.document())),
           next,
         )
-        const loaded = await RichSBOMOverlays.load(doc, identity, HOST)
+        const loaded = await MicroSBOMOverlays.load(doc, identity, HOST)
         expect(await readings(loaded)).toEqual(await readings(built))
         const numbering = await loaded.store.numbering()
         for (const name of OVERLAY_NAMES) {
           const { subject } = graphScopedSpec(HOST, name)
           const order: string[] = []
           await forEachGraphSubject(
-            RICH_SBOM_SPEC,
+            MICRO_SBOM_SPEC,
             storeSubjectGraph(loaded.store, numbering),
             subject,
             path => {
@@ -2064,7 +2064,7 @@ describe('Loading overlays in their forms', () => {
     const { store, guava } = reactor(newStore())
     const overlays = overlaysOf(store)
     overlays.set('example.affects', [guava], advisory('EX-1'))
-    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    const doc: MicroSBOM = JSON.parse(JSON.stringify(await overlays.document()))
     const body = doc.findIndex(
       record => record.type === 'overlay' && 'value' in record,
     )
@@ -2075,7 +2075,7 @@ describe('Loading overlays in their forms', () => {
     }
     doc.splice(body + 1, 0, { ...record })
     doc[doc.length - 1] = { ...affects, entries: [[body, body + 1]] }
-    await expect(RichSBOMOverlays.load(doc, identity, HOST)).rejects.toThrow(
+    await expect(MicroSBOMOverlays.load(doc, identity, HOST)).rejects.toThrow(
       /O3: overlay example.affects holds values out of order or repeated/,
     )
   })
@@ -2087,8 +2087,8 @@ describe('Loading overlays in their forms', () => {
     overlays.set('test.paths', [producer, workspace, a, aMain, usesGuava], {
       path: 'x',
     })
-    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
-    const refused = RichSBOMOverlays.load(doc, identity, HOST, {
+    const doc: MicroSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    const refused = MicroSBOMOverlays.load(doc, identity, HOST, {
       treeBudget: 1,
     })
     await expect(refused).rejects.toThrow(GraphBudgetError)
@@ -2096,7 +2096,7 @@ describe('Loading overlays in their forms', () => {
       budget: 'treeBudget',
       limit: 1,
     })
-    const loaded = await RichSBOMOverlays.load(doc, identity, HOST)
+    const loaded = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect(loaded.size('test.paths')).toBe(1)
   })
 
@@ -2107,9 +2107,9 @@ describe('Loading overlays in their forms', () => {
     overlays.set('test.paths', [producer, workspace, a, aMain, usesGuava], {
       path: 'x',
     })
-    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    const doc: MicroSBOM = JSON.parse(JSON.stringify(await overlays.document()))
     const alone = new GraphTreeMeter()
-    await RichSBOMOverlays.load(doc, identity, HOST, { meter: alone })
+    await MicroSBOMOverlays.load(doc, identity, HOST, { meter: alone })
     expect(alone.used).toBeGreaterThan(0)
     const shared = (limit: number) => {
       const meter = new GraphTreeMeter(limit)
@@ -2117,17 +2117,17 @@ describe('Loading overlays in their forms', () => {
       return meter
     }
     await expect(
-      RichSBOMOverlays.load(doc, identity, HOST, {
+      MicroSBOMOverlays.load(doc, identity, HOST, {
         meter: shared(2 * alone.used - 1),
       }),
     ).rejects.toThrow(GraphBudgetError)
     const enough = shared(2 * alone.used)
-    await RichSBOMOverlays.load(doc, identity, HOST, { meter: enough })
+    await MicroSBOMOverlays.load(doc, identity, HOST, { meter: enough })
     expect(enough.used).toBe(2 * alone.used)
   })
 })
 
-describe('composeRichSBOMOverlays', () => {
+describe('composeMicroSBOMOverlays', () => {
   it("keeps each part's values, a shared subject's repeatable values together", async () => {
     const parts = [reactor(newStore()), guavaUser(newStore(), ['main'])].map(
       ({ store, producer, guava }, at) => {
@@ -2137,7 +2137,7 @@ describe('composeRichSBOMOverlays', () => {
         return overlays
       },
     )
-    const composed = await composeRichSBOMOverlays(HOST, identity, ...parts)
+    const composed = await composeMicroSBOMOverlays(HOST, identity, ...parts)
     const numbering = await composed.store.numbering()
     const guava = await packageIn(composed.store, GUAVA)
     expect(composed.all('test.labels', [guava])).toEqual([
@@ -2156,7 +2156,7 @@ function advisory(id: string): Advisory {
   return { id, summary: `About ${id}` }
 }
 
-function bodiesOf(doc: RichSBOM): unknown[] {
+function bodiesOf(doc: MicroSBOM): unknown[] {
   return doc.flatMap(record =>
     record.type === 'overlay' && 'value' in record ? [record.value] : [],
   )
@@ -2184,9 +2184,9 @@ describe('Shared bodies', () => {
         entries: [[first], [first, first + 1], [first]],
       },
     ])
-    const doc: RichSBOM = JSON.parse(JSON.stringify(await overlays.document()))
-    expect(await validateRichSBOM(doc, HOST)).toEqual([])
-    const read = await RichSBOMOverlays.load(doc, identity, HOST)
+    const doc: MicroSBOM = JSON.parse(JSON.stringify(await overlays.document()))
+    expect(await validateMicroSBOM(doc, HOST)).toEqual([])
+    const read = await MicroSBOMOverlays.load(doc, identity, HOST)
     const loaded = await read.store.numbering()
     expect(
       [0, 1, 2, 3].map(index =>
@@ -2208,11 +2208,11 @@ describe('Shared bodies', () => {
       overlays.set('example.affects', [a], advisory(id))
     }
     const doc = await overlays.document()
-    const read = await RichSBOMOverlays.load(doc, identity, HOST)
+    const read = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect(
       read.all('example.affects', [await packageIn(read.store, 'pkg:maven/x/a')]),
     ).toEqual(ids.toSorted().map(advisory))
-    expect(await validateRichSBOM(doc, HOST)).toEqual([])
+    expect(await validateMicroSBOM(doc, HOST)).toEqual([])
   })
 
   it('composes documents that carry one body into a document with it once', async () => {
@@ -2232,11 +2232,11 @@ describe('Shared bodies', () => {
         },
       ),
     )
-    const composed = await composeRichSBOMOverlays(HOST, identity, ...parts)
+    const composed = await composeMicroSBOMOverlays(HOST, identity, ...parts)
     const doc = await composed.document()
     expect(bodiesOf(doc)).toEqual([advisory('EX-0'), advisory('EX-5')])
-    expect(await validateRichSBOM(doc, HOST)).toEqual([])
-    const read = await RichSBOMOverlays.load(doc, identity, HOST)
+    expect(await validateMicroSBOM(doc, HOST)).toEqual([])
+    const read = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect(
       read.all('example.affects', [await packageIn(read.store, GUAVA)]),
     ).toEqual([advisory('EX-0'), advisory('EX-5')])
@@ -2250,13 +2250,13 @@ describe('Shared bodies', () => {
       values.set('example.fixedBy', path, advisory(label))
     }
     const target = overlaysOf(await storeOf(sharedGroupCut))
-    await rebindRichSBOMOverlays(values, target, await cutOf(before, ['a']))
+    await rebindMicroSBOMOverlays(values, target, await cutOf(before, ['a']))
     const doc = await target.document()
     expect(bodiesOf(doc)).toEqual([
       advisory('member x main b -> a'),
       advisory('member y main b -> a'),
     ])
-    expect(await validateRichSBOM(doc, HOST)).toEqual([])
+    expect(await validateMicroSBOM(doc, HOST)).toEqual([])
   })
 
   it("refuses a merged value its body's spec refuses", async () => {
@@ -2285,7 +2285,7 @@ describe('Shared bodies', () => {
           ),
       },
     }
-    const overlays = new RichSBOMOverlays(store, levels)
+    const overlays = new MicroSBOMOverlays(store, levels)
     const [use] = await storeSubjects(store, 'use')
     if (!use) {
       throw new Error('The reactor has uses')
@@ -2308,7 +2308,7 @@ describe('Shared bodies', () => {
     doc[doc.length - 1] = isObject(record)
       ? { ...record, entries: [[1]] }
       : record
-    await expect(RichSBOMOverlays.load(doc, identity, HOST)).rejects.toThrow(
+    await expect(MicroSBOMOverlays.load(doc, identity, HOST)).rejects.toThrow(
       /O4: overlay example.advisory is named by 1, no earlier body of it/,
     )
   })
@@ -2327,8 +2327,8 @@ describe('defineGraphOverlayRegistry', () => {
     expect(() => defineGraphOverlayRegistry(dangling)).toThrow(
       /references example.advisory, which holds no bodies/,
     )
-    const store = new RichSBOMStore(identity)
-    expect(() => new RichSBOMOverlays(store, dangling)).toThrow(
+    const store = new MicroSBOMStore(identity)
+    expect(() => new MicroSBOMOverlays(store, dangling)).toThrow(
       /holds no bodies/,
     )
     expect(defineGraphOverlayRegistry(HOST)).toBe(HOST)

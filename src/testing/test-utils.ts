@@ -1,11 +1,11 @@
-import { RICH_SBOM_HEADER } from '../format/document.js'
-import { RichSBOMStore } from '../store/store.js'
+import { MICRO_SBOM_HEADER } from '../format/document.js'
+import { MicroSBOMStore } from '../store/store.js'
 
-import type { RichSBOM } from '../format/document.js'
+import type { MicroSBOM } from '../format/document.js'
 import type { GraphQueryFailure, GraphQueryResult, GraphQueryValue } from '../query/graph-query.js'
-import type { RichSBOMBatch, RichSBOMNodeInput } from '../store/store.js'
+import type { MicroSBOMBatch, MicroSBOMNodeInput } from '../store/store.js'
 
-type Node = RichSBOMNodeInput<string>
+type Node = MicroSBOMNodeInput<string>
 
 export type Adder = { add(node: Node): number }
 
@@ -39,8 +39,8 @@ export function nameOf(id: string): string {
   return id.slice(id.lastIndexOf('/') + 1)
 }
 
-export function newStore(): RichSBOMStore<string> {
-  return new RichSBOMStore(identity)
+export function newStore(): MicroSBOMStore<string> {
+  return new MicroSBOMStore(identity)
 }
 
 export function pkg(id: string): Node {
@@ -70,7 +70,7 @@ export const MODULE_A = 'pkg:maven/org.example/a@1.0'
 
 // Modules a and b share a parent. a uses guava, which uses failureaccess,
 // in its main and test groups; b uses guava and module a.
-export function reactor(store: RichSBOMStore<string>) {
+export function reactor(store: MicroSBOMStore<string>) {
   const failureaccess = store.add(pkg(FAILUREACCESS))
   const guava = store.add(pkg(GUAVA))
   const aPackage = store.add(pkg(MODULE_A))
@@ -135,9 +135,9 @@ export function reactor(store: RichSBOMStore<string>) {
 }
 
 // The reactor's document, its members in the order the workspace lists them.
-export function reactorRecords(): RichSBOM {
+export function reactorRecords(): MicroSBOM {
   return [
-    RICH_SBOM_HEADER,
+    MICRO_SBOM_HEADER,
     { type: 'package', id: FAILUREACCESS },
     { type: 'package', id: GUAVA },
     { type: 'package', id: MODULE_A },
@@ -156,7 +156,7 @@ export function reactorRecords(): RichSBOM {
 }
 
 // Another producer, whose one member uses guava in groups of these names.
-export function guavaUser(store: RichSBOMStore<string>, groups: string[]) {
+export function guavaUser(store: MicroSBOMStore<string>, groups: string[]) {
   const guava = store.add(pkg(GUAVA))
   const usesGuava = store.add(dep(guava))
   const consumer = store.add({
@@ -181,7 +181,7 @@ export function guavaUser(store: RichSBOMStore<string>, groups: string[]) {
 }
 
 // A workspace whose members a and b depend on each other as modules.
-export function mutualWorkspace(batch: RichSBOMBatch<string>) {
+export function mutualWorkspace(batch: MicroSBOMBatch<string>) {
   const a = batch.reserve()
   const b = batch.reserve()
   const usesA = batch.add(moduleDep(a))
@@ -203,7 +203,7 @@ export function mutualWorkspace(batch: RichSBOMBatch<string>) {
 }
 
 export async function mutualModules(
-  store: RichSBOMStore<string>,
+  store: MicroSBOMStore<string>,
   source: string,
 ) {
   const batch = store.batch()
@@ -246,7 +246,7 @@ export function app(
 
 // Members app and lib both depend on a, which brings in b, but b brings in
 // c@1 for app and c@2 for lib: lib's group replaces b.
-export function replaced(store: RichSBOMStore<string>) {
+export function replaced(store: MicroSBOMStore<string>) {
   const a = store.add(pkg('pkg:maven/x/a'))
   const b = store.add(pkg('pkg:maven/x/b'))
   const c1 = store.add(pkg('pkg:maven/x/c@1'))
@@ -311,9 +311,9 @@ export function replaced(store: RichSBOMStore<string>) {
 }
 
 // The document replaced() writes.
-export function replacedRecords(): RichSBOM {
+export function replacedRecords(): MicroSBOM {
   return [
-    RICH_SBOM_HEADER,
+    MICRO_SBOM_HEADER,
     { type: 'package', id: 'pkg:maven/x/a' },
     { type: 'package', id: 'pkg:maven/x/b' },
     { type: 'package', id: 'pkg:maven/x/c@1' },
@@ -340,7 +340,7 @@ export function push(doc: unknown[], record: unknown): number {
 // g1 reads a unrewritten; g2 and g3 rewrite key, below top, differently, and read a and c
 // outside their shadows; c crosses into m2, whose test group also reads b.
 export function rewrittenCrossedCycle(): unknown[] {
-  const doc: unknown[] = [RICH_SBOM_HEADER]
+  const doc: unknown[] = [MICRO_SBOM_HEADER]
   const [p, q, r] = ['p@1', 'q@1', 'r@1'].map(id => push(doc, { type: 'package', id }))
   const target = push(doc, { type: 'dependency', package: q })
   const a = doc.length
@@ -368,7 +368,7 @@ export function rewrittenCrossedCycle(): unknown[] {
 // Two dependencies per layer, each on both of the layer below, so one group
 // reaches x by 2^layers paths.
 export function dependencyLayers(layers: number): unknown[] {
-  const doc: unknown[] = [RICH_SBOM_HEADER, { type: 'package', id: 'x@1' }, { type: 'dependency', package: 1 }]
+  const doc: unknown[] = [MICRO_SBOM_HEADER, { type: 'package', id: 'x@1' }, { type: 'dependency', package: 1 }]
   let below = [2]
   for (let layer = 0; layer < layers; layer++) {
     below = ['a', 'b'].map(side => {
@@ -386,7 +386,7 @@ export function dependencyLayers(layers: number): unknown[] {
 // One group with direct dependencies t0..t(targets-1) and, beside them, a
 // cycle c0 -> c1 -> ... -> c0.
 export function shortBesideLong(targets: number, cycle: number): unknown[] {
-  const doc: unknown[] = [RICH_SBOM_HEADER]
+  const doc: unknown[] = [MICRO_SBOM_HEADER]
   const first = 1 + cycle
   for (let at = 0; at < cycle; at++) {
     doc.push({ type: 'package', id: `c${at}@1` })
@@ -410,7 +410,7 @@ export function shortBesideLong(targets: number, cycle: number): unknown[] {
 // bottom two depend on x.
 export function memberLayers(layers: number): unknown[] {
   const doc: unknown[] = [
-    RICH_SBOM_HEADER,
+    MICRO_SBOM_HEADER,
     { type: 'package', id: 'x@1' },
     { type: 'dependency', package: 1 },
   ]
@@ -471,7 +471,7 @@ export function randomModules(seed: number, scale = 1): unknown[] {
     const roll = random(8)
     return roll === 0 ? { unresolved: true } : roll === 1 ? { unresolved: true, incomplete: true } : {}
   }
-  const doc: unknown[] = [RICH_SBOM_HEADER]
+  const doc: unknown[] = [MICRO_SBOM_HEADER]
   const packages = 3
   for (let at = 0; at < packages; at++) {
     doc.push({ type: 'package', id: `p${at}@1` })

@@ -1,5 +1,5 @@
 {
-  "name": "rich-sbom",
+  "name": "micro-sbom",
   "version": 1,
   "typeMember": "type",
   "inputTypeMember": "kind",
@@ -613,7 +613,6 @@
       "slot": "subject"
     },
     "uses": "use",
-    "unreached": "unreached",
     "workspace": "workspace",
     "reads": "memberDependency"
   },

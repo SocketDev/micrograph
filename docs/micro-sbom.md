@@ -1,14 +1,14 @@
-# Rich SBOM
+# MicroSBOM
 
-Rich SBOM is a spec: one directed graph whose nodes have kinds. Producers each record a Rich SBOM graph through the builder (`RichSBOMStore`). Graphs compose by union. A graph is written as a micrograph (§3), the document, and shown to people as a macrograph (§3a). An assembler projects a graph into another format.
+MicroSBOM is a spec: one directed graph whose nodes have kinds. Producers each record a MicroSBOM graph through the builder (`MicroSBOMStore`). Graphs compose by union. A graph is written as a micrograph (§3), the document, and shown to people as a macrograph (§3a). An assembler projects a graph into another format.
 
-- **In Rich SBOM:** identity and structure.
+- **In MicroSBOM:** identity and structure.
 - **In overlays:** everything stated about it, each kind of statement in records of its own (§8).
 - **In the assemblers:** every format-specific join and calculation (§7).
 
 ## 0. Names
 
-| Rich SBOM name | Meaning |
+| MicroSBOM name | Meaning |
 |---|---|
 | `package` | a package the resolution chose, identified by an opaque string the host chooses |
 | `dependency` | one package or one member (a module) with the dependencies it brings in, read through a dependency group; an unresolved one may bring in more than it lists |
@@ -20,11 +20,11 @@ Rich SBOM is a spec: one directed graph whose nodes have kinds. Producers each r
 | `replacement` | in one dependency group, the dependency used where `dependsOn` names another of the same package or member |
 | location | an overlay value: a file, and a place in it, the whole file or a region |
 | `producer` | one tool run on one input, which recorded the graph |
-| `overlay` | one kind of statement about a Rich SBOM's subjects, which it addresses by their position in an order the core fixes |
+| `overlay` | one kind of statement about a MicroSBOM's subjects, which it addresses by their position in an order the core fixes |
 
 ## 1. Model
 
-- **Graph:** a Rich SBOM graph is a set of nodes. Nothing points at a producer, so its producers are where it is read from.
+- **Graph:** a MicroSBOM graph is a set of nodes. Nothing points at a producer, so its producers are where it is read from.
 - **Node:** a node has a kind, identity fields, and outgoing edges. Each edge kind has a fixed target kind.
   - **Identity fields** are what make it that node: a producer's tool and source, a package's `id`, a member's key, a group's or dependency's `unresolved` and `incomplete`.
   - A node has no data outside its identity and edges. Everything else known about the graph, such as where a file defines a member, is in an overlay (§8). An overlay is about subjects, not nodes: a node is shared by every group, member and producer that reaches it alike (§5), and a subject is one place it occurs.
@@ -81,7 +81,7 @@ The grammar names version 1's members exactly; it has no placeholders for extens
 Micrograph       ::= [ Header, Package*, Dependency*, Replacement*, DependencyGroup*,
                        Member*, Workspace*, Producer*, Body*, Overlay* ]
 
-Header           ::= { type: "header", spec: "rich-sbom", version: 1 }
+Header           ::= { type: "header", spec: "micro-sbom", version: 1 }
 
 Package          ::= { type: "package", id: String }
 Dependency       ::= MemberDependency | PackageDependency
@@ -111,9 +111,9 @@ PackageAt        ::= Nat   -- the position of a package record; likewise Depende
 Path             ::= String                             -- relative to the producer's input
 ```
 
-- Position 0 is the header. Its `spec` names the spec the document is written in: a document whose header's `spec` is not exactly `rich-sbom` is not a Rich SBOM (W0). `version` is a positive integer, the version of Rich SBOM the document is written in; a reader takes, converts or refuses it as E5 says.
+- Position 0 is the header. Its `spec` names the spec the document is written in: a document whose header's `spec` is not exactly `micro-sbom` is not a MicroSBOM (W0). `version` is a positive integer, the version of MicroSBOM the document is written in; a reader takes, converts or refuses it as E5 says.
 - After the header come the blocks, one per record type, in the order above. Within a block, records are in §6's order.
-- A package's `id` is an opaque string the host chooses. Rich SBOM only compares these strings; it never parses or canonicalizes them. A host gives the builder a function from its own package type to that string, and readers a function back.
+- A package's `id` is an opaque string the host chooses. MicroSBOM only compares these strings; it never parses or canonicalizes them. A host gives the builder a function from its own package type to that string, and readers a function back.
 
 ## 3a. Macrograph
 
@@ -125,7 +125,7 @@ A macrograph is a view of a document for people to read: examples, test expectat
 - **Values on their subjects:** each overlay value (§8) is written on the object of its subject, under `overlays`, as read: each shared value and chunked list in full, wherever it occurs.
 
 ```ebnf
-Macrograph         ::= { spec: "rich-sbom", encoding: "macrograph", version: 1,
+Macrograph         ::= { spec: "micro-sbom", encoding: "macrograph", version: 1,
                          producers: [MacroProducer*],
                          packages?: [MacroPackageValues+] }   -- `package` subjects
 MacroProducer      ::= { tool: String, source?: Path, workspaces: [MacroWorkspace+],
@@ -162,8 +162,8 @@ Index              ::= Nat    -- a position in the enclosing workspace's depende
 - **Order.** Producers are in block order and a producer's `workspaces` ascending; ordered lists keep their order. `dependsOn` and `unreached` are ascending, and `replacements` are by `from`.
 - **Subjects.** A producer, workspace, member or group has its values on its own object. A use is listed in its group's `uses`, and a member dependency in its member's `dependencies`, by its dependency's index, ascending. A producer package is listed in its producer's `packages`, and a package in the top-level `packages`, in the order of the package block. Only subjects with a value are listed.
 - **Values.** A repeatable overlay's value is the list of its values, sorted by their canonical JSON (§6). `overlays` and every value in it have their object members in code-unit order, whatever order the writer gave them in.
-- **Writing.** `exportRichSBOM`, with encoding `macrograph`, writes the macrograph of a loaded overlay set (`RichSBOMOverlays`): of what a builder recorded without writing the micrograph, or of a micrograph a reader loaded. It refuses a value of a subject the document does not have, as the document's writer does. It writes JSON, each object and list on one line where that fits in 80 columns or where it is nested 256 or more deep, and the rest of an object's members in the grammar's order. It streams: of the text, it holds only the chunk and the line it writes. `richSBOMMacrograph` gives the macrograph as an object, and `macrographText` lays that out the same way.
-- **Reading.** `importRichSBOM` reads a micrograph, an array, or a macrograph, an object whose `encoding` is `macrograph`, into a loaded overlay set. A macrograph reads back to the micrograph it was written from. Its layout and member order are free. It skips members and overlay names it does not know (E3) and values of overlays writers leave out, and refuses what the micrograph's reader refuses, and text that is not I-JSON (§3). It refuses a macrograph that is not the one its graph writes: one listing a dependency or value twice, or out of the orders above.
+- **Writing.** `exportMicroSBOM`, with encoding `macrograph`, writes the macrograph of a loaded overlay set (`MicroSBOMOverlays`): of what a builder recorded without writing the micrograph, or of a micrograph a reader loaded. It refuses a value of a subject the document does not have, as the document's writer does. It writes JSON, each object and list on one line where that fits in 80 columns or where it is nested 256 or more deep, and the rest of an object's members in the grammar's order. It streams: of the text, it holds only the chunk and the line it writes. `microSBOMMacrograph` gives the macrograph as an object, and `macrographText` lays that out the same way.
+- **Reading.** `importMicroSBOM` reads a micrograph, an array, or a macrograph, an object whose `encoding` is `macrograph`, into a loaded overlay set. A macrograph reads back to the micrograph it was written from. Its layout and member order are free. It skips members and overlay names it does not know (E3) and values of overlays writers leave out, and refuses what the micrograph's reader refuses, and text that is not I-JSON (§3). It refuses a macrograph that is not the one its graph writes: one listing a dependency or value twice, or out of the orders above.
 
 ## 4. Well-formedness
 
@@ -173,15 +173,15 @@ A reader may rely on these rules without checking them. The builder writes well-
 - A member's groups have distinct names (W3d).
 - A module dependency a workspace reaches names one of that workspace's members (W3b).
 
-`validateRichSBOM` checks every rule but W10's rank order and W13's missing `unreached` entries. The readers that feed composition (§6), `RichSBOMStore.load` and `addDocument`, refuse every break composition would carry into what it writes, W3b and W3d included, but W13.
+`validateMicroSBOM` checks every rule but W10's rank order and W13's missing `unreached` entries. The readers that feed composition (§6), `MicroSBOMStore.load` and `addDocument`, refuse every break composition would carry into what it writes, W3b and W3d included, but W13.
 
 - **Composition carries a W13 break** as it is: a group's tree that is not in lockfile form, a dependency listed as `unreached` that should not be, and one missing from `unreached`.
-- **`validateRichSBOM` checks W13** by reading every group's tree, so its cost follows the size of the groups' trees, not of the document. A host that validates untrusted documents skips it with `lockfileForm: false`, or bounds its input. It checks which `unreached` a workspace lists only when its registry has `declarations`.
+- **`validateMicroSBOM` checks W13** by reading every group's tree, so its cost follows the size of the groups' trees, not of the document. A host that validates untrusted documents skips it with `lockfileForm: false`, or bounds its input. It checks which `unreached` a workspace lists only when its registry has `declarations`.
 - **A missing `unreached` entry cannot be seen** from a document: which dependencies a member records is not in it.
 
 **Header and order**
 
-- **W0.** The first record is the header, its `spec` is `rich-sbom`, and no other record is a header.
+- **W0.** The first record is the header, its `spec` is `micro-sbom`, and no other record is a header.
 - **W11.** Records are in the block order of §3: packages, dependencies, replacements, dependency groups, members, workspaces, producers, then overlays, those without a scope (bodies and chunks, §8) before those with one.
 - **W10.** Every reference points at an earlier record, with two exceptions: a module dependency's `member` edge, and `dependsOn` edges between the dependencies of one cycle. A shared value or chunk root (§8) points at an earlier record too: bodies and chunks precede scoped overlays (W11), and their own order (§6) puts each after those it holds. The dependency block is numbered children first; a cycle's dependencies are numbered together. Every other block is in rank order (§6). The builder numbers the records; producers record and compose in any order.
 
@@ -227,7 +227,7 @@ A reader may rely on these rules without checking them. The builder writes well-
 - **Keys:** a producer's `tool` and `source` and a member's `key` are identity fields, so producers and members merge only when they really are the same.
 - **Unresolved:** `unresolved` and `incomplete` are identity fields, so a dependency or group whose list may not be all is never the same node as one whose list is, and one of which more exist never the same as one of which more may.
 - **Locations are no identity:** they are overlays, so two dependencies a lockfile writes in different places, or two members different files define, are one node when their structure is the same.
-- **This rule is part of Rich SBOM's meaning.** Changing it is a new version (§9).
+- **This rule is part of MicroSBOM's meaning.** Changing it is a new version (§9).
 
 **Lockfile form.** How a workspace's dependency groups' trees are recorded, so that a difference deep in one group's tree is stated once, not by a copy of every dependency above it.
 - **Reading a tree.** A group's tree starts at its `direct` dependencies and follows `dependsOn`, where an edge to one of the group's replacements' `from` goes to its `to`. A module dependency's `member` edge leads to that member, whose own groups are read with their own replacements. A workspace's `unreached` are read with no replacements. A dependency a member declares (`declarations`, §8) is read through each of its member's groups that reach it, whatever they read below it, or as unreached when none does.
@@ -261,7 +261,7 @@ Each workspace's dependencies stay in lockfile form (§5): it depends on that wo
 
 **Renumbering.** Composing, or cutting dependencies out of a workspace, renumbers every record through one map from old positions to new, overlay scopes and subjects included; bodies and chunks are written again (§8). A body no remaining value holds is not written.
 - **Cutting** takes a set of dependencies out of a workspace, judged on its readings (§5): an edge in a group's `direct`, a `dependsOn` or `unreached` is left out where it reads as one of them, after the group's replacements. So a stored edge to one of them that a replacement leads elsewhere stays, and one a replacement leads to one of them goes. The workspace is then written again in lockfile form (§5).
-- Cutting rebinds each overlay value to the new document (`rebindRichSBOMOverlays`), given the cut. Uses and member dependencies are matched by walking each group's old and new readings side by side, and the workspace's old and new `unreached`. A dependency's counterpart is the new dependency whose reading is alike to its old reading with the cut left out: §5's one rule applied to both readings at once, so every path from the two reads the same. A dependency with no alike counterpart keeps no values, nor does what lies below it; one with two is left unbound and counted. Producers, workspaces, members and packages are matched by their identity fields, a workspace by its root's, and where new ones share those, by §5's one rule over all below them but dependencies and replacements; one that matches none or two of them is left unbound and counted. A new subject takes the values of the old subjects it stands for. Values of removed subjects are dropped. Rebinding takes `treeBudget` or `meter` as loading does (§8), one budget for both documents, charged for every dependency its walks read.
+- Cutting rebinds each overlay value to the new document (`rebindMicroSBOMOverlays`), given the cut. Uses and member dependencies are matched by walking each group's old and new readings side by side, and the workspace's old and new `unreached`. A dependency's counterpart is the new dependency whose reading is alike to its old reading with the cut left out: §5's one rule applied to both readings at once, so every path from the two reads the same. A dependency with no alike counterpart keeps no values, nor does what lies below it; one with two is left unbound and counted. Producers, workspaces, members and packages are matched by their identity fields, a workspace by its root's, and where new ones share those, by §5's one rule over all below them but dependencies and replacements; one that matches none or two of them is left unbound and counted. A new subject takes the values of the old subjects it stands for. Values of removed subjects are dropped. Rebinding takes `treeBudget` or `meter` as loading does (§8), one budget for both documents, charged for every dependency its walks read.
 
 **What composition does not do: anything beyond identity.** Every other join and calculation belongs to an assembler (§7). Composition never joins what overlays state of one package, and never derives anything from overlay values.
 
@@ -279,12 +279,12 @@ An assembler reads the graph from its producers and owns its format's joins and 
 - **Producers.** What several producers state of one package stays apart, as producer-package subjects (§8); the assembler joins them by its format's rules.
 - **Files.** A record lists the `file` of its member's `definedAt` and of its dependencies' `writtenAt`.
 - **One record per package**, not per dependency: a flat graph cannot carry a group's replacement without a copy of every dependency above it.
-- **Refused:** a module dependency on a member outside its workspace (W3b), as `RichSBOMRecordError`.
+- **Refused:** a module dependency on a member outside its workspace (W3b), as `MicroSBOMRecordError`.
 - **Cost.** The trees are walked under `treeBudget` or `meter`, as loading does (§8); past it, `GraphBudgetError`.
 
 ## 8. Overlays
 
-An overlay is one kind of statement about a Rich SBOM: what one producer, or a host, says beside the structure. A reader asks for the overlays it needs by name. Each overlay depends only on the core, so a writer adds one without touching another.
+An overlay is one kind of statement about a MicroSBOM: what one producer, or a host, says beside the structure. A reader asks for the overlays it needs by name. Each overlay depends only on the core, so a writer adds one without touching another.
 
 ### Subjects and their order
 
@@ -362,12 +362,12 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
 - **O4.** Every position written for a shared value is that of an earlier body of its type's name. Every list of more than eight elements, and no shorter one, is written as a chunk root: the position of an earlier record named for its spot, whose tree is the one Chunks gives its elements, each record after those it holds.
 - A reader skips records whose overlay name its registry does not have (E3).
 - A reader refuses a document whose scoped records of a name its registry has, or the bodies and chunks they hold, break O1 to O4.
-- **Items as read.** A chunk may name one record many times, so *k* records may hold 64<sup>*k*</sup> elements. A reader may refuse a document whose values as read exceed its limits, counted in resolved items: a value is one item, plus the items of each list element, object member and map value, each shared value and chunked list counted in full wherever it occurs; each element of a scoped record's lists and each symbol of its `column` is one more. `RichSBOMOverlays.load` and `validateRichSBOM` count them from the records before building any value, and validating also counts each body no value holds, once, as it reads it; past `itemBudget` they fail with a `GraphBudgetError` naming the budget. By default the budget is `graphItemBudget` of the document: `GRAPH_ITEMS_PER_VALUE` (256) items for each JSON value it holds, and at least `GRAPH_ITEM_FLOOR` (ten million), so it grows with the document while what a chunk tree resolves grows exponentially. Like `treeBudget`, the host's limit, not a rule of the spec.
-- **Reading cost.** `RichSBOMOverlays.load` keeps each record in its form and answers from it, so its cost follows the document, not its subjects: it walks each group once however many members list it, lists a member's dependencies at most once for each workspace that lists the member, and a producer's packages once. A host may pass `treeBudget`, the most dependencies the loader reads for those lists; past it, loading fails with a `GraphBudgetError` naming the budget. A host that meters its own reads too passes its `GraphTreeMeter` as `meter` instead, so one budget bounds both. The budget is the host's limit, not a rule of the spec: a document past it is not broken.
+- **Items as read.** A chunk may name one record many times, so *k* records may hold 64<sup>*k*</sup> elements. A reader may refuse a document whose values as read exceed its limits, counted in resolved items: a value is one item, plus the items of each list element, object member and map value, each shared value and chunked list counted in full wherever it occurs; each element of a scoped record's lists and each symbol of its `column` is one more. `MicroSBOMOverlays.load` and `validateMicroSBOM` count them from the records before building any value, and validating also counts each body no value holds, once, as it reads it; past `itemBudget` they fail with a `GraphBudgetError` naming the budget. By default the budget is `graphItemBudget` of the document: `GRAPH_ITEMS_PER_VALUE` (256) items for each JSON value it holds, and at least `GRAPH_ITEM_FLOOR` (ten million), so it grows with the document while what a chunk tree resolves grows exponentially. Like `treeBudget`, the host's limit, not a rule of the spec.
+- **Reading cost.** `MicroSBOMOverlays.load` keeps each record in its form and answers from it, so its cost follows the document, not its subjects: it walks each group once however many members list it, lists a member's dependencies at most once for each workspace that lists the member, and a producer's packages once. A host may pass `treeBudget`, the most dependencies the loader reads for those lists; past it, loading fails with a `GraphBudgetError` naming the budget. A host that meters its own reads too passes its `GraphTreeMeter` as `meter` instead, so one budget bounds both. The budget is the host's limit, not a rule of the spec: a document past it is not broken.
 
 ### Registry
 
-The registry is open: a host registers each overlay it writes or reads, with its name, subject kind, whether it is repeatable, its value type, a check of its values, and optionally how to merge values. A host registers each shared type as a body name, with its value type, a check of its values and no subject. A registry is built with `defineGraphOverlayRegistry`, which refuses one with a `/` in a name, or with a value type sharing a type it does not register as a body of that type. Builders and readers take the registry as a parameter. The package registers these (`RICH_SBOM_OVERLAYS`, `src/overlay/overlay-registry.ts`):
+The registry is open: a host registers each overlay it writes or reads, with its name, subject kind, whether it is repeatable, its value type, a check of its values, and optionally how to merge values. A host registers each shared type as a body name, with its value type, a check of its values and no subject. A registry is built with `defineGraphOverlayRegistry`, which refuses one with a `/` in a name, or with a value type sharing a type it does not register as a body of that type. Builders and readers take the registry as a parameter. The package registers these (`MICRO_SBOM_OVERLAYS`, `src/overlay/overlay-registry.ts`):
 
 | Overlay | Subject | Repeatable | Value |
 |---|---|---|---|
@@ -387,7 +387,7 @@ The registry is open: a host registers each overlay it writes or reads, with its
 
 ### Socket overlays
 
-The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, `src/socket/socket-overlays.ts`). A host registers them beside Rich SBOM's own. Rich SBOM's core does not depend on them.
+The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, `src/socket/socket-overlays.ts`). A host registers them beside MicroSBOM's own. MicroSBOM's core does not depend on them.
 
 | Overlay | Subject | Repeatable | Value |
 |---|---|---|---|
@@ -401,7 +401,7 @@ The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, 
 
 ### CycloneDX overlays
 
-What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYCLONEDX_OVERLAYS`, `src/cyclonedx/cyclonedx-overlays.ts`). `addCycloneDX` reads a BOM of CycloneDX 1.5, 1.6 or 1.7 as one producer; `writeCycloneDX` writes that producer back; `exportCycloneDX` writes any producer. Rich SBOM's core does not depend on them.
+What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYCLONEDX_OVERLAYS`, `src/cyclonedx/cyclonedx-overlays.ts`). `addCycloneDX` reads a BOM of CycloneDX 1.5, 1.6 or 1.7 as one producer; `writeCycloneDX` writes that producer back; `exportCycloneDX` writes any producer. MicroSBOM's core does not depend on them.
 
 | Overlay | Subject | Repeatable | Value |
 |---|---|---|---|
@@ -429,7 +429,7 @@ What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYC
 
 `exportCycloneDX` writes a producer `addCycloneDX` read as `writeCycloneDX` does. Any other producer gives one CycloneDX 1.6 BOM per workspace, its projection (§7). 1.7 changes only the wording of what it writes. Wording quoted is the 1.6 JSON schema's (`bom-1.6.schema.json`, CycloneDX specification tag 1.6.2).
 
-| Rich SBOM | CycloneDX | Schema |
+| MicroSBOM | CycloneDX | Schema |
 |---|---|---|
 | workspace | one BOM | `metadata.component`: "The component that the BOM describes" |
 | root member | `metadata.component` | |
@@ -469,7 +469,7 @@ What an SPDX 2.3 JSON document states beyond the core (`SPDX_OVERLAYS`, `src/spd
 
 `exportSPDX` writes a producer `addSPDX` read as `writeSPDX` does. Any other producer gives one SPDX 2.3 document per workspace, its projection (§7). Sections cited are SPDX 2.3's (`spdx/spdx-spec` tag `v2.3.1`).
 
-| Rich SBOM | SPDX 2.3 | Spec |
+| MicroSBOM | SPDX 2.3 | Spec |
 |---|---|---|
 | workspace | one document | |
 | root member | the package `SPDXRef-DOCUMENT DESCRIBES` | 11.1: "Is to be used when SPDXRef-DOCUMENT describes SPDXRef-A." |
@@ -505,7 +505,7 @@ A Maven reactor: modules `a` and `b` share a parent. `a` uses guava, which uses 
 
 ```json
 [
-  {"spec":"rich-sbom","type":"header","version":1},
+  {"spec":"micro-sbom","type":"header","version":1},
   {"id":"pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar","type":"package"},
   {"id":"pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar","type":"package"},
   {"id":"pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar","type":"package"},
@@ -547,7 +547,7 @@ The same document as a macrograph (§3a):
 
 ```json
 {
-  "spec": "rich-sbom",
+  "spec": "micro-sbom",
   "encoding": "macrograph",
   "version": 1,
   "producers": [

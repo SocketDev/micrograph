@@ -2,7 +2,7 @@ import { addSingleMemberProducer } from '../lockfile/single-member-graph.js'
 import { readOncePerSource } from '../store/source-reads.js'
 import { SPDXError, parseSPDX } from './spdx-document.js'
 
-import type { RichSBOMOverlays } from '../overlay/overlay.js'
+import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 import type { SPDXDocument } from './spdx-document.js'
 import type { SPDXOverlayValues } from './spdx-overlays.js'
 
@@ -20,7 +20,7 @@ export function spdxPackageId(namespace: string, spdxId: string): string {
 }
 
 export async function addSPDX<Values extends SPDXOverlayValues>(
-  overlays: RichSBOMOverlays<string, Values>,
+  overlays: MicroSBOMOverlays<string, Values>,
   json: unknown,
   options: SPDXReadOptions = {},
 ): Promise<number> {
@@ -39,7 +39,7 @@ export async function addSPDX<Values extends SPDXOverlayValues>(
 }
 
 async function read<Values extends SPDXOverlayValues>(
-  overlays: RichSBOMOverlays<string, Values>,
+  overlays: MicroSBOMOverlays<string, Values>,
   doc: SPDXDocument,
   options: SPDXReadOptions,
 ): Promise<number> {

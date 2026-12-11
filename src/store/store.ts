@@ -1,8 +1,8 @@
-import { richSBOMBreak } from '../format/core-rules.js'
+import { microSBOMBreak } from '../format/core-rules.js'
 import {
-  RICH_SBOM_KINDS,
-  RICH_SBOM_SPEC,
-  richSBOMSlotsOfForm,
+  MICRO_SBOM_KINDS,
+  MICRO_SBOM_SPEC,
+  microSBOMSlotsOfForm,
 } from '../format/document.js'
 import {
   GraphBuilder,
@@ -11,12 +11,12 @@ import {
 } from '../graph/graph-builder.js'
 import { graphRecordReader, parseGraphRecord } from '../graph/graph-records.js'
 import {
-  richSBOMNodeInputOf,
-  richSBOMNodeWithHost,
-} from '../format/rich-sbom.generated.js'
+  microSBOMNodeInputOf,
+  microSBOMNodeWithHost,
+} from '../format/micro-sbom.generated.js'
 
-import type { RichSBOMBreak } from '../format/core-rules.js'
-import type { RichSBOM, RichSBOMKind, RichSBOMSlot } from '../format/document.js'
+import type { MicroSBOMBreak } from '../format/core-rules.js'
+import type { MicroSBOM, MicroSBOMKind, MicroSBOMSlot } from '../format/document.js'
 import type {
   GraphBuilderBatch,
   GraphBuilderInput,
@@ -25,17 +25,17 @@ import type {
 } from '../graph/graph-builder.js'
 import type { GraphRecord } from '../graph/graph-records.js'
 import type { GraphForm, GraphNodeAccess } from '../graph/graph-spec.js'
-import type { RichSBOMNodeInput } from '../format/rich-sbom.generated.js'
+import type { MicroSBOMNodeInput } from '../format/micro-sbom.generated.js'
 
 export {
   documentChunks,
-  documentChunks as richSBOMChunks,
+  documentChunks as microSBOMChunks,
 } from '../graph/graph-builder.js'
-export type { RichSBOMNodeInput } from '../format/rich-sbom.generated.js'
+export type { MicroSBOMNodeInput } from '../format/micro-sbom.generated.js'
 
-type StoredInput = RichSBOMNodeInput<string>
+type StoredInput = MicroSBOMNodeInput<string>
 
-const SPEC = RICH_SBOM_SPEC
+const SPEC = MICRO_SBOM_SPEC
 
 const RECORD_RULES = [
   'E3',
@@ -56,9 +56,9 @@ const RECORD_RULES = [
   'W14',
 ] as const
 
-export type RichSBOMRecordRule = (typeof RECORD_RULES)[number]
+export type MicroSBOMRecordRule = (typeof RECORD_RULES)[number]
 
-export function richSBOMRecordRule(rule: string): RichSBOMRecordRule {
+export function microSBOMRecordRule(rule: string): MicroSBOMRecordRule {
   const known = RECORD_RULES.find(name => name === rule)
   if (known === undefined) {
     throw new Error(`The spec names a rule ${rule} the types do not`)
@@ -66,19 +66,19 @@ export function richSBOMRecordRule(rule: string): RichSBOMRecordRule {
   return known
 }
 
-export class RichSBOMRecordError extends Error {
+export class MicroSBOMRecordError extends Error {
   constructor(
-    readonly rule: RichSBOMRecordRule | RichSBOMBreak['rule'],
+    readonly rule: MicroSBOMRecordRule | MicroSBOMBreak['rule'],
     message: string,
   ) {
     super(message)
   }
 }
 
-function refusal(rule: string, message: string): RichSBOMRecordError {
+function refusal(rule: string, message: string): MicroSBOMRecordError {
   const known = RECORD_RULES.find(name => name === rule)
-  return new RichSBOMRecordError(
-    known ?? richSBOMBreak({ rule, detail: message }).rule,
+  return new MicroSBOMRecordError(
+    known ?? microSBOMBreak({ rule, detail: message }).rule,
     message,
   )
 }
@@ -87,29 +87,29 @@ function refuse(rule: string, message: string): never {
   throw refusal(rule, message)
 }
 
-const RICH_SBOM_BUILDER: GraphBuilderSpec<RichSBOMKind, StoredInput> = {
+const MICRO_SBOM_BUILDER: GraphBuilderSpec<MicroSBOMKind, StoredInput> = {
   spec: SPEC,
-  kinds: RICH_SBOM_KINDS,
-  inputOf: richSBOMNodeInputOf,
+  kinds: MICRO_SBOM_KINDS,
+  inputOf: microSBOMNodeInputOf,
   refuse: refusal,
 }
 
-export type RichSBOMNumbering = GraphBuilderNumbering<RichSBOMKind>
+export type MicroSBOMNumbering = GraphBuilderNumbering<MicroSBOMKind>
 
-export type RichSBOMBatch<P> = GraphBuilderBatch<
-  RichSBOMKind,
-  RichSBOMNodeInput<P>,
+export type MicroSBOMBatch<P> = GraphBuilderBatch<
+  MicroSBOMKind,
+  MicroSBOMNodeInput<P>,
   StoredInput
 >
 
-/** The builder, over Rich SBOM's spec. */
-export class RichSBOMStore<P> extends GraphBuilder<
-  RichSBOMKind,
-  RichSBOMNodeInput<P>,
+/** The builder, over MicroSBOM's spec. */
+export class MicroSBOMStore<P> extends GraphBuilder<
+  MicroSBOMKind,
+  MicroSBOMNodeInput<P>,
   StoredInput
 > {
   constructor(readonly idOf: (id: P) => string) {
-    super(RICH_SBOM_BUILDER, node => richSBOMNodeWithHost(node, id => idOf(id)))
+    super(MICRO_SBOM_BUILDER, node => microSBOMNodeWithHost(node, id => idOf(id)))
   }
 
   /**
@@ -119,18 +119,18 @@ export class RichSBOMStore<P> extends GraphBuilder<
   static async load<P>(
     doc: readonly unknown[],
     idOf: (id: P) => string,
-  ): Promise<{ store: RichSBOMStore<P>; numbering: RichSBOMNumbering }> {
-    const store = new RichSBOMStore(idOf)
+  ): Promise<{ store: MicroSBOMStore<P>; numbering: MicroSBOMNumbering }> {
+    const store = new MicroSBOMStore(idOf)
     const numbering = await store.loadWritten(doc)
     return { store, numbering }
   }
 
-  read<Q>(node: number, parse: (id: string) => Q): RichSBOMNodeInput<Q> {
-    return richSBOMNodeWithHost(this.readStored(node), parse)
+  read<Q>(node: number, parse: (id: string) => Q): MicroSBOMNodeInput<Q> {
+    return microSBOMNodeWithHost(this.readStored(node), parse)
   }
 
-  async document(): Promise<RichSBOM> {
-    const doc: RichSBOM = []
+  async document(): Promise<MicroSBOM> {
+    const doc: MicroSBOM = []
     for await (const text of this.records()) {
       doc.push(JSON.parse(text))
     }
@@ -138,32 +138,32 @@ export class RichSBOMStore<P> extends GraphBuilder<
   }
 }
 
-export async function composeRichSBOMs<P>(
+export async function composeMicroSBOMs<P>(
   idOf: (id: P) => string,
-  ...stores: RichSBOMStore<P>[]
-): Promise<RichSBOMStore<P>> {
-  const composed = new RichSBOMStore(idOf)
+  ...stores: MicroSBOMStore<P>[]
+): Promise<MicroSBOMStore<P>> {
+  const composed = new MicroSBOMStore(idOf)
   for (const store of stores) {
     await composed.addStore(store)
   }
   return composed
 }
 
-function inputForm(node: RichSBOMNodeInput<unknown>): GraphForm {
+function inputForm(node: MicroSBOMNodeInput<unknown>): GraphForm {
   const fields: GraphBuilderInput = node
   return graphInputForm(SPEC, graphInputKind(SPEC, fields), fields)
 }
 
-export function richSBOMInputSlots(
-  node: RichSBOMNodeInput<unknown>,
-): readonly RichSBOMSlot[] {
-  return richSBOMSlotsOfForm(
+export function microSBOMInputSlots(
+  node: MicroSBOMNodeInput<unknown>,
+): readonly MicroSBOMSlot[] {
+  return microSBOMSlotsOfForm(
     graphInputKind(SPEC, node).index,
     inputForm(node).index,
   )
 }
 
-export function richSBOMInputAccess(
+export function microSBOMInputAccess(
   nodes: readonly (StoredInput | undefined)[],
 ): { access: GraphNodeAccess; lists: (readonly number[])[][] } {
   const forms = nodes.map(node => (node ? inputForm(node) : undefined))
@@ -198,7 +198,7 @@ export function richSBOMInputAccess(
   return { access, lists }
 }
 
-export function richSBOMRecordOf(
+export function microSBOMRecordOf(
   record: unknown,
   at: number,
   refuseEmptyLists = false,
@@ -207,11 +207,11 @@ export function richSBOMRecordOf(
 }
 
 /** Only the members §3 names are read. */
-export function richSBOMNodeOf(
+export function microSBOMNodeOf(
   record: unknown,
   at: number,
   refuseEmptyLists = false,
 ): StoredInput | undefined {
-  const read = richSBOMRecordOf(record, at, refuseEmptyLists)
-  return read && richSBOMNodeInputOf(graphRecordReader(read))
+  const read = microSBOMRecordOf(record, at, refuseEmptyLists)
+  return read && microSBOMNodeInputOf(graphRecordReader(read))
 }

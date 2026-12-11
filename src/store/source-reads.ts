@@ -1,4 +1,4 @@
-import type { RichSBOMStore } from './store.js'
+import type { MicroSBOMStore } from './store.js'
 
 // Reads in progress, by store: a read's check of the store runs before it
 // commits, so two reads of one source must not both pass it.
@@ -15,7 +15,7 @@ function keyOf(tool: string, source: string | undefined): string {
 
 /** Runs `read` unless the store holds, or is reading, a producer of `tool` with `source`. */
 export async function readOncePerSource<P, T>(
-  store: RichSBOMStore<P>,
+  store: MicroSBOMStore<P>,
   tool: string,
   source: string | undefined,
   refusal: () => Error,
@@ -35,7 +35,7 @@ export async function readOncePerSource<P, T>(
   }
 }
 
-function sourcesOf<P>(store: RichSBOMStore<P>): ReadonlySet<string> {
+function sourcesOf<P>(store: MicroSBOMStore<P>): ReadonlySet<string> {
   let sources = held.get(store)
   if (sources === undefined || sources.resets !== store.resets || sources.scanned > store.size) {
     sources = { resets: store.resets, scanned: 0, keys: new Set() }

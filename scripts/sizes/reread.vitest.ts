@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-import { RichSBOMOverlays, composeRichSBOMOverlays } from '@socketsecurity/micrograph/overlay'
+import { MicroSBOMOverlays, composeMicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 
 import { CYCLONEDX_FULL } from '../../src/testing/test-cyclonedx.js'
 import { SPDX_FULL } from '../../src/testing/test-spdx.js'
@@ -14,7 +14,7 @@ import type { SizesJson, SizesOverlays } from './sizes.js'
 const CACHE = fileURLToPath(new URL('../../.sizes', import.meta.url))
 
 const composed = async (...parts: SizesOverlays[]) =>
-  sizesMicrograph(await composeRichSBOMOverlays(SIZES_REGISTRY, identity, ...parts))
+  sizesMicrograph(await composeMicroSBOMOverlays(SIZES_REGISTRY, identity, ...parts))
 
 async function rereads(inputs: readonly SizesJson[]): Promise<void> {
   let previous: { overlays: SizesOverlays; loaded: SizesOverlays } | undefined
@@ -22,7 +22,7 @@ async function rereads(inputs: readonly SizesJson[]): Promise<void> {
     const { overlays } = await sizesBuilt(input)
     const text = await sizesMicrograph(overlays)
     const doc: unknown[] = JSON.parse(text)
-    const loaded: SizesOverlays = await RichSBOMOverlays.load(doc, identity, SIZES_REGISTRY)
+    const loaded: SizesOverlays = await MicroSBOMOverlays.load(doc, identity, SIZES_REGISTRY)
     expect(await sizesMicrograph(loaded)).toBe(text)
     expect(await composed(loaded, overlays)).toBe(text)
     if (previous) {

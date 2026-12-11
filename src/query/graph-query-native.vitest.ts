@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-import { RICH_SBOM_HEADER, RICH_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_HEADER, MICRO_SBOM_SPEC } from '../format/document.js'
 import { graphFormFailure } from '../graph/graph-spec.js'
 import { GRAPH_QUERY_NATIVE_VERSION, loadGraphQueryNative } from './graph-query-native.js'
 import { GRAPH_QUERY_RULES, Q } from './graph-query.js'
@@ -31,7 +31,7 @@ it('names the rules its query errors break', () => {
 
 it('refuses a module that is not the native build', () => {
   expect(() => loadGraphQueryNative(fileURLToPath(new URL('../../package.json', import.meta.url)))).toThrow(
-    'is no rich-sbom native build',
+    'is no micro-sbom native build',
   )
 })
 
@@ -84,11 +84,11 @@ describe('runs within limits', () => {
   it.each([3, 8, 12])('stop at each limit and answer alike past every one, seed %i', async seed => {
     const doc = randomModules(seed, 3)
     for (const query of queries) {
-      const fresh = queryEngine(RICH_SBOM_SPEC, doc)
+      const fresh = queryEngine(MICRO_SBOM_SPEC, doc)
       const full = await fresh.run(fresh.compile(query))
       const expected = await listedResult(full)
       const run = async (options: { budget?: number; memoryLimit?: number }) => {
-        const engine = queryEngine(RICH_SBOM_SPEC, doc)
+        const engine = queryEngine(MICRO_SBOM_SPEC, doc)
         return engine.run(engine.compile(query), options)
       }
       const name = JSON.stringify(query.node)
@@ -358,7 +358,7 @@ describe('runs over a host', () => {
   })
 })
 
-describe('A Rich SBOM opened natively', () => {
+describe('A MicroSBOM opened natively', () => {
   it.each([
     { type: 'dependency', package: 1, member: 4 },
     { type: 'dependency', package: 1, incomplete: true },
@@ -370,7 +370,7 @@ describe('A Rich SBOM opened natively', () => {
     { type: 'dependencyGroup', name: 'main', unresolved: false },
   ])('refuses a record of none of its forms as graphFormFailure says, %j', record => {
     const doc: unknown[] = [
-      RICH_SBOM_HEADER,
+      MICRO_SBOM_HEADER,
       { type: 'package', id: 'a' },
       { type: 'dependency', package: 1 },
       { type: 'dependencyGroup', name: 'main', direct: [2] },
@@ -380,13 +380,13 @@ describe('A Rich SBOM opened natively', () => {
     ]
     const at = record.type === 'dependency' ? 2 : 3
     doc[at] = record
-    const kind = RICH_SBOM_SPEC.kinds.find(({ name }) => name === record.type)
+    const kind = MICRO_SBOM_SPEC.kinds.find(({ name }) => name === record.type)
     if (!kind) {
       throw new Error(`No kind ${record.type}`)
     }
     const fields: Record<string, unknown> = record
     const failure = graphFormFailure(kind, member => member in fields, member => fields[member] === true)
-    expect(() => queryEngine(RICH_SBOM_SPEC, doc)).toThrow(
+    expect(() => queryEngine(MICRO_SBOM_SPEC, doc)).toThrow(
       expect.objectContaining({ rule: 'W2', message: `W2: record ${at} ${failure}` }),
     )
   })
