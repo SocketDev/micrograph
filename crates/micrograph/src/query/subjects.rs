@@ -195,17 +195,23 @@ impl SubjectSet {
         visit: &mut dyn FnMut(&mut Work, &[i32]) -> Done<()>,
     ) -> Done<()> {
         let shape = space.shape_at(&self.kind)?;
-        let mut each_row = |space: &mut Space, work: &mut Work, row: &Row| {
+        self.each_row(space, work, &mut |space, work, row| {
             space.each_row_path(shape, row, work, &mut |_, work, path| visit(work, path))
-        };
+        })
+    }
+
+    pub fn each_row(
+        &self,
+        space: &mut Space,
+        work: &mut Work,
+        visit: &mut dyn FnMut(&mut Space, &mut Work, &Row) -> Done<()>,
+    ) -> Done<()> {
         if self.complemented {
-            return space.all_but(self, work, &mut |space, work, row| {
-                each_row(space, work, &row)
-            });
+            return space.all_but(self, work, &mut |space, work, row| visit(space, work, &row));
         }
         for row in self.rows.iter() {
             work.one()?;
-            each_row(space, work, row)?;
+            visit(space, work, row)?;
         }
         Ok(())
     }
@@ -721,7 +727,13 @@ impl Space {
     }
 
     /// `a` after its `p`th prefix, with room for an end.
-    fn anchor_path(&mut self, shape: usize, a: i32, p: u32, work: &mut Work) -> Done<Vec<i32>> {
+    pub(crate) fn anchor_path(
+        &mut self,
+        shape: usize,
+        a: i32,
+        p: u32,
+        work: &mut Work,
+    ) -> Done<Vec<i32>> {
         let prefixes = self.prefixes_by(shape, a, work)?;
         let mut path = Vec::with_capacity(prefixes.width + 2);
         path.extend_from_slice(prefixes.at(p));

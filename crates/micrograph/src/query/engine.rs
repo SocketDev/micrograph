@@ -17,7 +17,7 @@ use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
 use crate::query::relation::{PathListing, Reach, Relation, SourceGraph, WhyListing};
 use crate::query::subjects::{
-    EndPositions, Lift, LiftType, List, Listers, Operation, SetBuilder, Space, SubjectSet,
+    EndPositions, Lift, LiftType, List, Listers, Operation, Row, SetBuilder, Space, SubjectSet,
     charge_sort, combine_sets, lift_to, lower_one, lower_to, sorted_unique,
 };
 use crate::spec::{Domain, Level, Spec, UnionPart};
@@ -1030,34 +1030,61 @@ impl Scope<'_> {
                 let width = spec.subjects[engine.space.shape(workspace)?.subject]
                     .levels
                     .len();
-                let mut by: FxMap<Vec<i32>, Vec<i32>> = FxMap::default();
-                read.each_path(&mut engine.space, self.work, &mut |work, path| {
-                    let (Some(prefix), Some(&dependency)) = (path.get(..width), path.last()) else {
+                let shape = engine.space.shape_at(reads)?;
+                let paired = engine.space.shape_by(shape).paired;
+                let mut groups: FxMap<Vec<i32>, usize> = FxMap::default();
+                let mut rows = Counted::new(Vec::<(usize, Row)>::new(), self.work)?;
+                read.each_row(&mut engine.space, self.work, &mut |space, work, row| {
+                    let path = space.anchor_path(shape, row.a, row.p, work)?;
+                    let Some(prefix) = path.get(..width) else {
                         return error(format!("{reads} has no {workspace} prefix"));
                     };
                     work.steps(width)?;
-                    match by.get_mut(prefix) {
-                        Some(read) => read.push(dependency),
+                    let group = match groups.get(prefix) {
+                        Some(&group) => group,
                         None => {
-                            by.insert(prefix.to_vec(), vec![dependency]);
+                            let group = groups.len();
+                            groups.insert(prefix.to_vec(), group);
+                            group
                         }
-                    }
-                    Ok(())
+                    };
+                    rows.push((group, row.clone()), work)
                 })?;
-                self.work.steps(by.len() * width)?;
+                self.work.steps(groups.len() * width)?;
                 let ordered = engine.space.in_subject_order(
                     workspace,
-                    by.keys().cloned().collect(),
+                    groups.keys().cloned().collect(),
                     self.work,
                 )?;
+                let mut rank = vec![0; groups.len()];
+                for (at, prefix) in ordered.iter().enumerate() {
+                    rank[groups[prefix]] = at;
+                }
+                charge_sort(rows.len(), self.work)?;
+                rows.update(self.work, |rows, _| {
+                    rows.sort_unstable_by_key(|&(group, _)| rank[group]);
+                    Ok(())
+                })?;
+                let size = engine.space.graph.size();
                 let mut found = Vec::new();
-                for prefix in ordered {
-                    let Some(read) = by.remove(&prefix) else {
-                        continue;
-                    };
-                    charge_sort(read.len(), self.work)?;
+                for (prefix, chunk) in ordered.into_iter().zip(rows.chunk_by(|x, y| x.0 == y.0)) {
+                    let mut read = NodeSet::new(size);
+                    for (_, row) in chunk {
+                        if !paired {
+                            self.work.one()?;
+                            read.add(row.a);
+                            continue;
+                        }
+                        let list = engine.space.end_list(shape, row.a, row.p, self.work)?;
+                        let len = list.len() as u32;
+                        self.work.steps(row.ends.count(len) as usize)?;
+                        for (_, node) in list.at_each(row.ends.each(len)) {
+                            read.add(node);
+                        }
+                    }
+                    self.work.step(read.cost())?;
                     let mut named = Vec::new();
-                    for dependency in sorted_unique(read) {
+                    for dependency in read.sorted() {
                         let packages =
                             packages_named(&engine.space.graph, domain, dependency, self.work)?;
                         named.extend(packages.into_iter().map(|package| (package, dependency)));
