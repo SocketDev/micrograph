@@ -1915,6 +1915,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     const before = held.values[id]
     if (held.texts[id] === written) {
       held.values[id] = value
+      this.journaled(held, id, () => (held.values[id] = before))
       return
     }
     if (spec.repeatable) {

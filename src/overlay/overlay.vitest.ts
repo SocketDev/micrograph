@@ -704,6 +704,7 @@ describe('MicroSBOMOverlays', () => {
     }
     overlays.set('test.labels', [aPackage], { type: 1, key: 'a' })
     overlays.set('test.choices', use, { pick: 'one' })
+    const tool = overlays.get('producer', [producer])
     const before = JSON.stringify(await overlays.document())
     expect(() =>
       overlays.atomically(() => {
@@ -720,6 +721,7 @@ describe('MicroSBOMOverlays', () => {
     expect(overlays.all('test.labels', [guava])).toEqual(labels)
     expect(overlays.all('test.labels', [aPackage])).toEqual([{ type: 1, key: 'a' }])
     expect(overlays.get('test.choices', use)).toEqual({ pick: 'one' })
+    expect(overlays.get('producer', [producer])).toBe(tool)
     expect(() =>
       overlays.atomically(() => {
         overlays.atomically(() => undefined)
