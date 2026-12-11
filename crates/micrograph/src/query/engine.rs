@@ -7,6 +7,8 @@ use serde::Serialize;
 use crate::graph::records::Records;
 use crate::overlay::subject_graph::Graph;
 use crate::query::counts::Count;
+use crate::query::cursor::Cursor;
+use crate::query::encode;
 use crate::query::ends::{Ends, Positions, words_for};
 use crate::query::explain::{Attributing, Explanation};
 use crate::query::members::{Crossings, Entry, Unresolved};
@@ -146,7 +148,7 @@ pub enum Value {
 }
 
 impl Value {
-    fn sort(&self) -> &'static str {
+    pub(crate) fn sort(&self) -> &'static str {
         match self {
             Value::Nodes(_) => "nodes",
             Value::Subjects(_) => "subjects",
@@ -164,6 +166,9 @@ impl Value {
         }
     }
 }
+
+/// The bytes of items a run's chunks hold unless a stream asks otherwise.
+pub const RUN_CHUNK_BYTES: usize = 65_536;
 
 fn packages_named(graph: &Graph, domain: &Domain, node: i32, work: &mut Work) -> Done<Vec<i32>> {
     let listed = graph.targets(node, domain.dependencies.slot)?;
@@ -277,13 +282,8 @@ pub struct Answer {
     pub stats: Stats,
 }
 
-pub struct Listing<T> {
-    pub outcome: Result<T, Failure>,
-    pub stats: Stats,
-}
-
 // A run reports what the query or the data rule out, and throws the rest.
-fn reported<T>(outcome: Done<T>) -> Done<Result<T, Failure>> {
+pub(crate) fn reported<T>(outcome: Done<T>) -> Done<Result<T, Failure>> {
     let (kind, rule, message) = match outcome {
         Ok(value) => return Ok(Ok(value)),
         Err(Fail::Budget { budget, message }) => (budget.name(), None, message),
@@ -342,11 +342,9 @@ impl Engine {
         })
     }
 
-    fn drop_run(&mut self, run: u64) {
-        for model in self.models.values_mut() {
-            model.drop_run(run);
-        }
-        self.models.drop_run(run);
+    pub(crate) fn drop_run(&mut self, run: u64) {
+        self.models
+            .drop_run_nested(run, |model| model.drop_run(run));
         self.space.drop_run(run);
         self.ends.drop_run(run);
         self.universes.drop_run(run);
@@ -378,6 +376,7 @@ impl Engine {
     }
 
     /// Fails with a result, not a throw, for what the query or the data rule out.
+    /// Writes its answer as a stream would, and pays for it.
     pub fn run(
         &mut self,
         node: &Node,
@@ -385,6 +384,19 @@ impl Engine {
         options: &RunOptions,
         overlays: Overlays,
     ) -> Done<Answer> {
+        let mut cursor = self.start(node, plan, options, overlays)?;
+        while !cursor.next(self, RUN_CHUNK_BYTES, usize::MAX)?.end {}
+        Ok(cursor.into_answer())
+    }
+
+    /// Runs the query, keeping its answer and meter to write in chunks.
+    pub fn start(
+        &mut self,
+        node: &Node,
+        plan: &Plan,
+        options: &RunOptions,
+        overlays: Overlays,
+    ) -> Done<Cursor> {
         self.overlays = overlays;
         let mut work = Work::new("query", &options.meter);
         let mut evaluation = Evaluation {
@@ -403,58 +415,59 @@ impl Engine {
             self.drop_run(work.run());
         }
         let (unresolved, incomplete) = self.split(caveat);
-        Ok(Answer {
-            outcome: reported(outcome)?,
+        Ok(Cursor::new(
+            reported(outcome)?,
             unresolved,
             incomplete,
-            stats: work.stats(),
-        })
+            work,
+        ))
     }
 
-    /// Every path of a set's subjects, in the spec's subject order; metered like a run.
+    /// Every path of a set's subjects, in the spec's subject order, as a
+    /// listing's JSON of at most `largest` bytes; metered like a run.
     pub fn subject_paths(
         &mut self,
         set: &SubjectSet,
         meter: &Meter,
-    ) -> Done<Listing<Vec<Vec<i32>>>> {
+        largest: usize,
+    ) -> Done<String> {
         self.listing(meter, |engine, work| {
             let mut paths = Vec::new();
             set.each_path(&mut engine.space, work, &mut |_, path| {
                 paths.push(path.to_vec());
                 Ok(())
             })?;
-            engine.space.in_subject_order(&set.kind, paths, work)
+            let ordered = engine.space.in_subject_order(&set.kind, paths, work)?;
+            encode::listing_value(&ordered, work, largest)
         })
     }
 
-    /// A universe's nodes, listed once and kept like a run's.
+    /// A universe's nodes, listed once and kept like a run's, as a listing's
+    /// JSON of at most `largest` bytes.
     pub fn universe_listing(
         &mut self,
         universe: &Universe,
         meter: &Meter,
-    ) -> Done<Listing<Arc<UniverseNodes>>> {
+        largest: usize,
+    ) -> Done<String> {
         self.listing(meter, |engine, work| {
             let nodes = engine.universe_nodes(universe, work)?;
             work.steps(nodes.nodes.len())?;
-            Ok(nodes)
+            encode::listing_value(&nodes.nodes, work, largest)
         })
     }
 
-    fn listing<T>(
+    fn listing(
         &mut self,
         meter: &Meter,
-        list: impl FnOnce(&mut Engine, &mut Work) -> Done<T>,
-    ) -> Done<Listing<T>> {
+        list: impl FnOnce(&mut Engine, &mut Work) -> Done<Vec<u8>>,
+    ) -> Done<String> {
         let mut work = Work::new("listing", meter);
         let outcome = meter.checked().and_then(|()| list(self, &mut work));
         if outcome.is_err() {
             self.drop_run(work.run());
         }
-        let outcome = reported(outcome)?;
-        Ok(Listing {
-            outcome,
-            stats: work.stats(),
-        })
+        Ok(encode::listing(reported(outcome)?, &work.stats()))
     }
 
     fn universe_nodes(&mut self, universe: &Universe, work: &mut Work) -> Done<Arc<UniverseNodes>> {
@@ -2424,8 +2437,77 @@ fn ends_key(kind: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::HostMarks;
-    use crate::work::{Fail, Rule};
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::{Engine, HostMarks};
+    use crate::graph::records::Records;
+    use crate::query::overlays::{OverlayValues, Overlays, Predicate};
+    use crate::spec::Spec;
+    use crate::testing::{ROUTE_DOCUMENT, ROUTES};
+    use crate::work::{Fail, Rule, unmetered};
+
+    fn engine() -> Engine {
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
+        let records = Arc::new(Records::parse(&spec, ROUTE_DOCUMENT).expect("records"));
+        Engine::new(spec, records, HostMarks::default()).expect("engine")
+    }
+
+    #[test]
+    fn drops_a_model_once_each_run_with_shadows_in_it_failed() {
+        let mut engine = engine();
+        let (mut first, mut later) = (unmetered(), unmetered());
+        let model = engine.model("route", &mut first).expect("model");
+        let context = model.context_of(7).expect("a rewrite");
+        model.shadow(context, &mut later).expect("shadow");
+        engine.drop_run(first.run());
+        assert!(engine.models.contains_key("route"));
+        engine.drop_run(later.run());
+        assert!(!engine.models.contains_key("route"));
+
+        let kept = engine.model("route", &mut unmetered()).expect("model");
+        let mut failed = unmetered();
+        kept.shadow(context, &mut failed).expect("shadow");
+        engine.drop_run(failed.run());
+        assert!(engine.models.contains_key("route"));
+    }
+
+    #[test]
+    fn drops_an_overlay_index_once_each_run_with_sets_in_it_failed() {
+        let overlays = Overlays {
+            present: true,
+            revision: 1.0,
+            kinds: [("tag".to_string(), "route".to_string())]
+                .into_iter()
+                .collect(),
+            values: [(
+                "tag".to_string(),
+                Arc::new(OverlayValues {
+                    starts: vec![0, 1, 2],
+                    paths: vec![7, 8],
+                    texts: vec!["1".into(), "2".into()],
+                }),
+            )]
+            .into_iter()
+            .collect(),
+        };
+        let mut engine = engine();
+        let (mut first, mut later) = (unmetered(), unmetered());
+        for (predicate, work) in [
+            (Predicate::Exists, &mut first),
+            (Predicate::Eq(json!(1)), &mut later),
+        ] {
+            engine
+                .overlay_index
+                .matching(&mut engine.space, &overlays, "tag", &predicate, work)
+                .expect("set");
+        }
+        engine.drop_run(first.run());
+        assert_eq!(engine.overlay_index.indexed("tag"), Some(1));
+        engine.drop_run(later.run());
+        assert_eq!(engine.overlay_index.indexed("tag"), None);
+    }
 
     fn rule(found: Result<HostMarks, Fail>) -> Option<Rule> {
         match found {

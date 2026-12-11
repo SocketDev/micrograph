@@ -8,9 +8,10 @@ mod util;
 mod work;
 
 pub use graph::records::Records;
+pub use query::cursor::{Chunk, Cursor};
 pub use query::encode;
 pub use query::engine::{
-    Answer, Engine, HostMarks, Listing, ParamValue, Params, RunOptions, Universe,
+    Answer, Engine, HostMarks, ParamValue, Params, RUN_CHUNK_BYTES, RunOptions, Universe,
 };
 pub use query::node::{LIMITS, Limits, Node, Plan, compile};
 pub use query::overlays::{OverlayValues, Overlays};

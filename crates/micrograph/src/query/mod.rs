@@ -1,4 +1,5 @@
 pub mod counts;
+pub mod cursor;
 pub mod encode;
 pub mod ends;
 pub mod engine;

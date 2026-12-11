@@ -14,5 +14,8 @@ serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] 
 serde_stacker = "0.1"
 stacker = "0.1"
 
+[dev-dependencies]
+serde_json = { version = "1", features = ["raw_value"] }
+
 [features]
 measure = []

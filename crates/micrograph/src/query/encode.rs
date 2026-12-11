@@ -1,18 +1,15 @@
+use std::fmt::Display;
+use std::io::Write as _;
 use std::sync::Arc;
 
 use serde::Serialize;
-use serde_json::{Map, Value as Json, json};
-
-use num_bigint::BigUint;
 
 use crate::query::counts::Count;
-use crate::query::engine::{
-    Answer, Failure, Listing, Nodes, Occurrences, Universe, UniverseNodes, Value, Variant,
-};
+use crate::query::engine::{Failure, Nodes, Occurrences, Universe, Value};
 use crate::query::explain::Explanation;
 use crate::query::relation::{PathListing, PathSegment, WhyListing};
 use crate::query::subjects::SubjectSet;
-use crate::work::Stats;
+use crate::work::{Budget, Done, Fail, Stats, Ticket, Work};
 
 /// The sets and universes an answer names, each by its index here.
 #[derive(Default)]
@@ -22,225 +19,978 @@ pub struct Handles {
 }
 
 impl Handles {
-    fn set(&mut self, set: &SubjectSet) -> Json {
+    fn set(&mut self, set: &SubjectSet) -> usize {
         self.sets.push(set.clone());
-        json!({ "kind": set.kind, "complemented": set.complemented, "handle": self.sets.len() - 1 })
+        self.sets.len() - 1
     }
 
-    fn universe(&mut self, universe: &Arc<Universe>) -> Json {
+    fn universe(&mut self, universe: &Arc<Universe>) -> usize {
         self.universes.push(universe.clone());
-        json!({ "key": universe.key, "kind": universe.kind, "handle": self.universes.len() - 1 })
+        self.universes.len() - 1
     }
 }
 
-fn nodes(value: &Nodes, handles: &mut Handles) -> Json {
-    let mut out = Map::new();
-    out.insert("sort".into(), json!("nodes"));
-    out.insert("nodes".into(), json!(value.nodes.as_slice()));
-    if value.complemented {
-        out.insert("complemented".into(), json!(true));
+/// An items chunk's JSON as it is written, each element charged a step and
+/// its bytes held by the run.
+pub struct Writer<'a> {
+    out: Vec<u8>,
+    work: &'a mut Work,
+    ticket: &'a mut Ticket,
+    item: usize,
+    room: usize,
+    closing: &'static str,
+    largest: usize,
+    kept: usize,
+}
+
+impl<'a> Writer<'a> {
+    /// A chunk of `value`'s items, whose JSON is at most `largest` bytes.
+    pub fn new(
+        work: &'a mut Work,
+        ticket: &'a mut Ticket,
+        value: &Value,
+        largest: usize,
+    ) -> Writer<'a> {
+        let (opening, closing) = frame(value);
+        Writer {
+            room: largest.saturating_sub(opening.len() + closing.len()),
+            item: opening.len(),
+            out: opening.into_bytes(),
+            work,
+            ticket,
+            closing,
+            largest,
+            kept: 0,
+        }
     }
-    if let Some(universe) = &value.universe {
-        out.insert("universe".into(), handles.universe(universe));
+
+    /// Writes `value`'s items from `at` on, carrying over the one that would
+    /// pass `max_bytes` or the host's largest string: how many it wrote, and
+    /// what failed.
+    pub fn run(
+        &mut self,
+        value: &Value,
+        at: &mut usize,
+        carried: &mut Option<Vec<u8>>,
+        max_bytes: usize,
+        handles: &mut Handles,
+    ) -> (usize, Option<Fail>) {
+        if self.over() {
+            return (0, Some(too_long(self.largest)));
+        }
+        let total = items(value);
+        let (mut written, mut bytes) = (0, 0usize);
+        if let Some(item) = carried.take() {
+            self.start(true);
+            self.out.extend_from_slice(&item);
+            if let Err(fail) = self.held() {
+                return (0, Some(fail));
+            }
+            (written, bytes) = (1, item.len());
+        }
+        while *at < total {
+            let mark = self.out.len();
+            self.start(written == 0);
+            if let Err(fail) = self.item(value, *at, handles) {
+                self.out.truncate(mark);
+                return (written, Some(fail));
+            }
+            *at += 1;
+            let size = self.out.len() - self.item;
+            if written > 0 && (bytes.saturating_add(size) > max_bytes || self.over()) {
+                let item = self.out.split_off(self.item);
+                self.kept = item.capacity();
+                *carried = Some(item);
+                self.out.truncate(mark);
+                break;
+            }
+            written += 1;
+            bytes += size;
+        }
+        (written, None)
     }
-    if let Some(within) = &value.within {
-        out.insert("within".into(), json!(within));
+
+    fn start(&mut self, first: bool) {
+        if !first {
+            self.out.push(b',');
+        }
+        self.item = self.out.len();
     }
-    Json::Object(out)
-}
 
-fn occurrences(value: &Occurrences, handles: &mut Handles) -> Json {
-    json!({
-        "kind": value.kind,
-        "targets": value.targets.as_slice(),
-        "reached": handles.set(&value.reached),
-        "crossed": handles.set(&value.crossed),
-        "into": value.into.as_slice(),
-    })
-}
-
-// JSON.parse reads every number as a double; the wrapper revives this shape as a bigint.
-fn bigint(value: &BigUint) -> Json {
-    json!({ "$bigint": value.to_string() })
-}
-
-fn count(value: &Count) -> Json {
-    match value {
-        Count::Small(small) => json!(small),
-        Count::Big(big) => bigint(big),
+    fn over(&self) -> bool {
+        self.out.len() + self.closing.len() > self.largest
     }
-}
 
-fn paths(paths: &[Vec<PathSegment>]) -> Json {
-    paths
-        .iter()
-        .map(|path| {
-            path.iter()
-                .map(|segment| json!({ "source": segment.source, "nodes": segment.nodes }))
-                .collect::<Json>()
-        })
-        .collect()
-}
+    /// Holds what is written, failing `memory` once the item could not fit
+    /// in a chunk of the host's largest string.
+    fn held(&mut self) -> Done<()> {
+        self.ticket.resize(self.work, self.out.capacity())?;
+        if self.out.len() - self.item > self.room {
+            return Err(too_long(self.largest));
+        }
+        Ok(())
+    }
 
-fn variants(found: &[Variant]) -> Json {
-    let listing = |variant: &Variant| {
-        json!({
-            "workspace": variant.workspace,
-            "package": variant.package,
-            "dependencies": variant.dependencies,
-        })
-    };
-    json!({ "sort": "variants", "listings": found.iter().map(listing).collect::<Vec<_>>() })
-}
+    fn element(&mut self) -> Done<()> {
+        self.work.one()?;
+        self.held()
+    }
 
-fn explain(found: &[Explanation]) -> Json {
-    let listing = |explanation: &Explanation| {
-        json!({
-            "package": explanation.package,
-            "states": explanation.states,
-            "edges": explanation.edges,
-            "attributions": explanation
-                .attributions
-                .iter()
-                .map(|each| json!({
-                    "state": each.state,
-                    "overlay": each.overlay,
-                    "subject": each.subject,
-                    "value": each.value,
-                }))
-                .collect::<Vec<_>>(),
-        })
-    };
-    json!({ "sort": "explain", "listings": found.iter().map(listing).collect::<Vec<_>>() })
-}
+    /// The chunk's JSON, holding only the item it carries over.
+    pub fn finish(mut self) -> String {
+        self.out.extend_from_slice(self.closing.as_bytes());
+        self.ticket.shrink(self.kept);
+        String::from_utf8(self.out).expect("JSON is UTF-8")
+    }
 
-fn why(found: &[WhyListing]) -> Json {
-    let listing = |listing: &WhyListing| {
-        let mut written = json!({
-            "package": listing.package,
-            "paths": paths(&listing.paths),
-        });
+    fn raw(&mut self, text: &str) {
+        self.out.extend_from_slice(text.as_bytes());
+    }
+
+    fn number(&mut self, number: impl Display) {
+        write!(self.out, "{number}").expect("a buffer takes any bytes");
+    }
+
+    fn json<T: Serialize + ?Sized>(&mut self, value: &T) {
+        serde_json::to_writer(&mut self.out, value).expect("a value is JSON");
+    }
+
+    fn comma(&mut self, at: usize) {
+        if at > 0 {
+            self.raw(",");
+        }
+    }
+
+    fn bool(&mut self, value: bool) {
+        self.raw(if value { "true" } else { "false" });
+    }
+
+    fn numbers(&mut self, list: &[i32]) -> Done<()> {
+        self.raw("[");
+        for (at, &number) in list.iter().enumerate() {
+            self.element()?;
+            self.comma(at);
+            self.number(number);
+        }
+        self.raw("]");
+        Ok(())
+    }
+
+    fn pairs<A: Display + Copy, B: Display + Copy>(&mut self, list: &[(A, B)]) -> Done<()> {
+        self.raw("[");
+        for (at, &(a, b)) in list.iter().enumerate() {
+            self.element()?;
+            self.comma(at);
+            self.raw("[");
+            self.number(a);
+            self.raw(",");
+            self.number(b);
+            self.raw("]");
+        }
+        self.raw("]");
+        Ok(())
+    }
+
+    fn set(&mut self, set: &SubjectSet, handle: usize) {
+        self.raw(r#"{"complemented":"#);
+        self.bool(set.complemented);
+        self.raw(r#","handle":"#);
+        self.number(handle);
+        self.raw(r#","kind":"#);
+        self.json(&set.kind);
+        self.raw("}");
+    }
+
+    fn nodes(&mut self, value: &Nodes, handles: &mut Handles) -> Done<()> {
+        self.raw("{");
+        if value.complemented {
+            self.raw(r#""complemented":true,"#);
+        }
+        self.raw(r#""nodes":"#);
+        self.numbers(&value.nodes)?;
+        self.raw(r#","sort":"nodes""#);
+        if let Some(universe) = &value.universe {
+            let handle = handles.universe(universe);
+            self.raw(r#","universe":{"handle":"#);
+            self.number(handle);
+            self.raw(r#","key":"#);
+            self.json(&universe.key);
+            self.raw(r#","kind":"#);
+            self.json(&universe.kind);
+            self.raw("}");
+        }
+        if let Some(within) = &value.within {
+            self.raw(r#","within":"#);
+            self.json(within);
+        }
+        self.raw("}");
+        Ok(())
+    }
+
+    fn occurrences(&mut self, value: &Occurrences, handles: &mut Handles) -> Done<()> {
+        let reached = handles.set(&value.reached);
+        let crossed = handles.set(&value.crossed);
+        self.raw(r#"{"occurrences":{"crossed":"#);
+        self.set(&value.crossed, crossed);
+        self.raw(r#","into":"#);
+        self.numbers(&value.into)?;
+        self.raw(r#","kind":"#);
+        self.json(&value.kind);
+        self.raw(r#","reached":"#);
+        self.set(&value.reached, reached);
+        self.raw(r#","targets":"#);
+        self.numbers(&value.targets)?;
+        self.raw(r#"},"sort":"occurrences"}"#);
+        Ok(())
+    }
+
+    // JSON.parse reads every number as a double; the wrapper revives this shape as a bigint.
+    fn count(&mut self, value: &Count) {
+        match value {
+            Count::Small(small) => self.number(small),
+            Count::Big(big) => {
+                self.raw(r#"{"$bigint":"#);
+                self.json(&big.to_string());
+                self.raw("}");
+            }
+        }
+    }
+
+    fn paths(&mut self, paths: &[Vec<PathSegment>]) -> Done<()> {
+        self.raw("[");
+        for (at, path) in paths.iter().enumerate() {
+            self.comma(at);
+            self.raw("[");
+            for (at, segment) in path.iter().enumerate() {
+                self.comma(at);
+                self.raw(r#"{"nodes":"#);
+                self.numbers(&segment.nodes)?;
+                self.raw(r#","source":"#);
+                self.number(segment.source);
+                self.raw("}");
+            }
+            self.raw("]");
+        }
+        self.raw("]");
+        Ok(())
+    }
+
+    fn path_listing(&mut self, listing: &PathListing) -> Done<()> {
+        self.raw(r#"{"paths":"#);
+        self.paths(&listing.paths)?;
+        self.raw(r#","source":"#);
+        self.number(listing.source);
+        self.raw(r#","target":"#);
+        self.number(listing.target);
+        self.raw("}");
+        Ok(())
+    }
+
+    fn why(&mut self, listing: &WhyListing) -> Done<()> {
+        self.raw(r#"{"package":"#);
+        self.number(listing.package);
+        self.raw(r#","paths":"#);
+        self.paths(&listing.paths)?;
         if let Some(source) = listing.source {
-            written["source"] = json!(source);
+            self.raw(r#","source":"#);
+            self.number(source);
         }
         if let Some(total) = &listing.total {
-            written["total"] = count(total);
+            self.raw(r#","total":"#);
+            self.count(total);
         }
-        written
-    };
-    json!({ "sort": "why", "listings": found.iter().map(listing).collect::<Vec<_>>() })
+        self.raw("}");
+        Ok(())
+    }
+
+    fn explanation(&mut self, explanation: &Explanation) -> Done<()> {
+        self.raw(r#"{"attributions":["#);
+        for (at, each) in explanation.attributions.iter().enumerate() {
+            self.element()?;
+            self.comma(at);
+            self.raw(r#"{"overlay":"#);
+            self.json(&each.overlay);
+            self.raw(r#","state":"#);
+            self.number(each.state);
+            self.raw(r#","subject":"#);
+            self.numbers(&each.subject)?;
+            self.raw(r#","value":"#);
+            self.json(&each.value);
+            self.raw("}");
+        }
+        self.raw(r#"],"edges":"#);
+        self.pairs(&explanation.edges)?;
+        self.raw(r#","package":"#);
+        self.number(explanation.package);
+        self.raw(r#","states":"#);
+        self.pairs(&explanation.states)?;
+        self.raw("}");
+        Ok(())
+    }
+
+    /// Writes a value's item at `at`, below `items(value)`.
+    fn item(&mut self, value: &Value, at: usize, handles: &mut Handles) -> Done<()> {
+        self.element()?;
+        match value {
+            Value::Nodes(found) if written_whole(found) => self.nodes(found, handles)?,
+            Value::Nodes(found) => self.number(found.nodes[at]),
+            Value::Subjects(set) => {
+                let handle = handles.set(set);
+                self.raw(r#"{"set":"#);
+                self.set(set, handle);
+                self.raw(r#","sort":"subjects"}"#);
+            }
+            Value::Occurrences(found) => self.occurrences(found, handles)?,
+            Value::Relation(_) => unreachable!("compile refuses a relation as an answer"),
+            Value::Rewrites(uses) => {
+                let each = &uses[at];
+                self.raw(r#"{"from":"#);
+                self.number(each.from);
+                self.raw(r#","pair":"#);
+                self.number(each.pair);
+                self.raw(r#","sources":"#);
+                self.numbers(&each.sources)?;
+                self.raw(r#","to":"#);
+                self.number(each.to);
+                self.raw("}");
+            }
+            Value::PathCounts(counts) => {
+                let (source, target, found) = &counts[at];
+                self.raw(r#"{"count":"#);
+                self.count(found);
+                self.raw(r#","source":"#);
+                self.number(source);
+                self.raw(r#","target":"#);
+                self.number(target);
+                self.raw("}");
+            }
+            Value::Reaches(reaches) => {
+                let each = &reaches[at];
+                self.raw(r#"{"incomplete":"#);
+                self.numbers(&each.incomplete)?;
+                self.raw(r#","reaches":"#);
+                self.bool(each.reaches);
+                self.raw(r#","source":"#);
+                self.number(each.source);
+                self.raw(r#","unresolved":"#);
+                self.numbers(&each.unresolved)?;
+                self.raw("}");
+            }
+            Value::Graphs(graphs) => {
+                let graph = &graphs[at];
+                self.raw(r#"{"edges":"#);
+                self.pairs(&graph.edges)?;
+                self.raw(r#","source":"#);
+                self.number(graph.source);
+                self.raw(r#","states":"#);
+                self.pairs(&graph.states)?;
+                self.raw("}");
+            }
+            Value::Shortest(found) | Value::All(found) => self.path_listing(&found[at])?,
+            Value::Why(found) => self.why(&found[at])?,
+            Value::Variants(found) => {
+                let variant = &found[at];
+                self.raw(r#"{"dependencies":"#);
+                self.numbers(&variant.dependencies)?;
+                self.raw(r#","package":"#);
+                self.number(variant.package);
+                self.raw(r#","workspace":"#);
+                self.numbers(&variant.workspace)?;
+                self.raw("}");
+            }
+            Value::Explain(found) => self.explanation(&found[at])?,
+        }
+        self.held()
+    }
 }
 
-fn listings(sort: &str, found: &[PathListing]) -> Json {
-    json!({
-        "sort": sort,
-        "listings": found
-            .iter()
-            .map(|listing| json!({
-                "source": listing.source,
-                "target": listing.target,
-                "paths": paths(&listing.paths),
-            }))
-            .collect::<Vec<_>>(),
+/// How many items chunks carry a value in: a list's entries, or the value whole as one.
+pub fn items(value: &Value) -> usize {
+    listed(value).map_or(1, |(_, len)| len)
+}
+
+fn written_whole(found: &Nodes) -> bool {
+    found.complemented || found.universe.is_some()
+}
+
+fn listed(value: &Value) -> Option<(&'static str, usize)> {
+    Some(match value {
+        Value::Nodes(found) if !written_whole(found) => ("nodes", found.nodes.len()),
+        Value::Nodes(_) | Value::Subjects(_) | Value::Occurrences(_) => return None,
+        Value::Relation(_) => unreachable!("compile refuses a relation as an answer"),
+        Value::Rewrites(uses) => ("rewrites", uses.len()),
+        Value::PathCounts(counts) => ("counts", counts.len()),
+        Value::Reaches(reaches) => ("reaches", reaches.len()),
+        Value::Graphs(graphs) => ("graphs", graphs.len()),
+        Value::Shortest(found) | Value::All(found) => ("listings", found.len()),
+        Value::Why(found) => ("listings", found.len()),
+        Value::Variants(found) => ("listings", found.len()),
+        Value::Explain(found) => ("listings", found.len()),
     })
 }
 
-fn value(value: &Value, handles: &mut Handles) -> Json {
-    match value {
-        Value::Nodes(value) => nodes(value, handles),
-        Value::Subjects(value) => json!({ "sort": "subjects", "set": handles.set(value) }),
-        Value::Occurrences(value) => {
-            json!({ "sort": "occurrences", "occurrences": occurrences(value, handles) })
-        }
-        Value::Rewrites(uses) => json!({
-            "sort": "rewrites",
-            "rewrites": uses
-                .iter()
-                .map(|each| json!({ "pair": each.pair, "from": each.from, "to": each.to, "sources": each.sources }))
-                .collect::<Vec<_>>(),
-        }),
-        Value::Relation(_) => unreachable!("compile refuses a relation as an answer"),
-        Value::PathCounts(counts) => json!({
-            "sort": "count",
-            "counts": counts
-                .iter()
-                .map(|(source, target, found)| json!({ "source": source, "target": target, "count": count(found) }))
-                .collect::<Vec<_>>(),
-        }),
-        Value::Reaches(reaches) => json!({
-            "sort": "reaches",
-            "reaches": reaches
-                .iter()
-                .map(|each| json!({ "source": each.source, "reaches": each.reaches, "unresolved": each.unresolved, "incomplete": each.incomplete }))
-                .collect::<Vec<_>>(),
-        }),
-        Value::Shortest(found) => listings("shortest", found),
-        Value::All(found) => listings("all", found),
-        Value::Why(found) => why(found),
-        Value::Variants(found) => variants(found),
-        Value::Explain(found) => explain(found),
-        Value::Graphs(graphs) => json!({
-            "sort": "graph",
-            "graphs": graphs
-                .iter()
-                .map(|graph| json!({ "source": graph.source, "states": graph.states, "edges": graph.edges }))
-                .collect::<Vec<_>>(),
-        }),
+/// An items chunk's JSON before and after its items.
+fn frame(value: &Value) -> (String, &'static str) {
+    let Some((key, _)) = listed(value) else {
+        return (r#"{"chunk":"items","value":"#.to_string(), "}");
+    };
+    let mut opening = format!(r#"{{"chunk":"items","value":{{"sort":"{}""#, value.sort());
+    if let Value::Nodes(Nodes {
+        within: Some(within),
+        ..
+    }) = value
+    {
+        opening.push_str(r#","within":"#);
+        opening.push_str(&serde_json::to_string(within).expect("a key is JSON"));
     }
+    opening.push_str(&format!(r#","{key}":["#));
+    (opening, "]}}")
+}
+
+pub fn too_long(largest: usize) -> Fail {
+    Fail::Budget {
+        budget: Budget::Memory,
+        message: format!(
+            "The answer needs a string longer than the host's largest, {largest} bytes"
+        ),
+    }
+}
+
+const LISTING_OPEN: &str = r#"{"ok":true,"value":"#;
+const LISTING_STATS: &str = r#","stats":"#;
+
+/// A listing's JSON up to its stats, held by the run, if the whole fits in
+/// `largest` bytes.
+pub fn listing_value<T: Serialize>(value: &T, work: &mut Work, largest: usize) -> Done<Vec<u8>> {
+    let mut out = LISTING_OPEN.as_bytes().to_vec();
+    serde_json::to_writer(&mut out, value).expect("a listing is JSON");
+    work.take(out.capacity())?;
+    let closed = LISTING_STATS.len() + longest_stats() + "}".len();
+    if out.len().saturating_add(closed) > largest {
+        return Err(too_long(largest));
+    }
+    Ok(out)
+}
+
+// -2.2250738585072014e-308 is as long as a double's JSON gets.
+fn longest_stats() -> usize {
+    let longest = -f64::MIN_POSITIVE;
+    serde_json::to_string(&Stats {
+        ms: longest,
+        steps: longest,
+        held: longest,
+    })
+    .expect("stats are JSON")
+    .len()
 }
 
 #[derive(Serialize)]
-struct Written<'a, T> {
-    ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    value: Option<T>,
+struct Problem<'a> {
+    kind: &'static str,
+    nodes: &'a [i32],
+}
+
+#[derive(Serialize)]
+struct EndChunk<'a> {
+    chunk: &'static str,
+    status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<&'a Failure>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    problems: Option<Json>,
+    problems: Vec<Problem<'a>>,
     stats: &'a Stats,
 }
 
-impl<'a, T> Written<'a, T> {
-    fn new(outcome: Result<T, &'a Failure>, stats: &'a Stats) -> Self {
-        let (value, error) = match outcome {
-            Ok(value) => (Some(value), None),
-            Err(error) => (None, Some(error)),
-        };
-        Written {
-            ok: value.is_some(),
-            value,
-            error,
-            problems: None,
-            stats,
+/// A stream's last chunk: how its run ended, its caveat and its stats.
+pub fn end_chunk(
+    outcome: Result<(), &Failure>,
+    unresolved: &[i32],
+    incomplete: &[i32],
+    stats: &Stats,
+) -> String {
+    let problems = [("unresolved", unresolved), ("incomplete", incomplete)]
+        .into_iter()
+        .filter(|(_, nodes)| !nodes.is_empty())
+        .map(|(kind, nodes)| Problem { kind, nodes })
+        .collect();
+    let written = EndChunk {
+        chunk: "end",
+        status: if outcome.is_ok() { "ok" } else { "error" },
+        error: outcome.err(),
+        problems,
+        stats,
+    };
+    serde_json::to_string(&written).expect("a chunk is JSON")
+}
+#[derive(Serialize)]
+struct FailedListing<'a> {
+    ok: bool,
+    error: &'a Failure,
+    stats: &'a Stats,
+}
+
+pub fn listing(outcome: Result<Vec<u8>, Failure>, stats: &Stats) -> String {
+    match outcome {
+        Ok(mut out) => {
+            out.extend_from_slice(LISTING_STATS.as_bytes());
+            serde_json::to_writer(&mut out, stats).expect("stats are JSON");
+            out.push(b'}');
+            String::from_utf8(out).expect("JSON is UTF-8")
         }
+        Err(error) => serde_json::to_string(&FailedListing {
+            ok: false,
+            error: &error,
+            stats,
+        })
+        .expect("a listing is JSON"),
     }
 }
 
-pub fn answer(answer: &Answer, handles: &mut Handles) -> String {
-    let found = answer.outcome.as_ref().map(|found| value(found, handles));
-    let problems: Json = [
-        ("unresolved", &answer.unresolved),
-        ("incomplete", &answer.incomplete),
-    ]
-    .into_iter()
-    .filter(|(_, nodes)| !nodes.is_empty())
-    .map(|(kind, nodes)| json!({ "kind": kind, "nodes": nodes }))
-    .collect();
-    let written = Written {
-        problems: Some(problems),
-        ..Written::new(found, &answer.stats)
-    };
-    serde_json::to_string(&written).expect("an answer is JSON")
-}
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Instant;
 
-pub fn listing<T: Serialize>(listing: &Listing<T>) -> String {
-    serde_json::to_string(&Written::new(listing.outcome.as_ref(), &listing.stats))
-        .expect("a listing is JSON")
-}
+    use num_bigint::BigUint;
+    use serde_json::json;
 
-/// A universe's nodes, without the set kept to look them up.
-pub fn universe(listing: &Listing<Arc<UniverseNodes>>) -> String {
-    let nodes = listing.outcome.as_ref().map(|found| &found.nodes);
-    serde_json::to_string(&Written::new(nodes, &listing.stats)).expect("a listing is JSON")
+    use super::{Handles, Writer, items};
+    use crate::graph::records::Records;
+    use crate::query::counts::Count;
+    use crate::query::engine::{Engine, HostMarks, Nodes, RewriteUse, RunOptions, Value, Variant};
+    use crate::query::explain::{Attribution, Explanation};
+    use crate::query::node::{LIMITS, Node, compile};
+    use crate::query::overlays::Overlays;
+    use crate::query::relation::{PathListing, PathSegment, Reach, SourceGraph, WhyListing};
+    use crate::spec::Spec;
+    use crate::testing::{ROUTE_DOCUMENT, ROUTES};
+    use crate::work::{Meter, Work, unmetered};
+
+    // A reference encoding through serde's value tree.
+    mod tree {
+        use serde::Serialize;
+        use serde::ser::{SerializeMap, Serializer};
+        use serde_json::value::RawValue;
+        use serde_json::{Map, Value as Json, json};
+
+        use num_bigint::BigUint;
+
+        use super::super::{Handles, listed};
+        use crate::query::counts::Count;
+        use crate::query::engine::{Nodes, Occurrences, Value, Variant};
+        use crate::query::explain::Explanation;
+        use crate::query::relation::{PathListing, PathSegment, WhyListing};
+        use crate::query::subjects::SubjectSet;
+
+        fn set(handles: &mut Handles, set: &SubjectSet) -> Json {
+            let handle = handles.set(set);
+            json!({ "kind": set.kind, "complemented": set.complemented, "handle": handle })
+        }
+
+        fn nodes(value: &Nodes, handles: &mut Handles) -> Json {
+            let mut out = Map::new();
+            out.insert("sort".into(), json!("nodes"));
+            out.insert("nodes".into(), json!(value.nodes.as_slice()));
+            if value.complemented {
+                out.insert("complemented".into(), json!(true));
+            }
+            if let Some(universe) = &value.universe {
+                let handle = handles.universe(universe);
+                out.insert(
+                    "universe".into(),
+                    json!({ "key": universe.key, "kind": universe.kind, "handle": handle }),
+                );
+            }
+            if let Some(within) = &value.within {
+                out.insert("within".into(), json!(within));
+            }
+            Json::Object(out)
+        }
+
+        fn occurrences(value: &Occurrences, handles: &mut Handles) -> Json {
+            json!({
+                "kind": value.kind,
+                "targets": value.targets.as_slice(),
+                "reached": set(handles, &value.reached),
+                "crossed": set(handles, &value.crossed),
+                "into": value.into.as_slice(),
+            })
+        }
+
+        fn bigint(value: &BigUint) -> Json {
+            json!({ "$bigint": value.to_string() })
+        }
+
+        fn count(value: &Count) -> Json {
+            match value {
+                Count::Small(small) => json!(small),
+                Count::Big(big) => bigint(big),
+            }
+        }
+
+        fn paths(paths: &[Vec<PathSegment>]) -> Json {
+            paths
+                .iter()
+                .map(|path| {
+                    path.iter()
+                        .map(|segment| json!({ "source": segment.source, "nodes": segment.nodes }))
+                        .collect::<Json>()
+                })
+                .collect()
+        }
+
+        fn variant(variant: &Variant) -> Json {
+            json!({
+                "workspace": variant.workspace,
+                "package": variant.package,
+                "dependencies": variant.dependencies,
+            })
+        }
+
+        fn explanation(explanation: &Explanation) -> Json {
+            json!({
+                "package": explanation.package,
+                "states": explanation.states,
+                "edges": explanation.edges,
+                "attributions": explanation
+                    .attributions
+                    .iter()
+                    .map(|each| json!({
+                        "state": each.state,
+                        "overlay": each.overlay,
+                        "subject": each.subject,
+                        "value": each.value,
+                    }))
+                    .collect::<Vec<_>>(),
+            })
+        }
+
+        fn why(listing: &WhyListing) -> Json {
+            let mut written = json!({
+                "package": listing.package,
+                "paths": paths(&listing.paths),
+            });
+            if let Some(source) = listing.source {
+                written["source"] = json!(source);
+            }
+            if let Some(total) = &listing.total {
+                written["total"] = count(total);
+            }
+            written
+        }
+
+        fn path_listing(listing: &PathListing) -> Json {
+            json!({
+                "source": listing.source,
+                "target": listing.target,
+                "paths": paths(&listing.paths),
+            })
+        }
+
+        pub fn item(value: &Value, at: usize, handles: &mut Handles) -> Box<RawValue> {
+            let written = match value {
+                Value::Nodes(found) if found.complemented || found.universe.is_some() => {
+                    nodes(found, handles)
+                }
+                Value::Nodes(found) => json!(found.nodes[at]),
+                Value::Subjects(found) => json!({ "sort": "subjects", "set": set(handles, found) }),
+                Value::Occurrences(found) => {
+                    json!({ "sort": "occurrences", "occurrences": occurrences(found, handles) })
+                }
+                Value::Relation(_) => unreachable!("compile refuses a relation as an answer"),
+                Value::Rewrites(uses) => {
+                    let each = &uses[at];
+                    json!({ "pair": each.pair, "from": each.from, "to": each.to, "sources": each.sources })
+                }
+                Value::PathCounts(counts) => {
+                    let (source, target, found) = &counts[at];
+                    json!({ "source": source, "target": target, "count": count(found) })
+                }
+                Value::Reaches(reaches) => {
+                    let each = &reaches[at];
+                    json!({ "source": each.source, "reaches": each.reaches, "unresolved": each.unresolved, "incomplete": each.incomplete })
+                }
+                Value::Graphs(graphs) => {
+                    let graph = &graphs[at];
+                    json!({ "source": graph.source, "states": graph.states, "edges": graph.edges })
+                }
+                Value::Shortest(found) | Value::All(found) => path_listing(&found[at]),
+                Value::Why(found) => why(&found[at]),
+                Value::Variants(found) => variant(&found[at]),
+                Value::Explain(found) => explanation(&found[at]),
+            };
+            serde_json::value::to_raw_value(&written).expect("an item is JSON")
+        }
+
+        enum Run<'a> {
+            Whole(&'a RawValue),
+            Listed {
+                sort: &'static str,
+                within: Option<&'a str>,
+                key: &'static str,
+                items: &'a [Box<RawValue>],
+            },
+        }
+
+        impl Serialize for Run<'_> {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                match self {
+                    Run::Whole(item) => item.serialize(serializer),
+                    Run::Listed {
+                        sort,
+                        within,
+                        key,
+                        items,
+                    } => {
+                        let mut map = serializer.serialize_map(None)?;
+                        map.serialize_entry("sort", sort)?;
+                        if let Some(within) = within {
+                            map.serialize_entry("within", within)?;
+                        }
+                        map.serialize_entry(key, items)?;
+                        map.end()
+                    }
+                }
+            }
+        }
+
+        #[derive(Serialize)]
+        struct ItemsChunk<'a> {
+            chunk: &'static str,
+            value: Run<'a>,
+        }
+
+        pub fn items_chunk(value: &Value, items: &[Box<RawValue>]) -> String {
+            let run = match (listed(value), items) {
+                (None, [item]) => Run::Whole(item),
+                (None, _) => unreachable!("a value written whole is one item"),
+                (Some((key, _)), _) => Run::Listed {
+                    sort: value.sort(),
+                    within: match value {
+                        Value::Nodes(found) => found.within.as_deref(),
+                        _ => None,
+                    },
+                    key,
+                    items,
+                },
+            };
+            serde_json::to_string(&ItemsChunk {
+                chunk: "items",
+                value: run,
+            })
+            .expect("a chunk is JSON")
+        }
+    }
+
+    fn written(value: &Value, work: &mut Work) -> String {
+        let mut ticket = work.ticket();
+        let mut writer = Writer::new(work, &mut ticket, value, usize::MAX);
+        let (mut at, mut carried) = (0, None);
+        let (written, failed) = writer.run(
+            value,
+            &mut at,
+            &mut carried,
+            usize::MAX,
+            &mut Handles::default(),
+        );
+        assert!(failed.is_none() && carried.is_none());
+        assert_eq!(written, items(value));
+        writer.finish()
+    }
+
+    fn by_tree(value: &Value) -> String {
+        let mut handles = Handles::default();
+        let items: Vec<_> = (0..items(value))
+            .map(|at| tree::item(value, at, &mut handles))
+            .collect();
+        tree::items_chunk(value, &items)
+    }
+
+    fn path(source: i32, nodes: &[i32]) -> PathSegment {
+        PathSegment {
+            source,
+            nodes: nodes.to_vec(),
+        }
+    }
+
+    fn written_values() -> Vec<Value> {
+        let big = Count::Big(BigUint::from(u64::MAX) * BigUint::from(u64::MAX));
+        vec![
+            Value::Nodes(Nodes {
+                nodes: Arc::new(vec![3, -1, 7]),
+                complemented: false,
+                universe: None,
+                within: Some("ends \"leg\"\n\u{e9}".into()),
+            }),
+            Value::Nodes(Nodes {
+                nodes: Arc::new(Vec::new()),
+                complemented: false,
+                universe: None,
+                within: None,
+            }),
+            Value::Rewrites(Arc::new(vec![
+                RewriteUse {
+                    pair: 4,
+                    from: 1,
+                    to: 2,
+                    sources: vec![7, 8],
+                },
+                RewriteUse {
+                    pair: 5,
+                    from: 2,
+                    to: 3,
+                    sources: Vec::new(),
+                },
+            ])),
+            Value::PathCounts(Arc::new(vec![(1, 2, Count::Small(u64::MAX)), (3, 4, big)])),
+            Value::Reaches(Arc::new(vec![Reach {
+                source: 1,
+                reaches: true,
+                unresolved: vec![2, 3],
+                incomplete: vec![4],
+            }])),
+            Value::Graphs(Arc::new(vec![
+                SourceGraph {
+                    source: 9,
+                    states: vec![(1, 0), (2, -1), (i32::MAX, i32::MIN)],
+                    edges: vec![(0, 1), (1, 2), (usize::MAX, 0)],
+                },
+                SourceGraph {
+                    source: 10,
+                    states: Vec::new(),
+                    edges: Vec::new(),
+                },
+            ])),
+            Value::All(Arc::new(vec![PathListing {
+                source: 1,
+                target: 4,
+                paths: vec![
+                    vec![path(1, &[1, 2]), path(5, &[3, 4])],
+                    vec![path(1, &[1, 4])],
+                ],
+            }])),
+            Value::Shortest(Arc::new(vec![PathListing {
+                source: 1,
+                target: 1,
+                paths: vec![Vec::new()],
+            }])),
+            Value::Why(Arc::new(vec![
+                WhyListing {
+                    package: 4,
+                    source: Some(1),
+                    paths: vec![vec![path(1, &[1, 4])]],
+                    total: Some(Count::Big(BigUint::from(7u8).pow(40))),
+                },
+                WhyListing {
+                    package: 5,
+                    source: None,
+                    paths: Vec::new(),
+                    total: Some(Count::Small(3)),
+                },
+                WhyListing {
+                    package: 6,
+                    source: None,
+                    paths: Vec::new(),
+                    total: None,
+                },
+            ])),
+            Value::Variants(Arc::new(vec![Variant {
+                workspace: vec![1, 2],
+                package: 3,
+                dependencies: vec![4, 5, 6],
+            }])),
+            Value::Explain(Arc::new(vec![Explanation {
+                package: 4,
+                states: vec![(1, 0), (4, 2)],
+                edges: vec![(0, 1)],
+                attributions: vec![
+                    Attribution {
+                        state: 1,
+                        overlay: "atlas.\"scenic\"".into(),
+                        subject: vec![1, 4],
+                        value: json!({ "z": [1, 2.5, null], "a": { "\u{1f600}": "\t" } }),
+                    },
+                    Attribution {
+                        state: 0,
+                        overlay: "atlas.rank".into(),
+                        subject: Vec::new(),
+                        value: json!(-0.0),
+                    },
+                ],
+            }])),
+        ]
+    }
+
+    const QUERIES: [&str; 7] = [
+        r#"{"op":"nodes","kind":"stop"}"#,
+        r#"{"op":"subjects","kind":"leg"}"#,
+        r#"{"op":"ends","input":{"op":"subjects","kind":"leg"}}"#,
+        r#"{"op":"occurrences","kind":"leg","input":{"op":"nodes","kind":"stop"}}"#,
+        r#"{"op":"graph","input":{"op":"paths","walk":"route","sources":{"op":"nodes","kind":"route"},"targets":{"op":"nodes","kind":"stop"}}}"#,
+        r#"{"op":"rewrites","walk":"route","input":{"op":"nodes","kind":"route"}}"#,
+        r#"{"op":"ends","input":{"op":"set","operation":"except","left":{"op":"subjects","kind":"leg"},"right":{"op":"set","operation":"except","left":{"op":"subjects","kind":"leg"},"right":{"op":"subjects","kind":"leg"}}}}"#,
+    ];
+
+    fn answered(query: &str) -> Value {
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
+        let records = Arc::new(Records::parse(&spec, ROUTE_DOCUMENT).expect("records"));
+        let mut engine = Engine::new(spec, records, HostMarks::default()).expect("engine");
+        let node = Node::parse(query).expect("query");
+        let plan = compile(&engine.spec, &node, &|_| None, LIMITS).expect("plan");
+        let options = RunOptions {
+            params: Default::default(),
+            limits: LIMITS,
+            meter: Meter {
+                budget: f64::INFINITY,
+                time_limit_ms: f64::INFINITY,
+                memory_limit: f64::INFINITY,
+                asked: Instant::now(),
+            },
+        };
+        let answer = engine
+            .run(&node, &plan, &options, Overlays::default())
+            .expect("answer");
+        answer.outcome.ok().expect("a value")
+    }
+
+    #[test]
+    fn writes_what_the_value_tree_wrote() {
+        let values = written_values()
+            .into_iter()
+            .chain(QUERIES.iter().map(|query| answered(query)));
+        let mut sorts = Vec::new();
+        for value in values {
+            assert_eq!(
+                written(&value, &mut unmetered()),
+                by_tree(&value),
+                "{}",
+                value.sort()
+            );
+            sorts.push(match &value {
+                Value::Nodes(found) if found.universe.is_some() => "all but",
+                _ => value.sort(),
+            });
+        }
+        sorts.sort_unstable();
+        sorts.dedup();
+        assert_eq!(sorts.len(), 13);
+    }
+
+    #[test]
+    fn charges_a_step_per_element_written() {
+        let graph = |size: usize| {
+            Value::Graphs(Arc::new(vec![SourceGraph {
+                source: 1,
+                states: (0..size as i32).map(|at| (at, 0)).collect(),
+                edges: (1..size).map(|at| (at - 1, at)).collect(),
+            }]))
+        };
+        let steps = |size: usize| {
+            let mut work = unmetered();
+            written(&graph(size), &mut work);
+            work.spent
+        };
+        assert_eq!(steps(0), 1.0);
+        assert_eq!(steps(10), 1.0 + 10.0 + 9.0);
+        assert_eq!(steps(1000), 1.0 + 1000.0 + 999.0);
+    }
 }

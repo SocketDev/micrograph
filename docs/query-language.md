@@ -249,12 +249,15 @@ In Rich SBOM:
 
 ## 6. Answers
 
-A run returns its value or a failure, never both, with its caveat and stats:
+A run returns its value or a failure, never both, with its caveat and stats. A stream yields the value's items in chunks, then an `end` with the rest:
 
 ```ebnf
 Result  ::= { ok: true, value: Value, problems: [Problem*], stats: Stats }
-          | { ok: false, error: { kind: Failure, rule?: Rule, message: String },
-              problems: [Problem*], stats: Stats }         -- rule on query only
+          | { ok: false, error: Error, problems: [Problem*], stats: Stats }
+Chunk   ::= { chunk: "items", value: Value }                -- a run of the value's items
+          | { chunk: "end", status: "ok", problems: [Problem*], stats: Stats }
+          | { chunk: "end", status: "error", error: Error, problems: [Problem*], stats: Stats }
+Error   ::= { kind: Failure, rule?: Rule, message: String } -- rule on query only
 Problem ::= { kind: "unresolved" | "incomplete",
               nodes: [Nat+] }                               -- §7, ascending
 Stats   ::= { ms: Number, steps: Nat, held: Nat }          -- held in bytes
@@ -274,6 +277,7 @@ Rule    ::= "param" | "limit"                              -- §9
 | `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in RS §8 order, then package |
 | `explain` | `{package, states: [[source, node]+], edges: [[Nat, Nat]*], attributions: [{state: Nat, overlay, subject: path, value}*]}` | package; states and edges as `graph`; attributions by state, then overlay as given, then subject in RS §8 order |
 
+- A value's items are its list entries, but a `subjects` or `occurrences` value, and a `nodes` value given as every node of a kind but some, is one item. A stream's `items` chunks hold them in order; joined, they are the value. Each holds at least one item, but an empty value is one chunk. A stream option bounds the bytes of a chunk's items in the engine's encoding, which one item may exceed; where chunks break is the engine's, only their join is specified.
 - Walk answers are keyed by node, not subject: a reading depends only on its source node (RS §5). `at(subjects(K), …)` maps nodes to subjects.
 - Counts are natural numbers of any size.
 - `count`, `shortest` and `all` leave out pairs with no path; only `reaches` lists every source.
@@ -294,15 +298,16 @@ Rule    ::= "param" | "limit"                              -- §9
   - a node, edge, state or subject visited or written;
   - a row and a bitset word in a set operation;
   - a node of a listed path;
+  - an answer item written, and each node, state, edge, attribution and path node in it;
   - a machine word of a count added.
 
   Every loop proportional to subjects, writing answers and expanding sets included, is charged per subject it touches. An engine's work in a run is at most a constant times its steps.
 - **B2 Past the step budget,** the run fails `steps`.
 - **B3 Listings check first.** `shortest k`, `all` and `why` bound their listing's steps before listing and fail if the budget left cannot pay.
-- **B4 Time limit:** wall-clock milliseconds from the run's start, checked at least once per fixed number of steps. Past it, the run fails `time`.
-- **B5 Memory limit:** the bytes of the cache entries the run builds, plus the bytes of the subject sets it holds at once. Past it, the run fails `memory`. Each engine counts its own bytes, so engines need not agree on `held`.
-- **B6 Cache.** A run reuses entries earlier runs built, without charge, and a failed run's entries are dropped. A run's steps and memory depend on the cache; its value does not.
-- **B7 Fails whole.** A failed run returns no part of an answer.
+- **B4 Time limit:** wall-clock milliseconds from the run's start, checked at least once per fixed number of steps. Past it, the run fails `time`. A stream's clock stops in the pauses between its chunks.
+- **B5 Memory limit:** the bytes of the cache entries the run builds, plus the bytes of the subject sets and the chunk or listing being written it holds at once. Past it, the run fails `memory`. Each engine counts its own bytes, so engines need not agree on `held`. A stream holds its answer until it is closed, which releases it. An item, listing or `end` beyond the host's largest string fails `memory`, the `end` then without its problems.
+- **B6 Cache.** A run reuses entries earlier runs built, without charge, and a failed run's entries are dropped, unless a later run's entries live in them. A run's steps and memory depend on the cache; its value does not.
+- **B7 Fails whole.** A failed run returns no part of an answer. A stream ends with exactly one `end`, its last chunk; items it yields before an error `end` are partial.
 
 ## 9. Failures
 

@@ -1018,7 +1018,9 @@ describe('query results', () => {
     const plan = engine.compile(query)
     const first = await engine.run(plan)
     expect(first.stats.held).toBeGreaterThan(0)
-    expect((await engine.run(plan)).stats.held).toBe(0)
+    const writing = (await engine.run(plan)).stats.held
+    expect(writing).toBeLessThan(first.stats.held)
+    expect((await engine.run(plan)).stats.held).toBe(writing)
 
     const limited = fresh()
     const over = await limited.run(limited.compile(query), { memoryLimit: 0 })
@@ -1077,9 +1079,11 @@ describe('query results', () => {
     expect(held).toBeGreaterThanOrEqual(8 * nodes.length)
     const again = await universeNodes(value.universe)
     expect(again.steps).toBeGreaterThanOrEqual(nodes.length)
-    expect(again.held).toBe(0)
+    expect(again.held).toBeGreaterThan(0)
+    expect(again.held).toBeLessThan(held)
     expect(await value.universe.nodes({ budget: 0 })).toMatchObject({ ok: false, error: { kind: 'steps' } })
-    expect(await value.universe.nodes({ memoryLimit: 0 })).toMatchObject({ ok: true })
+    expect(await value.universe.nodes({ memoryLimit: again.held })).toMatchObject({ ok: true })
+    expect(await value.universe.nodes({ memoryLimit: again.held - 1 })).toMatchObject({ ok: false, error: { kind: 'memory' } })
   })
 
   it('charge the overlay index to the run that inverts it', async () => {
