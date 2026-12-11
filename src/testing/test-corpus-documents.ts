@@ -5,7 +5,7 @@ import { MicroSBOMStore } from '../store/store.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { exportedText } from './test-generated-values.js'
 import { below, random } from './test-scenarios.js'
-import { identity } from './test-utils.js'
+import { identity, storedPackageId } from './test-utils.js'
 
 import type { LockfileSubject } from '../lockfile/lockfile.js'
 
@@ -52,7 +52,7 @@ export async function lockfileDocument(seed: number, scale: number, shared: bool
   const packages = store.batch()
   const refs = [0, 1, 2].map(at => packages.add({ kind: 'package', id: `p${at}@1` }))
   const packageNode = await packages.commit()
-  const contents = new LockfileContents(store)
+  const contents = new LockfileContents(storedPackageId(store))
   const batch = store.batch()
   const reach = (from: readonly number[]) => {
     const found = new Set(from)

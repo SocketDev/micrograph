@@ -17,7 +17,7 @@ import {
 } from '../store/store.js'
 import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.js'
 import { LockfileContents, defineLockfile } from '../lockfile/lockfile.js'
-import { identity, push } from './test-utils.js'
+import { identity, push, storedPackageId } from './test-utils.js'
 import { validateMicroSBOM } from '../format/validate.js'
 import { GraphTextError } from '../graph/graph-validate.js'
 
@@ -664,7 +664,7 @@ async function randomLockfile(
   )
   const packageNode = await packages.commit()
   const pkgs = refs.map(packageNode)
-  const contents = new LockfileContents(store)
+  const contents = new LockfileContents(storedPackageId(store))
   const encoder = new LockfileWorkspace(contents)
   const groupIds: number[][] = []
   const declared: { member: number; ids: number[] }[] = []

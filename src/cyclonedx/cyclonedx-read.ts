@@ -64,36 +64,40 @@ async function read<Values extends CycloneDXOverlayValues>(
 ): Promise<number> {
   const refs = bom.components.map(({ bomRef }) => bomRef)
   const completeness = cycloneDXCompleteness(bom.rest, new Set(refs))
-  const { producer, packageAt } = await addSingleMemberProducer(overlays.store, {
-    tool: CYCLONEDX_TOOL,
-    source: options.source,
-    run,
-    group: CYCLONEDX_GROUP,
-    root: bom.root,
-    refs,
-    idOf: ref => ref,
-    dependencies: ref => cycloneDXDependencies(bom.dependencies, completeness, ref),
-  })
-  overlays.state('cyclonedx.bom', [producer], bom.rest)
-  for (const { bomRef, members, parent } of bom.components) {
-    const path = [producer, packageAt(bomRef)]
-    for (const [member, value] of members) {
-      if (member === 'purl' && value === bomRef) {
-        overlays.state('cyclonedx.purlIsRef', path, true)
-      } else {
-        overlays.state(cycloneDXComponentOverlay(member), path, value)
+  return addSingleMemberProducer(
+    overlays,
+    {
+      tool: CYCLONEDX_TOOL,
+      source: options.source,
+      run,
+      group: CYCLONEDX_GROUP,
+      root: bom.root,
+      refs,
+      idOf: ref => ref,
+      dependencies: ref => cycloneDXDependencies(bom.dependencies, completeness, ref),
+    },
+    (producer, packageAt) => {
+      overlays.state('cyclonedx.bom', [producer], bom.rest)
+      for (const { bomRef, members, parent } of bom.components) {
+        const path = [producer, packageAt(bomRef)]
+        for (const [member, value] of members) {
+          if (member === 'purl' && value === bomRef) {
+            overlays.state('cyclonedx.purlIsRef', path, true)
+          } else {
+            overlays.state(cycloneDXComponentOverlay(member), path, value)
+          }
+        }
+        if (parent !== undefined) {
+          overlays.state('cyclonedx.parent', path, parent)
+        }
+        const entry = bom.dependencies.get(bomRef)
+        if (entry?.provides !== undefined) {
+          overlays.state('cyclonedx.provides', path, entry.provides)
+        }
+        if (entry !== undefined && !entry.dependsOn.length && completeness.has(bomRef)) {
+          overlays.state('cyclonedx.entry', path, true)
+        }
       }
-    }
-    if (parent !== undefined) {
-      overlays.state('cyclonedx.parent', path, parent)
-    }
-    const entry = bom.dependencies.get(bomRef)
-    if (entry?.provides !== undefined) {
-      overlays.state('cyclonedx.provides', path, entry.provides)
-    }
-    if (entry !== undefined && !entry.dependsOn.length && completeness.has(bomRef)) {
-      overlays.state('cyclonedx.entry', path, true)
-    }
-  }
-  return producer
+    },
+  )
 }

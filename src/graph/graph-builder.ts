@@ -1825,10 +1825,20 @@ export class GraphBuilderBatch<
     return ref
   }
 
-  commit(): Promise<(ref: number) => number> {
+  /**
+   * `within` writes what needs the batch's nodes, such as overlay values, in
+   * the same write: when it throws, the commit is refused.
+   */
+  commit(
+    within?: (node: (ref: number) => number) => undefined,
+  ): Promise<(ref: number) => number> {
     this.writable()
     this.committed = true
-    return this.store.exclusively('committing a batch', () => this.commitNow())
+    return this.store.exclusively('committing a batch', async () => {
+      const node = await this.commitNow()
+      within?.(node)
+      return node
+    })
   }
 
   private writable(): void {

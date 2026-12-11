@@ -21,17 +21,34 @@ export type SingleMemberDocument = {
   readonly dependencies: (ref: string) => SingleMemberDependencies
 }
 
+export type SingleMemberOverlays = {
+  readonly store: MicroSBOMStore<string>
+  atomically(write: () => undefined): void
+}
+
+/**
+ * Adds the document as one producer, and the values `state` states of its
+ * nodes, in one write.
+ */
 export async function addSingleMemberProducer(
-  store: MicroSBOMStore<string>,
+  overlays: SingleMemberOverlays,
   doc: SingleMemberDocument,
-): Promise<{ producer: number; packageAt: (ref: string) => number }> {
+  state: (producer: number, packageAt: (ref: string) => number) => undefined,
+): Promise<number> {
+  const batch = overlays.store.batch()
+  const ids: string[] = []
+  const byId = new Map<string, number>()
   const packageOf = new Map<string, number>()
-  // Another read's commit may be running, and takes no other writes.
-  await store.serially(async () => {
-    for (const ref of doc.refs) {
-      packageOf.set(ref, store.add({ kind: 'package', id: doc.idOf(ref) }))
+  for (const ref of doc.refs) {
+    const id = doc.idOf(ref)
+    let pkg = byId.get(id)
+    if (pkg === undefined) {
+      pkg = batch.add({ kind: 'package', id })
+      byId.set(id, pkg)
+      ids[~pkg] = id
     }
-  })
+    packageOf.set(ref, pkg)
+  }
   const packageAt = (ref: string) => {
     const pkg = packageOf.get(ref)
     if (pkg === undefined) {
@@ -41,7 +58,13 @@ export async function addSingleMemberProducer(
   }
   const rootKey = doc.idOf(doc.root)
 
-  const contents = new LockfileContents(store)
+  const contents = new LockfileContents(pkg => {
+    const id = ids[~pkg]
+    if (id === undefined) {
+      throw new Error(`No package ${pkg}`)
+    }
+    return id
+  })
   const positions = new Map<string, number>()
   const subjects: number[] = []
   const position = (ref: string) => {
@@ -79,7 +102,6 @@ export async function addSingleMemberProducer(
   const encoder = new LockfileWorkspace(contents)
   const { groups } = await encoder.addMember(await lockfileGraph(subjects, children), [direct])
   const encoding = await encoder.finish()
-  const batch = store.batch()
   const member = batch.reserve()
   const lockfile = defineLockfile(batch, contents, encoding, () => member)
   batch.define(member, {
@@ -114,8 +136,12 @@ export async function addSingleMemberProducer(
     run: doc.run,
     workspaces: [workspace],
   })
-  const producer = (await batch.commit())(producerRef)
-  return { producer, packageAt }
+  const node = await batch.commit(node => {
+    overlays.atomically(() => {
+      state(node(producerRef), ref => node(packageAt(ref)))
+    })
+  })
+  return node(producerRef)
 }
 
 export type SingleMemberPackage = {

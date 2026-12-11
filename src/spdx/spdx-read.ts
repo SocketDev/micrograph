@@ -42,35 +42,39 @@ async function read<Values extends SPDXOverlayValues>(
     }
     return found
   }
-  const { producer, packageAt } = await addSingleMemberProducer(overlays.store, {
-    tool: SPDX_TOOL,
-    source: options.source,
-    run,
-    group: SPDX_GROUP,
-    root: doc.root,
-    refs: doc.packages.map(({ spdxId }) => spdxId),
-    idOf: spdxId => spdxPackageId(doc.namespace, spdxId),
-    dependencies: spdxId => {
-      const { unresolved, dependsOn } = dependenciesOf(spdxId)
-      return unresolved ? { dependsOn, unresolved } : { dependsOn }
+  return addSingleMemberProducer(
+    overlays,
+    {
+      tool: SPDX_TOOL,
+      source: options.source,
+      run,
+      group: SPDX_GROUP,
+      root: doc.root,
+      refs: doc.packages.map(({ spdxId }) => spdxId),
+      idOf: spdxId => spdxPackageId(doc.namespace, spdxId),
+      dependencies: spdxId => {
+        const { unresolved, dependsOn } = dependenciesOf(spdxId)
+        return unresolved ? { dependsOn, unresolved } : { dependsOn }
+      },
     },
-  })
-  overlays.state('spdx.document', [producer], doc.rest)
-  if (doc.relationships.length) {
-    overlays.state('spdx.relationships', [producer], doc.relationships)
-  }
-  for (const { spdxId, members } of doc.packages) {
-    const path = [producer, packageAt(spdxId)]
-    for (const member of SPDX_PACKAGE_VALUE_MEMBERS) {
-      const value = members[member]
-      if (value !== undefined) {
-        overlays.state(spdxPackageOverlay(member), path, value)
+    (producer, packageAt) => {
+      overlays.state('spdx.document', [producer], doc.rest)
+      if (doc.relationships.length) {
+        overlays.state('spdx.relationships', [producer], doc.relationships)
       }
-    }
-    const dependencies = dependenciesOf(spdxId)
-    if (!spdxStatesOnlyTheGraph(spdxId, dependencies)) {
-      overlays.state('spdx.dependencies', path, dependencies.statements)
-    }
-  }
-  return producer
+      for (const { spdxId, members } of doc.packages) {
+        const path = [producer, packageAt(spdxId)]
+        for (const member of SPDX_PACKAGE_VALUE_MEMBERS) {
+          const value = members[member]
+          if (value !== undefined) {
+            overlays.state(spdxPackageOverlay(member), path, value)
+          }
+        }
+        const dependencies = dependenciesOf(spdxId)
+        if (!spdxStatesOnlyTheGraph(spdxId, dependencies)) {
+          overlays.state('spdx.dependencies', path, dependencies.statements)
+        }
+      }
+    },
+  )
 }

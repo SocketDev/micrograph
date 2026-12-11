@@ -3,14 +3,14 @@ import { describe, expect, it } from 'vitest'
 import { LockfileWorkspace, lockfileGraph } from './lockfile-encoding.js'
 import { LockfileContents, defineLockfile } from './lockfile.js'
 import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
-import { newStore, pkg } from '../testing/test-utils.js'
+import { newStore, pkg, storedPackageId } from '../testing/test-utils.js'
 import { validateMicroSBOM } from '../format/validate.js'
 
 describe('LockfileContents', () => {
   it('gives an unresolved package a content of its own, under its package', () => {
     const store = newStore()
     const k = store.add(pkg('pkg:npm/k@1'))
-    const contents = new LockfileContents(store)
+    const contents = new LockfileContents(storedPackageId(store))
     const resolved = contents.content({ package: k })
     const unresolved = contents.content({ package: k, unresolved: true })
     expect(unresolved).not.toBe(resolved)
@@ -22,7 +22,7 @@ describe('LockfileContents', () => {
   it('gives an incomplete package a content of its own, after its unresolved one', () => {
     const store = newStore()
     const k = store.add(pkg('pkg:npm/k@1'))
-    const contents = new LockfileContents(store)
+    const contents = new LockfileContents(storedPackageId(store))
     const unresolved = contents.content({ package: k, unresolved: true })
     const incomplete = contents.content({ package: k, unresolved: true, incomplete: true })
     expect(incomplete).not.toBe(unresolved)
@@ -35,7 +35,7 @@ describe('LockfileContents', () => {
     const store = newStore()
     const p = store.add(pkg('pkg:npm/p@1'))
     const k = store.add(pkg('pkg:npm/k@1'))
-    const contents = new LockfileContents(store)
+    const contents = new LockfileContents(storedPackageId(store))
     const encoder = new LockfileWorkspace(contents)
     const graph = [
       contents.content({ package: p }),

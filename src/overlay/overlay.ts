@@ -616,6 +616,21 @@ type HeldValues = {
   readonly more: Map<number, Map<string, unknown>>
 }
 
+type Journal = {
+  readonly sizes: Map<HeldValues, number>
+  readonly pulled: Map<Loaded, number>
+  readonly undo: (() => void)[]
+}
+
+function truncateHeld(held: HeldValues, size: number): void {
+  for (let id = size; id < held.paths.size; id++) {
+    held.more.delete(id)
+  }
+  held.paths.truncate(size)
+  held.texts.length = size
+  held.values.length = size
+}
+
 function heldText(held: HeldValues, id: number): string {
   const text = held.texts[id]
   if (text === undefined) {
@@ -1064,6 +1079,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   private readonly sharedTexts = new Map<string, string>()
   private readonly texts = new GraphValueTexts()
   private readonly sharing = new WeakMap<GraphOverlaySpec<unknown>, boolean>()
+  private journal: Journal | undefined
 
   constructor(
     readonly store: S,
@@ -1748,6 +1764,46 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     return text
   }
 
+  /** Runs `write`, keeping the values it states only if it does not throw. */
+  atomically(write: () => undefined): void {
+    if (this.journal) {
+      throw new Error('An atomic write takes no other')
+    }
+    const sizes = new Map<HeldValues, number>()
+    for (const held of this.values.values()) {
+      sizes.set(held, held.paths.size)
+    }
+    const pulled = new Map<Loaded, number>()
+    for (const overlay of this.loaded?.overlays.values() ?? []) {
+      pulled.set(overlay, overlay.pulled)
+    }
+    const journal: Journal = { sizes, pulled, undo: [] }
+    this.journal = journal
+    try {
+      write()
+    } catch (error) {
+      for (let at = journal.undo.length - 1; at >= 0; at--) {
+        journal.undo[at]?.()
+      }
+      for (const [held, size] of sizes) {
+        truncateHeld(held, size)
+      }
+      for (const [overlay, count] of pulled) {
+        overlay.pulled = count
+      }
+      throw error
+    } finally {
+      this.journal = undefined
+    }
+  }
+
+  // Truncation forgets the subjects a write added, so only older ones log.
+  private journaled(held: HeldValues, id: number, undo: () => void): void {
+    if (this.journal && id < (this.journal.sizes.get(held) ?? 0)) {
+      this.journal.undo.push(undo)
+    }
+  }
+
   /** Like `set`, for a value of unknown type, which its spec checks. */
   state(
     name: GraphOverlayName<Values>,
@@ -1828,6 +1884,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
         more: new Map(),
       }
       this.values.set(name, held)
+      this.journal?.undo.push(() => this.values.delete(name))
     }
     const overlay = this.loaded?.overlays.get(name)
     if (overlay && held.paths.find(path) < 0) {
@@ -1847,7 +1904,12 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     }
     const more = held.more.get(id)
     if (more) {
+      const had = more.has(written)
+      const previous = more.get(written)
       more.set(written, value)
+      this.journaled(held, id, () =>
+        had ? more.set(written, previous) : more.delete(written),
+      )
       return
     }
     const before = held.values[id]
@@ -1863,6 +1925,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
           [written, value],
         ]),
       )
+      this.journaled(held, id, () => held.more.delete(id))
       return
     }
     const merged = spec.merge?.([before, value])
@@ -1884,8 +1947,13 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
         `merges to ${canonicalJson(merged)}, which its spec refuses`,
       )
     }
+    const beforeText = heldText(held, id)
     held.texts[id] = this.heldText(shares, canonicalJson(merged))
     held.values[id] = merged
+    this.journaled(held, id, () => {
+      held.texts[id] = beforeText
+      held.values[id] = before
+    })
   }
 }
 

@@ -178,7 +178,7 @@ A reader may rely on these rules without checking them. The builder writes well-
 - A member's groups have distinct names (W3d).
 - A module dependency a workspace reaches names one of that workspace's members (W3b).
 
-A write the builder refuses, a node, a batch or a load, leaves the store as it was.
+A write the builder refuses, a node, a batch or a load, leaves the store as it was. A read `addCycloneDX` or `addSPDX` refuses (§8) leaves the store and its overlays as they were.
 
 `validateMicroSBOM` checks every rule but W10's rank order and W13's missing `unreached` entries. The readers that feed composition (§6), `MicroSBOMStore.load` and `addDocument`, refuse every break composition would carry into what it writes, W3b and W3d included, but W13.
 
