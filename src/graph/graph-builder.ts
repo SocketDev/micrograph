@@ -679,7 +679,7 @@ export class GraphBuilder<
   }
 
   private mark(): () => void {
-    const { size, numbered, readNumbering } = this
+    const { size, readNumbering } = this
     const strings = this.strings.length
     const cycles = this.cycles.size
     return () => {
@@ -700,7 +700,7 @@ export class GraphBuilder<
       }
       this.rows.truncate(size)
       this.strings.truncate(strings)
-      this.numbered = numbered
+      this.numbered = undefined
       this.readNumbering = readNumbering
     }
   }
