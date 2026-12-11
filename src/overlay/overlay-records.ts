@@ -472,8 +472,9 @@ export class GraphRecordReader {
     type: GraphValueType,
     before: number,
   ): GraphDecoded {
-    // A value or body that named it has counted it already.
-    if (!isPosition(position) || !this.decoded.has(position)) {
+    // A value or body that named it has counted it already, though it was
+    // refused.
+    if (!isPosition(position) || !this.bodyItems.has(position)) {
       this.charge(uncounted =>
         this.items(name, position, { type: 'shared', name, value: type }, [], before, uncounted),
       )

@@ -409,6 +409,20 @@ describe('Bounding values as read', () => {
     expect(await validating(doc)).toBe(await loading(doc))
   })
 
+  it('counts a refused body once in validating', async () => {
+    const doc: readonly unknown[] = await (await written()).document()
+    const at = doc.findIndex(record => isObject(record) && record['name'] === 'example.link')
+    const refused = doc.map((record, k) =>
+      k === at && isObject(record) ? { ...record, value: { url: 7 } } : record,
+    )
+    const problems = (read: readonly unknown[]) =>
+      least(async itemBudget => {
+        await validateRichSBOM(read, REGISTRY, { itemBudget })
+      })
+    expect(await rules(refused)).toContain('O3')
+    expect(await problems(refused)).toBe(await problems(doc))
+  })
+
   it('counts a body no value holds once in validating, with what it holds', async () => {
     const doc = await (await written()).document()
     const scoped = doc.findIndex(record => isObject(record) && 'scope' in record)
