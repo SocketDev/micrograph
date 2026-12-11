@@ -6,6 +6,8 @@ import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import type { GraphValueType } from '../graph/graph-spec.js'
 
 const INLINE = 8
+const INLINE_BYTES = 1024
+const LEAF_BYTES = 16384
 const CHUNK_MOST = 64
 const BOUNDARY = 2 ** 28
 
@@ -28,13 +30,23 @@ function replaced(value: unknown, by: (held: Held) => unknown): unknown {
   return value
 }
 
+function hashedText(value: unknown): string {
+  return canonicalJson(replaced(value, held => held.record.digest))
+}
+
 function digestOf(value: unknown): string {
   if (value instanceof Held) {
     return value.record.digest
   }
-  return createHash('sha256')
-    .update(canonicalJson(replaced(value, held => held.record.digest)))
-    .digest('hex')
+  return createHash('sha256').update(hashedText(value)).digest('hex')
+}
+
+function bytesOf(value: unknown): number {
+  return Buffer.byteLength(hashedText(value))
+}
+
+function cutValue(value: unknown): number {
+  return Number.parseInt(digestOf(value).slice(0, 8), 16)
 }
 
 function levelOf(value: unknown): number {
@@ -67,25 +79,30 @@ export class ReferenceWriter {
   }
 
   #chunked(spot: readonly string[], elements: readonly unknown[], leaf: (chunk: unknown[]) => unknown): unknown {
-    if (elements.length <= INLINE) {
+    const total = elements.reduce<number>((sum, element) => sum + bytesOf(element), 0)
+    if (elements.length <= INLINE || total <= INLINE_BYTES) {
       return leaf([...elements])
     }
     const name = spot.join('/')
-    const split = (items: readonly unknown[]): unknown[][] => {
+    const split = (items: readonly unknown[], ends: (item: unknown, chunk: readonly unknown[]) => boolean): unknown[][] => {
       const chunks: unknown[][] = [[]]
       for (const [at, item] of items.entries()) {
         const chunk = chunks.at(-1) ?? []
         chunk.push(item)
-        const ends = Number.parseInt(digestOf(item).slice(0, 8), 16) < BOUNDARY || chunk.length === CHUNK_MOST
-        if (ends && at < items.length - 1) {
+        if (ends(item, chunk) && at < items.length - 1) {
           chunks.push([])
         }
       }
       return chunks
     }
-    let level = split(elements).map(chunk => this.#record(`${name}/chunk`, leaf(chunk)))
+    const byBytes = (item: unknown, chunk: readonly unknown[]) =>
+      cutValue(item) < bytesOf(item) * 2 ** 20 ||
+      chunk.reduce<number>((sum, each) => sum + bytesOf(each), 0) >= LEAF_BYTES
+    const byCount = (item: unknown, chunk: readonly unknown[]) =>
+      cutValue(item) < BOUNDARY || chunk.length === CHUNK_MOST
+    let level = split(elements, byBytes).map(chunk => this.#record(`${name}/chunk`, leaf(chunk)))
     while (level.length > 1) {
-      level = split(level).map(chunk => this.#record(`${name}/chunks`, chunk))
+      level = split(level, byCount).map(chunk => this.#record(`${name}/chunks`, chunk))
     }
     const [root] = level
     return root

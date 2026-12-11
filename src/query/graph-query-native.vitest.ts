@@ -215,7 +215,7 @@ async function overlaid(doc: unknown[], seed: number): Promise<{ written: unknow
   })
 }
 
-const landmark = { name: 'bridge', tags: Array.from({ length: 12 }, (_, at) => `t${at}`) }
+const landmark = { name: 'bridge', tags: Array.from({ length: 12 }, (_, at) => `t${at}`.padEnd(100, '-')) }
 
 async function subjectPathsOf(doc: unknown[], kind: string): Promise<readonly (readonly number[])[]> {
   const engine = queryEngine(ATLAS, doc)
