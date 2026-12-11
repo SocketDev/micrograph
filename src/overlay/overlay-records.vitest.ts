@@ -373,6 +373,54 @@ describe('Bounding values as read', () => {
     expect([...read.subjects('example.affects')]).toHaveLength(160)
   }, 60_000)
 
+  async function least(accepts: (itemBudget: number) => Promise<unknown>): Promise<number> {
+    const within = (itemBudget: number) =>
+      accepts(itemBudget).then(
+        () => true,
+        (error: unknown) => {
+          if (!(error instanceof GraphBudgetError)) {
+            throw error
+          }
+          return false
+        },
+      )
+    let low = 0
+    let high = GRAPH_ITEM_FLOOR
+    while (low + 1 < high) {
+      const middle = Math.floor((low + high) / 2)
+      if (await within(middle)) {
+        high = middle
+      } else {
+        low = middle
+      }
+    }
+    return high
+  }
+
+  const loading = (doc: readonly unknown[]) =>
+    least(itemBudget => RichSBOMOverlays.load(doc, identity, REGISTRY, { itemBudget }))
+  const validating = (doc: readonly unknown[]) =>
+    least(async itemBudget => {
+      expect(await validateRichSBOM(doc, REGISTRY, { itemBudget })).toEqual([])
+    })
+
+  it('counts as many items in validating as in loading', async () => {
+    const doc = await (await written()).document()
+    expect(await validating(doc)).toBe(await loading(doc))
+  })
+
+  it('counts a body no value holds once in validating, with what it holds', async () => {
+    const doc = await (await written()).document()
+    const scoped = doc.findIndex(record => isObject(record) && 'scope' in record)
+    const unheld = [
+      { type: 'overlay', name: 'example.link', value: { url: 'https://example.com/unheld' } },
+      { type: 'overlay', name: 'example.advisory', value: { id: 'EX-unheld', links: [scoped] } },
+    ]
+    const read = [...doc.slice(0, scoped), ...unheld, ...doc.slice(scoped)]
+    // The advisory: itself, its id, its links and the link's two.
+    expect(await validating(read)).toBe((await loading(read)) + 5)
+  })
+
   it('counts the elements of a record’s own repeated chunks', async () => {
     const written = await lines(3)
     const chunks: unknown[] = [
@@ -452,6 +500,26 @@ describe('Reading chunks', () => {
         read()
       }
     }
+  })
+
+  it('counts a values chunk in full wherever a record names it', () => {
+    const pool = new GraphRecordPool()
+    const type: GraphValueType = { type: 'list', items: { type: 'natural' } }
+    const values = Array.from({ length: 20 }, (_, at) => [at, at + 1])
+    const root = pool.list('x/values', values)
+    const placed = pool.place(0)
+    const position = root instanceof GraphRecordRef ? graphRecordPosition(root) : -1
+    const records = new Map(
+      placed.map(({ name, text, ref }) => [graphRecordPosition(ref), { name, value: JSON.parse(text) }]),
+    )
+    // Each value: one for its place in the list, one for itself, two elements.
+    const once = values.length * 4
+    const reader = new GraphRecordReader(records, () => true, 2 * once)
+    expect(reader.values('x/values', position, Infinity, 'x', type)).toHaveLength(20)
+    expect(reader.values('x/values', position, Infinity, 'x', type)).toHaveLength(20)
+    expect(() => reader.values('x/values', position, Infinity, 'x', type)).toThrow(
+      new GraphBudgetError('itemBudget', 2 * once),
+    )
   })
 
   it('refuses a chunk that names a later one, though read before', () => {

@@ -260,19 +260,15 @@ export function graphReadRecord(
   const before = Number.POSITIVE_INFINITY
   const type = graphSubjectValueType(spec)
   const read: Record<string, unknown> = { ...record }
-  const item = (written: unknown, from: number) =>
-    reader.value(name, written, type, from)
   for (const member of ['at', 'lengths', 'values', 'entries']) {
     const written = record[member]
     if (Array.isArray(written) || isPosition(written)) {
-      read[member] = reader
-        .list(
-          graphChunkSpot(name, [member]),
-          written,
-          before,
-          member === 'values' || member === 'entries' ? item : undefined,
-        )
-        .map(({ plain }) => plain)
+      const spot = graphChunkSpot(name, [member])
+      read[member] = (
+        member === 'values' || member === 'entries'
+          ? reader.values(spot, written, before, name, type)
+          : reader.list(spot, written, before)
+      ).map(({ plain }) => plain)
     }
   }
   const { column, values } = read

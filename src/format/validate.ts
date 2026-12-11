@@ -23,6 +23,7 @@ import {
 import { graphItemBudget } from '../overlay/overlay-records.js'
 import { RichSBOMRecordError } from '../store/store.js'
 
+import type { GraphValueType } from '../graph/graph-spec.js'
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
 
 const SPEC = RICH_SBOM_SPEC
@@ -109,7 +110,18 @@ export async function validateRichSBOM<Values>(
     bodies,
     itemBudget ?? graphItemBudget(doc),
   )
+  // Values first, so a body they read is counted once.
+  const registered = registeredGraphOverlays(registry, scopedRecords)
+  const known = registered.flatMap(overlay =>
+    overlay instanceof GraphOverlayError ? [] : [overlay],
+  )
+  const walked = await richSBOMOverlayValues(
+    documentSubjectGraph(doc, nodes),
+    known,
+    reader,
+  )
   const bodyAt = new Map<string, number>()
+  const checks: { at: number; name: string; type: GraphValueType; slot: number }[] = []
   for (const [at, { name, value }] of bodies) {
     const text = jsonText(value)
     if (text === undefined) {
@@ -141,26 +153,21 @@ export async function validateRichSBOM<Values>(
         detail: `overlay ${name} has a body, not a scope`,
       })
     } else {
-      try {
-        reader.body(name, at, spec.value, Number.POSITIVE_INFINITY)
-      } catch (error) {
-        if (!(error instanceof GraphOverlayError)) {
-          throw error
-        }
-        problems.push({ rule: error.rule, at, detail: error.message })
-      }
+      checks.push({ at, name, type: spec.value, slot: problems.length })
     }
   }
-
-  const registered = registeredGraphOverlays(registry, scopedRecords)
-  const known = registered.flatMap(overlay =>
-    overlay instanceof GraphOverlayError ? [] : [overlay],
-  )
-  const walked = await richSBOMOverlayValues(
-    documentSubjectGraph(doc, nodes),
-    known,
-    reader,
-  )
+  // Holders before the bodies they hold, as values read them, so each body
+  // is counted once.
+  for (const { at, name, type, slot } of checks.toReversed()) {
+    try {
+      reader.body(name, at, type, Number.POSITIVE_INFINITY)
+    } catch (error) {
+      if (!(error instanceof GraphOverlayError)) {
+        throw error
+      }
+      problems.splice(slot, 0, { rule: error.rule, at, detail: error.message })
+    }
+  }
   for (const overlay of registered) {
     if (overlay instanceof GraphOverlayError) {
       problems.push({ rule: overlay.rule, detail: overlay.message })

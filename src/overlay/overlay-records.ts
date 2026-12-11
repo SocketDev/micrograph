@@ -428,34 +428,37 @@ export class GraphRecordReader {
     private readonly itemBudget = GRAPH_ITEM_FLOOR,
   ) {}
 
-  /** `before`: the position of the record holding the value. */
-  value(
-    owner: string,
-    written: unknown,
-    type: GraphValueType,
-    before: number,
-  ): GraphDecoded {
-    this.charge(uncounted =>
-      this.items(owner, written, type, ['value'], before, uncounted),
-    )
-    return this.decode(owner, written, type, ['value'], before)
-  }
-
-  /** A record member's list: its elements as written, or as `item` reads them. */
-  list(
-    spot: string,
-    written: unknown,
-    before: number,
-    item?: (written: unknown, before: number) => GraphDecoded,
-  ): GraphDecoded[] {
+  /** A record member's list of numbers, as written. */
+  list(spot: string, written: unknown, before: number): GraphDecoded[] {
     this.charge(uncounted =>
       this.listItems(spot, written, before, uncounted, () => 1),
     )
-    return this.listed(
-      spot,
-      written,
-      before,
-      item ?? (element => ({ plain: element, written: element })),
+    return this.listed(spot, written, before, element => ({
+      plain: element,
+      written: element,
+    })).items
+  }
+
+  /** A record member's list of `owner`'s values, each of `type`. */
+  values(
+    spot: string,
+    written: unknown,
+    before: number,
+    owner: string,
+    type: GraphValueType,
+  ): GraphDecoded[] {
+    this.charge(uncounted =>
+      this.listItems(
+        spot,
+        written,
+        before,
+        uncounted,
+        (element, from, below) =>
+          1 + this.items(owner, element, type, ['value'], from, below),
+      ),
+    )
+    return this.listed(spot, written, before, (element, from) =>
+      this.decode(owner, element, type, ['value'], from),
     ).items
   }
 
@@ -465,9 +468,12 @@ export class GraphRecordReader {
     type: GraphValueType,
     before: number,
   ): GraphDecoded {
-    this.charge(uncounted =>
-      this.items(name, position, { type: 'shared', name, value: type }, [], before, uncounted),
-    )
+    // A value or body that named it has counted it already.
+    if (!isPosition(position) || !this.decoded.has(position)) {
+      this.charge(uncounted =>
+        this.items(name, position, { type: 'shared', name, value: type }, [], before, uncounted),
+      )
+    }
     return this.bodyAt(name, position, type, before)
   }
 
