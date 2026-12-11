@@ -130,6 +130,10 @@
       "types": "./dist/util/refine-in-order.d.ts",
       "default": "./dist/util/refine-in-order.js"
     },
+    "./rich-sbom-export": {
+      "types": "./dist/format/rich-sbom-export.d.ts",
+      "default": "./dist/format/rich-sbom-export.js"
+    },
     "./rich-sbom-query": {
       "types": "./dist/query/rich-sbom-query.d.ts",
       "default": "./dist/query/rich-sbom-query.js"

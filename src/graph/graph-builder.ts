@@ -401,36 +401,51 @@ function canonicalTargets(
   return arity === 'set' ? sortedUniq(targets) : arrayUniq(targets)
 }
 
+export const CHUNK_SIZE = 1 << 16
+
 export async function* documentChunks(
   records: AsyncIterable<string>,
   size: number,
 ): AsyncGenerator<string> {
-  if (!Number.isInteger(size) || size < 2) {
-    throw new RangeError(
-      `Pieces of ${size} code units: a size is an integer of at least 2, to ` +
-        'hold a surrogate pair',
-    )
-  }
-  let buffer = ''
-  const write = function* (text: string): Generator<string> {
-    buffer += text
-    while (buffer.length > size) {
-      // A piece never ends inside a surrogate pair, so each encodes alone.
-      const high = buffer.charCodeAt(size - 1)
-      const cut = high >= 0xd800 && high <= 0xdbff ? size - 1 : size
-      yield buffer.slice(0, cut)
-      buffer = buffer.slice(cut)
-    }
-  }
+  const chunks = new TextChunks(size)
   let first = true
-  yield* write('[')
+  yield* chunks.write('[')
   for await (const text of records) {
-    yield* write(`${first ? '' : ','}${text}`)
+    yield* chunks.write(`${first ? '' : ','}${text}`)
     first = false
   }
-  yield* write(']')
-  if (buffer) {
-    yield buffer
+  yield* chunks.write(']')
+  yield* chunks.end()
+}
+
+export class TextChunks {
+  private buffer = ''
+
+  constructor(private readonly size: number) {
+    if (!Number.isInteger(size) || size < 2) {
+      throw new RangeError(
+        `Pieces of ${size} code units: a size is an integer of at least 2, to ` +
+          'hold a surrogate pair',
+      )
+    }
+  }
+
+  *write(text: string): Generator<string> {
+    const { size } = this
+    this.buffer += text
+    while (this.buffer.length > size) {
+      // A piece never ends inside a surrogate pair, so each encodes alone.
+      const high = this.buffer.charCodeAt(size - 1)
+      const cut = high >= 0xd800 && high <= 0xdbff ? size - 1 : size
+      yield this.buffer.slice(0, cut)
+      this.buffer = this.buffer.slice(cut)
+    }
+  }
+
+  *end(): Generator<string> {
+    if (this.buffer) {
+      yield this.buffer
+    }
   }
 }
 
@@ -802,7 +817,7 @@ export class GraphBuilder<
     }
   }
 
-  chunks(size = 1 << 16): AsyncGenerator<string> {
+  chunks(size = CHUNK_SIZE): AsyncGenerator<string> {
     return documentChunks(this.records(), size)
   }
 
