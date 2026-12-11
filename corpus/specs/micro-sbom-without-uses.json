@@ -30,6 +30,11 @@
           "name": "source",
           "type": "string",
           "optional": true
+        },
+        {
+          "name": "run",
+          "type": "string",
+          "optional": true
         }
       ],
       "slots": [
@@ -621,7 +626,8 @@
       "producer": {
         "identity": [
           "tool",
-          "source"
+          "source",
+          "run"
         ]
       },
       "workspace": {

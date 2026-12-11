@@ -20,6 +20,7 @@ import {
 import { SPDX_OVERLAYS } from './spdx-overlays.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../overlay/overlay-records.js'
 import { nestedObjectText } from '../testing/test-utils.js'
+import { spdxRun } from './spdx-equivalence.js'
 import { addSPDX } from './spdx-read.js'
 
 import type { MicroSBOMListFlags } from '../format/document.js'
@@ -183,19 +184,20 @@ describe('addSPDX', () => {
     await addSPDX(overlays, SPDX_FULL, { source: 'a.json' })
   })
 
-  it('refuses a second document with the source of one the store holds, or is reading', async () => {
-    const { overlays } = await read(SPDX_FULL, 'a.json')
-    await expect(addSPDX(overlays, SPDX_ROOT_ONLY, { source: 'a.json' })).rejects.toHaveProperty(
-      'rule',
-      'sameProducer',
+  it('reads two documents with one source as two producers, and one twice as one', async () => {
+    const { overlays, producer } = await read(SPDX_FULL, 'a.json')
+    const other = await addSPDX(overlays, SPDX_ROOT_ONLY, { source: 'a.json' })
+    expect(other).not.toBe(producer)
+    expect(await addSPDX(overlays, reorderedSPDX(SPDX_FULL), { source: 'a.json' })).toBe(producer)
+    expect((await microSBOMMacrograph(overlays)).producers.map(({ source, run }) => `${source} ${run}`).sort()).toEqual(
+      [`a.json ${spdxRun(SPDX_FULL)}`, `a.json ${spdxRun(SPDX_ROOT_ONLY)}`].sort(),
     )
+    expect(await validateMicroSBOM(await overlays.document(), REGISTRY)).toEqual([])
     const both = emptyOverlays()
-    const reads = await Promise.allSettled([
+    await Promise.all([
       addSPDX(both, SPDX_FULL, { source: 'b.json' }),
       addSPDX(both, SPDX_ROOT_ONLY, { source: 'b.json' }),
     ])
-    expect(reads.map(({ status }) => status)).toEqual(['fulfilled', 'rejected'])
-    await addSPDX(both, SPDX_ROOT_ONLY, { source: 'c.json' })
-    expect((await microSBOMMacrograph(both)).producers.map(({ source }) => source)).toEqual(['b.json', 'c.json'])
+    expect((await microSBOMMacrograph(both)).producers).toHaveLength(2)
   })
 })

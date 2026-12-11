@@ -124,6 +124,7 @@ export type MicroSBOMProducer = {
   type: 'producer'
   tool: string
   source?: string
+  run?: string
   workspaces: number[]
 }
 
@@ -137,7 +138,7 @@ export type MicroSBOMNode =
   | MicroSBOMProducer
 
 export type MicroSBOMNodeInput<P> =
-  | { kind: 'producer'; tool: string; source?: string; workspaces: number[] }
+  | { kind: 'producer'; tool: string; source?: string; run?: string; workspaces: number[] }
   | { kind: 'workspace'; root: number; members: number[]; unreached?: number[] }
   | { kind: 'member'; key: string; package?: number; dependencyGroups?: number[] }
   | { kind: 'dependencyGroup'; name: string; direct?: number[]; replacements?: number[]; unresolved?: never; incomplete?: never }
@@ -197,10 +198,12 @@ export function microSBOMNodeInputOf(
   switch (read.kind) {
     case 'producer': {
       const string1 = read.optionalString(1)
+      const string2 = read.optionalString(2)
       return {
         kind: 'producer',
         tool: read.string(0),
         ...(string1 === undefined ? {} : { source: string1 }),
+        ...(string2 === undefined ? {} : { run: string2 }),
         workspaces: read.list(0),
       }
     }

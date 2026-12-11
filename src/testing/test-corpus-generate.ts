@@ -154,7 +154,7 @@ function emptyGroupDoc(): unknown[] {
     { type: 'member', key: 'b', dependencyGroups: [7] },
     { type: 'member', key: 'c', dependencyGroups: [8] },
     { type: 'workspace', root: 9, members: [9, 10, 11] },
-    { type: 'producer', tool: 't', workspaces: [12] },
+    { type: 'producer', tool: 't', run: 'r', workspaces: [12] },
   ]
 }
 

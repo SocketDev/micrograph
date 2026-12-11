@@ -13,6 +13,7 @@ export type SingleMemberDependencies = {
 export type SingleMemberDocument = {
   readonly tool: string
   readonly source: string | undefined
+  readonly run: string
   readonly group: string
   readonly root: string
   readonly refs: readonly string[]
@@ -110,6 +111,7 @@ export async function addSingleMemberProducer(
     kind: 'producer',
     tool: doc.tool,
     ...(doc.source === undefined ? {} : { source: doc.source }),
+    run: doc.run,
     workspaces: [workspace],
   })
   const producer = (await batch.commit())(producerRef)

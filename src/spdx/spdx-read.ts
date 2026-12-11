@@ -1,6 +1,6 @@
 import { addSingleMemberProducer } from '../lockfile/single-member-graph.js'
-import { readOncePerSource } from '../store/source-reads.js'
-import { SPDXError, parseSPDX, spdxStatesOnlyTheGraph } from './spdx-document.js'
+import { parseSPDX, spdxStatesOnlyTheGraph } from './spdx-document.js'
+import { spdxRun } from './spdx-equivalence.js'
 import { SPDX_PACKAGE_VALUE_MEMBERS, spdxPackageOverlay } from './spdx-overlays.js'
 
 import type { MicroSBOMOverlays } from '../overlay/overlay.js'
@@ -26,22 +26,13 @@ export async function addSPDX<Values extends SPDXOverlayValues>(
   options: SPDXReadOptions = {},
 ): Promise<number> {
   const doc = parseSPDX(json)
-  return readOncePerSource(
-    overlays.store,
-    SPDX_TOOL,
-    options.source,
-    () =>
-      new SPDXError(
-        'sameProducer',
-        `The store holds a document read from ${options.source ?? 'no source'}: two documents need sources of their own`,
-      ),
-    () => read(overlays, doc, options),
-  )
+  return read(overlays, doc, spdxRun(json), options)
 }
 
 async function read<Values extends SPDXOverlayValues>(
   overlays: MicroSBOMOverlays<string, Values>,
   doc: SPDXDocument,
+  run: string,
   options: SPDXReadOptions,
 ): Promise<number> {
   const dependenciesOf = (spdxId: string) => {
@@ -54,6 +45,7 @@ async function read<Values extends SPDXOverlayValues>(
   const { producer, packageAt } = await addSingleMemberProducer(overlays.store, {
     tool: SPDX_TOOL,
     source: options.source,
+    run,
     group: SPDX_GROUP,
     root: doc.root,
     refs: doc.packages.map(({ spdxId }) => spdxId),

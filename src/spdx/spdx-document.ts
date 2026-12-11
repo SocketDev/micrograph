@@ -26,7 +26,6 @@ export type SPDXRule =
   | 'externalReference'
   | 'nonPackageDependency'
   | 'noneWithDependencies'
-  | 'sameProducer'
   | 'notRead'
   | 'unwritable'
 

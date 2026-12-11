@@ -104,6 +104,7 @@ type Workspace<K extends ListKind> = {
 type Producer<K extends ListKind> = {
   tool: string
   source?: string
+  run?: string
   workspaces: List<K, Workspace<K>>
   overlays?: MicroSBOMMacrographOverlays
 }
@@ -489,12 +490,14 @@ class MacrographWriter<P, K extends ListKind> {
   private producer(at: number): Producer<K> {
     const tool = this.required(at, 'tool')
     const source = this.identity(at, 'source')
+    const run = this.identity(at, 'run')
     const workspaces = Array.from(this.graph.workspaces(at))
     const overlays = this.overlaysOf('producer', [], at)
     const placed = this.placed(at, workspaces)
     return {
       tool,
       ...(source === undefined ? {} : { source }),
+      ...(run === undefined ? {} : { run }),
       workspaces: this.list(() =>
         mapped(workspaces, workspace =>
           this.workspace([at], workspace, placed.get(workspace)),

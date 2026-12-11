@@ -1,5 +1,5 @@
 import { isJsonValue } from '../util/canonical-json.js'
-import { unorderedDifference } from '../util/unordered-json.js'
+import { unorderedDifference, unorderedDigest } from '../util/unordered-json.js'
 
 import type { ListOrder } from '../util/unordered-json.js'
 
@@ -36,4 +36,12 @@ export function cycloneDXDifference(a: unknown, b: unknown): string | undefined 
     throw new TypeError('A BOM holds a value JSON cannot')
   }
   return unorderedDifference(a, b, INVENTORY)
+}
+
+/** A BOM's `run`: its digest as equivalence reads it. */
+export function cycloneDXRun(bom: unknown): string {
+  if (!isJsonValue(bom)) {
+    throw new TypeError('A BOM holds a value JSON cannot')
+  }
+  return unorderedDigest(bom, INVENTORY)
 }

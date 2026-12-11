@@ -20,6 +20,7 @@ import {
 import { CYCLONEDX_OVERLAYS } from './cyclonedx-overlays.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../overlay/overlay-records.js'
 import { nestedObjectText } from '../testing/test-utils.js'
+import { cycloneDXRun } from './cyclonedx-equivalence.js'
 import { addCycloneDX, cycloneDXPurl } from './cyclonedx-read.js'
 
 import type { MicroSBOMListFlags } from '../format/document.js'
@@ -247,13 +248,22 @@ describe('addCycloneDX', () => {
     expect(await validateMicroSBOM(await overlays.document(), REGISTRY)).toEqual([])
   })
 
-  it('refuses a second BOM with the source of one the store holds, before changing it', async () => {
-    const { overlays } = await read(CYCLONEDX_FULL, 'bom.json')
-    const before = JSON.stringify(await overlays.document())
-    await expect(addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'bom.json' })).rejects.toHaveProperty(
-      'rule',
-      'sameProducer',
+  it('reads two BOMs with one source as two producers, named by their runs', async () => {
+    const { overlays, producer } = await read(CYCLONEDX_FULL, 'bom.json')
+    const other = await addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'bom.json' })
+    expect(other).not.toBe(producer)
+    const { producers } = await microSBOMMacrograph(overlays)
+    expect(producers.map(({ source, run }) => `${source} ${run}`).sort()).toEqual(
+      [`bom.json ${cycloneDXRun(CYCLONEDX_FULL)}`, `bom.json ${cycloneDXRun(CYCLONEDX_1_5)}`].sort(),
     )
+    expect(await validateMicroSBOM(await overlays.document(), REGISTRY)).toEqual([])
+  })
+
+  it('reads one BOM, or an equivalent one, as one producer', async () => {
+    const { overlays, producer } = await read(CYCLONEDX_FULL, 'bom.json')
+    const before = JSON.stringify(await overlays.document())
+    expect(await addCycloneDX(overlays, CYCLONEDX_FULL, { source: 'bom.json' })).toBe(producer)
+    expect(await addCycloneDX(overlays, reorderedCycloneDX(CYCLONEDX_FULL), { source: 'bom.json' })).toBe(producer)
     expect(JSON.stringify(await overlays.document())).toBe(before)
   })
 
@@ -280,15 +290,16 @@ describe('addCycloneDX', () => {
     await addCycloneDX(overlays, CYCLONEDX_FULL, { source: 'bom.json' })
   })
 
-  it('refuses one of two reads of one source that overlap', async () => {
+  it('takes overlapping reads of one source', async () => {
     const overlays = new MicroSBOMOverlays(new MicroSBOMStore((id: string) => id), REGISTRY)
-    const reads = await Promise.allSettled([
+    await Promise.all([
       addCycloneDX(overlays, CYCLONEDX_FULL, { source: 'bom.json' }),
       addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'bom.json' }),
+      addCycloneDX(overlays, CYCLONEDX_FULL, { source: 'bom.json' }),
     ])
-    expect(reads.map(({ status }) => status)).toEqual(['fulfilled', 'rejected'])
     const { producers } = await microSBOMMacrograph(overlays)
-    expect(producers.map(({ source }) => source)).toEqual(['bom.json'])
-    await addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'other.json' })
+    expect(producers.map(({ run }) => run).sort()).toEqual(
+      [cycloneDXRun(CYCLONEDX_FULL), cycloneDXRun(CYCLONEDX_1_5)].sort(),
+    )
   })
 })

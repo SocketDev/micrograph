@@ -1,6 +1,6 @@
 import { addSingleMemberProducer } from '../lockfile/single-member-graph.js'
-import { readOncePerSource } from '../store/source-reads.js'
-import { CycloneDXError, cycloneDXCompleteness, parseCycloneDX } from './cyclonedx-bom.js'
+import { cycloneDXCompleteness, parseCycloneDX } from './cyclonedx-bom.js'
+import { cycloneDXRun } from './cyclonedx-equivalence.js'
 import { cycloneDXComponentOverlay } from './cyclonedx-overlays.js'
 
 import type { SingleMemberDependencies } from '../lockfile/single-member-graph.js'
@@ -27,17 +27,7 @@ export async function addCycloneDX<Values extends CycloneDXOverlayValues>(
   options: CycloneDXReadOptions = {},
 ): Promise<number> {
   const bom = parseCycloneDX(json)
-  return readOncePerSource(
-    overlays.store,
-    CYCLONEDX_TOOL,
-    options.source,
-    () =>
-      new CycloneDXError(
-        'sameProducer',
-        `The store holds a BOM read from ${options.source ?? 'no source'}: two BOMs need sources of their own`,
-      ),
-    () => read(overlays, bom, options),
-  )
+  return read(overlays, bom, cycloneDXRun(json), options)
 }
 
 /** The purl a component states, given its package's `id`, its bom-ref. */
@@ -69,6 +59,7 @@ export function cycloneDXDependencies(
 async function read<Values extends CycloneDXOverlayValues>(
   overlays: MicroSBOMOverlays<string, Values>,
   bom: CycloneDXBom,
+  run: string,
   options: CycloneDXReadOptions,
 ): Promise<number> {
   const refs = bom.components.map(({ bomRef }) => bomRef)
@@ -76,6 +67,7 @@ async function read<Values extends CycloneDXOverlayValues>(
   const { producer, packageAt } = await addSingleMemberProducer(overlays.store, {
     tool: CYCLONEDX_TOOL,
     source: options.source,
+    run,
     group: CYCLONEDX_GROUP,
     root: bom.root,
     refs,
