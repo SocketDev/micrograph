@@ -84,7 +84,7 @@ pub fn charge_sort(len: usize, work: &mut Work) -> Done<()> {
 
 type Ranks = FxMap<i32, i32>;
 type VisitPath<'a> = dyn FnMut(&mut Space, &mut Work, &[i32]) -> Done<()> + 'a;
-type Listers = FxMap<i32, Vec<i32>>;
+pub type Listers = FxMap<i32, Vec<i32>>;
 type ByLast = FxMap<i32, Vec<usize>>;
 type RowLists = FxMap<(i32, u32), usize>;
 type ListMaps = FxMap<usize, PositionMap>;

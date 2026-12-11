@@ -559,7 +559,8 @@
     "dependencies": {
       "kind": "dependency",
       "slot": "subject"
-    }
+    },
+    "uses": "use"
   },
   "rebinding": {
     "match": {

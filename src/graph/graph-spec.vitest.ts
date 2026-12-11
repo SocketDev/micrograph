@@ -268,6 +268,7 @@ describe('the domain binding', () => {
       walk: 'group',
       package: spec.kindIndex.get('package'),
       dependencies: { kind: dependency, slot: spec.kinds[dependency ?? -1]?.roles.indexOf('subject') },
+      uses: 'use',
     })
     expect(compileGraphSpec(atlasJson).domain).toBeUndefined()
   })
@@ -307,6 +308,20 @@ describe('the domain binding', () => {
         json.domain.dependencies.slot = 'dependsOn'
       }),
       'domain.dependencies.slot: leads to no package',
+    ],
+    [
+      'uses of no subject kind',
+      richWith(json => {
+        json.domain.uses = 'usage'
+      }),
+      'domain.uses: names no subject kind usage',
+    ],
+    [
+      'uses ending in no walk',
+      richWith(json => {
+        json.domain.uses = 'group'
+      }),
+      'domain.uses: ends in no walk group',
     ],
   ])
 })

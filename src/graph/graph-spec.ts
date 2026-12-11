@@ -143,6 +143,7 @@ export type GraphDomain = {
   readonly walk: string
   readonly package: number
   readonly dependencies: { readonly kind: number; readonly slot: number }
+  readonly uses: string
 }
 
 export type GraphEdgeSet = {
@@ -1213,7 +1214,12 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     }
     const where = 'domain.dependencies.slot'
     const slot = leadsTo(kinds, kind, role(kinds, kind, text(dependencies['slot'], where), where), packageKind, where)
-    return { walk: walk.name, package: packageKind, dependencies: { kind, slot } }
+    const uses = subjectNamed(subjects, domain['uses'], 'domain.uses')
+    const last = uses.levels.at(-1)
+    if (last?.type !== 'walk' || last.walk.name !== walk.name) {
+      fail('domain.uses', `ends in no walk ${walk.name}`)
+    }
+    return { walk: walk.name, package: packageKind, dependencies: { kind, slot }, uses: uses.name }
   }
   const domain = spec['domain'] === undefined ? undefined : compileDomain(spec['domain'])
 
@@ -1411,16 +1417,18 @@ export function compileGraphSpec(json: unknown): GraphSpec {
 
 const LIFT_FORMS: readonly GraphLiftForm[] = ['end', 'level', 'reach', 'name']
 
+function subjectNamed(subjects: ReadonlyMap<string, GraphSubject>, name: unknown, at: string): GraphSubject {
+  return subjects.get(text(name, at)) ?? fail(at, `names no subject kind ${String(name)}`)
+}
+
 function compileLift(
   kinds: readonly GraphKind[],
   subjects: ReadonlyMap<string, GraphSubject>,
   entry: Json,
   where: string,
 ): GraphLift {
-  const subjectNamed = (name: unknown, at: string) =>
-    subjects.get(text(name, at)) ?? fail(at, `names no subject kind ${String(name)}`)
-  const from = subjectNamed(entry['from'], `${where}.from`)
-  const to = subjectNamed(entry['to'], `${where}.to`)
+  const from = subjectNamed(subjects, entry['from'], `${where}.from`)
+  const to = subjectNamed(subjects, entry['to'], `${where}.to`)
   const form = LIFT_FORMS.find(each => each === entry['form']) ?? fail(`${where}.form`, 'is no lift form')
   const unfit = (): never => fail(where, `cannot lift ${from.name} to ${to.name} by ${form}`)
   const same = (x: readonly GraphSubjectLevel[], y: readonly GraphSubjectLevel[]) =>

@@ -86,6 +86,7 @@ export type GraphQueryNode =
       readonly targets: GraphQueryNode
     }
   | { readonly op: 'all' | 'reaches' | 'graph' | 'sources'; readonly input: GraphQueryNode }
+  | { readonly op: 'introducedBy'; readonly packages: GraphQueryNode; readonly cross?: GraphCrossingEntry }
   | {
       readonly op: 'why'
       readonly packages: GraphQueryNode
@@ -358,6 +359,13 @@ export const Q = {
     return new PathsExpr(
       { op: 'paths', walk, ...(cross === undefined ? {} : { cross }), sources: sources.node, targets: targets.node },
       walk,
+    )
+  },
+  /** The `uses` subjects whose direct dependency brings in one of the packages; `uses` is the spec domain's. */
+  introducedBy<K extends string>(uses: K, packages: NodesExpr, cross?: GraphCrossingEntry): SubjectsExpr<K> {
+    return new SubjectsExpr(
+      { op: 'introducedBy', packages: packages.node, ...(cross === undefined ? {} : { cross }) },
+      uses,
     )
   },
   /** Per package, the first `k` paths to a dependency naming it; `sources` defaults to the domain walk's `into`, or `from`. */
@@ -636,6 +644,8 @@ function childrenOf(node: GraphQueryNode): readonly GraphQueryNode[] {
       return [node.value, node.body]
     case 'paths':
       return [node.sources, node.targets]
+    case 'introducedBy':
+      return [node.packages]
     case 'why':
       return node.sources ? [node.packages, node.sources] : [node.packages]
     default:
@@ -745,9 +755,16 @@ export class GraphQueryEngine {
     const at = 'node' in node ? node.node : node
     const text = written(at)
     this.learnKinds(overlaysIn(at, new Set()))
+    const { sort, params } = this.nativeCompile(text, limits)
+    if ('node' in node && node.sort !== sort) {
+      throw new GraphQueryError('sort', `The query is typed ${node.sort} but answers ${sort}`)
+    }
+    return new GraphQueryPlan(at, sortOf(sort), params)
+  }
+
+  private nativeCompile(text: string, limits: GraphQueryLimits | undefined): { sort: string; params: string[] } {
     try {
-      const { sort, params } = this.engine.compile(text, limits ? written(limits) : null)
-      return new GraphQueryPlan(at, sortOf(sort), params)
+      return this.engine.compile(text, limits ? written(limits) : null)
     } catch (error) {
       throw rethrown(error)
     }

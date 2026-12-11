@@ -1,0 +1,63 @@
+import { describe, expect, it } from 'vitest'
+
+import { RICH_SBOM_SPEC } from '../format/document.js'
+import { Q } from './graph-query.js'
+import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
+import { FAILUREACCESS, dependenciesOf, example } from '../testing/test-domain.js'
+import { referencePaths } from '../testing/test-paths-reference.js'
+import { queryEngine, refusal, subjectPaths, valueOf } from '../testing/test-query.js'
+import { randomModules } from '../testing/test-utils.js'
+import { fieldsAt, groupWalk, withUnresolved } from '../testing/test-walk-reference.js'
+
+describe('introducedBy', () => {
+  it('gives §10 the direct dependencies that bring a package in', async () => {
+    const engine = queryEngine(RICH_SBOM_SPEC, JSON.parse(example('rich-sbom.md')))
+    const packages = Q.nodes('package', 'id', FAILUREACCESS)
+    const crossed = await valueOf(engine, Q.introducedBy('use', packages, 'all'), 'subjects')
+    expect(await subjectPaths(crossed.value)).toEqual([
+      [20, 19, 16, 13, 7],
+      [20, 19, 16, 15, 7],
+      [20, 19, 17, 14, 9],
+    ])
+    const uncrossed = await valueOf(engine, Q.introducedBy('use', packages), 'subjects')
+    expect(await subjectPaths(uncrossed.value)).toEqual([
+      [20, 19, 16, 13, 7],
+      [20, 19, 16, 15, 7],
+    ])
+  })
+
+  it('refuses a spec with no domain and packages of another kind', async () => {
+    const engine = queryEngine(RICH_SBOM_SPEC, JSON.parse(example('rich-sbom.md')))
+    expect(refusal(() => engine.compile(Q.introducedBy('use', Q.nodes('package'))))).toBeUndefined()
+    expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.introducedBy('leg', Q.nodes('place'))))).toBe('spec')
+    expect(refusal(() => engine.compile(Q.introducedBy('use', Q.nodes('member'))))).toBe('sort')
+    expect(refusal(() => engine.compile(Q.introducedBy('member', Q.nodes('package'))))).toBe('sort')
+  })
+})
+
+describe('introducedBy, against brute force', () => {
+  const seeds = Array.from({ length: 20 }, (_, at) => at + 1)
+
+  it.each(seeds)('finds the uses that bring a third of the packages in, modules %i', async seed => {
+    const doc = withUnresolved(randomModules(seed))
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const walk = groupWalk(doc)
+    const dependencies = [...dependenciesOf(doc)].filter(([pkg]) => pkg % 3 === seed % 3)
+    const ids = dependencies.map(([pkg]) => String(fieldsAt(doc, pkg)['id']))
+    const targets = dependencies.flatMap(([, named]) => named).sort((a, b) => a - b)
+    const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
+    const uses = await subjectPaths((await valueOf(engine, Q.subjects('use'), 'subjects')).value)
+    const packages = Q.named('package', 'id', Q.param('ids'))
+    for (const cross of [undefined, 'all', 'matching'] as const) {
+      const paths = referencePaths(walk, walk.sources, targets, cross, isUnresolved)
+      const expected = uses.filter(path => {
+        const [group = -1, node = -1] = path.slice(-2)
+        const on = paths.graph(group)?.states ?? []
+        return walk.roots(group).includes(node) && on.some(([source, at]) => source === group && at === node)
+      })
+      const found = await valueOf(engine, Q.introducedBy('use', packages, cross), 'subjects', { params: { ids } })
+      expect(await subjectPaths(found.value)).toEqual(expected)
+      expect(found.caveat).toEqual(paths.caveat(walk.sources))
+    }
+  })
+})
