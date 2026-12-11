@@ -777,8 +777,29 @@ impl Space {
         paths: Vec<Vec<i32>>,
         work: &mut Work,
     ) -> Done<Vec<Vec<i32>>> {
-        let mut ranks: HashMap<Vec<i32>, HashMap<i32, usize>> = HashMap::default();
+        let keys = self.subject_keys(kind, paths.iter().map(Vec::as_slice), work)?;
         let mut ranked = Vec::with_capacity(paths.len());
+        for (key, path) in keys.into_iter().zip(paths) {
+            let Some(key) = key else {
+                return error(format!("{kind} lists no subject {path:?}"));
+            };
+            ranked.push((key, path));
+        }
+        charge_sort(ranked.len(), work)?;
+        ranked.sort_unstable();
+        Ok(ranked.into_iter().map(|(_, path)| path).collect())
+    }
+
+    /// Per path, its rank at each level among what the level above lists, or `None` when some
+    /// level does not list it.
+    pub fn subject_keys<'a>(
+        &mut self,
+        kind: &str,
+        paths: impl Iterator<Item = &'a [i32]>,
+        work: &mut Work,
+    ) -> Done<Vec<Option<Vec<usize>>>> {
+        let mut ranks: HashMap<Vec<i32>, HashMap<i32, usize>> = HashMap::default();
+        let mut keys = Vec::new();
         for path in paths {
             let mut key = Vec::with_capacity(path.len());
             for (level, node) in path.iter().enumerate() {
@@ -795,14 +816,12 @@ impl Space {
                 }
                 match ranks.get(above).and_then(|rank| rank.get(node)) {
                     Some(&at) => key.push(at),
-                    None => return error(format!("{kind} lists no subject {path:?}")),
+                    None => break,
                 }
             }
-            ranked.push((key, path));
+            keys.push((key.len() == path.len()).then_some(key));
         }
-        charge_sort(ranked.len(), work)?;
-        ranked.sort_unstable();
-        Ok(ranked.into_iter().map(|(_, path)| path).collect())
+        Ok(keys)
     }
 
     /// The anchor, prefix and end of the subject `path` names, if it is one.

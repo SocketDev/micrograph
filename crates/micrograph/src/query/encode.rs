@@ -9,6 +9,7 @@ use crate::query::counts::Count;
 use crate::query::engine::{
     Answer, Failure, Listing, Nodes, Occurrences, Universe, UniverseNodes, Value, Variant,
 };
+use crate::query::explain::Explanation;
 use crate::query::relation::{PathListing, PathSegment, WhyListing};
 use crate::query::subjects::SubjectSet;
 use crate::work::Stats;
@@ -92,6 +93,27 @@ fn variants(found: &[Variant]) -> Json {
     json!({ "sort": "variants", "listings": found.iter().map(listing).collect::<Vec<_>>() })
 }
 
+fn explain(found: &[Explanation]) -> Json {
+    let listing = |explanation: &Explanation| {
+        json!({
+            "package": explanation.package,
+            "states": explanation.states,
+            "edges": explanation.edges,
+            "attributions": explanation
+                .attributions
+                .iter()
+                .map(|each| json!({
+                    "state": each.state,
+                    "overlay": each.overlay,
+                    "subject": each.subject,
+                    "value": each.value,
+                }))
+                .collect::<Vec<_>>(),
+        })
+    };
+    json!({ "sort": "explain", "listings": found.iter().map(listing).collect::<Vec<_>>() })
+}
+
 fn why(found: &[WhyListing]) -> Json {
     let listing = |listing: &WhyListing| {
         let mut written = json!({
@@ -156,6 +178,7 @@ fn value(value: &Value, handles: &mut Handles) -> Json {
         Value::All(found) => listings("all", found),
         Value::Why(found) => why(found),
         Value::Variants(found) => variants(found),
+        Value::Explain(found) => explain(found),
         Value::Graphs(graphs) => json!({
             "sort": "graph",
             "graphs": graphs

@@ -1,4 +1,4 @@
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -173,6 +173,12 @@ pub enum Node {
         #[serde(rename = "bySource")]
         by_source: bool,
     },
+    Explain {
+        packages: Box<Node>,
+        overlays: Vec<String>,
+        sources: Option<Box<Node>>,
+        cross: Option<Entry>,
+    },
     Reaches {
         input: Box<Node>,
     },
@@ -217,6 +223,7 @@ impl Node {
             Node::IntroducedBy { .. } => "introducedBy",
             Node::Dependents { .. } => "dependents",
             Node::Variants { .. } => "variants",
+            Node::Explain { .. } => "explain",
             Node::Reaches { .. } => "reaches",
             Node::Graph { .. } => "graph",
             Node::Sources { .. } => "sources",
@@ -264,6 +271,7 @@ enum Sort {
     Graph,
     Why,
     Variants,
+    Explain,
 }
 
 impl Sort {
@@ -281,6 +289,7 @@ impl Sort {
             Sort::Graph => "graph".into(),
             Sort::Why => "why".into(),
             Sort::Variants => "variants".into(),
+            Sort::Explain => "explain".into(),
         }
     }
 }
@@ -360,7 +369,7 @@ pub fn compile(
     })
 }
 
-impl Compiler<'_> {
+impl<'a> Compiler<'a> {
     fn subject(&self, kind: &str) -> Done<&Subject> {
         match self.spec.subject(kind) {
             Some(subject) => Ok(subject),
@@ -408,6 +417,27 @@ impl Compiler<'_> {
             Sort::Relation { sources, .. } => Ok(sources),
             found => takes(op, "paths", &found),
         }
+    }
+
+    // The domain walk and the kinds its sources may be, checking `packages` and `sources`.
+    fn domain_sources(
+        &mut self,
+        packages: &Node,
+        sources: Option<&Node>,
+        crosses: bool,
+        op: &str,
+        depth: f64,
+    ) -> Done<(&'a Walk, Vec<i32>)> {
+        let (domain, walk) = self.spec.domain_walk()?;
+        crossed_into(walk, crosses)?;
+        let allowed: Vec<i32> = std::iter::once(walk.from)
+            .chain(walk.cross.map(|crossing| crossing.into))
+            .collect();
+        self.kinds_within(packages, &[domain.package], op, "packages", depth)?;
+        if let Some(sources) = sources {
+            self.kinds_within(sources, &allowed, op, "sources", depth)?;
+        }
+        Ok((walk, allowed))
     }
 
     fn kinds_within(
@@ -705,17 +735,45 @@ impl Compiler<'_> {
                 cross,
                 ..
             } => {
-                let (domain, walk) = self.spec.domain_walk()?;
-                crossed_into(walk, cross.is_some())?;
-                let allowed: Vec<i32> = std::iter::once(walk.from)
-                    .chain(walk.cross.map(|crossing| crossing.into))
-                    .collect();
-                self.kinds_within(packages, &[domain.package], op, "packages", deeper)?;
-                if let Some(sources) = sources {
-                    self.kinds_within(sources, &allowed, op, "sources", deeper)?;
-                }
+                self.domain_sources(packages, sources.as_deref(), cross.is_some(), op, deeper)?;
                 positive(*k, "k", op)?;
                 Sort::Why
+            }
+            Node::Explain {
+                packages,
+                overlays,
+                sources,
+                cross,
+            } => {
+                let (walk, allowed) =
+                    self.domain_sources(packages, sources.as_deref(), cross.is_some(), op, deeper)?;
+                let mut named = HashSet::default();
+                for overlay in overlays {
+                    if !named.insert(overlay) {
+                        return query_error(
+                            Rule::Overlay,
+                            format!("{op} names overlay {overlay} twice"),
+                        );
+                    }
+                    let Some(kind) = (self.overlay_kind)(overlay) else {
+                        return query_error(
+                            Rule::Overlay,
+                            format!("No overlay {overlay} names subjects"),
+                        );
+                    };
+                    let Some(last) = self.subject(&kind)?.levels.last() else {
+                        return error(format!("Subject kind {kind} has no levels"));
+                    };
+                    if last.kind() != walk.node && !allowed.contains(&last.kind()) {
+                        return query_error(
+                            Rule::Sort,
+                            format!(
+                                "{op} takes overlays ending in the walk's nodes or sources, not {overlay} of {kind}"
+                            ),
+                        );
+                    }
+                }
+                Sort::Explain
             }
             Node::Reaches { input } => {
                 self.relation(input, deeper, op)?;

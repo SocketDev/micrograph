@@ -44,6 +44,23 @@ pub struct SourceGraph {
     pub edges: Vec<(usize, usize)>,
 }
 
+type SpannedGraph = (Vec<(i32, i32)>, Vec<(usize, usize)>);
+
+/// How a path enters a source: as a query source's root, or across a crossing node.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Route {
+    Source(i32),
+    Crossing(i32),
+}
+
+/// The union of a relation's source graphs to some of its targets, and each source's
+/// entering routes, ascending.
+pub struct Explained {
+    pub states: Vec<(i32, i32)>,
+    pub edges: Vec<(usize, usize)>,
+    pub routes: Vec<(i32, Route)>,
+}
+
 #[derive(Clone)]
 pub struct PathSegment {
     pub source: i32,
@@ -689,56 +706,112 @@ impl Relation {
     pub fn graphs(&self, work: &mut Work) -> Done<Vec<SourceGraph>> {
         let mut found = Vec::new();
         for (source, roots) in &self.roots {
-            let mut seen: FxSet<(i32, i32)> = roots
+            work.steps(roots.len())?;
+            let roots: Vec<(i32, i32)> = roots
                 .iter()
                 .copied()
                 .filter(|&(_, root)| self.on_path(root))
                 .collect();
-            if seen.is_empty() {
+            if roots.is_empty() {
                 continue;
             }
-            let mut walk: Vec<(i32, i32)> = seen.iter().copied().collect();
-            while let Some((read, state)) = walk.pop() {
-                for (to, read) in self.next(read, state) {
-                    work.one()?;
-                    if self.on_path(to) && seen.insert((read, to)) {
-                        walk.push((read, to));
-                    }
-                }
-            }
-            let mut ids: Vec<(i32, i32)> = seen.into_iter().collect();
-            ids.sort_unstable_by_key(|&(read, state)| (read, self.nodes[state as usize]));
-            let index: FxMap<(i32, i32), usize> =
-                ids.iter().enumerate().map(|(at, &id)| (id, at)).collect();
-            let mut edges = Vec::new();
-            for (from, &(read, state)) in ids.iter().enumerate() {
-                for (to, read) in self.next(read, state) {
-                    work.one()?;
-                    if let Some(&to) = index.get(&(read, to)) {
-                        edges.push((from, to));
-                    }
-                }
-            }
-            edges.sort_unstable();
+            let (states, edges) = self.spanned(&self.hit, roots, work, |_, _| {})?;
             found.push(SourceGraph {
                 source: *source,
-                states: ids
-                    .iter()
-                    .map(|&(read, state)| (read, self.nodes[state as usize]))
-                    .collect(),
+                states,
                 edges,
             });
         }
         Ok(found)
     }
 
-    fn next(&self, read: i32, state: i32) -> impl Iterator<Item = (i32, i32)> + '_ {
+    /// The states and edges of every source's graph to `targets`, a subset of the relation's,
+    /// ascending, with the routes that enter each source.
+    pub fn explained(&self, targets: &[i32], work: &mut Work) -> Done<Explained> {
+        let hit = reaching(
+            &self.components,
+            &self.below,
+            &self.nodes,
+            |node| targets.binary_search(&node).is_ok(),
+            work,
+        )?;
+        let mut roots = Vec::new();
+        let mut routes = Vec::new();
+        for (source, listed) in &self.roots {
+            work.steps(listed.len())?;
+            for &(read, root) in listed {
+                if hit[self.component(root)] {
+                    roots.push((read, root));
+                    routes.push((read, Route::Source(*source)));
+                }
+            }
+        }
+        let (states, edges) = self.spanned(&hit, roots, work, |node, entered| {
+            routes.push((entered, Route::Crossing(node)));
+        })?;
+        charge_sort(routes.len(), work)?;
+        routes.sort_unstable();
+        routes.dedup();
+        Ok(Explained {
+            states,
+            edges,
+            routes,
+        })
+    }
+
+    // The states in components `hit` marks reachable from `roots`, in position order, and the
+    // edges between them as indices, telling `crossed` each crossing's node and the source it
+    // enters.
+    fn spanned(
+        &self,
+        hit: &[bool],
+        roots: Vec<(i32, i32)>,
+        work: &mut Work,
+        mut crossed: impl FnMut(i32, i32),
+    ) -> Done<SpannedGraph> {
+        let mut seen: FxSet<(i32, i32)> = roots.iter().copied().collect();
+        let mut walk: Vec<(i32, i32)> = seen.iter().copied().collect();
+        while let Some((read, state)) = walk.pop() {
+            for (_, to, read) in self.next(read, state) {
+                work.one()?;
+                if hit[self.component(to)] && seen.insert((read, to)) {
+                    walk.push((read, to));
+                }
+            }
+        }
+        let mut ids: Vec<(i32, i32)> = seen.into_iter().collect();
+        charge_sort(ids.len(), work)?;
+        ids.sort_unstable_by_key(|&(read, state)| (read, self.nodes[state as usize]));
+        let index: FxMap<(i32, i32), usize> =
+            ids.iter().enumerate().map(|(at, &id)| (id, at)).collect();
+        let mut edges = Vec::new();
+        for (from, &(read, state)) in ids.iter().enumerate() {
+            for (edge, to, read) in self.next(read, state) {
+                work.one()?;
+                if let Some(&to) = index.get(&(read, to)) {
+                    edges.push((from, to));
+                    if self.enters[edge] != -1 {
+                        crossed(self.nodes[state as usize], read);
+                    }
+                }
+            }
+        }
+        charge_sort(edges.len(), work)?;
+        edges.sort_unstable();
+        let states = ids
+            .iter()
+            .map(|&(read, state)| (read, self.nodes[state as usize]))
+            .collect();
+        Ok((states, edges))
+    }
+
+    fn next(&self, read: i32, state: i32) -> impl Iterator<Item = (usize, i32, i32)> + '_ {
         let from = self.edges.start[state as usize] as usize;
         self.edges
             .of(state)
             .iter()
             .enumerate()
-            .map(move |(at, &to)| (to, self.read_across(from + at, read)))
+            .map(move |(at, &to)| (from + at, to, self.read_across(from + at, read)))
     }
 
     // The source a state is read under across an edge entry: the one a crossing enters.

@@ -103,6 +103,13 @@ export type GraphQueryNode =
       readonly total: boolean
       readonly bySource: boolean
     }
+  | {
+      readonly op: 'explain'
+      readonly packages: GraphQueryNode
+      readonly overlays: readonly string[]
+      readonly sources?: GraphQueryNode
+      readonly cross?: GraphCrossingEntry
+    }
 
 export type GraphQuerySort =
   | 'nodes'
@@ -114,6 +121,7 @@ export type GraphQuerySort =
   | 'graph'
   | 'why'
   | 'variants'
+  | 'explain'
   | `paths:${string}`
   | `subjects:${string}`
   | `occurrences:${string}`
@@ -414,6 +422,24 @@ export const Q = {
   variants(workspaces?: SubjectsExpr<string>): QueryExpr<'variants'> {
     return new QueryExpr({ op: 'variants', ...(workspaces === undefined ? {} : { workspaces: workspaces.node }) }, 'variants')
   },
+  /** Per package, the states and edges on a path to a dependency naming it, with the overlay values their subjects hold; `sources` defaults as in `why`. */
+  explain(
+    packages: NodesExpr,
+    overlays: readonly string[] = [],
+    options: { readonly sources?: NodesExpr; readonly cross?: GraphCrossingEntry } = {},
+  ): QueryExpr<'explain'> {
+    const { sources, cross } = options
+    return new QueryExpr(
+      {
+        op: 'explain',
+        packages: packages.node,
+        overlays,
+        ...(sources === undefined ? {} : { sources: sources.node }),
+        ...(cross === undefined ? {} : { cross }),
+      },
+      'explain',
+    )
+  },
   overlay(name: string): { eq(value: unknown): OverlayTest; exists(): OverlayTest } {
     return {
       eq: value => new OverlayTest(name, 'eq', value, false, undefined),
@@ -557,6 +583,21 @@ export type GraphVariant = {
   readonly dependencies: readonly number[]
 }
 
+/** States and edges as in `GraphSourceGraph`; attributions by state, then overlay as given, then subject. */
+export type GraphExplanation = {
+  readonly package: number
+  readonly states: readonly (readonly [source: number, node: number])[]
+  readonly edges: readonly (readonly [from: number, to: number])[]
+  readonly attributions: readonly GraphStateAttribution[]
+}
+
+export type GraphStateAttribution = {
+  readonly state: number
+  readonly overlay: string
+  readonly subject: readonly number[]
+  readonly value: unknown
+}
+
 /** `unresolved` and `incomplete` as the run's problems, for this source alone. */
 export type GraphReach = {
   readonly source: number
@@ -584,6 +625,7 @@ export type GraphQueryValue =
   | { readonly sort: 'graph'; readonly graphs: readonly GraphSourceGraph[] }
   | { readonly sort: 'why'; readonly listings: readonly GraphWhyListing[] }
   | { readonly sort: 'variants'; readonly listings: readonly GraphVariant[] }
+  | { readonly sort: 'explain'; readonly listings: readonly GraphExplanation[] }
 
 /** The flagged nodes and sources the run read, of which more may exist (`unresolved`) or do (`incomplete`). */
 export type GraphQueryProblem = { readonly kind: 'unresolved' | 'incomplete'; readonly nodes: readonly number[] }
@@ -641,6 +683,11 @@ function overlaysIn(node: GraphQueryNode, found: Set<string>): Set<string> {
   if (node.op === 'where') {
     found.add(node.overlay)
   }
+  if (node.op === 'explain') {
+    for (const overlay of node.overlays) {
+      found.add(overlay)
+    }
+  }
   for (const child of childrenOf(node)) {
     overlaysIn(child, found)
   }
@@ -682,6 +729,7 @@ function childrenOf(node: GraphQueryNode): readonly GraphQueryNode[] {
     case 'dependents':
       return [node.packages]
     case 'why':
+    case 'explain':
       return node.sources ? [node.packages, node.sources] : [node.packages]
     case 'variants':
       return node.workspaces ? [node.workspaces] : []
@@ -733,6 +781,7 @@ function sortOf(sort: string): GraphQuerySort {
     case 'graph':
     case 'why':
     case 'variants':
+    case 'explain':
       return sort
   }
   const at = sort.indexOf(':')
