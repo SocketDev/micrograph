@@ -83,7 +83,7 @@ import type {
   MicroSBOMRegistry,
 } from './overlay-registry.js'
 import type { GraphUnscoped } from './overlay-records.js'
-import type { GraphItemSpot } from './overlay-items.js'
+import type { GraphItemSpot, GraphLoadedItems } from './overlay-items.js'
 import type { GraphValueType } from '../graph/graph-spec.js'
 import type { GraphSubjectGraph } from './subject-index.js'
 
@@ -277,7 +277,6 @@ export async function graphItemReader<Values>(
 ): Promise<GraphItemReader> {
   const items = new GraphItemReader(
     (owner, counted) => reader.chargeItems(owner, counted),
-    reader.texts.text,
     (name, value) => graphSharedSpecOf(registry, name)?.isValue(value) === true,
   )
   await items.prepare(
@@ -766,8 +765,9 @@ export async function graphOverlayRecordsOf(
   layouts: readonly GraphOverlayLayout[],
   start: number,
   texts: GraphValueTexts = new GraphValueTexts(),
+  loaded?: GraphLoadedItems,
 ): Promise<GraphEncodedOverlays> {
-  const { chunks, scoped } = await pooledRecords(layouts, start, texts)
+  const { chunks, scoped } = await pooledRecords(layouts, start, texts, loaded)
   return {
     chunks: chunks.map(({ name, text, ref }) => ({
       name,
@@ -792,18 +792,7 @@ type PooledRecord = {
 
 // Every chunk precedes the scoped records and is placed by its text, and
 // item numbers follow every item, so all are pooled before any is written.
-async function pooledRecords(
-  layouts: readonly GraphOverlayLayout[],
-  start: number,
-  texts: GraphValueTexts,
-): Promise<{
-  chunks: ReturnType<GraphRecordPool['place']>
-  scoped: PooledRecord[]
-}> {
-  const pool = new GraphRecordPool()
-  // Every value held was found I-JSON when it was set or read.
-  const held = texts.reading()
-  const items = new GraphItemWriter(held.text)
+async function collectItems(items: GraphItemWriter, layouts: readonly GraphOverlayLayout[]): Promise<void> {
   for (const { name, spec, valueOf } of layouts) {
     const type = graphSubjectValueType(spec)
     if (graphWrittenApart(type)) {
@@ -816,6 +805,27 @@ async function pooledRecords(
     }
   }
   items.number()
+}
+
+async function pooledRecords(
+  layouts: readonly GraphOverlayLayout[],
+  start: number,
+  texts: GraphValueTexts,
+  loaded: GraphLoadedItems | undefined,
+): Promise<{
+  chunks: ReturnType<GraphRecordPool['place']>
+  scoped: PooledRecord[]
+}> {
+  const pool = new GraphRecordPool()
+  // Every value held was found I-JSON when it was set or read. Items' texts
+  // are needed only while writing.
+  const held = texts.reading().local()
+  const items = new GraphItemWriter(held.text)
+  if (loaded) {
+    items.seed(loaded)
+  } else {
+    await collectItems(items, layouts)
+  }
   const scoped: PooledRecord[] = []
   const add = async (
     name: string,
@@ -1067,6 +1077,8 @@ export type GraphOverlayLoadOptions = {
 export class GraphOverlays<S extends GraphOverlayStore, Values> {
   private readonly values = new Map<GraphOverlayName<Values>, HeldValues>()
   private loaded: LoadedDocument<Values> | undefined
+  // Until a value is added, what a writer would collect again.
+  private loadedItems: GraphLoadedItems | undefined
   private readonly scopeIndex = new Map<
     GraphOverlayName<Values>,
     ScopeIndex
@@ -1135,6 +1147,13 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     }
     items.finish()
     this.loaded = { index, numbering, overlays: loaded }
+    // Values that are not written, or that no subject uses, may hold items no
+    // written value does.
+    const writesEveryValue = [...loaded].every(
+      ([name, { records }]) =>
+        this.isWritten(name) && records.every(({ reading }) => reading.used.length === reading.listed.length),
+    )
+    this.loadedItems = writesEveryValue ? items.loaded() : undefined
   }
 
   private async loadOverlay(
@@ -1230,10 +1249,12 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   }
 
   get writtenNames(): GraphOverlayName<Values>[] {
-    return this.names.filter(name => {
-      const spec = this.registry[name]
-      return isGraphSharedSpec(spec) || spec.written !== false
-    })
+    return this.names.filter(name => this.isWritten(name))
+  }
+
+  private isWritten(name: GraphOverlayName<Values>): boolean {
+    const spec = this.registry[name]
+    return isGraphSharedSpec(spec) || spec.written !== false
   }
 
   size(name: GraphOverlayName<Values>): number {
@@ -1603,6 +1624,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       await this.laidOut(numbering),
       numbering.end,
       this.texts,
+      this.loadedItems,
     )
   }
 
@@ -1687,6 +1709,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
         await this.laidOut(numbering),
         numbering.end,
         this.texts,
+        this.loadedItems,
       ),
     )
     for (const { name, text } of chunks) {
@@ -1844,6 +1867,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     }
     this.scopeIndex.delete(name)
     this.generation++
+    this.loadedItems = undefined
     for (const [at, node] of path.entries()) {
       if (
         !Number.isInteger(node) ||
