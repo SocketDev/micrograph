@@ -13,7 +13,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/minimal-banner-light.svg" alt="Minimal" height="110">
   </picture>
   <br>
-  A spec declares node kinds and edges<br>Everything else is a named, optional overlay<br>Readers skip overlays they don&#x27;t know
+  Only node kinds and edges are required, so any tool can write a valid graph<br>Licenses, hashes and advisories are optional overlays: state what you know, nothing more<br>Readers skip overlays they don't know, so specs grow without breaking old tools
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/composable-banner-light.svg" alt="Composable" height="110">
   </picture>
   <br>
-  Graphs merge by union, in any order, any number of times<br>Equal parts are stored once<br>Equal graphs are equal bytes
+  Graphs from different tools and builds merge by union, in any order, any number of times<br>Shared dependencies are stored once, so size follows what is distinct, not what repeats<br>Equal graphs are equal bytes, so a hash identifies a graph
 </p>
 
 <p align="center">
@@ -33,7 +33,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/lightweight-banner-light.svg" alt="Lightweight" height="110">
   </picture>
   <br>
-  Micrograph: one flat JSON array, references as positions<br>Strings and subtrees are written once<br>Macrograph: the same graph expanded for reading
+  One flat JSON array with positions as references: small on disk, quick to load, written as a stream<br>Every string and repeated subtree is written once, so repetitive SBOMs shrink the most<br>Expands to a nested macrograph for people to read, and imports back without loss
 </p>
 
 <p align="center">
@@ -43,7 +43,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/fast-banner-light.svg" alt="Fast" height="110">
   </picture>
   <br>
-  Native Rust engine over hybrid bitsets<br>Answers stream<br>Every query runs within a memory budget
+  Queries run in a native Rust engine over compact bitsets, with no database or server<br>Answers stream in chunks, so hosts can process them as they arrive<br>Each query runs within a memory budget, so a huge graph cannot exhaust the host
 </p>
 
 Query language: [docs/query-language.md](docs/query-language.md).
