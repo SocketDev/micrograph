@@ -1,6 +1,6 @@
 # Socket μgraph
 
-A spec language and engine for lightweight, information-rich graphs. A spec declares node kinds, edges, walks and overlays; the engine builds, composes, validates and queries graphs of any spec.
+A spec language and engine for minimalist, lightweight, composable graphs. A spec declares node kinds, edges, walks and overlays; the engine builds, composes, validates and queries graphs of any spec.
 
 - **Micrograph** (μgraph): a graph's document, one flat JSON array; its header names the spec.
 - **Macrograph**: the same graph expanded for reading; imports back to its micrograph.
@@ -8,7 +8,7 @@ A spec language and engine for lightweight, information-rich graphs. A spec decl
 - **Flat:** references are positions. Written as a stream.
 - **Shared:** equal subtrees are one record.
 - **Canonical:** one order and encoding, so equal graphs are equal bytes.
-- **Composes by union:** commutative, associative, idempotent.
+- **Composes by union:** graphs written apart merge into one, in any order, any number of times. Commutative, associative, idempotent.
 
 Query language: [docs/query-language.md](docs/query-language.md).
 
