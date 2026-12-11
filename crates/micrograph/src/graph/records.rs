@@ -334,15 +334,46 @@ impl Records {
         Ok(parsed)
     }
 
-    pub(crate) fn add(&mut self, parsed: Parsed) {
-        self.kinds.push(parsed.kind as i32);
-        self.forms.push(parsed.form as u32);
-        for list in parsed.lists {
-            self.targets.extend_from_slice(&list);
+    pub(crate) fn push_row<'a>(
+        &mut self,
+        kind: usize,
+        form: usize,
+        strings: &[Option<Symbol>],
+        lists: impl IntoIterator<Item = &'a [i32]>,
+    ) {
+        self.kinds.push(kind as i32);
+        self.forms.push(form as u32);
+        for list in lists {
+            self.targets.extend_from_slice(list);
             self.list_start.push(self.targets.len() as u32);
         }
-        self.strings.extend(parsed.strings);
+        self.strings.extend_from_slice(strings);
         self.close();
+    }
+
+    /// Drops the rows from `size` on; the strings they interned stay.
+    pub(crate) fn truncate(&mut self, size: usize) {
+        if size >= self.size {
+            return;
+        }
+        let lists = self.list_at[size] as usize;
+        self.targets.truncate(self.list_start[lists] as usize);
+        self.list_start.truncate(lists + 1);
+        self.strings.truncate(self.string_at[size] as usize);
+        self.kinds.truncate(size);
+        self.forms.truncate(size);
+        self.list_at.truncate(size + 1);
+        self.string_at.truncate(size + 1);
+        self.size = size;
+    }
+
+    pub(crate) fn intern(&mut self, text: &str) -> Done<Symbol> {
+        self.interner.intern(text)
+    }
+
+    pub(crate) fn add(&mut self, parsed: Parsed) {
+        let lists = parsed.lists.iter().map(Vec::as_slice);
+        self.push_row(parsed.kind, parsed.form, &parsed.strings, lists);
     }
 }
 

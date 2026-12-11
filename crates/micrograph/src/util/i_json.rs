@@ -232,6 +232,18 @@ fn string_end(json: &[u8], text: &str, mut at: usize) -> Result<Option<(usize, b
     }
 }
 
+/// A string's UTF-16, decoded into `into` unless I-JSON refuses it (§2.1).
+pub(crate) fn i_json_utf16(units: &[u16], into: &mut String) -> Done<()> {
+    let refused = |broken: String| Fail::Error(format!("A string that {broken} is not I-JSON"));
+    into.clear();
+    for char in char::decode_utf16(units.iter().copied()) {
+        let char = char.map_err(|_| refused("has a lone surrogate".into()))?;
+        noncharacter(char.into()).map_err(refused)?;
+        into.push(char);
+    }
+    Ok(())
+}
+
 fn noncharacter(point: u32) -> Result<(), String> {
     if is_noncharacter(point) {
         return Err(format!("has noncharacter U+{point:04X}"));
