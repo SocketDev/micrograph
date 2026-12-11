@@ -9,7 +9,7 @@ import type {
   GraphQueryValue,
 } from './graph-query.js'
 
-export const GRAPH_QUERY_NATIVE_VERSION = '0.11.0'
+export const GRAPH_QUERY_NATIVE_VERSION = '0.12.0'
 
 export type NativeListOptions = {
   readonly budget: number
@@ -41,8 +41,8 @@ export type NativeSpec = { compiled(): string }
 export type GraphQueryNative = {
   version(): string
   queryRules(): string[]
-  // Compiles a spec's JSON text as `compileGraphSpec` does, also refusing lone surrogates,
-  // numbers beyond binary64's range and duplicate names; refusals start `spec:` and a newline.
+  // Compiles a spec's JSON text as `compileGraphSpec` compiles its value, also refusing duplicate
+  // names and numbers beyond binary64; refusals start `spec:` and a newline.
   NativeSpec: new (spec: string) => NativeSpec
   NativeEngine: new (
     spec: NativeSpec,

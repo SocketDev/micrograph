@@ -180,7 +180,6 @@ const ACCEPTED: readonly Authored[] = [
     set('kinds.4.forms.3.flags', ['incomplete', 'unresolved', 'incomplete']),
     set('kinds.4.forms.3.absent', ['dependsOn', 'dependsOn']),
   ]],
-  ['two kinds of one name', ATLAS, [set('kinds.-', { name: 'place', identity: [{ name: 'code', type: 'string' }], slots: [] })]],
   ['a fractional version', ATLAS, [set('version', 1.5)]],
   ['a slot no form renames, of a name objects inherit', ATLAS, [
     set('kinds.1.slots.-', { role: 'constructor', arity: 'set', target: 'stop' }),
@@ -191,6 +190,7 @@ const REFUSED: readonly Authored[] = [
   ['a spec of no object', RICH, [set('', [])], 'Spec root: is no object'],
   ['no blocks', RICH, [drop('blocks')], 'Spec blocks: is no list'],
   ['a block of no name', RICH, [set('blocks.1', 5)], 'Spec blocks[1]: is no string'],
+  ['two kinds of one name', ATLAS, [set('kinds.-', { name: 'place', identity: [], slots: [] })], 'Spec kind place: is named twice'],
   ['a block of no kind', RICH, [set('blocks.-', 'nothing')], 'Spec blocks: names no kind nothing'],
   ['no kinds', RICH, [drop('kinds')], 'Spec kinds: is no list'],
   ['a kind of no object', RICH, [set('kinds.2', 'member')], 'Spec kinds[2]: is no object'],

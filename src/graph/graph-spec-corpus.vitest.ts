@@ -18,6 +18,16 @@ import { GraphSpecError } from './graph-spec.js'
 
 const CASES = specCorpus()
 
+const TEXTS: readonly (readonly [string, string | undefined])[] = [
+  ['a\ud800', 'Spec text: has a lone surrogate'],
+  ['\udc00b', 'Spec text: has a lone surrogate'],
+  ['\ud83d\ude00', undefined],
+  ['\ufdd0', 'Spec text: has noncharacter U+FDD0'],
+  ['a\uffff', 'Spec text: has noncharacter U+FFFF'],
+  ['\u{10fffe}', 'Spec text: has noncharacter U+10FFFE'],
+  ['\ufffd', undefined],
+]
+
 function nativeOutcome(json: unknown): SpecOutcome {
   try {
     return { compiled: JSON.parse(new NATIVE.NativeSpec(JSON.stringify(json)).compiled()) }
@@ -68,7 +78,7 @@ describe('a spec compiled natively', () => {
     const next = random(0x2545f491)
     const pick = (bound: number) => below(next, bound)
     const bases = ['src/format/rich-sbom-spec.json', 'src/testing/test-atlas-spec.json'].map(specBase)
-    const pool: unknown[] = [null, true, false, 0, 1, 2, -1, 1.5, '', [], {}, [[]], ['reached'], 'cycle', '0', '10']
+    const pool: unknown[] = [null, true, false, 0, 1, 2, -1, 1.5, '', [], {}, [[]], ['reached'], 'cycle', '0', '10', ...TEXTS.map(([text]) => text)]
     for (const base of bases) {
       pool.push(...new Set(texts(base)))
     }
@@ -119,8 +129,22 @@ describe('a spec compiled natively', () => {
     )
   })
 
-  it('refuses lone surrogates, numbers beyond binary64 and duplicate names', () => {
-    for (const text of ['{"name":"a","name":"b"}', '"\\ud800"', '{"version":1e400}', '[']) {
+  it('refuses lone surrogates and noncharacters as compileGraphSpec does', () => {
+    const base = specBase('src/testing/test-atlas-spec.json')
+    for (const [text, refused] of TEXTS) {
+      for (const json of [
+        editedSpec(base, [{ path: ['name'], value: text }]),
+        editedSpec(base, [{ path: ['subjects', text], value: [{ block: 'place' }] }]),
+      ]) {
+        const expected = specOutcome(json)
+        expect(expected).toEqual(refused === undefined ? { compiled: expect.anything() } : { refused })
+        expect(nativeOutcome(json)).toEqual(expected)
+      }
+    }
+  })
+
+  it('refuses text with duplicate names, numbers beyond binary64 or no JSON', () => {
+    for (const text of ['{"name":"a","name":"b"}', '{"version":1e400}', '[']) {
       expect(() => new NATIVE.NativeSpec(text)).toThrow(/^spec:\nSpec text: /)
     }
   })

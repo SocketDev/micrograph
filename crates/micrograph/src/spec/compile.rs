@@ -12,7 +12,6 @@ use super::rules::{
 use super::walks::{compile_subjects, compile_walks};
 use super::{Arity, Form, IdentityField, Kind, ParseStep, Rules, Slot, Spec, StringField};
 
-/// Kinds by index and by name; a name two kinds share is the later one's.
 pub struct Scope<'a> {
     pub kinds: &'a [Kind],
     pub kind_index: &'a HashMap<String, usize>,
@@ -46,8 +45,7 @@ impl Spec {
     /// Compiles a spec from its JSON text, refusing one that names what it
     /// does not have or whose paths meet the wrong kinds.
     pub fn compile(json: &str) -> Result<Spec, SpecError> {
-        let parsed =
-            Json::parse(json).map_err(|problem| SpecError::Unreadable(problem.to_string()))?;
+        let parsed = Json::parse(json).map_err(SpecError::Unreadable)?;
         compile(&parsed)
     }
 }
@@ -432,7 +430,12 @@ fn compile_kinds(
     raw: Vec<RawKind>,
     blocks: &[String],
 ) -> Compiled<(Vec<Kind>, HashMap<String, usize>)> {
-    let kind_index: HashMap<String, usize> = index_of(raw.iter().map(|kind| &kind.name));
+    let mut kind_index: HashMap<String, usize> = HashMap::default();
+    for (index, kind) in raw.iter().enumerate() {
+        if kind_index.insert(kind.name.clone(), index).is_some() {
+            return fail(format!("kind {}", kind.name), "is named twice");
+        }
+    }
     let mut kinds = Vec::with_capacity(raw.len());
     for (index, kind) in raw.into_iter().enumerate() {
         let at = format!("kind {}", kind.name);
