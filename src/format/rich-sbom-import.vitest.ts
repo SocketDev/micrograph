@@ -52,12 +52,13 @@ function asMacrograph(overlays: Overlays): Promise<string> {
   return exportedText(overlays, { encoding: 'macrograph' })
 }
 
-async function expectRoundTrip(overlays: Overlays): Promise<void> {
+async function expectRoundTrip(overlays: Overlays): Promise<string> {
   const micrograph = await asMicrograph(overlays)
   const macrograph = await asMacrograph(overlays)
   const back = await imported(macrograph)
   expect(await asMicrograph(back)).toBe(micrograph)
   expect(await asMacrograph(back)).toBe(macrograph)
+  return micrograph
 }
 
 function reordered(value: unknown): unknown {
@@ -116,8 +117,18 @@ describe('importRichSBOM', () => {
     }
     expect(micrographs).toMatch(/"dependsOn":\[[\d,]+\],"package":\d+,"type":"dependency","unresolved":true/)
     expect(micrographs).toMatch(/"type":"dependencyGroup","unresolved":true/)
+    const written: string[] = []
     for (const [at, doc] of docs.entries()) {
-      await expectRoundTrip(await withValues(doc, at + 1))
+      written.push(await expectRoundTrip(await withValues(doc, at + 1)))
+    }
+    // Bodies, and chunk trees of values and of a record's own lists.
+    for (const name of [
+      'test.note',
+      'test.lists/value/notes/chunk',
+      'test.lists/value/lines/chunks',
+      'test.use/entries/chunk',
+    ]) {
+      expect(written.join('')).toContain(`"name":"${name}"`)
     }
   })
 
