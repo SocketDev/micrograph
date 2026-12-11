@@ -1,5 +1,7 @@
 import { Worker } from 'node:worker_threads'
 
+import { inject } from 'vitest'
+
 import type { ScenarioName } from './test-scenarios.js'
 
 export type Isolated =
@@ -17,8 +19,7 @@ export type Isolated =
 
 export type Limits = { ms?: number; heapMb?: number }
 
-const WORKER = new URL('./test-isolation-worker.ts', import.meta.url)
-const HOOKS = new URL('./test-isolation-hooks.ts', import.meta.url).href
+const WORKER = new URL(inject('isolationWorker'))
 
 /**
  * Runs a scenario in a worker of its own, so a hang, a deep stack or a heap
@@ -32,7 +33,6 @@ export function isolated(
   return new Promise(resolve => {
     const worker = new Worker(WORKER, {
       workerData: { scenario, input },
-      execArgv: ['--disable-warning=ExperimentalWarning', '--import', HOOKS],
       resourceLimits: { maxOldGenerationSizeMb: heapMb, stackSizeMb: 4 },
     })
     let settled = false
