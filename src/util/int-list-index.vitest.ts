@@ -27,6 +27,21 @@ describe('FixedListIndex', () => {
     expect(() => index.intern([1])).toThrow()
   })
 
+  it('forgets the lists past a size and numbers new ones from it', () => {
+    const index = new FixedListIndex(2)
+    for (let at = 0; at < 3000; at++) {
+      index.intern([at, at % 7])
+    }
+    index.truncate(1000)
+    expect(index.size).toBe(1000)
+    for (let at = 0; at < 1000; at++) {
+      expect(index.find([at, at % 7])).toBe(at)
+    }
+    expect(index.find([1000, 1000 % 7])).toBe(-1)
+    expect(index.intern([2000, 2000 % 7])).toBe(1000)
+    expect(() => index.truncate(1002)).toThrow()
+  })
+
   it('holds the one empty list at width 0', () => {
     const index = new FixedListIndex(0)
     expect(index.find([])).toBe(-1)

@@ -142,6 +142,17 @@ export class FixedListIndex {
     return this.table.find(hash, id => this.equalAt(id, list)) ?? -1
   }
 
+  truncate(size: number): void {
+    if (size < 0 || size > this.size) {
+      throw new Error(`No lists to ${size}`)
+    }
+    for (let id = this.size - 1; id >= size; id--) {
+      this.table.remove(id, this.hash(this.view(id)))
+    }
+    this.pool.truncate(size * this.width)
+    this.size = size
+  }
+
   at(id: number, index: number): number {
     if (index < 0 || index >= this.width) {
       throw new Error(`No entry ${index} in lists of ${this.width}`)

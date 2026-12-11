@@ -10,6 +10,7 @@ import {
 import { MicroSBOMStore } from '../store/store.js'
 import {
   CYCLONEDX_1_5,
+  CYCLONEDX_1_7,
   CYCLONEDX_COMPOSITIONS,
   CYCLONEDX_DOCUMENTS,
   CYCLONEDX_FULL,
@@ -318,5 +319,23 @@ describe('addCycloneDX', () => {
     expect(producers.map(({ run }) => run).sort()).toEqual(
       [cycloneDXRun(CYCLONEDX_FULL), cycloneDXRun(CYCLONEDX_1_5)].sort(),
     )
+  })
+
+  it('leaves the store and overlays as they were when a loaded store refuses a cycle', async () => {
+    const { overlays: first } = await read(CYCLONEDX_1_7)
+    const overlays = await MicroSBOMOverlays.load(await first.document(), (id: string) => id, REGISTRY)
+    const before = JSON.stringify(await overlays.document())
+    const size = overlays.store.size
+    const cyclic = {
+      ...CYCLONEDX_1_5,
+      dependencies: [
+        { ref: 'app', dependsOn: ['one'] },
+        { ref: 'one', dependsOn: ['two'] },
+        { ref: 'two', dependsOn: ['one'] },
+      ],
+    }
+    await expect(addCycloneDX(overlays, cyclic)).rejects.toThrow('A loaded store takes no cycles')
+    expect(overlays.store.size).toBe(size)
+    expect(JSON.stringify(await overlays.document())).toBe(before)
   })
 })

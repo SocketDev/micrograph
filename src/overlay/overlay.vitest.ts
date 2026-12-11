@@ -687,6 +687,77 @@ describe('MicroSBOMOverlays', () => {
     }
   })
 
+  it('keeps none of the values an atomic write states when it throws', async () => {
+    const { store, producer, guava, failureaccess, aPackage } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    const [use] = await storeSubjects(store, 'use')
+    if (!use) {
+      throw new Error('The reactor has uses')
+    }
+    const labels = [
+      { type: 1, key: 'a' },
+      { type: 2, key: 'b' },
+    ]
+    overlays.set('producer', [producer], { name: 'example-tool' })
+    for (const label of labels) {
+      overlays.set('test.labels', [guava], label)
+    }
+    overlays.set('test.labels', [aPackage], { type: 1, key: 'a' })
+    overlays.set('test.choices', use, { pick: 'one' })
+    const tool = overlays.get('producer', [producer])
+    const before = JSON.stringify(await overlays.document())
+    expect(() =>
+      overlays.atomically(() => {
+        overlays.set('test.labels', [guava], { type: 3, key: 'c' })
+        overlays.set('test.labels', [aPackage], { type: 2, key: 'b' })
+        overlays.set('test.choices', use, { pick: 'two' })
+        overlays.set('test.labels', [failureaccess], { type: 1, key: 'a' })
+        overlays.set('test.notes', [producer, guava], 'note')
+        overlays.set('producer', [producer], { name: 'example-tool' })
+        overlays.set('producer', [producer], { name: 'other-tool' })
+      }),
+    ).toThrow(/two values/)
+    expect(JSON.stringify(await overlays.document())).toBe(before)
+    expect(overlays.all('test.labels', [guava])).toEqual(labels)
+    expect(overlays.all('test.labels', [aPackage])).toEqual([{ type: 1, key: 'a' }])
+    expect(overlays.get('test.choices', use)).toEqual({ pick: 'one' })
+    expect(overlays.get('producer', [producer])).toBe(tool)
+    expect(() =>
+      overlays.atomically(() => {
+        overlays.atomically(() => undefined)
+      }),
+    ).toThrow('An atomic write takes no other')
+    overlays.atomically(() => {
+      overlays.set('test.labels', [failureaccess], { type: 3, key: 'c' })
+    })
+    expect(overlays.all('test.labels', [failureaccess])).toEqual([{ type: 3, key: 'c' }])
+  })
+
+  it('counts loaded values once after an atomic write that read them throws', async () => {
+    const { store, guava, failureaccess, aPackage } = reactor(newStore())
+    const written = overlaysOf(store)
+    const labels = [
+      { type: 1, key: 'a' },
+      { type: 2, key: 'b' },
+    ]
+    for (const label of labels) {
+      written.set('test.labels', [guava], label)
+    }
+    const overlays = await MicroSBOMOverlays.load(await written.document(), identity, HOST)
+    overlays.set('test.labels', [failureaccess], { type: 1, key: 'a' })
+    const size = overlays.size('test.labels')
+    expect(() =>
+      overlays.atomically(() => {
+        overlays.set('test.labels', [guava], { type: 3, key: 'c' })
+        throw new Error('refused')
+      }),
+    ).toThrow('refused')
+    expect(overlays.size('test.labels')).toBe(size)
+    expect(overlays.all('test.labels', [guava])).toEqual(labels)
+    overlays.set('test.labels', [aPackage], { type: 4, key: 'd' })
+    expect(overlays.all('test.labels', [aPackage])).toEqual([{ type: 4, key: 'd' }])
+  })
+
   it('refuses records whose scope or subject count do not fit, and skips an unknown name', async () => {
     const { store, producer } = reactor(newStore())
     const overlays = overlaysOf(store)

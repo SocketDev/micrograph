@@ -2,7 +2,7 @@ import { microSBOMListFlags } from '../format/document.js'
 import { compareCodeUnits } from '../util/canonical-json.js'
 import type { LockfileEncoding, LockfileOrder } from './lockfile-encoding.js'
 import type { MicroSBOMListFlags } from '../format/document.js'
-import type { MicroSBOMBatch, MicroSBOMStore } from '../store/store.js'
+import type { MicroSBOMBatch } from '../store/store.js'
 
 export type LockfileSubject =
   | ({ package: number } & MicroSBOMListFlags)
@@ -18,13 +18,14 @@ type Content = {
   readonly label: number
 }
 
-export class LockfileContents<P> implements LockfileOrder {
+// A package is a stored node or a batch's ref, whichever `idOf` reads.
+export class LockfileContents implements LockfileOrder {
   private readonly packageLabels = new Map<number, number>()
   private readonly memberLabels = new Map<string, number>()
   private readonly subjects: LockfileSubject[] = []
   private readonly ids = new Map<number, string>()
 
-  constructor(private readonly store: MicroSBOMStore<P>) {}
+  constructor(private readonly idOf: (pkg: number) => string) {}
 
   // A dependency's content is its package or member and its flags:
   // locations are overlays, no identity.
@@ -104,11 +105,7 @@ export class LockfileContents<P> implements LockfileOrder {
   private id(pkg: number): string {
     let found = this.ids.get(pkg)
     if (found === undefined) {
-      const node = this.store.readStored(pkg)
-      if (node.kind !== 'package') {
-        throw new Error(`Node ${pkg} is not a package`)
-      }
-      found = node.id
+      found = this.idOf(pkg)
       this.ids.set(pkg, found)
     }
     return found
@@ -123,7 +120,7 @@ export type LockfileRefs = {
 
 export function defineLockfile<P>(
   batch: MicroSBOMBatch<P>,
-  contents: LockfileContents<P>,
+  contents: LockfileContents,
   encoding: LockfileEncoding,
   member: (key: string) => number,
 ): LockfileRefs {

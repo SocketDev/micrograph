@@ -1,5 +1,6 @@
 import { MICRO_SBOM_HEADER } from '../format/document.js'
 import { MicroSBOMStore } from '../store/store.js'
+import { packageIdOf } from '../lockfile/single-member-graph.js'
 
 import type { MicroSBOM } from '../format/document.js'
 import type { GraphQueryFailure, GraphQueryResult, GraphQueryValue } from '../query/graph-query.js'
@@ -33,6 +34,13 @@ export function answered(result: GraphQueryResult): {
 
 export function nestedObjectText(depth: number): string {
   return `${'{"notes":'.repeat(depth - 1)}{}${'}'.repeat(depth - 1)}`
+}
+
+export function storedPackageId<P>(store: MicroSBOMStore<P>): (pkg: number) => string {
+  return pkg =>
+    packageIdOf(store, pkg, message => {
+      throw new Error(message)
+    })
 }
 
 export function identity(id: string): string {

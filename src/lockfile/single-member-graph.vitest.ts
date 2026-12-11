@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 
 import { addSingleMemberProducer, singleMemberGraph } from './single-member-graph.js'
 import { MicroSBOMStore } from '../store/store.js'
+import { MicroSBOMOverlays } from '../overlay/overlay.js'
+import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 
-import type { SingleMemberDependencies, SingleMemberDocument } from './single-member-graph.js'
+import type { SingleMemberDependencies, SingleMemberDocument, SingleMemberOverlays } from './single-member-graph.js'
 
 function unwritable(message: string): never {
   throw new Error(message)
@@ -35,12 +37,21 @@ function documentOf(
   }
 }
 
+function overlaysOf(store: MicroSBOMStore<string>): SingleMemberOverlays {
+  return { store, atomically: write => write() }
+}
+
 async function roundTrip(doc: SingleMemberDocument) {
   const store = new MicroSBOMStore((id: string) => id)
-  const { producer, packageAt } = await addSingleMemberProducer(store, doc)
+  const nodes = new Map<string, number>()
+  const producer = await addSingleMemberProducer(overlaysOf(store), doc, (_, packageAt) => {
+    for (const ref of doc.refs) {
+      nodes.set(ref, packageAt(ref))
+    }
+  })
   const { root, packages } = singleMemberGraph(store, producer, doc.group, unwritable)
   for (const ref of doc.refs) {
-    expect(packages.get(doc.idOf(ref))?.node).toBe(packageAt(ref))
+    expect(packages.get(doc.idOf(ref))?.node).toBe(nodes.get(ref))
   }
   return {
     root,
@@ -105,7 +116,27 @@ describe('single-member graphs', () => {
 
   it('refuses a group of another name', async () => {
     const store = new MicroSBOMStore((id: string) => id)
-    const { producer } = await addSingleMemberProducer(store, documentOf({ root: [] }))
+    const producer = await addSingleMemberProducer(overlaysOf(store), documentOf({ root: [] }), () => {})
     expect(() => singleMemberGraph(store, producer, 'other', unwritable)).toThrow('one group, other')
+  })
+
+  it('leaves the store and overlays as they were when stating a value throws', async () => {
+    const store = new MicroSBOMStore((id: string) => id)
+    const overlays = new MicroSBOMOverlays(store, MICRO_SBOM_OVERLAYS)
+    const before = JSON.stringify(await overlays.document())
+    const doc = documentOf({ root: ['a'], a: [] })
+    await expect(
+      addSingleMemberProducer(overlays, doc, producer => {
+        overlays.set('producer', [producer], { name: 'example-tool' })
+        throw new Error('refused')
+      }),
+    ).rejects.toThrow('refused')
+    expect(store.size).toBe(0)
+    expect(JSON.stringify(await overlays.document())).toBe(before)
+    const fresh = new MicroSBOMStore((id: string) => id)
+    expect(await addSingleMemberProducer(overlaysOf(store), doc, () => {})).toBe(
+      await addSingleMemberProducer(overlaysOf(fresh), doc, () => {}),
+    )
+    expect(store.size).toBe(fresh.size)
   })
 })
