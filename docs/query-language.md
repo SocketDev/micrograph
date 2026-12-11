@@ -179,7 +179,7 @@ Targets are walk nodes; package targets go through `deps(x)` (§5). `cross` name
 
 Root states of a source `s` of kind `from` are `(s, r)` for `r ∈ roots(s)`. A source `c` of kind `into` stands for every source in `enter(c)`. A path may pass through other targets.
 
-A path is written as its **segments**, the maximal runs of states of one source: `[{source, nodes}]`.
+`all` writes a path as its **segments**, the maximal runs of states of one source: `[{source, nodes}]`. `shortest` and `why` write paths as chains (§6).
 
 The **graph** of `s` is the states and edges on some walk from a root state of `s` to a target. Its states fall into **reads**, the sources of kind `from` they belong to. The **block** of a read `r` is the states of `r` reached from its root states that reach a target, both over the crossed graph, with the edges between them. A block depends only on its read, so sources that share a read share its block.
 
@@ -273,10 +273,11 @@ Rule    ::= "param" | "limit"                              -- §9
 | nodes | positions | ascending |
 | subjects | subject paths | RS §8 order of the kind |
 | `count` | `{source, target, count}`, count exact | source, then target |
-| `shortest`, `all` | `{source, target, paths: [[Segment+]+]}` | source, target; paths in path order |
+| `shortest` | `{source, target, chains: [Chain*], paths: [Nat+]}` | source, target; paths in path order |
+| `all` | `{source, target, paths: [[Segment+]+]}` | source, target; paths in path order |
 | `reaches` | `{source, reaches, unresolved: [Nat*], incomplete: [Nat*]}`, every source | source |
 | `graph` | `{read, nodes: [Nat+], edges: [[Nat, Nat]*], crossings: [[Nat, Nat, Nat]*]}` or `{source, reads: [Nat+]}` | by source: the blocks of its reads not listed before, by read, then the source; nodes ascending; edges and crossings ascending |
-| `why` | `{package, source?, paths, total?}` | package, then source |
+| `why` | `{package, source?, chains: [Chain*], paths: [Nat+], total?}` | package, then source; paths in path order |
 | `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in RS §8 order, then package |
 | `explain` | `{package, states: [[source, node]+], edges: [[Nat, Nat]*], attributions: [{state: Nat, overlay, subject: path, value}*]}` | package; states in position order; edges as indices into `states`, one per list entry, ascending; attributions by state, then overlay as given, then subject in RS §8 order |
 
@@ -285,6 +286,11 @@ Rule    ::= "param" | "limit"                              -- §9
 - A source's `reads` are its graph's reads, ascending; every `r′` their blocks' crossings name is among them. Its graph is rebuilt from their blocks:
   - states: `(r, n)` for each `r` in `reads` in order, then each `n` in `r`'s `nodes`;
   - edges, ascending: `[o(r) + i, o(r) + j]` per `[i, j]` in `r`'s `edges`, and `[o(r) + i, o(r′) + j]` per `[i, r′, j]` in its `crossings`, where `o(r)` counts the states before `r`'s.
+- `shortest` and `why` write paths as **chains**, one per distinct suffix of a listed path by its states: `[r, n]` for a last state `(r, n)`, and `[r, n, c]` for a state `(r, n)` followed by chain `c`'s states.
+  - Chains are numbered from 0 across the value's items in order: chain `i` is entry `i` of the items' `chains` joined, so an item may name an earlier item's chains.
+  - An item's `chains` are the suffixes of its paths no earlier item lists: per path in order, from its last state back to its first, each suffix not yet listed takes the next number. So `c` precedes its chain.
+  - A path is the number of its first state's chain. Its states are that chain's state, then those of its `c`, until a chain without one.
+  - Paths whose states are equal but whose parallel edges differ (§1) are **copies**: each counts toward `k` and is written as the same number.
 - Walk answers are keyed by node, not subject: a reading depends only on its source node (RS §5). `at(subjects(K), …)` maps nodes to subjects.
 - Counts are natural numbers of any size.
 - `count`, `shortest` and `all` leave out pairs with no path; only `reaches` lists every source.
@@ -309,8 +315,8 @@ Rule    ::= "param" | "limit"                              -- §9
 - **B1 Steps bound all work.** Every unit of work is charged:
   - a node, edge, state or subject visited or written;
   - a row and a bitset word in a set operation;
-  - a node of a listed path;
-  - an answer item written, and each node, state, edge, attribution and path node in it;
+  - a node of a path listed whole, a chain built, and a path listed as a chain;
+  - an answer item written, and each node, state, edge, chain, attribution and path node in it;
   - a machine word of a count added.
 
   Every loop proportional to subjects, writing answers and expanding sets included, is charged per subject it touches. An engine's work in a run is at most a constant times its steps.
@@ -343,12 +349,11 @@ RS §10's micrograph.
 - `why(named("package", "id", "pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar"), k: 3, cross: "all", total: true, bySource: true)` gives:
 
   ```json
-  [{"package":2,"source":16,"paths":[[{"source":13,"nodes":[7,6]}],[{"source":15,"nodes":[7,6]}]],"total":2},
-   {"package":2,"source":17,"paths":[[{"source":14,"nodes":[9]},{"source":13,"nodes":[7,6]}],
-                                     [{"source":14,"nodes":[9]},{"source":15,"nodes":[7,6]}]],"total":2}]
+  [{"package":2,"source":16,"chains":[[13,6],[13,7,0],[15,6],[15,7,2]],"paths":[1,3],"total":2},
+   {"package":2,"source":17,"chains":[[14,9,1],[14,9,3]],"paths":[4,5],"total":2}]
   ```
 
-  - `b` reaches 1.0.2 only by crossing into module `a`. Its own reading rewrites jimfs's guava (7) to 11, which brings in 1.0.1.
+  - `a` reads 1.0.2 through guava (7) in `main` (13) and `test` (15). `b` reaches it only by crossing from its dependency on `a` (9) into both, so its paths continue `a`'s chains 1 and 3. Its own reading rewrites jimfs's guava (7) to 11, which brings in 1.0.1.
   - With `cross: "matching"`, `b`'s `main` enters only `a`'s `main` (13), and `b`'s total is 1.
 - `introducedBy` of the same package with `cross: "all"` is `[[20,19,16,13,7], [20,19,16,15,7], [20,19,17,14,9]]`.
 - `dependents` of failureaccess 1.0.1 is `[3, 4]`: in `b`'s reading, jimfs steps to the replacing guava (11), which brings in 1.0.1. With `depth: 1` it is `[3]`.

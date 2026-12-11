@@ -15,11 +15,15 @@ pub enum Count {
     Big(BigUint),
 }
 
+fn limb_bytes(big: &BigUint) -> usize {
+    big.bits().div_ceil(64) as usize * size_of::<u64>()
+}
+
 impl HeapBytes for Count {
     fn heap_bytes(&self) -> usize {
         match self {
             Count::Small(_) => 0,
-            Count::Big(big) => big.bits().div_ceil(64) as usize * size_of::<u64>(),
+            Count::Big(big) => limb_bytes(big),
         }
     }
 }
@@ -74,6 +78,42 @@ impl fmt::Display for Count {
             Count::Small(value) => write!(formatter, "{value}"),
             Count::Big(value) => write!(formatter, "{value}"),
         }
+    }
+}
+
+/// Counts in a word each: a count below `BIG` as itself, any other as `BIG` and its index in `big`.
+#[derive(Default)]
+pub struct Counts {
+    words: Vec<u64>,
+    big: Vec<BigUint>,
+    within: usize,
+}
+
+const BIG: u64 = 1 << 63;
+
+impl Counts {
+    pub fn push(&mut self, count: Count) {
+        let big = match count {
+            Count::Small(small) if small & BIG == 0 => return self.words.push(small),
+            Count::Small(small) => BigUint::from(small),
+            Count::Big(big) => big,
+        };
+        self.within += limb_bytes(&big);
+        self.words.push(BIG | self.big.len() as u64);
+        self.big.push(big);
+    }
+
+    pub fn get(&self, at: usize) -> Count {
+        match self.words[at] {
+            word if word & BIG != 0 => Count::Big(self.big[(word & !BIG) as usize].clone()),
+            small => Count::Small(small),
+        }
+    }
+}
+
+impl HeapBytes for Counts {
+    fn heap_bytes(&self) -> usize {
+        self.words.heap_bytes() + self.big.capacity() * size_of::<BigUint>() + self.within
     }
 }
 

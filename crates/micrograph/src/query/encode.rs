@@ -7,7 +7,9 @@ use serde::Serialize;
 use crate::query::counts::Count;
 use crate::query::engine::{Failure, Nodes, Occurrences, Universe, Value};
 use crate::query::explain::Explanation;
-use crate::query::relation::{GraphItem, GraphItems, PathListing, PathSegment, WhyListing};
+use crate::query::relation::{
+    Chain, Chained, GraphItem, GraphItems, PathListing, PathSegment, Why,
+};
 use crate::query::subjects::SubjectSet;
 use crate::work::{Budget, Done, Fail, Stats, Ticket, Work, error};
 
@@ -322,18 +324,49 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn why(&mut self, listing: &WhyListing) -> Done<()> {
-        self.raw(r#"{"package":"#);
-        self.number(listing.package);
+    fn chains(&mut self, chains: &[Chain]) -> Done<()> {
+        self.list(chains, |writer, chain| {
+            writer.raw("[");
+            writer.number(chain.read);
+            writer.raw(",");
+            writer.number(chain.node);
+            if let Some(next) = chain.next() {
+                writer.raw(",");
+                writer.number(next);
+            }
+            writer.raw("]");
+        })
+    }
+
+    fn shortest(&mut self, found: &Chained<(i32, i32)>, at: usize) -> Done<()> {
+        let (&(source, target), chains, paths) = found.item(at);
+        self.raw(r#"{"chains":"#);
+        self.chains(chains)?;
         self.raw(r#","paths":"#);
-        self.paths(&listing.paths)?;
-        if let Some(source) = listing.source {
+        self.list(paths, |writer, path| writer.number(path))?;
+        self.raw(r#","source":"#);
+        self.number(source);
+        self.raw(r#","target":"#);
+        self.number(target);
+        self.raw("}");
+        Ok(())
+    }
+
+    fn why(&mut self, found: &Why, at: usize) -> Done<()> {
+        let (&(package, source), chains, paths) = found.chained.item(at);
+        self.raw(r#"{"chains":"#);
+        self.chains(chains)?;
+        self.raw(r#","package":"#);
+        self.number(package);
+        self.raw(r#","paths":"#);
+        self.list(paths, |writer, path| writer.number(path))?;
+        if let Some(source) = source {
             self.raw(r#","source":"#);
             self.number(source);
         }
-        if let Some(total) = &listing.total {
+        if let Some(totals) = &found.totals {
             self.raw(r#","total":"#);
-            self.count(total);
+            self.count(&totals.get(at));
         }
         self.raw("}");
         Ok(())
@@ -428,8 +461,9 @@ impl<'a> Writer<'a> {
                 self.raw("}");
             }
             Value::Graphs(_) => unreachable!("graphs are written from their items"),
-            Value::Shortest(found) | Value::All(found) => self.path_listing(&found[at])?,
-            Value::Why(found) => self.why(&found[at])?,
+            Value::Shortest(found) => self.shortest(found, at)?,
+            Value::All(found) => self.path_listing(&found[at])?,
+            Value::Why(found) => self.why(found, at)?,
             Value::Variants(found) => {
                 let variant = &found[at];
                 self.raw(r#"{"dependencies":"#);
@@ -463,8 +497,9 @@ impl Items {
             Value::Rewrites(uses) => uses.len(),
             Value::PathCounts(counts) => counts.len(),
             Value::Reaches(reaches) => reaches.len(),
-            Value::Shortest(found) | Value::All(found) => found.len(),
-            Value::Why(found) => found.len(),
+            Value::Shortest(found) => found.items.len(),
+            Value::All(found) => found.len(),
+            Value::Why(found) => found.chained.items.len(),
             Value::Variants(found) => found.len(),
             Value::Explain(found) => found.len(),
             Value::Nodes(_) | Value::Subjects(_) | Value::Occurrences(_) => 1,
@@ -655,12 +690,12 @@ mod tests {
 
     use super::{Handles, Items, Writer};
     use crate::graph::records::Records;
-    use crate::query::counts::Count;
+    use crate::query::counts::{Count, Counts};
     use crate::query::engine::{Engine, HostMarks, Nodes, RewriteUse, RunOptions, Value, Variant};
     use crate::query::explain::{Attribution, Explanation};
     use crate::query::node::{LIMITS, Node, compile};
     use crate::query::overlays::Overlays;
-    use crate::query::relation::{PathListing, PathSegment, Reach, WhyListing};
+    use crate::query::relation::{Chain, Chained, PathListing, PathSegment, Reach, Why};
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::work::{Meter, Work, unmetered};
@@ -678,7 +713,7 @@ mod tests {
         use crate::query::counts::Count;
         use crate::query::engine::{Nodes, Occurrences, Value, Variant};
         use crate::query::explain::Explanation;
-        use crate::query::relation::{GraphItem, PathListing, PathSegment, WhyListing};
+        use crate::query::relation::{Chained, GraphItem, PathListing, PathSegment, Why};
         use crate::query::subjects::SubjectSet;
 
         fn set(handles: &mut Handles, set: &SubjectSet) -> Json {
@@ -764,17 +799,34 @@ mod tests {
             })
         }
 
-        fn why(listing: &WhyListing) -> Json {
-            let mut written = json!({
-                "package": listing.package,
-                "paths": paths(&listing.paths),
-            });
-            if let Some(source) = listing.source {
+        fn chained<K>(found: &Chained<K>, at: usize) -> (Json, &K) {
+            let (of, chains, paths) = found.item(at);
+            let chains: Vec<Json> = chains
+                .iter()
+                .map(|chain| match chain.next() {
+                    None => json!([chain.read, chain.node]),
+                    Some(next) => json!([chain.read, chain.node, next]),
+                })
+                .collect();
+            (json!({ "chains": chains, "paths": paths }), of)
+        }
+
+        fn why(found: &Why, at: usize) -> Json {
+            let (mut written, &(package, source)) = chained(&found.chained, at);
+            written["package"] = json!(package);
+            if let Some(source) = source {
                 written["source"] = json!(source);
             }
-            if let Some(total) = &listing.total {
-                written["total"] = count(total);
+            if let Some(totals) = &found.totals {
+                written["total"] = count(&totals.get(at));
             }
+            written
+        }
+
+        fn shortest(found: &Chained<(i32, i32)>, at: usize) -> Json {
+            let (mut written, &(source, target)) = chained(found, at);
+            written["source"] = json!(source);
+            written["target"] = json!(target);
             written
         }
 
@@ -820,8 +872,9 @@ mod tests {
                     json!({ "source": each.source, "reaches": each.reaches, "unresolved": each.unresolved, "incomplete": each.incomplete })
                 }
                 Value::Graphs(_) => unreachable!("graphs are written from their items"),
-                Value::Shortest(found) | Value::All(found) => path_listing(&found[at]),
-                Value::Why(found) => why(&found[at]),
+                Value::Shortest(found) => shortest(found, at),
+                Value::All(found) => path_listing(&found[at]),
+                Value::Why(found) => why(found, at),
                 Value::Variants(found) => variant(&found[at]),
                 Value::Explain(found) => explanation(&found[at]),
             };
@@ -971,31 +1024,41 @@ mod tests {
                     vec![path(1, &[1, 4])],
                 ],
             }])),
-            Value::Shortest(Arc::new(vec![PathListing {
-                source: 1,
-                target: 1,
-                paths: vec![Vec::new()],
-            }])),
-            Value::Why(Arc::new(vec![
-                WhyListing {
-                    package: 4,
-                    source: Some(1),
-                    paths: vec![vec![path(1, &[1, 4])]],
-                    total: Some(Count::Big(BigUint::from(7u8).pow(40))),
+            Value::Shortest(Arc::new(Chained {
+                chains: vec![
+                    Chain::new(1, 4, None),
+                    Chain::new(1, 2, Some(0)),
+                    Chain::new(5, 3, None),
+                ],
+                paths: vec![0, 1, 1, 2],
+                items: vec![((1, 4), 2, 3), ((2, 3), 3, 4)],
+            })),
+            Value::Why(Arc::new(Why {
+                chained: Chained {
+                    chains: vec![Chain::new(1, 4, None), Chain::new(7, 1, Some(0))],
+                    paths: vec![1, 0, 1],
+                    items: vec![((4, Some(1)), 2, 1), ((5, None), 2, 3), ((6, None), 2, 3)],
                 },
-                WhyListing {
-                    package: 5,
-                    source: None,
-                    paths: Vec::new(),
-                    total: Some(Count::Small(3)),
+                totals: Some({
+                    let mut totals = Counts::default();
+                    for total in [
+                        Count::Big(BigUint::from(7u8).pow(40)),
+                        Count::Small(3),
+                        Count::Small(0),
+                    ] {
+                        totals.push(total);
+                    }
+                    totals
+                }),
+            })),
+            Value::Why(Arc::new(Why {
+                chained: Chained {
+                    chains: vec![Chain::new(2, 9, None)],
+                    paths: vec![0],
+                    items: vec![((6, None), 1, 1)],
                 },
-                WhyListing {
-                    package: 6,
-                    source: None,
-                    paths: Vec::new(),
-                    total: None,
-                },
-            ])),
+                totals: None,
+            })),
             Value::Variants(Arc::new(vec![Variant {
                 workspace: vec![1, 2],
                 package: 3,

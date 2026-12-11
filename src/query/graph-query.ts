@@ -574,11 +574,19 @@ export type GraphPathListing = {
   readonly paths: readonly (readonly GraphPathSegment[])[]
 }
 
+/** A state of a listed path, then the id of the chain of the path's later states unless it is the last. */
+export type GraphChain = readonly [read: number, node: number] | readonly [read: number, node: number, next: number]
+
+/** Ids number the chains of a value's listings in order; a path is the id of its first state's chain, once per copy: per path with equal states whose parallel edges differ. */
+export type GraphChained = { readonly chains: readonly GraphChain[]; readonly paths: readonly number[] }
+
+/** Paths in path order. */
+export type GraphShortestListing = GraphChained & { readonly source: number; readonly target: number }
+
 /** Without `bySource`, one listing per package over every source. */
-export type GraphWhyListing = {
+export type GraphWhyListing = GraphChained & {
   readonly package: number
   readonly source?: number
-  readonly paths: readonly (readonly GraphPathSegment[])[]
   readonly total?: GraphCount
 }
 
@@ -630,7 +638,7 @@ export type GraphQueryValue =
   | { readonly sort: 'occurrences'; readonly occurrences: GraphOccurrences }
   | { readonly sort: 'rewrites'; readonly rewrites: readonly GraphRewriteUse[] }
   | { readonly sort: 'count'; readonly counts: readonly GraphPathCount[] }
-  | { readonly sort: 'shortest'; readonly listings: readonly GraphPathListing[] }
+  | { readonly sort: 'shortest'; readonly listings: readonly GraphShortestListing[] }
   | { readonly sort: 'all'; readonly listings: readonly GraphPathListing[] }
   | { readonly sort: 'reaches'; readonly reaches: readonly GraphReach[] }
   | { readonly sort: 'graph'; readonly graphs: readonly GraphItem[] }

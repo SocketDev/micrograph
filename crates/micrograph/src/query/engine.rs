@@ -15,7 +15,7 @@ use crate::query::members::{Crossings, Entry, Unresolved};
 use crate::query::model::Model;
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
-use crate::query::relation::{PathListing, Reach, Relation, WhyListing};
+use crate::query::relation::{Chained, PathListing, Reach, Relation, Why};
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Listers, Operation, Row, SetBuilder, Space, SubjectSet,
     charge_sort, combine_sets, lift_to, lower_one, lower_to, sorted_unique,
@@ -143,9 +143,9 @@ pub enum Value {
     PathCounts(Arc<Vec<(i32, i32, Count)>>),
     Reaches(Arc<Vec<Reach>>),
     Graphs(Arc<Relation>),
-    Shortest(Arc<Vec<PathListing>>),
+    Shortest(Arc<Chained<(i32, i32)>>),
     All(Arc<Vec<PathListing>>),
-    Why(Arc<Vec<WhyListing>>),
+    Why(Arc<Why>),
     Variants(Arc<Vec<Variant>>),
     Explain(Arc<Vec<Explanation>>),
 }
@@ -168,7 +168,8 @@ impl HeapBytes for Value {
             Value::Rewrites(uses) => shared_bytes(uses),
             Value::PathCounts(counts) => shared_bytes(counts),
             Value::Reaches(reaches) => shared_bytes(reaches),
-            Value::Shortest(found) | Value::All(found) => shared_bytes(found),
+            Value::Shortest(found) => shared_bytes(found),
+            Value::All(found) => shared_bytes(found),
             Value::Why(found) => shared_bytes(found),
             Value::Variants(found) => shared_bytes(found),
             Value::Explain(found) => shared_bytes(found),
@@ -1024,7 +1025,7 @@ impl Scope<'_> {
             Node::Shortest { input, k } => {
                 let relation = self.relation_of(engine, input, scope)?;
                 Ok(Value::Shortest(Arc::new(
-                    relation.listings(*k as usize, self.work)?.into_vec(),
+                    relation.shortest(*k as usize, self.work)?,
                 )))
             }
             Node::All { input } => {
@@ -1230,11 +1231,13 @@ impl Scope<'_> {
                 (packages, sources, *cross),
                 scope,
                 |relation, named, _, work| {
-                    Ok(Value::Why(Arc::new(
-                        relation
-                            .why(&named, *k as usize, *total, *by_source, work)?
-                            .into_vec(),
-                    )))
+                    Ok(Value::Why(Arc::new(relation.why(
+                        &named,
+                        *k as usize,
+                        *total,
+                        *by_source,
+                        work,
+                    )?)))
                 },
             ),
             Node::Explain {

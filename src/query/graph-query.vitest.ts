@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import { MICRO_SBOM_HEADER, MICRO_SBOM_SPEC } from '../format/document.js'
-import { GRAPH_QUERY_LIMITS, GraphQueryError, Q, type GraphPathListing } from './graph-query.js'
+import { GRAPH_QUERY_LIMITS, GraphQueryError, Q, type GraphChained, type GraphPathListing } from './graph-query.js'
 import { ATLAS, ATLAS_HEADER, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
 import { listedNodes, queryEngine, refusal, subjectPaths, universeNodes, valueOf } from '../testing/test-query.js'
-import { pathStates, rebuiltGraph, referenceGraphItems, referencePaths } from '../testing/test-paths-reference.js'
+import { chainedPaths, expandedPaths, pathStates, rebuiltGraph, referenceGraphItems, referencePaths } from '../testing/test-paths-reference.js'
 import {
   answered,
   dependencyLayers,
@@ -255,10 +255,12 @@ describe('paths over a walk, against brute force', () => {
     const all = await valueOf(engine, relation.all(), 'all')
     expect(all.value.listings.map(states)).toEqual(listings)
     for (const k of [1, 2, 3]) {
-      const shortest = await valueOf(engine, relation.shortest(k), 'shortest')
-      expect(shortest.value.listings.map(states)).toEqual(
+      const shortest = (await valueOf(engine, relation.shortest(k), 'shortest')).value.listings
+      const paths = expandedPaths(shortest)
+      expect(shortest.map(({ source, target }, at) => ({ source, target, paths: paths[at] }))).toEqual(
         listings.map(listing => ({ ...listing, paths: listing.paths.slice(0, k) })),
       )
+      expect(shortest.map(({ chains, paths }) => ({ chains, paths }))).toEqual(chainedPaths(listings.map(listing => listing.paths.slice(0, k))))
     }
   })
 
@@ -372,8 +374,8 @@ describe('the query language over a spec of another format', () => {
     expect((await answer(engine, relation.shortest(5))).value).toEqual({
       sort: 'shortest',
       listings: [
-        { source: 11, target: 6, paths: [[{ source: 11, nodes: [8, 7, 6] }]] },
-        { source: 13, target: 6, paths: [[{ source: 13, nodes: [9, 6] }]] },
+        { source: 11, target: 6, chains: [[11, 6], [11, 7, 0], [11, 8, 1]], paths: [2] },
+        { source: 13, target: 6, chains: [[13, 6], [13, 9, 3]], paths: [4] },
       ],
     })
     const regions = (await answer(engine, Q.paths('route', Q.nodes('region'), AT_D, 'all').reaches())).value
@@ -626,7 +628,7 @@ describe('the paths relation', () => {
     const [c, d] = [[8, 6, 4, 3], [8, 6, 5, 3]].map(nodes => [{ source: 10, nodes }])
     expect((await valueOf(engine, relation.all(), 'all')).value.listings).toEqual([{ source: 10, target: 3, paths: [c, c, d, d] }])
     expect((await valueOf(engine, relation.shortest(3), 'shortest')).value.listings).toEqual([
-      { source: 10, target: 3, paths: [c, c, d] },
+      { source: 10, target: 3, chains: [[10, 3], [10, 4, 0], [10, 6, 1], [10, 8, 2], [10, 5, 0], [10, 6, 4], [10, 8, 5]], paths: [3, 3, 6] },
     ])
   })
 
@@ -690,20 +692,20 @@ describe('the paths relation', () => {
     })
   })
 
-  it('lists paths across members in steps linear in their states', async () => {
+  it('lists paths across members in steps linear in their chains', async () => {
     const perState = async (layers: number) => {
       const doc = memberLayers(layers)
       const relation = Q.paths('group', Q.nodes('member'), X, 'all')
-      const states = (listings: readonly GraphPathListing[]) =>
-        listings.reduce((sum, { paths }) => sum + paths.reduce((all, path) => all + pathStates(path).length, 0), 0)
+      const chains = (listings: readonly GraphChained[]) => listings.reduce((sum, listing) => sum + listing.chains.length, 0)
       const first = await valueOf(queryEngine(MICRO_SBOM_SPEC, doc), relation.shortest(1), 'shortest')
       const many = await valueOf(queryEngine(MICRO_SBOM_SPEC, doc), relation.shortest(2 ** (layers - 1)), 'shortest')
-      const top = many.value.listings.reduce((most, listing) => (listing.source > most.source ? listing : most))
-      expect(top.paths).toHaveLength(2 ** (layers - 1))
-      expect(top.paths.every(path => path.length === layers)).toBe(true)
-      return (many.steps - first.steps) / (states(many.value.listings) - states(first.value.listings))
+      const sources = many.value.listings.map(listing => listing.source)
+      const top = expandedPaths(many.value.listings)[sources.indexOf(Math.max(...sources))] ?? []
+      expect(top).toHaveLength(2 ** (layers - 1))
+      expect(top.every(path => path.length === layers)).toBe(true)
+      return (many.steps - first.steps) / (chains(many.value.listings) - chains(first.value.listings))
     }
-    expect(await perState(8)).toBeLessThan(2 * (await perState(4)))
+    expect(await perState(12)).toBeLessThan(1.25 * (await perState(4)))
   })
 
   it('refuses what its walk does not take', () => {
@@ -1016,7 +1018,7 @@ describe('query results', () => {
     })
     expect(failed.stats.steps).toBeLessThan(budget)
     const shortest = await valueOf(engine, relation.shortest(3), 'shortest', { budget })
-    expect(shortest.value.listings.map(listing => listing.paths.map(path => path[0]?.nodes.length))).toEqual([[81, 81, 81]])
+    expect(expandedPaths(shortest.value.listings).map(paths => paths.map(path => path.length))).toEqual([[81, 81, 81]])
   })
 
   it('bound each listed pair by its own paths', async () => {

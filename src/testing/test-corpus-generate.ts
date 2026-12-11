@@ -5,9 +5,10 @@ import { canonicalJson } from '../util/canonical-json.js'
 import { ATLAS_HEADER, FAR_STEPS, WIDE_STEPS, atlas } from './test-atlas-docs.js'
 import { CORPUS_REGISTRIES, CORPUS_SPECS, documentLines } from './test-corpus.js'
 import { lockfileDocument } from './test-corpus-documents.js'
-import { FAILUREACCESS, exampleDoc } from './test-domain.js'
+import { FAILUREACCESS, example, exampleDoc } from './test-domain.js'
 import { type Generated, formatFiles } from './test-corpus-format.js'
-import { corpusCount, referenceAnswer, segmentsOf } from './test-query-reference.js'
+import { chainedPaths } from './test-paths-reference.js'
+import { corpusCount, referenceAnswer } from './test-query-reference.js'
 import { type SubjectKind, type SubjectPath, SUBJECT_KINDS, referenceSubjects } from './test-subjects-reference.js'
 import { dependencyLayers, identity, memberLayers, shortBesideLong } from './test-utils.js'
 import { fieldsAt } from './test-walk-reference.js'
@@ -421,23 +422,11 @@ function operatorCases(cases: Cases, first: string, second = first): void {
 function exampleCases(cases: Cases): void {
   const failureaccess = named(FAILUREACCESS)
   const older = named('pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar')
-  const segment = (source: number, nodes: number[]) => ({ source, nodes })
   cases.add('docs/why', 'docs', Q.why(failureaccess, 3, { cross: 'all', total: true, bySource: true }), {
     ok: true,
     value: {
       sort: 'why',
-      listings: [
-        { package: 2, source: 16, paths: [[segment(13, [7, 6])], [segment(15, [7, 6])]], total: 2 },
-        {
-          package: 2,
-          source: 17,
-          paths: [
-            [segment(14, [9]), segment(13, [7, 6])],
-            [segment(14, [9]), segment(15, [7, 6])],
-          ],
-          total: 2,
-        },
-      ],
+      listings: JSON.parse(example('query-language.md')),
     },
     problems: [],
   })
@@ -609,6 +598,7 @@ function layerCases(cases: Cases, doc: readonly unknown[], layers: number): void
   ]
   const [target = -1] = listed.slice(-1)
   const count = corpusCount(total)
+  const [chained] = chainedPaths([[listed.map(node => [group, node] as const)]])
   const x = named('x@1')
   cases.add('count', 'construction', Q.paths('group', groups, dependenciesOf(x)).count(), {
     ok: true,
@@ -617,12 +607,12 @@ function layerCases(cases: Cases, doc: readonly unknown[], layers: number): void
   })
   cases.add('why-total', 'construction', Q.why(x, 1, { total: true }), {
     ok: true,
-    value: { sort: 'why', listings: [{ package: at(fields => fields['id'] === 'x@1'), paths: [segmentsOf(listed.map(node => [group, node] as const))], total: count }] },
+    value: { sort: 'why', listings: [{ package: at(fields => fields['id'] === 'x@1'), ...chained, total: count }] },
     problems: [],
   })
   cases.add('shortest-1', 'construction', Q.paths('group', groups, dependenciesOf(x)).shortest(1), {
     ok: true,
-    value: { sort: 'shortest', listings: [{ source: group, target, paths: [segmentsOf(listed.map(node => [group, node] as const))]}] },
+    value: { sort: 'shortest', listings: [{ source: group, target, ...chained }] },
     problems: [],
   })
 }

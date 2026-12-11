@@ -71,7 +71,7 @@ describe('MicroSBOM queries through the generic engine', () => {
     const why = answered(await found.run(found.compile(Q.why(tested, 2, { total: true }))))
     expect(why.value).toEqual({
       sort: 'why',
-      listings: [{ package: 1, paths: [[{ source: 7, nodes: [3] }], [{ source: 9, nodes: [3] }]], total: 4 }],
+      listings: [{ package: 1, chains: [[7, 3], [9, 3]], paths: [0, 1], total: 4 }],
     })
   })
 
