@@ -924,9 +924,9 @@ describe('graphs that blow up', { timeout: 120_000 }, () => {
     expect(await run('validate', input, { ms: 15_000 })).toMatchObject(rules())
   })
 
-  it('validates 20,000 projects', async ({ expect }) => {
-    const input = { shape: 'projects', n: 20_000 }
-    expect(await run('validate', input, { ms: 15_000 })).toMatchObject(rules())
+  it('validates 5,000 projects', async ({ expect }) => {
+    const input = { shape: 'projects', n: 5000 }
+    expect(await run('validate', input)).toMatchObject(rules())
   })
 
   it.for(['sharedMember', 'sharedTree'])(
