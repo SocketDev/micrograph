@@ -21,6 +21,17 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
 <p align="center">
   <br>
   <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/lossless-banner-dark.svg">
+    <img src="docs/mascot/lossless-banner-light.svg" alt="Lossless" height="110">
+  </picture>
+  <br>
+  Every stated fact kept, nothing invented<br>
+  Each dependency tree exactly as resolved
+</p>
+
+<p align="center">
+  <br>
+  <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/composable-banner-dark.svg">
     <img src="docs/mascot/composable-banner-light.svg" alt="Composable" height="110">
   </picture>
