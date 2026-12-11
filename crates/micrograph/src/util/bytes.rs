@@ -1,0 +1,192 @@
+use std::collections::{HashMap, HashSet};
+use std::mem::{align_of, size_of};
+
+/// Bytes a value holds on the heap, as its allocations size them.
+///
+/// `Arc` has no impl: a shared allocation is counted once, by whoever shares it.
+pub trait HeapBytes {
+    /// No heap of its own, so a collection of it is sized by capacity alone.
+    const FLAT: bool = false;
+
+    fn heap_bytes(&self) -> usize;
+}
+
+macro_rules! flat {
+    ($($flat:ty),*) => {
+        $(impl HeapBytes for $flat {
+            const FLAT: bool = true;
+
+            fn heap_bytes(&self) -> usize {
+                0
+            }
+        })*
+    };
+}
+
+flat!(
+    bool, u8, u16, u32, u64, usize, i8, i16, i32, i64, isize, f32, f64
+);
+
+impl<A: HeapBytes, B: HeapBytes> HeapBytes for (A, B) {
+    const FLAT: bool = A::FLAT && B::FLAT;
+
+    fn heap_bytes(&self) -> usize {
+        self.0.heap_bytes() + self.1.heap_bytes()
+    }
+}
+
+impl<A: HeapBytes, B: HeapBytes, C: HeapBytes> HeapBytes for (A, B, C) {
+    const FLAT: bool = A::FLAT && B::FLAT && C::FLAT;
+
+    fn heap_bytes(&self) -> usize {
+        self.0.heap_bytes() + self.1.heap_bytes() + self.2.heap_bytes()
+    }
+}
+
+impl<T: HeapBytes> HeapBytes for Option<T> {
+    const FLAT: bool = T::FLAT;
+
+    fn heap_bytes(&self) -> usize {
+        self.as_ref().map_or(0, HeapBytes::heap_bytes)
+    }
+}
+
+impl HeapBytes for String {
+    fn heap_bytes(&self) -> usize {
+        self.capacity()
+    }
+}
+
+fn each<'a, T: HeapBytes + 'a>(items: impl Iterator<Item = &'a T>) -> usize {
+    if T::FLAT {
+        0
+    } else {
+        items.map(HeapBytes::heap_bytes).sum()
+    }
+}
+
+impl<T: HeapBytes> HeapBytes for Vec<T> {
+    fn heap_bytes(&self) -> usize {
+        self.capacity() * size_of::<T>() + each(self.iter())
+    }
+}
+
+impl<T: HeapBytes> HeapBytes for Box<[T]> {
+    fn heap_bytes(&self) -> usize {
+        self.len() * size_of::<T>() + each(self.iter())
+    }
+}
+
+// The control bytes hashbrown reads a group at a time past its last bucket.
+const GROUP_WIDTH: usize = if cfg!(all(
+    target_feature = "sse2",
+    any(target_arch = "x86", target_arch = "x86_64")
+)) {
+    16
+} else {
+    8
+};
+
+/// The bytes of hashbrown's table for `capacity` entries of `T`: its buckets,
+/// then a control byte per bucket and a group more.
+fn table_bytes<T>(capacity: usize) -> usize {
+    if capacity == 0 {
+        return 0;
+    }
+    let buckets = if capacity < 8 {
+        capacity + 1
+    } else {
+        capacity / 7 * 8
+    };
+    let align = align_of::<T>().max(GROUP_WIDTH);
+    (buckets * size_of::<T>()).next_multiple_of(align) + buckets + GROUP_WIDTH
+}
+
+impl<K: HeapBytes, V: HeapBytes, S> HeapBytes for HashMap<K, V, S> {
+    fn heap_bytes(&self) -> usize {
+        table_bytes::<(K, V)>(self.capacity()) + each(self.keys()) + each(self.values())
+    }
+}
+
+impl<T: HeapBytes, S> HeapBytes for HashSet<T, S> {
+    fn heap_bytes(&self) -> usize {
+        table_bytes::<T>(self.capacity()) + each(self.iter())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    use rustc_hash::{FxHashMap, FxHashSet};
+
+    use super::HeapBytes;
+
+    struct Counting;
+
+    thread_local! {
+        static LIVE: Cell<isize> = const { Cell::new(0) };
+    }
+
+    // SAFETY: forwards to the system allocator, counting the bytes it hands out.
+    unsafe impl GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            LIVE.with(|live| live.set(live.get() + layout.size() as isize));
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+            LIVE.with(|live| live.set(live.get() - layout.size() as isize));
+            unsafe { System.dealloc(at, layout) }
+        }
+
+        unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+            LIVE.with(|live| live.set(live.get() + size as isize - layout.size() as isize));
+            unsafe { System.realloc(at, layout, size) }
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: Counting = Counting;
+
+    fn allocated<T: HeapBytes>(build: impl FnOnce() -> T) -> (T, usize) {
+        let before = LIVE.with(Cell::get);
+        let value = build();
+        let after = LIVE.with(Cell::get);
+        (value, (after - before) as usize)
+    }
+
+    fn sized_as_allocated<T: HeapBytes>(build: impl FnOnce() -> T) {
+        let (value, bytes) = allocated(build);
+        assert_eq!(value.heap_bytes(), bytes);
+    }
+
+    #[test]
+    fn sizes_what_it_allocates() {
+        for count in [0, 1, 3, 4, 7, 8, 13, 100, 1000] {
+            sized_as_allocated(|| (0..count).collect::<Vec<i32>>());
+            sized_as_allocated(|| {
+                (0..count)
+                    .map(|at| (0..at % 5).collect::<Vec<i32>>())
+                    .collect::<Vec<_>>()
+            });
+            sized_as_allocated(|| (0..count).collect::<FxHashSet<i32>>());
+            sized_as_allocated(|| {
+                (0..count)
+                    .map(|at| (at, at as f64))
+                    .collect::<FxHashMap<i32, f64>>()
+            });
+            sized_as_allocated(|| {
+                (0..count)
+                    .map(|at| (at, vec![at; at as usize % 4]))
+                    .collect::<FxHashMap<i32, Vec<i32>>>()
+            });
+            sized_as_allocated(|| {
+                (0..count)
+                    .map(|at| (at as u8, at.to_string()))
+                    .collect::<Vec<(u8, String)>>()
+            });
+        }
+    }
+}

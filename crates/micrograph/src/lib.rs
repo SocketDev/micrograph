@@ -13,5 +13,6 @@ pub use query::engine::{
 pub use query::node::{LIMITS, Limits, Node, Plan, compile};
 pub use query::overlays::{OverlayValues, Overlays};
 pub use query::subjects::SubjectSet;
+pub use util::bytes::HeapBytes;
 pub use util::js::read_optional_number;
 pub use work::{Done, Fail, Meter, Rule, Stats};
