@@ -139,3 +139,13 @@ export function stepsReference(edges: Map<number, number[]>, seeds: readonly num
   }
   return [...found].sort((a, b) => a - b)
 }
+
+// Leaf dependencies at even positions are unresolved, so the caveat has nodes to find.
+export function withUnresolved(doc: readonly unknown[]): unknown[] {
+  return doc.map((record, at) => {
+    const fields = fieldsAt(doc, at)
+    return fields.type === 'dependency' && 'package' in fields && !('dependsOn' in fields) && at % 2 === 0
+      ? { ...fields, unresolved: true }
+      : record
+  })
+}

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { RICH_SBOM_HEADER, RICH_SBOM_SPEC } from '../format/document.js'
 import { GRAPH_QUERY_LIMITS, GraphQueryError, Q, type GraphPathListing } from './graph-query.js'
 import { ATLAS, ATLAS_HEADER, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
-import { listedNodes, queryEngine, subjectPaths, universeNodes, valueOf } from '../testing/test-query.js'
+import { listedNodes, queryEngine, refusal, subjectPaths, universeNodes, valueOf } from '../testing/test-query.js'
 import { pathStates, referencePaths } from '../testing/test-paths-reference.js'
 import {
   answered,
@@ -22,6 +22,7 @@ import {
   stepEdges,
   stepsReference,
   transposed,
+  withUnresolved,
 } from '../testing/test-walk-reference.js'
 
 import type {
@@ -133,16 +134,6 @@ describe('queries over a spec of another format', () => {
   })
 
 })
-
-// Leaf dependencies at even positions are unresolved, so the caveat has nodes to find.
-function withUnresolved(doc: readonly unknown[]): unknown[] {
-  return doc.map((record, at) => {
-    const fields = fieldsAt(doc, at)
-    return fields.type === 'dependency' && 'package' in fields && !('dependsOn' in fields) && at % 2 === 0
-      ? { ...fields, unresolved: true }
-      : record
-  })
-}
 
 describe('paths over a walk, against brute force', () => {
   const crossings = [undefined, 'all', 'matching'] as const
@@ -431,15 +422,6 @@ describe('the query language over a spec of another format', () => {
     expect(refusal(() => engine.compile(relation.shortest(k)))).toBe('limit')
   })
 })
-
-function refusal(compile: () => unknown): string | undefined {
-  try {
-    compile()
-  } catch (error) {
-    return error instanceof GraphQueryError ? error.rule : 'not a query error'
-  }
-  return undefined
-}
 
 describe('the paths relation', () => {
   // A detour from C to B gives A two edges to B.

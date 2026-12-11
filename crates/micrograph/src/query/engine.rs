@@ -13,7 +13,7 @@ use crate::query::members::{Crossings, Entry, Unresolved};
 use crate::query::model::Model;
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
-use crate::query::relation::{PathListing, Reach, Relation, SourceGraph};
+use crate::query::relation::{PathListing, Reach, Relation, SourceGraph, WhyListing};
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Operation, SetBuilder, Space, SubjectSet, charge_sort,
     combine_sets, lift_to, lower_one, lower_to, sorted_unique,
@@ -133,6 +133,7 @@ pub enum Value {
     Graphs(Arc<Vec<SourceGraph>>),
     Shortest(Arc<Vec<PathListing>>),
     All(Arc<Vec<PathListing>>),
+    Why(Arc<Vec<WhyListing>>),
 }
 
 impl Value {
@@ -146,6 +147,7 @@ impl Value {
             Value::PathCounts(_) => "count",
             Value::Reaches(_) => "reaches",
             Value::Graphs(_) => "graph",
+            Value::Why(_) => "why",
             Value::Shortest(_) => "shortest",
             Value::All(_) => "all",
         }
@@ -911,22 +913,60 @@ impl Scope<'_> {
             } => {
                 let sources = self.nodes_of(engine, sources, scope)?;
                 let targets = self.nodes_of(engine, targets, scope)?;
-                let (model, unresolved) = engine.unresolved_of(walk, self.work)?;
-                let relation = Relation::build(
-                    &model,
-                    engine.spec.walks[model.walk].from,
-                    &sources,
-                    &targets,
-                    cross.map(entry_of),
-                    &unresolved.nodes,
-                    self.work,
-                )?;
-                self.caveat.extend(relation.caveat());
+                let relation = self.paths_relation(engine, walk, *cross, &sources, &targets)?;
                 Ok(Value::Relation(Arc::new(relation)))
             }
             Node::Reaches { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
                 Ok(Value::Reaches(Arc::new(relation.reaches(self.work)?)))
+            }
+            Node::Why {
+                packages,
+                k,
+                sources,
+                cross,
+                total,
+                by_source,
+            } => {
+                let (domain, walk) = engine.spec.domain_walk()?;
+                let (name, dependencies, package) =
+                    (domain.walk.clone(), domain.dependencies, domain.package);
+                let members = walk.cross.map_or(walk.from, |crossing| crossing.into);
+                let packages = self.nodes_of(engine, packages, scope)?;
+                let sources = match sources {
+                    Some(sources) => self.nodes_of(engine, sources, scope)?,
+                    None => Arc::new(self.matching(engine, members, None, None, false)?),
+                };
+                let listers = engine.space.listers_of(
+                    &Level::Slot {
+                        slot: dependencies.slot,
+                        kind: package,
+                    },
+                    &Level::Block {
+                        kind: dependencies.kind,
+                    },
+                    self.work,
+                )?;
+                self.work.steps(packages.len())?;
+                let named: Vec<(i32, &[i32])> = packages
+                    .iter()
+                    .filter_map(|package| Some((*package, listers.get(package)?.as_slice())))
+                    .collect();
+                let mut targets: Vec<i32> = named
+                    .iter()
+                    .flat_map(|(_, listers)| listers.iter().copied())
+                    .collect();
+                charge_sort(targets.len(), self.work)?;
+                targets.sort_unstable();
+                targets.dedup();
+                let relation = self.paths_relation(engine, &name, *cross, &sources, &targets)?;
+                Ok(Value::Why(Arc::new(relation.why(
+                    &named,
+                    *k as usize,
+                    *total,
+                    *by_source,
+                    self.work,
+                )?)))
             }
             Node::Graph { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
@@ -937,6 +977,28 @@ impl Scope<'_> {
                 Ok(Value::Nodes(Nodes::plain(relation.sources())))
             }
         }
+    }
+
+    fn paths_relation(
+        &mut self,
+        engine: &mut Engine,
+        walk: &str,
+        cross: Option<node::Entry>,
+        sources: &[i32],
+        targets: &[i32],
+    ) -> Done<Relation> {
+        let (model, unresolved) = engine.unresolved_of(walk, self.work)?;
+        let relation = Relation::build(
+            &model,
+            engine.spec.walks[model.walk].from,
+            sources,
+            targets,
+            cross.map(entry_of),
+            &unresolved.nodes,
+            self.work,
+        )?;
+        self.caveat.extend(relation.caveat());
+        Ok(relation)
     }
 
     fn relation_of(

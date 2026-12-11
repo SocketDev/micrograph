@@ -571,7 +571,12 @@ impl Space {
         Ok(row.ends.count(len as u32) as usize)
     }
 
-    fn listers_of(&mut self, level: &Level, above: &Level, work: &mut Work) -> Done<Arc<Listers>> {
+    pub fn listers_of(
+        &mut self,
+        level: &Level,
+        above: &Level,
+        work: &mut Work,
+    ) -> Done<Arc<Listers>> {
         let Level::Slot { slot, .. } = *level else {
             return unanswerable("Only slots list a cell anchor");
         };

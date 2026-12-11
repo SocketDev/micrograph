@@ -10,7 +10,7 @@ import type {
   GraphQueryValue,
 } from './graph-query.js'
 
-export const GRAPH_QUERY_NATIVE_VERSION = '0.3.0'
+export const GRAPH_QUERY_NATIVE_VERSION = '0.4.0'
 
 export type NativeListOptions = {
   readonly budget: number
@@ -138,6 +138,7 @@ export function nativeSpec(spec: GraphSpec): string {
       keys: subject.keys,
     })),
     lifts: spec.lifts,
+    domain: spec.domain ?? null,
   })
 }
 
@@ -167,7 +168,7 @@ export type NativeQueryValue =
   | Extract<
       GraphQueryValue,
       {
-        readonly sort: 'rewrites' | 'count' | 'shortest' | 'all' | 'reaches' | 'graph'
+        readonly sort: 'rewrites' | 'count' | 'shortest' | 'all' | 'reaches' | 'graph' | 'why'
       }
     >
 

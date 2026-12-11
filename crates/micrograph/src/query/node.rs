@@ -150,6 +150,16 @@ pub enum Node {
         sources: Box<Node>,
         targets: Box<Node>,
     },
+    Why {
+        packages: Box<Node>,
+        #[serde(deserialize_with = "read_number")]
+        k: f64,
+        sources: Option<Box<Node>>,
+        cross: Option<Entry>,
+        total: bool,
+        #[serde(rename = "bySource")]
+        by_source: bool,
+    },
     Reaches {
         input: Box<Node>,
     },
@@ -190,6 +200,7 @@ impl Node {
             Node::Count { .. } => "count",
             Node::All { .. } => "all",
             Node::Paths { .. } => "paths",
+            Node::Why { .. } => "why",
             Node::Reaches { .. } => "reaches",
             Node::Graph { .. } => "graph",
             Node::Sources { .. } => "sources",
@@ -235,6 +246,7 @@ enum Sort {
     All,
     Reaches,
     Graph,
+    Why,
 }
 
 impl Sort {
@@ -250,6 +262,7 @@ impl Sort {
             Sort::All => "all".into(),
             Sort::Reaches => "reaches".into(),
             Sort::Graph => "graph".into(),
+            Sort::Why => "why".into(),
         }
     }
 }
@@ -262,6 +275,17 @@ fn positive(value: f64, what: &str, op: &str) -> Done<()> {
         );
     }
     Ok(())
+}
+
+fn crossed_into(walk: &Walk, crosses: bool) -> Done<Option<i32>> {
+    match (crosses, walk.cross) {
+        (true, None) => query_error(
+            Rule::Spec,
+            format!("Walk {} crosses into nothing", walk.name),
+        ),
+        (true, Some(crossing)) => Ok(Some(crossing.into)),
+        (false, _) => Ok(None),
+    }
 }
 
 fn takes<T>(op: &str, wanted: &str, found: &Sort) -> Done<T> {
@@ -366,6 +390,28 @@ impl Compiler<'_> {
             Sort::Relation { sources, .. } => Ok(sources),
             found => takes(op, "paths", &found),
         }
+    }
+
+    fn kinds_within(
+        &mut self,
+        input: &Node,
+        allowed: &[i32],
+        about: &str,
+        what: &str,
+        depth: f64,
+    ) -> Done<Vec<i32>> {
+        let kinds = self.nodes(input, depth, about)?;
+        if let Some(&other) = kinds.iter().find(|kind| !allowed.contains(kind)) {
+            return query_error(
+                Rule::Sort,
+                format!(
+                    "{about} takes {what} of {{{}}}, not {}",
+                    self.kind_names(allowed),
+                    self.kind_names(&[other])
+                ),
+            );
+        }
+        Ok(kinds)
     }
 
     fn kind_names(&self, kinds: &[i32]) -> String {
@@ -588,43 +634,34 @@ impl Compiler<'_> {
             } => {
                 let spec_walk = self.walk_of(walk)?;
                 let (from, node) = (spec_walk.from, spec_walk.node);
-                let into = match (cross, spec_walk.cross) {
-                    (Some(_), None) => {
-                        return query_error(
-                            Rule::Spec,
-                            format!("Walk {walk} crosses into nothing"),
-                        );
-                    }
-                    (Some(_), Some(crossing)) => Some(crossing.into),
-                    (None, _) => None,
-                };
+                let into = crossed_into(spec_walk, cross.is_some())?;
                 let allowed: Vec<i32> = std::iter::once(from).chain(into).collect();
-                let source_kinds = self.nodes(sources, deeper, op)?;
-                if let Some(&other) = source_kinds.iter().find(|kind| !allowed.contains(kind)) {
-                    return query_error(
-                        Rule::Sort,
-                        format!(
-                            "paths over {walk} takes sources of {{{}}}, not {}",
-                            self.kind_names(&allowed),
-                            self.kind_names(&[other])
-                        ),
-                    );
-                }
-                let target_kinds = self.nodes(targets, deeper, op)?;
-                if let Some(&other) = target_kinds.iter().find(|&&kind| kind != node) {
-                    return query_error(
-                        Rule::Sort,
-                        format!(
-                            "paths over {walk} takes targets of {}, not {}",
-                            self.kind_names(&[node]),
-                            self.kind_names(&[other])
-                        ),
-                    );
-                }
+                let about = format!("paths over {walk}");
+                let sources = self.kinds_within(sources, &allowed, &about, "sources", deeper)?;
+                self.kinds_within(targets, &[node], &about, "targets", deeper)?;
                 Sort::Relation {
                     walk: walk.clone(),
-                    sources: source_kinds,
+                    sources,
                 }
+            }
+            Node::Why {
+                packages,
+                k,
+                sources,
+                cross,
+                ..
+            } => {
+                let (domain, walk) = self.spec.domain_walk()?;
+                crossed_into(walk, cross.is_some())?;
+                let allowed: Vec<i32> = std::iter::once(walk.from)
+                    .chain(walk.cross.map(|crossing| crossing.into))
+                    .collect();
+                self.kinds_within(packages, &[domain.package], op, "packages", deeper)?;
+                if let Some(sources) = sources {
+                    self.kinds_within(sources, &allowed, op, "sources", deeper)?;
+                }
+                positive(*k, "k", op)?;
+                Sort::Why
             }
             Node::Reaches { input } => {
                 self.relation(input, deeper, op)?;

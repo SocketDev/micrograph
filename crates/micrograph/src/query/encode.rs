@@ -9,7 +9,7 @@ use crate::query::counts::Count;
 use crate::query::engine::{
     Answer, Failure, Listing, Nodes, Occurrences, Universe, UniverseNodes, Value,
 };
-use crate::query::relation::{PathListing, PathSegment};
+use crate::query::relation::{PathListing, PathSegment, WhyListing};
 use crate::query::subjects::SubjectSet;
 use crate::work::Stats;
 
@@ -70,12 +70,35 @@ fn count(value: &Count) -> Json {
     }
 }
 
-fn listings(sort: &str, found: &[PathListing]) -> Json {
-    let path = |path: &Vec<PathSegment>| -> Json {
-        path.iter()
-            .map(|segment| json!({ "source": segment.source, "nodes": segment.nodes }))
-            .collect()
+fn paths(paths: &[Vec<PathSegment>]) -> Json {
+    paths
+        .iter()
+        .map(|path| {
+            path.iter()
+                .map(|segment| json!({ "source": segment.source, "nodes": segment.nodes }))
+                .collect::<Json>()
+        })
+        .collect()
+}
+
+fn why(found: &[WhyListing]) -> Json {
+    let listing = |listing: &WhyListing| {
+        let mut written = json!({
+            "package": listing.package,
+            "paths": paths(&listing.paths),
+        });
+        if let Some(source) = listing.source {
+            written["source"] = json!(source);
+        }
+        if let Some(total) = &listing.total {
+            written["total"] = count(total);
+        }
+        written
     };
+    json!({ "sort": "why", "listings": found.iter().map(listing).collect::<Vec<_>>() })
+}
+
+fn listings(sort: &str, found: &[PathListing]) -> Json {
     json!({
         "sort": sort,
         "listings": found
@@ -83,7 +106,7 @@ fn listings(sort: &str, found: &[PathListing]) -> Json {
             .map(|listing| json!({
                 "source": listing.source,
                 "target": listing.target,
-                "paths": listing.paths.iter().map(path).collect::<Vec<_>>(),
+                "paths": paths(&listing.paths),
             }))
             .collect::<Vec<_>>(),
     })
@@ -120,6 +143,7 @@ fn value(value: &Value, handles: &mut Handles) -> Json {
         }),
         Value::Shortest(found) => listings("shortest", found),
         Value::All(found) => listings("all", found),
+        Value::Why(found) => why(found),
         Value::Graphs(graphs) => json!({
             "sort": "graph",
             "graphs": graphs

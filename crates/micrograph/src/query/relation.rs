@@ -53,6 +53,31 @@ pub struct PathListing {
     pub paths: Vec<Vec<PathSegment>>,
 }
 
+pub struct WhyListing {
+    pub package: i32,
+    pub source: Option<i32>,
+    pub paths: Vec<Vec<PathSegment>>,
+    pub total: Option<Count>,
+}
+
+type Partition<'a> = (Option<i32>, &'a [(i32, i32)]);
+
+struct Below {
+    own: Vec<u64>,
+    count: Vec<Count>,
+    longest: Vec<usize>,
+}
+
+impl Below {
+    fn new(size: usize) -> Below {
+        Below {
+            own: vec![0; size],
+            count: vec![Count::zero(); size],
+            longest: vec![0; size],
+        }
+    }
+}
+
 pub struct Reach {
     pub source: i32,
     pub reaches: bool,
@@ -417,6 +442,27 @@ impl Relation {
 
     // Per source and target with a path, the count of its paths and the most states one has.
     fn tally(&self, work: &mut Work) -> Done<Vec<(i32, i32, Count, usize)>> {
+        let ending = self.ending(work)?;
+        let mut below = Below::new(self.leaving.len());
+        let mut found = Vec::new();
+        for target in &self.targets {
+            let ending = &ending[target];
+            if ending.is_empty() {
+                continue;
+            }
+            self.below_counts(ending, &mut below, work)?;
+            for (source, roots) in &self.roots {
+                let (total, most) = self.paths_from(roots, &below, work)?;
+                if !total.is_zero() {
+                    found.push((*source, *target, total, most));
+                }
+            }
+        }
+        found.sort_unstable_by_key(|&(source, target, _, _)| (source, target));
+        Ok(found)
+    }
+
+    fn ending(&self, work: &mut Work) -> Done<FxMap<i32, Vec<usize>>> {
         let mut ending: FxMap<i32, Vec<usize>> = self
             .targets
             .iter()
@@ -428,55 +474,56 @@ impl Relation {
                 ending.push(self.component(at as i32));
             }
         }
-        let size = self.leaving.len();
-        let mut found = Vec::new();
-        let mut own = vec![0u64; size];
-        let mut count = vec![Count::zero(); size];
-        let mut longest = vec![0usize; size];
-        for target in &self.targets {
-            let ending = &ending[target];
-            if ending.is_empty() {
-                continue;
-            }
-            own.fill(0);
-            for &component in ending {
-                own[component] += 1;
-            }
-            for component in 0..size {
-                work.one()?;
-                let mut total = Count::Small(own[component]);
-                let mut below = 0;
-                for &to in &self.leaving[component] {
-                    work.steps(count[to].words())?;
-                    total = total.add(&count[to]);
-                    if !count[to].is_zero() {
-                        below = below.max(longest[to]);
-                    }
-                }
-                longest[component] = if total.is_zero() {
-                    0
-                } else {
-                    self.components.members.of(component as i32).len() + below
-                };
-                count[component] = total;
-            }
-            for (source, roots) in &self.roots {
-                let mut total = Count::zero();
-                let mut most = 0;
-                for &(_, root) in roots {
-                    let component = self.component(root);
-                    let below = &count[component];
-                    work.steps(below.words())?;
-                    total = total.add(below);
-                    most = most.max(longest[component]);
-                }
-                if !total.is_zero() {
-                    found.push((*source, *target, total, most));
-                }
-            }
+        Ok(ending)
+    }
+
+    fn below_counts(&self, ending: &[usize], below: &mut Below, work: &mut Work) -> Done<()> {
+        let Below {
+            own,
+            count,
+            longest,
+        } = below;
+        own.fill(0);
+        for &component in ending {
+            own[component] += 1;
         }
-        found.sort_unstable_by_key(|&(source, target, _, _)| (source, target));
-        Ok(found)
+        for component in 0..self.leaving.len() {
+            work.one()?;
+            let mut total = Count::Small(own[component]);
+            let mut below = 0;
+            for &to in &self.leaving[component] {
+                work.steps(count[to].words())?;
+                total = total.add(&count[to]);
+                if !count[to].is_zero() {
+                    below = below.max(longest[to]);
+                }
+            }
+            longest[component] = if total.is_zero() {
+                0
+            } else {
+                self.components.members.of(component as i32).len() + below
+            };
+            count[component] = total;
+        }
+        Ok(())
+    }
+
+    fn paths_from(
+        &self,
+        roots: &[(i32, i32)],
+        below: &Below,
+        work: &mut Work,
+    ) -> Done<(Count, usize)> {
+        let mut total = Count::zero();
+        let mut most = 0;
+        for &(_, root) in roots {
+            let component = self.component(root);
+            let count = &below.count[component];
+            work.steps(count.words())?;
+            total = total.add(count);
+            most = most.max(below.longest[component]);
+        }
+        Ok((total, most))
     }
 
     pub fn sources(&self) -> Vec<i32> {
@@ -673,6 +720,24 @@ struct Step {
     count: u64,
 }
 
+// B3: listing the first `cap` of each count's paths, of at most `longest` states each.
+fn afford<'a>(
+    counts: impl Iterator<Item = (&'a Count, usize)>,
+    cap: usize,
+    work: &mut Work,
+) -> Done<()> {
+    let most = BigUint::from(cap);
+    let mut bound = BigUint::ZERO;
+    for (count, longest) in counts {
+        bound += count.big().min(most.clone()) * (2 * longest as u128 + 1);
+    }
+    if affords(work, &bound) {
+        Ok(())
+    } else {
+        Err(listing_error(&bound, work.left()))
+    }
+}
+
 fn listing_error(bound: &BigUint, left: f64) -> Fail {
     Fail::Steps(format!(
         "These paths need up to {} steps; {} are left",
@@ -686,19 +751,16 @@ impl Relation {
     /// before any is listed (B3).
     pub fn listings(&self, cap: usize, work: &mut Work) -> Done<Vec<PathListing>> {
         let tally = self.tally(work)?;
+        afford(
+            tally.iter().map(|(_, _, count, longest)| (count, *longest)),
+            cap,
+            work,
+        )?;
         let at = |source: i32| {
             self.roots
                 .binary_search_by_key(&source, |&(source, _)| source)
                 .expect("a source of the relation")
         };
-        let most = BigUint::from(cap);
-        let mut bound = BigUint::ZERO;
-        for (_, _, count, longest) in &tally {
-            bound += count.big().min(most.clone()) * (2 * *longest as u128 + 1);
-        }
-        if !affords(work, &bound) {
-            return Err(listing_error(&bound, work.left()));
-        }
         let routes = self.routes(work)?;
         let mut pairs: Vec<(i32, i32)> = tally
             .iter()
@@ -709,13 +771,7 @@ impl Relation {
         let mut found = Vec::with_capacity(pairs.len());
         for group in pairs.chunk_by(|a, b| a.0 == b.0) {
             let target = group[0].0;
-            let lengths = self.lengths(&routes, target, cap, work)?;
-            let lister = Lister {
-                relation: self,
-                routes: &routes,
-                lengths: &lengths,
-                cap,
-            };
+            let lister = self.lister(&routes, |node| node == target, cap, work)?;
             for &(_, source) in group {
                 found.push(PathListing {
                     source,
@@ -726,6 +782,99 @@ impl Relation {
         }
         found.sort_unstable_by_key(|listing| (listing.source, listing.target));
         Ok(found)
+    }
+
+    /// Per package, and per source with `by_source`, the first `cap` paths in path order to any
+    /// of its dependencies (§5), bounded before any is listed (B3). Dependencies ascending.
+    pub fn why(
+        &self,
+        packages: &[(i32, &[i32])],
+        cap: usize,
+        total: bool,
+        by_source: bool,
+        work: &mut Work,
+    ) -> Done<Vec<WhyListing>> {
+        let ending = self.ending(work)?;
+        let mut merged = Vec::new();
+        let sources: Vec<Partition> = if by_source {
+            self.roots
+                .iter()
+                .map(|(source, roots)| (Some(*source), roots.as_slice()))
+                .collect()
+        } else {
+            merged.extend(
+                self.roots
+                    .iter()
+                    .flat_map(|(_, roots)| roots.iter().copied()),
+            );
+            charge_sort(merged.len(), work)?;
+            merged.sort_unstable();
+            merged.dedup();
+            vec![(None, merged.as_slice())]
+        };
+        let mut below = Below::new(self.leaving.len());
+        let mut ends = Vec::new();
+        let mut partitions = Vec::new();
+        for &(package, dependencies) in packages {
+            work.steps(dependencies.len())?;
+            ends.clear();
+            ends.extend(
+                dependencies
+                    .iter()
+                    .filter_map(|dependency| ending.get(dependency))
+                    .flatten(),
+            );
+            if ends.is_empty() {
+                continue;
+            }
+            self.below_counts(&ends, &mut below, work)?;
+            for &(source, roots) in &sources {
+                let (count, longest) = self.paths_from(roots, &below, work)?;
+                if !count.is_zero() {
+                    partitions.push((package, dependencies, source, roots, count, longest));
+                }
+            }
+        }
+        afford(
+            partitions
+                .iter()
+                .map(|(_, _, _, _, count, longest)| (count, *longest)),
+            cap,
+            work,
+        )?;
+        let routes = self.routes(work)?;
+        let mut found = Vec::with_capacity(partitions.len());
+        let mut partitions = partitions.into_iter().peekable();
+        while let Some(&(package, dependencies, ..)) = partitions.peek() {
+            let is_target = |node| dependencies.binary_search(&node).is_ok();
+            let lister = self.lister(&routes, is_target, cap, work)?;
+            while let Some((_, _, source, roots, count, _)) =
+                partitions.next_if(|partition| partition.0 == package)
+            {
+                found.push(WhyListing {
+                    package,
+                    source,
+                    paths: lister.list(roots, work)?,
+                    total: total.then_some(count),
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    fn lister<'a>(
+        &'a self,
+        routes: &'a Routes,
+        is_target: impl Fn(i32) -> bool,
+        cap: usize,
+        work: &mut Work,
+    ) -> Done<Lister<'a>> {
+        Ok(Lister {
+            relation: self,
+            routes,
+            lengths: self.lengths(routes, is_target, cap, work)?,
+            cap,
+        })
     }
 
     fn routes(&self, work: &mut Work) -> Done<Routes> {
@@ -843,15 +992,15 @@ impl Relation {
         })
     }
 
-    fn lengths(&self, routes: &Routes, target: i32, cap: usize, work: &mut Work) -> Done<Lengths> {
+    fn lengths(
+        &self,
+        routes: &Routes,
+        is_target: impl Fn(i32) -> bool,
+        cap: usize,
+        work: &mut Work,
+    ) -> Done<Lengths> {
         work.steps(routes.size)?;
-        let hit = reaching(
-            &self.components,
-            &self.below,
-            &self.nodes,
-            |node| node == target,
-            work,
-        )?;
+        let hit = reaching(&self.components, &self.below, &self.nodes, &is_target, work)?;
         let mut lengths = Lengths {
             span: vec![(0, 0); routes.size],
             values: Vec::new(),
@@ -868,7 +1017,7 @@ impl Relation {
                 for place in (0..order.len()).rev() {
                     let state = order[place];
                     found.clear();
-                    if self.nodes[state as usize] == target {
+                    if is_target(self.nodes[state as usize]) {
                         found.push(1);
                     }
                     let next = (kids[place]..kids[place + 1])
@@ -894,7 +1043,7 @@ impl Relation {
 struct Lister<'a> {
     relation: &'a Relation,
     routes: &'a Routes,
-    lengths: &'a Lengths,
+    lengths: Lengths,
     cap: usize,
 }
 

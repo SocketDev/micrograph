@@ -41,6 +41,7 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
   - The lift from `K` to `K′` is the shortest chain of declared lifts, a chain of end lifts alone first. A spec in which two distinct shortest chains join one pair of kinds is refused (`spec`).
 - **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`.
   - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, and some form of `kind` holds a node of `package` in `slot`.
+  - Domain operators' sources default to every node of the walk's `into`, or of `from` when it does not cross.
 - **Unresolved nodes** of `W` (§7): nodes of `N` with `W`'s `unresolved` flag, and those a host marks.
 
 ## 2. Grammar
@@ -116,6 +117,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - A set operation over two sorts, or over subjects of two kinds.
   - `at` whose nodes' kinds are not each at exactly one level of `K`.
   - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` kinds are not `N`.
+  - `why` whose `packages` are not of the domain's `package` kind, or whose `sources` kinds are not `from` or `into`.
 - **C3 `overlay`:** `where` naming an overlay the registry lacks or whose subject kind is not `K`. Also a host with no overlays.
 - **C4 `value`:** an `equals` that is not a JSON value, such as a non-finite number.
 - **C5 `ref`:** a `ref` no enclosing `let` binds. An inner `let` shadows an outer one.
