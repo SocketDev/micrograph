@@ -7,7 +7,15 @@ import type { CycloneDXOverlayValues } from './cyclonedx-overlays.generated.js'
 export type {
   CycloneDXComponentScope,
   CycloneDXComponentType,
+  CycloneDXExternalReference,
+  CycloneDXExternalReferenceType,
+  CycloneDXHash,
+  CycloneDXHashAlg,
+  CycloneDXOrganizationalContact,
+  CycloneDXOrganizationalEntity,
   CycloneDXOverlayValues,
+  CycloneDXPostalAddress,
+  CycloneDXProperty,
 } from './cyclonedx-overlays.generated.js'
 export { CYCLONEDX_OVERLAY_SPECS }
 
