@@ -180,6 +180,8 @@ A reader may rely on these rules without checking them. The builder writes well-
 
 A write the builder refuses, a node, a batch or a load, leaves the store as it was. A read `addCycloneDX` or `addSPDX` refuses (§8) leaves the store and its overlays as they were.
 
+A node or batch may list a target more than once. Before it checks a rule, the builder reads a set as its distinct targets, an ordered list as each target at its first place, and alike targets (§5) as one.
+
 `validateMicroSBOM` checks every rule but W10's rank order and W13's missing `unreached` entries. The readers that feed composition (§6), `MicroSBOMStore.load` and `addDocument`, refuse every break composition would carry into what it writes, W3b and W3d included, but W13.
 
 - **Composition carries a W13 break** as it is: a group's tree that is not in lockfile form, a dependency listed as `unreached` that should not be, and one missing from `unreached`.

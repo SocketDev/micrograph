@@ -1049,11 +1049,11 @@ export class GraphBuilder<
 
   // Drops the last row when an alike node exists.
   private internLast(node: number): number {
+    this.canonicalize(node)
     const broken = graphNodeBreak(this.spec, this.rows, node, true)
     if (broken) {
       this.refuseBreak(broken)
     }
-    this.canonicalize(node)
     const hash = this.rows.hash(node)
     const found = this.findNode(node, hash)
     if (found !== undefined) {

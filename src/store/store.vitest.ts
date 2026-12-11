@@ -789,6 +789,35 @@ describe('MicroSBOMStore', () => {
     ).toThrow('W12:')
   })
 
+  it('reads a target listed twice once, on and off cycles', async () => {
+    const store = newStore()
+    const a = store.add({ kind: 'member', key: 'a' })
+    expect(store.add({ kind: 'workspace', root: a, members: [a, a] })).toBe(
+      store.add({ kind: 'workspace', root: a, members: [a] }),
+    )
+    const one = store.add(pkg('pkg:npm/x@1'))
+    const two = store.add(pkg('pkg:npm/y@1'))
+    const leaf = store.add(dep(one))
+    const deep = store.add(dep(one, store.add(dep(two))))
+    const group = async (onCycle: boolean, twice: boolean) => {
+      const batch = store.batch()
+      const member = batch.reserve()
+      const replacement = batch.add({ kind: 'replacement', from: leaf, to: deep })
+      const self = batch.add(moduleDep(member))
+      const main = batch.add({
+        kind: 'dependencyGroup',
+        name: 'main',
+        direct: onCycle ? [self, leaf] : [leaf],
+        replacements: twice ? [replacement, replacement] : [replacement],
+      })
+      batch.define(member, { kind: 'member', key: 'm', dependencyGroups: [main] })
+      return (await batch.commit())(member)
+    }
+    for (const onCycle of [false, true]) {
+      expect(await group(onCycle, true)).toBe(await group(onCycle, false))
+    }
+  })
+
   it('refuses in a batch, and on load, what it refuses node by node', async () => {
     const batch = newStore().batch()
     const member = batch.add({ kind: 'member', key: 'a' })

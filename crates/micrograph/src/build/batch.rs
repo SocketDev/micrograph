@@ -11,8 +11,8 @@ impl Builder {
     /// Adds rows that name stored nodes or each other, `!at` for row `at`, and
     /// gives each row's node. Each row is its kind and form, each of its kind's
     /// strings by its length in UTF-16 code units of `text` or -1 for none,
-    /// then each of its form's lists by length and targets. A refused batch
-    /// leaves the store as it was.
+    /// then each of its form's lists by length and targets, which may repeat.
+    /// A refused batch leaves the store as it was.
     pub fn commit(&mut self, rows: &[i32], text: &[u16]) -> Done<Vec<i32>> {
         let (size, strings) = (self.size(), self.rows.string_count());
         let cycles = self.cycles.count();

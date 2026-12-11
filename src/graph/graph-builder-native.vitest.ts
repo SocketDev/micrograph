@@ -305,6 +305,29 @@ describe('the native builder', () => {
     expect(await written(ts)).toEqual(await written(fresh))
   })
 
+  it.for([false, true])(
+    'reads repeated targets once (on a cycle: %s) as the TS builder does',
+    async onCycle => {
+      const ring: Input[] = [
+        { of: 'stop', region: ~6 },
+        { of: 'region', name: 'R', routes: [~4] },
+      ]
+      const detoured = (detours: number[]): Input[] => [
+        { of: 'place', code: 'P' },
+        { of: 'stop', place: ~0 },
+        { of: 'stop', place: ~0, next: [~1] },
+        { of: 'detour', skip: ~1, take: ~2 },
+        { of: 'route', label: 'L', starts: [onCycle ? ~5 : ~1], detours },
+        ...(onCycle ? ring : []),
+      ]
+      const expected = await commitTs(atlasStore(), detoured([~3]))
+      expect('nodes' in expected).toBe(true)
+      const native = new NATIVE.NativeBuilder(new NATIVE.NativeSpec(ATLAS.source))
+      expect(await commitTs(atlasStore(), detoured([~3, ~3]))).toEqual(expected)
+      expect(commitNative(native, detoured([~3, ~3]))).toEqual(expected)
+    },
+  )
+
   it.for(['a\ud800', '￿'])('refuses %j as the TS builder does', async code => {
     const inputs: Input[] = [{ of: 'place', code }]
     const expected = await commitTs(atlasStore(), inputs)
