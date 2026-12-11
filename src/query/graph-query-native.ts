@@ -10,7 +10,7 @@ import type {
   GraphQueryValue,
 } from './graph-query.js'
 
-export const GRAPH_QUERY_NATIVE_VERSION = '0.6.0'
+export const GRAPH_QUERY_NATIVE_VERSION = '0.7.0'
 
 export type NativeListOptions = {
   readonly budget: number

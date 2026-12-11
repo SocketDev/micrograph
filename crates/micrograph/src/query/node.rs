@@ -658,9 +658,10 @@ impl Compiler<'_> {
             }
             Node::IntroducedBy { packages, cross } => {
                 let (domain, walk) = self.spec.domain_walk()?;
+                let uses = self.subject(domain.uses()?)?.name.clone();
                 crossed_into(walk, cross.is_some())?;
                 self.kinds_within(packages, &[domain.package], op, "packages", deeper)?;
-                Sort::Subjects(self.subject(&domain.uses)?.name.clone())
+                Sort::Subjects(uses)
             }
             Node::Dependents {
                 packages,
@@ -668,7 +669,7 @@ impl Compiler<'_> {
                 cross,
             } => {
                 let (domain, walk) = self.spec.domain_walk()?;
-                self.walk_of(&domain.unreached)?;
+                self.walk_of(domain.unreached()?)?;
                 crossed_into(walk, cross.is_some())?;
                 if let Some(depth) = depth {
                     positive(*depth, "depth", op)?;

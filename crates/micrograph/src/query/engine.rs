@@ -923,13 +923,14 @@ impl Scope<'_> {
             Node::IntroducedBy { packages, cross } => {
                 let spec = engine.spec.clone();
                 let (domain, walk) = spec.domain_walk()?;
+                let uses = domain.uses()?;
                 let packages = self.nodes_of(engine, packages, scope)?;
                 let listers = Self::named_by(engine, domain, self.work)?;
                 let (_, targets) = dependencies_of(&packages, &listers, self.work)?;
                 let sources = self.matching(engine, walk.from, None, None, false)?;
                 let relation =
                     self.paths_relation(engine, &domain.walk, *cross, &sources, &targets)?;
-                let mut found = SetBuilder::new(&engine.space, &domain.uses, self.work)?;
+                let mut found = SetBuilder::new(&engine.space, uses, self.work)?;
                 for (source, node) in relation.rooted(self.work)? {
                     found.end_at_every(source, node, self.work)?;
                 }
@@ -942,7 +943,7 @@ impl Scope<'_> {
             } => {
                 let spec = engine.spec.clone();
                 let (domain, walk) = spec.domain_walk()?;
-                let unreached = spec.walk_named(&domain.unreached)?;
+                let unreached = spec.walk_named(domain.unreached()?)?;
                 let packages = self.nodes_of(engine, packages, scope)?;
                 let listers = Self::named_by(engine, domain, self.work)?;
                 let (_, targets) = dependencies_of(&packages, &listers, self.work)?;
@@ -2126,14 +2127,16 @@ impl Scope<'_> {
                 .and_then(|at| model.identity_of.get(at))
                 .copied()
                 .unwrap_or(-1);
-            self.caveat
-                .extend(unresolved.hits.get(identity).iter().copied());
+            let hits = unresolved.hits.get(identity);
+            self.work.steps(1 + hits.len())?;
+            self.caveat.extend(hits.iter().copied());
         }
         Ok(())
     }
 
     fn passed_nodes(&mut self, engine: &mut Engine, walk: &str, nodes: &[i32]) -> Done<()> {
         let (_, unresolved) = engine.unresolved_of(walk, self.work)?;
+        self.work.steps(unresolved.nodes.len() + nodes.len())?;
         let marked: FxSet<i32> = unresolved.nodes.iter().copied().collect();
         self.caveat
             .extend(nodes.iter().copied().filter(|node| marked.contains(node)));

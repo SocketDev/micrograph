@@ -274,6 +274,18 @@ describe('the domain binding', () => {
     expect(compileGraphSpec(atlasJson).domain).toBeUndefined()
   })
 
+  it('binds a domain without uses or unreached readings', () => {
+    const bare = richWith(json => {
+      Reflect.deleteProperty(json.domain, 'uses')
+      Reflect.deleteProperty(json.domain, 'unreached')
+    })
+    expect(compileGraphSpec(bare).domain).toEqual({
+      walk: 'group',
+      package: compileGraphSpec(richJson).domain?.package,
+      dependencies: compileGraphSpec(richJson).domain?.dependencies,
+    })
+  })
+
   refuses([
     [
       'a domain over no walk',

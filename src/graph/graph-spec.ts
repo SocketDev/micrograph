@@ -143,8 +143,8 @@ export type GraphDomain = {
   readonly walk: string
   readonly package: number
   readonly dependencies: { readonly kind: number; readonly slot: number }
-  readonly uses: string
-  readonly unreached: string
+  readonly uses?: string
+  readonly unreached?: string
 }
 
 export type GraphEdgeSet = {
@@ -1215,16 +1215,23 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     }
     const where = 'domain.dependencies.slot'
     const slot = leadsTo(kinds, kind, role(kinds, kind, text(dependencies['slot'], where), where), packageKind, where)
-    const uses = subjectNamed(subjects, domain['uses'], 'domain.uses')
-    const last = uses.levels.at(-1)
-    if (last?.type !== 'walk' || last.walk.name !== walk.name) {
+    const uses = domain['uses'] === undefined ? undefined : subjectNamed(subjects, domain['uses'], 'domain.uses')
+    const last = uses?.levels.at(-1)
+    if (uses && (last?.type !== 'walk' || last.walk.name !== walk.name)) {
       fail('domain.uses', `ends in no walk ${walk.name}`)
     }
-    const unreached = walkNamed(domain['unreached'], 'domain.unreached')
-    if (unreached.node !== kind) {
+    const unreached =
+      domain['unreached'] === undefined ? undefined : walkNamed(domain['unreached'], 'domain.unreached')
+    if (unreached && unreached.node !== kind) {
       fail('domain.unreached', `is not a walk over ${kinds[kind]?.name}`)
     }
-    return { walk: walk.name, package: packageKind, dependencies: { kind, slot }, uses: uses.name, unreached: unreached.name }
+    return {
+      walk: walk.name,
+      package: packageKind,
+      dependencies: { kind, slot },
+      ...(uses ? { uses: uses.name } : {}),
+      ...(unreached ? { unreached: unreached.name } : {}),
+    }
   }
   const domain = spec['domain'] === undefined ? undefined : compileDomain(spec['domain'])
 
