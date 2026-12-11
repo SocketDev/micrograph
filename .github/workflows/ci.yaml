@@ -23,6 +23,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: rustup toolchain install
       - run: pnpm run build:native
+        env:
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
       - run: pnpm run typecheck
       - run: pnpm test
 
