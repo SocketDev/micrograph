@@ -12,8 +12,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/minimal-banner-dark.svg">
     <img src="docs/mascot/minimal-banner-light.svg" alt="Minimal" height="110">
   </picture>
-</p>
-<p align="center">
+  <br>
   A spec declares node kinds and edges<br>Everything else is a named, optional overlay<br>Readers skip overlays they don&#x27;t know
 </p>
 
@@ -22,8 +21,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/composable-banner-dark.svg">
     <img src="docs/mascot/composable-banner-light.svg" alt="Composable" height="110">
   </picture>
-</p>
-<p align="center">
+  <br>
   Graphs merge by union, in any order, any number of times<br>Equal parts are stored once<br>Equal graphs are equal bytes
 </p>
 
@@ -32,8 +30,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/lightweight-banner-dark.svg">
     <img src="docs/mascot/lightweight-banner-light.svg" alt="Lightweight" height="110">
   </picture>
-</p>
-<p align="center">
+  <br>
   Micrograph: one flat JSON array, references as positions<br>Strings and subtrees are written once<br>Macrograph: the same graph expanded for reading
 </p>
 
@@ -42,8 +39,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/fast-banner-dark.svg">
     <img src="docs/mascot/fast-banner-light.svg" alt="Fast" height="110">
   </picture>
-</p>
-<p align="center">
+  <br>
   Native Rust engine over hybrid bitsets<br>Answers stream<br>Every query runs within a memory budget
 </p>
 
