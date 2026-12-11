@@ -276,7 +276,7 @@ Rule    ::= "param" | "limit"                              -- §9
 - **Caveat.** An operator that reads walks adds the unresolved nodes reachable from the sources its answer considers, through crossings when it crosses, and the unresolved sources it reads: a source it considers, each source an `into` source stands for, and each source a crossing it passes enters, whether or not it lists roots. `introducedBy` considers every source, and `subjects` of a kind ending in a walk the sources of the subjects it lists.
   - An operator that asks what reaches a node adds what may hide a way to it: `reverseSteps` every unresolved node of `N`, and `dependents` every unresolved node and source of its walks.
   - `reaches` also gives each source's own caveat.
-- **Problems.** The run's caveat is its `problems`, kept on failure too: `incomplete` the nodes with a walk's `incomplete` flag, of which more exist, and `unresolved` the rest, of which more may exist. Each is left out when empty. `reaches` splits each source's caveat the same way.
+- **Problems.** The run's caveat is its `problems`, kept on failure too: `incomplete` the nodes whose record carries a flag some walk declares as `incomplete`, of which more exist, and `unresolved` the rest, of which more may exist. Each is left out when empty. `reaches` splits each source's caveat the same way.
 
 ## 8. Budgets
 
