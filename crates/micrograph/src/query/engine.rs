@@ -5,7 +5,6 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::graph::records::Records;
-use crate::graph::spec::{Domain, Level, Spec, UnionPart};
 use crate::overlay::subject_graph::Graph;
 use crate::query::counts::Count;
 use crate::query::ends::{Ends, Positions, words_for};
@@ -19,6 +18,7 @@ use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Listers, Operation, SetBuilder, Space, SubjectSet,
     charge_sort, combine_sets, lift_to, lower_one, lower_to, sorted_unique,
 };
+use crate::spec::{Domain, Level, Spec, UnionPart};
 use crate::util::bytes::{HeapBytes, arc_bytes};
 use crate::util::interner::Symbol;
 use crate::util::order::NodeSet;

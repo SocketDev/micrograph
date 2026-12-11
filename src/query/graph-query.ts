@@ -1,6 +1,6 @@
+import { GraphSpecError } from '../graph/graph-spec.js'
 import { GraphRecordError } from '../graph/graph-validate.js'
 import { isJsonValue } from '../util/canonical-json.js'
-import { nativeSpec } from './graph-query-native.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
 import type {
@@ -668,6 +668,9 @@ function rethrown(error: unknown): unknown {
   if (kind === 'record' && rule !== undefined) {
     return new GraphRecordError(rule, message)
   }
+  if (kind === 'spec') {
+    return new GraphSpecError(message)
+  }
   return split < 0 ? error : new Error(message)
 }
 
@@ -819,7 +822,7 @@ export class GraphQueryEngine {
       }
     }
     try {
-      this.engine = new native.NativeEngine(nativeSpec(spec), document, host.overlays !== undefined, unresolved, kinds)
+      this.engine = new native.NativeEngine(new native.NativeSpec(spec.source), document, host.overlays !== undefined, unresolved, kinds)
     } catch (error) {
       throw rethrown(error)
     }

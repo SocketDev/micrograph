@@ -15,8 +15,8 @@ use serde::Deserialize;
 use micrograph::encode::Handles;
 use micrograph::{
     Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues, Overlays,
-    ParamValue, Plan, Records, Rule, RunOptions, Spec, SubjectSet, Universe, compile, encode,
-    read_optional_number,
+    ParamValue, Plan, Records, Rule, RunOptions, Spec, SpecError, SubjectSet, Universe, compile,
+    encode, read_optional_number,
 };
 
 #[napi]
@@ -43,6 +43,30 @@ fn thrown(fail: Fail) -> Error {
         | Fail::Steps(message)
         | Fail::Unanswerable(message)
         | Fail::Error(message) => Error::new(Status::GenericFailure, format!("error:\n{message}")),
+    }
+}
+
+fn refused(error: SpecError) -> Error {
+    Error::new(Status::GenericFailure, format!("spec:\n{error}"))
+}
+
+#[napi]
+pub struct NativeSpec {
+    spec: Arc<Spec>,
+}
+
+#[napi]
+impl NativeSpec {
+    #[napi(constructor, catch_unwind)]
+    pub fn new(json: String) -> napi::Result<Self> {
+        Ok(NativeSpec {
+            spec: Arc::new(Spec::compile(&json).map_err(refused)?),
+        })
+    }
+
+    #[napi]
+    pub fn compiled(&self) -> String {
+        self.spec.describe()
     }
 }
 
@@ -92,18 +116,17 @@ fn locked<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[napi]
 impl NativeEngine {
-    /// A document's engine: the spec as the wrapper compiles it, the
-    /// document's JSON text, and the subject kinds of the host's marks that
-    /// its registry names.
+    /// A document's engine: its spec, the document's JSON text, and the
+    /// subject kinds of the host's marks that its registry names.
     #[napi(constructor, catch_unwind)]
     pub fn new(
-        spec: String,
+        spec: &NativeSpec,
         document: Buffer,
         has_overlays: bool,
         unresolved_overlays: Vec<String>,
         unresolved_kinds: HashMap<String, String>,
     ) -> napi::Result<Self> {
-        let spec = Arc::new(Spec::parse(&spec).map_err(thrown)?);
+        let spec = spec.spec.clone();
         let records = Arc::new(Records::parse(&spec, &document).map_err(thrown)?);
         let registered = |name: &str| unresolved_kinds.contains_key(name);
         let registry: Option<&dyn Fn(&str) -> bool> = has_overlays.then_some(&registered);

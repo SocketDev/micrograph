@@ -11,58 +11,43 @@ pub const ROUTE_DOCUMENT: &[u8] = br#"[
 ]"#;
 
 pub const ROUTES: &str = r#"{
-    "typeMember": "type",
-    "rules": { "record": "R1", "form": "R2", "member": "R3", "target": "R4" },
+    "name": "routes", "version": 1,
+    "typeMember": "type", "inputTypeMember": "kind", "headerType": "header", "overlayType": "overlay",
+    "rules": {
+        "header": "R0", "version": "R0", "record": "R1", "form": "R2", "member": "R3", "target": "R4",
+        "emptyList": "R5", "lists": "R5", "blocks": "R6", "shared": "R7", "reachable": "R8"
+    },
+    "blocks": ["stop", "detour", "route"],
     "kinds": [
+        { "name": "stop", "identity": [], "slots": [{ "role": "next", "arity": "set", "target": "stop" }] },
         {
-            "index": 0, "name": "stop", "strings": [], "flagNames": [], "roles": ["next"],
-            "forms": [{
-                "index": 0, "name": "stop",
-                "slots": [{ "role": "next", "name": "next", "arity": "set", "targetKind": 0 }],
-                "flags": [], "parse": [{ "slot": 0 }], "required": [], "allowed": ["type", "next"]
-            }],
-            "defaultForm": 0, "discriminators": []
+            "name": "detour", "identity": [],
+            "slots": [
+                { "role": "skip", "arity": "one", "target": "stop" },
+                { "role": "take", "arity": "one", "target": "stop" }
+            ]
         },
         {
-            "index": 1, "name": "detour", "strings": [], "flagNames": [], "roles": ["skip", "take"],
-            "forms": [{
-                "index": 0, "name": "detour",
-                "slots": [
-                    { "role": "skip", "name": "skip", "arity": "one", "targetKind": 0 },
-                    { "role": "take", "name": "take", "arity": "one", "targetKind": 0 }
-                ],
-                "flags": [], "parse": [{ "slot": 0 }, { "slot": 1 }], "required": [],
-                "allowed": ["type", "skip", "take"]
-            }],
-            "defaultForm": 0, "discriminators": []
-        },
-        {
-            "index": 2, "name": "route", "strings": [], "flagNames": [], "roles": ["starts", "detours"],
-            "forms": [{
-                "index": 0, "name": "route",
-                "slots": [
-                    { "role": "starts", "name": "starts", "arity": "ordered", "targetKind": 0 },
-                    { "role": "detours", "name": "detours", "arity": "set", "targetKind": 1 }
-                ],
-                "flags": [], "parse": [{ "slot": 0 }, { "slot": 1 }], "required": [],
-                "allowed": ["type", "starts", "detours"]
-            }],
-            "defaultForm": 0, "discriminators": []
+            "name": "route", "identity": [],
+            "slots": [
+                { "role": "starts", "arity": "ordered", "target": "stop" },
+                { "role": "detours", "arity": "set", "target": "detour" }
+            ]
         }
     ],
-    "walks": [{
-        "name": "route", "from": 2, "roots": 0, "step": 0, "node": 0,
-        "rewrite": { "slot": 1, "from": 0, "to": 1 }, "cross": null, "unresolved": null
-    }],
-    "subjects": [
-        { "name": "route", "levels": [{ "type": "block", "kind": 2 }], "keys": ["route"] },
-        {
-            "name": "leg",
-            "levels": [{ "type": "block", "kind": 2 }, { "type": "walk", "walk": "route", "kind": 0 }],
-            "keys": ["route", "route.route"]
+    "roots": "route",
+    "nodeRules": [],
+    "cycles": { "rule": "R9", "through": [] },
+    "references": { "rule": "R9", "forward": [] },
+    "walks": {
+        "route": {
+            "from": "route", "roots": "starts", "step": "next",
+            "rewrite": { "slot": "detours", "from": "skip", "to": "take" }
         }
-    ],
-    "lifts": []
+    },
+    "subjects": { "route": [{ "block": "route" }], "leg": [{ "block": "route" }, { "walk": "route" }] },
+    "lifts": [],
+    "extensions": []
 }"#;
 
 pub struct Random(pub u64);

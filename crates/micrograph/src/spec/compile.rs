@@ -1,0 +1,527 @@
+use rustc_hash::FxHashMap as HashMap;
+
+use super::error::{Compiled, SpecError, fail};
+use super::json::{Json, Members, entries, member};
+use super::lifts::{compile_domain, compile_lifts};
+use super::paths::kind_at;
+use super::read::{flag, list, named, object, text, texts};
+use super::rules::{
+    compile_extensions, compile_node_rules, compile_numbering, compile_reached_within,
+    compile_rebinding, edge_set, forward_edges,
+};
+use super::walks::{compile_subjects, compile_walks};
+use super::{Arity, Form, IdentityField, Kind, ParseStep, Rules, Slot, Spec, StringField};
+
+/// Kinds by index and by name; a name two kinds share is the later one's.
+pub struct Scope<'a> {
+    pub kinds: &'a [Kind],
+    pub kind_index: &'a HashMap<String, usize>,
+}
+
+fn kind_by_name(kind_index: &HashMap<String, usize>, name: &str, at: &str) -> Compiled<i32> {
+    match kind_index.get(name) {
+        Some(&kind) => Ok(kind as i32),
+        None => fail(at, format!("names no kind {name}")),
+    }
+}
+
+impl Scope<'_> {
+    pub fn kind_named(&self, name: Option<&Json>, at: &str) -> Compiled<i32> {
+        self.kind_by_name(text(name, at)?, at)
+    }
+
+    pub fn kind_by_name(&self, name: &str, at: &str) -> Compiled<i32> {
+        kind_by_name(self.kind_index, name, at)
+    }
+
+    pub fn column(&self, kind: i32, field: &str, at: &str) -> Compiled<usize> {
+        match kind_at(self.kinds, kind).and_then(|kind| kind.field(field)) {
+            Some(column) => Ok(column),
+            None => fail(at, format!("names no string field {field}")),
+        }
+    }
+}
+
+impl Spec {
+    /// Compiles a spec from its JSON text, refusing one that names what it
+    /// does not have or whose paths meet the wrong kinds.
+    pub fn compile(json: &str) -> Result<Spec, SpecError> {
+        let parsed =
+            Json::parse(json).map_err(|problem| SpecError::Unreadable(problem.to_string()))?;
+        compile(&parsed)
+    }
+}
+
+pub(super) fn compile(json: &Json) -> Compiled<Spec> {
+    let spec = object(Some(json), "root")?;
+    let block_names = texts(member(spec, "blocks"), "blocks")?;
+    let raw = list(member(spec, "kinds"), "kinds")?
+        .iter()
+        .enumerate()
+        .map(|(at, kind)| raw_kind(kind, &format!("kinds[{at}]")))
+        .collect::<Compiled<Vec<_>>>()?;
+    let (kinds, kind_index) = compile_kinds(raw, &block_names)?;
+    let [type_member, input_type_member] = ["typeMember", "inputTypeMember"].map(|name| {
+        let type_member = text(member(spec, name), name)?;
+        for kind in &kinds {
+            let held = kind.field(type_member).is_some()
+                || kind
+                    .forms
+                    .iter()
+                    .any(|form| form.allowed.iter().any(|allowed| allowed == type_member));
+            if held {
+                return fail(name, format!("is a member of {}", kind.name));
+            }
+        }
+        Ok(type_member.to_string())
+    });
+    let (type_member, input_type_member) = (type_member?, input_type_member?);
+    let scope = Scope {
+        kinds: &kinds,
+        kind_index: &kind_index,
+    };
+    let node_rules = compile_node_rules(&scope, member(spec, "nodeRules"))?;
+    let walks = compile_walks(&scope, member(spec, "walks"))?;
+    let subjects = compile_subjects(&scope, &walks, member(spec, "subjects"))?;
+    let lifts = match member(spec, "lifts") {
+        None => Vec::new(),
+        Some(lifts) => compile_lifts(&kinds, &walks, &subjects, lifts)?,
+    };
+    let domain = match member(spec, "domain") {
+        None => None,
+        Some(domain) => Some(compile_domain(&scope, &walks, &subjects, &lifts, domain)?),
+    };
+    let reached_within = match member(spec, "reachedWithin") {
+        None => None,
+        Some(within) => Some(compile_reached_within(&scope, within)?),
+    };
+    let roots = scope.kind_named(member(spec, "roots"), "roots")?;
+    let numbering = match member(spec, "numbering") {
+        None => None,
+        Some(numbering) => Some(compile_numbering(&scope, roots, numbering)?),
+    };
+    let rebinding = match member(spec, "rebinding") {
+        None => None,
+        Some(rebinding) => Some(compile_rebinding(&scope, &walks, &subjects, rebinding)?),
+    };
+    let extensions = compile_extensions(member(spec, "extensions"))?;
+    let name = text(member(spec, "name"), "name")?.to_string();
+    let version = match member(spec, "version") {
+        Some(Json::Number(version)) => *version,
+        _ => return fail("version", "is no number"),
+    };
+    let header_type = text(member(spec, "headerType"), "headerType")?.to_string();
+    let overlay_type = text(member(spec, "overlayType"), "overlayType")?.to_string();
+    let rules = rule_names(member(spec, "rules"))?;
+    let blocks = block_names
+        .iter()
+        .map(|name| scope.kind_by_name(name, "blocks"))
+        .collect::<Compiled<Vec<_>>>()?;
+    let string_columns = kinds
+        .iter()
+        .map(|kind| kind.strings.len())
+        .max()
+        .unwrap_or(0);
+    let cycles = edge_set(&scope, member(spec, "cycles"), "through", "cycles")?;
+    let references = forward_edges(edge_set(
+        &scope,
+        member(spec, "references"),
+        "forward",
+        "references",
+    )?)?;
+    let walk_index = index_of(walks.iter().map(|walk| &walk.name));
+    let subject_index = index_of(subjects.iter().map(|subject| &subject.name));
+    Ok(Spec {
+        name,
+        version,
+        type_member,
+        input_type_member,
+        header_type,
+        overlay_type,
+        rules,
+        kinds,
+        blocks,
+        roots,
+        string_columns,
+        node_rules,
+        cycles,
+        references,
+        reached_within,
+        numbering,
+        walks,
+        subjects,
+        lifts,
+        domain,
+        rebinding,
+        extensions,
+        kind_index,
+        walk_index,
+        subject_index,
+    })
+}
+
+fn index_of<'a>(names: impl Iterator<Item = &'a String>) -> HashMap<String, usize> {
+    names
+        .enumerate()
+        .map(|(at, name)| (name.clone(), at))
+        .collect()
+}
+
+fn rule_names(value: Option<&Json>) -> Compiled<Rules> {
+    let rules = object(value, "rules")?;
+    let name = |rule: &str| -> Compiled<String> {
+        Ok(text(member(rules, rule), &format!("rules.{rule}"))?.to_string())
+    };
+    Ok(Rules {
+        header: name("header")?,
+        version: name("version")?,
+        record: name("record")?,
+        member: name("member")?,
+        target: name("target")?,
+        form: name("form")?,
+        empty_list: name("emptyList")?,
+        lists: name("lists")?,
+        blocks: name("blocks")?,
+        shared: name("shared")?,
+        reachable: name("reachable")?,
+    })
+}
+
+struct RawSlot {
+    role: String,
+    arity: Arity,
+    required: bool,
+    target: Option<String>,
+}
+
+struct RawKind<'a> {
+    name: String,
+    strings: Vec<StringField>,
+    flag_names: Vec<String>,
+    identity: Vec<IdentityField>,
+    slots: Vec<RawSlot>,
+    forms: Vec<&'a Members>,
+    default_form: Option<String>,
+}
+
+fn arity(value: Option<&Json>, at: &str) -> Compiled<Arity> {
+    match value {
+        Some(Json::String(name)) => match name.as_str() {
+            "one" => Ok(Arity::One),
+            "optional" => Ok(Arity::Optional),
+            "ordered" => Ok(Arity::Ordered),
+            "set" => Ok(Arity::Set),
+            _ => fail(at, "is no arity"),
+        },
+        _ => fail(at, "is no arity"),
+    }
+}
+
+fn optional_text(value: Option<&Json>, at: &str) -> Compiled<Option<String>> {
+    value
+        .map(|value| text(Some(value), at).map(str::to_string))
+        .transpose()
+}
+
+fn raw_kind<'a>(value: &'a Json, at: &str) -> Compiled<RawKind<'a>> {
+    let kind = object(Some(value), at)?;
+    let mut strings = Vec::new();
+    let mut flag_names = Vec::new();
+    let mut identity = Vec::new();
+    let fields = list(member(kind, "identity"), &format!("{at}.identity"))?;
+    for (index, entry) in fields.iter().enumerate() {
+        let field = object(Some(entry), &format!("{at}.identity[{index}]"))?;
+        let name = text(
+            member(field, "name"),
+            &format!("{at}.identity[{index}].name"),
+        )?;
+        let here = format!("{at}.{name}");
+        match member(field, "type") {
+            Some(Json::String(kind)) if kind == "flag" => {
+                flag_names.push(name.to_string());
+                identity.push(IdentityField::Flag(flag_names.len() - 1));
+            }
+            Some(Json::String(kind)) if kind == "string" => {
+                strings.push(StringField {
+                    name: name.to_string(),
+                    optional: flag(member(field, "optional"), &here, false)?,
+                    host: flag(member(field, "host"), &here, false)?,
+                });
+                identity.push(IdentityField::String(strings.len() - 1));
+            }
+            _ => return fail(here, "has no type of string or flag"),
+        }
+    }
+    let slots = list(member(kind, "slots"), &format!("{at}.slots"))?
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let slot = object(Some(entry), &format!("{at}.slots[{index}]"))?;
+            let arity = arity(member(slot, "arity"), &format!("{at}.slots[{index}].arity"))?;
+            let role = text(member(slot, "role"), &format!("{at}.slots[{index}].role"))?;
+            let required = arity == Arity::One
+                || (arity != Arity::Optional
+                    && flag(
+                        member(slot, "required"),
+                        &format!("{at}.slots[{index}].required"),
+                        false,
+                    )?);
+            Ok(RawSlot {
+                role: role.to_string(),
+                arity,
+                required,
+                target: optional_text(member(slot, "target"), &format!("{at}.target"))?,
+            })
+        })
+        .collect::<Compiled<Vec<_>>>()?;
+    let forms = match member(kind, "forms") {
+        None => Vec::new(),
+        Some(forms) => list(Some(forms), &format!("{at}.forms"))?
+            .iter()
+            .enumerate()
+            .map(|(index, form)| object(Some(form), &format!("{at}.forms[{index}]")))
+            .collect::<Compiled<Vec<_>>>()?,
+    };
+    Ok(RawKind {
+        name: text(member(kind, "name"), &format!("{at}.name"))?.to_string(),
+        strings,
+        flag_names,
+        identity,
+        slots,
+        forms,
+        default_form: optional_text(member(kind, "defaultForm"), &format!("{at}.defaultForm"))?,
+    })
+}
+
+fn pushed_once(list: &mut Vec<String>, value: &str) {
+    if !list.iter().any(|each| each == value) {
+        list.push(value.to_string());
+    }
+}
+
+fn unique(values: Vec<String>) -> Vec<String> {
+    let mut once = Vec::new();
+    for value in &values {
+        pushed_once(&mut once, value);
+    }
+    once
+}
+
+fn draft_form(
+    kind: &RawKind,
+    form: &Members,
+    index: usize,
+    kind_index: &HashMap<String, usize>,
+) -> Compiled<Form> {
+    let at = format!("kind {}", kind.name);
+    let name = text(member(form, "name"), &format!("{at}.forms[{index}].name"))?;
+    let members: &Members = match member(form, "members") {
+        None => &[],
+        Some(members) => object(Some(members), &format!("{at}.{name}.members"))?,
+    };
+    let roles: Vec<String> = kind.slots.iter().map(|slot| slot.role.clone()).collect();
+    for (key, _) in entries(members) {
+        named(&roles, key, "slot", &format!("{at}.{name}.members"))?;
+    }
+    let slots = kind
+        .slots
+        .iter()
+        .map(|slot| {
+            let role = &slot.role;
+            let renamed = match member(members, role) {
+                None => None,
+                Some(renamed) => Some(object(Some(renamed), &format!("{at}.{name}.{role}"))?),
+            };
+            let target = match (renamed, &slot.target) {
+                (Some(renamed), _) => text(
+                    member(renamed, "target"),
+                    &format!("{at}.{name}.{role}.target"),
+                )?
+                .to_string(),
+                (None, Some(target)) => target.clone(),
+                (None, None) => return fail(format!("{at}.{role}"), "has no target"),
+            };
+            let slot_name = match renamed {
+                Some(renamed) => {
+                    text(member(renamed, "name"), &format!("{at}.{name}.{role}.name"))?.to_string()
+                }
+                None => role.clone(),
+            };
+            let target_kind = kind_by_name(kind_index, &target, &format!("{at}.{role}"))?;
+            Ok(Slot {
+                role: role.clone(),
+                name: slot_name,
+                arity: slot.arity,
+                required: slot.required,
+                target,
+                target_kind,
+            })
+        })
+        .collect::<Compiled<Vec<_>>>()?;
+    let set = match member(form, "flags") {
+        None => Vec::new(),
+        Some(flags) => unique(texts(Some(flags), &format!("{at}.{name}.flags"))?),
+    };
+    for flag_name in &set {
+        named(
+            &kind.flag_names,
+            flag_name,
+            "flag",
+            &format!("{at}.{name}.flags"),
+        )?;
+    }
+    let absent = match member(form, "absent") {
+        None => Vec::new(),
+        Some(absent) => unique(texts(Some(absent), &format!("{at}.{name}.absent"))?),
+    };
+    for role in &absent {
+        named(&roles, role, "slot", &format!("{at}.{name}.absent"))?;
+    }
+    let parse_roles = match member(form, "parse") {
+        None => roles.clone(),
+        Some(parse) => texts(Some(parse), &format!("{at}.{name}.parse"))?,
+    };
+    let mut parse: Vec<ParseStep> = (0..kind.strings.len())
+        .map(|string| ParseStep::String { string })
+        .collect();
+    for role in &parse_roles {
+        let slot = named(&roles, role, "slot", &format!("{at}.{name}.parse"))?;
+        if !absent.contains(role) {
+            parse.push(ParseStep::Slot { slot });
+        }
+    }
+    let present: Vec<&Slot> = slots
+        .iter()
+        .filter(|slot| !absent.contains(&slot.role))
+        .collect();
+    let flags_set: Vec<&String> = kind
+        .flag_names
+        .iter()
+        .filter(|flag| set.contains(flag))
+        .collect();
+    let required = present
+        .iter()
+        .filter(|slot| slot.arity == Arity::One)
+        .map(|slot| slot.name.clone())
+        .chain(flags_set.iter().map(|flag| flag.to_string()))
+        .collect();
+    let mut allowed = Vec::new();
+    for member in present
+        .iter()
+        .map(|slot| &slot.name)
+        .chain(flags_set.iter().copied())
+    {
+        pushed_once(&mut allowed, member);
+    }
+    Ok(Form {
+        index,
+        name: name.to_string(),
+        slots,
+        flags: kind
+            .flag_names
+            .iter()
+            .map(|flag| set.contains(flag))
+            .collect(),
+        parse,
+        required,
+        allowed,
+    })
+}
+
+fn compile_kinds(
+    raw: Vec<RawKind>,
+    blocks: &[String],
+) -> Compiled<(Vec<Kind>, HashMap<String, usize>)> {
+    let kind_index: HashMap<String, usize> = index_of(raw.iter().map(|kind| &kind.name));
+    let mut kinds = Vec::with_capacity(raw.len());
+    for (index, kind) in raw.into_iter().enumerate() {
+        let at = format!("kind {}", kind.name);
+        let only = [("name".to_string(), Json::String(kind.name.clone()))];
+        let forms_of: Vec<&Members> = if kind.forms.is_empty() {
+            vec![&only]
+        } else {
+            kind.forms.clone()
+        };
+        let drafts = forms_of
+            .iter()
+            .enumerate()
+            .map(|(form_index, form)| draft_form(&kind, form, form_index, &kind_index))
+            .collect::<Compiled<Vec<_>>>()?;
+        let everywhere = |member: &String| drafts.iter().all(|form| form.allowed.contains(member));
+        let mut discriminators = Vec::new();
+        for form in &drafts {
+            for member in form.allowed.iter().filter(|member| !everywhere(member)) {
+                pushed_once(&mut discriminators, member);
+            }
+        }
+        let forms: Vec<Form> = drafts
+            .into_iter()
+            .map(|form| Form {
+                required: form
+                    .required
+                    .into_iter()
+                    .filter(|member| discriminators.contains(member))
+                    .collect(),
+                ..form
+            })
+            .collect();
+        let default_form = match &kind.default_form {
+            None => Some(0),
+            Some(name) => forms.iter().position(|form| &form.name == name),
+        };
+        let Some(block) = blocks.iter().position(|name| *name == kind.name) else {
+            return fail(at, "is in no block");
+        };
+        let Some(default_form) = default_form else {
+            return fail(at, "has no default form");
+        };
+        kinds.push(Kind {
+            index,
+            name: kind.name,
+            block,
+            roles: kind.slots.iter().map(|slot| slot.role.clone()).collect(),
+            arities: kind.slots.iter().map(|slot| slot.arity).collect(),
+            strings: kind.strings,
+            flag_names: kind.flag_names,
+            identity: kind.identity,
+            forms,
+            default_form,
+            discriminators,
+            cyclic: false,
+        });
+    }
+    let cyclic: Vec<bool> = (0..kinds.len())
+        .map(|kind| reaches(&kinds, kind as i32, kind as i32))
+        .collect();
+    for (kind, cyclic) in kinds.iter_mut().zip(cyclic) {
+        kind.cyclic = cyclic;
+    }
+    Ok((kinds, kind_index))
+}
+
+fn targets(kinds: &[Kind], kind: i32) -> Vec<i32> {
+    let mut targets = Vec::new();
+    for form in kind_at(kinds, kind).map_or(&[][..], |kind| &kind.forms) {
+        for slot in &form.slots {
+            if !targets.contains(&slot.target_kind) {
+                targets.push(slot.target_kind);
+            }
+        }
+    }
+    targets
+}
+
+fn reaches(kinds: &[Kind], from: i32, to: i32) -> bool {
+    let mut seen = Vec::new();
+    let mut pending = targets(kinds, from);
+    while let Some(next) = pending.pop() {
+        if next == to {
+            return true;
+        }
+        if !seen.contains(&next) {
+            seen.push(next);
+            pending.extend(targets(kinds, next));
+        }
+    }
+    false
+}

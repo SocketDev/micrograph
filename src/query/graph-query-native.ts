@@ -1,7 +1,6 @@
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 
-import type { GraphPathTrie, GraphSpec, GraphSubjectLevel } from '../graph/graph-spec.js'
 import type {
   GraphOccurrences,
   GraphQueryFailure,
@@ -10,7 +9,7 @@ import type {
   GraphQueryValue,
 } from './graph-query.js'
 
-export const GRAPH_QUERY_NATIVE_VERSION = '0.10.0'
+export const GRAPH_QUERY_NATIVE_VERSION = '0.11.0'
 
 export type NativeListOptions = {
   readonly budget: number
@@ -37,11 +36,16 @@ export type NativeEngine = {
   run(node: string, params: string[], options: string): Promise<NativeRun>
 }
 
+export type NativeSpec = { compiled(): string }
+
 export type GraphQueryNative = {
   version(): string
   queryRules(): string[]
+  // Compiles a spec's JSON text as `compileGraphSpec` does, also refusing lone surrogates,
+  // numbers beyond binary64's range and duplicate names; refusals start `spec:` and a newline.
+  NativeSpec: new (spec: string) => NativeSpec
   NativeEngine: new (
-    spec: string,
+    spec: NativeSpec,
     document: Uint8Array,
     hasOverlays: boolean,
     unresolvedOverlays: string[],
@@ -57,6 +61,8 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     typeof value.version === 'function' &&
     'queryRules' in value &&
     typeof value.queryRules === 'function' &&
+    'NativeSpec' in value &&
+    typeof value.NativeSpec === 'function' &&
     'NativeEngine' in value &&
     typeof value.NativeEngine === 'function'
   )
@@ -73,74 +79,6 @@ export function loadGraphQueryNative(path: string): GraphQueryNative {
     throw new Error(`${path} is native ${version}, not ${GRAPH_QUERY_NATIVE_VERSION}`)
   }
   return loaded
-}
-
-function trie({ slot, leaf, below }: GraphPathTrie): unknown {
-  return { slot, leaf, below: below.map(trie) }
-}
-
-function level(at: GraphSubjectLevel): unknown {
-  switch (at.type) {
-    case 'walk':
-      return { type: 'walk', walk: at.walk.name, kind: at.kind }
-    case 'union':
-      return {
-        type: 'union',
-        kind: at.kind,
-        parts: at.parts.map(part =>
-          'each' in part ? { each: part.each, walk: part.walk.name } : { level: part.level, walk: part.walk.name },
-        ),
-      }
-    case 'reach':
-      return { ...at, roots: at.roots.map(trie), collect: at.collect.map(trie) }
-    default:
-      return at
-  }
-}
-
-/** The parts of a compiled spec the native engine reads. */
-export function nativeSpec(spec: GraphSpec): string {
-  return JSON.stringify({
-    typeMember: spec.typeMember,
-    rules: { record: spec.rules.record, form: spec.rules.form, member: spec.rules.member, target: spec.rules.target },
-    kinds: spec.kinds.map(kind => ({
-      index: kind.index,
-      name: kind.name,
-      strings: kind.strings.map(({ name, optional }) => ({ name, optional })),
-      flagNames: kind.flagNames,
-      roles: kind.roles,
-      forms: kind.forms.map(form => ({
-        index: form.index,
-        name: form.name,
-        slots: form.slots.map(({ role, name, arity, targetKind }) => ({ role, name, arity, targetKind })),
-        flags: form.flags,
-        parse: form.parse,
-        required: form.required,
-        allowed: [...form.allowed],
-      })),
-      defaultForm: kind.defaultForm.index,
-      discriminators: kind.discriminators,
-    })),
-    walks: [...spec.walks.values()].map(walk => ({
-      name: walk.name,
-      from: walk.from,
-      roots: walk.roots,
-      step: walk.step,
-      node: walk.node,
-      rewrite: walk.rewrite ?? null,
-      cross: walk.cross ?? null,
-      unresolved: walk.unresolved ?? null,
-      incomplete: walk.incomplete ?? null,
-    })),
-    subjects: [...spec.subjects.values()].map(subject => ({
-      name: subject.name,
-      levels: subject.levels.map(level),
-      kinds: subject.kinds,
-      keys: subject.keys,
-    })),
-    lifts: spec.lifts,
-    domain: spec.domain ?? null,
-  })
 }
 
 // A set or universe of a native answer, by its index in the run's handles.
