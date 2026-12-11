@@ -13,6 +13,20 @@ import type { AtlasOverlayValues } from './test-atlas-overlays.generated.js'
 import type { AtlasNodeInput } from './test-atlas.generated.js'
 
 export const ATLAS = compileGraphSpec(atlasJson)
+
+export const FAR_STEPS = 300
+export const WIDE_STEPS = 20
+
+function reachAfter(steps: number) {
+  const path = ['regions', 'routes', 'starts', ...Array.from({ length: steps }, () => 'next')]
+  return [{ block: 'map' }, { reach: { roots: [path], step: 'next', collect: [['reached', 'at']], kind: 'place' } }]
+}
+
+/** The atlas with places reached after a long and after a branching run of stops. */
+export const ATLAS_REACH = compileGraphSpec({
+  ...atlasJson,
+  subjects: { ...atlasJson.subjects, farPlace: reachAfter(FAR_STEPS), widePlace: reachAfter(WIDE_STEPS) },
+})
 export const ATLAS_HEADER = { is: 'atlas-header', spec: 'atlas', version: 1 }
 export const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
 

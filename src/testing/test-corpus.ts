@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 import { RICH_SBOM_SPEC, isObject } from '../format/document.js'
 import { RICH_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
-import { ATLAS } from './test-atlas-docs.js'
+import { ATLAS, ATLAS_REACH } from './test-atlas-docs.js'
 import { richSpecWithout } from './test-domain.js'
 import { GENERATED_REGISTRY } from './test-generated-values.js'
 import { canonicalJson } from '../util/canonical-json.js'
@@ -25,6 +25,7 @@ export const CORPUS_SPECS: Readonly<Record<string, () => GraphSpec>> = {
   'rich-sbom-without-workspace': () => richSpecWithout('workspace'),
   'rich-sbom-without-reads': () => richSpecWithout('reads'),
   atlas: () => ATLAS,
+  'atlas-reach': () => ATLAS_REACH,
 }
 
 function isJsonObject(value: unknown): value is { readonly [name: string]: unknown } {

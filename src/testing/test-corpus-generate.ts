@@ -1,7 +1,7 @@
 import { Q } from '../query/graph-query.js'
 import { RichSBOMStore } from '../store/store.js'
 import { canonicalJson } from '../util/canonical-json.js'
-import { atlas } from './test-atlas-docs.js'
+import { ATLAS_HEADER, FAR_STEPS, WIDE_STEPS, atlas } from './test-atlas-docs.js'
 import { CORPUS_REGISTRIES, CORPUS_SPECS, documentLines } from './test-corpus.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { FAILUREACCESS, exampleDoc } from './test-domain.js'
@@ -539,6 +539,43 @@ function budgetCases(cases: Cases, layers: number): void {
   })
 }
 
+function atlasRows(layers: number, width: number): { doc: unknown[]; first: number; map: number } {
+  const doc: unknown[] = [ATLAS_HEADER, ...['A', 'B', 'C', 'D'].map(code => ({ is: 'place', code }))]
+  const first = doc.length
+  for (let layer = 0; layer < layers; layer++) {
+    const before = Array.from({ length: width }, (_, at) => first + (layer - 1) * width + at)
+    for (let at = 0; at < width; at++) {
+      doc.push({ is: 'stop', place: 1 + (doc.length % 4), ...(layer ? { next: before } : {}) })
+    }
+  }
+  const route = doc.length
+  const starts = Array.from({ length: width }, (_, at) => route - width + at)
+  doc.push({ is: 'route', label: 'main', starts }, { is: 'region', name: 'north', routes: [route] })
+  doc.push({ is: 'map', regions: [route + 1], title: 't' })
+  return { doc, first, map: route + 2 }
+}
+
+function placesFrom(map: number, stops: readonly number[]) {
+  const places = [...new Set(stops.map(stop => 1 + (stop % 4)))].sort((x, y) => x - y)
+  return places.map(place => [map, place])
+}
+
+function reachCases(document: (name: string, doc: readonly unknown[]) => Document): string[] {
+  const subjects = (kind: string, found: unknown) => ({ ok: true, value: { sort: 'subjects', kind, subjects: found }, problems: [] })
+  const far = atlasRows(FAR_STEPS + 3, 1)
+  const chain = new Cases(document('atlas-chain', far.doc), 'atlas-reach')
+  const reached = Array.from({ length: 3 }, (_, at) => far.first + at)
+  chain.add('far-place', 'construction', Q.subjects('farPlace'), subjects('farPlace', placesFrom(far.map, reached)))
+  const wide = atlasRows(WIDE_STEPS + 1, 2)
+  const rows = new Cases(document('atlas-rows', wide.doc), 'atlas-reach')
+  // Its roots end 2^WIDE_STEPS paths from each start.
+  rows.add('budget/wide-place', 'construction', Q.nodes('place').except(Q.subjects('widePlace').ends()), { ok: false, error: { kind: 'steps' }, problems: [] }, {
+    options: { budget: 2 ** (WIDE_STEPS / 2) },
+  })
+  rows.add('wide-place', 'construction', Q.subjects('widePlace'), subjects('widePlace', placesFrom(wide.map, [wide.first, wide.first + 1])))
+  return [...chain.lines, ...rows.lines]
+}
+
 export const CORPUS_SEEDS = 5
 
 export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<Map<string, string>> {
@@ -579,6 +616,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   budgetCases(small, 8)
   small.reference('all', Q.paths('group', groups, dependenciesOf(named('x@1'))).all())
   suite('shapes', small.lines)
+  suite('shapes', reachCases(document))
 
   for (let seed = 1; seed <= seeds; seed++) {
     suite('generated', shape(`modules-${seed}`, await lockfileDocument(seed, scale, false), seed, 'p0@1', 'p1@1'))
