@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { RICH_SBOM_SPEC } from '../format/document.js'
 import { Q } from './graph-query.js'
 import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
-import { FAILUREACCESS, dependenciesOf, example } from '../testing/test-domain.js'
+import { FAILUREACCESS, dependenciesOf, example, richSpecWithout } from '../testing/test-domain.js'
 import { referencePaths } from '../testing/test-paths-reference.js'
 import { queryEngine, refusal, subjectPaths, valueOf } from '../testing/test-query.js'
 import { randomModules } from '../testing/test-utils.js'
@@ -32,6 +32,18 @@ describe('introducedBy', () => {
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.introducedBy('leg', Q.nodes('place'))))).toBe('spec')
     expect(refusal(() => engine.compile(Q.introducedBy('use', Q.nodes('member'))))).toBe('sort')
     expect(refusal(() => engine.compile(Q.introducedBy('member', Q.nodes('package'))))).toBe('sort')
+  })
+
+  it('refuses a domain that binds no uses, which why and dependents do not read', async () => {
+    const doc = JSON.parse(example('rich-sbom.md'))
+    const bare = queryEngine(richSpecWithout('uses'), doc)
+    const full = queryEngine(RICH_SBOM_SPEC, doc)
+    expect(refusal(() => bare.compile(Q.introducedBy('use', Q.nodes('package'))))).toBe('spec')
+    const packages = Q.nodes('package', 'id', FAILUREACCESS)
+    const why = Q.why(packages, 3, { cross: 'all', total: true })
+    expect((await valueOf(bare, why, 'why')).value).toEqual((await valueOf(full, why, 'why')).value)
+    const dependents = Q.dependents(packages)
+    expect((await valueOf(bare, dependents, 'nodes')).value).toEqual((await valueOf(full, dependents, 'nodes')).value)
   })
 })
 

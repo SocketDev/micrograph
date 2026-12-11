@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest'
 import { RICH_SBOM_SPEC } from '../format/document.js'
 import { Q } from './graph-query.js'
 import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
-import { FAILUREACCESS, dependenciesOf, example } from '../testing/test-domain.js'
+import { FAILUREACCESS, dependenciesOf, example, richSpecWithout } from '../testing/test-domain.js'
 import { type ReferenceGraph, referencePaths } from '../testing/test-paths-reference.js'
-import { queryEngine, refusal, valueOf } from '../testing/test-query.js'
+import { queryEngine, refusal, subjectPaths, valueOf } from '../testing/test-query.js'
 import { randomModules } from '../testing/test-utils.js'
 import {
   fieldsAt,
@@ -47,6 +47,16 @@ describe('dependents', () => {
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.dependents(Q.nodes('place'))))).toBe('spec')
     expect(refusal(() => engine.compile(Q.dependents(Q.nodes('member'))))).toBe('sort')
     expect(refusal(() => engine.compile(Q.dependents(Q.nodes('package'), 0)))).toBe('limit')
+  })
+
+  it('refuses a domain that binds no unreached readings, which introducedBy does not read', async () => {
+    const bare = queryEngine(richSpecWithout('unreached'), exampleDoc())
+    const full = queryEngine(RICH_SBOM_SPEC, exampleDoc())
+    expect(refusal(() => bare.compile(Q.dependents(Q.nodes('package'))))).toBe('spec')
+    const query = Q.introducedBy('use', Q.nodes('package', 'id', FAILUREACCESS), 'all')
+    const found = await subjectPaths((await valueOf(bare, query, 'subjects')).value)
+    expect(found).toEqual(await subjectPaths((await valueOf(full, query, 'subjects')).value))
+    expect(found.length).toBeGreaterThan(0)
   })
 })
 

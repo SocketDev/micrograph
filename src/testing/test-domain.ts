@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 
+import specJson from '../format/rich-sbom-spec.json' with { type: 'json' }
+import { type GraphSpec, compileGraphSpec } from '../graph/graph-spec.js'
 import { fieldsAt } from './test-walk-reference.js'
 
 export const FAILUREACCESS = 'pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar'
@@ -9,6 +11,12 @@ export function example(file: string): string {
   const text = readFileSync(new URL(`../../docs/${file}`, import.meta.url), 'utf8')
   const [, block] = /```json\n(.*?)```/s.exec(text.slice(text.indexOf('## 10. Example'))) ?? []
   return block ?? ''
+}
+
+export function richSpecWithout(field: 'uses' | 'unreached'): GraphSpec {
+  const json = structuredClone(specJson)
+  Reflect.deleteProperty(json.domain, field)
+  return compileGraphSpec(json)
 }
 
 export function dependenciesOf(doc: readonly unknown[]): Map<number, number[]> {

@@ -98,8 +98,25 @@ pub struct Domain {
     pub walk: String,
     pub package: i32,
     pub dependencies: Dependencies,
-    pub uses: String,
-    pub unreached: String,
+    pub uses: Option<String>,
+    pub unreached: Option<String>,
+}
+
+impl Domain {
+    pub fn uses(&self) -> Done<&str> {
+        bound(&self.uses, "uses")
+    }
+
+    pub fn unreached(&self) -> Done<&str> {
+        bound(&self.unreached, "unreached")
+    }
+}
+
+fn bound<'a>(field: &'a Option<String>, name: &str) -> Done<&'a str> {
+    match field {
+        Some(field) => Ok(field),
+        None => query_error(Rule::Spec, format!("The spec's domain binds no {name}")),
+    }
 }
 
 #[derive(Deserialize)]
