@@ -1,5 +1,5 @@
 import { compareCodeUnits, isJsonObject, isJsonValue } from '../util/canonical-json.js'
-import { rankUnordered } from '../util/unordered-json.js'
+import { EVERY_LIST_UNORDERED, rankUnordered } from '../util/unordered-json.js'
 
 import type { JsonValue } from '../util/canonical-json.js'
 
@@ -218,7 +218,7 @@ export function parseSPDX(input: unknown): SPDXDocument {
   }
   checkMembers(input)
   // SPDX gives no list an order, so equivalent documents read alike.
-  const json = rankUnordered([input])[0]?.value
+  const json = rankUnordered([input], EVERY_LIST_UNORDERED)[0]?.value
   if (!isJsonObject(json)) {
     return malformed('The document is not an object')
   }

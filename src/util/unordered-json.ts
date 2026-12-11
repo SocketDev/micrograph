@@ -1,22 +1,70 @@
 import { canonicalJson, compareCodeUnits, isJsonObject } from './canonical-json.js'
+import { firstDifference } from './json-difference.js'
 
 import type { JsonValue } from './canonical-json.js'
 
-/** A JSON value read with no order in its lists, and no member holding an empty list. */
+/** A JSON value read with no order in its unordered lists, and no member holding an empty one. */
 export type UnorderedJson = {
   readonly value: JsonValue
   // Equal for values equal as unordered JSON, when ranked together.
   readonly rank: string
 }
 
+type Scalar = string | number | boolean | null
+
+/**
+ * Which lists of a value have no order, by a state for each place in it; an
+ * empty unordered list is read as absent. States are scalars, so places read
+ * alike share their ranking.
+ */
+export type ListOrder<S extends Scalar> = {
+  readonly root: S
+  readonly member: (state: S, name: string) => S
+  readonly item: (state: S) => S
+  readonly unordered: (state: S) => boolean
+}
+
+export const EVERY_LIST_UNORDERED: ListOrder<null> = {
+  root: null,
+  member: () => null,
+  item: () => null,
+  unordered: () => true,
+}
+
 type Part = string | number
 type Node = { readonly height: number; signature: readonly Part[]; rank: number }
-type Scalar = string | number | boolean | null
+type Place<S extends Scalar> = { readonly value: JsonValue; readonly state: S; node?: Node }
 // An object's kept members by name, or a list's items, ordered once they are ranked.
-type Composite = {
-  readonly value: JsonValue
-  readonly entries?: readonly (readonly [string, JsonValue])[]
-  children: readonly JsonValue[]
+type Composite<S extends Scalar> = Place<S> & {
+  readonly entries?: readonly (readonly [string, Place<S>])[]
+  children: readonly Place<S>[]
+}
+
+// One value can sit in places read differently, so composites are keyed by state too.
+class ByState<S extends Scalar, T> {
+  private readonly held = new Map<S, Map<JsonValue, T>>()
+  private last: { state: S; byValue: Map<JsonValue, T> } | undefined
+
+  get(place: Place<S>): T | undefined {
+    return this.byValue(place.state).get(place.value)
+  }
+
+  set(place: Place<S>, found: T): void {
+    this.byValue(place.state).set(place.value, found)
+  }
+
+  private byValue(state: S): Map<JsonValue, T> {
+    if (this.last?.state === state) {
+      return this.last.byValue
+    }
+    let byValue = this.held.get(state)
+    if (!byValue) {
+      byValue = new Map()
+      this.held.set(state, byValue)
+    }
+    this.last = { state, byValue }
+    return byValue
+  }
 }
 
 function compareSignatures(a: readonly Part[], b: readonly Part[]): number {
@@ -34,55 +82,70 @@ function compareSignatures(a: readonly Part[], b: readonly Part[]): number {
   return a.length - b.length
 }
 
+/** Where two values first differ as unordered JSON, indexing unordered lists in canonical order. */
+export function unorderedDifference<S extends Scalar>(
+  a: JsonValue,
+  b: JsonValue,
+  order: ListOrder<S>,
+): string | undefined {
+  const [x, y] = rankUnordered([a, b], order)
+  if (!x || !y || x.rank === y.rank) {
+    return undefined
+  }
+  return firstDifference(x.value, y.value) ?? ''
+}
+
 // Ranks level by level from the leaves, as in Aho, Hopcroft and Ullman's tree
 // isomorphism test, so the cost tracks the values' size rather than size times depth.
-export function rankUnordered(values: readonly JsonValue[]): UnorderedJson[] {
+export function rankUnordered<S extends Scalar>(values: readonly JsonValue[], order: ListOrder<S>): UnorderedJson[] {
   const scalars = new Map<Scalar, Node>()
-  const nodes = new Map<JsonValue, Node>()
-  const nodeOf = (value: JsonValue): Node => {
+  const nodes = new ByState<S, Node>()
+  const nodeOf = (place: Place<S>): Node => {
+    if (place.node) {
+      return place.node
+    }
+    const { value } = place
     if (typeof value !== 'object' || value === null) {
       let found = scalars.get(value)
       if (!found) {
         found = { height: 0, signature: ['s', canonicalJson(value)], rank: 0 }
         scalars.set(value, found)
       }
+      place.node = found
       return found
     }
-    const found = nodes.get(value)
+    const found = nodes.get(place)
     if (!found) {
       throw new Error('A list or object is ranked before what it holds')
     }
+    place.node = found
     return found
   }
+  const roots: Place<S>[] = values.map(value => ({ value, state: order.root }))
   // Post-order, so a composite comes after everything it holds, shared or not.
-  const composites: Composite[] = []
-  const seen = new Set<JsonValue>()
-  const stack: { value: JsonValue; composite?: Composite }[] = values.map(value => ({ value }))
+  const composites: Composite<S>[] = []
+  const seen = new ByState<S, true>()
+  const stack: { place: Place<S>; composite?: Composite<S> }[] = roots.map(place => ({ place }))
   for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
-    const { value, composite } = next
-    if (typeof value !== 'object' || value === null) {
-      nodeOf(value)
+    const { place, composite } = next
+    if (typeof place.value !== 'object' || place.value === null) {
+      nodeOf(place)
     } else if (composite) {
       composites.push(composite)
-    } else if (!seen.has(value)) {
-      seen.add(value)
-      const composite: Composite = Array.isArray(value)
-        ? { value, children: value }
-        : { value, entries: entriesOf(value), children: [] }
-      if (composite.entries) {
-        composite.children = composite.entries.map(([, member]) => member)
-      }
-      stack.push({ value, composite })
+    } else if (!seen.get(place)) {
+      seen.set(place, true)
+      const composite = compositeOf(place, order)
+      stack.push({ place, composite })
       for (const child of composite.children) {
-        stack.push({ value: child })
+        stack.push({ place: child })
       }
     }
   }
-  const levels: { node: Node; composite?: Composite }[][] = [[...scalars.values()].map(node => ({ node }))]
+  const levels: { node: Node; composite?: Composite<S> }[][] = [[...scalars.values()].map(node => ({ node }))]
   for (const composite of composites) {
     const height = composite.children.reduce<number>((most, child) => Math.max(most, nodeOf(child).height + 1), 0)
     const node: Node = { height, signature: [], rank: 0 }
-    nodes.set(composite.value, node)
+    nodes.set(composite, node)
     ;(levels[height] ??= []).push({ node, composite })
   }
   // A level's signatures name only lower levels' ranks, so each level is
@@ -98,8 +161,14 @@ export function rankUnordered(values: readonly JsonValue[]): UnorderedJson[] {
           }),
         ]
       } else if (composite) {
-        composite.children = [...composite.children].sort((x, y) => compareNodes(nodeOf(x), nodeOf(y)))
-        node.signature = ['a', ...composite.children.flatMap(child => [nodeOf(child).height, nodeOf(child).rank])]
+        const unordered = order.unordered(composite.state)
+        if (unordered) {
+          composite.children = [...composite.children].sort((x, y) => compareNodes(nodeOf(x), nodeOf(y)))
+        }
+        node.signature = [
+          unordered ? 'a' : 'l',
+          ...composite.children.flatMap(child => [nodeOf(child).height, nodeOf(child).rank]),
+        ]
       }
     }
     level.sort((x, y) => compareSignatures(x.node.signature, y.node.signature))
@@ -117,18 +186,19 @@ export function rankUnordered(values: readonly JsonValue[]): UnorderedJson[] {
     }
   }
 
-  const built = new Map<JsonValue, JsonValue>()
-  const canonical = (value: JsonValue): JsonValue =>
-    typeof value === 'object' && value !== null ? (built.get(value) ?? value) : value
-  for (const { value, entries, children } of composites) {
+  const built = new ByState<S, JsonValue>()
+  const canonical = (place: Place<S>): JsonValue =>
+    typeof place.value === 'object' && place.value !== null ? (built.get(place) ?? place.value) : place.value
+  for (const composite of composites) {
+    const { entries, children } = composite
     built.set(
-      value,
+      composite,
       entries ? Object.fromEntries(entries.map(([name, member]) => [name, canonical(member)])) : children.map(canonical),
     )
   }
-  return values.map(value => {
-    const node = nodeOf(value)
-    return { value: canonical(value), rank: `${node.height}.${node.rank}` }
+  return roots.map(place => {
+    const node = nodeOf(place)
+    return { value: canonical(place), rank: `${node.height}.${node.rank}` }
   })
 }
 
@@ -136,12 +206,16 @@ function compareNodes(x: Node, y: Node): number {
   return x.height - y.height || x.rank - y.rank
 }
 
-// The members an unordered value keeps: a member holding an empty list is absent.
-function entriesOf(value: JsonValue): [string, JsonValue][] {
-  if (!isJsonObject(value)) {
-    return []
+function compositeOf<S extends Scalar>({ value, state }: Place<S>, order: ListOrder<S>): Composite<S> {
+  if (Array.isArray(value)) {
+    const item = order.item(state)
+    return { value, state, children: value.map(element => ({ value: element, state: item })) }
   }
-  return Object.entries(value)
-    .filter(([, member]) => !(Array.isArray(member) && member.length === 0))
-    .sort(([x], [y]) => compareCodeUnits(x, y))
+  const entries = isJsonObject(value)
+    ? Object.entries(value)
+        .map(([name, member]): [string, Place<S>] => [name, { value: member, state: order.member(state, name) }])
+        .filter(([, member]) => !(Array.isArray(member.value) && member.value.length === 0 && order.unordered(member.state)))
+        .sort(([x], [y]) => compareCodeUnits(x, y))
+    : []
+  return { value, state, entries, children: entries.map(([, member]) => member) }
 }

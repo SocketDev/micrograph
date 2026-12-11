@@ -1,12 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
-import { rankUnordered } from './unordered-json.js'
+import { EVERY_LIST_UNORDERED, rankUnordered } from './unordered-json.js'
 
 import type { JsonValue } from './canonical-json.js'
+import type { ListOrder } from './unordered-json.js'
+
+function sameIn<S extends boolean | null>(order: ListOrder<S>, a: JsonValue, b: JsonValue): boolean {
+  const [x, y] = rankUnordered([a, b], order)
+  return x?.rank === y?.rank
+}
 
 function same(a: JsonValue, b: JsonValue): boolean {
-  const [x, y] = rankUnordered([a, b])
-  return x?.rank === y?.rank
+  return sameIn(EVERY_LIST_UNORDERED, a, b)
 }
 
 describe('rankUnordered', () => {
@@ -32,14 +37,30 @@ describe('rankUnordered', () => {
   it('gives each value one canonical order, whatever order it was given in', () => {
     const one = { list: [{ x: [3, 1] }, 'b', [2], null, 'a'] }
     const other = { list: ['a', null, [2], 'b', { x: [1, 3] }] }
-    const [x] = rankUnordered([one])
-    const [y] = rankUnordered([{ padding: [7, 8, 9] }, other]).slice(1)
+    const [x] = rankUnordered([one], EVERY_LIST_UNORDERED)
+    const [y] = rankUnordered([{ padding: [7, 8, 9] }, other], EVERY_LIST_UNORDERED).slice(1)
     expect(JSON.stringify(x?.value)).toBe(JSON.stringify(y?.value))
   })
 
   it('ranks shared subtrees once', () => {
     const shared = { a: [1, 2] }
     expect(same({ x: shared, y: [shared, shared] }, { x: { a: [2, 1] }, y: [{ a: [1, 2] }, shared] })).toBe(true)
+  })
+
+  it('keeps the order of lists its list order keeps', () => {
+    const order: ListOrder<boolean> = {
+      root: false,
+      member: (state, name) => state || name === 'set',
+      item: state => state,
+      unordered: state => state,
+    }
+    expect(sameIn(order, { set: [[1, 2], 3], seq: [1, 2] }, { set: [3, [2, 1]], seq: [1, 2] })).toBe(true)
+    expect(sameIn(order, { seq: [1, 2] }, { seq: [2, 1] })).toBe(false)
+    expect(sameIn(order, { set: [], seq: [1] }, { seq: [1] })).toBe(true)
+    expect(sameIn(order, { seq: [] }, {})).toBe(false)
+    const shared = [2, 1]
+    expect(sameIn(order, { set: shared, seq: shared }, { set: [1, 2], seq: [2, 1] })).toBe(true)
+    expect(sameIn(order, { set: shared, seq: shared }, { set: [1, 2], seq: [1, 2] })).toBe(false)
   })
 
   it('ranks lists nested as deep as JSON.parse reads, in time about linear in their size', () => {
