@@ -21,10 +21,10 @@ use crate::query::subjects::{
     charge_sort, combine_sets, lift_to, lower_one, lower_to, sorted_unique,
 };
 use crate::spec::{Domain, Level, Spec, UnionPart};
-use crate::util::bytes::{HeapBytes, arc_bytes};
+use crate::util::bytes::{HeapBytes, arc_bytes, shared_bytes, table_bytes};
 use crate::util::interner::Symbol;
 use crate::util::order::NodeSet;
-use crate::work::{Cache, Counted, Done, Fail, Meter, Rule, Stats, Work, error, query_error};
+use crate::work::{Cache, Counted, Done, Fail, Held, Meter, Rule, Stats, Work, error, query_error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
 pub type Params = HashMap<String, ParamValue>;
@@ -145,6 +145,45 @@ pub enum Value {
     Why(Arc<Vec<WhyListing>>),
     Variants(Arc<Vec<Variant>>),
     Explain(Arc<Vec<Explanation>>),
+}
+
+// Sets and relations hold their own bytes; a shared list counts once per answer.
+impl HeapBytes for Value {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Value::Nodes(found) => {
+                shared_bytes(&found.nodes)
+                    + found.within.heap_bytes()
+                    + found.universe.as_ref().map_or(0, |universe| {
+                        arc_bytes::<Universe>() + universe.key.heap_bytes()
+                    })
+            }
+            Value::Subjects(_) | Value::Relation(_) => 0,
+            Value::Occurrences(found) => {
+                found.kind.heap_bytes() + shared_bytes(&found.targets) + shared_bytes(&found.into)
+            }
+            Value::Rewrites(uses) => shared_bytes(uses),
+            Value::PathCounts(counts) => shared_bytes(counts),
+            Value::Reaches(reaches) => shared_bytes(reaches),
+            Value::Graphs(graphs) => shared_bytes(graphs),
+            Value::Shortest(found) | Value::All(found) => shared_bytes(found),
+            Value::Why(found) => shared_bytes(found),
+            Value::Variants(found) => shared_bytes(found),
+            Value::Explain(found) => shared_bytes(found),
+        }
+    }
+}
+
+impl HeapBytes for RewriteUse {
+    fn heap_bytes(&self) -> usize {
+        self.sources.heap_bytes()
+    }
+}
+
+impl HeapBytes for Variant {
+    fn heap_bytes(&self) -> usize {
+        self.workspace.heap_bytes() + self.dependencies.heap_bytes()
+    }
 }
 
 impl Value {
@@ -342,17 +381,17 @@ impl Engine {
         })
     }
 
-    pub(crate) fn drop_run(&mut self, run: u64) {
+    pub(crate) fn drop_run(&mut self, work: &Work) {
         self.models
-            .drop_run_nested(run, |model| model.drop_run(run));
-        self.space.drop_run(run);
-        self.ends.drop_run(run);
-        self.universes.drop_run(run);
-        self.end_totals.drop_run_within(run);
-        self.listers_by_slot.drop_run(run);
-        self.crossings.drop_run(run);
-        self.unresolved.drop_run(run);
-        self.overlay_index.drop_run(run);
+            .drop_run_nested(work, |model| model.drop_run(work));
+        self.space.drop_run(work);
+        self.ends.drop_run(work);
+        self.universes.drop_run(work);
+        self.end_totals.drop_run_within(work);
+        self.listers_by_slot.drop_run(work);
+        self.crossings.drop_run(work);
+        self.unresolved.drop_run(work);
+        self.overlay_index.drop_run(work);
     }
 
     pub fn fresh(&self) -> Done<Engine> {
@@ -366,7 +405,7 @@ impl Engine {
     // A cache entry is charged to the run that builds it, and dropped if that
     // run cannot hold it, so a retry pays for it again.
     pub fn model(&mut self, walk: &str, work: &mut Work) -> Done<Arc<Model>> {
-        if let Some(model) = self.models.get(walk) {
+        if let Some(model) = self.models.entered(work, walk)? {
             return Ok(model.clone());
         }
         let model = Arc::new(Model::load(&self.spec, walk, &self.records, work)?);
@@ -405,20 +444,27 @@ impl Engine {
             work: &mut work,
             caveat: FxSet::default(),
         };
-        let outcome = options
+        let mut outcome = options
             .meter
             .checked()
-            .and_then(|()| evaluation.evaluate(node, plan, &options.limits));
+            .and_then(|()| evaluation.evaluate(node, plan, &options.limits))
+            .and_then(|value| Counted::new(value, evaluation.work));
         let mut caveat: Vec<i32> = evaluation.caveat.into_iter().collect();
         caveat.sort_unstable();
-        if outcome.is_err() {
-            self.drop_run(work.run());
-        }
         let (unresolved, incomplete) = self.split(caveat);
+        let mut held = work.ticket();
+        let bytes = unresolved.heap_bytes() + incomplete.heap_bytes();
+        if let Err(fail) = held.resize(&mut work, bytes)
+            && outcome.is_ok()
+        {
+            outcome = Err(fail);
+        }
+        if outcome.is_err() {
+            self.drop_run(&work);
+        }
         Ok(Cursor::new(
             reported(outcome)?,
-            unresolved,
-            incomplete,
+            (unresolved, incomplete, held),
             work,
         ))
     }
@@ -432,12 +478,13 @@ impl Engine {
         largest: usize,
     ) -> Done<String> {
         self.listing(meter, |engine, work| {
-            let mut paths = Vec::new();
-            set.each_path(&mut engine.space, work, &mut |_, path| {
-                paths.push(path.to_vec());
-                Ok(())
+            let mut paths = Held::new(work);
+            set.each_path(&mut engine.space, work, &mut |work, path| {
+                paths.push(path.to_vec(), work)
             })?;
-            let ordered = engine.space.in_subject_order(&set.kind, paths, work)?;
+            let ordered = engine
+                .space
+                .in_subject_order(&set.kind, paths.into_vec(), work)?;
             encode::listing_value(&ordered, work, largest)
         })
     }
@@ -465,7 +512,7 @@ impl Engine {
         let mut work = Work::new("listing", meter);
         let outcome = meter.checked().and_then(|()| list(self, &mut work));
         if outcome.is_err() {
-            self.drop_run(work.run());
+            self.drop_run(&work);
         }
         Ok(encode::listing(reported(outcome)?, &work.stats()))
     }
@@ -924,6 +971,7 @@ impl Scope<'_> {
             }
             Node::Let { name, value, body } => {
                 let bound = self.run(engine, value, scope)?;
+                let _bound = self.work.take(bound.heap_bytes())?;
                 let mut inner = scope.clone();
                 inner.insert(name.clone(), bound);
                 self.run(engine, body, &mut inner)
@@ -973,13 +1021,13 @@ impl Scope<'_> {
             Node::Shortest { input, k } => {
                 let relation = self.relation_of(engine, input, scope)?;
                 Ok(Value::Shortest(Arc::new(
-                    relation.listings(*k as usize, self.work)?,
+                    relation.listings(*k as usize, self.work)?.into_vec(),
                 )))
             }
             Node::All { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
                 Ok(Value::All(Arc::new(
-                    relation.listings(usize::MAX, self.work)?,
+                    relation.listings(usize::MAX, self.work)?.into_vec(),
                 )))
             }
             Node::Count { input } => {
@@ -993,23 +1041,28 @@ impl Scope<'_> {
                 targets,
             } => {
                 let sources = self.nodes_of(engine, sources, scope)?;
+                let _sources = self.work.take(shared_bytes(&sources))?;
                 let targets = self.nodes_of(engine, targets, scope)?;
+                let _targets = self.work.take(shared_bytes(&targets))?;
                 let relation = self.paths_relation(engine, walk, *cross, &sources, &targets)?;
                 Ok(Value::Relation(Arc::new(relation)))
             }
             Node::Reaches { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
                 let reaches = relation.reaches(self.work, |caveat| engine.split(caveat))?;
-                Ok(Value::Reaches(Arc::new(reaches)))
+                Ok(Value::Reaches(Arc::new(reaches.into_vec())))
             }
             Node::IntroducedBy { packages, cross } => {
                 let spec = engine.spec.clone();
                 let (domain, walk) = spec.domain_walk()?;
                 let uses = domain.uses()?;
                 let packages = self.nodes_of(engine, packages, scope)?;
+                let _packages = self.work.take(shared_bytes(&packages))?;
                 let listers = Self::named_by(engine, domain, self.work)?;
                 let (_, targets) = dependencies_of(&packages, &listers, self.work)?;
+                let _targets = self.work.take(targets.heap_bytes())?;
                 let sources = self.matching(engine, walk.from, None, None, false)?;
+                let _sources = self.work.take(sources.heap_bytes())?;
                 let relation =
                     self.paths_relation(engine, &domain.walk, *cross, &sources, &targets)?;
                 let mut found = SetBuilder::new(&engine.space, uses, self.work)?;
@@ -1033,6 +1086,7 @@ impl Scope<'_> {
                 let shape = engine.space.shape_at(reads)?;
                 let paired = engine.space.shape_by(shape).paired;
                 let mut groups: FxMap<Vec<i32>, usize> = FxMap::default();
+                let (mut grouping, mut keyed) = (self.work.ticket(), 0);
                 let mut rows = Counted::new(Vec::<(usize, Row)>::new(), self.work)?;
                 read.each_row(&mut engine.space, self.work, &mut |space, work, row| {
                     let path = space.anchor_path(shape, row.a, row.p, work)?;
@@ -1044,7 +1098,11 @@ impl Scope<'_> {
                         Some(&group) => group,
                         None => {
                             let group = groups.len();
-                            groups.insert(prefix.to_vec(), group);
+                            let prefix = prefix.to_vec();
+                            keyed += prefix.heap_bytes();
+                            groups.insert(prefix, group);
+                            let slots = table_bytes::<(Vec<i32>, usize)>(groups.capacity());
+                            grouping.resize(work, slots + keyed)?;
                             group
                         }
                     };
@@ -1056,6 +1114,7 @@ impl Scope<'_> {
                     groups.keys().cloned().collect(),
                     self.work,
                 )?;
+                let _ranking = self.work.take(groups.len() * size_of::<usize>())?;
                 let mut rank = vec![0; groups.len()];
                 for (at, prefix) in ordered.iter().enumerate() {
                     rank[groups[prefix]] = at;
@@ -1066,8 +1125,8 @@ impl Scope<'_> {
                     Ok(())
                 })?;
                 let size = engine.space.graph.size();
-                let mut found = Vec::new();
-                for (prefix, chunk) in ordered.into_iter().zip(rows.chunk_by(|x, y| x.0 == y.0)) {
+                let mut found = Held::new(self.work);
+                for (prefix, chunk) in ordered.iter().zip(rows.chunk_by(|x, y| x.0 == y.0)) {
                     let mut read = NodeSet::new(size);
                     for (_, row) in chunk {
                         if !paired {
@@ -1083,30 +1142,37 @@ impl Scope<'_> {
                         }
                     }
                     self.work.step(read.cost())?;
-                    let mut named = Vec::new();
+                    let mut named = Counted::new(Vec::new(), self.work)?;
                     for dependency in read.sorted() {
                         let packages =
                             packages_named(&engine.space.graph, domain, dependency, self.work)?;
-                        named.extend(packages.into_iter().map(|package| (package, dependency)));
+                        named.update(self.work, |named, _| {
+                            named.extend(packages.into_iter().map(|package| (package, dependency)));
+                            Ok(())
+                        })?;
                     }
                     charge_sort(named.len(), self.work)?;
-                    named.sort_unstable();
-                    named.dedup();
+                    named.update(self.work, |named, _| {
+                        named.sort_unstable();
+                        named.dedup();
+                        Ok(())
+                    })?;
                     for group in named.chunk_by(|a, b| a.0 == b.0) {
                         self.work.steps(group.len())?;
                         if let [(package, _), _, ..] = *group {
-                            found.push(Variant {
+                            let variant = Variant {
                                 workspace: prefix.clone(),
                                 package,
                                 dependencies: group
                                     .iter()
                                     .map(|&(_, dependency)| dependency)
                                     .collect(),
-                            });
+                            };
+                            found.push(variant, self.work)?;
                         }
                     }
                 }
-                Ok(Value::Variants(Arc::new(found)))
+                Ok(Value::Variants(Arc::new(found.into_vec())))
             }
             Node::Dependents {
                 packages,
@@ -1123,20 +1189,31 @@ impl Scope<'_> {
                 for (walk, _) in walks {
                     self.passed_everything(engine, &walk.name)?;
                 }
-                let mut found = Vec::new();
+                let mut found = Counted::new(Vec::new(), self.work)?;
                 for (walk, cross) in walks {
                     let sources = self.matching(engine, walk.from, None, None, false)?;
+                    let _sources = self.work.take(sources.heap_bytes())?;
                     let relation =
                         self.paths_relation(engine, &walk.name, cross, &sources, &targets)?;
-                    found.extend(relation.within(*depth, self.work)?);
+                    let within = relation.within(*depth, self.work)?;
+                    found.update(self.work, |found, _| {
+                        found.extend(within);
+                        Ok(())
+                    })?;
                 }
                 let graph = &engine.space.graph;
-                let mut named = Vec::new();
-                for node in found {
-                    named.extend(packages_named(graph, domain, node, self.work)?);
+                let mut named = Counted::new(Vec::new(), self.work)?;
+                for &node in found.iter() {
+                    let packages = packages_named(graph, domain, node, self.work)?;
+                    named.update(self.work, |named, _| {
+                        named.extend(packages);
+                        Ok(())
+                    })?;
                 }
                 charge_sort(named.len(), self.work)?;
-                Ok(Value::Nodes(Nodes::plain(sorted_unique(named))))
+                Ok(Value::Nodes(Nodes::plain(sorted_unique(
+                    named.into_inner(),
+                ))))
             }
             Node::Why {
                 packages,
@@ -1150,13 +1227,11 @@ impl Scope<'_> {
                 (packages, sources, *cross),
                 scope,
                 |relation, named, _, work| {
-                    Ok(Value::Why(Arc::new(relation.why(
-                        &named,
-                        *k as usize,
-                        *total,
-                        *by_source,
-                        work,
-                    )?)))
+                    Ok(Value::Why(Arc::new(
+                        relation
+                            .why(&named, *k as usize, *total, *by_source, work)?
+                            .into_vec(),
+                    )))
                 },
             ),
             Node::Explain {
@@ -1175,25 +1250,28 @@ impl Scope<'_> {
                     (packages, sources, *cross),
                     scope,
                     |relation, named, space, work| {
-                        let mut found = Vec::new();
+                        let mut found = Held::new(work);
                         for (package, targets) in named {
                             let explained = relation.explained(targets, work)?;
                             if !explained.states.is_empty() {
-                                found.push(
-                                    attributing
-                                        .explain(&model, walk, package, explained, space, work)?,
-                                );
+                                let held = work.take(explained.heap_bytes())?;
+                                let unranked = attributing
+                                    .explain(&model, walk, package, explained, space, work)?;
+                                drop(held);
+                                found.push(unranked, work)?;
                             }
                         }
                         Ok(found)
                     },
                 )?;
                 let found = attributing.attribute(&mut engine.space, unranked, self.work)?;
-                Ok(Value::Explain(Arc::new(found)))
+                Ok(Value::Explain(Arc::new(found.into_vec())))
             }
             Node::Graph { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
-                Ok(Value::Graphs(Arc::new(relation.graphs(self.work)?)))
+                Ok(Value::Graphs(Arc::new(
+                    relation.graphs(self.work)?.into_vec(),
+                )))
             }
             Node::Sources { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
@@ -1971,14 +2049,14 @@ impl Scope<'_> {
             (shape.paired, shape.subject)
         };
         if !paired {
-            self.grow_totals(engine, kind, missing.len())?;
+            let known = engine
+                .end_totals
+                .entered(self.work, kind)?
+                .expect("made above");
+            known.reserve(self.work, missing.len())?;
             for node in missing {
                 let total = engine.space.total_by(shape_at, node, self.work)? as f64;
-                engine
-                    .end_totals
-                    .get_mut(kind)
-                    .expect("made above")
-                    .insert(self.work, node, total);
+                known.insert(self.work, node, total)?;
             }
             return Ok(Self::totals_of(
                 engine.end_totals.get(kind).expect("made above"),
@@ -2024,15 +2102,21 @@ impl Scope<'_> {
             })?;
         }
         self.grow_totals(engine, kind, found.len())?;
-        let known = engine.end_totals.get_mut(kind).expect("made above");
+        let known = engine
+            .end_totals
+            .entered(self.work, kind)?
+            .expect("made above");
         for (node, total) in found {
-            known.insert(self.work, node, total);
+            known.insert(self.work, node, total)?;
         }
         Ok(Self::totals_of(known, ends))
     }
 
     fn grow_totals(&mut self, engine: &mut Engine, kind: &str, more: usize) -> Done<()> {
-        let known = engine.end_totals.get_mut(kind).expect("made above");
+        let known = engine
+            .end_totals
+            .entered(self.work, kind)?
+            .expect("made above");
         known.reserve(self.work, more)
     }
 
@@ -2696,17 +2780,21 @@ mod tests {
         let (mut first, mut later) = (unmetered(), unmetered());
         let model = engine.model("route", &mut first).expect("model");
         let context = model.context_of(7).expect("a rewrite");
+        let model = engine.model("route", &mut later).expect("model");
         model.shadow(context, &mut later).expect("shadow");
-        engine.drop_run(first.run());
+        engine.drop_run(&first);
         assert!(engine.models.contains_key("route"));
-        engine.drop_run(later.run());
+        engine.drop_run(&later);
         assert!(!engine.models.contains_key("route"));
 
-        let kept = engine.model("route", &mut unmetered()).expect("model");
+        engine.model("route", &mut unmetered()).expect("model");
         let mut failed = unmetered();
+        let kept = engine.model("route", &mut failed).expect("model");
         kept.shadow(context, &mut failed).expect("shadow");
-        engine.drop_run(failed.run());
+        assert!(kept.drop_run(&unmetered()));
+        engine.drop_run(&failed);
         assert!(engine.models.contains_key("route"));
+        assert!(!kept.drop_run(&unmetered()));
     }
 
     #[test]
@@ -2739,9 +2827,9 @@ mod tests {
                 .matching(&mut engine.space, &overlays, "tag", &predicate, work)
                 .expect("set");
         }
-        engine.drop_run(first.run());
+        engine.drop_run(&first);
         assert_eq!(engine.overlay_index.indexed("tag"), Some(1));
-        engine.drop_run(later.run());
+        engine.drop_run(&later);
         assert_eq!(engine.overlay_index.indexed("tag"), None);
     }
 

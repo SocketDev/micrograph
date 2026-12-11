@@ -136,6 +136,42 @@ impl<T: HeapBytes, S> HeapBytes for HashSet<T, S> {
     }
 }
 
+impl HeapBytes for serde_json::Value {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            serde_json::Value::String(text) => text.capacity(),
+            serde_json::Value::Array(items) => items.heap_bytes(),
+            serde_json::Value::Object(members) => {
+                btree_bytes::<String, serde_json::Value>(members.len())
+                    + members
+                        .iter()
+                        .map(|(key, value)| key.heap_bytes() + value.heap_bytes())
+                        .sum::<usize>()
+            }
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+                0
+            }
+        }
+    }
+}
+
+// At most what std's B-tree allocates for `len` entries: a node holds its
+// parent, index and length and 11 entries, a branch 12 edges more, and a node
+// below the root at least 5 entries.
+fn btree_bytes<K, V>(len: usize) -> usize {
+    let leaf = (size_of::<usize>() + 2 * size_of::<u16>() + 11 * (size_of::<K>() + size_of::<V>()))
+        .next_multiple_of(
+            align_of::<usize>()
+                .max(align_of::<K>())
+                .max(align_of::<V>()),
+        );
+    match len {
+        0 => 0,
+        1..=11 => leaf,
+        _ => (1 + (len - 1) / 5) * (leaf + 12 * size_of::<usize>()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::alloc::{GlobalAlloc, Layout, System};
@@ -222,6 +258,13 @@ mod tests {
                 let (packed, bytes) = allocated(|| Packed::new(&values));
                 assert_eq!(packed.bytes(), bytes);
             }
+        }
+        for count in [0, 1, 11, 12, 100, 1000] {
+            let (json, bytes) = allocated(|| {
+                let members = (0..count).map(|at| (format!("k{at}"), serde_json::json!([at])));
+                serde_json::Value::Object(members.collect())
+            });
+            assert!(json.heap_bytes() >= bytes && json.heap_bytes() <= 2 * bytes.max(1));
         }
         assert_eq!(allocated(|| Arc::new([0u8; 3])).1, arc_bytes::<[u8; 3]>());
         assert_eq!(allocated(|| Arc::new(0u128)).1, arc_bytes::<u128>());

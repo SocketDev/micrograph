@@ -2,6 +2,7 @@ use std::fmt;
 
 use num_bigint::BigUint;
 
+use crate::util::bytes::HeapBytes;
 use crate::work::Work;
 
 pub use crate::util::js::MAX_SAFE_INTEGER;
@@ -12,6 +13,15 @@ pub use crate::util::js::MAX_SAFE_INTEGER;
 pub enum Count {
     Small(u64),
     Big(BigUint),
+}
+
+impl HeapBytes for Count {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Count::Small(_) => 0,
+            Count::Big(big) => big.bits().div_ceil(64) as usize * size_of::<u64>(),
+        }
+    }
 }
 
 impl Default for Count {

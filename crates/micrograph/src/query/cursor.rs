@@ -1,12 +1,13 @@
 use crate::query::encode::{self, Handles, Writer};
 use crate::query::engine::{Answer, Engine, Failure, Value, reported};
-use crate::work::{Done, Fail, Stats, Ticket, Work, error};
+use crate::work::{Counted, Done, Fail, Stats, Ticket, Work, error};
 
 /// A run's answer, written a chunk at a time, metered as the run.
 pub struct Cursor {
-    outcome: Result<Value, Failure>,
+    outcome: Result<Counted<Value>, Failure>,
     unresolved: Vec<i32>,
     incomplete: Vec<i32>,
+    caveat: Ticket,
     work: Work,
     at: usize,
     // Written past the last chunk's bytes; it opens the next one.
@@ -25,9 +26,8 @@ pub struct Chunk {
 
 impl Cursor {
     pub(crate) fn new(
-        outcome: Result<Value, Failure>,
-        unresolved: Vec<i32>,
-        incomplete: Vec<i32>,
+        outcome: Result<Counted<Value>, Failure>,
+        (unresolved, incomplete, caveat): (Vec<i32>, Vec<i32>, Ticket),
         mut work: Work,
     ) -> Cursor {
         work.pause();
@@ -35,6 +35,7 @@ impl Cursor {
             outcome,
             unresolved,
             incomplete,
+            caveat,
             writing: work.ticket(),
             work,
             at: 0,
@@ -47,7 +48,7 @@ impl Cursor {
     pub fn into_answer(self) -> Answer {
         Answer {
             stats: self.work.stats(),
-            outcome: self.outcome,
+            outcome: self.outcome.map(Counted::into_inner),
             unresolved: self.unresolved,
             incomplete: self.incomplete,
         }
@@ -101,7 +102,7 @@ impl Cursor {
     }
 
     fn fail(&mut self, engine: &mut Engine, fail: Fail) -> Done<()> {
-        engine.drop_run(self.work.run());
+        engine.drop_run(&self.work);
         if let Err(failure) = reported::<()>(Err(fail))? {
             self.outcome = Err(failure);
         }
@@ -119,9 +120,17 @@ impl Cursor {
             }
             self.unresolved.clear();
             self.incomplete.clear();
+            self.caveat.shrink(0);
+        }
+        let mut json = self.end_json(&self.work.stats());
+        if let Err(fail) = self.writing.resize(&mut self.work, json.capacity()) {
+            if self.outcome.is_ok() {
+                self.fail(engine, fail)?;
+            }
+            json = self.end_json(&self.work.stats());
         }
         Ok(Chunk {
-            json: self.end_json(&self.work.stats()),
+            json,
             handles: Handles::default(),
             end: true,
         })
@@ -153,8 +162,9 @@ mod tests {
     use crate::query::relation::SourceGraph;
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
-    use crate::work::Meter;
+    use crate::util::bytes::HeapBytes;
     use crate::work::Work;
+    use crate::work::{Counted, Meter};
 
     const STOPS: &str = r#"{"op":"nodes","kind":"stop"}"#;
 
@@ -361,10 +371,13 @@ mod tests {
             edges: (1..size).map(|at| (at - 1, at)).collect(),
         };
         let value = Value::Graphs(Arc::new(vec![graph(1, 2), graph(2, 2), graph(3, 100_000)]));
+        let answer = value.heap_bytes() as f64;
         let mut meter = options(f64::INFINITY).meter;
-        meter.memory_limit = 1000.0;
-        let work = Work::new("graph", &meter);
-        let mut cursor = Cursor::new(Ok(value), Vec::new(), Vec::new(), work);
+        meter.memory_limit = answer + 1000.0;
+        let mut work = Work::new("graph", &meter);
+        let value = Counted::new(value, &mut work).expect("held");
+        let caveat = (Vec::new(), Vec::new(), work.ticket());
+        let mut cursor = Cursor::new(Ok(value), caveat, work);
         let chunks = drained(&mut engine(), &mut cursor, usize::MAX);
         let sources: Vec<Json> = items(&chunks, "graphs")
             .iter()
@@ -374,14 +387,14 @@ mod tests {
         let end = ends_once_last(&chunks);
         assert_eq!(end["error"]["kind"], "memory");
         assert!(end["stats"]["steps"].as_f64().expect("steps") < 1000.0);
-        assert!(end["stats"]["held"].as_f64().expect("held") < 2100.0);
+        assert!(end["stats"]["held"].as_f64().expect("held") < answer + 2100.0);
     }
 
     #[test]
     fn frees_its_answer_when_dropped() {
         let mut engine = engine();
         let cursor = started(&mut engine, STOPS, f64::INFINITY);
-        let Ok(Value::Nodes(found)) = &cursor.outcome else {
+        let Ok(Value::Nodes(found)) = cursor.outcome.as_deref() else {
             panic!("Expected nodes");
         };
         let answer = Arc::downgrade(&found.nodes);
@@ -492,6 +505,20 @@ mod tests {
         assert!(whole["stats"]["held"].as_f64().expect("held") >= text.len() as f64);
         let failed = engine
             .subject_paths(&set, &meter, text.len())
+            .expect("listing");
+        let failed: Json = serde_json::from_str(&failed).expect("JSON");
+        assert_eq!(failed["error"]["kind"], "memory");
+
+        let legs = r#"{"op":"subjects","kind":"leg"}"#;
+        let none = format!(r#"{{"op":"set","operation":"except","left":{legs},"right":{legs}}}"#);
+        let Ok(Value::Subjects(empty)) = ran(&mut engine, &none).outcome else {
+            panic!("Expected subjects");
+        };
+        let text = engine
+            .subject_paths(&empty, &meter, usize::MAX)
+            .expect("listing");
+        let failed = engine
+            .subject_paths(&empty, &meter, text.len() - 1)
             .expect("listing");
         let failed: Json = serde_json::from_str(&failed).expect("JSON");
         assert_eq!(failed["error"]["kind"], "memory");

@@ -31,8 +31,8 @@ impl Graph {
         }
     }
 
-    pub fn drop_run(&mut self, run: u64) {
-        self.rewrites.drop_run_within(run);
+    pub fn drop_run(&mut self, work: &Work) {
+        self.rewrites.drop_run_within(work);
     }
 
     pub fn size(&self) -> usize {

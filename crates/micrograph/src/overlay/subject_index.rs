@@ -45,11 +45,11 @@ impl SubjectIndex {
         }
     }
 
-    pub fn drop_run(&mut self, run: u64) {
-        self.lists.drop_run_within(run);
-        self.union_lists.drop_run_within(run);
-        self.walks.drop_run_within(run);
-        self.unions.drop_run(run);
+    pub fn drop_run(&mut self, work: &Work) {
+        self.lists.drop_run_within(work);
+        self.union_lists.drop_run_within(work);
+        self.walks.drop_run_within(work);
+        self.unions.drop_run(work);
     }
 
     /// The positions one level below `prefix`, listed and charged on first use.

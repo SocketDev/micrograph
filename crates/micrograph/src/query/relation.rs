@@ -5,9 +5,10 @@ use crate::query::hits::{Components, Lists};
 use crate::query::members::{Entry, enter_of, entered_from};
 use crate::query::model::{Model, components_of, reverse_of};
 use crate::query::subjects::{charge_sort, sorted_unique};
+use crate::util::bytes::HeapBytes;
 use crate::util::interner::Symbol;
 use crate::util::js::number;
-use crate::work::{Done, Fail, Work};
+use crate::work::{Done, Fail, Held, Ticket, Work};
 use num_bigint::BigUint;
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
@@ -36,6 +37,41 @@ pub struct Relation {
     // Per answer source, the flagged sources it walks; per state, those its crossings enter.
     flagged: Vec<Vec<i32>>,
     entered: Lists,
+    held: Ticket,
+}
+
+impl HeapBytes for Relation {
+    fn heap_bytes(&self) -> usize {
+        let Relation {
+            nodes,
+            own,
+            edges,
+            enters,
+            roots,
+            components,
+            leaving,
+            below,
+            targets,
+            hit,
+            unresolved,
+            flagged,
+            entered,
+            held: _,
+        } = self;
+        nodes.heap_bytes()
+            + own.heap_bytes()
+            + edges.heap_bytes()
+            + enters.heap_bytes()
+            + roots.heap_bytes()
+            + components.heap_bytes()
+            + leaving.heap_bytes()
+            + below.heap_bytes()
+            + targets.heap_bytes()
+            + hit.heap_bytes()
+            + unresolved.heap_bytes()
+            + flagged.heap_bytes()
+            + entered.heap_bytes()
+    }
 }
 
 pub struct SourceGraph {
@@ -71,6 +107,72 @@ pub struct PathListing {
     pub source: i32,
     pub target: i32,
     pub paths: Vec<Vec<PathSegment>>,
+}
+
+impl HeapBytes for PathSegment {
+    fn heap_bytes(&self) -> usize {
+        self.nodes.heap_bytes()
+    }
+}
+
+impl HeapBytes for PathListing {
+    fn heap_bytes(&self) -> usize {
+        self.paths.heap_bytes()
+    }
+}
+
+impl HeapBytes for WhyListing {
+    fn heap_bytes(&self) -> usize {
+        self.paths.heap_bytes() + self.total.heap_bytes()
+    }
+}
+
+impl HeapBytes for SourceGraph {
+    fn heap_bytes(&self) -> usize {
+        self.states.heap_bytes() + self.edges.heap_bytes()
+    }
+}
+
+impl HeapBytes for Reach {
+    fn heap_bytes(&self) -> usize {
+        self.unresolved.heap_bytes() + self.incomplete.heap_bytes()
+    }
+}
+
+crate::util::bytes::flat!(Route, Class);
+
+impl HeapBytes for Explained {
+    fn heap_bytes(&self) -> usize {
+        let Explained {
+            states,
+            edges,
+            routes,
+        } = self;
+        states.heap_bytes() + edges.heap_bytes() + routes.heap_bytes()
+    }
+}
+
+impl HeapBytes for Graph {
+    fn heap_bytes(&self) -> usize {
+        let Graph {
+            states,
+            edges,
+            enters,
+            roots,
+            classes,
+            crossings,
+            flagged,
+            entered,
+        } = self;
+        states.heap_bytes()
+            + edges.heap_bytes()
+            + enters.heap_bytes()
+            + roots.heap_bytes()
+            + classes.heap_bytes()
+            + crossings.heap_bytes()
+            + flagged.heap_bytes()
+            + entered.heap_bytes()
+    }
 }
 
 pub struct WhyListing {
@@ -383,11 +485,12 @@ impl Relation {
         let mut split = FxSet::default();
         // Splitting a context-free class keeps its contexts below their shadows, which may
         // put them on a crossing cycle in turn.
-        let (graph, components) = loop {
+        let (graph, components, reading) = loop {
             let (graph, components) = read(model, from, sources, entry, &split, work)?;
+            let reading = work.take(graph.heap_bytes() + components.heap_bytes())?;
             let found = crossed_cycles(&graph, &components, work)?;
             if found.is_empty() {
-                break (graph, components);
+                break (graph, components, reading);
             }
             split.extend(found);
         };
@@ -460,7 +563,7 @@ impl Relation {
             .iter()
             .map(|node| unresolved.binary_search(node).is_ok())
             .collect();
-        Ok(Relation {
+        let mut relation = Relation {
             nodes,
             own,
             edges,
@@ -474,7 +577,12 @@ impl Relation {
             unresolved,
             flagged,
             entered,
-        })
+            held: work.ticket(),
+        };
+        drop((classes, wanted, reading));
+        let bytes = relation.heap_bytes();
+        relation.held.resize(work, bytes)?;
+        Ok(relation)
     }
 
     fn component(&self, state: i32) -> usize {
@@ -660,9 +768,9 @@ impl Relation {
         &self,
         work: &mut Work,
         split: impl Fn(Vec<i32>) -> (Vec<i32>, Vec<i32>),
-    ) -> Done<Vec<Reach>> {
+    ) -> Done<Held<Reach>> {
         let size = self.below.len();
-        let mut reached: Vec<Vec<i32>> = Vec::with_capacity(size);
+        let mut reached: Held<Vec<i32>> = Held::with_capacity(size, work)?;
         for component in 0..size {
             let members = self.components.members.of(component as i32);
             let mut found: Vec<i32> = members
@@ -679,9 +787,9 @@ impl Relation {
                 found.extend_from_slice(&reached[to]);
             }
             work.steps(found.len() + members.len())?;
-            reached.push(sorted_unique(found));
+            reached.push(sorted_unique(found), work)?;
         }
-        let mut found = Vec::with_capacity(self.roots.len());
+        let mut found = Held::with_capacity(self.roots.len(), work)?;
         for ((source, roots), flagged) in self.roots.iter().zip(&self.flagged) {
             let components =
                 sorted_unique(roots.iter().map(|&(_, root)| self.component(root) as i32));
@@ -692,19 +800,20 @@ impl Relation {
                 nodes.extend_from_slice(&reached[component as usize]);
             }
             let (unresolved, incomplete) = split(sorted_unique(nodes));
-            found.push(Reach {
+            let reach = Reach {
                 source: *source,
                 reaches: roots.iter().any(|&(_, root)| self.on_path(root)),
                 unresolved,
                 incomplete,
-            });
+            };
+            found.push(reach, work)?;
         }
         Ok(found)
     }
 
     // A state is read back as §1's: the source it was entered from, and its node.
-    pub fn graphs(&self, work: &mut Work) -> Done<Vec<SourceGraph>> {
-        let mut found = Vec::new();
+    pub fn graphs(&self, work: &mut Work) -> Done<Held<SourceGraph>> {
+        let mut found = Held::new(work);
         for (source, roots) in &self.roots {
             work.steps(roots.len())?;
             let roots: Vec<(i32, i32)> = roots
@@ -716,11 +825,14 @@ impl Relation {
                 continue;
             }
             let (states, edges) = self.spanned(&self.hit, roots, work, |_, _| {})?;
-            found.push(SourceGraph {
-                source: *source,
-                states,
-                edges,
-            });
+            found.push(
+                SourceGraph {
+                    source: *source,
+                    states,
+                    edges,
+                },
+                work,
+            )?;
         }
         Ok(found)
     }
@@ -771,25 +883,32 @@ impl Relation {
     ) -> Done<SpannedGraph> {
         let mut seen: FxSet<(i32, i32)> = roots.iter().copied().collect();
         let mut walk: Vec<(i32, i32)> = seen.iter().copied().collect();
+        let mut spanning = work.take(seen.heap_bytes() + walk.heap_bytes())?;
         while let Some((read, state)) = walk.pop() {
             for (_, to, read) in self.next(read, state) {
                 work.one()?;
                 if hit[self.component(to)] && seen.insert((read, to)) {
                     walk.push((read, to));
+                    spanning.resize(work, seen.heap_bytes() + walk.heap_bytes())?;
                 }
             }
         }
+        drop(walk);
         let mut ids: Vec<(i32, i32)> = seen.into_iter().collect();
+        spanning.resize(work, ids.heap_bytes())?;
         charge_sort(ids.len(), work)?;
         ids.sort_unstable_by_key(|&(read, state)| (read, self.nodes[state as usize]));
         let index: FxMap<(i32, i32), usize> =
             ids.iter().enumerate().map(|(at, &id)| (id, at)).collect();
+        let indexed = ids.heap_bytes() + index.heap_bytes();
+        spanning.resize(work, indexed)?;
         let mut edges = Vec::new();
         for (from, &(read, state)) in ids.iter().enumerate() {
             for (edge, to, read) in self.next(read, state) {
                 work.one()?;
                 if let Some(&to) = index.get(&(read, to)) {
                     edges.push((from, to));
+                    spanning.resize(work, indexed + edges.heap_bytes())?;
                     if self.enters[edge] != -1 {
                         crossed(self.nodes[state as usize], read);
                     }
@@ -867,6 +986,31 @@ struct Routes {
     // Per state, the edge entries leaving its component for a tree, with the tree.
     exits: Lists,
     exit_trees: Vec<u32>,
+    held: Ticket,
+}
+
+impl HeapBytes for Tree {
+    fn heap_bytes(&self) -> usize {
+        let Tree {
+            order,
+            edge,
+            kids,
+            base: _,
+        } = self;
+        order.heap_bytes() + edge.heap_bytes() + kids.heap_bytes()
+    }
+}
+
+impl Routes {
+    fn counted(&mut self, within: usize, work: &mut Work) -> Done<()> {
+        let bytes = self.trees.capacity() * size_of::<Tree>()
+            + within
+            + self.of_component.heap_bytes()
+            + self.tree_of.heap_bytes()
+            + self.exits.heap_bytes()
+            + self.exit_trees.heap_bytes();
+        self.held.resize(work, bytes)
+    }
 }
 
 impl Routes {
@@ -885,6 +1029,7 @@ impl Routes {
 struct Lengths {
     span: Vec<(u32, u32)>,
     values: Vec<u32>,
+    held: Ticket,
 }
 
 impl Lengths {
@@ -938,7 +1083,7 @@ fn listing_error(bound: &BigUint, left: f64) -> Fail {
 impl Relation {
     /// Per source and target with a path, its first `cap` paths in path order (§4.4), bounded
     /// before any is listed (B3).
-    pub fn listings(&self, cap: usize, work: &mut Work) -> Done<Vec<PathListing>> {
+    pub fn listings(&self, cap: usize, work: &mut Work) -> Done<Held<PathListing>> {
         let tally = self.tally(work)?;
         afford(
             tally.iter().map(|(_, _, count, longest)| (count, *longest)),
@@ -957,16 +1102,20 @@ impl Relation {
             .collect();
         charge_sort(pairs.len(), work)?;
         pairs.sort_unstable();
-        let mut found = Vec::with_capacity(pairs.len());
+        let mut found = Held::with_capacity(pairs.len(), work)?;
         for group in pairs.chunk_by(|a, b| a.0 == b.0) {
             let target = group[0].0;
             let lister = self.lister(&routes, |node| node == target, cap, work)?;
             for &(_, source) in group {
-                found.push(PathListing {
-                    source,
-                    target,
-                    paths: lister.list(&self.roots[at(source)].1, work)?,
-                });
+                let paths = lister.list(&self.roots[at(source)].1, work)?.into_vec();
+                found.push(
+                    PathListing {
+                        source,
+                        target,
+                        paths,
+                    },
+                    work,
+                )?;
             }
         }
         found.sort_unstable_by_key(|listing| (listing.source, listing.target));
@@ -982,7 +1131,7 @@ impl Relation {
         total: bool,
         by_source: bool,
         work: &mut Work,
-    ) -> Done<Vec<WhyListing>> {
+    ) -> Done<Held<WhyListing>> {
         let ending = self.ending(work)?;
         let mut merged = Vec::new();
         let sources: Vec<Partition> = if by_source {
@@ -1032,7 +1181,7 @@ impl Relation {
             work,
         )?;
         let routes = self.routes(work)?;
-        let mut found = Vec::with_capacity(partitions.len());
+        let mut found = Held::with_capacity(partitions.len(), work)?;
         let mut partitions = partitions.into_iter().peekable();
         while let Some(&(package, dependencies, ..)) = partitions.peek() {
             let is_target = |node| dependencies.binary_search(&node).is_ok();
@@ -1040,12 +1189,16 @@ impl Relation {
             while let Some((_, _, source, roots, count, _)) =
                 partitions.next_if(|partition| partition.0 == package)
             {
-                found.push(WhyListing {
-                    package,
-                    source,
-                    paths: lister.list(roots, work)?,
-                    total: total.then_some(count),
-                });
+                let paths = lister.list(roots, work)?.into_vec();
+                found.push(
+                    WhyListing {
+                        package,
+                        source,
+                        paths,
+                        total: total.then_some(count),
+                    },
+                    work,
+                )?;
             }
         }
         Ok(found)
@@ -1108,7 +1261,9 @@ impl Relation {
                 targets: Vec::new(),
             },
             exit_trees: Vec::new(),
+            held: work.ticket(),
         };
+        let mut within = 0;
         for &(component, entry) in &entries {
             let at = routes.trees.len();
             if routes.of_component[component].1 == 0 {
@@ -1117,8 +1272,10 @@ impl Relation {
             routes.of_component[component].1 += 1;
             let tree = self.tree(entry, routes.size, &slot, work)?;
             routes.size += tree.order.len();
+            within += tree.heap_bytes();
             routes.trees.push(tree);
             routes.tree_of[entry as usize] = at as u32;
+            routes.counted(within, work)?;
         }
         for state in 0..states as i32 {
             let first = self.edges.start[state as usize] as usize;
@@ -1131,6 +1288,7 @@ impl Relation {
             }
             routes.exits.start.push(routes.exits.targets.len() as i32);
         }
+        routes.counted(within, work)?;
         Ok(routes)
     }
 
@@ -1190,9 +1348,11 @@ impl Relation {
     ) -> Done<Lengths> {
         work.steps(routes.size)?;
         let hit = reaching(&self.components, &self.below, &self.nodes, &is_target, work)?;
+        let held = work.take(routes.size * size_of::<(u32, u32)>())?;
         let mut lengths = Lengths {
             span: vec![(0, 0); routes.size],
             values: Vec::new(),
+            held,
         };
         let mut found: Vec<u32> = Vec::new();
         for (component, &(first, trees)) in routes.of_component.iter().enumerate() {
@@ -1222,6 +1382,8 @@ impl Relation {
                     found.truncate(cap);
                     lengths.span[base + place] = (lengths.values.len() as u32, found.len() as u32);
                     lengths.values.extend_from_slice(&found);
+                    let bytes = lengths.span.heap_bytes() + lengths.values.heap_bytes();
+                    lengths.held.resize(work, bytes)?;
                 }
             }
         }
@@ -1239,7 +1401,7 @@ struct Lister<'a> {
 impl Lister<'_> {
     // Lengths ascending, and each length's paths depth first in least next state order, is
     // path order: within one length, the lexicographic order of their states.
-    fn list(&self, roots: &[(i32, i32)], work: &mut Work) -> Done<Vec<Vec<PathSegment>>> {
+    fn list(&self, roots: &[(i32, i32)], work: &mut Work) -> Done<Held<Vec<PathSegment>>> {
         let mut starts: Vec<Step> = roots
             .iter()
             .filter_map(|&(walked, root)| {
@@ -1266,7 +1428,7 @@ impl Lister<'_> {
             .collect();
         charge_sort(sizes.len(), work)?;
         sizes.sort_unstable();
-        let mut found = Vec::new();
+        let mut found = Held::new(work);
         for (size, at) in sizes {
             if found.len() == self.cap {
                 break;
@@ -1280,7 +1442,7 @@ impl Lister<'_> {
         &self,
         start: Step,
         size: u32,
-        found: &mut Vec<Vec<PathSegment>>,
+        found: &mut Held<Vec<PathSegment>>,
         work: &mut Work,
     ) -> Done<()> {
         let mut path = vec![(start.source, start.node)];
@@ -1319,14 +1481,16 @@ impl Lister<'_> {
         &self,
         path: &[(i32, i32)],
         count: u64,
-        found: &mut Vec<Vec<PathSegment>>,
+        found: &mut Held<Vec<PathSegment>>,
         work: &mut Work,
     ) -> Done<()> {
         let listed = segments(path, work)?;
         let copies = (self.cap - found.len()).min(usize::try_from(count).unwrap_or(usize::MAX));
         work.steps(path.len().saturating_mul(copies - 1))?;
-        found.extend(std::iter::repeat_n(listed, copies));
-        Ok(())
+        for _ in 1..copies {
+            found.push(listed.clone(), work)?;
+        }
+        found.push(listed, work)
     }
 
     // The next states from a place that have paths of `left` more states, in path order.
@@ -1426,12 +1590,12 @@ mod tests {
         )
         .expect("read");
         crossed_cycles(&graph, &components, &mut reading).expect("cycles");
-        model.drop_run(reading.run());
+        model.drop_run(&reading);
         let build =
             |work: &mut Work| Relation::build(&model, from, &sources, &[3], None, &[], work);
         let mut free = unmetered();
         let relation = build(&mut free).expect("build");
-        model.drop_run(free.run());
+        model.drop_run(&free);
         let searching = relation.nodes.len() + relation.below.iter().map(Vec::len).sum::<usize>();
         let meter = Meter {
             budget: reading.spent + searching as f64,
