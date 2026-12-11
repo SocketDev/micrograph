@@ -92,7 +92,7 @@ export const CYCLONEDX_FULL: CycloneDXJsonObject = {
     },
     { type: 'library', 'bom-ref': 'pkg:npm/epsilon@1.0.0', name: 'epsilon', scope: 'excluded' },
     { type: 'library', 'bom-ref': 'pkg:npm/zeta@1.0.0', name: 'zeta' },
-    { type: 'application', 'bom-ref': 'eta', name: 'eta', components: [] },
+    { type: 'application', 'bom-ref': 'eta', name: 'eta', purl: 'pkg:generic/eta@1', components: [] },
     { type: 'data', 'bom-ref': 'theta', name: 'theta', data: [{ type: 'dataset', name: 'rows' }] },
     {
       type: 'machine-learning-model',

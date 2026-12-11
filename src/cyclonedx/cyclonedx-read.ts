@@ -40,6 +40,16 @@ export async function addCycloneDX<Values extends CycloneDXOverlayValues>(
   )
 }
 
+/** The purl a component states, given its package's `id`, its bom-ref. */
+export function cycloneDXPurl<P, Values extends CycloneDXOverlayValues>(
+  overlays: MicroSBOMOverlays<P, Values>,
+  path: readonly number[],
+  bomRef: string,
+): string | undefined {
+  const purl: string | undefined = overlays.get('cyclonedx.purl', path)
+  return overlays.get('cyclonedx.purlIsRef', path) === true ? bomRef : purl
+}
+
 export function cycloneDXDependencies(
   entries: ReadonlyMap<string, CycloneDXDependency>,
   completeness: ReadonlyMap<string, SBOMCompleteness>,
@@ -76,7 +86,11 @@ async function read<Values extends CycloneDXOverlayValues>(
   for (const { bomRef, members, parent } of bom.components) {
     const path = [producer, packageAt(bomRef)]
     for (const [member, value] of members) {
-      overlays.state(cycloneDXComponentOverlay(member), path, value)
+      if (member === 'purl' && value === bomRef) {
+        overlays.state('cyclonedx.purlIsRef', path, true)
+      } else {
+        overlays.state(cycloneDXComponentOverlay(member), path, value)
+      }
     }
     if (parent !== undefined) {
       overlays.state('cyclonedx.parent', path, parent)

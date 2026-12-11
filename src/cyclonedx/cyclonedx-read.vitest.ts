@@ -18,7 +18,7 @@ import {
   reorderedCycloneDX,
 } from '../testing/test-cyclonedx.js'
 import { CYCLONEDX_OVERLAYS } from './cyclonedx-overlays.js'
-import { addCycloneDX } from './cyclonedx-read.js'
+import { addCycloneDX, cycloneDXPurl } from './cyclonedx-read.js'
 
 import type { MicroSBOMListFlags } from '../format/document.js'
 import type { MicroSBOMMacrographWorkspace } from '../format/macrograph.js'
@@ -208,6 +208,15 @@ describe('addCycloneDX', () => {
     expect(overlays.get('cyclonedx.provides', at('pkg:npm/beta@2.0.0'))).toEqual(['kappa', 'svc'])
     expect(overlays.get('cyclonedx.provides', at('kappa'))).toEqual([])
     expect(overlays.get('cyclonedx.provides', at('theta'))).toBeUndefined()
+    expect(overlays.get('cyclonedx.purlIsRef', at('pkg:npm/alpha@1.0.0'))).toBe(true)
+    expect(overlays.get('cyclonedx.purl', at('pkg:npm/alpha@1.0.0'))).toBeUndefined()
+    expect(overlays.get('cyclonedx.purl', at('eta'))).toBe('pkg:generic/eta@1')
+    expect(overlays.get('cyclonedx.purlIsRef', at('eta'))).toBeUndefined()
+    expect(cycloneDXPurl(overlays, at('pkg:npm/alpha@1.0.0'), 'pkg:npm/alpha@1.0.0')).toBe(
+      'pkg:npm/alpha@1.0.0',
+    )
+    expect(cycloneDXPurl(overlays, at('eta'), 'eta')).toBe('pkg:generic/eta@1')
+    expect(cycloneDXPurl(overlays, at('theta'), 'theta')).toBeUndefined()
   })
 
   it('writes documents the validator accepts, lockfile form included', async () => {

@@ -89,6 +89,7 @@ export type CycloneDXOverlayValues = {
   'cyclonedx.properties': JsonValue
   'cyclonedx.tags': readonly (string)[]
   'cyclonedx.signature': JsonValue
+  'cyclonedx.purlIsRef': true
   'cyclonedx.parent': string
   'cyclonedx.provides': readonly (string)[]
   'cyclonedx.entry': true
@@ -131,6 +132,7 @@ const IS_CYCLONEDX_CRYPTO_PROPERTIES = graphOverlayCheck(SET, 'cyclonedx.cryptoP
 const IS_CYCLONEDX_PROPERTIES = graphOverlayCheck(SET, 'cyclonedx.properties')
 const IS_CYCLONEDX_TAGS = graphOverlayCheck(SET, 'cyclonedx.tags')
 const IS_CYCLONEDX_SIGNATURE = graphOverlayCheck(SET, 'cyclonedx.signature')
+const IS_CYCLONEDX_PURL_IS_REF = graphOverlayCheck(SET, 'cyclonedx.purlIsRef')
 const IS_CYCLONEDX_PARENT = graphOverlayCheck(SET, 'cyclonedx.parent')
 const IS_CYCLONEDX_PROVIDES = graphOverlayCheck(SET, 'cyclonedx.provides')
 const IS_CYCLONEDX_ENTRY = graphOverlayCheck(SET, 'cyclonedx.entry')
@@ -240,6 +242,9 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     readonly subject: 'producerPackage'
   }
   readonly 'cyclonedx.signature': GraphOverlaySpec<CycloneDXOverlayValues['cyclonedx.signature']> & {
+    readonly subject: 'producerPackage'
+  }
+  readonly 'cyclonedx.purlIsRef': GraphOverlaySpec<CycloneDXOverlayValues['cyclonedx.purlIsRef']> & {
     readonly subject: 'producerPackage'
   }
   readonly 'cyclonedx.parent': GraphOverlaySpec<CycloneDXOverlayValues['cyclonedx.parent']> & {
@@ -531,6 +536,14 @@ export const CYCLONEDX_OVERLAY_SPECS: {
     value: graphOverlayType(SET, 'cyclonedx.signature'),
     isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.signature'] =>
       IS_CYCLONEDX_SIGNATURE(value),
+  },
+  'cyclonedx.purlIsRef': {
+    subject: 'producerPackage',
+    repeatable: false,
+    written: true,
+    value: graphOverlayType(SET, 'cyclonedx.purlIsRef'),
+    isValue: (value: unknown): value is CycloneDXOverlayValues['cyclonedx.purlIsRef'] =>
+      IS_CYCLONEDX_PURL_IS_REF(value),
   },
   'cyclonedx.parent': {
     subject: 'producerPackage',

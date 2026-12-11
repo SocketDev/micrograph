@@ -236,4 +236,18 @@ describe('writeCycloneDX', () => {
     })
     await expect(writeCycloneDX(overlays, producer)).rejects.toHaveProperty('rule', 'unwritable')
   })
+
+  it('refuses a component whose purl is its bom-ref and another', async () => {
+    const overlays = emptyOverlays()
+    const { store } = overlays
+    const group = store.add({ kind: 'dependencyGroup', name: 'dependencies' })
+    const pkg = store.add({ kind: 'package', id: 'app' })
+    const member = store.add({ kind: 'member', key: 'app', package: pkg, dependencyGroups: [group] })
+    const workspace = store.add({ kind: 'workspace', root: member, members: [member] })
+    const producer = store.add({ kind: 'producer', tool: 'cyclonedx', workspaces: [workspace] })
+    overlays.set('cyclonedx.bom', [producer], { bomFormat: 'CycloneDX', specVersion: '1.6' })
+    overlays.set('cyclonedx.purl', [producer, pkg], 'pkg:generic/app@1')
+    overlays.set('cyclonedx.purlIsRef', [producer, pkg], true)
+    await expect(writeCycloneDX(overlays, producer)).rejects.toThrow(/another cyclonedx.purl/)
+  })
 })
