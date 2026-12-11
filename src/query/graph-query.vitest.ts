@@ -5,7 +5,7 @@ import { GRAPH_QUERY_LIMITS, GraphQueryError, Q, type GraphPathListing } from '.
 import { ATLAS, ATLAS_HEADER, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
 import { listedNodes, queryEngine, subjectPaths, universeNodes, valueOf } from '../testing/test-query.js'
 import { pathStates, referencePaths } from '../testing/test-paths-reference.js'
-import { answered, dependencyLayers, memberLayers, randomModules, withoutUniverse } from '../testing/test-utils.js'
+import { answered, dependencyLayers, memberLayers, randomModules, shortBesideLong, withoutUniverse } from '../testing/test-utils.js'
 import {
   compareChains,
   crossingPaths,
@@ -1046,6 +1046,24 @@ describe('query results', () => {
     expect(failed.stats.steps).toBeLessThan(budget)
     const shortest = await valueOf(engine, relation.shortest(3), 'shortest', { budget })
     expect(shortest.value.listings.map(listing => listing.paths.map(path => path[0]?.nodes.length))).toEqual([[81, 81, 81]])
+  })
+
+  it('bound each listed pair by its own paths', async () => {
+    const targets = 20
+    const doc = shortBesideLong(targets, 1000)
+    const ids = Array.from({ length: targets }, (_, at) => Q.nodes('package', 'id', `t${at}@1`))
+    const relation = Q.paths(
+      'group',
+      Q.nodes('dependencyGroup'),
+      ids.reduce((all, id) => all.union(id)).listers('subject', 'dependency'),
+    )
+    const unbounded = queryEngine(RICH_SBOM_SPEC, doc)
+    const { steps } = (await unbounded.run(unbounded.compile(relation.all()))).stats
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const listed = await valueOf(engine, relation.all(), 'all', { budget: steps })
+    expect(listed.value.listings.map(listing => listing.paths.map(path => path[0]?.nodes.length))).toEqual(
+      Array.from({ length: targets }, () => [1]),
+    )
   })
 
   it('answer a run within its limits while another run on the same build fails', async () => {

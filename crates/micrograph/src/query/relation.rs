@@ -324,6 +324,15 @@ impl Relation {
     }
 
     pub fn counts(&self, work: &mut Work) -> Done<Vec<(i32, i32, Count)>> {
+        Ok(self
+            .tally(work)?
+            .into_iter()
+            .map(|(source, target, count, _)| (source, target, count))
+            .collect())
+    }
+
+    // Per source and target with a path, the count of its paths and the most states one has.
+    fn tally(&self, work: &mut Work) -> Done<Vec<(i32, i32, Count, usize)>> {
         let mut ending: FxMap<i32, Vec<usize>> = self
             .targets
             .iter()
@@ -339,6 +348,7 @@ impl Relation {
         let mut found = Vec::new();
         let mut own = vec![0u64; size];
         let mut count = vec![Count::zero(); size];
+        let mut longest = vec![0usize; size];
         for target in &self.targets {
             let ending = &ending[target];
             if ending.is_empty() {
@@ -351,25 +361,37 @@ impl Relation {
             for component in 0..size {
                 work.one()?;
                 let mut total = Count::Small(own[component]);
+                let mut below = 0;
                 for &to in &self.leaving[component] {
                     work.steps(count[to].words())?;
                     total = total.add(&count[to]);
+                    if !count[to].is_zero() {
+                        below = below.max(longest[to]);
+                    }
                 }
+                longest[component] = if total.is_zero() {
+                    0
+                } else {
+                    self.components.members.of(component as i32).len() + below
+                };
                 count[component] = total;
             }
             for (source, roots) in &self.roots {
                 let mut total = Count::zero();
+                let mut most = 0;
                 for &(_, root) in roots {
-                    let below = &count[self.component(root)];
+                    let component = self.component(root);
+                    let below = &count[component];
                     work.steps(below.words())?;
                     total = total.add(below);
+                    most = most.max(longest[component]);
                 }
                 if !total.is_zero() {
-                    found.push((*source, *target, total));
+                    found.push((*source, *target, total, most));
                 }
             }
         }
-        found.sort_unstable_by_key(|&(source, target, _)| (source, target));
+        found.sort_unstable_by_key(|&(source, target, _, _)| (source, target));
         Ok(found)
     }
 
@@ -577,22 +599,7 @@ impl Relation {
     /// Per source and target with a path, its first `cap` paths in path order (§4.4), bounded
     /// before any is listed (B3).
     pub fn listings(&self, cap: usize, work: &mut Work) -> Done<Vec<PathListing>> {
-        let counts = self.counts(work)?;
-        let longest = self.longest(work)?;
-        work.steps(self.roots.len())?;
-        // Per source, the most steps one of its paths takes to list.
-        let weights: Vec<u128> = self
-            .roots
-            .iter()
-            .map(|(_, roots)| {
-                let most = roots
-                    .iter()
-                    .map(|&(_, root)| longest[self.component(root)])
-                    .max()
-                    .unwrap_or(0);
-                2 * most as u128 + 1
-            })
-            .collect();
+        let tally = self.tally(work)?;
         let at = |source: i32| {
             self.roots
                 .binary_search_by_key(&source, |&(source, _)| source)
@@ -600,16 +607,16 @@ impl Relation {
         };
         let most = BigUint::from(cap);
         let mut bound = BigUint::ZERO;
-        for &(source, _, ref count) in &counts {
-            bound += count.big().min(most.clone()) * weights[at(source)];
+        for (_, _, count, longest) in &tally {
+            bound += count.big().min(most.clone()) * (2 * *longest as u128 + 1);
         }
         if !affords(work, &bound) {
             return Err(listing_error(&bound, work.left()));
         }
         let routes = self.routes(work)?;
-        let mut pairs: Vec<(i32, i32)> = counts
+        let mut pairs: Vec<(i32, i32)> = tally
             .iter()
-            .map(|&(source, target, _)| (target, source))
+            .map(|&(source, target, _, _)| (target, source))
             .collect();
         charge_sort(pairs.len(), work)?;
         pairs.sort_unstable();
@@ -633,17 +640,6 @@ impl Relation {
         }
         found.sort_unstable_by_key(|listing| (listing.source, listing.target));
         Ok(found)
-    }
-
-    // Per component, at least the states of any path from it.
-    fn longest(&self, work: &mut Work) -> Done<Vec<usize>> {
-        let mut longest: Vec<usize> = Vec::with_capacity(self.below.len());
-        for (component, below) in self.below.iter().enumerate() {
-            work.steps(below.len() + 1)?;
-            let size = self.components.members.of(component as i32).len();
-            longest.push(size + below.iter().map(|&to| longest[to]).max().unwrap_or(0));
-        }
-        Ok(longest)
     }
 
     fn routes(&self, work: &mut Work) -> Done<Routes> {
