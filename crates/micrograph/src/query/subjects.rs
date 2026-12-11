@@ -1,7 +1,6 @@
 use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::collections::VecDeque;
-use std::collections::hash_map::Entry;
 use std::sync::{Arc, OnceLock};
 
 use crate::graph::spec::{Level, LiftForm, Spec, SpecLift, Subject, UnionPart};
@@ -33,6 +32,12 @@ pub struct Prefixes {
     pub width: usize,
     pub count: usize,
     by_last: OnceLock<FxMap<i32, Vec<usize>>>,
+}
+
+impl HeapBytes for Prefixes {
+    fn heap_bytes(&self) -> usize {
+        self.flat.heap_bytes() + self.by_last.heap_bytes()
+    }
 }
 
 impl Prefixes {
@@ -467,7 +472,7 @@ pub struct Space {
     // Kinds sharing an anchor share its prefixes.
     prefixes: Vec<FxMap<i32, Arc<Prefixes>>>,
     listers: HashMap<(i32, usize), Arc<Listers>>,
-    ranks: HashMap<(i32, usize), FxMap<i32, Ranks>>,
+    ranks: HashMap<(i32, usize, i32), Ranks>,
     pub lifts: Vec<Lift>,
 }
 
@@ -574,8 +579,9 @@ impl Space {
                 }
             }
         }
+        let bytes = arc_bytes::<Listers>() + found.heap_bytes();
         let found = Arc::new(found);
-        self.listers.insert(key, found.clone());
+        work.keep_entry(&mut self.listers, key, found.clone(), bytes)?;
         Ok(found)
     }
 
@@ -588,17 +594,20 @@ impl Space {
         child: i32,
         work: &mut Work,
     ) -> Done<i32> {
-        let by_parent = self.ranks.entry((parent_kind, slot)).or_default();
-        if let Entry::Vacant(vacant) = by_parent.entry(parent) {
-            let mut ranks = FxMap::default();
-            let targets = self.graph.targets(parent, slot)?;
-            work.steps(targets.len())?;
-            for (at, &target) in targets.iter().enumerate().rev() {
-                ranks.insert(target, at as i32);
-            }
-            vacant.insert(ranks);
+        let key = (parent_kind, slot, parent);
+        if let Some(ranks) = self.ranks.get(&key) {
+            return Ok(ranks.get(&child).copied().unwrap_or(-1));
         }
-        Ok(by_parent[&parent].get(&child).copied().unwrap_or(-1))
+        let targets = self.graph.targets(parent, slot)?;
+        work.steps(targets.len())?;
+        let mut ranks = FxMap::with_capacity_and_hasher(targets.len(), Default::default());
+        for (at, &target) in targets.iter().enumerate().rev() {
+            ranks.insert(target, at as i32);
+        }
+        let rank = ranks.get(&child).copied().unwrap_or(-1);
+        let bytes = ranks.heap_bytes();
+        work.keep_entry(&mut self.ranks, key, ranks, bytes)?;
+        Ok(rank)
     }
 
     // Subject order: the first block's nodes, then each one's lists in order.
@@ -621,13 +630,15 @@ impl Space {
         for (nodes, _) in &rows {
             flat.extend_from_slice(nodes);
         }
-        let found = Arc::new(Prefixes {
+        let found = Prefixes {
             flat,
             width: at,
             count: rows.len(),
             by_last: OnceLock::new(),
-        });
-        self.prefixes[anchor].insert(a, found.clone());
+        };
+        let bytes = arc_bytes::<Prefixes>() + found.heap_bytes();
+        let found = Arc::new(found);
+        work.keep_entry(&mut self.prefixes[anchor], a, found.clone(), bytes)?;
         Ok(found)
     }
 
@@ -827,10 +838,8 @@ impl Space {
         if prefix.len() != width {
             return Ok(None);
         }
-        if prefixes.by_last.get().is_none() {
+        let by_last = work.keep_once(&prefixes.by_last, |work| {
             work.steps(count)?;
-        }
-        let by_last = prefixes.by_last.get_or_init(|| {
             let mut by_last: FxMap<i32, Vec<usize>> = FxMap::default();
             for index in 0..count {
                 by_last
@@ -838,8 +847,8 @@ impl Space {
                     .or_default()
                     .push(index);
             }
-            by_last
-        });
+            Ok(by_last)
+        })?;
         let candidates = by_last
             .get(&prefix[width - 1])
             .map_or(&[][..], Vec::as_slice);
@@ -1538,6 +1547,23 @@ mod tests {
             work.held,
             (arc_bytes::<Rows>() + size_of_val(&**rows)) as f64
         );
+    }
+
+    #[test]
+    fn keeps_its_caches_in_the_run_that_builds_them() {
+        let mut space = space(&mut Random(0x9e37_79b9_7f4a_7c15));
+        let mut held = || {
+            let work = &mut work();
+            for kind in KINDS {
+                let universe = SubjectSet::universe(&space, kind, work).expect("universe");
+                universe
+                    .each_path(&mut space, work, &mut |_, _| Ok(()))
+                    .expect("paths");
+            }
+            work.held
+        };
+        let (first, again) = (held(), held());
+        assert!(first > again);
     }
 
     #[test]
