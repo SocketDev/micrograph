@@ -138,6 +138,10 @@
       "types": "./dist/query/micro-sbom-query.d.ts",
       "default": "./dist/query/micro-sbom-query.js"
     },
+    "./native": {
+      "types": "./dist/native/native.d.ts",
+      "default": "./dist/native/native.js"
+    },
     "./overlay": {
       "types": "./dist/overlay/overlay.d.ts",
       "default": "./dist/overlay/overlay.js"
