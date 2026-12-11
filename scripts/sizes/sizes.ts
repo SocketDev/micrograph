@@ -8,7 +8,7 @@ import { brotliCompressSync, constants } from 'node:zlib'
 import { isJsonObject } from '@socketsecurity/micrograph/canonical-json'
 import { exportCycloneDX } from '@socketsecurity/micrograph/cyclonedx-export'
 import { CYCLONEDX_OVERLAYS } from '@socketsecurity/micrograph/cyclonedx-overlays'
-import { addCycloneDX } from '@socketsecurity/micrograph/cyclonedx-read'
+import { addCycloneDX, cycloneDXPurl } from '@socketsecurity/micrograph/cyclonedx-read'
 import { microSBOMMacrograph } from '@socketsecurity/micrograph/macrograph'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
@@ -124,7 +124,7 @@ function spdxOptions(overlays: SizesOverlays, name: string): SPDXExportOptions {
     }),
     package: ({ node, producer, id }) => {
       const version = overlays.get('cyclonedx.version', [producer, node])
-      const purl = overlays.get('cyclonedx.purl', [producer, node])
+      const purl = cycloneDXPurl(overlays, [producer, node], id)
       return {
         SPDXID: `SPDXRef-${node}`,
         name: overlays.get('cyclonedx.name', [producer, node]) ?? id,

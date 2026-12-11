@@ -69,11 +69,15 @@ export async function cycloneDXBomOf<P, Values extends CycloneDXOverlayValues>(
     if (read.unresolved !== stated.unresolved || read.incomplete !== stated.incomplete) {
       return unwritable(`The BOM's entries and compositions do not state the dependencies of ${ref}`)
     }
-    components.push({
-      bomRef: ref,
-      members: values.members.get(node) ?? new Map(),
-      parent: values.parent.get(node),
-    })
+    const members = values.members.get(node) ?? new Map<CycloneDXComponentMember, JsonValue>()
+    if (values.purlIsRef.has(node)) {
+      const purl = members.get('purl')
+      if (purl !== undefined && purl !== ref) {
+        return unwritable(`Component ${ref} states cyclonedx.purlIsRef and another cyclonedx.purl`)
+      }
+      members.set('purl', ref)
+    }
+    components.push({ bomRef: ref, members, parent: values.parent.get(node) })
   }
   return { rest, root, components, dependencies }
 }
@@ -86,6 +90,7 @@ async function componentValues<P, Values extends CycloneDXOverlayValues>(
   parent: Map<number, string>
   provides: Map<number, readonly string[]>
   entry: Map<number, true>
+  purlIsRef: Map<number, true>
 }> {
   const one = <T>(found: Map<number, T[]>) => {
     const values = new Map<number, T>()
@@ -116,5 +121,6 @@ async function componentValues<P, Values extends CycloneDXOverlayValues>(
     parent: one(await overlays.under('cyclonedx.parent', [producer])),
     provides: one(await overlays.under('cyclonedx.provides', [producer])),
     entry: one(await overlays.under('cyclonedx.entry', [producer])),
+    purlIsRef: one(await overlays.under('cyclonedx.purlIsRef', [producer])),
   }
 }
