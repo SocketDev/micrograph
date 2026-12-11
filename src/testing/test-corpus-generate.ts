@@ -25,7 +25,7 @@ import type { ReferenceHost, ReferenceOverlay, ReferenceParams } from './test-qu
 
 type Query = GraphQueryNode | QueryExpr<GraphQuerySort>
 
-type Options = { readonly budget?: number; readonly limits?: GraphQueryLimits }
+type Options = { readonly budget?: number; readonly limits?: GraphQueryLimits; readonly maxChunkBytes?: number }
 
 type Host = { readonly overlays?: string; readonly unresolvedOverlays?: readonly string[] }
 
@@ -143,6 +143,7 @@ class Cases {
     readonly document: Document,
     readonly spec = 'rich-sbom',
     readonly allowGiveUp = false,
+    readonly streamed = false,
   ) {}
 
   private host(unresolvedOverlays: readonly string[], withoutOverlays: boolean): Host | undefined {
@@ -204,6 +205,10 @@ class Cases {
       expected,
     }
     this.lines.push(JSON.stringify(line))
+    // §6: chunks cut after every item join to the answer, and B7 holds for one that fails.
+    if (this.streamed && typeof expected === 'object' && expected !== null && 'ok' in expected) {
+      this.lines.push(JSON.stringify({ ...line, name: `${line.name}/streamed`, options: { ...options.options, maxChunkBytes: 0 } }))
+    }
   }
 
   refused(name: string, query: Query, rule: string, options: { spec?: string; withoutOverlays?: boolean; limits?: GraphQueryLimits } = {}): void {
@@ -556,20 +561,20 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   domainOnAtlas(atlasCases)
   suite('refusals', atlasCases.lines)
 
-  const shape = (name: string, doc: unknown[], seed: number, first: string, second?: string) => {
-    const cases = new Cases(document(name, doc, testOverlays(doc, seed)), 'rich-sbom', scale > 1)
+  const shape = (name: string, doc: unknown[], seed: number, first: string, second?: string, streamed = false) => {
+    const cases = new Cases(document(name, doc, testOverlays(doc, seed)), 'rich-sbom', scale > 1, streamed)
     operatorCases(cases, first, second)
     return cases.lines
   }
   suite('shapes', shape('flagged-example', flaggedExample(), 0, FAILUREACCESS, 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar'))
-  suite('shapes', shape('member-layers', await rebuilt(memberLayers(3)), 0, 'x@1'))
+  suite('shapes', shape('member-layers', await rebuilt(memberLayers(3)), 0, 'x@1', undefined, true))
   suite('shapes', shape('short-beside-long', await rebuilt(shortBesideLong(3, 4)), 0, 't0@1', 'c0@1'))
   const bigDoc = await rebuilt(dependencyLayers(70))
   const big = new Cases(document('layers-70', bigDoc))
   layerCases(big, bigDoc, 70)
   suite('shapes', big.lines)
   const smallDoc = await rebuilt(dependencyLayers(8))
-  const small = new Cases(document('layers-8', smallDoc))
+  const small = new Cases(document('layers-8', smallDoc), 'rich-sbom', false, true)
   layerCases(small, smallDoc, 8)
   budgetCases(small, 8)
   small.reference('all', Q.paths('group', groups, dependenciesOf(named('x@1'))).all())

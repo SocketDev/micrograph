@@ -635,11 +635,11 @@ impl Model {
         Ok(found)
     }
 
-    pub fn drop_run(&self, run: u64) {
-        self.shadows
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drop_run(run);
+    /// Drops `run`'s shadows, naming a run whose shadows are left.
+    pub fn drop_run(&self, run: u64) -> Option<u64> {
+        let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
+        shadows.drop_run(run);
+        shadows.latest_run()
     }
 
     /// The walk nodes whose subject is one of `subjects`, crossings left out.

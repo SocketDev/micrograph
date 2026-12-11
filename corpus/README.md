@@ -9,6 +9,7 @@ Language-neutral cases, read by the TypeScript and Rust tests alike.
 - `documents/<name>.json`: a well-formed micrograph, one record per line; generated ones are recorded through the lockfile encoder.
 - `hosts/<name>.json`: host overlays by name, each its subject kind and `[path, value as JSON text]` pairs.
 - `queries/*.jsonl`: one case per line: `spec`, `document`, `host` (`overlays` names a hosts file, `unresolvedOverlays` the names the host cannot resolve), `query` (the plan JSON), optional `params` and `options`, `expected`. Read by `src/query/graph-query-corpus.vitest.ts` and `crates/micrograph/tests/corpus.rs`.
+- `options.maxChunkBytes`: the runners stream the answer in chunks of at most that many bytes of items, then join them.
 - `format/validate.jsonl`: a document, optional `options.lockfileForm`, and its `expected` rule ids; `also` lists rules a break may bring with it that the spec neither requires nor rules out.
 - `format/write.jsonl`: builder input (nodes, overlay values) and the exact micrograph text.
 - `format/roundtrip.jsonl`: names a micrograph in `format/micrographs/` and its macrograph in `format/macrographs/`.

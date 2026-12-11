@@ -81,10 +81,17 @@ pub struct OverlayIndex {
 
 impl OverlayIndex {
     pub fn drop_run(&mut self, run: u64) {
-        self.indexes.drop_run(run);
-        for index in self.indexes.values_mut() {
+        self.indexes.drop_run_nested(run, |index| {
             index.sets.drop_run(run);
-        }
+            index.sets.latest_run()
+        });
+    }
+
+    #[cfg(test)]
+    pub fn indexed(&self, name: &str) -> Option<usize> {
+        self.indexes
+            .get(name)
+            .map(|index| index.sets.keys().count())
     }
 
     fn index(

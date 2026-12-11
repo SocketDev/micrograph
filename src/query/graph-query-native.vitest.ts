@@ -8,15 +8,13 @@ import { graphFormFailure } from '../graph/graph-spec.js'
 import { GRAPH_QUERY_NATIVE_VERSION, loadGraphQueryNative } from './graph-query-native.js'
 import { GRAPH_QUERY_RULES, Q } from './graph-query.js'
 import { ATLAS, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
-import { NATIVE, listedNodes, queryEngine, subjectPaths, valueOf } from '../testing/test-query.js'
+import { NATIVE, listedResult, queryEngine, subjectPaths, valueOf } from '../testing/test-query.js'
 import { randomModules } from '../testing/test-utils.js'
 
 import type {
   GraphOverlayView,
   GraphQueryParams,
-  GraphQueryResult,
   GraphQuerySort,
-  GraphQueryValue,
   QueryExpr,
 } from './graph-query.js'
 import type { AtlasOverlays } from '../testing/test-atlas-docs.js'
@@ -36,33 +34,6 @@ it('refuses a module that is not the native build', () => {
     'is no rich-sbom native build',
   )
 })
-
-// An answer with its sets and universes listed, to compare across engines.
-async function listedValue(value: GraphQueryValue): Promise<unknown> {
-  switch (value.sort) {
-    case 'nodes':
-      return { sort: 'nodes', nodes: await listedNodes(value) }
-    case 'subjects':
-      return { sort: 'subjects', kind: value.set.kind, paths: await subjectPaths(value) }
-    case 'occurrences': {
-      const { reached, crossed, ...rest } = value.occurrences
-      return {
-        ...rest,
-        reached: await subjectPaths({ sort: 'subjects', set: reached }),
-        crossed: await subjectPaths({ sort: 'subjects', set: crossed }),
-      }
-    }
-    default:
-      return value
-  }
-}
-
-async function listedResult(result: GraphQueryResult): Promise<unknown> {
-  return {
-    ...(result.ok ? { value: await listedValue(result.value) } : { error: result.error }),
-    problems: result.problems,
-  }
-}
 
 
 const uses = Q.subjects('group').under('use')
@@ -140,8 +111,10 @@ describe('runs within limits', () => {
     })
     const full = await set.paths()
     expect(full.ok).toBe(true)
-    expect(full.stats.held).toBe(0)
-    expect(await set.paths({ memoryLimit: 0 })).toMatchObject({ ok: true })
+    expect(full.stats.held).toBeGreaterThan(0)
+    expect(full.stats.held).toBeLessThan(first.stats.held)
+    expect(await set.paths({ memoryLimit: full.stats.held })).toMatchObject({ ok: true })
+    expect(await set.paths({ memoryLimit: full.stats.held - 1 })).toMatchObject({ ok: false, error: { kind: 'memory' } })
     expect(await set.paths({ budget: full.stats.steps - 1 })).toMatchObject({ ok: false, error: { kind: 'steps' } })
   })
 

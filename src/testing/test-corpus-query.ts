@@ -1,5 +1,5 @@
 import { isObject } from '../format/document.js'
-import { GraphQueryEngine, GraphQueryError } from '../query/graph-query.js'
+import { GraphQueryEngine, GraphQueryError, collectGraphQuery } from '../query/graph-query.js'
 import { canonicalJson } from '../util/canonical-json.js'
 import { field, text, texts } from './test-corpus.js'
 import { NATIVE, listedNodes } from './test-query.js'
@@ -15,7 +15,7 @@ import type {
   GraphQueryNode,
   GraphQueryResult,
   GraphQueryValue,
-  GraphRunOptions,
+  GraphStreamOptions,
 } from '../query/graph-query.js'
 import type { CorpusHostOverlay } from './test-corpus.js'
 
@@ -208,10 +208,11 @@ function overlayView(overlays: ReadonlyMap<string, CorpusHostOverlay>): GraphOve
   }
 }
 
-type CorpusRunOptions = Pick<GraphRunOptions, 'budget' | 'timeLimitMs' | 'memoryLimit' | 'limits'>
+type CorpusRunOptions = Pick<GraphStreamOptions, 'budget' | 'timeLimitMs' | 'memoryLimit' | 'limits' | 'maxChunkBytes'>
 
 export function corpusRunOptions(value: unknown): CorpusRunOptions {
   const budget = optionalCount(value, 'budget')
+  const maxChunkBytes = optionalCount(value, 'maxChunkBytes')
   const limits = field(value, 'limits')
   const read: GraphQueryLimits | undefined =
     limits === undefined
@@ -226,6 +227,7 @@ export function corpusRunOptions(value: unknown): CorpusRunOptions {
     timeLimitMs: Infinity,
     memoryLimit: Infinity,
     ...(read === undefined ? {} : { limits: read }),
+    ...(maxChunkBytes === undefined ? {} : { maxChunkBytes }),
   }
 }
 
@@ -308,5 +310,10 @@ export async function wrapperAnswer(
     }
     throw error
   }
-  return corpusResult(await engine.run(plan, { ...options, params }))
+  const { maxChunkBytes, ...run } = options
+  return corpusResult(
+    maxChunkBytes === undefined
+      ? await engine.run(plan, { ...run, params })
+      : await collectGraphQuery(engine.stream(plan, { ...run, params, maxChunkBytes })),
+  )
 }

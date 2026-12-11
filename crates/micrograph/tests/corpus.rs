@@ -8,10 +8,10 @@ use std::time::Instant;
 
 use serde_json::{Map, Value, json};
 
-use micrograph::encode::{self, Handles};
+use micrograph::encode::Handles;
 use micrograph::{
     Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues, Overlays, ParamValue,
-    Params, Records, RunOptions, Spec, compile,
+    Params, RUN_CHUNK_BYTES, Records, RunOptions, Spec, compile,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -112,9 +112,9 @@ fn corpus_value(mut value: Value, handles: &Handles, engine: &mut Engine) -> Res
             let handle = value["universe"]["handle"].as_u64().expect("a universe");
             let universe = &handles.universes[usize::try_from(handle).expect("a handle")];
             let listing = engine
-                .universe_listing(universe, &unmetered())
+                .universe_listing(universe, &unmetered(), usize::MAX)
                 .map_err(unexpected)?;
-            let all = listed(&encode::universe(&listing));
+            let all = listed(&listing);
             let out: HashSet<u64> = nodes
                 .as_array()
                 .into_iter()
@@ -135,12 +135,24 @@ fn corpus_value(mut value: Value, handles: &Handles, engine: &mut Engine) -> Res
             let handle = set["handle"].as_u64().expect("a subject set");
             let found = &handles.sets[usize::try_from(handle).expect("a handle")];
             let listing = engine
-                .subject_paths(found, &unmetered())
+                .subject_paths(found, &unmetered(), usize::MAX)
                 .map_err(unexpected)?;
-            json!({ "sort": "subjects", "kind": set["kind"], "subjects": listed(&encode::listing(&listing)) })
+            json!({ "sort": "subjects", "kind": set["kind"], "subjects": listed(&listing) })
         }
         _ => value,
     })
+}
+
+// Only a list's entries are cut into chunks; a value written whole is one chunk.
+fn join(value: &mut Value, part: Value) {
+    let Value::Object(part) = part else {
+        panic!("a value is an object")
+    };
+    for (key, more) in part {
+        if let (Some(list), Value::Array(more)) = (value[&key].as_array_mut(), more) {
+            list.extend(more);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -225,18 +237,35 @@ fn answer(case: &Value, inputs: &mut Inputs) -> Result<Value, String> {
             ..unmetered()
         },
     };
-    let answered = engine
-        .run(&node, &plan, &run, overlays)
+    let max_bytes = options["maxChunkBytes"]
+        .as_u64()
+        .map_or(RUN_CHUNK_BYTES, |bytes| {
+            usize::try_from(bytes).expect("a chunk size")
+        });
+    let mut cursor = engine
+        .start(&node, &plan, &run, overlays)
         .map_err(unexpected)?;
-    let mut handles = Handles::default();
-    let mut written: Value =
-        serde_json::from_str(&encode::answer(&answered, &mut handles)).expect("an answer is JSON");
-    let problems = written["problems"].take();
-    if written["ok"] == true {
-        let value = corpus_value(written["value"].take(), &handles, &mut engine)?;
+    let (mut joined, mut handles) = (None, Handles::default());
+    let mut end = loop {
+        let chunk = cursor
+            .next(&mut engine, max_bytes, usize::MAX)
+            .map_err(unexpected)?;
+        let mut written: Value = serde_json::from_str(&chunk.json).expect("a chunk is JSON");
+        if chunk.end {
+            break written;
+        }
+        let part = written["value"].take();
+        match &mut joined {
+            None => (joined, handles) = (Some(part), chunk.handles),
+            Some(value) => join(value, part),
+        }
+    };
+    let problems = end["problems"].take();
+    if end["status"] == "ok" {
+        let value = corpus_value(joined.expect("an items chunk"), &handles, &mut engine)?;
         return Ok(json!({ "ok": true, "value": value, "problems": problems }));
     }
-    let error = &written["error"];
+    let error = &end["error"];
     let mut failed = Map::new();
     failed.insert("kind".into(), error["kind"].clone());
     if let Some(rule) = error.get("rule") {

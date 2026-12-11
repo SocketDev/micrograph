@@ -7,6 +7,7 @@ import { answered, unwrapped } from './test-utils.js'
 import type { GraphSpec } from '../graph/graph-spec.js'
 import type {
   GraphQueryHost,
+  GraphQueryResult,
   GraphQuerySort,
   GraphQueryValue,
   GraphRunOptions,
@@ -90,3 +91,31 @@ export function refusal(compile: () => unknown): string | undefined {
   }
   return undefined
 }
+
+// An answer with its sets and universes listed, to compare across engines.
+export async function listedValue(value: GraphQueryValue): Promise<unknown> {
+  switch (value.sort) {
+    case 'nodes':
+      return { sort: 'nodes', nodes: await listedNodes(value) }
+    case 'subjects':
+      return { sort: 'subjects', kind: value.set.kind, paths: await subjectPaths(value) }
+    case 'occurrences': {
+      const { reached, crossed, ...rest } = value.occurrences
+      return {
+        ...rest,
+        reached: await subjectPaths({ sort: 'subjects', set: reached }),
+        crossed: await subjectPaths({ sort: 'subjects', set: crossed }),
+      }
+    }
+    default:
+      return value
+  }
+}
+
+export async function listedResult(result: GraphQueryResult): Promise<unknown> {
+  return {
+    ...(result.ok ? { value: await listedValue(result.value) } : { error: result.error }),
+    problems: result.problems,
+  }
+}
+

@@ -1,15 +1,9 @@
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 
-import type {
-  GraphOccurrences,
-  GraphQueryFailure,
-  GraphQueryProblem,
-  GraphQueryStats,
-  GraphQueryValue,
-} from './graph-query.js'
+import type { GraphOccurrences, GraphQueryEnd, GraphQueryValue } from './graph-query.js'
 
-export const GRAPH_QUERY_NATIVE_VERSION = '0.11.0'
+export const GRAPH_QUERY_NATIVE_VERSION = '0.12.0'
 
 export type NativeListOptions = {
   readonly budget: number
@@ -22,18 +16,21 @@ export type NativeSubjects = { paths(options: NativeListOptions): Promise<string
 
 export type NativeUniverse = { nodes(options: NativeListOptions): Promise<string> }
 
-export type NativeRun = {
+/** A chunk's JSON, naming its own sets and universes by their index here. */
+export type NativeChunk = {
   readonly json: string
   readonly sets: readonly NativeSubjects[]
   readonly universes: readonly NativeUniverse[]
 }
+
+export type NativeCursor = { next(maxBytes?: number, largestBytes?: number): Promise<NativeChunk>; close(): void }
 
 export type NativeEngine = {
   overlayKinds(kinds: Record<string, string>): void
   overlayRevision(revision: number): void
   overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): void
   compile(node: string, limits: string | null): { readonly sort: string; readonly params: string[] }
-  run(node: string, params: string[], options: string): Promise<NativeRun>
+  start(node: string, params: string[], options: string): Promise<NativeCursor>
 }
 
 export type NativeSpec = { compiled(): string }
@@ -111,7 +108,4 @@ export type NativeQueryValue =
       }
     >
 
-export type NativeQueryResult = (
-  | { readonly ok: true; readonly value: NativeQueryValue }
-  | { readonly ok: false; readonly error: GraphQueryFailure }
-) & { readonly problems: readonly GraphQueryProblem[]; readonly stats: GraphQueryStats }
+export type NativeQueryChunk = { readonly chunk: 'items'; readonly value: NativeQueryValue } | GraphQueryEnd

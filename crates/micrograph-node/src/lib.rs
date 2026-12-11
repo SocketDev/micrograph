@@ -12,12 +12,25 @@ use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 use serde::Deserialize;
 
-use micrograph::encode::Handles;
 use micrograph::{
-    Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues, Overlays,
-    ParamValue, Plan, Records, Rule, RunOptions, Spec, SpecError, SubjectSet, Universe, compile,
-    encode, read_optional_number,
+    Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues,
+    Overlays, ParamValue, Plan, RUN_CHUNK_BYTES, Records, Rule, RunOptions, Spec, SpecError,
+    SubjectSet, Universe, compile, read_optional_number,
 };
+
+// V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
+// no more of those than UTF-8 bytes.
+const LARGEST_STRING: usize = (1 << 29) - 24;
+
+fn bytes(count: f64) -> napi::Result<usize> {
+    if count.is_nan() || count < 0.0 {
+        return Err(Error::new(
+            Status::InvalidArg,
+            format!("A chunk cannot hold {count} bytes"),
+        ));
+    }
+    Ok(count as usize)
+}
 
 #[napi]
 pub fn version() -> &'static str {
@@ -202,11 +215,15 @@ impl NativeEngine {
     }
 
     /// Runs on the threadpool over the overlays as sent so far; the wrapper
-    /// asks for one run at a time. The answer is JSON naming its sets and
-    /// universes by their index in `sets` and `universes`.
-    #[napi(ts_return_type = "Promise<NativeRun>")]
-    pub fn run(&self, node: String, params: Vec<String>, options: String) -> AsyncTask<RunTask> {
-        AsyncTask::new(RunTask {
+    /// asks for one call at a time.
+    #[napi(ts_return_type = "Promise<QueryCursor>")]
+    pub fn start(
+        &self,
+        node: String,
+        params: Vec<String>,
+        options: String,
+    ) -> AsyncTask<StartTask> {
+        AsyncTask::new(StartTask {
             engine: self.engine.clone(),
             overlays: locked(&self.overlays).clone(),
             node,
@@ -217,8 +234,44 @@ impl NativeEngine {
     }
 }
 
+/// A started run's answer, written a chunk at a time.
+#[napi]
+pub struct QueryCursor {
+    engine: Arc<Mutex<Engine>>,
+    cursor: Arc<Mutex<Option<Cursor>>>,
+}
+
+#[napi]
+impl QueryCursor {
+    /// The next chunk of at most `max_bytes` of items, or one item, as JSON
+    /// naming its sets and universes by their index in `sets` and `universes`.
+    /// A chunk longer than `largest_bytes`, or than a JS string can be, fails
+    /// the run `memory`. A throw closes the cursor.
+    #[napi(ts_return_type = "Promise<NativeChunk>")]
+    pub fn next(
+        &self,
+        max_bytes: Option<f64>,
+        largest_bytes: Option<f64>,
+    ) -> napi::Result<AsyncTask<NextTask>> {
+        Ok(AsyncTask::new(NextTask {
+            engine: self.engine.clone(),
+            cursor: self.cursor.clone(),
+            max_bytes: max_bytes.map_or(Ok(RUN_CHUNK_BYTES), bytes)?,
+            largest: largest_bytes
+                .map_or(Ok(LARGEST_STRING), bytes)?
+                .min(LARGEST_STRING),
+        }))
+    }
+
+    /// Releases the answer; the cursor refuses any later chunk.
+    #[napi]
+    pub fn close(&self) {
+        locked(&self.cursor).take();
+    }
+}
+
 #[napi(object, object_from_js = false)]
-pub struct NativeRun {
+pub struct NativeChunk {
     pub json: String,
     pub sets: Vec<NativeSubjects>,
     pub universes: Vec<NativeUniverse>,
@@ -296,7 +349,7 @@ fn guarded<T>(
     }
 }
 
-pub struct RunTask {
+pub struct StartTask {
     engine: Arc<Mutex<Engine>>,
     overlays: Overlays,
     node: String,
@@ -305,11 +358,11 @@ pub struct RunTask {
     asked: Instant,
 }
 
-impl Task for RunTask {
-    type Output = (String, Handles);
-    type JsValue = NativeRun;
+impl Task for StartTask {
+    type Output = Cursor;
+    type JsValue = QueryCursor;
 
-    fn compute(&mut self) -> napi::Result<Self::Output> {
+    fn compute(&mut self) -> napi::Result<Cursor> {
         let node = Node::parse(&self.node).map_err(thrown)?;
         let options: Options = serde_json::from_str(&self.options)
             .map_err(|problem| Error::new(Status::InvalidArg, problem.to_string()))?;
@@ -339,19 +392,51 @@ impl Task for RunTask {
             params: std::mem::take(&mut self.params),
         };
         let overlays = std::mem::take(&mut self.overlays);
-        let answer = guarded(&self.engine, |engine| {
-            engine.run(&node, &plan, &run, overlays)
-        })?;
-        let mut handles = Handles::default();
-        let json = encode::answer(&answer, &mut handles);
-        Ok((json, handles))
+        guarded(&self.engine, |engine| {
+            engine.start(&node, &plan, &run, overlays)
+        })
     }
 
-    fn resolve(&mut self, _: Env, (json, handles): Self::Output) -> napi::Result<NativeRun> {
+    fn resolve(&mut self, _: Env, cursor: Cursor) -> napi::Result<QueryCursor> {
+        Ok(QueryCursor {
+            engine: self.engine.clone(),
+            cursor: Arc::new(Mutex::new(Some(cursor))),
+        })
+    }
+}
+
+pub struct NextTask {
+    engine: Arc<Mutex<Engine>>,
+    cursor: Arc<Mutex<Option<Cursor>>>,
+    max_bytes: usize,
+    largest: usize,
+}
+
+impl Task for NextTask {
+    type Output = Chunk;
+    type JsValue = NativeChunk;
+
+    fn compute(&mut self) -> napi::Result<Chunk> {
+        let mut slot = locked(&self.cursor);
+        let Some(cursor) = slot.as_mut() else {
+            return Err(thrown(Fail::Error("The query's stream is closed".into())));
+        };
+        let chunk = guarded(&self.engine, |engine| {
+            cursor.next(engine, self.max_bytes, self.largest)
+        });
+        // A throw, or a panic mid-chunk, leaves no answer to go on with.
+        if chunk.is_err() {
+            *slot = None;
+        }
+        chunk
+    }
+
+    fn resolve(&mut self, _: Env, chunk: Chunk) -> napi::Result<NativeChunk> {
         let engine = &self.engine;
-        Ok(NativeRun {
-            json,
-            sets: handles
+        Ok(NativeChunk {
+            json: chunk.json,
+            sets: chunk
+                .handles
                 .sets
                 .into_iter()
                 .map(|set| NativeSubjects {
@@ -359,7 +444,8 @@ impl Task for RunTask {
                     set,
                 })
                 .collect(),
-            universes: handles
+            universes: chunk
+                .handles
                 .universes
                 .into_iter()
                 .map(|universe| NativeUniverse {
@@ -409,10 +495,10 @@ impl Task for ListTask {
         let meter = &self.meter;
         match &self.listed {
             Listed::Paths(set) => guarded(&self.engine, |engine| {
-                Ok(encode::listing(&engine.subject_paths(set, meter)?))
+                engine.subject_paths(set, meter, LARGEST_STRING)
             }),
             Listed::Nodes(universe) => guarded(&self.engine, |engine| {
-                Ok(encode::universe(&engine.universe_listing(universe, meter)?))
+                engine.universe_listing(universe, meter, LARGEST_STRING)
             }),
         }
     }

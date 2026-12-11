@@ -4,7 +4,7 @@ use std::hash::{BuildHasher, Hash};
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -145,8 +145,14 @@ pub struct Work {
     kept: f64,
     live: Arc<AtomicUsize>,
     started: Instant,
+    paused_ms: f64,
+    paused_at: Option<Instant>,
     clock_at: f64,
     run: u64,
+}
+
+fn millis(elapsed: Duration) -> f64 {
+    elapsed.as_secs_f64() * 1000.0
 }
 
 static RUNS: AtomicU64 = AtomicU64::new(0);
@@ -187,6 +193,13 @@ impl Ticket {
         };
         self.bytes = bytes;
         work.peaked()
+    }
+
+    pub fn shrink(&mut self, bytes: usize) {
+        if bytes < self.bytes {
+            self.live.fetch_sub(self.bytes - bytes, Ordering::Relaxed);
+            self.bytes = bytes;
+        }
     }
 }
 
@@ -249,22 +262,48 @@ impl<K: Eq + Hash, V> Cache<K, V> {
         self.table.keys()
     }
 
-    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
-        self.table.values_mut().map(|(_, value)| value)
-    }
-
     pub fn slot_bytes(&self) -> usize {
         table_bytes::<(K, (u64, V))>(self.table.capacity())
     }
 
-    // Shrinks back too, so a later run that needs the failed run's slots pays for them.
     pub fn drop_run(&mut self, run: u64) {
-        if let Some((touched, capacity)) = self.touched
-            && touched == run
-        {
-            self.table.retain(|_, (built, _)| *built != run);
-            self.table.shrink_to(capacity);
-            self.touched = None;
+        self.drop_run_nested(run, |_| None);
+    }
+
+    pub fn latest_run(&self) -> Option<u64> {
+        self.table.values().map(|(built, _)| *built).max()
+    }
+
+    /// Drops the entries `run` built, after `drain` drops `run`'s from each
+    /// value and names a run whose entries it still holds; such an entry is
+    /// kept for that run (B6).
+    pub fn drop_run_nested(&mut self, run: u64, mut drain: impl FnMut(&mut V) -> Option<u64>) {
+        let len = self.table.len();
+        self.table.retain(|_, (built, value)| {
+            let holder = drain(value);
+            if *built != run {
+                return true;
+            }
+            match holder {
+                Some(later) => {
+                    *built = later;
+                    true
+                }
+                None => false,
+            }
+        });
+        // Shrinks back too, so a later run that needs the failed run's slots pays for them.
+        match self.touched {
+            Some((touched, capacity)) if touched == run => {
+                self.table.shrink_to(capacity);
+                self.touched = None;
+            }
+            // May shed room earlier runs paid for too: later runs pay more, never less.
+            _ if self.table.len() < len => {
+                self.table.shrink_to(0);
+                self.touched = None;
+            }
+            _ => {}
         }
     }
 
@@ -326,10 +365,10 @@ impl<K: HeapBytes + Eq + Hash, J: HeapBytes + Eq + Hash, V> Cache<K, Cache<J, V>
     }
 
     pub fn drop_run_within(&mut self, run: u64) {
-        self.drop_run(run);
-        for within in self.values_mut() {
+        self.drop_run_nested(run, |within| {
             within.drop_run(run);
-        }
+            within.latest_run()
+        });
     }
 }
 
@@ -397,6 +436,8 @@ impl Work {
             kept: 0.0,
             live: Arc::default(),
             started: meter.asked,
+            paused_ms: 0.0,
+            paused_at: None,
             clock_at: if meter.time_limit_ms == f64::INFINITY {
                 f64::INFINITY
             } else {
@@ -457,11 +498,15 @@ impl Work {
         Ok(())
     }
 
-    pub fn take(&mut self, bytes: usize) -> Done<Ticket> {
-        let mut ticket = Ticket {
+    pub fn ticket(&self) -> Ticket {
+        Ticket {
             live: self.live.clone(),
             bytes: 0,
-        };
+        }
+    }
+
+    pub fn take(&mut self, bytes: usize) -> Done<Ticket> {
+        let mut ticket = self.ticket();
         ticket.resize(self, bytes)?;
         Ok(ticket)
     }
@@ -505,8 +550,20 @@ impl Work {
         self.step(1.0)
     }
 
+    /// Since the run was asked for, less its pauses.
     pub fn ms(&self) -> f64 {
-        self.started.elapsed().as_secs_f64() * 1000.0
+        let pausing = self.paused_at.map_or(0.0, |at| millis(at.elapsed()));
+        millis(self.started.elapsed()) - self.paused_ms - pausing
+    }
+
+    pub fn pause(&mut self) {
+        self.paused_at.get_or_insert_with(Instant::now);
+    }
+
+    pub fn resume(&mut self) {
+        if let Some(at) = self.paused_at.take() {
+            self.paused_ms += millis(at.elapsed());
+        }
     }
 
     pub fn left(&self) -> f64 {
@@ -565,6 +622,97 @@ mod tests {
         work.keep(60).expect("keep");
         assert!(work.keep(41).is_err());
         assert_eq!(work.stats().held, 60.0);
+    }
+
+    #[test]
+    fn drops_a_run_s_entries_after_a_later_run_touched_the_cache() {
+        let mut cache: Cache<i32, i32> = Cache::default();
+        let (mut first, mut later) = (work(f64::INFINITY), work(f64::INFINITY));
+        cache.keep(&mut first, 1, 1, 0).expect("keep");
+        cache.keep(&mut later, 2, 2, 0).expect("keep");
+        cache.drop_run(first.run());
+        assert!(!cache.contains_key(&1));
+        assert!(cache.contains_key(&2));
+    }
+
+    #[test]
+    fn keeps_an_outer_entry_while_another_run_s_entries_live_in_it() {
+        let both = |drop_first: bool| {
+            let mut cache: Cache<String, Cache<i32, u32>> = Cache::default();
+            let (mut first, mut later) = (work(f64::INFINITY), work(f64::INFINITY));
+            cache
+                .keep_within(&mut first, "walk", 1, 10, 0)
+                .expect("keep");
+            cache
+                .keep_within(&mut later, "walk", 2, 20, 0)
+                .expect("keep");
+            cache.drop_run_within(if drop_first { first.run() } else { later.run() });
+            let within = cache.get("walk").expect("kept");
+            (within.get(&1).copied(), within.get(&2).copied())
+        };
+        assert_eq!(both(true), (None, Some(20)));
+        assert_eq!(both(false), (Some(10), None));
+        let mut cache: Cache<String, Cache<i32, u32>> = Cache::default();
+        let mut failed = work(f64::INFINITY);
+        cache
+            .keep_within(&mut failed, "walk", 1, 10, 0)
+            .expect("keep");
+        cache.drop_run_within(failed.run());
+        assert_eq!(cache.latest_run(), None);
+    }
+
+    #[test]
+    fn drops_an_outer_entry_once_each_run_with_entries_in_it_failed() {
+        let mut cache: Cache<String, Cache<i32, u32>> = Cache::default();
+        let (mut first, mut later) = (work(f64::INFINITY), work(f64::INFINITY));
+        cache
+            .keep_within(&mut first, "walk", 1, 10, 0)
+            .expect("keep");
+        cache
+            .keep_within(&mut later, "walk", 2, 20, 0)
+            .expect("keep");
+        cache.drop_run_within(first.run());
+        assert!(cache.contains_key("walk"));
+        cache.drop_run_within(later.run());
+        assert!(!cache.contains_key("walk"));
+        assert_eq!(cache.slot_bytes(), 0);
+    }
+
+    #[test]
+    fn charges_a_retry_as_if_the_failed_run_never_ran() {
+        let retried = |fail_first: bool| {
+            let mut cache: Cache<i32, i32> = Cache::default();
+            if fail_first {
+                let mut failed = work(f64::INFINITY);
+                for key in 0..40 {
+                    cache.keep(&mut failed, key, key, 0).expect("keep");
+                }
+                cache
+                    .keep(&mut work(f64::INFINITY), 100, 0, 0)
+                    .expect("keep");
+                cache.drop_run(failed.run());
+            } else {
+                cache
+                    .keep(&mut work(f64::INFINITY), 100, 0, 0)
+                    .expect("keep");
+            }
+            let mut retry = work(f64::INFINITY);
+            for key in 0..40 {
+                cache.keep(&mut retry, key, key, 0).expect("keep");
+            }
+            (retry.held, cache.slot_bytes())
+        };
+        assert_eq!(retried(true), retried(false));
+    }
+
+    #[test]
+    fn stops_its_clock_while_paused() {
+        let mut work = work(f64::INFINITY);
+        work.pause();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(work.ms() < 30.0);
+        work.resume();
+        assert!(work.ms() < 30.0);
     }
 
     #[test]

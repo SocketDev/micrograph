@@ -7,9 +7,10 @@ import type {
   GraphQueryNative,
   NativeEngine,
   NativeListOptions,
-  NativeQueryResult,
+  NativeChunk,
+  NativeCursor,
+  NativeQueryChunk,
   NativeQueryValue,
-  NativeRun,
   NativeSubjectSet,
   NativeUniverseRef,
 } from './graph-query-native.js'
@@ -479,7 +480,7 @@ export type GraphQueryFailure =
   | { readonly kind: GraphQueryBudget | 'unanswerable'; readonly message: string }
   | { readonly kind: 'query'; readonly rule: GraphQueryRule; readonly message: string }
 
-// `held`: the most bytes a run held at once: its new cache entries, its live subject sets and what builds them.
+// `held`: the most bytes a run held at once: its new cache entries, its live subject sets, what builds them, and the chunk being written.
 export type GraphQueryStats = { readonly ms: number; readonly steps: number; readonly held: number }
 
 export type GraphListOptions = {
@@ -639,11 +640,31 @@ export type GraphQueryResult = GraphQueryOutcome & {
   readonly stats: GraphQueryStats
 }
 
+/** How a stream's run ended, with its caveat and stats. */
+export type GraphQueryEnd = (
+  | { readonly chunk: 'end'; readonly status: 'ok' }
+  | { readonly chunk: 'end'; readonly status: 'error'; readonly error: GraphQueryFailure }
+) & { readonly problems: readonly GraphQueryProblem[]; readonly stats: GraphQueryStats }
+
+/**
+ * A run of the value's items, in order. `subjects`, `occurrences` and an all-but `nodes` value are one item;
+ * any other value's items are its list entries. An empty value is one run.
+ */
+export type GraphQueryItems = { readonly chunk: 'items'; readonly value: GraphQueryValue }
+
+/** A stream yields runs of items, then exactly one `end`, last; runs before an error `end` are partial. */
+export type GraphQueryChunk = GraphQueryItems | GraphQueryEnd
+
 export type GraphQueryParams = Readonly<Record<string, string | readonly string[]>>
 
 export type GraphRunOptions = GraphListOptions & {
   readonly params?: GraphQueryParams
   readonly limits?: GraphQueryLimits
+}
+
+export type GraphStreamOptions = GraphRunOptions & {
+  /** The most encoded bytes of items a chunk holds; a chunk holds at least one item, but an empty value is one empty chunk. */
+  readonly maxChunkBytes?: number
 }
 
 export class GraphQueryPlan {
@@ -871,17 +892,62 @@ export class GraphQueryEngine {
   /** Fails with a result, not a throw, for what the query or the data rule out. */
   run(plan: GraphQueryPlan, options: GraphRunOptions = {}): Promise<GraphQueryResult> {
     return this.inTurn(async waitedMs => {
-      await this.sendOverlays(plan.node)
-      const sent = {
-        params: options.params ?? {},
-        budget: options.budget ?? GRAPH_QUERY_BUDGET,
-        timeLimitMs: options.timeLimitMs,
-        memoryLimit: options.memoryLimit,
-        limits: options.limits ?? GRAPH_QUERY_LIMITS,
-        waitedMs: waitedMs(),
-      }
-      return this.resultOf(await rethrowing(this.engine.run(written(plan.node), [...plan.params], written(sent))))
+      const cursor = await this.started(plan, options, waitedMs)
+      return collectGraphQuery(this.chunks(cursor, undefined, call => call()))
     })
+  }
+
+  /** The answer in chunks, each read in its own turn, so an unread stream holds back no other call. */
+  stream(plan: GraphQueryPlan, options: GraphStreamOptions = {}): AsyncGenerator<GraphQueryChunk, void, undefined> {
+    const { maxChunkBytes } = options
+    if (maxChunkBytes !== undefined && !(maxChunkBytes >= 0)) {
+      throw new RangeError(`A chunk cannot hold ${maxChunkBytes} bytes`)
+    }
+    return this.streamed(plan, options, maxChunkBytes)
+  }
+
+  private async *streamed(
+    plan: GraphQueryPlan,
+    options: GraphStreamOptions,
+    maxChunkBytes: number | undefined,
+  ): AsyncGenerator<GraphQueryChunk, void, undefined> {
+    const cursor = await this.inTurn(waitedMs => this.started(plan, options, waitedMs))
+    yield* this.chunks(cursor, maxChunkBytes, call => this.inTurn(call))
+  }
+
+  private async started(plan: GraphQueryPlan, options: GraphRunOptions, waitedMs: () => number): Promise<NativeCursor> {
+    await this.sendOverlays(plan.node)
+    const sent = {
+      params: options.params ?? {},
+      budget: options.budget ?? GRAPH_QUERY_BUDGET,
+      timeLimitMs: options.timeLimitMs,
+      memoryLimit: options.memoryLimit,
+      limits: options.limits ?? GRAPH_QUERY_LIMITS,
+      waitedMs: waitedMs(),
+    }
+    return rethrowing(this.engine.start(written(plan.node), [...plan.params], written(sent)))
+  }
+
+  private async *chunks(
+    cursor: NativeCursor,
+    maxChunkBytes: number | undefined,
+    turn: (call: () => Promise<NativeChunk>) => Promise<NativeChunk>,
+  ): AsyncGenerator<GraphQueryChunk, void, undefined> {
+    let end: GraphQueryEnd | undefined
+    try {
+      while (end === undefined) {
+        const native = await turn(() => rethrowing(cursor.next(maxChunkBytes)))
+        const chunk: NativeQueryChunk = parsed(native.json)
+        if (chunk.chunk === 'end') {
+          end = chunk
+        } else {
+          yield { chunk: 'items', value: this.valueOf(chunk.value, native) }
+        }
+      }
+    } finally {
+      cursor.close()
+    }
+    yield end
   }
 
   private lister(list: (sent: NativeListOptions) => Promise<string>): GraphLister {
@@ -899,13 +965,13 @@ export class GraphQueryEngine {
   }
 
   // Each lister holds its handle alone, not the run that named it.
-  private subjectSet({ kind, complemented, handle }: NativeSubjectSet, run: NativeRun): GraphSubjectSet {
-    const found = at(run.sets, handle)
+  private subjectSet({ kind, complemented, handle }: NativeSubjectSet, chunk: NativeChunk): GraphSubjectSet {
+    const found = at(chunk.sets, handle)
     return new GraphSubjectSet(kind, complemented, this.lister(sent => found.paths(sent)))
   }
 
-  private universe({ key, kind, handle }: NativeUniverseRef, run: NativeRun): GraphUniverse {
-    const found = at(run.universes, handle)
+  private universe({ key, kind, handle }: NativeUniverseRef, chunk: NativeChunk): GraphUniverse {
+    const found = at(chunk.universes, handle)
     return new GraphUniverse(key, kind, this.lister(sent => found.nodes(sent)))
   }
 
@@ -936,31 +1002,22 @@ export class GraphQueryEngine {
     this.engine.overlayRevision(revision)
   }
 
-  private resultOf(run: NativeRun): GraphQueryResult {
-    const result: NativeQueryResult = parsed(run.json)
-    const { problems, stats } = result
-    if (!result.ok) {
-      return { ok: false, error: result.error, problems, stats }
-    }
-    return { ok: true, value: this.valueOf(result.value, run), problems, stats }
-  }
-
-  private valueOf(value: NativeQueryValue, run: NativeRun): GraphQueryValue {
+  private valueOf(value: NativeQueryValue, chunk: NativeChunk): GraphQueryValue {
     switch (value.sort) {
       case 'nodes': {
         const { universe, ...rest } = value
-        return universe ? { ...rest, universe: this.universe(universe, run) } : rest
+        return universe ? { ...rest, universe: this.universe(universe, chunk) } : rest
       }
       case 'subjects':
-        return { sort: 'subjects', set: this.subjectSet(value.set, run) }
+        return { sort: 'subjects', set: this.subjectSet(value.set, chunk) }
       case 'occurrences': {
         const { occurrences } = value
         return {
           sort: 'occurrences',
           occurrences: {
             ...occurrences,
-            reached: this.subjectSet(occurrences.reached, run),
-            crossed: this.subjectSet(occurrences.crossed, run),
+            reached: this.subjectSet(occurrences.reached, chunk),
+            crossed: this.subjectSet(occurrences.crossed, chunk),
           },
         }
       }
@@ -976,4 +1033,77 @@ function at<T>(handles: readonly T[], index: number): T {
     throw new Error(`The native answer names handle ${index} of ${handles.length}`)
   }
   return found
+}
+
+/** A stream's chunks as one result: its runs joined, or its failure alone. */
+export async function collectGraphQuery(chunks: AsyncIterable<GraphQueryChunk>): Promise<GraphQueryResult> {
+  const runs: GraphQueryValue[] = []
+  for await (const chunk of chunks) {
+    if (chunk.chunk === 'items') {
+      runs.push(chunk.value)
+      continue
+    }
+    const { problems, stats } = chunk
+    return chunk.status === 'ok'
+      ? { ok: true, value: joined(runs), problems, stats }
+      : { ok: false, error: chunk.error, problems, stats }
+  }
+  throw new Error('The query stream ended without its end chunk')
+}
+
+type SortedValue<S extends GraphQueryValue['sort']> = Extract<GraphQueryValue, { readonly sort: S }>
+
+function isSorted<S extends GraphQueryValue['sort']>(value: GraphQueryValue, sort: S): value is SortedValue<S> {
+  return value.sort === sort
+}
+
+function entries<S extends GraphQueryValue['sort'], T>(
+  runs: readonly GraphQueryValue[],
+  sort: S,
+  list: (run: SortedValue<S>) => readonly T[],
+): T[] {
+  return runs.flatMap(run => {
+    if (!isSorted(run, sort)) {
+      throw new Error(`A stream of ${sort} yields ${run.sort}`)
+    }
+    return list(run)
+  })
+}
+
+function joined(runs: readonly GraphQueryValue[]): GraphQueryValue {
+  const [first] = runs
+  if (first === undefined) {
+    throw new Error('An ok stream yields its value')
+  }
+  if (runs.length === 1) {
+    return first
+  }
+  switch (first.sort) {
+    case 'nodes':
+      if (first.complemented || first.universe) {
+        throw new Error('An all-but answer is one item')
+      }
+      return { ...first, nodes: entries(runs, 'nodes', run => run.nodes) }
+    case 'subjects':
+    case 'occurrences':
+      throw new Error(`A ${first.sort} answer is one item`)
+    case 'rewrites':
+      return { sort: 'rewrites', rewrites: entries(runs, 'rewrites', run => run.rewrites) }
+    case 'count':
+      return { sort: 'count', counts: entries(runs, 'count', run => run.counts) }
+    case 'shortest':
+      return { sort: 'shortest', listings: entries(runs, 'shortest', run => run.listings) }
+    case 'all':
+      return { sort: 'all', listings: entries(runs, 'all', run => run.listings) }
+    case 'reaches':
+      return { sort: 'reaches', reaches: entries(runs, 'reaches', run => run.reaches) }
+    case 'graph':
+      return { sort: 'graph', graphs: entries(runs, 'graph', run => run.graphs) }
+    case 'why':
+      return { sort: 'why', listings: entries(runs, 'why', run => run.listings) }
+    case 'variants':
+      return { sort: 'variants', listings: entries(runs, 'variants', run => run.listings) }
+    case 'explain':
+      return { sort: 'explain', listings: entries(runs, 'explain', run => run.listings) }
+  }
 }
