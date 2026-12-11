@@ -36,6 +36,10 @@ fn route(starts: &[i32], detours: &[i32]) -> Row {
     }
 }
 
+fn units(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
 fn message(fail: Fail) -> String {
     match fail {
         Fail::Error(message) | Fail::Record { message, .. } => message,
@@ -201,7 +205,6 @@ fn refuses_rows_their_form_or_text_does_not_hold() {
 
 #[test]
 fn leaves_the_store_as_it_was_when_a_root_is_refused() {
-    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
     let mut builder = atlas_builder();
     let place = builder.commit(&[0, 0, 1], &units("P")).expect("a place")[0];
     let strings = builder.rows.string_count();
@@ -240,7 +243,6 @@ fn leaves_the_store_as_it_was_when_a_root_is_refused() {
 
 #[test]
 fn reuses_the_nodes_of_a_refused_cycle_as_a_fresh_store_would() {
-    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
     let refused = [
         [0, 0, 1].as_slice(),
         &[1, 0, 1, !0, 1, !2],
@@ -262,4 +264,39 @@ fn reuses_the_nodes_of_a_refused_cycle_as_a_fresh_store_would() {
         .commit(&refused, &units("QM"))
         .expect_err("a map with no region");
     assert_eq!(run(&mut builder), run(&mut atlas_builder()));
+}
+
+fn detoured(on_cycle: bool, detours: &[i32]) -> (Vec<i32>, Vec<u16>) {
+    let start = if on_cycle { !5 } else { !1 };
+    let mut rows = [
+        [0, 0, 1].as_slice(),
+        &[1, 0, 1, !0, 0],
+        &[1, 0, 1, !0, 1, !1],
+        &[2, 0, 1, !1, 1, !2],
+        &[3, 0, 1, 1, start, detours.len() as i32],
+        detours,
+    ]
+    .concat();
+    let mut text = String::from("PL");
+    if on_cycle {
+        rows.extend([1, 1, 1, !6, 0]);
+        rows.extend([4, 0, 1, 1, !4]);
+        text.push('R');
+    }
+    (rows, units(&text))
+}
+
+#[test]
+fn reads_repeated_targets_once_on_and_off_cycles() {
+    for on_cycle in [false, true] {
+        let (rows, text) = detoured(on_cycle, &[!3]);
+        let mut once = atlas_builder();
+        let expected = once.commit(&rows, &text).expect("nodes");
+        let (rows, text) = detoured(on_cycle, &[!3, !3]);
+        let mut builder = atlas_builder();
+        let nodes = builder.commit(&rows, &text).expect("nodes");
+        assert_eq!(nodes, expected);
+        assert_eq!(builder.size(), once.size());
+        assert_eq!(builder.records().list(nodes[4], 1), [nodes[3]]);
+    }
 }

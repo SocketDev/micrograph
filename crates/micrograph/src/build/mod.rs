@@ -131,11 +131,11 @@ impl Builder {
     }
 
     fn intern_last(&mut self, node: i32) -> Done<i32> {
+        self.canonicalize(node);
         if let Some(fail) = self.builder_break(node) {
             self.rows.truncate(node as usize);
             return Err(fail);
         }
-        self.canonicalize(node);
         let Builder {
             spec,
             rows,

@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import type { GraphOccurrences, GraphQueryEnd, GraphQueryValue } from './graph-query.js'
 
-export const GRAPH_QUERY_NATIVE_VERSION = '0.20.0'
+export const GRAPH_QUERY_NATIVE_VERSION = '0.21.0'
 
 export type NativeListOptions = {
   readonly budget: number
@@ -38,8 +38,8 @@ export type NativeSpec = { compiled(): string }
 
 // Rows name stored nodes or each other, `~at` for row `at`. Each row is its kind and form, each of
 // its kind's strings by its length in `text`, in turn, or -1 for none, then each of its form's
-// lists by length and targets. Gives each row's node; refusals start `record:<rule>` or `error:`
-// and a newline, and leave the store as it was.
+// lists by length and targets, which may repeat. Gives each row's node; refusals start
+// `record:<rule>` or `error:` and a newline, and leave the store as it was.
 export type NativeBuilder = {
   readonly size: number
   commit(rows: Int32Array, text: string): Int32Array
