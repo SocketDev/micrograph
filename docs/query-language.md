@@ -230,9 +230,9 @@ In Rich SBOM:
   - Reachability is per reading, because two dependencies of one package differ below (RS §5). So it is not `reverseSteps` lifted to packages.
   - Cost: linear in the reading graphs.
 - **`variants(workspaces)`:** packages that one workspace reads in several ways.
-  - Per workspace subject (default: all), it lists each package named by two or more distinct dependencies that the workspace's `memberDependency` subjects end in, with those dependencies.
+  - Per workspace subject (default: all), it lists each package named by two or more distinct dependencies that the workspace's `reads` subjects end in, with those dependencies.
   - These are the packages the workspace reads in two ways (RS §5, "twice"). Package ids are opaque (RS §3), so versions of one name are not compared.
-  - Cost: linear in the member-dependency walks.
+  - Cost: linear in the lists and walks the `reads` subjects read.
 - **`explain(packages, overlays, sources, cross)`:** why each package is present, as one graph with what overlays say of it.
   - Per package `x`, the states and edges of `graph` over `paths(W, cross, sources, deps(x))`, united over sources. Packages with no path are left out. `sources` are as in `why`.
   - A state `(g, n)` carries the values of each overlay on its subjects of the overlay's kind `K`: those ending in `n` when `K` ends in `N`, and at a root state (`n ∈ roots(g)`) those ending in `g` or in a member entering `g`.
