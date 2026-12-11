@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 
 import { isObject } from './document.js'
 import { richSBOMMacrograph } from './macrograph.js'
-import { importRichSBOM } from './rich-sbom-import.js'
+import { RichSBOMMacrographError, importRichSBOM } from './rich-sbom-import.js'
 import { RichSBOMOverlays } from '../overlay/overlay.js'
+import { GraphOverlayError } from '../overlay/overlay-forms.js'
 import { RICH_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 import { RichSBOMBudgetError } from '../overlay/subject-index.js'
+import { RichSBOMRecordError } from '../store/store.js'
 import { build as workspaceModules } from '../../examples/workspace-modules/build.js'
 import {
   GENERATED_REGISTRY,
@@ -26,6 +28,20 @@ type Overlays = RichSBOMOverlays<string, GeneratedValues>
 
 function imported(text: string): Promise<Overlays> {
   return importRichSBOM(text, identity, GENERATED_REGISTRY)
+}
+
+type ErrorClass =
+  | typeof RichSBOMRecordError
+  | typeof GraphOverlayError
+  | typeof RichSBOMMacrographError
+
+async function refusal(text: string): Promise<unknown> {
+  try {
+    await imported(text)
+  } catch (error) {
+    return error
+  }
+  throw new Error('The macrograph was read')
 }
 
 function asMicrograph(overlays: Overlays): Promise<string> {
@@ -127,18 +143,18 @@ describe('importRichSBOM', () => {
     expect(await asMicrograph(await imported(text))).toBe(expected)
   })
 
-  it('refuses what a micrograph reader refuses', async () => {
+  it('refuses a broken macrograph by the rule it breaks', async () => {
     const macrograph = await modules()
-    const refused: [string, string | RegExp][] = [
-      [JSON.stringify({ ...macrograph, spec: 'other' }), /^W0/],
-      [JSON.stringify({ ...macrograph, version: 2 }), /^E5/],
-      [withWorkspace(macrograph, workspace => ({ ...workspace, root: 'none' })), /^W3:/],
+    const refused: [string, ErrorClass, string][] = [
+      [JSON.stringify({ ...macrograph, spec: 'other' }), RichSBOMRecordError, 'W0'],
+      [JSON.stringify({ ...macrograph, version: 2 }), RichSBOMRecordError, 'E5'],
+      [withWorkspace(macrograph, workspace => ({ ...workspace, root: 'none' })), RichSBOMRecordError, 'W3'],
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
           members: [...workspace.members, workspace.members[0]],
         })),
-        /^W3c/,
+        RichSBOMRecordError, 'W3c',
       ],
       [
         withWorkspace(macrograph, workspace => ({
@@ -146,26 +162,26 @@ describe('importRichSBOM', () => {
           dependencies: [...(workspace.dependencies ?? []), { member: 'none' }],
           unreached: [3],
         })),
-        /^W3b/,
+        RichSBOMRecordError, 'W3b',
       ],
       [
         withWorkspace(macrograph, workspace => ({ ...workspace, unreached: [3] })),
-        /^W1/,
+        RichSBOMRecordError, 'W1',
       ],
-      [withWorkspace(macrograph, workspace => ({ ...workspace, unreached: [] })), /^W5/],
+      [withWorkspace(macrograph, workspace => ({ ...workspace, unreached: [] })), RichSBOMRecordError, 'W5'],
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
           dependencies: [{ member: 'lib', package: { id: 'x' } }],
         })),
-        /^W2/,
+        RichSBOMRecordError, 'W2',
       ],
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
           dependencies: [{ package: { id: 'x' }, unresolved: true, dependsOn: [0] }],
         })),
-        /^W2/,
+        RichSBOMRecordError, 'W2',
       ],
       [
         withWorkspace(macrograph, workspace => ({
@@ -178,30 +194,30 @@ describe('importRichSBOM', () => {
             ],
           })),
         })),
-        /W3d/,
+        RichSBOMRecordError, 'W3d',
       ],
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
           overlays: { 'test.member': [{ a: 1 }] },
         })),
-        /^O1/,
+        GraphOverlayError, 'O1',
       ],
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
           overlays: { 'test.workspace': 'text' },
         })),
-        /^O3/,
+        GraphOverlayError, 'O3',
       ],
       [
         JSON.stringify({
           ...macrograph,
           packages: [{ package: { id: 'none' }, overlays: { 'test.package': [{}] } }],
         }),
-        /package none/,
+        RichSBOMMacrographError, 'unknownPackage',
       ],
-      [JSON.stringify({ ...macrograph, encoding: 'other' }), /neither/],
+      [JSON.stringify({ ...macrograph, encoding: 'other' }), RichSBOMMacrographError, 'encoding'],
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
@@ -210,23 +226,25 @@ describe('importRichSBOM', () => {
             dependencies: [{ dependency: 9, overlays: { 'example.unknown': 1 } }],
           })),
         })),
-        /^W1/,
+        RichSBOMRecordError, 'W1',
       ],
       [
         JSON.stringify({
           ...macrograph,
           packages: [{ package: { id: 'none' }, overlays: {} }],
         }),
-        /overlays is empty/,
+        RichSBOMMacrographError, 'grammar',
       ],
       [
         JSON.stringify({ ...macrograph, packages: [{ package: { id: 'beta@2.0.0' } }] }),
-        /overlays is missing/,
+        RichSBOMMacrographError, 'grammar',
       ],
-      [withWorkspace(macrograph, workspace => ({ ...workspace, overlays: {} })), /overlays is empty/],
+      [withWorkspace(macrograph, workspace => ({ ...workspace, overlays: {} })), RichSBOMMacrographError, 'grammar'],
     ]
-    for (const [text, error] of refused) {
-      await expect(imported(text), text).rejects.toThrow(error)
+    for (const [text, kind, rule] of refused) {
+      const error = await refusal(text)
+      expect(error, text).toBeInstanceOf(kind)
+      expect(error, text).toHaveProperty('rule', rule)
     }
   })
 
@@ -267,7 +285,9 @@ describe('importRichSBOM', () => {
       })),
     ]
     for (const text of refused) {
-      await expect(imported(text)).rejects.toThrow(/not the one its graph writes/)
+      const error = await refusal(text)
+      expect(error).toBeInstanceOf(RichSBOMMacrographError)
+      expect(error).toHaveProperty('rule', 'notCanonical')
     }
   })
 

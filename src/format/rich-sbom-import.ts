@@ -34,6 +34,21 @@ import type {
 } from '../overlay/overlay-registry.js'
 import type { RichSBOMBatch } from '../store/store.js'
 
+export type RichSBOMMacrographRule =
+  | 'encoding'
+  | 'grammar'
+  | 'unknownPackage'
+  | 'notCanonical'
+
+export class RichSBOMMacrographError extends Error {
+  constructor(
+    readonly rule: RichSBOMMacrographRule,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
 /** The overlays of a micrograph or a macrograph, whichever `text` is. */
 export async function importRichSBOM<P, Values>(
   text: string,
@@ -47,7 +62,10 @@ export async function importRichSBOM<P, Values>(
     return RichSBOMOverlays.load(doc, idOf, registry, options)
   }
   if (!isObject(parsed) || parsed['encoding'] !== 'macrograph') {
-    throw new TypeError('The text is neither a micrograph nor a macrograph')
+    throw new RichSBOMMacrographError(
+      'encoding',
+      'The text is neither a micrograph nor a macrograph',
+    )
   }
   const macrograph = new MacrographReader(registry).macrograph(parsed)
   const { store, values, nodeOf } = await graphOf(macrograph)
@@ -66,7 +84,8 @@ export async function importRichSBOM<P, Values>(
   }
   const differs = await macrographDifference(overlays, macrograph, meter)
   if (differs !== undefined) {
-    throw new Error(
+    throw new RichSBOMMacrographError(
+      'notCanonical',
       `The macrograph is not the one its graph writes, at macrograph${differs}`,
     )
   }
@@ -276,8 +295,8 @@ class MacrographReader<Values> {
   }
 }
 
-function shape(at: string, detail: string): TypeError {
-  return new TypeError(`Macrograph${at} ${detail}`)
+function shape(at: string, detail: string): RichSBOMMacrographError {
+  return new RichSBOMMacrographError('grammar', `Macrograph${at} ${detail}`)
 }
 
 function fields(value: unknown, at: string): Fields {
@@ -459,7 +478,10 @@ async function graphOf(
 function known(packages: ReadonlyMap<string, number>, id: string): number {
   const found = packages.get(id)
   if (found === undefined) {
-    throw new Error(`The macrograph has values of package ${id}, which it has not`)
+    throw new RichSBOMMacrographError(
+      'unknownPackage',
+      `The macrograph has values of package ${id}, which it has not`,
+    )
   }
   return found
 }
