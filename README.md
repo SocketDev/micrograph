@@ -48,7 +48,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/lightweight-banner-light.svg" alt="Lightweight" height="110">
   </picture>
   <br>
-  References are positions, not repeated ids<br>
+  References are indices, not repeated ids<br>
   Each string and subgraph written once<br>
   Expands for reading, imports back losslessly
 </p>
@@ -101,70 +101,73 @@ for await (const chunk of exportMicroSBOM(overlays, { encoding: 'micrograph' }))
 writes:
 
 ```json
-[
-  {
-    "spec": "micro-sbom",
-    "type": "header",
-    "version": 1
-  },
-  {
-    "id": "lodash@4.17.21",
-    "type": "package"
-  },
-  {
-    "package": 1,
-    "type": "dependency"
-  },
-  {
-    "direct": [
-      2
-    ],
-    "name": "main",
-    "type": "dependencyGroup"
-  },
-  {
-    "dependencyGroups": [
-      3
-    ],
-    "key": ".",
-    "type": "member"
-  },
-  {
-    "members": [
-      4
-    ],
-    "root": 4,
-    "type": "workspace"
-  },
-  {
-    "tool": "example",
-    "type": "producer",
-    "workspaces": [
-      5
-    ]
-  },
-  {
-    "entries": [
-      [
+{
+  "spec": "micro-sbom",
+  "version": 1,
+  "k": [
+    {
+      "i": "lodash@4.17.21"
+    }
+  ],
+  "d": [
+    {
+      "p": 0
+    }
+  ],
+  "g": [
+    {
+      "d": [
+        0
+      ],
+      "n": "main"
+    }
+  ],
+  "m": [
+    {
+      "d": [
+        0
+      ],
+      "k": "."
+    }
+  ],
+  "w": [
+    {
+      "m": [
+        0
+      ],
+      "r": 0
+    }
+  ],
+  "p": [
+    {
+      "t": "example",
+      "w": [
         0
       ]
-    ],
-    "name": "definedAt",
-    "scope": [
-      6,
-      5
-    ],
-    "subjects": 1,
-    "type": "overlay"
-  },
-  {
-    "entries": [
-      "package.json"
-    ],
-    "name": "definedAt//file",
-    "scope": [],
-    "subjects": 1,
-    "type": "overlay"
-  }
-]
+    }
+  ],
+  "o": [
+    {
+      "e": [
+        [
+          0
+        ]
+      ],
+      "n": "definedAt",
+      "s": [
+        0,
+        0
+      ],
+      "u": 1
+    },
+    {
+      "e": [
+        "package.json"
+      ],
+      "n": "definedAt//file",
+      "s": [],
+      "u": 1
+    }
+  ]
+}
 ```

@@ -101,7 +101,7 @@ export function unreachedWalk(doc: readonly unknown[]): ReferenceWalk {
 
 export function routeWalk(doc: readonly unknown[]): ReferenceWalk {
   return referenceWalk(doc, {
-    type: 'is',
+    type: 'type',
     from: 'route',
     roots: 'starts',
     step: 'next',

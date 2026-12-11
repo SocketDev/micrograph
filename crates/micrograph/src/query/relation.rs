@@ -2642,7 +2642,7 @@ mod tests {
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
         let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
-        let sources = [7, 8];
+        let sources = [6, 7];
         let mut reading = unmetered();
         let (graph, components) = read(
             &model,
@@ -2656,7 +2656,7 @@ mod tests {
         crossed_cycles(&graph, &components, &mut reading).expect("cycles");
         model.drop_run(&reading);
         let build =
-            |work: &mut Work| Relation::build(&model, from, &sources, &[3], None, &[], work);
+            |work: &mut Work| Relation::build(&model, from, &sources, &[2], None, &[], work);
         let mut free = unmetered();
         let relation = build(&mut free).expect("build");
         model.drop_run(&free);
@@ -2677,7 +2677,7 @@ mod tests {
         let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
         let mut work = unmetered();
-        let relation = Relation::build(&model, from, &[7, 8], &[1, 2, 3, 4], None, &[], &mut work)
+        let relation = Relation::build(&model, from, &[6, 7], &[0, 1, 2, 3], None, &[], &mut work)
             .expect("build");
         let mut free = unmetered();
         let placed = relation.all(&mut free).expect("all");
@@ -2690,10 +2690,10 @@ mod tests {
         assert_eq!(
             places,
             [
+                (6, 2, vec![]),
+                (6, 0, vec![0]),
                 (7, 3, vec![]),
-                (7, 1, vec![0]),
-                (8, 4, vec![]),
-                (8, 1, vec![2])
+                (7, 0, vec![2])
             ]
         );
         let items: Vec<_> = (0..placed.len())
@@ -2710,10 +2710,10 @@ mod tests {
         assert_eq!(
             items,
             [
-                ((7, 1), 0..2, vec![1], "1".to_string()),
-                ((7, 3), 2..2, vec![1], "1".to_string()),
-                ((8, 1), 2..4, vec![3], "1".to_string()),
-                ((8, 4), 4..4, vec![3], "1".to_string()),
+                ((6, 0), 0..2, vec![1], "1".to_string()),
+                ((6, 2), 2..2, vec![1], "1".to_string()),
+                ((7, 0), 2..4, vec![3], "1".to_string()),
+                ((7, 3), 4..4, vec![3], "1".to_string()),
             ]
         );
         let meter = |budget| Meter {
@@ -2735,10 +2735,10 @@ mod tests {
         let from = spec.walks[model.walk].from;
         let mut work = unmetered();
         let relation =
-            Relation::build(&model, from, &[7, 8], &[3, 4], None, &[], &mut work).expect("build");
-        let packages: [(i32, &[i32]); 3] = [(100, &[3, 4]), (101, &[3]), (102, &[4])];
-        let seven = vec![(7, 1), (7, 3)];
-        let eight = vec![(8, 1), (8, 4)];
+            Relation::build(&model, from, &[6, 7], &[2, 3], None, &[], &mut work).expect("build");
+        let packages: [(i32, &[i32]); 3] = [(100, &[2, 3]), (101, &[2]), (102, &[3])];
+        let seven = vec![(6, 0), (6, 2)];
+        let eight = vec![(7, 0), (7, 3)];
         let expected = [
             (
                 false,

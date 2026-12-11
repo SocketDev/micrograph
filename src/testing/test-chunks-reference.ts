@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
 
-import { isObject } from '../format/document.js'
+import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import { graphValueCheck } from '../graph/graph-spec.js'
+import { graphKeyedRecord } from '../overlay/overlay-declarations.js'
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import { xxh32 } from '../util/xxh32.js'
 
-import type { GraphValueType } from '../graph/graph-spec.js'
+import type { GraphRecordBlock, GraphValueType } from '../graph/graph-spec.js'
 
 const INLINE = 8
 const INLINE_BYTES = 1024
@@ -38,7 +39,6 @@ export type ReferenceRecord = {
   readonly name: string
   readonly scope: readonly number[]
   readonly subjects: number
-  readonly type: 'overlay'
   readonly at?: readonly number[]
   readonly entries?: readonly unknown[]
   readonly values?: readonly unknown[]
@@ -72,7 +72,7 @@ export function referenceOverlayRecord(
   if (s === 0) {
     return undefined
   }
-  const head: ReferenceRecord = { name, scope, subjects: n, type: 'overlay' }
+  const head: ReferenceRecord = { name, scope, subjects: n }
   const at = texts.flatMap((text, position) => (text === undefined ? [] : [position]))
   const gaps = at.map((position, index) => (index === 0 ? position : position - (at[index - 1] ?? 0)))
   const indexOf = (text: string | undefined) => (text === undefined ? k : distinct.indexOf(text))
@@ -204,8 +204,8 @@ type Space = { readonly type: GraphValueType; readonly items: Map<string, unknow
 type Pending = { readonly record: ReferenceRecord; readonly type: GraphValueType }
 
 /**
- * RS §8's writing of scoped records, their item spaces and lists: every chunk in RS §6's order, then
- * each scoped record (W11), as canonical JSON, positions counted from `start`.
+ * RS §8's writing of scoped records, their item spaces and lists: the chunk block in RS §6's order,
+ * and the scoped records, as canonical JSON under their blocks' keys.
  */
 export class ReferenceWriter {
   readonly #pool = new Map<string, Unscoped>()
@@ -419,9 +419,8 @@ export class ReferenceWriter {
 
   /** `declarationOf` gives the declaration (RS §8) a spot's records name, if any. */
   records(
-    start: number,
     declarationOf: (spot: string) => number | undefined = () => undefined,
-  ): { readonly unscoped: string[]; readonly scoped: string[] } {
+  ): { readonly chunks: string[]; readonly scoped: string[] } {
     const declared = (name: string) => {
       const declaration = declarationOf(name)
       return declaration === undefined ? {} : { declaration }
@@ -439,10 +438,10 @@ export class ReferenceWriter {
       ...declared(pending.record.name),
     }))
     const positions = new Map<Unscoped, number>()
-    const written = (value: unknown) =>
-      canonicalJson(
-        replaced(value, held => positions.get(held.record) ?? Number.NaN),
-      )
+    const placed = (value: unknown) => replaced(value, held => positions.get(held.record) ?? Number.NaN)
+    const written = (value: unknown) => canonicalJson(placed(value))
+    const keyed = (block: GraphRecordBlock, record: Record<string, unknown>) =>
+      canonicalJson(graphKeyedRecord(block, record))
     const unscoped = [...this.#pool.values()]
     const lines: string[] = []
     const levels = Math.max(-1, ...unscoped.map(record => record.level))
@@ -457,10 +456,18 @@ export class ReferenceWriter {
             compareCodeUnits(a.text, b.text),
         )
       for (const { record } of ordered) {
-        positions.set(record, start + lines.length)
-        lines.push(written({ name: record.name, type: 'overlay', ...declared(record.name), value: record.value }))
+        positions.set(record, lines.length)
+        lines.push(keyed(MICRO_SBOM_SPEC.chunks, { name: record.name, ...declared(record.name), value: placed(record.value) }))
       }
     }
-    return { unscoped: lines, scoped: scoped.map(written) }
+    return {
+      chunks: lines,
+      scoped: scoped.map(record =>
+        keyed(
+          MICRO_SBOM_SPEC.overlays,
+          Object.fromEntries(Object.entries(record).map(([member, value]) => [member, placed(value)])),
+        ),
+      ),
+    }
   }
 }

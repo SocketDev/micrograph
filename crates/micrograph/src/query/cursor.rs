@@ -215,20 +215,19 @@ mod tests {
         Engine::new(spec, records, HostMarks::default()).expect("engine")
     }
 
-    // A memory failure's end fits; the path to stop 2, through every stop, does not.
+    // A memory failure's end fits; the path to stop 1, through every stop, does not.
     const HOLDS_A_FAILURE: usize = 400;
 
     fn long_route() -> Engine {
         let stops = 200;
-        let mut records = vec![
-            r#"{"type":"header"}"#.to_string(),
-            r#"{"type":"stop","next":[3]}"#.to_string(),
-            r#"{"type":"stop"}"#.to_string(),
-        ];
-        records.extend((3..stops).map(|at| format!(r#"{{"type":"stop","next":[{}]}}"#, at + 1)));
-        records.push(r#"{"type":"stop","next":[2]}"#.to_string());
-        records.push(r#"{"type":"route","starts":[1]}"#.to_string());
-        engine_of(format!("[{}]", records.join(",")).as_bytes())
+        let mut records = vec![r#"{"n":[2]}"#.to_string(), "{}".to_string()];
+        records.extend((2..stops - 1).map(|at| format!(r#"{{"n":[{}]}}"#, at + 1)));
+        records.push(r#"{"n":[1]}"#.to_string());
+        let document = format!(
+            r#"{{"spec":"routes","version":1,"s":[{}],"r":[{{"s":[0]}}]}}"#,
+            records.join(",")
+        );
+        engine_of(document.as_bytes())
     }
 
     fn options(budget: f64) -> RunOptions {
@@ -323,7 +322,7 @@ mod tests {
         }
         assert_eq!(
             items(&streamed(STOPS, f64::INFINITY, 0), "nodes"),
-            [json!(1), json!(2), json!(3), json!(4)]
+            [json!(0), json!(1), json!(2), json!(3)]
         );
     }
 
@@ -382,7 +381,7 @@ mod tests {
             .expect("steps");
         for max_bytes in [0, usize::MAX] {
             let chunks = streamed(STOPS, steps - 1.0, max_bytes);
-            assert_eq!(items(&chunks, "nodes"), [json!(1), json!(2), json!(3)]);
+            assert_eq!(items(&chunks, "nodes"), [json!(0), json!(1), json!(2)]);
             let end = ends_once_last(&chunks);
             assert_eq!(end["status"], "error");
             assert_eq!(end["error"]["kind"], "steps");

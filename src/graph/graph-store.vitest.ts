@@ -9,26 +9,26 @@ import { GraphOverlayError, GraphOverlays } from '../overlay/overlay.js'
 import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS_OVERLAY_SPECS } from '../testing/test-atlas-overlays.generated.js'
 import { ATLAS_BUILT_INS } from '../testing/test-atlas-docs.js'
+import { laidOut } from '../testing/test-record-list.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
 const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
 
 // One route from A to B, listed by regions north and south.
-function atlas(): unknown[] {
-  return [
-    { is: 'atlas-header', spec: 'atlas', version: 1 },
-    { is: 'place', code: 'A' },
-    { is: 'place', code: 'B' },
-    { is: 'stop', place: 2 },
-    { is: 'stop', place: 1, next: [3] },
-    { is: 'route', label: 'main', starts: [4] },
-    { is: 'region', name: 'north', routes: [5] },
-    { is: 'region', name: 'south', routes: [5] },
-    { is: 'map', title: 't', regions: [6, 7] },
-  ]
+function atlas(): { [member: string]: unknown } {
+  return laidOut(ATLAS, [
+    { type: 'place', code: 'A' },
+    { type: 'place', code: 'B' },
+    { type: 'stop', place: 1 },
+    { type: 'stop', place: 0, next: [2] },
+    { type: 'route', label: 'main', starts: [3] },
+    { type: 'region', name: 'north', routes: [4] },
+    { type: 'region', name: 'south', routes: [4] },
+    { type: 'map', title: 't', regions: [5, 6] },
+  ])
 }
 
-async function overlaysOf(doc: readonly unknown[]) {
+async function overlaysOf(doc: unknown) {
   return GraphOverlays.read(
     await GraphDocumentStore.read(ATLAS, doc),
     doc,
@@ -37,56 +37,58 @@ async function overlaysOf(doc: readonly unknown[]) {
   )
 }
 
+function names(block: unknown): unknown[] {
+  return Array.isArray(block) ? block.map(record => isObject(record) && record['n']) : []
+}
+
+async function written(overlays: Awaited<ReturnType<typeof overlaysOf>>): Promise<{ [member: string]: unknown }> {
+  const doc = await overlays.document()
+  if (!isObject(doc)) {
+    throw new Error('The document is no object')
+  }
+  return { ...doc }
+}
+
 describe('overlays on a document of another format', () => {
   it('writes and reads back values of every subject kind', async () => {
     const overlays = await overlaysOf(atlas())
-    overlays.set('atlas.scenic', [8, 6, 5], true)
-    overlays.set('atlas.toll', [8, 7, 5, 3], 2)
-    overlays.set('atlas.open', [8, 6], 'winter')
-    overlays.set('atlas.open', [8, 6], 'summer')
-    overlays.set('atlas.closed', [2], true)
-    const doc = await overlays.document()
-    expect(doc.slice(0, 9)).toEqual(atlas())
-    expect(doc.slice(9, 14).map(record => isObject(record) && [record['is'], record['name']])).toEqual([
-      ['declaration', 'atlas.closed'],
-      ['declaration', 'atlas.scenic'],
-      ['declaration', 'atlas.toll'],
-      ['declaration', 'season'],
-      ['declaration', 'atlas.open'],
-    ])
-    expect(doc.slice(14).map(record => isObject(record) && record['name'])).toEqual(
-      ['atlas.closed', 'atlas.scenic', 'atlas.toll', 'atlas.open', 'atlas.open/'],
-    )
-    expect(doc.slice(14).every(record => isObject(record) && record['is'] === 'note')).toBe(true)
-    const read = await overlaysOf(doc)
-    expect(read.get('atlas.scenic', [8, 6, 5])).toBe(true)
-    expect(read.get('atlas.scenic', [8, 7, 5])).toBeUndefined()
-    expect(read.get('atlas.toll', [8, 7, 5, 3])).toBe(2)
-    expect(read.all('atlas.open', [8, 6])).toEqual(['summer', 'winter'])
-    expect(read.get('atlas.closed', [2])).toBe(true)
+    overlays.set('atlas.scenic', [7, 5, 4], true)
+    overlays.set('atlas.toll', [7, 6, 4, 2], 2)
+    overlays.set('atlas.open', [7, 5], 'winter')
+    overlays.set('atlas.open', [7, 5], 'summer')
+    overlays.set('atlas.closed', [1], true)
+    const { l: declarations, n: notes, ...graph } = await written(overlays)
+    expect(graph).toEqual(atlas())
+    expect(names(declarations)).toEqual(['atlas.closed', 'atlas.scenic', 'atlas.toll', 'season', 'atlas.open'])
+    expect(names(notes)).toEqual(['atlas.closed', 'atlas.scenic', 'atlas.toll', 'atlas.open', 'atlas.open/'])
+    const read = await overlaysOf(await overlays.document())
+    expect(read.get('atlas.scenic', [7, 5, 4])).toBe(true)
+    expect(read.get('atlas.scenic', [7, 6, 4])).toBeUndefined()
+    expect(read.get('atlas.toll', [7, 6, 4, 2])).toBe(2)
+    expect(read.all('atlas.open', [7, 5])).toEqual(['summer', 'winter'])
+    expect(read.get('atlas.closed', [1])).toBe(true)
     expect(await read.encode()).toEqual(await overlays.encode())
   })
 
   it('holds what it reads, by position', async () => {
     const overlays = await overlaysOf(atlas())
-    overlays.set('atlas.toll', [8, 6, 5, 4], 1)
-    overlays.set('atlas.toll', [8, 7, 5, 4], 3)
+    overlays.set('atlas.toll', [7, 5, 4, 3], 1)
+    overlays.set('atlas.toll', [7, 6, 4, 3], 3)
     const read = await overlaysOf(await overlays.document())
     const found: [number[], string][] = []
     await read.forEachText('atlas.toll', (positions, text) => {
       found.push([[...positions], text])
     })
     expect(found).toEqual([
-      [[8, 6, 5, 4], '1'],
-      [[8, 7, 5, 4], '3'],
+      [[7, 5, 4, 3], '1'],
+      [[7, 6, 4, 3], '3'],
     ])
     expect(read.subjectOf('atlas.toll')).toBe('leg')
     expect(read.subjectOf('atlas.fare')).toBeUndefined()
   })
 
   it('refuses a document that breaks its spec', async () => {
-    const doc = atlas()
-    doc[5] = { is: 'route', label: 'main', starts: [2] }
+    const doc = { ...atlas(), r: [{ l: 'main', s: [2] }] }
     await expect(GraphDocumentStore.read(ATLAS, doc)).rejects.toThrow(
       GraphRecordError,
     )
@@ -97,29 +99,22 @@ describe('overlays on a document of another format', () => {
 
   it('refuses a value its declaration refuses', async () => {
     const overlays = await overlaysOf(atlas())
-    overlays.set('atlas.toll', [8, 6, 5, 4], 1)
-    const doc = (await overlays.document()).map(record =>
-      isObject(record) && record['name'] === 'atlas.toll'
-        ? { ...record, entries: [-1] }
-        : record,
+    overlays.set('atlas.toll', [7, 5, 4, 3], 1)
+    const doc = await written(overlays)
+    const notes: unknown[] = Array.isArray(doc['n']) ? doc['n'] : []
+    doc['n'] = notes.map(record =>
+      isObject(record) && record['n'] === 'atlas.toll' ? { ...record, e: [-1] } : record,
     )
     await expect(overlaysOf(doc)).rejects.toThrow(GraphOverlayError)
     await expect(overlaysOf(doc)).rejects.toMatchObject({ rule: 'O3' })
   })
 
-  it('refuses a chunk after a scoped overlay by the spec’s block rule', async () => {
-    const doc = [
+  it('refuses a chunk block after the overlay block by the spec’s block rule', async () => {
+    const doc = {
       ...atlas(),
-      {
-        is: 'note',
-        name: 'atlas.closed',
-        scope: [],
-        subjects: 2,
-        at: [1],
-        entries: [true],
-      },
-      { is: 'note', name: 'atlas.body', value: 1 },
-    ]
+      n: [{ n: 'atlas.closed', s: [], u: 2, a: [1], e: [true] }],
+      c: [{ n: 'atlas.body', v: 1 }],
+    }
     await expect(overlaysOf(doc)).rejects.toMatchObject({ rule: 'A7' })
   })
 })

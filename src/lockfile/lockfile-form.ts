@@ -1,3 +1,4 @@
+import { graphKindAt } from '../graph/graph-spec.js'
 import { compareCodeUnits } from '../util/canonical-json.js'
 import { equalInts } from '../util/int-list-index.js'
 import { LockfileWorkspace, lockfileGraph } from './lockfile-encoding.js'
@@ -22,6 +23,8 @@ type Shape = {
   readonly members: number
   readonly member: number
   readonly groups: number
+  readonly group: number
+  readonly groupName: string
   readonly unreached: number
   readonly direct: number
   readonly replacements: number
@@ -60,6 +63,8 @@ function shapeOf(params: GraphExtensionParams): Shape {
     members,
     member,
     groups,
+    group: walk.from,
+    groupName: graphKindAt(params.spec, walk.from).name,
     unreached: unreached.roots,
     direct: walk.roots,
     replacements: rewrite?.slot ?? -1,
@@ -82,6 +87,7 @@ type Document = {
   readonly declaredBy:
     | ((workspace: number, member: number) => readonly number[])
     | undefined
+  readonly groupNamed: (group: number) => string
 }
 
 // Labels are numbered in §5's order of the subjects' kinds, then their
@@ -251,6 +257,7 @@ async function lockfileFormBreaks(
     nodes: input.nodes,
     shape,
     declaredBy: declaredBy(shape, input),
+    groupNamed: group => `${shape.groupName} ${input.ofKind(shape.group).indexOf(group)}`,
   }
   const labels = new Labels(doc, input.ofKind(shape.dependency))
   const breaks: GraphExtensionBreak[] = []
@@ -400,12 +407,12 @@ async function differs(
       !encoded ||
       !equalInts(group.direct.map(ofDocument), encoded.direct.map(ofEncoding))
     ) {
-      return `group ${group.at} has direct dependencies its tree does not write`
+      return `${doc.groupNamed(group.at)} has direct dependencies its tree does not write`
     }
     const have = group.replacements.map(r => pair(r, ofDocument)).sort()
     const want = encoded.replacements.map(r => pair(r, ofEncoding)).sort()
     if (have.join() !== want.join()) {
-      return `group ${group.at} has replacements its tree does not write`
+      return `${doc.groupNamed(group.at)} has replacements its tree does not write`
     }
   }
   if (!doc.declaredBy) {

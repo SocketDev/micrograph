@@ -88,7 +88,8 @@ impl NativeSpec {
 #[napi(object, object_from_js = false)]
 pub struct NativeProblem {
     pub rule: String,
-    pub at: f64,
+    pub block: Option<String>,
+    pub at: Option<f64>,
     pub detail: String,
 }
 
@@ -113,11 +114,19 @@ impl Task for CoreProblemsTask {
     fn resolve(&mut self, _: Env, problems: Vec<Problem>) -> napi::Result<Vec<NativeProblem>> {
         Ok(problems
             .into_iter()
-            .map(|Problem { rule, at, detail }| NativeProblem {
-                rule,
-                at: at as f64,
-                detail,
-            })
+            .map(
+                |Problem {
+                     rule,
+                     block,
+                     at,
+                     detail,
+                 }| NativeProblem {
+                    rule,
+                    block,
+                    at: at.map(|at| at as f64),
+                    detail,
+                },
+            )
             .collect())
     }
 }

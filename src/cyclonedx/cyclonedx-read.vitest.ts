@@ -235,8 +235,8 @@ describe('addCycloneDX', () => {
       expect(overlays.get(cycloneDXComponentOverlay(member), at('pkg:npm/alpha@1.0.0'))).toEqual(value)
     }
     expect(overlays.get('cyclonedx.externalReferences', at('pkg:npm/zeta@1.0.0'))).toHaveLength(9)
-    expect(await overlays.document()).toContainEqual(
-      expect.objectContaining({ name: 'cyclonedx.externalReferences//url/entries/chunk' }),
+    expect((await overlays.document()).c).toContainEqual(
+      expect.objectContaining({ n: 'cyclonedx.externalReferences//url/entries/chunk' }),
     )
   })
 
@@ -260,8 +260,8 @@ describe('addCycloneDX', () => {
   it('writes its overlays undeclared, as built-ins', async () => {
     const { overlays } = await read(CYCLONEDX_FULL, 'bom.json')
     const doc = await overlays.document()
-    expect(doc.some(record => record.type === 'overlay' && record.name.startsWith('cyclonedx.'))).toBe(true)
-    expect(doc.filter(record => record.type === 'declaration')).toEqual([])
+    expect((doc.o ?? []).some(record => record.n.startsWith('cyclonedx.'))).toBe(true)
+    expect(doc.e).toBeUndefined()
   })
 
   it('reads BOMs into one store as producers of their own', async () => {

@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url'
 
 import { loadGraphQueryNative } from '../query/graph-query-native.js'
 import { GraphQueryEngine, GraphQueryError } from '../query/graph-query.js'
+import { documentOf } from './test-record-list.js'
 import { answered, unwrapped } from './test-utils.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
@@ -19,12 +20,12 @@ export const NATIVE = loadGraphQueryNative(
   process.env['MICROGRAPH_NATIVE'] ?? fileURLToPath(new URL('../../target/micrograph-native.node', import.meta.url)),
 )
 
-export function documentText(doc: readonly unknown[]): Uint8Array {
+export function documentText(doc: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(doc))
 }
 
-export function queryEngine(spec: GraphSpec, doc: readonly unknown[], host: GraphQueryHost = {}): GraphQueryEngine {
-  return new GraphQueryEngine(NATIVE, spec, documentText(doc), host)
+export function queryEngine(spec: GraphSpec, doc: unknown, host: GraphQueryHost = {}): GraphQueryEngine {
+  return new GraphQueryEngine(NATIVE, spec, documentText(documentOf(spec, doc)), host)
 }
 
 type ValueOf<S extends GraphQueryValue['sort']> = Extract<GraphQueryValue, { readonly sort: S }>

@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { canonicalJson } from '../util/canonical-json.js'
 import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../overlay/overlay-records.js'
-import { MICRO_SBOM_HEADER, isObject } from './document.js'
+import { MICRO_SBOM_SPEC, isObject } from './document.js'
 import {
   MICRO_SBOM_OVERLAYS,
   defineGraphOverlayRegistry,
@@ -11,6 +10,8 @@ import {
 import { declaredIn } from '../testing/test-declarations.js'
 import { HOST } from '../testing/test-host.js'
 import { isolated } from '../testing/test-isolation.js'
+import { laidOut, writtenText } from '../testing/test-record-list.js'
+import { microSBOMOf } from '../testing/test-utils.js'
 import { validateMicroSBOM } from './validate.js'
 
 import type { Isolated, Limits } from '../testing/test-isolation.js'
@@ -18,23 +19,22 @@ import type { ScenarioName } from '../testing/test-scenarios.js'
 
 type Doc = Record<string, unknown>[]
 
-const PRODUCER = 10
-const WORKSPACE = 9
+const PRODUCER = 9
+const WORKSPACE = 8
 
 // Members app, lib and tool; app's group brings in alpha, which brings in
 // beta.
 function base(): Doc {
   return [
-    MICRO_SBOM_HEADER,
     { type: 'package', id: 'alpha@1' },
     { type: 'package', id: 'beta@1' },
-    { type: 'dependency', package: 2 },
-    { type: 'dependency', package: 1, dependsOn: [3] },
-    { type: 'dependencyGroup', name: 'main', direct: [4] },
-    { type: 'member', key: 'app', dependencyGroups: [5] },
+    { type: 'dependency', package: 1 },
+    { type: 'dependency', package: 0, dependsOn: [2] },
+    { type: 'dependencyGroup', name: 'main', direct: [3] },
+    { type: 'member', key: 'app', dependencyGroups: [4] },
     { type: 'member', key: 'lib' },
     { type: 'member', key: 'tool' },
-    { type: 'workspace', root: 6, members: [6, 7, 8] },
+    { type: 'workspace', root: 5, members: [5, 6, 7] },
     {
       type: 'producer',
       tool: 'example',
@@ -49,21 +49,20 @@ function base(): Doc {
 // children is the usual one.
 function lockfile(): Doc {
   return [
-    MICRO_SBOM_HEADER,
     { type: 'package', id: 'alpha@1' },
     { type: 'package', id: 'beta@1' },
     { type: 'package', id: 'gamma@1' },
-    { type: 'dependency', package: 3 },
     { type: 'dependency', package: 2 },
-    { type: 'dependency', package: 2, dependsOn: [4] },
-    { type: 'dependency', package: 1, dependsOn: [5] },
-    { type: 'replacement', from: 5, to: 6 },
-    { type: 'dependencyGroup', name: 'main', direct: [7] },
-    { type: 'dependencyGroup', name: 'main', direct: [7], replacements: [8] },
-    { type: 'member', key: 'app', dependencyGroups: [9] },
-    { type: 'member', key: 'lib', dependencyGroups: [10] },
-    { type: 'workspace', root: 11, members: [11, 12] },
-    { type: 'producer', tool: 'example', workspaces: [13] },
+    { type: 'dependency', package: 1 },
+    { type: 'dependency', package: 1, dependsOn: [3] },
+    { type: 'dependency', package: 0, dependsOn: [4] },
+    { type: 'replacement', from: 4, to: 5 },
+    { type: 'dependencyGroup', name: 'main', direct: [6] },
+    { type: 'dependencyGroup', name: 'main', direct: [6], replacements: [7] },
+    { type: 'member', key: 'app', dependencyGroups: [8] },
+    { type: 'member', key: 'lib', dependencyGroups: [9] },
+    { type: 'workspace', root: 10, members: [10, 11] },
+    { type: 'producer', tool: 'example', workspaces: [12] },
   ]
 }
 
@@ -71,11 +70,11 @@ function lockfile(): Doc {
 function copiedTree(): Doc {
   const doc = lockfile()
   doc.splice(
-    8,
+    7,
     3,
-    { type: 'dependency', package: 1, dependsOn: [6] },
+    { type: 'dependency', package: 0, dependsOn: [5] },
+    { type: 'dependencyGroup', name: 'main', direct: [6] },
     { type: 'dependencyGroup', name: 'main', direct: [7] },
-    { type: 'dependencyGroup', name: 'main', direct: [8] },
   )
   return doc
 }
@@ -83,26 +82,26 @@ function copiedTree(): Doc {
 // Alpha brings in the beta with gamma, and app's group replaces it.
 function lessUsual(): Doc {
   const doc = lockfile()
-  doc[7] = { ...doc[7], dependsOn: [6] }
-  doc[8] = { ...doc[8], from: 6, to: 5 }
-  ;[doc[9], doc[10]] = [doc[10] ?? {}, doc[9] ?? {}]
+  doc[6] = { ...doc[6], dependsOn: [5] }
+  doc[7] = { ...doc[7], from: 5, to: 4 }
+  ;[doc[8], doc[9]] = [doc[9] ?? {}, doc[8] ?? {}]
   return doc
 }
 
 // App has a second group named main, on beta unless given.
-function twoMains(direct = [3]): Doc {
-  const doc = inserted(base(), 6, {
+function twoMains(direct = [2]): Doc {
+  const doc = inserted(base(), 5, {
     type: 'dependencyGroup',
     name: 'main',
     direct,
   })
-  doc[7] = { ...doc[7], dependencyGroups: [5, 6] }
+  doc[6] = { ...doc[6], dependencyGroups: [4, 5] }
   return doc
 }
 
 function listed(dependency: number): Doc {
   const doc = lockfile()
-  doc[13] = { ...doc[13], unreached: [dependency] }
+  doc[12] = { ...doc[12], unreached: [dependency] }
   return doc
 }
 
@@ -137,14 +136,13 @@ const REFERENCES = new Set([
 // App's group brings in a module dependency on lib, a member of another
 // workspace.
 const W3B: Doc = [
-  MICRO_SBOM_HEADER,
-  { type: 'dependency', member: 4 },
-  { type: 'dependencyGroup', name: 'main', direct: [1] },
-  { type: 'member', key: 'app', dependencyGroups: [2] },
+  { type: 'dependency', member: 3 },
+  { type: 'dependencyGroup', name: 'main', direct: [0] },
+  { type: 'member', key: 'app', dependencyGroups: [1] },
   { type: 'member', key: 'lib' },
+  { type: 'workspace', root: 2, members: [2] },
   { type: 'workspace', root: 3, members: [3] },
-  { type: 'workspace', root: 4, members: [4] },
-  { type: 'producer', tool: 'example', workspaces: [5, 6] },
+  { type: 'producer', tool: 'example', workspaces: [4, 5] },
 ]
 
 // Puts the record at `at`, moving every reference to a later record along.
@@ -167,6 +165,37 @@ function inserted(doc: Doc, at: number, record: Record<string, unknown>): Doc {
   )
   out.splice(at, 0, record)
   return out
+}
+
+function laid(doc: readonly unknown[]): Record<string, unknown> {
+  return laidOut(MICRO_SBOM_SPEC, doc)
+}
+
+function written(doc: readonly unknown[]): string {
+  return writtenText(MICRO_SBOM_SPEC, doc)
+}
+
+// A document of these members, as JSON text.
+function textOf(doc: unknown): { text: string } {
+  return { text: JSON.stringify(doc) }
+}
+
+// The base, its packages' block written after the rest.
+function blocksOutOfOrder(): { text: string } {
+  const { k, ...rest } = laid(base())
+  return textOf({ ...rest, k })
+}
+
+// Located overlay records, then a chunk in a block after theirs.
+function chunkAfterScoped(): { text: string } {
+  const { c, ...rest } = laid(
+    withRecords(...located({ at: [0], entries: [[0]] }), {
+      type: 'overlay',
+      name: 'definedAt/entries/chunk',
+      value: [[0]],
+    }),
+  )
+  return textOf({ ...rest, c })
 }
 
 function withRecords(...records: Record<string, unknown>[]): Doc {
@@ -224,7 +253,7 @@ describe.concurrent('a well-formed document', { timeout: 60_000 }, () => {
       returned({ size: 10, names: [] }),
     )
     expect(await run('compose', base())).toMatchObject(
-      returned({ rules: [], text: canonicalJson(base()) }),
+      returned({ rules: [], text: written(base()) }),
     )
   })
 
@@ -232,17 +261,17 @@ describe.concurrent('a well-formed document', { timeout: 60_000 }, () => {
     expect,
   }) => {
     const doc = withRecords(...located({ values: [[0]], column: '000' }))
-    const written = canonicalJson(doc)
+    const text = written(doc)
     expect(await run('compose', { docs: [doc] })).toMatchObject(
-      returned({ text: written }),
+      returned({ text }),
     )
     expect(
       await run('compose', { docs: Array.from({ length: 64 }, () => doc) }),
-    ).toMatchObject(returned({ text: written }))
+    ).toMatchObject(returned({ text }))
   })
 
   it('keeps two producers whose graphs differ', async ({ expect }) => {
-    const other = changed(8, 'key', 'tools')
+    const other = changed(7, 'key', 'tools')
     expect(await run('compose', { docs: [base(), other] })).toMatchObject(
       returned({ rules: [], nodes: 13 }),
     )
@@ -274,8 +303,6 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     ['a huge position', 1e300],
     ['a position past 2^31', 2 ** 31],
     ['a position past 2^32', 2 ** 32 + 4],
-    ['the header', 0],
-    ['a record of another type', 3],
     ['a position past the end', 11],
     ['a string', '1'],
     ['null', null],
@@ -283,27 +310,16 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     'refuses %s where a package is due',
     async ([, target], { expect }) => {
       expect(
-        await run('validate', changed(4, 'package', target)),
+        await run('validate', changed(3, 'package', target)),
       ).toMatchObject(returned({ rules: expect.arrayContaining(['W1']) }))
     },
   )
 
-  it.for([
-    ['a member that is its own package', 6, 'package', 6],
-    ['a workspace that is its own root', 9, 'root', 9],
-    ['a producer that is its own workspace', 10, 'workspaces', [10]],
-    ['a group listing itself', 5, 'direct', [5]],
-  ] as const)('refuses %s', async ([, at, key, value], { expect }) => {
-    expect(await run('validate', changed(at, key, value))).toMatchObject(
-      returned({ rules: expect.arrayContaining(['W1']) }),
-    )
-  })
-
   it('accepts a dependency that brings in itself', async ({ expect }) => {
-    const doc = changed(3, 'dependsOn', [3])
+    const doc = changed(2, 'dependsOn', [2])
     expect(await run('validate', doc)).toMatchObject(rules())
     expect(await run('compose', doc)).toMatchObject(
-      returned({ rules: [], text: canonicalJson(doc) }),
+      returned({ rules: [], text: written(doc) }),
     )
   })
 
@@ -312,25 +328,25 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     expect,
   }) => {
     const doc = base()
-    doc[3] = { type: 'dependency', package: 1, dependsOn: [4] }
-    doc[4] = { type: 'dependency', package: 2 }
-    doc[5] = { type: 'dependencyGroup', name: 'main', direct: [3] }
+    doc[2] = { type: 'dependency', package: 0, dependsOn: [3] }
+    doc[3] = { type: 'dependency', package: 1 }
+    doc[4] = { type: 'dependencyGroup', name: 'main', direct: [2] }
     expect(await run('validate', doc)).toMatchObject(rules('W10'))
     expect(await run('compose', doc)).toMatchObject(
-      returned({ rules: [], text: canonicalJson(base()) }),
+      returned({ rules: [], text: written(base()) }),
     )
   })
 
   it.for([
-    ['repeated set entries', 4, 'dependsOn', [3, 3], 'W4'],
-    ['set entries out of order', 9, 'members', [6, 8, 7], undefined],
-    ['repeated ordered entries', 9, 'members', [6, 7, 7], 'W4'],
-    ['an empty list', 5, 'direct', [], 'W5'],
-    ['an empty list it does not know', 2, 'extra', [], undefined],
-    ['a root that is no member', 9, 'members', [7, 8], 'W3'],
-    ['a producer with no workspace', 10, 'workspaces', undefined, 'W14'],
-    ['a dependency of both forms', 3, 'member', 6, 'W2'],
-    ['a dependency of neither form', 3, 'package', undefined, 'W2'],
+    ['repeated set entries', 3, 'dependsOn', [2, 2], 'W4'],
+    ['set entries out of order', 8, 'members', [5, 7, 6], undefined],
+    ['repeated ordered entries', 8, 'members', [5, 6, 6], 'W4'],
+    ['an empty list', 4, 'direct', [], 'W5'],
+    ['an empty list it does not know', 1, 'extra', [], undefined],
+    ['a root that is no member', 8, 'members', [6, 7], 'W3'],
+    ['a producer with no workspace', 9, 'workspaces', undefined, 'W14'],
+    ['a dependency of both forms', 2, 'member', 5, 'W2'],
+    ['a dependency of neither form', 2, 'package', undefined, 'W2'],
   ] as const)('reports %s', async ([, at, key, value, rule], { expect }) => {
     const outcome = await run('validate', changed(at, key, value))
     expect(outcome).toMatchObject(
@@ -345,31 +361,31 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
   })
 
   it('reports two members of one key in a workspace', async ({ expect }) => {
-    expect(await run('validate', changed(8, 'key', 'lib'))).toMatchObject(
+    expect(await run('validate', changed(7, 'key', 'lib'))).toMatchObject(
       returned({ rules: expect.arrayContaining(['W3c']) }),
     )
   })
 
   it.for([
-    ['a replacement to itself', [{ from: 6, to: 6 }]],
-    ['a replacement across packages', [{ from: 5, to: 6 }]],
+    ['a replacement to itself', [{ from: 5, to: 5 }]],
+    ['a replacement across packages', [{ from: 4, to: 5 }]],
     [
       "a replacement whose to is another one's from",
       [
-        { from: 6, to: 7 },
-        { from: 7, to: 6 },
+        { from: 5, to: 6 },
+        { from: 6, to: 5 },
       ],
     ],
   ] as const)('reports %s', async ([, ends], { expect }) => {
-    // Dependencies 6 and 7 are two of alpha@2.
-    let doc = inserted(base(), 3, { type: 'package', id: 'alpha@2' })
-    doc = inserted(doc, 6, { type: 'dependency', package: 3, dependsOn: [4] })
-    doc = inserted(doc, 6, { type: 'dependency', package: 3 })
-    const replacements = ends.map((end, at) => 8 + at)
+    // Dependencies 5 and 6 are two of alpha@2.
+    let doc = inserted(base(), 2, { type: 'package', id: 'alpha@2' })
+    doc = inserted(doc, 5, { type: 'dependency', package: 2, dependsOn: [3] })
+    doc = inserted(doc, 5, { type: 'dependency', package: 2 })
+    const replacements = ends.map((end, at) => 7 + at)
     for (const end of ends) {
-      doc = inserted(doc, 8, { type: 'replacement', ...end })
+      doc = inserted(doc, 7, { type: 'replacement', ...end })
     }
-    const group = 8 + ends.length
+    const group = 7 + ends.length
     doc[group] = { ...doc[group], replacements }
     expect(await run('validate', doc)).toMatchObject(
       returned({ rules: expect.arrayContaining(['W12']) }),
@@ -388,37 +404,36 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     expect,
   }) => {
     const doc: Doc = [
-      MICRO_SBOM_HEADER,
       { type: 'package', id: 'alpha@1' },
-      { type: 'dependency', member: 7 },
-      { type: 'dependency', package: 1, dependsOn: [4] },
-      { type: 'dependency', package: 1, dependsOn: [2, 3] },
-      { type: 'dependencyGroup', name: 'main', direct: [3] },
-      { type: 'member', key: 'app', dependencyGroups: [5] },
+      { type: 'dependency', member: 6 },
+      { type: 'dependency', package: 0, dependsOn: [3] },
+      { type: 'dependency', package: 0, dependsOn: [1, 2] },
+      { type: 'dependencyGroup', name: 'main', direct: [2] },
+      { type: 'member', key: 'app', dependencyGroups: [4] },
       { type: 'member', key: 'lib' },
       { type: 'member', key: 'tool' },
-      { type: 'workspace', root: 6, members: [6, 7] },
-      { type: 'workspace', root: 8, members: [8, 6] },
-      { type: 'producer', tool: 'example', workspaces: [9, 10] },
+      { type: 'workspace', root: 5, members: [5, 6] },
+      { type: 'workspace', root: 7, members: [7, 5] },
+      { type: 'producer', tool: 'example', workspaces: [8, 9] },
     ]
-    const problems = await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)
-    expect(problems.map(({ rule, at }) => ({ rule, at }))).toEqual([
-      { rule: 'W3b', at: 10 },
+    const problems = await validateMicroSBOM(microSBOMOf(doc), MICRO_SBOM_OVERLAYS)
+    expect(problems.map(({ rule, block, at }) => ({ rule, block, at }))).toEqual([
+      { rule: 'W3b', block: 'workspace', at: 1 },
     ])
   })
 
   it.for([
     ['a tree copied to state a difference below it', copiedTree()],
     ['an edge to a reading fewer groups have', lessUsual()],
-    ['an unreached dependency a group reads', listed(5)],
-    ['an unreached dependency a group reads through a replacement', listed(6)],
+    ['an unreached dependency a group reads', listed(4)],
+    ['an unreached dependency a group reads through a replacement', listed(5)],
   ] as const)('reports %s', async ([, doc], { expect }) => {
     expect(await run('validate', doc)).toMatchObject(rules('W13'))
   })
 
   it('reports W13 past a space record it cannot read', async ({ expect }) => {
     const doc = [...copiedTree(), items('definedAt//nothing', ['x'])]
-    const problems = await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)
+    const problems = await validateMicroSBOM(microSBOMOf(doc), MICRO_SBOM_OVERLAYS)
     expect(problems.map(({ rule }) => rule)).toEqual(['O1', 'W13'])
   })
 
@@ -426,19 +441,19 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     expect(await run('validate', lockfile())).toMatchObject(rules())
     const third = (doc: Doc) =>
       [
-        ...doc.slice(0, 11),
-        { type: 'dependencyGroup', name: 'main', direct: [6] },
-        ...doc.slice(11, 13),
-        { type: 'member', key: 'tool', dependencyGroups: [11] },
-        { type: 'workspace', root: 12, members: [12, 13, 14] },
-        { type: 'producer', tool: 'example', workspaces: [15] },
+        ...doc.slice(0, 10),
+        { type: 'dependencyGroup', name: 'main', direct: [5] },
+        ...doc.slice(10, 12),
+        { type: 'member', key: 'tool', dependencyGroups: [10] },
+        { type: 'workspace', root: 11, members: [11, 12, 13] },
+        { type: 'producer', tool: 'example', workspaces: [14] },
       ] satisfies Doc
     expect(await run('validate', third(lockfile()))).toMatchObject(rules('W13'))
     expect(await run('validate', third(lessUsual()))).toMatchObject(rules())
   })
 
   it('skips lockfile form when asked', async ({ expect }) => {
-    const input = { text: JSON.stringify(copiedTree()), lockfileForm: false }
+    const input = { text: JSON.stringify(laid(copiedTree())), lockfileForm: false }
     expect(await run('validate', input)).toMatchObject(rules())
   })
 
@@ -450,32 +465,22 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     )
   })
 
-  it('reports records out of their block and a second header', async ({
-    expect,
-  }) => {
-    const doc = base()
-    const swapped = [...doc.slice(0, 5), doc[6], doc[5], ...doc.slice(7)]
-    expect(await run('validate', swapped)).toMatchObject(
-      returned({ rules: expect.arrayContaining(['W11']) }),
-    )
-    expect(await run('validate', [...doc, MICRO_SBOM_HEADER])).toMatchObject(
-      returned({ rules: expect.arrayContaining(['W0']) }),
-    )
+  it('reports blocks out of their order', async ({ expect }) => {
+    expect(await run('validate', blocksOutOfOrder())).toMatchObject(rules('W11'))
   })
 
   it.for([
-    ['an empty document', []],
-    ['a document of no header', base().slice(1)],
-    ['a header of an unknown version', [{ ...MICRO_SBOM_HEADER, version: 2 }]],
-    ['a header of a version given as text', [{ ...MICRO_SBOM_HEADER, version: '1' }]],
-    ['a header of no spec', [{ type: 'header' }]],
+    ['a document that is a list', textOf([])],
+    ['a document of no spec', textOf({ version: 1 })],
+    ['a document of an unknown version', textOf({ spec: 'micro-sbom', version: 2 })],
+    ['a document of a version given as text', textOf({ spec: 'micro-sbom', version: '1' })],
   ] as const)('refuses %s', async ([, doc], { expect }) => {
     const outcome = await run('validate', doc)
     expect(outcome).toMatchObject(returned({ rules: [expect.any(String)] }))
   })
 
   it('reports records equal to another', async ({ expect }) => {
-    const doc = inserted(base(), 4, { type: 'dependency', package: 2 })
+    const doc = inserted(base(), 3, { type: 'dependency', package: 1 })
     expect(await run('validate', doc)).toMatchObject(
       returned({ rules: expect.arrayContaining(['W8']) }),
     )
@@ -484,33 +489,37 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
   it('reports records no producer reaches, and composing drops them', async ({
     expect,
   }) => {
-    const doc = inserted(base(), 3, { type: 'package', id: 'stray@1' })
+    const doc = inserted(base(), 2, { type: 'package', id: 'stray@1' })
     expect(await run('validate', doc)).toMatchObject(rules('W7'))
     expect(await run('compose', doc)).toMatchObject(
-      returned({ rules: [], text: canonicalJson(base()) }),
+      returned({ rules: [], text: written(base()) }),
     )
   })
 
-  // E3: a reader skips them, and positions keep counting them.
-  it('reads around records of unknown types', async ({ expect }) => {
-    const unknown = { type: 'example.extra', note: 1 }
-    let doc = withRecords(
-      ...located({ at: [0, 1, 1], entries: [[0], [0], [0]] }),
+  // E3: a reader skips them.
+  it('reads around blocks and members it does not know', async ({ expect }) => {
+    const sparse = laid(
+      withRecords(...located({ at: [0, 1, 1], entries: [[0], [0], [0]] })),
     )
-    for (const at of [12, 11, 7, 3, 1]) {
-      doc = inserted(doc, at, unknown)
-    }
-    const written = withRecords(...located({ values: [[0]], column: '000' }))
+    const doc = textOf({
+      ...sparse,
+      k: [{ i: 'alpha@1', note: 1 }, { i: 'beta@1' }],
+      'example.extra': [{ note: 1 }],
+    })
+    const text = written(withRecords(...located({ values: [[0]], column: '000' })))
     expect(await run('validate', doc)).toMatchObject(rules())
     expect(await run('compose', doc)).toMatchObject(
-      returned({ rules: [], text: canonicalJson(written) }),
+      returned({ rules: [], text }),
     )
   })
 
   it.for([null, 7, 'package', [], true])(
     'refuses a record that is %j, not an object',
     async (record, { expect }) => {
-      const doc = [...base(), record]
+      const laidOutBase = laid(base())
+      const packages = laidOutBase['k']
+      laidOutBase['k'] = [...(Array.isArray(packages) ? packages : []), record]
+      const doc = textOf(laidOutBase)
       expect(await run('validate', doc)).toMatchObject(rules('E3'))
       for (const scenario of ['load', 'loadOverlays'] as const) {
         expect(await run(scenario, doc)).toMatchObject(
@@ -670,7 +679,7 @@ describe.concurrent('overlay forms and items', { timeout: 60_000 }, () => {
     const doc = withRecords(advisories({ id: 'EX-1' }), affects(0))
     expect(await run('validate', doc)).toMatchObject(rules())
     expect(await run('compose', doc)).toMatchObject(
-      returned({ rules: [], text: canonicalJson(doc) }),
+      returned({ rules: [], text: written(doc) }),
     )
   })
 
@@ -747,18 +756,14 @@ describe.concurrent('overlay forms and items', { timeout: 60_000 }, () => {
       ],
       'O1',
     ],
-    [
-      'a chunk after a scoped record',
-      [
-        ...located({ at: [0], entries: [[0]] }),
-        { type: 'overlay', name: 'definedAt/entries/chunk', value: [[0]] },
-      ],
-      'W11',
-    ],
   ] as const)('reports %s', async ([, records, rule], { expect }) => {
     expect(await run('validate', withRecords(...records))).toMatchObject(
       rules(rule),
     )
+  })
+
+  it('reports a chunk block after the overlay block', async ({ expect }) => {
+    expect(await run('validate', chunkAfterScoped())).toMatchObject(rules('W11'))
   })
 
   it('takes an item whose value names another item as plain data, and writes only items held', async ({
@@ -769,11 +774,9 @@ describe.concurrent('overlay forms and items', { timeout: 60_000 }, () => {
       affects(1),
     )
     expect(await run('validate', doc)).toMatchObject(rules())
-    const written = canonicalJson(
-      withRecords(advisories({ see: 0 }), affects(0)),
-    )
+    const text = written(withRecords(advisories({ see: 0 }), affects(0)))
     expect(await run('compose', doc)).toMatchObject(
-      returned({ rules: [], text: written }),
+      returned({ rules: [], text }),
     )
   })
 
@@ -786,15 +789,15 @@ describe.concurrent('overlay forms and items', { timeout: 60_000 }, () => {
       )
       expect(await run('validate', doc)).toMatchObject(rules())
       expect(await run('compose', doc)).toMatchObject(
-        returned({ rules: [], text: canonicalJson(base()) }),
+        returned({ rules: [], text: written(base()) }),
       )
     },
   )
 })
 
-// A document of `records` written after the base, as JSON text.
+// The base with these overlay records, as JSON text.
 function textWith(...records: string[]): string {
-  return `${JSON.stringify(base()).slice(0, -1)},${records.join(',')}]`
+  return JSON.stringify({ ...laid(base()), o: ['RECORDS'] }).replace('"RECORDS"', records.join(','))
 }
 
 describe.concurrent('hostile values', { timeout: 60_000 }, () => {
@@ -803,14 +806,14 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
 
   const item = (value: string) =>
     JSON.stringify(
-      withRecords(items('example.advisory', ['ITEM']), {
+      laid(withRecords(items('example.advisory', ['ITEM']), {
         type: 'overlay',
         name: 'example.affects',
         scope: [PRODUCER],
         subjects: 2,
         at: [0, 1],
         entries: [[0], [0]],
-      }),
+      })),
     ).replace('"ITEM"', value)
 
   // A repeatable subject's value as read is the list of its values.
@@ -830,7 +833,7 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
 
   it('refuses a document nested far past the call stack', async ({ expect }) => {
     const text = textWith(
-      `{"type":"overlay","name":"producer","scope":[],"subjects":1,"at":[0],"entries":[${deep(200_000)}]}`,
+      `{"n":"producer","s":[],"u":1,"a":[0],"e":[${deep(200_000)}]}`,
     )
     expect(await run('validate', { text })).toMatchObject({
       kind: 'threw',
@@ -841,9 +844,9 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
 
   it('keeps __proto__ and constructor as plain names', async ({ expect }) => {
     const text = textWith(
-      '{"type":"overlay","name":"environment","scope":[10],"subjects":1,"at":[0],"entries":[[0,1]]}',
-      '{"type":"overlay","name":"environment//key","scope":[],"subjects":2,"entries":["__proto__","constructor"]}',
-      '{"type":"overlay","name":"environment//value","scope":[],"subjects":2,"entries":["1.0","2.0"]}',
+      '{"n":"environment","s":[0],"u":1,"a":[0],"e":[[0,1]]}',
+      '{"n":"environment//key","s":[],"u":2,"e":["__proto__","constructor"]}',
+      '{"n":"environment//value","s":[],"u":2,"e":["1.0","2.0"]}',
     )
     expect(await run('validate', { text })).toMatchObject(rules())
     const outcome = await run('compose', { text })
@@ -851,17 +854,17 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
     expect(JSON.stringify(outcome)).toContain(
       String.raw`[\"__proto__\",\"constructor\"]`,
     )
-    const inRecord = JSON.stringify(base()).replace(
-      '{"type":"package","id":"alpha@1"}',
-      '{"type":"package","id":"alpha@1","__proto__":{"id":"other"}}',
+    const inRecord = JSON.stringify(laid(base())).replace(
+      '{"i":"alpha@1"}',
+      '{"i":"alpha@1","__proto__":{"i":"other"}}',
     )
     expect(await run('compose', { text: inRecord })).toMatchObject(
-      returned({ rules: [], text: canonicalJson(base()) }),
+      returned({ rules: [], text: written(base()) }),
     )
-    const named = changed(6, 'key', '__proto__')
-    named[2] = { type: 'package', id: 'constructor' }
+    const named = changed(5, 'key', '__proto__')
+    named[1] = { type: 'package', id: 'constructor' }
     expect(await run('compose', named)).toMatchObject(
-      returned({ rules: [], text: canonicalJson(named) }),
+      returned({ rules: [], text: written(named) }),
     )
   })
 
@@ -879,29 +882,29 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
 
   it('orders pairs by code unit', async ({ expect }) => {
     const doc = base()
-    doc[1] = { type: 'package', id: '\ufffd' }
-    doc[2] = { type: 'package', id: '😀' }
+    doc[0] = { type: 'package', id: '\ufffd' }
+    doc[1] = { type: 'package', id: '😀' }
     const sorted = base()
-    sorted[1] = { type: 'package', id: '😀' }
-    sorted[2] = { type: 'package', id: '\ufffd' }
-    sorted[3] = { type: 'dependency', package: 1 }
-    sorted[4] = { type: 'dependency', package: 2, dependsOn: [3] }
+    sorted[0] = { type: 'package', id: '😀' }
+    sorted[1] = { type: 'package', id: '\ufffd' }
+    sorted[2] = { type: 'dependency', package: 0 }
+    sorted[3] = { type: 'dependency', package: 1, dependsOn: [2] }
     expect(await run('compose', doc)).toMatchObject(
-      returned({ rules: [], text: canonicalJson(sorted) }),
+      returned({ rules: [], text: written(sorted) }),
     )
   })
 
   it.for([
-    ['a lone surrogate', changed(1, 'id', '\ud800'), 'has a lone surrogate'],
-    ['a noncharacter', changed(1, 'id', '\uffff'), 'has noncharacter U+FFFF'],
+    ['a lone surrogate', changed(0, 'id', '\ud800'), 'has a lone surrogate'],
+    ['a noncharacter', changed(0, 'id', '\uffff'), 'has noncharacter U+FFFF'],
     [
       'a noncharacter in a name',
-      changed(1, '\ufdd0', 1),
+      changed(0, '\ufdd0', 1),
       'has noncharacter U+FDD0',
     ],
     [
       'a number past binary64',
-      { text: textWith('{"type":"example.extra","n":-1e400}') },
+      { text: textWith('{"n":"example.extra","s":[],"u":1,"e":[-1e400]}') },
       "has a number beyond binary64's range",
     ],
   ] as const)(
@@ -926,7 +929,7 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
   )
 
   it('reads strings of millions of characters', async ({ expect }) => {
-    const doc = changed(1, 'id', 'x'.repeat(4_000_000))
+    const doc = changed(0, 'id', 'x'.repeat(4_000_000))
     expect(await run('validate', doc)).toMatchObject(rules())
     expect(await run('compose', doc)).toMatchObject(returned({ rules: [] }))
   })
@@ -941,8 +944,8 @@ describe.concurrent('hostile values', { timeout: 60_000 }, () => {
     expect(await run('validate', doc)).toMatchObject(rules())
     const outcome = await run('compose', doc)
     expect(outcome).toMatchObject(returned({ rules: [] }))
-    expect(JSON.stringify(outcome)).toContain(String.raw`\"entries\":[1e+21]`)
-    expect(JSON.stringify(outcome)).toContain(String.raw`\"entries\":[0]`)
+    expect(JSON.stringify(outcome)).toContain(String.raw`\"e\":[1e+21]`)
+    expect(JSON.stringify(outcome)).toContain(String.raw`\"e\":[0]`)
   })
 })
 
@@ -1053,7 +1056,7 @@ describe('documents built in memory', () => {
     'reports values JSON cannot hold, such as %s',
     async value => {
       const doc = withRecords(definedAt({ values: [value], column: '000' }))
-      const problems = await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)
+      const problems = await validateMicroSBOM(microSBOMOf(doc), MICRO_SBOM_OVERLAYS)
       expect(problems.map(({ rule }) => rule)).toEqual(['O3'])
     },
   )
@@ -1089,83 +1092,59 @@ describe('registries', () => {
         items(`${name}//file`, ['manifest']),
       ]),
     ])
-    expect(await validateMicroSBOM(doc, registry)).toEqual([])
+    expect(await validateMicroSBOM(microSBOMOf(doc), registry)).toEqual([])
     const refused = declaredIn(registry, [
       ...base(),
       { ...definedAt({ at: [0], entries: [['x']] }), name: '__proto__' },
     ])
-    expect(await validateMicroSBOM(refused, registry)).toMatchObject([
+    expect(await validateMicroSBOM(microSBOMOf(refused), registry)).toMatchObject([
       { rule: 'O3' },
     ])
   })
 })
 
 describe.concurrent('loading', { timeout: 60_000 }, () => {
-  const swapped = () => {
-    const doc = base()
-    return [...doc.slice(0, 5), doc[6], doc[5], ...doc.slice(7)]
-  }
   it.for([
-    ['a reference to no record', changed(4, 'package', 1e300), 'W1'],
-    ['a reference to the wrong type', changed(4, 'package', 3), 'W1'],
-    ['a negative reference', changed(9, 'root', -1), 'W1'],
-    ['a fractional reference', changed(9, 'members', [6, 7.5]), 'W1'],
-    ['an identity of the wrong type', changed(1, 'id', 5), 'W1'],
-    ['a dependency of both forms', changed(3, 'member', 6), 'W2'],
-    ['a root that is no member', changed(9, 'members', [7, 8]), 'W3'],
+    ['a reference to no record', changed(3, 'package', 1e300), 'W1'],
+    ['a negative reference', changed(8, 'root', -1), 'W1'],
+    ['a fractional reference', changed(8, 'members', [5, 6.5]), 'W1'],
+    ['an identity of the wrong type', changed(0, 'id', 5), 'W1'],
+    ['a dependency of both forms', changed(2, 'member', 5), 'W2'],
+    ['a root that is no member', changed(8, 'members', [6, 7]), 'W3'],
     [
       'two members of one key',
-      changed(8, 'key', 'lib').map((record, at) =>
-        at === 8 ? { ...record, dependencyGroups: [5] } : record,
+      changed(7, 'key', 'lib').map((record, at) =>
+        at === 7 ? { ...record, dependencyGroups: [4] } : record,
       ),
       'W3c',
     ],
     ['two groups of one name in a member', twoMains(), 'W3d'],
-    ['repeated set entries', changed(4, 'dependsOn', [3, 3]), 'W4'],
-    ['an empty set', changed(4, 'dependsOn', []), 'W5'],
-    ['an empty ordered list', changed(5, 'direct', []), 'W5'],
-    ['an empty list of members', changed(9, 'members', []), 'W5'],
+    ['repeated set entries', changed(3, 'dependsOn', [2, 2]), 'W4'],
+    ['an empty set', changed(3, 'dependsOn', []), 'W5'],
+    ['an empty ordered list', changed(4, 'direct', []), 'W5'],
+    ['an empty list of members', changed(8, 'members', []), 'W5'],
     ['a module dependency on a member of another workspace', W3B, 'W3b'],
     [
       'a producer with no workspace',
-      changed(10, 'workspaces', undefined),
+      changed(9, 'workspaces', undefined),
       'W14',
     ],
-    ['records out of their block', swapped(), 'W11'],
+    ['blocks out of their order', blocksOutOfOrder(), 'W11'],
     [
       'a record repeating another',
-      inserted(base(), 2, { type: 'package', id: 'alpha@1' }),
+      inserted(base(), 1, { type: 'package', id: 'alpha@1' }),
       'W8',
     ],
-    ['no header', base().slice(1), 'W0'],
-    [
-      'a header of another spec',
-      [{ ...MICRO_SBOM_HEADER, spec: 'example' }],
-      'W0',
-    ],
-    [
-      'a header of the unreleased versioned spec',
-      [{ type: 'header', spec: 'micro-sbom-v1' }],
-      'W0',
-    ],
-    [
-      'a header that names its spec as a format',
-      [{ type: 'header', format: 'micro-sbom', version: 1 }],
-      'W0',
-    ],
-    ['an unknown version', [{ ...MICRO_SBOM_HEADER, version: 2 }], 'E5'],
-    ['a version that is no integer', [{ ...MICRO_SBOM_HEADER, version: 1.5 }], 'E5'],
-    ['a version given as text', [{ ...MICRO_SBOM_HEADER, version: '1' }], 'E5'],
-    ['a header of no version', [{ type: 'header', spec: 'micro-sbom' }], 'E5'],
-    [
-      'a chunk after a scoped record',
-      withRecords(...located({ at: [0], entries: [[0]] }), {
-        type: 'overlay',
-        name: 'definedAt/entries/chunk',
-        value: [[0]],
-      }),
-      'W11',
-    ],
+    ['a document that is a list', textOf([]), 'W0'],
+    ['a document of no spec', textOf({ ...laid(base()), spec: undefined }), 'W0'],
+    ['a document of another spec', textOf({ ...laid(base()), spec: 'example' }), 'W0'],
+    ['a document of the unreleased versioned spec', textOf({ spec: 'micro-sbom-v1' }), 'W0'],
+    ['a document that names its spec as a format', textOf({ format: 'micro-sbom', version: 1 }), 'W0'],
+    ['an unknown version', textOf({ spec: 'micro-sbom', version: 2 }), 'E5'],
+    ['a version that is no integer', textOf({ spec: 'micro-sbom', version: 1.5 }), 'E5'],
+    ['a version given as text', textOf({ spec: 'micro-sbom', version: '1' }), 'E5'],
+    ['a document of no version', textOf({ spec: 'micro-sbom' }), 'E5'],
+    ['a chunk block after the overlay block', chunkAfterScoped(), 'W11'],
   ] as const)('refuses %s with its rule', async ([, doc, rule], { expect }) => {
     expect(await run('loadOverlays', doc)).toMatchObject(
       threw('MicroSBOMRecordError', rule),
@@ -1178,7 +1157,7 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
     expect(await run('addDocument', base())).toMatchObject(
       returned({ size: 10 }),
     )
-    expect(await run('addDocument', changed(4, 'dependsOn', []))).toMatchObject(
+    expect(await run('addDocument', changed(3, 'dependsOn', []))).toMatchObject(
       threw('MicroSBOMRecordError', 'W5'),
     )
   })
@@ -1192,7 +1171,7 @@ describe.concurrent('loading', { timeout: 60_000 }, () => {
   })
 
   it('adds a member that lists one group twice over', async ({ expect }) => {
-    const doc = twoMains([4])
+    const doc = twoMains([3])
     expect(await run('validate', doc)).toMatchObject(rules('W3d', 'W8'))
     expect(await run('addDocument', doc)).toMatchObject(returned({ size: 10 }))
   })

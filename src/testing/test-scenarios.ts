@@ -1,5 +1,5 @@
 import { canonicalJson } from '../util/canonical-json.js'
-import { MICRO_SBOM_HEADER, isObject } from '../format/document.js'
+import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import {
   GraphOverlayError,
   MicroSBOMOverlays,
@@ -16,6 +16,7 @@ import { LockfileContents, defineLockfile } from '../lockfile/lockfile.js'
 import { identity, push, storedPackageId } from './test-utils.js'
 import { HOST } from './test-host.js'
 import { declaredIn } from './test-declarations.js'
+import { laidOut } from './test-record-list.js'
 import { validateMicroSBOM } from '../format/validate.js'
 import { GraphTextError } from '../graph/graph-validate.js'
 
@@ -73,7 +74,7 @@ function packages(doc: unknown[], count: number, prefix = 'pkg-'): number {
 const SHAPES = {
   // Each dependency brings in the one before it.
   chain(n: number): unknown[] {
-    const doc: unknown[] = [MICRO_SBOM_HEADER]
+    const doc: unknown[] = []
     const first = packages(doc, n)
     for (let at = 0; at < n; at++) {
       doc.push(
@@ -91,7 +92,7 @@ const SHAPES = {
   },
   // One dependsOn cycle over two packages, which shares down to two nodes.
   ring(n: number): unknown[] {
-    const doc: unknown[] = [MICRO_SBOM_HEADER]
+    const doc: unknown[] = []
     const first = packages(doc, 2)
     const start = doc.length
     for (let at = 0; at < n; at++) {
@@ -107,7 +108,7 @@ const SHAPES = {
   // Two dependencies per layer, each bringing in both of the layer below:
   // 2^n paths, 2n uses.
   layers(n: number): unknown[] {
-    const doc: unknown[] = [MICRO_SBOM_HEADER]
+    const doc: unknown[] = []
     const first = packages(doc, 2 * n)
     const start = doc.length
     for (let layer = 0; layer < n; layer++) {
@@ -130,7 +131,7 @@ const SHAPES = {
   // Two n-cliques of dependencies over the same packages, the second also
   // bringing in the first: both share down to one clique.
   cliqueIntoClique(n: number): unknown[] {
-    const doc: unknown[] = [MICRO_SBOM_HEADER]
+    const doc: unknown[] = []
     const first = packages(doc, n)
     const inner = Array.from({ length: n }, (_, at) => first + n + at)
     const outer = Array.from({ length: n }, (_, at) => first + 2 * n + at)
@@ -151,7 +152,7 @@ const SHAPES = {
   // dependencies down to a module dependency on that member, and one more
   // workspace without it.
   sharedMember(n: number): unknown[] {
-    const doc: unknown[] = [MICRO_SBOM_HEADER]
+    const doc: unknown[] = []
     const first = packages(doc, n)
     // After the module dependency, the chain and the group.
     const shared = first + n + 1 + n + 1
@@ -191,7 +192,7 @@ const SHAPES = {
   // A chain of n dependencies, each also on a module dependency on a member of
   // its own, all in one workspace, and one more workspace without them.
   distinctModules(n: number): unknown[] {
-    const doc: unknown[] = [MICRO_SBOM_HEADER]
+    const doc: unknown[] = []
     const first = packages(doc, n)
     // After the module dependencies, the chain and the group.
     const members = first + 3 * n + 1
@@ -235,7 +236,7 @@ const SHAPES = {
   // groups all lead to a chain of n dependencies down to a module dependency
   // on the shared member, and one more workspace without it.
   sharedTree(n: number): unknown[] {
-    const doc: unknown[] = [MICRO_SBOM_HEADER]
+    const doc: unknown[] = []
     const first = packages(doc, n)
     // After the module dependency, the chain and the groups.
     const shared = first + n + 1 + n + n
@@ -286,7 +287,7 @@ const SHAPES = {
   // n workspaces, each a member with a main group on a dependency of its own
   // and a dev group on that dependency's child, and one leaf they all share.
   projects(n: number): unknown[] {
-    const doc: unknown[] = [MICRO_SBOM_HEADER]
+    const doc: unknown[] = []
     const first = packages(doc, 2 * n + 1)
     const leaf = push(doc, { type: 'dependency', package: first + 2 * n })
     for (let at = 0; at < n; at++) {
@@ -334,7 +335,7 @@ const SHAPES = {
   },
   // n members, each labelled with one shared item of `chars` characters.
   sharedItem(n: number, chars = 0): unknown[] {
-    const doc: unknown[] = [MICRO_SBOM_HEADER]
+    const doc: unknown[] = []
     const group = push(doc, { type: 'dependencyGroup', name: 'main' })
     const first = doc.length
     for (let at = 0; at < n; at++) {
@@ -375,7 +376,7 @@ const SHAPES = {
   // n members sharing one group of a chain of n dependencies, a note on each
   // of their n² uses.
   sharedGroup(n: number): unknown[] {
-    const doc: unknown[] = [MICRO_SBOM_HEADER]
+    const doc: unknown[] = []
     const first = packages(doc, n)
     for (let at = 0; at < n; at++) {
       doc.push({
@@ -396,7 +397,7 @@ const SHAPES = {
   // where the group replaces the chain's end with a dependency of its own: n
   // distinct trees of n + 2 uses.
   distinctReplacements(n: number): unknown[] {
-    const doc: unknown[] = [MICRO_SBOM_HEADER]
+    const doc: unknown[] = []
     const end = packages(doc, 1, 'end-')
     const ends = packages(doc, n, 'own-')
     const chain = packages(doc, n)
@@ -477,27 +478,21 @@ function numberAt(input: unknown, key: string): number | undefined {
 }
 
 // A document as JSON text, a shape to build, or the input itself.
-function documentOf(input: unknown): unknown[] {
+function documentOf(input: unknown): unknown {
   if (Array.isArray(input)) {
-    const doc: unknown[] = input
-    return doc
+    return laidOut(MICRO_SBOM_SPEC, input)
   }
   const text = isObject(input) ? input['text'] : undefined
   if (typeof text === 'string') {
-    const parsed: unknown = JSON.parse(text)
-    if (!Array.isArray(parsed)) {
-      throw new TypeError('The text is no document')
-    }
-    const doc: unknown[] = parsed
-    return doc
+    return JSON.parse(text)
   }
   const shape = isObject(input) ? input['shape'] : undefined
   if (!isShape(shape)) {
     throw new TypeError('No document to read')
   }
-  return declaredIn(
-    HOST,
-    SHAPES[shape](numberAt(input, 'n') ?? 1, numberAt(input, 'chars')),
+  return laidOut(
+    MICRO_SBOM_SPEC,
+    declaredIn(HOST, SHAPES[shape](numberAt(input, 'n') ?? 1, numberAt(input, 'chars'))),
   )
 }
 
@@ -753,51 +748,58 @@ const HOSTILE_VALUES: readonly unknown[] = [
   true,
 ]
 
+const SPEC = MICRO_SBOM_SPEC
+const kindKey = (kind: string, member: string) =>
+  SPEC.kinds[SPEC.kindIndex.get(kind) ?? -1]?.keys.get(member) ?? member
 const FORM_MEMBERS = [
-  'scope',
-  'subjects',
-  'at',
-  'values',
-  'column',
-  'lengths',
-  'entries',
-  'dependsOn',
-  'member',
-  'package',
-  'unreached',
-  'value',
+  ...['scope', 'subjects', 'at', 'values', 'column', 'lengths', 'entries'].map(
+    member => SPEC.overlays.keys.get(member) ?? member,
+  ),
+  kindKey('dependency', 'dependsOn'),
+  kindKey('dependency', 'member'),
+  kindKey('dependency', 'package'),
+  kindKey('workspace', 'unreached'),
+  SPEC.chunks.keys.get('value') ?? 'value',
 ]
 
-function mutate(next: Random, doc: unknown[]): void {
-  const at = 1 + below(next, doc.length - 1)
-  const record = doc[at]
+// Each record of `doc`'s blocks, as its block and its index there.
+function recordsOf(doc: { [member: string]: unknown }): [unknown[], number][] {
+  return Object.values(doc).flatMap(block =>
+    Array.isArray(block) ? block.map((_, at): [unknown[], number] => [block, at]) : [],
+  )
+}
+
+function mutate(next: Random, doc: { [member: string]: unknown }): void {
+  const records = recordsOf(doc)
+  const [block, at] = records[below(next, records.length)] ?? [[], 0]
+  const record = block[at]
   if (!isObject(record)) {
     return
   }
   const keys = Object.keys(record)
   const key =
     next() < 0.15
-      ? (FORM_MEMBERS[below(next, FORM_MEMBERS.length)] ?? 'type')
-      : (keys[below(next, keys.length)] ?? 'type')
+      ? (FORM_MEMBERS[below(next, FORM_MEMBERS.length)] ?? 'n')
+      : (keys[below(next, keys.length)] ?? 'n')
   const value = record[key]
   const roll = next()
   const hostile = () => HOSTILE_VALUES[below(next, HOSTILE_VALUES.length)]
   if (Array.isArray(value) && value.length && roll < 0.5) {
     const changed: unknown[] = [...value]
     changed[below(next, changed.length)] =
-      next() < 0.5 ? hostile() : below(next, doc.length + 2)
+      next() < 0.5 ? hostile() : below(next, block.length + 2)
     record[key] = changed
   } else if (roll < 0.6) {
     delete record[key]
   } else if (roll < 0.8) {
     record[key] = hostile()
   } else if (typeof value === 'number') {
-    record[key] = below(next, doc.length + 2)
+    record[key] = below(next, block.length + 2)
   }
   if (next() < 0.1) {
-    const other = 1 + below(next, doc.length - 1)
-    doc[at] = doc[other]
-    doc[other] = record
+    const [otherBlock, other] = records[below(next, records.length)] ?? [block, at]
+    block[at] = otherBlock[other]
+    otherBlock[other] = record
   }
 }
 
@@ -897,7 +899,7 @@ export const SCENARIOS = {
       const a = await generate(next)
       const b = await generate(next)
       const textA = await text(a)
-      const docA: unknown[] = JSON.parse(textA)
+      const docA: unknown = JSON.parse(textA)
       const rules = carried(rulesOf(await validateMicroSBOM(docA, HOST)))
       if (rules.length) {
         failures.push(`written document breaks ${rules.join()}`)
@@ -948,7 +950,7 @@ export const SCENARIOS = {
     let loaded = 0
     for (let run = numberAt(input, 'runs') ?? 1; run > 0; run--) {
       const generate = run % 2 === 0 ? randomLockfile : randomRecords
-      const doc: unknown[] = JSON.parse(await text(await generate(next)))
+      const doc: { [member: string]: unknown } = JSON.parse(await text(await generate(next)))
       for (let times = 1 + below(next, 3); times > 0; times--) {
         mutate(next, doc)
       }

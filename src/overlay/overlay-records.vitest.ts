@@ -25,7 +25,7 @@ import { GraphOverlayError } from './overlay-forms.js'
 import { MicroSBOMOverlays, composeMicroSBOMOverlays } from './overlay.js'
 import { validateMicroSBOM } from '../format/validate.js'
 import { app, dep, identity, newStore, pkg } from '../testing/test-utils.js'
-import { declaredIn } from '../testing/test-declarations.js'
+import { declaredDocument } from '../testing/test-declarations.js'
 
 import type { GraphValueType } from '../graph/graph-spec.js'
 import type { GraphOverlayRegistry } from './overlay-registry.js'
@@ -154,17 +154,20 @@ async function written(
   return overlays
 }
 
-const text = (doc: readonly unknown[]) => canonicalJson(doc)
+const text = (doc: unknown) => canonicalJson(doc)
 
-function namesOf(doc: readonly unknown[]): string[] {
-  return doc.flatMap(record =>
-    isObject(record) && typeof record['name'] === 'string'
-      ? [record['name']]
-      : [],
+function unscopedOf(doc: unknown): unknown[] {
+  const block = (key: string) => (isObject(doc) && Array.isArray(doc[key]) ? doc[key] : [])
+  return [...block('c'), ...block('o')]
+}
+
+function namesOf(doc: unknown): string[] {
+  return unscopedOf(doc).flatMap(record =>
+    isObject(record) && typeof record['n'] === 'string' ? [record['n']] : [],
   )
 }
 
-async function rules(doc: readonly unknown[]): Promise<string[]> {
+async function rules(doc: unknown): Promise<string[]> {
   return (await validateMicroSBOM(doc, REGISTRY)).map(({ rule }) => rule)
 }
 
@@ -271,8 +274,8 @@ describe('Chunked and shared values', () => {
 })
 
 // One package whose lines are the first n longs, its items: the record
-// `example.lines` and its space's `example.lines/`, after `base`.
-async function lines(n: number): Promise<{ doc: MicroSBOM; base: number }> {
+// `example.lines` and its space's `example.lines/`.
+async function lines(n: number): Promise<MicroSBOM> {
   const store = newStore()
   app(store, [store.add(dep(store.add(pkg('pkg:npm/p@1'))))])
   const overlays = new MicroSBOMOverlays(store, REGISTRY)
@@ -282,44 +285,38 @@ async function lines(n: number): Promise<{ doc: MicroSBOM; base: number }> {
     [node],
     Array.from({ length: n }, (_, at) => long(at)),
   )
-  const doc: MicroSBOM = await overlays.document()
-  const base = doc.findIndex(
-    record => record.type === 'overlay' && record.name.startsWith('example.lines'),
-  )
-  return { doc, base }
+  return overlays.document()
 }
 
-// `doc` with `chunks` for its own, and the `entries` of its record or its space replaced.
+// `doc` with `chunks` for its chunks, and the entries of its record or its space replaced.
 function withChunks(
-  { doc, base }: { doc: MicroSBOM; base: number },
+  doc: MicroSBOM,
   chunks: readonly unknown[],
   { entries, space }: { entries?: unknown; space?: unknown },
-): unknown[] {
-  const named = (name: string) =>
-    doc.find(record => record.type === 'overlay' && record.name === name)
+): { [member: string]: unknown } {
+  const { c: _, o = [], ...rest } = doc
+  const named = (name: string) => o.find(record => record.n === name)
   const scoped = named('example.lines')
   const items = named('example.lines/')
-  return declaredIn(REGISTRY, [
-    ...doc.slice(0, base),
-    ...chunks,
-    entries === undefined ? scoped : { ...scoped, entries },
-    space === undefined ? items : { ...items, entries: space },
-  ])
+  return declaredDocument(REGISTRY, {
+    ...rest,
+    ...(chunks.length ? { c: chunks } : {}),
+    o: [
+      entries === undefined ? scoped : { ...scoped, e: entries },
+      space === undefined ? items : { ...items, e: space },
+    ],
+  })
 }
 
-const leaf = (value: unknown, name = 'example.lines/value/chunk') => ({
-  type: 'overlay',
-  name,
-  value,
-})
+const leaf = (value: unknown, name = 'example.lines/value/chunk') => ({ n: name, v: value })
 const spaceLeaf = (value: unknown) => leaf(value, 'example.lines//entries/chunk')
 
 describe('Reading a document again', () => {
   it('reads it as it is now, though changed in place since', async () => {
-    const doc: unknown[] = JSON.parse(JSON.stringify(await (await written()).document()))
-    const leaves = doc.flatMap((record): unknown[][] =>
-      isObject(record) && record['name'] === 'example.lines/value/chunk' && Array.isArray(record['value'])
-        ? [record['value']]
+    const doc: unknown = JSON.parse(JSON.stringify(await (await written()).document()))
+    const leaves = unscopedOf(doc).flatMap((record): unknown[][] =>
+      isObject(record) && record['n'] === 'example.lines/value/chunk' && Array.isArray(record['v'])
+        ? [record['v']]
         : [],
     )
     const [first, second] = leaves
@@ -339,15 +336,11 @@ describe('Refusing lists not chunked as §8 says', () => {
     .map((upper, at) => [...kept.filter(n => n > (cut[at - 1] ?? 0) && n < upper).slice(-70), upper])
     .filter(run => run.length === 71 && graphDigest(run).readUInt32BE(0) >= 2 ** 28)
   const run = (at: number) => runs[at] ?? []
-  const chunks = (base: number, ...children: number[]) => ({
-    type: 'overlay',
-    name: 'example.lines//entries/chunks',
-    value: children.map(child => base + child),
-  })
+  const chunks = (...children: number[]) => ({ n: 'example.lines//entries/chunks', v: children })
 
   it('accepts the chunks a writer writes', async () => {
     for (const n of [3, 9, 64, 65, 100, 2000]) {
-      const { doc } = await lines(n)
+      const doc = await lines(n)
       expect(await rules(doc)).toEqual([])
       expect(namesOf(doc).includes('example.lines//entries/chunk')).toBe(n > 64)
     }
@@ -358,50 +351,45 @@ describe('Refusing lists not chunked as §8 says', () => {
   })
 
   it('refuses a short list as a chunk root', async () => {
-    const written = await lines(3)
     expect(
-      await rules(withChunks(written, [spaceLeaf(upTo(3))], { space: written.base })),
+      await rules(withChunks(await lines(3), [spaceLeaf(upTo(3))], { space: 0 })),
     ).toEqual(['O4'])
   })
 
   it('refuses a list of 1 KiB or less as a chunk root', async () => {
-    const written = await lines(64)
     expect(
-      await rules(withChunks(written, [spaceLeaf(upTo(64))], { space: written.base })),
+      await rules(withChunks(await lines(64), [spaceLeaf(upTo(64))], { space: 0 })),
     ).toEqual(['O4'])
   })
 
   it('refuses a tree cut elsewhere than §8 cuts it', async () => {
     const across = [...run(0), ...run(1).slice(0, 10)]
-    const written = await lines(across.length)
     expect(
-      await rules(withChunks(written, [spaceLeaf(across)], { space: written.base })),
+      await rules(withChunks(await lines(across.length), [spaceLeaf(across)], { space: 0 })),
     ).toEqual(['O4'])
   })
 
   describe('each chunk where it is read', () => {
-    async function read(runs: number, at: (base: number) => unknown[], root: number) {
+    async function read(runs: number, chunked: unknown[], root: number) {
       const space = Array.from({ length: runs }, (_, k) => run(k)).flat()
-      const written = await lines(space.length)
-      const { base } = written
-      return rules(withChunks(written, at(base), { space: base + root }))
+      return rules(withChunks(await lines(space.length), chunked, { space: root }))
     }
 
     it('accepts two chunks cut as §8 cuts them', async () => {
       expect(
-        await read(2, base => [spaceLeaf(run(0)), spaceLeaf(run(1)), chunks(base, 0, 1)], 2),
+        await read(2, [spaceLeaf(run(0)), spaceLeaf(run(1)), chunks(0, 1)], 2),
       ).toEqual([])
     })
 
     it('refuses a chunk ending before a cut, though its level ends at one', async () => {
       const [first, second] = [run(0).slice(0, 4), run(0).slice(4)]
       expect(
-        await read(2, base => [spaceLeaf(first), spaceLeaf(second), spaceLeaf(run(1)), chunks(base, 0, 1, 2)], 3),
+        await read(2, [spaceLeaf(first), spaceLeaf(second), spaceLeaf(run(1)), chunks(0, 1, 2)], 3),
       ).toEqual(['O4'])
     })
 
     it('refuses a root over one chunk', async () => {
-      expect(await read(1, base => [spaceLeaf(run(0)), chunks(base, 0)], 1)).toEqual(['O4'])
+      expect(await read(1, [spaceLeaf(run(0)), chunks(0)], 1)).toEqual(['O4'])
     })
 
     it('refuses a chunk of chunks ending before a cut', async () => {
@@ -409,7 +397,7 @@ describe('Refusing lists not chunked as §8 says', () => {
       expect(
         await read(
           2,
-          base => [spaceLeaf(run(0)), spaceLeaf(run(1)), chunks(base, 0), chunks(base, 1), chunks(base, 2, 3)],
+          [spaceLeaf(run(0)), spaceLeaf(run(1)), chunks(0), chunks(1), chunks(2, 3)],
           4,
         ),
       ).toEqual(['O4'])
@@ -419,7 +407,7 @@ describe('Refusing lists not chunked as §8 says', () => {
       expect(
         await read(
           3,
-          base => [spaceLeaf(run(0)), spaceLeaf(run(1)), spaceLeaf(run(2)), chunks(base, 1, 2), chunks(base, 0, 3)],
+          [spaceLeaf(run(0)), spaceLeaf(run(1)), spaceLeaf(run(2)), chunks(1, 2), chunks(0, 3)],
           4,
         ),
       ).toEqual(['O4'])
@@ -427,38 +415,28 @@ describe('Refusing lists not chunked as §8 says', () => {
 
     it('refuses a chunk after the record holding it', async () => {
       expect(
-        await read(2, base => [chunks(base, 1, 2), spaceLeaf(run(0)), spaceLeaf(run(1))], 0),
+        await read(2, [chunks(1, 2), spaceLeaf(run(0)), spaceLeaf(run(1))], 0),
       ).toContain('O4')
     })
   })
 
   it('refuses a chunk named for another spot', async () => {
-    const { doc } = await lines(65)
-    expect(
-      await rules(
-        doc.map(record =>
-          record.type === 'overlay' && record.name === 'example.lines//entries/chunk'
-            ? { ...record, name: 'example.lines//values/chunk' }
-            : record,
-        ),
-      ),
-    ).toEqual(['O4'])
+    const doc = await lines(65)
+    const c = (doc.c ?? []).map(record =>
+      record.n === 'example.lines//entries/chunk' ? { ...record, n: 'example.lines//values/chunk' } : record,
+    )
+    expect(await rules({ ...doc, c })).toEqual(['O4'])
   })
 })
 
 describe('Bounding values as read', () => {
   // A leaf of 16 KiB, each chunk naming the one before it 64 times: 16384 * 64^(levels - 1) lines.
-  async function repeated(levels: number): Promise<unknown[]> {
-    const written = await lines(1)
+  async function repeated(levels: number): Promise<unknown> {
     const chunks: unknown[] = [leaf(Array(16384).fill(0))]
     for (let level = 1; level < levels; level++) {
-      chunks.push({
-        type: 'overlay',
-        name: 'example.lines/value/chunks',
-        value: Array(64).fill(written.base + level - 1),
-      })
+      chunks.push({ n: 'example.lines/value/chunks', v: Array(64).fill(level - 1) })
     }
-    return withChunks(written, chunks, { entries: [written.base + levels - 1] })
+    return withChunks(await lines(1), chunks, { entries: [levels - 1] })
   }
 
   it('reads repeated chunks within the host’s item budget', async () => {
@@ -534,9 +512,9 @@ describe('Bounding values as read', () => {
     return high
   }
 
-  const loading = (doc: readonly unknown[]) =>
+  const loading = (doc: unknown) =>
     least(itemBudget => MicroSBOMOverlays.load(doc, identity, REGISTRY, { itemBudget }))
-  const validating = (doc: readonly unknown[]) =>
+  const validating = (doc: unknown) =>
     least(async itemBudget => {
       expect(await validateMicroSBOM(doc, REGISTRY, { itemBudget })).toEqual([])
     })
@@ -547,13 +525,14 @@ describe('Bounding values as read', () => {
   })
 
   it('counts a refused item once in validating', async () => {
-    const doc: readonly unknown[] = await (await written()).document()
-    const refused = doc.map(record =>
-      isObject(record) && record['name'] === 'example.link/url' && Array.isArray(record['entries'])
-        ? { ...record, entries: [...record['entries'].slice(0, -1), 7] }
+    const doc = await (await written()).document()
+    const o = (doc.o ?? []).map(record =>
+      record.n === 'example.link/url' && 'e' in record && Array.isArray(record.e)
+        ? { ...record, e: [...record.e.slice(0, -1), 7] }
         : record,
     )
-    const problems = (read: readonly unknown[]) =>
+    const refused = { ...doc, o }
+    const problems = (read: unknown) =>
       least(async itemBudget => {
         await validateMicroSBOM(read, REGISTRY, { itemBudget })
       })
@@ -573,49 +552,39 @@ describe('Bounding values as read', () => {
       return overlays.document()
     }
     const held = await affected(['a'])
-    const affects = held.find(record => record.type === 'overlay' && record.name === 'example.affects')
+    const affects = held.o?.find(record => record.n === 'example.affects')
+    const both = await affected(['a', 'b'])
     // Both advisories are items, but only the first is held.
-    const unheld = (await affected(['a', 'b'])).map(record =>
-      record.type === 'overlay' && record.name === 'example.affects' ? affects : record,
-    )
+    const unheld = {
+      ...both,
+      o: (both.o ?? []).map(record => (record.n === 'example.affects' && affects ? affects : record)),
+    }
     expect(await rules(unheld)).toEqual([])
     expect(await validating(unheld)).toBe(await loading(unheld))
     expect(await loading(unheld)).toBeGreaterThan(await loading(held))
   })
 
   it('counts the elements of a record’s own repeated chunks', async () => {
-    const written = await lines(1)
-    const chunks: unknown[] = [
-      { type: 'overlay', name: 'example.lines/entries/chunk', value: Array(64).fill([0]) },
-    ]
+    const chunks: unknown[] = [{ n: 'example.lines/entries/chunk', v: Array(64).fill([0]) }]
     for (let level = 1; level < 5; level++) {
-      chunks.push({
-        type: 'overlay',
-        name: 'example.lines/entries/chunks',
-        value: Array(64).fill(written.base + level - 1),
-      })
+      chunks.push({ n: 'example.lines/entries/chunks', v: Array(64).fill(level - 1) })
     }
-    const doc = withChunks(written, chunks, { entries: written.base + 4 })
+    const doc = withChunks(await lines(1), chunks, { entries: 4 })
     await expect(MicroSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toEqual(
       new GraphBudgetError('itemBudget', GRAPH_ITEM_FLOOR),
     )
   })
 
   it('refuses a chain of chunks deeper than the stack as not chunked as §8 says', async () => {
-    const written = await lines(2)
     const depth = 50_000
     const chunks: unknown[] = [leaf([0, 1])]
     for (let level = 1; level < depth; level++) {
-      chunks.push({
-        type: 'overlay',
-        name: 'example.lines/value/chunks',
-        value: [written.base + level - 1],
-      })
+      chunks.push({ n: 'example.lines/value/chunks', v: [level - 1] })
     }
-    const doc = withChunks(written, chunks, { entries: [written.base + depth - 1] })
+    const doc = withChunks(await lines(2), chunks, { entries: [depth - 1] })
     expect(await rules(doc)).toEqual(['O4'])
     await expect(MicroSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toThrow(
-      'O4: overlay example.lines/value of declaration 7 is not chunked as §8 says',
+      'O4: overlay example.lines/value of declaration 0 is not chunked as §8 says',
     )
   })
 })
@@ -635,7 +604,7 @@ describe('Reading values as deep as they nest', () => {
       [GRAPH_MAX_VALUE_DEPTH + 1, true],
     ] as const) {
       const root = pool.list('x/values', Array.from({ length: 600 }, (_, at) => [at, nested(depth - 1)]))
-      const placed = pool.place(0)
+      const placed = pool.place()
       const records = new Map(
         placed.map(({ name, text, ref }) => [graphRecordPosition(ref), { name, value: JSON.parse(text) }]),
       )
@@ -676,7 +645,7 @@ describe('Reading chunks', () => {
     const wide = `${leaf}${c.repeat(600)}`
     const pool = new GraphRecordPool()
     const roots = [pool.column('x/column', narrow, 1), pool.column('x/column', wide, 2)]
-    const placed = pool.place(0)
+    const placed = pool.place()
     expect(placed.filter(({ text }) => text === `"${leaf}"`)).toHaveLength(1)
     const [one = -1, two = -1] = roots.map(root =>
       root instanceof GraphRecordRef ? graphRecordPosition(root) : -1,
@@ -698,7 +667,7 @@ describe('Reading chunks', () => {
     const type: GraphValueType = { type: 'list', items: { type: 'natural' } }
     const values = Array.from({ length: 40 }, (_, at) => [long(at), long(at + 1)])
     const root = pool.list('x/values', values)
-    const placed = pool.place(0)
+    const placed = pool.place()
     const position = root instanceof GraphRecordRef ? graphRecordPosition(root) : -1
     const records = new Map(
       placed.map(({ name, text, ref }) => [graphRecordPosition(ref), { name, value: JSON.parse(text) }]),
@@ -716,11 +685,19 @@ describe('Reading chunks', () => {
   it('refuses a chunk that names a later one, though read before', () => {
     const pool = new GraphRecordPool()
     const root = pool.list('x/value', longs.slice(0, 2000))
-    const placed = pool.place(10)
+    const placed = pool.place()
     const held = placed.find(({ ref }) => ref === root)
     expect(held?.name).toBe('x/value/chunks')
-    const reader = readerOf(placed, [[5, { name: 'x/value/chunks', value: JSON.parse(held?.text ?? '[]') }]])
-    expect(reader.list('x/value', held ? graphRecordPosition(held.ref) : -1, Infinity)).toHaveLength(2000)
+    const shifted = (value: unknown) => (Array.isArray(value) ? value.map(child => Number(child) + 10) : value)
+    const records = new Map<number, { name: string; value: unknown }>([
+      [5, { name: 'x/value/chunks', value: shifted(JSON.parse(held?.text ?? '[]')) }],
+    ])
+    for (const { name, text, ref } of placed) {
+      const value: unknown = JSON.parse(text)
+      records.set(graphRecordPosition(ref) + 10, { name, value: name.endsWith('/chunks') ? shifted(value) : value })
+    }
+    const reader = new GraphRecordReader(records)
+    expect(reader.list('x/value', held ? graphRecordPosition(held.ref) + 10 : -1, Infinity)).toHaveLength(2000)
     expect(() => reader.list('x/value', 5, Infinity)).toThrow(/O4: overlay x\/value names \d+, no earlier chunk/)
   })
 
@@ -737,7 +714,7 @@ describe('Reading chunks', () => {
     Object.defineProperty(advisory, 'aliases', { value: undefined, enumerable: true })
     overlays.set('example.affects', [node], advisory)
     const doc = await overlays.document()
-    expect(JSON.stringify(doc.filter(record => record.type === 'overlay'))).not.toContain('aliases')
+    expect(JSON.stringify(unscopedOf(doc))).not.toContain('aliases')
     expect(await rules(doc)).toEqual([])
   })
 })
@@ -748,10 +725,10 @@ describe('Ordering chunks', () => {
     const leafRecord = pool.record('z.leaf', 2)
     pool.record('a.holder', [leafRecord])
     pool.record('z.leaf', 1)
-    expect(pool.place(10).map(({ name, text }) => [name, text])).toEqual([
+    expect(pool.place().map(({ name, text }) => [name, text])).toEqual([
       ['z.leaf', '1'],
       ['z.leaf', '2'],
-      ['a.holder', '[11]'],
+      ['a.holder', '[1]'],
     ])
   })
 })
@@ -791,7 +768,7 @@ describe('Chunk trees', () => {
     const pool = new GraphRecordPool()
     const root = pool.list('x/value', items)
     const records = new Map(
-      pool.place(0).map(({ name, text, ref }) => [graphRecordPosition(ref), { name, value: JSON.parse(text) }]),
+      pool.place().map(({ name, text, ref }) => [graphRecordPosition(ref), { name, value: JSON.parse(text) }]),
     )
     const leaves: unknown[][] = []
     const read = (position: number) => {

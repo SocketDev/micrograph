@@ -67,11 +67,11 @@ This is a context-free grammar in EBNF, over JSON values instead of characters.
 | `String`, `Json` | any JSON string; any JSON value |
 | `-- …` | a comment |
 
-A context-free grammar cannot say that a position holds a record of some type or that two records differ. §4 states those rules.
+A context-free grammar cannot say that an index names a record of its block or that two records differ. §4 states those rules.
 
 ## 3. Micrograph
 
-A micrograph, the document, is one JSON array of records. Each record is an object whose `type` names what it is. A reference is a position in the whole array, so every document has one numbering, and the stored form is the served form.
+A micrograph, the document, is one JSON object: `spec`, `version`, then one block per record type, each a list of records. A reference is an index in its target's block, so every document has one numbering per block, and the stored form is the served form.
 
 Its text is I-JSON (RFC 7493): UTF-8 with no lone surrogate or noncharacter in a string or member name (RFC 7493, section 2.1), no number's magnitude past binary64's range (section 2.2's SHOULD NOT, required here; precision is not checked), and no object repeating a member name (section 2.3). Readers refuse other text with a `GraphTextError`, naming one break where there are several; one that reads parsed JSON cannot see a repeated name. Writers refuse such strings with a `TypeError`.
 
@@ -80,44 +80,60 @@ Its arrays and objects nest at most `GRAPH_MAX_DEPTH` (64) deep: each one level 
 The grammar names version 1's members exactly; it has no placeholders for extensions. A later grammar is a superset (§9), and readers parse leniently.
 
 ```ebnf
-Micrograph       ::= [ Header, Package*, Dependency*, Replacement*, DependencyGroup*,
-                       Member*, Workspace*, Producer*, Declaration*, Chunk*, Overlay* ]
+Micrograph       ::= { spec: "micro-sbom", version: 1,
+                       package?: [Package+], dependency?: [Dependency+],
+                       replacement?: [Replacement+], dependencyGroup?: [DependencyGroup+],
+                       member?: [Member+], workspace?: [Workspace+], producer?: [Producer+],
+                       declaration?: [Declaration+], chunk?: [Chunk+], overlay?: [Overlay+] }
 
-Header           ::= { type: "header", spec: "micro-sbom", version: 1 }
-
-Package          ::= { type: "package", id: String }
+Package          ::= { id: String }
 Dependency       ::= MemberDependency | PackageDependency
-MemberDependency ::= { type: "dependency", member: MemberAt,
-                       dependsOn?: [DependencyAt+] }                    -- a module
+MemberDependency ::= { member: MemberAt, dependsOn?: [DependencyAt+] }  -- a module
 PackageDependency
-                 ::= { type: "dependency", package: PackageAt, Listed?,
+                 ::= { package: PackageAt, Listed?,
                        dependsOn?: [DependencyAt+] }                    -- a package
 Listed           ::= unresolved: true                                   -- more may exist
                    | unresolved: true, incomplete: true                 -- more exist
-Replacement      ::= { type: "replacement", from: DependencyAt, to: DependencyAt }
-DependencyGroup  ::= { type: "dependencyGroup", name: String, Listed?,
+Replacement      ::= { from: DependencyAt, to: DependencyAt }
+DependencyGroup  ::= { name: String, Listed?,
                        direct?: [DependencyAt+], replacements?: [ReplacementAt+] }
-Member           ::= { type: "member", key: String, package?: PackageAt,
+Member           ::= { key: String, package?: PackageAt,
                        dependencyGroups?: [DependencyGroupAt+] }
-Workspace        ::= { type: "workspace", root: MemberAt, members: [MemberAt+],
+Workspace        ::= { root: MemberAt, members: [MemberAt+],
                        unreached?: [DependencyAt+] }
-Producer         ::= { type: "producer", tool: String, source?: Path,
+Producer         ::= { tool: String, source?: Path,
                        run?: String, workspaces: [WorkspaceAt+] }
 
-Declaration      ::= { type: "declaration", name: String, ... }     -- §8
-Chunk            ::= { type: "overlay", name: String, declaration?: DeclarationAt,
+Declaration      ::= { name: String, ... }                              -- §8
+Chunk            ::= { name: String, declaration?: DeclarationAt,
                        value: Json }                                    -- §8
-Overlay          ::= { type: "overlay", name: String, declaration?: DeclarationAt,
+Overlay          ::= { name: String, declaration?: DeclarationAt,
                        scope: [Nat*], subjects: Nat, (Column | Sparse) } -- §8
 
-PackageAt        ::= Nat   -- the position of a package record; likewise DependencyAt,
+PackageAt        ::= Nat   -- an index in the package block; likewise DependencyAt,
                            -- ReplacementAt, DependencyGroupAt, MemberAt, WorkspaceAt,
                            -- DeclarationAt
 Path             ::= String                             -- relative to the producer's input
 ```
 
-- Position 0 is the header. Its `spec` names the spec the document is written in: a document whose header's `spec` is not exactly `micro-sbom` is not a MicroSBOM (W0). `version` is a positive integer, the version of MicroSBOM the document is written in; a reader takes, converts or refuses it as E5 says.
-- After the header come the blocks, one per record type, in the order above. Within a block, records are in §6's order.
+- **Keys.** The grammar names blocks and members; the micrograph writes each under its key, declared in the spec's JSON (`src/format/micro-sbom-spec.json`). `spec` and `version` keep their names. A key, once released, never changes.
+
+  | Block | Key | Members by key |
+  | --- | --- | --- |
+  | package | `k` | `i` id |
+  | dependency | `d` | `m` member, `p` package, `u` unresolved, `i` incomplete, `d` dependsOn |
+  | replacement | `r` | `f` from, `t` to |
+  | dependencyGroup | `g` | `n` name, `u` unresolved, `i` incomplete, `d` direct, `r` replacements |
+  | member | `m` | `k` key, `p` package, `d` dependencyGroups |
+  | workspace | `w` | `r` root, `m` members, `u` unreached |
+  | producer | `p` | `t` tool, `s` source, `r` run, `w` workspaces |
+  | declaration | `e` | `n` name, `s` subject, `r` repeatable, `h` shared, `v` value, `u` uses |
+  | chunk | `c` | `n` name, `d` declaration, `v` value |
+  | overlay | `o` | `n` name, `d` declaration, `s` scope, `u` subjects, `v` values, `c` column, `l` lengths, `a` at, `e` entries |
+
+  A spec editor gives a block the letter its path step has in §8, and a member its name's first letter, or the next letter of its name no other member of the record has taken. Keys are distinct within a record and among blocks; compiling a spec refuses a written member with no key, a key naming no member, and a repeated key.
+- `spec` names the spec the document is written in: a document whose `spec` is not exactly `micro-sbom` is not a MicroSBOM (W0). `version` is a positive integer, the version of MicroSBOM the document is written in; a reader takes, converts or refuses it as E5 says.
+- Then come the blocks, in the order above (W11); an empty block is left out. Within a block, records are in §6's order.
 - A package's `id` is an opaque string the host chooses. MicroSBOM only compares these strings; it never parses or canonicalizes them. A host gives the builder a function from its own package type to that string, and readers a function back.
 
 ## 3a. Macrograph
@@ -169,13 +185,13 @@ MacroOverlays      ::= Json   -- an object: each overlay the subject has a value
 Index              ::= Nat    -- a position in the enclosing workspace's dependencies
 ```
 
-- **Header.** `spec` and `version` are the micrograph header's.
+- **Header.** `spec` and `version` are the micrograph's.
 - **A workspace's dependencies** are those its members' groups reach through `direct` and their replacements' `from` and `to`, and its `unreached`, then everything their `dependsOn` reach, in document order: children first, except within a cycle. A dependency two workspaces reach is written in each.
 - **Order.** Producers are in block order and a producer's `workspaces` ascending; ordered lists keep their order. `dependsOn` and `unreached` are ascending, and `replacements` are by `from`.
 - **Subjects.** A producer, workspace, member or group has its values on its own object. A use is listed in its group's `uses`, and a member dependency in its member's `dependencies`, by its dependency's index, ascending. A producer package has its values on its producer's first object of the package: through the producer's `workspaces` in order, each workspace's members' `package`, then its `dependencies`, each in order. A package is listed in the top-level `packages`, in the order of the package block, its `package` with no values. Only subjects with a value are listed.
 - **Values.** A repeatable overlay's value is the list of its values, sorted by their canonical JSON (§6). `overlays` and every value in it have their object members in code-unit order, whatever order the writer gave them in.
 - **Writing.** `exportMicroSBOM`, with encoding `macrograph`, writes the macrograph of a loaded overlay set (`MicroSBOMOverlays`): of what a builder recorded without writing the micrograph, or of a micrograph a reader loaded. It refuses a value of a subject the document does not have, as the document's writer does. It writes JSON, each object and list on one line where that fits in 80 columns, and the rest of an object's members in the grammar's order. It streams: of the text, it holds only the chunk and the line it writes. `microSBOMMacrograph` gives the macrograph as an object, and `macrographText` lays that out the same way.
-- **Reading.** `importMicroSBOM` reads a micrograph, an array, or a macrograph, an object whose `encoding` is `macrograph`, into a loaded overlay set. A macrograph reads back to the micrograph it was written from. Its layout and member order are free. It skips members and overlay names it does not know (E3) and values of overlays writers leave out, and refuses what the micrograph's reader refuses, and text that is not I-JSON (§3). It refuses a macrograph that is not the one its graph writes: one listing a dependency or value twice, or out of the orders above.
+- **Reading.** `importMicroSBOM` reads a micrograph, an object with no `encoding`, or a macrograph, one whose `encoding` is `macrograph`, into a loaded overlay set. A macrograph reads back to the micrograph it was written from. Its layout and member order are free. It skips members and overlay names it does not know (E3) and values of overlays writers leave out, and refuses what the micrograph's reader refuses, and text that is not I-JSON (§3). It refuses a macrograph that is not the one its graph writes: one listing a dependency or value twice, or out of the orders above.
 
 ## 4. Well-formedness
 
@@ -197,13 +213,13 @@ A node or batch may list a target more than once. Before it checks a rule, the b
 
 **Header and order**
 
-- **W0.** The first record is the header, its `spec` is `micro-sbom`, and no other record is a header.
-- **W11.** Records are in the block order of §3: packages, dependencies, replacements, dependency groups, members, workspaces, producers, declarations, then overlays, those without a scope (chunks, §8) before those with one.
-- **W10.** Every reference points at an earlier record, with two exceptions: a module dependency's `member` edge, and `dependsOn` edges between the dependencies of one cycle. A chunk root (§8) points at an earlier record too: chunks precede scoped overlays (W11), and their own order (§6) puts each after those it holds. So does a declaration's `uses` and an overlay record's `declaration`. The dependency block is numbered children first; a cycle's dependencies are numbered together. Every other block is in rank order (§6). The builder numbers the records; producers record and compose in any order.
+- **W0.** The document is a JSON object whose `spec` is `micro-sbom`.
+- **W11.** `spec`, `version` and the blocks are in §3's order, each block a non-empty list. A reader ignores any other member (E3).
+- **W10.** Every reference within a block points at an earlier record, but `dependsOn` edges between the dependencies of one cycle. So does a chunk root (§8) within the chunk block, and a declaration's `uses`: their order (§6) puts each after those it holds. A reference to another block needs no order: the blocks' order (W11) puts each kind after those it names, but a module dependency's `member` edge. The dependency block is numbered children first; a cycle's dependencies are numbered together. Every other block is in rank order (§6). The builder numbers the records; producers record and compose in any order.
 
 **References and edges**
 
-- **W1.** Every reference is the position of a record of the type its edge targets.
+- **W1.** Every reference is the index of a record in the block its edge targets, and a record has the members its form requires.
 - **W2.** A dependency has the members of exactly one of its forms (`MemberDependency`, `PackageDependency`), and a dependency or group has one of `Listed`'s, or neither flag. So only a package dependency is `unresolved`, and only an `unresolved` one is `incomplete`.
 - **W3.** A workspace's `root` is one of its `members`.
 - **W3b.** A module dependency reached from a workspace names one of that workspace's members.
@@ -230,7 +246,7 @@ A node or batch may list a target more than once. Before it checks a rule, the b
 
 **Canonical form**
 
-- **W8.** No two records of a type are equal under §5. Every graph the builder writes is fully shared. Two chunks are equal when their names, declarations and the canonical JSON (§6) of their values are. Two declarations are equal when their members but `type` and `uses` are, and their `uses` name equal declarations. A reader drops members it does not know (E3), so declarations differing only in those are one once rewritten.
+- **W8.** No two records of a block are equal under §5. Every graph the builder writes is fully shared. Two chunks are equal when their names, declarations and the canonical JSON (§6) of their values are. Two declarations are equal when their members but `uses` are, and their `uses` name equal declarations. A reader drops members it does not know (E3), so declarations differing only in those are one once rewritten.
 - **W13.** Every workspace's dependencies are in lockfile form (§5).
 
 ## 5. Identity and sharing
@@ -270,13 +286,13 @@ Each workspace's dependencies stay in lockfile form (§5): it depends on that wo
   - Once nothing splits, every node has its own rank (W8).
 - Every block but the dependency block is in rank order. Set edges are ascending (W4).
 - The dependency block is numbered children first (W10), by a walk that goes through each producer in rank order, its `workspaces` in rank order, each workspace's `members` in order, each member's `dependencyGroups` in order with each group's `direct` in order and then its replacements in rank order, each followed by its `to`, then each workspace's `unreached`, and follows each dependency's `dependsOn` in rank order. A cycle's dependencies are numbered together, in rank order.
-- Declarations are ordered by level, then the canonical JSON of the record as written. Chunks are ordered by level, then declaration, one with none first, then name, then the canonical JSON of their value as written, in code-unit order. A record's level is 0 if its value, or a declaration's `uses`, holds no position, else one more than the highest level of the records it holds. So each record is written after those it holds, and its JSON depends only on earlier positions. Scoped overlay records follow §8's writing order.
-- Records are written as canonical JSON, so the same graph gives the same document, byte for byte. Canonical JSON is JSON with object members sorted by name in code-unit order, members with no value left out, no whitespace, and numbers and strings each in one fixed spelling, the one `canonicalJson` writes. Readers need not check the spelling.
+- Declarations are ordered by level, then the canonical JSON of the record as written. Chunks are ordered by level, then declaration, one with none first, then name, then the canonical JSON of their value as written, in code-unit order. A record's level is 0 if its value, or a declaration's `uses`, holds no index, else one more than the highest level of the records it holds. So each record is written after those it holds, and its JSON depends only on earlier indices. Scoped overlay records follow §8's writing order.
+- Each record is written as canonical JSON under its keys, and the document as `spec`, `version`, then its blocks in §3's order, with no whitespace, so the same graph gives the same document, byte for byte. Canonical JSON is JSON with object members sorted by name in code-unit order, members with no value left out, no whitespace, and numbers and strings each in one fixed spelling, the one `canonicalJson` writes. Readers need not check the spelling.
 - **Unordered digest.** Given which lists of a JSON value have no order, a list's or object's digest is the SHA-256 (FIPS 180-4), in lowercase hex, of its canonical JSON, with each list or object it holds written as that one's digest, a string; each unordered list's elements sorted by their text so written, in code-unit order; and a member holding an empty unordered list left out. So values equal but for those lists' order, and for such a list being empty or absent, have one digest (`unorderedDigest`).
 
 **Overlays.** Each input's overlays are mapped onto the composed document: a subject's path of nodes becomes the path of the nodes they merged into, and its values are laid out again in the composed document's order (§8). Two inputs that give one subject different values of a single-valued overlay are refused (O3), unless its spec merges them. Item spaces and chunks are written again from the composed values (§8), so equal items of two inputs are one item. Declared overlays are carried whether the composer's registry has them or not, with their declarations; equal declarations are one, and their overlays one overlay. So are built-ins the registry lacks.
 
-**Renumbering.** Composing, or cutting dependencies out of a workspace, renumbers every record through one map from old positions to new, overlay scopes and subjects included; item spaces and chunks are written again (§8). An item no remaining value holds is not written.
+**Renumbering.** Composing, or cutting dependencies out of a workspace, renumbers every record through one map per block from old indices to new, overlay scopes and subjects included; item spaces and chunks are written again (§8). An item no remaining value holds is not written.
 - **Cutting** takes a set of dependencies out of a workspace, judged on its readings (§5): an edge in a group's `direct`, a `dependsOn` or `unreached` is left out where it reads as one of them, after the group's replacements. So a stored edge to one of them that a replacement leads elsewhere stays, and one a replacement leads to one of them goes. The workspace is then written again in lockfile form (§5).
 - Cutting rebinds each overlay value to the new document (`rebindMicroSBOMOverlays`), given the cut. Uses and member dependencies are matched by walking each group's old and new readings side by side, and the workspace's old and new `unreached`. A dependency's counterpart is the new dependency whose reading is alike to its old reading with the cut left out: §5's one rule applied to both readings at once, so every path from the two reads the same. A dependency with no alike counterpart keeps no values, nor does what lies below it; one with two is left unbound and counted. Producers, workspaces, members and packages are matched by their identity fields, a workspace by its root's, and where new ones share those, by §5's one rule over all below them but dependencies and replacements; one that matches none or two of them is left unbound and counted. A new subject takes the values of the old subjects it stands for. Values of removed subjects are dropped. Rebinding takes `treeBudget` or `meter` as loading does (§8), one budget for both documents, charged for every dependency its walks read.
 
@@ -305,7 +321,7 @@ An overlay is one kind of statement about a MicroSBOM: what one producer, or a h
 
 ### Subjects and their order
 
-An overlay's spec names one subject kind. A subject is an occurrence, not a node: workspaces, members and groups are shared when alike (§5), so a group two members list is two subjects. The core alone fixes each kind's order. A subject is written as its **path**, the positions of the records that lead to it:
+An overlay's spec names one subject kind. A subject is an occurrence, not a node: workspaces, members and groups are shared when alike (§5), so a group two members list is two subjects. The core alone fixes each kind's order. A subject is written as its **path**, the indices of the records that lead to it, each in its kind's block:
 
 | Subject kind | Path | Order |
 |---|---|---|
@@ -326,7 +342,7 @@ An overlay's spec names one subject kind. A subject is an occurrence, not a node
 ### Records
 
 ```ebnf
-Declaration ::= { type: "declaration", name: String,
+Declaration ::= { name: String,
                   (subject: String, repeatable?: true | shared: true)?,
                   value: Type, uses?: [DeclarationAt+] }
 Type        ::= { type: "string" | "hex" | "natural" | "true" | "boolean" | "json" }
@@ -335,9 +351,8 @@ Type        ::= { type: "string" | "hex" | "natural" | "true" | "boolean" | "jso
               | { type: "object", properties: { (String: Type)* }, required?: [String+] }
               | { type: "union", alternatives: { (String: Type)+ } }
               | { ref: String }         -- the type of `uses` of that name
-Chunk       ::= { type: "overlay", name: String, declaration?: DeclarationAt,
-                  value: [Json+] | Symbols }
-Overlay     ::= { type: "overlay", name: String,  -- an overlay's, or a spot's (Items)
+Chunk       ::= { name: String, declaration?: DeclarationAt, value: [Json+] | Symbols }
+Overlay     ::= { name: String,         -- an overlay's, or a spot's (Items)
                   declaration?: DeclarationAt,
                   scope: [Nat*],        -- a prefix of subject paths
                   subjects: Nat,        -- how many subjects of its kind the scope has
@@ -345,7 +360,7 @@ Overlay     ::= { type: "overlay", name: String,  -- an overlay's, or a spot's (
 Column      ::= values: List, column: Symbols | Nat, lengths?: List
 Sparse      ::= at: List, (entries: List | values: List, column: Symbols | Nat)
               | entries: List             -- every subject, in order
-List        ::= [Json+] | Nat           -- in place, or the position of a chunk tree's root
+List        ::= [Json+] | Nat           -- in place, or the index of a chunk tree's root
 Symbols     ::= String                  -- indices into values, in base 62, of one width
 ```
 
@@ -366,26 +381,26 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
   So each spot has one type, the same in every record, and no value's encoding depends on the records before it.
 - **Item spaces as records.** A space's items are the subjects of scoped records with `scope` `[]` and `subjects` the number of items, item *i* being subject *i*: one record per member spot of an object type, or one at the space's own spot for any other type. An item with no value for a member has none in that member's record. A space with no record has as many items as the values holding them need. Every item of an overlay's space is held by one of its values; a shared type's may be held by an overlay a reader does not know.
 - **Lists.** Items share values, never membership: each list keeps its order, length and repeats, and belongs to the value holding it, so two producers' equal lists stay each producer's. Equal lists written in chunks are one chunk tree.
-- **Example.** In §10's document, a host overlay `example.affects` on packages, whose values are of the shared type `example.advisory`, adds two declarations (21, 22), its space's two items, one record per member, and one scoped record. Both failureaccess packages (1, 2) hold the first item, guava (3) the second:
+- **Example.** In §10's document, a host overlay `example.affects` on packages, whose values are of the shared type `example.advisory`, adds two declarations (0, 1), its space's two items, one record per member, and one scoped record. Both failureaccess packages (0, 1) hold the first item, guava (2) the second:
 
   ```json
-  {"name":"example.advisory","shared":true,"type":"declaration","value":{"properties":{"aliases":{"items":{"type":"string"},"type":"list"},"id":{"type":"string"},"summary":{"type":"string"}},"required":["id","summary"],"type":"object"}},
-  {"name":"example.affects","repeatable":true,"subject":"package","type":"declaration","uses":[21],"value":{"ref":"example.advisory"}},
-  {"declaration":21,"entries":["EX-2026-1","EX-2026-2"],"name":"example.advisory/id","scope":[],"subjects":2,"type":"overlay"},
-  {"declaration":21,"entries":["A flaw in failureaccess before 1.0.3","A flaw in guava 33"],"name":"example.advisory/summary","scope":[],"subjects":2,"type":"overlay"},
-  {"at":[0,1,1],"declaration":22,"entries":[[0],[0],[1]],"name":"example.affects","scope":[],"subjects":5,"type":"overlay"}
+  {"h":true,"n":"example.advisory","v":{"properties":{"aliases":{"items":{"type":"string"},"type":"list"},"id":{"type":"string"},"summary":{"type":"string"}},"required":["id","summary"],"type":"object"}},
+  {"n":"example.affects","r":true,"s":"package","u":[0],"v":{"ref":"example.advisory"}},
+  {"d":0,"e":["EX-2026-1","EX-2026-2"],"n":"example.advisory/id","s":[],"u":2},
+  {"d":0,"e":["A flaw in failureaccess before 1.0.3","A flaw in guava 33"],"n":"example.advisory/summary","s":[],"u":2},
+  {"a":[0,1,1],"d":1,"e":[[0],[0],[1]],"n":"example.affects","s":[],"u":5}
   ```
 
-- **Chunks.** A list of at most eight elements, or whose elements' sizes total at most 1024, is written in place; any other as the position of its chunk tree's root. This holds for every list of item numbers a value is written as, and for a scoped record's `at`, `entries`, `values` and `lengths`. A `column` too, its elements its symbols. A `json` value is never chunked.
+- **Chunks.** A list of at most eight elements, or whose elements' sizes total at most 1024, is written in place; any other as the index of its chunk tree's root in the chunk block. This holds for every list of item numbers a value is written as, and for a scoped record's `at`, `entries`, `values` and `lengths`. A `column` too, its elements its symbols. A `json` value is never chunked.
   - **Leaves:** going through the elements in order, a chunk ends after an element of size *s* whose cut value is below *s*·2<sup>20</sup>; after an element that brings the chunk's sizes to 16384 or more; or at the list's end. Each chunk is a record named `<spot>/chunk` whose value is the chunk's elements as written. A column's is its symbols as one string, which a reader splits by the form's symbol width, whatever the other members' chunks.
-  - **Above:** while there is more than one chunk, their positions are chunked into records named `<spot>/chunks`: a chunk ends after a position whose digest's first 32 bits are below 2<sup>28</sup>, after its 64th position, or at the level's end. The one record left is the root.
-  - **Digest:** a record's is the SHA-256 (FIPS 180-4) of its value's canonical JSON, each position it holds replaced by that position's record's digest as a lowercase hex string.
-  - **Cut value:** a position's is its record's digest's first 32 bits, read big-endian. Any other element's is the XXH32 digest, seed 0 (the xxHash specification 0.2.0, `Cyan4973/xxHash` `doc/xxhash_spec.md`), of its canonical JSON's UTF-8 bytes, as an unsigned 32-bit integer.
-  - **Size:** an element's is the number of UTF-8 bytes of its canonical JSON, a position's that of its digest as a lowercase hex string. A symbol is a string.
+  - **Above:** while there is more than one chunk, their indices are chunked into records named `<spot>/chunks`: a chunk ends after an index whose chunk's digest's first 32 bits are below 2<sup>28</sup>, after its 64th index, or at the level's end. The one record left is the root.
+  - **Digest:** a record's is the SHA-256 (FIPS 180-4) of its value's canonical JSON, each index it holds replaced by that chunk's digest as a lowercase hex string.
+  - **Cut value:** an index's is its chunk's digest's first 32 bits, read big-endian. Any other element's is the XXH32 digest, seed 0 (the xxHash specification 0.2.0, `Cyan4973/xxHash` `doc/xxhash_spec.md`), of its canonical JSON's UTF-8 bytes, as an unsigned 32-bit integer.
+  - **Size:** an element's is the number of UTF-8 bytes of its canonical JSON, an index's that of its chunk's digest as a lowercase hex string. A symbol is a string.
   - Cut values, digests and sizes follow content, so renumbering moves no boundary, and equal lists give equal trees whoever writes them.
-  - A cut value only chooses where chunks end. No identity rests on it: chunks are equal (W8) by name and canonical JSON, records refer to positions, never to cut values, and elements whose cut values collide stay distinct.
+  - A cut value only chooses where chunks end. No identity rests on it: chunks are equal (W8) by name and canonical JSON, records refer to indices, never to cut values, and elements whose cut values collide stay distinct.
   - **Spot:** the name of the record holding the list, `/`, and the member holding it: `at`, `entries`, `values`, `lengths` or `column`, or `value` for a value's own list. A package's long list of `example.affects` advisories is chunked into `example.affects/value/chunk` records, the record's long `entries` into `example.affects/entries/chunk`, and the long `aliases` of an advisory into `example.advisory/aliases/value/chunk`.
-- **Writing.** The builder writes one record per subject's parent scope (its path without the last position) that has a value, and one per item space's spot that has a value: records by declaration, those with none first, then by name, each name's in the order the walk first reaches their scopes. Another writer starts from the parent scope too, and has a reason for any other. It writes the declarations its records name, and those they use.
+- **Writing.** The builder writes one record per subject's parent scope (its path without the last index) that has a value, and one per item space's spot that has a value: records by declaration, those with none first, then by name, each name's in the order the walk first reaches their scopes. Another writer starts from the parent scope too, and has a reason for any other. It writes the declarations its records name, and those they use.
 
 ### Forms
 
@@ -403,10 +418,10 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
 
 ### Checking
 
-- **O1.** A record's scope is a prefix of at least one subject path of its overlay's kind; no two records of one overlay and name have the same scope, or scopes where one is a prefix of the other. A record without a scope is a chunk. A scoped record named for a spot of an item space of an overlay or shared type, other than the overlay's own, has the scope `[]` and is the only record of its overlay and name. A declaration is as Declarations says, declares no built-in as the built-in is, its `subject` a subject kind, a single-valued overlay's value no union, its `uses` earlier declarations, ascending, and `value` a type that compiles; a record's or declaration's `declaration` and `uses` name one; a record's names that of an overlay or shared type, whose name the record's is or starts with, then `/`; and every declaration is, or equals, one a record's `declaration` or a declaration's `uses` names.
+- **O1.** A record's scope is a prefix of at least one subject path of its overlay's kind; no two records of one overlay and name have the same scope, or scopes where one is a prefix of the other. A record named for a spot of an item space of an overlay or shared type, other than the overlay's own, has the scope `[]` and is the only record of its overlay and name. A declaration is as Declarations says, declares no built-in as the built-in is, its `subject` a subject kind, a single-valued overlay's value no union, its `uses` earlier declarations, ascending, and `value` a type that compiles; a record's or declaration's `declaration` and `uses` name one; a record's names that of an overlay or shared type, whose name the record's is or starts with, then `/`; and every declaration is, or equals, one a record's `declaration` or a declaration's `uses` names.
 - **O2.** A scoped record has `subjects`, the number of subjects its scope covers, and is in one of the forms above: a Column or a Sparse, with no empty `at`, `values`, `entries` or `lengths`, and every symbol an index its form allows. Its form fits that count: every position in range, `lengths` summing to it, `entries` with no `at` holding one entry per subject. The records of one item space give one count.
 - **O3.** Every value is one its spec accepts, written as Items says, and a single-valued overlay gives a subject one value: values that meet on one subject are equal, unless its spec merges them. A repeatable overlay's value is a non-empty list, sorted by canonical JSON as read, without repeats. A form's `values` are sorted by canonical JSON as read, without repeats. Every item number is below its space's count. A space's items are sorted by canonical JSON as read, without repeats, and each item of an overlay's space is held by a value. A union's value is at exactly one alternative's spot, and no earlier alternative accepts it. A `hex` value is written as the padded base64 of at least one byte, the one spelling those bytes have. A map's entries are in ascending key order, without repeats. A subject's value as read, a repeatable overlay's list of values, and an item nest at most `GRAPH_MAX_VALUE_DEPTH` (48) deep, each item and chunked list counted in full where it occurs (§3's depth, a scalar at 0). The micrograph writes an item as its number, so a value is shallow there but nests as read, as the macrograph writes it; a value sits at most 13 levels below a macrograph's root, a namespace's object included, so this keeps both encodings within `GRAPH_MAX_DEPTH`. Readers count it from the records before building any value; writers refuse to hold a deeper value.
-- **O4.** Every list Chunks does not write in place, and no other, is written as a chunk root: the position of an earlier record named for its spot, whose tree is the one Chunks gives its elements, each record after those it holds.
+- **O4.** Every list Chunks does not write in place, and no other, is written as a chunk root: the index of an earlier chunk named for its spot, whose tree is the one Chunks gives its elements, each record after those it holds.
 - A reader skips an overlay record with no `declaration` whose name is no built-in's, alone or then `/` (E3).
 - A reader reads the records of each registered overlay from the declaration equal to the one it registers, or the built-in it registers unchanged. It holds every other declared overlay and built-in too, checked against its type alone, so composition carries it (§6).
 - A reader refuses a document whose declarations, scoped records, records of their item spaces, or chunks they hold, break O1 to O4.
@@ -545,10 +560,10 @@ What an SPDX 2.3 JSON document states beyond the core (`SPDX_OVERLAYS`, `src/spd
 ## 9. Versions and extension
 
 - **E1. New overlays.** A new kind of statement is a new overlay in a registry (§8). No new version.
-- **E2. A later grammar is a superset.** It may add members to any record (an edge, an optional field) and add record types, with no new version. Writers include new edges in a node's identity (§5).
-- **E3. Readers parse leniently.** A reader ignores any object member and record type it doesn't know, and any overlay record of no declaration and no built-in (§8), though their text is I-JSON too (§3). Every record is a JSON object; one that is not breaks E3.
+- **E2. A later grammar is a superset.** It may add members to any record (an edge, an optional field) and add blocks, each under a key not yet taken (§3), with no new version. Writers include new edges in a node's identity (§5).
+- **E3. Readers parse leniently.** A reader ignores any object member and block it doesn't know, and any overlay record of no declaration and no built-in (§8), though their text is I-JSON too (§3). Every record is a JSON object; one that is not breaks E3.
 - **E4. Closed core.** A change to an existing kind's identity fields or required edges, to §5, or to the block order is a new `version`. A change to an overlay's subject kind or the meaning of its values is a new overlay name; a change to §8's orders or forms is a new `version`.
-- **E5. Converting older versions.** One reader takes the current `version` as is, converts older versions to it, and refuses any other `version`, or a header without one. So assemblers see only the current version. A conversion is never edited after it is written.
+- **E5. Converting older versions.** One reader takes the current `version` as is, converts older versions to it, and refuses any other `version`, or a document without one. So assemblers see only the current version. A conversion is never edited after it is written.
 - **E6. Rolling out a new version.** A reader of version n+1 is deployed before any writer of n+1.
 - **E7. Referenced types.** A change to a type an overlay names for its values is a change to that overlay. One that a reader of the old type cannot read is a new overlay name (E4). One it can, such as a new optional member, is not (E2).
 
@@ -557,53 +572,70 @@ What an SPDX 2.3 JSON document states beyond the core (`SPDX_OVERLAYS`, `src/spd
 A Maven reactor: modules `a` and `b` share a parent. `a` uses guava, which uses failureaccess 1.0.2, and declares guava in `a/pom.xml`. `b` depends on module `a` and on jimfs, which uses guava, and `b` manages failureaccess to 1.0.1.
 
 ```json
-[
-  {"spec":"micro-sbom","type":"header","version":1},
-  {"id":"pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar","type":"package"},
-  {"id":"pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar","type":"package"},
-  {"id":"pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar","type":"package"},
-  {"id":"pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar","type":"package"},
-  {"id":"pkg:maven/org.example/a@1.0","type":"package"},
-  {"package":2,"type":"dependency"},
-  {"dependsOn":[6],"package":3,"type":"dependency"},
-  {"dependsOn":[7],"package":4,"type":"dependency"},
-  {"member":16,"type":"dependency"},
-  {"package":1,"type":"dependency"},
-  {"dependsOn":[10],"package":3,"type":"dependency"},
-  {"from":7,"to":11,"type":"replacement"},
-  {"direct":[7],"name":"main","type":"dependencyGroup"},
-  {"direct":[8,9],"name":"main","replacements":[12],"type":"dependencyGroup"},
-  {"direct":[7],"name":"test","type":"dependencyGroup"},
-  {"dependencyGroups":[13,15],"key":"org.example:a","package":5,"type":"member"},
-  {"dependencyGroups":[14],"key":"org.example:b","type":"member"},
-  {"key":"org.example:parent","type":"member"},
-  {"members":[18,16,17],"root":18,"type":"workspace"},
-  {"source":"pom.xml","tool":"maven","type":"producer","workspaces":[19]},
-  {"at":[0],"entries":[[0]],"name":"declarations","scope":[20,19,16],"subjects":2,"type":"overlay"},
-  {"entries":[961],"name":"declarations//end","scope":[],"subjects":1,"type":"overlay"},
-  {"entries":["a/pom.xml"],"name":"declarations//file","scope":[],"subjects":1,"type":"overlay"},
-  {"entries":[812],"name":"declarations//start","scope":[],"subjects":1,"type":"overlay"},
-  {"entries":[[2],[0],[1]],"name":"definedAt","scope":[20,19],"subjects":3,"type":"overlay"},
-  {"entries":["a/pom.xml","b/pom.xml","pom.xml"],"name":"definedAt//file","scope":[],"subjects":3,"type":"overlay"},
-  {"entries":[[0,1]],"name":"environment","scope":[20],"subjects":1,"type":"overlay"},
-  {"entries":["java","maven"],"name":"environment//key","scope":[],"subjects":2,"type":"overlay"},
-  {"entries":["21.0.3","3.9.9"],"name":"environment//value","scope":[],"subjects":2,"type":"overlay"},
-  {"entries":[0],"name":"producer","scope":[],"subjects":1,"type":"overlay"},
-  {"entries":["example-tool"],"name":"producer/name","scope":[],"subjects":1,"type":"overlay"},
-  {"entries":["1.0.0"],"name":"producer/version","scope":[],"subjects":1,"type":"overlay"}
-]
+{
+  "spec": "micro-sbom",
+  "version": 1,
+  "k": [
+    {"i":"pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar"},
+    {"i":"pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar"},
+    {"i":"pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar"},
+    {"i":"pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar"},
+    {"i":"pkg:maven/org.example/a@1.0"}
+  ],
+  "d": [
+    {"p":1},
+    {"d":[0],"p":2},
+    {"d":[1],"p":3},
+    {"m":0},
+    {"p":0},
+    {"d":[4],"p":2}
+  ],
+  "r": [
+    {"f":1,"t":5}
+  ],
+  "g": [
+    {"d":[1],"n":"main"},
+    {"d":[2,3],"n":"main","r":[0]},
+    {"d":[1],"n":"test"}
+  ],
+  "m": [
+    {"d":[0,2],"k":"org.example:a","p":4},
+    {"d":[1],"k":"org.example:b"},
+    {"k":"org.example:parent"}
+  ],
+  "w": [
+    {"m":[2,0,1],"r":2}
+  ],
+  "p": [
+    {"s":"pom.xml","t":"maven","w":[0]}
+  ],
+  "o": [
+    {"a":[0],"e":[[0]],"n":"declarations","s":[0,0,0],"u":2},
+    {"e":[961],"n":"declarations//end","s":[],"u":1},
+    {"e":["a/pom.xml"],"n":"declarations//file","s":[],"u":1},
+    {"e":[812],"n":"declarations//start","s":[],"u":1},
+    {"e":[[2],[0],[1]],"n":"definedAt","s":[0,0],"u":3},
+    {"e":["a/pom.xml","b/pom.xml","pom.xml"],"n":"definedAt//file","s":[],"u":3},
+    {"e":[[0,1]],"n":"environment","s":[0],"u":1},
+    {"e":["java","maven"],"n":"environment//key","s":[],"u":2},
+    {"e":["21.0.3","3.9.9"],"n":"environment//value","s":[],"u":2},
+    {"e":[0],"n":"producer","s":[],"u":1},
+    {"e":["example-tool"],"n":"producer/name","s":[],"u":1},
+    {"e":["1.0.0"],"n":"producer/version","s":[],"u":1}
+  ]
+}
 ```
 
-- Every reference points back, but module `a`'s dependency (9), whose `member` edge points at member 16.
-- The same guava dependency (7) serves both of `a`'s dependency groups.
-- jimfs's `dependsOn` points at guava's usual dependency (7): two groups use it, one uses the other. `b`'s group replaces it with guava on failureaccess 1.0.1 (11), so a difference below guava is stated once, not by a copy of jimfs.
+- Each reference within a block points back; module `a`'s dependency 3 names member 0, in a later block.
+- The same guava dependency 1 serves both of `a`'s dependency groups.
+- jimfs's `dependsOn` points at guava's usual dependency 1: two groups use it, one uses the other. `b`'s group replaces it with guava on failureaccess 1.0.1 (dependency 5), so a difference below guava is stated once, not by a copy of jimfs.
 - guava is direct in `a`'s groups, and a group's `direct` points at the dependency it uses, so those need no replacement.
-- Packages sort by `id` in code-unit order; members sort by key, so the root is member 18.
+- Packages sort by `id` in code-unit order; members sort by key, so the root is member 2.
 - `a`'s two groups are one `main` and one `test` node: nothing in the core says `test` is for development. A host that needs that registers an overlay on groups.
 - Each overlay has one record, at its subjects' parent scope, and each item space one per spot, all with few mostly distinct values (3*k* > *s*), so each is a Sparse with `entries`.
-- A `Location` is an item: `definedAt`'s are sorted by content, so `a/pom.xml` is item 0. The member subjects of workspace `[20, 19]` are the parent, `a` and `b`, in the workspace's order, so `definedAt` lists item 2, `pom.xml`, first.
+- A `Location` is an item: `definedAt`'s are sorted by content, so `a/pom.xml` is item 0. The member subjects of workspace `[0, 0]` are the parent, `a` and `b`, in the workspace's order, so `definedAt` lists item 2, `pom.xml`, first.
 - `environment`'s map is the list of its entries, items of `environment/`, whose keys and values have records of their own.
-- `a`'s member dependencies, under scope `[20, 19, 16]`, are guava (7) then failureaccess 1.0.2 (6); guava, the first, is declared in a region of `a/pom.xml`.
+- `a`'s member dependencies, under scope `[0, 0, 0]`, are guava (dependency 1) then failureaccess 1.0.2 (dependency 0); guava, the first, is declared in a region of `a/pom.xml`.
 
 The same document as a macrograph (§3a):
 

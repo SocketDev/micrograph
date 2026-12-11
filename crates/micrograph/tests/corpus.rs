@@ -322,6 +322,12 @@ fn query_corpus() {
 }
 
 // Overlays are the host's, so their rules are left to the host's validator.
+#[derive(serde::Deserialize)]
+struct RawCase<'a> {
+    #[serde(borrow)]
+    document: &'a serde_json::value::RawValue,
+}
+
 #[test]
 fn validate_corpus_core_rules() {
     let spec = Spec::compile(&read("specs/micro-sbom.json")).expect("a spec");
@@ -333,7 +339,9 @@ fn validate_corpus_core_rules() {
     {
         let case: Value = serde_json::from_str(line).expect("a case is JSON");
         run += 1;
-        let document = serde_json::to_vec(&case["document"]).expect("a document");
+        // A Value sorts members, and a micrograph's block order is a rule (W11).
+        let raw: RawCase = serde_json::from_str(line).expect("a case is JSON");
+        let document = raw.document.get().as_bytes().to_vec();
         let problems = core_problems(&spec, &document).expect("a document of JSON");
         let found: BTreeSet<&str> = problems
             .iter()

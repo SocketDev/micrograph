@@ -3,6 +3,7 @@
   "encoding": "macrograph",
   "version": 1,
   "declarations": [
+    { "name": "test.note", "shared": true, "value": { "type": "json" } },
     { "name": "test.group", "subject": "group", "value": { "type": "json" } },
     {
       "name": "test.member",
@@ -15,7 +16,6 @@
       "subject": "memberDependency",
       "value": { "type": "json" }
     },
-    { "name": "test.note", "shared": true, "value": { "type": "json" } },
     {
       "name": "test.producer",
       "subject": "producer",
@@ -42,7 +42,7 @@
         },
         "type": "object"
       },
-      "uses": [3]
+      "uses": [0]
     }
   ],
   "producers": [

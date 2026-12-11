@@ -1,15 +1,30 @@
-[
-  {"spec":"micro-sbom","type":"header","version":1},
-  {"id":"alpha@1.0.0","type":"package"},
-  {"id":"beta@2.0.0","type":"package"},
-  {"id":"gamma@3.0.0","type":"package"},
-  {"package":3,"type":"dependency"},
-  {"dependsOn":[4],"package":1,"type":"dependency"},
-  {"dependsOn":[4],"package":2,"type":"dependency"},
-  {"direct":[5,6],"name":"main","type":"dependencyGroup"},
-  {"dependencyGroups":[7],"key":".","type":"member"},
-  {"members":[8],"root":8,"type":"workspace"},
-  {"source":"project.manifest","tool":"example-tool","type":"producer","workspaces":[9]},
-  {"entries":[[0]],"name":"definedAt","scope":[10,9],"subjects":1,"type":"overlay"},
-  {"entries":["project.manifest"],"name":"definedAt//file","scope":[],"subjects":1,"type":"overlay"}
-]
+{
+  "spec": "micro-sbom",
+  "version": 1,
+  "k": [
+    {"i":"alpha@1.0.0"},
+    {"i":"beta@2.0.0"},
+    {"i":"gamma@3.0.0"}
+  ],
+  "d": [
+    {"p":2},
+    {"d":[0],"p":0},
+    {"d":[0],"p":1}
+  ],
+  "g": [
+    {"d":[1,2],"n":"main"}
+  ],
+  "m": [
+    {"d":[0],"k":"."}
+  ],
+  "w": [
+    {"m":[0],"r":0}
+  ],
+  "p": [
+    {"s":"project.manifest","t":"example-tool","w":[0]}
+  ],
+  "o": [
+    {"e":[[0]],"n":"definedAt","s":[0,0],"u":1},
+    {"e":["project.manifest"],"n":"definedAt//file","s":[],"u":1}
+  ]
+}

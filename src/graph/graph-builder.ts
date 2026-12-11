@@ -1,12 +1,9 @@
 import { arrayUniq, sortedUniq } from '../util/arrays.js'
 import {
-  canonicalJson,
   compareCodeUnits,
   refuseNonIJsonString,
 } from '../util/canonical-json.js'
 import {
-  classifyGraphRecords,
-  graphHeaderBreak,
   graphNodeBreak,
   graphListBreak,
   graphReachedWithinBreaks,
@@ -14,7 +11,9 @@ import {
 import {
   graphFormFailure,
   graphFormOf,
+  graphKindAt,
 } from './graph-spec.js'
+import { graphBlockKeys, graphLayout, graphLayoutNodes, graphNodeNamed } from './graph-layout.js'
 import { graphRecordReader, parseGraphRecord } from './graph-records.js'
 import { graphRecordAccess, refuseGraphText } from './graph-validate.js'
 import { IdTable, finishHash, hashInt, hashSeed } from '../util/int-list-index.js'
@@ -34,6 +33,7 @@ import type {
   GraphSlot,
   GraphSpec,
 } from './graph-spec.js'
+import type { GraphLayout, GraphWrittenRecord } from './graph-layout.js'
 import type { GraphRecord, GraphRecordReader } from './graph-records.js'
 
 // Edges are store nodes or, in a batch, refs it reserved.
@@ -62,13 +62,7 @@ function emptyTables(spec: GraphSpec): Tables {
   return spec.kinds.map(() => [])
 }
 
-export function graphKindAt(spec: GraphSpec, kind: number): GraphKind {
-  const found = spec.kinds[kind]
-  if (!found) {
-    throw new Error(`No ${spec.name} kind ${kind}`)
-  }
-  return found
-}
+export { graphKindAt }
 
 export function graphKindNamed(spec: GraphSpec, name: string): GraphKind {
   const index = spec.kindIndex.get(name)
@@ -128,7 +122,6 @@ function slotsOfRow(
 
 class BuilderTables {
   readonly stepIsSet: boolean
-  readonly header: string
   readonly fields: (readonly Field[])[][]
 
   constructor(readonly spec: GraphSpec) {
@@ -136,11 +129,6 @@ class BuilderTables {
     this.stepIsSet =
       numbering !== undefined &&
       graphKindAt(spec, numbering.kind).arities[numbering.step] === 'set'
-    this.header = canonicalJson({
-      [spec.typeMember]: spec.headerType,
-      spec: spec.name,
-      version: spec.version,
-    })
     this.fields = fieldTables(spec)
   }
 
@@ -421,19 +409,54 @@ function canonicalTargets(
 
 export const CHUNK_SIZE = 1 << 16
 
+/** A micrograph's text (§3): its header, then each block's records in turn. */
 export async function* documentChunks(
-  records: AsyncIterable<string>,
+  spec: GraphSpec,
+  records: AsyncIterable<GraphWrittenRecord>,
   size: number,
 ): AsyncGenerator<string> {
   const chunks = new TextChunks(size)
-  let first = true
-  yield* chunks.write('[')
-  for await (const text of records) {
-    yield* chunks.write(`${first ? '' : ','}${text}`)
-    first = false
+  const order = graphBlockKeys(spec)
+  let block = -1
+  yield* chunks.write(
+    `{"spec":${JSON.stringify(spec.name)},"version":${spec.version}`,
+  )
+  for await (const record of records) {
+    if (record.block === order[block]) {
+      yield* chunks.write(`,${record.text}`)
+      continue
+    }
+    const next = order.indexOf(record.block)
+    if (next <= block) {
+      throw new Error(`A record of block ${record.block} follows a later block`)
+    }
+    yield* chunks.write(`${block < 0 ? '' : ']'},${JSON.stringify(record.block)}:[${record.text}`)
+    block = next
   }
-  yield* chunks.write(']')
+  yield* chunks.write(block < 0 ? '}' : ']}')
   yield* chunks.end()
+}
+
+/** A micrograph read back from its records, without its whole text at once. */
+export async function graphDocument<D extends object>(
+  spec: GraphSpec,
+  records: AsyncIterable<GraphWrittenRecord>,
+): Promise<D> {
+  const doc: D = JSON.parse(`{"spec":${JSON.stringify(spec.name)},"version":${spec.version}}`)
+  let block = ''
+  let list: unknown[] = []
+  for await (const record of records) {
+    if (record.block !== block) {
+      if (Object.hasOwn(doc, record.block)) {
+        throw new Error(`A record of block ${record.block} follows a later block`)
+      }
+      block = record.block
+      list = []
+      Object.assign(doc, { [block]: list })
+    }
+    list.push(JSON.parse(record.text))
+  }
+  return doc
 }
 
 export class TextChunks {
@@ -706,10 +729,10 @@ export class GraphBuilder<
   }
 
   /**
-   * Into an empty store, takes a document in the spec's order. The numbering
-   * is `doc`'s own positions, skipped records included.
+   * Into an empty store, takes a document. The numbering is the document's
+   * own (§3).
    */
-  loadWritten(doc: readonly unknown[]): Promise<GraphBuilderNumbering<Kind>> {
+  loadWritten(doc: unknown): Promise<GraphBuilderNumbering<Kind>> {
     return this.exclusively('loading a document', () => this.loadInto(doc))
   }
 
@@ -721,70 +744,35 @@ export class GraphBuilder<
     }
   }
 
-  private async loadInto(
-    doc: readonly unknown[],
-  ): Promise<GraphBuilderNumbering<Kind>> {
+  private async loadInto(doc: unknown): Promise<GraphBuilderNumbering<Kind>> {
     if (this.size) {
       throw new Error('Only an empty store loads a written document')
     }
-    await this.checkDocument(doc)
-    const { codes, outOfBlock } = classifyGraphRecords(doc, this.spec)
-    // Overlay records are the overlays' to check.
-    const first = outOfBlock.find(({ at }) => (codes[at] ?? -1) >= 0)
-    if (first) {
-      const rule = this.spec.rules.blocks
-      this.refuse(rule, `${rule}: record ${first.at}, ${first.detail}`)
-    }
-    const nodeOfPosition = new Int32Array(doc.length).fill(-1)
-    const positions: number[] = []
-    for (const [at, code] of codes.entries()) {
-      if (code >= 0) {
-        nodeOfPosition[at] = positions.push(at) - 1
-      }
-    }
-    let at = 0
-    const nodeOf = (kind: number, target: number, slot: GraphSlot) => {
-      if (codes[target] !== kind) {
-        const rule = this.spec.rules.target
-        this.refuse(
-          rule,
-          `${rule}: record ${at} ${slot.name} names no ${slot.target} ${target}`,
-        )
-      }
-      return nodeOfPosition[target] ?? -1
-    }
+    const layout = await this.checkDocument(doc)
     const tables = emptyTables(this.spec)
     let reachedWithin = false
-    for (at = 0; at < doc.length; at++) {
+    for (const { kind, position } of graphLayoutNodes(layout)) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }
-      const record = parseGraphRecord(
-        this.spec,
-        doc[at],
-        at,
-        true,
-        this.refuser,
-      )
-      if (record === undefined) {
-        continue
-      }
-      const node = this.writeRecord(this.rows, record, nodeOf)
+      const record = parseGraphRecord(layout, kind, position, true, this.refuser)
+      const node = this.writeRecord(this.rows, record, (_, target) => target)
       const hash = this.rows.hash(node)
       const same = this.findNode(node, hash)
       if (same !== undefined) {
         const rule = this.spec.rules.shared
         this.refuse(
           rule,
-          `${rule}: record ${at} repeats record ${positions[same]}`,
+          `${rule}: ${graphNodeNamed(layout, node)} repeats ${graphNodeNamed(layout, same)}`,
         )
       }
       this.indexAdd(node, hash)
-      tables[record.kind.index]?.push(node)
-      reachedWithin ||= this.tables.isReachedWithin(record.kind.index, record.form)
+      tables[kind.index]?.push(node)
+      reachedWithin ||= this.tables.isReachedWithin(kind.index, record.form)
     }
+    const size = this.rows.size
     // Rules read their targets, which forward references load later.
-    for (const [node, position] of positions.entries()) {
+    for (let node = 0; node < size; node++) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }
@@ -793,111 +781,61 @@ export class GraphBuilder<
         graphListBreak(this.spec, this.rows, node) ??
         graphNodeBreak(this.spec, this.rows, node, false)
       if (broken) {
-        this.refuseBreak(broken, ` (record ${position})`)
+        this.refuseBreak(broken, ` (${graphNodeNamed(layout, node)})`)
       }
     }
     if (reachedWithin) {
-      await this.checkReachedWithin(
-        this.rows,
-        positions.length,
-        tables,
-        node => positions[node],
-      )
+      await this.checkReachedWithin(this.rows, size, tables, layout)
     }
-    const dense = new GraphBuilderNumbering(
-      this.bound,
-      tables,
-      positions.length,
-    )
-    const gapless = positions.every(
-      (position, node) => position === dense.position(node),
-    )
-    const read = gapless
-      ? dense
-      : new GraphBuilderNumbering(
-          this.bound,
-          tables,
-          positions.length,
-          Int32Array.from(positions),
-        )
-    this.loaded = positions.length
-    this.numbered = Promise.resolve(dense)
-    this.readNumbering = read
-    return read
+    const numbering = new GraphBuilderNumbering(this.bound, tables, size)
+    this.loaded = size
+    this.numbered = Promise.resolve(numbering)
+    this.readNumbering = numbering
+    return numbering
   }
 
-  /** Unlike `load`, takes records in any order. */
-  async addDocument(doc: readonly unknown[]): Promise<void> {
-    await this.checkDocument(doc)
-    const { codes } = classifyGraphRecords(doc, this.spec)
+  /** Unlike `load`, takes each block's records in any order. */
+  async addDocument(doc: unknown): Promise<void> {
+    const layout = await this.checkDocument(doc)
     const batch = this.batch()
-    const refs = Array.from(codes, code =>
-      code >= 0 ? batch.reserve() : undefined,
-    )
-    const ref = (kind: number, target: number): number => {
-      const found = codes[target] === kind ? refs[target] : undefined
-      if (found === undefined) {
-        const rule = this.spec.rules.target
-        this.refuse(
-          rule,
-          `${rule}: no ${graphKindAt(this.spec, kind).name} ${target}`,
-        )
-      }
-      return found
-    }
-    const records: (GraphRecord | undefined)[] = []
+    const refs = layout.nodes.map(() => batch.reserve())
+    const records: GraphRecord[] = []
     const found = emptyTables(this.spec)
     let reachedWithin = false
-    for (const [at, entry] of doc.entries()) {
-      const record = parseGraphRecord(
-        this.spec,
-        entry,
-        at,
-        true,
-        this.refuser,
-      )
+    for (const { kind, position } of graphLayoutNodes(layout)) {
+      const record = parseGraphRecord(layout, kind, position, true, this.refuser)
       records.push(record)
-      const own = refs[at]
-      if (record === undefined || own === undefined) {
-        continue
-      }
-      found[record.kind.index]?.push(at)
-      reachedWithin ||= this.tables.isReachedWithin(record.kind.index, record.form)
-      batch.defineRecord(own, record, ref)
+      found[kind.index]?.push(position)
+      reachedWithin ||= this.tables.isReachedWithin(kind.index, record.form)
+      batch.defineRecord(refs[position] ?? -1, record, (_, target) => refs[target] ?? -1)
     }
     const access = graphRecordAccess(records)
-    for (const [at, record] of records.entries()) {
-      const broken = record
-        ? graphNodeBreak(this.spec, access, at, false)
-        : undefined
+    for (const position of records.keys()) {
+      const broken = graphNodeBreak(this.spec, access, position, false)
       if (broken) {
-        this.refuseBreak(broken, ` (record ${at})`)
+        this.refuseBreak(broken, ` (${graphNodeNamed(layout, position)})`)
       }
     }
     if (reachedWithin) {
-      await this.checkReachedWithin(
-        access,
-        doc.length,
-        found,
-        position => position,
-      )
+      await this.checkReachedWithin(access, records.length, found, layout)
     }
     await batch.commit()
   }
 
-  private async checkDocument(doc: readonly unknown[]): Promise<void> {
+  private async checkDocument(doc: unknown): Promise<GraphLayout> {
     await refuseGraphText(doc)
-    const broken = graphHeaderBreak(this.spec, doc)
-    if (broken) {
-      this.refuseBreak(broken)
+    const layout = graphLayout(this.spec, doc)
+    if ('rule' in layout) {
+      return this.refuseBreak(layout)
     }
+    return layout
   }
 
   private async checkReachedWithin(
     nodes: GraphNodeAccess,
     size: number,
     tables: Tables,
-    positionOf: (node: number) => number | undefined,
+    layout: GraphLayout,
   ): Promise<void> {
     const within = this.spec.reachedWithin
     if (!within) {
@@ -916,29 +854,27 @@ export class GraphBuilder<
       const node = graphKindAt(this.spec, within.kind)
       const form = node.forms[within.form]?.name ?? ''
       const listed = scope.defaultForm.slots[within.within]?.name ?? ''
-      const from = positionOf(broken.workspace)
-      const to = positionOf(broken.member)
       this.refuse(
         within.rule,
-        `${within.rule}: ${scope.name} record ${from} reaches a ${form} ` +
-          `${node.name} on record ${to}, which is none of its ${listed}`,
+        `${within.rule}: ${graphNodeNamed(layout, broken.workspace)} reaches a ${form} ` +
+          `${node.name} on ${graphNodeNamed(layout, broken.member)}, which is none of its ${listed}`,
       )
     }
   }
 
   chunks(size = CHUNK_SIZE): AsyncGenerator<string> {
-    return documentChunks(this.records(), size)
+    return documentChunks(this.spec, this.records(), size)
   }
 
-  async *records(): AsyncGenerator<string> {
+  async *records(): AsyncGenerator<GraphWrittenRecord> {
     const numbering = await this.numbering()
-    yield this.tables.header
     for (const kind of this.spec.blocks) {
+      const block = graphKindAt(this.spec, kind).blockKey
       for (const node of numbering.tableOf(kind)) {
         if (shouldYieldEventLoop()) {
           await yieldEventLoop()
         }
-        yield this.nodeText(node, numbering)
+        yield { block, text: this.nodeText(node, numbering) }
       }
     }
   }
@@ -1581,13 +1517,16 @@ export class GraphBuilder<
         value = id === ABSENT ? undefined : this.strings.quoted(id)
       } else {
         const [from = 0, to = 0] = lists[field.slot ?? 0] ?? []
+        const start = numbering.start(field.targetKind ?? 0)
         if (field.arity === 'one' || field.arity === 'optional') {
           value =
-            to > from ? String(numbering.position(pool[from] ?? 0)) : undefined
+            to > from
+              ? String(numbering.position(pool[from] ?? 0) - start)
+              : undefined
         } else if (to > from) {
           const targets = new Array<number>(to - from)
           for (let at = from; at < to; at++) {
-            targets[at - from] = numbering.position(pool[at] ?? 0)
+            targets[at - from] = numbering.position(pool[at] ?? 0) - start
           }
           if (field.arity === 'set') {
             targets.sort((x, y) => x - y)
@@ -1604,41 +1543,39 @@ export class GraphBuilder<
 }
 
 type Field = {
-  name: string
+  key: string
   quoted: string
   constant?: string
   column?: number
   slot?: number
   arity?: GraphArity
+  targetKind?: number
 }
 
-// Each form's members in code-unit order, so a node's text is canonical JSON.
+// Each form's members by key in code-unit order, so a node's text is
+// canonical JSON.
 function fieldTables(spec: GraphSpec): (readonly Field[])[][] {
   return spec.kinds.map(kind =>
     kind.forms.map(form =>
       [
-        {
-          name: spec.typeMember,
-          quoted: JSON.stringify(spec.typeMember),
-          constant: JSON.stringify(kind.name),
-        },
-        ...kind.flagNames.flatMap((name, at) =>
+        ...kind.flagKeys.flatMap((key, at): Field[] =>
           form.flags[at]
-            ? [{ name, quoted: JSON.stringify(name), constant: 'true' }]
+            ? [{ key, quoted: JSON.stringify(key), constant: 'true' }]
             : [],
         ),
-        ...kind.strings.map(({ name }, column) => ({
-          name,
-          quoted: JSON.stringify(name),
+        ...kind.strings.map(({ key }, column): Field => ({
+          key,
+          quoted: JSON.stringify(key),
           column,
         })),
-        ...form.slots.map(({ name, arity }, slot) => ({
-          name,
-          quoted: JSON.stringify(name),
+        ...form.slots.map(({ key, arity, targetKind }, slot): Field => ({
+          key,
+          quoted: JSON.stringify(key),
           slot,
           arity,
+          targetKind,
         })),
-      ].sort(({ name: x }, { name: y }) => compareCodeUnits(x, y)),
+      ].sort(({ key: x }, { key: y }) => compareCodeUnits(x, y)),
     ),
   )
 }
@@ -1647,22 +1584,19 @@ export class GraphBuilderNumbering<Kind extends string> {
   private readonly positions: Int32Array
   readonly end: number
 
+  private readonly starts: number[]
+
   constructor(
     private readonly bound: GraphBuilderSpec<Kind, unknown>,
     private readonly tables: Tables,
     size: number,
-    // A loaded document's own positions, which skipped records leave gaps in.
-    documentPositions?: Int32Array,
   ) {
-    if (documentPositions) {
-      this.positions = documentPositions
-      this.end = documentPositions.reduce((end, at) => Math.max(end, at + 1), 1)
-      return
-    }
     this.positions = new Int32Array(size).fill(-1)
-    let start = 1
+    this.starts = bound.spec.kinds.map(() => 0)
+    let start = 0
     for (const kind of bound.spec.blocks) {
       const nodes = this.tableOf(kind)
+      this.starts[kind] = start
       for (const [at, node] of nodes.entries()) {
         if (this.positions[node] !== -1) {
           throw new Error(`Node ${node} has two positions`)
@@ -1672,6 +1606,11 @@ export class GraphBuilderNumbering<Kind extends string> {
       start += nodes.length
     }
     this.end = start
+  }
+
+  /** The position of the first node of `kind`'s block. */
+  start(kind: number): number {
+    return this.starts[kind] ?? 0
   }
 
   table(kind: Kind): readonly number[] {

@@ -19,6 +19,7 @@ import {
 
 import type {
   GraphNamedValueType,
+  GraphRecordBlock,
   GraphValueType,
 } from '../graph/graph-spec.js'
 import type {
@@ -39,8 +40,14 @@ export type GraphDeclared = {
   readonly level: number
   // Of the members this version knows, so declarations rewriting merges have one.
   readonly digest: string
-  // Of every member but the type member, for W8.
+  // Of every member, unknown ones included, for W8.
   readonly exact: string
+}
+
+/** A declaration record's members by name, and those of no key it knows, by key. */
+export type GraphDeclarationMembers = {
+  readonly known: Readonly<Record<string, unknown>>
+  readonly unknown: Readonly<Record<string, unknown>>
 }
 
 function declared(
@@ -63,7 +70,7 @@ function declared(
   const digest = hash('sha256', canonicalJson({ ...known, uses: sorted.map(use => use.digest) }), 'hex')
   const exact =
     Object.keys(unknown).length || sorted.some(use => use.exact !== use.digest)
-      ? hash('sha256', canonicalJson({ ...unknown, ...known, uses: sorted.map(use => use.exact) }), 'hex')
+      ? hash('sha256', canonicalJson({ ...known, uses: sorted.map(use => use.exact), unknown }), 'hex')
       : digest
   return {
     name,
@@ -134,22 +141,22 @@ function refused(name: string, detail: string): GraphOverlayError {
 }
 
 export function readGraphDeclarations(
-  records: ReadonlyMap<number, Record<string, unknown>>,
+  records: ReadonlyMap<number, GraphDeclarationMembers>,
   subjects: ReadonlyMap<string, unknown>,
   builtIns: ReadonlyMap<string, GraphOverlayDeclaration<unknown>>,
 ): Map<number, GraphDeclared> {
   const read = new Map<number, GraphDeclared>()
   const types = new Map<GraphDeclared, GraphValueType>()
-  for (const [at, record] of records) {
-    const name = record['name']
+  for (const [at, { known, unknown }] of records) {
+    const name = known['name']
     if (typeof name !== 'string') {
-      throw refused('', `has a declaration, record ${at}, with no name`)
+      throw refused('', `has a declaration, ${at}, with no name`)
     }
     const character = graphNameBreak(name)
     if (character) {
       throw refused(name, `is declared with a ${character} in its name`)
     }
-    const { name: _, subject, repeatable, shared, value, uses, ...unknown } = record
+    const { subject, repeatable, shared, value, uses } = known
     if (subject !== undefined && (typeof subject !== 'string' || !subjects.has(subject))) {
       throw refused(name, `is declared of ${JSON.stringify(subject)}, no subject kind`)
     }
@@ -238,6 +245,24 @@ function written(
   }
 }
 
+/** A record's members under their keys in its block; members it lacks are left out. */
+export function graphKeyedRecord<T>(
+  block: GraphRecordBlock,
+  members: { readonly [name: string]: T | undefined },
+): { [key: string]: T } {
+  const out: { [key: string]: T } = {}
+  for (const [name, value] of Object.entries(members)) {
+    const key = block.keys.get(name)
+    if (key === undefined) {
+      throw new Error(`${block.name} records have no member ${name}`)
+    }
+    if (value !== undefined) {
+      out[key] = value
+    }
+  }
+  return out
+}
+
 export type GraphPlacedDeclarations = {
   // In block order.
   readonly records: readonly GraphDeclarationRecord[]
@@ -245,14 +270,12 @@ export type GraphPlacedDeclarations = {
 }
 
 /**
- * The declaration block (§3) of `roots` and every type they use, from
- * `start`: by level, then by the canonical JSON of the record as written, its
- * type member `type` included.
+ * The declaration block (§3) of `roots` and every type they use: by level,
+ * then by the canonical JSON of the record as written, under its keys.
  */
 export function placeGraphDeclarations(
   roots: Iterable<GraphDeclared>,
-  start: number,
-  type: Record<string, string>,
+  block: GraphRecordBlock,
 ): GraphPlacedDeclarations {
   const all = new Map<string, GraphDeclared>()
   const pending = [...roots]
@@ -280,11 +303,11 @@ export function placeGraphDeclarations(
   for (const level of byLevel) {
     const each = (level ?? []).map(declaration => {
       const record = written(declaration, position)
-      return { declaration, record, text: canonicalJson({ ...record, ...type }) }
+      return { declaration, record, text: canonicalJson(graphKeyedRecord(block, record)) }
     })
     each.sort((x, y) => compareCodeUnits(x.text, y.text))
     for (const { declaration, record } of each) {
-      positions.set(declaration.digest, start + records.length)
+      positions.set(declaration.digest, records.length)
       records.push(record)
     }
   }

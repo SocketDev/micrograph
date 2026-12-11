@@ -184,8 +184,10 @@ describe('importMicroSBOM', () => {
     ]) {
       expect(micrographs).toContain(part)
     }
-    expect(micrographs).toMatch(/"dependsOn":\[[\d,]+\],"package":\d+,"type":"dependency","unresolved":true/)
-    expect(micrographs).toMatch(/"type":"dependencyGroup","unresolved":true/)
+    expect(docs.flat()).toContainEqual(
+      expect.objectContaining({ type: 'dependency', unresolved: true, dependsOn: expect.any(Array) }),
+    )
+    expect(docs.flat()).toContainEqual(expect.objectContaining({ type: 'dependencyGroup', unresolved: true }))
     const written: string[] = []
     for (const [at, doc] of docs.entries()) {
       written.push(await expectRoundTrip(await withValues(doc, at + 1)))
@@ -197,7 +199,7 @@ describe('importMicroSBOM', () => {
       'test.lists/lines//entries/chunk',
       'test.use//entries/chunk',
     ]) {
-      expect(written.join('')).toContain(`"name":"${name}"`)
+      expect(written.join('')).toContain(`"n":"${name}"`)
     }
   })
 
@@ -457,7 +459,7 @@ describe('importMicroSBOM', () => {
     const micrograph = await asMicrograph(overlays)
     const macrograph = await asMacrograph(overlays)
     for (const text of [
-      `${micrograph.trimEnd().slice(0, -1)},{"type":"example.unknown","x":"\\ud800"}]`,
+      `${micrograph.trimEnd().slice(0, -1)},"example.unknown":[{"x":"\\ud800"}]}`,
       `{"x":"\\ud800",${macrograph.trimStart().slice(1)}`,
     ]) {
       const error = await refusal(text)

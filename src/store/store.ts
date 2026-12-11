@@ -6,9 +6,11 @@ import {
 } from '../format/document.js'
 import {
   GraphBuilder,
+  graphDocument,
   graphInputForm,
   graphInputKind,
 } from '../graph/graph-builder.js'
+import { graphLayout, graphLayoutNodes } from '../graph/graph-layout.js'
 import { graphRecordReader, parseGraphRecord } from '../graph/graph-records.js'
 import {
   microSBOMNodeInputOf,
@@ -23,7 +25,6 @@ import type {
   GraphBuilderNumbering,
   GraphBuilderSpec,
 } from '../graph/graph-builder.js'
-import type { GraphRecord } from '../graph/graph-records.js'
 import type { GraphForm, GraphNodeAccess } from '../graph/graph-spec.js'
 import type { MicroSBOMNodeInput } from '../format/micro-sbom.generated.js'
 
@@ -57,14 +58,6 @@ const RECORD_RULES = [
 ] as const
 
 export type MicroSBOMRecordRule = (typeof RECORD_RULES)[number]
-
-export function microSBOMRecordRule(rule: string): MicroSBOMRecordRule {
-  const known = RECORD_RULES.find(name => name === rule)
-  if (known === undefined) {
-    throw new Error(`The spec names a rule ${rule} the types do not`)
-  }
-  return known
-}
 
 export class MicroSBOMRecordError extends Error {
   constructor(
@@ -112,12 +105,9 @@ export class MicroSBOMStore<P> extends GraphBuilder<
     super(MICRO_SBOM_BUILDER, node => microSBOMNodeWithHost(node, id => idOf(id)))
   }
 
-  /**
-   * Takes documents in §6's order. The numbering is `doc`'s own positions,
-   * skipped records included.
-   */
+  /** Takes documents in §6's order. The numbering is `doc`'s own (§3). */
   static async load<P>(
-    doc: readonly unknown[],
+    doc: unknown,
     idOf: (id: P) => string,
   ): Promise<{ store: MicroSBOMStore<P>; numbering: MicroSBOMNumbering }> {
     const store = new MicroSBOMStore(idOf)
@@ -130,11 +120,7 @@ export class MicroSBOMStore<P> extends GraphBuilder<
   }
 
   async document(): Promise<MicroSBOM> {
-    const doc: MicroSBOM = []
-    for await (const text of this.records()) {
-      doc.push(JSON.parse(text))
-    }
-    return doc
+    return graphDocument<MicroSBOM>(SPEC, this.records())
   }
 }
 
@@ -198,20 +184,15 @@ export function microSBOMInputAccess(
   return { access, lists }
 }
 
-export function microSBOMRecordOf(
-  record: unknown,
-  at: number,
-  refuseEmptyLists = false,
-): GraphRecord | undefined {
-  return parseGraphRecord(SPEC, record, at, refuseEmptyLists, refuse)
-}
-
-/** Only the members §3 names are read. */
-export function microSBOMNodeOf(
-  record: unknown,
-  at: number,
-  refuseEmptyLists = false,
-): StoredInput | undefined {
-  const read = microSBOMRecordOf(record, at, refuseEmptyLists)
-  return read && microSBOMNodeInputOf(graphRecordReader(read))
+/** A document's nodes in order, reading only the members §3 names. */
+export function microSBOMNodesOf(doc: unknown): StoredInput[] {
+  const layout = graphLayout(SPEC, doc)
+  if ('rule' in layout) {
+    return refuse(layout.rule, `${layout.rule}: ${layout.detail}`)
+  }
+  return [...graphLayoutNodes(layout)].map(({ kind, position }) =>
+    microSBOMNodeInputOf(
+      graphRecordReader(parseGraphRecord(layout, kind, position, false, refuse)),
+    ),
+  )
 }

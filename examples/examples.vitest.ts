@@ -4,6 +4,7 @@ import {
   macrographText,
   microSBOMMacrograph,
 } from '@socketsecurity/micrograph/macrograph'
+import { MICRO_SBOM_SPEC } from '@socketsecurity/micrograph/document'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
 import { importMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-import'
@@ -17,15 +18,32 @@ import { build as sharedType } from './shared-type/build.js'
 import { build as singleProject } from './single-project/build.js'
 import { build as workspaceModules } from './workspace-modules/build.js'
 
-// One record per line, so a record's position is its line number less two.
+// One record per line, so a record's index is its line number less its block's first.
 async function micrographText<P, Values>(
   overlays: MicroSBOMOverlays<P, Values>,
 ): Promise<string> {
-  const records: string[] = []
-  for await (const record of overlays.records()) {
-    records.push(`  ${record}`)
+  const blocks: string[] = []
+  let block = ''
+  let records: string[] = []
+  const close = (): void => {
+    if (records.length > 0) {
+      blocks.push(`  ${JSON.stringify(block)}: [\n${records.join(',\n')}\n  ]`)
+    }
   }
-  return `[\n${records.join(',\n')}\n]\n`
+  for await (const record of overlays.records()) {
+    if (record.block !== block) {
+      close()
+      block = record.block
+      records = []
+    }
+    records.push(`    ${record.text}`)
+  }
+  close()
+  const header = [
+    `  "spec": ${JSON.stringify(MICRO_SBOM_SPEC.name)}`,
+    `  "version": ${MICRO_SBOM_SPEC.version}`,
+  ]
+  return `{\n${[...header, ...blocks].join(',\n')}\n}\n`
 }
 
 // `pnpm run examples` rewrites the files.
@@ -43,7 +61,7 @@ async function matches<Values>(
     streamed.push(chunk)
   }
   expect(streamed.join('')).toBe(macrograph)
-  const doc: unknown[] = JSON.parse(micrograph)
+  const doc: unknown = JSON.parse(micrograph)
   expect(await validateMicroSBOM(doc, overlays.registry)).toEqual([])
   const loaded = await MicroSBOMOverlays.load(
     doc,

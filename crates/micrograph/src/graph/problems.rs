@@ -1,9 +1,8 @@
-use crate::graph::document::{Document, Problem, Read, read_document};
+use crate::graph::document::{Document, NodeProblem, Problem, Read, read_document};
 use crate::graph::nodes::{forward_break, list_break, node_breaks};
 use crate::graph::within::reached_within_breaks;
 use crate::spec::{Arity, Spec};
 use crate::util::interner::Symbol;
-use crate::util::js::number;
 use crate::util::lists::{Lists, for_each_strongly_connected};
 use crate::util::refine::{Rankable, rank_in_order};
 use crate::work::Done;
@@ -13,15 +12,23 @@ use crate::work::Done;
 /// read edges.
 pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
     let Document {
+        layout,
         records,
-        codes,
-        far,
         mut empty,
         mut problems,
+        unscoped,
     } = match read_document(spec, json)? {
-        Read::Header(problem) => return Ok(vec![problem]),
+        Read::Layout(problem) => return Ok(vec![problem]),
         Read::Records(document) => *document,
     };
+    let placed = |problems: Vec<NodeProblem>| -> Vec<Problem> {
+        problems
+            .into_iter()
+            .map(|problem| problem.placed(spec, &layout))
+            .chain(unscoped.iter().cloned())
+            .collect()
+    };
+    let named = |position: i32| layout.named(spec, position as usize);
     let rules = &spec.rules;
     let size = records.size;
     let present: Vec<i32> = (0..size as i32).filter(|&at| records.has(at)).collect();
@@ -30,46 +37,30 @@ pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
         &kind.forms[records.form_of(at).unwrap_or(0)]
     };
 
-    // A target's kind is its type, so a record its form refuses still has one.
-    for &at in &present {
-        for (slot, declared) in form_of(at).slots.iter().enumerate() {
-            for (index, &to) in records.list(at, slot).iter().enumerate() {
-                let far = (to == i32::MIN)
-                    .then(|| far.get(&(at as usize, slot, index)))
-                    .flatten();
-                let code = usize::try_from(to).ok().and_then(|to| codes.get(to));
-                if far.is_some() || code != Some(&declared.target_kind) {
-                    let shown = far.map_or_else(|| to.to_string(), |&far| number(far));
-                    problems.push(Problem::at(
-                        &rules.target,
-                        at as usize,
-                        format!("{} names no {} at {shown}", declared.name, declared.target),
-                    ));
-                }
-            }
-        }
-    }
-    drop((codes, far));
     let stopping = [&rules.target, &rules.member, &rules.form];
     if problems
         .iter()
         .any(|problem| stopping.contains(&&problem.rule))
     {
-        return Ok(problems);
+        return Ok(placed(problems));
     }
 
     empty.sort_unstable();
     let mut empty = empty.into_iter().peekable();
     for &at in &present {
         for rule in node_breaks(spec, &records, at) {
-            problems.push(Problem::at(&rule.rule, at as usize, rule.detail.clone()));
+            problems.push(NodeProblem::at(
+                &rule.rule,
+                at as usize,
+                rule.detail.clone(),
+            ));
         }
         if let Some(detail) = list_break(spec, &records, at) {
-            problems.push(Problem::at(&rules.lists, at as usize, detail));
+            problems.push(NodeProblem::at(&rules.lists, at as usize, detail));
         }
         while let Some((_, slot)) = empty.next_if(|&(record, _)| record == at as usize) {
             let name = &form_of(at).slots[slot].name;
-            problems.push(Problem::at(
+            problems.push(NodeProblem::at(
                 &rules.empty_list,
                 at as usize,
                 format!("{name} is empty"),
@@ -95,12 +86,14 @@ pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
             &of_kind(within.scope),
         );
         for (workspace, member) in breaks {
-            problems.push(Problem::at(
+            problems.push(NodeProblem::at(
                 &within.rule,
                 workspace as usize,
                 format!(
-                    "a {} {} names {target} {member} of no {target} here",
-                    form.name, kind.name
+                    "a {} {} names {} of no {target} here",
+                    form.name,
+                    kind.name,
+                    named(member)
                 ),
             ));
         }
@@ -135,7 +128,7 @@ pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
     for_each_strongly_connected(&acyclic, &mut |members| {
         let first = members[0];
         if members.len() > 1 || acyclic.of(first).contains(&first) {
-            problems.push(Problem::at(
+            problems.push(NodeProblem::at(
                 &spec.cycles.rule,
                 first as usize,
                 format!(
@@ -157,8 +150,8 @@ pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
     });
     for &at in &present {
         let one_cycle = |from: i32, to: i32| component[from as usize] == component[to as usize];
-        if let Some(detail) = forward_break(spec, &records, at, one_cycle) {
-            problems.push(Problem::at(&spec.references.rule, at as usize, detail));
+        if let Some(detail) = forward_break(spec, &records, at, one_cycle, named) {
+            problems.push(NodeProblem::at(&spec.references.rule, at as usize, detail));
         }
     }
     drop((component, cycle_edges));
@@ -181,7 +174,7 @@ pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
         .map_or("undefined", |kind| kind.name.as_str());
     for &at in &present {
         if !reached[at as usize] {
-            problems.push(Problem::at(
+            problems.push(NodeProblem::at(
                 &rules.reachable,
                 at as usize,
                 format!("not reachable from a {root}"),
@@ -226,14 +219,14 @@ pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
         if *first < 0 {
             *first = at;
         } else {
-            problems.push(Problem::at(
+            problems.push(NodeProblem::at(
                 &rules.shared,
                 at as usize,
-                format!("equal to record {}", *first),
+                format!("equal to {}", named(*first)),
             ));
         }
     }
-    Ok(problems)
+    Ok(placed(problems))
 }
 
 #[cfg(test)]
@@ -244,48 +237,127 @@ mod tests {
     use crate::util::i_json::GRAPH_MAX_DEPTH;
     use crate::work::Fail;
 
-    fn problems(json: &str) -> Vec<(String, usize, String)> {
+    type Found = (String, Option<String>, Option<usize>, String);
+
+    fn problems(json: &str) -> Vec<Found> {
         let spec = Spec::compile(ROUTES).expect("a spec");
         core_problems(&spec, json.as_bytes())
             .expect("a document of JSON")
             .into_iter()
-            .map(|Problem { rule, at, detail }| (rule, at, detail))
+            .map(
+                |Problem {
+                     rule,
+                     block,
+                     at,
+                     detail,
+                 }| (rule, block, at, detail),
+            )
             .collect()
     }
 
-    fn found(rule: &str, at: usize, detail: &str) -> (String, usize, String) {
-        (rule.into(), at, detail.into())
+    fn found(rule: &str, block: &str, at: usize, detail: &str) -> Found {
+        (rule.into(), Some(block.into()), Some(at), detail.into())
     }
 
-    const HEADER: &str = r#"{ "type": "header", "spec": "routes", "version": 1 }"#;
+    fn alone(rule: &str, detail: &str) -> Found {
+        (rule.into(), None, None, detail.into())
+    }
+
+    fn doc(blocks: &str) -> String {
+        format!(r#"{{ "spec": "routes", "version": 1, {blocks} }}"#)
+    }
 
     #[test]
-    fn reports_a_document_of_no_records_alone() {
+    fn reports_a_document_of_no_object_alone() {
         assert_eq!(
-            problems(r#"{ "type": "header" }"#),
-            [found("R0", 0, "the document is no array of records")]
+            problems(r#"[{ "spec": "routes", "version": 1 }]"#),
+            [alone("R0", "the document is no JSON object")]
+        );
+    }
+
+    #[test]
+    fn reports_a_break_of_the_header_before_one_of_the_blocks() {
+        assert_eq!(
+            problems(r#"{ "r": [], "spec": "routes", "version": 2 }"#),
+            [alone("R0", "no reader for version 2")]
+        );
+        assert_eq!(
+            problems(r#"{ "version": "1", "spec": "routes" }"#),
+            [alone(
+                "R0",
+                "the document's version is a string, not a number"
+            )]
+        );
+        assert_eq!(
+            problems(r#"{ "version": 1 }"#),
+            [alone("R0", "the document's spec is not routes")]
+        );
+    }
+
+    #[test]
+    fn reports_blocks_out_of_order_empty_or_no_list() {
+        assert_eq!(
+            problems(&doc(r#""r": [{ "s": [0] }], "s": [{}]"#)),
+            [alone("R6", "s is out of its place")]
+        );
+        assert_eq!(
+            problems(&doc(r#""s": [], "r": [{ "s": [0] }]"#)),
+            [alone("R6", "block s is empty")]
+        );
+        assert_eq!(
+            problems(&doc(r#""s": {}, "r": [{ "s": [0] }]"#)),
+            [alone("R6", "block s is no list of records")]
+        );
+        assert_eq!(
+            problems(&doc(r#""x": 1, "s": [{}], "r": [{ "s": [0] }]"#)),
+            []
+        );
+    }
+
+    #[test]
+    fn reads_declarations_after_the_nodes_and_before_the_chunks() {
+        assert_eq!(
+            problems(&doc(
+                r#""s": [{}], "r": [{ "s": [0] }], "e": [{}, 1], "c": [2], "o": [3]"#
+            )),
+            [
+                found(
+                    "R1",
+                    "declaration",
+                    1,
+                    "R1: declaration 1 is no JSON object"
+                ),
+                found("R1", "chunk", 0, "R1: chunk 0 is no JSON object"),
+                found("R1", "overlay", 0, "R1: overlay 0 is no JSON object"),
+            ]
+        );
+        assert_eq!(
+            problems(&doc(
+                r#""s": [{}], "r": [{ "s": [0] }], "c": [{}], "e": [{}]"#
+            )),
+            [alone("R6", "e is out of its place")]
         );
     }
 
     #[test]
     fn refuses_text_that_is_no_json() {
         let spec = Spec::compile(ROUTES).expect("a spec");
-        assert!(core_problems(&spec, b"[{").is_err());
+        assert!(core_problems(&spec, b"{").is_err());
     }
 
     #[test]
     fn reads_values_as_deep_as_the_limit_and_refuses_deeper() {
         let spec = Spec::compile(ROUTES).expect("a spec");
         let nested = |depth: usize| format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
-        let doc = |depth: usize| {
-            format!(
-                r#"[{HEADER}, {{ "type": "stop", "more": {} }}, {{ "type": "route", "starts": [1] }}]"#,
+        let deep = |depth: usize| {
+            doc(&format!(
+                r#""s": [{{ "more": {} }}], "r": [{{ "s": [0] }}]"#,
                 nested(depth)
-            )
+            ))
         };
-        assert_eq!(problems(&doc(GRAPH_MAX_DEPTH - 2)), []);
+        assert_eq!(problems(&deep(GRAPH_MAX_DEPTH - 3)), []);
         let refused = format!("Document text: nests deeper than {GRAPH_MAX_DEPTH}");
-        let deeper = doc(GRAPH_MAX_DEPTH - 1);
+        let deeper = deep(GRAPH_MAX_DEPTH - 2);
         assert!(
             matches!(core_problems(&spec, deeper.as_bytes()), Err(Fail::Text(message)) if message == refused)
         );
@@ -297,13 +369,11 @@ mod tests {
     #[test]
     fn refuses_a_repeated_name_and_text_that_is_no_json() {
         let spec = Spec::compile(ROUTES).expect("a spec");
-        let broken = format!(r#"[{HEADER}, {{ "type": "stop", "more": [1], "x": }}]"#);
+        let broken = doc(r#""s": [{ "n": [0], "x": }]"#);
         assert!(core_problems(&spec, broken.as_bytes()).is_err());
         assert!(Records::parse(&spec, broken.as_bytes()).is_err());
-        let repeated = format!(
-            r#"[{HEADER}, {{ "type": "stop", "more": [1], "more": 1 }}, {{ "type": "route", "starts": [1] }}]"#
-        );
-        let refused = r#"Document text: duplicate member "more""#;
+        let repeated = doc(r#""s": [{ "n": [], "n": 1 }], "r": [{ "s": [0] }]"#);
+        let refused = r#"Document text: duplicate member "n""#;
         assert!(
             matches!(core_problems(&spec, repeated.as_bytes()), Err(Fail::Text(message)) if message == refused)
         );
@@ -314,33 +384,63 @@ mod tests {
 
     #[test]
     fn reads_a_valid_document_as_valid() {
-        let doc =
-            format!(r#"[{HEADER}, {{ "type": "stop" }}, {{ "type": "route", "starts": [1] }}]"#);
-        assert_eq!(problems(&doc), []);
+        assert_eq!(problems(&doc(r#""s": [{}], "r": [{ "s": [0] }]"#)), []);
+    }
+
+    #[test]
+    fn reports_targets_past_their_block_and_records_of_no_object() {
+        let read = doc(r#""s": [{ "n": [3] }, 7], "r": [{ "s": [0, -1] }], "o": [1]"#);
+        assert_eq!(
+            problems(&read),
+            [
+                found("R4", "stop", 0, "next names no stop at 3"),
+                found("R1", "stop", 1, "R1: stop 1 is no JSON object"),
+                found("R4", "route", 0, "starts names no stop at -1"),
+                found("R1", "overlay", 0, "R1: overlay 0 is no JSON object"),
+            ]
+        );
+        let spec = Spec::compile(ROUTES).expect("a spec");
+        assert!(matches!(
+            Records::parse(&spec, read.as_bytes()),
+            Err(Fail::Record { message, .. }) if message == "R4: stop 0's next names no stop at 3"
+        ));
+    }
+
+    #[test]
+    fn resolves_each_target_in_its_kind_s_block() {
+        let spec = Spec::compile(ROUTES).expect("a spec");
+        let read = doc(
+            r#""s": [{}, { "n": [0] }], "d": [{ "s": 1, "t": 0 }], "r": [{ "s": [1], "d": [0] }]"#,
+        );
+        let records = Records::parse(&spec, read.as_bytes()).expect("records");
+        assert_eq!(records.list(1, 0), [0]);
+        assert_eq!(records.list(2, 0), [1]);
+        assert_eq!(records.list(2, 1), [0]);
+        assert_eq!(records.list(3, 0), [1]);
+        assert_eq!(records.list(3, 1), [2]);
     }
 
     #[test]
     fn reports_cycles_and_equal_records() {
-        let doc = format!(
-            r#"[{HEADER}, {{ "type": "stop", "next": [1] }}, {{ "type": "stop", "next": [2] }},
-                {{ "type": "route", "starts": [1, 2] }}]"#
-        );
+        let read = doc(r#""s": [{ "n": [0] }, { "n": [1] }], "r": [{ "s": [0, 1] }]"#);
         assert_eq!(
-            problems(&doc),
+            problems(&read),
             [
                 found(
                     "R9",
-                    1,
+                    "stop",
+                    0,
                     "a cycle of 1 records passes through none of the edges a cycle may pass through"
                 ),
                 found(
                     "R9",
-                    2,
+                    "stop",
+                    1,
                     "a cycle of 1 records passes through none of the edges a cycle may pass through"
                 ),
-                found("R9", 1, "next names the later record 1"),
-                found("R9", 2, "next names the later record 2"),
-                found("R7", 2, "equal to record 1"),
+                found("R9", "stop", 0, "next names the later stop 0"),
+                found("R9", "stop", 1, "next names the later stop 1"),
+                found("R7", "stop", 1, "equal to stop 0"),
             ]
         );
     }

@@ -4,7 +4,7 @@ import { microSBOMMacrograph, macrographText } from '../format/macrograph.js'
 import { importMicroSBOM } from '../format/micro-sbom-import.js'
 import { MICRO_SBOM_BUILT_INS } from '../format/micro-sbom-built-ins.js'
 import { validateMicroSBOM } from '../format/validate.js'
-import { graphDeclarationOf, placeGraphDeclarations } from './overlay-declarations.js'
+import { graphDeclarationOf, graphKeyedRecord, placeGraphDeclarations } from './overlay-declarations.js'
 import { GraphOverlayError } from './overlay-forms.js'
 import {
   MICRO_SBOM_OVERLAYS,
@@ -13,7 +13,7 @@ import {
 import { MicroSBOMOverlays, composeMicroSBOMOverlays } from './overlay.js'
 import { GUAVA, identity, newStore, reactor } from '../testing/test-utils.js'
 
-import { isObject } from '../format/document.js'
+import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 
 import type { MicroSBOM } from '../format/document.js'
 import type { MicroSBOMStore } from '../store/store.js'
@@ -54,12 +54,30 @@ async function documentOf<Values>(
 
 async function packageIn(store: MicroSBOMStore<string>, id: string): Promise<number> {
   const doc = await store.document()
-  const at = doc.findIndex(record => record.type === 'package' && record.id === id)
+  const at = (doc.k ?? []).findIndex(record => record.i === id)
   return (await store.numbering()).nodeAt(at) ?? -1
 }
 
 function declarations(doc: MicroSBOM): string[] {
-  return doc.flatMap(record => (record.type === 'declaration' ? [record.name] : []))
+  return (doc.e ?? []).map(record => record.n)
+}
+
+type Scoped = NonNullable<MicroSBOM['o']>[number]
+type Chunk = NonNullable<MicroSBOM['c']>[number]
+
+function withDeclaration<D extends Pick<MicroSBOM, 'c' | 'o'>>(
+  doc: D,
+  declaration: (at: number | undefined) => number | undefined,
+): D {
+  const each = <R extends Scoped | Chunk>(record: R): R => {
+    const at = declaration(record.d)
+    return at === undefined ? record : { ...record, d: at }
+  }
+  return {
+    ...doc,
+    ...(doc.c ? { c: doc.c.map(each) } : {}),
+    ...(doc.o ? { o: doc.o.map(each) } : {}),
+  }
 }
 
 function asText(): Promise<MicroSBOM> {
@@ -147,24 +165,23 @@ describe('Declared overlays', () => {
       await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS),
     )
     expect(declarations(await unknown.document())).toEqual(['example.x'])
-    const at = doc.findIndex(record => record.type === 'declaration')
-    const twice = [...doc.slice(0, at + 1), ...doc.slice(at)].map(record =>
-      record.type === 'overlay' && record.declaration !== undefined ? { ...record, declaration: at + 1 } : record,
+    const e = doc.e ?? []
+    const at = e.findIndex(record => record.n === 'example.x')
+    const twice = withDeclaration({ ...doc, e: [...e.slice(0, at + 1), ...e.slice(at)] }, d =>
+      d === undefined ? undefined : at + 1,
     )
     expect((await validateMicroSBOM(twice, AS_TEXT)).map(({ rule }) => rule)).toEqual(['W8'])
   })
 
   it('refuse a record naming no declaration, a type that does not compile, and a name with #', async () => {
     const doc = await asText()
-    const at = doc.findIndex(record => record.type === 'declaration')
-    const changed = (change: (record: Record<string, unknown>) => Record<string, unknown>) =>
-      doc.map((record, position) => (position === at || record.type === 'overlay' ? change({ ...record }) : record))
+    const e = doc.e ?? []
+    const named = (name: string) => <R extends { n: string }>(record: R): R => ({ ...record, n: name })
     const broken = [
-      changed(record => (record['type'] === 'overlay' ? { ...record, declaration: 1 } : record)),
-      changed(record => (record['type'] === 'overlay' ? { ...record, declaration: doc.length } : record)),
-      changed(record => (record['type'] === 'declaration' ? { ...record, value: { type: 'text' } } : record)),
-      changed(record => (record['type'] === 'declaration' ? { ...record, value: { type: 'string', description: 'x' } } : record)),
-      changed(record => ({ ...record, name: 'example#x' })),
+      withDeclaration(doc, () => e.length),
+      { ...doc, e: e.map(record => ({ ...record, v: { type: 'text' } })) },
+      { ...doc, e: e.map(record => ({ ...record, v: { type: 'string', description: 'x' } })) },
+      { ...doc, e: e.map(named('example#x')), o: (doc.o ?? []).map(named('example#x')) },
     ]
     for (const each of broken) {
       expect((await validateMicroSBOM(each, AS_TEXT)).map(({ rule }) => rule)).toEqual(['O1'])
@@ -180,13 +197,16 @@ describe('Declared overlays', () => {
 
   it('refuse, as O1, a declaration of a built-in as it is built in', async () => {
     const doc = await asText()
-    const at = doc.findIndex(record => record.type === 'declaration') + 1
     const producer = MICRO_SBOM_BUILT_INS.get('producer')
     if (!producer) {
       throw new Error('producer is no built-in')
     }
-    const { records } = placeGraphDeclarations([graphDeclarationOf('producer', producer)], at, { type: 'declaration' })
-    const declared = [...doc.slice(0, at), ...records.map(record => ({ type: 'declaration', ...record })), ...doc.slice(at)]
+    const block = MICRO_SBOM_SPEC.declarations
+    const { records } = placeGraphDeclarations([graphDeclarationOf('producer', producer)], block)
+    const declared = withDeclaration(
+      { ...doc, e: [...records.map(record => graphKeyedRecord(block, record)), ...(doc.e ?? [])] },
+      d => (d === undefined ? undefined : d + records.length),
+    )
     const detail = 'is declared, though it is a built-in'
     expect(await validateMicroSBOM(declared, AS_TEXT)).toMatchObject([{ rule: 'O1', detail: `O1: overlay producer ${detail}` }])
     await expect(MicroSBOMOverlays.load(declared, identity, AS_TEXT)).rejects.toMatchObject({ rule: 'O1', overlay: 'producer', detail })
@@ -205,24 +225,31 @@ describe('Declared overlays', () => {
     await expect(compose(MICRO_SBOM_OVERLAYS)).rejects.toMatchObject({ rule: 'O3', overlay: 'example.x' })
   })
 
-  it('refuse, as W11 and O2, a chunk of no declared overlay after a scoped record or with a subject count', async () => {
+  it('refuse, as W11, a chunk block after the scoped records, and, as O2, a scoped record with no subject count', async () => {
     const doc = await asText()
-    const first = doc.findIndex(record => record.type === 'overlay')
-    const chunk = { type: 'overlay', name: 'other.y', value: 'a' }
-    const late = [...doc, chunk]
-    const counted = [...doc.slice(0, first), { ...chunk, subjects: 1 }, ...doc.slice(first)]
-    expect((await validateMicroSBOM(late, AS_TEXT)).map(({ rule }) => rule)).toContain('W11')
+    const late = { ...doc, c: [{ n: 'other.y', v: 'a' }] }
+    const uncounted = { ...doc, o: (doc.o ?? []).map(({ u: _, ...record }) => record) }
+    expect((await validateMicroSBOM(late, AS_TEXT)).map(({ rule }) => rule)).toEqual(['W11'])
     await expect(MicroSBOMOverlays.load(late, identity, AS_TEXT)).rejects.toThrow(/W11/)
-    expect((await validateMicroSBOM(counted, AS_TEXT)).map(({ rule }) => rule)).toEqual(['O2'])
-    await expect(MicroSBOMOverlays.load(counted, identity, AS_TEXT)).rejects.toMatchObject({ rule: 'O2', overlay: 'other.y' })
+    expect((await validateMicroSBOM(uncounted, AS_TEXT)).map(({ rule }) => rule)).toEqual(['O2'])
+    await expect(MicroSBOMOverlays.load(uncounted, identity, AS_TEXT)).rejects.toMatchObject({ rule: 'O2', detail: 'has no subject count' })
+  })
+
+  it('ignore a member a chunk does not have', async () => {
+    const doc = await asText()
+    const { o, ...rest } = doc
+    const counted = { ...rest, c: [{ n: 'other.y', v: 'a', u: 1 }], o }
+    expect(await validateMicroSBOM(counted, AS_TEXT)).toEqual([])
+    await expect(MicroSBOMOverlays.load(counted, identity, AS_TEXT)).resolves.toBeDefined()
   })
 
   it('name a clashing overlay in messages as written, with its declaration', async () => {
     const doc = await clashing()
-    const at = doc.findLastIndex(record => record.type === 'declaration')
-    const broken = doc.map(record =>
-      record.type === 'overlay' && record.declaration === at ? { ...record, at: [1, 1], entries: [7, 7] } : record,
-    )
+    const at = (doc.e ?? []).length - 1
+    const broken = {
+      ...doc,
+      o: (doc.o ?? []).map(record => (record.d === at ? { ...record, a: [1, 1], e: [7, 7] } : record)),
+    }
     const written = new RegExp(`^O3: overlay example\\.x of declaration ${at} [^#]*$`)
     const problems = await validateMicroSBOM(broken, AS_TEXT)
     expect(problems.length).toBeGreaterThan(0)
@@ -231,7 +258,7 @@ describe('Declared overlays', () => {
       expect(detail).toMatch(written)
     }
     await expect(MicroSBOMOverlays.load(broken, identity, AS_TEXT)).rejects.toThrow(written)
-     const eight = await documentOf(AS_NUMBER, (overlays, { guava }) => overlays.set('example.x', [guava], 8))
+    const eight = await documentOf(AS_NUMBER, (overlays, { guava }) => overlays.set('example.x', [guava], 8))
     const composing = composeMicroSBOMOverlays(
       AS_TEXT,
       identity,
@@ -243,11 +270,11 @@ describe('Declared overlays', () => {
 
   it('differ only in members a reader does not know, and are merged once rewritten', async () => {
     const doc = await asText()
-    const at = doc.findIndex(record => record.type === 'declaration')
-    const noted: unknown[] = doc.flatMap((record, position) =>
-      position === at
-        ? [record, { ...record, note: 'x' }]
-        : [record.type === 'overlay' ? { ...record, declaration: at + 1 } : record],
+    const e = doc.e ?? []
+    const at = e.findIndex(record => record.n === 'example.x')
+    const noted = withDeclaration(
+      { ...doc, e: e.flatMap((record, position) => (position === at ? [record, { ...record, note: 'x' }] : [record])) },
+      d => (d === at ? at + 1 : d),
     )
     expect(await validateMicroSBOM(noted, AS_TEXT)).toEqual([])
     expect(await (await MicroSBOMOverlays.load(noted, identity, AS_TEXT)).document()).toEqual(doc)

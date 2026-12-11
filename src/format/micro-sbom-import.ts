@@ -68,9 +68,8 @@ export async function importMicroSBOM<P, Values>(
   options: MicroSBOMLoadOptions = {},
 ): Promise<MicroSBOMOverlays<P, Values>> {
   const parsed: unknown = JSON.parse(text)
-  if (Array.isArray(parsed)) {
-    const doc: unknown[] = parsed
-    return MicroSBOMOverlays.load(doc, idOf, registry, options)
+  if (isObject(parsed) && !('encoding' in parsed)) {
+    return MicroSBOMOverlays.load(parsed, idOf, registry, options)
   }
   if (!isObject(parsed) || parsed['encoding'] !== 'macrograph') {
     throw new MicroSBOMMacrographError(
@@ -127,7 +126,7 @@ class MacrographReader {
     )
     this.declarations = listed
     const read = readGraphDeclarations(
-      new Map((listed ?? []).map((record, index) => [index, { ...record }])),
+      new Map((listed ?? []).map((record, index) => [index, { known: { ...record }, unknown: {} }])),
       MICRO_SBOM_SPEC.subjects,
       owners.builtIns,
     )

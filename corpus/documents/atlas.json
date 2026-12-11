@@ -1,19 +1,32 @@
-[
-  {"is":"atlas-header","spec":"atlas","version":1},
-  {"code":"A","is":"place"},
-  {"code":"B","is":"place"},
-  {"code":"C","is":"place"},
-  {"code":"D","is":"place"},
-  {"is":"stop","place":3,"unmapped":true},
-  {"is":"stop","place":4},
-  {"is":"stop","next":[6],"place":2},
-  {"is":"stop","next":[7],"place":1},
-  {"is":"stop","next":[6],"region":14},
-  {"is":"detour","skip":7,"take":5},
-  {"is":"route","label":"main","starts":[8]},
-  {"detours":[10],"is":"route","label":"alt","starts":[8]},
-  {"is":"route","label":"main","starts":[9]},
-  {"is":"region","name":"north","routes":[11,12]},
-  {"is":"region","name":"south","routes":[13]},
-  {"is":"map","regions":[14,15],"title":"t"}
-]
+{
+  "spec": "atlas",
+  "version": 1,
+  "p": [
+    {"c":"A"},
+    {"c":"B"},
+    {"c":"C"},
+    {"c":"D"}
+  ],
+  "s": [
+    {"p":2,"u":true},
+    {"p":3},
+    {"n":[1],"p":1},
+    {"n":[2],"p":0},
+    {"n":[1],"r":0}
+  ],
+  "d": [
+    {"s":2,"t":0}
+  ],
+  "r": [
+    {"l":"main","s":[3]},
+    {"d":[0],"l":"alt","s":[3]},
+    {"l":"main","s":[4]}
+  ],
+  "e": [
+    {"n":"north","r":[0,1]},
+    {"n":"south","r":[2]}
+  ],
+  "m": [
+    {"r":[0,1],"t":"t"}
+  ]
+}

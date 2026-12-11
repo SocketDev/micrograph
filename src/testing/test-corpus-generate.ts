@@ -1,8 +1,8 @@
-import { MICRO_SBOM_HEADER } from '../format/document.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { Q } from '../query/graph-query.js'
 import { MicroSBOMStore } from '../store/store.js'
 import { canonicalJson } from '../util/canonical-json.js'
-import { ATLAS_HEADER, FAR_STEPS, WIDE_STEPS, atlas } from './test-atlas-docs.js'
+import { ATLAS, FAR_STEPS, WIDE_STEPS, atlas } from './test-atlas-docs.js'
 import { CORPUS_REGISTRIES, CORPUS_SPECS, documentLines } from './test-corpus.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { FAILUREACCESS, example, exampleDoc } from './test-domain.js'
@@ -10,7 +10,8 @@ import { type Generated, formatFiles } from './test-corpus-format.js'
 import { chainedPaths } from './test-paths-reference.js'
 import { corpusCount, referenceAnswer } from './test-query-reference.js'
 import { type SubjectKind, type SubjectPath, SUBJECT_KINDS, referenceSubjects } from './test-subjects-reference.js'
-import { dependencyLayers, identity, memberLayers, shortBesideLong } from './test-utils.js'
+import { laidOut, nodeListOf } from './test-record-list.js'
+import { dependencyLayers, identity, memberLayers, microSBOMOf, shortBesideLong } from './test-utils.js'
 import { fieldsAt } from './test-walk-reference.js'
 import { validateMicroSBOM } from '../format/validate.js'
 
@@ -45,7 +46,10 @@ type QueryCase = {
 
 type Document = {
   readonly name: string
+  readonly atlas: boolean
   readonly doc: readonly unknown[]
+  // The document written, where `doc` leaves out its overlays.
+  readonly written?: unknown
   readonly overlays?: ReadonlyMap<string, ReferenceOverlay>
 }
 
@@ -75,20 +79,20 @@ function hostFile(overlays: ReadonlyMap<string, ReferenceOverlay>): string {
 function exampleOverlays(): Map<string, ReferenceOverlay> {
   const value = (path: SubjectPath, json: unknown) => [path, canonicalJson(json)] as const
   return new Map<string, ReferenceOverlay>([
-    ['declarations', { kind: 'memberDependency', values: [value([20, 19, 16, 7], { end: 961, file: 'a/pom.xml', start: 812 })] }],
+    ['declarations', { kind: 'memberDependency', values: [value([19, 18, 15, 6], { end: 961, file: 'a/pom.xml', start: 812 })] }],
     [
       'definedAt',
       {
         kind: 'member',
         values: [
-          value([20, 19, 18], { file: 'pom.xml' }),
-          value([20, 19, 16], { file: 'a/pom.xml' }),
-          value([20, 19, 17], { file: 'b/pom.xml' }),
+          value([19, 18, 17], { file: 'pom.xml' }),
+          value([19, 18, 15], { file: 'a/pom.xml' }),
+          value([19, 18, 16], { file: 'b/pom.xml' }),
         ],
       },
     ],
-    ['environment', { kind: 'workspace', values: [value([20, 19], { java: '21.0.3', maven: '3.9.9' })] }],
-    ['producer', { kind: 'producer', values: [value([20], { name: 'example-tool', version: '1.0.0' })] }],
+    ['environment', { kind: 'workspace', values: [value([19, 18], { java: '21.0.3', maven: '3.9.9' })] }],
+    ['producer', { kind: 'producer', values: [value([19], { name: 'example-tool', version: '1.0.0' })] }],
     ['writtenAt', { kind: 'memberDependency', values: [] }],
   ])
 }
@@ -124,17 +128,17 @@ type Fields = ReturnType<typeof fieldsAt>
 // The builder's document of `doc`'s graph: canonical, unreachable records left out.
 async function rebuilt(doc: readonly unknown[]): Promise<unknown[]> {
   const store = new MicroSBOMStore(identity)
-  await store.addDocument(doc)
-  return store.document()
+  await store.addDocument(microSBOMOf(doc))
+  return nodeListOf(MICRO_SBOM_SPEC, await store.document())
 }
 
 // RS §10 with b's main group unresolved, a's test group incomplete and failureaccess 1.0.1 unresolved.
 function flaggedExample(): unknown[] {
   const doc = exampleDoc()
   const flags = new Map<number, object>([
-    [10, { unresolved: true }],
-    [14, { unresolved: true }],
-    [15, { unresolved: true, incomplete: true }],
+    [9, { unresolved: true }],
+    [13, { unresolved: true }],
+    [14, { unresolved: true, incomplete: true }],
   ])
   return doc.map((record, at) => (flags.has(at) ? { ...fieldsAt(doc, at), ...flags.get(at) } : record))
 }
@@ -142,20 +146,19 @@ function flaggedExample(): unknown[] {
 // a's test group and c's only group are unresolved and list nothing (W5); b's group reaches an unresolved q.
 function emptyGroupDoc(): unknown[] {
   return [
-    MICRO_SBOM_HEADER,
     { type: 'package', id: 'p@1' },
     { type: 'package', id: 'q@1' },
-    { type: 'dependency', package: 1 },
-    { type: 'dependency', package: 2, unresolved: true },
-    { type: 'dependencyGroup', name: 'main', direct: [3] },
+    { type: 'dependency', package: 0 },
+    { type: 'dependency', package: 1, unresolved: true },
+    { type: 'dependencyGroup', name: 'main', direct: [2] },
     { type: 'dependencyGroup', name: 'test', unresolved: true },
-    { type: 'dependencyGroup', name: 'main', direct: [4] },
+    { type: 'dependencyGroup', name: 'main', direct: [3] },
     { type: 'dependencyGroup', name: 'dev', unresolved: true },
-    { type: 'member', key: 'a', dependencyGroups: [5, 6] },
-    { type: 'member', key: 'b', dependencyGroups: [7] },
-    { type: 'member', key: 'c', dependencyGroups: [8] },
-    { type: 'workspace', root: 9, members: [9, 10, 11] },
-    { type: 'producer', tool: 't', run: 'r', workspaces: [12] },
+    { type: 'member', key: 'a', dependencyGroups: [4, 5] },
+    { type: 'member', key: 'b', dependencyGroups: [6] },
+    { type: 'member', key: 'c', dependencyGroups: [7] },
+    { type: 'workspace', root: 8, members: [8, 9, 10] },
+    { type: 'producer', tool: 't', run: 'r', workspaces: [11] },
   ]
 }
 
@@ -432,42 +435,42 @@ function exampleCases(cases: Cases): void {
   })
   cases.add('docs/introduced-by', 'docs', Q.introducedBy('use', failureaccess, 'all'), {
     ok: true,
-    value: { sort: 'subjects', kind: 'use', subjects: [[20, 19, 16, 13, 7], [20, 19, 16, 15, 7], [20, 19, 17, 14, 9]] },
+    value: { sort: 'subjects', kind: 'use', subjects: [[19, 18, 15, 12, 6], [19, 18, 15, 14, 6], [19, 18, 16, 13, 8]] },
     problems: [],
   })
   cases.add('docs/at', 'docs', Q.subjects('use').at(Q.nodes('dependencyGroup', 'name', 'test')), {
     ok: true,
-    value: { sort: 'subjects', kind: 'use', subjects: [[20, 19, 16, 15, 7], [20, 19, 16, 15, 6]] },
+    value: { sort: 'subjects', kind: 'use', subjects: [[19, 18, 15, 14, 6], [19, 18, 15, 14, 5]] },
     problems: [],
   })
-  cases.add('docs/dependents', 'docs', Q.dependents(older), { ok: true, value: { sort: 'nodes', nodes: [3, 4] }, problems: [] })
+  cases.add('docs/dependents', 'docs', Q.dependents(older), { ok: true, value: { sort: 'nodes', nodes: [2, 3] }, problems: [] })
   cases.add('docs/dependents-depth-1', 'docs', Q.dependents(older, 1), {
     ok: true,
-    value: { sort: 'nodes', nodes: [3] },
+    value: { sort: 'nodes', nodes: [2] },
     problems: [],
   })
   cases.add('docs/variants', 'docs', Q.variants(), {
     ok: true,
-    value: { sort: 'variants', listings: [{ workspace: [20, 19], package: 3, dependencies: [7, 11] }] },
+    value: { sort: 'variants', listings: [{ workspace: [19, 18], package: 2, dependencies: [6, 10] }] },
     problems: [],
   })
-  const declared = { overlay: 'declarations', subject: [20, 19, 16, 7], value: { end: 961, file: 'a/pom.xml', start: 812 } }
-  const definedAt = (member: number, file: string) => ({ overlay: 'definedAt', subject: [20, 19, member], value: { file } })
+  const declared = { overlay: 'declarations', subject: [19, 18, 15, 6], value: { end: 961, file: 'a/pom.xml', start: 812 } }
+  const definedAt = (member: number, file: string) => ({ overlay: 'definedAt', subject: [19, 18, member], value: { file } })
   const attributions = [
     { state: 1, ...declared },
-    { state: 1, ...definedAt(16, 'a/pom.xml') },
-    { state: 2, ...definedAt(17, 'b/pom.xml') },
+    { state: 1, ...definedAt(15, 'a/pom.xml') },
+    { state: 2, ...definedAt(16, 'b/pom.xml') },
     { state: 4, ...declared },
-    { state: 4, ...definedAt(16, 'a/pom.xml') },
+    { state: 4, ...definedAt(15, 'a/pom.xml') },
   ]
-  const states = [[13, 6], [13, 7], [14, 9], [15, 6], [15, 7]]
+  const states = [[12, 5], [12, 6], [13, 8], [14, 5], [14, 6]]
   for (const [cross, edges] of [
     ['all', [[1, 0], [2, 1], [2, 4], [4, 3]]],
     ['matching', [[1, 0], [2, 1], [4, 3]]],
   ] as const) {
     cases.add(`docs/explain-${cross}`, 'docs', Q.explain(failureaccess, ['declarations', 'definedAt'], { cross }), {
       ok: true,
-      value: { sort: 'explain', listings: [{ package: 2, states, edges, attributions }] },
+      value: { sort: 'explain', listings: [{ package: 1, states, edges, attributions }] },
       problems: [],
     })
   }
@@ -565,17 +568,17 @@ function domainOnAtlas(cases: Cases): void {
   cases.refused('c2/at-two-levels', Q.subjects('hop').at(Q.nodes('stop')), 'sort', { spec: 'atlas-with-hops' })
   cases.refused('c2/subjects-field-two-levels', Q.subjects('hop', 'unmapped', '*'), 'sort', { spec: 'atlas-with-hops' })
   cases.refused('c1/direct-no-walk', Q.subjects('hop').direct(), 'spec', { spec: 'atlas-with-hops' })
-  const unmapped = [{ kind: 'unresolved', nodes: [5] }]
+  const unmapped = [{ kind: 'unresolved', nodes: [4] }]
   const stops = Q.nodes('stop')
   cases.add('caveat/slot-level', 'docs', Q.subjects('hop'), {
     ok: true,
-    value: { sort: 'subjects', kind: 'hop', subjects: [[7, 6], [8, 7], [9, 6]] },
+    value: { sort: 'subjects', kind: 'hop', subjects: [[6, 5], [7, 6], [8, 5]] },
     problems: unmapped,
   }, { spec: 'atlas-with-hops' })
-  cases.add('caveat/follow', 'docs', stops.follow('next'), { ok: true, value: { sort: 'nodes', nodes: [6, 7] }, problems: unmapped })
+  cases.add('caveat/follow', 'docs', stops.follow('next'), { ok: true, value: { sort: 'nodes', nodes: [5, 6] }, problems: unmapped })
   cases.add('caveat/listers', 'docs', stops.listers('next', 'stop'), {
     ok: true,
-    value: { sort: 'nodes', nodes: [7, 8, 9] },
+    value: { sort: 'nodes', nodes: [6, 7, 8] },
     problems: unmapped,
   })
 }
@@ -629,34 +632,34 @@ function budgetCases(cases: Cases, layers: number): void {
 }
 
 function atlasRows(layers: number, width: number): { doc: unknown[]; first: number; map: number } {
-  const doc: unknown[] = [ATLAS_HEADER, ...['A', 'B', 'C', 'D'].map(code => ({ is: 'place', code }))]
+  const doc: unknown[] = ['A', 'B', 'C', 'D'].map(code => ({ type: 'place', code }))
   const first = doc.length
   for (let layer = 0; layer < layers; layer++) {
     const before = Array.from({ length: width }, (_, at) => first + (layer - 1) * width + at)
     for (let at = 0; at < width; at++) {
-      doc.push({ is: 'stop', place: 1 + (doc.length % 4), ...(layer ? { next: before } : {}) })
+      doc.push({ type: 'stop', place: doc.length % 4, ...(layer ? { next: before } : {}) })
     }
   }
   const route = doc.length
   const starts = Array.from({ length: width }, (_, at) => route - width + at)
-  doc.push({ is: 'route', label: 'main', starts }, { is: 'region', name: 'north', routes: [route] })
-  doc.push({ is: 'map', regions: [route + 1], title: 't' })
+  doc.push({ type: 'route', label: 'main', starts }, { type: 'region', name: 'north', routes: [route] })
+  doc.push({ type: 'map', regions: [route + 1], title: 't' })
   return { doc, first, map: route + 2 }
 }
 
 function placesFrom(map: number, stops: readonly number[]) {
-  const places = [...new Set(stops.map(stop => 1 + (stop % 4)))].sort((x, y) => x - y)
+  const places = [...new Set(stops.map(stop => stop % 4))].sort((x, y) => x - y)
   return places.map(place => [map, place])
 }
 
-function reachCases(document: (name: string, doc: readonly unknown[]) => Document): string[] {
+function reachCases(document: (name: string, doc: readonly unknown[], atlas: boolean) => Document): string[] {
   const subjects = (kind: string, found: unknown) => ({ ok: true, value: { sort: 'subjects', kind, subjects: found }, problems: [] })
   const far = atlasRows(FAR_STEPS + 3, 1)
-  const chain = new Cases(document('atlas-chain', far.doc), 'atlas-reach')
+  const chain = new Cases(document('atlas-chain', far.doc, true), 'atlas-reach')
   const reached = Array.from({ length: 3 }, (_, at) => far.first + at)
   chain.add('far-place', 'construction', Q.subjects('farPlace'), subjects('farPlace', placesFrom(far.map, reached)))
   const wide = atlasRows(WIDE_STEPS + 1, 2)
-  const rows = new Cases(document('atlas-rows', wide.doc), 'atlas-reach')
+  const rows = new Cases(document('atlas-rows', wide.doc, true), 'atlas-reach')
   // Its roots end 2^WIDE_STEPS paths from each start.
   rows.add('budget/wide-place', 'construction', Q.nodes('place').except(Q.subjects('widePlace').ends()), { ok: false, error: { kind: 'steps' }, problems: [] }, {
     options: { budget: 2 ** (WIDE_STEPS / 2) },
@@ -674,28 +677,41 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   const suite = (name: string, lines: readonly string[]) => {
     suites.set(name, [...(suites.get(name) ?? []), ...lines])
   }
-  const document = (name: string, doc: readonly unknown[], overlays?: ReadonlyMap<string, ReferenceOverlay>) => {
-    const found = { name, doc, ...(overlays ? { overlays } : {}) }
+  const document = (
+    name: string,
+    doc: readonly unknown[],
+    atlas = false,
+    overlays?: ReadonlyMap<string, ReferenceOverlay>,
+    written?: unknown,
+  ) => {
+    const found = { name, atlas, doc, ...(overlays ? { overlays } : {}), ...(written === undefined ? {} : { written }) }
     documents.push(found)
     return found
   }
 
-  const example = new Cases(document('spec-example', exampleDoc(), exampleOverlays()))
-  exampleCases(example)
-  suite('spec-example', example.lines)
-  const atlasCases = new Cases(document('atlas', atlas()), 'atlas')
+  const specExample = new Cases(document('spec-example', exampleDoc(), false, exampleOverlays(), JSON.parse(example('micro-sbom.md'))))
+  exampleCases(specExample)
+  suite('spec-example', specExample.lines)
+  const atlasCases = new Cases(document('atlas', atlas(), true), 'atlas')
   domainOnAtlas(atlasCases)
   suite('refusals', atlasCases.lines)
 
-  const shape = (name: string, doc: unknown[], seed: number, first: string, second?: string, streamed = false) => {
-    const cases = new Cases(document(name, doc, testOverlays(doc, seed)), 'micro-sbom', scale > 1, streamed)
+  const shape = (
+    name: string,
+    { doc, written }: { doc: unknown[]; written?: unknown },
+    seed: number,
+    first: string,
+    second?: string,
+    streamed = false,
+  ) => {
+    const cases = new Cases(document(name, doc, false, testOverlays(doc, seed), written), 'micro-sbom', scale > 1, streamed)
     operatorCases(cases, first, second)
     return cases.lines
   }
-  suite('shapes', shape('flagged-example', flaggedExample(), 0, FAILUREACCESS, 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar'))
-  suite('shapes', shape('empty-unresolved-group', await rebuilt(emptyGroupDoc()), 0, 'p@1', 'q@1'))
-  suite('shapes', shape('member-layers', await rebuilt(memberLayers(3)), 0, 'x@1', undefined, true))
-  suite('shapes', shape('short-beside-long', await rebuilt(shortBesideLong(3, 4)), 0, 't0@1', 'c0@1'))
+  suite('shapes', shape('flagged-example', { doc: flaggedExample() }, 0, FAILUREACCESS, 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar'))
+  suite('shapes', shape('empty-unresolved-group', { doc: await rebuilt(emptyGroupDoc()) }, 0, 'p@1', 'q@1'))
+  suite('shapes', shape('member-layers', { doc: await rebuilt(memberLayers(3)) }, 0, 'x@1', undefined, true))
+  suite('shapes', shape('short-beside-long', { doc: await rebuilt(shortBesideLong(3, 4)) }, 0, 't0@1', 'c0@1'))
   const bigDoc = await rebuilt(dependencyLayers(70))
   const big = new Cases(document('layers-70', bigDoc))
   layerCases(big, bigDoc, 70)
@@ -716,14 +732,15 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   for (const [name, spec] of Object.entries(CORPUS_SPECS)) {
     files.push({ path: `specs/${name}.json`, text: `${JSON.stringify(JSON.parse(spec().source), undefined, 2)}\n` })
   }
-  for (const { name, doc, overlays } of documents) {
-    if (fieldsAt(doc, 0)['spec'] === 'micro-sbom') {
-      const problems = await validateMicroSBOM(doc, CORPUS_REGISTRIES['micro-sbom'])
+  for (const { name, atlas: ofAtlas, doc, overlays, written: given } of documents) {
+    const written = given ?? laidOut(ofAtlas ? ATLAS : MICRO_SBOM_SPEC, doc)
+    if (!ofAtlas) {
+      const problems = await validateMicroSBOM(written, CORPUS_REGISTRIES['micro-sbom'])
       if (problems.length) {
         throw new Error(`Document ${name} breaks ${problems.map(problem => problem.rule).join(', ')}`)
       }
     }
-    files.push({ path: `documents/${name}.json`, text: documentLines(doc) })
+    files.push({ path: `documents/${name}.json`, text: documentLines(written) })
     if (overlays) {
       files.push({ path: `hosts/${name}.json`, text: hostFile(overlays) })
     }

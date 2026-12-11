@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_HEADER, MICRO_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { Q } from './graph-query.js'
 import { GraphDocumentStore } from '../graph/graph-store.js'
 import { GraphOverlays } from '../overlay/overlay.js'
@@ -8,35 +8,36 @@ import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS_OVERLAY_SPECS } from '../testing/test-atlas-overlays.generated.js'
 import { queryEngine, queryPaths, subjectPaths, valueOf } from '../testing/test-query.js'
 import { randomModules, reactorRecords } from '../testing/test-utils.js'
-import { ATLAS, ATLAS_BUILT_INS, ATLAS_HEADER, randomAtlas } from '../testing/test-atlas-docs.js'
-import { graphRecordOf } from '../graph/graph-validate.js'
+import { ATLAS, ATLAS_BUILT_INS, randomAtlas } from '../testing/test-atlas-docs.js'
+import { graphLayout, graphLayoutNodes } from '../graph/graph-layout.js'
+import { parseGraphRecord } from '../graph/graph-records.js'
+import { documentOf } from '../testing/test-record-list.js'
 import { forEachGraphSubject, graphSubjectGraph } from '../overlay/subject-index.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
 
 
-// Route 11 runs A, B, D; route 12 detours at B to C. Regions north and east
-// both list route 11; south's route 13 transfers into north, then reaches D.
+// Route 10 runs A, B, D; route 11 detours at B to C. Regions north and east
+// both list route 10; south's route 12 transfers into north, then reaches D.
 function atlas(): unknown[] {
   return [
-    ATLAS_HEADER,
-    { is: 'place', code: 'A' },
-    { is: 'place', code: 'B' },
-    { is: 'place', code: 'C' },
-    { is: 'place', code: 'D' },
-    { is: 'stop', place: 3, unmapped: true },
-    { is: 'stop', place: 4 },
-    { is: 'stop', place: 2, next: [6] },
-    { is: 'stop', place: 1, next: [7] },
-    { is: 'stop', region: 14, next: [6] },
-    { is: 'detour', skip: 7, take: 5 },
-    { is: 'route', label: 'main', starts: [8] },
-    { is: 'route', label: 'alt', starts: [8], detours: [10] },
-    { is: 'route', label: 'main', starts: [9] },
-    { is: 'region', name: 'north', routes: [11, 12] },
-    { is: 'region', name: 'south', routes: [13] },
-    { is: 'region', name: 'east', routes: [11] },
-    { is: 'map', title: 't', regions: [14, 15, 16] },
+    { type: 'place', code: 'A' },
+    { type: 'place', code: 'B' },
+    { type: 'place', code: 'C' },
+    { type: 'place', code: 'D' },
+    { type: 'stop', place: 2, unmapped: true },
+    { type: 'stop', place: 3 },
+    { type: 'stop', place: 1, next: [5] },
+    { type: 'stop', place: 0, next: [6] },
+    { type: 'stop', region: 13, next: [5] },
+    { type: 'detour', skip: 6, take: 4 },
+    { type: 'route', label: 'main', starts: [7] },
+    { type: 'route', label: 'alt', starts: [7], detours: [9] },
+    { type: 'route', label: 'main', starts: [8] },
+    { type: 'region', name: 'north', routes: [10, 11] },
+    { type: 'region', name: 'south', routes: [12] },
+    { type: 'region', name: 'east', routes: [10] },
+    { type: 'map', title: 't', regions: [13, 14, 15] },
   ]
 }
 
@@ -46,33 +47,33 @@ const LEGS_AT_D = Q.occurrences('leg', AT_D).reaching()
 describe('subject sets over a spec of another format', () => {
   it('lifts by the subject declarations alone', async () => {
     const engine = queryEngine(ATLAS, atlas())
-    expect(await queryPaths(engine, Q.subjects('region', 'name', 'east').up('map'))).toEqual([[17]])
-    expect(await queryPaths(engine, Q.subjects('route', 'label', 'alt').up('region'))).toEqual([[17, 14]])
-    expect(await queryPaths(engine, Q.subjects('route', 'label', 'alt').under('leg').up('route'))).toEqual([[17, 14, 12]])
-    expect(await queryPaths(engine, LEGS_AT_D.up('place'))).toEqual([[4]])
+    expect(await queryPaths(engine, Q.subjects('region', 'name', 'east').up('map'))).toEqual([[16]])
+    expect(await queryPaths(engine, Q.subjects('route', 'label', 'alt').up('region'))).toEqual([[16, 13]])
+    expect(await queryPaths(engine, Q.subjects('route', 'label', 'alt').under('leg').up('route'))).toEqual([[16, 13, 11]])
+    expect(await queryPaths(engine, LEGS_AT_D.up('place'))).toEqual([[3]])
     expect(() => engine.compile(Q.subjects('place').up('route'))).toThrow(expect.objectContaining({ rule: 'spec' }))
   })
 
   it('holds a route under each region that lists it', async () => {
     const engine = queryEngine(ATLAS, atlas())
     const main = await queryPaths(engine, Q.subjects('route', 'label', 'main'))
-    expect(main).toContainEqual([17, 14, 11])
-    expect(main).toContainEqual([17, 16, 11])
+    expect(main).toContainEqual([16, 13, 10])
+    expect(main).toContainEqual([16, 15, 10])
     expect(await queryPaths(engine, Q.subjects('leg'))).toHaveLength(10)
   })
 
   it('lifts legs to their routes and regions', async () => {
     const engine = queryEngine(ATLAS, atlas())
     expect(await queryPaths(engine, LEGS_AT_D)).toEqual([
-      [17, 14, 11, 6],
-      [17, 15, 13, 9],
-      [17, 15, 13, 6],
-      [17, 16, 11, 6],
+      [16, 13, 10, 5],
+      [16, 14, 12, 8],
+      [16, 14, 12, 5],
+      [16, 15, 10, 5],
     ])
     expect(await queryPaths(engine, LEGS_AT_D.up('region'))).toEqual([
-      [17, 14],
-      [17, 15],
-      [17, 16],
+      [16, 13],
+      [16, 14],
+      [16, 15],
     ])
   })
 
@@ -82,14 +83,14 @@ describe('subject sets over a spec of another format', () => {
     const routes = (await valueOf(engine, notAlt.up('route'), 'subjects')).value
     expect(routes.set.complemented).toBe(true)
     expect(await subjectPaths(routes)).toEqual([
-      [17, 14, 11],
-      [17, 15, 13],
-      [17, 16, 11],
+      [16, 13, 10],
+      [16, 14, 12],
+      [16, 15, 10],
     ])
     expect(await queryPaths(engine, Q.subjects('leg').except(LEGS_AT_D).up('route'))).toEqual([
-      [17, 14, 11],
-      [17, 14, 12],
-      [17, 16, 11],
+      [16, 13, 10],
+      [16, 13, 11],
+      [16, 15, 10],
     ])
   })
 
@@ -99,23 +100,23 @@ describe('subject sets over a spec of another format', () => {
     const legs = (await valueOf(engine, allButAlt.under('leg'), 'subjects')).value
     expect(legs.set.complemented).toBe(true)
     expect(await subjectPaths(legs)).toEqual([
-      [17, 14, 11, 8],
-      [17, 14, 11, 7],
-      [17, 14, 11, 6],
-      [17, 15, 13, 9],
-      [17, 15, 13, 6],
-      [17, 16, 11, 8],
-      [17, 16, 11, 7],
-      [17, 16, 11, 6],
+      [16, 13, 10, 7],
+      [16, 13, 10, 6],
+      [16, 13, 10, 5],
+      [16, 14, 12, 8],
+      [16, 14, 12, 5],
+      [16, 15, 10, 7],
+      [16, 15, 10, 6],
+      [16, 15, 10, 5],
     ])
   })
 
   it('lowers regions to the legs of their routes', async () => {
     const engine = queryEngine(ATLAS, atlas())
     expect(await queryPaths(engine, Q.subjects('region', 'name', 'east').under('leg'))).toEqual([
-      [17, 16, 11, 8],
-      [17, 16, 11, 7],
-      [17, 16, 11, 6],
+      [16, 15, 10, 7],
+      [16, 15, 10, 6],
+      [16, 15, 10, 5],
     ])
   })
 })
@@ -125,20 +126,20 @@ const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
 describe('overlay filters over a spec of another format', () => {
   it('finds the subjects an overlay value holds for', async () => {
     const doc = atlas()
-    const overlays = new GraphOverlays(await GraphDocumentStore.read(ATLAS, doc), ATLAS_OVERLAYS, ATLAS_BUILT_INS)
-    overlays.set('atlas.toll', [17, 14, 11, 7], 2)
-    overlays.set('atlas.toll', [17, 16, 11, 7], 3)
-    overlays.set('atlas.toll', [17, 15, 13, 9], 2)
+    const overlays = new GraphOverlays(await GraphDocumentStore.read(ATLAS, documentOf(ATLAS, doc)), ATLAS_OVERLAYS, ATLAS_BUILT_INS)
+    overlays.set('atlas.toll', [16, 13, 10, 6], 2)
+    overlays.set('atlas.toll', [16, 15, 10, 6], 3)
+    overlays.set('atlas.toll', [16, 14, 12, 8], 2)
     const engine = queryEngine(ATLAS, doc, { overlays })
     const toll = Q.overlay('atlas.toll')
     expect(await queryPaths(engine, Q.subjects('leg').where(toll.eq(2)))).toEqual([
-      [17, 14, 11, 7],
-      [17, 15, 13, 9],
+      [16, 13, 10, 6],
+      [16, 14, 12, 8],
     ])
     expect(await queryPaths(engine, Q.subjects('leg').where(toll.exists()).up('region'))).toEqual([
-      [17, 14],
-      [17, 15],
-      [17, 16],
+      [16, 13],
+      [16, 14],
+      [16, 15],
     ])
   })
 })
@@ -149,23 +150,23 @@ describe('subject sets over the MicroSBOM spec', () => {
     const tests = Q.subjects('group', 'name', 'test')
     const uses = tests.under('use')
     const a = Q.subjects('member', 'key', 'org.example:a')
-    expect(await queryPaths(engine, tests.up('member'))).toEqual([[14, 13, 11]])
-    expect(await queryPaths(engine, uses.up('group'))).toEqual([[14, 13, 11, 8]])
+    expect(await queryPaths(engine, tests.up('member'))).toEqual([[13, 12, 10]])
+    expect(await queryPaths(engine, uses.up('group'))).toEqual([[13, 12, 10, 7]])
     expect(await queryPaths(engine, uses.up('memberDependency'))).toEqual([
-      [14, 13, 11, 5],
-      [14, 13, 11, 4],
+      [13, 12, 10, 4],
+      [13, 12, 10, 3],
     ])
-    expect(await queryPaths(engine, uses.up('memberDependency').up('member'))).toEqual([[14, 13, 11]])
-    expect(await queryPaths(engine, uses.up('memberDependency').up('package'))).toEqual([[1], [2]])
-    expect(await queryPaths(engine, uses.up('package'))).toEqual([[1], [2]])
+    expect(await queryPaths(engine, uses.up('memberDependency').up('member'))).toEqual([[13, 12, 10]])
+    expect(await queryPaths(engine, uses.up('memberDependency').up('package'))).toEqual([[0], [1]])
+    expect(await queryPaths(engine, uses.up('package'))).toEqual([[0], [1]])
     expect(await queryPaths(engine, uses.up('producerPackage'))).toEqual([
-      [14, 1],
-      [14, 2],
+      [13, 0],
+      [13, 1],
     ])
-    expect(await queryPaths(engine, uses.up('producerPackage').up('producer'))).toEqual([[14]])
-    expect(await queryPaths(engine, a.up('workspace'))).toEqual([[14, 13]])
-    expect(await queryPaths(engine, a.up('package'))).toEqual([[3]])
-    expect(await queryPaths(engine, Q.subjects('workspace').up('producer'))).toEqual([[14]])
+    expect(await queryPaths(engine, uses.up('producerPackage').up('producer'))).toEqual([[13]])
+    expect(await queryPaths(engine, a.up('workspace'))).toEqual([[13, 12]])
+    expect(await queryPaths(engine, a.up('package'))).toEqual([[2]])
+    expect(await queryPaths(engine, Q.subjects('workspace').up('producer'))).toEqual([[13]])
   })
 
   it.each([1, 2, 3])('keep the direct occurrences of some dependencies, modules %i', async seed => {
@@ -180,7 +181,16 @@ describe('subject sets over the MicroSBOM spec', () => {
 })
 
 async function inSpecOrder(spec: GraphSpec, doc: readonly unknown[], kind: string): Promise<number[][]> {
-  const records = doc.map((record, at) => (at === 0 ? undefined : graphRecordOf(spec, record, at)))
+  const layout = graphLayout(spec, documentOf(spec, doc))
+  if ('rule' in layout) {
+    throw new Error(layout.detail)
+  }
+  const fail = (_: string, message: string): never => {
+    throw new Error(message)
+  }
+  const records = [...graphLayoutNodes(layout)].map(({ kind, position }) =>
+    parseGraphRecord(layout, kind, position, true, fail),
+  )
   const found: number[][] = []
   await forEachGraphSubject(spec, graphSubjectGraph(spec, records), kind, path => found.push([...path]))
   return found
@@ -203,13 +213,12 @@ describe('subject listings', () => {
   })
 
   const shared = (unreachedFirst: boolean): unknown[] => [
-    MICRO_SBOM_HEADER,
     { type: 'package', id: 'x@1' },
-    { type: 'dependency', package: 1 },
+    { type: 'dependency', package: 0 },
     { type: 'member', key: 'm' },
-    unreachedFirst ? { type: 'workspace', root: 3, members: [3], unreached: [2] } : { type: 'workspace', root: 3, members: [3] },
-    unreachedFirst ? { type: 'workspace', root: 3, members: [3] } : { type: 'workspace', root: 3, members: [3], unreached: [2] },
-    { type: 'producer', tool: 't', source: 's', workspaces: [4, 5] },
+    unreachedFirst ? { type: 'workspace', root: 2, members: [2], unreached: [1] } : { type: 'workspace', root: 2, members: [2] },
+    unreachedFirst ? { type: 'workspace', root: 2, members: [2] } : { type: 'workspace', root: 2, members: [2], unreached: [1] },
+    { type: 'producer', tool: 't', source: 's', workspaces: [3, 4] },
   ]
 
   const pathDependent: [string, unknown[]][] = [

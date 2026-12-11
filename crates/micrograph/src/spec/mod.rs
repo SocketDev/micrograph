@@ -40,6 +40,8 @@ pub struct Slot {
     pub role: String,
     /// The record member that holds the slot in this form.
     pub name: String,
+    /// The member's short key in the micrograph.
+    pub key: String,
     pub arity: Arity,
     /// A record of the form always has it, empty or not.
     pub required: bool,
@@ -66,6 +68,7 @@ pub struct Form {
 
 pub struct StringField {
     pub name: String,
+    pub key: String,
     pub optional: bool,
     /// Given to the builder as a host value, written as the host's string.
     pub host: bool,
@@ -81,8 +84,12 @@ pub struct Kind {
     pub index: usize,
     pub name: String,
     pub block: usize,
+    pub block_key: String,
     pub strings: Vec<StringField>,
     pub flag_names: Vec<String>,
+    pub flag_keys: Vec<String>,
+    /// Each member a record of the kind may have, by name: its short key.
+    pub keys: Vec<(String, String)>,
     pub identity: Vec<IdentityField>,
     pub roles: Vec<String>,
     pub arities: Vec<Arity>,
@@ -396,19 +403,42 @@ pub struct Rules {
     pub reachable: String,
 }
 
+/// The members every micrograph and its overlay records have (§3, §8).
+pub const HEADER_MEMBERS: [&str; 2] = ["spec", "version"];
+pub const DECLARATION_MEMBERS: [&str; 6] =
+    ["name", "subject", "repeatable", "shared", "value", "uses"];
+pub const CHUNK_MEMBERS: [&str; 3] = ["name", "declaration", "value"];
+pub const OVERLAY_MEMBERS: [&str; 9] = [
+    "name",
+    "declaration",
+    "scope",
+    "subjects",
+    "values",
+    "column",
+    "lengths",
+    "at",
+    "entries",
+];
+
+/// A block of records of no node kind, and its records' members' short keys.
+pub struct RecordBlock {
+    pub name: String,
+    pub key: String,
+    pub keys: Vec<(String, String)>,
+}
+
 /// A compiled spec, in the order the spec declares its parts.
 pub struct Spec {
     pub name: String,
     pub version: f64,
-    pub type_member: String,
     /// The member naming a builder input's kind.
     pub input_type_member: String,
-    pub header_type: String,
-    pub overlay_type: String,
-    pub declaration_type: String,
     pub rules: Rules,
     pub kinds: Vec<Kind>,
     pub blocks: Vec<i32>,
+    pub declarations: RecordBlock,
+    pub chunks: RecordBlock,
+    pub overlays: RecordBlock,
     pub roots: i32,
     pub string_columns: usize,
     pub node_rules: Vec<Vec<NodeRule>>,
@@ -505,6 +535,14 @@ impl Spec {
 }
 
 impl Kind {
+    /// A member's short key; every member a record may have has one.
+    pub fn key(&self, name: &str) -> &str {
+        self.keys
+            .iter()
+            .find(|(member, _)| member == name)
+            .map_or("", |(_, key)| key.as_str())
+    }
+
     pub fn role(&self, slot: &str) -> Option<usize> {
         self.roles.iter().position(|role| role == slot)
     }

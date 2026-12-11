@@ -22,17 +22,6 @@ impl Light<'_> {
             _ => None,
         }
     }
-
-    pub fn type_name(&self) -> &'static str {
-        match self {
-            Light::Null => "null",
-            Light::Array(_) => "an array",
-            Light::Object => "an object",
-            Light::Str(_) => "a string",
-            Light::Bool(_) => "a boolean",
-            Light::Number(_) => "a number",
-        }
-    }
 }
 
 #[derive(Default)]

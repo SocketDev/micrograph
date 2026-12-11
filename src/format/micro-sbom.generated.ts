@@ -22,44 +22,39 @@ export const MICRO_SBOM_KIND_NAMES: readonly MicroSBOMKind[] = [
 ]
 
 export type MicroSBOMPackage = {
-  type: 'package'
-  id: string
+  i: string
 }
 
 export type MicroSBOMModuleDependency = {
-  type: 'dependency'
-  member: number
-  dependsOn?: number[]
-  unresolved?: never
-  incomplete?: never
-  package?: never
+  m: number
+  d?: number[]
+  u?: never
+  i?: never
+  p?: never
 }
 
 export type MicroSBOMPackageDependency = {
-  type: 'dependency'
-  package: number
-  dependsOn?: number[]
-  unresolved?: never
-  incomplete?: never
-  member?: never
+  p: number
+  d?: number[]
+  u?: never
+  i?: never
+  m?: never
 }
 
 export type MicroSBOMUnresolvedDependency = {
-  type: 'dependency'
-  package: number
-  dependsOn?: number[]
-  unresolved: true
-  incomplete?: never
-  member?: never
+  p: number
+  d?: number[]
+  u: true
+  i?: never
+  m?: never
 }
 
 export type MicroSBOMIncompleteDependency = {
-  type: 'dependency'
-  package: number
-  dependsOn?: number[]
-  unresolved: true
-  incomplete: true
-  member?: never
+  p: number
+  d?: number[]
+  u: true
+  i: true
+  m?: never
 }
 
 export type MicroSBOMDependency =
@@ -69,36 +64,32 @@ export type MicroSBOMDependency =
   | MicroSBOMIncompleteDependency
 
 export type MicroSBOMReplacement = {
-  type: 'replacement'
-  from: number
-  to: number
+  f: number
+  t: number
 }
 
 export type MicroSBOMResolvedDependencyGroup = {
-  type: 'dependencyGroup'
-  name: string
-  direct?: number[]
-  replacements?: number[]
-  unresolved?: never
-  incomplete?: never
+  n: string
+  d?: number[]
+  r?: number[]
+  u?: never
+  i?: never
 }
 
 export type MicroSBOMUnresolvedDependencyGroup = {
-  type: 'dependencyGroup'
-  name: string
-  direct?: number[]
-  replacements?: number[]
-  unresolved: true
-  incomplete?: never
+  n: string
+  d?: number[]
+  r?: number[]
+  u: true
+  i?: never
 }
 
 export type MicroSBOMIncompleteDependencyGroup = {
-  type: 'dependencyGroup'
-  name: string
-  direct?: number[]
-  replacements?: number[]
-  unresolved: true
-  incomplete: true
+  n: string
+  d?: number[]
+  r?: number[]
+  u: true
+  i: true
 }
 
 export type MicroSBOMDependencyGroup =
@@ -107,25 +98,22 @@ export type MicroSBOMDependencyGroup =
   | MicroSBOMIncompleteDependencyGroup
 
 export type MicroSBOMMember = {
-  type: 'member'
-  key: string
-  package?: number
-  dependencyGroups?: number[]
+  k: string
+  p?: number
+  d?: number[]
 }
 
 export type MicroSBOMWorkspace = {
-  type: 'workspace'
-  root: number
-  members: number[]
-  unreached?: number[]
+  r: number
+  m: number[]
+  u?: number[]
 }
 
 export type MicroSBOMProducer = {
-  type: 'producer'
-  tool: string
-  source?: string
-  run?: string
-  workspaces: number[]
+  t: string
+  s?: string
+  r?: string
+  w: number[]
 }
 
 export type MicroSBOMNode =
@@ -136,6 +124,48 @@ export type MicroSBOMNode =
   | MicroSBOMMember
   | MicroSBOMWorkspace
   | MicroSBOMProducer
+
+export type MicroSBOMDeclaration = {
+  n: string
+  s?: string
+  r?: true
+  h?: true
+  v: unknown
+  u?: number[]
+}
+
+export type MicroSBOMChunk = {
+  n: string
+  d?: number
+  v: unknown
+}
+
+export type MicroSBOMOverlayRecord = {
+  n: string
+  d?: number
+  s: number[]
+  u: number
+} & (
+  | { v: unknown[] | number; c: string | number; l?: number[] | number }
+  | { a: number[] | number; e: unknown[] | number }
+  | { e: unknown[] | number }
+  | { a: number[] | number; v: unknown[] | number; c: string | number }
+)
+
+export type MicroSBOM = {
+  spec: 'micro-sbom'
+  version: 1
+  k?: MicroSBOMPackage[]
+  d?: MicroSBOMDependency[]
+  r?: MicroSBOMReplacement[]
+  g?: MicroSBOMDependencyGroup[]
+  m?: MicroSBOMMember[]
+  w?: MicroSBOMWorkspace[]
+  p?: MicroSBOMProducer[]
+  e?: MicroSBOMDeclaration[]
+  c?: MicroSBOMChunk[]
+  o?: MicroSBOMOverlayRecord[]
+}
 
 export type MicroSBOMNodeInput<P> =
   | { kind: 'producer'; tool: string; source?: string; run?: string; workspaces: number[] }

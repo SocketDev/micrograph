@@ -1,7 +1,9 @@
 import { LockfileContents, defineLockfile } from '../lockfile/lockfile.js'
 import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { MicroSBOMStore } from '../store/store.js'
+import { nodeListOf } from './test-record-list.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { exportedText } from './test-generated-values.js'
 import { below, random } from './test-scenarios.js'
@@ -45,7 +47,12 @@ const GROUP_NAMES = ['main', 'test', 'build']
 
 // Recorded through the lockfile encoder, RS §4's precondition for W13; `shared` adds a second workspace
 // and a second producer that shares the first.
-export async function lockfileDocument(seed: number, scale: number, shared: boolean): Promise<unknown[]> {
+/** A lockfile's micrograph as written, and its node records as a record list. */
+export async function lockfileDocument(
+  seed: number,
+  scale: number,
+  shared: boolean,
+): Promise<{ doc: unknown[]; written: unknown }> {
   const plans = memberPlans(seed, scale)
   const next = random(seed + 1000)
   const store = new MicroSBOMStore(identity)
@@ -125,5 +132,6 @@ export async function lockfileDocument(seed: number, scale: number, shared: bool
       )
     }
   }
-  return JSON.parse(await exportedText(overlays, { encoding: 'micrograph' }))
+  const doc: unknown = JSON.parse(await exportedText(overlays, { encoding: 'micrograph' }))
+  return { doc: nodeListOf(MICRO_SBOM_SPEC, doc), written: doc }
 }

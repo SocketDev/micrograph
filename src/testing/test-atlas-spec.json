@@ -1,11 +1,7 @@
 {
   "name": "atlas",
   "version": 1,
-  "typeMember": "is",
   "inputTypeMember": "of",
-  "headerType": "atlas-header",
-  "overlayType": "note",
-  "declarationType": "declaration",
   "rules": {
     "header": "A0",
     "version": "A1",
@@ -28,7 +24,10 @@
           "type": "string"
         }
       ],
-      "slots": []
+      "slots": [],
+      "keys": {
+        "code": "c"
+      }
     },
     {
       "name": "stop",
@@ -49,6 +48,12 @@
           "target": "stop"
         }
       ],
+      "keys": {
+        "unmapped": "u",
+        "place": "p",
+        "region": "r",
+        "next": "n"
+      },
       "forms": [
         {
           "name": "visit",
@@ -108,7 +113,11 @@
           "arity": "one",
           "target": "stop"
         }
-      ]
+      ],
+      "keys": {
+        "skip": "s",
+        "take": "t"
+      }
     },
     {
       "name": "route",
@@ -129,7 +138,12 @@
           "arity": "set",
           "target": "detour"
         }
-      ]
+      ],
+      "keys": {
+        "label": "l",
+        "starts": "s",
+        "detours": "d"
+      }
     },
     {
       "name": "region",
@@ -145,7 +159,11 @@
           "arity": "ordered",
           "target": "route"
         }
-      ]
+      ],
+      "keys": {
+        "name": "n",
+        "routes": "r"
+      }
     },
     {
       "name": "map",
@@ -162,17 +180,75 @@
           "target": "region",
           "required": true
         }
-      ]
+      ],
+      "keys": {
+        "title": "t",
+        "regions": "r"
+      }
     }
   ],
   "blocks": [
-    "place",
-    "stop",
-    "detour",
-    "route",
-    "region",
-    "map"
+    {
+      "kind": "place",
+      "key": "p"
+    },
+    {
+      "kind": "stop",
+      "key": "s"
+    },
+    {
+      "kind": "detour",
+      "key": "d"
+    },
+    {
+      "kind": "route",
+      "key": "r"
+    },
+    {
+      "kind": "region",
+      "key": "e"
+    },
+    {
+      "kind": "map",
+      "key": "m"
+    }
   ],
+  "declarations": {
+    "name": "declaration",
+    "key": "l",
+    "keys": {
+      "name": "n",
+      "subject": "s",
+      "repeatable": "r",
+      "shared": "h",
+      "value": "v",
+      "uses": "u"
+    }
+  },
+  "chunks": {
+    "name": "chunk",
+    "key": "c",
+    "keys": {
+      "name": "n",
+      "declaration": "d",
+      "value": "v"
+    }
+  },
+  "overlays": {
+    "name": "note",
+    "key": "n",
+    "keys": {
+      "name": "n",
+      "scope": "s",
+      "subjects": "u",
+      "values": "v",
+      "column": "c",
+      "lengths": "l",
+      "at": "a",
+      "entries": "e",
+      "declaration": "d"
+    }
+  },
   "roots": "map",
   "nodeRules": [
     {
@@ -209,11 +285,6 @@
   "references": {
     "rule": "A13",
     "forward": [
-      {
-        "kind": "stop",
-        "slot": "at",
-        "form": "transfer"
-      },
       {
         "kind": "stop",
         "slot": "next",

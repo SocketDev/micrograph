@@ -2,10 +2,12 @@ import { describe, it } from 'vitest'
 
 import { microSBOMW3bBreaks } from './core-rules.js'
 import { isObject } from './document.js'
-import { microSBOMInputAccess, microSBOMNodeOf } from '../store/store.js'
+import { microSBOMInputAccess } from '../store/store.js'
 import { below as within, random } from '../testing/test-scenarios.js'
 
-function randomRecords(seed: number): unknown[] {
+import type { MicroSBOMNodeInput } from './micro-sbom.generated.js'
+
+function randomRecords(seed: number): MicroSBOMNodeInput<string>[] {
   const next = random(Math.imul(seed, 0x9e3779b1))
   const below = (n: number) => within(next, n)
   // A long chain of levels, each on a module dependency of its own, outgrows
@@ -19,12 +21,12 @@ function randomRecords(seed: number): unknown[] {
   const firstMember = firstGroup + groups
   const pick = (most: number, from: number, n: number) =>
     n ? Array.from({ length: below(most + 1) }, () => from + below(n)) : []
-  const records: unknown[] = []
+  const records: MicroSBOMNodeInput<string>[] = []
   for (let level = 0; level < levels; level++) {
     const next = level + 1 < levels ? [2 * level + 3] : []
     records.push(
-      { type: 'dependency', member: firstMember + level },
-      { type: 'dependency', package: 0, dependsOn: [2 * level, ...next] },
+      { kind: 'dependency', member: firstMember + level },
+      { kind: 'dependency', package: 0, dependsOn: [2 * level, ...next] },
     )
   }
   for (let at = 2 * levels; at < dependencies; at++) {
@@ -32,23 +34,23 @@ function randomRecords(seed: number): unknown[] {
     records.push(
       below(2) === 0
         ? {
-            type: 'dependency',
+            kind: 'dependency',
             member: firstMember + below(members),
             dependsOn,
           }
-        : { type: 'dependency', package: 0, dependsOn },
+        : { kind: 'dependency', package: 0, dependsOn },
     )
   }
   for (let at = 0; at < replacements; at++) {
     records.push({
-      type: 'replacement',
+      kind: 'replacement',
       from: below(dependencies),
       to: below(dependencies),
     })
   }
   for (let at = 0; at < groups; at++) {
     records.push({
-      type: 'dependencyGroup',
+      kind: 'dependencyGroup',
       name: String(at),
       direct: [...(levels && at === 0 ? [1] : []), ...pick(2, 0, dependencies)],
       replacements: pick(1, dependencies, replacements),
@@ -56,7 +58,7 @@ function randomRecords(seed: number): unknown[] {
   }
   for (let at = 0; at < members; at++) {
     records.push({
-      type: 'member',
+      kind: 'member',
       key: String(at),
       dependencyGroups: pick(2, firstGroup, groups),
     })
@@ -64,7 +66,7 @@ function randomRecords(seed: number): unknown[] {
   for (let workspace = 1 + below(6); workspace > 0; workspace--) {
     const listed = [firstMember, ...pick(members, firstMember, members)]
     records.push({
-      type: 'workspace',
+      kind: 'workspace',
       root: firstMember,
       members: [...new Set(listed)],
       unreached: pick(1, 0, dependencies),
@@ -86,7 +88,7 @@ function listOf(record: unknown, name: string): number[] {
 function walkedBreaks(records: readonly unknown[]): string[] {
   const breaks: string[] = []
   for (const [workspace, record] of records.entries()) {
-    if (!isObject(record) || record['type'] !== 'workspace') {
+    if (!isObject(record) || record['kind'] !== 'workspace') {
       continue
     }
     const listed = new Set(listOf(record, 'members'))
@@ -126,12 +128,9 @@ describe('microSBOMW3bBreaks', () => {
     'finds what a walk from each workspace finds, seed %i',
     async (seed, { expect }) => {
       const records = randomRecords(seed)
-      const inputs = records.map((record, at) => microSBOMNodeOf(record, at))
-      const { access } = microSBOMInputAccess(inputs)
+      const { access } = microSBOMInputAccess(records)
       const ofType = (type: string) =>
-        records.flatMap((record, at) =>
-          isObject(record) && record['type'] === type ? [at] : [],
-        )
+        records.flatMap((record, at) => (record.kind === type ? [at] : []))
       const dependencies = ofType('dependency')
       const workspaces = ofType('workspace')
       const breaks = await microSBOMW3bBreaks(

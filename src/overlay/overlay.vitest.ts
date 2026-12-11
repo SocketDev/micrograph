@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { canonicalJson, isJsonValue } from '../util/canonical-json.js'
 import { GRAPH_MAX_VALUE_DEPTH } from './overlay-records.js'
+import { graphKeyedRecord } from './overlay-declarations.js'
 import { GraphItemWriter } from './overlay-items.js'
-import { GraphTextError } from '../graph/graph-validate.js'
+import { GraphTextError, graphCoreProblems } from '../graph/graph-validate.js'
+import { graphLayout } from '../graph/graph-layout.js'
 import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import {
   MICRO_SBOM_OVERLAYS,
@@ -31,6 +33,7 @@ import {
   forEachMicroSBOMSubject,
 } from './subject-index.js'
 import { below, random } from '../testing/test-scenarios.js'
+import { nodeListOf } from '../testing/test-record-list.js'
 import {
   GUAVA,
   app,
@@ -52,9 +55,6 @@ import { MICRO_SBOM_BUILT_INS } from '../format/micro-sbom-built-ins.js'
 import type {
   MicroSBOM,
   MicroSBOMKind,
-  MicroSBOMOverlayChunk,
-  MicroSBOMDeclaration,
-  MicroSBOMOverlayRecord,
 } from '../format/document.js'
 import type {
   MicroSBOMOverlayValues,
@@ -177,6 +177,20 @@ async function storeOf(fixture: Fixture): Promise<MicroSBOMStore<string>> {
   return store
 }
 
+async function subjectGraphOf(doc: unknown) {
+  const { graph } = await graphCoreProblems(MICRO_SBOM_SPEC, doc)
+  if (!graph) {
+    throw new Error('The document does not read')
+  }
+  return documentSubjectGraph(graph.records)
+}
+
+type Encoded = Awaited<ReturnType<Overlays['encode']>>
+
+function encodedIn(doc: MicroSBOM): Encoded {
+  return { declarations: doc.e ?? [], chunks: doc.c ?? [], overlays: doc.o ?? [] }
+}
+
 async function subjects(
   store: MicroSBOMStore<string>,
   kind: MicroSBOMSubjectKind,
@@ -184,7 +198,7 @@ async function subjects(
   const numbering = await store.numbering()
   const paths: number[][] = []
   await forEachMicroSBOMSubject(
-    documentSubjectGraph(await store.document()),
+    await subjectGraphOf(await store.document()),
     kind,
     path => {
       paths.push(path.map(position => numbering.nodeAt(position) ?? -1))
@@ -198,7 +212,7 @@ async function positionPaths(
   kind: MicroSBOMSubjectKind,
 ): Promise<number[][]> {
   const paths: number[][] = []
-  await forEachMicroSBOMSubject(documentSubjectGraph(doc), kind, path => {
+  await forEachMicroSBOMSubject(await subjectGraphOf(doc), kind, path => {
     paths.push([...path])
   })
   return paths
@@ -520,55 +534,22 @@ describe('MicroSBOMOverlays', () => {
       overlays.set('test.notes', [producer, subject], `C${at}`)
     }
     const encoded = await overlays.encode()
-    const at = (nodes: number[]) => nodes.map(n => numbering.position(n))
-    expect(encoded).toEqual([
-      {
-        type: 'declaration',
-        name: 'test.dev',
-        subject: 'group',
-        value: { type: 'json' },
-      },
-      {
-        type: 'declaration',
-        name: 'test.notes',
-        subject: 'producerPackage',
-        value: { type: 'json' },
-      },
-      {
-        type: 'overlay',
-        name: 'producer',
-        scope: [],
-        subjects: 1,
-        entries: [0],
-      },
-      {
-        type: 'overlay',
-        name: 'producer/name',
-        scope: [],
-        subjects: 1,
-        entries: ['example-tool'],
-      },
-      {
-        type: 'overlay',
-        name: 'test.dev',
-        declaration: 15,
-        scope: at([producer, workspace, a]),
-        subjects: 2,
-        at: [1],
-        entries: [true],
-      },
-      {
-        type: 'overlay',
-        name: 'test.notes',
-        declaration: 16,
-        scope: at([producer]),
-        subjects: 3,
-        at: [0, 1],
-        entries: ['C0', 'C1'],
-      },
-    ])
+    const at = (nodes: number[]) => nodes.map(n => numbering.position(n) - numbering.start(store.kindIndexOf(n)))
+    expect(encoded).toEqual({
+      declarations: [
+        { n: 'test.dev', s: 'group', v: { type: 'json' } },
+        { n: 'test.notes', s: 'producerPackage', v: { type: 'json' } },
+      ],
+      chunks: [],
+      overlays: [
+        { n: 'producer', s: [], u: 1, e: [0] },
+        { n: 'producer/name', s: [], u: 1, e: ['example-tool'] },
+        { n: 'test.dev', d: 0, s: at([producer, workspace, a]), u: 2, a: [1], e: [true] },
+        { n: 'test.notes', d: 1, s: at([producer]), u: 3, a: [0, 1], e: ['C0', 'C1'] },
+      ],
+    })
     const doc: MicroSBOM = JSON.parse(JSON.stringify(await overlays.document()))
-    expect(doc.slice(-6)).toEqual(encoded)
+    expect(encodedIn(doc)).toEqual(encoded)
     const read = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect(await read.encode()).toEqual(encoded)
     const loaded = await read.store.numbering()
@@ -605,12 +586,10 @@ describe('MicroSBOMOverlays', () => {
     overlays.set('test.notes', [producer, a], 'files of a')
     overlays.set('test.labels', [a], { type: 1, key: 'k' })
     const doc = await overlays.document()
-    const encoded = (await overlays.encode()).flatMap(record =>
-      'scope' in record ? [record] : [],
-    )
-    const at = (nodes: number[]) => nodes.map(n => numbering.position(n))
+    const encoded = (await overlays.encode()).overlays
+    const at = (nodes: number[]) => nodes.map(n => numbering.position(n) - numbering.start(store.kindIndexOf(n)))
     expect(
-      encoded.map(({ name, scope, subjects }) => [name, scope, subjects]),
+      encoded.map(({ n, s, u }) => [n, s, u]),
     ).toEqual([
       ['definedAt', at([producer, workspace]), 2],
       ['definedAt//file', [], 1],
@@ -629,9 +608,7 @@ describe('MicroSBOMOverlays', () => {
       ['test.paths', at([producer, workspace, lib, libMain]), 3],
       ['test.paths/', [], 1],
     ])
-    const scopes = encoded.flatMap(({ scope }) =>
-      Array.isArray(scope) ? scope : [],
-    )
+    const scopes = encoded.flatMap(({ s }) => (Array.isArray(s) ? s : []))
     expect(scopes.every(at => at < numbering.end)).toBe(true)
     const read = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect(await read.encode()).toEqual(await overlays.encode())
@@ -643,16 +620,16 @@ describe('MicroSBOMOverlays', () => {
     overlays.set('test.labels', [guava], { type: 2, key: 'b' })
     overlays.set('test.labels', [guava], { type: 1, key: 'a' })
     overlays.set('test.labels', [guava], { type: 1, key: 'a' })
-    const [, encoded, items] = await overlays.encode()
+    const [encoded, items] = (await overlays.encode()).overlays
     expect(encoded).toMatchObject({
-      scope: [],
-      subjects: 3,
-      at: [1],
-      entries: [[0, 1]],
+      s: [],
+      u: 3,
+      a: [1],
+      e: [[0, 1]],
     })
     expect(items).toMatchObject({
-      name: 'test.labels/',
-      entries: [
+      n: 'test.labels/',
+      e: [
         { key: 'a', type: 1 },
         { key: 'b', type: 2 },
       ],
@@ -665,12 +642,10 @@ describe('MicroSBOMOverlays', () => {
     overlays.set('test.labels', [guava], { type: 2, key: 'b' })
     overlays.set('test.labels', [guava], { type: 1, key: 'a' })
     const doc = await overlays.document()
-    const labels = doc.findIndex(record => record.type === 'overlay' && record.name === 'test.labels')
-    const listed = (entries: unknown[]): unknown[] => {
-      const copy: unknown[] = [...doc]
-      copy[labels] = { ...doc[labels], entries: [entries] }
-      return copy
-    }
+    const listed = (entries: unknown[]) => ({
+      ...doc,
+      o: (doc.o ?? []).map(record => (record.n === 'test.labels' ? { ...record, e: [entries] } : record)),
+    })
     const [a, b] = overlays.all('test.labels', [guava])
     await expect(
       MicroSBOMOverlays.load(listed([1, 0]), identity, HOST),
@@ -780,20 +755,19 @@ describe('MicroSBOMOverlays', () => {
     const overlays = overlaysOf(store)
     overlays.set('producer', [producer], { name: 'example-tool' })
     const doc = await overlays.document()
-    const [record, items] = doc.slice(-2)
-    const changed = (change: Record<string, unknown>, space?: Record<string, unknown>): unknown[] => [
-      ...doc.slice(0, -2),
-      { ...record, ...change },
-      { ...items, ...space },
-    ]
+    const [record, items] = doc.o ?? []
+    const changed = (change: Record<string, unknown>, space?: Record<string, unknown>) => ({
+      ...doc,
+      o: [{ ...record, ...change }, { ...items, ...space }],
+    })
     await expect(
-      MicroSBOMOverlays.load(changed({ subjects: 2 }), identity, HOST),
+      MicroSBOMOverlays.load(changed({ u: 2 }), identity, HOST),
     ).rejects.toThrow(/2 subjects/)
     await expect(
-      MicroSBOMOverlays.load(changed({ scope: [0] }), identity, HOST),
+      MicroSBOMOverlays.load(changed({ s: [1] }), identity, HOST),
     ).rejects.toThrow(/O1/)
     const unknown = await MicroSBOMOverlays.load(
-      changed({ name: 'x.unknown' }, { name: 'x.unknown/name' }),
+      changed({ n: 'x.unknown' }, { n: 'x.unknown/name' }),
       identity,
       HOST,
     )
@@ -819,56 +793,26 @@ describe('MicroSBOMOverlays', () => {
   })
 })
 
-const REFERENCES = new Set([
-  'workspaces',
-  'root',
-  'members',
-  'unreached',
-  'package',
-  'dependencyGroups',
-  'direct',
-  'replacements',
-  'from',
-  'to',
-  'member',
-  'dependsOn',
-  'scope',
-  'declaration',
-  'uses',
-])
-
-function withRecordAt(doc: MicroSBOM, at: number, record: unknown): unknown[] {
-  const shift = (value: unknown): unknown =>
-    typeof value === 'number'
-      ? value >= at
-        ? value + 1
-        : value
-      : Array.isArray(value)
-        ? value.map(shift)
-        : value
-  const shifted = doc.map(each =>
-    Object.fromEntries(
-      Object.entries(each).map(([key, value]) => [
-        key,
-        REFERENCES.has(key) ? shift(value) : value,
-      ]),
-    ),
-  )
-  return [...shifted.slice(0, at), record, ...shifted.slice(at)]
+// `doc` with a member of no block before `block`.
+function withUnknownMember(doc: MicroSBOM, block: string, value: unknown): { [member: string]: unknown } {
+  const out: { [member: string]: unknown } = {}
+  for (const [member, each] of Object.entries(doc)) {
+    if (member === block) {
+      out['x'] = value
+    }
+    out[member] = each
+  }
+  return out
 }
 
-describe('Reading a document with records of unknown types', () => {
-  it('binds overlays by the document positions, skipped records included', async () => {
+describe('Reading a document with members of no block', () => {
+  it('binds overlays by the blocks, the member ignored', async () => {
     const { store, producer, workspace, a, aTest } = reactor(newStore())
     const overlays = overlaysOf(store)
     overlays.set('test.dev', [producer, workspace, a, aTest], true)
     overlays.set('definedAt', [producer, workspace, a], { file: 'a/pom.xml' })
     const doc = await overlays.document()
-    const between = doc.findIndex(({ type }) => type === 'dependency')
-    const later: unknown[] = withRecordAt(doc, between, {
-      type: 'example.future',
-      note: 'a record type from a later version',
-    })
+    const later = withUnknownMember(doc, 'd', [{ note: 'a block from a later version' }])
     expect(await validateMicroSBOM(later, HOST)).toEqual([])
     const read = await MicroSBOMOverlays.load(later, identity, HOST)
     expect(await read.encode()).toEqual(await overlays.encode())
@@ -893,7 +837,7 @@ describe('Reading a document with records of unknown types', () => {
     const later = await definedAtLater()
     const store = newStore()
     await store.loadWritten(later)
-    const broken = [...later, { type: 'overlay', name: 'x\ud800', value: 1 }]
+    const broken = { ...later, o: [...(later.o ?? []), { n: 'x\ud800', s: [], u: 1, e: [1] }] }
     const error = await GraphOverlays.read(store, broken, HOST, MICRO_SBOM_BUILT_INS).then(
       () => undefined,
       (thrown: unknown) => thrown,
@@ -927,7 +871,7 @@ describe('Reading a document with records of unknown types', () => {
     })
     read.set('example.affects', [added], advisory('EX-1'))
     read.set('definedAt', [gradle, workspace, member], { file: 'build.gradle' })
-    const written: unknown[] = await read.document()
+    const written = await read.document()
     expect(await listedIn(read, 'example.affects', written)).toEqual([
       ['package', 'org.example:added'],
     ])
@@ -946,22 +890,23 @@ const DEFINED_AT = [
   ['member', 'org.example:a'],
 ]
 
-async function definedAtLater(): Promise<unknown[]> {
+async function definedAtLater(): Promise<MicroSBOM> {
   const { store, producer, workspace, a } = reactor(newStore())
   const overlays = overlaysOf(store)
   overlays.set('definedAt', [producer, workspace, a], { file: 'a/pom.xml' })
-  return withRecordAt(await overlays.document(), 1, { type: 'example.future' })
+  return overlays.document()
 }
 
 async function listedIn(
   overlays: GraphOverlays<MicroSBOMStore<string>, HostValues>,
   name: string,
-  doc: readonly unknown[],
+  doc: MicroSBOM,
 ): Promise<unknown[]> {
+  const nodes = nodeListOf(MICRO_SBOM_SPEC, doc)
   const listed: unknown[] = []
   await overlays.forEachText(name, positions => {
     for (const position of positions) {
-      const record = doc[position]
+      const record = nodes[position]
       listed.push(
         isObject(record)
           ? [record['type'], record['tool'] ?? record['key'] ?? record['id']]
@@ -973,11 +918,11 @@ async function listedIn(
 }
 
 async function textsOf(written: {
-  records(): AsyncIterable<string>
+  records(): AsyncIterable<{ block: string; text: string }>
 }): Promise<string[]> {
   const texts: string[] = []
-  for await (const text of written.records()) {
-    texts.push(text)
+  for await (const { block, text } of written.records()) {
+    texts.push(`${block} ${text}`)
   }
   return texts
 }
@@ -1010,9 +955,14 @@ describe('Writing overlay records', () => {
       read,
     )
     for (const written of [overlays, read, composed]) {
+      const { declarations, chunks, overlays: scoped } = await written.encode()
+      const texts = (block: string, records: readonly unknown[]) =>
+        records.map(record => `${block} ${canonicalJson(record)}`)
       expect(await textsOf(written)).toEqual([
         ...(await textsOf(written.store)),
-        ...(await written.encode()).map(record => canonicalJson(record)),
+        ...texts('e', declarations),
+        ...texts('c', chunks),
+        ...texts('o', scoped),
       ])
     }
   })
@@ -1042,9 +992,7 @@ describe('Writing overlay records', () => {
     overlays.set('test.written', [pkg], 'written')
     expect(overlays.get('test.unwritten', [pkg])).toBe('kept')
     expect(
-      (await overlays.encode()).flatMap(record =>
-        record.type === 'overlay' ? [record.name] : [],
-      ),
+      (await overlays.encode()).overlays.map(record => record['n']),
     ).toEqual(['test.written'])
   })
 })
@@ -1121,11 +1069,14 @@ describe('Writing a loaded document again', () => {
       overlays.set('example.fixedBy', use, advisory(`EX-${at % 12}`))
     }
     const doc = await overlays.document()
-    const unused = doc.map(record =>
-      record.type === 'overlay' && record.name === 'example.fixedBy' && 'column' in record && typeof record.column === 'string'
-        ? { ...record, column: record.column.replaceAll('b', '0') }
-        : record,
-    )
+    const unused = {
+      ...doc,
+      o: (doc.o ?? []).map(record =>
+        record.n === 'example.fixedBy' && 'c' in record && typeof record.c === 'string'
+          ? { ...record, c: record.c.replaceAll('b', '0') }
+          : record,
+      ),
+    }
     expect(unused).not.toEqual(doc)
     const read = await MicroSBOMOverlays.load(unused, identity, HOST)
     const seed = vi.spyOn(GraphItemWriter.prototype, 'seed')
@@ -1144,11 +1095,12 @@ describe('Writing a loaded document again', () => {
     const overlays = overlaysOf(store)
     overlays.set('example.affects', [a], advisory('EX-1'))
     const doc = await overlays.document()
-    const unheld = doc.map(record =>
-      record.type === 'overlay' && record.name === 'example.advisory'
-        ? { ...record, subjects: 2, entries: [advisory('EX-1'), advisory('EX-9')] }
-        : record,
-    )
+    const unheld = {
+      ...doc,
+      o: (doc.o ?? []).map(record =>
+        record.n === 'example.advisory' ? { ...record, u: 2, e: [advisory('EX-1'), advisory('EX-9')] } : record,
+      ),
+    }
     expect(await validateMicroSBOM(unheld, HOST)).toEqual([])
     const read = await MicroSBOMOverlays.load(unheld, identity, HOST)
     const seed = vi.spyOn(GraphItemWriter.prototype, 'seed')
@@ -1189,18 +1141,20 @@ describe('Writing a loaded document again', () => {
 
   it('writes the spaces of a shared type declared twice as one, as collected', async () => {
     const doc = await affecting()
-    const at = doc.findIndex(record => record.type === 'declaration' && record.name === 'example.advisory')
+    const e = doc.e ?? []
+    const at = e.findIndex(record => record.n === 'example.advisory')
     const after = (position: number) => (position > at ? position + 1 : position)
-    const twice: unknown[] = doc.flatMap((record): unknown[] => {
-      if (record.type === 'declaration') {
-        const placed = { ...record, ...(record.uses ? { uses: record.uses.map(after) } : {}) }
-        return record.name === 'example.advisory' ? [placed, placed] : [placed]
-      }
-      if (record.type === 'overlay' && record.declaration !== undefined) {
-        return [{ ...record, declaration: record.name === 'example.advisory' ? at + 1 : after(record.declaration) }]
-      }
-      return [record]
-    })
+    const declared = <R extends { n: string; d?: number }>(record: R): R =>
+      record.d === undefined ? record : { ...record, d: record.n === 'example.advisory' ? at + 1 : after(record.d) }
+    const twice = {
+      ...doc,
+      e: e.flatMap(record => {
+        const placed = record.u ? { ...record, u: record.u.map(after) } : record
+        return record.n === 'example.advisory' ? [placed, placed] : [placed]
+      }),
+      ...(doc.c ? { c: doc.c.map(declared) } : {}),
+      o: (doc.o ?? []).map(declared),
+    }
     expect((await validateMicroSBOM(twice, HOST)).map(({ rule }) => rule)).toEqual(['W8'])
     const rewritten = async <Values>(registry: GraphOverlayRegistry<Values>) => {
       const read = await MicroSBOMOverlays.load(twice, identity, registry)
@@ -1379,29 +1333,23 @@ async function cutOf(
   names: readonly string[],
 ): Promise<MicroSBOMCut> {
   const doc = await store.document()
+  const dependencies = doc.d ?? []
   const packageOf = (at: number) => {
-    const record = doc[at]
-    const read =
-      record?.type === 'dependency' && 'package' in record
-        ? doc[record.package]
-        : undefined
-    return read?.type === 'package' ? nameOf(read.id) : undefined
+    const p = dependencies[at]?.p
+    const read = p === undefined ? undefined : doc.k?.[p]
+    return read && nameOf(read.i)
   }
-  const cut = doc.flatMap((record, at) => {
+  const cut = dependencies.flatMap((record, at) => {
     const name = packageOf(at)
-    if (record.type !== 'dependency' || name === undefined) {
+    if (name === undefined) {
       return []
     }
-    const below = (record.dependsOn ?? []).map(packageOf).join(', ')
+    const below = (record.d ?? []).map(packageOf).join(', ')
     return names.includes(name) || names.includes(`${name} -> ${below}`)
       ? [at]
       : []
   })
-  return new Map(
-    doc.flatMap((record, at) =>
-      record.type === 'workspace' ? [[at, cut] as const] : [],
-    ),
-  )
+  return new Map((doc.w ?? []).map((_, at) => [at, cut] as const))
 }
 
 async function rebound(
@@ -1431,14 +1379,12 @@ async function rebinding(
   const { ambiguous } = gap
     ? await rebindMicroSBOMOverlays(
         await MicroSBOMOverlays.load(
-          withRecordAt(await values.document(), 1, { type: 'example.future' }),
+          withUnknownMember(await values.document(), 'k', [{ note: 'a block from a later version' }]),
           identity,
           HOST,
         ),
         target,
-        new Map(
-          Array.from(cutAt, ([at, nodes]) => [at + 1, nodes.map(n => n + 1)]),
-        ),
+        cutAt,
         options,
       )
     : await rebindMicroSBOMOverlays(values, target, cutAt, options)
@@ -2046,9 +1992,8 @@ describe('rebindMicroSBOMOverlays', () => {
     }
     const target = overlaysOf(after.store)
     const numbering = await before.store.numbering()
-    const cut = new Map([
-      [numbering.position(before.a), [numbering.position(before.x)]],
-    ])
+    const index = (node: number) => numbering.position(node) - numbering.start(before.store.kindIndexOf(node))
+    const cut = new Map([[index(before.a), [index(before.x)]]])
 
     expect(await rebindMicroSBOMOverlays(values, target, cut)).toEqual({
       ambiguous: 0,
@@ -2072,7 +2017,7 @@ async function packageIn(
   id: string,
 ): Promise<number> {
   const doc = await store.document()
-  const at = doc.findIndex(record => record.type === 'package' && record.id === id)
+  const at = (doc.k ?? []).findIndex(record => record.i === id)
   return (await store.numbering()).nodeAt(at) ?? -1
 }
 
@@ -2258,22 +2203,29 @@ async function readings(overlays: Overlays) {
 
 // The document with each overlay's values laid out under scopes of one
 // random length, from the empty scope to full paths.
-async function rescoped(doc: MicroSBOM, next: Random): Promise<MicroSBOM> {
-  const nodes = doc.filter(record => record.type !== 'overlay' && record.type !== 'declaration')
-  const graph = documentSubjectGraph(doc)
+async function rescoped(doc: MicroSBOM, next: Random): Promise<{ [member: string]: unknown }> {
+  const { e: _e, c: _c, o: _o, ...nodes } = doc
+  const graph = await subjectGraphOf(doc)
+  const layout = graphLayout(MICRO_SBOM_SPEC, doc)
+  if ('rule' in layout) {
+    throw new Error(layout.detail)
+  }
+  const { starts } = layout
+  const kindIndex = (kind: string | undefined) => MICRO_SBOM_SPEC.kindIndex.get(kind ?? '') ?? -1
   const loaded = await MicroSBOMOverlays.load(doc, identity, HOST)
   const numbering = await loaded.store.numbering()
   const layouts: GraphOverlayLayout[] = []
   for (const name of loaded.names) {
     const spec = graphScopedSpec(HOST, name)
-    const levels = MICRO_SBOM_SPEC.subjects.get(spec.subject)?.kinds.length ?? 0
+    const kinds = MICRO_SBOM_SPEC.subjects.get(spec.subject)?.kinds ?? []
+    const levels = kinds.length
     const length = below(next, levels + 1)
     const laid = new Map<string, GraphOverlayLayout>()
     await forEachGraphSubject(MICRO_SBOM_SPEC, graph, spec.subject, path => {
       const subject = path.map(at => numbering.nodeAt(at) ?? -1)
       const all = loaded.all(name, subject)
       const value = spec.repeatable ? (all.length > 0 ? all : undefined) : loaded.get(name, subject)
-      const scope = path.slice(0, length)
+      const scope = path.slice(0, length).map((at, step) => at - (starts[kindIndex(kinds[step])] ?? 0))
       let into = laid.get(scope.join())
       if (!into) {
         into = { name, spec, scope, texts: [], valueOf: new Map() }
@@ -2287,29 +2239,16 @@ async function rescoped(doc: MicroSBOM, next: Random): Promise<MicroSBOM> {
     })
     layouts.push(...laid.values())
   }
-  const written = await graphOverlayRecordsOf(MICRO_SBOM_SPEC, loaded.owners, layouts, nodes.length)
-  return [
-    ...nodes,
-    ...written.declarations.map((record): MicroSBOMDeclaration => ({ type: 'declaration', ...record })),
-    ...written.chunks.map(
-      ({ name, declaration, value }): MicroSBOMOverlayChunk => ({
-        type: 'overlay',
-        name,
-        ...(declaration === undefined ? {} : { declaration }),
-        value,
-      }),
+  const written = await graphOverlayRecordsOf(MICRO_SBOM_SPEC, loaded.owners, layouts)
+  const { declarations, chunks, overlays } = MICRO_SBOM_SPEC
+  const blocks = {
+    e: written.declarations.map(record => graphKeyedRecord(declarations, record)),
+    c: written.chunks.map(({ name, declaration, value }) => graphKeyedRecord(chunks, { name, declaration, value })),
+    o: written.scoped.map(({ name, declaration, scope, subjects, form }) =>
+      graphKeyedRecord(overlays, { name, declaration, scope, subjects, ...form }),
     ),
-    ...written.scoped.map(
-      ({ name, declaration, scope, subjects, form }): MicroSBOMOverlayRecord => ({
-        type: 'overlay',
-        name,
-        ...(declaration === undefined ? {} : { declaration }),
-        scope,
-        subjects,
-        ...form,
-      }),
-    ),
-  ]
+  }
+  return { ...nodes, ...Object.fromEntries(Object.entries(blocks).filter(([, records]) => records.length)) }
 }
 
 describe('Loading overlays in their forms', () => {
@@ -2375,16 +2314,16 @@ describe('Loading overlays in their forms', () => {
     const { store, guava } = reactor(newStore())
     const overlays = overlaysOf(store)
     overlays.set('example.affects', [guava], advisory('EX-1'))
-    const doc: unknown[] = JSON.parse(JSON.stringify(await overlays.document()))
-    const [items, affects] = doc.slice(-2)
-    doc.splice(
-      -2,
-      2,
-      { ...isObject(items) && items, subjects: 2, entries: [advisory('EX-1'), advisory('EX-1')] },
-      { ...isObject(affects) && affects, entries: [[0, 1]] },
+    const doc = await overlays.document()
+    const o = (doc.o ?? []).map(record =>
+      record.n === 'example.advisory'
+        ? { ...record, u: 2, e: [advisory('EX-1'), advisory('EX-1')] }
+        : record.n === 'example.affects'
+          ? { ...record, e: [[0, 1]] }
+          : record,
     )
-    await expect(MicroSBOMOverlays.load(doc, identity, HOST)).rejects.toThrow(
-      /O3: overlay example.affects of declaration 16 holds values out of order or repeated/,
+    await expect(MicroSBOMOverlays.load({ ...doc, o }, identity, HOST)).rejects.toThrow(
+      /O3: overlay example.affects of declaration 1 holds values out of order or repeated/,
     )
   })
 
@@ -2465,10 +2404,8 @@ function advisory(id: string): Advisory {
 }
 
 function advisoriesOf(doc: MicroSBOM): unknown[] {
-  return doc.flatMap(record =>
-    record.type === 'overlay' && record.name === 'example.advisory' && 'entries' in record && Array.isArray(record.entries)
-      ? record.entries
-      : [],
+  return (doc.o ?? []).flatMap(record =>
+    record.n === 'example.advisory' && 'e' in record && Array.isArray(record.e) ? record.e : [],
   )
 }
 
@@ -2481,39 +2418,17 @@ describe('Shared types', () => {
       overlays.set('example.affects', [subject], advisory('EX-1'))
     }
     overlays.set('example.affects', [b], advisory('EX-2'))
-    expect(await overlays.encode()).toEqual([
-      {
-        type: 'declaration',
-        name: 'example.advisory',
-        shared: true,
-        value: { type: 'json' },
-      },
-      {
-        type: 'declaration',
-        name: 'example.affects',
-        subject: 'package',
-        repeatable: true,
-        value: { ref: 'example.advisory' },
-        uses: [17],
-      },
-      {
-        type: 'overlay',
-        name: 'example.advisory',
-        declaration: 17,
-        scope: [],
-        subjects: 2,
-        entries: [advisory('EX-1'), advisory('EX-2')],
-      },
-      {
-        type: 'overlay',
-        name: 'example.affects',
-        declaration: 18,
-        scope: [],
-        subjects: 4,
-        at: [0, 1, 1],
-        entries: [[0], [0, 1], [0]],
-      },
-    ])
+    expect(await overlays.encode()).toEqual({
+      declarations: [
+        { n: 'example.advisory', h: true, v: { type: 'json' } },
+        { n: 'example.affects', s: 'package', r: true, v: { ref: 'example.advisory' }, u: [0] },
+      ],
+      chunks: [],
+      overlays: [
+        { n: 'example.advisory', d: 0, s: [], u: 2, e: [advisory('EX-1'), advisory('EX-2')] },
+        { n: 'example.affects', d: 1, s: [], u: 4, a: [0, 1, 1], e: [[0], [0, 1], [0]] },
+      ],
+    })
     const doc: MicroSBOM = JSON.parse(JSON.stringify(await overlays.document()))
     expect(await validateMicroSBOM(doc, HOST)).toEqual([])
     const read = await MicroSBOMOverlays.load(doc, identity, HOST)
@@ -2633,13 +2548,10 @@ describe('Shared types', () => {
       overlays.set('example.advisory', [a], advisory('EX-1')),
     ).toThrow(/is a shared type/)
     overlays.set('example.affects', [a], advisory('EX-1'))
-    const doc: unknown[] = JSON.parse(JSON.stringify(await overlays.document()))
-    const record = doc.at(-1)
-    doc[doc.length - 1] = isObject(record)
-      ? { ...record, entries: [[1]] }
-      : record
-    await expect(MicroSBOMOverlays.load(doc, identity, HOST)).rejects.toThrow(
-      /O3: overlay example.affects of declaration 18 holds item 1 of example.advisory, which has 1/,
+    const doc = await overlays.document()
+    const o = (doc.o ?? []).map(record => (record.n === 'example.affects' ? { ...record, e: [[1]] } : record))
+    await expect(MicroSBOMOverlays.load({ ...doc, o }, identity, HOST)).rejects.toThrow(
+      /O3: overlay example.affects of declaration 1 holds item 1 of example.advisory, which has 1/,
     )
   })
 
@@ -2652,8 +2564,8 @@ describe('Shared types', () => {
       overlays.set('example.fixedBy', use, advisory(`EX-${at % 12}`))
     }
     const doc = await overlays.document()
-    const fixedBy = doc.find(record => record.type === 'overlay' && record.name === 'example.fixedBy')
-    expect(fixedBy && 'values' in fixedBy ? fixedBy.values : undefined).toHaveLength(12)
+    const fixedBy = doc.o?.find(record => record.n === 'example.fixedBy')
+    expect(fixedBy && 'v' in fixedBy ? fixedBy.v : undefined).toHaveLength(12)
     expect(await validateMicroSBOM(doc, HOST)).toEqual([])
     const read = await MicroSBOMOverlays.load(doc, identity, HOST)
     expect(await read.encode()).toEqual(await overlays.encode())
@@ -2744,15 +2656,16 @@ describe('defineGraphOverlayRegistry', () => {
     }
     const doc = await overlays.document()
     expect(
-      doc.flatMap(record => (record.type === 'overlay' ? [record.name] : [])),
+      (doc.o ?? []).map(record => record.n),
     ).toEqual(['example.either', 'example.either//count', 'example.either//text'])
     expect(await validateMicroSBOM(doc, repeatable)).toEqual([])
     const read = await MicroSBOMOverlays.load(doc, identity, repeatable)
     expect(read.all('example.either', [await packageIn(read.store, GUAVA)])).toEqual(['seven', 7])
     expect(await read.document()).toEqual(doc)
-    const misplaced = doc.map(record =>
-      record.type === 'overlay' && record.name === 'example.either//count' ? { ...record, entries: ['six'] } : record,
-    )
+    const misplaced = {
+      ...doc,
+      o: (doc.o ?? []).map(record => (record.n === 'example.either//count' ? { ...record, e: ['six'] } : record)),
+    }
     expect(await validateMicroSBOM(misplaced, repeatable)).toMatchObject([
       { rule: 'O3', detail: expect.stringContaining('in an alternative not the first that accepts it') },
     ])

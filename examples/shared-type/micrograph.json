@@ -1,18 +1,35 @@
-[
-  {"spec":"micro-sbom","type":"header","version":1},
-  {"id":"alpha@1.0.0","type":"package"},
-  {"id":"alpha@1.1.0","type":"package"},
-  {"id":"beta@2.0.0","type":"package"},
-  {"package":2,"type":"dependency"},
-  {"package":1,"type":"dependency"},
-  {"dependsOn":[5],"package":3,"type":"dependency"},
-  {"direct":[4,6],"name":"main","type":"dependencyGroup"},
-  {"dependencyGroups":[7],"key":".","type":"member"},
-  {"members":[8],"root":8,"type":"workspace"},
-  {"tool":"example-tool","type":"producer","workspaces":[9]},
-  {"name":"example.advisory","shared":true,"type":"declaration","value":{"properties":{"id":{"type":"string"},"summary":{"type":"string"}},"required":["id","summary"],"type":"object"}},
-  {"name":"example.affects","repeatable":true,"subject":"package","type":"declaration","uses":[11],"value":{"ref":"example.advisory"}},
-  {"declaration":11,"entries":["EX-1","EX-2"],"name":"example.advisory/id","scope":[],"subjects":2,"type":"overlay"},
-  {"declaration":11,"entries":["A flaw in alpha before 1.2","A flaw in beta 2"],"name":"example.advisory/summary","scope":[],"subjects":2,"type":"overlay"},
-  {"declaration":12,"entries":[[0],[0],[1]],"name":"example.affects","scope":[],"subjects":3,"type":"overlay"}
-]
+{
+  "spec": "micro-sbom",
+  "version": 1,
+  "k": [
+    {"i":"alpha@1.0.0"},
+    {"i":"alpha@1.1.0"},
+    {"i":"beta@2.0.0"}
+  ],
+  "d": [
+    {"p":1},
+    {"p":0},
+    {"d":[1],"p":2}
+  ],
+  "g": [
+    {"d":[0,2],"n":"main"}
+  ],
+  "m": [
+    {"d":[0],"k":"."}
+  ],
+  "w": [
+    {"m":[0],"r":0}
+  ],
+  "p": [
+    {"t":"example-tool","w":[0]}
+  ],
+  "e": [
+    {"h":true,"n":"example.advisory","v":{"properties":{"id":{"type":"string"},"summary":{"type":"string"}},"required":["id","summary"],"type":"object"}},
+    {"n":"example.affects","r":true,"s":"package","u":[0],"v":{"ref":"example.advisory"}}
+  ],
+  "o": [
+    {"d":0,"e":["EX-1","EX-2"],"n":"example.advisory/id","s":[],"u":2},
+    {"d":0,"e":["A flaw in alpha before 1.2","A flaw in beta 2"],"n":"example.advisory/summary","s":[],"u":2},
+    {"d":1,"e":[[0],[0],[1]],"n":"example.affects","s":[],"u":3}
+  ]
+}

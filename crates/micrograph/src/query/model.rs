@@ -648,7 +648,7 @@ mod tests {
         let spec = Spec::compile(ROUTES).expect("spec");
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
         let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
-        let (Some(one), Some(other)) = (model.context_of(7), model.context_of(8)) else {
+        let (Some(one), Some(other)) = (model.context_of(6), model.context_of(7)) else {
             panic!("both routes rewrite");
         };
         assert_ne!(one, other);
@@ -658,7 +658,7 @@ mod tests {
         assert!(held > 0.0);
         let second = model.shadow(other, &mut work).expect("shadow");
         assert!(Arc::ptr_eq(&first, &second));
-        assert_eq!(*first, vec![1]);
+        assert_eq!(*first, vec![0]);
         assert_eq!(work.held, held);
         model.drop_run(&work);
         let mut retry = unmetered();

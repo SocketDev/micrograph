@@ -5,8 +5,8 @@ use super::paths::{form_named, kind_at, kind_name, role, rooted, slot_to, target
 use super::read::{flag, list, members, object, paths, text, texts};
 use super::walks;
 use super::{
-    Edge, EdgeSet, Extension, Level, Match, NodeCheck, NodeRule, Numbering, Param, ReachedWithin,
-    Rebinding, Subject, UnionPart, Walk,
+    Edge, EdgeSet, Extension, Kind, Level, Match, NodeCheck, NodeRule, Numbering, Param,
+    ReachedWithin, Rebinding, Subject, UnionPart, Walk,
 };
 
 pub fn compile_node_rules(scope: &Scope, value: Option<&Json>) -> Compiled<Vec<Vec<NodeRule>>> {
@@ -135,10 +135,23 @@ pub fn edge_set(
 }
 
 /// A builder writing blocks in rank order cannot keep a form's edges alone
-/// within cycles, and overlapping entries would give one edge two rules.
-pub fn forward_edges(set: EdgeSet) -> Compiled<EdgeSet> {
+/// within cycles, and overlapping entries would give one edge two rules. An
+/// edge to another kind's block needs no entry, as W10 orders none (§4).
+pub fn forward_edges(kinds: &[Kind], set: EdgeSet) -> Compiled<EdgeSet> {
     for (at, edge) in set.edges.iter().enumerate() {
         let here = format!("references.forward[{at}]");
+        let across = kind_at(kinds, edge.kind).is_some_and(|kind| {
+            kind.forms.iter().any(|form| {
+                edge.form.is_none_or(|only| only == form.index)
+                    && form
+                        .slots
+                        .get(edge.slot)
+                        .is_none_or(|slot| slot.target_kind != edge.kind)
+            })
+        });
+        if across {
+            return fail(here, "is an edge to another kind");
+        }
         if edge.within_cycle && edge.form.is_some() {
             return fail(
                 format!("{here}.form"),

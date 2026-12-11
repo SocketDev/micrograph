@@ -4,13 +4,16 @@ use super::error::{Compiled, SpecError, fail};
 use super::json::{Json, Members, entries, member};
 use super::lifts::{compile_domain, compile_lifts};
 use super::paths::kind_at;
-use super::read::{flag, list, named, object, text, texts};
+use super::read::{flag, list, members, named, object, text, texts};
 use super::rules::{
     compile_extensions, compile_node_rules, compile_numbering, compile_reached_within,
     compile_rebinding, edge_set, forward_edges,
 };
 use super::walks::{compile_subjects, compile_walks};
-use super::{Arity, Form, IdentityField, Kind, ParseStep, Rules, Slot, Spec, StringField};
+use super::{
+    Arity, CHUNK_MEMBERS, DECLARATION_MEMBERS, Form, HEADER_MEMBERS, IdentityField, Kind,
+    OVERLAY_MEMBERS, ParseStep, RecordBlock, Rules, Slot, Spec, StringField,
+};
 
 pub struct Scope<'a> {
     pub kinds: &'a [Kind],
@@ -52,28 +55,57 @@ impl Spec {
 
 pub(super) fn compile(json: &Json) -> Compiled<Spec> {
     let spec = object(Some(json), "root")?;
-    let block_names = texts(member(spec, "blocks"), "blocks")?;
+    let raw_blocks = list(member(spec, "blocks"), "blocks")?
+        .iter()
+        .enumerate()
+        .map(|(at, entry)| {
+            let block = object(Some(entry), &format!("blocks[{at}]"))?;
+            Ok(RawBlock {
+                kind: text(member(block, "kind"), &format!("blocks[{at}].kind"))?.to_string(),
+                key: text(member(block, "key"), &format!("blocks[{at}].key"))?.to_string(),
+            })
+        })
+        .collect::<Compiled<Vec<_>>>()?;
     let raw = list(member(spec, "kinds"), "kinds")?
         .iter()
         .enumerate()
         .map(|(at, kind)| raw_kind(kind, &format!("kinds[{at}]")))
         .collect::<Compiled<Vec<_>>>()?;
-    let (kinds, kind_index) = compile_kinds(raw, &block_names)?;
-    let [type_member, input_type_member] = ["typeMember", "inputTypeMember"].map(|name| {
-        let type_member = text(member(spec, name), name)?;
-        for kind in &kinds {
-            let held = kind.field(type_member).is_some()
-                || kind
-                    .forms
-                    .iter()
-                    .any(|form| form.allowed.iter().any(|allowed| allowed == type_member));
-            if held {
-                return fail(name, format!("is a member of {}", kind.name));
-            }
+    let (kinds, kind_index) = compile_kinds(raw, &raw_blocks)?;
+    let input_type_member = text(member(spec, "inputTypeMember"), "inputTypeMember")?.to_string();
+    for kind in &kinds {
+        let held = kind.field(&input_type_member).is_some()
+            || kind
+                .forms
+                .iter()
+                .any(|form| form.allowed.contains(&input_type_member));
+        if held {
+            return fail("inputTypeMember", format!("is a member of {}", kind.name));
         }
-        Ok(type_member.to_string())
-    });
-    let (type_member, input_type_member) = (type_member?, input_type_member?);
+    }
+    let declarations = record_block(
+        member(spec, "declarations"),
+        "declarations",
+        &DECLARATION_MEMBERS,
+    )?;
+    let chunks = record_block(member(spec, "chunks"), "chunks", &CHUNK_MEMBERS)?;
+    let overlays = record_block(member(spec, "overlays"), "overlays", &OVERLAY_MEMBERS)?;
+    let mut block_keys: Vec<&str> = HEADER_MEMBERS.to_vec();
+    let placed = raw_blocks
+        .iter()
+        .enumerate()
+        .map(|(at, block)| (format!("blocks[{at}].key"), block.key.as_str()))
+        .chain([
+            ("declarations.key".to_string(), declarations.key.as_str()),
+            ("chunks.key".to_string(), chunks.key.as_str()),
+            ("overlays.key".to_string(), overlays.key.as_str()),
+        ]);
+    for (at, key) in placed {
+        if block_keys.contains(&key) {
+            return fail(at, format!("repeats the key {key}"));
+        }
+        block_keys.push(key);
+    }
     let scope = Scope {
         kinds: &kinds,
         kind_index: &kind_index,
@@ -108,13 +140,23 @@ pub(super) fn compile(json: &Json) -> Compiled<Spec> {
         Some(Json::Number(version)) => *version,
         _ => return fail("version", "is no number"),
     };
-    let header_type = text(member(spec, "headerType"), "headerType")?.to_string();
-    let overlay_type = text(member(spec, "overlayType"), "overlayType")?.to_string();
-    let declaration_type = text(member(spec, "declarationType"), "declarationType")?.to_string();
     let rules = rule_names(member(spec, "rules"))?;
-    let blocks = block_names
+    let blocks = raw_blocks
         .iter()
-        .map(|name| scope.kind_by_name(name, "blocks"))
+        .enumerate()
+        .map(|(at, block)| {
+            let index = scope.kind_by_name(&block.kind, &format!("blocks[{at}].kind"))?;
+            if raw_blocks[..at]
+                .iter()
+                .any(|other| other.kind == block.kind)
+            {
+                return fail(
+                    format!("blocks[{at}].kind"),
+                    format!("repeats {}", block.kind),
+                );
+            }
+            Ok(index)
+        })
         .collect::<Compiled<Vec<_>>>()?;
     let string_columns = kinds
         .iter()
@@ -122,25 +164,22 @@ pub(super) fn compile(json: &Json) -> Compiled<Spec> {
         .max()
         .unwrap_or(0);
     let cycles = edge_set(&scope, member(spec, "cycles"), "through", "cycles")?;
-    let references = forward_edges(edge_set(
-        &scope,
-        member(spec, "references"),
-        "forward",
-        "references",
-    )?)?;
+    let references = forward_edges(
+        &kinds,
+        edge_set(&scope, member(spec, "references"), "forward", "references")?,
+    )?;
     let walk_index = index_of(walks.iter().map(|walk| &walk.name));
     let subject_index = index_of(subjects.iter().map(|subject| &subject.name));
     Ok(Spec {
         name,
         version,
-        type_member,
         input_type_member,
-        header_type,
-        overlay_type,
-        declaration_type,
         rules,
         kinds,
         blocks,
+        declarations,
+        chunks,
+        overlays,
         roots,
         string_columns,
         node_rules,
@@ -194,8 +233,14 @@ struct RawSlot {
     target: Option<String>,
 }
 
+struct RawBlock {
+    kind: String,
+    key: String,
+}
+
 struct RawKind<'a> {
     name: String,
+    keys: Vec<(String, String)>,
     strings: Vec<StringField>,
     flag_names: Vec<String>,
     identity: Vec<IdentityField>,
@@ -225,6 +270,11 @@ fn optional_text(value: Option<&Json>, at: &str) -> Compiled<Option<String>> {
 
 fn raw_kind<'a>(value: &'a Json, at: &str) -> Compiled<RawKind<'a>> {
     let kind = object(Some(value), at)?;
+    let keys = key_map(member(kind, "keys"), &format!("{at}.keys"))?;
+    let key_of = |name: &str| match keys.iter().find(|(member, _)| member == name) {
+        Some((_, key)) => Ok(key.clone()),
+        None => fail(format!("{at}.keys"), format!("gives {name} no key")),
+    };
     let mut strings = Vec::new();
     let mut flag_names = Vec::new();
     let mut identity = Vec::new();
@@ -244,6 +294,7 @@ fn raw_kind<'a>(value: &'a Json, at: &str) -> Compiled<RawKind<'a>> {
             Some(Json::String(kind)) if kind == "string" => {
                 strings.push(StringField {
                     name: name.to_string(),
+                    key: key_of(name)?,
                     optional: flag(member(field, "optional"), &here, false)?,
                     host: flag(member(field, "host"), &here, false)?,
                 });
@@ -284,12 +335,49 @@ fn raw_kind<'a>(value: &'a Json, at: &str) -> Compiled<RawKind<'a>> {
     };
     Ok(RawKind {
         name: text(member(kind, "name"), &format!("{at}.name"))?.to_string(),
+        keys,
         strings,
         flag_names,
         identity,
         slots,
         forms,
         default_form: optional_text(member(kind, "defaultForm"), &format!("{at}.defaultForm"))?,
+    })
+}
+
+// Short keys are declared, never derived, so a released key never changes.
+fn key_map(value: Option<&Json>, at: &str) -> Compiled<Vec<(String, String)>> {
+    let mut keys: Vec<(String, String)> = Vec::new();
+    for (name, key) in members(value, at)? {
+        let here = format!("{at}.{name}");
+        let short = text(Some(key), &here)?;
+        if short.is_empty() {
+            return fail(here, "is empty");
+        }
+        if keys.iter().any(|(_, taken)| taken == short) {
+            return fail(here, format!("repeats the key {short}"));
+        }
+        keys.push((name.to_string(), short.to_string()));
+    }
+    Ok(keys)
+}
+
+fn record_block(value: Option<&Json>, at: &str, names: &[&str]) -> Compiled<RecordBlock> {
+    let block = object(value, at)?;
+    let keys = key_map(member(block, "keys"), &format!("{at}.keys"))?;
+    for name in names {
+        if !keys.iter().any(|(member, _)| member == name) {
+            return fail(format!("{at}.keys"), format!("gives {name} no key"));
+        }
+    }
+    let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+    for (name, _) in &keys {
+        named(&names, name, "member", &format!("{at}.keys"))?;
+    }
+    Ok(RecordBlock {
+        name: text(member(block, "name"), &format!("{at}.name"))?.to_string(),
+        key: text(member(block, "key"), &format!("{at}.key"))?.to_string(),
+        keys,
     })
 }
 
@@ -348,8 +436,14 @@ fn draft_form(
                 None => role.clone(),
             };
             let target_kind = kind_by_name(kind_index, &target, &format!("{at}.{role}"))?;
+            let key = kind
+                .keys
+                .iter()
+                .find(|(member, _)| *member == slot_name)
+                .map_or_else(String::new, |(_, key)| key.clone());
             Ok(Slot {
                 role: role.clone(),
+                key,
                 name: slot_name,
                 arity: slot.arity,
                 required: slot.required,
@@ -430,7 +524,7 @@ fn draft_form(
 
 fn compile_kinds(
     raw: Vec<RawKind>,
-    blocks: &[String],
+    blocks: &[RawBlock],
 ) -> Compiled<(Vec<Kind>, HashMap<String, usize>)> {
     let mut kind_index: HashMap<String, usize> = HashMap::default();
     for (index, kind) in raw.iter().enumerate() {
@@ -474,9 +568,40 @@ fn compile_kinds(
             None => Some(0),
             Some(name) => forms.iter().position(|form| &form.name == name),
         };
-        let Some(block) = blocks.iter().position(|name| *name == kind.name) else {
+        let Some(block) = blocks.iter().position(|block| block.kind == kind.name) else {
             return fail(at, "is in no block");
         };
+        let mut written: Vec<String> = Vec::new();
+        for member in kind
+            .strings
+            .iter()
+            .map(|string| &string.name)
+            .chain(&kind.flag_names)
+            .chain(forms.iter().flat_map(|form| &form.allowed))
+        {
+            pushed_once(&mut written, member);
+        }
+        let keyed = |name: &str| kind.keys.iter().any(|(member, _)| member == name);
+        if let Some(member) = written.iter().find(|member| !keyed(member)) {
+            return fail(format!("{at}.keys"), format!("gives {member} no key"));
+        }
+        if let Some((member, _)) = kind
+            .keys
+            .iter()
+            .find(|(member, _)| !written.contains(member))
+        {
+            return fail(format!("{at}.keys"), format!("names no member {member}"));
+        }
+        let flag_keys = kind
+            .flag_names
+            .iter()
+            .map(|name| {
+                kind.keys
+                    .iter()
+                    .find(|(member, _)| member == name)
+                    .map_or_else(String::new, |(_, key)| key.clone())
+            })
+            .collect();
         let Some(default_form) = default_form else {
             return fail(at, "has no default form");
         };
@@ -484,6 +609,9 @@ fn compile_kinds(
             index,
             name: kind.name,
             block,
+            block_key: blocks[block].key.clone(),
+            flag_keys,
+            keys: kind.keys,
             roles: kind.slots.iter().map(|slot| slot.role.clone()).collect(),
             arities: kind.slots.iter().map(|slot| slot.arity).collect(),
             strings: kind.strings,

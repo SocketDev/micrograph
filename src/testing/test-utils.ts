@@ -1,5 +1,6 @@
-import { MICRO_SBOM_HEADER } from '../format/document.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { MicroSBOMStore } from '../store/store.js'
+import { documentOf } from './test-record-list.js'
 import { packageIdOf } from '../lockfile/single-member-graph.js'
 
 import type { MicroSBOM } from '../format/document.js'
@@ -147,23 +148,22 @@ export function reactor(store: MicroSBOMStore<string>) {
 }
 
 // The reactor's document, its members in the order the workspace lists them.
-export function reactorRecords(): MicroSBOM {
+export function reactorRecords(): unknown[] {
   return [
-    MICRO_SBOM_HEADER,
     { type: 'package', id: FAILUREACCESS },
     { type: 'package', id: GUAVA },
     { type: 'package', id: MODULE_A },
-    { type: 'dependency', package: 1 },
-    { type: 'dependency', package: 2, dependsOn: [4] },
-    { type: 'dependency', member: 11 },
-    { type: 'dependencyGroup', name: 'main', direct: [5] },
-    { type: 'dependencyGroup', name: 'test', direct: [5] },
-    { type: 'dependencyGroup', name: 'main', direct: [5, 6] },
+    { type: 'dependency', package: 0 },
+    { type: 'dependency', package: 1, dependsOn: [3] },
+    { type: 'dependency', member: 10 },
+    { type: 'dependencyGroup', name: 'main', direct: [4] },
+    { type: 'dependencyGroup', name: 'test', direct: [4] },
+    { type: 'dependencyGroup', name: 'main', direct: [4, 5] },
     { type: 'member', key: 'org.example:parent' },
-    { type: 'member', key: 'org.example:a', package: 3, dependencyGroups: [7, 8] },
-    { type: 'member', key: 'org.example:b', dependencyGroups: [9] },
-    { type: 'workspace', root: 10, members: [10, 11, 12] },
-    { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [13] },
+    { type: 'member', key: 'org.example:a', package: 2, dependencyGroups: [6, 7] },
+    { type: 'member', key: 'org.example:b', dependencyGroups: [8] },
+    { type: 'workspace', root: 9, members: [9, 10, 11] },
+    { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [12] },
   ]
 }
 
@@ -323,26 +323,30 @@ export function replaced(store: MicroSBOMStore<string>) {
 }
 
 // The document replaced() writes.
-export function replacedRecords(): MicroSBOM {
+export function replacedRecords(): unknown[] {
   return [
-    MICRO_SBOM_HEADER,
     { type: 'package', id: 'pkg:maven/x/a' },
     { type: 'package', id: 'pkg:maven/x/b' },
     { type: 'package', id: 'pkg:maven/x/c@1' },
     { type: 'package', id: 'pkg:maven/x/c@2' },
+    { type: 'dependency', package: 2 },
+    { type: 'dependency', package: 1, dependsOn: [4] },
+    { type: 'dependency', package: 0, dependsOn: [5] },
     { type: 'dependency', package: 3 },
-    { type: 'dependency', package: 2, dependsOn: [5] },
-    { type: 'dependency', package: 1, dependsOn: [6] },
-    { type: 'dependency', package: 4 },
-    { type: 'dependency', package: 2, dependsOn: [8] },
-    { type: 'replacement', from: 6, to: 9 },
-    { type: 'dependencyGroup', name: 'main', direct: [7] },
-    { type: 'dependencyGroup', name: 'main', direct: [7], replacements: [10] },
-    { type: 'member', key: 'app', dependencyGroups: [11] },
-    { type: 'member', key: 'lib', dependencyGroups: [12] },
-    { type: 'workspace', root: 13, members: [13, 14] },
-    { type: 'producer', tool: 'maven', source: '.', workspaces: [15] },
+    { type: 'dependency', package: 1, dependsOn: [7] },
+    { type: 'replacement', from: 5, to: 8 },
+    { type: 'dependencyGroup', name: 'main', direct: [6] },
+    { type: 'dependencyGroup', name: 'main', direct: [6], replacements: [9] },
+    { type: 'member', key: 'app', dependencyGroups: [10] },
+    { type: 'member', key: 'lib', dependencyGroups: [11] },
+    { type: 'workspace', root: 12, members: [12, 13] },
+    { type: 'producer', tool: 'maven', source: '.', workspaces: [14] },
   ]
+}
+
+/** A record list (`test-record-list.ts`) laid out as a micrograph, or a document as it is. */
+export function microSBOMOf(doc: unknown): unknown {
+  return documentOf(MICRO_SBOM_SPEC, doc)
 }
 
 export function push(doc: unknown[], record: unknown): number {
@@ -352,7 +356,7 @@ export function push(doc: unknown[], record: unknown): number {
 // g1 reads a unrewritten; g2 and g3 rewrite key, below top, differently, and read a and c
 // outside their shadows; c crosses into m2, whose test group also reads b.
 export function rewrittenCrossedCycle(): unknown[] {
-  const doc: unknown[] = [MICRO_SBOM_HEADER]
+  const doc: unknown[] = []
   const [p, q, r] = ['p@1', 'q@1', 'r@1'].map(id => push(doc, { type: 'package', id }))
   const target = push(doc, { type: 'dependency', package: q })
   const a = doc.length
@@ -380,8 +384,8 @@ export function rewrittenCrossedCycle(): unknown[] {
 // Two dependencies per layer, each on both of the layer below, so one group
 // reaches x by 2^layers paths.
 export function dependencyLayers(layers: number): unknown[] {
-  const doc: unknown[] = [MICRO_SBOM_HEADER, { type: 'package', id: 'x@1' }, { type: 'dependency', package: 1 }]
-  let below = [2]
+  const doc: unknown[] = [{ type: 'package', id: 'x@1' }, { type: 'dependency', package: 0 }]
+  let below = [1]
   for (let layer = 0; layer < layers; layer++) {
     below = ['a', 'b'].map(side => {
       const pkg = doc.push({ type: 'package', id: `${side}${layer}@1` }) - 1
@@ -398,13 +402,13 @@ export function dependencyLayers(layers: number): unknown[] {
 // One group with direct dependencies t0..t(targets-1) and, beside them, a
 // cycle c0 -> c1 -> ... -> c0.
 export function shortBesideLong(targets: number, cycle: number): unknown[] {
-  const doc: unknown[] = [MICRO_SBOM_HEADER]
-  const first = 1 + cycle
+  const doc: unknown[] = []
+  const first = cycle
   for (let at = 0; at < cycle; at++) {
     doc.push({ type: 'package', id: `c${at}@1` })
   }
   for (let at = 0; at < cycle; at++) {
-    doc.push({ type: 'dependency', package: 1 + at, dependsOn: [first + ((at + 1) % cycle)] })
+    doc.push({ type: 'dependency', package: at, dependsOn: [first + ((at + 1) % cycle)] })
   }
   const direct = [first]
   for (let at = 0; at < targets; at++) {
@@ -422,9 +426,8 @@ export function shortBesideLong(targets: number, cycle: number): unknown[] {
 // bottom two depend on x.
 export function memberLayers(layers: number): unknown[] {
   const doc: unknown[] = [
-    MICRO_SBOM_HEADER,
     { type: 'package', id: 'x@1' },
-    { type: 'dependency', package: 1 },
+    { type: 'dependency', package: 0 },
   ]
   const firstModule = doc.length
   const members = 2 * layers
@@ -437,7 +440,7 @@ export function memberLayers(layers: number): unknown[] {
     const layer = Math.floor(at / 2)
     const below = layer
       ? [firstModule + 2 * (layer - 1), firstModule + 2 * (layer - 1) + 1]
-      : [2]
+      : [1]
     doc.push({ type: 'dependencyGroup', name: `g${at}`, direct: below })
   }
   for (let at = 0; at < members; at++) {
@@ -483,7 +486,7 @@ export function randomModules(seed: number, scale = 1): unknown[] {
     const roll = random(8)
     return roll === 0 ? { unresolved: true } : roll === 1 ? { unresolved: true, incomplete: true } : {}
   }
-  const doc: unknown[] = [MICRO_SBOM_HEADER]
+  const doc: unknown[] = []
   const packages = 3
   for (let at = 0; at < packages; at++) {
     doc.push({ type: 'package', id: `p${at}@1` })
@@ -502,7 +505,7 @@ export function randomModules(seed: number, scale = 1): unknown[] {
     doc.push(
       random(3) === 0
         ? { type: 'dependency', member: firstMember + random(members), ...rest }
-        : { type: 'dependency', package: 1 + random(packages), ...flags(), ...rest },
+        : { type: 'dependency', package: random(packages), ...flags(), ...rest },
     )
   }
   for (let at = 0; at < replacements; at++) {

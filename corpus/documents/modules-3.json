@@ -1,35 +1,52 @@
-[
-  {"spec":"micro-sbom","type":"header","version":1},
-  {"id":"p0@1","type":"package"},
-  {"id":"p1@1","type":"package"},
-  {"id":"p2@1","type":"package"},
-  {"dependsOn":[4,5],"package":1,"type":"dependency"},
-  {"dependsOn":[4],"package":2,"type":"dependency"},
-  {"member":25,"type":"dependency"},
-  {"dependsOn":[6,7],"member":25,"type":"dependency"},
-  {"member":27,"type":"dependency"},
-  {"dependsOn":[9],"member":25,"type":"dependency"},
-  {"dependsOn":[8,10],"package":3,"type":"dependency"},
-  {"dependsOn":[9,10],"package":3,"type":"dependency"},
-  {"dependsOn":[8,11],"package":3,"type":"dependency"},
-  {"dependsOn":[7],"member":26,"type":"dependency"},
-  {"dependsOn":[14],"package":1,"type":"dependency"},
-  {"dependsOn":[8,10],"package":2,"type":"dependency"},
-  {"dependsOn":[4],"package":3,"type":"dependency","unresolved":true},
-  {"from":11,"to":12,"type":"replacement"},
-  {"direct":[4],"name":"build","type":"dependencyGroup"},
-  {"direct":[10,11],"name":"build","type":"dependencyGroup"},
-  {"direct":[7],"name":"main","type":"dependencyGroup","unresolved":true},
-  {"direct":[4],"name":"main","type":"dependencyGroup","unresolved":true},
-  {"direct":[12,8],"incomplete":true,"name":"main","replacements":[17],"type":"dependencyGroup","unresolved":true},
-  {"direct":[4],"name":"test","type":"dependencyGroup"},
-  {"direct":[8,11,9],"incomplete":true,"name":"test","type":"dependencyGroup","unresolved":true},
-  {"dependencyGroups":[21,23,18],"key":"m0","type":"member"},
-  {"dependencyGroups":[20],"key":"m1","type":"member"},
-  {"dependencyGroups":[22,24,19],"key":"m2","type":"member"},
-  {"members":[25,26,27],"root":25,"type":"workspace","unreached":[13,14,15,16]},
-  {"tool":"t","type":"producer","workspaces":[28]},
-  {"at":[0],"entries":[[0]],"name":"declarations","scope":[29,28,25],"subjects":10,"type":"overlay"},
-  {"at":[1],"entries":[[1]],"name":"declarations","scope":[29,28,27],"subjects":13,"type":"overlay"},
-  {"entries":["m-1","m-3"],"name":"declarations//file","scope":[],"subjects":2,"type":"overlay"}
-]
+{
+  "spec": "micro-sbom",
+  "version": 1,
+  "k": [
+    {"i":"p0@1"},
+    {"i":"p1@1"},
+    {"i":"p2@1"}
+  ],
+  "d": [
+    {"d":[0,1],"p":0},
+    {"d":[0],"p":1},
+    {"m":0},
+    {"d":[2,3],"m":0},
+    {"m":2},
+    {"d":[5],"m":0},
+    {"d":[4,6],"p":2},
+    {"d":[5,6],"p":2},
+    {"d":[4,7],"p":2},
+    {"d":[3],"m":1},
+    {"d":[10],"p":0},
+    {"d":[4,6],"p":1},
+    {"d":[0],"p":2,"u":true}
+  ],
+  "r": [
+    {"f":7,"t":8}
+  ],
+  "g": [
+    {"d":[0],"n":"build"},
+    {"d":[6,7],"n":"build"},
+    {"d":[3],"n":"main","u":true},
+    {"d":[0],"n":"main","u":true},
+    {"d":[8,4],"i":true,"n":"main","r":[0],"u":true},
+    {"d":[0],"n":"test"},
+    {"d":[4,7,5],"i":true,"n":"test","u":true}
+  ],
+  "m": [
+    {"d":[3,5,0],"k":"m0"},
+    {"d":[2],"k":"m1"},
+    {"d":[4,6,1],"k":"m2"}
+  ],
+  "w": [
+    {"m":[0,1,2],"r":0,"u":[9,10,11,12]}
+  ],
+  "p": [
+    {"t":"t","w":[0]}
+  ],
+  "o": [
+    {"a":[0],"e":[[0]],"n":"declarations","s":[0,0,0],"u":10},
+    {"a":[1],"e":[[1]],"n":"declarations","s":[0,0,2],"u":13},
+    {"e":["m-1","m-3"],"n":"declarations//file","s":[],"u":2}
+  ]
+}

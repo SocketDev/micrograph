@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 use crate::util::js::MAX_SAFE_INTEGER;
 
 use super::{
-    EdgeSet, IdentityField, Level, LiftForm, Match, NodeCheck, Param, ParseStep, PathTrie, Spec,
-    UnionPart, WalkFlag,
+    EdgeSet, IdentityField, Level, LiftForm, Match, NodeCheck, Param, ParseStep, PathTrie,
+    RecordBlock, Spec, UnionPart, WalkFlag,
 };
 
 impl Spec {
@@ -17,11 +17,7 @@ impl Spec {
         json!({
             "name": self.name,
             "version": whole(self.version),
-            "typeMember": self.type_member,
             "inputTypeMember": self.input_type_member,
-            "headerType": self.header_type,
-            "overlayType": self.overlay_type,
-            "declarationType": self.declaration_type,
             "rules": {
                 "header": self.rules.header,
                 "version": self.rules.version,
@@ -39,12 +35,16 @@ impl Spec {
                 "index": kind.index,
                 "name": kind.name,
                 "block": kind.block,
+                "blockKey": kind.block_key,
+                "keys": keys(&kind.keys),
                 "strings": kind.strings.iter().map(|field| json!({
                     "name": field.name,
+                    "key": field.key,
                     "optional": field.optional,
                     "host": field.host,
                 })).collect::<Vec<_>>(),
                 "flagNames": kind.flag_names,
+                "flagKeys": kind.flag_keys,
                 "identity": kind.identity.iter().map(|field| match field {
                     IdentityField::String(string) => json!({ "string": string }),
                     IdentityField::Flag(flag) => json!({ "flag": flag }),
@@ -57,6 +57,7 @@ impl Spec {
                     "slots": form.slots.iter().map(|slot| json!({
                         "role": slot.role,
                         "name": slot.name,
+                        "key": slot.key,
                         "arity": slot.arity.name(),
                         "required": slot.required,
                         "target": slot.target,
@@ -75,6 +76,9 @@ impl Spec {
                 "cyclic": kind.cyclic,
             })).collect::<Vec<_>>(),
             "blocks": self.blocks,
+            "declarations": record_block(&self.declarations),
+            "chunks": record_block(&self.chunks),
+            "overlays": record_block(&self.overlays),
             "roots": self.roots,
             "stringColumns": self.string_columns,
             "nodeRules": self.node_rules.iter().map(|rules| rules.iter().map(|rule| json!({
@@ -249,4 +253,16 @@ fn level(at: usize, level: &Level) -> Value {
             "kind": kind,
         }),
     }
+}
+
+fn keys(keys: &[(String, String)]) -> Value {
+    Value::Object(
+        keys.iter()
+            .map(|(name, key)| (name.clone(), Value::String(key.clone())))
+            .collect(),
+    )
+}
+
+fn record_block(block: &RecordBlock) -> Value {
+    json!({ "name": block.name, "key": block.key, "keys": keys(&block.keys) })
 }

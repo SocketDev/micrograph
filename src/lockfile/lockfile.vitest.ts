@@ -5,6 +5,8 @@ import { LockfileContents, defineLockfile } from './lockfile.js'
 import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 import { newStore, pkg, storedPackageId } from '../testing/test-utils.js'
 import { validateMicroSBOM } from '../format/validate.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
+import { nodeListOf } from '../testing/test-record-list.js'
 
 describe('LockfileContents', () => {
   it('gives an unresolved package a content of its own, under its package', () => {
@@ -72,13 +74,14 @@ describe('LockfileContents', () => {
     batch.add({ kind: 'producer', tool: 'npm', workspaces: [workspace] })
     await batch.commit()
     const doc = await store.document()
-    expect(doc.filter(({ type }) => type === 'dependency')).toEqual([
-      { type: 'dependency', package: 1 },
-      { type: 'dependency', package: 2, dependsOn: [3] },
-      { type: 'dependency', package: 1, unresolved: true },
+    const nodes = nodeListOf(MICRO_SBOM_SPEC, doc)
+    expect(nodes.filter(({ type }) => type === 'dependency')).toEqual([
+      { type: 'dependency', package: 0 },
+      { type: 'dependency', package: 1, dependsOn: [2] },
+      { type: 'dependency', package: 0, unresolved: true },
     ])
-    expect(doc.filter(({ type }) => type === 'replacement')).toEqual([
-      { type: 'replacement', from: 3, to: 5 },
+    expect(nodes.filter(({ type }) => type === 'replacement')).toEqual([
+      { type: 'replacement', from: 2, to: 4 },
     ])
     expect(await validateMicroSBOM(doc, MICRO_SBOM_OVERLAYS)).toEqual([])
   })

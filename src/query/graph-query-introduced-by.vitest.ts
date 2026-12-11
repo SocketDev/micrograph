@@ -15,14 +15,14 @@ describe('introducedBy', () => {
     const packages = Q.nodes('package', 'id', FAILUREACCESS)
     const crossed = await valueOf(engine, Q.introducedBy('use', packages, 'all'), 'subjects')
     expect(await subjectPaths(crossed.value)).toEqual([
-      [20, 19, 16, 13, 7],
-      [20, 19, 16, 15, 7],
-      [20, 19, 17, 14, 9],
+      [19, 18, 15, 12, 6],
+      [19, 18, 15, 14, 6],
+      [19, 18, 16, 13, 8],
     ])
     const uncrossed = await valueOf(engine, Q.introducedBy('use', packages), 'subjects')
     expect(await subjectPaths(uncrossed.value)).toEqual([
-      [20, 19, 16, 13, 7],
-      [20, 19, 16, 15, 7],
+      [19, 18, 15, 12, 6],
+      [19, 18, 15, 14, 6],
     ])
   })
 

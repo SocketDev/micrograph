@@ -1,6 +1,7 @@
 import type {
   GraphEdgeSet,
   GraphPathTrie,
+  GraphRecordBlock,
   GraphSpec,
   GraphSubjectLevel,
   GraphWalkFlag,
@@ -49,33 +50,37 @@ function level(at: GraphSubjectLevel): unknown {
   }
 }
 
+function recordBlock({ name, key, keys }: GraphRecordBlock) {
+  return { name, key, keys: Object.fromEntries(keys) }
+}
+
 /** A compiled spec as the native build's `NativeSpec.compiled` writes it. */
 export function describeGraphSpec(spec: GraphSpec): unknown {
   const { reachedWithin: within, numbering, domain, rebinding } = spec
   return {
     name: spec.name,
     version: spec.version,
-    typeMember: spec.typeMember,
     inputTypeMember: spec.inputTypeMember,
-    headerType: spec.headerType,
-    overlayType: spec.overlayType,
-    declarationType: spec.declarationType,
     rules: spec.rules,
     kinds: spec.kinds.map(kind => ({
       index: kind.index,
       name: kind.name,
       block: kind.block,
-      strings: kind.strings.map(({ name, optional, host }) => ({ name, optional, host })),
+      blockKey: kind.blockKey,
+      keys: Object.fromEntries(kind.keys),
+      strings: kind.strings.map(({ name, key, optional, host }) => ({ name, key, optional, host })),
       flagNames: kind.flagNames,
+      flagKeys: kind.flagKeys,
       identity: kind.identity,
       roles: kind.roles,
       arities: kind.arities,
       forms: kind.forms.map(form => ({
         index: form.index,
         name: form.name,
-        slots: form.slots.map(({ role, name, arity, required, target, targetKind }) => ({
+        slots: form.slots.map(({ role, name, key, arity, required, target, targetKind }) => ({
           role,
           name,
+          key,
           arity,
           required,
           target,
@@ -91,6 +96,9 @@ export function describeGraphSpec(spec: GraphSpec): unknown {
       cyclic: kind.cyclic,
     })),
     blocks: spec.blocks,
+    declarations: recordBlock(spec.declarations),
+    chunks: recordBlock(spec.chunks),
+    overlays: recordBlock(spec.overlays),
     roots: spec.roots,
     stringColumns: spec.stringColumns,
     nodeRules: spec.nodeRules.map(rules =>

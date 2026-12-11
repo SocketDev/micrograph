@@ -58,6 +58,10 @@
       "types": "./dist/graph/graph-extensions.d.ts",
       "default": "./dist/graph/graph-extensions.js"
     },
+    "./graph-layout": {
+      "types": "./dist/graph/graph-layout.d.ts",
+      "default": "./dist/graph/graph-layout.js"
+    },
     "./graph-query": {
       "types": "./dist/query/graph-query.d.ts",
       "default": "./dist/query/graph-query.js"

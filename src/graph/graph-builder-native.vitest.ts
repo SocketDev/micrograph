@@ -78,8 +78,8 @@ function commitNative(store: NativeBuilder, inputs: readonly Input[]): Outcome {
 
 async function written(store: ReturnType<typeof atlasStore>): Promise<string[]> {
   const records: string[] = []
-  for await (const record of store.records()) {
-    records.push(record)
+  for await (const { block, text } of store.records()) {
+    records.push(`${block} ${text}`)
   }
   return records
 }

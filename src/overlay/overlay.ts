@@ -1,11 +1,7 @@
 import { canonicalJson, canonicalJsonOfTexts, compareCodeUnits, jsonString } from '../util/canonical-json.js'
-import {
-  RECORD_CHUNK,
-  RECORD_DECLARATION,
-  RECORD_SCOPED,
-  classifyGraphRecords,
-} from '../format/core-rules.js'
 import { MICRO_SBOM_SPEC, isObject, isPosition } from '../format/document.js'
+import { graphDocument } from '../graph/graph-builder.js'
+import { graphLayout } from '../graph/graph-layout.js'
 import { rebindGraphOverlays } from '../graph/graph-rebind.js'
 import { refuseGraphText } from '../graph/graph-validate.js'
 import { FixedListIndex } from '../util/int-list-index.js'
@@ -17,6 +13,7 @@ import {
 } from './overlay-forms.js'
 import {
   GraphOverlayOwners,
+  graphKeyedRecord,
   placeGraphDeclarations,
   readGraphDeclarations,
 } from './overlay-declarations.js'
@@ -52,13 +49,7 @@ import {
   graphWrittenApart,
   graphWrittenType,
 } from './overlay-items.js'
-import {
-  MicroSBOMRecordError,
-  MicroSBOMStore,
-  documentChunks,
-  microSBOMRecordOf,
-  microSBOMRecordRule,
-} from '../store/store.js'
+import { MicroSBOMStore, documentChunks } from '../store/store.js'
 import {
   GraphSubjectIndex,
   GraphTreeMeter,
@@ -68,15 +59,11 @@ import {
 } from './subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
-import type {
-  MicroSBOM,
-  MicroSBOMDeclaration,
-  MicroSBOMOverlayChunk,
-  MicroSBOMOverlayRecord,
-} from '../format/document.js'
+import type { MicroSBOM } from '../format/document.js'
+import type { GraphLayout, GraphWrittenRecord } from '../graph/graph-layout.js'
 import type { GraphRebound } from '../graph/graph-rebind.js'
 import type { GraphRecord } from '../graph/graph-records.js'
-import type { GraphSpec } from '../graph/graph-spec.js'
+import type { GraphRecordBlock, GraphSpec } from '../graph/graph-spec.js'
 import type {
   GraphOverlayForm,
   GraphOverlayReading,
@@ -90,6 +77,7 @@ import type {
   GraphOverlaySpec,
 } from './overlay-registry.js'
 import type {
+  GraphDeclarationMembers,
   GraphDeclarationRecord,
   GraphDeclared,
   GraphOverlayOwner,
@@ -110,6 +98,8 @@ export type GraphOverlayNumbering = {
   position(node: number): number
   positionsOf(nodes: readonly number[], positions: number[]): boolean
   tableOf(kind: number): readonly number[]
+  /** The position of the first node of `kind`'s block. */
+  start(kind: number): number
 }
 
 /** The nodes overlays name, as a store of any spec holds them. */
@@ -122,7 +112,7 @@ export type GraphOverlayStore = {
   numbering(): Promise<GraphOverlayNumbering>
   /** The numbering of the document read, until the store changes. */
   documentNumbering(): Promise<GraphOverlayNumbering>
-  records(): AsyncIterable<string>
+  records(): AsyncIterable<GraphWrittenRecord>
   refuse(rule: string, message: string): never
 }
 
@@ -153,10 +143,6 @@ export type GraphWrittenName = (spot: string) => {
   readonly declaration: number | undefined
 }
 
-function declarationMember(declaration: number | undefined): { declaration?: number } {
-  return declaration === undefined ? {} : { declaration }
-}
-
 function subjectKinds(spec: GraphSpec, subject: string): readonly string[] {
   const found = spec.subjects.get(subject)
   if (!found) {
@@ -166,10 +152,7 @@ function subjectKinds(spec: GraphSpec, subject: string): readonly string[] {
 }
 
 export function documentSubjectGraph(
-  doc: readonly unknown[],
-  nodes: readonly (GraphRecord | undefined)[] = doc.map((record, at) =>
-    microSBOMRecordOf(record, at),
-  ),
+  nodes: readonly (GraphRecord | undefined)[],
 ): GraphSubjectGraph {
   return graphSubjectGraph(SPEC, nodes)
 }
@@ -192,42 +175,48 @@ export type GraphOverlayDocument = {
   readonly chunks: GraphOverlayChunks
 }
 
-export function microSBOMOverlayRecords(
-  doc: readonly unknown[],
-  owners: GraphOverlayOwners,
-): GraphOverlayDocument {
-  return graphOverlayRecords(SPEC, doc, owners, (rule, message) => {
-    throw new MicroSBOMRecordError(microSBOMRecordRule(rule), message)
-  })
+// A record's members by name, from their keys.
+function namedMembers(
+  block: GraphRecordBlock,
+  record: { readonly [key: string]: unknown },
+): Record<string, unknown> {
+  const named: Record<string, unknown> = {}
+  for (const [name, key] of block.keys) {
+    if (key in record) {
+      named[name] = record[key]
+    }
+  }
+  return named
+}
+
+function declarationMembers(
+  block: GraphRecordBlock,
+  record: { readonly [key: string]: unknown },
+): GraphDeclarationMembers {
+  const keys = new Set(block.keys.values())
+  return {
+    known: namedMembers(block, record),
+    unknown: Object.fromEntries(Object.entries(record).filter(([key]) => !keys.has(key))),
+  }
 }
 
 /**
- * Names each record by its owner's key: a built-in's by its name, a declared
- * one's by its declaration (O1). Leaves out records of names no built-in has
- * and no declaration declares (E3).
+ * Scoped records by name, and chunks by their index in their block, each
+ * named by its owner's key: a built-in's by its name, a declared one's by its
+ * declaration (O1). Leaves out records of names no built-in has and no
+ * declaration declares (E3).
  */
 export function graphOverlayRecords(
-  spec: GraphSpec,
-  doc: readonly unknown[],
+  layout: GraphLayout,
   owners: GraphOverlayOwners,
-  refuse: (rule: string, message: string) => never,
 ): GraphOverlayDocument {
+  const { spec } = layout
   const scoped = new Map<string, Record<string, unknown>[]>()
   const chunks = new Map<number, { name: string; value: unknown }>()
-  const { codes, outOfBlock } = classifyGraphRecords(doc, spec)
-  const late = new Set(outOfBlock.map(({ at }) => at))
-  const declarationRecords = new Map<number, Record<string, unknown>>()
-  for (let at = 0; at < codes.length; at++) {
-    const record = doc[at]
-    if (codes[at] === RECORD_DECLARATION && isObject(record)) {
-      if (late.has(at)) {
-        refuse(
-          spec.rules.blocks,
-          `${spec.rules.blocks}: record ${at}, a declaration, follows an overlay`,
-        )
-      }
-      const { [spec.typeMember]: _, ...members } = record
-      declarationRecords.set(at, members)
+  const declarationRecords = new Map<number, GraphDeclarationMembers>()
+  for (const [at, record] of layout.declarations.entries()) {
+    if (isObject(record)) {
+      declarationRecords.set(at, declarationMembers(spec.declarations, record))
     }
   }
   const declarations = readGraphDeclarations(
@@ -236,7 +225,7 @@ export function graphOverlayRecords(
     owners.builtIns,
   )
   const named = new Set<GraphDeclared>()
-  const keyed = (at: number, name: string, declaration: unknown) => {
+  const keyed = (where: string, name: string, declaration: unknown) => {
     if (declaration === undefined) {
       const slash = name.indexOf('/')
       const owner = owners.builtInOf(slash < 0 ? name : name.slice(0, slash))
@@ -249,21 +238,21 @@ export function graphOverlayRecords(
       throw new GraphOverlayError(
         'O1',
         name,
-        `has a record, ${at}, whose declaration ${JSON.stringify(declaration)} is no declaration's position`,
+        `has a record, ${where}, whose declaration ${JSON.stringify(declaration)} is no declaration's index`,
       )
     }
     if (declared.subject === undefined && !declared.shared) {
       throw new GraphOverlayError(
         'O1',
         name,
-        `has a record, ${at}, of a declared type with no records`,
+        `has a record, ${where}, of a declared type with no records`,
       )
     }
     if (name !== declared.name && !name.startsWith(`${declared.name}/`)) {
       throw new GraphOverlayError(
         'O1',
         name,
-        `has a record, ${at}, declared as ${declared.name}`,
+        `has a record, ${where}, declared as ${declared.name}`,
       )
     }
     named.add(declared)
@@ -271,43 +260,39 @@ export function graphOverlayRecords(
     owners.readAt(owner, position)
     return owner.key + name.slice(declared.name.length)
   }
-  for (const [at, record] of doc.entries()) {
-    const code = codes[at]
-    const kind =
-      code === RECORD_CHUNK ? 'chunk' : code === RECORD_SCOPED ? 'scoped' : ''
-    if (!kind || !isObject(record)) {
+  for (const [at, record] of layout.chunks.entries()) {
+    if (!isObject(record)) {
       continue
     }
-    const name = record['name']
+    const { name, declaration, value } = namedMembers(spec.chunks, record)
+    const where = `${spec.chunks.name} ${at}`
     if (typeof name !== 'string') {
-      throw new GraphOverlayError('O1', '', `record ${at} has no name`)
+      throw new GraphOverlayError('O1', '', `${where} has no name`)
     }
-    if (kind === 'chunk' && late.has(at)) {
-      refuse(
-        spec.rules.blocks,
-        `${spec.rules.blocks}: record ${at}, a chunk, follows a scoped overlay`,
-      )
+    const key = keyed(where, name, declaration)
+    if (key !== undefined) {
+      chunks.set(at, { name: key, value })
     }
-    if (kind === 'chunk' && 'subjects' in record) {
-      throw new GraphOverlayError(
-        'O2',
-        name,
-        `record ${at} has a subject count but no scope`,
-      )
-    }
-    const key = keyed(at, name, record['declaration'])
-    if (key === undefined) {
+  }
+  for (const [at, record] of layout.overlays.entries()) {
+    if (!isObject(record)) {
       continue
     }
-    if (kind === 'chunk') {
-      chunks.set(at, { name: key, value: record['value'] })
+    const members = namedMembers(spec.overlays, record)
+    const { name } = members
+    const where = `${spec.overlays.name} ${at}`
+    if (typeof name !== 'string') {
+      throw new GraphOverlayError('O1', '', `${where} has no name`)
+    }
+    const key = keyed(where, name, members['declaration'])
+    if (key === undefined) {
       continue
     }
     const records = scoped.get(key)
     if (records) {
-      records.push(record)
+      records.push(members)
     } else {
-      scoped.set(key, [record])
+      scoped.set(key, [members])
     }
   }
   const pending = [...named]
@@ -537,8 +522,10 @@ class PrefixKeys {
   }
 }
 
+// `scope` by positions; `written` as the record gives it.
 type ReadScope = {
   scope: number[]
+  written: string
   subjects: number
   reading: GraphOverlayReading
 }
@@ -581,6 +568,7 @@ export async function graphOverlayValues(
       records,
       record => graphReadRecord(reader, items, overlay, record),
       spec.repeatable ? reader.texts.listText : reader.texts.text,
+      graphScopePositions(graphSpec, graph, spec.subject),
     )
     if (read instanceof GraphOverlayError) {
       walks.push(read)
@@ -630,8 +618,8 @@ export async function graphOverlayValues(
       return walk
     }
     const name = overlays[at]?.name ?? ''
-    for (const [key, { reached, count, subjects }] of walk.scopes) {
-      const refused = scopeCountError(name, key, reached ? count : 0, subjects)
+    for (const { written, reached, count, subjects } of walk.scopes.values()) {
+      const refused = scopeCountError(name, written, reached ? count : 0, subjects)
       if (refused) {
         return refused
       }
@@ -663,14 +651,40 @@ function scopeCountError(
   return undefined
 }
 
+/**
+ * A subject kind's scopes as positions: each step an index in the block of
+ * its level's kind (§8), none where a step is past its block.
+ */
+export function graphScopePositions(
+  spec: GraphSpec,
+  graph: Pick<GraphSubjectGraph, 'block'>,
+  subject: string,
+): (scope: readonly number[]) => number[] | undefined {
+  const levels = spec.subjects.get(subject)?.levels ?? []
+  return scope => {
+    const positions: number[] = []
+    for (const [depth, index] of scope.entries()) {
+      const level = levels[depth]
+      const position = level && graph.block(level.kind)[index]
+      if (position === undefined) {
+        return undefined
+      }
+      positions.push(position)
+    }
+    return positions
+  }
+}
+
 async function scopesOf(
   name: string,
   depth: number,
   records: readonly Record<string, unknown>[],
   read: (record: Record<string, unknown>) => Record<string, unknown>,
   textOf: (value: unknown) => string,
+  positionsOf: (scope: readonly number[]) => number[] | undefined,
 ): Promise<Map<string, ReadScope> | GraphOverlayError> {
   const scopes = new Map<string, ReadScope>()
+  const writtenKeys = new Set<string>()
   for (const record of records) {
     const { scope, subjects } = record
     if (
@@ -680,21 +694,31 @@ async function scopesOf(
     ) {
       return new GraphOverlayError('O1', name, 'has no scope')
     }
-    const positions: number[] = scope
-    const key = positions.join(',')
-    if (scopes.has(key)) {
+    const indices: number[] = scope
+    const written = indices.join(',')
+    if (writtenKeys.has(written)) {
       return new GraphOverlayError(
         'O1',
         name,
-        `has two records of scope [${key}]`,
+        `has two records of scope [${written}]`,
       )
     }
+    writtenKeys.add(written)
+    const positions = positionsOf(indices)
+    if (!positions) {
+      return new GraphOverlayError(
+        'O1',
+        name,
+        `has scope [${written}], over no subject of its kind`,
+      )
+    }
+    const key = positions.join(',')
     if (!isPosition(subjects)) {
       return new GraphOverlayError('O2', name, 'has no subject count')
     }
     try {
       const reading = await readGraphOverlay(name, read(record), subjects, textOf)
-      scopes.set(key, { scope: [...positions], subjects, reading })
+      scopes.set(key, { scope: positions, written, subjects, reading })
     } catch (error) {
       if (error instanceof GraphOverlayError) {
         return error
@@ -702,14 +726,13 @@ async function scopesOf(
       throw error
     }
   }
-  for (const key of scopes.keys()) {
-    const positions = key === '' ? [] : key.split(',')
-    for (let length = 0; length < positions.length; length++) {
-      if (scopes.has(positions.slice(0, length).join(','))) {
+  for (const { scope, written } of scopes.values()) {
+    for (let length = 0; length < scope.length; length++) {
+      if (scopes.has(scope.slice(0, length).join(','))) {
         return new GraphOverlayError(
           'O1',
           name,
-          `has records of scope [${key}] and of a scope over it`,
+          `has records of scope [${written}] and of a scope over it`,
         )
       }
     }
@@ -872,7 +895,6 @@ export function graphDeclarationsOf(
   spec: GraphSpec,
   owners: GraphOverlayOwners,
   keys: Iterable<string>,
-  start: number,
 ): GraphPlacedDeclarations {
   const roots = new Set<GraphDeclared>()
   for (const key of keys) {
@@ -881,9 +903,7 @@ export function graphDeclarationsOf(
       roots.add(declared)
     }
   }
-  return placeGraphDeclarations(roots, start, {
-    [spec.typeMember]: spec.declarationType,
-  })
+  return placeGraphDeclarations(roots, spec.declarations)
 }
 
 export function graphWrittenNames(
@@ -909,18 +929,18 @@ export function graphWrittenNames(
 }
 
 /**
- * The records §8 writes for scoped records laid out so: declarations, placed
- * from `start`, chunks, then the scoped records and those of their item spaces.
+ * The records §8 writes for scoped records laid out so: declarations, chunks,
+ * each at its index in its block, then the scoped records and those of their
+ * item spaces.
  */
 export async function graphOverlayRecordsOf(
   spec: GraphSpec,
   owners: GraphOverlayOwners,
   layouts: readonly GraphOverlayLayout[],
-  start: number,
   texts: GraphValueTexts = new GraphValueTexts(),
   loaded?: GraphLoadedItems,
 ): Promise<GraphEncodedOverlays> {
-  const { declarations, chunks, scoped } = await declaredRecords(spec, owners, layouts, start, texts, loaded)
+  const { declarations, chunks, scoped } = await declaredRecords(spec, owners, layouts, texts, loaded)
   return {
     declarations,
     chunks: chunks.map(({ name, declaration, text, ref }) => ({
@@ -943,7 +963,6 @@ async function declaredRecords(
   spec: GraphSpec,
   owners: GraphOverlayOwners,
   layouts: readonly GraphOverlayLayout[],
-  start: number,
   texts: GraphValueTexts,
   loaded: GraphLoadedItems | undefined,
 ): Promise<{
@@ -951,10 +970,9 @@ async function declaredRecords(
   chunks: ReturnType<GraphRecordPool['place']>
   scoped: PooledRecord[]
 }> {
-  const placed = graphDeclarationsOf(spec, owners, layouts.map(({ name }) => name), start)
+  const placed = graphDeclarationsOf(spec, owners, layouts.map(({ name }) => name))
   const pooled = await pooledRecords(
     layouts,
-    start + placed.records.length,
     texts,
     graphWrittenNames(owners, placed),
     loaded,
@@ -989,7 +1007,6 @@ async function collectItems(items: GraphItemWriter, layouts: readonly GraphOverl
 
 async function pooledRecords(
   layouts: readonly GraphOverlayLayout[],
-  start: number,
   texts: GraphValueTexts,
   writtenAs: GraphWrittenName,
   loaded: GraphLoadedItems | undefined,
@@ -1058,7 +1075,7 @@ async function pooledRecords(
       (x.declaration ?? -1) - (y.declaration ?? -1) ||
       compareCodeUnits(x.name, y.name),
   )
-  return { chunks: pool.place(start, writtenAs), scoped }
+  return { chunks: pool.place(writtenAs), scoped }
 }
 
 function subjectValue(
@@ -1304,7 +1321,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
    */
   static async read<S extends GraphOverlayStore, Values>(
     store: S,
-    doc: readonly unknown[],
+    doc: unknown,
     registry: GraphOverlayRegistry<Values>,
     builtIns: ReadonlyMap<string, GraphOverlayDeclaration<unknown>>,
     options: GraphOverlayLoadOptions = {},
@@ -1316,19 +1333,19 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   }
 
   protected async readDocument(
-    doc: readonly unknown[],
+    doc: unknown,
     { treeBudget, meter, itemBudget }: GraphOverlayLoadOptions,
   ): Promise<void> {
     const numbering = await this.store.documentNumbering()
     const { owners, store } = this
-    const { scoped, chunks } = graphOverlayRecords(
-      store.spec,
-      doc,
-      owners,
-      (rule, message) => store.refuse(rule, message),
-    )
+    const layout = graphLayout(store.spec, doc)
+    if ('rule' in layout) {
+      return store.refuse(layout.rule, `${layout.rule}: ${layout.detail}`)
+    }
+    const { scoped, chunks } = graphOverlayRecords(layout, owners)
+    const graph = storeSubjectGraph(store, numbering)
     const index = new GraphSubjectIndex(
-      storeSubjectGraph(store, numbering),
+      graph,
       meter ?? new GraphTreeMeter(treeBudget),
       store.spec,
     )
@@ -1344,7 +1361,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       for (const overlay of graphOverlaysAmong(owners, scoped)) {
         loaded.set(
           overlay.name,
-          await this.loadOverlay(overlay, reader, items, index),
+          await this.loadOverlay(overlay, reader, items, index, graph),
         )
       }
       items.finish()
@@ -1366,6 +1383,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     reader: GraphRecordReader,
     items: GraphItemReader,
     index: GraphSubjectIndex,
+    graph: GraphSubjectGraph,
   ): Promise<Loaded> {
     const { name, spec, records } = overlay
     const kind = spec.subject
@@ -1375,14 +1393,15 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       records,
       record => graphReadRecord(reader, items, overlay, record),
       spec.repeatable ? this.texts.listText : this.texts.text,
+      graphScopePositions(this.store.spec, graph, kind),
     )
     if (scopes instanceof GraphOverlayError) {
       throw scopes
     }
-    for (const [key, { scope, subjects }] of scopes) {
+    for (const { scope, written, subjects } of scopes.values()) {
       const refused = scopeCountError(
         name,
-        key,
+        written,
         await index.count(kind, scope),
         subjects,
       )
@@ -1858,37 +1877,23 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     }
   }
 
-  /** Declarations, then chunks, so every reference to one points back (W10). */
-  async encode(): Promise<GraphOverlayRecord[]> {
-    return this.recordsOf(await this.encoded())
-  }
-
-  private recordsOf({
-    declarations,
-    chunks,
-    scoped,
-  }: GraphEncodedOverlays): GraphOverlayRecord[] {
-    const { typeMember, overlayType, declarationType } = this.store.spec
-    return [
-      ...declarations.map(record => ({
-        [typeMember]: declarationType,
-        ...record,
-      })),
-      ...chunks.map(({ name, declaration, value }) => ({
-        [typeMember]: overlayType,
-        name,
-        ...declarationMember(declaration),
-        value,
-      })),
-      ...scoped.map(({ name, declaration, scope, subjects, form }) => ({
-        [typeMember]: overlayType,
-        name,
-        ...declarationMember(declaration),
-        scope,
-        subjects,
-        ...form,
-      })),
-    ]
+  /** The declaration, chunk and overlay blocks as written. */
+  async encode(): Promise<{
+    declarations: GraphOverlayRecord[]
+    chunks: GraphOverlayRecord[]
+    overlays: GraphOverlayRecord[]
+  }> {
+    const { declarations, chunks, scoped } = await this.encoded()
+    const spec = this.store.spec
+    return {
+      declarations: declarations.map(record => graphKeyedRecord(spec.declarations, record)),
+      chunks: chunks.map(({ name, declaration, value }) =>
+        graphKeyedRecord(spec.chunks, { name, declaration, value }),
+      ),
+      overlays: scoped.map(({ name, declaration, scope, subjects, form }) =>
+        graphKeyedRecord(spec.overlays, { name, declaration, scope, subjects, ...form }),
+      ),
+    }
   }
 
   protected async encoded(): Promise<GraphEncodedOverlays> {
@@ -1897,7 +1902,6 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       this.store.spec,
       this.owners,
       await this.laidOut(numbering),
-      numbering.end,
       this.texts,
       this.loadedItems,
     )
@@ -1938,13 +1942,17 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
         for (let at = 0; at < path.length; at++) {
           nodes[at] = numbering.node(path[at] ?? -1)
         }
+        const scope = () =>
+          nodes
+            .slice(0, -1)
+            .map((node, at) => (path[at] ?? 0) - numbering.start(this.store.kindIndexOf(node)))
         for (const encoding of ofSubject) {
           let laidOut = encoding.scopes.get(scopeKey ?? '')
           if (!laidOut) {
             laidOut = {
               name: encoding.name,
               spec: encoding.spec,
-              scope: path.slice(0, -1),
+              scope: scope(),
               texts: [],
               valueOf: new Map(),
             }
@@ -1974,62 +1982,67 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     return scoped
   }
 
-  async *records(): AsyncGenerator<string> {
+  async *records(): AsyncGenerator<GraphWrittenRecord> {
     yield* this.store.records()
-    const { typeMember, overlayType, declarationType } = this.store.spec
-    const type = JSON.stringify(overlayType)
+    const spec = this.store.spec
     const numbering = await this.store.numbering()
     const layouts = await this.laidOut(numbering)
     const { declarations, ...pooled } = await declaredRecords(
-      this.store.spec,
+      spec,
       this.owners,
       layouts,
-      numbering.end,
       this.texts,
       this.loadedItems,
     )
     const { chunks, scoped } = settledRecords(pooled)
     for (const record of declarations) {
-      yield canonicalJson({ ...record, [typeMember]: declarationType })
+      yield {
+        block: spec.declarations.key,
+        text: canonicalJson(graphKeyedRecord(spec.declarations, record)),
+      }
     }
     for (const { name, declaration, text } of chunks) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }
-      yield canonicalJsonOfTexts({
-        [typeMember]: type,
-        name: jsonString(name),
-        declaration: declaration === undefined ? undefined : String(declaration),
-        value: text,
-      })
+      yield {
+        block: spec.chunks.key,
+        text: canonicalJsonOfTexts(
+          graphKeyedRecord(spec.chunks, {
+            name: jsonString(name),
+            declaration: declaration === undefined ? undefined : String(declaration),
+            value: text,
+          }),
+        ),
+      }
     }
     for (const { name, declaration, scope, subjects, members } of scoped) {
       if (shouldYieldEventLoop()) {
         await yieldEventLoop()
       }
-      yield canonicalJsonOfTexts({
-        ...Object.fromEntries(
-          Object.entries(members).map(([key, member]) => [key, settledText(member)]),
+      yield {
+        block: spec.overlays.key,
+        text: canonicalJsonOfTexts(
+          graphKeyedRecord(spec.overlays, {
+            ...Object.fromEntries(
+              Object.entries(members).map(([member, written]) => [member, settledText(written)]),
+            ),
+            name: jsonString(name),
+            declaration: declaration === undefined ? undefined : String(declaration),
+            scope: `[${scope.join(',')}]`,
+            subjects: String(subjects),
+          }),
         ),
-        [typeMember]: type,
-        name: jsonString(name),
-        declaration: declaration === undefined ? undefined : String(declaration),
-        scope: `[${scope.join(',')}]`,
-        subjects: String(subjects),
-      })
+      }
     }
   }
 
   chunks(size = 1 << 16): AsyncGenerator<string> {
-    return documentChunks(this.records(), size)
+    return documentChunks(this.store.spec, this.records(), size)
   }
 
-  async document(): Promise<unknown[]> {
-    const doc: unknown[] = []
-    for await (const text of this.records()) {
-      doc.push(JSON.parse(text))
-    }
-    return doc
+  async document(): Promise<unknown> {
+    return graphDocument<object>(this.store.spec, this.records())
   }
 
   private readonly specOfOwner = (name: string) => this.owners.spec(name)
@@ -2270,7 +2283,7 @@ export class MicroSBOMOverlays<P, Values> extends GraphOverlays<
 
   /** Keeps values of `doc` itself, so the host must not change it afterwards. */
   static async load<P, Values>(
-    doc: readonly unknown[],
+    doc: unknown,
     idOf: (id: P) => string,
     registry: GraphOverlayRegistry<Values>,
     options: GraphOverlayLoadOptions = {},
@@ -2281,41 +2294,8 @@ export class MicroSBOMOverlays<P, Values> extends GraphOverlays<
     return overlays
   }
 
-  override async encode(): Promise<
-    (MicroSBOMDeclaration | MicroSBOMOverlayChunk | MicroSBOMOverlayRecord)[]
-  > {
-    const { declarations, chunks, scoped } = await this.encoded()
-    return [
-      ...declarations.map(
-        (record): MicroSBOMDeclaration => ({ type: 'declaration', ...record }),
-      ),
-      ...chunks.map(
-        ({ name, declaration, value }): MicroSBOMOverlayChunk => ({
-          type: 'overlay',
-          name,
-          ...declarationMember(declaration),
-          value,
-        }),
-      ),
-      ...scoped.map(
-        ({ name, declaration, scope, subjects, form }): MicroSBOMOverlayRecord => ({
-          type: 'overlay',
-          name,
-          ...declarationMember(declaration),
-          scope,
-          subjects,
-          ...form,
-        }),
-      ),
-    ]
-  }
-
   override async document(): Promise<MicroSBOM> {
-    const doc: MicroSBOM = []
-    for await (const text of this.records()) {
-      doc.push(JSON.parse(text))
-    }
-    return doc
+    return graphDocument<MicroSBOM>(this.store.spec, this.records())
   }
 }
 
@@ -2330,8 +2310,8 @@ export async function composeMicroSBOMOverlays<P, Values>(
   }
   return composed
 }
-// Positions in `from`'s document: the dependencies cut out of each workspace,
-// by the workspace's position.
+// In `from`'s document: the dependencies cut out of each workspace, by their
+// indices in the dependency block, by the workspace's in the workspace block.
 export type MicroSBOMCut = ReadonlyMap<number, readonly number[]>
 
 export type MicroSBOMRebinding = GraphRebound
@@ -2344,21 +2324,21 @@ export async function rebindMicroSBOMOverlays<P, Q, Values>(
   options: GraphOverlayLoadOptions = {},
 ): Promise<MicroSBOMRebinding> {
   const numbering = await from.store.documentNumbering()
-  const kindAt = (at: number) => {
-    const node = numbering.nodeAt(at)
-    return node === undefined ? undefined : from.store.kindOf(node)
+  const positionOf = (kind: 'workspace' | 'dependency', at: number) => {
+    const index = SPEC.kindIndex.get(kind) ?? -1
+    if (!Number.isInteger(at) || at < 0 || at >= numbering.tableOf(index).length) {
+      throw new Error(`The document has no ${kind} ${at}`)
+    }
+    return numbering.start(index) + at
   }
+  const positions = new Map<number, number[]>()
   for (const [workspace, dependencies] of cut) {
-    if (kindAt(workspace) !== 'workspace') {
-      throw new Error(`Position ${workspace} is not a workspace`)
-    }
-    for (const at of dependencies) {
-      if (kindAt(at) !== 'dependency') {
-        throw new Error(`Position ${at} is not a dependency`)
-      }
-    }
+    positions.set(
+      positionOf('workspace', workspace),
+      dependencies.map(at => positionOf('dependency', at)),
+    )
   }
-  return rebindGraphOverlays(from, to, cut, options)
+  return rebindGraphOverlays(from, to, positions, options)
 }
 
 export type MicroSBOMChunks = GraphOverlayChunks

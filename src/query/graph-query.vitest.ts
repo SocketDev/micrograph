@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_HEADER, MICRO_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { GRAPH_QUERY_LIMITS, GraphQueryError, Q, type GraphChained } from './graph-query.js'
-import { ATLAS, ATLAS_HEADER, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
+import { ATLAS, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
 import { listedNodes, queryEngine, refusal, subjectPaths, universeNodes, valueOf } from '../testing/test-query.js'
 import { chainedPaths, expandedPaths, expandedPlaces, placedPaths, rebuiltGraph, referenceGraphItems, referencePaths } from '../testing/test-paths-reference.js'
 import {
@@ -39,44 +39,42 @@ import type {
 // A brings in B and C, both bring in D, and C also x itself. D reaches x
 // through y in its main group, and directly in its test group.
 const MODULES: unknown[] = [
-  MICRO_SBOM_HEADER,
   { type: 'package', id: 'x@1' },
   { type: 'package', id: 'y@1' },
-  { type: 'dependency', package: 1 },
-  { type: 'dependency', package: 2, dependsOn: [3] },
-  { type: 'dependency', member: 16 },
-  { type: 'dependency', member: 14 },
+  { type: 'dependency', package: 0 },
+  { type: 'dependency', package: 1, dependsOn: [2] },
   { type: 'dependency', member: 15 },
+  { type: 'dependency', member: 13 },
+  { type: 'dependency', member: 14 },
+  { type: 'dependencyGroup', name: 'main', direct: [3] },
+  { type: 'dependencyGroup', name: 'test', direct: [2] },
   { type: 'dependencyGroup', name: 'main', direct: [4] },
-  { type: 'dependencyGroup', name: 'test', direct: [3] },
-  { type: 'dependencyGroup', name: 'main', direct: [5] },
-  { type: 'dependencyGroup', name: 'main', direct: [5, 3] },
-  { type: 'dependencyGroup', name: 'main', direct: [6, 7] },
-  { type: 'member', key: 'A', dependencyGroups: [12] },
-  { type: 'member', key: 'B', dependencyGroups: [10] },
-  { type: 'member', key: 'C', dependencyGroups: [11] },
-  { type: 'member', key: 'D', dependencyGroups: [8, 9] },
-  { type: 'workspace', root: 13, members: [13, 14, 15, 16] },
-  { type: 'producer', tool: 't', workspaces: [17] },
+  { type: 'dependencyGroup', name: 'main', direct: [4, 2] },
+  { type: 'dependencyGroup', name: 'main', direct: [5, 6] },
+  { type: 'member', key: 'A', dependencyGroups: [11] },
+  { type: 'member', key: 'B', dependencyGroups: [9] },
+  { type: 'member', key: 'C', dependencyGroups: [10] },
+  { type: 'member', key: 'D', dependencyGroups: [7, 8] },
+  { type: 'workspace', root: 12, members: [12, 13, 14, 15] },
+  { type: 'producer', tool: 't', workspaces: [16] },
 ]
 
 // Two members' groups walk the same roots; one crosses into the other.
 const SHARED_ROOTS: unknown[] = [
-  MICRO_SBOM_HEADER,
   { type: 'package', id: 'x@1' },
   { type: 'package', id: 't@1' },
   { type: 'package', id: 'y@1' },
-  { type: 'dependency', package: 1, dependsOn: [5, 6, 8] },
-  { type: 'dependency', package: 1, dependsOn: [7] },
-  { type: 'dependency', package: 3, dependsOn: [7] },
-  { type: 'dependency', member: 12 },
-  { type: 'dependency', package: 2 },
-  { type: 'dependencyGroup', name: 'main', direct: [4] },
-  { type: 'dependencyGroup', name: 'main', direct: [4] },
-  { type: 'member', key: 'a', dependencyGroups: [9] },
-  { type: 'member', key: 'b', dependencyGroups: [10] },
-  { type: 'workspace', root: 11, members: [11, 12] },
-  { type: 'producer', tool: 't', workspaces: [13] },
+  { type: 'dependency', package: 0, dependsOn: [4, 5, 7] },
+  { type: 'dependency', package: 0, dependsOn: [6] },
+  { type: 'dependency', package: 2, dependsOn: [6] },
+  { type: 'dependency', member: 11 },
+  { type: 'dependency', package: 1 },
+  { type: 'dependencyGroup', name: 'main', direct: [3] },
+  { type: 'dependencyGroup', name: 'main', direct: [3] },
+  { type: 'member', key: 'a', dependencyGroups: [8] },
+  { type: 'member', key: 'b', dependencyGroups: [9] },
+  { type: 'workspace', root: 10, members: [10, 11] },
+  { type: 'producer', tool: 't', workspaces: [12] },
 ]
 
 function memberKeys(doc: readonly unknown[]): string[] {
@@ -96,7 +94,7 @@ async function engineOf(
   closed: readonly number[] = [],
 ): Promise<GraphQueryEngine> {
   const { written, overlays } = await atlasOverlaid(doc, set => {
-    set.set('atlas.scenic', [16, 14, 12], true)
+    set.set('atlas.scenic', [15, 13, 11], true)
     for (const place of closed) {
       set.set('atlas.closed', [place], true)
     }
@@ -121,15 +119,15 @@ describe('queries over a spec of another format', () => {
       )
     const engine = await engineOf(atlas())
     expect(await reaches(engine, AT_D, 'all')).toEqual([
-      [14, true, [5]],
-      [15, true, [5]],
+      [13, true, [4]],
+      [14, true, [4]],
     ])
     const atC = Q.nodes('place', 'code', 'C').listers('at', 'stop')
     expect((await reaches(engine, atC, 'matching')).map(([, reaches]) => reaches)).toEqual([true, false])
-    const closed = await engineOf(atlas(), [4])
+    const closed = await engineOf(atlas(), [3])
     expect(await reaches(closed, AT_D, 'all')).toEqual([
-      [14, true, [5, 6]],
-      [15, true, [5, 6]],
+      [13, true, [4, 5]],
+      [14, true, [4, 5]],
     ])
   })
 
@@ -271,8 +269,8 @@ describe('the query language over a spec of another format', () => {
     const engine = await engineOf(atlas())
     const { value } = await answer(engine, Q.subjects('route', 'label', 'main'))
     expect(await subjectPaths(value)).toEqual([
-      [16, 14, 11],
-      [16, 15, 13],
+      [15, 13, 10],
+      [15, 14, 12],
     ])
   })
 
@@ -281,25 +279,25 @@ describe('the query language over a spec of another format', () => {
     const reaching = Q.occurrences('leg', AT_D).reaching()
     const { value, caveat } = await answer(engine, reaching)
     expect(await subjectPaths(value)).toEqual([
-      [16, 14, 11, 6],
-      [16, 15, 13, 9],
-      [16, 15, 13, 6],
+      [15, 13, 10, 5],
+      [15, 14, 12, 8],
+      [15, 14, 12, 5],
     ])
-    expect(caveat).toEqual([5])
+    expect(caveat).toEqual([4])
     const regions = await answer(engine, reaching.up('region'))
     expect(await subjectPaths(regions.value)).toEqual([
-      [16, 14],
-      [16, 15],
+      [15, 13],
+      [15, 14],
     ])
   })
 
   it('counts the stops at a place the host closed as unresolved', async () => {
-    const engine = await engineOf(atlas(), [2])
+    const engine = await engineOf(atlas(), [1])
     const { caveat } = await answer(
       engine,
       Q.occurrences('leg', AT_D).reaching(),
     )
-    expect(caveat).toEqual([5, 7])
+    expect(caveat).toEqual([4, 6])
   })
 
   it('filters by an overlay on the subjects above', async () => {
@@ -307,8 +305,8 @@ describe('the query language over a spec of another format', () => {
     const scenic = Q.overlay('atlas.scenic').exists().on('route')
     const legs = await answer(engine, Q.subjects('leg').where(scenic))
     expect(await subjectPaths(legs.value)).toEqual([
-      [16, 14, 12, 8],
-      [16, 14, 12, 5],
+      [15, 13, 11, 7],
+      [15, 13, 11, 4],
     ])
     const others = await answer(engine, Q.subjects('leg').where(scenic.not()))
     expect(others.value.sort === 'subjects' && others.value.set.complemented)
@@ -318,7 +316,7 @@ describe('the query language over a spec of another format', () => {
       engine,
       Q.subjects('leg').where(scenic).ends().follow('at'),
     )
-    expect(places.value).toMatchObject({ sort: 'nodes', nodes: [1, 3] })
+    expect(places.value).toMatchObject({ sort: 'nodes', nodes: [0, 2] })
   })
 
   it('names the nodes only some subjects end in, from all but them', async () => {
@@ -329,8 +327,8 @@ describe('the query language over a spec of another format', () => {
       engine,
       Q.nodes('place').except(onlyAlt),
     )
-    expect(value).toMatchObject({ sort: 'nodes', nodes: [3] })
-    expect(caveat).toEqual([5])
+    expect(value).toMatchObject({ sort: 'nodes', nodes: [2] })
+    expect(caveat).toEqual([4])
   })
 
   it('answers alike after runs that ran out of budget', async () => {
@@ -355,7 +353,7 @@ describe('the query language over a spec of another format', () => {
     const again = answered(await engine.run(plan))
     expect(again.value).toEqual(first.value)
     expect(again.caveat).toEqual(first.caveat)
-    expect(first.value).toMatchObject({ sort: 'nodes', nodes: [3] })
+    expect(first.value).toMatchObject({ sort: 'nodes', nodes: [2] })
   })
 
   it('counts and lists paths, and answers per region', async () => {
@@ -364,21 +362,21 @@ describe('the query language over a spec of another format', () => {
     expect((await answer(engine, relation.count())).value).toEqual({
       sort: 'count',
       counts: [
-        { source: 11, target: 6, count: 1 },
-        { source: 13, target: 6, count: 1 },
+        { source: 10, target: 5, count: 1 },
+        { source: 12, target: 5, count: 1 },
       ],
     })
     expect((await answer(engine, relation.shortest(5))).value).toEqual({
       sort: 'shortest',
       listings: [
-        { source: 11, target: 6, chains: [[11, 6], [11, 7, 0], [11, 8, 1]], paths: [2] },
-        { source: 13, target: 6, chains: [[13, 6], [13, 9, 3]], paths: [4] },
+        { source: 10, target: 5, chains: [[10, 5], [10, 6, 0], [10, 7, 1]], paths: [2] },
+        { source: 12, target: 5, chains: [[12, 5], [12, 8, 3]], paths: [4] },
       ],
     })
     const regions = (await answer(engine, Q.paths('route', Q.nodes('region'), AT_D, 'all').reaches())).value
     expect(regions.sort === 'reaches' && regions.reaches.map(({ source, reaches }) => [source, reaches])).toEqual([
+      [13, true],
       [14, true],
-      [15, true],
     ])
   })
 
@@ -388,7 +386,7 @@ describe('the query language over a spec of another format', () => {
       alt.under('leg').up('route').intersect(alt),
     )
     expect(await subjectPaths((await answer(engine, query)).value)).toEqual([
-      [16, 14, 12],
+      [15, 13, 11],
     ])
   })
 
@@ -431,41 +429,40 @@ describe('the query language over a spec of another format', () => {
 describe('the paths relation', () => {
   // A detour from C to B gives A two edges to B.
   const PARALLEL: unknown[] = [
-    ATLAS_HEADER,
-    { is: 'place', code: 'p0' },
-    { is: 'stop', place: 1, next: [3, 4] },
-    { is: 'stop', place: 1 },
-    { is: 'stop', place: 1 },
-    { is: 'detour', skip: 4, take: 3 },
-    { is: 'route', label: 'r', starts: [2], detours: [5] },
-    { is: 'region', name: 'all', routes: [6] },
-    { is: 'map', title: 't', regions: [7] },
+    { type: 'place', code: 'p0' },
+    { type: 'stop', place: 0, next: [2, 3] },
+    { type: 'stop', place: 0 },
+    { type: 'stop', place: 0 },
+    { type: 'detour', skip: 3, take: 2 },
+    { type: 'route', label: 'r', starts: [1], detours: [4] },
+    { type: 'region', name: 'all', routes: [5] },
+    { type: 'map', title: 't', regions: [6] },
   ]
 
   it('counts and draws parallel edges as distinct paths', async () => {
     const engine = queryEngine(ATLAS, PARALLEL)
     const relation = Q.paths('route', Q.nodes('route'), Q.nodes('stop'))
     expect((await valueOf(engine, relation.count(), 'count')).value.counts).toEqual([
-      { source: 6, target: 2, count: 1 },
-      { source: 6, target: 3, count: 2 },
+      { source: 5, target: 1, count: 1 },
+      { source: 5, target: 2, count: 2 },
     ])
     expect((await valueOf(engine, relation.graph(), 'graph')).value.graphs).toEqual([
-      { read: 6, nodes: [2, 3], edges: [[0, 1], [0, 1]], crossings: [] },
-      { source: 6, reads: [6] },
+      { read: 5, nodes: [1, 2], edges: [[0, 1], [0, 1]], crossings: [] },
+      { source: 5, reads: [5] },
     ])
     expect((await valueOf(engine, relation.all(), 'all')).value.listings).toEqual([
-      { source: 6, target: 2, count: 1, places: [[6, 3], [6, 2, 0, 0]], starts: [1] },
-      { source: 6, target: 3, count: 2, places: [], starts: [1] },
+      { source: 5, target: 1, count: 1, places: [[5, 2], [5, 1, 0, 0]], starts: [1] },
+      { source: 5, target: 2, count: 2, places: [], starts: [1] },
     ])
   })
 
   it('reads alike sources once', async () => {
     const chain = 200
     const stepsWith = async (groups: number) => {
-      const doc: unknown[] = [MICRO_SBOM_HEADER, { type: 'package', id: 'x@1' }]
+      const doc: unknown[] = [{ type: 'package', id: 'x@1' }]
       const first = doc.length
       for (let at = 0; at < chain; at++) {
-        doc.push({ type: 'dependency', package: 1, ...(at + 1 < chain ? { dependsOn: [first + at + 1] } : {}) })
+        doc.push({ type: 'dependency', package: 0, ...(at + 1 < chain ? { dependsOn: [first + at + 1] } : {}) })
       }
       const firstGroup = doc.length
       for (let at = 0; at < groups; at++) {
@@ -488,10 +485,10 @@ describe('the paths relation', () => {
 
   it('holds each shared block once in a graph', async () => {
     const run = async (chain: number, sources: number) => {
-      const doc: unknown[] = [MICRO_SBOM_HEADER, { type: 'package', id: 'x@1' }]
+      const doc: unknown[] = [{ type: 'package', id: 'x@1' }]
       const first = doc.length
       for (let at = 0; at < chain; at++) {
-        doc.push({ type: 'dependency', package: 1, ...(at + 1 < chain ? { dependsOn: [first + at + 1] } : {}) })
+        doc.push({ type: 'dependency', package: 0, ...(at + 1 < chain ? { dependsOn: [first + at + 1] } : {}) })
       }
       const shared = push(doc, { type: 'member', key: 'shared', dependencyGroups: [push(doc, { type: 'dependencyGroup', name: 'main', direct: [first] })] })
       const members = [shared]
@@ -526,21 +523,20 @@ describe('the paths relation', () => {
   it('reads alike what lies outside each context’s shadow', async () => {
     // The right branch lies outside every group's shadow, so its states are read once.
     const read = async (chain: number, groups: number) => {
-      const doc: unknown[] = [MICRO_SBOM_HEADER, { type: 'package', id: 'p@1' }, { type: 'package', id: 'x@1' }]
-      const target = push(doc, { type: 'dependency', package: 2 })
+      const doc: unknown[] = [{ type: 'package', id: 'p@1' }, { type: 'package', id: 'x@1' }]
+      const target = push(doc, { type: 'dependency', package: 1 })
       const right = doc.length
       for (let at = 0; at < chain; at++) {
-        doc.push({ type: 'dependency', package: 1, dependsOn: [at + 1 < chain ? right + at + 1 : target] })
+        doc.push({ type: 'dependency', package: 0, dependsOn: [at + 1 < chain ? right + at + 1 : target] })
       }
-      const key = push(doc, { type: 'dependency', package: 1, dependsOn: [target] })
-      const left = push(doc, { type: 'dependency', package: 1, dependsOn: [key] })
-      const top = push(doc, { type: 'dependency', package: 1, dependsOn: [left, right] })
-      const sources: number[] = []
-      for (let at = 0; at < groups; at++) {
-        const to = push(doc, { type: 'dependency', package: 1, dependsOn: [target] })
-        const replacement = push(doc, { type: 'replacement', from: key, to })
-        sources.push(push(doc, { type: 'dependencyGroup', name: `g${at}`, direct: [top], replacements: [replacement] }))
-      }
+      const key = push(doc, { type: 'dependency', package: 0, dependsOn: [target] })
+      const left = push(doc, { type: 'dependency', package: 0, dependsOn: [key] })
+      const top = push(doc, { type: 'dependency', package: 0, dependsOn: [left, right] })
+      const tos = Array.from({ length: groups }, () => push(doc, { type: 'dependency', package: 0, dependsOn: [target] }))
+      const replacements = tos.map(to => push(doc, { type: 'replacement', from: key, to }))
+      const sources = replacements.map((replacement, at) =>
+        push(doc, { type: 'dependencyGroup', name: `g${at}`, direct: [top], replacements: [replacement] }),
+      )
       const member = push(doc, { type: 'member', key: 'm', dependencyGroups: sources })
       const workspace = push(doc, { type: 'workspace', root: member, members: [member] })
       doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
@@ -565,53 +561,79 @@ describe('the paths relation', () => {
   it('keeps sources on a cycle through a crossing apart', async () => {
     // g1 reads a, which crosses through c into g2; g2 reads b, then a and c, which crosses back into g2.
     const doc: unknown[] = [
-      MICRO_SBOM_HEADER,
       { type: 'package', id: 'p@1' },
       { type: 'package', id: 'q@1' },
-      { type: 'dependency', package: 2 },
-      { type: 'dependency', package: 1, dependsOn: [5, 3] },
-      { type: 'dependency', member: 10, dependsOn: [3] },
-      { type: 'dependency', package: 1, dependsOn: [4, 3] },
-      { type: 'dependencyGroup', name: 'main', direct: [4] },
-      { type: 'dependencyGroup', name: 'main', direct: [6] },
-      { type: 'member', key: 'm1', dependencyGroups: [7] },
-      { type: 'member', key: 'm2', dependencyGroups: [8] },
-      { type: 'workspace', root: 9, members: [9, 10] },
-      { type: 'producer', tool: 't', workspaces: [11] },
+      { type: 'dependency', package: 1 },
+      { type: 'dependency', package: 0, dependsOn: [4, 2] },
+      { type: 'dependency', member: 9, dependsOn: [2] },
+      { type: 'dependency', package: 0, dependsOn: [3, 2] },
+      { type: 'dependencyGroup', name: 'main', direct: [3] },
+      { type: 'dependencyGroup', name: 'main', direct: [5] },
+      { type: 'member', key: 'm1', dependencyGroups: [6] },
+      { type: 'member', key: 'm2', dependencyGroups: [7] },
+      { type: 'workspace', root: 8, members: [8, 9] },
+      { type: 'producer', tool: 't', workspaces: [10] },
     ]
     const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const targets = Q.nodes('package', 'id', 'q@1').listers('subject', 'dependency')
     for (const cross of ['all', 'matching'] as const) {
       const relation = Q.paths('group', Q.nodes('dependencyGroup'), targets, cross)
-      const expected = referencePaths(groupWalk(doc), [7, 8], [3], cross, () => false)
+      const expected = referencePaths(groupWalk(doc), [6, 7], [2], cross, () => false)
       expect((await valueOf(engine, relation.count(), 'count')).value.counts).toEqual([
-        { source: 7, target: 3, count: 5 },
-        { source: 8, target: 3, count: 3 },
+        { source: 6, target: 2, count: 5 },
+        { source: 7, target: 2, count: 3 },
       ])
-      expect([7, 8].map(source => expected.counts(source, 10_000)?.get(3))).toEqual([5n, 3n])
+      expect([6, 7].map(source => expected.counts(source, 10_000)?.get(2))).toEqual([5n, 3n])
       const graphs = (await valueOf(engine, relation.graph(), 'graph')).value.graphs
-      expect(graphs).toEqual(referenceGraphItems(expected, [7, 8]))
-      expect(graphs.filter(item => 'read' in item && item.read === 8)).toHaveLength(1)
+      expect(graphs).toEqual(referenceGraphItems(expected, [6, 7]))
+      expect(graphs.filter(item => 'read' in item && item.read === 7)).toHaveLength(1)
       const all = (await valueOf(engine, relation.all(), 'all')).value.listings
-      expect(all.map(({ source }) => source)).toEqual([7, 8])
-      expect(all).toEqual(placedPaths([7, 8].map(source => ({ source, target: 3, paths: expected.listed(source, 10_000)?.get(3) ?? [] }))))
+      expect(all.map(({ source }) => source)).toEqual([6, 7])
+      expect(all).toEqual(placedPaths([6, 7].map(source => ({ source, target: 2, paths: expected.listed(source, 10_000)?.get(2) ?? [] }))))
     }
   })
 
   it('lists paths through parallel entries side by side', async () => {
-    // The group reads 7 as 6, so 8 has two entries to 6, which reaches 3 through 4 and through 5.
+    // The group reads 6 as 5, so 7 has two entries to 5, which reaches 2 through 3 and through 4.
     const doc: unknown[] = [
-      MICRO_SBOM_HEADER,
       { type: 'package', id: 't@1' },
       { type: 'package', id: 'p@1' },
+      { type: 'dependency', package: 0 },
+      { type: 'dependency', package: 1, dependsOn: [2] },
+      { type: 'dependency', package: 1, dependsOn: [2] },
+      { type: 'dependency', package: 1, dependsOn: [3, 4] },
       { type: 'dependency', package: 1 },
-      { type: 'dependency', package: 2, dependsOn: [3] },
-      { type: 'dependency', package: 2, dependsOn: [3] },
-      { type: 'dependency', package: 2, dependsOn: [4, 5] },
-      { type: 'dependency', package: 2 },
-      { type: 'dependency', package: 2, dependsOn: [6, 7] },
-      { type: 'replacement', from: 7, to: 6 },
-      { type: 'dependencyGroup', name: 'main', direct: [8], replacements: [9] },
+      { type: 'dependency', package: 1, dependsOn: [5, 6] },
+      { type: 'replacement', from: 6, to: 5 },
+      { type: 'dependencyGroup', name: 'main', direct: [7], replacements: [8] },
+      { type: 'member', key: 'm', dependencyGroups: [9] },
+      { type: 'workspace', root: 10, members: [10] },
+      { type: 'producer', tool: 't', workspaces: [11] },
+    ]
+    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const relation = Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('package', 'id', 't@1').listers('subject', 'dependency'))
+    expect((await valueOf(engine, relation.all(), 'all')).value.listings).toEqual([
+      { source: 9, target: 2, count: 4, places: [[9, 2], [9, 3, 0], [9, 4, 0], [9, 5, 1, 2], [9, 7, 3, 3]], starts: [4] },
+    ])
+    expect((await valueOf(engine, relation.shortest(3), 'shortest')).value.listings).toEqual([
+      { source: 9, target: 2, chains: [[9, 2], [9, 3, 0], [9, 5, 1], [9, 7, 2], [9, 4, 0], [9, 5, 4], [9, 7, 5]], paths: [3, 3, 6] },
+    ])
+  })
+
+  it('multiplies copies through parallel entries at two steps', async () => {
+    // The group reads 6 as 5 and 4 as 3, so 7 has two entries to 5 and 5 two to 3.
+    const doc: unknown[] = [
+      { type: 'package', id: 't@1' },
+      { type: 'package', id: 'p@1' },
+      { type: 'dependency', package: 0 },
+      { type: 'dependency', package: 1, dependsOn: [2] },
+      { type: 'dependency', package: 1 },
+      { type: 'dependency', package: 1, dependsOn: [3, 4] },
+      { type: 'dependency', package: 1 },
+      { type: 'dependency', package: 1, dependsOn: [5, 6] },
+      { type: 'replacement', from: 6, to: 5 },
+      { type: 'replacement', from: 4, to: 3 },
+      { type: 'dependencyGroup', name: 'main', direct: [7], replacements: [8, 9] },
       { type: 'member', key: 'm', dependencyGroups: [10] },
       { type: 'workspace', root: 11, members: [11] },
       { type: 'producer', tool: 't', workspaces: [12] },
@@ -619,36 +641,7 @@ describe('the paths relation', () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const relation = Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('package', 'id', 't@1').listers('subject', 'dependency'))
     expect((await valueOf(engine, relation.all(), 'all')).value.listings).toEqual([
-      { source: 10, target: 3, count: 4, places: [[10, 3], [10, 4, 0], [10, 5, 0], [10, 6, 1, 2], [10, 8, 3, 3]], starts: [4] },
-    ])
-    expect((await valueOf(engine, relation.shortest(3), 'shortest')).value.listings).toEqual([
-      { source: 10, target: 3, chains: [[10, 3], [10, 4, 0], [10, 6, 1], [10, 8, 2], [10, 5, 0], [10, 6, 4], [10, 8, 5]], paths: [3, 3, 6] },
-    ])
-  })
-
-  it('multiplies copies through parallel entries at two steps', async () => {
-    // The group reads 7 as 6 and 5 as 4, so 8 has two entries to 6 and 6 two to 4.
-    const doc: unknown[] = [
-      MICRO_SBOM_HEADER,
-      { type: 'package', id: 't@1' },
-      { type: 'package', id: 'p@1' },
-      { type: 'dependency', package: 1 },
-      { type: 'dependency', package: 2, dependsOn: [3] },
-      { type: 'dependency', package: 2 },
-      { type: 'dependency', package: 2, dependsOn: [4, 5] },
-      { type: 'dependency', package: 2 },
-      { type: 'dependency', package: 2, dependsOn: [6, 7] },
-      { type: 'replacement', from: 7, to: 6 },
-      { type: 'replacement', from: 5, to: 4 },
-      { type: 'dependencyGroup', name: 'main', direct: [8], replacements: [9, 10] },
-      { type: 'member', key: 'm', dependencyGroups: [11] },
-      { type: 'workspace', root: 12, members: [12] },
-      { type: 'producer', tool: 't', workspaces: [13] },
-    ]
-    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
-    const relation = Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('package', 'id', 't@1').listers('subject', 'dependency'))
-    expect((await valueOf(engine, relation.all(), 'all')).value.listings).toEqual([
-      { source: 11, target: 3, count: 4, places: [[11, 3], [11, 4, 0], [11, 6, 1, 1], [11, 8, 2, 2]], starts: [3] },
+      { source: 10, target: 2, count: 4, places: [[10, 2], [10, 3, 0], [10, 5, 1, 1], [10, 7, 2, 2]], starts: [3] },
     ])
   })
 
@@ -659,16 +652,16 @@ describe('the paths relation', () => {
         ({ source, target, count }) => [source, target, count],
       )
     expect(await counts('all')).toEqual([
-      [13, 3, 5],
-      [14, 3, 2],
-      [15, 3, 3],
-      [16, 3, 2],
+      [12, 2, 5],
+      [13, 2, 2],
+      [14, 2, 3],
+      [15, 2, 2],
     ])
     expect(await counts('matching')).toEqual([
-      [13, 3, 3],
-      [14, 3, 1],
-      [15, 3, 2],
-      [16, 3, 2],
+      [12, 2, 3],
+      [13, 2, 1],
+      [14, 2, 2],
+      [15, 2, 2],
     ])
   })
 
@@ -678,8 +671,8 @@ describe('the paths relation', () => {
     for (const cross of ['all', 'matching'] as const) {
       const { counts } = (await valueOf(engine, Q.paths('group', Q.nodes('member'), targets, cross).count(), 'count')).value
       expect(counts).toEqual([
-        { source: 11, target: 8, count: 3 },
-        { source: 12, target: 8, count: 1 },
+        { source: 10, target: 7, count: 3 },
+        { source: 11, target: 7, count: 1 },
       ])
     }
   })
@@ -687,18 +680,18 @@ describe('the paths relation', () => {
   it('lists a member’s paths across the groups it reads', async () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, MODULES)
     const listings = (await valueOf(engine, Q.paths('group', Q.nodes('member'), X, 'all').all(), 'all')).value.listings
-    const paths = expandedPlaces(listings)[listings.findIndex(({ source }) => source === 13)] ?? []
+    const paths = expandedPlaces(listings)[listings.findIndex(({ source }) => source === 12)] ?? []
     expect(paths).toHaveLength(5)
     expect(new Set(paths.map(path => JSON.stringify(path))).size).toBe(5)
     expect(paths).toContainEqual([
-      [12, 6],
-      [10, 5],
-      [8, 4],
-      [8, 3],
+      [11, 5],
+      [9, 4],
+      [7, 3],
+      [7, 2],
     ])
     expect(paths).toContainEqual([
-      [12, 7],
-      [11, 3],
+      [11, 6],
+      [10, 2],
     ])
   })
 
@@ -774,8 +767,8 @@ describe('node operators', () => {
 
   it('match a glob of any run and one code point, every other character as itself', async () => {
     const codes = ['ab', 'axb', 'a*b', 'a?b', 'a\\b', 'a\\xb', 'a\u{1F600}b', '[ab]', 'a', '']
-    const engine = queryEngine(ATLAS, [ATLAS_HEADER, ...codes.map(code => ({ is: 'place', code }))])
-    const matched = async (glob: string) => (await nodesOf(engine, Q.nodes('place', 'code', glob))).map(at => codes[at - 1])
+    const engine = queryEngine(ATLAS, codes.map(code => ({ type: 'place', code })))
+    const matched = async (glob: string) => (await nodesOf(engine, Q.nodes('place', 'code', glob))).map(at => codes[at])
     expect(await matched('a?b')).toEqual(['axb', 'a*b', 'a?b', 'a\\b', 'a\u{1F600}b'])
     expect(await matched('a*b')).toEqual(['ab', 'axb', 'a*b', 'a?b', 'a\\b', 'a\\xb', 'a\u{1F600}b'])
     expect(await matched('a\\*b')).toEqual(['a\\b', 'a\\xb'])
@@ -786,9 +779,9 @@ describe('node operators', () => {
   })
 
   it('match nothing for a node without the field, or for no values', async () => {
-    const doc = [MICRO_SBOM_HEADER, { type: 'producer', tool: 't' }, { type: 'producer', tool: 't', source: 's' }]
+    const doc = [{ type: 'producer', tool: 't' }, { type: 'producer', tool: 't', source: 's' }]
     const engine = queryEngine(MICRO_SBOM_SPEC, doc)
-    expect(await nodesOf(engine, Q.nodes('producer', 'source', '*'))).toEqual([2])
+    expect(await nodesOf(engine, Q.nodes('producer', 'source', '*'))).toEqual([1])
     expect(await nodesOf(engine, Q.named('producer', 'source', ''))).toEqual([])
     expect(await nodesOf(engine, Q.nodes('producer', 'tool', Q.param('tools')), { tools: [] })).toEqual([])
     expect(await nodesOf(engine, Q.named('producer', 'tool', Q.param('tools')), { tools: [] })).toEqual([])
@@ -796,9 +789,9 @@ describe('node operators', () => {
 
   it('follow a slot from each kind that has it, to every kind it names', async () => {
     const engine = queryEngine(ATLAS, atlas())
-    expect(await nodesOf(engine, Q.nodes('stop').follow('at'))).toEqual([1, 2, 3, 4, 14])
-    expect(await nodesOf(engine, Q.nodes('stop').follow('at').follow('routes'))).toEqual([11, 12])
-    expect(await nodesOf(engine, Q.nodes('stop').union(Q.nodes('route')).follow('next'))).toEqual([6, 7])
+    expect(await nodesOf(engine, Q.nodes('stop').follow('at'))).toEqual([0, 1, 2, 3, 13])
+    expect(await nodesOf(engine, Q.nodes('stop').follow('at').follow('routes'))).toEqual([10, 11])
+    expect(await nodesOf(engine, Q.nodes('stop').union(Q.nodes('route')).follow('next'))).toEqual([5, 6])
   })
 
   it('refuse what no static kind of the input has', async () => {
@@ -832,7 +825,7 @@ describe('node operators', () => {
       spec: ATLAS,
       doc: randomAtlas(seed),
       walk: 'route',
-      type: 'is',
+      type: 'type',
       kind: 'stop',
       step: 'next',
       anchor: { kind: 'place', field: 'code', slot: 'at', member: 'place' },
@@ -874,9 +867,9 @@ describe('node operators', () => {
   it('pass every unresolved node to what reaches a node, and those reached to what a node reaches', async () => {
     const engine = queryEngine(ATLAS, atlas())
     const atA = Q.nodes('place', 'code', 'A').listers('at', 'stop')
-    expect((await answer(engine, Q.reverseSteps('route', atA))).caveat).toEqual([5])
+    expect((await answer(engine, Q.reverseSteps('route', atA))).caveat).toEqual([4])
     expect((await answer(engine, Q.steps('route', atA))).caveat).toEqual([])
-    expect((await answer(engine, Q.steps('route', Q.nodes('stop')))).caveat).toEqual([5])
+    expect((await answer(engine, Q.steps('route', Q.nodes('stop')))).caveat).toEqual([4])
   })
 })
 

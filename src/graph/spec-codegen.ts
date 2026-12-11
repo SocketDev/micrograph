@@ -1,3 +1,5 @@
+import { graphMemberKey } from './graph-spec.js'
+
 import type {
   GraphForm,
   GraphKind,
@@ -65,30 +67,33 @@ function header(source: string): string {
   return `// Generated from ${source} by \`pnpm run generate\`.\n`
 }
 
+// `named` gives each member as the type writes it: by name, or by key.
 function formFields(
   kind: GraphKind,
   form: GraphForm,
   hostType: string,
+  named: (member: string) => string = member => member,
 ): string[] {
+  const member = (name: string) => key(named(name))
   const fields = kind.strings.map(
     field =>
-      `${key(field.name)}${field.optional ? '?' : ''}: ${field.host ? hostType : 'string'}`,
+      `${member(field.name)}${field.optional ? '?' : ''}: ${field.host ? hostType : 'string'}`,
   )
   const present = (slot: GraphSlot) => form.allowed.has(slot.name)
   for (const slot of form.slots.filter(present)) {
     const optional = slot.required ? '' : '?'
     const type =
       slot.arity === 'one' || slot.arity === 'optional' ? 'number' : 'number[]'
-    fields.push(`${key(slot.name)}${optional}: ${type}`)
+    fields.push(`${member(slot.name)}${optional}: ${type}`)
   }
   kind.flagNames.forEach((flag, at) => {
     if (form.flags[at]) {
-      fields.push(`${key(flag)}: true`)
+      fields.push(`${member(flag)}: true`)
     }
   })
   kind.flagNames.forEach((flag, at) => {
     if (!form.flags[at]) {
-      fields.push(`${key(flag)}?: never`)
+      fields.push(`${member(flag)}?: never`)
     }
   })
   const absent = new Set(
@@ -102,9 +107,93 @@ function formFields(
     }
   }
   for (const name of absent) {
-    fields.push(`${key(name)}?: never`)
+    fields.push(`${member(name)}?: never`)
   }
   return fields
+}
+
+// Each written form of a scoped overlay record (§8 Forms), by member name.
+const OVERLAY_FORMS: readonly (readonly (readonly [string, string, boolean])[])[] = [
+  [
+    ['values', 'unknown[] | number', true],
+    ['column', 'string | number', true],
+    ['lengths', 'number[] | number', false],
+  ],
+  [
+    ['at', 'number[] | number', true],
+    ['entries', 'unknown[] | number', true],
+  ],
+  [['entries', 'unknown[] | number', true]],
+  [
+    ['at', 'number[] | number', true],
+    ['values', 'unknown[] | number', true],
+    ['column', 'string | number', true],
+  ],
+]
+
+function unscopedTypesSource(spec: GraphSpec, prefix: string): string {
+  const keyOf = (keys: ReadonlyMap<string, string>, name: string) =>
+    key(graphMemberKey(keys, name))
+  const declaration = spec.declarations.keys
+  const chunk = spec.chunks.keys
+  const overlay = spec.overlays.keys
+  const forms = OVERLAY_FORMS.map(form =>
+    inlineObject(
+      form.map(([name, type, required]) => `${keyOf(overlay, name)}${required ? '' : '?'}: ${type}`),
+    ),
+  )
+  return (
+    `export type ${prefix}Declaration = ${objectType(
+      [
+        `${keyOf(declaration, 'name')}: string`,
+        `${keyOf(declaration, 'subject')}?: string`,
+        `${keyOf(declaration, 'repeatable')}?: true`,
+        `${keyOf(declaration, 'shared')}?: true`,
+        `${keyOf(declaration, 'value')}: unknown`,
+        `${keyOf(declaration, 'uses')}?: number[]`,
+      ],
+      '',
+    )}
+
+` +
+    `export type ${prefix}Chunk = ${objectType(
+      [
+        `${keyOf(chunk, 'name')}: string`,
+        `${keyOf(chunk, 'declaration')}?: number`,
+        `${keyOf(chunk, 'value')}: unknown`,
+      ],
+      '',
+    )}
+
+` +
+    `export type ${prefix}OverlayRecord = ${objectType(
+      [
+        `${keyOf(overlay, 'name')}: string`,
+        `${keyOf(overlay, 'declaration')}?: number`,
+        `${keyOf(overlay, 'scope')}: number[]`,
+        `${keyOf(overlay, 'subjects')}: number`,
+      ],
+      '',
+    )} & (${union(forms)}
+)
+`
+  )
+}
+
+function documentTypeSource(spec: GraphSpec, prefix: string): string {
+  const blocks = spec.blocks.flatMap(block => spec.kinds[block] ?? [])
+  return `export type ${prefix} = ${objectType(
+    [
+      `spec: ${quoted(spec.name)}`,
+      `version: ${spec.version}`,
+      ...blocks.map(kind => `${key(kind.blockKey)}?: ${prefix}${pascal(kind.name)}[]`),
+      `${key(spec.declarations.key)}?: ${prefix}Declaration[]`,
+      `${key(spec.chunks.key)}?: ${prefix}Chunk[]`,
+      `${key(spec.overlays.key)}?: ${prefix}OverlayRecord[]`,
+    ],
+    '',
+  )}
+`
 }
 
 function objectType(fields: readonly string[], indent: string): string {
@@ -284,10 +373,7 @@ export function graphTypesSource(
   )
   for (const kind of blockKinds) {
     for (const form of kind.forms) {
-      const fields = [
-        `${key(spec.typeMember)}: ${quoted(kind.name)}`,
-        ...formFields(kind, form, 'string'),
-      ]
+      const fields = formFields(kind, form, 'string', member => graphMemberKey(kind.keys, member))
       parts.push(
         `export type ${recordTypeName(prefix, kind, form)} = ${objectType(fields, '')}\n`,
       )
@@ -300,6 +386,8 @@ export function graphTypesSource(
   }
   parts.push(
     `export type ${prefix}Node =${union(blockKinds.map(kind => `${prefix}${pascal(kind.name)}`))}\n`,
+    unscopedTypesSource(spec, prefix),
+    documentTypeSource(spec, prefix),
   )
   const inputs = spec.kinds.flatMap(kind =>
     kind.forms.map(form =>

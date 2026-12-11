@@ -5,9 +5,10 @@ import { build as replacement } from '../../examples/replacement/build.js'
 import { build as sharedType } from '../../examples/shared-type/build.js'
 import { build as singleProject } from '../../examples/single-project/build.js'
 import { build as workspaceModules } from '../../examples/workspace-modules/build.js'
-import { newStore, randomModules } from './test-utils.js'
+import { MICRO_SBOM_SPEC } from '../format/document.js'
+import { nodeListOf } from './test-record-list.js'
+import { microSBOMOf, newStore, randomModules } from './test-utils.js'
 
-import type { MicroSBOM } from '../format/document.js'
 import type { SBOMCompleteness } from '../projection/sbom-projection.js'
 
 type Fields = { readonly [name: string]: unknown }
@@ -27,7 +28,12 @@ function numbers(value: unknown): number[] {
   return Array.isArray(value) ? value.filter(item => typeof item === 'number') : []
 }
 
-export function referenceProjection(doc: readonly unknown[], workspaceAt: number): ReferenceProjection {
+function nodesIn(doc: unknown): readonly unknown[] {
+  return Array.isArray(doc) ? doc : nodeListOf(MICRO_SBOM_SPEC, doc)
+}
+
+export function referenceProjection(written: unknown, workspaceAt: number): ReferenceProjection {
+  const doc = nodesIn(written)
   const record = (at: number): Fields => {
     const found = doc[at]
     if (typeof found !== 'object' || found === null || Array.isArray(found)) {
@@ -121,9 +127,9 @@ export function referenceProjection(doc: readonly unknown[], workspaceAt: number
   return { root: memberRef(root), components }
 }
 
-export function workspaceSubjects(doc: readonly unknown[]): [number, number][] {
+export function workspaceSubjects(doc: unknown): [number, number][] {
   const subjects: [number, number][] = []
-  for (const [at, found] of doc.entries()) {
+  for (const [at, found] of nodesIn(doc).entries()) {
     if (typeof found === 'object' && found !== null && 'type' in found && found.type === 'producer' && 'workspaces' in found) {
       for (const workspace of numbers(found.workspaces)) {
         subjects.push([at, workspace])
@@ -141,8 +147,8 @@ export async function randomDocuments(
   for (let seed = 1; seed <= 10 * count && docs.length < count; seed++) {
     const store = newStore()
     const doc = await store
-      .addDocument(vary(randomModules(seed, 1 + (seed % 2)), seed))
-      .then(() => store.document())
+      .addDocument(microSBOMOf(vary(randomModules(seed, 1 + (seed % 2)), seed)))
+      .then(async () => nodeListOf(MICRO_SBOM_SPEC, await store.document()))
       .catch(() => undefined)
     if (doc && store.size) {
       docs.push(doc)
@@ -171,8 +177,8 @@ function completenessOf(record: Fields): SBOMCompleteness {
 }
 
 /** Each record's dependencies as a reader of one member and one group gives them. */
-export function dependenciesIn(graph: MicroSBOM, nameOf: (idOrKey: string) => string): Map<string, ReadBack> {
-  const fields: readonly Fields[] = graph
+export function dependenciesIn(doc: unknown, nameOf: (idOrKey: string) => string): Map<string, ReadBack> {
+  const fields: readonly Fields[] = nodeListOf(MICRO_SBOM_SPEC, doc)
   const nameAt = (at: number) => {
     const record = fields[at]
     const target = record?.['package'] ?? record?.['member']
@@ -190,22 +196,23 @@ export function dependenciesIn(graph: MicroSBOM, nameOf: (idOrKey: string) => st
     }
     found.set(name, dependencies)
   }
-  for (const record of graph) {
-    if (record.type === 'member') {
-      const [group, ...more] = (record.dependencyGroups ?? []).map(at => fields[at] ?? {})
+  for (const record of fields) {
+    if (record['type'] === 'member') {
+      const key = String(record['key'])
+      const [group, ...more] = numbers(record['dependencyGroups']).map(at => fields[at] ?? {})
       if (!group || more.length) {
-        throw new Error(`Member ${record.key} has no one group`)
+        throw new Error(`Member ${key} has no one group`)
       }
-      set(nameOf(record.key), {
+      set(nameOf(key), {
         dependsOn: numbers(group['direct']).map(nameAt).sort(),
         completeness: completenessOf(group),
       })
     }
   }
-  for (const [at, record] of graph.entries()) {
-    if (record.type === 'dependency' && 'package' in record) {
+  for (const [at, record] of fields.entries()) {
+    if (record['type'] === 'dependency' && 'package' in record) {
       set(nameAt(at), {
-        dependsOn: (record.dependsOn ?? []).map(nameAt).sort(),
+        dependsOn: numbers(record['dependsOn']).map(nameAt).sort(),
         completeness: completenessOf(fields[at] ?? {}),
       })
     }

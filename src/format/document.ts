@@ -9,18 +9,19 @@ import type {
   GraphRebinding,
   GraphSpec,
 } from '../graph/graph-spec.js'
-import type { GraphDeclarationRecord } from '../overlay/overlay-declarations.js'
-import type { GraphWrittenForm } from '../overlay/overlay-forms.js'
 import type {
-  MicroSBOMDependencyGroup,
+  MicroSBOM,
   MicroSBOMKind,
   MicroSBOMModuleDependency,
-  MicroSBOMNode,
+  MicroSBOMNodeInput,
   MicroSBOMRoles,
   MicroSBOMSlotNames,
 } from './micro-sbom.generated.js'
 
 export type {
+  MicroSBOM,
+  MicroSBOMChunk,
+  MicroSBOMDeclaration,
   MicroSBOMDependency,
   MicroSBOMDependencyGroup,
   MicroSBOMIncompleteDependency,
@@ -29,6 +30,7 @@ export type {
   MicroSBOMMember,
   MicroSBOMModuleDependency,
   MicroSBOMNode,
+  MicroSBOMOverlayRecord,
   MicroSBOMPackage,
   MicroSBOMPackageDependency,
   MicroSBOMProducer,
@@ -43,11 +45,13 @@ export type {
 
 export type MicroSBOMMemberDependency = MicroSBOMModuleDependency
 
-type ListFlagsOf<T extends MicroSBOMDependencyGroup> = T extends unknown
+type GroupInput = Extract<MicroSBOMNodeInput<string>, { kind: 'dependencyGroup' }>
+
+type ListFlagsOf<T extends GroupInput> = T extends unknown
   ? Pick<T, 'unresolved' | 'incomplete'>
   : never
 
-export type MicroSBOMListFlags = ListFlagsOf<MicroSBOMDependencyGroup>
+export type MicroSBOMListFlags = ListFlagsOf<GroupInput>
 
 export function microSBOMListFlags(flags: {
   readonly unresolved?: boolean
@@ -214,58 +218,12 @@ function stringFields(kind: MicroSBOMKind): readonly string[] {
   )
 }
 
-export type MicroSBOMHeader = {
-  type: 'header'
-  spec: typeof MICRO_SBOM_NAME
-  version: typeof MICRO_SBOM_VERSION
-}
-
-export type MicroSBOMDeclaration = {
-  type: 'declaration'
-} & GraphDeclarationRecord
-
-export type MicroSBOMOverlayRecord = {
-  type: 'overlay'
-  name: string
-  declaration?: number
-  scope: number[]
-  subjects: number
-} & GraphWrittenForm
-
-export type MicroSBOMOverlayChunk = {
-  type: 'overlay'
-  name: string
-  declaration?: number
-  value: unknown
-}
-
-export type MicroSBOMRecord =
-  | MicroSBOMHeader
-  | MicroSBOMNode
-  | MicroSBOMDeclaration
-  | MicroSBOMOverlayChunk
-  | MicroSBOMOverlayRecord
-
-export type MicroSBOM = MicroSBOMRecord[]
-
-export const MICRO_SBOM_HEADER: MicroSBOMHeader = {
-  type: 'header',
-  spec: MICRO_SBOM_NAME,
-  version: MICRO_SBOM_VERSION,
-}
-
 export function emptyMicroSBOM(): MicroSBOM {
-  return [{ ...MICRO_SBOM_HEADER }]
+  return { spec: MICRO_SBOM_NAME, version: MICRO_SBOM_VERSION }
 }
 
 export function isMicroSBOMKind(type: unknown): type is MicroSBOMKind {
   return KIND_NAMES.some(kind => kind === type)
-}
-
-export function isMicroSBOMOverlayChunk(
-  record: Record<string, unknown>,
-): boolean {
-  return !('scope' in record)
 }
 
 export function isPosition(value: unknown): value is number {
