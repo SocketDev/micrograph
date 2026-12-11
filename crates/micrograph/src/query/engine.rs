@@ -20,7 +20,7 @@ use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Listers, Operation, Row, SetBuilder, Space, SubjectSet,
     charge_sort, combine_sets, lift_to, lower_one, lower_to, sorted_unique,
 };
-use crate::spec::{Domain, Level, Spec, UnionPart};
+use crate::spec::{Domain, Level, PathTrie, Spec, UnionPart};
 use crate::util::bytes::{HeapBytes, arc_bytes, shared_bytes, table_bytes};
 use crate::util::interner::Symbol;
 use crate::util::order::NodeSet;
@@ -855,12 +855,16 @@ impl Scope<'_> {
             }
             Node::Follow { input, slot } => {
                 let input = self.node_value(engine, input, scope)?;
+                self.passed_followed(engine, slot, &input)?;
                 self.followed(engine, Follow::Follow, slot, &input)
                     .map(Value::Nodes)
             }
             Node::Listers { input, slot, kind } => {
                 let kind = Self::kind_index(engine, kind)?;
                 let input = self.node_value(engine, input, scope)?;
+                let at = Self::slot_of(engine, kind, slot)?;
+                let hidden = self.hiding(engine, kind, at)?;
+                self.caveat.extend(hidden.iter().copied());
                 self.followed(engine, Follow::Listers(kind), slot, &input)
                     .map(Value::Nodes)
             }
@@ -869,8 +873,8 @@ impl Scope<'_> {
                 field,
                 match_,
             } => {
+                self.passed_all(engine, kind)?;
                 if field.is_none() {
-                    self.passed_all(engine, kind)?;
                     return Ok(Value::Subjects(SubjectSet::universe(
                         &engine.space,
                         kind,
@@ -880,19 +884,10 @@ impl Scope<'_> {
                 let mut out = SetBuilder::new(&engine.space, kind, self.work)?;
                 let (a, _) = engine.space.cell_kinds(kind)?;
                 let anchors = self.matching(engine, a, field.as_deref(), match_.as_ref(), false)?;
-                let shape = engine.space.shape_at(kind)?;
-                let below = !Self::walks_below(engine, kind)?.is_empty();
-                let mut read = Vec::new();
                 for &anchor in anchors.iter() {
                     self.work.one()?;
                     out.every_at(&mut engine.space, anchor, self.work)?;
-                    if below {
-                        let total = engine.space.total_by(shape, anchor, self.work)?;
-                        self.work.steps(total)?;
-                        read.extend((0..total as u32).map(|p| (anchor, p)));
-                    }
                 }
-                self.passed_below(engine, kind, &read)?;
                 Ok(Value::Subjects(out.done(&mut engine.space, self.work)?))
             }
             Node::Up { input, kind } => {
@@ -1630,6 +1625,7 @@ impl Scope<'_> {
         if !set.complemented {
             return self.lowered(engine, set, kind);
         }
+        self.passed_lowering(engine, set, kind)?;
         let lowered = self.lowered_all_but(engine, &set.plain(), kind)?;
         Ok(SubjectSet {
             complemented: true,
@@ -1840,6 +1836,15 @@ impl Scope<'_> {
 
     fn direct_subjects(&mut self, engine: &mut Engine, set: &SubjectSet) -> Done<SubjectSet> {
         let walk = engine.walk_ending(&set.kind)?;
+        let (from, roots) = {
+            let walk = engine.spec.walk_named(&walk)?;
+            (walk.from, walk.roots)
+        };
+        for &source in self.hiding(engine, from, roots)?.iter() {
+            if set.holds_at(&mut engine.space, source, self.work)? {
+                self.caveat.insert(source);
+            }
+        }
         let model = engine.model(&walk, self.work)?;
         let shape = engine.space.shape_at(&set.kind)?;
         let sources = if set.complemented {
@@ -1878,6 +1883,7 @@ impl Scope<'_> {
     }
 
     fn lowered(&mut self, engine: &mut Engine, set: &SubjectSet, kind: &str) -> Done<SubjectSet> {
+        self.passed_lowering(engine, set, kind)?;
         let mut read = Vec::new();
         let lowered = lower_to(&mut engine.space, set, kind, self.work, &mut |a, p| {
             read.push((a, p))
@@ -1902,9 +1908,17 @@ impl Scope<'_> {
         })
     }
 
-    // The sources of each walk that lists the ends of `kind`'s subjects at
-    // these anchors and prefixes.
     fn passed_below(&mut self, engine: &mut Engine, kind: &str, read: &[(i32, u32)]) -> Done<()> {
+        if Self::reaches_below(engine, kind)? {
+            let mut anchors = Counted::new(Vec::new(), self.work)?;
+            for &(a, _) in read {
+                if anchors.last() != Some(&a) {
+                    anchors.push(a, self.work)?;
+                }
+            }
+            let anchors = Self::sorted(anchors, self.work)?;
+            self.passed_reach(engine, kind, &anchors)?;
+        }
         let walks = Self::walks_below(engine, kind)?;
         if walks.is_empty() || read.is_empty() {
             return Ok(());
@@ -1961,14 +1975,9 @@ impl Scope<'_> {
         &mut self,
         engine: &mut Engine,
         walk: &str,
-        mut sources: Counted<Vec<i32>>,
+        sources: Counted<Vec<i32>>,
     ) -> Done<()> {
-        charge_sort(sources.len(), self.work)?;
-        sources.update(self.work, |sources, _| {
-            sources.sort_unstable();
-            sources.dedup();
-            Ok(())
-        })?;
+        let sources = Self::sorted(sources, self.work)?;
         self.passed_from(engine, walk, &sources)
     }
 
@@ -1985,8 +1994,9 @@ impl Scope<'_> {
                 .filter(|step| matches!(step.lift, LiftType::End))
                 .map(|step| step.to.clone())
         });
-        let walks = Self::walks_below(engine, kind)?;
-        let (Some(parent), false) = (parent, walks.is_empty()) else {
+        let reads =
+            !Self::walks_below(engine, kind)?.is_empty() || Self::reaches_below(engine, kind)?;
+        let (Some(parent), true) = (parent, reads) else {
             return lower_to(&mut engine.space, set, kind, self.work, &mut |_, _| {});
         };
         let above = lower_to(&mut engine.space, set, &parent, self.work, &mut |_, _| {})?;
@@ -2330,7 +2340,18 @@ impl Scope<'_> {
             }
         }
         if forward {
-            self.passed_nodes(engine, walk, &queue)?;
+            let (kind, step) = {
+                let walk = engine.spec.walk_named(walk)?;
+                (walk.node, walk.step)
+            };
+            let lists = self.hidden_lists(engine, kind, step)?;
+            self.work.steps(head)?;
+            self.caveat.extend(
+                queue[..head]
+                    .iter()
+                    .copied()
+                    .filter(|&node| Self::hides(&lists, node)),
+            );
         }
         let found: Vec<i32> = reached
             .into_iter()
@@ -2630,13 +2651,24 @@ impl Scope<'_> {
 
     // §7 counts a source that lists no roots too.
     fn passed_all(&mut self, engine: &mut Engine, kind: &str) -> Done<()> {
+        self.passed_slots(engine, kind)?;
         let walks = Self::walks_below(engine, kind)?;
-        if walks.is_empty() {
+        let reach = Self::reaches_below(engine, kind)?;
+        if walks.is_empty() && !reach {
             return Ok(());
         }
         let shape = engine.space.shape_at(kind)?;
         let (anchor, _) = engine.space.cell_kinds(kind)?;
         let block = Counted::new(engine.space.graph.block(anchor).to_vec(), self.work)?;
+        if reach {
+            let mut rooted = Counted::new(Vec::new(), self.work)?;
+            for &a in block.iter() {
+                if engine.space.total_by(shape, a, self.work)? > 0 {
+                    rooted.push(a, self.work)?;
+                }
+            }
+            self.passed_reach(engine, kind, &rooted)?;
+        }
         for (walk, source) in walks {
             let mut sources = Counted::new(Vec::new(), self.work)?;
             for &a in block.iter() {
@@ -2652,6 +2684,266 @@ impl Scope<'_> {
             }
             self.passed_sources(engine, &walk, sources)?;
         }
+        Ok(())
+    }
+
+    fn reaches_below(engine: &Engine, kind: &str) -> Done<bool> {
+        let (spec, subject) = Self::subject_of(engine, kind)?;
+        Ok(matches!(
+            spec.subjects[subject].levels.last(),
+            Some(Level::Reach { .. })
+        ))
+    }
+
+    fn subject_of(engine: &Engine, kind: &str) -> Done<(Arc<Spec>, usize)> {
+        Ok((engine.spec.clone(), engine.space.shape(kind)?.subject))
+    }
+
+    fn listing_walks(
+        engine: &Engine,
+        kind: i32,
+        slot: usize,
+    ) -> impl Iterator<Item = (&str, bool)> {
+        engine.spec.walks.iter().flat_map(move |walk| {
+            let roots = walk.from == kind && walk.roots == slot;
+            let steps = walk.node == kind && walk.step == slot;
+            // A walk from its own node kind files flagged sources as nodes.
+            [
+                roots.then_some((walk.name.as_str(), walk.from != walk.node)),
+                steps.then_some((walk.name.as_str(), false)),
+            ]
+            .into_iter()
+            .flatten()
+        })
+    }
+
+    // §7: an unresolved node may hide roots or steps beyond the list it holds.
+    fn hidden_lists(
+        &mut self,
+        engine: &mut Engine,
+        kind: i32,
+        slot: usize,
+    ) -> Done<Vec<(Arc<Unresolved>, bool)>> {
+        let walks: Vec<(String, bool)> = Self::listing_walks(engine, kind, slot)
+            .map(|(walk, roots)| (walk.to_owned(), roots))
+            .collect();
+        let mut lists = Vec::with_capacity(walks.len());
+        for (walk, roots) in walks {
+            let (_, unresolved) = engine.unresolved_of(&walk, self.work)?;
+            lists.push((unresolved, roots));
+        }
+        Ok(lists)
+    }
+
+    fn listed(unresolved: &Unresolved, roots: bool) -> &[i32] {
+        if roots {
+            &unresolved.sources
+        } else {
+            &unresolved.nodes
+        }
+    }
+
+    fn hides(lists: &[(Arc<Unresolved>, bool)], node: i32) -> bool {
+        lists.iter().any(|(unresolved, roots)| {
+            Self::listed(unresolved, *roots)
+                .binary_search(&node)
+                .is_ok()
+        })
+    }
+
+    fn hiding(&mut self, engine: &mut Engine, kind: i32, slot: usize) -> Done<Counted<Vec<i32>>> {
+        let lists = self.hidden_lists(engine, kind, slot)?;
+        let mut hidden = Counted::new(Vec::new(), self.work)?;
+        for (unresolved, roots) in &lists {
+            let listed = Self::listed(unresolved, *roots);
+            self.work.steps(listed.len())?;
+            hidden.update(self.work, |hidden, _| {
+                hidden.extend_from_slice(listed);
+                Ok(())
+            })?;
+        }
+        if lists.len() > 1 {
+            return Self::sorted(hidden, self.work);
+        }
+        Ok(hidden)
+    }
+
+    fn sorted(mut nodes: Counted<Vec<i32>>, work: &mut Work) -> Done<Counted<Vec<i32>>> {
+        charge_sort(nodes.len(), work)?;
+        nodes.update(work, |nodes, _| {
+            nodes.sort_unstable();
+            nodes.dedup();
+            Ok(())
+        })?;
+        Ok(nodes)
+    }
+
+    fn passed_followed(&mut self, engine: &mut Engine, slot: &str, input: &Nodes) -> Done<()> {
+        let mut read = Vec::new();
+        let spec = engine.spec.clone();
+        for walk in &spec.walks {
+            for (kind, listed) in [(walk.from, walk.roots), (walk.node, walk.step)] {
+                if Self::role_of(engine, kind, slot) == Some(listed) && !read.contains(&kind) {
+                    read.push(kind);
+                }
+            }
+        }
+        for kind in read {
+            let at = Self::slot_of(engine, kind, slot)?;
+            if !input.complemented {
+                let lists = self.hidden_lists(engine, kind, at)?;
+                self.work.steps(input.nodes.len())?;
+                self.caveat.extend(
+                    input
+                        .nodes
+                        .iter()
+                        .copied()
+                        .filter(|&node| Self::hides(&lists, node)),
+                );
+                continue;
+            }
+            let hidden = self.hiding(engine, kind, at)?;
+            self.work.steps(hidden.len())?;
+            let mut outside = Counted::new(Vec::new(), self.work)?;
+            outside.update(self.work, |outside, _| {
+                outside.extend(
+                    hidden
+                        .iter()
+                        .copied()
+                        .filter(|node| input.nodes.binary_search(node).is_err()),
+                );
+                Ok(())
+            })?;
+            let held = self.holding(engine, input, &outside)?;
+            let _held = self.work.take(table_bytes::<i32>(held.capacity()))?;
+            self.caveat
+                .extend(outside.iter().copied().filter(|node| held.contains(node)));
+        }
+        Ok(())
+    }
+
+    fn passed_slots(&mut self, engine: &mut Engine, kind: &str) -> Done<()> {
+        let (spec, subject) = Self::subject_of(engine, kind)?;
+        let levels = &spec.subjects[subject].levels;
+        for (level, pair) in levels.windows(2).enumerate() {
+            let [above, Level::Slot { slot, .. }] = pair else {
+                continue;
+            };
+            for &node in self.hiding(engine, above.kind(), *slot)?.iter() {
+                if engine.space.has_path(kind, level, node, self.work)? {
+                    self.caveat.insert(node);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // §7: lowering through a slot reads that slot of each subject it lowers.
+    fn passed_lowering(&mut self, engine: &mut Engine, set: &SubjectSet, kind: &str) -> Done<()> {
+        let Some(path) = engine.space.lift_path(kind, &set.kind) else {
+            return Ok(());
+        };
+        let mut reads = Vec::with_capacity(path.len());
+        for step in &path {
+            let (spec, subject) = Self::subject_of(engine, &step.from)?;
+            let levels = &spec.subjects[subject].levels;
+            reads.push(match &levels[..] {
+                [.., above, Level::Slot { slot, .. }]
+                    if Self::listing_walks(engine, above.kind(), *slot)
+                        .next()
+                        .is_some() =>
+                {
+                    Some((above.kind(), *slot))
+                }
+                _ => None,
+            });
+        }
+        let Some(lowest) = reads.iter().position(Option::is_some) else {
+            return Ok(());
+        };
+        let mut above = set.clone();
+        for (at, step) in path.iter().enumerate().rev() {
+            if let Some((kind, slot)) = reads[at] {
+                for &node in self.hiding(engine, kind, slot)?.iter() {
+                    if above.holds_at(&mut engine.space, node, self.work)? {
+                        self.caveat.insert(node);
+                    }
+                }
+            }
+            if at == lowest {
+                break;
+            }
+            let lowered = lower_one(
+                &mut engine.space,
+                &above.plain(),
+                &step.from,
+                self.work,
+                &mut |_, _| {},
+            )?;
+            above = SubjectSet {
+                complemented: set.complemented,
+                ..lowered
+            };
+        }
+        Ok(())
+    }
+
+    fn passed_reach(&mut self, engine: &mut Engine, kind: &str, anchors: &[i32]) -> Done<()> {
+        let (spec, subject) = Self::subject_of(engine, kind)?;
+        let Some(Level::Reach {
+            roots,
+            step,
+            collect,
+            reached,
+            ..
+        }) = spec.subjects[subject].levels.last()
+        else {
+            return Ok(());
+        };
+        let mut slots = vec![*step, *reached];
+        trie_slots(roots, &mut slots);
+        trie_slots(collect, &mut slots);
+        let mut pairs = Vec::new();
+        for walk in &spec.walks {
+            for pair in [(walk.from, walk.roots), (walk.node, walk.step)] {
+                if slots.contains(&pair.1) && !pairs.contains(&pair) {
+                    pairs.push(pair);
+                }
+            }
+        }
+        let mut hidden = Vec::new();
+        for (kind, slot) in pairs {
+            let lists = self.hidden_lists(engine, kind, slot)?;
+            if lists
+                .iter()
+                .any(|(unresolved, roots)| !Self::listed(unresolved, *roots).is_empty())
+            {
+                hidden.push((kind, slot, lists));
+            }
+        }
+        if hidden.is_empty() {
+            return Ok(());
+        }
+        let Space { graph, index, .. } = &mut engine.space;
+        let graph = &*graph;
+        let caveat = &mut self.caveat;
+        index.reach_reads(
+            graph,
+            roots,
+            *step,
+            collect,
+            *reached,
+            anchors,
+            self.work,
+            &mut |node, slot| {
+                let kind = graph.kind_of(node);
+                if hidden.iter().any(|(listed, at, lists)| {
+                    *listed == kind && *at == slot && Self::hides(lists, node)
+                }) {
+                    caveat.insert(node);
+                }
+            },
+        )?;
         Ok(())
     }
 
@@ -2684,15 +2976,6 @@ impl Scope<'_> {
                 self.caveat.insert(source);
             }
         }
-        Ok(())
-    }
-
-    fn passed_nodes(&mut self, engine: &mut Engine, walk: &str, nodes: &[i32]) -> Done<()> {
-        let (_, unresolved) = engine.unresolved_of(walk, self.work)?;
-        self.work.steps(unresolved.nodes.len() + nodes.len())?;
-        let marked: FxSet<i32> = unresolved.nodes.iter().copied().collect();
-        self.caveat
-            .extend(nodes.iter().copied().filter(|node| marked.contains(node)));
         Ok(())
     }
 }
@@ -2788,6 +3071,13 @@ fn operation_of(operation: SetOperation) -> Operation {
 
 fn ends_key(kind: &str) -> String {
     format!("ends {kind}")
+}
+
+fn trie_slots(tries: &[PathTrie], slots: &mut Vec<usize>) {
+    for trie in tries {
+        slots.push(trie.slot);
+        trie_slots(&trie.below, slots);
+    }
 }
 
 #[cfg(test)]

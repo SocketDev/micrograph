@@ -92,23 +92,25 @@ function parsedQuery(value: unknown): GraphQueryNode {
   const sources = child('sources')
   const workspaces = child('workspaces')
   const optionalSources = sources === undefined ? {} : { sources }
+  const match = field(value, 'match')
+  const matched = {
+    ...(kindField === undefined ? {} : { field: kindField }),
+    ...(match === undefined ? {} : { match: arg(match) }),
+  }
   switch (op) {
-    case 'nodes': {
-      const match = field(value, 'match')
+    case 'nodes':
       return {
         op,
         kind: text(value, 'kind'),
-        ...(kindField === undefined ? {} : { field: kindField }),
-        ...(match === undefined ? {} : { match: arg(match) }),
+        ...matched,
         ...(field(value, 'exact') === true ? { exact: true } : {}),
       }
-    }
     case 'follow':
       return { op, input: input(), slot: text(value, 'slot') }
     case 'listers':
       return { op, input: input(), slot: text(value, 'slot'), kind: text(value, 'kind') }
     case 'subjects':
-      return { op, kind: text(value, 'kind') }
+      return { op, kind: text(value, 'kind'), ...matched }
     case 'up':
     case 'under':
       return { op, input: input(), kind: text(value, 'kind') }

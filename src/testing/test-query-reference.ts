@@ -29,9 +29,8 @@ export type ReferenceParams = Readonly<Record<string, string | readonly string[]
 
 type ReferenceProblem = { readonly kind: 'unresolved' | 'incomplete'; readonly nodes: readonly number[] }
 
-/** `problems` is undefined where the spec does not fix the caveat, or where the engine departs from it. */
 type ReferenceAnswer =
-  | { readonly ok: true; readonly value: unknown; readonly problems: readonly ReferenceProblem[] | undefined }
+  | { readonly ok: true; readonly value: unknown; readonly problems: readonly ReferenceProblem[] }
   | { readonly ok: false; readonly error: { readonly kind: 'query'; readonly rule: 'param' | 'limit' }; readonly problems: readonly ReferenceProblem[] }
 
 type State = readonly [source: number, node: number]
@@ -146,7 +145,6 @@ export function referenceAnswer(
   }
   const isUnresolved = (at: number) => fieldsAt(doc, at)['unresolved'] === true || marked.has(at)
   const isIncomplete = (at: number) => fieldsAt(doc, at)['incomplete'] === true
-  const anyUnresolved = doc.some((_, at) => isUnresolved(at))
   const problemsOf = (nodes: Iterable<number>): ReferenceProblem[] => {
     const sorted = sortedUnique(nodes)
     return [
@@ -172,15 +170,10 @@ export function referenceAnswer(
   const groups = groupWalk(doc)
   const unreached = unreachedWalk(doc)
   const dependsOn = stepEdges(doc, 'type', 'dependency', 'dependsOn')
-  let caveat: Set<number> | undefined = new Set()
+  const caveat = new Set<number>()
   const add = (nodes: Iterable<number>) => {
     for (const at of nodes) {
-      caveat?.add(at)
-    }
-  }
-  const unknown = () => {
-    if (anyUnresolved) {
-      caveat = undefined
+      caveat.add(at)
     }
   }
   const pathsOf = (
@@ -189,6 +182,31 @@ export function referenceAnswer(
     targets: readonly number[],
     cross: GraphCrossingEntry | undefined,
   ): ReferencePaths => referencePaths(walk, sources, targets, cross, isUnresolved)
+  // §7: a list of roots or steps an unresolved node holds may not be all.
+  const hides = (node: number, slot: string) =>
+    ((type(node) === 'dependencyGroup' && slot === 'direct') || (type(node) === 'dependency' && slot === 'dependsOn')) &&
+    isUnresolved(node)
+  const slotOf = (node: number, slot: string): number[] => {
+    const value = fieldsAt(doc, node)[slot]
+    return typeof value === 'number' ? [value] : numbers(value)
+  }
+  const passedReach = (producers: readonly number[]) => {
+    const workspaces = producers.flatMap(producer => slotOf(producer, 'workspaces'))
+    const groupsOf = workspaces.flatMap(workspace => slotOf(workspace, 'members')).flatMap(member => slotOf(member, 'dependencyGroups'))
+    add(groupsOf.filter(group => hides(group, 'direct')))
+    const replacements = groupsOf.flatMap(group => slotOf(group, 'replacements'))
+    const reached = new Set([
+      ...workspaces.flatMap(workspace => slotOf(workspace, 'unreached')),
+      ...groupsOf.flatMap(group => slotOf(group, 'direct')),
+      ...replacements.flatMap(replacement => [...slotOf(replacement, 'from'), ...slotOf(replacement, 'to')]),
+    ])
+    for (const node of reached) {
+      for (const next of dependsOn.get(node) ?? []) {
+        reached.add(next)
+      }
+    }
+    add([...reached].filter(node => hides(node, 'dependsOn')))
+  }
   const PREFIX: Partial<Record<SubjectKind, SubjectKind>> = { use: 'group', memberDependency: 'member' }
   // §7 counts a source that lists no roots too.
   const passedPrefixes = (kind: SubjectKind, keep: (prefix: SubjectPath) => boolean = () => true) => {
@@ -257,27 +275,21 @@ export function referenceAnswer(
       }
       case 'follow': {
         const input = nodesOf(evaluate(at.input, scope))
+        add(input.filter(node => hides(node, at.slot)))
         return {
           sort: 'nodes',
           nodes: sortedUnique(
-            input.flatMap(node =>
-              slotFields(node, at.slot).flatMap(field => {
-                const value = fieldsAt(doc, node)[field]
-                return typeof value === 'number' ? [value] : numbers(value)
-              }),
-            ),
+            input.flatMap(node => slotFields(node, at.slot).flatMap(field => slotOf(node, field))),
           ),
         }
       }
       case 'listers': {
         const input = new Set(nodesOf(evaluate(at.input, scope)))
+        add(of(at.kind).filter(node => hides(node, at.slot)))
         return {
           sort: 'nodes',
           nodes: of(at.kind).filter(node =>
-            slotFields(node, at.slot).some(field => {
-              const value = fieldsAt(doc, node)[field]
-              return (typeof value === 'number' ? [value] : numbers(value)).some(target => input.has(target))
-            }),
+            slotFields(node, at.slot).some(field => slotOf(node, field).some(target => input.has(target))),
           ),
         }
       }
@@ -286,7 +298,12 @@ export function referenceAnswer(
         const seeds = nodesOf(evaluate(at.input, scope))
         const edges = at.op === 'steps' ? dependsOn : transposed(dependsOn)
         if (at.op === 'steps') {
-          unknown()
+          const depth = Math.min(at.depth ?? Infinity, doc.length)
+          let image = new Set(seeds)
+          for (let k = 0; k < depth && image.size; k++) {
+            add([...image].filter(node => hides(node, 'dependsOn')))
+            image = new Set([...image].flatMap(node => edges.get(node) ?? []))
+          }
         } else {
           add(of('dependency').filter(isUnresolved))
         }
@@ -348,6 +365,9 @@ export function referenceAnswer(
           throw new Error(`No reference for subjects ${at.kind}`)
         }
         passedPrefixes(at.kind)
+        if (at.kind === 'producerPackage') {
+          passedReach(of('producer'))
+        }
         return { sort: 'subjects', kind: at.kind, paths: subjects.of(at.kind) }
       }
       case 'up':
@@ -382,6 +402,9 @@ export function referenceAnswer(
         } else {
           passedPrefixes(at.kind)
         }
+        if (at.kind === 'producerPackage') {
+          passedReach(sortedUnique(input.paths.map(path => path[0] ?? -1)))
+        }
         return {
           sort: 'subjects',
           kind: at.kind,
@@ -399,6 +422,7 @@ export function referenceAnswer(
         if (input.kind !== 'use') {
           throw new Error(`No walk ends ${input.kind} subjects`)
         }
+        add(input.paths.map(path => path.at(-2) ?? -1).filter(group => hides(group, 'direct')))
         return {
           sort: 'subjects',
           kind: input.kind,
@@ -531,9 +555,9 @@ export function referenceAnswer(
           add(pathsOf(groups, chosenGroups, [], undefined).caveat(chosenGroups))
           add(pathsOf(unreached, chosenWorkspaces, [], undefined).caveat(chosenWorkspaces))
         } else if (reads === 'directDependency') {
-          readPaths = subjects.of('group').flatMap(path => numbers(fieldsAt(doc, path.at(-1) ?? -1)['direct']).map(d => [...path, d]))
-          // §7 does not say what an unresolved group's direct list hides from a read of no walk.
-          caveat = undefined
+          const read = subjects.of('group').filter(([q, v]) => chosen.some(([p, w]) => q === p && v === w))
+          readPaths = read.flatMap(path => numbers(fieldsAt(doc, path.at(-1) ?? -1)['direct']).map(d => [...path, d]))
+          add(read.map(path => path.at(-1) ?? -1).filter(group => hides(group, 'direct')))
         } else {
           throw new Unanswerable()
         }
@@ -706,7 +730,7 @@ export function referenceAnswer(
 
   try {
     const value = evaluate(node, new Map())
-    const problems = caveat === undefined ? undefined : problemsOf(caveat)
+    const problems = problemsOf(caveat)
     switch (value.sort) {
       case 'nodes':
         return { ok: true, value: { sort: 'nodes', nodes: value.nodes }, problems }

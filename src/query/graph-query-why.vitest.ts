@@ -52,14 +52,14 @@ describe('why', () => {
     expect(await problems('matching')).toEqual([{ kind: 'unresolved', nodes: [14] }])
   })
 
-  it('reports flagged groups for the uses it lists, and not for steps, which read no roots', async () => {
+  it('reports flagged groups for the uses it reads, and not for steps, which read no roots', async () => {
     const engine = flaggedExample()
     const problems = async (query: Parameters<typeof engine.compile>[0]) => (await engine.run(engine.compile(query))).problems
     expect(await problems(Q.subjects('use'))).toEqual([
       { kind: 'unresolved', nodes: [14] },
       { kind: 'incomplete', nodes: [15] },
     ])
-    expect(await problems(Q.subjects('use', 'name', 'test'))).toEqual([{ kind: 'incomplete', nodes: [15] }])
+    expect(await problems(Q.subjects('use', 'name', 'test'))).toEqual(await problems(Q.subjects('use')))
     expect(await problems(Q.steps('group', Q.nodes('dependencyGroup')))).toEqual([])
     expect(await problems(Q.reverseSteps('group', Q.nodes('dependency')))).toEqual([])
   })
