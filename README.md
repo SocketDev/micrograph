@@ -15,7 +15,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
   <br>
   Type-safe nodes and edges, with customizable specs<br>
   Zero runtime dependencies<br>
-  One JSON array, readable by any JSON parser
+  Plain JSON, readable by any JSON parser
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
   </picture>
   <br>
   Every stated fact kept, nothing invented<br>
-  Each dependency tree exactly as resolved
+  Each subgraph kept exactly as stated, never blended
 </p>
 
 <p align="center">
@@ -36,7 +36,9 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/composable-banner-light.svg" alt="Composable" height="110">
   </picture>
   <br>
-  One MicroSBOM per member, unioned into the workspace's<br>No re-resolving, in any order<br>Shared dependencies stored once
+  One graph per part, unioned into the whole<br>
+  Same result in any order, nothing recomputed<br>
+  Shared nodes and subgraphs stored once
 </p>
 
 <p align="center">
@@ -46,7 +48,9 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/lightweight-banner-light.svg" alt="Lightweight" height="110">
   </picture>
   <br>
-  References are positions, not repeated ids<br>Each string and subtree written once<br>Expands for reading, imports back losslessly
+  References are positions, not repeated ids<br>
+  Each string and subgraph written once<br>
+  Expands for reading, imports back losslessly
 </p>
 
 <p align="center">
@@ -56,14 +60,15 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/fast-banner-light.svg" alt="Fast" height="110">
   </picture>
   <br>
-  Native Rust engine over compact bitsets<br>Answers stream in chunks
+  Native Rust engine over compact bitsets<br>
+  Answers stream in chunks
 </p>
 
 Query language: [docs/query-language.md](docs/query-language.md).
 
-## Example: MicroSBOM
+## MicroSBOM
 
-[MicroSBOM](docs/micro-sbom.md) is a spec for how software was resolved: packages, dependencies, dependency groups, members, workspaces and producers, plus anything else a tool knows as overlays. A package id is an opaque string the host chooses. More in [examples/](examples), as micrographs and macrographs.
+[MicroSBOM](docs/micro-sbom.md) is the first spec built on μgraph. It records how software was resolved: packages, dependencies, dependency groups, members, workspaces and producers, plus anything else a tool knows as overlays. A package id is an opaque string the host chooses. More in [examples/](examples), as micrographs and macrographs.
 
 ```ts
 import { MicroSBOMStore } from '@socketsecurity/micrograph/store'
