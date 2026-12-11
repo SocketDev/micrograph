@@ -37,13 +37,13 @@ export async function valueOf<S extends GraphQueryValue['sort']>(
   query: QueryExpr<GraphQuerySort>,
   sort: S,
   options: GraphRunOptions = {},
-): Promise<{ value: ValueOf<S>; steps: number; caveat: readonly number[] }> {
+): Promise<{ value: ValueOf<S>; steps: number; caveat: readonly number[]; incomplete: readonly number[] }> {
   const result = await engine.run(engine.compile(query), options)
-  const { value, caveat } = answered(result)
+  const { value, caveat, incomplete } = answered(result)
   if (!isSort(value, sort)) {
     throw new Error(`Expected ${sort}, not ${value.sort}`)
   }
-  return { value, steps: result.stats.steps, caveat }
+  return { value, steps: result.stats.steps, caveat, incomplete }
 }
 
 export async function subjectPaths(value: GraphQueryValue): Promise<readonly (readonly number[])[]> {

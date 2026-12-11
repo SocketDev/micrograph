@@ -18,13 +18,16 @@ export function unwrapped<T>(
   return outcome.value
 }
 
+/** The caveat is every problem's nodes, ascending; `incomplete` those of which more exist. */
 export function answered(result: GraphQueryResult): {
   value: GraphQueryValue
   caveat: readonly number[]
+  incomplete: readonly number[]
 } {
   return {
     value: unwrapped(result),
-    caveat: result.problems.flatMap(problem => problem.nodes),
+    caveat: result.problems.flatMap(problem => problem.nodes).sort((a, b) => a - b),
+    incomplete: result.problems.flatMap(problem => (problem.kind === 'incomplete' ? problem.nodes : [])),
   }
 }
 

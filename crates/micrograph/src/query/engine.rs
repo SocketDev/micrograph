@@ -255,6 +255,8 @@ pub struct Engine {
     crossings: Cache<String, Arc<Crossings>>,
     unresolved: Cache<String, Arc<Unresolved>>,
     unresolved_revision: f64,
+    // The (kind, form) pairs that carry some walk's `incomplete` flag.
+    incomplete_forms: FxSet<(i32, usize)>,
 }
 
 #[derive(Serialize)]
@@ -267,7 +269,8 @@ pub struct Failure {
 
 pub struct Answer {
     pub outcome: Result<Value, Failure>,
-    pub problems: Vec<i32>,
+    pub unresolved: Vec<i32>,
+    pub incomplete: Vec<i32>,
     pub stats: Stats,
 }
 
@@ -303,6 +306,20 @@ impl Engine {
     pub fn new(spec: Arc<Spec>, records: Arc<Records>, host_marks: HostMarks) -> Done<Engine> {
         let graph = Graph::new(&spec, records.clone());
         let space = Space::new(spec.clone(), graph)?;
+        let mut incomplete_forms = FxSet::default();
+        for walk in &spec.walks {
+            for kind in [walk.node, walk.from] {
+                let Some(flag) = walk.incomplete.and_then(|flag| flag.of(walk, kind)) else {
+                    continue;
+                };
+                let forms = spec.kind(kind).map_or(0, |kind| kind.forms.len());
+                incomplete_forms.extend(
+                    (0..forms)
+                        .filter(|&form| spec.form_has(kind, form, flag))
+                        .map(|form| (kind, form)),
+                );
+            }
+        }
         Ok(Engine {
             spec,
             records,
@@ -318,6 +335,7 @@ impl Engine {
             crossings: Cache::default(),
             unresolved: Cache::default(),
             unresolved_revision: 0.0,
+            incomplete_forms,
         })
     }
 
@@ -376,14 +394,16 @@ impl Engine {
             .meter
             .checked()
             .and_then(|()| evaluation.evaluate(node, plan, &options.limits));
-        let mut problems: Vec<i32> = evaluation.caveat.into_iter().collect();
-        problems.sort_unstable();
+        let mut caveat: Vec<i32> = evaluation.caveat.into_iter().collect();
+        caveat.sort_unstable();
         if outcome.is_err() {
             self.drop_run(work.run());
         }
+        let (unresolved, incomplete) = self.split(caveat);
         Ok(Answer {
             outcome: reported(outcome)?,
-            problems,
+            unresolved,
+            incomplete,
             stats: work.stats(),
         })
     }
@@ -532,6 +552,18 @@ impl Engine {
         self.unresolved
             .keep_arc(work, walk.to_string(), built.clone())?;
         Ok((model, built))
+    }
+
+    fn is_incomplete(&self, node: i32) -> bool {
+        let form = self.records.form_of(node).unwrap_or(0);
+        self.incomplete_forms
+            .contains(&(self.records.kind_of(node), form))
+    }
+
+    fn split(&self, caveat: Vec<i32>) -> (Vec<i32>, Vec<i32>) {
+        caveat
+            .into_iter()
+            .partition(|&node| !self.is_incomplete(node))
     }
 
     fn unresolved_marks(&self, model: &Model) -> Vec<i32> {
@@ -773,6 +805,9 @@ impl Scope<'_> {
                 match_,
             } => {
                 if field.is_none() {
+                    for (walk, _) in Self::walks_below(engine, kind)? {
+                        self.passed_everything(engine, &walk)?;
+                    }
                     return Ok(Value::Subjects(SubjectSet::universe(
                         &engine.space,
                         kind,
@@ -782,12 +817,20 @@ impl Scope<'_> {
                 let mut out = SetBuilder::new(&engine.space, kind, self.work)?;
                 let (a, _) = engine.space.cell_kinds(kind)?;
                 let anchors = self.matching(engine, a, field.as_deref(), match_.as_ref(), false)?;
-                let space = &mut engine.space;
-                for anchor in anchors {
+                let shape = engine.space.shape_at(kind)?;
+                let below = !Self::walks_below(engine, kind)?.is_empty();
+                let mut read = Vec::new();
+                for &anchor in anchors.iter() {
                     self.work.one()?;
-                    out.every_at(space, anchor, self.work)?;
+                    out.every_at(&mut engine.space, anchor, self.work)?;
+                    if below {
+                        let total = engine.space.total_by(shape, anchor, self.work)?;
+                        self.work.steps(total)?;
+                        read.extend((0..total as u32).map(|p| (anchor, p)));
+                    }
                 }
-                Ok(Value::Subjects(out.done(space, self.work)?))
+                self.passed_below(engine, kind, &read)?;
+                Ok(Value::Subjects(out.done(&mut engine.space, self.work)?))
             }
             Node::Up { input, kind } => {
                 let set = self.set_of(engine, input, scope)?;
@@ -929,7 +972,8 @@ impl Scope<'_> {
             }
             Node::Reaches { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
-                Ok(Value::Reaches(Arc::new(relation.reaches(self.work)?)))
+                let reaches = relation.reaches(self.work, |caveat| engine.split(caveat))?;
+                Ok(Value::Reaches(Arc::new(reaches)))
             }
             Node::IntroducedBy { packages, cross } => {
                 let spec = engine.spec.clone();
@@ -1783,7 +1827,7 @@ impl Scope<'_> {
             &model.reverse_step
         };
         if !forward {
-            self.passed_everything(engine, walk)?;
+            self.passed_steps(engine, walk)?;
         }
         self.work.steps(seeds.len())?;
         // Whether a step reaches each node queued; seeds start unreached.
@@ -2191,10 +2235,17 @@ impl Scope<'_> {
     }
 
     fn passed_everything(&mut self, engine: &mut Engine, walk: &str) -> Done<()> {
+        let unresolved = self.passed_steps(engine, walk)?;
+        self.work.steps(unresolved.sources.len())?;
+        self.caveat.extend(unresolved.sources.iter().copied());
+        Ok(())
+    }
+
+    fn passed_steps(&mut self, engine: &mut Engine, walk: &str) -> Done<Arc<Unresolved>> {
         let (_, unresolved) = engine.unresolved_of(walk, self.work)?;
         self.work.steps(unresolved.nodes.len())?;
         self.caveat.extend(unresolved.nodes.iter().copied());
-        Ok(())
+        Ok(unresolved)
     }
 
     fn passed_from(&mut self, engine: &mut Engine, walk: &str, sources: &[i32]) -> Done<()> {
@@ -2208,6 +2259,9 @@ impl Scope<'_> {
             let hits = unresolved.hits.get(identity);
             self.work.steps(1 + hits.len())?;
             self.caveat.extend(hits.iter().copied());
+            if unresolved.sources.binary_search(&source).is_ok() {
+                self.caveat.insert(source);
+            }
         }
         Ok(())
     }

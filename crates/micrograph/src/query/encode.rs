@@ -149,7 +149,7 @@ fn value(value: &Value, handles: &mut Handles) -> Json {
             "sort": "reaches",
             "reaches": reaches
                 .iter()
-                .map(|each| json!({ "source": each.source, "reaches": each.reaches, "unresolved": each.unresolved }))
+                .map(|each| json!({ "source": each.source, "reaches": each.reaches, "unresolved": each.unresolved, "incomplete": each.incomplete }))
                 .collect::<Vec<_>>(),
         }),
         Value::Shortest(found) => listings("shortest", found),
@@ -196,11 +196,14 @@ impl<'a, T> Written<'a, T> {
 
 pub fn answer(answer: &Answer, handles: &mut Handles) -> String {
     let found = answer.outcome.as_ref().map(|found| value(found, handles));
-    let problems = if answer.problems.is_empty() {
-        json!([])
-    } else {
-        json!([{ "kind": "unresolved", "nodes": answer.problems }])
-    };
+    let problems: Json = [
+        ("unresolved", &answer.unresolved),
+        ("incomplete", &answer.incomplete),
+    ]
+    .into_iter()
+    .filter(|(_, nodes)| !nodes.is_empty())
+    .map(|(kind, nodes)| json!({ "kind": kind, "nodes": nodes }))
+    .collect();
     let written = Written {
         problems: Some(problems),
         ..Written::new(found, &answer.stats)

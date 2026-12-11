@@ -21,7 +21,7 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
 - **Walk** `W`: `from` (source kind), `roots` (a slot of `from`), `step` (a slot of the node kind `N`, the target kind of `roots`), and optionally:
   - `rewrite {slot, from, to}`;
   - `cross {via, into, enter, match}`;
-  - `unresolved` (a flag of `N`).
+  - `unresolved` and `incomplete`, each a flag of `N`, of `from`, or of both.
 - **Reading** of a source `s` (RS §5): start at `roots(s)`, in order and not rewritten. A node `n` has an edge to `ρₛ(m)` for each `m` in `step(n)`, where `ρₛ` maps the `from` of each of `s`'s rewrite pairs to its `to`.
   - Edges are counted per list entry, so two entries that `ρₛ` maps to one node are two edges.
 - **Crossing:** a node `n` of `N` whose `via` slot names a node `c` of kind `into` crosses into `c`. Under an entry rule it enters these sources:
@@ -42,7 +42,8 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
 - **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}, uses?, unreached?, workspace?, reads?}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`; `uses` is a subject kind whose last level is `walk`; `unreached` is a further walk over `kind` whose readings `dependents` also searches; `reads` is a subject kind ending in `kind` that `variants` groups by its `workspace` subjects.
   - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, some form of `kind` holds a node of `package` in `slot`, `uses`, if given, ends in `walk`, `unreached`, if given, is a walk over `kind`, and `reads`, if given, ends in `kind` and, with `workspace`, lifts to it by end lifts.
   - `why`'s sources default to every node of the walk's `into`, or of `from` when it does not cross.
-- **Unresolved nodes** of `W` (§7): nodes of `N` with `W`'s `unresolved` flag, and those a host marks.
+- **Unresolved nodes** of `W` (§7): nodes of `N` and `from` with `W`'s `unresolved` or `incomplete` flag, and nodes of `N` a host marks.
+  - Refused (`spec`) where `unresolved` or `incomplete` is a flag of neither `N` nor `from`.
 
 ## 2. Grammar
 
@@ -202,7 +203,7 @@ A path is **condensed** when, in each strongly connected component of the graph 
 
 In Rich SBOM:
 
-- **Walks:** `group` runs from `dependencyGroup` through `direct`, steps `dependsOn`, and rewrites through `replacements`. It crosses via a dependency's `subject` into `member`, entering `dependencyGroups` matched by `name`, and has an `unresolved` flag. `unreached` runs from `workspace` through `unreached`.
+- **Walks:** `group` runs from `dependencyGroup` through `direct`, steps `dependsOn`, and rewrites through `replacements`. It crosses via a dependency's `subject` into `member`, entering `dependencyGroups` matched by `name`, and has `unresolved` and `incomplete` flags on both. `unreached` runs from `workspace` through `unreached`, with the same flags on `dependency`.
 - **Lifts:**
   - end: `use`→`group`→`member`→`workspace`→`producer`, `memberDependency`→`member` and `producerPackage`→`producer`;
   - level: `use`→`memberDependency`;
@@ -245,7 +246,8 @@ A run returns its value or a failure, never both, with its caveat and stats:
 Result  ::= { ok: true, value: Value, problems: [Problem*], stats: Stats }
           | { ok: false, error: { kind: Failure, rule?: Rule, message: String },
               problems: [Problem*], stats: Stats }         -- rule on query only
-Problem ::= { kind: "unresolved", nodes: [Nat+] }          -- §7, ascending
+Problem ::= { kind: "unresolved" | "incomplete",
+              nodes: [Nat+] }                               -- §7, ascending
 Stats   ::= { ms: Number, steps: Nat, held: Nat }          -- held in bytes
 Failure ::= "steps" | "time" | "memory" | "query"
 Rule    ::= "param" | "limit"                              -- §9
@@ -257,7 +259,7 @@ Rule    ::= "param" | "limit"                              -- §9
 | subjects | subject paths | RS §8 order of the kind |
 | `count` | `{source, target, count}`, count exact | source, then target |
 | `shortest`, `all` | `{source, target, paths: [[Segment+]+]}` | source, target; paths in path order |
-| `reaches` | `{source, reaches, unresolved: [Nat*]}`, every source | source |
+| `reaches` | `{source, reaches, unresolved: [Nat*], incomplete: [Nat*]}`, every source | source |
 | `graph` | `{source, states: [[source, node]+], edges: [[Nat, Nat]*]}` | source; states in position order; edges as indices into `states`, one per list entry, ascending |
 | `why` | `{package, source?, paths, total?}` | package, then source |
 | `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in §8 order, then package |
@@ -270,11 +272,11 @@ Rule    ::= "param" | "limit"                              -- §9
 
 - **Host marks.** A host names overlays whose subjects it could not resolve. A node of `N` is marked when such a subject ends in it, or when its `via` slot names a node one ends in.
   - Every name must be in the host's registry; a misspelt name is refused when the engine is built (`overlay`).
-- **What a node hides.** An unresolved node may have steps beyond those it lists. An answer is exact for the micrograph as stated, and the caveat lists the unresolved nodes that could change it.
-- **Caveat.** An operator that reads walks adds the unresolved nodes reachable from the sources its answer considers, through crossings when it crosses. `introducedBy` considers every source.
-  - An operator that asks what reaches a node (`reverseSteps`, `dependents`) adds every unresolved node of the walk, since any of them may hide a step to it.
+- **What a node hides.** An unresolved node of `N` may have steps beyond those it lists, and an unresolved source roots beyond those it lists. An incomplete one has them. An answer is exact for the micrograph as stated, and the caveat lists the unresolved nodes that could change it.
+- **Caveat.** An operator that reads walks adds the unresolved nodes reachable from the sources its answer considers, through crossings when it crosses, and the unresolved sources it reads: a source it considers, each source an `into` source stands for, and each source a crossing it passes enters, whether or not it lists roots. `introducedBy` considers every source, and `subjects` of a kind ending in a walk the sources of the subjects it lists.
+  - An operator that asks what reaches a node adds what may hide a way to it: `reverseSteps` every unresolved node of `N`, and `dependents` every unresolved node and source of its walks.
   - `reaches` also gives each source's own caveat.
-- **Problems.** The run's caveat is its `problems`, kept on failure too.
+- **Problems.** The run's caveat is its `problems`, kept on failure too: `incomplete` the nodes whose record carries a flag some walk declares as `incomplete`, of which more exist, and `unresolved` the rest, of which more may exist. Each is left out when empty. `reaches` splits each source's caveat the same way.
 
 ## 8. Budgets
 

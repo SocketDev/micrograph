@@ -10,7 +10,7 @@ import type {
   GraphQueryValue,
 } from './graph-query.js'
 
-export const GRAPH_QUERY_NATIVE_VERSION = '0.8.0'
+export const GRAPH_QUERY_NATIVE_VERSION = '0.9.0'
 
 export type NativeListOptions = {
   readonly budget: number
@@ -130,6 +130,7 @@ export function nativeSpec(spec: GraphSpec): string {
       rewrite: walk.rewrite ?? null,
       cross: walk.cross ?? null,
       unresolved: walk.unresolved ?? null,
+      incomplete: walk.incomplete ?? null,
     })),
     subjects: [...spec.subjects.values()].map(subject => ({
       name: subject.name,

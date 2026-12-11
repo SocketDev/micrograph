@@ -61,24 +61,30 @@ export function referencePaths(
   }
   const fromSources = new Set(walk.sources)
   const rootsOf = new Map<number, number[]>()
+  const flaggedOf = new Map<number, readonly number[]>()
   for (const source of sources) {
     const walked = fromSources.has(source) ? [source] : walk.enter(source)
+    flaggedOf.set(source, walked.filter(isUnresolved))
     const roots = new Set(walked.flatMap(each => walk.roots(each).map(root => id(each, root))))
     rootsOf.set(source, [...roots].sort((a, b) => a - b))
   }
   const out: number[][] = []
+  const enteredOf: number[][] = []
   for (let at = 0; at < states.length; at++) {
     const [source, node] = stateAt(states, at)
     const next = walk.steps(source, node).map(child => id(source, child))
+    const read: number[] = []
     const into = cross === undefined ? undefined : walk.crossesInto(node)
     if (into !== undefined) {
       for (const entered of walk.enter(into)) {
         if (cross === 'all' || walk.name(entered) === walk.name(source)) {
           next.push(...walk.roots(entered).map(root => id(entered, root)))
+          read.push(entered)
         }
       }
     }
     out.push(next)
+    enteredOf.push(read)
   }
   const edgesOf = (at: number): readonly number[] => out[at] ?? []
   const reach = (from: readonly number[]): Set<number> => {
@@ -188,7 +194,14 @@ export function referencePaths(
   const caveat = (sources: readonly number[]): number[] =>
     [
       ...new Set(
-        sources.flatMap(source => [...reachedFrom(source)].map(state => stateAt(states, state)[1]).filter(isUnresolved)),
+        sources.flatMap(source => {
+          const reached = [...reachedFrom(source)]
+          return [
+            ...reached.map(state => stateAt(states, state)[1]),
+            ...(flaggedOf.get(source) ?? []),
+            ...reached.flatMap(state => enteredOf[state] ?? []),
+          ].filter(isUnresolved)
+        }),
       ),
     ].sort((a, b) => a - b)
   return {

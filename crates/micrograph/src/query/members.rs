@@ -1,5 +1,6 @@
 use crate::query::hits::Hits;
 use crate::query::model::Model;
+use crate::query::subjects::{charge_sort, sorted_unique};
 use crate::util::bytes::{HeapBytes, flat};
 use crate::work::{Done, Work};
 use rustc_hash::FxHashMap as FxMap;
@@ -121,24 +122,26 @@ pub fn entered_from(model: &Model, into: i32, source: i32, entry: Entry) -> Vec<
         .collect()
 }
 
-/// The walk nodes whose steps are not known: those the spec flags, and any
-/// a host marks. Each may hide paths no answer can hold.
+/// The walk nodes and sources whose lists may not be all: those the spec flags,
+/// and nodes a host marks. Each may hide paths no answer can hold.
 pub struct Unresolved {
     pub nodes: Vec<i32>,
+    pub sources: Vec<i32>,
     pub hits: IdentityHits,
 }
 
 impl Unresolved {
     pub fn load(model: &Model, work: &mut Work, marked: &[i32]) -> Done<Unresolved> {
-        let mut nodes: Vec<i32> = (0..model.size)
-            .filter(|&at| model.unresolved[at] != 0)
-            .map(|at| at as i32)
-            .collect();
-        nodes.extend_from_slice(marked);
-        nodes.sort_unstable();
-        nodes.dedup();
+        let count = model.unresolved_nodes.len() + marked.len();
+        work.steps(count + model.unresolved_sources.len())?;
+        charge_sort(count, work)?;
+        let nodes = sorted_unique(model.unresolved_nodes.iter().chain(marked).copied());
         let hits = IdentityHits::new(model.hits(&nodes, work)?);
-        Ok(Unresolved { nodes, hits })
+        Ok(Unresolved {
+            nodes,
+            sources: model.unresolved_sources.clone(),
+            hits,
+        })
     }
 }
 
@@ -158,6 +161,6 @@ impl HeapBytes for Crossings {
 
 impl HeapBytes for Unresolved {
     fn heap_bytes(&self) -> usize {
-        self.nodes.heap_bytes() + self.hits.heap_bytes()
+        self.nodes.heap_bytes() + self.sources.heap_bytes() + self.hits.heap_bytes()
     }
 }

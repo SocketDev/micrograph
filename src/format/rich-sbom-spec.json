@@ -404,12 +404,15 @@
         "enter": "dependencyGroups",
         "match": "name"
       },
-      "unresolved": "unresolved"
+      "unresolved": "unresolved",
+      "incomplete": "incomplete"
     },
     "unreached": {
       "from": "workspace",
       "roots": "unreached",
-      "step": "dependsOn"
+      "step": "dependsOn",
+      "unresolved": "unresolved",
+      "incomplete": "incomplete"
     }
   },
   "subjects": {

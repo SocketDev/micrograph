@@ -117,7 +117,7 @@ describe('queries over a spec of another format', () => {
   it('answers per region, through transfers, with the unmapped stops passed', async () => {
     const reaches = async (engine: GraphQueryEngine, targets: NodesExpr, cross: 'all' | 'matching') =>
       (await valueOf(engine, Q.paths('route', Q.nodes('region'), targets, cross).reaches(), 'reaches')).value.reaches.map(
-        ({ source, reaches, unresolved }) => [source, reaches, [...unresolved]],
+        ({ source, reaches, unresolved, incomplete }) => [source, reaches, [...unresolved, ...incomplete]],
       )
     const engine = await engineOf(atlas())
     expect(await reaches(engine, AT_D, 'all')).toEqual([
@@ -146,6 +146,7 @@ describe('paths over a walk, against brute force', () => {
     sources: cross ? Q.nodes('dependencyGroup').union(Q.nodes('member')) : Q.nodes('dependencyGroup'),
     targets: Q.nodes('package', 'id', 't@1').listers('subject', 'dependency'),
     isUnresolved: () => false,
+    isIncomplete: () => false,
   }))
   const crossedDoc = rewrittenCrossedCycle()
   const crossed = crossings.map(cross => ({
@@ -157,6 +158,7 @@ describe('paths over a walk, against brute force', () => {
     sources: Q.nodes('dependencyGroup'),
     targets: Q.nodes('package', 'id', 'q@1').listers('subject', 'dependency'),
     isUnresolved: () => false,
+    isIncomplete: () => false,
   }))
   const cases = [...shared, ...crossed, ...Array.from({ length: 30 }, (_, at) => at + 1).flatMap(seed => {
     const atlasDoc = randomAtlas(seed)
@@ -171,6 +173,7 @@ describe('paths over a walk, against brute force', () => {
         sources: cross ? Q.nodes('route').union(Q.nodes('region')) : Q.nodes('route'),
         targets: ['p1', 'p2', 'p3'].reduce((all, code) => all.union(Q.nodes('place', 'code', code)), Q.nodes('place', 'code', 'p0')).listers('at', 'stop'),
         isUnresolved: () => false,
+        isIncomplete: () => false,
       })),
       ...crossings.map(cross => ({
         label: `modules ${seed}, ${cross ?? 'uncrossed'}`,
@@ -181,13 +184,14 @@ describe('paths over a walk, against brute force', () => {
         sources: cross ? Q.nodes('dependencyGroup').union(Q.nodes('member')) : Q.nodes('dependencyGroup'),
         targets: ['p1@1', 'p2@1'].reduce((all, id) => all.union(Q.nodes('package', 'id', id)), Q.nodes('package', 'id', 'p0@1')).listers('subject', 'dependency'),
         isUnresolved: (node: number) => fieldsAt(modulesDoc, node)['unresolved'] === true,
+        isIncomplete: (node: number) => fieldsAt(modulesDoc, node)['incomplete'] === true,
       })),
     ]
   })]
   let counted = 0
   let listed = 0
 
-  it.each(cases)('answers each selector, $label', async ({ engine: build, reference, walk, cross, sources, targets, isUnresolved }) => {
+  it.each(cases)('answers each selector, $label', async ({ engine: build, reference, walk, cross, sources, targets, isUnresolved, isIncomplete }) => {
     const engine = build()
     const from = (await valueOf(engine, sources, 'nodes')).value.nodes
     const to = (await valueOf(engine, targets, 'nodes')).value.nodes
@@ -197,9 +201,15 @@ describe('paths over a walk, against brute force', () => {
 
     const reaches = await valueOf(engine, relation.reaches(), 'reaches')
     expect(reaches.value.reaches).toEqual(
-      from.map(source => ({ source, reaches: expected.reaches(source), unresolved: expected.unresolved(source) })),
+      from.map(source => ({
+        source,
+        reaches: expected.reaches(source),
+        unresolved: expected.unresolved(source).filter(node => !isIncomplete(node)),
+        incomplete: expected.unresolved(source).filter(isIncomplete),
+      })),
     )
     expect(reaches.caveat).toEqual(caveat)
+    expect(reaches.incomplete).toEqual(caveat.filter(isIncomplete))
     expect((await valueOf(engine, relation.sources(), 'nodes')).value.nodes).toEqual(from.filter(expected.reaches))
     expect((await valueOf(engine, relation.graph(), 'graph')).value.graphs).toEqual(
       from.flatMap(source => {

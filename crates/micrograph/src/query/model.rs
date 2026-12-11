@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::graph::records::Records;
-use crate::graph::spec::{Spec, Walk};
+use crate::graph::spec::{Spec, Walk, WalkFlag};
 use crate::query::hits::{Components, Lists, Replace};
 use crate::util::bytes::HeapBytes;
 use crate::util::interner::Symbol;
@@ -237,6 +237,9 @@ pub struct Model {
     pub subject_of: Vec<i32>,
     pub crossing: Vec<u8>,
     pub unresolved: Vec<u8>,
+    // The flagged nodes of `N` and sources, ascending.
+    pub unresolved_nodes: Vec<i32>,
+    pub unresolved_sources: Vec<i32>,
     pub enter: Option<Lists>,
     pub owners: Option<Lists>,
     names: Vec<Option<Symbol>>,
@@ -295,23 +298,29 @@ impl Model {
         let mut subject_of = vec![-1; size];
         let mut crossing = vec![0u8; size];
         let mut unresolved = vec![0u8; size];
+        let mut unresolved_nodes = Vec::new();
+        let mut unresolved_sources = Vec::new();
         let mut subject_keys = vec![-1; size];
         let mut into_keys = vec![-1; size];
         for at in 0..size {
+            let kind = kinds[at];
+            if kind >= 0 && (kind == walk.node || kind == walk.from) {
+                let form = records.form_of(at as i32).unwrap_or(0);
+                let set = |flag: Option<WalkFlag>| {
+                    flag.and_then(|flag| flag.of(walk, kind))
+                        .is_some_and(|flag| spec.form_has(kind, form, flag))
+                };
+                if set(walk.unresolved) || set(walk.incomplete) {
+                    unresolved[at] = 1;
+                    if kind == walk.node {
+                        unresolved_nodes.push(at as i32);
+                    } else {
+                        unresolved_sources.push(at as i32);
+                    }
+                }
+            }
             if kinds[at] != walk.node || kinds[at] < 0 {
                 continue;
-            }
-            if let Some(flag) = walk.unresolved {
-                let form = records.form_of(at as i32).unwrap_or(0);
-                let flagged = spec
-                    .kind(kinds[at])
-                    .and_then(|kind| kind.forms.get(form))
-                    .and_then(|form| form.flags.get(flag))
-                    .copied()
-                    .unwrap_or(false);
-                if flagged {
-                    unresolved[at] = 1;
-                }
             }
             if let Some(cross) = walk.cross
                 && let Some(&subject) = records.list(at as i32, cross.via).first()
@@ -353,6 +362,8 @@ impl Model {
             subject_of,
             crossing,
             unresolved,
+            unresolved_nodes,
+            unresolved_sources,
             enter,
             owners,
             names,
@@ -706,6 +717,8 @@ impl HeapBytes for Model {
             + flat.iter().map(|values| values.heap_bytes()).sum::<usize>()
             + self.crossing.heap_bytes()
             + self.unresolved.heap_bytes()
+            + self.unresolved_nodes.heap_bytes()
+            + self.unresolved_sources.heap_bytes()
             + self.is_from.heap_bytes()
             + self.enter.heap_bytes()
             + self.owners.heap_bytes()

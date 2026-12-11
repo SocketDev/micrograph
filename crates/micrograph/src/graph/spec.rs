@@ -84,7 +84,30 @@ pub struct Walk {
     pub node: i32,
     pub rewrite: Option<Rewrite>,
     pub cross: Option<Crossing>,
-    pub unresolved: Option<usize>,
+    pub unresolved: Option<WalkFlag>,
+    #[serde(default)]
+    pub incomplete: Option<WalkFlag>,
+}
+
+/// A walk flag's index among the flags of `N` and of `from`, where each declares it.
+#[derive(Deserialize, Clone, Copy)]
+pub struct WalkFlag {
+    #[serde(default)]
+    pub node: Option<usize>,
+    #[serde(default)]
+    pub from: Option<usize>,
+}
+
+impl WalkFlag {
+    pub fn of(&self, walk: &Walk, kind: i32) -> Option<usize> {
+        if kind == walk.node {
+            self.node
+        } else if kind == walk.from {
+            self.from
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -284,6 +307,14 @@ impl Spec {
             Some(walk) => Ok(walk),
             None => error(format!("The spec has no walk {name}")),
         }
+    }
+
+    pub fn form_has(&self, kind: i32, form: usize, flag: usize) -> bool {
+        self.kind(kind)
+            .and_then(|kind| kind.forms.get(form))
+            .and_then(|form| form.flags.get(flag))
+            .copied()
+            .unwrap_or(false)
     }
 
     pub fn subject(&self, name: &str) -> Option<&Subject> {
