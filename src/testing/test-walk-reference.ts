@@ -5,7 +5,7 @@ export function fieldsAt(doc: readonly unknown[], at: number): Fields {
   return typeof record === 'object' && record !== null && !Array.isArray(record) ? { ...record } : {}
 }
 
-function numbers(value: unknown): number[] {
+export function numbers(value: unknown): number[] {
   return Array.isArray(value) ? value.filter(item => typeof item === 'number') : []
 }
 

@@ -7,7 +7,7 @@ use num_bigint::BigUint;
 
 use crate::query::counts::Count;
 use crate::query::engine::{
-    Answer, Failure, Listing, Nodes, Occurrences, Universe, UniverseNodes, Value,
+    Answer, Failure, Listing, Nodes, Occurrences, Universe, UniverseNodes, Value, Variant,
 };
 use crate::query::relation::{PathListing, PathSegment, WhyListing};
 use crate::query::subjects::SubjectSet;
@@ -81,6 +81,17 @@ fn paths(paths: &[Vec<PathSegment>]) -> Json {
         .collect()
 }
 
+fn variants(found: &[Variant]) -> Json {
+    let listing = |variant: &Variant| {
+        json!({
+            "workspace": variant.workspace,
+            "package": variant.package,
+            "dependencies": variant.dependencies,
+        })
+    };
+    json!({ "sort": "variants", "listings": found.iter().map(listing).collect::<Vec<_>>() })
+}
+
 fn why(found: &[WhyListing]) -> Json {
     let listing = |listing: &WhyListing| {
         let mut written = json!({
@@ -144,6 +155,7 @@ fn value(value: &Value, handles: &mut Handles) -> Json {
         Value::Shortest(found) => listings("shortest", found),
         Value::All(found) => listings("all", found),
         Value::Why(found) => why(found),
+        Value::Variants(found) => variants(found),
         Value::Graphs(graphs) => json!({
             "sort": "graph",
             "graphs": graphs

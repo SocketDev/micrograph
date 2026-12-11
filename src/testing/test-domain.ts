@@ -13,7 +13,11 @@ export function example(file: string): string {
   return block ?? ''
 }
 
-export function richSpecWithout(field: 'uses' | 'unreached'): GraphSpec {
+export function exampleDoc(): unknown[] {
+  return JSON.parse(example('rich-sbom.md'))
+}
+
+export function richSpecWithout(field: 'uses' | 'unreached' | 'workspace' | 'reads'): GraphSpec {
   const json = structuredClone(specJson)
   Reflect.deleteProperty(json.domain, field)
   return compileGraphSpec(json)

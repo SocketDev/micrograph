@@ -145,6 +145,8 @@ export type GraphDomain = {
   readonly dependencies: { readonly kind: number; readonly slot: number }
   readonly uses?: string
   readonly unreached?: string
+  readonly workspace?: string
+  readonly reads?: string
 }
 
 export type GraphEdgeSet = {
@@ -1225,12 +1227,23 @@ export function compileGraphSpec(json: unknown): GraphSpec {
     if (unreached && unreached.node !== kind) {
       fail('domain.unreached', `is not a walk over ${kinds[kind]?.name}`)
     }
+    const workspace =
+      domain['workspace'] === undefined ? undefined : subjectNamed(subjects, domain['workspace'], 'domain.workspace')
+    const reads = domain['reads'] === undefined ? undefined : subjectNamed(subjects, domain['reads'], 'domain.reads')
+    if (reads && reads.levels.at(-1)?.kind !== kind) {
+      fail('domain.reads', `ends in no ${kinds[kind]?.name}`)
+    }
+    if (workspace && reads && (workspace === reads || !shortestChains(reads.name, lifts.filter(lift => lift.form === 'end')).has(workspace.name))) {
+      fail('domain.reads', `lies below no ${workspace.name}`)
+    }
     return {
       walk: walk.name,
       package: packageKind,
       dependencies: { kind, slot },
       ...(uses ? { uses: uses.name } : {}),
       ...(unreached ? { unreached: unreached.name } : {}),
+      ...(workspace ? { workspace: workspace.name } : {}),
+      ...(reads ? { reads: reads.name } : {}),
     }
   }
   const domain = spec['domain'] === undefined ? undefined : compileDomain(spec['domain'])
