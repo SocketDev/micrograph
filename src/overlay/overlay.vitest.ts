@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { canonicalJson, isJsonValue } from '../util/canonical-json.js'
 import { GRAPH_MAX_VALUE_DEPTH } from './overlay-records.js'
+import { GraphItemWriter } from './overlay-items.js'
 import { GraphTextError } from '../graph/graph-validate.js'
 import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import {
@@ -1025,6 +1026,133 @@ describe('Writing overlay records', () => {
     expect((await overlays.encode()).map(record => record.name)).toEqual([
       'test.written',
     ])
+  })
+})
+
+describe('Writing a loaded document again', () => {
+  const linesWritten = (written: boolean) =>
+    defineGraphOverlayRegistry({
+      ...MICRO_SBOM_OVERLAYS,
+      'example.advisory': { shared: true, value: { type: 'json' }, isValue: isAdvisory },
+      'example.affects': {
+        subject: 'package',
+        repeatable: true,
+        value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
+        isValue: isAdvisory,
+      },
+      'test.lines': {
+        subject: 'package',
+        repeatable: false,
+        value: { type: 'list', items: { type: 'shared', name: 'example.advisory', value: { type: 'json' } } },
+        written,
+        isValue: (value: unknown): value is readonly Advisory[] => Array.isArray(value) && value.every(isAdvisory),
+      },
+    })
+
+  it('writes a loaded document as read, from its spaces until a value changes', async () => {
+    const { store, a, b, c1 } = replaced(newStore())
+    const overlays = overlaysOf(store)
+    for (const [subject, id] of [[a, 'EX-2'], [b, 'EX-1'], [c1, 'EX-2']] as const) {
+      overlays.set('example.affects', [subject], advisory(id))
+    }
+    const doc = await overlays.document()
+    const read = await MicroSBOMOverlays.load(doc, identity, HOST)
+    const seed = vi.spyOn(GraphItemWriter.prototype, 'seed')
+    try {
+      expect(await read.document()).toEqual(doc)
+      expect(seed).toHaveBeenCalledTimes(1)
+      overlays.set('example.affects', [a], advisory('EX-0'))
+      read.set('example.affects', [await packageIn(read.store, 'pkg:maven/x/a')], advisory('EX-0'))
+      expect(await read.document()).toEqual(await overlays.document())
+      expect(seed).toHaveBeenCalledTimes(1)
+    } finally {
+      seed.mockRestore()
+    }
+  })
+
+  it('collects the items again after a refused atomic write', async () => {
+    const { store, a } = replaced(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('example.affects', [a], advisory('EX-1'))
+    const doc = await overlays.document()
+    const read = await MicroSBOMOverlays.load(doc, identity, HOST)
+    const [subject = -1] = (await read.store.numbering()).table('package')
+    expect(() =>
+      read.atomically(() => {
+        read.set('example.affects', [subject], advisory('EX-0'))
+        throw new Error('refused')
+      }),
+    ).toThrow('refused')
+    const seed = vi.spyOn(GraphItemWriter.prototype, 'seed')
+    try {
+      expect(await read.document()).toEqual(doc)
+      expect(seed).not.toHaveBeenCalled()
+    } finally {
+      seed.mockRestore()
+    }
+  })
+
+  it('collects the items again where a listed value is one no subject uses', async () => {
+    const store = newStore()
+    app(store, Array.from({ length: 40 }, (_, at) => store.add(dep(store.add(pkg(`pkg:maven/x/p${at}`))))))
+    const overlays = overlaysOf(store)
+    const uses = await storeSubjects(store, 'use')
+    for (const [at, use] of uses.entries()) {
+      overlays.set('example.fixedBy', use, advisory(`EX-${at % 12}`))
+    }
+    const doc = await overlays.document()
+    const unused = doc.map(record =>
+      record.type === 'overlay' && record.name === 'example.fixedBy' && 'column' in record && typeof record.column === 'string'
+        ? { ...record, column: record.column.replaceAll('b', '0') }
+        : record,
+    )
+    expect(unused).not.toEqual(doc)
+    const read = await MicroSBOMOverlays.load(unused, identity, HOST)
+    const seed = vi.spyOn(GraphItemWriter.prototype, 'seed')
+    try {
+      const written = await read.document()
+      expect(advisoriesOf(written)).toEqual(advisoriesOf(doc).slice(0, -1))
+      expect(await validateMicroSBOM(written, HOST)).toEqual([])
+      expect(seed).not.toHaveBeenCalled()
+    } finally {
+      seed.mockRestore()
+    }
+  })
+
+  it('collects the items again where a shared space has one no value holds', async () => {
+    const { store, a } = replaced(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('example.affects', [a], advisory('EX-1'))
+    const doc = await overlays.document()
+    const unheld = doc.map(record =>
+      record.type === 'overlay' && record.name === 'example.advisory'
+        ? { ...record, subjects: 2, entries: [advisory('EX-1'), advisory('EX-9')] }
+        : record,
+    )
+    expect(await validateMicroSBOM(unheld, HOST)).toEqual([])
+    const read = await MicroSBOMOverlays.load(unheld, identity, HOST)
+    const seed = vi.spyOn(GraphItemWriter.prototype, 'seed')
+    try {
+      expect(await read.document()).toEqual(doc)
+      expect(seed).not.toHaveBeenCalled()
+    } finally {
+      seed.mockRestore()
+    }
+  })
+
+  it('writes none of the items only an overlay that is not written holds', async () => {
+    const { store, guava } = reactor(newStore())
+    const both = new MicroSBOMOverlays(store, linesWritten(true))
+    const affectsOnly = new MicroSBOMOverlays(store, linesWritten(false))
+    for (const overlays of [both, affectsOnly]) {
+      overlays.set('example.affects', [guava], advisory('EX-1'))
+      overlays.set('test.lines', [guava], [advisory('EX-2'), advisory('EX-1')])
+    }
+    const read = await MicroSBOMOverlays.load(await both.document(), identity, linesWritten(false))
+    const doc = await read.document()
+    expect(doc).toEqual(await affectsOnly.document())
+    expect(advisoriesOf(doc)).toEqual([advisory('EX-1')])
+    expect(await validateMicroSBOM(doc, linesWritten(false))).toEqual([])
   })
 })
 
@@ -2530,6 +2658,7 @@ describe('defineGraphOverlayRegistry', () => {
     expect(await validateMicroSBOM(doc, repeatable)).toEqual([])
     const read = await MicroSBOMOverlays.load(doc, identity, repeatable)
     expect(read.all('example.either', [await packageIn(read.store, GUAVA)])).toEqual(['seven', 7])
+    expect(await read.document()).toEqual(doc)
     const misplaced = doc.map(record =>
       record.type === 'overlay' && record.name === 'example.either//count' ? { ...record, entries: ['six'] } : record,
     )
