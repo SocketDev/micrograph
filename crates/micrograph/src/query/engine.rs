@@ -20,6 +20,7 @@ use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
 use crate::query::paths::{
     ConeCache, Subgraph, all_paths, condense, count_paths, paths_with, shortest, subgraph,
 };
+use crate::query::relation::{Reach, Relation, SourceGraph};
 use crate::query::shortest::{ShortestPaths, shortest_paths_error};
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Operation, SetBuilder, Space, SubjectSet, charge_sort,
@@ -140,6 +141,10 @@ pub enum Value {
     Counts(Arc<Vec<(i64, Count)>>),
     Intos(Arc<Vec<IntoAnswer>>),
     Chains(Arc<Vec<Chains>>),
+    Relation(Arc<Relation>),
+    PathCounts(Arc<Vec<(i32, i32, Count)>>),
+    Reaches(Arc<Vec<Reach>>),
+    Graphs(Arc<Vec<SourceGraph>>),
 }
 
 impl Value {
@@ -154,6 +159,10 @@ impl Value {
             Value::Counts(_) => "counts",
             Value::Intos(_) => "intos",
             Value::Chains(_) => "chains",
+            Value::Relation(_) => "relation",
+            Value::PathCounts(_) => "count",
+            Value::Reaches(_) => "reaches",
+            Value::Graphs(_) => "graph",
         }
     }
 }
@@ -574,7 +583,13 @@ impl Evaluation<'_> {
             }
         }
         let mut scope = HashMap::default();
-        self.run(node, &mut scope)
+        match self.run(node, &mut scope)? {
+            Value::Relation(_) => query_error(
+                Rule::Sort,
+                "A query answers nodes, subjects or a selector, not paths".into(),
+            ),
+            value => Ok(value),
+        }
     }
 
     fn scope(&mut self) -> (&mut Engine, Scope<'_>) {
@@ -898,15 +913,56 @@ impl Scope<'_> {
                 }
                 Ok(Value::Paths(Arc::new(found)))
             }
-            Node::Count { input } => {
-                let graphs = self.subgraphs_of(engine, input, scope)?;
-                let mut found = Vec::new();
-                for graph in graphs.iter() {
-                    found.push((graph.source, count_paths(graph, self.work)?.count));
+            Node::Count { input } => match self.run(engine, input, scope)? {
+                Value::Relation(relation) => {
+                    Ok(Value::PathCounts(Arc::new(relation.counts(self.work)?)))
                 }
-                Ok(Value::Counts(Arc::new(found)))
+                Value::Subgraphs(graphs) => {
+                    let mut found = Vec::new();
+                    for graph in graphs.iter() {
+                        found.push((graph.source, count_paths(graph, self.work)?.count));
+                    }
+                    Ok(Value::Counts(Arc::new(found)))
+                }
+                other => query_error(
+                    Rule::Sort,
+                    format!("count takes paths, not {}", other.sort()),
+                ),
+            },
+            Node::Paths {
+                walk,
+                cross,
+                sources,
+                targets,
+            } => {
+                let sources = self.nodes_of(engine, sources, scope)?;
+                let targets = self.nodes_of(engine, targets, scope)?;
+                let (model, unresolved) = engine.unresolved_of(walk, self.work)?;
+                let relation = Relation::build(
+                    &model,
+                    engine.spec.walks[model.walk].from,
+                    &sources,
+                    &targets,
+                    cross.map(entry_of),
+                    &unresolved.nodes,
+                    self.work,
+                )?;
+                self.caveat.extend(relation.caveat());
+                Ok(Value::Relation(Arc::new(relation)))
             }
-            Node::Paths { input, limit } => {
+            Node::Reaches { input } => {
+                let relation = self.relation_of(engine, input, scope)?;
+                Ok(Value::Reaches(Arc::new(relation.reaches(self.work)?)))
+            }
+            Node::Graph { input } => {
+                let relation = self.relation_of(engine, input, scope)?;
+                Ok(Value::Graphs(Arc::new(relation.graphs(self.work)?)))
+            }
+            Node::Sources { input } => {
+                let relation = self.relation_of(engine, input, scope)?;
+                Ok(Value::Nodes(Nodes::plain(relation.sources())))
+            }
+            Node::FirstPaths { input, limit } => {
                 let graphs = self.subgraphs_of(engine, input, scope)?;
                 let mut found = Vec::new();
                 let mut left = *limit;
@@ -984,6 +1040,18 @@ impl Scope<'_> {
                 )?;
                 Ok(Value::Intos(Arc::new(answers)))
             }
+        }
+    }
+
+    fn relation_of(
+        &mut self,
+        engine: &mut Engine,
+        at: &Node,
+        scope: &mut HashMap<String, Value>,
+    ) -> Done<Arc<Relation>> {
+        match self.run(engine, at, scope)? {
+            Value::Relation(relation) => Ok(relation),
+            other => query_error(Rule::Sort, format!("Expected paths, not {}", other.sort())),
         }
     }
 

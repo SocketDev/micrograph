@@ -122,7 +122,7 @@ fn subject_of(model: &Model, node: i32) -> i32 {
         .unwrap_or(-1)
 }
 
-fn enter_of(model: &Model, into: i32) -> &[i32] {
+pub fn enter_of(model: &Model, into: i32) -> &[i32] {
     model.enter.as_ref().map_or(&[], |enter| enter.of(into))
 }
 

@@ -83,7 +83,15 @@ export type GraphQueryNode =
       readonly targets: GraphQueryNode
     }
   | { readonly op: 'shortest' | 'count' | 'allPaths'; readonly input: GraphQueryNode }
-  | { readonly op: 'paths'; readonly input: GraphQueryNode; readonly limit: number }
+  | { readonly op: 'firstPaths'; readonly input: GraphQueryNode; readonly limit: number }
+  | {
+      readonly op: 'paths'
+      readonly walk: string
+      readonly cross?: GraphCrossingEntry
+      readonly sources: GraphQueryNode
+      readonly targets: GraphQueryNode
+    }
+  | { readonly op: 'reaches' | 'graph' | 'sources'; readonly input: GraphQueryNode }
   | {
       readonly op: 'into'
       readonly walk: string
@@ -108,6 +116,10 @@ export type GraphQuerySort =
   | 'intos'
   | 'chains'
   | 'rewrites'
+  | 'count'
+  | 'reaches'
+  | 'graph'
+  | `paths:${string}`
   | `subjects:${string}`
   | `occurrences:${string}`
 
@@ -277,10 +289,35 @@ export class SubgraphsExpr extends QueryExpr<'subgraphs'> {
     return new QueryExpr({ op: 'count', input: this.node }, 'counts')
   }
   paths(limit: number): QueryExpr<'paths'> {
-    return new QueryExpr({ op: 'paths', input: this.node, limit }, 'paths')
+    return new QueryExpr({ op: 'firstPaths', input: this.node, limit }, 'paths')
   }
   allPaths(): QueryExpr<'paths'> {
     return new QueryExpr({ op: 'allPaths', input: this.node }, 'paths')
+  }
+}
+
+/** The paths of a walk from sources to targets (§4.4), read through a selector. */
+export class PathsExpr<W extends string> extends QueryExpr<`paths:${W}`> {
+  constructor(
+    node: GraphQueryNode,
+    readonly walk: W,
+  ) {
+    super(node, `paths:${walk}`)
+  }
+  override withNode(node: GraphQueryNode): PathsExpr<W> {
+    return new PathsExpr(node, this.walk)
+  }
+  count(): QueryExpr<'count'> {
+    return new QueryExpr({ op: 'count', input: this.node }, 'count')
+  }
+  reaches(): QueryExpr<'reaches'> {
+    return new QueryExpr({ op: 'reaches', input: this.node }, 'reaches')
+  }
+  graph(): QueryExpr<'graph'> {
+    return new QueryExpr({ op: 'graph', input: this.node }, 'graph')
+  }
+  sources(): NodesExpr {
+    return new NodesExpr({ op: 'sources', input: this.node })
   }
 }
 
@@ -350,6 +387,13 @@ export const Q = {
     targets: NodesExpr,
   ): SubgraphsExpr {
     return new SubgraphsExpr({ op: 'subgraph', walk, sources: sources.node, targets: targets.node })
+  },
+  /** Without `cross`, nothing is crossed. */
+  paths<W extends string>(walk: W, sources: NodesExpr, targets: NodesExpr, cross?: GraphCrossingEntry): PathsExpr<W> {
+    return new PathsExpr(
+      { op: 'paths', walk, ...(cross === undefined ? {} : { cross }), sources: sources.node, targets: targets.node },
+      walk,
+    )
   },
   into(walk: string, targets: NodesExpr, entry: GraphCrossingEntry = 'all'): QueryExpr<'intos'> {
     return new QueryExpr({ op: 'into', walk, targets: targets.node, entry }, 'intos')
@@ -523,6 +567,17 @@ export type GraphChains = {
   readonly total?: GraphCount
 }
 
+export type GraphPathCount = { readonly source: number; readonly target: number; readonly count: GraphCount }
+
+export type GraphReach = { readonly source: number; readonly reaches: boolean; readonly unresolved: readonly number[] }
+
+/** States as `[source, node]` in position order; edges index them, one per list entry. */
+export type GraphSourceGraph = {
+  readonly source: number
+  readonly states: readonly (readonly [source: number, node: number])[]
+  readonly edges: readonly (readonly [from: number, to: number])[]
+}
+
 export type GraphQueryValue =
   | GraphNodes
   | { readonly sort: 'subjects'; readonly set: GraphSubjectSet }
@@ -539,6 +594,9 @@ export type GraphQueryValue =
   | { readonly sort: 'intos'; readonly intos: readonly GraphIntoAnswer[] }
   | { readonly sort: 'chains'; readonly chains: readonly GraphChains[] }
   | { readonly sort: 'rewrites'; readonly rewrites: readonly GraphRewriteUse[] }
+  | { readonly sort: 'count'; readonly counts: readonly GraphPathCount[] }
+  | { readonly sort: 'reaches'; readonly reaches: readonly GraphReach[] }
+  | { readonly sort: 'graph'; readonly graphs: readonly GraphSourceGraph[] }
 
 // The unresolved nodes the search passed, each of which may hide matches.
 export type GraphQueryProblem = { readonly kind: 'unresolved'; readonly nodes: readonly number[] }
@@ -650,6 +708,9 @@ function sortOf(sort: string): GraphQuerySort {
     case 'intos':
     case 'chains':
     case 'rewrites':
+    case 'count':
+    case 'reaches':
+    case 'graph':
       return sort
   }
   const at = sort.indexOf(':')

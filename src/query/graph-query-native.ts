@@ -171,7 +171,10 @@ export type NativeQueryValue =
         readonly edges: readonly (readonly [node: number, targets: readonly number[]])[]
       })[]
     }
-  | Extract<GraphQueryValue, { readonly sort: 'paths' | 'counts' | 'intos' | 'chains' | 'rewrites' }>
+  | Extract<
+      GraphQueryValue,
+      { readonly sort: 'paths' | 'counts' | 'intos' | 'chains' | 'rewrites' | 'count' | 'reaches' | 'graph' }
+    >
 
 export type NativeQueryResult = (
   | { readonly ok: true; readonly value: NativeQueryValue }

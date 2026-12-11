@@ -186,7 +186,7 @@ pub fn for_each_strongly_connected(edges: &Lists, visit: &mut dyn FnMut(&mut Vec
 }
 
 /// Strongly connected components, numbered so each comes after those it reaches.
-fn components_of(size: usize, edges: &Lists) -> Components {
+pub(crate) fn components_of(size: usize, edges: &Lists) -> Components {
     let mut of = vec![-1i32; size];
     let mut order = Vec::new();
     let mut start = vec![0i32];

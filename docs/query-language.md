@@ -185,7 +185,7 @@ A path is written as its **segments**, the maximal runs of states of one source:
 
 ### 4.5 Condensed paths
 
-A path is **condensed** when, in each strongly connected component of the graph it lies in, the states it visits form that component's canonical route between its first and last state there. The canonical route is the shortest, and the lexicographically least among the shortest.
+A path is **condensed** when, in each strongly connected component of the graph it lies in, the states it visits form that component's canonical route between its first and last state there. The canonical route is the shortest, and the lexicographically least among the shortest. Among parallel edges, a canonical route takes the earliest list entry.
 
 - Condensed paths are simple, since a simple path visits each component in one run.
 - The first simple path in path order is condensed: swapping in a component's canonical route never makes a path later. So `shortest 1` is GQL's `ANY SHORTEST`, made deterministic.
@@ -252,12 +252,13 @@ Rule    ::= "param" | "limit"                              -- §9
 | `count` | `{source, target, count}`, count exact | source, then target |
 | `shortest`, `all` | `{source, target, paths: [[Segment+]+]}` | source, target; paths in path order |
 | `reaches` | `{source, reaches, unresolved: [Nat*]}`, every source | source |
-| `graph` | `{source, states, edges}` | source; states, then edges, in position order |
+| `graph` | `{source, states: [[source, node]+], edges: [[Nat, Nat]*]}` | source; states in position order; edges as indices into `states`, one per list entry, ascending |
 | `why` | `{package, source?, paths, total?}` | package, then source |
 | `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in §8 order, then package |
 
 - Walk answers are keyed by node, not subject: a reading depends only on its source node (RS §5). `at(subjects(K), …)` maps nodes to subjects.
 - Counts are natural numbers of any size.
+- `count`, `shortest` and `all` leave out pairs with no path; only `reaches` lists every source.
 
 ## 7. Unresolved nodes and the caveat
 

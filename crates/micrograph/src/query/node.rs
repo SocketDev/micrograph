@@ -147,10 +147,25 @@ pub enum Node {
     AllPaths {
         input: Box<Node>,
     },
-    Paths {
+    FirstPaths {
         input: Box<Node>,
         #[serde(deserialize_with = "read_number")]
         limit: f64,
+    },
+    Paths {
+        walk: String,
+        cross: Option<Entry>,
+        sources: Box<Node>,
+        targets: Box<Node>,
+    },
+    Reaches {
+        input: Box<Node>,
+    },
+    Graph {
+        input: Box<Node>,
+    },
+    Sources {
+        input: Box<Node>,
     },
     Into {
         walk: String,
@@ -197,7 +212,11 @@ impl Node {
             Node::Shortest { .. } => "shortest",
             Node::Count { .. } => "count",
             Node::AllPaths { .. } => "allPaths",
+            Node::FirstPaths { .. } => "firstPaths",
             Node::Paths { .. } => "paths",
+            Node::Reaches { .. } => "reaches",
+            Node::Graph { .. } => "graph",
+            Node::Sources { .. } => "sources",
             Node::Into { .. } => "into",
             Node::Chains { .. } => "chains",
         }
@@ -241,6 +260,10 @@ enum Sort {
     Counts,
     Intos,
     Chains,
+    Relation { walk: String, sources: Vec<i32> },
+    Count,
+    Reaches,
+    Graph,
 }
 
 impl Sort {
@@ -255,6 +278,10 @@ impl Sort {
             Sort::Counts => "counts".into(),
             Sort::Intos => "intos".into(),
             Sort::Chains => "chains".into(),
+            Sort::Relation { walk, .. } => format!("paths:{walk}"),
+            Sort::Count => "count".into(),
+            Sort::Reaches => "reaches".into(),
+            Sort::Graph => "graph".into(),
         }
     }
 }
@@ -305,6 +332,15 @@ pub fn compile(
         scopes: vec![HashMap::default()],
     };
     let sort = compiler.sort_of(node, 0.0)?;
+    if let Sort::Relation { .. } = sort {
+        return query_error(
+            Rule::Sort,
+            format!(
+                "A query answers nodes, subjects or a selector, not {}",
+                sort.name()
+            ),
+        );
+    }
     let mut params = compiler.params;
     params.sort_by(|a, b| compare_code_units(a, b));
     params.dedup();
@@ -362,6 +398,22 @@ impl Compiler<'_> {
             Sort::Subgraphs => Ok(()),
             found => takes(op, "subgraphs", &found),
         }
+    }
+
+    fn relation(&mut self, input: &Node, depth: f64, op: &str) -> Done<Vec<i32>> {
+        match self.sort_of(input, depth)? {
+            Sort::Relation { sources, .. } => Ok(sources),
+            found => takes(op, "paths", &found),
+        }
+    }
+
+    fn kind_names(&self, kinds: &[i32]) -> String {
+        kinds
+            .iter()
+            .filter_map(|&kind| self.spec.kind(kind))
+            .map(|kind| kind.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     fn arg(&mut self, value: &Option<Arg>) {
@@ -577,19 +629,75 @@ impl Compiler<'_> {
                 self.nodes(targets, deeper, op)?;
                 Sort::Subgraphs
             }
-            Node::Paths { input, limit } => {
+            Node::FirstPaths { input, limit } => {
                 positive(*limit, "limit", op)?;
                 self.subgraphs(input, deeper, op)?;
                 Sort::Paths
             }
+            Node::Paths {
+                walk,
+                cross,
+                sources,
+                targets,
+            } => {
+                let spec_walk = self.walk_of(walk)?;
+                let (from, node) = (spec_walk.from, spec_walk.node);
+                let into = match (cross, spec_walk.cross) {
+                    (Some(_), None) => {
+                        return query_error(
+                            Rule::Spec,
+                            format!("Walk {walk} crosses into nothing"),
+                        );
+                    }
+                    (Some(_), Some(crossing)) => Some(crossing.into),
+                    (None, _) => None,
+                };
+                let allowed: Vec<i32> = std::iter::once(from).chain(into).collect();
+                let source_kinds = self.nodes(sources, deeper, op)?;
+                if let Some(&other) = source_kinds.iter().find(|kind| !allowed.contains(kind)) {
+                    return query_error(
+                        Rule::Sort,
+                        format!(
+                            "paths over {walk} takes sources of {{{}}}, not {}",
+                            self.kind_names(&allowed),
+                            self.kind_names(&[other])
+                        ),
+                    );
+                }
+                let target_kinds = self.nodes(targets, deeper, op)?;
+                if let Some(&other) = target_kinds.iter().find(|&&kind| kind != node) {
+                    return query_error(
+                        Rule::Sort,
+                        format!(
+                            "paths over {walk} takes targets of {}, not {}",
+                            self.kind_names(&[node]),
+                            self.kind_names(&[other])
+                        ),
+                    );
+                }
+                Sort::Relation {
+                    walk: walk.clone(),
+                    sources: source_kinds,
+                }
+            }
+            Node::Reaches { input } => {
+                self.relation(input, deeper, op)?;
+                Sort::Reaches
+            }
+            Node::Graph { input } => {
+                self.relation(input, deeper, op)?;
+                Sort::Graph
+            }
+            Node::Sources { input } => Sort::Nodes(self.relation(input, deeper, op)?),
             Node::Shortest { input } | Node::AllPaths { input } => {
                 self.subgraphs(input, deeper, op)?;
                 Sort::Paths
             }
-            Node::Count { input } => {
-                self.subgraphs(input, deeper, op)?;
-                Sort::Counts
-            }
+            Node::Count { input } => match self.sort_of(input, deeper)? {
+                Sort::Subgraphs => Sort::Counts,
+                Sort::Relation { .. } => Sort::Count,
+                found => return takes(op, "paths", &found),
+            },
             Node::Into { walk, targets, .. } => {
                 self.walk_of(walk)?;
                 self.nodes(targets, deeper, op)?;
