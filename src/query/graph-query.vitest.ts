@@ -616,6 +616,66 @@ describe('the paths relation', () => {
     ])
   })
 
+  it('reads alike sources once', async () => {
+    const chain = 200
+    const stepsWith = async (groups: number) => {
+      const doc: unknown[] = [RICH_SBOM_HEADER, { type: 'package', id: 'x@1' }]
+      const first = doc.length
+      for (let at = 0; at < chain; at++) {
+        doc.push({ type: 'dependency', package: 1, ...(at + 1 < chain ? { dependsOn: [first + at + 1] } : {}) })
+      }
+      const firstGroup = doc.length
+      for (let at = 0; at < groups; at++) {
+        doc.push({ type: 'dependencyGroup', name: 'main', direct: [first] })
+      }
+      const firstMember = doc.length
+      for (let at = 0; at < groups; at++) {
+        doc.push({ type: 'member', key: `m${at}`, dependencyGroups: [firstGroup + at] })
+      }
+      const members = Array.from({ length: groups }, (_, at) => firstMember + at)
+      const workspace = doc.push({ type: 'workspace', root: firstMember, members }) - 1
+      doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
+      const engine = queryEngine(RICH_SBOM_SPEC, doc)
+      const relation = Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('dependency'))
+      return (await valueOf(engine, relation.sources(), 'nodes')).steps
+    }
+    const [fewer, more] = [await stepsWith(20), await stepsWith(40)]
+    expect(more - fewer).toBeLessThan(20 * chain)
+  })
+
+  it('keeps sources on a cycle through a crossing apart', async () => {
+    // g1 reads a, which crosses through c into g2; g2 reads b, then a and c, which crosses back into g2.
+    const doc: unknown[] = [
+      RICH_SBOM_HEADER,
+      { type: 'package', id: 'p@1' },
+      { type: 'package', id: 'q@1' },
+      { type: 'dependency', package: 2 },
+      { type: 'dependency', package: 1, dependsOn: [5, 3] },
+      { type: 'dependency', member: 10, dependsOn: [3] },
+      { type: 'dependency', package: 1, dependsOn: [4, 3] },
+      { type: 'dependencyGroup', name: 'main', direct: [4] },
+      { type: 'dependencyGroup', name: 'main', direct: [6] },
+      { type: 'member', key: 'm1', dependencyGroups: [7] },
+      { type: 'member', key: 'm2', dependencyGroups: [8] },
+      { type: 'workspace', root: 9, members: [9, 10] },
+      { type: 'producer', tool: 't', workspaces: [11] },
+    ]
+    const engine = queryEngine(RICH_SBOM_SPEC, doc)
+    const targets = Q.nodes('package', 'id', 'q@1').listers('subject', 'dependency')
+    for (const cross of ['all', 'matching'] as const) {
+      const relation = Q.paths('group', Q.nodes('dependencyGroup'), targets, cross)
+      const expected = referencePaths(groupWalk(doc), [7, 8], [3], cross, () => false)
+      expect((await valueOf(engine, relation.count(), 'count')).value.counts).toEqual([
+        { source: 7, target: 3, count: 5 },
+        { source: 8, target: 3, count: 3 },
+      ])
+      expect([7, 8].map(source => expected.counts(source, 10_000)?.get(3))).toEqual([5n, 3n])
+      expect((await valueOf(engine, relation.graph(), 'graph')).value.graphs).toEqual(
+        [7, 8].map(source => ({ source, ...expected.graph(source) })),
+      )
+    }
+  })
+
   it('refuses what its walk does not take', () => {
     const atlasEngine = queryEngine(ATLAS, PARALLEL)
     const modulesEngine = queryEngine(RICH_SBOM_SPEC, MODULES)
