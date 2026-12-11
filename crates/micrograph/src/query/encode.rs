@@ -119,6 +119,28 @@ fn value(value: &Value, handles: &mut Handles) -> Json {
                 .map(|answer| json!({ "into": answer.into, "reaches": answer.reaches, "unresolved": answer.unresolved }))
                 .collect::<Vec<_>>(),
         }),
+        Value::Relation(_) => unreachable!("compile refuses a relation as an answer"),
+        Value::PathCounts(counts) => json!({
+            "sort": "count",
+            "counts": counts
+                .iter()
+                .map(|(source, target, found)| json!({ "source": source, "target": target, "count": count(found) }))
+                .collect::<Vec<_>>(),
+        }),
+        Value::Reaches(reaches) => json!({
+            "sort": "reaches",
+            "reaches": reaches
+                .iter()
+                .map(|each| json!({ "source": each.source, "reaches": each.reaches, "unresolved": each.unresolved }))
+                .collect::<Vec<_>>(),
+        }),
+        Value::Graphs(graphs) => json!({
+            "sort": "graph",
+            "graphs": graphs
+                .iter()
+                .map(|graph| json!({ "source": graph.source, "states": graph.states, "edges": graph.edges }))
+                .collect::<Vec<_>>(),
+        }),
         Value::Chains(chains) => json!({
             "sort": "chains",
             "chains": chains

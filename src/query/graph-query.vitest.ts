@@ -4,6 +4,7 @@ import { RICH_SBOM_HEADER, RICH_SBOM_SPEC } from '../format/document.js'
 import { GRAPH_QUERY_LIMITS, GraphQueryError, Q } from './graph-query.js'
 import { ATLAS, ATLAS_HEADER, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../testing/test-atlas-docs.js'
 import { listedNodes, queryEngine, subjectPaths, universeNodes, valueOf } from '../testing/test-query.js'
+import { referencePaths } from '../testing/test-paths-reference.js'
 import { answered, memberLayers, randomModules, withoutUniverse } from '../testing/test-utils.js'
 import {
   compareChains,
@@ -265,6 +266,84 @@ describe('queries over a spec of another format', () => {
 
 })
 
+// Leaf dependencies at even positions are unresolved, so the caveat has nodes to find.
+function withUnresolved(doc: readonly unknown[]): unknown[] {
+  return doc.map((record, at) => {
+    const fields = fieldsAt(doc, at)
+    return fields.type === 'dependency' && 'package' in fields && !('dependsOn' in fields) && at % 2 === 0
+      ? { ...fields, unresolved: true }
+      : record
+  })
+}
+
+describe('paths over a walk, against brute force', () => {
+  const crossings = [undefined, 'all', 'matching'] as const
+  const cases = Array.from({ length: 30 }, (_, at) => at + 1).flatMap(seed => {
+    const atlasDoc = randomAtlas(seed)
+    const modulesDoc = withUnresolved(randomModules(seed))
+    return [
+      {
+        label: `atlas ${seed}`,
+        engine: () => queryEngine(ATLAS, atlasDoc),
+        reference: () => routeWalk(atlasDoc),
+        walk: 'route',
+        cross: undefined,
+        sources: Q.nodes('route'),
+        targets: Q.nodes('place', 'code', 'p0').listers('at', 'stop'),
+        isUnresolved: () => false,
+      },
+      ...crossings.map(cross => ({
+        label: `modules ${seed}, ${cross ?? 'uncrossed'}`,
+        engine: () => queryEngine(RICH_SBOM_SPEC, modulesDoc),
+        reference: () => groupWalk(modulesDoc),
+        walk: 'group',
+        cross,
+        sources: cross ? Q.nodes('dependencyGroup').union(Q.nodes('member')) : Q.nodes('dependencyGroup'),
+        targets: Q.nodes('package', 'id', 'p0@1').listers('subject', 'dependency'),
+        isUnresolved: (node: number) => fieldsAt(modulesDoc, node)['unresolved'] === true,
+      })),
+    ]
+  })
+  let counted = 0
+
+  it.each(cases)('answers each selector, $label', async ({ engine: build, reference, walk, cross, sources, targets, isUnresolved }) => {
+    const engine = build()
+    const from = (await valueOf(engine, sources, 'nodes')).value.nodes
+    const to = (await valueOf(engine, targets, 'nodes')).value.nodes
+    const expected = referencePaths(reference(), from, to, cross, isUnresolved)
+    const relation = Q.paths(walk, sources, targets, cross)
+    const caveat = [...new Set(from.flatMap(source => expected.unresolved(source)))].sort((a, b) => a - b)
+
+    const reaches = await valueOf(engine, relation.reaches(), 'reaches')
+    expect(reaches.value.reaches).toEqual(
+      from.map(source => ({ source, reaches: expected.reaches(source), unresolved: expected.unresolved(source) })),
+    )
+    expect(reaches.caveat).toEqual(caveat)
+    expect((await valueOf(engine, relation.sources(), 'nodes')).value.nodes).toEqual(from.filter(expected.reaches))
+    expect((await valueOf(engine, relation.graph(), 'graph')).value.graphs).toEqual(
+      from.flatMap(source => {
+        const graph = expected.graph(source)
+        return graph ? [{ source, ...graph }] : []
+      }),
+    )
+    const counts = await valueOf(engine, relation.count(), 'count')
+    expect(counts.caveat).toEqual(caveat)
+    const searched = from.map(source => ({ source, found: expected.counts(source, 200_000) }))
+    if (searched.every(({ found }) => found)) {
+      counted++
+      expect(counts.value.counts.map(({ source, target, count }) => ({ source, target, count: BigInt(count) }))).toEqual(
+        searched.flatMap(({ source, found }) =>
+          [...(found ?? [])].sort(([a], [b]) => a - b).map(([target, count]) => ({ source, target, count })),
+        ),
+      )
+    }
+  })
+
+  it('counts against the search for most cases', () => {
+    expect(counted).toBeGreaterThan(cases.length / 2)
+  })
+})
+
 describe('each walk source’s paths, against brute force', () => {
   const cases = Array.from({ length: 40 }, (_, at) => at + 1).flatMap(seed => {
     const atlasDoc = randomAtlas(seed)
@@ -498,7 +577,62 @@ describe('the query language over a spec of another format', () => {
     const engine = await engineOf(atlas())
     const graphs = Q.subgraph('route', Q.subjects('route'), AT_D)
     expect(() => engine.compile(graphs.paths(1))).not.toThrow()
-    expect(() => engine.compile(graphs.paths(limit))).toThrow('paths takes a positive whole limit')
+    expect(() => engine.compile(graphs.paths(limit))).toThrow('firstPaths takes a positive whole limit')
+  })
+})
+
+function refusal(compile: () => unknown): string | undefined {
+  try {
+    compile()
+  } catch (error) {
+    return error instanceof GraphQueryError ? error.rule : 'not a query error'
+  }
+  return undefined
+}
+
+describe('the paths relation', () => {
+  // A detour from C to B gives A two edges to B.
+  const PARALLEL: unknown[] = [
+    ATLAS_HEADER,
+    { is: 'place', code: 'p0' },
+    { is: 'stop', place: 1, next: [3, 4] },
+    { is: 'stop', place: 1 },
+    { is: 'stop', place: 1 },
+    { is: 'detour', skip: 4, take: 3 },
+    { is: 'route', label: 'r', starts: [2], detours: [5] },
+    { is: 'region', name: 'all', routes: [6] },
+    { is: 'map', title: 't', regions: [7] },
+  ]
+
+  it('counts and draws parallel edges as distinct paths', async () => {
+    const engine = queryEngine(ATLAS, PARALLEL)
+    const relation = Q.paths('route', Q.nodes('route'), Q.nodes('stop'))
+    expect((await valueOf(engine, relation.count(), 'count')).value.counts).toEqual([
+      { source: 6, target: 2, count: 1 },
+      { source: 6, target: 3, count: 2 },
+    ])
+    expect((await valueOf(engine, relation.graph(), 'graph')).value.graphs).toEqual([
+      { source: 6, states: [[6, 2], [6, 3]], edges: [[0, 1], [0, 1]] },
+    ])
+  })
+
+  it('refuses what its walk does not take', () => {
+    const atlasEngine = queryEngine(ATLAS, PARALLEL)
+    const modulesEngine = queryEngine(RICH_SBOM_SPEC, MODULES)
+    const route = (sources: NodesExpr, targets: NodesExpr, cross?: 'all') =>
+      refusal(() => atlasEngine.compile(Q.paths('route', sources, targets, cross).count()))
+    expect(route(Q.nodes('route'), Q.nodes('stop'))).toBeUndefined()
+    expect(route(Q.nodes('region'), Q.nodes('stop'), 'all')).toBeUndefined()
+    expect(route(Q.nodes('region'), Q.nodes('stop'))).toBe('sort')
+    expect(route(Q.nodes('stop'), Q.nodes('stop'))).toBe('sort')
+    expect(route(Q.nodes('route'), Q.nodes('place'))).toBe('sort')
+    expect(refusal(() => atlasEngine.compile(Q.paths('route', Q.nodes('route'), Q.nodes('stop'))))).toBe('sort')
+    expect(refusal(() => atlasEngine.compile({ op: 'count', input: Q.nodes('stop').node }))).toBe('sort')
+    expect(
+      refusal(() =>
+        modulesEngine.compile(Q.paths('unreached', Q.nodes('workspace'), Q.nodes('dependency'), 'all').count()),
+      ),
+    ).toBe('spec')
   })
 })
 

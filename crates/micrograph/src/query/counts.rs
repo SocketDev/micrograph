@@ -42,6 +42,14 @@ impl Count {
         }
     }
 
+    /// Machine words, as B1 charges a count added.
+    pub fn words(&self) -> usize {
+        match self {
+            Count::Small(_) => 1,
+            Count::Big(big) => big.bits().div_ceil(64).max(1) as usize,
+        }
+    }
+
     pub fn is_zero(&self) -> bool {
         match self {
             Count::Small(value) => *value == 0,

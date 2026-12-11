@@ -1,0 +1,200 @@
+import type { GraphCrossingEntry } from '../query/graph-query.js'
+import type { ReferenceWalk } from './test-walk-reference.js'
+
+type State = readonly [source: number, node: number]
+
+export type ReferenceGraph = { readonly states: readonly State[]; readonly edges: readonly (readonly [number, number])[] }
+
+export type ReferencePaths = {
+  /** Per target, the number of condensed paths from `source`; undefined past `most` steps of search. */
+  counts(source: number, most: number): Map<number, bigint> | undefined
+  reaches(source: number): boolean
+  unresolved(source: number): number[]
+  graph(source: number): ReferenceGraph | undefined
+}
+
+function compareStates(a: State, b: State): number {
+  return a[0] - b[0] || a[1] - b[1]
+}
+
+/** §1's reading graph of `sources`, crossed under `cross`, and §4.4–4.5's paths over it, by search. */
+export function referencePaths(
+  walk: ReferenceWalk,
+  sources: readonly number[],
+  targets: readonly number[],
+  cross: GraphCrossingEntry | undefined,
+  isUnresolved: (node: number) => boolean,
+): ReferencePaths {
+  const states: State[] = []
+  const ids = new Map<string, number>()
+  const id = (source: number, node: number): number => {
+    const key = `${source}:${node}`
+    const known = ids.get(key)
+    if (known !== undefined) {
+      return known
+    }
+    states.push([source, node])
+    ids.set(key, states.length - 1)
+    return states.length - 1
+  }
+  const fromSources = new Set(walk.sources)
+  const rootsOf = new Map<number, number[]>()
+  for (const source of sources) {
+    const walked = fromSources.has(source) ? [source] : walk.enter(source)
+    const roots = new Set(walked.flatMap(each => walk.roots(each).map(root => id(each, root))))
+    rootsOf.set(source, [...roots].sort((a, b) => a - b))
+  }
+  const out: number[][] = []
+  for (let at = 0; at < states.length; at++) {
+    const [source, node] = stateAt(states, at)
+    const next = walk.steps(source, node).map(child => id(source, child))
+    const into = cross === undefined ? undefined : walk.crossesInto(node)
+    if (into !== undefined) {
+      for (const entered of walk.enter(into)) {
+        if (cross === 'all' || walk.name(entered) === walk.name(source)) {
+          next.push(...walk.roots(entered).map(root => id(entered, root)))
+        }
+      }
+    }
+    out.push(next)
+  }
+  const edgesOf = (at: number): readonly number[] => out[at] ?? []
+  const reach = (from: readonly number[]): Set<number> => {
+    const seen = new Set(from)
+    const walking = [...from]
+    for (let state = walking.pop(); state !== undefined; state = walking.pop()) {
+      for (const next of edgesOf(state)) {
+        if (!seen.has(next)) {
+          seen.add(next)
+          walking.push(next)
+        }
+      }
+    }
+    return seen
+  }
+  const reached = states.map((_, at) => reach([at]))
+  const together = (a: number, b: number) => (reached[a]?.has(b) ?? false) && (reached[b]?.has(a) ?? false)
+  const wanted = new Set(targets)
+  const isTarget = (state: number) => wanted.has(stateAt(states, state)[1])
+  const leads = states.map((_, at) => [...(reached[at] ?? [])].some(isTarget))
+
+  // Shortest within the component, then least by state positions.
+  const canonical = (from: number, to: number): number[] => {
+    const distance = new Map([[to, 0]])
+    for (let layer = [to], depth = 1; layer.length; depth++) {
+      const next: number[] = []
+      for (let at = 0; at < states.length; at++) {
+        if (!distance.has(at) && together(at, to) && edgesOf(at).some(each => layer.includes(each))) {
+          distance.set(at, depth)
+          next.push(at)
+        }
+      }
+      layer = next
+    }
+    const route = [from]
+    for (let at = from; at !== to; ) {
+      const left = distance.get(at) ?? 0
+      const steps = edgesOf(at).filter(next => together(next, to) && distance.get(next) === left - 1)
+      const best = steps.reduce((a, b) => (compareStates(stateAt(states, b), stateAt(states, a)) < 0 ? b : a))
+      route.push(best)
+      at = best
+    }
+    return route
+  }
+
+  // Each component's run is its canonical route, over the earliest entry of parallel edges.
+  const condensed = (path: readonly number[], entries: readonly number[]): boolean => {
+    let start = 0
+    for (let at = 1; at <= path.length; at++) {
+      const first = path[start] ?? -1
+      const state = path[at]
+      if (state !== undefined && together(first, state)) {
+        continue
+      }
+      const run = path.slice(start, at)
+      if (canonical(first, run[run.length - 1] ?? first).join() !== run.join()) {
+        return false
+      }
+      for (let step = start; step < at - 1; step++) {
+        const from = path[step] ?? -1
+        if (edgesOf(from).indexOf(path[step + 1] ?? -1) !== entries[step]) {
+          return false
+        }
+      }
+      start = at
+    }
+    return true
+  }
+
+  const reachedFrom = (source: number) => reach(rootsOf.get(source) ?? [])
+  return {
+    counts(source, most) {
+      const found = new Map<number, bigint>()
+      let left = most
+      const path: number[] = []
+      const entries: number[] = []
+      const visit = (state: number): boolean => {
+        if (--left < 0) {
+          return false
+        }
+        path.push(state)
+        if (isTarget(state) && condensed(path, entries)) {
+          const node = stateAt(states, state)[1]
+          found.set(node, (found.get(node) ?? 0n) + 1n)
+        }
+        const next = edgesOf(state)
+        for (let entry = 0; entry < next.length; entry++) {
+          const to = next[entry] ?? -1
+          if (leads[to] && !path.includes(to)) {
+            entries.push(entry)
+            const within = visit(to)
+            entries.pop()
+            if (!within) {
+              return false
+            }
+          }
+        }
+        path.pop()
+        return true
+      }
+      for (const root of rootsOf.get(source) ?? []) {
+        if (leads[root] && !visit(root)) {
+          return undefined
+        }
+      }
+      return found
+    },
+    reaches: source => [...reachedFrom(source)].some(isTarget),
+    unresolved: source =>
+      [...new Set([...reachedFrom(source)].map(state => stateAt(states, state)[1]).filter(isUnresolved))].sort(
+        (a, b) => a - b,
+      ),
+    graph(source) {
+      const on = [...reachedFrom(source)].filter(state => leads[state])
+      if (!on.length) {
+        return undefined
+      }
+      on.sort((a, b) => compareStates(stateAt(states, a), stateAt(states, b)))
+      const index = new Map(on.map((state, at) => [state, at]))
+      const edges: [number, number][] = []
+      on.forEach((state, from) => {
+        for (const next of edgesOf(state)) {
+          const to = index.get(next)
+          if (to !== undefined) {
+            edges.push([from, to])
+          }
+        }
+      })
+      edges.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      return { states: on.map(state => stateAt(states, state)), edges }
+    },
+  }
+}
+
+function stateAt(states: readonly State[], at: number): State {
+  const state = states[at]
+  if (state === undefined) {
+    throw new Error(`No state ${at}`)
+  }
+  return state
+}

@@ -8,5 +8,6 @@ pub mod model;
 pub mod node;
 pub mod overlays;
 pub mod paths;
+pub mod relation;
 pub mod shortest;
 pub mod subjects;
