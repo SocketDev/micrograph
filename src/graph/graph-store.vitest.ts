@@ -8,6 +8,7 @@ import { GraphRecordError } from './graph-validate.js'
 import { GraphOverlayError, GraphOverlays } from '../overlay/overlay.js'
 import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS_OVERLAY_SPECS } from '../testing/test-atlas-overlays.generated.js'
+import { ATLAS_BUILT_INS } from '../testing/test-atlas-docs.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
 const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
@@ -32,6 +33,7 @@ async function overlaysOf(doc: readonly unknown[]) {
     await GraphDocumentStore.read(ATLAS, doc),
     doc,
     ATLAS_OVERLAYS,
+    ATLAS_BUILT_INS,
   )
 }
 
@@ -45,10 +47,17 @@ describe('overlays on a document of another format', () => {
     overlays.set('atlas.closed', [2], true)
     const doc = await overlays.document()
     expect(doc.slice(0, 9)).toEqual(atlas())
-    expect(doc.slice(9).map(record => isObject(record) && record['name'])).toEqual(
-      ['atlas.closed', 'atlas.open', 'atlas.open/', 'atlas.scenic', 'atlas.toll'],
+    expect(doc.slice(9, 14).map(record => isObject(record) && [record['is'], record['name']])).toEqual([
+      ['declaration', 'atlas.closed'],
+      ['declaration', 'atlas.scenic'],
+      ['declaration', 'atlas.toll'],
+      ['declaration', 'season'],
+      ['declaration', 'atlas.open'],
+    ])
+    expect(doc.slice(14).map(record => isObject(record) && record['name'])).toEqual(
+      ['atlas.closed', 'atlas.scenic', 'atlas.toll', 'atlas.open', 'atlas.open/'],
     )
-    expect(doc.slice(9).every(record => isObject(record) && record['is'] === 'note')).toBe(true)
+    expect(doc.slice(14).every(record => isObject(record) && record['is'] === 'note')).toBe(true)
     const read = await overlaysOf(doc)
     expect(read.get('atlas.scenic', [8, 6, 5])).toBe(true)
     expect(read.get('atlas.scenic', [8, 7, 5])).toBeUndefined()
@@ -87,17 +96,13 @@ describe('overlays on a document of another format', () => {
   })
 
   it('refuses a value its declaration refuses', async () => {
-    const doc = [
-      ...atlas(),
-      {
-        is: 'note',
-        name: 'atlas.toll',
-        scope: [],
-        subjects: 4,
-        at: [0],
-        entries: [-1],
-      },
-    ]
+    const overlays = await overlaysOf(atlas())
+    overlays.set('atlas.toll', [8, 6, 5, 4], 1)
+    const doc = (await overlays.document()).map(record =>
+      isObject(record) && record['name'] === 'atlas.toll'
+        ? { ...record, entries: [-1] }
+        : record,
+    )
     await expect(overlaysOf(doc)).rejects.toThrow(GraphOverlayError)
     await expect(overlaysOf(doc)).rejects.toMatchObject({ rule: 'O3' })
   })

@@ -676,6 +676,24 @@ describe('an overlay set', () => {
     expect(() => declaring(shared, name)).toThrow(new GraphSpecError(message))
   })
 
+  it('refuses union alternatives out of code-unit order', () => {
+    expect(() =>
+      compileOverlaySet(
+        {
+          overlays: [
+            {
+              name: 'x',
+              subject: 'package',
+              repeatable: true,
+              value: { type: 'union', alternatives: { text: { type: 'string' }, hex: { type: 'hex' } } },
+            },
+          ],
+        },
+        ['package'],
+      ),
+    ).toThrow(new GraphSpecError('Spec overlay x.value.alternatives: are not in code-unit order'))
+  })
+
   it('refuses a / in a shared type name', () => {
     expect(() =>
       compileOverlaySet({ types: { 'a/b': { type: 'string' } }, shared: ['a/b'], overlays: [] }, ['package']),

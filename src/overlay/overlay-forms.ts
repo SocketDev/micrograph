@@ -9,7 +9,7 @@ export class GraphOverlayError extends Error {
   constructor(
     readonly rule: GraphOverlayRule,
     readonly overlay: string,
-    detail: string,
+    readonly detail: string,
   ) {
     super(`${rule}: overlay ${overlay} ${detail}`)
   }

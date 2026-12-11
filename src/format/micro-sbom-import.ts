@@ -1,5 +1,6 @@
 import {
   MICRO_SBOM_NAME,
+  MICRO_SBOM_SPEC,
   MICRO_SBOM_VERSION,
   isObject,
   isPosition,
@@ -8,17 +9,19 @@ import {
 import { refuseGraphText } from '../graph/graph-validate.js'
 import { macrographDifference } from './macrograph.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
-import { GraphOverlayError } from '../overlay/overlay-forms.js'
 import {
-  graphScopedSpec,
-  isGraphSharedSpec,
-  isGraphOverlayName,
-} from '../overlay/overlay-registry.js'
+  GraphOverlayOwners,
+  readGraphDeclarations,
+} from '../overlay/overlay-declarations.js'
+import { GraphOverlayError } from '../overlay/overlay-forms.js'
+import { isGraphSharedSpec } from '../overlay/overlay-registry.js'
+import { MICRO_SBOM_BUILT_INS } from './micro-sbom-built-ins.js'
 import { GraphTreeMeter } from '../overlay/subject-index.js'
 import { MicroSBOMRecordError, MicroSBOMStore } from '../store/store.js'
 
 import type {
   MicroSBOMMacrograph,
+  MicroSBOMMacrographDeclaration,
   MicroSBOMMacrographDependency,
   MicroSBOMMacrographDependencyGroup,
   MicroSBOMMacrographDependencyValues,
@@ -33,7 +36,10 @@ import type {
 import type { MicroSBOMListFlags } from './document.js'
 import type { MicroSBOMLoadOptions } from '../overlay/overlay.js'
 import type {
-  GraphOverlayName,
+  GraphDeclared,
+  GraphOverlayOwner,
+} from '../overlay/overlay-declarations.js'
+import type {
   GraphOverlayRegistry,
   MicroSBOMSubjectKind,
 } from '../overlay/overlay-registry.js'
@@ -73,8 +79,12 @@ export async function importMicroSBOM<P, Values>(
     )
   }
   await refuseGraphText(parsed)
-  const macrograph = new MacrographReader(registry).macrograph(parsed)
-  const { store, values, nodeOf } = await graphOf(macrograph, registry)
+  const reader = new MacrographReader(
+    GraphOverlayOwners.of(registry, MICRO_SBOM_BUILT_INS),
+    parsed,
+  )
+  const macrograph = reader.macrograph()
+  const { store, values, nodeOf } = await graphOf(macrograph, reader)
   const written = await store.numbering()
   const meter = options.meter ?? new GraphTreeMeter(options.treeBudget)
   const overlays = await MicroSBOMOverlays.load(
@@ -84,9 +94,9 @@ export async function importMicroSBOM<P, Values>(
     { meter },
   )
   const numbering = await overlays.store.documentNumbering()
-  for (const { name, path, value } of values) {
+  for (const { owner, path, value } of values) {
     const nodes = path.map(ref => numbering.node(written.position(nodeOf(ref))))
-    set(overlays, name, nodes, value)
+    set(overlays, owner, nodes, value)
   }
   const differs = await macrographDifference(overlays, macrograph, meter)
   if (differs !== undefined) {
@@ -100,19 +110,91 @@ export async function importMicroSBOM<P, Values>(
 
 type Fields = Record<string, unknown>
 
-class MacrographReader<Values> {
+class MacrographReader {
+  private readonly declarations: MicroSBOMMacrographDeclaration[] | undefined
+  private readonly declared: readonly GraphDeclared[]
+  private readonly byName = new Map<string, GraphDeclared[]>()
+  private readonly owned = new Map<string, GraphOverlayOwner | undefined>()
+  private readonly names: ReadonlySet<string>
   private readonly namespaces: ReadonlySet<string>
 
-  constructor(private readonly registry: GraphOverlayRegistry<Values>) {
+  constructor(
+    private readonly owners: GraphOverlayOwners,
+    private readonly given: Fields,
+  ) {
+    const listed = optional(given, 'declarations', '', (value, at) =>
+      declaration(fields(value, at), at),
+    )
+    this.declarations = listed
+    const read = readGraphDeclarations(
+      new Map((listed ?? []).map((record, index) => [index, { ...record }])),
+      MICRO_SBOM_SPEC.subjects,
+      owners.builtIns,
+    )
+    this.declared = [...read.values()]
+    for (const declared of this.declared) {
+      if (declared.subject !== undefined) {
+        const same = this.byName.get(declared.name)
+        if (same) {
+          same.push(declared)
+        } else {
+          this.byName.set(declared.name, [declared])
+        }
+      }
+    }
+    const names = new Set<string>([...owners.builtInNames, ...this.byName.keys()])
+    this.names = names
     this.namespaces = new Set(
-      Object.keys(registry).flatMap(name => {
+      [...names].flatMap(name => {
         const dot = name.indexOf('.')
         return dot < 0 ? [] : [name.slice(0, dot)]
       }),
     )
   }
 
-  macrograph(given: Fields): MicroSBOMMacrograph {
+  // Keys of names no overlay has are skipped (E3).
+  ownerOf(key: string, at: string): GraphOverlayOwner | undefined {
+    if (this.owned.has(key)) {
+      return this.owned.get(key)
+    }
+    const owner = this.ownerAt(key, at)
+    this.owned.set(key, owner)
+    return owner
+  }
+
+  private ownerAt(key: string, at: string): GraphOverlayOwner | undefined {
+    const hash = key.indexOf('#')
+    if (hash >= 0) {
+      const name = key.slice(0, hash)
+      const index = Number(key.slice(hash + 1))
+      if (!this.names.has(name) || !isPosition(index) || String(index) !== key.slice(hash + 1)) {
+        return undefined
+      }
+      const declared = this.declared[index]
+      if (!declared || declared.name !== name || declared.subject === undefined) {
+        throw shape(`${at}.overlays.${key}`, `names no declared overlay ${name}`)
+      }
+      return this.owners.declaredOf(declared)
+    }
+    const builtIn = this.owners.builtInOf(key)
+    if (builtIn) {
+      return builtIn
+    }
+    const declared = this.byName.get(key) ?? []
+    if (declared.length > 1) {
+      throw shape(`${at}.overlays.${key}`, `names ${declared.length} declared overlays`)
+    }
+    const [one] = declared
+    return one && this.owners.declaredOf(one)
+  }
+
+  isName(key: string): boolean {
+    const hash = key.indexOf('#')
+    return this.names.has(hash < 0 ? key : key.slice(0, hash))
+  }
+
+  macrograph(): MicroSBOMMacrograph {
+    const { given } = this
     if (given['spec'] !== MICRO_SBOM_NAME) {
       throw new MicroSBOMRecordError('W0', `W0: the macrograph is no ${MICRO_SBOM_NAME}`)
     }
@@ -128,10 +210,12 @@ class MacrographReader<Values> {
     }
     const listed: unknown[] = producers
     const packages = this.packageValues(given, '')
+    const { declarations } = this
     return {
       spec: MICRO_SBOM_NAME,
       encoding: 'macrograph',
       version: MICRO_SBOM_VERSION,
+      ...(declarations ? { declarations } : {}),
       producers: listed.map((producer, index) =>
         this.producer(producer, `.producers[${index}]`),
       ),
@@ -278,8 +362,8 @@ class MacrographReader<Values> {
     return kept?.length ? kept : undefined
   }
 
-  // Skips overlays the registry does not have or writers leave out, as a
-  // micrograph's reader and writer do.
+  // Skips overlays the document neither declares nor has built in, and those
+  // writers leave out, as a micrograph's reader and writer do.
   private overlays(
     given: Fields,
     at: string,
@@ -295,8 +379,8 @@ class MacrographReader<Values> {
     }
     const kept: [string, unknown][] = []
     for (const [name, values] of named) {
-      if (isGraphOverlayName(this.registry, name)) {
-        if (this.keeps(name, at, kind)) {
+      if (this.isName(name)) {
+        if (this.keeps(this.ownerOf(name, at), at, kind)) {
           kept.push([name, values])
         }
       } else if (this.namespaces.has(name)) {
@@ -306,7 +390,7 @@ class MacrographReader<Values> {
         }
         const members = entries.filter(([member]) => {
           const full = `${name}.${member}`
-          return isGraphOverlayName(this.registry, full) && this.keeps(full, at, kind)
+          return this.keeps(this.ownerOf(full, at), at, kind)
         })
         if (members.length) {
           kept.push([name, Object.fromEntries(members)])
@@ -317,11 +401,14 @@ class MacrographReader<Values> {
   }
 
   private keeps(
-    name: GraphOverlayName<Values>,
+    owner: GraphOverlayOwner | undefined,
     at: string,
     kind: MicroSBOMSubjectKind,
   ): boolean {
-    const spec = this.registry[name]
+    if (!owner) {
+      return false
+    }
+    const { name, spec } = owner
     if (isGraphSharedSpec(spec)) {
       throw new GraphOverlayError('O1', name, `is a shared type, but has a value at ${at}`)
     }
@@ -337,6 +424,62 @@ class MacrographReader<Values> {
     }
     return true
   }
+
+  // Kept overlays name an overlay, or a namespace of overlays.
+  *flat(overlays: MicroSBOMMacrographOverlays): Generator<readonly [GraphOverlayOwner, unknown]> {
+    for (const [name, value] of Object.entries(overlays)) {
+      const owner = this.ownerOf(name, '')
+      if (owner) {
+        yield [owner, value]
+      } else if (isObject(value)) {
+        for (const [member, held] of Object.entries(value)) {
+          const each = this.ownerOf(`${name}.${member}`, '')
+          if (each) {
+            yield [each, held]
+          }
+        }
+      }
+    }
+  }
+}
+
+function declaration(given: Fields, at: string): MicroSBOMMacrographDeclaration {
+  const subject = optionalString(given, 'subject', at)
+  const uses = optional(given, 'uses', at, (use, place) => {
+    if (!isPosition(use)) {
+      throw shape(place, 'is no index')
+    }
+    return use
+  })
+  const flag = (name: string) => {
+    const value = given[name]
+    if (value !== undefined && value !== true) {
+      throw shape(`${at}.${name}`, 'is other than true')
+    }
+    return value === true
+  }
+  const repeatable = flag('repeatable')
+  const shared = flag('shared')
+  if (!Object.hasOwn(given, 'value')) {
+    throw shape(`${at}.value`, 'is missing')
+  }
+  const record: MicroSBOMMacrographDeclaration = {
+    name: string(given, 'name', at),
+    value: given['value'],
+  }
+  if (subject !== undefined) {
+    record.subject = subject
+  }
+  if (repeatable) {
+    record.repeatable = true
+  }
+  if (shared) {
+    record.shared = true
+  }
+  if (uses) {
+    record.uses = uses
+  }
+  return record
 }
 
 function shape(at: string, detail: string): MicroSBOMMacrographError {
@@ -372,22 +515,6 @@ function optionalString(
 
 function packageOf(value: unknown, at: string): { id: string } {
   return { id: string(fields(value, at), 'id', at) }
-}
-
-// Kept overlays name a registered overlay, or a namespace of registered ones.
-function* flatOverlays<Values>(
-  registry: GraphOverlayRegistry<Values>,
-  overlays: MicroSBOMMacrographOverlays,
-): Generator<readonly [string, unknown]> {
-  for (const [name, value] of Object.entries(overlays)) {
-    if (isGraphOverlayName(registry, name) || !isObject(value)) {
-      yield [name, value]
-    } else {
-      for (const [member, held] of Object.entries(value)) {
-        yield [`${name}.${member}`, held]
-      }
-    }
-  }
 }
 
 function dependency(
@@ -487,11 +614,15 @@ function required<T>(
   return listed
 }
 
-type Value = { name: string; path: readonly number[]; value: unknown }
+type Value = {
+  owner: GraphOverlayOwner
+  path: readonly number[]
+  value: unknown
+}
 
-async function graphOf<Values>(
+async function graphOf(
   macrograph: MicroSBOMMacrograph,
-  registry: GraphOverlayRegistry<Values>,
+  reader: MacrographReader,
 ): Promise<{
   store: MicroSBOMStore<string>
   values: Value[]
@@ -515,8 +646,8 @@ async function graphOf<Values>(
     overlays: MicroSBOMMacrographOverlays | undefined,
   ) => {
     if (overlays) {
-      for (const [name, value] of flatOverlays(registry, overlays)) {
-        values.push({ name, path, value })
+      for (const [owner, value] of reader.flat(overlays)) {
+        values.push({ owner, path, value })
       }
     }
   }
@@ -665,22 +796,20 @@ function nth(refs: readonly number[], index: number): number {
 
 function set<P, Values>(
   overlays: MicroSBOMOverlays<P, Values>,
-  name: string,
+  owner: GraphOverlayOwner,
   path: readonly number[],
   value: unknown,
 ): void {
-  if (!isGraphOverlayName(overlays.registry, name)) {
-    throw new Error(`Overlay ${name} is not registered`)
-  }
-  const spec = graphScopedSpec(overlays.registry, name)
+  const { key } = overlays.owners.adopt(owner)
+  const spec = overlays.overlaySpec(key)
   const each: unknown[] = spec.repeatable && Array.isArray(value) ? value : [value]
   if (spec.repeatable && (!Array.isArray(value) || !each.length)) {
-    throw new GraphOverlayError('O3', name, 'is repeatable, but a value is no list of values')
+    throw new GraphOverlayError('O3', owner.name, 'is repeatable, but a value is no list of values')
   }
   for (const one of each) {
     if (!spec.isValue(one)) {
-      throw new GraphOverlayError('O3', name, 'has a value its spec refuses')
+      throw new GraphOverlayError('O3', owner.name, 'has a value its spec refuses')
     }
-    overlays.set(name, path, one)
+    overlays.stateOf(key, path, one)
   }
 }

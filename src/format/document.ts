@@ -9,6 +9,7 @@ import type {
   GraphRebinding,
   GraphSpec,
 } from '../graph/graph-spec.js'
+import type { GraphDeclarationRecord } from '../overlay/overlay-declarations.js'
 import type { GraphWrittenForm } from '../overlay/overlay-forms.js'
 import type {
   MicroSBOMDependencyGroup,
@@ -219,9 +220,14 @@ export type MicroSBOMHeader = {
   version: typeof MICRO_SBOM_VERSION
 }
 
+export type MicroSBOMDeclaration = {
+  type: 'declaration'
+} & GraphDeclarationRecord
+
 export type MicroSBOMOverlayRecord = {
   type: 'overlay'
   name: string
+  declaration?: number
   scope: number[]
   subjects: number
 } & GraphWrittenForm
@@ -229,11 +235,16 @@ export type MicroSBOMOverlayRecord = {
 export type MicroSBOMOverlayChunk = {
   type: 'overlay'
   name: string
+  declaration?: number
   value: unknown
 }
 
 export type MicroSBOMRecord =
-  MicroSBOMHeader | MicroSBOMNode | MicroSBOMOverlayChunk | MicroSBOMOverlayRecord
+  | MicroSBOMHeader
+  | MicroSBOMNode
+  | MicroSBOMDeclaration
+  | MicroSBOMOverlayChunk
+  | MicroSBOMOverlayRecord
 
 export type MicroSBOM = MicroSBOMRecord[]
 

@@ -2,6 +2,27 @@
   "spec": "micro-sbom",
   "encoding": "macrograph",
   "version": 1,
+  "declarations": [
+    {
+      "name": "example.advisory",
+      "shared": true,
+      "value": {
+        "properties": {
+          "id": { "type": "string" },
+          "summary": { "type": "string" }
+        },
+        "required": ["id", "summary"],
+        "type": "object"
+      }
+    },
+    {
+      "name": "example.affects",
+      "subject": "package",
+      "repeatable": true,
+      "value": { "ref": "example.advisory" },
+      "uses": [0]
+    }
+  ],
   "producers": [
     {
       "tool": "example-tool",

@@ -2,6 +2,36 @@
   "spec": "micro-sbom",
   "encoding": "macrograph",
   "version": 1,
+  "declarations": [
+    { "name": "test.group", "subject": "group", "value": { "type": "json" } },
+    {
+      "name": "test.member",
+      "subject": "member",
+      "repeatable": true,
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.memberDependency",
+      "subject": "memberDependency",
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.producer",
+      "subject": "producer",
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.producerPackage",
+      "subject": "producerPackage",
+      "value": { "type": "json" }
+    },
+    {
+      "name": "test.use",
+      "subject": "use",
+      "repeatable": true,
+      "value": { "type": "json" }
+    }
+  ],
   "producers": [
     {
       "tool": "t",

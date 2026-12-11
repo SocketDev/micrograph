@@ -18,6 +18,7 @@ import {
   withValues,
 } from '../testing/test-generated-values.js'
 import { identity } from '../testing/test-utils.js'
+import { macrographDeclarations } from '../testing/test-declarations.js'
 
 import type {
   MicroSBOMMacrograph,
@@ -90,10 +91,39 @@ function withWorkspace(
   if (!producer || !workspace) {
     throw new Error('The example has no workspace')
   }
-  return JSON.stringify({
+  return declared({
     ...macrograph,
     producers: [{ ...producer, workspaces: [change(workspace)] }],
   })
+}
+
+function declared(
+  macrograph: Record<string, unknown>,
+  named: unknown = macrograph,
+): string {
+  const names = new Set<string>()
+  const walk = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      value.forEach(walk)
+    } else if (isObject(value)) {
+      for (const [key, member] of Object.entries(value)) {
+        if (key === 'overlays' && isObject(member)) {
+          for (const [name, held] of Object.entries(member)) {
+            names.add(name)
+            for (const inner of isObject(held) ? Object.keys(held) : []) {
+              names.add(`${name}.${inner}`)
+            }
+          }
+        }
+        walk(member)
+      }
+    }
+  }
+  walk(named)
+  const declarations = macrographDeclarations(GENERATED_REGISTRY, names)
+  return JSON.stringify(
+    declarations.length ? { ...macrograph, declarations } : macrograph,
+  )
 }
 
 function packageObjects(producer: unknown): Record<string, unknown>[] {
@@ -202,10 +232,11 @@ describe('importMicroSBOM', () => {
 
   it('skips values on a package object outside a producer (E3)', async () => {
     const macrograph = await modules()
-    const listed = (pkg: object) => JSON.stringify({
-      ...macrograph,
-      packages: [{ package: pkg, overlays: { test: { package: [{}] } } }],
-    })
+    const overlays = { test: { package: [{}] } }
+    const listed = (pkg: object) => declared(
+      { ...macrograph, packages: [{ package: pkg, overlays }] },
+      overlays,
+    )
     const expected = await asMicrograph(await imported(listed({ id: 'beta@2.0.0' })))
     const text = listed({ id: 'beta@2.0.0', overlays: { test: { producerPackage: {} } } })
     expect(await asMicrograph(await imported(text))).toBe(expected)
@@ -296,7 +327,7 @@ describe('importMicroSBOM', () => {
         GraphOverlayError, 'O3',
       ],
       [
-        JSON.stringify({
+        declared({
           ...macrograph,
           packages: [{ package: { id: 'none' }, overlays: { test: { package: [{}] } } }],
         }),
@@ -326,11 +357,11 @@ describe('importMicroSBOM', () => {
       ],
       [withWorkspace(macrograph, workspace => ({ ...workspace, overlays: {} })), MicroSBOMMacrographError, 'grammar'],
       [
-        withWorkspace(macrograph, workspace => ({ ...workspace, overlays: { test: {} } })),
+        withWorkspace(macrograph, workspace => ({ ...workspace, overlays: { cyclonedx: {} } })),
         MicroSBOMMacrographError, 'grammar',
       ],
       [
-        withWorkspace(macrograph, workspace => ({ ...workspace, overlays: { test: 5 } })),
+        withWorkspace(macrograph, workspace => ({ ...workspace, overlays: { cyclonedx: 5 } })),
         MicroSBOMMacrographError, 'grammar',
       ],
       [

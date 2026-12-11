@@ -1,4 +1,4 @@
-import { isJsonValue } from '../util/canonical-json.js'
+import { compareCodeUnits, isJsonValue } from '../util/canonical-json.js'
 import { GRAPH_MAX_DEPTH, iJsonStringBreak, nestsDeeperThan } from '../util/i-json.js'
 
 export type GraphArity = 'one' | 'optional' | 'ordered' | 'set'
@@ -273,6 +273,7 @@ export type GraphSpec = {
   readonly inputTypeMember: string
   readonly headerType: string
   readonly overlayType: string
+  readonly declarationType: string
   readonly rules: GraphRuleNames
   readonly kinds: readonly GraphKind[]
   readonly kindIndex: ReadonlyMap<string, number>
@@ -812,16 +813,15 @@ type DeclaredTypes = {
   readonly shared: ReadonlySet<string>
 }
 
-function valueType(
-  value: unknown,
+export type GraphNamedValueType = Extract<GraphValueType, { type: 'ref' | 'shared' }>
+
+type NamedResolver = (name: string, where: string) => GraphNamedValueType
+
+function setResolver(
   declared: DeclaredTypes,
-  where: string,
-  resolving: ReadonlySet<string> = new Set(),
-): GraphValueType {
-  const spec = object(value, where)
-  const ref = spec['ref']
-  if (ref !== undefined) {
-    const name = text(ref, `${where}.ref`)
+  resolving: ReadonlySet<string>,
+): NamedResolver {
+  return (name, where) => {
     if (resolving.has(name)) {
       fail(where, `names type ${name} within itself`)
     }
@@ -830,14 +830,26 @@ function valueType(
       name,
       value: valueType(
         declared.types.get(name) ?? fail(where, `names no type ${name}`),
-        declared,
+        setResolver(declared, new Set([...resolving, name])),
         `type ${name}`,
-        new Set([...resolving, name]),
       ),
     }
   }
+}
+
+function valueType(
+  value: unknown,
+  named: NamedResolver,
+  where: string,
+  canonical = false,
+): GraphValueType {
+  const spec = object(value, where)
+  const ref = spec['ref']
+  if (ref !== undefined) {
+    return named(text(ref, `${where}.ref`), where)
+  }
   const below = (member: unknown, at: string) =>
-    valueType(member, declared, at, resolving)
+    valueType(member, named, at, canonical)
   switch (spec['type']) {
     case 'string':
     case 'hex':
@@ -847,13 +859,19 @@ function valueType(
     case 'json':
       return { type: spec['type'] }
     case 'union': {
+      // A document's canonical JSON keeps no other order, and a JS object
+      // lists integer-like names first.
+      const listed = entries(spec['alternatives'], `${where}.alternatives`)
+      if (canonical) {
+        listed.sort(([x], [y]) => compareCodeUnits(x, y))
+      } else if (listed.some(([name], at) => at > 0 && compareCodeUnits(listed[at - 1]?.[0] ?? '', name) > 0)) {
+        fail(`${where}.alternatives`, 'are not in code-unit order')
+      }
       const alternatives = new Map(
-        entries(spec['alternatives'], `${where}.alternatives`).map(
-          ([name, alternative]) => {
-            refuseSlash(name, `${where}.alternatives.${name}`)
-            return [name, below(alternative, `${where}.${name}`)]
-          },
-        ),
+        listed.map(([name, alternative]) => {
+          refuseSlash(name, `${where}.alternatives.${name}`)
+          return [name, below(alternative, `${where}.${name}`)]
+        }),
       )
       if (alternatives.size < 2) {
         fail(`${where}.alternatives`, 'names fewer than two')
@@ -1471,6 +1489,7 @@ function compileParsed(json: unknown, source: string): GraphSpec {
     inputTypeMember: text(spec['inputTypeMember'], 'inputTypeMember'),
     headerType: text(spec['headerType'], 'headerType'),
     overlayType: text(spec['overlayType'], 'overlayType'),
+    declarationType: text(spec['declarationType'], 'declarationType'),
     rules: ruleNames(spec['rules']),
     kinds,
     kindIndex,
@@ -1673,7 +1692,7 @@ export function compileOverlaySet(
         description === undefined
           ? undefined
           : text(description, `${where}.description`),
-      value: valueType(value, declared, where, new Set([name])),
+      value: valueType(value, setResolver(declared, new Set([name])), where),
     }
   })
   const names = new Set<string>()
@@ -1697,7 +1716,11 @@ export function compileOverlaySet(
       if (!subjects.includes(subject)) {
         fail(where, `has no subject kind ${subject}`)
       }
-      const value = valueType(spec['value'], declared, `${where}.value`)
+      const value = valueType(
+        spec['value'],
+        setResolver(declared, new Set()),
+        `${where}.value`,
+      )
       const repeatable = flag(spec['repeatable'], `${where}.repeatable`, false)
       if (!repeatable && isGraphUnion(value)) {
         fail(`${where}.value`, 'is a union, which no record of its own holds')
@@ -1713,6 +1736,67 @@ export function compileOverlaySet(
     },
   )
   return { types, shared, overlays }
+}
+
+/** Descriptions dropped. */
+export type GraphTypeJson = {
+  readonly json: unknown
+  readonly named: ReadonlyMap<string, GraphNamedValueType>
+}
+
+export function graphTypeJson(type: GraphValueType): GraphTypeJson {
+  const named = new Map<string, GraphNamedValueType>()
+  const json = (at: GraphValueType): unknown => {
+    switch (at.type) {
+      case 'ref':
+      case 'shared': {
+        const known = named.get(at.name)
+        if (known && !sameGraphValueType(known, at)) {
+          throw new Error(`A type names two types ${at.name}`)
+        }
+        named.set(at.name, at)
+        return { ref: at.name }
+      }
+      case 'enum':
+        return { type: at.type, values: [...at.values] }
+      case 'map':
+        return { type: at.type, values: json(at.values) }
+      case 'list':
+        return { type: at.type, items: json(at.items) }
+      case 'union':
+        return {
+          type: at.type,
+          alternatives: Object.fromEntries(
+            [...at.alternatives].map(([name, alternative]) => [name, json(alternative)]),
+          ),
+        }
+      case 'object': {
+        const required = [...new Set(at.required)].sort(compareCodeUnits)
+        return {
+          type: at.type,
+          properties: Object.fromEntries(
+            [...at.properties].map(([name, property]) => [name, json(property)]),
+          ),
+          ...(required.length ? { required } : {}),
+        }
+      }
+      default:
+        return { type: at.type }
+    }
+  }
+  return { json: json(type), named }
+}
+
+export function compileGraphDeclaredType(
+  json: unknown,
+  use: (name: string) => GraphNamedValueType | undefined,
+): GraphValueType {
+  return valueType(
+    json,
+    (name, where) => use(name) ?? fail(where, `names no type ${name} it uses`),
+    'value',
+    true,
+  )
 }
 
 export function isGraphUnion(type: GraphValueType): boolean {

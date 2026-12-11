@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 
-import { MICRO_SBOM_HEADER } from '../format/document.js'
+import { MICRO_SBOM_HEADER, isObject } from '../format/document.js'
 import { validateMicroSBOM } from '../format/validate.js'
 import { graphScopedSpec, graphSubjectValueType } from '../overlay/overlay-registry.js'
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
@@ -13,6 +13,7 @@ import { lockfileDocument } from './test-corpus-documents.js'
 import { fieldsAt } from './test-walk-reference.js'
 import { ReferenceWriter, referenceOverlayRecord } from './test-chunks-reference.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
+import { referenceDeclarations } from './test-declarations-reference.js'
 
 import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
 import type { ReferenceRecord } from './test-chunks-reference.js'
@@ -78,11 +79,15 @@ function flatCore(count: number): { nodes: BuilderNode[]; records: unknown[]; su
   }
 }
 
-// A document's text in RS W11's block order, scoped records by name (RS §8's writing).
+// A document's text in RS W11's block order, scoped records by declaration, then name (RS §8's writing).
 function laidOut(graph: readonly unknown[], unscoped: readonly string[], scoped: readonly string[]): string {
   const named = scoped
-    .map(text => ({ text, name: String(field(JSON.parse(text), 'name')) }))
-    .sort((a, b) => compareCodeUnits(a.name, b.name))
+    .map(text => {
+      const record = JSON.parse(text)
+      const declaration = field(record, 'declaration')
+      return { text, name: String(field(record, 'name')), declaration: typeof declaration === 'number' ? declaration : -1 }
+    })
+    .sort((a, b) => a.declaration - b.declaration || compareCodeUnits(a.name, b.name))
   return `[${[...graph.map(canonicalJson), ...unscoped, ...named.map(({ text }) => text)].join(',')}]`
 }
 
@@ -93,13 +98,16 @@ function writtenDocument(
   others: readonly unknown[] = [],
 ): string {
   const writer = new ReferenceWriter()
+  const names: string[] = []
   for (const record of records) {
     if (record) {
       writer.scoped(record, graphSubjectValueType(graphScopedSpec(CORPUS_REGISTRIES[registry], record.name)))
+      names.push(record.name)
     }
   }
-  const { unscoped, scoped } = writer.records(graph.length)
-  return laidOut(graph, unscoped, [...others.map(canonicalJson), ...scoped])
+  const declarations = referenceDeclarations(CORPUS_REGISTRIES[registry], names, graph.length)
+  const { unscoped, scoped } = writer.records(graph.length + declarations.lines.length, declarations.declarationOf)
+  return laidOut(graph, [...declarations.lines, ...unscoped], [...others.map(canonicalJson), ...scoped])
 }
 
 function exampleParts(): { graph: unknown[]; scoped: unknown[] } {
@@ -294,17 +302,24 @@ function readmeCase(): WriteCase {
 function sharedTypeCase(): WriteCase {
   const { nodes, values } = exampleInput()
   const section = readFileSync(new URL('../../docs/micro-sbom.md', import.meta.url), 'utf8')
-  const block = matched(/adds its space's two items.*?```json\n(.*?)```/s, section)
+  const block = matched(/adds two declarations.*?```json\n(.*?)```/s, section)
   const lines = block
     .trim()
     .split('\n')
     .map(line => canonicalJson(JSON.parse(line.trim().replace(/,$/, ''))))
-  const [ids, summaries, affects] = lines
-  if (lines.length !== 3 || ids === undefined || summaries === undefined || affects === undefined) {
-    throw new Error("RS §8 no longer shows a shared type's two member records and a scoped record")
+  const [advisoryType, affectsType, ids, summaries, affects] = lines
+  if (
+    lines.length !== 5 ||
+    advisoryType === undefined ||
+    affectsType === undefined ||
+    ids === undefined ||
+    summaries === undefined ||
+    affects === undefined
+  ) {
+    throw new Error("RS §8 no longer shows two declarations, a shared type's two member records and a scoped record")
   }
   const { graph, scoped } = exampleParts()
-  const expected = laidOut(graph, [], [...scoped.map(canonicalJson), ids, summaries, affects])
+  const expected = laidOut(graph, [advisoryType, affectsType], [...scoped.map(canonicalJson), ids, summaries, affects])
   const member = (line: string, at: number): unknown => {
     const entries = field(JSON.parse(line), 'entries')
     return Array.isArray(entries) ? entries[at] : undefined
@@ -434,13 +449,24 @@ function exampleWith(affects: readonly unknown[], hashes: readonly unknown[] = [
 type Edit = (record: Record<string, unknown>) => unknown
 
 // `doc` with each overlay record `edits` names changed, or dropped where its edit gives undefined;
-// `chunks` before its scoped records and `scoped` after them.
+// `chunks` before its scoped records and `scoped` after them, each naming its overlay's declaration.
 function editedOverlays(
   doc: readonly unknown[],
   edits: Readonly<Record<string, Edit>>,
   { chunks = [], scoped = [] }: { chunks?: readonly unknown[]; scoped?: readonly unknown[] } = {},
 ): unknown[] {
   const first = doc.findIndex(record => field(record, 'scope') !== undefined)
+  const ownerOf = (record: unknown) => String(field(record, 'name')).split('/')[0]
+  const declarations = new Map(
+    doc.flatMap(record => {
+      const declaration = field(record, 'declaration')
+      return declaration === undefined ? [] : [[ownerOf(record), declaration]]
+    }),
+  )
+  const declared = (record: unknown) => {
+    const declaration = declarations.get(ownerOf(record))
+    return declaration === undefined || !isObject(record) ? record : { ...record, declaration }
+  }
   const edited = doc.flatMap(record => {
     const edit = edits[String(field(record, 'name'))]
     if (!edit || field(record, 'scope') === undefined) {
@@ -449,7 +475,7 @@ function editedOverlays(
     const changed = edit({ ...fieldsAt(doc, doc.indexOf(record)) })
     return changed === undefined ? [] : [changed]
   })
-  return [...edited.slice(0, first), ...chunks, ...edited.slice(first), ...scoped]
+  return [...edited.slice(0, first), ...chunks.map(declared), ...edited.slice(first), ...scoped.map(declared)]
 }
 
 // Where `doc`'s scoped records start: the position the first of `chunks` added before them takes.
@@ -581,7 +607,23 @@ function textCases(): TextCase[] {
   // The header object is at depth 2.
   const nested = (depth: number) => `,"n":${'['.repeat(depth - 2)}1${']'.repeat(depth - 2)}`
   const deep = `nests deeper than ${GRAPH_MAX_DEPTH}`
+  const records = exampleDoc()
+  const overlays = records.findIndex(record => field(record, 'type') === 'overlay')
+  const producer = overlays - 1
+  const flag = { name: 'example.flag', subject: 'producer', type: 'declaration', value: { type: 'true' } }
+  const flagged = (declaration: number) => ({ declaration, entries: [true], name: 'example.flag', scope: [], subjects: 1, type: 'overlay' })
   return [
+    {
+      name: 'blocks/declaration',
+      text: JSON.stringify([...records.slice(0, overlays), flag, ...records.slice(overlays), flagged(overlays)]),
+      expected: accepted,
+    },
+    { name: 'blocks/declaration-after-overlay', text: JSON.stringify([...records, flag]), expected: { rules: ['W11'] } },
+    {
+      name: 'blocks/producer-after-declaration',
+      text: JSON.stringify([...records.slice(0, producer), flag, records[producer], flagged(producer)]),
+      expected: { rules: ['W11'] },
+    },
     { name: 'valid/escaped-pair', text: text('', '"pkg:generic/a\\ud83d\\ude00@1"'), expected: accepted },
     { name: 'valid/largest-number', text: text(',"n":-1.7976931348623157e308'), expected: accepted },
     { name: 'valid/underflow', text: text(',"n":1e-400'), expected: accepted },

@@ -5,6 +5,7 @@
   "inputTypeMember": "kind",
   "headerType": "header",
   "overlayType": "overlay",
+  "declarationType": "declaration",
   "rules": {
     "header": "W0",
     "version": "E5",

@@ -405,6 +405,7 @@ pub struct Spec {
     pub input_type_member: String,
     pub header_type: String,
     pub overlay_type: String,
+    pub declaration_type: String,
     pub rules: Rules,
     pub kinds: Vec<Kind>,
     pub blocks: Vec<i32>,

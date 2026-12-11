@@ -25,6 +25,7 @@ import { GraphOverlayError } from './overlay-forms.js'
 import { MicroSBOMOverlays, composeMicroSBOMOverlays } from './overlay.js'
 import { validateMicroSBOM } from '../format/validate.js'
 import { app, dep, identity, newStore, pkg } from '../testing/test-utils.js'
+import { declaredIn } from '../testing/test-declarations.js'
 
 import type { GraphValueType } from '../graph/graph-spec.js'
 import type { GraphOverlayRegistry } from './overlay-registry.js'
@@ -298,12 +299,12 @@ function withChunks(
     doc.find(record => record.type === 'overlay' && record.name === name)
   const scoped = named('example.lines')
   const items = named('example.lines/')
-  return [
+  return declaredIn(REGISTRY, [
     ...doc.slice(0, base),
     ...chunks,
     entries === undefined ? scoped : { ...scoped, entries },
     space === undefined ? items : { ...items, entries: space },
-  ]
+  ])
 }
 
 const leaf = (value: unknown, name = 'example.lines/value/chunk') => ({
@@ -614,7 +615,7 @@ describe('Bounding values as read', () => {
     const doc = withChunks(written, chunks, { entries: [written.base + depth - 1] })
     expect(await rules(doc)).toEqual(['O4'])
     await expect(MicroSBOMOverlays.load(doc, identity, REGISTRY)).rejects.toThrow(
-      'O4: overlay example.lines/value is not chunked as §8 says',
+      'O4: overlay example.lines/value of declaration 7 is not chunked as §8 says',
     )
   })
 })
@@ -736,7 +737,7 @@ describe('Reading chunks', () => {
     Object.defineProperty(advisory, 'aliases', { value: undefined, enumerable: true })
     overlays.set('example.affects', [node], advisory)
     const doc = await overlays.document()
-    expect(JSON.stringify(doc)).not.toContain('aliases')
+    expect(JSON.stringify(doc.filter(record => record.type === 'overlay'))).not.toContain('aliases')
     expect(await rules(doc)).toEqual([])
   })
 })

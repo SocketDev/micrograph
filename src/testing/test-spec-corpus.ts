@@ -405,6 +405,7 @@ const REFUSED: readonly Authored[] = [
   ['a version of no number', MICRO_SBOM, [set('version', '1')], 'Spec version: is no number'],
   ['no header type', MICRO_SBOM, [drop('headerType')], 'Spec headerType: is no string'],
   ['no overlay type', MICRO_SBOM, [set('overlayType', ['overlay'])], 'Spec overlayType: is no string'],
+  ['no declaration type', MICRO_SBOM, [drop('declarationType')], 'Spec declarationType: is no string'],
   ['no rules', MICRO_SBOM, [drop('rules')], 'Spec rules: is no object'],
   ['a rule of no name', MICRO_SBOM, [drop('rules.reachable')], 'Spec rules.reachable: is no string'],
 

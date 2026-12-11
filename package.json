@@ -118,6 +118,10 @@
       "types": "./dist/format/macrograph.d.ts",
       "default": "./dist/format/macrograph.js"
     },
+    "./micro-sbom-built-ins": {
+      "types": "./dist/format/micro-sbom-built-ins.d.ts",
+      "default": "./dist/format/micro-sbom-built-ins.js"
+    },
     "./micro-sbom-export": {
       "types": "./dist/format/micro-sbom-export.d.ts",
       "default": "./dist/format/micro-sbom-export.js"
@@ -133,6 +137,10 @@
     "./overlay": {
       "types": "./dist/overlay/overlay.d.ts",
       "default": "./dist/overlay/overlay.js"
+    },
+    "./overlay-declarations": {
+      "types": "./dist/overlay/overlay-declarations.d.ts",
+      "default": "./dist/overlay/overlay-declarations.js"
     },
     "./overlay-forms": {
       "types": "./dist/overlay/overlay-forms.d.ts",

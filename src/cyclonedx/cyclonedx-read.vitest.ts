@@ -257,6 +257,13 @@ describe('addCycloneDX', () => {
     }
   })
 
+  it('writes its overlays undeclared, as built-ins', async () => {
+    const { overlays } = await read(CYCLONEDX_FULL, 'bom.json')
+    const doc = await overlays.document()
+    expect(doc.some(record => record.type === 'overlay' && record.name.startsWith('cyclonedx.'))).toBe(true)
+    expect(doc.filter(record => record.type === 'declaration')).toEqual([])
+  })
+
   it('reads BOMs into one store as producers of their own', async () => {
     const { overlays, producer } = await read(CYCLONEDX_FULL, 'full.json')
     const other = await addCycloneDX(overlays, CYCLONEDX_1_5, { source: 'other.json' })

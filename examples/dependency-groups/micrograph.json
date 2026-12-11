@@ -9,5 +9,6 @@
   {"dependencyGroups":[5,6],"key":".","type":"member"},
   {"members":[7],"root":7,"type":"workspace"},
   {"tool":"example-tool","type":"producer","workspaces":[8]},
-  {"at":[1],"entries":[true],"name":"example.optional","scope":[9,8,7,6],"subjects":2,"type":"overlay"}
+  {"name":"example.optional","subject":"use","type":"declaration","value":{"type":"json"}},
+  {"at":[1],"declaration":10,"entries":[true],"name":"example.optional","scope":[9,8,7,6],"subjects":2,"type":"overlay"}
 ]

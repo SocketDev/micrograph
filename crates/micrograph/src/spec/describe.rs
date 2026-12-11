@@ -21,6 +21,7 @@ impl Spec {
             "inputTypeMember": self.input_type_member,
             "headerType": self.header_type,
             "overlayType": self.overlay_type,
+            "declarationType": self.declaration_type,
             "rules": {
                 "header": self.rules.header,
                 "version": self.rules.version,

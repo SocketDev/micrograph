@@ -10,7 +10,9 @@
   {"dependencyGroups":[7],"key":".","type":"member"},
   {"members":[8],"root":8,"type":"workspace"},
   {"tool":"example-tool","type":"producer","workspaces":[9]},
-  {"entries":["EX-1","EX-2"],"name":"example.advisory/id","scope":[],"subjects":2,"type":"overlay"},
-  {"entries":["A flaw in alpha before 1.2","A flaw in beta 2"],"name":"example.advisory/summary","scope":[],"subjects":2,"type":"overlay"},
-  {"entries":[[0],[0],[1]],"name":"example.affects","scope":[],"subjects":3,"type":"overlay"}
+  {"name":"example.advisory","shared":true,"type":"declaration","value":{"properties":{"id":{"type":"string"},"summary":{"type":"string"}},"required":["id","summary"],"type":"object"}},
+  {"name":"example.affects","repeatable":true,"subject":"package","type":"declaration","uses":[11],"value":{"ref":"example.advisory"}},
+  {"declaration":11,"entries":["EX-1","EX-2"],"name":"example.advisory/id","scope":[],"subjects":2,"type":"overlay"},
+  {"declaration":11,"entries":["A flaw in alpha before 1.2","A flaw in beta 2"],"name":"example.advisory/summary","scope":[],"subjects":2,"type":"overlay"},
+  {"declaration":12,"entries":[[0],[0],[1]],"name":"example.affects","scope":[],"subjects":3,"type":"overlay"}
 ]

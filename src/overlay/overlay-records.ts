@@ -339,32 +339,42 @@ export class GraphRecordPool {
   }
 
   /**
-   * Gives each record its position from `start`: by level, then name, then
-   * canonical JSON as written (§6), so each refers only to earlier ones.
+   * Gives each record its position from `start`: by level, then declaration,
+   * none first, then name, then canonical JSON as written (§6), so each refers
+   * only to earlier ones. `writtenAs` gives a record's name and declaration
+   * for the name it is pooled by.
    */
-  place(start: number): { name: string; text: string; ref: GraphRecordRef }[] {
+  place(
+    start: number,
+    writtenAs: (name: string) => { readonly name: string; readonly declaration: number | undefined } = name => ({
+      name,
+      declaration: undefined,
+    }),
+  ): { name: string; declaration: number | undefined; text: string; ref: GraphRecordRef }[] {
     const byLevel: GraphRecordRef[][] = []
     for (const ref of this.records.values()) {
       const refs = byLevel[ref.level] ?? []
       byLevel[ref.level] = refs
       refs.push(ref)
     }
-    const placed: { name: string; text: string; ref: GraphRecordRef }[] = []
+    const placed: { name: string; declaration: number | undefined; text: string; ref: GraphRecordRef }[] = []
     for (const refs of byLevel) {
       const written = (refs ?? []).map(ref => ({
         ref,
+        ...writtenAs(ref.name),
         text: holdsRefs(ref.value)
           ? canonicalJson(graphWrittenJson(ref.value))
           : ref.text,
       }))
       written.sort(
         (x, y) =>
-          compareCodeUnits(x.ref.name, y.ref.name) ||
+          (x.declaration ?? -1) - (y.declaration ?? -1) ||
+          compareCodeUnits(x.name, y.name) ||
           compareCodeUnits(x.text, y.text),
       )
-      for (const { ref, text } of written) {
+      for (const { ref, name, declaration, text } of written) {
         ref.position = start + placed.length
-        placed.push({ name: ref.name, text, ref })
+        placed.push({ name, declaration, text, ref })
       }
     }
     return placed

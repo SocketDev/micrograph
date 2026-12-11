@@ -7,10 +7,6 @@ import {
 } from '../overlay/overlay.js'
 import { readGraphOverlayForm } from '../overlay/overlay-forms.js'
 import {
-  MICRO_SBOM_OVERLAYS,
-  defineGraphOverlayRegistry,
-} from '../overlay/overlay-registry.js'
-import {
   MicroSBOMRecordError,
   MicroSBOMStore,
   composeMicroSBOMs,
@@ -18,43 +14,13 @@ import {
 import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.js'
 import { LockfileContents, defineLockfile } from '../lockfile/lockfile.js'
 import { identity, push, storedPackageId } from './test-utils.js'
+import { HOST } from './test-host.js'
+import { declaredIn } from './test-declarations.js'
 import { validateMicroSBOM } from '../format/validate.js'
 import { GraphTextError } from '../graph/graph-validate.js'
 
 import type { LockfileSubject } from '../lockfile/lockfile.js'
-import type {
-  MicroSBOMOverlayValues,
-  GraphOverlayRegistry,
-} from '../overlay/overlay-registry.js'
-
-type HostValues = MicroSBOMOverlayValues & {
-  'example.advisory': Readonly<Record<string, unknown>>
-  'example.affects': Readonly<Record<string, unknown>>
-  'example.label': Readonly<Record<string, unknown>>
-  'example.note': string
-}
-
-function isString(value: unknown): value is string {
-  return typeof value === 'string'
-}
-
-const HOST: GraphOverlayRegistry<HostValues> = defineGraphOverlayRegistry({
-  ...MICRO_SBOM_OVERLAYS,
-  'example.advisory': { shared: true, value: { type: 'json' }, isValue: isObject },
-  'example.affects': {
-    subject: 'producerPackage',
-    repeatable: true,
-    value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
-    isValue: isObject,
-  },
-  'example.label': {
-    subject: 'member',
-    repeatable: false,
-    value: { type: 'shared', name: 'example.advisory', value: { type: 'json' } },
-    isValue: isObject,
-  },
-  'example.note': { subject: 'use', repeatable: false, value: { type: 'json' }, isValue: isString },
-})
+import type { HostValues } from './test-host.js'
 
 function name(prefix: string, at: number): string {
   return `${prefix}${String(at).padStart(8, '0')}`
@@ -529,7 +495,10 @@ function documentOf(input: unknown): unknown[] {
   if (!isShape(shape)) {
     throw new TypeError('No document to read')
   }
-  return SHAPES[shape](numberAt(input, 'n') ?? 1, numberAt(input, 'chars'))
+  return declaredIn(
+    HOST,
+    SHAPES[shape](numberAt(input, 'n') ?? 1, numberAt(input, 'chars')),
+  )
 }
 
 function rulesOf(problems: readonly { rule: string }[]): string[] {

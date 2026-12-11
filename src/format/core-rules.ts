@@ -570,20 +570,32 @@ function jsonTypeOf(value: unknown): string {
 export const RECORD_OTHER = -1
 export const RECORD_CHUNK = -2
 export const RECORD_SCOPED = -3
+export const RECORD_DECLARATION = -4
 
-// A record's kind index, or one of the codes above.
+// A record's kind index, or one of the codes above. Declarations follow every
+// kind's block, overlays follow declarations.
 export function classifyGraphRecords(
   doc: readonly unknown[],
   spec: GraphSpec = SPEC,
 ): { codes: Int32Array; outOfBlock: { at: number; detail: string }[] } {
   const codes = new Int32Array(doc.length)
   const outOfBlock: { at: number; detail: string }[] = []
+  const declarations = spec.blocks.length
+  const overlays = declarations + 1
   let block = 0
   let scoped = false
   for (const [at, record] of doc.entries()) {
     const type = isObject(record) ? record[spec.typeMember] : undefined
+    if (type === spec.declarationType && isObject(record)) {
+      if (block > declarations) {
+        outOfBlock.push({ at, detail: 'a declaration after an overlay' })
+      }
+      block = Math.max(block, declarations)
+      codes[at] = RECORD_DECLARATION
+      continue
+    }
     if (type === spec.overlayType && isObject(record)) {
-      block = spec.blocks.length
+      block = overlays
       if ('scope' in record) {
         scoped = true
         codes[at] = RECORD_SCOPED
@@ -610,7 +622,12 @@ export function classifyGraphRecords(
   return { codes, outOfBlock }
 }
 
-export type MicroSBOMRecordClass = MicroSBOMKind | 'chunk' | 'scoped' | undefined
+export type MicroSBOMRecordClass =
+  | MicroSBOMKind
+  | 'declaration'
+  | 'chunk'
+  | 'scoped'
+  | undefined
 
 export function classifyMicroSBOMRecords(doc: readonly unknown[]): {
   classes: MicroSBOMRecordClass[]
@@ -618,11 +635,13 @@ export function classifyMicroSBOMRecords(doc: readonly unknown[]): {
 } {
   const { codes, outOfBlock } = classifyGraphRecords(doc)
   const classes = Array.from(codes, (code): MicroSBOMRecordClass =>
-    code === RECORD_CHUNK
-      ? 'chunk'
-      : code === RECORD_SCOPED
-        ? 'scoped'
-        : MICRO_SBOM_KINDS[code],
+    code === RECORD_DECLARATION
+      ? 'declaration'
+      : code === RECORD_CHUNK
+        ? 'chunk'
+        : code === RECORD_SCOPED
+          ? 'scoped'
+          : MICRO_SBOM_KINDS[code],
   )
   return { classes, outOfBlock }
 }

@@ -10,7 +10,7 @@ import {
   microSBOMSlot,
 } from './document.js'
 import { TextChunks } from '../graph/graph-builder.js'
-import { graphScopedSpec } from '../overlay/overlay-registry.js'
+import { graphDeclarationsOf } from '../overlay/overlay.js'
 import {
   GraphSubjectIndex,
   GraphTreeMeter,
@@ -25,15 +25,19 @@ import type {
 } from './document.js'
 import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 import type {
-  GraphOverlayName,
-  MicroSBOMSubjectKind,
-} from '../overlay/overlay-registry.js'
+  GraphDeclarationRecord,
+  GraphDeclared,
+} from '../overlay/overlay-declarations.js'
+import type { MicroSBOMSubjectKind } from '../overlay/overlay-registry.js'
 import type { MicroSBOMNumbering, MicroSBOMStore } from '../store/store.js'
 import type { GraphSubjectGraph } from '../overlay/subject-index.js'
 
 const MACROGRAPH_ENCODING = 'macrograph'
 
 export type MicroSBOMMacrographOverlays = { [name: string]: unknown }
+
+/** A declaration record without its type, `uses` indices into `declarations`. */
+export type MicroSBOMMacrographDeclaration = GraphDeclarationRecord
 
 export type MicroSBOMMacrographPackage = {
   id: string
@@ -113,6 +117,7 @@ type Macrograph<K extends ListKind> = {
   spec: typeof MICRO_SBOM_NAME
   encoding: typeof MACROGRAPH_ENCODING
   version: typeof MICRO_SBOM_VERSION
+  declarations?: MicroSBOMMacrographDeclaration[]
   producers: List<K, Producer<K>>
   packages?: List<K, MicroSBOMMacrographPackageValues>
 }
@@ -253,14 +258,48 @@ async function macrographOf<P, Values, K extends ListKind>(
   const { store } = overlays
   const numbering = await store.numbering()
   const graph = storeSubjectGraph(store, numbering)
+  const keys = overlays.writtenKeys
+  const placed = graphDeclarationsOf(MICRO_SBOM_SPEC, overlays.owners, keys, 0)
   const writer = new MacrographWriter(
     store,
     numbering,
     treeView(graph),
-    await subjectValues(overlays, graph, numbering, meter),
+    await subjectValues(
+      overlays,
+      keys,
+      macrographKeys(overlays, keys, placed.position),
+      graph,
+      numbering,
+      meter,
+    ),
     list,
   )
-  return writer.macrograph()
+  return writer.macrograph([...placed.records])
+}
+
+// Each overlay's name, or, for a declared one sharing its name with a built-in
+// or another declared one, its name, `#` and its declaration's index.
+function macrographKeys<P, Values>(
+  overlays: MicroSBOMOverlays<P, Values>,
+  keys: readonly string[],
+  index: (declared: GraphDeclared) => number,
+): Map<string, string> {
+  const declaredNames = new Map<string, number>()
+  for (const key of keys) {
+    const { name, declared } = overlays.ownerOf(key)
+    if (declared) {
+      declaredNames.set(name, (declaredNames.get(name) ?? 0) + 1)
+    }
+  }
+  return new Map(
+    keys.map(key => {
+      const { name, declared } = overlays.ownerOf(key)
+      const clashes =
+        declared &&
+        (overlays.owners.isBuiltIn(name) || (declaredNames.get(name) ?? 0) > 1)
+      return [key, clashes ? `${name}#${index(declared)}` : name]
+    }),
+  )
 }
 
 type Lister<K extends ListKind> = <T>(items: () => Iterable<T>) => List<K, T>
@@ -283,31 +322,38 @@ type SubjectValues = Map<
 
 async function subjectValues<P, Values>(
   overlays: MicroSBOMOverlays<P, Values>,
+  keys: readonly string[],
+  macroKeys: ReadonlyMap<string, string>,
   graph: GraphSubjectGraph,
   numbering: MicroSBOMNumbering,
   meter: GraphTreeMeter,
 ): Promise<SubjectValues> {
   const index = new GraphSubjectIndex(graph, meter, MICRO_SBOM_SPEC)
   type Named = {
-    name: GraphOverlayName<Values>
+    name: string
+    macroKey: string
     repeatable: boolean
     space: Namespaced | undefined
   }
-  const registered = new Set<string>(Object.keys(overlays.registry))
-  for (const name of registered) {
+  const named = new Set<string>([
+    ...Object.keys(overlays.registry),
+    ...keys.map(key => overlays.ownerOf(key).name),
+  ])
+  for (const name of named) {
     const space = namespaceOf(name)
-    if (space && registered.has(space.namespace)) {
+    if (space && named.has(space.namespace)) {
       throw new Error(
         `Overlay ${space.namespace} is named as the namespace of ${name}, so a macrograph cannot group them`,
       )
     }
   }
   const names = new Map<string, Named[]>()
-  for (const name of overlays.writtenNames) {
-    const { subject, repeatable } = graphScopedSpec(overlays.registry, name)
-    const space = namespaceOf(name)
+  for (const name of keys) {
+    const { subject, repeatable } = overlays.overlaySpec(name)
+    const macroKey = macroKeys.get(name) ?? name
+    const space = namespaceOf(macroKey)
     const ofKind = names.get(subject) ?? []
-    ofKind.push({ name, repeatable, space })
+    ofKind.push({ name, macroKey, repeatable, space })
     names.set(subject, ofKind)
   }
   const values: SubjectValues = new Map()
@@ -318,16 +364,12 @@ async function subjectValues<P, Values>(
     await index.forEach(kind, path => {
       const nodes = path.map(position => numbering.node(position))
       const found: MicroSBOMMacrographOverlays = {}
-      for (const { name, repeatable, space } of ofKind) {
-        const value = repeatable
-          ? overlays.all(name, nodes)
-          : overlays.get(name, nodes)
-        const absent = Array.isArray(value)
-          ? repeatable && value.length === 0
-          : value === undefined
-        if (absent) {
+      for (const { name, macroKey, repeatable, space } of ofKind) {
+        const values = overlays.valuesOf(name, nodes)
+        if (values.length === 0) {
           continue
         }
+        const value = repeatable ? values : values[0]
         if (space) {
           const group = Object.hasOwn(found, space.namespace)
             ? found[space.namespace]
@@ -338,7 +380,7 @@ async function subjectValues<P, Values>(
             value,
           )
         } else {
-          defineMember(found, name, value)
+          defineMember(found, macroKey, value)
         }
         written.set(name, (written.get(name) ?? 0) + 1)
       }
@@ -474,12 +516,13 @@ class MacrographWriter<P, K extends ListKind> {
     this.reachedIn = new Uint32Array(graph.size)
   }
 
-  macrograph(): Macrograph<K> {
+  macrograph(declarations: MicroSBOMMacrographDeclaration[]): Macrograph<K> {
     const packages = this.packageValues()
     return {
       spec: MICRO_SBOM_NAME,
       encoding: MACROGRAPH_ENCODING,
       version: MICRO_SBOM_VERSION,
+      ...(declarations.length ? { declarations } : {}),
       producers: this.list(() =>
         mapped(this.graph.producers, producer => this.producer(producer)),
       ),
@@ -803,7 +846,7 @@ export function macrographText(macrograph: MicroSBOMMacrograph): string {
 // A JS object lists integer-like keys first, so only the writer can put
 // members in code-unit order.
 function sortsBelow(sorted: boolean, name: string | undefined): boolean {
-  return sorted || name === 'overlays'
+  return sorted || name === 'overlays' || name === 'value'
 }
 
 function isList(value: object): value is readonly unknown[] | LazyList<unknown> {

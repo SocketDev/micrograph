@@ -5,6 +5,7 @@
   "inputTypeMember": "of",
   "headerType": "atlas-header",
   "overlayType": "note",
+  "declarationType": "declaration",
   "rules": {
     "header": "A0",
     "version": "A1",
