@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { canonicalJson } from '../util/canonical-json.js'
+import { GraphTextError } from '../graph/graph-validate.js'
 import { RICH_SBOM_SPEC, isObject } from '../format/document.js'
 import {
   RICH_SBOM_OVERLAYS,
@@ -498,6 +499,14 @@ function groupsOf(store: RichSBOMStore<string>, member: number): number[] {
 }
 
 describe('RichSBOMOverlays', () => {
+  it('refuses a value that is not I-JSON as it is set', () => {
+    const { store, producer } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    expect(() => overlays.set('producer', [producer], { name: 'tool\uffff' })).toThrow(
+      new TypeError('A string that has noncharacter U+FFFF is not I-JSON'),
+    )
+  })
+
   it('lays each overlay out over the subjects of its scopes, and reads it back', async () => {
     const { store, producer, workspace, a, aTest, failureaccess, guava } =
       reactor(newStore())
@@ -773,6 +782,16 @@ describe('Reading a document with records of unknown types', () => {
     await store.loadWritten(later)
     const read = await GraphOverlays.read(store, later, HOST)
     expect(await listedIn(read, 'definedAt', later)).toEqual(DEFINED_AT)
+  })
+
+  it('refuses a document that is not I-JSON, whatever its store loaded', async () => {
+    const later = await definedAtLater()
+    const store = newStore()
+    await store.loadWritten(later)
+    const broken = [...later, { type: 'overlay', name: 'x\ud800', value: 1 }]
+    await expect(GraphOverlays.read(store, broken, HOST)).rejects.toThrow(
+      new GraphTextError('Document text: has a lone surrogate'),
+    )
   })
 
   it('lists values at the written positions once the store changes', async () => {

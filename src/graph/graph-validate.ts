@@ -90,7 +90,6 @@ export function graphRecordAccess(
   }
 }
 
-/** Throws a `GraphTextError` for a document that is not I-JSON. */
 export function refuseGraphText(doc: readonly unknown[]): void {
   const text = iJsonBreak(doc)
   if (text) {

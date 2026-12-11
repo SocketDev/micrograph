@@ -1,3 +1,5 @@
+const REFUSED = /[\p{Cs}\p{Noncharacter_Code_Point}]/u
+
 export function isNoncharacter(point: number): boolean {
   return (point >= 0xfdd0 && point <= 0xfdef) || (point & 0xfffe) === 0xfffe
 }
@@ -15,7 +17,7 @@ export function iJsonBreak(value: unknown): string | undefined {
     if (next === Infinity || next === -Infinity) {
       return "has a number beyond binary64's range"
     } else if (typeof next === 'string') {
-      const broken = stringBreak(next)
+      const broken = iJsonStringBreak(next)
       if (broken) {
         return broken
       }
@@ -34,18 +36,13 @@ export function iJsonBreak(value: unknown): string | undefined {
   return undefined
 }
 
-function stringBreak(text: string): string | undefined {
-  for (let at = 0; at < text.length; at++) {
-    const point = text.codePointAt(at) ?? 0
-    if (point >= 0xd800 && point <= 0xdfff) {
-      return 'has a lone surrogate'
-    }
-    if (point > 0xffff) {
-      at++
-    }
-    if (isNoncharacter(point)) {
-      return `has noncharacter U+${point.toString(16).toUpperCase().padStart(4, '0')}`
-    }
+export function iJsonStringBreak(text: string): string | undefined {
+  const [found] = REFUSED.exec(text) ?? []
+  if (found === undefined) {
+    return undefined
   }
-  return undefined
+  const point = found.codePointAt(0) ?? 0
+  return isNoncharacter(point)
+    ? `has noncharacter U+${point.toString(16).toUpperCase().padStart(4, '0')}`
+    : 'has a lone surrogate'
 }

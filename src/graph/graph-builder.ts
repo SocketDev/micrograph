@@ -1,5 +1,9 @@
 import { arrayUniq, sortedUniq } from '../util/arrays.js'
-import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
+import {
+  canonicalJson,
+  compareCodeUnits,
+  refuseNonIJsonString,
+} from '../util/canonical-json.js'
 import {
   classifyGraphRecords,
   graphHeaderBreak,
@@ -829,6 +833,7 @@ export class GraphBuilder<
   private string(text: string): number {
     let id = this.stringIds.get(text)
     if (id === undefined) {
+      refuseNonIJsonString(text)
       id = this.strings.push(text) - 1
       this.stringIds.set(text, id)
     }

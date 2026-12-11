@@ -309,7 +309,6 @@ impl Records {
     }
 }
 
-/// Refuses a document's text that is not I-JSON.
 pub(crate) fn text_break(json: &[u8]) -> Done<()> {
     match i_json_break(json) {
         Some(problem) => Err(Fail::Text(format!("Document text: {problem}"))),
@@ -321,9 +320,8 @@ pub(crate) fn no_object(spec: &Spec, at: usize) -> String {
     format!("{}: record {at} is no JSON object", spec.rules.record)
 }
 
-/// Reads a value as `Value` does, releasing what a failed read built so far,
-/// which serde would drop recursively. Its text has passed `text_break`, so
-/// no member name repeats.
+/// Reads a value as `Value` does, releasing what a failed read built so far
+/// and what a repeated name replaces, which serde would drop recursively.
 pub(crate) struct Releasing;
 
 impl<'de> DeserializeSeed<'de> for Releasing {
@@ -395,7 +393,9 @@ impl<'de> Visitor<'de> for Releasing {
             };
             match read {
                 Ok(Some((name, value))) => {
-                    members.insert(name, value);
+                    if let Some(replaced) = members.insert(name, value) {
+                        release(replaced);
+                    }
                 }
                 Ok(None) => return Ok(Value::Object(members)),
                 Err(problem) => {
