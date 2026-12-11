@@ -429,7 +429,7 @@ impl Engine {
                 found.insert(end);
             })?;
         } else {
-            let universe = SubjectSet::universe(&self.space, kind)?;
+            let universe = SubjectSet::universe(&self.space, kind, work)?;
             self.space.all_but(&universe, work, &mut |_, _, row| {
                 found.insert(row.a);
                 Ok(())
@@ -735,9 +735,13 @@ impl Scope<'_> {
                 match_,
             } => {
                 if field.is_none() {
-                    return Ok(Value::Subjects(SubjectSet::universe(&engine.space, kind)?));
+                    return Ok(Value::Subjects(SubjectSet::universe(
+                        &engine.space,
+                        kind,
+                        self.work,
+                    )?));
                 }
-                let mut out = SetBuilder::new(&engine.space, kind)?;
+                let mut out = SetBuilder::new(&engine.space, kind, self.work)?;
                 let (a, _) = engine.space.cell_kinds(kind)?;
                 let anchors = self.matching(engine, a, field.as_deref(), match_.as_ref(), false)?;
                 let space = &mut engine.space;
@@ -1809,20 +1813,20 @@ impl Scope<'_> {
             }
             Ok(())
         };
-        let mut reached = SetBuilder::new(&engine.space, kind)?;
+        let mut reached = SetBuilder::new(&engine.space, kind, self.work)?;
         let mut reaching: FxSet<i32> = FxSet::default();
         let mut pending: Vec<i32> = Vec::new();
         model.each_hit(&targets, self.work, &mut |work, identity, found| {
             for &source in model.sources_of(identity) {
                 for &node in found {
                     work.one()?;
-                    reached.end_at_every(source, node);
+                    reached.end_at_every(source, node, work)?;
                 }
             }
             reaching.insert(identity);
             owned(identity, &mut pending, work)
         })?;
-        let mut crossed = SetBuilder::new(&engine.space, kind)?;
+        let mut crossed = SetBuilder::new(&engine.space, kind, self.work)?;
         let mut into: FxSet<i32> = FxSet::default();
         let mut uses: Vec<(i32, i32)> = Vec::new();
         while let Some(next) = pending.pop() {
@@ -1845,7 +1849,7 @@ impl Scope<'_> {
         }
         for (source, node) in uses {
             self.work.one()?;
-            crossed.end_at_every(source, node);
+            crossed.end_at_every(source, node, self.work)?;
         }
         charge_sort(into.len(), self.work)?;
         Ok(Occurrences {
@@ -1867,7 +1871,7 @@ impl Scope<'_> {
         })?;
         Ok(Occurrences {
             reached,
-            crossed: SubjectSet::empty(&engine.space, &occurrences.kind)?,
+            crossed: SubjectSet::empty(&engine.space, &occurrences.kind, self.work)?,
             into: Arc::new(Vec::new()),
             ..occurrences.clone()
         })
@@ -1981,13 +1985,13 @@ impl Scope<'_> {
         keep: &mut Keep,
     ) -> Done<SubjectSet> {
         let shape = engine.space.shape_at(&set.kind)?;
-        let mut out = SetBuilder::new(&engine.space, &set.kind)?;
+        let mut out = SetBuilder::new(&engine.space, &set.kind, self.work)?;
         for row in set.rows.iter() {
             self.work.one()?;
             let (mut path, list) = engine.space.row_path(shape, row, self.work)?;
             let Some(list) = list else {
                 if keep(engine, self.work, &path)? {
-                    out.row(row.a, row.p, Ends::Every);
+                    out.row(row.a, row.p, Ends::Every, self.work)?;
                 }
                 continue;
             };
@@ -2003,8 +2007,8 @@ impl Scope<'_> {
                     kept.push(at);
                 }
             }
-            if let Some(ends) = Positions::of(kept, len) {
-                out.row(row.a, row.p, ends);
+            if let Some(ends) = Positions::of(kept, len, self.work)? {
+                out.row(row.a, row.p, ends, self.work)?;
             }
         }
         out.done(&mut engine.space, self.work)
@@ -2019,7 +2023,7 @@ impl Scope<'_> {
         via: &str,
     ) -> Done<SubjectSet> {
         let steps = Self::lifts_to(engine, &input.kind, via)?;
-        let mut positions = EndPositions::default();
+        let mut positions = EndPositions::new(self.work)?;
         self.filtered(engine, input, &mut |engine, work, path| {
             for lifted in Self::lifted_paths(engine, &steps, path)? {
                 work.one()?;
@@ -2074,7 +2078,7 @@ impl Scope<'_> {
             _ => ends,
         };
         if !engine.space.is_paired(kind)? {
-            let mut out = SetBuilder::new(&engine.space, kind)?;
+            let mut out = SetBuilder::new(&engine.space, kind, self.work)?;
             let (a, _) = engine.space.cell_kinds(kind)?;
             for node in targets {
                 self.work.one()?;
@@ -2088,7 +2092,7 @@ impl Scope<'_> {
         self.passed_everything(engine, &walk)?;
         let found = self.occurrences(engine, kind, Arc::new(targets))?;
         let first_steps: Vec<Lift> = first.into_iter().collect();
-        let mut positions = EndPositions::default();
+        let mut positions = EndPositions::new(self.work)?;
         self.filtered(engine, &found.reached, &mut |engine, work, path| {
             for lifted in Self::lifted_paths(engine, &first_steps, path)? {
                 work.one()?;

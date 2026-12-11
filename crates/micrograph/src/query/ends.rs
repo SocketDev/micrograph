@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use crate::util::bytes::arc_bytes;
+use crate::work::{Done, Ticket, Work};
+
 /// Positions in an end list: every one, or some, as bits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ends {
@@ -9,10 +12,24 @@ pub enum Ends {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Positions {
-    words: Arc<[u64]>,
+    words: Arc<Words>,
     count: u32,
     len: u32,
 }
+
+#[derive(Debug)]
+struct Words {
+    bits: Box<[u64]>,
+    _ticket: Ticket,
+}
+
+impl PartialEq for Words {
+    fn eq(&self, other: &Words) -> bool {
+        self.bits == other.bits
+    }
+}
+
+impl Eq for Words {}
 
 const WORD: usize = 64;
 
@@ -21,46 +38,57 @@ pub fn words_for(len: usize) -> usize {
 }
 
 impl Positions {
-    fn made(words: Arc<[u64]>, len: u32) -> Option<Ends> {
-        let count: u32 = words.iter().map(|word| word.count_ones()).sum();
-        match count {
+    fn made(len: u32, work: &mut Work, fill: impl FnOnce(&mut [u64])) -> Done<Option<Ends>> {
+        let words = words_for(len as usize);
+        let ticket = work.take(arc_bytes::<Words>() + words * size_of::<u64>())?;
+        let mut bits = vec![0u64; words].into_boxed_slice();
+        fill(&mut bits);
+        let count: u32 = bits.iter().map(|word| word.count_ones()).sum();
+        Ok(match count {
             0 => None,
             _ if count == len => Some(Ends::Every),
-            _ => Some(Ends::Some(Positions { words, count, len })),
-        }
+            _ => Some(Ends::Some(Positions {
+                words: Arc::new(Words {
+                    bits,
+                    _ticket: ticket,
+                }),
+                count,
+                len,
+            })),
+        })
     }
 
     /// Positions below `len`; none is `None`, all is `Every`.
-    pub fn of(positions: impl IntoIterator<Item = u32>, len: u32) -> Option<Ends> {
-        let mut words = vec![0u64; words_for(len as usize)];
-        for at in positions {
-            if at < len {
-                let at = at as usize;
-                words[at / WORD] |= 1 << (at % WORD);
+    pub fn of(
+        positions: impl IntoIterator<Item = u32>,
+        len: u32,
+        work: &mut Work,
+    ) -> Done<Option<Ends>> {
+        Positions::made(len, work, |words| {
+            for at in positions {
+                if at < len {
+                    let at = at as usize;
+                    words[at / WORD] |= 1 << (at % WORD);
+                }
             }
+        })
+    }
+
+    fn zip(&self, other: &Positions, bits: &mut [u64], op: impl Fn(u64, u64) -> u64) {
+        for ((bit, &x), &y) in bits.iter_mut().zip(&self.words.bits).zip(&other.words.bits) {
+            *bit = op(x, y);
         }
-        Positions::made(words.into(), len)
     }
 
-    fn zip(&self, other: &Positions, op: impl Fn(u64, u64) -> u64) -> Arc<[u64]> {
-        self.words
-            .iter()
-            .zip(other.words.iter())
-            .map(|(&x, &y)| op(x, y))
-            .collect()
-    }
-
-    fn complement(&self) -> Arc<[u64]> {
+    fn complement(&self, bits: &mut [u64]) {
         let tail = self.len as usize % WORD;
-        let last = self.words.len().saturating_sub(1);
-        self.words
-            .iter()
-            .enumerate()
-            .map(|(at, word)| match (at == last, tail) {
+        let last = self.words.bits.len().saturating_sub(1);
+        for (at, (bit, word)) in bits.iter_mut().zip(self.words.bits.iter()).enumerate() {
+            *bit = match (at == last, tail) {
                 (true, 1..) => !word & ((1 << tail) - 1),
                 _ => !word,
-            })
-            .collect()
+            };
+        }
     }
 }
 
@@ -75,7 +103,7 @@ impl Ends {
     pub fn words(&self) -> usize {
         match self {
             Ends::Every => 0,
-            Ends::Some(positions) => positions.words.len(),
+            Ends::Some(positions) => positions.words.bits.len(),
         }
     }
 
@@ -95,36 +123,42 @@ impl Ends {
                 let at = at as usize;
                 positions
                     .words
+                    .bits
                     .get(at / WORD)
                     .is_some_and(|word| word & (1 << (at % WORD)) != 0)
             }
         }
     }
 
-    pub fn union(&self, other: &Ends) -> Ends {
-        match (self, other) {
+    pub fn union(&self, other: &Ends, work: &mut Work) -> Done<Ends> {
+        Ok(match (self, other) {
             (Ends::Every, _) | (_, Ends::Every) => Ends::Every,
             _ if self.shares(other) => self.clone(),
             (Ends::Some(x), Ends::Some(y)) => {
-                Positions::made(x.zip(y, |x, y| x | y), x.len).unwrap_or(Ends::Every)
+                Positions::made(x.len, work, |bits| x.zip(y, bits, |x, y| x | y))?
+                    .unwrap_or(Ends::Every)
+            }
+        })
+    }
+
+    pub fn intersect(&self, other: &Ends, work: &mut Work) -> Done<Option<Ends>> {
+        match (self, other) {
+            (Ends::Every, ends) | (ends, Ends::Every) => Ok(Some(ends.clone())),
+            _ if self.shares(other) => Ok(Some(self.clone())),
+            (Ends::Some(x), Ends::Some(y)) => {
+                Positions::made(x.len, work, |bits| x.zip(y, bits, |x, y| x & y))
             }
         }
     }
 
-    pub fn intersect(&self, other: &Ends) -> Option<Ends> {
+    pub fn except(&self, other: &Ends, work: &mut Work) -> Done<Option<Ends>> {
         match (self, other) {
-            (Ends::Every, ends) | (ends, Ends::Every) => Some(ends.clone()),
-            _ if self.shares(other) => Some(self.clone()),
-            (Ends::Some(x), Ends::Some(y)) => Positions::made(x.zip(y, |x, y| x & y), x.len),
-        }
-    }
-
-    pub fn except(&self, other: &Ends) -> Option<Ends> {
-        match (self, other) {
-            (_, Ends::Every) => None,
-            _ if self.shares(other) => None,
-            (Ends::Every, Ends::Some(y)) => Positions::made(y.complement(), y.len),
-            (Ends::Some(x), Ends::Some(y)) => Positions::made(x.zip(y, |x, y| x & !y), x.len),
+            (_, Ends::Every) => Ok(None),
+            _ if self.shares(other) => Ok(None),
+            (Ends::Every, Ends::Some(y)) => Positions::made(y.len, work, |bits| y.complement(bits)),
+            (Ends::Some(x), Ends::Some(y)) => {
+                Positions::made(x.len, work, |bits| x.zip(y, bits, |x, y| x & !y))
+            }
         }
     }
 
@@ -133,7 +167,7 @@ impl Ends {
         match self {
             Ends::Every => Each::Every(0..len),
             Ends::Some(positions) => Each::Bits {
-                words: &positions.words,
+                words: &positions.words.bits,
                 at: 0,
                 word: 0,
             },
@@ -174,14 +208,20 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::{Ends, Positions};
+    use crate::work::{Work, unmetered};
 
     fn listed(ends: &Option<Ends>, len: u32) -> Vec<u32> {
         ends.as_ref()
             .map_or_else(Vec::new, |ends| ends.each(len).collect())
     }
 
+    fn of(positions: impl IntoIterator<Item = u32>, len: u32, work: &mut Work) -> Option<Ends> {
+        Positions::of(positions, len, work).expect("positions")
+    }
+
     #[test]
     fn agrees_with_sets_of_positions() {
+        let work = &mut unmetered();
         let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
         let mut next = |bound: u64| {
             seed ^= seed << 13;
@@ -197,19 +237,21 @@ mod tests {
             let as_set = |v: &[u32]| v.iter().copied().collect::<BTreeSet<u32>>();
             let (sx, sy) = (as_set(&x), as_set(&y));
             let want = |s: BTreeSet<u32>| s.into_iter().collect::<Vec<u32>>();
-            let (Some(ex), Some(ey)) = (Positions::of(x.clone(), len), Positions::of(y, len))
-            else {
+            let (Some(ex), Some(ey)) = (of(x.clone(), len, work), of(y, len, work)) else {
                 continue;
             };
-            assert_eq!(listed(&Some(ex.union(&ey)), len), want(&sx | &sy));
-            assert_eq!(listed(&ex.intersect(&ey), len), want(&sx & &sy));
-            assert_eq!(listed(&ex.except(&ey), len), want(&sx - &sy));
-            for ends in [ex.union(&ey), ex.clone()] {
+            let union = ex.union(&ey, work).expect("union");
+            assert_eq!(listed(&Some(union.clone()), len), want(&sx | &sy));
+            let both = ex.intersect(&ey, work).expect("intersect");
+            assert_eq!(listed(&both, len), want(&sx & &sy));
+            let only = ex.except(&ey, work).expect("except");
+            assert_eq!(listed(&only, len), want(&sx - &sy));
+            for ends in [union, ex.clone()] {
                 assert_eq!(ends == Ends::Every, ends.count(len) == len);
             }
-            assert!(ex.union(&ex.clone()).shares(&ex));
-            assert_eq!(ex.intersect(&ex.clone()), Some(ex.clone()));
-            assert_eq!(ex.except(&ex.clone()), None);
+            assert!(ex.union(&ex.clone(), work).expect("union").shares(&ex));
+            assert_eq!(ex.intersect(&ex.clone(), work).ok(), Some(Some(ex.clone())));
+            assert_eq!(ex.except(&ex.clone(), work).ok(), Some(None));
             assert_eq!(ex.count(len) as usize, x.len());
             assert!(x.iter().all(|&at| ex.contains(at)));
         }
@@ -217,14 +259,32 @@ mod tests {
 
     #[test]
     fn keeps_every_and_none_normal() {
-        assert_eq!(Positions::of([], 5), None);
-        assert_eq!(Positions::of(0..5, 5), Some(Ends::Every));
-        let some = Positions::of([1, 3], 5).expect("some");
-        assert_eq!(Ends::Every.except(&some), Positions::of([0, 2, 4], 5));
-        assert_eq!(some.except(&Ends::Every), None);
-        let first = Positions::of([0], 64).expect("first");
-        assert_eq!(Ends::Every.except(&first), Positions::of(1..64, 64));
+        let work = &mut unmetered();
+        assert_eq!(of([], 5, work), None);
+        assert_eq!(of(0..5, 5, work), Some(Ends::Every));
+        let some = of([1, 3], 5, work).expect("some");
+        let rest = of([0, 2, 4], 5, work);
+        assert_eq!(Ends::Every.except(&some, work).ok(), Some(rest));
+        assert_eq!(some.except(&Ends::Every, work).ok(), Some(None));
+        let first = of([0], 64, work).expect("first");
+        let rest = of(1..64, 64, work);
+        assert_eq!(Ends::Every.except(&first, work).ok(), Some(rest));
         assert_eq!(listed(&Some(Ends::Every), 3), vec![0, 1, 2]);
-        assert_eq!(Positions::of([1, 7], 5), Positions::of([1], 5));
+        assert_eq!(of([1, 7], 5, work), of([1], 5, work));
+    }
+
+    #[test]
+    fn counts_words_while_any_holder_lives() {
+        let work = &mut unmetered();
+        let some = of([1, 3], 200, work).expect("some");
+        let held = work.held;
+        assert!(held > 0.0);
+        let shared = some.clone();
+        drop(some);
+        let again = of([2], 200, work).expect("again");
+        assert_eq!(work.held, 2.0 * held);
+        drop((shared, again));
+        of([4], 200, work).expect("after");
+        assert_eq!(work.held, 2.0 * held);
     }
 }
