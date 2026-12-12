@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { loadGraphQueryNative } from './engine-load.js'
@@ -24,7 +24,7 @@ function besideThisModule(): string | undefined {
 function inResolvedPackage(): string | undefined {
   const { createRequire } = process.getBuiltinModule('node:module')
   for (const from of [process.argv[1], join(process.cwd(), '/')]) {
-    if (from === undefined) {
+    if (from === undefined || !isAbsolute(from)) {
       continue
     }
     try {
