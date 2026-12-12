@@ -8,7 +8,7 @@ import { GraphOverlayOwners, graphDeclarationOf, graphKeyedRecord } from '../ove
 import { GraphOverlayError, MicroSBOMOverlays, graphItemSpots, graphOverlayRecords } from '../overlay/overlay.js'
 import { graphScopedSpec, graphSubjectValueType, isGraphSharedSpec } from '../overlay/overlay-registry.js'
 import { GraphBudgetError } from '../overlay/subject-index.js'
-import { identity } from './test-utils.js'
+import { identity, rejection } from './test-utils.js'
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
 import { compactDocument, documentLines, field } from './test-corpus.js'
@@ -24,6 +24,8 @@ import { referenceDeclarations } from './test-declarations-reference.js'
 import { storeCases, storeLine } from './test-corpus-store.js'
 import { coreCases, coreLine } from './test-corpus-core.js'
 import { MicroSBOMRecordError } from '../store/store.js'
+import { GraphTextError } from '../graph/graph-errors.js'
+import { graphCoreProblems } from '../graph/graph-validate.js'
 
 import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
 import type { GraphRecordBlock } from '../graph/graph-spec.js'
@@ -798,13 +800,15 @@ type TextAnswer = { readonly refused: string } | { readonly rules: readonly stri
 
 type TextCase = {
   readonly name: string
+  readonly from?: CorpusFrom
   readonly text: string
   readonly expected: TextAnswer
-  readonly parsed?: TextAnswer
+  // Null for text that is no JSON, which parses to no value.
+  readonly parsed?: TextAnswer | null
 }
 
 // RS §10's text with members after its version, and the first package's id, as written here.
-function textCases(): TextCase[] {
+async function textCases(): Promise<TextCase[]> {
   const valid = laidOut(MICRO_SBOM_SPEC, exampleDoc())
   const doc = JSON.stringify(valid)
   const version = `"version":${MICRO_SBOM_SPEC.version}`
@@ -885,7 +889,21 @@ function textCases(): TextCase[] {
       expected: refused('duplicate member "version"'),
       parsed: accepted,
     },
+    await noJson('no-json/empty', ''),
+    await noJson('no-json/truncated', doc.slice(0, -1)),
+    await noJson('no-json/trailing', `${doc}x`),
+    await noJson('no-json/before-rules', text('', '1').slice(0, -1)),
   ]
+}
+
+// The message is the engine's parser's, so it is taken from the engine.
+async function noJson(name: string, text: string): Promise<TextCase> {
+  const read = graphCoreProblems(MICRO_SBOM_SPEC, new TextEncoder().encode(text))
+  const error = await rejection(read)
+  if (!(error instanceof GraphTextError) || !error.message.startsWith('Document text: is no JSON: ')) {
+    throw new Error(`The text case ${name} is refused otherwise than as no JSON`)
+  }
+  return { name, from: 'snapshot', text, expected: { refused: error.message }, parsed: null }
 }
 
 type RoundTrip = {
@@ -1071,7 +1089,7 @@ export async function formatFiles(): Promise<Generated[]> {
     { path: 'format/core.jsonl', text: `${coreCases().map(coreLine).join('\n')}\n` },
     { path: 'format/validate.jsonl', text: `${[...validateCases(), ...overlays].map(validateLine).join('\n')}\n` },
     { path: 'format/overlays.jsonl', text: `${(await loadCases(cases, files, overlays)).join('\n')}\n` },
-    { path: 'format/text.jsonl', text: `${textCases().map(({ name, ...each }) => JSON.stringify({ name, from: 'construction', registry: 'micro-sbom', ...each })).join('\n')}\n` },
+    { path: 'format/text.jsonl', text: `${(await textCases()).map(({ name, from = 'construction', ...each }) => JSON.stringify({ name, from, registry: 'micro-sbom', ...each })).join('\n')}\n` },
     { path: 'format/write.jsonl', text: `${writeCases().map(writeLine).join('\n')}\n` },
     { path: 'format/store.jsonl', text: `${(await storeCases()).map(storeLine).join('\n')}\n` },
     { path: 'format/roundtrip.jsonl', text: `${cases.map(each => JSON.stringify(each)).join('\n')}\n` },

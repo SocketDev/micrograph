@@ -214,8 +214,8 @@ export type GraphQueryNative = {
     unresolvedKinds: Record<string, string>,
   ) => NativeEngine
   // `graphCoreProblems` on a document's JSON text, read off the main thread: the bytes must not
-  // change until it settles. Throws `text:` for text with an I-JSON break or nesting past
-  // `GRAPH_MAX_DEPTH`, `error:` for other text that is no JSON.
+  // change until it settles. Throws `text:` for text that is no JSON, has an I-JSON break or
+  // nests past `GRAPH_MAX_DEPTH`.
   coreProblemsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeProblem[]>
   NativeLockfileWorkspace: new (flags: number) => NativeLockfileWorkspace
   // Flag bits in the order `flags` lists the spec's lockfileForm flags.

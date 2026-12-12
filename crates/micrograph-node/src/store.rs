@@ -10,7 +10,7 @@ use napi_derive::napi;
 
 use micrograph::{Done, Fail, Numbering, Prefix, Reached, RecordWriter, Spec, Store, StoreMark};
 
-use crate::{NativeEngine, NativeSpec, failed, locked, thrown};
+use crate::{NativeEngine, NativeSpec, failed, invalid, locked, thrown};
 
 struct Held {
     store: Store,
@@ -75,6 +75,7 @@ pub struct NativeStore {
 /// A numbering: the nodes in position order, and each kind's block's count.
 #[napi]
 pub struct NativeNumbering {
+    store: StoreToken,
     numbering: Arc<Numbering>,
     size: usize,
     // The store's roll-backs when it was numbered.
@@ -84,13 +85,19 @@ pub struct NativeNumbering {
 }
 
 impl NativeNumbering {
-    fn of(prefix: &Prefix, numbering: Arc<Numbering>) -> Self {
+    fn of(store: StoreToken, prefix: &Prefix, numbering: Arc<Numbering>) -> Self {
         let order = numbering.order(prefix.spec()).collect();
-        NativeNumbering::ordered(prefix, numbering, order)
+        NativeNumbering::ordered(store, prefix, numbering, order)
     }
 
-    fn ordered(prefix: &Prefix, numbering: Arc<Numbering>, order: Vec<i32>) -> Self {
+    fn ordered(
+        store: StoreToken,
+        prefix: &Prefix,
+        numbering: Arc<Numbering>,
+        order: Vec<i32>,
+    ) -> Self {
         NativeNumbering {
+            store,
             numbering,
             size: prefix.size(),
             cuts: prefix.cuts(),
@@ -255,6 +262,7 @@ impl NativeStore {
         // The host may change its buffer while the task reads it.
         let document = document.to_vec();
         let spec = self.spec.clone();
+        let token = self.token();
         StoreTask::new(self, move |held| {
             let mut loaded = Store::new(spec.clone());
             let numbering = unwinding(|| loaded.load(&document))?;
@@ -262,7 +270,7 @@ impl NativeStore {
             writing(held, |store| {
                 store.take_loaded(loaded)?;
                 let prefix = store.prefix(store.size())?;
-                Ok(NativeNumbering::ordered(&prefix, numbering, order))
+                Ok(NativeNumbering::ordered(token, &prefix, numbering, order))
             })
         })
     }
@@ -300,23 +308,25 @@ impl NativeStore {
     /// The numbering of the first `size` nodes, which no later node changes.
     #[napi(ts_return_type = "Promise<NativeNumbering>")]
     pub fn numbering(&self, size: u32) -> AsyncTask<StoreTask<NativeNumbering>> {
+        let token = self.token();
         StoreTask::new(self, move |held| {
             let prefix = prefix(held, size)?;
             let numbering = numbered(held, &prefix)?;
-            Ok(NativeNumbering::of(&prefix, numbering))
+            Ok(NativeNumbering::of(token, &prefix, numbering))
         })
     }
 
     /// The numbering of the document loaded, until the store changes; else its own.
     #[napi(ts_return_type = "Promise<NativeNumbering>")]
     pub fn document_numbering(&self, size: u32) -> AsyncTask<StoreTask<NativeNumbering>> {
+        let token = self.token();
         StoreTask::new(self, move |held| {
             let prefix = prefix(held, size)?;
             let numbering = match prefix.read() {
                 Some(read) => read.clone(),
                 None => numbered(held, &prefix)?,
             };
-            Ok(NativeNumbering::of(&prefix, numbering))
+            Ok(NativeNumbering::of(token, &prefix, numbering))
         })
     }
 
@@ -349,17 +359,22 @@ impl NativeStore {
         })
     }
 
-    /// The node records a numbering writes, block by block.
+    /// The node records a numbering of this store writes, block by block.
     #[napi]
-    pub fn records(&self, numbering: &NativeNumbering) -> NativeRecords {
-        NativeRecords {
+    pub fn records(&self, numbering: &NativeNumbering) -> napi::Result<NativeRecords> {
+        if !self.is(&numbering.store) {
+            return Err(invalid(
+                "The numbering numbers another store's nodes".into(),
+            ));
+        }
+        Ok(NativeRecords {
             held: self.held.clone(),
             numbering: numbering.numbering.clone(),
             size: numbering.size,
             cuts: numbering.cuts,
             writer: Arc::new(RecordWriter::new(&self.spec)),
             next: Arc::new(Mutex::new((0, 0))),
-        }
+        })
     }
 
     #[napi(catch_unwind)]

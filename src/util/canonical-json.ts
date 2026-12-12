@@ -1,4 +1,4 @@
-import { GRAPH_MAX_DEPTH, iJsonStringBreak } from './i-json.js'
+import { GRAPH_MAX_DEPTH, iJsonStringBreak, isPlainObject } from './i-json.js'
 
 // A member whose value is `undefined` is absent, as in JSON. Any other object
 // is written by its own enumerable members, so a Map or a Set is `{}`, and
@@ -320,11 +320,5 @@ function jsonMembers(value: unknown): readonly unknown[] | undefined {
     }
     return elements
   }
-  if (typeof value !== 'object' || value === null) {
-    return undefined
-  }
-  const prototype: unknown = Object.getPrototypeOf(value)
-  return prototype === Object.prototype || prototype === null
-    ? Object.values(value)
-    : undefined
+  return isPlainObject(value) ? Object.values(value) : undefined
 }

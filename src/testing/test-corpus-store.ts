@@ -68,13 +68,18 @@ function mapped(spec: GraphSpec, input: Input, at: (row: number) => number): Gra
   )
 }
 
-async function made(spec: GraphSpec, { load, documents = [], batches = [] }: StoreSteps): Promise<CorpusStore> {
+/** How a store reads a document's text: as its bytes, or as the value it parses to. */
+export type StoreRead = (text: string) => unknown
+
+const asBytes: StoreRead = text => new TextEncoder().encode(text)
+
+async function made(spec: GraphSpec, { load, documents = [], batches = [] }: StoreSteps, read: StoreRead): Promise<CorpusStore> {
   const store = corpusStore(spec)
   if (load !== undefined) {
-    await store.loadWritten(JSON.parse(load))
+    await store.loadWritten(read(load))
   }
   for (const doc of documents) {
-    await store.addDocument(JSON.parse(doc))
+    await store.addDocument(read(doc))
   }
   const nodes: number[] = []
   for (const inputs of batches) {
@@ -98,12 +103,12 @@ async function made(spec: GraphSpec, { load, documents = [], batches = [] }: Sto
 }
 
 /** What a store, or the stores composed in turn, write; or the first refusal. */
-export async function storeAnswer(spec: string, stores: readonly StoreSteps[]): Promise<StoreAnswer> {
+export async function storeAnswer(spec: string, stores: readonly StoreSteps[], read: StoreRead = asBytes): Promise<StoreAnswer> {
   const compiled = corpusSpec(spec)
   try {
     const built: CorpusStore[] = []
     for (const steps of stores) {
-      built.push(await made(compiled, steps))
+      built.push(await made(compiled, steps, read))
     }
     let store = built[0]
     if (built.length > 1) {
@@ -299,6 +304,7 @@ function refusedLoads(): { name: string; text: string }[] {
     { name: 'lone-surrogate', text: REACTOR.replace('com.google.guava', 'com.google.\\ud800') },
     { name: 'noncharacter', text: REACTOR.replace('com.google.guava', 'com.google.\\uffff') },
     { name: 'crossed-workspaces', text: microSBOMText(CROSSED) },
+    { name: 'no-json', text: REACTOR.slice(0, REACTOR.lastIndexOf('}')) },
   ]
 }
 

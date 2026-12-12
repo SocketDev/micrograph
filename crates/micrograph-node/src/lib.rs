@@ -30,10 +30,7 @@ const LARGEST_STRING: usize = (1 << 29) - 24;
 
 fn bytes(count: f64) -> napi::Result<usize> {
     if count.is_nan() || count < 0.0 {
-        return Err(Error::new(
-            Status::InvalidArg,
-            format!("A chunk cannot hold {count} bytes"),
-        ));
+        return Err(invalid(format!("A chunk cannot hold {count} bytes")));
     }
     Ok(count as usize)
 }
@@ -65,6 +62,10 @@ pub(crate) fn thrown(fail: Fail) -> Error {
         | Fail::Unanswerable(message)
         | Fail::Error(message) => Error::new(Status::GenericFailure, format!("error:\n{message}")),
     }
+}
+
+pub(crate) fn invalid(message: String) -> Error {
+    Error::new(Status::InvalidArg, message)
 }
 
 pub(crate) fn refused(error: impl std::fmt::Display) -> Error {
@@ -293,10 +294,9 @@ impl NativeEngine {
         let starts = starts.to_vec();
         let ordered = starts.len() == texts.len() + 1 && starts_cover(&starts, paths.len());
         if !ordered {
-            return Err(Error::new(
-                Status::InvalidArg,
-                format!("The values of {name} do not start where their paths do"),
-            ));
+            return Err(invalid(format!(
+                "The values of {name} do not start where their paths do"
+            )));
         }
         let values = OverlayValues {
             starts,
@@ -311,8 +311,9 @@ impl NativeEngine {
     pub fn compile(&self, node: String, limits: Option<String>) -> napi::Result<NativeCompiled> {
         let node = Node::parse(&node).map_err(thrown)?;
         let limits = match limits {
-            Some(limits) => serde_json::from_str(&limits)
-                .map_err(|problem| Error::new(Status::InvalidArg, problem.to_string()))?,
+            Some(limits) => {
+                serde_json::from_str(&limits).map_err(|problem| invalid(problem.to_string()))?
+            }
             None => LIMITS,
         };
         let overlays = locked(&self.overlays);
@@ -481,8 +482,8 @@ impl Task for StartTask {
 
     fn compute(&mut self) -> napi::Result<Cursor> {
         let node = Node::parse(&self.node).map_err(thrown)?;
-        let options: Options = serde_json::from_str(&self.options)
-            .map_err(|problem| Error::new(Status::InvalidArg, problem.to_string()))?;
+        let options: Options =
+            serde_json::from_str(&self.options).map_err(|problem| invalid(problem.to_string()))?;
         let params = options
             .params
             .into_iter()

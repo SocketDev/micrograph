@@ -2,14 +2,17 @@ import { describe, expect, it } from 'vitest'
 
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import { MICRO_SBOM_KINDS, MICRO_SBOM_SPEC } from '../format/document.js'
-import { GraphBuilder } from './graph-builder.js'
+import { GraphBuilder, nativeGraphSpec } from './graph-builder.js'
 import { compileGraphSpec } from './graph-spec.js'
 import { validateGraph } from './graph-validate.js'
-import { GraphRecordError } from './graph-errors.js'
+import { GraphRecordError, GraphTextError } from './graph-errors.js'
+import { engine } from '../engine/engine.js'
 import { microSBOMNodeInputOf } from '../format/micro-sbom.generated.js'
 import { MicroSBOMStore } from '../store/store.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../testing/test-atlas.generated.js'
 import { laidOut } from '../testing/test-record-list.js'
+import { example } from '../testing/test-domain.js'
+import { identity, rejection } from '../testing/test-utils.js'
 
 import type { MicroSBOMKind } from '../format/document.js'
 import type { GraphBuilderSpec } from './graph-builder.js'
@@ -302,5 +305,43 @@ describe('a builder over another spec', () => {
     await expect(microSBOM.addStore(foreign)).rejects.toThrow(
       'A store of atlas adds to no store of micro-sbom',
     )
+  })
+})
+
+describe('a store read from a value', () => {
+  const doc: Doc = JSON.parse(example('micro-sbom.md'))
+  const cannot = 'Document text: has a value JSON cannot hold'
+
+  it.each([
+    ['undefined in an array', [undefined]],
+    ['a hole in an array', Array<number>(1)],
+    ['undefined as a member', { a: undefined }],
+    ['a function', () => 1],
+    ['a BigInt', 1n],
+    ['NaN', NaN],
+    ['a Date', new Date(0)],
+    ['a Map', new Map([[1, 1]])],
+  ])('refuses %s as no JSON text', async (_, value) => {
+    const read = { ...doc, n: value }
+    for (const reading of [
+      MicroSBOMStore.load(read, identity),
+      new MicroSBOMStore(identity).addDocument(read),
+      validateGraph(MICRO_SBOM_SPEC, read),
+    ]) {
+      const error = await rejection(reading)
+      expect(error).toBeInstanceOf(GraphTextError)
+      expect(error).toHaveProperty('message', cannot)
+    }
+  })
+})
+
+describe('a store\'s records', () => {
+  it('are written by a numbering of that store alone', async () => {
+    const native = engine()
+    const spec = nativeGraphSpec(MICRO_SBOM_SPEC)
+    const [own, other] = [new native.NativeStore(spec), new native.NativeStore(spec)]
+    const numbering = await own.numbering(0)
+    expect(() => other.records(numbering)).toThrow("The numbering numbers another store's nodes")
+    expect((await own.records(numbering).next(1)).block).toBeUndefined()
   })
 })

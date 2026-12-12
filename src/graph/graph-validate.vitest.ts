@@ -293,7 +293,9 @@ describe('the core rules', () => {
   })
 
   it('refuse text that is no JSON', async () => {
-    await expect(graphCoreProblems(MICRO_SBOM_SPEC, bytesOf('[{'))).rejects.toThrow(/^The document is no JSON/)
+    const read = graphCoreProblems(MICRO_SBOM_SPEC, bytesOf('[{'))
+    await expect(read).rejects.toThrow(GraphTextError)
+    await expect(read).rejects.toThrow(/^Document text: is no JSON: /)
   })
 })
 
