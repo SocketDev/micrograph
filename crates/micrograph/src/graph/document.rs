@@ -138,7 +138,7 @@ impl Sink for Reader {
         record: Option<&Members>,
     ) -> Done<()> {
         let at = self.records.size;
-        match self.records.read(spec, record, kind, index) {
+        match self.records.read(spec, record, kind, index, false) {
             Ok(parsed) => {
                 for &slot in &parsed.empty {
                     self.empty.push((at, slot));

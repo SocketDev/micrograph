@@ -1,5 +1,5 @@
 use crate::graph::document::{Document, NodeProblem, Problem, Read, read_document};
-use crate::graph::nodes::{forward_break, list_break, node_breaks};
+use crate::graph::nodes::{Alike, forward_break, list_break, node_breaks};
 use crate::graph::within::reached_within_breaks;
 use crate::spec::{Arity, Spec};
 use crate::util::interner::Symbol;
@@ -48,7 +48,7 @@ pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
     empty.sort_unstable();
     let mut empty = empty.into_iter().peekable();
     for &at in &present {
-        for rule in node_breaks(spec, &records, at) {
+        for rule in node_breaks(spec, &records, at, Alike::Break) {
             problems.push(NodeProblem::at(
                 &rule.rule,
                 at as usize,
@@ -84,6 +84,7 @@ pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
             &records,
             &of_kind(within.kind),
             &of_kind(within.scope),
+            None,
         );
         for (workspace, member) in breaks {
             problems.push(NodeProblem::at(

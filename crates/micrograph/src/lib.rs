@@ -3,6 +3,7 @@ mod graph;
 mod overlay;
 mod query;
 mod spec;
+mod store;
 #[cfg(test)]
 mod testing;
 mod util;
@@ -21,6 +22,7 @@ pub use query::node::{LIMITS, Limits, Node, Plan, compile};
 pub use query::overlays::{OverlayValues, Overlays};
 pub use query::subjects::SubjectSet;
 pub use spec::{Spec, SpecError};
+pub use store::{Numbering, Reached, RecordWriter, Store, StoreMark};
 pub use util::bytes::HeapBytes;
 pub use util::js::read_optional_number;
 pub use work::{Done, Fail, Meter, Rule, Stats};

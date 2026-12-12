@@ -58,6 +58,10 @@
       "types": "./dist/graph/graph-builder.d.ts",
       "default": "./dist/graph/graph-builder.js"
     },
+    "./graph-errors": {
+      "types": "./dist/graph/graph-errors.d.ts",
+      "default": "./dist/graph/graph-errors.js"
+    },
     "./graph-extensions": {
       "types": "./dist/graph/graph-extensions.d.ts",
       "default": "./dist/graph/graph-extensions.js"

@@ -1,4 +1,5 @@
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
+import { GraphRecordError, GraphTextError } from './graph-errors.js'
 import {
   graphForwardBreak,
   graphListBreak,
@@ -37,18 +38,6 @@ type NodeProblem = {
   readonly at?: number
   readonly detail: string
 }
-
-export class GraphRecordError extends Error {
-  constructor(
-    readonly rule: string,
-    message: string,
-  ) {
-    super(message)
-  }
-}
-
-/** A document's text that is not I-JSON (RFC 7493). */
-export class GraphTextError extends Error {}
 
 export type GraphDocument = {
   readonly layout: GraphLayout

@@ -22,6 +22,11 @@ impl Symbol {
     pub fn first_seen(self) -> u32 {
         self.0.get()
     }
+
+    /// The symbol `first_seen` gives `id` for; ids start at 1.
+    pub(crate) fn from_first_seen(id: u32) -> Symbol {
+        Symbol(NonZeroU32::new(id).expect("ids start at 1"))
+    }
 }
 
 /// Each distinct string once, under an id that compares and hashes as a number.

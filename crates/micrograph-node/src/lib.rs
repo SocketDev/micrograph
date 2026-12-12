@@ -8,15 +8,17 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use napi::bindgen_prelude::{AsyncTask, Buffer, Int32Array, Uint32Array, Utf16String};
+use napi::bindgen_prelude::{AsyncTask, Buffer, Int32Array, Uint32Array};
 use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 use serde::Deserialize;
 
+mod store;
+
 use micrograph::{
-    Builder, Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node,
-    OverlayValues, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Rule, RunOptions,
-    Spec, SpecError, SubjectSet, Universe, compile, core_problems, read_optional_number,
+    Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues,
+    Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Rule, RunOptions, Spec,
+    SpecError, SubjectSet, Universe, compile, core_problems, read_optional_number,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -44,7 +46,7 @@ pub fn query_rules() -> Vec<&'static str> {
 }
 
 // The wrapper reads the kind from the first line: `query:<rule>`, `record:<rule>`, `text:` or `error:`.
-fn thrown(fail: Fail) -> Error {
+pub(crate) fn thrown(fail: Fail) -> Error {
     match fail {
         Fail::Query { rule, message } => Error::new(
             Status::GenericFailure,
@@ -67,7 +69,7 @@ fn refused(error: SpecError) -> Error {
 
 #[napi]
 pub struct NativeSpec {
-    spec: Arc<Spec>,
+    pub(crate) spec: Arc<Spec>,
 }
 
 #[napi]
@@ -179,7 +181,7 @@ pub struct NativeEngine {
     engine: Arc<Mutex<Engine>>,
 }
 
-fn locked<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn locked<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     value
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -390,7 +392,7 @@ fn asked_before(now: Instant, waited_ms: f64) -> Instant {
         .unwrap_or(now)
 }
 
-fn failed(what: &str, cause: Box<dyn Any + Send>) -> Error {
+pub(crate) fn failed(what: &str, cause: Box<dyn Any + Send>) -> Error {
     let cause = cause
         .downcast_ref::<&str>()
         .map(|cause| cause.to_string())
@@ -581,45 +583,5 @@ impl Task for ListTask {
 
     fn resolve(&mut self, _: Env, output: String) -> napi::Result<String> {
         Ok(output)
-    }
-}
-
-#[napi]
-pub struct NativeBuilder {
-    builder: Builder,
-    // A panic mid-commit leaves the store neither as it was nor committed.
-    broken: bool,
-}
-
-#[napi]
-impl NativeBuilder {
-    #[napi(constructor)]
-    pub fn new(spec: &NativeSpec) -> Self {
-        NativeBuilder {
-            builder: Builder::new(spec.spec.clone()),
-            broken: false,
-        }
-    }
-
-    #[napi(getter)]
-    pub fn size(&self) -> u32 {
-        self.builder.size() as u32
-    }
-
-    #[napi(catch_unwind)]
-    pub fn commit(&mut self, rows: Int32Array, text: Utf16String) -> napi::Result<Int32Array> {
-        if self.broken {
-            return Err(thrown(Fail::Error(
-                "The native builder failed in an earlier commit".into(),
-            )));
-        }
-        let builder = &mut self.builder;
-        match panic::catch_unwind(AssertUnwindSafe(|| builder.commit(&rows, &text))) {
-            Ok(nodes) => Ok(Int32Array::new(nodes.map_err(thrown)?)),
-            Err(cause) => {
-                self.broken = true;
-                Err(failed("builder", cause))
-            }
-        }
     }
 }

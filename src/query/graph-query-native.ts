@@ -36,13 +36,49 @@ export type NativeEngine = {
 
 export type NativeSpec = { compiled(): string }
 
+// Where each node falls in the document a store writes: the nodes in position order, and each
+// kind's block's count by kind index.
+export type NativeNumbering = { readonly order: Int32Array; readonly counts: Uint32Array }
+
+export type NativeMark = { readonly size: number; readonly strings: number }
+
+// Rows from a size on: kinds, forms, each row's kind's string columns as string ids (0 for none),
+// and each of its form's lists by length and targets.
+export type NativeRows = {
+  readonly kinds: Int32Array
+  readonly forms: Int32Array
+  readonly strings: Int32Array
+  readonly lists: Int32Array
+}
+
+export type NativeReached = { readonly nodes: Int32Array }
+
+// Records of one block, one per line; no block past the last.
+export type NativeRecordBatch = { readonly block?: string; readonly text: string }
+
+export type NativeRecords = { next(maxBytes: number): Promise<NativeRecordBatch> }
+
 // Rows name stored nodes or each other, `~at` for row `at`. Each row is its kind and form, each of
 // its kind's strings by its length in `text`, in turn, or -1 for none, then each of its form's
-// lists by length and targets, which may repeat. Gives each row's node; refusals start
-// `record:<rule>` or `error:` and a newline, and leave the store as it was.
-export type NativeBuilder = {
+// lists by length and targets, which may repeat. Refusals start `record:<rule>`, `text:` or
+// `error:` and a newline, and leave the store as it was.
+export type NativeStore = {
   readonly size: number
-  commit(rows: Int32Array, text: string): Int32Array
+  add(row: Int32Array, text: string): number
+  commit(rows: Int32Array, text: string): Promise<Int32Array>
+  mark(): NativeMark
+  rollBack(mark: NativeMark): void
+  load(document: Uint8Array): Promise<NativeNumbering>
+  addDocument(document: Uint8Array): Promise<void>
+  // What the roots among the first `size` nodes reach; no later node joins them.
+  reached(size: number): Promise<NativeReached>
+  addStore(reached: NativeReached): Promise<Int32Array>
+  numbering(size: number): Promise<NativeNumbering>
+  documentNumbering(size: number): Promise<NativeNumbering>
+  records(numbering: NativeNumbering): NativeRecords
+  rows(from: number): NativeRows
+  // The texts of string ids from `from` on; ids start at 1, the empty string's.
+  texts(from: number): string[]
 }
 
 export type NativeProblem = {
@@ -58,7 +94,7 @@ export type GraphQueryNative = {
   // Compiles a spec's JSON text as `compileGraphSpec` compiles its value, also refusing duplicate
   // names and numbers beyond binary64; refusals start `spec:` and a newline.
   NativeSpec: new (spec: string) => NativeSpec
-  NativeBuilder: new (spec: NativeSpec) => NativeBuilder
+  NativeStore: new (spec: NativeSpec) => NativeStore
   NativeEngine: new (
     spec: NativeSpec,
     document: Uint8Array,
@@ -82,8 +118,8 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     typeof value.queryRules === 'function' &&
     'NativeSpec' in value &&
     typeof value.NativeSpec === 'function' &&
-    'NativeBuilder' in value &&
-    typeof value.NativeBuilder === 'function' &&
+    'NativeStore' in value &&
+    typeof value.NativeStore === 'function' &&
     'NativeEngine' in value &&
     typeof value.NativeEngine === 'function' &&
     'coreProblemsOf' in value &&

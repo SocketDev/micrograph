@@ -1,6 +1,6 @@
 use rustc_hash::FxHashMap;
 
-use super::{Builder, Row, cycle, row_hash, row_of, slots_of};
+use super::{Builder, Mark, Row, cycle, row_hash, row_of, slots_of};
 use crate::graph::records::Records;
 use crate::spec::Arity;
 use crate::util::i_json::i_json_utf16;
@@ -14,17 +14,41 @@ impl Builder {
     /// then each of its form's lists by length and targets, which may repeat.
     /// A refused batch leaves the store as it was.
     pub fn commit(&mut self, rows: &[i32], text: &[u16]) -> Done<Vec<i32>> {
-        let (size, strings) = (self.size(), self.rows.string_count());
-        let cycles = self.cycles.count();
-        let committed = self.commit_rows(rows, text);
-        match committed {
-            Ok(_) => self.cycles.keep(),
-            Err(_) => self.roll_back(size, strings, cycles),
-        }
-        committed
+        self.atomically(|builder| {
+            let batch = builder.decode(rows, text, true)?;
+            builder.commit_rows(&batch)
+        })
     }
 
-    fn roll_back(&mut self, size: usize, strings: usize, cycles: usize) {
+    /// One row, as `commit` takes it, that names only stored nodes.
+    pub fn add(&mut self, row: &[i32], text: &[u16]) -> Done<i32> {
+        self.atomically(|builder| {
+            let batch = builder.decode(row, text, false)?;
+            if batch.size != 1 {
+                return error("An add takes one row");
+            }
+            Ok(builder.commit_rows(&batch)?[0])
+        })
+    }
+
+    fn atomically<T>(&mut self, write: impl FnOnce(&mut Builder) -> Done<T>) -> Done<T> {
+        let mark = self.mark();
+        let written = write(self);
+        if written.is_err() {
+            self.roll_back(mark);
+        }
+        written
+    }
+
+    pub(crate) fn mark(&self) -> Mark {
+        Mark {
+            size: self.size(),
+            strings: self.rows.string_count(),
+            cycles: self.cycles.mark(),
+        }
+    }
+
+    pub(crate) fn roll_back(&mut self, mark: Mark) {
         let Builder {
             spec,
             rows,
@@ -32,25 +56,26 @@ impl Builder {
             index,
             ..
         } = self;
-        let dropped = size as i32..rows.size as i32;
+        let dropped = mark.size as i32..rows.size as i32;
         for node in dropped.clone() {
             let hash = row_hash(seed, spec, rows, node);
             if let Ok(entry) = index.find_entry(hash, |&found| found == node) {
                 entry.remove();
             }
         }
-        self.cycles.roll_back(cycles, dropped);
-        self.rows.truncate(size);
-        self.rows.truncate_strings(strings);
+        self.cycles.roll_back(mark.cycles, dropped);
+        self.rows.truncate(mark.size);
+        self.rows.truncate_strings(mark.strings);
     }
 
-    fn commit_rows(&mut self, rows: &[i32], text: &[u16]) -> Done<Vec<i32>> {
-        let rows = self.decode(rows, text)?;
+    /// Commits rows whose strings are this builder's symbols; a refused
+    /// batch leaves what it added for the caller to roll back.
+    pub(crate) fn commit_rows(&mut self, rows: &Records) -> Done<Vec<i32>> {
         let size = self.size() as i32;
         let mut edges = Lists::default();
         for row in 0..rows.size as i32 {
             let kind = &self.spec.kinds[rows.kind_of(row) as usize];
-            for (index, slot) in slots_of(&self.spec, &rows, row).iter().enumerate() {
+            for (index, slot) in slots_of(&self.spec, rows, row).iter().enumerate() {
                 for &target in rows.list(row, index) {
                     if target >= 0 {
                         self.check_target(&kind.name, slot, target, size)?;
@@ -72,7 +97,7 @@ impl Builder {
         let mut failed = None;
         for_each_strongly_connected(&edges, &mut |members| {
             if failed.is_none()
-                && let Err(fail) = intern_component(self, &rows, &edges, members, &mut resolved)
+                && let Err(fail) = intern_component(self, rows, &edges, members, &mut resolved)
             {
                 failed = Some(fail);
             }
@@ -83,7 +108,7 @@ impl Builder {
         }
     }
 
-    fn decode(&mut self, rows: &[i32], text: &[u16]) -> Done<Records> {
+    fn decode(&mut self, rows: &[i32], text: &[u16], refs: bool) -> Done<Records> {
         let short = || Fail::Error("The rows end inside a row".into());
         let next = |at: &mut usize| {
             let value = rows.get(*at).copied().ok_or_else(short);
@@ -132,8 +157,14 @@ impl Builder {
                 if length > rows.len() - at {
                     return Err(short());
                 }
+                let named = &kind.name;
+                if !refs
+                    && let Some(&target) = rows[at..at + length].iter().find(|&&target| target < 0)
+                {
+                    return error(format!("{named} {} names no node {target}", slot.name));
+                }
                 let present = form.allowed.contains(&slot.name);
-                let (named, member) = (&kind.name, &slot.name);
+                let member = &slot.name;
                 let refused = match (present, slot.arity) {
                     (false, _) if length > 0 => {
                         Some(format!("{} {named} has no {member}", form.name))

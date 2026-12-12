@@ -16,6 +16,7 @@ import { fieldsAt } from './test-walk-reference.js'
 import { ReferenceWriter, referenceOverlayRecord } from './test-chunks-reference.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { referenceDeclarations } from './test-declarations-reference.js'
+import { storeCases, storeLine } from './test-corpus-store.js'
 
 import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
 import type { GraphRecordBlock } from '../graph/graph-spec.js'
@@ -850,6 +851,7 @@ export async function formatFiles(): Promise<Generated[]> {
     { path: 'format/validate.jsonl', text: `${[...validateCases(), ...overlayCases()].map(validateLine).join('\n')}\n` },
     { path: 'format/text.jsonl', text: `${textCases().map(({ name, ...each }) => JSON.stringify({ name, from: 'construction', registry: 'micro-sbom', ...each })).join('\n')}\n` },
     { path: 'format/write.jsonl', text: `${writeCases().map(writeLine).join('\n')}\n` },
+    { path: 'format/store.jsonl', text: `${(await storeCases()).map(storeLine).join('\n')}\n` },
     { path: 'format/roundtrip.jsonl', text: `${cases.map(each => JSON.stringify(each)).join('\n')}\n` },
     ...files,
   ]

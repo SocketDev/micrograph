@@ -145,29 +145,8 @@ impl Records {
     /// Reads the node records, refusing the first a loader refuses, as
     /// `parseGraphRecord` does in record order.
     pub fn parse(spec: &Spec, json: &[u8]) -> Done<Records> {
-        let text = text_break(json)?;
-        let mut loader = Loader {
-            records: Records::default(),
-            far: FxHashMap::default(),
-            failed: None,
-        };
-        let layout = match read_layout(spec, text, &mut loader)? {
-            Ok(layout) => layout,
-            Err(broken) => {
-                return Err(Fail::Record {
-                    message: format!("{}: {}", broken.rule, broken.detail),
-                    rule: broken.rule,
-                });
-            }
-        };
-        let mut records = loader.records;
-        let unbound = records.bind(spec, &layout, &loader.far);
-        if let Some(first) = unbound.first() {
-            return Err(first.refused(spec, &layout, &records));
-        }
-        if let Some(fail) = loader.failed {
-            return Err(fail);
-        }
+        let mut records = Records::default();
+        read_records(spec, json, &mut records, false, |_, _| None)?;
         records.shrink_to_fit();
         Ok(records)
     }
@@ -254,6 +233,7 @@ impl Records {
         record: Option<&Members>,
         kind: usize,
         index: usize,
+        refuse_empty: bool,
     ) -> Result<Parsed, Refused> {
         let rules = &spec.rules;
         let kind = &spec.kinds[kind];
@@ -341,6 +321,15 @@ impl Records {
                         };
                         let entries = record.entries(entries);
                         if entries.is_empty() {
+                            if refuse_empty {
+                                return Err(Fail::Record {
+                                    rule: rules.empty_list.clone(),
+                                    message: format!(
+                                        "{}: {} {index} has no {}",
+                                        rules.empty_list, kind.name, declared.name
+                                    ),
+                                });
+                            }
                             parsed.empty.push(slot);
                         }
                         parsed.lists[slot] = Vec::with_capacity(entries.len());
@@ -463,7 +452,7 @@ impl Unbound {
         format!("{name} names no {target} at {}", self.to)
     }
 
-    fn refused(&self, spec: &Spec, layout: &Layout, records: &Records) -> Fail {
+    pub(crate) fn refused(&self, spec: &Spec, layout: &Layout, records: &Records) -> Fail {
         let rule = &spec.rules.target;
         Fail::Record {
             rule: rule.clone(),
@@ -489,14 +478,16 @@ fn integer(float: f64) -> Option<Result<i32, f64>> {
     })
 }
 
-/// Rows of the records a loader reads until the first it refuses, by position.
-struct Loader {
-    records: Records,
+/// Reads a document's node records in order into `records`, until the first
+/// a reader refuses.
+struct Reader<'r> {
+    records: &'r mut Records,
+    refuse_empty: bool,
     far: FxHashMap<(usize, usize, usize), f64>,
-    failed: Option<Fail>,
+    failed: Option<(usize, Fail)>,
 }
 
-impl Sink for Loader {
+impl Sink for Reader<'_> {
     fn node(
         &mut self,
         spec: &Spec,
@@ -507,23 +498,77 @@ impl Sink for Loader {
         if self.failed.is_some() {
             return Ok(());
         }
-        match self.records.read(spec, record, kind, index) {
-            Ok(parsed) => {
-                self.records.add_read(parsed, &mut self.far);
-                Ok(())
-            }
+        let at = self.records.size;
+        match self
+            .records
+            .read(spec, record, kind, index, self.refuse_empty)
+        {
+            Ok(parsed) => self.records.add_read(parsed, &mut self.far),
             Err(Refused {
                 fail: fail @ Fail::Record { .. },
                 partial,
             }) => {
-                // An out-of-range target parsed before the refusal is reported instead.
-                if let Some(partial) = partial {
-                    self.records.add_read(*partial, &mut self.far);
+                // A target out of its block, read before the refusal, is refused first.
+                match partial {
+                    Some(partial) => self.records.add_read(*partial, &mut self.far),
+                    None => self.records.push_none(),
                 }
-                self.failed = Some(fail);
-                Ok(())
+                self.failed = Some((at, fail));
             }
-            Err(Refused { fail, .. }) => Err(fail),
+            Err(Refused { fail, .. }) => return Err(fail),
+        }
+        Ok(())
+    }
+}
+
+/// A document's records read in order, each target its position, refused at
+/// the first record that breaks a reader's rule or, as `alike` finds, repeats
+/// an earlier one.
+pub(crate) fn read_records(
+    spec: &Spec,
+    json: &[u8],
+    records: &mut Records,
+    refuse_empty: bool,
+    mut alike: impl FnMut(&Records, i32) -> Option<i32>,
+) -> Done<Layout> {
+    let text = text_break(json)?;
+    let mut reader = Reader {
+        records,
+        refuse_empty,
+        far: FxHashMap::default(),
+        failed: None,
+    };
+    let layout = match read_layout(spec, text, &mut reader)? {
+        Ok(layout) => layout,
+        Err(broken) => {
+            return Err(Fail::Record {
+                message: format!("{}: {}", broken.rule, broken.detail),
+                rule: broken.rule,
+            });
+        }
+    };
+    let Reader { far, failed, .. } = reader;
+    let unbound = records.bind(spec, &layout, &far);
+    let mut unbound = unbound.iter().peekable();
+    let mut failed = failed;
+    for at in 0..records.size {
+        if let Some(target) = unbound.next_if(|target| target.at == at) {
+            return Err(target.refused(spec, &layout, records));
+        }
+        if let Some((_, fail)) = failed.take_if(|(failed, _)| *failed == at) {
+            return Err(fail);
+        }
+        if let Some(same) = alike(&*records, at as i32) {
+            let rule = &spec.rules.shared;
+            return Err(Fail::Record {
+                rule: rule.clone(),
+                message: format!(
+                    "{rule}: {} repeats {}",
+                    layout.named(spec, at),
+                    layout.named(spec, same as usize)
+                ),
+            });
         }
     }
+    Ok(layout)
 }

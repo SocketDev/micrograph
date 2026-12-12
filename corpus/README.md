@@ -13,6 +13,7 @@ Language-neutral cases, read by the TypeScript and Rust tests alike.
 - `format/validate.jsonl`: a document, optional `options.lockfileForm`, and its `expected` rule ids.
 - `format/text.jsonl`: a document's `text` and what a reader of that text answers, `{refused}` with its message or `{rules}`; `parsed`, where a reader of the parsed value answers otherwise. Also read by `src/graph/graph-validate.vitest.ts` and `crates/micrograph/tests/corpus.rs`.
 - `format/write.jsonl`: builder input (nodes, overlay values) and the exact micrograph text.
+- `format/store.jsonl`: how stores are made (a document loaded, documents added, builder batches), composed in turn, and the micrograph text they write or the first refusal. Also read by `crates/micrograph/tests/corpus.rs`.
 - `format/roundtrip.jsonl`: names a micrograph in `format/micrographs/` and its macrograph in `format/macrographs/`.
 - Format cases name an overlay `registry`, declared in `src/testing/test-corpus.ts`, and are read by `src/format/format-corpus.vitest.ts`.
 

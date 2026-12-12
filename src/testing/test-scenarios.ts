@@ -18,7 +18,7 @@ import { HOST } from './test-host.js'
 import { declaredIn } from './test-declarations.js'
 import { laidOut } from './test-record-list.js'
 import { validateMicroSBOM } from '../format/validate.js'
-import { GraphTextError } from '../graph/graph-validate.js'
+import { GraphTextError } from '../graph/graph-errors.js'
 
 import type { LockfileSubject } from '../lockfile/lockfile.js'
 import type { HostValues } from './test-host.js'

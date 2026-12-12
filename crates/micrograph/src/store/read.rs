@@ -1,0 +1,133 @@
+use std::sync::Arc;
+
+use super::{Numbering, Store};
+use crate::graph::layout::Layout;
+use crate::graph::nodes::{Alike, list_break, node_breaks};
+use crate::graph::records::{Records, read_records};
+use crate::graph::within::reached_within_breaks;
+use crate::spec::Spec;
+use crate::work::{Done, Fail, error};
+
+fn refusal(rule: &str, message: String) -> Fail {
+    Fail::Record {
+        rule: rule.to_string(),
+        message,
+    }
+}
+
+/// The first node rule a node breaks, each node in turn: as a load checks
+/// them, those a builder checks, then the lists, then the rest; else only the
+/// rest, which a builder trusts its host for (§4).
+pub(super) fn node_refusal(
+    spec: &Spec,
+    records: &Records,
+    layout: &Layout,
+    loading: bool,
+) -> Option<Fail> {
+    for node in 0..records.size as i32 {
+        let first = |builder: bool| {
+            node_breaks(spec, records, node, Alike::Merge)
+                .find(|rule| rule.builder == builder)
+                .map(|rule| (rule.rule.clone(), rule.detail.clone()))
+        };
+        let lists =
+            || list_break(spec, records, node).map(|detail| (spec.rules.lists.clone(), detail));
+        let broken = if loading {
+            first(true).or_else(lists).or_else(|| first(false))
+        } else {
+            first(false)
+        };
+        if let Some((rule, detail)) = broken {
+            let named = layout.named(spec, node as usize);
+            return Some(refusal(&rule, format!("{rule}: {detail} ({named})")));
+        }
+    }
+    None
+}
+
+/// The first module dependency a workspace reaches whose member it does not list.
+pub(super) fn within_refusal(spec: &Spec, records: &Records, layout: &Layout) -> Option<Fail> {
+    let within = spec.reached_within.as_ref()?;
+    let of_kind = |kind: i32| -> Vec<i32> {
+        (0..records.size as i32)
+            .filter(|&node| records.kind_of(node) == kind)
+            .collect()
+    };
+    let dependencies = of_kind(within.kind);
+    if !dependencies
+        .iter()
+        .any(|&node| records.form_of(node) == Some(within.form))
+    {
+        return None;
+    }
+    let breaks = reached_within_breaks(
+        within,
+        records,
+        &dependencies,
+        &of_kind(within.scope),
+        Some(1),
+    );
+    let &(workspace, member) = breaks.first()?;
+    let scope = &spec.kinds[within.scope as usize];
+    let node = &spec.kinds[within.kind as usize];
+    let form = &node.forms[within.form].name;
+    let listed = &scope.forms[scope.default_form].slots[within.within].name;
+    let rule = &within.rule;
+    Some(refusal(
+        rule,
+        format!(
+            "{rule}: {} reaches a {form} {} on {}, which is none of its {listed}",
+            layout.named(spec, workspace as usize),
+            node.name,
+            layout.named(spec, member as usize)
+        ),
+    ))
+}
+
+impl Store {
+    /// Into an empty store, takes a document; the numbering is the
+    /// document's own (§3).
+    pub fn load(&mut self, json: &[u8]) -> Done<Arc<Numbering>> {
+        if self.size() > 0 {
+            return error("Only an empty store loads a written document");
+        }
+        self.atomically(|store| store.load_into(json))
+    }
+
+    fn load_into(&mut self, json: &[u8]) -> Done<Arc<Numbering>> {
+        let spec = self.builder.shared_spec().clone();
+        let layout = self.builder.read_document(json)?;
+        let records = self.records();
+        if let Some(fail) = node_refusal(&spec, records, &layout, true) {
+            return Err(fail);
+        }
+        if let Some(fail) = within_refusal(&spec, records, &layout) {
+            return Err(fail);
+        }
+        let mut tables = vec![Vec::new(); spec.kinds.len()];
+        for node in 0..records.size as i32 {
+            tables[records.kind_of(node) as usize].push(node);
+        }
+        let numbering = Arc::new(Numbering::new(&spec, tables, records.size)?);
+        self.builder.loaded = records.size > 0;
+        self.numbered = Some(numbering.clone());
+        self.read = Some(numbering.clone());
+        Ok(numbering)
+    }
+
+    /// Unlike `load`, takes each block's records in any order, merging them
+    /// with what the store holds.
+    pub fn add_document(&mut self, json: &[u8]) -> Done<()> {
+        let spec = self.builder.shared_spec().clone();
+        let mut records = Records::default();
+        let layout = read_records(&spec, json, &mut records, true, |_, _| None)?;
+        if let Some(fail) = node_refusal(&spec, &records, &layout, false) {
+            return Err(fail);
+        }
+        if let Some(fail) = within_refusal(&spec, &records, &layout) {
+            return Err(fail);
+        }
+        self.add_rows(&records, |position| !position)?;
+        Ok(())
+    }
+}

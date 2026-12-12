@@ -4,10 +4,10 @@ import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import { MICRO_SBOM_KINDS, MICRO_SBOM_SPEC } from '../format/document.js'
 import { GraphBuilder } from './graph-builder.js'
 import { compileGraphSpec } from './graph-spec.js'
-import { GraphRecordError, validateGraph } from './graph-validate.js'
+import { validateGraph } from './graph-validate.js'
+import { GraphRecordError } from './graph-errors.js'
 import { microSBOMNodeInputOf } from '../format/micro-sbom.generated.js'
 import { MicroSBOMStore } from '../store/store.js'
-import { setYieldHook } from '../util/yield.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../testing/test-atlas.generated.js'
 import { laidOut } from '../testing/test-record-list.js'
 
@@ -30,6 +30,11 @@ type AtlasBuilder = GraphBuilder<
   AtlasNodeInput<string>,
   AtlasNodeInput<string>
 >
+
+// A write starts once the writes queued before it settle, a microtask on.
+function started(): Promise<void> {
+  return Promise.resolve()
+}
 
 function builder(): AtlasBuilder {
   return new GraphBuilder(ATLAS_BUILDER, node => node)
@@ -153,7 +158,6 @@ describe('a builder over another spec', () => {
       /repeats/,
     )
     expect(store.size).toBe(0)
-    expect(store.resets).toBe(1)
     await store.loadWritten(doc)
     expect(await textOf(store)).toEqual(await textOf(source))
   })
@@ -163,33 +167,12 @@ describe('a builder over another spec', () => {
     await addMap(source, 't', ['A'])
     const doc = await documentOf(source)
     const store = builder()
-    let resume = () => {}
-    const paused = new Promise<void>(resolve => {
-      resume = resolve
-    })
-    let reached = () => {}
-    const yielded = new Promise<void>(resolve => {
-      reached = resolve
-    })
-    setYieldHook({
-      shouldYield: () => true,
-      yield: () => {
-        reached()
-        return paused
-      },
-    })
-    try {
-      const loading = store.loadWritten(doc)
-      await yielded
-      expect(() => store.add({ of: 'place', code: 'Z' })).toThrow(
-        'A store loading a document takes no other writes',
-      )
-      setYieldHook({ shouldYield: () => false, yield: () => Promise.resolve() })
-      resume()
-      await loading
-    } finally {
-      setYieldHook({ shouldYield: () => false, yield: () => Promise.resolve() })
-    }
+    const loading = store.loadWritten(doc)
+    await started()
+    expect(() => store.add({ of: 'place', code: 'Z' })).toThrow(
+      'A store loading a document takes no other writes',
+    )
+    await loading
     expect(await textOf(store)).toEqual(await textOf(source))
   })
 
@@ -197,77 +180,56 @@ describe('a builder over another spec', () => {
     const store = builder()
     store.add({ of: 'place', code: 'P' })
     const before = await textOf(store)
-    let resume = () => {}
-    const paused = new Promise<void>(resolve => {
-      resume = resolve
-    })
-    let reached = () => {}
-    const yielded = new Promise<void>(resolve => {
-      reached = resolve
-    })
-    setYieldHook({
-      shouldYield: () => true,
-      yield: () => {
-        if (store.size < 3) {
-          return Promise.resolve()
-        }
-        reached()
-        return paused
-      },
-    })
-    try {
-      const batch = store.batch()
-      const region = batch.add({ of: 'region', name: 'R' })
-      batch.add({ of: 'map', title: 'M', regions: [region] })
-      batch.add({ of: 'map', title: 'N', regions: [] })
-      const committing = batch.commit()
-      await yielded
-      const numbered = textOf(store)
-      setYieldHook({ shouldYield: () => false, yield: () => Promise.resolve() })
-      resume()
-      await expect(committing).rejects.toMatchObject({ rule: 'A10' })
-      expect(store.resets).toBe(1)
-      expect(await numbered).toEqual(before)
-    } finally {
-      setYieldHook({ shouldYield: () => false, yield: () => Promise.resolve() })
-    }
+    const batch = store.batch()
+    const region = batch.add({ of: 'region', name: 'R' })
+    batch.add({ of: 'map', title: 'M', regions: [region] })
+    batch.add({ of: 'map', title: 'N', regions: [] })
+    const committing = batch.commit()
+    await started()
+    const numbered = textOf(store)
+    await expect(committing).rejects.toMatchObject({ rule: 'A10' })
+    expect(await numbered).toEqual(before)
   })
 
   it('takes no other write while it commits, but runs one queued after', async () => {
     const store = builder()
-    let resume = () => {}
-    const paused = new Promise<void>(resolve => {
-      resume = resolve
-    })
-    let reached = () => {}
-    const yielded = new Promise<void>(resolve => {
-      reached = resolve
-    })
-    setYieldHook({
-      shouldYield: () => true,
-      yield: () => {
-        reached()
-        return paused
-      },
-    })
-    try {
-      const batch = store.batch()
-      batch.add({ of: 'place', code: 'A' })
-      const committing = batch.commit()
-      await yielded
+    const batch = store.batch()
+    batch.add({ of: 'place', code: 'A' })
+    let queued: Promise<number> | undefined
+    await batch.commit(() => {
       expect(() => store.add({ of: 'place', code: 'Z' })).toThrow(
         'A store committing a batch takes no other writes',
       )
-      const queued = store.serially(() =>
-        Promise.resolve(store.add({ of: 'place', code: 'Z' })),
-      )
-      setYieldHook({ shouldYield: () => false, yield: () => Promise.resolve() })
-      resume()
-      await committing
-      expect(await queued).toBe(1)
-    } finally {
-      setYieldHook({ shouldYield: () => false, yield: () => Promise.resolve() })
-    }
+      queued = store.serially(() => Promise.resolve(store.add({ of: 'place', code: 'Z' })))
+    })
+    expect(await queued).toBe(1)
+  })
+
+  it('drops what a commit added when the write within it throws', async () => {
+    const store = builder()
+    store.add({ of: 'place', code: 'A' })
+    const batch = store.batch()
+    batch.add({ of: 'place', code: 'B' })
+    await expect(
+      batch.commit(() => {
+        throw new Error('refused within')
+      }),
+    ).rejects.toThrow('refused within')
+    expect(store.size).toBe(1)
+    expect(store.add({ of: 'place', code: 'C' })).toBe(1)
+    expect(store.identity(1, 'code')).toBe('C')
+  })
+
+  it('passes on what the write within a commit throws as it is', async () => {
+    class HostError extends Error {}
+    const thrown = new HostError('record:W1\nfrom the host')
+    const batch = builder().batch()
+    batch.add({ of: 'place', code: 'B' })
+    await expect(
+      batch.commit(() => {
+        throw thrown
+      }),
+    ).rejects.toBe(thrown)
   })
 
   it('checks rules on later records once they are loaded', async () => {
