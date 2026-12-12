@@ -437,6 +437,27 @@ function operatorCases(cases: Cases, first: string, second = first): void {
     cases.reference(`paths/${label}/every-source-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).count())
     cases.reference(`paths/${label}/all-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).all())
     cases.reference(`paths/${label}/no-targets`, Q.paths('group', groups, dependenciesOf(named('nothing')), cross).count())
+    const avoiding = Q.nodes('dependency').except(dependenciesOf(named(second)))
+    const within = Q.paths('group', everySource, dependenciesOf(named(first)), cross, avoiding)
+    for (const [name, selected] of [
+      ['count', within.count()],
+      ['shortest-2', within.shortest(2)],
+      ['all', within.all()],
+      ['reaches', within.reaches()],
+      ['graph', within.graph()],
+      ['sources', within.sources()],
+    ] as const) {
+      cases.reference(`within/${label}/${name}`, selected)
+    }
+    cases.reference(`within/${label}/every`, Q.paths('group', everySource, Q.nodes('dependency'), cross, Q.nodes('dependency')).count())
+    cases.reference(`within/${label}/none`, Q.paths('group', everySource, Q.nodes('dependency'), cross, dependenciesOf(named('nothing'))).count())
+    cases.reference(`within/${label}/why`, Q.why(packages, 2, { ...(cross ? { cross } : {}), within: avoiding, total: true, bySource: true }))
+    cases.reference(`within/${label}/dependents`, Q.dependents(named(first), undefined, cross, avoiding))
+    cases.reference(`within/${label}/dependencies`, Q.dependencies(packages, undefined, cross, avoiding))
+    cases.reference(
+      `within/${label}/only-through`,
+      Q.dependencies(packages, undefined, cross).except(Q.dependencies(packages, undefined, cross, avoiding)),
+    )
 
     cases.reference(`why/${label}/k1`, Q.why(packages, 1, { ...(cross ? { cross } : {}), total: true }))
     cases.reference(`why/${label}/by-source`, Q.why(packages, 3, { ...(cross ? { cross } : {}), total: true, bySource: true }))
@@ -478,6 +499,9 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   cases.reference('marks/why', Q.why(named(second), 1, { total: true }), marks)
   cases.reference('marks/dependents', Q.dependents(named(first)), marks)
   cases.reference('marks/dependencies', Q.dependencies(named(first), undefined, 'all'), marks)
+  const resolved = Q.nodes('dependency').except(dependenciesOf(Q.subjects('package').where(Q.overlay('test.unknown').exists()).ends()))
+  cases.reference('marks/within/reaches', Q.paths('group', groups, Q.nodes('dependency'), 'all', resolved).reaches(), marks)
+  cases.reference('marks/within/dependencies', Q.dependencies(packages, undefined, 'all', resolved), marks)
   cases.reference('marks/dropped', Q.dropped(named(first), { cross: 'all', bySource: true }), marks)
   cases.reference('marks/reverse-steps', Q.reverseSteps('group', dependenciesOf(named(first))), marks)
   cases.reference('marks/introduced-by', Q.introducedBy('use', named(first), 'all'), marks)
@@ -629,6 +653,9 @@ function exampleCases(cases: Cases): void {
   cases.refused('c2/paths-sources', Q.paths('group', packages, Q.nodes('dependency')).count(), 'sort')
   cases.refused('c2/paths-into-uncrossed', Q.paths('group', members, Q.nodes('dependency')).count(), 'sort')
   cases.refused('c2/paths-targets', Q.paths('group', groups, packages).count(), 'sort')
+  cases.refused('c2/paths-within', Q.paths('group', groups, Q.nodes('dependency'), undefined, packages).count(), 'sort')
+  cases.refused('c2/why-within', Q.why(packages, 1, { within: members }), 'sort')
+  cases.refused('c2/dependents-within', Q.dependents(packages, undefined, undefined, packages), 'sort')
   cases.refused('c2/why-packages', Q.why(members, 1), 'sort')
   cases.refused('c2/why-sources', Q.why(packages, 1, { sources: Q.nodes('dependency') }), 'sort')
   cases.refused('c2/explain-sources', Q.explain(packages, [], { sources: Q.nodes('dependency') }), 'sort')

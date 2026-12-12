@@ -44,6 +44,7 @@ type Value =
       readonly cross: GraphCrossingEntry | undefined
       readonly sources: readonly number[]
       readonly targets: readonly number[]
+      readonly within: ReadonlySet<number> | undefined
     }
   | { readonly sort: 'answer'; readonly value: unknown }
 
@@ -169,7 +170,8 @@ export function referenceAnswer(
     sources: readonly number[],
     targets: readonly number[],
     cross: GraphCrossingEntry | undefined,
-  ): ReferencePaths => referencePaths(walk, sources, targets, cross, isUnresolved)
+    within?: ReadonlySet<number>,
+  ): ReferencePaths => referencePaths(walk, sources, targets, cross, isUnresolved, within)
   // §7: a list of roots or steps an unresolved node holds may not be all.
   const hides = (node: number, slot: string) =>
     ((type(node) === 'dependencyGroup' && slot === 'direct') || (type(node) === 'dependency' && slot === 'dependsOn')) &&
@@ -234,6 +236,8 @@ export function referenceAnswer(
     }
     return value.nodes
   }
+  const withinOf = (at: GraphQueryNode | undefined, scope: ReadonlyMap<string, Value>): ReadonlySet<number> | undefined =>
+    at === undefined ? undefined : new Set(nodesOf(evaluate(at, scope)))
   const subjectsOf = (value: Value): { kind: SubjectKind; paths: readonly SubjectPath[] } => {
     if (value.sort !== 'subjects') {
       throw new Error(`Expected subjects, not ${value.sort}`)
@@ -306,7 +310,7 @@ export function referenceAnswer(
         if (relation.sort !== 'paths') {
           throw new Error('sources takes paths')
         }
-        const paths = pathsOf(groups, relation.sources, relation.targets, relation.cross)
+        const paths = pathsOf(groups, relation.sources, relation.targets, relation.cross, relation.within)
         add(paths.caveat(relation.sources))
         return { sort: 'nodes', nodes: relation.sources.filter(source => paths.reaches(source)) }
       }
@@ -449,6 +453,7 @@ export function referenceAnswer(
           cross: at.cross,
           sources: nodesOf(evaluate(at.sources, scope)),
           targets: nodesOf(evaluate(at.targets, scope)),
+          within: withinOf(at.within, scope),
         }
       }
       case 'count':
@@ -460,8 +465,8 @@ export function referenceAnswer(
         if (relation.sort !== 'paths') {
           throw new Error(`${at.op} takes paths`)
         }
-        const { sources, targets, cross } = relation
-        const paths = pathsOf(groups, sources, targets, cross)
+        const { sources, targets, cross, within } = relation
+        const paths = pathsOf(groups, sources, targets, cross, within)
         add(paths.caveat(sources))
         return { sort: 'answer', value: selected(at.op, at.op === 'shortest' ? at.k : Infinity, paths, sources) }
       }
@@ -470,7 +475,7 @@ export function referenceAnswer(
         const sources = at.sources ? nodesOf(evaluate(at.sources, scope)) : of('member')
         const dependencies = dependenciesOf(packages)
         const targets = sortedUnique([...dependencies.values()].flat())
-        const paths = pathsOf(groups, sources, targets, at.cross)
+        const paths = pathsOf(groups, sources, targets, at.cross, withinOf(at.within, scope))
         add(paths.caveat(sources))
         const found = referenceWhy(paths, sources, dependencies, MOST)
         if (!found) {
@@ -542,6 +547,7 @@ export function referenceAnswer(
           add([...of('dependency'), ...of('dependencyGroup')].filter(isUnresolved))
         }
         const found = new Set<number>()
+        const within = withinOf(at.within, scope)
         const readFrom = (walk: ReferenceWalk, cross: GraphCrossingEntry | undefined): void => {
           const paths = pathsOf(walk, walk.sources, [...targets], cross)
           if (direction === 'from') {
@@ -549,7 +555,7 @@ export function referenceAnswer(
           }
           for (const source of walk.sources) {
             const graph = paths.reading([source])
-            for (const state of nearTargets(graph, targets, at.depth ?? Infinity, direction)) {
+            for (const state of nearTargets(graph, targets, at.depth ?? Infinity, direction, within)) {
               const named = fieldsAt(doc, graph.states[state]?.[1] ?? -1)['package']
               if (typeof named === 'number') {
                 found.add(named)

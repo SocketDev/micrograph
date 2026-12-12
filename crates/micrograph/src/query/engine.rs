@@ -16,7 +16,7 @@ use crate::query::model::{Model, Reverses, span_of};
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
 use crate::query::relation::{
-    Chained, Dropped, Near, Placed, Reach, Reading, Relation, WhyListing, Within,
+    Bounds, Chained, Dropped, Near, Placed, Reach, Reading, Relation, WhyListing, Within,
 };
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Listers, Operation, Row, SetBuilder, Space, SubjectSet,
@@ -24,6 +24,7 @@ use crate::query::subjects::{
 };
 use crate::spec::{Domain, Level, PathTrie, Spec, UnionPart};
 use crate::util::bytes::{HeapBytes, arc_bytes, shared_bytes, table_bytes, table_bytes_for};
+use crate::util::hybrid::HybridSet;
 use crate::util::interner::Symbol;
 use crate::util::order::NodeSet;
 use crate::work::{
@@ -326,6 +327,7 @@ struct ReadingKey {
     sources: Vec<i32>,
     // A reading narrowed to what paths to the targets, or also from them, lie on.
     narrowed: Option<(Span, Vec<i32>)>,
+    through: Option<Arc<Vec<i32>>>,
 }
 
 impl HeapBytes for ReadingKey {
@@ -335,6 +337,10 @@ impl HeapBytes for ReadingKey {
                 .narrowed
                 .as_ref()
                 .map_or(0, |(_, targets)| targets.heap_bytes())
+            + self
+                .through
+                .as_ref()
+                .map_or(0, |through| through.heap_bytes())
     }
 }
 
@@ -796,23 +802,31 @@ impl Engine {
         &mut self,
         model: &Model,
         entry: Option<Entry>,
-        sources: &[i32],
+        (sources, through): (&[i32], Through),
         work: &mut Work,
     ) -> Done<Arc<Reading>> {
-        work.steps(sources.len())?;
+        work.steps(sources.len() + through.map_or(0, |through| through.len()))?;
         let keyed = work.take(size_of_val(sources))?;
         let key = ReadingKey {
             walk: model.walk,
             entry,
             sources: sources.to_vec(),
             narrowed: None,
+            through: through.cloned(),
         };
         let frame = match self.readings.find(work, &key)? {
             Lookup::Hit(known) => return Ok(known.clone()),
             Lookup::Build(frame) => frame,
         };
         let from = self.spec.walks[model.walk].from;
-        let (reading, holding) = Reading::read(model, from, sources, (entry, None), work)?;
+        let passing = passing(through, model.size, work)?;
+        let bounds = Bounds {
+            entry,
+            within: None,
+            through: passing.as_ref(),
+        };
+        let (reading, holding) = Reading::read(model, from, sources, bounds, work)?;
+        drop(passing);
         let reading = Arc::new(reading);
         drop(holding);
         self.readings.keep_arc(work, frame, key, reading.clone())?;
@@ -835,6 +849,7 @@ impl Engine {
             entry,
             sources: sources.to_vec(),
             narrowed: Some((span, targets.to_vec())),
+            through: None,
         };
         let frame = match self.readings.find(work, &key)? {
             Lookup::Hit(known) => return Ok(known.clone()),
@@ -845,7 +860,12 @@ impl Engine {
         let within = Within::new(model, targets, (crossing, onward), work)?;
         let read = within.sources(sources, work)?;
         let from = self.spec.walks[model.walk].from;
-        let (reading, holding) = Reading::read(model, from, &read, (entry, Some(&within)), work)?;
+        let bounds = Bounds {
+            entry,
+            within: Some(&within),
+            through: None,
+        };
+        let (reading, holding) = Reading::read(model, from, &read, bounds, work)?;
         drop((read, within));
         let reading = Arc::new(reading);
         drop(holding);
@@ -983,6 +1003,14 @@ enum Span {
     Whole,
     Toward,
     Around,
+}
+
+type Through<'a> = Option<&'a Arc<Vec<i32>>>;
+
+fn passing(through: Through, size: usize, work: &mut Work) -> Done<Option<HybridSet>> {
+    through
+        .map(|through| HybridSet::below(through.iter().map(|&node| node as u32), size as u32, work))
+        .transpose()
 }
 
 type Keep<'a> = dyn FnMut(&mut Engine, &mut Work, &[i32]) -> Done<bool> + 'a;
@@ -1413,14 +1441,16 @@ impl Scope<'_> {
                 cross,
                 sources,
                 targets,
+                within,
             } => {
                 let sources = self.nodes_of(engine, sources, scope)?;
                 let counted = self.work.take(shared_bytes(&sources))?;
                 let targets = self.nodes_of(engine, targets, scope)?;
                 let _targets = self.work.take(shared_bytes(&targets))?;
+                let (through, _through) = self.through_of(engine, within.as_deref(), scope)?;
                 let relation = self.paths_relation(
                     engine,
-                    (walk, *cross, Span::Toward),
+                    (walk, *cross, Span::Toward, through.as_ref()),
                     &sources,
                     &targets,
                     true,
@@ -1455,7 +1485,7 @@ impl Scope<'_> {
                 let counted = self.work.take(shared_bytes(&sources))?;
                 let relation = self.paths_relation(
                     engine,
-                    (&domain.walk, *cross, Span::Toward),
+                    (&domain.walk, *cross, Span::Toward, None),
                     &sources,
                     &targets,
                     true,
@@ -1572,6 +1602,7 @@ impl Scope<'_> {
                 packages,
                 depth,
                 cross,
+                within,
             } => {
                 let spec = engine.spec.clone();
                 let (domain, walk) = spec.domain_walk()?;
@@ -1579,26 +1610,32 @@ impl Scope<'_> {
                 self.passed_everything(engine, &walk.name)?;
                 self.passed_everything(engine, domain.unreached()?)?;
                 let near = (Relation::within as Near, Span::Toward);
-                self.packages_near(engine, packages, *depth, *cross, scope, near)
+                let asked = (packages.as_ref(), *depth, *cross, within.as_deref());
+                self.packages_near(engine, asked, scope, near)
             }
             Node::Dependencies {
                 packages,
                 depth,
                 cross,
+                within,
             } => {
                 let near = (Relation::onward as Near, Span::Around);
-                self.packages_near(engine, packages, *depth, *cross, scope, near)
+                let asked = (packages.as_ref(), *depth, *cross, within.as_deref());
+                self.packages_near(engine, asked, scope, near)
             }
             Node::Why {
                 packages,
                 k,
                 sources,
                 cross,
+                within,
                 total,
                 by_source,
             } => {
+                let (through, _through) = self.through_of(engine, within.as_deref(), scope)?;
+                let asked = (packages.as_ref(), sources, *cross, Span::Toward);
                 let (relation, listers, packages) =
-                    self.domain_relation(engine, (packages, sources, *cross, Span::Toward), scope)?;
+                    self.domain_relation(engine, asked, through.as_ref(), scope)?;
                 let asked = (*k as usize, *total, *by_source);
                 Ok(Value::Why(Arc::new(
                     relation.why(listers, packages, asked, self.work)?,
@@ -1647,8 +1684,12 @@ impl Scope<'_> {
                 let attributing =
                     Attributing::new(&spec, walk, &engine.overlays, overlays, self.work)?;
                 let model = engine.model(&domain.walk, self.work)?;
-                let (relation, listers, packages) =
-                    self.domain_relation(engine, (packages, sources, *cross, Span::Toward), scope)?;
+                let (relation, listers, packages) = self.domain_relation(
+                    engine,
+                    (packages, sources, *cross, Span::Toward),
+                    None,
+                    scope,
+                )?;
                 Ok(Value::Explain(Arc::new(Explaining {
                     spec,
                     relation,
@@ -1669,9 +1710,7 @@ impl Scope<'_> {
     fn packages_near(
         &mut self,
         engine: &mut Engine,
-        packages: &Node,
-        depth: Option<f64>,
-        cross: Option<node::Entry>,
+        (packages, depth, cross, within): (&Node, Option<f64>, Option<node::Entry>, Option<&Node>),
         scope: &mut HashMap<String, Value>,
         (near, span): (Near, Span),
     ) -> Done<Value> {
@@ -1679,6 +1718,9 @@ impl Scope<'_> {
         let (domain, walk) = spec.domain_walk()?;
         let unreached = spec.walk_named(domain.unreached()?)?;
         let packages = self.nodes_of(engine, packages, scope)?;
+        let (through, _through) = self.through_of(engine, within, scope)?;
+        let passing = passing(through.as_ref(), engine.space.graph.size(), self.work)?;
+        drop(through);
         let listers = Self::named_by(engine, domain, self.work)?;
         let (_, targets) = dependencies_of(&packages, &listers, self.work)?;
         let _targets = self.work.take(targets.heap_bytes())?;
@@ -1690,14 +1732,14 @@ impl Scope<'_> {
             let counted = self.work.take(shared_bytes(&sources))?;
             let relation = self.paths_relation(
                 engine,
-                (&walk.name, cross, span),
+                (&walk.name, cross, span, None),
                 &sources,
                 &targets,
                 caveat,
             )?;
             // The relation counts the sources it keeps.
             drop(counted);
-            let (near, held) = near(&relation, depth, self.work)?;
+            let (near, held) = near(&relation, depth, passing.as_ref(), self.work)?;
             found.extend(near.len(), near)?;
             drop(held);
         }
@@ -1721,7 +1763,7 @@ impl Scope<'_> {
         scope: &mut HashMap<String, Value>,
         then: impl FnOnce(&Relation, Named, &mut Engine, &mut Work) -> Done<T>,
     ) -> Done<T> {
-        let (relation, listers, packages) = self.domain_relation(engine, asked, scope)?;
+        let (relation, listers, packages) = self.domain_relation(engine, asked, None, scope)?;
         let named = named_in(&packages, &listers);
         then(&relation, named, engine, self.work)
     }
@@ -1732,6 +1774,7 @@ impl Scope<'_> {
         &mut self,
         engine: &mut Engine,
         (packages, sources, cross, span): (&Node, &Option<Box<Node>>, Option<node::Entry>, Span),
+        through: Through,
         scope: &mut HashMap<String, Value>,
     ) -> Done<(Relation, Arc<Listers>, Vec<i32>)> {
         let spec = engine.spec.clone();
@@ -1746,7 +1789,7 @@ impl Scope<'_> {
         let (packages, targets) = dependencies_of(&packages, &listers, self.work)?;
         let relation = self.paths_relation(
             engine,
-            (&domain.walk, cross, span),
+            (&domain.walk, cross, span, through),
             &sources,
             &targets,
             true,
@@ -1771,15 +1814,28 @@ impl Scope<'_> {
     fn paths_relation(
         &mut self,
         engine: &mut Engine,
-        (walk, cross, span): (&str, Option<node::Entry>, Span),
+        (walk, cross, span, through): (&str, Option<node::Entry>, Span, Through),
         sources: &Arc<Vec<i32>>,
         targets: &[i32],
         caveat: bool,
     ) -> Done<Relation> {
         let (model, unresolved) = engine.unresolved_of(walk, self.work)?;
         let entry = cross.map(entry_of);
+        if let Some(through) = through {
+            let reading = engine.reading(&model, entry, (sources, Some(through)), self.work)?;
+            // §7: a state the walk does not pass reads no list.
+            self.work.steps(unresolved.nodes.len() + through.len())?;
+            let passed = self.work.take(size_of_val(unresolved.nodes.as_slice()))?;
+            let read = sorted_set(SetOperation::Intersect, through, &unresolved.nodes);
+            let relation = Relation::build(reading, targets, &read, self.work)?;
+            drop((read, passed));
+            if caveat {
+                self.caveat.extend(relation.caveat())?;
+            }
+            return Ok(relation);
+        }
         if let Span::Whole = span {
-            let reading = engine.reading(&model, entry, sources, self.work)?;
+            let reading = engine.reading(&model, entry, (sources, None), self.work)?;
             let relation = Relation::build(reading, targets, &unresolved.nodes, self.work)?;
             if caveat {
                 self.caveat.extend(relation.caveat())?;
@@ -1795,6 +1851,19 @@ impl Scope<'_> {
             self.caveat.extend(read)?;
         }
         Ok(relation)
+    }
+
+    fn through_of(
+        &mut self,
+        engine: &mut Engine,
+        within: Option<&Node>,
+        scope: &mut HashMap<String, Value>,
+    ) -> Done<(Option<Arc<Vec<i32>>>, Ticket)> {
+        let through = within
+            .map(|within| self.nodes_of(engine, within, scope))
+            .transpose()?;
+        let counted = self.work.take(through.as_ref().map_or(0, shared_bytes))?;
+        Ok((through, counted))
     }
 
     fn relation_of(
@@ -3847,7 +3916,7 @@ mod tests {
             let mut work = run_of(engine, f64::INFINITY, f64::INFINITY);
             let model = engine.model("route", &mut work).expect("model");
             engine
-                .reading(&model, None, sources, &mut work)
+                .reading(&model, None, (sources, None), &mut work)
                 .expect("reading");
             engine.ledger.bytes() - before
         };
@@ -3866,6 +3935,7 @@ mod tests {
                 entry: None,
                 sources: sources.to_vec(),
                 narrowed: None,
+                through: None,
             })
         };
         assert_eq!((kept(&[3]), kept(&[4]), kept(&[5])), (true, false, true));
@@ -3877,12 +3947,12 @@ mod tests {
         engine.ledger.set_limit(0.0);
         let mut work = run_of(&engine, f64::INFINITY, f64::INFINITY);
         let reading = engine
-            .reading(&model, None, &[3], &mut work)
+            .reading(&model, None, (&[3], None), &mut work)
             .expect("reading");
         engine.settle();
         assert_eq!(engine.readings.len(), 1);
         let again = engine
-            .reading(&model, None, &[3], &mut work)
+            .reading(&model, None, (&[3], None), &mut work)
             .expect("again");
         assert!(Arc::ptr_eq(&reading, &again));
         work.unpin();

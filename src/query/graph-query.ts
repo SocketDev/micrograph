@@ -86,6 +86,7 @@ export type GraphQueryNode =
       readonly cross?: GraphCrossingEntry
       readonly sources: GraphQueryNode
       readonly targets: GraphQueryNode
+      readonly within?: GraphQueryNode
     }
   | { readonly op: 'all' | 'reaches' | 'graph' | 'sources'; readonly input: GraphQueryNode }
   | { readonly op: 'introducedBy'; readonly packages: GraphQueryNode; readonly cross?: GraphCrossingEntry }
@@ -95,6 +96,7 @@ export type GraphQueryNode =
       readonly packages: GraphQueryNode
       readonly depth?: number
       readonly cross?: GraphCrossingEntry
+      readonly within?: GraphQueryNode
     }
   | {
       readonly op: 'why'
@@ -102,6 +104,7 @@ export type GraphQueryNode =
       readonly k: number
       readonly sources?: GraphQueryNode
       readonly cross?: GraphCrossingEntry
+      readonly within?: GraphQueryNode
       readonly total: boolean
       readonly bySource: boolean
     }
@@ -383,10 +386,23 @@ export const Q = {
   rewrites(walk: string, nodes: NodesExpr): QueryExpr<'rewrites'> {
     return new QueryExpr({ op: 'rewrites', walk, input: nodes.node }, 'rewrites')
   },
-  /** Without `cross`, nothing is crossed. */
-  paths<W extends string>(walk: W, sources: NodesExpr, targets: NodesExpr, cross?: GraphCrossingEntry): PathsExpr<W> {
+  /** Without `cross`, nothing is crossed; with `within`, every state of a path but its last is at one of its nodes. */
+  paths<W extends string>(
+    walk: W,
+    sources: NodesExpr,
+    targets: NodesExpr,
+    cross?: GraphCrossingEntry,
+    within?: NodesExpr,
+  ): PathsExpr<W> {
     return new PathsExpr(
-      { op: 'paths', walk, ...(cross === undefined ? {} : { cross }), sources: sources.node, targets: targets.node },
+      {
+        op: 'paths',
+        walk,
+        ...(cross === undefined ? {} : { cross }),
+        sources: sources.node,
+        targets: targets.node,
+        ...(within === undefined ? {} : { within: within.node }),
+      },
       walk,
     )
   },
@@ -398,21 +414,23 @@ export const Q = {
     )
   },
   /** Packages named by a node with a path of 1 to `depth` edges, in one reading, to a dependency naming one of `packages`. */
-  dependents(packages: NodesExpr, depth?: number, cross?: GraphCrossingEntry): NodesExpr {
+  dependents(packages: NodesExpr, depth?: number, cross?: GraphCrossingEntry, within?: NodesExpr): NodesExpr {
     return new NodesExpr({
       op: 'dependents',
       packages: packages.node,
       ...(depth === undefined ? {} : { depth }),
       ...(cross === undefined ? {} : { cross }),
+      ...(within === undefined ? {} : { within: within.node }),
     })
   },
   /** Packages named by a node with a path of 1 to `depth` edges, in one reading, from a dependency naming one of `packages`. */
-  dependencies(packages: NodesExpr, depth?: number, cross?: GraphCrossingEntry): NodesExpr {
+  dependencies(packages: NodesExpr, depth?: number, cross?: GraphCrossingEntry, within?: NodesExpr): NodesExpr {
     return new NodesExpr({
       op: 'dependencies',
       packages: packages.node,
       ...(depth === undefined ? {} : { depth }),
       ...(cross === undefined ? {} : { cross }),
+      ...(within === undefined ? {} : { within: within.node }),
     })
   },
   /** Per package, the first `k` paths to a dependency naming it; `sources` defaults to the domain walk's `into`, or `from`. */
@@ -422,11 +440,12 @@ export const Q = {
     options: {
       readonly sources?: NodesExpr
       readonly cross?: GraphCrossingEntry
+      readonly within?: NodesExpr
       readonly total?: boolean
       readonly bySource?: boolean
     } = {},
   ): QueryExpr<'why'> {
-    const { sources, cross, total = false, bySource = false } = options
+    const { sources, cross, within, total = false, bySource = false } = options
     return new QueryExpr(
       {
         op: 'why',
@@ -434,6 +453,7 @@ export const Q = {
         k,
         ...(sources === undefined ? {} : { sources: sources.node }),
         ...(cross === undefined ? {} : { cross }),
+        ...(within === undefined ? {} : { within: within.node }),
         total,
         bySource,
       },
