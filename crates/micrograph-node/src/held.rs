@@ -2,16 +2,17 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use napi::bindgen_prelude::{AsyncTask, Int32Array, Int32ArraySlice};
+use napi::bindgen_prelude::{Int32Array, Int32ArraySlice};
 use napi::{Env, Task};
 use napi_derive::napi;
 
-use micrograph::{Fail, Held, Pieces, Refusal, ValueCopies, held_values};
+use micrograph::{Fail, Held, Pieces, Refusal, ValueCopies};
 
 use crate::loaded::{
     self, NativeLoaded, NativeOverlayValues, NativeUnder, listed, listed_all, nodes_at,
 };
 use crate::overlay::{NativeRegistry, registries};
+use crate::pool::Queued;
 use crate::store::{NativeNumbering, NativeStore, Shared, StoreTask, unbroken};
 use crate::{closed, failed, invalid, locked, overlay_refused, thrown};
 
@@ -235,7 +236,21 @@ impl NativeHeld {
     #[napi(catch_unwind)]
     pub fn set(&self, overlay: u32, path: Int32ArraySlice<'_>, value: String) -> napi::Result<()> {
         changing(self, |held, store| {
-            held.set_at(store, overlay as usize, &path, &value)
+            held.set_at(store, overlay as usize, &path, &value, false)
+        })
+    }
+
+    /// Like `set`, but a subject of a single-valued overlay keeps the values
+    /// it holds beside this one, as its claims.
+    #[napi(catch_unwind)]
+    pub fn claim(
+        &self,
+        overlay: u32,
+        path: Int32ArraySlice<'_>,
+        value: String,
+    ) -> napi::Result<()> {
+        changing(self, |held, store| {
+            held.set_at(store, overlay as usize, &path, &value, true)
         })
     }
 
@@ -362,7 +377,7 @@ impl NativeHeld {
         overlay: u32,
         numbering: &NativeNumbering,
         key: String,
-    ) -> napi::Result<AsyncTask<StoreTask<NativeOverlayValues>>> {
+    ) -> napi::Result<Queued<StoreTask<NativeOverlayValues>>> {
         let (size, cuts) = numbering.extent();
         let numbering = numbering.of_store(&self.store)?.clone();
         let held = HeldValues(self.bound.clone());
@@ -464,14 +479,12 @@ impl NativeHeld {
                 spec,
                 ..
             } = bound;
-            let repeatable = loaded.overlay_at(loaded_overlay as usize)?.repeatable;
             let mut pulled = 0;
             let (mut nodes, mut copies) = (Vec::new(), ValueCopies::default());
             held.atomically(|held| {
-                loaded.each_at(loaded_overlay as usize, &mut |pool, path, value| {
+                loaded.each_at(loaded_overlay as usize, &mut |pool, path, values| {
                     nodes_at(numbering, spec, path, &mut nodes)?;
                     if !held.holds(overlay as usize, &nodes) {
-                        let values = held_values(repeatable, pool, &value);
                         held.adopt(store, overlay as usize, &nodes, pool, values, &mut copies)?;
                         pulled += 1;
                     }
@@ -516,11 +529,10 @@ impl NativeHeld {
                 spec,
                 ..
             } = bound;
-            let repeatable = loaded.overlay_at(loaded_overlay as usize)?.repeatable;
             let (mut read_nodes, mut path, mut copies) =
                 (Vec::new(), Vec::new(), ValueCopies::default());
             held.atomically(|held| {
-                loaded.each_at(loaded_overlay as usize, &mut |pool, positions, value| {
+                loaded.each_at(loaded_overlay as usize, &mut |pool, positions, values| {
                     nodes_at(numbering, spec, positions, &mut read_nodes)?;
                     if from_overlay.is_some_and(|at| source.held.holds(at as usize, &read_nodes)) {
                         return Ok(());
@@ -536,7 +548,6 @@ impl NativeHeld {
                             }
                         }
                     }
-                    let values = held_values(repeatable, pool, &value);
                     held.adopt(
                         &store.store,
                         into as usize,
@@ -552,8 +563,8 @@ impl NativeHeld {
 
     /// The store's micrograph with the values set, as text to read in pieces.
     #[napi(ts_return_type = "Promise<NativeText>")]
-    pub fn write(&self) -> AsyncTask<HeldWriteTask> {
-        AsyncTask::new(HeldWriteTask {
+    pub fn write(&self) -> Queued<HeldWriteTask> {
+        Queued::new(HeldWriteTask {
             store: self.store.clone(),
             bound: self.bound.clone(),
         })
@@ -625,8 +636,8 @@ impl NativeText {
     /// The next `size` UTF-16 code units, one fewer where a surrogate pair
     /// would straddle the end, or the rest; null past the end.
     #[napi(ts_return_type = "Promise<string | null>")]
-    pub fn next(&self, size: u32) -> AsyncTask<TextTask> {
-        AsyncTask::new(TextTask {
+    pub fn next(&self, size: u32) -> Queued<TextTask> {
+        Queued::new(TextTask {
             store: self.store.clone(),
             size: self.size,
             cuts: self.cuts,

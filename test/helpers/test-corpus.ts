@@ -62,13 +62,14 @@ function overlaySetRegistry(file: string): GraphOverlayRegistry<Record<string, u
   return registry
 }
 
-export type CorpusRegistryName = 'micro-sbom' | 'test' | 'example' | 'chunks'
+export type CorpusRegistryName = 'micro-sbom' | 'test' | 'example' | 'chunks' | 'query'
 
 export const CORPUS_REGISTRIES: Readonly<Record<CorpusRegistryName, GraphOverlayRegistry<Record<string, unknown>>>> = {
   'micro-sbom': MICRO_SBOM_OVERLAYS,
   test: overlaySetRegistry('test'),
   example: overlaySetRegistry('example'),
   chunks: overlaySetRegistry('chunks'),
+  query: overlaySetRegistry('query'),
 }
 
 export function isCorpusRegistryName(name: unknown): name is CorpusRegistryName {

@@ -193,3 +193,11 @@ pub fn try_for_each_strongly_connected<P: Pacer, E: Adjacent + ?Sized>(
     }
     Ok(())
 }
+
+pub fn has_bit(bits: &[u64], at: usize) -> bool {
+    bits[at / 64] & 1 << (at % 64) != 0
+}
+
+pub fn set_bit(bits: &mut [u64], at: usize) {
+    bits[at / 64] |= 1 << (at % 64);
+}

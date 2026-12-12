@@ -10,5 +10,6 @@ pub mod members;
 pub mod model;
 pub mod node;
 pub mod overlays;
+pub mod predicate;
 pub mod relation;
 pub mod subjects;

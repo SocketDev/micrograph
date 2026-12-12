@@ -7,7 +7,7 @@ import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import { loadGraphQueryNative } from '../../src/engine/engine-load.js'
 import { GRAPH_QUERY_NATIVE_VERSION } from '../../src/query/graph-query-native.js'
-import { GRAPH_QUERY_RULES, Q } from '../../src/query/graph-query.js'
+import { GRAPH_QUERY_RULES, Q, V } from '../../src/query/graph-query.js'
 import { ATLAS, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../helpers/test-atlas-docs.js'
 import { NATIVE, listedResult, queryEngine, subjectPaths, valueOf } from '../helpers/test-query.js'
 import { randomModules } from '../helpers/test-utils.js'
@@ -205,6 +205,15 @@ const atlasQueries: { query: QueryExpr<GraphQuerySort>; params: GraphQueryParams
   { query: Q.subjects('leg').where(toll.exists().not()).ends().follow('at'), params: {} },
   { query: Q.subjects('region').where(open.eq('summer')).under('leg'), params: {} },
   { query: Q.subjects('leg').where(open.eq('winter').on('region')), params: {} },
+  { query: Q.subjects('leg').where(toll.match(V.cmp('>=', 1))), params: {} },
+  { query: Q.subjects('region').where(open.match(V.glob(Q.param('season')))), params: { season: ['w*', 'x'] } },
+  { query: Q.subjects('place').where(Q.overlay('atlas.landmarks').match(V.field('tags', V.any(V.glob('t1*'))))), params: {} },
+  {
+    query: Q.subjects('place').where(
+      Q.overlay('atlas.landmarks').match(V.and(V.field('name', V.eq('bridge')), V.not(V.field('tags', V.any(V.in(['t0', 't3'])))))),
+    ),
+    params: {},
+  },
   { query: Q.nodes('place').except(Q.subjects('leg').where(scenic.on('route')).ends().follow('at')), params: {} },
   { query: Q.nodes('place', 'code', '*1'), params: {} },
   { query: Q.nodes('place', 'code', '?'), params: {} },
@@ -370,7 +379,7 @@ describe('runs over records the spec does not expect', () => {
 describe('runs over a host', () => {
   const overlay = (forEachText: () => Promise<void>): GraphOverlayView => ({
     revision: 1,
-    subjectOf: () => 'route',
+    specOf: () => ({ subject: 'route', repeatable: false, value: { type: 'true' } }),
     forEachText,
   })
   const scenicRoutes = Q.subjects('route').where(Q.overlay('atlas.scenic').exists())

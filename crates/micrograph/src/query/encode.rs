@@ -8,7 +8,8 @@ use crate::query::engine::{Failure, Nodes, Occurrences, Universe, Value};
 use crate::query::explain::{ExplainItems, Explanation};
 use crate::query::grouped::Grouped;
 use crate::query::relation::{
-    Chain, Chained, Cyclic, Depth, Dropped, GraphItem, GraphItems, Placed, WhyItem, WhyItems,
+    Chain, Chained, Cyclic, Depth, Dominated, Dropped, GraphItem, GraphItems, Placed, WhyItem,
+    WhyItems,
 };
 use crate::query::subjects::{Space, SubjectSet};
 use crate::work::{Budget, Done, Fail, Stats, Ticket, Work, error};
@@ -428,6 +429,24 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    fn dominators(&mut self, found: &Chained<Dominated>, at: usize) -> Done<()> {
+        let (&(source, target), chains, nearest) = found.item(at);
+        self.raw(r#"{"chains":"#);
+        self.chains(chains)?;
+        if let Some(&nearest) = nearest.first() {
+            self.raw(r#","dominators":"#);
+            self.number(nearest);
+        }
+        if let Some(source) = source {
+            self.raw(r#","source":"#);
+            self.number(source);
+        }
+        self.raw(r#","target":"#);
+        self.number(target);
+        self.raw("}");
+        Ok(())
+    }
+
     fn why(&mut self, item: &WhyItem) -> Done<()> {
         self.raw(r#"{"chains":"#);
         self.chains(&item.chains)?;
@@ -598,6 +617,7 @@ impl<'a> Writer<'a> {
             }
             Value::Graphs(_) => unreachable!("graphs are written from their items"),
             Value::Shortest(found) => self.shortest(found, at)?,
+            Value::Dominators(found) => self.dominators(found, at)?,
             Value::All(found) => self.placed(found, at)?,
             Value::Why(_) => unreachable!("why's items are written from their items"),
             Value::Dropped(found) => self.dropped(&found[at])?,
@@ -663,6 +683,7 @@ impl Items {
             Value::Components(found) => found.len(),
             Value::Reaches(reaches) => reaches.len(),
             Value::Shortest(found) => found.items.len(),
+            Value::Dominators(found) => found.items.len(),
             Value::All(found) => found.len(),
             Value::Dropped(found) => found.len(),
             Value::Variants(found) => found.len(),
@@ -706,6 +727,7 @@ fn listed(value: &Value) -> Option<&'static str> {
         Value::Reaches(_) => "reaches",
         Value::Graphs(_) => "graphs",
         Value::Shortest(_)
+        | Value::Dominators(_)
         | Value::All(_)
         | Value::Why(_)
         | Value::Dropped(_)
@@ -898,7 +920,9 @@ mod tests {
         use crate::query::engine::{Nodes, Occurrences, Value, Variant};
         use crate::query::explain::Explanation;
         use crate::query::grouped::Grouped;
-        use crate::query::relation::{Chained, Cyclic, Dropped, GraphItem, Placed, WhyItem};
+        use crate::query::relation::{
+            Chained, Cyclic, Dominated, Dropped, GraphItem, Placed, WhyItem,
+        };
         use crate::query::subjects::SubjectSet;
 
         fn set(handles: &mut Handles, set: &SubjectSet) -> Json {
@@ -1025,6 +1049,21 @@ mod tests {
             written
         }
 
+        fn dominators(found: &Chained<Dominated>, at: usize) -> Json {
+            let (mut written, &(source, target)) = chained(found, at);
+            if let Some(&nearest) = found.item(at).2.first() {
+                written["dominators"] = json!(nearest);
+            }
+            if let Some(source) = source {
+                written["source"] = json!(source);
+            }
+            written["target"] = json!(target);
+            if let Some(map) = written.as_object_mut() {
+                map.remove("paths");
+            }
+            written
+        }
+
         fn placed(found: &Placed, at: usize) -> Json {
             let ((source, target), places, starts) = found.item(at);
             let places: Vec<Json> = places
@@ -1095,6 +1134,7 @@ mod tests {
                 }
                 Value::Graphs(_) => unreachable!("graphs are written from their items"),
                 Value::Shortest(found) => shortest(found, at),
+                Value::Dominators(found) => dominators(found, at),
                 Value::All(found) => placed(found, at),
                 Value::Why(_) => unreachable!("why's items are written from their items"),
                 Value::Dropped(found) => dropped(&found[at]),
@@ -1335,6 +1375,15 @@ mod tests {
                 paths: vec![0, 1, 1, 2],
                 items: vec![((1, 4), 2, 3), ((2, 3), 3, 4)],
             })),
+            Value::Dominators(Arc::new(Chained {
+                chains: vec![Chain::new(1, 4, None), Chain::new(1, 2, Some(0))],
+                paths: vec![1, 0],
+                items: vec![
+                    ((Some(1), 5), 2, 1),
+                    ((None, 4), 2, 1),
+                    ((Some(2), 3), 2, 2),
+                ],
+            })),
             Value::Variants(Arc::new(vec![Variant {
                 workspace: vec![1, 2],
                 package: 3,
@@ -1400,7 +1449,7 @@ mod tests {
         }
         sorts.sort_unstable();
         sorts.dedup();
-        assert_eq!(sorts.len(), 13);
+        assert_eq!(sorts.len(), 14);
     }
 
     #[test]

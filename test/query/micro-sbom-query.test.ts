@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { Q } from '../../src/query/graph-query.js'
+import { Q, V } from '../../src/query/graph-query.js'
 import {
   MICRO_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
@@ -68,6 +68,38 @@ describe('MicroSBOM queries through the generic engine', () => {
     const test = Q.why(Q.nodes('package').intersect(USES.where(Q.overlay('maven.scope').eq('test')).ends().follow('subject')), 2, { total: true })
     const [text, store] = await Promise.all([engine(), engine(SOCKET_UNRESOLVED_OVERLAYS, true)])
     expect(answered(await store.run(store.compile(test))).value).toEqual(answered(await text.run(text.compile(test))).value)
+  })
+
+  it('finds a use by each of its claims, held or read', async () => {
+    const scoped = async (scope: 'test' | 'compile') => {
+      const overlays = await MicroSBOMOverlays.load(JSON.stringify(microSBOMOf(DOC)), identity, REGISTRY)
+      const numbering = await overlays.store.numbering()
+      overlays.set('maven.scope', [13, 12, 11, 6, 2].map(position => numbering.nodeAt(position) ?? -1), scope)
+      return overlays
+    }
+    const composed = await composeMicroSBOMOverlays(REGISTRY, identity, [await scoped('test'), await scoped('compile')])
+    const document = await composed.document()
+    const read = await MicroSBOMOverlays.load(JSON.stringify(document), identity, REGISTRY)
+    const scope = Q.overlay('maven.scope')
+    const tests = [
+      scope.eq('test'),
+      scope.eq('compile'),
+      scope.eq('runtime'),
+      scope.match(V.in(['compile', 'runtime'])),
+      scope.match(V.not(V.eq('test'))),
+      scope.match(V.and(V.eq('test'), V.eq('compile'))),
+      scope.match(V.glob('r*')),
+    ]
+    const found = []
+    for (const engine of [await microSBOMStoreQueryEngine(composed), microSBOMQueryEngine(documentText(document), read)]) {
+      for (const test of tests) {
+        found.push(await subjectPaths(answered(await engine.run(engine.compile(USES.where(test)))).value))
+      }
+    }
+    const [use] = found[0] ?? []
+    expect(use).toHaveLength(5)
+    const each = [[use], [use], [], [use], [use], [], []]
+    expect(found).toEqual([...each, ...each])
   })
 
   it('explains packages an overlay picks', async () => {

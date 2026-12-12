@@ -294,6 +294,11 @@ export function packageIdOf<P>(store: MicroSBOMStore<P>, node: number, unwritabl
   return id ?? unwritable(`Node ${node} is not a package`)
 }
 
+/** The value of `values`, as a document holding one writes it; refuses several claims (§8 Claims). */
+export function singleClaim<T>(values: readonly T[], what: string, refuse: (message: string) => never): T | undefined {
+  return values.length > 1 ? refuse(`${what} has ${values.length} claims`) : values[0]
+}
+
 /** By package id: the root member's package first, then walk order. */
 export async function singleMemberGraph<P>(
   store: MicroSBOMStore<P>,

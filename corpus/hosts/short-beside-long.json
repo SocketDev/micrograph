@@ -79,6 +79,41 @@
     [[],"\"y\""],
     [[7],"\"x\""]
   ]},
+  "test.entry": {"kind": "package", "values": [
+    [[1],"{\"attrs\":{\"k\":\"v1\"},\"level\":\"mid\",\"name\":\"e1-x\",\"score\":37,\"tags\":[\"a\"]}"],
+    [[2],"{\"level\":\"high\",\"name\":\"e2-y\",\"score\":74}"],
+    [[2],"{\"level\":\"low\",\"name\":\"second\"}"],
+    [[3],"{\"level\":\"low\",\"name\":\"e3-x\",\"tags\":[\"a\",\"b\",\"c\"]}"],
+    [[4],"{\"level\":\"mid\",\"name\":\"e4-y\",\"score\":48}"],
+    [[5],"{\"level\":\"high\",\"name\":\"e0-x\",\"score\":85,\"tags\":[\"a\"]}"],
+    [[5],"{\"level\":\"low\",\"name\":\"second\"}"],
+    [[6],"{\"attrs\":{\"k\":\"v0\"},\"level\":\"low\",\"name\":\"e1-y\"}"]
+  ]},
+  "test.mixed": {"kind": "use", "values": [
+    [[17,16,15,14,8],"\"l1\""],
+    [[17,16,15,14,9],"[true]"],
+    [[17,16,15,14,10],"3"],
+    [[17,16,15,14,10],"\"l0\""],
+    [[17,16,15,14,11],"\"l1\""],
+    [[17,16,15,14,13],"2"],
+    [[17,16,15,14,13],"\"l0\""]
+  ]},
+  "test.digest": {"kind": "package", "values": [
+    [[1],"\"0b0f\""],
+    [[2],"\"160f\""],
+    [[4],"\"2c0f\""],
+    [[5],"\"370f\""]
+  ]},
+  "test.claimed": {"kind": "package", "values": [
+    [[1],"{\"level\":\"mid\",\"source\":\"a\"}"],
+    [[2],"{\"level\":\"high\",\"source\":\"a\"}"],
+    [[2],"{\"level\":\"low\",\"source\":\"b\"}"],
+    [[3],"{\"level\":\"low\",\"source\":\"a\"}"],
+    [[3],"{\"level\":\"low\",\"source\":\"b\"}"],
+    [[5],"{\"level\":\"high\",\"source\":\"a\"}"],
+    [[6],"{\"level\":\"low\",\"source\":\"a\"}"],
+    [[6],"{\"level\":\"mid\",\"source\":\"b\"}"]
+  ]},
   "test.unknown": {"kind": "package", "values": [
     [[0],"true"]
   ]},

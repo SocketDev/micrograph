@@ -17,7 +17,8 @@ use crate::query::model::{Model, Reverses, span_of};
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
 use crate::query::relation::{
-    Chained, Cyclic, Depth, Dropped, Near, Placed, Reach, Reading, Relation, WhyListing, Within,
+    Chained, Cyclic, Depth, Dominated, Dropped, Near, Placed, Reach, Reading, Relation, WhyListing,
+    Within,
 };
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Listers, Operation, Row, SetBuilder, Space, SubjectSet,
@@ -149,6 +150,7 @@ pub enum Value {
     Reaches(Arc<Vec<Reach>>),
     Graphs(Arc<Relation>),
     Shortest(Arc<Chained<(i32, i32)>>),
+    Dominators(Arc<Chained<Dominated>>),
     All(Arc<Placed>),
     Why(Arc<WhyListing>),
     Dropped(Arc<Vec<Dropped>>),
@@ -178,6 +180,7 @@ impl HeapBytes for Value {
             Value::Components(found) => shared_bytes(found),
             Value::Reaches(reaches) => shared_bytes(reaches),
             Value::Shortest(found) => shared_bytes(found),
+            Value::Dominators(found) => shared_bytes(found),
             Value::All(found) => shared_bytes(found),
             Value::Why(found) => shared_bytes(found),
             Value::Dropped(found) => shared_bytes(found),
@@ -219,6 +222,7 @@ impl Value {
             Value::CountBy(_) => "countBy",
             Value::Explain(_) => "explain",
             Value::Shortest(_) => "shortest",
+            Value::Dominators(_) => "dominators",
             Value::All(_) => "all",
         }
     }
@@ -1314,16 +1318,18 @@ impl Scope<'_> {
                 overlay,
                 test,
                 equals,
+                match_,
                 negate,
                 via,
             } => {
                 let set = self.set_of(engine, input, scope)?;
-                let predicate = match test {
-                    Test::Eq => match equals {
-                        Some(equals) => Predicate::Eq(equals.clone()),
-                        None => return error("A compiled eq has a value"),
-                    },
-                    Test::Exists => Predicate::Exists,
+                let predicate = match (test, equals, match_) {
+                    (Test::Eq, Some(equals), _) => Predicate::Eq(equals.clone()),
+                    (Test::Exists, _, _) => Predicate::Exists,
+                    (Test::Match, _, Some(pred)) => {
+                        Predicate::Match(pred.resolve(&mut |arg| self.values(arg))?)
+                    }
+                    _ => return error("A compiled where has its test's value"),
                 };
                 self.where_(engine, &set, overlay, &predicate, *negate, via.as_deref())
                     .map(Value::Subjects)
@@ -1434,6 +1440,12 @@ impl Scope<'_> {
                 let relation = self.relation_of(engine, input, scope)?;
                 Ok(Value::Components(Arc::new(
                     relation.cyclic(self.work)?.into_vec(),
+                )))
+            }
+            Node::Dominators { input, by_source } => {
+                let relation = self.relation_of(engine, input, scope)?;
+                Ok(Value::Dominators(Arc::new(
+                    relation.dominators(*by_source, self.work)?,
                 )))
             }
             Node::Paths {
@@ -3746,8 +3758,10 @@ mod tests {
 
     use super::{Caveat, Engine, HostMarks, Params, Scope, SetBuilder, SubjectSet};
     use crate::graph::records::Records;
+    use crate::overlay::types::ValueType;
     use crate::query::model::Model;
     use crate::query::overlays::{Overlays, Predicate, ValuesBuilder};
+    use crate::query::predicate::{Order, Resolved};
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::work::{Fail, Meter, Rule, Work, unmetered};
@@ -3952,9 +3966,12 @@ mod tests {
         let overlays = Overlays {
             present: true,
             revision: 1.0,
-            kinds: [("tag".to_string(), "route".to_string())]
-                .into_iter()
-                .collect(),
+            declared: [(
+                "tag".to_string(),
+                ("route".to_string(), Arc::new(ValueType::Json)),
+            )]
+            .into_iter()
+            .collect(),
             values: [(
                 "tag".to_string(),
                 Arc::new({
@@ -3968,14 +3985,18 @@ mod tests {
             .collect(),
         };
         let mut engine = engine();
-        for predicate in [Predicate::Exists, Predicate::Eq(json!(1))] {
+        for predicate in [
+            Predicate::Exists,
+            Predicate::Eq(json!(1)),
+            Predicate::Match(Resolved::Cmp(Order::Above, 1.0)),
+        ] {
             let mut work = run_of(&engine, f64::INFINITY, f64::INFINITY);
             engine
                 .overlay_index
                 .matching(&mut engine.space, &overlays, "tag", &predicate, &mut work)
                 .expect("set");
         }
-        assert_eq!(engine.overlay_index.indexed("tag"), Some(2));
+        assert_eq!(engine.overlay_index.indexed("tag"), Some(3));
         engine.ledger.set_limit(0.0);
         engine.settle();
         assert_eq!(engine.overlay_index.indexed("tag"), None);

@@ -23,9 +23,9 @@ export type NativeChunk = {
 export type NativeCursor = { next(maxBytes?: number, largestBytes?: number): Promise<NativeChunk>; close(): void }
 
 export type NativeEngine = {
-  overlayKinds(kinds: Record<string, string>): void
+  overlayDeclarations(declarations: string): void
   overlayRevision(revision: number): void
-  overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): void
+  overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): Promise<void>
   // Refuses with InvalidArg values of another overlay, or numbered apart from its positions.
   overlayValuesOf(name: string, values: NativeOverlayValues): void
   overlaysIn(node: string): string[]
@@ -37,6 +37,13 @@ export type NativeEngine = {
   // Drops its memory now, or as a run in flight ends; every later call throws.
   close(): void
   heldBytes(): NativeEngineBytes
+}
+
+// The threads every engine, store and reader of the process runs its calls on, off the JS thread.
+export type NativeEngineThreads = {
+  readonly threads: number
+  readonly running: number
+  readonly queued: number
 }
 
 export type NativeEngineBytes = {
@@ -261,6 +268,8 @@ export type NativeHeld = {
   overlay(key: string): number | null
   own(key: string, name: string, declarations: string | null, at: number | null): number
   set(overlay: number, path: Int32Array, value: string): void
+  // Like `set`, keeping a single-valued overlay's other values of the subject beside it, as claims.
+  claim(overlay: number, path: Int32Array, value: string): void
   // Per value: its overlay, its path's length, its path, and its text's index in `texts`.
   setMany(rows: Int32Array, texts: string[]): void
   value(text: string): number
@@ -371,6 +380,19 @@ export type GraphQueryNative = {
     unresolvedOverlays: string[],
     unresolvedKinds: Record<string, string>,
   ) => NativeEngine
+  // As `NativeEngine`'s constructor, read off the JS thread: the bytes must not change until it settles.
+  engineOf(
+    spec: NativeSpec,
+    document: Uint8Array,
+    hasOverlays: boolean,
+    unresolvedOverlays: string[],
+    unresolvedKinds: Record<string, string>,
+  ): Promise<NativeEngine>
+  // How many threads run calls at once, for the whole process; one per CPU unless set. Calls
+  // waiting take threads added at once; a thread past the number ends once its call does. Throws
+  // `InvalidArg` for a number that is not a whole number from 1.
+  setEngineThreads(threads: number): void
+  engineThreads(): NativeEngineThreads
   // `graphCoreProblems` on a document's JSON text, read off the main thread: the bytes must not
   // change until it settles. Throws `text:` for text that is no JSON, has an I-JSON break or
   // nests past `GRAPH_MAX_DEPTH`.
@@ -461,6 +483,7 @@ export type NativeQueryValue =
           | 'rewrites'
           | 'count'
           | 'depth'
+          | 'dominators'
           | 'shortest'
           | 'all'
           | 'reaches'

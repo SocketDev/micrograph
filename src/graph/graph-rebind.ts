@@ -102,7 +102,7 @@ export async function rebindGraphOverlays<
       const values = from.valuesOf(name, path)
       for (const target of targets) {
         for (const value of values) {
-          to.stateOf(into, target, value)
+          to.claimOf(into, target, value)
         }
       }
     }

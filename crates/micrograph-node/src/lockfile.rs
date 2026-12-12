@@ -2,7 +2,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use napi::bindgen_prelude::{AsyncTask, Buffer, Int32Array, Uint32Array, Utf16String};
+use napi::bindgen_prelude::{Buffer, Int32Array, Uint32Array, Utf16String};
 use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 
@@ -13,6 +13,7 @@ use micrograph::{
 };
 
 use crate::overlay::NativeValidation;
+use crate::pool::Queued;
 use crate::store::{NativeStore, Settled, StoreTask, StoreToken};
 use crate::{NativeSpec, failed, invalid, locked, panicked, refused, thrown};
 
@@ -48,7 +49,7 @@ pub struct NativeLockfileWorkspace {
     running: Arc<AtomicBool>,
 }
 
-// Tasks take the state in whatever order the threadpool runs them, so a
+// Tasks take the state in whatever order the engine's threads run them, so a
 // call is refused until the one before it has settled.
 struct Running(Arc<AtomicBool>);
 
@@ -317,7 +318,7 @@ impl NativeLockfileWorkspace {
         direct: Uint32Array,
         declarations: Uint32Array,
         asked: Uint32Array,
-    ) -> napi::Result<AsyncTask<AddMemberTask>> {
+    ) -> napi::Result<Queued<AddMemberTask>> {
         let size = contents.len();
         if let Some(content) = contents.iter().find(|&&content| content < 0) {
             return Err(invalid(format!("A content {content} is negative")));
@@ -341,7 +342,7 @@ impl NativeLockfileWorkspace {
             .unwrap_or(0);
         let running = start(&self.running)?;
         self.labels.fetch_max(labels, Ordering::Relaxed);
-        Ok(AsyncTask::new(AddMemberTask {
+        Ok(Queued::new(AddMemberTask {
             state: self.state.clone(),
             _running: running,
             graph: LockfileGraph {
@@ -358,13 +359,13 @@ impl NativeLockfileWorkspace {
     /// Encodes the workspace, labels ordered by `rank`, one per label up to
     /// the highest any content added names.
     #[napi(ts_return_type = "Promise<NativeLockfileEncoding>")]
-    pub fn finish(&self, rank: Uint32Array) -> napi::Result<AsyncTask<FinishTask>> {
+    pub fn finish(&self, rank: Uint32Array) -> napi::Result<Queued<FinishTask>> {
         let labels = self.labels.load(Ordering::Relaxed);
         if rank.len() < labels {
             return Err(invalid(format!("{} ranks for {labels} labels", rank.len())));
         }
         let running = start(&self.running)?;
-        Ok(AsyncTask::new(FinishTask {
+        Ok(Queued::new(FinishTask {
             state: self.state.clone(),
             _running: running,
             rank: rank.to_vec(),
@@ -414,13 +415,13 @@ impl Task for ExtensionProblemsTask {
 }
 
 /// The spec's extensions on a document's JSON text, given the paths of the
-/// overlays they read, past the spec's own rules, on the threadpool.
+/// overlays they read, past the spec's own rules, on the engine's threads.
 #[napi(ts_return_type = "Promise<NativeValidation>", catch_unwind)]
 pub fn extension_problems_of(
     spec: &NativeSpec,
     document: Buffer,
     overlays: Vec<NativeOverlayPaths>,
-) -> napi::Result<AsyncTask<ExtensionProblemsTask>> {
+) -> napi::Result<Queued<ExtensionProblemsTask>> {
     if let Some(unknown) = overlays
         .iter()
         .find(|overlay| spec.spec.subject(&overlay.subject).is_none())
@@ -431,7 +432,7 @@ pub fn extension_problems_of(
         )));
     }
     bind_extensions(&spec.spec).map_err(unbound)?;
-    Ok(AsyncTask::new(ExtensionProblemsTask {
+    Ok(Queued::new(ExtensionProblemsTask {
         spec: spec.spec.clone(),
         document,
         overlays: overlays
@@ -481,7 +482,7 @@ struct RawMember {
 }
 
 impl RawMember {
-    // On the threadpool, so a refused text rejects the call's promise.
+    // On the engine's threads, so a refused text rejects the call's promise.
     fn decoded(self) -> Done<(MemberInput, Subjects)> {
         let groups = self
             .groups
@@ -596,7 +597,7 @@ impl NativeLockfileWriter {
     pub fn add_member(
         &self,
         member: NativeLockfileMemberInput,
-    ) -> napi::Result<AsyncTask<AddWrittenMemberTask>> {
+    ) -> napi::Result<Queued<AddWrittenMemberTask>> {
         let size = member.subjects.len();
         if member.child_starts.len() != size + 1 {
             return Err(invalid(format!(
@@ -629,7 +630,7 @@ impl NativeLockfileWriter {
             .zip(directs)
             .map(|((name, &flags), direct)| (name.to_vec(), flags, direct))
             .collect();
-        Ok(AsyncTask::new(AddWrittenMemberTask {
+        Ok(Queued::new(AddWrittenMemberTask {
             state: self.state.clone(),
             _running: running,
             member: Some(RawMember {
@@ -654,7 +655,7 @@ impl NativeLockfileWriter {
         &self,
         store: &NativeStore,
         root: Utf16String,
-    ) -> napi::Result<AsyncTask<StoreTask<Written>>> {
+    ) -> napi::Result<Queued<StoreTask<Written>>> {
         if !store.is(&self.store) {
             return Err(invalid(
                 "The writer writes to the store it was made for alone".into(),
@@ -726,7 +727,7 @@ impl Settled for SingleMemberRead {
     }
 }
 
-/// Reads, on the threadpool, the producer's workspace with one group named
+/// Reads, on the engine's threads, the producer's workspace with one group named
 /// `group`, its flag bits in `flags`' order.
 #[napi(ts_return_type = "Promise<NativeSingleMember>", catch_unwind)]
 pub fn single_member_graph_of(
@@ -734,7 +735,7 @@ pub fn single_member_graph_of(
     producer: i32,
     group: String,
     flags: Vec<String>,
-) -> napi::Result<AsyncTask<StoreTask<SingleMemberRead>>> {
+) -> napi::Result<Queued<StoreTask<SingleMemberRead>>> {
     let roles = Roles::bind(store.spec()).map_err(unbound)?;
     let flags = roles.flag_order(&flags).map_err(unbound)?;
     Ok(store.write_task(move |store| {

@@ -2,17 +2,18 @@ use std::collections::HashSet;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 
-use napi::bindgen_prelude::{AsyncTask, Buffer, Int32Array, Int32ArraySlice};
+use napi::bindgen_prelude::{Buffer, Int32Array, Int32ArraySlice};
 use napi::{Env, Task};
 use napi_derive::napi;
 
 use micrograph::{
     Fail, LoadOptions, Loaded, Numbering, OverlayValues, Refusal, Registry, Spec, Unknown,
-    UnknownParts, ValueId, ValuePool, ValuesBuilder, held_values, load_overlays,
+    UnknownParts, ValueId, ValuePool, ValuesBuilder, load_overlays,
 };
 
 use crate::held::{NativeHeld, NativeHeldTexts};
 use crate::overlay::{NativeRegistry, registries};
+use crate::pool::Queued;
 use crate::store::{
     self, NativeNumbering, NativeStore, Settled, Shared, StoreTask, prefix, unbroken,
 };
@@ -169,7 +170,7 @@ fn reading<T>(
     let mut bound = locked(&loaded.bound);
     let read = loaded.read_bound(&mut bound, read)?;
     drop(bound);
-    // A roll-back may land while a walk runs on the threadpool.
+    // A roll-back may land while a walk runs on the engine's threads.
     intact(loaded, numbered)?;
     Ok(read)
 }
@@ -301,7 +302,7 @@ impl NativeLoaded {
     /// Each subject's path of nodes with a value of `overlay`, in walk order,
     /// one after another.
     #[napi(ts_return_type = "Promise<Int32Array>")]
-    pub fn paths(&self, overlay: u32) -> AsyncTask<StoreTask<Vec<i32>>> {
+    pub fn paths(&self, overlay: u32) -> Queued<StoreTask<Vec<i32>>> {
         self.task(move |bound| {
             let mut paths = Vec::new();
             let mut nodes = Vec::new();
@@ -331,7 +332,7 @@ impl NativeLoaded {
         numbering: &NativeNumbering,
         held: &NativeHeld,
         held_overlay: Option<u32>,
-    ) -> napi::Result<AsyncTask<StoreTask<NativeOverlayValues>>> {
+    ) -> napi::Result<Queued<StoreTask<NativeOverlayValues>>> {
         let extent = numbering.extent();
         let numbering = numbering.of_store(&self.store)?.clone();
         let held = held.values_of(&self.store)?;
@@ -357,10 +358,7 @@ impl NativeLoaded {
                     spec,
                     ..
                 } = bound;
-                let (repeatable, kind) = {
-                    let overlay = loaded.overlay_at(overlay as usize)?;
-                    (overlay.repeatable, overlay.kind.clone())
-                };
+                let kind = loaded.overlay_at(overlay as usize)?.kind.clone();
                 let width = spec
                     .subject(&kind)
                     .ok_or_else(|| Fail::Error(format!("The spec has no subject kind {kind}")))?
@@ -368,7 +366,7 @@ impl NativeLoaded {
                     .len();
                 let shadowed: HashSet<&[i32]> = held_positions.chunks(width).collect();
                 let (mut nodes, mut subject) = (Vec::new(), Vec::new());
-                loaded.each_at(overlay as usize, &mut |pool, path, value| {
+                loaded.each_at(overlay as usize, &mut |pool, path, held| {
                     subject.clear();
                     match to {
                         None => subject.extend_from_slice(path),
@@ -387,7 +385,7 @@ impl NativeLoaded {
                     if shadowed.contains(subject.as_slice()) {
                         return Ok(());
                     }
-                    for &value in held_values(repeatable, pool, &value) {
+                    for &value in held {
                         values.push_pooled(&subject, pool, value);
                     }
                     Ok(())
@@ -410,7 +408,7 @@ impl NativeLoaded {
     fn task<T: Settled>(
         &self,
         work: impl FnOnce(&mut Bound) -> Read<T> + Send + 'static,
-    ) -> AsyncTask<StoreTask<T>> {
+    ) -> Queued<StoreTask<T>> {
         let loaded = self.clone();
         StoreTask::of(self.store.clone(), move |_| reading(&loaded, None, work))
     }
@@ -621,10 +619,10 @@ pub fn load_overlays_of(
     registry: &NativeRegistry,
     built_ins: &NativeRegistry,
     options: NativeLoadOptions,
-) -> napi::Result<AsyncTask<LoadTask>> {
+) -> napi::Result<Queued<LoadTask>> {
     let (registry, built_ins) = registries(store.spec(), registry, built_ins)?;
     let defaults = LoadOptions::default();
-    Ok(AsyncTask::new(LoadTask {
+    Ok(Queued::new(LoadTask {
         store: store.shared(),
         spec: store.spec().clone(),
         size,

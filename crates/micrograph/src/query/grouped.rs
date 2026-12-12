@@ -2,6 +2,7 @@ use rustc_hash::FxHashMap as HashMap;
 
 use crate::overlay::json::Pool;
 use crate::query::overlays::OverlayValues;
+use crate::query::predicate::PARSED_BYTES;
 use crate::query::subjects::{Lift, Space, SubjectSet, charge_sort};
 use crate::util::bytes::HeapBytes;
 use crate::util::js::compare_code_units;
@@ -208,10 +209,6 @@ struct Keys {
     parsed: Ticket,
     held: Ticket,
 }
-
-// A pool's growth per byte of text it parses, lists at capacity, with half again for the old
-// block while one grows.
-const PARSED_BYTES: usize = 32;
 
 impl Keys {
     fn of(

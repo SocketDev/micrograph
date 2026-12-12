@@ -139,14 +139,14 @@ function counted(largestBytes?: number): {
     ) {
       this.#engine = new Engine(spec, document, hasOverlays, unresolvedOverlays, unresolvedKinds)
     }
-    overlayKinds(kinds: Record<string, string>): void {
-      this.#engine.overlayKinds(kinds)
+    overlayDeclarations(declarations: string): void {
+      this.#engine.overlayDeclarations(declarations)
     }
     overlayRevision(revision: number): void {
       this.#engine.overlayRevision(revision)
     }
-    overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): void {
-      this.#engine.overlayValues(name, starts, paths, texts)
+    overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): Promise<void> {
+      return this.#engine.overlayValues(name, starts, paths, texts)
     }
     overlayValuesOf(name: string, values: NativeOverlayValues): void {
       this.#engine.overlayValuesOf(name, values)

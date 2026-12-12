@@ -8,7 +8,9 @@ use crate::overlay::write::{Lay, Layout, WrittenOverlays, write_overlays};
 
 /// An overlay's values by subject, asked in walk order.
 pub trait Subjects {
-    fn value(&mut self, path: &[i32]) -> Option<Id>;
+    /// The subject's value, the first of its claims where it has several,
+    /// each later one pushed to `claims` in order (§8 Claims).
+    fn value(&mut self, path: &[i32], claims: &mut Vec<Id>) -> Option<Id>;
 }
 
 // Where a walk is among one overlay's records, which are in walk order.
@@ -19,7 +21,7 @@ struct Cursor<'a> {
 }
 
 impl Subjects for Cursor<'_> {
-    fn value(&mut self, path: &[i32]) -> Option<Id> {
+    fn value(&mut self, path: &[i32], claims: &mut Vec<Id>) -> Option<Id> {
         let records = &self.overlay.records;
         let within = |at: usize| {
             records
@@ -40,7 +42,10 @@ impl Subjects for Cursor<'_> {
         let reading = &records[self.record?].reading;
         let position = self.offset;
         self.offset += 1.0;
-        reading.index_at(position).map(|k| reading.listed[k])
+        let mut indices = reading.indices_at(position);
+        let first = indices.next()?;
+        claims.extend(indices.map(|k| reading.listed[k]));
+        Some(reading.listed[first])
     }
 }
 
@@ -71,12 +76,14 @@ pub fn layouts_of<S: Subjects>(trees: &mut Trees, kinds: ByKind<S>, lay: &mut La
     };
     let mut flush = |layout: &mut Layout, scope: Vec<u64>| -> Read<()> {
         let full = std::mem::take(&mut layout.subjects);
+        let claims = std::mem::take(&mut layout.claims);
         let scope = std::mem::replace(&mut layout.scope, scope);
         if full.iter().any(Option::is_some) {
             lay(Layout {
                 key: layout.key.clone(),
                 scope,
                 subjects: full,
+                claims,
             })?;
         }
         Ok(())
@@ -89,11 +96,13 @@ pub fn layouts_of<S: Subjects>(trees: &mut Trees, kinds: ByKind<S>, lay: &mut La
                     key,
                     scope: Vec::new(),
                     subjects: Vec::new(),
+                    claims: Vec::new(),
                 };
                 (subjects, layout)
             })
             .collect();
         let mut last: Option<Vec<i32>> = None;
+        let mut claims = Vec::new();
         trees.for_each(&kind, &mut |path| {
             let parent = &path[..path.len() - 1];
             if last.as_deref() != Some(parent) {
@@ -104,7 +113,12 @@ pub fn layouts_of<S: Subjects>(trees: &mut Trees, kinds: ByKind<S>, lay: &mut La
                 }
             }
             for (subjects, layout) in overlays.iter_mut() {
-                layout.subjects.push(subjects.value(path));
+                claims.clear();
+                let position = layout.subjects.len();
+                layout.subjects.push(subjects.value(path, &mut claims));
+                layout
+                    .claims
+                    .extend(claims.iter().map(|&claim| (position, claim)));
             }
             Ok(())
         })?;

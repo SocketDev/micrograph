@@ -26,12 +26,15 @@ use self::texts::Texts;
 
 pub use self::laid_out::write_loaded;
 
-/// One scoped record's subjects, by an overlay's key: each one's value, or none.
+/// One scoped record's subjects, by an overlay's key: each one's value, or
+/// none, the first of its claims where it has several (§8 Claims).
 pub struct Layout {
     pub key: String,
     /// Each level's index in its block.
     pub scope: Vec<u64>,
     pub subjects: Vec<Option<Id>>,
+    /// Each later claim, by its subject's position, in order.
+    pub claims: Vec<(usize, Id)>,
 }
 
 /// The declaration, chunk and overlay blocks as written, each record's
@@ -148,10 +151,13 @@ impl Writer<'_> {
         type_: &Type,
         scope: Vec<u64>,
         listed: &[Option<Id>],
+        claims: &[(usize, Id)],
     ) -> Done<()> {
-        self.texts.know(self.pool, listed.iter().flatten().copied());
+        let later = claims.iter().map(|&(_, value)| value);
+        self.texts
+            .know(self.pool, listed.iter().flatten().copied().chain(later));
         let texts = &self.texts;
-        let Some(form) = lay_out(listed, |x, y| texts.order(x, y)) else {
+        let Some(form) = lay_out(listed, claims, |x, y| texts.order(x, y)) else {
             return Ok(());
         };
         let members = match form {
@@ -279,10 +285,16 @@ pub fn write_overlays(
         let type_ = types
             .get(&layout.key)
             .expect("a walk lays out the overlays held");
-        Ok(writer.add(&layout.key, type_, layout.scope, &layout.subjects)?)
+        Ok(writer.add(
+            &layout.key,
+            type_,
+            layout.scope,
+            &layout.subjects,
+            &layout.claims,
+        )?)
     })?;
     for column in writer.items.columns(writer.pool) {
-        writer.add(&column.spot, &column.type_, Vec::new(), &column.values)?;
+        writer.add(&column.spot, &column.type_, Vec::new(), &column.values, &[])?;
     }
     writer.scoped.sort_by(|x, y| {
         x.declaration

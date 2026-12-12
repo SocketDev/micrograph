@@ -3,7 +3,9 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::overlay::types::Type;
 use crate::query::counts::MAX_SAFE_INTEGER;
+use crate::query::predicate::{Pred, check};
 use crate::query::subjects::sorted_unique;
 use crate::spec::{Kind, Level, Spec, Subject, Walk};
 use crate::util::js::{compare_code_units, number, read_number, read_optional_number};
@@ -46,6 +48,7 @@ impl SetOperation {
 pub enum Test {
     Eq,
     Exists,
+    Match,
 }
 
 /// `GraphQueryNode`, as the wrapper sends it.
@@ -95,6 +98,8 @@ pub enum Node {
         test: Test,
         #[serde(default, deserialize_with = "present")]
         equals: Option<Value>,
+        #[serde(rename = "match")]
+        match_: Option<Pred>,
         negate: bool,
         via: Option<String>,
     },
@@ -152,6 +157,11 @@ pub enum Node {
     },
     Components {
         input: Box<Node>,
+    },
+    Dominators {
+        input: Box<Node>,
+        #[serde(rename = "bySource")]
+        by_source: bool,
     },
     All {
         input: Box<Node>,
@@ -251,6 +261,7 @@ impl Node {
             Node::Count { .. } => "count",
             Node::Depth { .. } => "depth",
             Node::Components { .. } => "components",
+            Node::Dominators { .. } => "dominators",
             Node::All { .. } => "all",
             Node::Paths { .. } => "paths",
             Node::Why { .. } => "why",
@@ -307,6 +318,7 @@ impl Node {
             | Node::Count { input }
             | Node::Depth { input, .. }
             | Node::Components { input }
+            | Node::Dominators { input, .. }
             | Node::All { input }
             | Node::Reaches { input }
             | Node::Graph { input }
@@ -373,6 +385,7 @@ enum Sort {
     Count,
     Depth,
     Components,
+    Dominators,
     Shortest,
     All,
     Reaches,
@@ -395,6 +408,7 @@ impl Sort {
             Sort::Count => "count".into(),
             Sort::Depth => "depth".into(),
             Sort::Components => "components".into(),
+            Sort::Dominators => "dominators".into(),
             Sort::Shortest => "shortest".into(),
             Sort::All => "all".into(),
             Sort::Reaches => "reaches".into(),
@@ -443,7 +457,7 @@ pub struct Plan {
 
 struct Compiler<'a> {
     spec: &'a Spec,
-    overlay_kind: &'a dyn Fn(&str) -> Option<String>,
+    declared: &'a dyn Fn(&str) -> Option<(String, Type)>,
     limits: Limits,
     params: Vec<String>,
     count: f64,
@@ -453,12 +467,12 @@ struct Compiler<'a> {
 pub fn compile(
     spec: &Spec,
     node: &Node,
-    overlay_kind: &dyn Fn(&str) -> Option<String>,
+    declared: &dyn Fn(&str) -> Option<(String, Type)>,
     limits: Limits,
 ) -> Done<Plan> {
     let mut compiler = Compiler {
         spec,
-        overlay_kind,
+        declared,
         limits,
         params: Vec::new(),
         count: 0.0,
@@ -498,8 +512,8 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn tested(&self, overlay: &str, input: &str, via: Option<&str>) -> Done<()> {
-        let Some(kind) = (self.overlay_kind)(overlay) else {
+    fn tested(&self, overlay: &str, input: &str, via: Option<&str>) -> Done<Type> {
+        let Some((kind, value)) = (self.declared)(overlay) else {
             return query_error(
                 Rule::Overlay,
                 format!("No overlay {overlay} names subjects"),
@@ -518,7 +532,7 @@ impl<'a> Compiler<'a> {
                 format!("Overlay {overlay} names {kind} subjects, not {tested}"),
             );
         }
-        Ok(())
+        Ok(value)
     }
 
     fn lifted(&self, from: &str, to: &str) -> Done<()> {
@@ -617,13 +631,13 @@ impl<'a> Compiler<'a> {
             .join(", ")
     }
 
-    fn arg(&mut self, value: &Option<Arg>) {
+    fn arg(&mut self, value: Option<&Arg>) {
         if let Some(Arg::Param { name }) = value {
             self.params.push(name.clone());
         }
     }
 
-    fn sort_of(&mut self, at: &Node, depth: f64) -> Done<Sort> {
+    fn counted(&mut self, depth: f64) -> Done<()> {
         if depth > self.limits.max_depth {
             return query_error(
                 Rule::Limit,
@@ -643,6 +657,23 @@ impl<'a> Compiler<'a> {
                 ),
             );
         }
+        Ok(())
+    }
+
+    // A predicate's nodes count as the query's (C6).
+    fn predicate(&mut self, pred: &Pred, depth: f64) -> Done<()> {
+        self.counted(depth)?;
+        if let Pred::Glob { match_ } = pred {
+            self.arg(Some(match_));
+        }
+        for test in pred.tests() {
+            self.predicate(test, depth + 1.0)?;
+        }
+        Ok(())
+    }
+
+    fn sort_of(&mut self, at: &Node, depth: f64) -> Done<Sort> {
+        self.counted(depth)?;
         let deeper = depth + 1.0;
         let op = at.name();
         Ok(match at {
@@ -670,7 +701,7 @@ impl<'a> Compiler<'a> {
                         );
                     }
                 }
-                self.arg(match_);
+                self.arg(match_.as_ref());
                 Sort::Nodes(vec![at])
             }
             Node::Follow { input, slot } => {
@@ -754,7 +785,7 @@ impl<'a> Compiler<'a> {
                         );
                     }
                 }
-                self.arg(match_);
+                self.arg(match_.as_ref());
                 Sort::Subjects(kind.clone())
             }
             Node::Up { input, kind } => {
@@ -797,24 +828,63 @@ impl<'a> Compiler<'a> {
                 overlay,
                 test,
                 equals,
+                match_,
                 via,
                 ..
             } => {
-                if *test == Test::Eq && equals.is_none() {
-                    return query_error(Rule::Value, "eq takes a JSON value".into());
+                match (test, equals, match_) {
+                    (Test::Eq, None, _) => {
+                        return query_error(Rule::Value, "eq takes a JSON value".into());
+                    }
+                    (Test::Match, _, None) => {
+                        return query_error(Rule::Value, "match takes a predicate".into());
+                    }
+                    (Test::Eq, Some(_), None)
+                    | (Test::Exists, None, None)
+                    | (Test::Match, None, Some(_)) => {}
+                    _ => {
+                        return query_error(
+                            Rule::Sort,
+                            "where takes equals with eq alone, and match with match alone".into(),
+                        );
+                    }
+                }
+                if let Some(pred) = match_ {
+                    self.predicate(pred, deeper)?;
                 }
                 let input = self.subjects(input, deeper, op)?;
-                self.tested(overlay, &input, via.as_deref())?;
+                let value = self.tested(overlay, &input, via.as_deref())?;
+                match (equals, match_) {
+                    (Some(equals), _) => check(
+                        &Pred::Eq {
+                            value: equals.clone(),
+                        },
+                        &value,
+                        overlay,
+                    )?,
+                    (_, Some(pred)) => check(pred, &value, overlay)?,
+                    _ => {}
+                }
                 Sort::Subjects(input)
             }
             Node::CountBy {
                 input,
                 overlay,
+                by,
                 via,
-                ..
             } => {
                 let input = self.subjects(input, deeper, op)?;
-                self.tested(overlay, &input, via.as_deref())?;
+                let value = self.tested(overlay, &input, via.as_deref())?;
+                if let Some(by) = by {
+                    let reached = by
+                        .iter()
+                        .rev()
+                        .fold(Pred::Exists {}, |test, name| Pred::Field {
+                            name: name.clone(),
+                            test: Box::new(test),
+                        });
+                    check(&reached, &value, overlay)?;
+                }
                 Sort::CountBy
             }
             Node::Set {
@@ -989,7 +1059,7 @@ impl<'a> Compiler<'a> {
                             format!("{op} names overlay {overlay} twice"),
                         );
                     }
-                    let Some(kind) = (self.overlay_kind)(overlay) else {
+                    let Some((kind, _)) = (self.declared)(overlay) else {
                         return query_error(
                             Rule::Overlay,
                             format!("No overlay {overlay} names subjects"),
@@ -1038,6 +1108,10 @@ impl<'a> Compiler<'a> {
             Node::Components { input } => {
                 self.relation(input, deeper, op)?;
                 Sort::Components
+            }
+            Node::Dominators { input, .. } => {
+                self.relation(input, deeper, op)?;
+                Sort::Dominators
             }
         })
     }

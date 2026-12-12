@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
 import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
-import { GRAPH_QUERY_LIMITS, GraphQueryError, Q, type GraphChained } from '../../src/query/graph-query.js'
+import { canonicalJson } from '../../src/util/canonical-json.js'
+import { GRAPH_QUERY_LIMITS, GraphQueryEngine, GraphQueryError, Q, V, type GraphChained } from '../../src/query/graph-query.js'
 import { ATLAS, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../helpers/test-atlas-docs.js'
-import { listedNodes, queryEngine, refusal, subjectPaths, universeNodes, valueOf } from '../helpers/test-query.js'
+import { documentText, listedNodes, queryEngine, refusal, subjectPaths, universeNodes, valueOf } from '../helpers/test-query.js'
+import { documentOf } from '../helpers/test-record-list.js'
 import { chainedPaths, expandedPaths, expandedPlaces, placedPaths, rebuiltGraph, referenceGraphItems, referencePaths } from '../helpers/test-paths-reference.js'
 import {
   answered,
@@ -26,12 +28,12 @@ import {
 } from '../helpers/test-walk-reference.js'
 
 import type {
-  GraphQueryEngine,
   GraphQueryHost,
   GraphQueryNode,
   GraphQuerySort,
   GraphQueryValue,
   GraphSetOperation,
+  GraphValuePredicate,
   NodesExpr,
   QueryExpr,
 } from '../../src/query/graph-query.js'
@@ -406,6 +408,20 @@ describe('the query language over a spec of another format', () => {
     expect(build({ overlays, unresolvedOverlays: ['atlas.closed', 'atlas.closd'] })).toThrow(refused)
     expect(build({ unresolvedOverlays: ['atlas.closed'] })).toThrow(
       expect.objectContaining({ rule: 'overlay', message: 'The engine has no overlays, so none names atlas.closed' }),
+    )
+  })
+
+  it('builds an engine off the JS thread as the constructor does', async () => {
+    const { written, overlays } = await atlasOverlaid(atlas(), set => set.set('atlas.scenic', [15, 13, 11], true))
+    const host = { overlays, unresolvedOverlays: ['atlas.closed'] }
+    const text = documentText(documentOf(ATLAS, written))
+    const built = await GraphQueryEngine.ofDocument(ATLAS, text, host)
+    const constructed = queryEngine(ATLAS, written, host)
+    const query = Q.subjects('route').where(Q.overlay('atlas.scenic').exists())
+    expect(await subjectPaths((await answer(built, query)).value)).toEqual(await subjectPaths((await answer(constructed, query)).value))
+    expect(built.heldBytes()).toEqual(constructed.heldBytes())
+    await expect(GraphQueryEngine.ofDocument(ATLAS, text, { ...host, unresolvedOverlays: ['atlas.closd'] })).rejects.toThrow(
+      expect.objectContaining({ rule: 'overlay' }),
     )
   })
 
@@ -1017,11 +1033,50 @@ describe('query results', () => {
       }
     }
     for (const value of [{ limit: 5, k: [1] }, null]) {
-      const kept = engine.compile(Q.subjects('route').where(Q.overlay('atlas.scenic').eq(value)))
-      expect(answered(await engine.run(kept)).value).toMatchObject({ sort: 'subjects' })
+      expect(() => engine.compile(Q.subjects('route').where(Q.overlay('atlas.scenic').eq(value))), String(value)).toThrow(
+        new GraphQueryError('value', `No value at atlas.scenic is ${canonicalJson(value)}`),
+      )
     }
+    const kept = engine.compile(Q.subjects('route').where(Q.overlay('atlas.scenic').eq(true)))
+    expect(answered(await engine.run(kept)).value).toMatchObject({ sort: 'subjects' })
     const named = engine.compile(Q.nodes('place', 'code', Q.param('equals')))
     expect(answered(await engine.run(named, { params: { equals: 'x' } })).value).toMatchObject({ sort: 'nodes' })
+  })
+
+  it('refuse a value predicate no value of the declared type meets, or JSON cannot hold', async () => {
+    const engine = await engineOf(atlas())
+    const refused = (overlay: string, test: GraphValuePredicate, message: string) =>
+      expect(() => engine.compile(Q.subjects('place').where(Q.overlay(overlay).match(test))), message).toThrow(
+        new GraphQueryError('value', message),
+      )
+    refused('atlas.landmarks', V.cmp('>', 1), 'No value at atlas.landmarks is a number')
+    refused('atlas.landmarks', V.field('nope', V.exists()), 'No value at atlas.landmarks is an object with member nope')
+    refused('atlas.landmarks', V.field('name', V.any(V.exists())), 'No value at atlas.landmarks/name is a list')
+    refused('atlas.landmarks', V.field('tags', V.any(V.eq(1))), 'No value at atlas.landmarks/tags/ is 1')
+    refused('atlas.landmarks', V.field('tags', V.glob('t*')), 'No value at atlas.landmarks/tags is a string')
+    refused('atlas.closed', V.in([]), 'in takes one value or more')
+    refused('atlas.closed', V.or(), 'or takes one test or more')
+    refused('atlas.closed', V.in([true, false]), 'No value at atlas.closed is false')
+    refused('atlas.closed', V.cmp('<', Infinity), 'cmp takes a finite number, not Infinity')
+    refused('atlas.closed', V.eq(Number.NaN), 'eq takes a JSON value')
+    refused('atlas.closed', V.in([true, undefined]), 'in takes JSON values')
+    const kept = V.and(V.field('name', V.glob('*')), V.not(V.field('tags', V.any(V.in(['a', 'b'])))))
+    expect(engine.compile(Q.subjects('place').where(Q.overlay('atlas.landmarks').match(kept))).node).toEqual({
+      op: 'where',
+      input: { op: 'subjects', kind: 'place' },
+      overlay: 'atlas.landmarks',
+      test: 'match',
+      match: {
+        pred: 'and',
+        tests: [
+          { pred: 'field', name: 'name', test: { pred: 'glob', match: { arg: 'literal', value: '*' } } },
+          { pred: 'not', test: { pred: 'field', name: 'tags', test: { pred: 'any', test: { pred: 'in', values: ['a', 'b'] } } } },
+        ],
+      },
+      negate: false,
+    })
+    const params = engine.compile(Q.subjects('place').where(Q.overlay('atlas.landmarks').match(V.field('name', V.glob(Q.param('names'))))))
+    expect(params.params).toEqual(['names'])
   })
 
   it('fail once the clock passes the time limit', async () => {

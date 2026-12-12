@@ -279,22 +279,28 @@ describe.concurrent('a well-formed document', { timeout: 60_000 }, () => {
     )
   })
 
-  it('refuses two values of one single-valued subject', async ({ expect }) => {
-    const generatedBy = (name: string) =>
+  it('keeps two values of one single-valued subject as its claims, in either order', async ({ expect }) => {
+    const generatedBy = (names: readonly string[], at: readonly number[]) =>
       withRecords(
         {
           type: 'overlay',
           name: 'producer',
           scope: [],
           subjects: 1,
-          at: [0],
-          entries: [0],
+          at,
+          entries: names.map((_, item) => item),
         },
-        items('producer/name', [name]),
+        items('producer/name', names),
       )
-    expect(
-      await run('compose', { docs: [generatedBy('a'), generatedBy('b')] }),
-    ).toMatchObject(threw('GraphOverlayError', 'O3'))
+    const text = written(generatedBy(['a', 'b'], [0, 0]))
+    for (const docs of [
+      [generatedBy(['a'], [0]), generatedBy(['b'], [0])],
+      [generatedBy(['b'], [0]), generatedBy(['a'], [0])],
+    ]) {
+      expect(await run('compose', { docs })).toMatchObject(
+        returned({ rules: [], text }),
+      )
+    }
   })
 })
 

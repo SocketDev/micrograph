@@ -1,0 +1,55 @@
+{
+  "types": {
+    "test.entry": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "level": { "type": "enum", "values": ["high", "low", "mid"] },
+        "score": { "type": "natural" },
+        "tags": { "type": "list", "items": { "type": "string" } },
+        "attrs": { "type": "map", "values": { "type": "string" } }
+      },
+      "required": ["level", "name"]
+    }
+  },
+  "overlays": [
+    { "name": "test.producer", "subject": "producer", "repeatable": false, "value": { "type": "json" } },
+    { "name": "test.workspace", "subject": "workspace", "repeatable": false, "value": { "type": "json" } },
+    { "name": "test.member", "subject": "member", "repeatable": false, "value": { "type": "json" } },
+    { "name": "test.group", "subject": "group", "repeatable": false, "value": { "type": "json" } },
+    { "name": "test.use", "subject": "use", "repeatable": false, "value": { "type": "json" } },
+    { "name": "test.memberDependency", "subject": "memberDependency", "repeatable": false, "value": { "type": "json" } },
+    { "name": "test.package", "subject": "package", "repeatable": false, "value": { "type": "json" } },
+    { "name": "test.producerPackage", "subject": "producerPackage", "repeatable": false, "value": { "type": "json" } },
+    { "name": "test.tags", "subject": "use", "repeatable": true, "value": { "type": "string" } },
+    { "name": "test.stray", "subject": "use", "repeatable": false, "value": { "type": "string" } },
+    { "name": "test.strayPackage", "subject": "package", "repeatable": false, "value": { "type": "string" } },
+    { "name": "test.unknown", "subject": "package", "repeatable": false, "value": { "type": "true" } },
+    { "name": "test.unknownMember", "subject": "member", "repeatable": false, "value": { "type": "true" } },
+    { "name": "test.entry", "subject": "package", "repeatable": true, "value": { "ref": "test.entry" } },
+    {
+      "name": "test.mixed",
+      "subject": "use",
+      "repeatable": true,
+      "value": {
+        "type": "union",
+        "alternatives": {
+          "count": { "type": "natural" },
+          "flags": { "type": "list", "items": { "type": "boolean" } },
+          "label": { "type": "string" }
+        }
+      }
+    },
+    { "name": "test.digest", "subject": "package", "repeatable": false, "value": { "type": "hex" } },
+    {
+      "name": "test.claimed",
+      "subject": "package",
+      "repeatable": false,
+      "value": {
+        "type": "object",
+        "properties": { "level": { "type": "enum", "values": ["high", "low", "mid"] }, "source": { "type": "string" } },
+        "required": ["level", "source"]
+      }
+    }
+  ]
+}

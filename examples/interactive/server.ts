@@ -998,7 +998,7 @@ export class Scan {
     return document
   }
 
-  // One compression at a time, of the latest document only: queued ones would hold the threadpool the engine runs on.
+  // One compression at a time, of the latest document only: queued ones would hold libuv's threads.
   private compressing: Promise<unknown> = Promise.resolve()
 
   private compress(written: Written, document: Uint8Array): void {
@@ -1029,14 +1029,18 @@ export class Scan {
     }
   }
 
-  async route(req: IncomingMessage, res: ServerResponse, path: string, page: Uint8Array): Promise<void> {
+  async route(req: IncomingMessage, res: ServerResponse, path: string, page: ExplorerPage): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost')
     const post = req.method === 'POST'
     try {
       switch (`${req.method} ${path}`) {
         case 'GET /':
           res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-          res.end(page)
+          res.end(page.html)
+          return
+        case 'GET /explorer.js':
+          res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' })
+          res.end(page.script)
           return
         case 'GET /api/scan':
         case 'GET /api/server':
@@ -1106,8 +1110,14 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(json(body))
 }
 
-export async function explorerPage(): Promise<Uint8Array> {
-  return readFile(new URL('./index.html', import.meta.url))
+export type ExplorerPage = { readonly html: Uint8Array; readonly script: Uint8Array }
+
+export async function explorerPage(): Promise<ExplorerPage> {
+  const [html, script] = await Promise.all([
+    readFile(new URL('./index.html', import.meta.url)),
+    readFile(new URL('./explorer.js', import.meta.url)),
+  ])
+  return { html, script }
 }
 
 export type ServeOptions = {
