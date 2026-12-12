@@ -1,4 +1,5 @@
 pub mod bytes;
+pub mod hybrid;
 pub mod i_json;
 pub mod id_sets;
 pub mod interner;

@@ -1,9 +1,10 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use crate::graph::records::Records;
 use crate::query::hits::{Components, Lists, Replace};
 use crate::spec::{Spec, Walk, WalkFlag};
 use crate::util::bytes::HeapBytes;
+use crate::util::hybrid::{Chunks, HybridSet};
 use crate::util::interner::Symbol;
 use crate::util::lists::for_each_strongly_connected;
 use crate::work::{Cache, Done, Work, error};
@@ -137,6 +138,12 @@ fn first_seen(values: impl Iterator<Item = i32>) -> Vec<i32> {
     values.filter(|&value| seen.insert(value)).collect()
 }
 
+#[derive(Default)]
+struct Shadows {
+    sets: Cache<usize, HybridSet>,
+    chunks: Chunks,
+}
+
 /// One declared walk of a document, laid out for queries.
 pub struct Model {
     pub size: usize,
@@ -173,7 +180,7 @@ pub struct Model {
     pub cut: Components,
     pub frontiers: Lists,
     pub frontier_of: Vec<i32>,
-    shadows: Mutex<Cache<usize, Arc<Vec<i32>>>>,
+    shadows: Mutex<Shadows>,
 }
 
 impl Model {
@@ -571,25 +578,25 @@ impl Model {
     /// The nodes that reach, unrewritten, a node with a step into one the
     /// context rewrites. Built on first use, once for all contexts rewriting
     /// the same nodes.
-    pub fn shadow(&self, context: usize, work: &mut Work) -> Done<Arc<Vec<i32>>> {
+    pub fn shadow(&self, context: usize, work: &mut Work) -> Done<HybridSet> {
         let Some(of) = self.contexts.get(context) else {
             return error(format!("The walk has no context {context}"));
         };
         let key = of.shadow;
         let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(known) = shadows.get(&key) {
+        if let Some(known) = shadows.sets.get(&key) {
             return Ok(known.clone());
         }
         let mut marked = vec![false; self.size];
-        let mut found: Vec<i32> = Vec::new();
-        let add_parents = |node: i32, marked: &mut Vec<bool>, found: &mut Vec<i32>| -> usize {
+        let mut found: Vec<u32> = Vec::new();
+        let add_parents = |node: i32, marked: &mut Vec<bool>, found: &mut Vec<u32>| -> usize {
             let parents = self.reverse_step.of(node);
             for &parent in parents {
                 if let Some(mark) = marked.get_mut(parent as usize)
                     && !*mark
                 {
                     *mark = true;
-                    found.push(parent);
+                    found.push(parent as u32);
                 }
             }
             parents.len()
@@ -599,22 +606,22 @@ impl Model {
         }
         let mut at = 0;
         while at < found.len() {
-            let node = found[at];
+            let node = found[at] as i32;
             work.steps(add_parents(node, &mut marked, &mut found) + 1)?;
             at += 1;
         }
-        found.sort_unstable();
-        found.shrink_to_fit();
-        let found = Arc::new(found);
-        shadows.keep_arc(work, key, found.clone())?;
+        let found = HybridSet::built(found, self.size as u32, &mut shadows.chunks, work)?;
+        let bytes = found.heap_bytes();
+        shadows.sets.keep(work, key, found.clone(), bytes)?;
         Ok(found)
     }
 
     /// Drops the shadows `work`'s run built, saying whether others are left.
     pub fn drop_run(&self, work: &Work) -> bool {
         let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
-        shadows.drop_run(work);
-        !shadows.is_empty()
+        shadows.sets.drop_run(work);
+        shadows.chunks.prune();
+        !shadows.sets.is_empty()
     }
 
     /// The walk nodes whose subject is one of `subjects`, crossings left out.
@@ -707,8 +714,6 @@ impl HeapBytes for Model {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::Model;
     use crate::graph::records::Records;
     use crate::spec::Spec;
@@ -729,13 +734,13 @@ mod tests {
         let held = work.held;
         assert!(held > 0.0);
         let second = model.shadow(other, &mut work).expect("shadow");
-        assert!(Arc::ptr_eq(&first, &second));
-        assert_eq!(*first, vec![0]);
+        assert_eq!(first, second);
+        assert_eq!(first.iter().collect::<Vec<u32>>(), [0]);
         assert_eq!(work.held, held);
         model.drop_run(&work);
         let mut retry = unmetered();
         let rebuilt = model.shadow(other, &mut retry).expect("shadow");
-        assert!(!Arc::ptr_eq(&first, &rebuilt));
+        assert_eq!(rebuilt, first);
         assert_eq!(retry.held, held);
     }
 }

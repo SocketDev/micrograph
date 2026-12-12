@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::util::bytes::{HeapBytes, exact, shared_bytes, table_bytes};
+use crate::util::hybrid::Chunks;
 use crate::util::js::number;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
@@ -165,6 +166,7 @@ pub struct Work {
     clock_at: f64,
     run: u64,
     wrote: FxHashMap<u64, Box<dyn Any + Send>>,
+    chunks: Chunks,
 }
 
 fn millis(elapsed: Duration) -> f64 {
@@ -651,6 +653,7 @@ impl Work {
             },
             run: RUNS.fetch_add(1, Ordering::Relaxed),
             wrote: FxHashMap::default(),
+            chunks: Chunks::default(),
         }
     }
 
@@ -739,9 +742,26 @@ impl Work {
         self.built += bytes as f64;
     }
 
+    pub(crate) fn with_chunks<R>(&mut self, use_them: impl FnOnce(&mut Chunks) -> R) -> Done<R> {
+        let found = use_them(&mut self.chunks);
+        self.peaked()?;
+        Ok(found)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn chunks(&mut self) -> &mut Chunks {
+        &mut self.chunks
+    }
+
+    // The run holds its chunk table until it ends, like its log.
+    fn own(&self) -> f64 {
+        self.logged + self.chunks.bytes() as f64
+    }
+
     fn log(&mut self, bytes: usize) -> Done<()> {
         let logged = self.logged + bytes as f64;
-        if logged + self.live.load(Ordering::Relaxed) as f64 > self.memory_limit {
+        let own = self.own() + bytes as f64;
+        if own + self.live.load(Ordering::Relaxed) as f64 > self.memory_limit {
             return Err(self.over_memory());
         }
         self.logged = logged;
@@ -775,7 +795,7 @@ impl Work {
     }
 
     fn peaked(&mut self) -> Done<()> {
-        let now = self.logged + self.live.load(Ordering::Relaxed) as f64;
+        let now = self.own() + self.live.load(Ordering::Relaxed) as f64;
         self.held = self.held.max(now);
         if now > self.memory_limit {
             return Err(self.over_memory());

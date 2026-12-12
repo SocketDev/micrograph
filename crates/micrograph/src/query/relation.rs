@@ -6,6 +6,7 @@ use crate::query::members::{Entry, enter_of, entered_from};
 use crate::query::model::{Model, components_of, reverse_of};
 use crate::query::subjects::{charge_sort, sorted_unique};
 use crate::util::bytes::{HeapBytes, table_bytes};
+use crate::util::hybrid::HybridSet;
 use crate::util::interner::Symbol;
 use crate::util::js::number;
 use crate::work::{Counted, Done, Fail, Held, Ticket, Work, fit};
@@ -527,7 +528,7 @@ struct Reader<'a> {
 struct Leaving {
     context: usize,
     name: Option<Symbol>,
-    shadow: Option<Arc<Vec<i32>>>,
+    shadow: Option<HybridSet>,
     free: Option<usize>,
 }
 
@@ -600,7 +601,7 @@ impl<'a> Reader<'a> {
             Some(shadow) => shadow,
             empty => empty.insert(model.shadow(context, work)?),
         };
-        Ok(shadow.binary_search(&node).is_ok())
+        Ok(u32::try_from(node).is_ok_and(|node| shadow.contains(node)))
     }
 
     fn free(&mut self, class: usize) -> usize {
