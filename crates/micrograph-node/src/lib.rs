@@ -6,6 +6,7 @@ mod held;
 pub mod loaded;
 pub mod lockfile;
 pub mod overlay;
+pub mod pool;
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -14,19 +15,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
-use napi::bindgen_prelude::{AsyncTask, Buffer, Int32Array, Uint32Array};
+use napi::bindgen_prelude::{Buffer, Int32Array, Uint32Array};
 use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 use serde::Deserialize;
+
+use crate::pool::Queued;
 
 mod store;
 
 use micrograph::{
     Chunk, Cursor, DocumentEncoding, Done, Engine, Fail, HeapBytes, HostMarks, LIMITS, Ledger,
-    Limits, Meter, Node, Numbering, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records,
-    Refusal, Registry, Rule, RunOptions, Spec, SubjectSet, Universe, Unknown, UnknownParts,
-    ValuesBuilder, compile, core_problems, document_encoding, js_number, read_optional_number,
-    shared_bytes,
+    Limits, Meter, Node, Numbering, OverlayValues, Overlays, ParamValue, Plan, Problem,
+    RUN_CHUNK_BYTES, Records, Refusal, Registry, Rule, RunOptions, Spec, SubjectSet, Universe,
+    Unknown, UnknownParts, ValuesBuilder, compile, core_problems, document_encoding, js_number,
+    read_optional_number, shared_bytes,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -220,10 +223,10 @@ impl Task for CoreProblemsTask {
     }
 }
 
-/// The spec's own rules on a document's JSON text, on the threadpool.
+/// The spec's own rules on a document's JSON text, on the engine's threads.
 #[napi(ts_return_type = "Promise<NativeProblem[]>")]
-pub fn core_problems_of(spec: &NativeSpec, document: Buffer) -> AsyncTask<CoreProblemsTask> {
-    AsyncTask::new(CoreProblemsTask {
+pub fn core_problems_of(spec: &NativeSpec, document: Buffer) -> Queued<CoreProblemsTask> {
+    Queued::new(CoreProblemsTask {
         spec: spec.spec.clone(),
         document,
     })
@@ -295,18 +298,18 @@ impl Task for EncodingTask {
     }
 }
 
-/// Which encoding a document's text is, read on the threadpool, as
+/// Which encoding a document's text is, read on the engine's threads, as
 /// `document_encoding` tells.
 #[napi(ts_return_type = "Promise<'micrograph' | 'macrograph' | null>")]
-pub fn encoding_of(document: Buffer) -> AsyncTask<EncodingTask> {
-    AsyncTask::new(EncodingTask { document })
+pub fn encoding_of(document: Buffer) -> Queued<EncodingTask> {
+    Queued::new(EncodingTask { document })
 }
 
-/// A document's node records, read on the threadpool; refuses the first
-/// record a reader refuses.
+/// A document's node records, read on the engine's threads; refuses the
+/// first record a reader refuses.
 #[napi(ts_return_type = "Promise<NativeDocumentRecords>")]
-pub fn records_of(spec: &NativeSpec, document: Buffer) -> AsyncTask<DocumentRecordsTask> {
-    AsyncTask::new(DocumentRecordsTask {
+pub fn records_of(spec: &NativeSpec, document: Buffer) -> Queued<DocumentRecordsTask> {
+    Queued::new(DocumentRecordsTask {
         spec: spec.spec.clone(),
         document,
     })
@@ -347,7 +350,7 @@ pub struct NativeCompiled {
 pub struct NativeEngine {
     spec: Arc<Spec>,
     positions: Mutex<Positions>,
-    overlays: Mutex<Overlays>,
+    overlays: Arc<Mutex<Overlays>>,
     default_memory_limit: f64,
     default_cache_limit: f64,
     ledger: Arc<Ledger>,
@@ -449,8 +452,23 @@ impl NativeEngine {
         unresolved_overlays: Vec<String>,
         unresolved_kinds: HashMap<String, String>,
     ) -> napi::Result<Self> {
-        let spec = spec.spec.clone();
-        let records = Arc::new(Records::parse(&spec, &document).map_err(thrown)?);
+        NativeEngine::read(
+            spec.spec.clone(),
+            &document,
+            has_overlays,
+            unresolved_overlays,
+            unresolved_kinds,
+        )
+    }
+
+    fn read(
+        spec: Arc<Spec>,
+        document: &[u8],
+        has_overlays: bool,
+        unresolved_overlays: Vec<String>,
+        unresolved_kinds: HashMap<String, String>,
+    ) -> napi::Result<Self> {
+        let records = Arc::new(Records::parse(&spec, document).map_err(thrown)?);
         let mut counts = vec![0; spec.kinds.len()];
         for at in 0..records.size as i32 {
             counts[records.kind_of(at) as usize] += 1;
@@ -508,7 +526,7 @@ impl NativeEngine {
         Ok(NativeEngine {
             spec,
             positions: Mutex::new(positions),
-            overlays: Mutex::new(overlays),
+            overlays: Arc::new(Mutex::new(overlays)),
             default_memory_limit: engine.default_memory_limit(),
             default_cache_limit: engine.ledger().limit(),
             ledger: engine.ledger().clone(),
@@ -637,23 +655,23 @@ impl NativeEngine {
         Ok(())
     }
 
-    /// One overlay's subject paths and canonical value texts, in the host's order.
-    #[napi]
+    /// One overlay's subject paths and canonical value texts, in the host's
+    /// order, read on the engine's threads.
+    #[napi(ts_return_type = "Promise<void>")]
     pub fn overlay_values(
         &self,
         name: String,
         starts: Uint32Array,
         paths: Int32Array,
         texts: Vec<String>,
-    ) -> napi::Result<()> {
+    ) -> napi::Result<Queued<OverlayValuesTask>> {
         self.engine.open()?;
-        let Some(values) = ValuesBuilder::listed(&starts, &paths, &texts) else {
-            return Err(invalid(format!(
-                "The values of {name} do not start where their paths do"
-            )));
-        };
-        locked(&self.overlays).values.insert(name, Arc::new(values));
-        Ok(())
+        Ok(Queued::new(OverlayValuesTask {
+            engine: self.engine.clone(),
+            overlays: self.overlays.clone(),
+            name,
+            listed: Some((starts, paths, texts)),
+        }))
     }
 
     #[napi(catch_unwind)]
@@ -681,16 +699,11 @@ impl NativeEngine {
         })
     }
 
-    /// Runs on the threadpool over the overlays as sent so far; the wrapper
-    /// asks for one call at a time.
+    /// Runs on the engine's threads over the overlays as sent so far; the
+    /// wrapper asks for one call at a time.
     #[napi(ts_return_type = "Promise<QueryCursor>")]
-    pub fn start(
-        &self,
-        node: String,
-        params: Vec<String>,
-        options: String,
-    ) -> AsyncTask<StartTask> {
-        AsyncTask::new(StartTask {
+    pub fn start(&self, node: String, params: Vec<String>, options: String) -> Queued<StartTask> {
+        Queued::new(StartTask {
             engine: self.engine.clone(),
             overlays: locked(&self.overlays).clone(),
             node,
@@ -699,6 +712,86 @@ impl NativeEngine {
             asked: Instant::now(),
         })
     }
+}
+
+pub struct OverlayValuesTask {
+    engine: Arc<Slot>,
+    overlays: Arc<Mutex<Overlays>>,
+    name: String,
+    listed: Option<(Uint32Array, Int32Array, Vec<String>)>,
+}
+
+impl Task for OverlayValuesTask {
+    type Output = OverlayValues;
+    type JsValue = ();
+
+    fn compute(&mut self) -> napi::Result<OverlayValues> {
+        let (starts, paths, texts) = self
+            .listed
+            .take()
+            .ok_or_else(|| thrown(Fail::Error("The overlay's values were read twice".into())))?;
+        ValuesBuilder::listed(&starts, &paths, &texts).ok_or_else(|| {
+            invalid(format!(
+                "The values of {} do not start where their paths do",
+                self.name
+            ))
+        })
+    }
+
+    // On the JS thread, as `close` is, so a closed engine takes no values.
+    fn resolve(&mut self, _: Env, values: OverlayValues) -> napi::Result<()> {
+        self.engine.open()?;
+        locked(&self.overlays)
+            .values
+            .insert(std::mem::take(&mut self.name), Arc::new(values));
+        Ok(())
+    }
+}
+
+pub struct EngineTask {
+    spec: Arc<Spec>,
+    document: Buffer,
+    has_overlays: bool,
+    unresolved_overlays: Vec<String>,
+    unresolved_kinds: HashMap<String, String>,
+}
+
+impl Task for EngineTask {
+    type Output = NativeEngine;
+    type JsValue = NativeEngine;
+
+    fn compute(&mut self) -> napi::Result<NativeEngine> {
+        NativeEngine::read(
+            self.spec.clone(),
+            &self.document,
+            self.has_overlays,
+            std::mem::take(&mut self.unresolved_overlays),
+            std::mem::take(&mut self.unresolved_kinds),
+        )
+    }
+
+    fn resolve(&mut self, _: Env, engine: NativeEngine) -> napi::Result<NativeEngine> {
+        Ok(engine)
+    }
+}
+
+/// A document's engine as `NativeEngine`'s constructor builds it, read on
+/// the engine's threads. The bytes must not change until it settles.
+#[napi(ts_return_type = "Promise<NativeEngine>")]
+pub fn engine_of(
+    spec: &NativeSpec,
+    document: Buffer,
+    has_overlays: bool,
+    unresolved_overlays: Vec<String>,
+    unresolved_kinds: HashMap<String, String>,
+) -> Queued<EngineTask> {
+    Queued::new(EngineTask {
+        spec: spec.spec.clone(),
+        document,
+        has_overlays,
+        unresolved_overlays,
+        unresolved_kinds,
+    })
 }
 
 /// A started run's answer, written a chunk at a time.
@@ -720,8 +813,8 @@ impl QueryCursor {
         &self,
         max_bytes: Option<f64>,
         largest_bytes: Option<f64>,
-    ) -> napi::Result<AsyncTask<NextTask>> {
-        Ok(AsyncTask::new(NextTask {
+    ) -> napi::Result<Queued<NextTask>> {
+        Ok(Queued::new(NextTask {
             engine: self.engine.clone(),
             cursor: self.cursor.clone(),
             max_bytes: max_bytes.map_or(Ok(RUN_CHUNK_BYTES), bytes)?,
@@ -760,7 +853,7 @@ pub struct NativeSubjects {
 impl NativeSubjects {
     /// Every subject's path, in order, as JSON.
     #[napi(ts_return_type = "Promise<string>")]
-    pub fn paths(&self, options: NativeListOptions) -> napi::Result<AsyncTask<ListTask>> {
+    pub fn paths(&self, options: NativeListOptions) -> napi::Result<Queued<ListTask>> {
         let set = taken(&self.set, "engine")?;
         Ok(ListTask::new(&self.engine, Listed::Paths(set), options))
     }
@@ -777,7 +870,7 @@ pub struct NativeUniverse {
 impl NativeUniverse {
     /// Every node of the universe, as JSON.
     #[napi(ts_return_type = "Promise<string>")]
-    pub fn nodes(&self, options: NativeListOptions) -> napi::Result<AsyncTask<ListTask>> {
+    pub fn nodes(&self, options: NativeListOptions) -> napi::Result<Queued<ListTask>> {
         let universe = taken(&self.universe, "engine")?;
         Ok(ListTask::new(
             &self.engine,
@@ -972,9 +1065,9 @@ pub struct ListTask {
 }
 
 impl ListTask {
-    fn new(engine: &Arc<Slot>, listed: Listed, options: NativeListOptions) -> AsyncTask<ListTask> {
+    fn new(engine: &Arc<Slot>, listed: Listed, options: NativeListOptions) -> Queued<ListTask> {
         let asked = asked_before(Instant::now(), options.waited_ms);
-        AsyncTask::new(ListTask {
+        Queued::new(ListTask {
             engine: engine.clone(),
             listed,
             options,

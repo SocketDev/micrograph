@@ -38,7 +38,13 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     'NativeRegistry' in value &&
     typeof value.NativeRegistry === 'function' &&
     'NativeHeld' in value &&
-    typeof value.NativeHeld === 'function'
+    typeof value.NativeHeld === 'function' &&
+    'engineOf' in value &&
+    typeof value.engineOf === 'function' &&
+    'setEngineThreads' in value &&
+    typeof value.setEngineThreads === 'function' &&
+    'engineThreads' in value &&
+    typeof value.engineThreads === 'function'
   )
 }
 

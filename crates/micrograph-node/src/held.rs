@@ -2,7 +2,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use napi::bindgen_prelude::{AsyncTask, Int32Array, Int32ArraySlice};
+use napi::bindgen_prelude::{Int32Array, Int32ArraySlice};
 use napi::{Env, Task};
 use napi_derive::napi;
 
@@ -12,6 +12,7 @@ use crate::loaded::{
     self, NativeLoaded, NativeOverlayValues, NativeUnder, listed, listed_all, nodes_at,
 };
 use crate::overlay::{NativeRegistry, registries};
+use crate::pool::Queued;
 use crate::store::{NativeNumbering, NativeStore, Shared, StoreTask, unbroken};
 use crate::{closed, failed, invalid, locked, overlay_refused, thrown};
 
@@ -376,7 +377,7 @@ impl NativeHeld {
         overlay: u32,
         numbering: &NativeNumbering,
         key: String,
-    ) -> napi::Result<AsyncTask<StoreTask<NativeOverlayValues>>> {
+    ) -> napi::Result<Queued<StoreTask<NativeOverlayValues>>> {
         let (size, cuts) = numbering.extent();
         let numbering = numbering.of_store(&self.store)?.clone();
         let held = HeldValues(self.bound.clone());
@@ -562,8 +563,8 @@ impl NativeHeld {
 
     /// The store's micrograph with the values set, as text to read in pieces.
     #[napi(ts_return_type = "Promise<NativeText>")]
-    pub fn write(&self) -> AsyncTask<HeldWriteTask> {
-        AsyncTask::new(HeldWriteTask {
+    pub fn write(&self) -> Queued<HeldWriteTask> {
+        Queued::new(HeldWriteTask {
             store: self.store.clone(),
             bound: self.bound.clone(),
         })
@@ -635,8 +636,8 @@ impl NativeText {
     /// The next `size` UTF-16 code units, one fewer where a surrogate pair
     /// would straddle the end, or the rest; null past the end.
     #[napi(ts_return_type = "Promise<string | null>")]
-    pub fn next(&self, size: u32) -> AsyncTask<TextTask> {
-        AsyncTask::new(TextTask {
+    pub fn next(&self, size: u32) -> Queued<TextTask> {
+        Queued::new(TextTask {
             store: self.store.clone(),
             size: self.size,
             cuts: self.cuts,

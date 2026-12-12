@@ -998,7 +998,7 @@ export class Scan {
     return document
   }
 
-  // One compression at a time, of the latest document only: queued ones would hold the threadpool the engine runs on.
+  // One compression at a time, of the latest document only: queued ones would hold libuv's threads.
   private compressing: Promise<unknown> = Promise.resolve()
 
   private compress(written: Written, document: Uint8Array): void {

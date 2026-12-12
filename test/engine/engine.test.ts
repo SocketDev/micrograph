@@ -1,13 +1,9 @@
-import { execFile } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
-
 import { describe, expect, it } from 'vitest'
 
 import specJson from '../../src/format/micro-sbom-spec.json' with { type: 'json' }
 import { GRAPH_QUERY_NATIVE_VERSION } from '../../src/query/graph-query-native.js'
 import { engine } from '../../src/engine/engine.js'
-
-const ENGINE = fileURLToPath(new URL('../../target/micrograph-native.node', import.meta.url))
+import { ENGINE, nodeScript } from '../helpers/test-process.js'
 
 const IN_WORKER = `
 const { parentPort, workerData } = require('node:worker_threads')
@@ -32,8 +28,6 @@ const loaded = () => process.report.getReport().sharedObjects.some(path => basen
 })()
 `
 
-type Exit = { code: number | string | null; signal: string | null; stdout: string; stderr: string }
-
 describe('engine', () => {
   it('loads once', () => {
     expect(engine().version()).toBe(GRAPH_QUERY_NATIVE_VERSION)
@@ -44,14 +38,7 @@ describe('engine', () => {
   // it must stay loaded (napi-build links -z nodelete on glibc; dyld keeps images with
   // thread-local variables). A process of its own, so a crash fails the test, not the runner.
   it('loads in worker threads that come and go', { timeout: 30_000 }, async () => {
-    const { stderr, ...run } = await new Promise<Exit>(resolve => {
-      execFile(
-        process.execPath,
-        ['-e', IN_TURN, ENGINE, JSON.stringify(specJson)],
-        { encoding: 'utf8', timeout: 20_000 },
-        (error, stdout, stderr) => resolve({ code: error ? (error.code ?? null) : 0, signal: error?.signal ?? null, stdout, stderr }),
-      )
-    })
+    const { stderr, ...run } = await nodeScript(IN_TURN, ENGINE, JSON.stringify(specJson))
     expect(run, stderr).toEqual({ code: 0, signal: null, stdout: `${GRAPH_QUERY_NATIVE_VERSION}\ntrue\n`.repeat(4) })
   })
 })

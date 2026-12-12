@@ -1,7 +1,7 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
-use napi::bindgen_prelude::{AsyncTask, Buffer};
+use napi::bindgen_prelude::Buffer;
 use napi::{Env, Task};
 use napi_derive::napi;
 
@@ -10,6 +10,7 @@ use micrograph::{
     validate,
 };
 
+use crate::pool::Queued;
 use crate::{
     NativeProblem, NativeSpec, NativeUnknown, failed, native_unknown, overlay_refused, thrown,
 };
@@ -193,9 +194,9 @@ pub fn document_overlays_of(
     document: Buffer,
     registry: &NativeRegistry,
     built_ins: &NativeRegistry,
-) -> napi::Result<AsyncTask<DocumentOverlaysTask>> {
+) -> napi::Result<Queued<DocumentOverlaysTask>> {
     let (registry, built_ins) = registries(&spec.spec, registry, built_ins)?;
-    Ok(AsyncTask::new(DocumentOverlaysTask {
+    Ok(Queued::new(DocumentOverlaysTask {
         spec: spec.spec.clone(),
         document,
         registry,
@@ -262,9 +263,9 @@ pub fn validate_of(
     registry: &NativeRegistry,
     built_ins: &NativeRegistry,
     options: NativeValidateOptions,
-) -> napi::Result<AsyncTask<ValidateTask>> {
+) -> napi::Result<Queued<ValidateTask>> {
     let (registry, built_ins) = registries(&spec.spec, registry, built_ins)?;
-    Ok(AsyncTask::new(ValidateTask {
+    Ok(Queued::new(ValidateTask {
         spec: spec.spec.clone(),
         document,
         registry,
