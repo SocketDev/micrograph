@@ -1,7 +1,6 @@
-use std::fmt::Display;
-use std::io::Write as _;
 use std::sync::Arc;
 
+use itoa::Integer;
 use serde::Serialize;
 
 use crate::query::counts::Count;
@@ -145,8 +144,9 @@ impl<'a> Writer<'a> {
         self.out.extend_from_slice(text.as_bytes());
     }
 
-    fn number(&mut self, number: impl Display) {
-        write!(self.out, "{number}").expect("a buffer takes any bytes");
+    fn number(&mut self, number: impl Integer) {
+        self.out
+            .extend_from_slice(itoa::Buffer::new().format(number).as_bytes());
     }
 
     fn json<T: Serialize + ?Sized>(&mut self, value: &T) {
@@ -178,7 +178,7 @@ impl<'a> Writer<'a> {
         self.list(list, |writer, number| writer.number(number))
     }
 
-    fn pairs<A: Display + Copy, B: Display + Copy>(&mut self, list: &[(A, B)]) -> Done<()> {
+    fn pairs<A: Integer + Copy, B: Integer + Copy>(&mut self, list: &[(A, B)]) -> Done<()> {
         self.list(list, |writer, (a, b)| {
             writer.raw("[");
             writer.number(a);
@@ -188,7 +188,7 @@ impl<'a> Writer<'a> {
         })
     }
 
-    fn triples<A: Display + Copy, B: Display + Copy, C: Display + Copy>(
+    fn triples<A: Integer + Copy, B: Integer + Copy, C: Integer + Copy>(
         &mut self,
         list: &[(A, B, C)],
     ) -> Done<()> {
@@ -259,7 +259,7 @@ impl<'a> Writer<'a> {
     // JSON.parse reads every number as a double; the wrapper revives this shape as a bigint.
     fn count(&mut self, value: &Count) {
         match value {
-            Count::Small(small) => self.number(small),
+            Count::Small(small) => self.number(*small),
             Count::Big(big) => {
                 self.raw(r#"{"$bigint":"#);
                 self.json(&big.to_string());
@@ -458,9 +458,9 @@ impl<'a> Writer<'a> {
                 self.raw(r#"{"count":"#);
                 self.count(found);
                 self.raw(r#","source":"#);
-                self.number(source);
+                self.number(*source);
                 self.raw(r#","target":"#);
-                self.number(target);
+                self.number(*target);
                 self.raw("}");
             }
             Value::Reaches(reaches) => {
