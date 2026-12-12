@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use mimalloc::MiMalloc;
 use serde::Deserialize;
+use tikv_jemallocator::Jemalloc;
 
 use micrograph::{
     Answer, Engine, HostMarks, LIMITS, Meter, Node, OverlayValues, Overlays, ParamValue, Plan,
@@ -24,10 +24,10 @@ fn grew(by: usize) {
     PEAK.fetch_max(now, Ordering::Relaxed);
 }
 
-// SAFETY: forwards every call to mimalloc unchanged; only counts the sizes.
+// SAFETY: forwards every call to jemalloc unchanged; only counts the sizes.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let at = unsafe { MiMalloc.alloc(layout) };
+        let at = unsafe { Jemalloc.alloc(layout) };
         if !at.is_null() {
             grew(layout.size());
         }
@@ -35,7 +35,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let at = unsafe { MiMalloc.alloc_zeroed(layout) };
+        let at = unsafe { Jemalloc.alloc_zeroed(layout) };
         if !at.is_null() {
             grew(layout.size());
         }
@@ -43,12 +43,12 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
-        unsafe { MiMalloc.dealloc(at, layout) };
+        unsafe { Jemalloc.dealloc(at, layout) };
         LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
     }
 
     unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        let moved = unsafe { MiMalloc.realloc(at, layout, size) };
+        let moved = unsafe { Jemalloc.realloc(at, layout, size) };
         if !moved.is_null() {
             match size.checked_sub(layout.size()) {
                 Some(more) => grew(more),

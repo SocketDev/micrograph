@@ -11,9 +11,8 @@ publish = false
 
 [workspace.dependencies]
 micrograph = { path = "crates/micrograph" }
-# mimalloc 3.3 crashes once its first thread exits and a later thread reuses
-# that thread's id (microsoft/mimalloc#1287).
-mimalloc = { version = "0.1", default-features = false, features = ["v2"] }
+# Initial-exec TLS may fail to load under dlopen, as Node loads the addon.
+tikv-jemallocator = { version = "0.8", features = ["disable_initial_exec_tls"] }
 
 [profile.release]
 lto = true
