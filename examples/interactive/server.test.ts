@@ -241,6 +241,14 @@ describe('interactive example', () => {
     expect((await fetch(new URL(`/api/overview?g=${generation}`, explorer.url))).status).toBe(409)
   })
 
+  it('serves a page with no inline script, so a script-src policy can embed it', async () => {
+    const page = await (await fetched('/')).text()
+    expect(page).not.toMatch(/<script(?![^>]*\bsrc=)[^>]*>/)
+    const script = await fetched('/explorer.js')
+    expect(script.headers.get('content-type')).toMatch(/^text\/javascript/)
+    expect(await script.text()).toContain('refresh()')
+  })
+
   it('refuses unknown packages, cross-site writes and other host names', async () => {
     for (const path of ['/api/hover', '/api/hover?p=99999999', '/api/focus?p=-1']) {
       expect((await fetch(new URL(path, explorer.url))).status).toBe(404)
