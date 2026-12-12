@@ -32,9 +32,9 @@ pub struct Relation {
     // Each component after every component it reaches.
     components: Components,
     // Per component, the component of each edge entry leaving it.
-    leaving: Vec<Vec<usize>>,
-    // The same, each component once.
-    below: Vec<Vec<usize>>,
+    leaving: Lists,
+    // The same, each component once, ascending.
+    below: Lists,
     targets: Vec<i32>,
     hit: Vec<bool>,
     unresolved: Vec<bool>,
@@ -811,27 +811,33 @@ impl Relation {
             .collect();
         let nodes: Vec<i32> = states.into_iter().map(|(_, node)| node).collect();
         let count = components.members.count();
-        let mut leaving = Vec::with_capacity(count);
-        let mut below: Vec<Vec<usize>> = Vec::with_capacity(count);
-        work.steps(count + nodes.len() + edges.targets.len())?;
-        for component in 0..count {
-            let out: Vec<usize> = components
+        let total = edges.targets.len();
+        work.steps(count + nodes.len() + total)?;
+        let mut lists = work.take(2 * (count + 1 + total) * size_of::<i32>())?;
+        let mut leaving = Lists::default();
+        let mut below = Lists::default();
+        leaving.start.reserve_exact(count);
+        below.start.reserve_exact(count);
+        leaving.targets.reserve_exact(total);
+        below.targets.reserve_exact(total);
+        for component in 0..count as i32 {
+            let from = leaving.targets.len();
+            let out = components
                 .members
-                .of(component as i32)
+                .of(component)
                 .iter()
                 .flat_map(|&member| edges.of(member))
-                .map(|&to| components.of[to as usize] as usize)
-                .filter(|&to| to != component)
-                .collect();
+                .map(|&to| components.of[to as usize])
+                .filter(|&to| to != component);
+            leaving.targets.extend(out);
+            let out = &leaving.targets[from..];
             charge_sort(out.len(), work)?;
-            below.push(
-                sorted_unique(out.iter().map(|&to| to as i32))
-                    .into_iter()
-                    .map(|to| to as usize)
-                    .collect(),
-            );
-            leaving.push(out);
+            below.targets.extend(sorted_unique(out.iter().copied()));
+            leaving.start.push(leaving.targets.len() as i32);
+            below.start.push(below.targets.len() as i32);
         }
+        fit(&mut leaving.targets, &mut lists, work)?;
+        fit(&mut below.targets, &mut lists, work)?;
         work.steps(targets.len())?;
         let wanted: FxSet<i32> = targets.iter().copied().collect();
         let hit = reaching(
@@ -862,7 +868,7 @@ impl Relation {
             entered,
             held: work.ticket(),
         };
-        drop((classes, wanted, reading));
+        drop((classes, wanted, reading, lists));
         let bytes = relation.heap_bytes();
         relation.held.resize(work, bytes)?;
         Ok(relation)
@@ -898,7 +904,7 @@ impl Relation {
     // Per source and target with a path, the count of its paths and the most states one has.
     fn tally(&self, work: &mut Work) -> Done<Vec<(i32, i32, Count, usize)>> {
         let ending = self.ending(work)?;
-        let mut below = Below::new(self.leaving.len());
+        let mut below = Below::new(self.leaving.count());
         let mut found = Vec::new();
         for target in &self.targets {
             let ending = &ending[target];
@@ -942,11 +948,12 @@ impl Relation {
         for &component in ending {
             own[component] += 1;
         }
-        for component in 0..self.leaving.len() {
+        for component in 0..self.leaving.count() {
             work.one()?;
             let mut total = Count::Small(own[component]);
             let mut below = 0;
-            for &to in &self.leaving[component] {
+            for &to in self.leaving.of(component as i32) {
+                let to = to as usize;
                 work.steps(count[to].words())?;
                 total = total.add(&count[to]);
                 if !count[to].is_zero() {
@@ -1052,7 +1059,7 @@ impl Relation {
         work: &mut Work,
         split: impl Fn(Vec<i32>) -> (Vec<i32>, Vec<i32>),
     ) -> Done<Held<Reach>> {
-        let size = self.below.len();
+        let size = self.below.count();
         let mut reached: Held<Vec<i32>> = Held::with_capacity(size, work)?;
         for component in 0..size {
             let members = self.components.members.of(component as i32);
@@ -1065,7 +1072,8 @@ impl Relation {
                 work.steps(self.entered.of(member).len())?;
                 found.extend_from_slice(self.entered.of(member));
             }
-            for &to in &self.below[component] {
+            for &to in self.below.of(component as i32) {
+                let to = to as usize;
                 work.steps(reached[to].len() + 1)?;
                 found.extend_from_slice(&reached[to]);
             }
@@ -1388,19 +1396,20 @@ fn rank_of(summary: &ReadSummary, state: i32) -> Done<u32> {
 // Per component, whether it reaches a state whose node is a target.
 fn reaching(
     components: &Components,
-    below: &[Vec<usize>],
+    below: &Lists,
     nodes: &[i32],
     is_target: impl Fn(i32) -> bool,
     work: &mut Work,
 ) -> Done<Vec<bool>> {
-    let mut hit = vec![false; below.len()];
-    for (component, below) in below.iter().enumerate() {
+    let mut hit = vec![false; below.count()];
+    for component in 0..below.count() {
         let members = components.members.of(component as i32);
+        let below = below.of(component as i32);
         work.steps(members.len() + below.len())?;
         hit[component] = members
             .iter()
             .any(|&member| is_target(nodes[member as usize]))
-            || below.iter().any(|&to| hit[to]);
+            || below.iter().any(|&to| hit[to as usize]);
     }
     Ok(hit)
 }
@@ -1660,7 +1669,7 @@ impl Relation {
             merged.dedup();
             vec![(None, merged.as_slice())]
         };
-        let mut below = Below::new(self.leaving.len());
+        let mut below = Below::new(self.leaving.count());
         let mut ends = Vec::new();
         let mut partitions: Held<(u32, u32)> = Held::new(work);
         let mut totals = Counted::new(Counts::default(), work)?;
@@ -1733,7 +1742,7 @@ impl Relation {
     }
 
     fn routes(&self, work: &mut Work) -> Done<Routes> {
-        let count = self.below.len();
+        let count = self.below.count();
         let states = self.nodes.len();
         let mut slot = vec![0u32; states];
         work.steps(2 * (states + self.edges.targets.len()))?;
@@ -2660,7 +2669,7 @@ mod tests {
         let mut free = unmetered();
         let relation = build(&mut free).expect("build");
         model.drop_run(&free);
-        let searching = relation.nodes.len() + relation.below.iter().map(Vec::len).sum::<usize>();
+        let searching = relation.nodes.len() + relation.below.targets.len();
         let meter = Meter {
             budget: reading.spent + searching as f64,
             time_limit_ms: f64::INFINITY,
