@@ -116,11 +116,13 @@ impl Relation {
             })
             .collect();
         drop(index);
+        scratch.release(table_bytes_for::<(i32, u32)>(self.targets.len()));
         let partitions = self.depth_partitions(by_source, &mut scratch, work)?;
         let live_partitions = partitions.iter().filter(|roots| !roots.is_empty()).count();
         work.steps(size)?;
+        let ending = target_of.iter().filter(|&&target| target != NONE).count();
         let ends = grouped(
-            self.targets.len(),
+            (self.targets.len(), ending),
             || {
                 (target_of.iter().enumerate())
                     .filter(|&(_, &target)| target != NONE)
@@ -239,7 +241,7 @@ impl Relation {
         work.steps(size + self.edges.targets.len())?;
         let entering = reverse_of(size, &self.edges, &mut scratch, work)?;
         let rooted = grouped(
-            size,
+            (size, partitions.iter().map(Vec::len).sum()),
             || {
                 (partitions.iter().enumerate()).flat_map(|(partition, roots)| {
                     roots
@@ -284,12 +286,11 @@ impl Relation {
 }
 
 fn grouped<I: Iterator<Item = (usize, i32)>>(
-    keys: usize,
+    (keys, total): (usize, usize),
     pairs: impl Fn() -> I,
     held: &mut Ticket,
     work: &mut Work,
 ) -> Done<Lists> {
-    let total = pairs().count();
     work.steps(2 * total + keys)?;
     held.add((2 * (keys + 1) + total) * INT)?;
     let mut start = vec![0i32; keys + 1];
