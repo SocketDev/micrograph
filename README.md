@@ -52,6 +52,29 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
   Older readers skip what they don't know, read the rest the same
 </p>
 
+<p align="center">
+  <br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/lightweight-banner-dark.svg">
+    <img src="docs/mascot/lightweight-banner-light.svg" alt="Lightweight" height="110">
+  </picture>
+  <br>
+  References are indices, not repeated ids<br>
+  Each string and subgraph written once<br>
+  Expands for reading, imports back losslessly
+</p>
+
+<p align="center">
+  <br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/fast-banner-dark.svg">
+    <img src="docs/mascot/fast-banner-light.svg" alt="Fast" height="110">
+  </picture>
+  <br>
+  Native Rust engine over compact bitsets<br>
+  Answers stream in chunks
+</p>
+
 ## MicroSBOM
 
 <p align="center">
@@ -159,26 +182,3 @@ writes:
   ]
 }
 ```
-<p align="center">
-  <br>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/lightweight-banner-dark.svg">
-    <img src="docs/mascot/lightweight-banner-light.svg" alt="Lightweight" height="110">
-  </picture>
-  <br>
-  References are indices, not repeated ids<br>
-  Each string and subgraph written once<br>
-  Expands for reading, imports back losslessly
-</p>
-
-<p align="center">
-  <br>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/fast-banner-dark.svg">
-    <img src="docs/mascot/fast-banner-light.svg" alt="Fast" height="110">
-  </picture>
-  <br>
-  Native Rust engine over compact bitsets<br>
-  Answers stream in chunks
-</p>
-
