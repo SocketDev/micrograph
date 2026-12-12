@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 micrograph.workspace = true
-mimalloc.workspace = true
+tikv-jemallocator.workspace = true
 napi = { version = "3", default-features = false, features = ["napi8"] }
 napi-derive = "3"
 serde = { version = "1", features = ["derive"] }

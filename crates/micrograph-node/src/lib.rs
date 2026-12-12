@@ -1,6 +1,6 @@
 // The system allocator may keep a run's freed buffers instead of reusing them.
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 pub mod lockfile;
 pub mod overlay;
