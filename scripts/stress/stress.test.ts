@@ -17,6 +17,7 @@ import {
   stressBudgetCases,
   stressEnded,
   stressLimitBreaks,
+  stressOverlayQueries,
   stressQueries,
   stressStats,
 } from './stress-queries.js'
@@ -26,7 +27,17 @@ import type { StressBudgetCase, StressLimits, StressQuery, StressRun } from './s
 
 const SHAPE = stressShape(1_000_000, 1)
 const MEMBERS_SHAPE = stressShape(300_000, 1, 'members')
-const SMOKE_QUERIES = ['dependents.hot', 'why.many', 'explain.hot', 'dropped.many', 'count.hot', 'graph.many', 'introducedBy.many']
+const SMOKE_QUERIES = [
+  'dependents.hot',
+  'why.many',
+  'explain.hot',
+  'dropped.many',
+  'count.hot',
+  'graph.many',
+  'introducedBy.many',
+  'overlay.advised.mirrored.runtime',
+  'overlay.advised.testOnly.members',
+]
 // Time limits are left to the stress run: a smoke size's queries take too few milliseconds to time.
 const SMOKE_LIMITS: readonly GraphQueryBudget[] = ['steps', 'memory']
 // Shortest routes from many sources and what drops out per source, swept from half their needs down.
@@ -64,7 +75,7 @@ beforeAll(async () => {
 
 describe('the stress generator', () => {
   it('writes the same document for the same seed', () => {
-    expect(createHash('sha256').update(text).digest('hex')).toBe('60ab7eb446aeba1f2174b79127f044dd9daf4e1f08d7119dbb1f5a3e292c4ff4')
+    expect(createHash('sha256').update(text).digest('hex')).toBe('1870d5b9b4ed585c7c977fc2362edb7a011ef4a5f5b2c9c4090834ceca90679b')
   })
 
   it('writes a document the spec accepts, lockfile form included', async () => {
@@ -94,7 +105,9 @@ describe('the stress generator', () => {
       'declarations',
       'definedAt',
       'environment',
+      'example.advisory',
       'example.license',
+      'example.repository',
       'maven.scope',
       'producer',
       'socket.dev',
@@ -117,7 +130,8 @@ describe('query budgets on a generated graph', () => {
     const engine = fresh()
     const params = stressTargets(SHAPE)
     const base: StressLimits = { budget: GRAPH_QUERY_BUDGET, memoryLimit: engine.defaultMemoryLimit, timeLimitMs: 120_000 }
-    for (const query of stressQueries(STRESS_EXPLAINED).filter(({ name }) => SMOKE_QUERIES.includes(name))) {
+    const queries = [...stressQueries(STRESS_EXPLAINED), ...stressOverlayQueries()]
+    for (const query of queries.filter(({ name }) => SMOKE_QUERIES.includes(name))) {
       // The second run reuses the first's cache (B6), so its stats are what the query needs when warm.
       await runStressQuery(engine, query, params, base)
       const run = await runStressQuery(engine, query, params, base)
@@ -129,7 +143,7 @@ describe('query budgets on a generated graph', () => {
         cold.set(name, await runStressQuery(fresh(), query, params, budget.options))
       }
     }
-    for (const query of stressQueries(STRESS_EXPLAINED).filter(({ name }) => SWEPT_QUERIES.includes(name))) {
+    for (const query of queries.filter(({ name }) => SWEPT_QUERIES.includes(name))) {
       await runStressQuery(engine, query, params, base)
       const { steps, held } = stressStats(await runStressQuery(engine, query, params, base))
       const breaks: string[] = []

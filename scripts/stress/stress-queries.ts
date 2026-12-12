@@ -56,6 +56,42 @@ export function stressQueries(explained: readonly string[]): StressQuery[] {
   ]
 }
 
+/** Questions a host asks of its own overlays: where packages came from, which have advisories, and in which scope they are used. */
+export function stressOverlayQueries(): StressQuery[] {
+  const packages = Q.subjects('package')
+  const uses = Q.subjects('use')
+  const advised = packages.where(Q.overlay('example.advisory').exists())
+  const mirrored = packages.where(Q.overlay('example.repository').eq('mirror'))
+  const unusual = packages.where(Q.overlay('example.repository').eq('primary').not())
+  const scoped = (scope: string) => uses.where(Q.overlay('maven.scope').eq(scope))
+  const dev = uses.where(Q.overlay('socket.dev').exists())
+  const members = Q.nodes('member')
+  return [
+    { name: 'overlay.advised', expr: advised.ends() },
+    { name: 'overlay.advised.mirrored', expr: advised.intersect(mirrored).ends() },
+    { name: 'overlay.advised.mirrored.runtime', expr: Q.let('found', advised.intersect(mirrored).under('use'), found => scoped('runtime').intersect(found)) },
+    { name: 'overlay.advised.via', expr: scoped('runtime').where(Q.overlay('example.advisory').exists().on('package')) },
+    { name: 'overlay.unusual.runtime', expr: scoped('runtime').up('package').intersect(unusual).ends() },
+    {
+      name: 'overlay.advised.testOnly.members',
+      expr: Q.let('found', advised.under('use'), found =>
+        Q.let('test', found.intersect(scoped('test')), test =>
+          test.up('memberDependency').except(found.except(test).up('memberDependency')).up('member'),
+        ),
+      ),
+    },
+    {
+      name: 'overlay.advised.devOnly',
+      expr: Q.let('found', advised.under('use'), found => found.intersect(dev).up('package').ends().except(found.except(dev).up('package').ends())),
+    },
+    { name: 'overlay.advised.direct.members', expr: advised.under('use').direct().up('member') },
+    { name: 'overlay.advised.introducedBy.runtime', expr: Q.introducedBy('use', advised.ends(), 'all').intersect(scoped('runtime')) },
+    { name: 'overlay.advised.mirrored.dependents', expr: Q.dependents(advised.intersect(mirrored).ends(), undefined, 'all') },
+    { name: 'overlay.advised.mirrored.why', expr: Q.why(advised.intersect(mirrored).ends(), 1, { cross: 'all', total: true }) },
+    { name: 'overlay.advised.sources', expr: Q.paths('group', members, advised.ends().listers('subject', 'dependency'), 'all').sources() },
+  ]
+}
+
 export type StressOutcome = 'ok' | GraphQueryFailure['kind'] | 'thrown'
 
 type Ended = {
