@@ -21,10 +21,10 @@ use serde::Deserialize;
 mod store;
 
 use micrograph::{
-    Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Ledger, Limits, Meter, Node, Numbering,
-    Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule, RunOptions, Spec,
-    SubjectSet, Universe, Unknown, UnknownParts, ValuesBuilder, compile, core_problems, js_number,
-    read_optional_number,
+    Chunk, Cursor, DocumentEncoding, Done, Engine, Fail, HostMarks, LIMITS, Ledger, Limits, Meter,
+    Node, Numbering, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule,
+    RunOptions, Spec, SubjectSet, Universe, Unknown, UnknownParts, ValuesBuilder, compile,
+    core_problems, document_encoding, js_number, read_optional_number,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -261,6 +261,39 @@ impl Task for DocumentRecordsTask {
             texts,
         })
     }
+}
+
+pub struct EncodingTask {
+    document: Buffer,
+}
+
+impl Task for EncodingTask {
+    type Output = Option<DocumentEncoding>;
+    type JsValue = Option<String>;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        match panic::catch_unwind(AssertUnwindSafe(|| document_encoding(&self.document))) {
+            Ok(done) => done.map_err(thrown),
+            Err(cause) => Err(failed("reader", cause)),
+        }
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> napi::Result<Option<String>> {
+        Ok(output.map(|encoding| {
+            match encoding {
+                DocumentEncoding::Micrograph => "micrograph",
+                DocumentEncoding::Macrograph => "macrograph",
+            }
+            .into()
+        }))
+    }
+}
+
+/// Which encoding a document's text is, read on the threadpool, as
+/// `document_encoding` tells.
+#[napi(ts_return_type = "Promise<'micrograph' | 'macrograph' | null>")]
+pub fn encoding_of(document: Buffer) -> AsyncTask<EncodingTask> {
+    AsyncTask::new(EncodingTask { document })
 }
 
 /// A document's node records, read on the threadpool; refuses the first

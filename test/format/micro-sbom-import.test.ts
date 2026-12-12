@@ -503,6 +503,22 @@ describe('importMicroSBOM', () => {
     expect(error).toHaveProperty('message', expect.stringMatching(/^Document text: is no JSON: /))
   })
 
+  it('refuses a macrograph that repeats a member name as text', async () => {
+    const [doc = []] = await generatedDocuments(1)
+    const macrograph = await asMacrograph(await withValues(doc, 2))
+    const error = await refusal(`{"encoding":"macrograph",${macrograph.trimStart().slice(1)}`)
+    expect(error).toBeInstanceOf(GraphTextError)
+    expect(error).toHaveProperty('message', expect.stringMatching(/^Document text: .*encoding/))
+  })
+
+  it('refuses JSON other than an object as neither encoding', async () => {
+    for (const text of ['[]', '"macrograph"', 'null', '[{"encoding":"macrograph"}]']) {
+      const error = await refusal(text)
+      expect(error).toBeInstanceOf(MicroSBOMMacrographError)
+      expect(error).toHaveProperty('rule', 'encoding')
+    }
+  })
+
   it('reads the registry it is given', async () => {
     const [doc = []] = await generatedDocuments(1)
     const macrograph = await asMacrograph(await withValues(doc, 2))

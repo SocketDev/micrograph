@@ -6,8 +6,9 @@ import {
   isPosition,
   microSBOMListFlags,
 } from './document.js'
-import { addUnknownParts, graphUnknownRefusal, refuseGraphText } from '../graph/graph-builder.js'
-import { GraphTextError } from '../graph/graph-errors.js'
+import { engine } from '../engine/engine.js'
+import { addUnknownParts, graphTextBytes, graphUnknownRefusal } from '../graph/graph-builder.js'
+import { engineCall } from '../graph/graph-errors.js'
 import { macrographDifference } from './macrograph.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import {
@@ -62,14 +63,6 @@ export class MicroSBOMMacrographError extends Error {
   }
 }
 
-function parsedText(text: string): unknown {
-  try {
-    return JSON.parse(text)
-  } catch (error) {
-    throw new GraphTextError(`Document text: is no JSON: ${error instanceof Error ? error.message : String(error)}`)
-  }
-}
-
 /**
  * The overlays of a micrograph or a macrograph, whichever `text` is. Refuses
  * a macrograph's members and overlay names it does not know, which it cannot
@@ -81,17 +74,18 @@ export async function importMicroSBOM<P, Values>(
   registry: GraphOverlayRegistry<Values>,
   options: MicroSBOMLoadOptions & GraphRewriteOptions = {},
 ): Promise<MicroSBOMOverlays<P, Values>> {
-  const parsed = parsedText(text)
-  if (isObject(parsed) && !('encoding' in parsed)) {
-    return MicroSBOMOverlays.load(text, idOf, registry, options)
+  const bytes = graphTextBytes(text)
+  const encoding = await engineCall(() => engine().encodingOf(bytes))
+  if (encoding === 'micrograph') {
+    return MicroSBOMOverlays.load(bytes, idOf, registry, options)
   }
-  if (!isObject(parsed) || parsed['encoding'] !== 'macrograph') {
+  const parsed: unknown = encoding === 'macrograph' ? JSON.parse(text) : undefined
+  if (!isObject(parsed)) {
     throw new MicroSBOMMacrographError(
       'encoding',
       'The text is neither a micrograph nor a macrograph',
     )
   }
-  await refuseGraphText(parsed)
   const reader = new MacrographReader(
     GraphOverlayOwners.of(registry, MICRO_SBOM_BUILT_INS),
     parsed,
