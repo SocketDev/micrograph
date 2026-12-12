@@ -17,6 +17,7 @@ import {
   text,
   texts,
 } from '../testing/test-corpus.js'
+import { corpusLoadAnswer } from '../testing/test-corpus-format.js'
 import { exportedText } from '../testing/test-generated-values.js'
 import { laidOut } from '../testing/test-record-list.js'
 import { identity } from '../testing/test-utils.js'
@@ -116,10 +117,36 @@ describe('the format corpus: validation', () => {
     expect([...new Set(problems.map(problem => problem.rule))].sort()).toEqual(texts(field(each, 'expected')))
     const places = field(each, 'problems')
     if (places !== undefined) {
+      if (!Array.isArray(places)) {
+        throw new Error(`problems is no list in ${text(each, 'name')}`)
+      }
+      const detailed = places.some(place => field(place, 'detail') !== undefined)
       expect(
-        problems.map(({ rule, block, at }) => ({ rule, ...(block === undefined ? {} : { block }), ...(at === undefined ? {} : { at }) })),
+        problems.map(({ rule, block, at, detail }) => ({
+          rule,
+          ...(block === undefined ? {} : { block }),
+          ...(at === undefined ? {} : { at }),
+          ...(detailed ? { detail } : {}),
+        })),
       ).toEqual(places)
     }
+  })
+})
+
+describe('the format corpus: loading overlays', () => {
+  const documents = new Map(corpusLines('format/validate.jsonl').map(each => [text(each, 'name'), field(each, 'document')]))
+  const cases = corpusLines('format/overlays.jsonl')
+  it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
+    const micrograph = field(each, 'micrograph')
+    const doc: unknown =
+      typeof micrograph === 'string'
+        ? JSON.parse(compactDocument(readCorpus(`format/micrographs/${micrograph}.json`)))
+        : documents.get(text(each, 'validate'))
+    const registry = text(each, 'registry')
+    if (!isCorpusRegistryName(registry)) {
+      throw new Error(`The corpus has no registry ${registry}`)
+    }
+    expect(await corpusLoadAnswer(doc, registry)).toEqual(field(each, 'expected'))
   })
 })
 

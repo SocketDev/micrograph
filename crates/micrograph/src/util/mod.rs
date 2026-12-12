@@ -8,3 +8,6 @@ pub mod lists;
 pub mod order;
 pub mod packed;
 pub mod refine;
+pub mod seeded;
+pub mod stack;
+pub mod xxh32;

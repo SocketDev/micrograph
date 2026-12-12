@@ -1,9 +1,12 @@
+import { readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+
 import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { Q } from '../query/graph-query.js'
 import { MicroSBOMStore } from '../store/store.js'
 import { canonicalJson } from '../util/canonical-json.js'
 import { ATLAS, FAR_STEPS, WIDE_STEPS, atlas } from './test-atlas-docs.js'
-import { CORPUS_REGISTRIES, CORPUS_SPECS, documentLines } from './test-corpus.js'
+import { CORPUS_REGISTRIES, CORPUS_REGISTRY_DIR, CORPUS_SPECS, documentLines } from './test-corpus.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { lockfileCorpusFiles } from './test-corpus-lockfile.js'
 import { FAILUREACCESS, example, exampleDoc } from './test-domain.js'
@@ -751,6 +754,9 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   }
   for (const file of [...(await formatFiles()), ...(await lockfileCorpusFiles())]) {
     files.push(file)
+  }
+  for (const name of readdirSync(CORPUS_REGISTRY_DIR).filter(file => file.endsWith('.json')).sort()) {
+    files.push({ path: `registries/${name}`, text: readFileSync(join(CORPUS_REGISTRY_DIR, name), 'utf8') })
   }
   return new Map(files.map(({ path, text }) => [path, text]))
 }

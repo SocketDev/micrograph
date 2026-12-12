@@ -10,8 +10,9 @@ use serde_json::{Map, Value, json};
 
 use micrograph::encode::Handles;
 use micrograph::{
-    Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues, Overlays, ParamValue,
-    Params, RUN_CHUNK_BYTES, Records, RunOptions, Spec, Store, compile, core_problems,
+    Engine, Fail, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node, OverlayValues, Overlays,
+    ParamValue, Params, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions, Spec, Store,
+    ValueId, compile, core_problems, load_overlays, validate,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -321,16 +322,62 @@ fn query_corpus() {
     );
 }
 
-// Overlays are the host's, so their rules are left to the host's validator.
+// A Value sorts members, and a micrograph's block order is a rule (W11).
 #[derive(serde::Deserialize)]
 struct RawCase<'a> {
     #[serde(borrow)]
     document: &'a serde_json::value::RawValue,
 }
 
+fn source(path: &str) -> String {
+    let at = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(path);
+    fs::read_to_string(&at).unwrap_or_else(|problem| panic!("{}: {problem}", at.display()))
+}
+
+fn subjects() -> Vec<String> {
+    let described: Value =
+        serde_json::from_str(&read("specs/micro-sbom.json")).expect("a spec is JSON");
+    described["subjects"]
+        .as_object()
+        .expect("a spec names its subjects")
+        .keys()
+        .cloned()
+        .collect()
+}
+
+fn corpus_registry(name: &str) -> Registry {
+    let mut sets = vec![source("src/overlay/micro-sbom-overlays.json")];
+    if name != "micro-sbom" {
+        sets.push(read(&format!("registries/{name}.json")));
+    }
+    let sets: Vec<&str> = sets.iter().map(String::as_str).collect();
+    Registry::compile(&sets, &subjects()).expect("a corpus registry")
+}
+
+fn built_ins() -> Registry {
+    let sets = [
+        source("src/overlay/micro-sbom-overlays.json"),
+        source("src/cyclonedx/cyclonedx-overlays.json"),
+        source("src/spdx/spdx-overlays.json"),
+    ];
+    let sets: Vec<&str> = sets.iter().map(String::as_str).collect();
+    Registry::compile(&sets, &subjects()).expect("the built-in overlays")
+}
+
+fn refusal(refusal: Refusal) -> String {
+    match refusal {
+        Refusal::Overlay(error) => error.message(),
+        Refusal::Budget { budget, limit } => Refusal::budget_message(budget, limit),
+        Refusal::Fail(fail) => panic!("loading failed: {fail:?}"),
+    }
+}
+
 #[test]
-fn validate_corpus_core_rules() {
-    let spec = Spec::compile(&read("specs/micro-sbom.json")).expect("a spec");
+fn validate_corpus() {
+    let spec = Arc::new(Spec::compile(&read("specs/micro-sbom.json")).expect("a spec"));
+    let built_ins = built_ins();
     let mut failed = Vec::new();
     let mut run = 0;
     for line in read("format/validate.jsonl")
@@ -339,26 +386,166 @@ fn validate_corpus_core_rules() {
     {
         let case: Value = serde_json::from_str(line).expect("a case is JSON");
         run += 1;
-        // A Value sorts members, and a micrograph's block order is a rule (W11).
         let raw: RawCase = serde_json::from_str(line).expect("a case is JSON");
-        let document = raw.document.get().as_bytes().to_vec();
-        let problems = core_problems(&spec, &document).expect("a document of JSON");
+        let registry = corpus_registry(text(&case["registry"]));
+        let problems = validate(
+            &spec,
+            raw.document.get().as_bytes(),
+            &registry,
+            built_ins.clone(),
+            None,
+        )
+        .unwrap_or_else(|stopped| panic!("{}: {}", text(&case["name"]), refusal(stopped)));
         let found: BTreeSet<&str> = problems
             .iter()
             .map(|problem| problem.rule.as_str())
             .collect();
-        let expected: BTreeSet<String> = texts(&case["expected"])
-            .into_iter()
-            .filter(|rule| !rule.starts_with('O'))
-            .collect();
+        let expected: BTreeSet<String> = texts(&case["expected"]).into_iter().collect();
         if found.iter().ne(expected.iter()) {
             failed.push(format!(
                 "{}\n  expected {expected:?}\n  found    {found:?}",
                 text(&case["name"])
             ));
+            continue;
+        }
+        let places = match &case["problems"] {
+            Value::Null => continue,
+            Value::Array(places) => places,
+            _ => panic!("{}: problems is no list", text(&case["name"])),
+        };
+        let detailed = places.iter().any(|place| place.get("detail").is_some());
+        let found: Vec<Value> = problems
+            .iter()
+            .map(|problem| {
+                let mut place = Map::new();
+                place.insert("rule".into(), json!(problem.rule));
+                if let Some(block) = &problem.block {
+                    place.insert("block".into(), json!(block));
+                }
+                if let Some(at) = problem.at {
+                    place.insert("at".into(), json!(at));
+                }
+                if detailed {
+                    place.insert("detail".into(), json!(problem.detail));
+                }
+                Value::Object(place)
+            })
+            .collect();
+        if &found != places {
+            failed.push(format!(
+                "{}\n  expected {places:?}\n  found    {found:?}",
+                text(&case["name"])
+            ));
         }
     }
     assert!(run > 0, "the corpus has no validation cases");
+    assert!(
+        failed.is_empty(),
+        "{} of {run} cases differ:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+fn load_answer(
+    spec: &Arc<Spec>,
+    document: &str,
+    registry: &Registry,
+    built_ins: &Registry,
+) -> Value {
+    let records = Records::parse(spec, document.as_bytes()).expect("a document's records");
+    let loaded = load_overlays(
+        spec.clone(),
+        document,
+        Arc::new(records),
+        registry,
+        built_ins.clone(),
+        LoadOptions::default(),
+    );
+    let mut loaded = match loaded {
+        Ok(loaded) => loaded,
+        Err(stopped) => return json!({ "refused": refusal(stopped) }),
+    };
+    let mut keys: Vec<(String, String, bool)> = loaded
+        .overlays
+        .iter()
+        .filter(|overlay| overlay.valued > 0)
+        .map(|overlay| {
+            (
+                overlay.key.clone(),
+                overlay.kind.clone(),
+                overlay.repeatable,
+            )
+        })
+        .collect();
+    keys.sort_by(|(x, ..), (y, ..)| x.encode_utf16().cmp(y.encode_utf16()));
+    let mut overlays = Vec::new();
+    for (key, kind, repeatable) in keys {
+        let mut found: Vec<(Vec<i32>, ValueId)> = Vec::new();
+        loaded
+            .each(&key, &mut |path, value| {
+                found.push((path.to_vec(), value));
+                Ok(())
+            })
+            .unwrap_or_else(|stopped| panic!("{key}: {}", refusal(stopped)));
+        let values: Vec<Value> = found
+            .into_iter()
+            .map(|(path, value)| {
+                let text = loaded.values.canonical(value);
+                json!([
+                    path,
+                    if repeatable {
+                        text
+                    } else {
+                        format!("[{text}]")
+                    }
+                ])
+            })
+            .collect();
+        overlays.push(json!({ "key": key, "kind": kind, "values": values }));
+    }
+    json!({ "overlays": overlays })
+}
+
+#[test]
+fn overlay_corpus() {
+    let spec = Arc::new(Spec::compile(&read("specs/micro-sbom.json")).expect("a spec"));
+    let built_ins = built_ins();
+    let documents: HashMap<String, String> = read("format/validate.jsonl")
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let case: Value = serde_json::from_str(line).expect("a case is JSON");
+            let raw: RawCase = serde_json::from_str(line).expect("a case is JSON");
+            (
+                text(&case["name"]).to_string(),
+                raw.document.get().to_string(),
+            )
+        })
+        .collect();
+    let mut failed = Vec::new();
+    let mut run = 0;
+    for line in read("format/overlays.jsonl")
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        let case: Value = serde_json::from_str(line).expect("a case is JSON");
+        run += 1;
+        let document = match case["micrograph"].as_str() {
+            Some(name) => read(&format!("format/micrographs/{name}.json")),
+            None => documents[text(&case["validate"])].clone(),
+        };
+        let registry = corpus_registry(text(&case["registry"]));
+        let found = load_answer(&spec, &document, &registry, &built_ins);
+        if found != case["expected"] {
+            failed.push(format!(
+                "{}\n  expected {}\n  found    {found}",
+                text(&case["name"]),
+                case["expected"]
+            ));
+        }
+    }
+    assert!(run > 0, "the corpus has no overlay cases");
     assert!(
         failed.is_empty(),
         "{} of {run} cases differ:\n{}",

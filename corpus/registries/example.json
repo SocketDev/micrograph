@@ -1,0 +1,31 @@
+{
+  "types": {
+    "example.advisory": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "summary": { "type": "string" },
+        "aliases": { "type": "list", "items": { "type": "string" } }
+      },
+      "required": ["id", "summary"]
+    }
+  },
+  "shared": ["example.advisory"],
+  "overlays": [
+    { "name": "example.optional", "subject": "use", "repeatable": false, "value": { "type": "true" } },
+    { "name": "example.affects", "subject": "package", "repeatable": true, "value": { "ref": "example.advisory" } },
+    {
+      "name": "example.hash",
+      "subject": "package",
+      "repeatable": false,
+      "value": {
+        "type": "object",
+        "properties": {
+          "alg": { "type": "string" },
+          "content": { "type": "union", "alternatives": { "hex": { "type": "hex" }, "text": { "type": "string" } } }
+        },
+        "required": ["alg", "content"]
+      }
+    }
+  ]
+}

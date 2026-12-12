@@ -1,0 +1,29 @@
+{
+  "types": {
+    "test.note": { "type": "json" }
+  },
+  "shared": ["test.note"],
+  "overlays": [
+    { "name": "test.producer", "subject": "producer", "repeatable": false, "value": { "type": "json" } },
+    { "name": "test.workspace", "subject": "workspace", "repeatable": false, "value": { "type": "json" } },
+    { "name": "test.member", "subject": "member", "repeatable": true, "value": { "type": "json" } },
+    { "name": "test.group", "subject": "group", "repeatable": false, "value": { "type": "json" } },
+    { "name": "test.use", "subject": "use", "repeatable": true, "value": { "type": "json" } },
+    { "name": "test.memberDependency", "subject": "memberDependency", "repeatable": false, "value": { "type": "json" } },
+    { "name": "test.package", "subject": "package", "repeatable": true, "value": { "ref": "test.note" } },
+    { "name": "test.producerPackage", "subject": "producerPackage", "repeatable": false, "value": { "type": "json" } },
+    {
+      "name": "test.lists",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "object",
+        "properties": {
+          "notes": { "type": "list", "items": { "ref": "test.note" } },
+          "lines": { "type": "list", "items": { "type": "natural" } }
+        },
+        "required": []
+      }
+    }
+  ]
+}
