@@ -1,18 +1,19 @@
 import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import { MICRO_SBOM_BUILT_INS } from '../format/micro-sbom-built-ins.js'
-import { graphCoreProblems } from '../graph/graph-validate.js'
+import { graphLayout } from '../graph/graph-layout.js'
 import { lockfileFormProblems, lockfileEncoding } from './test-lockfile.js'
 import {
-  documentSubjectGraph,
   graphItemReader,
   graphOverlayRecords,
   graphOverlaysAmong,
   microSBOMOverlayValues,
+  microSBOMSubjectGraph,
 } from '../overlay/overlay.js'
 import { GraphOverlayOwners } from '../overlay/overlay-declarations.js'
 import { GraphRecordReader, graphItemBudget } from '../overlay/overlay-records.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { lockfileDocument } from './test-corpus-documents.js'
+import { valueCoreProblems } from './test-corpus-core.js'
 import { laidOut } from './test-record-list.js'
 import { below, random } from './test-scenarios.js'
 
@@ -158,16 +159,16 @@ async function encoderCases(): Promise<LockfileCase[]> {
 type Doc = Record<string, unknown>[]
 
 async function declaredPaths(written: unknown): Promise<number[][]> {
-  const { graph } = await graphCoreProblems(MICRO_SBOM_SPEC, written)
-  if (!graph) {
+  const layout = graphLayout(MICRO_SBOM_SPEC, written)
+  if ('rule' in layout || (await valueCoreProblems(MICRO_SBOM_SPEC, written)).length) {
     throw new Error('A generated document breaks the core rules')
   }
   const owners = GraphOverlayOwners.of(CORPUS_REGISTRIES['micro-sbom'], MICRO_SBOM_BUILT_INS)
-  const { scoped, chunks } = graphOverlayRecords(graph.layout, owners)
+  const { scoped, chunks } = graphOverlayRecords(layout, owners)
   const reader = new GraphRecordReader(chunks, graphItemBudget(written))
   const items = await graphItemReader(owners, scoped, reader)
   const registered = graphOverlaysAmong(owners, scoped)
-  const walked = await microSBOMOverlayValues(documentSubjectGraph(graph.records), registered, reader, items)
+  const walked = await microSBOMOverlayValues(await microSBOMSubjectGraph(written), registered, reader, items)
   const values = walked[registered.findIndex(overlay => overlay.name === 'declarations')]
   if (!Array.isArray(values)) {
     throw new Error('A generated document has no declarations')
@@ -262,8 +263,7 @@ async function formCases(): Promise<LockfileFormCase[]> {
   const cases: LockfileFormCase[] = []
   const add = async (name: string, from: CorpusFrom, document: unknown, paths: number[][] | undefined) => {
     const declared = paths && { name: 'declarations', subject: 'memberDependency', paths }
-    const core = await graphCoreProblems(MICRO_SBOM_SPEC, document)
-    const expected = core.problems.length ? undefined : await lockfileFormProblems(document, declared)
+    const expected = (await valueCoreProblems(MICRO_SBOM_SPEC, document)).length ? undefined : await lockfileFormProblems(document, declared)
     if (from === 'construction' && expected?.length !== 0) {
       throw new Error(`${name} is not in lockfile form, though built through the encoder`)
     }

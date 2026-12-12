@@ -4,11 +4,13 @@ import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
 import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import microSBOMJson from '../format/micro-sbom-spec.json' with { type: 'json' }
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
-import { corpusFiles, corpusLines, field, readCorpus, text, texts } from '../testing/test-corpus.js'
-import { example } from '../testing/test-domain.js'
-import { NATIVE, documentText } from '../testing/test-query.js'
+import { corpusFiles, corpusLines, corpusSpec, field, readCorpus, text, texts } from '../testing/test-corpus.js'
+import { example, microSBOMSpecAcyclic } from '../testing/test-domain.js'
 import { type Random, below, random } from '../testing/test-scenarios.js'
-import { laidOut } from '../testing/test-record-list.js'
+import { RecordList, laidOut } from '../testing/test-record-list.js'
+import { valueCoreProblems } from '../testing/test-corpus-core.js'
+import { changedAtlas } from '../testing/test-atlas-docs.js'
+import { randomWithinRecords, walkedWithinBreaks } from '../testing/test-within-reference.js'
 import { type GraphSpec, GraphSpecError, compileGraphSpec } from './graph-spec.js'
 import { GraphQueryEngine } from '../query/graph-query.js'
 import { graphCoreProblems, graphExtensionProblems, validateGraph } from './graph-validate.js'
@@ -18,114 +20,15 @@ const ATLAS = compileGraphSpec(atlasJson)
 
 type Doc = { [member: string]: unknown }
 
-// Two routes of one region from A through B; the second detours from B to
-// a stop at C, past which nothing is mapped.
-function atlasList(): Record<string, unknown>[] {
-  return [
-    { type: 'place', code: 'A' },
-    { type: 'place', code: 'B' },
-    { type: 'place', code: 'C' },
-    { type: 'stop', place: 2, unmapped: true },
-    { type: 'stop', place: 1, next: [3] },
-    { type: 'stop', place: 0, next: [4] },
-    { type: 'stop', place: 2 },
-    { type: 'detour', skip: 4, take: 6 },
-    { type: 'route', label: 'main', starts: [5] },
-    { type: 'route', label: 'alt', starts: [5], detours: [7] },
-    { type: 'region', name: 'north', routes: [8, 9] },
-    { type: 'map', title: 't', regions: [10] },
-  ]
-}
-
-function atlas(): Doc {
-  return laidOut(ATLAS, atlasList())
-}
-
-function changed(at: number, record: Record<string, unknown>): Doc {
-  const list = atlasList()
-  list[at] = record
-  return laidOut(ATLAS, list)
-}
-
-function unreachable(...places: [string, number][]) {
-  return places.map(([block, at]) => ({ rule: 'A9', block, at, detail: 'not reachable from a map' }))
-}
+const bytesOf = (json: string) => new TextEncoder().encode(json)
 
 describe('validating a document against a spec of its own', () => {
-  it('finds nothing wrong with a document that keeps its rules', async () => {
-    expect(await validateGraph(ATLAS, atlas())).toEqual([])
-  })
-
-  it.each([
-    [
-      'a document of another spec',
-      { ...atlas(), spec: 'other' },
-      [{ rule: 'A0', detail: "the document's spec is not atlas" }],
-    ],
-    [
-      'an unmapped stop that goes on',
-      changed(3, { type: 'stop', place: 2, unmapped: true, next: [4] }),
-      [{ rule: 'A4', block: 'stop', at: 0, detail: 'A4: stop 0 is unmapped only as a place stop with no next' }],
-    ],
-    [
-      'a stop that names a place past the place block',
-      { ...atlas(), s: [{ p: 2, u: true }, { n: [0], p: 9 }, { n: [1], p: 0 }, { p: 2 }] },
-      [{ rule: 'A3', block: 'stop', at: 1, detail: 'place names no place at 9' }],
-    ],
-    [
-      'a map with no region',
-      changed(11, { type: 'map', title: 't', regions: [] }),
-      [
-        { rule: 'A10', block: 'map', at: 0, detail: 'the map has no region' },
-        { rule: 'A5', block: 'map', at: 0, detail: 'regions is empty' },
-        ...unreachable(
-          ['place', 0], ['place', 1], ['place', 2],
-          ['stop', 0], ['stop', 1], ['stop', 2], ['stop', 3],
-          ['detour', 0], ['route', 0], ['route', 1], ['region', 0],
-        ),
-      ],
-    ],
-    [
-      'a stop that names a later one',
-      changed(4, { type: 'stop', place: 1, next: [6] }),
-      [
-        { rule: 'A13', block: 'stop', at: 1, detail: 'next names the later stop 3' },
-        ...unreachable(['stop', 0]),
-      ],
-    ],
-    [
-      'a detour that takes the stop it skips',
-      changed(7, { type: 'detour', skip: 4, take: 4 }),
-      [
-        {
-          rule: 'A11',
-          block: 'route',
-          at: 1,
-          detail: 'two detours of the route share a skip, or a take is a skip',
-        },
-        ...unreachable(['stop', 3]),
-      ],
-    ],
-    [
-      'two equal routes',
-      changed(9, { type: 'route', label: 'main', starts: [5] }),
-      [
-        ...unreachable(['stop', 3], ['detour', 0]),
-        { rule: 'A8', block: 'route', at: 1, detail: 'equal to route 0' },
-      ],
-    ],
-    [
-      'a place no stop is at',
-      laidOut(ATLAS, [
-        ...atlasList().slice(0, 3),
-        { type: 'place', code: 'D' },
-        ...atlasList().slice(3).map(record => shifted(record)),
-      ]),
-      unreachable(['place', 3]),
-    ],
-  ])('reports %s', async (_, doc, problems) => {
-    expect(await validateGraph(ATLAS, doc)).toEqual(problems)
-  })
+  it.each(corpusLines('format/core.jsonl').map(each => [text(each, 'name'), each] as const))(
+    'reports %s as the corpus does',
+    async (_, each) => {
+      expect(await valueCoreProblems(corpusSpec(text(each, 'spec')), field(each, 'document'))).toEqual(field(each, 'expected'))
+    },
+  )
 
   it('stops at a record missing a member, under a rule of its own', async () => {
     const spec = compileGraphSpec({
@@ -133,7 +36,7 @@ describe('validating a document against a spec of its own', () => {
       rules: { ...atlasJson.rules, member: 'A14' },
     })
     expect(
-      await validateGraph(spec, changed(11, { type: 'map', regions: [10] })),
+      await validateGraph(spec, changedAtlas(11, { type: 'map', regions: [10] })),
     ).toEqual([
       {
         rule: 'A14',
@@ -142,31 +45,6 @@ describe('validating a document against a spec of its own', () => {
         detail: 'A14: map 0 has no title as its form gives it',
       },
     ])
-  })
-
-  it('reads records by their short keys, ignoring members of none and unknown blocks', async () => {
-    const doc = atlas()
-    expect(await validateGraph(ATLAS, { ...doc, extra: [1], p: [{ c: 'A' }, { c: 'B', code: 'X' }, { c: 'C' }] })).toEqual([])
-    expect(await validateGraph(ATLAS, { ...doc, p: [{ code: 'A' }, { c: 'B' }, { c: 'C' }] })).toEqual([
-      { rule: 'A3', block: 'place', at: 0, detail: 'A3: place 0 has no code as its form gives it' },
-    ])
-  })
-
-  it.each([
-    ['a block before the version', { spec: 'atlas', p: [{ c: 'A' }], version: 1 }, 'version is out of its place'],
-    ['blocks out of order', { spec: 'atlas', version: 1, s: [{ p: 0 }], p: [{ c: 'A' }] }, 'p is out of its place'],
-    ['a block that is no list', { ...atlas(), p: { c: 'A' } }, 'block p is no list of records'],
-    ['an empty block', { ...atlas(), d: [] }, 'block d is empty'],
-  ])('refuses %s alone, under the block rule', async (_, doc, detail) => {
-    expect(await validateGraph(ATLAS, doc)).toEqual([{ rule: 'A7', detail }])
-  })
-
-  it.each([
-    ['no object', [], 'A0', 'the document is no JSON object'],
-    ['no version', { spec: 'atlas' }, 'A1', 'the document has no version'],
-    ['another version', { spec: 'atlas', version: 2 }, 'A1', 'no reader for version 2'],
-  ])('refuses a document with %s alone', async (_, doc, rule, detail) => {
-    expect(await validateGraph(ATLAS, doc)).toEqual([{ rule, detail }])
   })
 })
 
@@ -221,23 +99,7 @@ describe('later records within a cycle', () => {
   })
 })
 
-function shifted(record: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(record).map(([name, value]) => [
-      name,
-      name === 'type' || name === 'label' || name === 'name' || name === 'title'
-        ? value
-        : typeof value === 'number'
-          ? value + (value >= 3 ? 1 : 0)
-          : Array.isArray(value)
-            ? value.map(entry => entry + (entry >= 3 ? 1 : 0))
-            : value,
-    ]),
-  )
-}
-
-// MicroSBOM with no edge a cycle may pass through, so that W6 has cycles to report.
-const ACYCLIC_MICRO_SBOM = compileGraphSpec({ ...microSBOMJson, cycles: { ...microSBOMJson.cycles, through: [] } })
+const ACYCLIC_MICRO_SBOM = microSBOMSpecAcyclic()
 
 const SPECS_NAMED: Readonly<Record<string, readonly (readonly [string, GraphSpec])[]>> = {
   atlas: [['', ATLAS]],
@@ -331,35 +193,20 @@ function mutate(doc: Doc, next: Random): void {
   }
 }
 
-async function bothCoreProblems(spec: GraphSpec, doc: unknown, bytes = documentText(doc)) {
-  const native = await NATIVE.coreProblemsOf(new NATIVE.NativeSpec(spec.source), bytes)
-  return {
-    native: native.map(({ rule, block, at, detail }) => ({ rule, block, at, detail })),
-    ts: (await graphCoreProblems(spec, doc)).problems,
-  }
-}
-
 // The rules the random edits break, so that a generator breaking fewer fails.
 const REACHED: readonly string[] = [
   'A0', 'A1', 'A10', 'A11', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'E3', 'E5', 'W0', 'W1', 'W10', 'W11', 'W12', 'W14', 'W2', 'W3', 'W3b', 'W3c', 'W3d', 'W4', 'W5', 'W6', 'W7', 'W8',
 ]
 
-describe('the native core rules', () => {
-  it.each(corpusLines('format/validate.jsonl').map(each => [text(each, 'name'), each] as const))(
-    'agree on %s',
-    async (_, each) => {
-      const document = field(each, 'document')
-      const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, document)
-      expect(native).toEqual(ts)
+describe('the core rules', () => {
+  it.each(CORE_DOCUMENTS.filter(each => each.spec !== ACYCLIC_MICRO_SBOM).map(each => [each.name, each] as const))(
+    'find %s valid',
+    async (_, { spec, doc }) => {
+      expect(await valueCoreProblems(spec, doc)).toEqual([])
     },
   )
 
-  it.each(CORE_DOCUMENTS.map(each => [each.name, each] as const))('agree on %s', async (_, { spec, doc }) => {
-    const { native, ts } = await bothCoreProblems(spec, doc)
-    expect(native).toEqual(ts)
-  })
-
-  it('agree on randomly edited documents', { timeout: 60_000 }, async () => {
+  it('report the rules random edits break', { timeout: 60_000 }, async () => {
     const reached = new Set<string>()
     for (let seed = 1; seed <= 2000; seed++) {
       const next = random(Math.imul(seed, 0x9e3779b1))
@@ -371,58 +218,36 @@ describe('the native core rules', () => {
       for (let edits = 1 + below(next, 3); edits > 0; edits--) {
         mutate(doc, next)
       }
-      const { native, ts } = await bothCoreProblems(source.spec, doc)
-      expect(native, `seed ${seed} on ${source.name}`).toEqual(ts)
-      for (const { rule } of ts) {
+      for (const { rule } of await valueCoreProblems(source.spec, doc)) {
         reached.add(rule)
       }
     }
     expect([...reached].sort()).toEqual(REACHED)
   })
 
-  it('agree on breaks of the micro-sbom layout, ignoring a member of no block', async () => {
-    const { spec, version, k, ...rest }: Doc = JSON.parse(example('micro-sbom.md'))
-    const doc = { spec, version, k, ...rest }
-    const problems = async (edited: Doc) => {
-      const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, edited)
-      expect(native).toEqual(ts)
-      return ts
-    }
-    const broken = (detail: string) => [{ rule: 'W11', detail }]
-    expect(await problems({ spec, version, ...rest, k })).toEqual(broken('k is out of its place'))
-    expect(await problems({ ...doc, k: { i: 'a' } })).toEqual(broken('block k is no list of records'))
-    expect(await problems({ ...doc, k: [] })).toEqual(broken('block k is empty'))
-    expect(await problems({ spec, version, x: [{ i: 'a' }], k, ...rest, y: 1 })).toEqual(await problems(doc))
-  })
+  it.for(Array.from({ length: 400 }, (_, seed) => seed + 1))(
+    'find the members a walk from each workspace finds unlisted (W3b), seed %i',
+    async (seed, { expect }) => {
+      const records = randomWithinRecords(seed)
+      const list = new RecordList(MICRO_SBOM_SPEC, records)
+      const found = (await valueCoreProblems(MICRO_SBOM_SPEC, laidOut(MICRO_SBOM_SPEC, records)))
+        .filter(({ rule }) => rule === 'W3b')
+        .map(({ at, detail }) => `workspace ${at}: ${/names (member \d+) /.exec(detail)?.[1]}`)
+      const walked = walkedWithinBreaks(records).map(
+        ([workspace, member]) => `workspace ${list.place(workspace).at}: member ${list.place(member).at}`,
+      )
+      expect(found.sort()).toEqual(walked.sort())
+    },
+  )
 
-  it('agree that a reference within one kind points at an earlier record (W10)', async () => {
-    const doc = (d: Doc[], direct: number) => ({
-      spec: 'micro-sbom',
-      version: 1,
-      k: [{ i: 'pkg:npm/a@1' }, { i: 'pkg:npm/b@1' }],
-      d,
-      g: [{ n: 'main', d: [direct] }],
-      m: [{ k: 'app', d: [0] }],
-      w: [{ r: 0, m: [0] }],
-      p: [{ t: 'npm', w: [0] }],
-    })
-    for (const [edited, expected] of [
-      [doc([{ p: 1 }, { p: 0, d: [0] }], 1), []],
-      [doc([{ p: 0, d: [1] }, { p: 1 }], 0), [{ rule: 'W10', block: 'dependency', at: 0 }]],
-    ] as const) {
-      const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, edited)
-      expect(native).toEqual(ts)
-      expect(ts).toMatchObject(expected)
-    }
-  })
-
-  it('agree on values nested as deep as a document may', async () => {
+  it('read values nested as deep as a document may', async () => {
     const deep = `${'['.repeat(GRAPH_MAX_DEPTH - 3)}1${']'.repeat(GRAPH_MAX_DEPTH - 3)}`
     const json = example('micro-sbom.md')
       .replace('"k": [', `"k": [{"i":"x","more":${deep}},`)
       .replace('"d": [', `"d": [{"p":${deep}},`)
-    const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, JSON.parse(json), new TextEncoder().encode(json))
-    expect(native).toEqual(ts)
+    const problems = await valueCoreProblems(MICRO_SBOM_SPEC, JSON.parse(json))
+    expect(problems.map(({ rule }) => rule)).toContain('W1')
+    expect(await graphCoreProblems(MICRO_SBOM_SPEC, bytesOf(json))).toEqual(problems)
   })
 
   it.each(corpusLines('format/text.jsonl').map(each => [text(each, 'name'), each] as const))(
@@ -430,10 +255,11 @@ describe('the native core rules', () => {
     async (_, each) => {
       const expected = field(each, 'expected')
       const refused = field(expected, 'refused')
-      const bytes = new TextEncoder().encode(text(each, 'text'))
-      const read = NATIVE.coreProblemsOf(new NATIVE.NativeSpec(MICRO_SBOM_SPEC.source), bytes)
+      const bytes = bytesOf(text(each, 'text'))
+      const read = graphCoreProblems(MICRO_SBOM_SPEC, bytes)
       if (typeof refused === 'string') {
-        await expect(read).rejects.toHaveProperty('message', `text:\n${refused}`)
+        await expect(read).rejects.toThrow(GraphTextError)
+        await expect(read).rejects.toHaveProperty('message', refused)
         let error: unknown
         try {
           new GraphQueryEngine(MICRO_SBOM_SPEC, bytes)
@@ -448,29 +274,26 @@ describe('the native core rules', () => {
     },
   )
 
-  it('refuses bytes that are not UTF-8 as text', async () => {
-    const bytes = Uint8Array.from([0x5b, 0x22, 0xed, 0xa0, 0x80, 0x22, 0x5d])
-    await expect(
-      NATIVE.coreProblemsOf(new NATIVE.NativeSpec(MICRO_SBOM_SPEC.source), bytes),
-    ).rejects.toHaveProperty('message', 'text:\nDocument text: is not UTF-8')
+  it('refuse bytes that are not UTF-8 as text', async () => {
+    const read = graphCoreProblems(MICRO_SBOM_SPEC, Uint8Array.from([0x5b, 0x22, 0xed, 0xa0, 0x80, 0x22, 0x5d]))
+    await expect(read).rejects.toThrow(GraphTextError)
+    await expect(read).rejects.toHaveProperty('message', 'Document text: is not UTF-8')
   })
 
-  it('agree on escaped member names', async () => {
+  it('read escaped member names as their values do', async () => {
     const json = example('micro-sbom.md')
       .replace('"k": [', String.raw`"k": [{"\u0069":"a"},`)
       .replace(
         '"d": [',
         String.raw`"d": [{"\u0070":0,"d":[1.5]},{"p":0,"dir\u0065ct":true,"\u0064":[]},`,
       )
-    const { native, ts } = await bothCoreProblems(MICRO_SBOM_SPEC, JSON.parse(json), new TextEncoder().encode(json))
-    expect(native).toEqual(ts)
-    expect(ts.length).toBeGreaterThan(0)
+    const problems = await valueCoreProblems(MICRO_SBOM_SPEC, JSON.parse(json))
+    expect(problems.length).toBeGreaterThan(0)
+    expect(await graphCoreProblems(MICRO_SBOM_SPEC, bytesOf(json))).toEqual(problems)
   })
 
-  it('refuses text that is no JSON', async () => {
-    await expect(
-      NATIVE.coreProblemsOf(new NATIVE.NativeSpec(MICRO_SBOM_SPEC.source), new TextEncoder().encode('[{')),
-    ).rejects.toThrow(/^error:\nThe document is no JSON/)
+  it('refuse text that is no JSON', async () => {
+    await expect(graphCoreProblems(MICRO_SBOM_SPEC, bytesOf('[{'))).rejects.toThrow(/^The document is no JSON/)
   })
 })
 
@@ -480,7 +303,7 @@ describe('spec extensions', () => {
       ...microSBOMJson,
       extensions: microSBOMJson.extensions.map(extension => ({ ...extension, name: 'elsewhere' })),
     })
-    await expect(graphExtensionProblems(spec, {})).rejects.toThrow(
+    await expect(graphExtensionProblems(spec, new TextEncoder().encode('{}'))).rejects.toThrow(
       new GraphSpecError('Spec extension elsewhere has no registered check'),
     )
   })

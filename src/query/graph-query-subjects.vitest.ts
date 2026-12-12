@@ -2,17 +2,15 @@ import { describe, expect, it } from 'vitest'
 
 import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { Q } from './graph-query.js'
-import { GraphDocumentStore } from '../graph/graph-store.js'
 import { GraphOverlays } from '../overlay/overlay.js'
 import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS_OVERLAY_SPECS } from '../testing/test-atlas-overlays.generated.js'
 import { queryEngine, queryPaths, subjectPaths, valueOf } from '../testing/test-query.js'
 import { randomModules, reactorRecords } from '../testing/test-utils.js'
-import { ATLAS, ATLAS_BUILT_INS, randomAtlas } from '../testing/test-atlas-docs.js'
-import { graphLayout, graphLayoutNodes } from '../graph/graph-layout.js'
-import { parseGraphRecord } from '../graph/graph-records.js'
+import { ATLAS, ATLAS_BUILT_INS, loadedAtlas, randomAtlas } from '../testing/test-atlas-docs.js'
 import { documentOf } from '../testing/test-record-list.js'
-import { forEachGraphSubject, graphSubjectGraph } from '../overlay/subject-index.js'
+import { forEachGraphSubject } from '../overlay/subject-index.js'
+import { recordSubjectGraph } from '../testing/test-subject-graph.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
 
@@ -126,7 +124,7 @@ const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
 describe('overlay filters over a spec of another format', () => {
   it('finds the subjects an overlay value holds for', async () => {
     const doc = atlas()
-    const overlays = new GraphOverlays(await GraphDocumentStore.read(ATLAS, documentOf(ATLAS, doc)), ATLAS_OVERLAYS, ATLAS_BUILT_INS)
+    const overlays = new GraphOverlays(await loadedAtlas(documentOf(ATLAS, doc)), ATLAS_OVERLAYS, ATLAS_BUILT_INS)
     overlays.set('atlas.toll', [16, 13, 10, 6], 2)
     overlays.set('atlas.toll', [16, 15, 10, 6], 3)
     overlays.set('atlas.toll', [16, 14, 12, 8], 2)
@@ -181,18 +179,8 @@ describe('subject sets over the MicroSBOM spec', () => {
 })
 
 async function inSpecOrder(spec: GraphSpec, doc: readonly unknown[], kind: string): Promise<number[][]> {
-  const layout = graphLayout(spec, documentOf(spec, doc))
-  if ('rule' in layout) {
-    throw new Error(layout.detail)
-  }
-  const fail = (_: string, message: string): never => {
-    throw new Error(message)
-  }
-  const records = [...graphLayoutNodes(layout)].map(({ kind, position }) =>
-    parseGraphRecord(layout, kind, position, true, fail),
-  )
   const found: number[][] = []
-  await forEachGraphSubject(spec, graphSubjectGraph(spec, records), kind, path => found.push([...path]))
+  await forEachGraphSubject(spec, recordSubjectGraph(spec, doc), kind, path => found.push([...path]))
   return found
 }
 

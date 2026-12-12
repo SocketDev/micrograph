@@ -1,14 +1,15 @@
 import { MICRO_SBOM_SPEC } from './document.js'
-import { graphNodePlace } from '../graph/graph-layout.js'
+import { graphValueBytes } from '../graph/graph-builder.js'
+import { graphLayout, graphNodePlace } from '../graph/graph-layout.js'
 import { graphCoreProblems, graphExtensionProblems } from '../graph/graph-validate.js'
 import {
   GraphOverlayError,
-  documentSubjectGraph,
   graphItemReader,
   graphOverlayRecords,
   graphOverlaysAmong,
   graphOverlayValueCheck,
   microSBOMOverlayValues,
+  microSBOMSubjectGraph,
 } from '../overlay/overlay.js'
 import { GraphOverlayOwners } from '../overlay/overlay-declarations.js'
 import {
@@ -84,15 +85,18 @@ export async function validateMicroSBOM<Values>(
   { lockfileForm = true, itemBudget }: MicroSBOMValidateOptions = {},
 ): Promise<MicroSBOMProblem[]> {
   defineGraphOverlayRegistry(registry)
-  const core = await graphCoreProblems(SPEC, doc)
-  const problems: MicroSBOMProblem[] = core.problems.map(problem => ({
+  const bytes = await graphValueBytes(doc)
+  const problems: MicroSBOMProblem[] = (await graphCoreProblems(SPEC, bytes)).map(problem => ({
     ...problem,
     rule: rule(problem.rule),
   }))
-  if (!core.graph) {
+  if (problems.length) {
     return problems
   }
-  const { records: nodes, layout } = core.graph
+  const layout = graphLayout(SPEC, doc)
+  if ('rule' in layout) {
+    throw new Error(`The value breaks ${layout.rule} where its JSON text, which drops or rewrites what JSON cannot hold, breaks none`)
+  }
 
   const owners = GraphOverlayOwners.of(registry, MICRO_SBOM_BUILT_INS)
   let overlays: ReturnType<typeof graphOverlayRecords>
@@ -165,14 +169,7 @@ export async function validateMicroSBOM<Values>(
     failed(error)
   }
   const registered = graphOverlaysAmong(owners, scopedRecords)
-  const walked = items
-    ? await microSBOMOverlayValues(
-        documentSubjectGraph(nodes),
-        registered,
-        reader,
-        items,
-      )
-    : []
+  const walked = items ? await microSBOMOverlayValues(await microSBOMSubjectGraph(bytes), registered, reader, items) : []
   let everyValueRead = true
   for (const [at, overlay] of items ? registered.entries() : []) {
     const values = walked[at]
@@ -218,7 +215,7 @@ export async function validateMicroSBOM<Values>(
       overlayPaths.push({ name, subject: spec.subject, paths: flatPaths(values) })
     }
   }
-  for (const problem of await graphExtensionProblems(SPEC, doc, overlayPaths)) {
+  for (const problem of await graphExtensionProblems(SPEC, bytes, overlayPaths)) {
     problems.push({ ...problem, rule: rule(problem.rule) })
   }
   return problems

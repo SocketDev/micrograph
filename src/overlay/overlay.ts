@@ -1,9 +1,8 @@
 import { canonicalJson, canonicalJsonOfTexts, compareCodeUnits, jsonString } from '../util/canonical-json.js'
 import { MICRO_SBOM_SPEC, isObject, isPosition } from '../format/document.js'
-import { graphDocument } from '../graph/graph-builder.js'
+import { graphDocument, refuseGraphText } from '../graph/graph-builder.js'
 import { graphLayout } from '../graph/graph-layout.js'
 import { rebindGraphOverlays } from '../graph/graph-rebind.js'
-import { refuseGraphText } from '../graph/graph-validate.js'
 import { FixedListIndex } from '../util/int-list-index.js'
 import {
   GraphOverlayError,
@@ -54,7 +53,6 @@ import {
   GraphSubjectIndex,
   GraphTreeMeter,
   forEachGraphSubject,
-  graphSubjectGraph,
   storeSubjectGraph,
 } from './subject-index.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
@@ -62,7 +60,6 @@ import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 import type { MicroSBOM } from '../format/document.js'
 import type { GraphLayout, GraphWrittenRecord } from '../graph/graph-layout.js'
 import type { GraphRebound } from '../graph/graph-rebind.js'
-import type { GraphRecord } from '../graph/graph-records.js'
 import type { GraphRecordBlock, GraphSpec } from '../graph/graph-spec.js'
 import type {
   GraphOverlayForm,
@@ -151,13 +148,13 @@ function subjectKinds(spec: GraphSpec, subject: string): readonly string[] {
   return found.kinds
 }
 
-export function documentSubjectGraph(
-  nodes: readonly (GraphRecord | undefined)[],
-): GraphSubjectGraph {
-  return graphSubjectGraph(SPEC, nodes)
-}
-
 export { storeSubjectGraph }
+
+/** The subject graph of a document, a value or its written bytes. */
+export async function microSBOMSubjectGraph(doc: unknown): Promise<GraphSubjectGraph> {
+  const { store, numbering } = await MicroSBOMStore.load(doc, (id: string) => id)
+  return storeSubjectGraph(store, numbering)
+}
 
 export {
   GraphOverlayError,

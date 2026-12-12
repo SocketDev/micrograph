@@ -20,6 +20,7 @@ import { ReferenceWriter, referenceOverlayRecord } from './test-chunks-reference
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { referenceDeclarations } from './test-declarations-reference.js'
 import { storeCases, storeLine } from './test-corpus-store.js'
+import { coreCases, coreLine } from './test-corpus-core.js'
 
 import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
 import type { GraphRecordBlock } from '../graph/graph-spec.js'
@@ -452,6 +453,7 @@ function validateCases(): ValidateCase[] {
     [name]: block(name).map((record, each) => (each === at && isObject(record) ? { ...record, ...fields } : record)),
   })
   const list = new RecordList(MICRO_SBOM_SPEC, exampleDoc())
+  const placed = (rule: string, kind: string, at: number): ProblemPlace => ({ rule, block: kind, at })
   const on = (rule: string, position: number): ProblemPlace => {
     const { block: key, at } = list.place(position)
     const kind = MICRO_SBOM_SPEC.kinds.find(each => each.blockKey === key)
@@ -480,6 +482,29 @@ function validateCases(): ValidateCase[] {
     ['W5/empty-list', [on('W5', 12)]],
     ['W7/unreachable', [on('W7', 4)]],
     ['W10/later-dependency', [on('W10', 5)]],
+    ['W3/root', [placed('W3', 'workspace', 0), placed('W3b', 'workspace', 0)]],
+    ['W8/alike-groups', [placed('W3d', 'member', 0), placed('W8', 'dependencyGroup', 2)]],
+    ['W8/equal-packages', [placed('W8', 'package', 1), placed('W8', 'dependency', 4), placed('W8', 'dependency', 5)]],
+    [
+      'W12/same-ends',
+      [
+        placed('W12', 'replacement', 0),
+        placed('W12', 'dependencyGroup', 1),
+        placed('W7', 'package', 0),
+        placed('W7', 'dependency', 4),
+        placed('W7', 'dependency', 5),
+      ],
+    ],
+    ['W12/other-package', [placed('W12', 'replacement', 0), placed('W7', 'dependency', 5)]],
+    [
+      'W14/no-workspace',
+      [
+        placed('W14', 'producer', 0),
+        ...Object.entries({ package: 5, dependency: 6, replacement: 1, dependencyGroup: 3, member: 3, workspace: 1 }).flatMap(
+          ([kind, size]) => Array.from({ length: size }, (_, at) => placed('W7', kind, at)),
+        ),
+      ],
+    ],
   ])
   const cases: ValidateCase[] = [
     { name: 'valid', document: valid, expected: [] },
@@ -936,6 +961,7 @@ export async function formatFiles(): Promise<Generated[]> {
   const { cases, files } = await roundTrips()
   const overlays = await Promise.all(overlayCases().map(withProblems))
   return [
+    { path: 'format/core.jsonl', text: `${coreCases().map(coreLine).join('\n')}\n` },
     { path: 'format/validate.jsonl', text: `${[...validateCases(), ...overlays].map(validateLine).join('\n')}\n` },
     { path: 'format/overlays.jsonl', text: `${(await loadCases(cases, files, overlays)).join('\n')}\n` },
     { path: 'format/text.jsonl', text: `${textCases().map(({ name, ...each }) => JSON.stringify({ name, from: 'construction', registry: 'micro-sbom', ...each })).join('\n')}\n` },

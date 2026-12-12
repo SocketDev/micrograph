@@ -1,19 +1,11 @@
 import { describe, expect, it } from 'vitest'
 
-import { CORPUS_SPECS, corpusFiles, corpusHostOverlays, corpusLines, field, readCorpus, text, texts } from '../testing/test-corpus.js'
+import { CORPUS_SPECS, corpusFiles, corpusHostOverlays, corpusSpec, corpusLines, field, readCorpus, text, texts } from '../testing/test-corpus.js'
 import { corpusParams, corpusQuery, corpusRunOptions, wrapperAnswer } from '../testing/test-corpus-query.js'
-
-function specOf(name: string) {
-  const spec = Object.hasOwn(CORPUS_SPECS, name) ? CORPUS_SPECS[name] : undefined
-  if (!spec) {
-    throw new Error(`The corpus has no spec ${name}`)
-  }
-  return spec()
-}
 
 describe('the corpus specs', () => {
   it.each(Object.keys(CORPUS_SPECS))('are the authored form of %s', name => {
-    expect(JSON.parse(readCorpus(`specs/${name}.json`))).toEqual(JSON.parse(specOf(name).source))
+    expect(JSON.parse(readCorpus(`specs/${name}.json`))).toEqual(JSON.parse(corpusSpec(name).source))
   })
 })
 
@@ -40,7 +32,7 @@ describe.each(corpusFiles('queries', '.jsonl'))('the query corpus %s', file => {
     const overlays = field(host, 'overlays')
     const marks = field(host, 'unresolvedOverlays')
     const answer = await wrapperAnswer(
-      specOf(text(each, 'spec')),
+      corpusSpec(text(each, 'spec')),
       documentBytes(text(each, 'document')),
       overlays === undefined ? undefined : hostOverlays(text(host, 'overlays')),
       marks === undefined ? [] : texts(marks),

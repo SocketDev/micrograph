@@ -1,13 +1,12 @@
 import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
-import { GraphBuilder, graphInputKind, graphKindAt } from '../graph/graph-builder.js'
+import { GraphBuilder, graphBuilderSpec, graphInputKind, graphKindAt } from '../graph/graph-builder.js'
 import { GraphRecordError, GraphTextError } from '../graph/graph-errors.js'
-import { CORPUS_SPECS, compactDocument, corpusFiles, field, readCorpus, text } from './test-corpus.js'
+import { compactDocument, corpusFiles, corpusSpec, field, readCorpus, text } from './test-corpus.js'
 import { laidOut } from './test-record-list.js'
 import { below, random } from './test-scenarios.js'
 import { reactorRecords } from './test-utils.js'
 
 import type { GraphBuilderInput } from '../graph/graph-builder.js'
-import type { GraphRecordReader } from '../graph/graph-records.js'
 import type { GraphSpec } from '../graph/graph-spec.js'
 import type { CorpusFrom } from './test-corpus.js'
 
@@ -39,58 +38,8 @@ export type StoreCase = {
 
 type CorpusStore = GraphBuilder<string, GraphBuilderInput, GraphBuilderInput>
 
-// Builder input of a record as read, its members by name.
-function inputOf(spec: GraphSpec): (record: GraphRecordReader) => GraphBuilderInput {
-  return record => {
-    const kind = graphKindAt(spec, spec.kindIndex.get(record.kind) ?? -1)
-    const form = kind.forms.find(each => each.name === record.form)
-    if (!form) {
-      throw new Error(`A ${kind.name} has no form ${record.form}`)
-    }
-    const fields: Record<string, unknown> = { [spec.inputTypeMember]: kind.name }
-    for (const [at, name] of kind.flagNames.entries()) {
-      if (form.flags[at]) {
-        fields[name] = true
-      }
-    }
-    for (const [column, { name }] of kind.strings.entries()) {
-      const value = record.optionalString(column)
-      if (value !== undefined) {
-        fields[name] = value
-      }
-    }
-    for (const [at, slot] of form.slots.entries()) {
-      const targets = record.list(at)
-      if (slot.arity === 'one' || slot.arity === 'optional') {
-        if (targets[0] !== undefined) {
-          fields[slot.name] = targets[0]
-        }
-      } else if (targets.length) {
-        fields[slot.name] = targets
-      }
-    }
-    return fields
-  }
-}
-
 export function corpusStore(spec: GraphSpec): CorpusStore {
-  return new GraphBuilder(
-    {
-      spec,
-      kinds: spec.kinds.map(kind => kind.name),
-      inputOf: inputOf(spec),
-      refuse: (rule, message) => new GraphRecordError(rule, message),
-    },
-    (node: GraphBuilderInput) => node,
-  )
-}
-
-function specNamed(name: string): GraphSpec {
-  const spec = CORPUS_SPECS[name]
-  if (!spec) {
-    throw new Error(`The corpus has no spec ${name}`)
-  }
-  return spec()
+  return new GraphBuilder(graphBuilderSpec(spec), (node: GraphBuilderInput) => node)
 }
 
 async function documentText(store: CorpusStore): Promise<string> {
@@ -150,7 +99,7 @@ async function made(spec: GraphSpec, { load, documents = [], batches = [] }: Sto
 
 /** What a store, or the stores composed in turn, write; or the first refusal. */
 export async function storeAnswer(spec: string, stores: readonly StoreSteps[]): Promise<StoreAnswer> {
-  const compiled = specNamed(spec)
+  const compiled = corpusSpec(spec)
   try {
     const built: CorpusStore[] = []
     for (const steps of stores) {
@@ -401,7 +350,7 @@ function refusedBatches(): { name: string; spec: string; batches: Input[][] }[] 
 const refused = (answer: StoreAnswer) => 'refused' in answer
 // A store writes a document's node blocks back as they were, and drops the rest.
 function writes(spec: string, doc: string): (answer: StoreAnswer) => boolean {
-  const compiled = specNamed(spec)
+  const compiled = corpusSpec(spec)
   const blocks = new Set(compiled.blocks.map(kind => graphKindAt(compiled, kind).blockKey))
   const parsed: unknown = JSON.parse(doc)
   const nodes = Object.entries(isObject(parsed) ? parsed : {}).filter(

@@ -4,7 +4,6 @@ import { canonicalJson, isJsonValue } from '../util/canonical-json.js'
 import { GRAPH_MAX_VALUE_DEPTH } from './overlay-records.js'
 import { graphKeyedRecord } from './overlay-declarations.js'
 import { GraphItemWriter } from './overlay-items.js'
-import { graphCoreProblems } from '../graph/graph-validate.js'
 import { GraphTextError } from '../graph/graph-errors.js'
 import { graphLayout } from '../graph/graph-layout.js'
 import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
@@ -20,12 +19,12 @@ import {
   GraphOverlays,
   MicroSBOMOverlays,
   composeMicroSBOMOverlays,
-  documentSubjectGraph,
   graphOverlayRecordsOf,
   rebindMicroSBOMOverlays,
   storeSubjectGraph,
 } from './overlay.js'
 import { MicroSBOMStore } from '../store/store.js'
+import { recordSubjectGraph } from '../testing/test-subject-graph.js'
 import {
   MICRO_SBOM_SUBJECT_PATHS,
   GraphBudgetError,
@@ -178,14 +177,6 @@ async function storeOf(fixture: Fixture): Promise<MicroSBOMStore<string>> {
   return store
 }
 
-async function subjectGraphOf(doc: unknown) {
-  const { graph } = await graphCoreProblems(MICRO_SBOM_SPEC, doc)
-  if (!graph) {
-    throw new Error('The document does not read')
-  }
-  return documentSubjectGraph(graph.records)
-}
-
 type Encoded = Awaited<ReturnType<Overlays['encode']>>
 
 function encodedIn(doc: MicroSBOM): Encoded {
@@ -199,7 +190,7 @@ async function subjects(
   const numbering = await store.numbering()
   const paths: number[][] = []
   await forEachMicroSBOMSubject(
-    await subjectGraphOf(await store.document()),
+    recordSubjectGraph(MICRO_SBOM_SPEC, await store.document()),
     kind,
     path => {
       paths.push(path.map(position => numbering.nodeAt(position) ?? -1))
@@ -213,7 +204,7 @@ async function positionPaths(
   kind: MicroSBOMSubjectKind,
 ): Promise<number[][]> {
   const paths: number[][] = []
-  await forEachMicroSBOMSubject(await subjectGraphOf(doc), kind, path => {
+  await forEachMicroSBOMSubject(recordSubjectGraph(MICRO_SBOM_SPEC, doc), kind, path => {
     paths.push([...path])
   })
   return paths
@@ -2206,7 +2197,7 @@ async function readings(overlays: Overlays) {
 // random length, from the empty scope to full paths.
 async function rescoped(doc: MicroSBOM, next: Random): Promise<{ [member: string]: unknown }> {
   const { e: _e, c: _c, o: _o, ...nodes } = doc
-  const graph = await subjectGraphOf(doc)
+  const graph = recordSubjectGraph(MICRO_SBOM_SPEC, doc)
   const layout = graphLayout(MICRO_SBOM_SPEC, doc)
   if ('rule' in layout) {
     throw new Error(layout.detail)

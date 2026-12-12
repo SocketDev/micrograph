@@ -1,18 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import { isObject } from '../format/document.js'
-import { compileGraphSpec } from './graph-spec.js'
-import { GraphDocumentStore } from './graph-store.js'
-import { GraphRecordError } from './graph-errors.js'
-import { GraphOverlayError, GraphOverlays } from '../overlay/overlay.js'
-import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
-import { ATLAS_OVERLAY_SPECS } from '../testing/test-atlas-overlays.generated.js'
-import { ATLAS_BUILT_INS } from '../testing/test-atlas-docs.js'
+import { GraphRecordError } from '../graph/graph-errors.js'
+import { GraphOverlayError, GraphOverlays } from './overlay.js'
+import { ATLAS, ATLAS_BUILT_INS, ATLAS_OVERLAYS, loadedAtlas } from '../testing/test-atlas-docs.js'
 import { laidOut } from '../testing/test-record-list.js'
-
-const ATLAS = compileGraphSpec(atlasJson)
-const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
 
 // One route from A to B, listed by regions north and south.
 function atlas(): { [member: string]: unknown } {
@@ -30,7 +22,7 @@ function atlas(): { [member: string]: unknown } {
 
 async function overlaysOf(doc: unknown) {
   return GraphOverlays.read(
-    await GraphDocumentStore.read(ATLAS, doc),
+    await loadedAtlas(doc),
     doc,
     ATLAS_OVERLAYS,
     ATLAS_BUILT_INS,
@@ -89,10 +81,8 @@ describe('overlays on a document of another format', () => {
 
   it('refuses a document that breaks its spec', async () => {
     const doc = { ...atlas(), r: [{ l: 'main', s: [2] }] }
-    await expect(GraphDocumentStore.read(ATLAS, doc)).rejects.toThrow(
-      GraphRecordError,
-    )
-    await expect(GraphDocumentStore.read(ATLAS, doc)).rejects.toMatchObject({
+    await expect(loadedAtlas(doc)).rejects.toThrow(GraphRecordError)
+    await expect(loadedAtlas(doc)).rejects.toMatchObject({
       rule: 'A3',
     })
   })

@@ -1,4 +1,3 @@
-import { microSBOMBreak } from '../format/core-rules.js'
 import {
   MICRO_SBOM_KINDS,
   MICRO_SBOM_SPEC,
@@ -17,7 +16,6 @@ import {
   microSBOMNodeWithHost,
 } from '../format/micro-sbom.generated.js'
 
-import type { MicroSBOMBreak } from '../format/core-rules.js'
 import type { MicroSBOM, MicroSBOMKind, MicroSBOMSlot } from '../format/document.js'
 import type {
   GraphBuilderBatch,
@@ -25,7 +23,7 @@ import type {
   GraphBuilderNumbering,
   GraphBuilderSpec,
 } from '../graph/graph-builder.js'
-import type { GraphForm, GraphNodeAccess } from '../graph/graph-spec.js'
+import type { GraphForm } from '../graph/graph-spec.js'
 import type { MicroSBOMNodeInput } from '../format/micro-sbom.generated.js'
 
 export {
@@ -61,7 +59,7 @@ export type MicroSBOMRecordRule = (typeof RECORD_RULES)[number]
 
 export class MicroSBOMRecordError extends Error {
   constructor(
-    readonly rule: MicroSBOMRecordRule | MicroSBOMBreak['rule'],
+    readonly rule: MicroSBOMRecordRule,
     message: string,
   ) {
     super(message)
@@ -70,10 +68,10 @@ export class MicroSBOMRecordError extends Error {
 
 function refusal(rule: string, message: string): MicroSBOMRecordError {
   const known = RECORD_RULES.find(name => name === rule)
-  return new MicroSBOMRecordError(
-    known ?? microSBOMBreak({ rule, detail: message }).rule,
-    message,
-  )
+  if (known === undefined) {
+    throw new Error(`The spec names a rule ${rule} the types do not`)
+  }
+  return new MicroSBOMRecordError(known, message)
 }
 
 function refuse(rule: string, message: string): never {
@@ -149,41 +147,6 @@ export function microSBOMInputSlots(
   )
 }
 
-export function microSBOMInputAccess(
-  nodes: readonly (StoredInput | undefined)[],
-): { access: GraphNodeAccess; lists: (readonly number[])[][] } {
-  const forms = nodes.map(node => (node ? inputForm(node) : undefined))
-  const lists = nodes.map((node, at) => {
-    const fields: GraphBuilderInput | undefined = node
-    return (forms[at]?.slots ?? []).map(({ name }) => {
-      const value = fields?.[name]
-      if (typeof value === 'number') {
-        return [value]
-      }
-      const entries: readonly unknown[] = Array.isArray(value) ? value : []
-      return entries.filter(entry => typeof entry === 'number')
-    })
-  })
-  const nodeAt = (at: number) => {
-    const node = nodes[at]
-    if (!node) {
-      throw new Error(`No node at ${at}`)
-    }
-    return node
-  }
-  const access: GraphNodeAccess = {
-    kindOf: at => graphInputKind(SPEC, nodeAt(at)).index,
-    formOf: at => forms[at] ?? inputForm(nodeAt(at)),
-    targetsOf: (at, slot) => lists[at]?.[slot] ?? [],
-    stringOf: (at, column) => {
-      const fields: GraphBuilderInput = nodeAt(at)
-      const field = graphInputKind(SPEC, fields).strings[column]
-      return field === undefined ? undefined : fields[field.name]
-    },
-  }
-  return { access, lists }
-}
-
 /** A document's nodes in order, reading only the members §3 names. */
 export function microSBOMNodesOf(doc: unknown): StoredInput[] {
   const layout = graphLayout(SPEC, doc)
@@ -192,7 +155,7 @@ export function microSBOMNodesOf(doc: unknown): StoredInput[] {
   }
   return [...graphLayoutNodes(layout)].map(({ kind, position }) =>
     microSBOMNodeInputOf(
-      graphRecordReader(parseGraphRecord(layout, kind, position, false, refuse)),
+      graphRecordReader(parseGraphRecord(layout, kind, position, refuse)),
     ),
   )
 }

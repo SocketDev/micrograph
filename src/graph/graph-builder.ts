@@ -1,16 +1,16 @@
 import { refuseNonIJsonString } from '../util/canonical-json.js'
 import { engine } from '../engine/engine.js'
-import { engineError } from './graph-errors.js'
+import { GraphRecordError, GraphTextError, engineError } from './graph-errors.js'
 import { graphFormFailure, graphFormOf, graphKindAt } from './graph-spec.js'
 import { graphBlockKeys } from './graph-layout.js'
 import { graphRecordReader } from './graph-records.js'
-import { nativeSpec, refuseGraphText } from './graph-validate.js'
+import { iJsonBreak } from '../util/i-json.js'
 import { IntColumn } from '../util/int-column.js'
 
 import type { GraphForm, GraphKind, GraphSlot, GraphSpec } from './graph-spec.js'
 import type { GraphWrittenRecord } from './graph-layout.js'
 import type { GraphRecordReader } from './graph-records.js'
-import type { NativeMark, NativeNumbering, NativeReached, NativeStore } from '../query/graph-query-native.js'
+import type { NativeMark, NativeNumbering, NativeReached, NativeSpec, NativeStore } from '../query/graph-query-native.js'
 
 // Edges are store nodes or, in a batch, refs it reserved.
 export type GraphBuilderInput = { readonly [member: string]: unknown }
@@ -31,6 +31,45 @@ export function graphKindNamed(spec: GraphSpec, name: string): GraphKind {
     throw new Error(`No ${spec.name} kind ${name}`)
   }
   return graphKindAt(spec, index)
+}
+
+/** What a builder needs of any spec, each input its members by name. */
+export function graphBuilderSpec(spec: GraphSpec): GraphBuilderSpec<string, GraphBuilderInput> {
+  return {
+    spec,
+    kinds: spec.kinds.map(kind => kind.name),
+    inputOf: record => {
+      const kind = graphKindNamed(spec, record.kind)
+      const form = kind.forms.find(each => each.name === record.form)
+      if (!form) {
+        throw new Error(`A ${kind.name} has no form ${record.form}`)
+      }
+      const fields: Record<string, unknown> = { [spec.inputTypeMember]: kind.name }
+      for (const [at, name] of kind.flagNames.entries()) {
+        if (form.flags[at]) {
+          fields[name] = true
+        }
+      }
+      for (const [column, { name }] of kind.strings.entries()) {
+        const value = record.optionalString(column)
+        if (value !== undefined) {
+          fields[name] = value
+        }
+      }
+      for (const [at, slot] of form.slots.entries()) {
+        const targets = record.list(at)
+        if (slot.arity === 'one' || slot.arity === 'optional') {
+          if (targets[0] !== undefined) {
+            fields[slot.name] = targets[0]
+          }
+        } else if (targets.length) {
+          fields[slot.name] = targets
+        }
+      }
+      return fields
+    },
+    refuse: (rule, message) => new GraphRecordError(rule, message),
+  }
 }
 
 export function graphInputForm(spec: GraphSpec, kind: GraphKind, fields: GraphBuilderInput): GraphForm {
@@ -131,13 +170,33 @@ export class TextChunks {
   }
 }
 
-async function documentBytes(doc: unknown): Promise<Uint8Array> {
-  if (doc instanceof Uint8Array) {
-    return doc
+const nativeSpecs = new WeakMap<GraphSpec, NativeSpec>()
+
+export function nativeGraphSpec(spec: GraphSpec): NativeSpec {
+  let found = nativeSpecs.get(spec)
+  if (!found) {
+    found = new (engine().NativeSpec)(spec.source)
+    nativeSpecs.set(spec, found)
   }
+  return found
+}
+
+export async function refuseGraphText(doc: unknown): Promise<void> {
+  const text = await iJsonBreak(doc)
+  if (text) {
+    throw new GraphTextError(`Document text: ${text}`)
+  }
+}
+
+/** A document's JSON text, refusing a value that is not I-JSON or nests past `GRAPH_MAX_DEPTH`. */
+export async function graphValueBytes(doc: unknown): Promise<Uint8Array> {
   // JSON.stringify drops or rewrites what is not I-JSON, so the value is checked first.
   await refuseGraphText(doc)
   return new TextEncoder().encode(JSON.stringify(doc))
+}
+
+function graphDocumentBytes(doc: unknown): Promise<Uint8Array> {
+  return doc instanceof Uint8Array ? Promise.resolve(doc) : graphValueBytes(doc)
 }
 
 // One input as the engine takes a row; gives its strings' text.
@@ -298,7 +357,7 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     private readonly toStored: (node: Input) => Stored,
   ) {
     this.spec = bound.spec
-    this.native = new (engine().NativeStore)(nativeSpec(bound.spec))
+    this.native = new (engine().NativeStore)(nativeGraphSpec(bound.spec))
     this.view = new StoredView(bound.spec, this.native)
   }
 
@@ -481,7 +540,7 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
       if (this.size) {
         throw new Error('Only an empty store loads a written document')
       }
-      const native = await this.engine(this.native.load(await documentBytes(doc)))
+      const native = await this.engine(this.native.load(await graphDocumentBytes(doc)))
       this.held = this.native.size
       const numbering = new GraphBuilderNumbering(this.bound, native, this.held)
       this.numbered = Promise.resolve(numbering)
@@ -492,7 +551,7 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
 
   /** Unlike `load`, takes each block's records in any order. */
   async addDocument(doc: unknown): Promise<void> {
-    const bytes = await documentBytes(doc)
+    const bytes = await graphDocumentBytes(doc)
     await this.exclusively('committing a batch', () => this.engine(this.native.addDocument(bytes)))
   }
 
