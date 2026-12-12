@@ -100,14 +100,18 @@ pub fn single_member_graph(
             ));
         }
     };
-    let members = reader.list(workspace, shape.members);
-    let root = reader
-        .list(workspace, roles.root)
-        .first()
-        .copied()
-        .unwrap_or(-1);
-    let package = reader.list(root, roles.package).first().copied();
-    let (true, 1, Some(package)) = (reader.is(root, shape.member), members.len(), package) else {
+    let root = match reader.list(workspace, roles.root) {
+        &[root]
+            if reader.is(root, shape.member) && reader.list(workspace, shape.members) == [root] =>
+        {
+            reader
+                .list(root, roles.package)
+                .first()
+                .map(|&package| (root, package))
+        }
+        _ => None,
+    };
+    let Some((root, package)) = root else {
         return Err(format!(
             "The {} is not one {} with a {}",
             reader.name(shape.scope),
