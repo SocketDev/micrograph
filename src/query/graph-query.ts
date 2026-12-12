@@ -108,7 +108,12 @@ export type GraphQueryNode =
       readonly within?: GraphQueryNode
     }
   | { readonly op: 'all' | 'reaches' | 'graph' | 'components' | 'sources'; readonly input: GraphQueryNode }
-  | { readonly op: 'introducedBy'; readonly packages: GraphQueryNode; readonly cross?: GraphCrossingEntry }
+  | {
+      readonly op: 'introducedBy'
+      readonly packages: GraphQueryNode
+      readonly cross?: GraphCrossingEntry
+      readonly byPackage?: boolean
+    }
   | { readonly op: 'variants'; readonly workspaces?: GraphQueryNode }
   | {
       readonly op: 'countBy'
@@ -164,6 +169,7 @@ export type GraphQuerySort =
   | 'dropped'
   | 'variants'
   | 'countBy'
+  | 'introducedBy'
   | 'explain'
   | `paths:${string}`
   | `subjects:${string}`
@@ -496,6 +502,13 @@ export const Q = {
       uses,
     )
   },
+  /** Per package with one, the `uses` subjects `introducedBy` gives for that package alone. */
+  introducedByPackage(packages: NodesExpr, cross?: GraphCrossingEntry): QueryExpr<'introducedBy'> {
+    return new QueryExpr(
+      { op: 'introducedBy', packages: packages.node, ...(cross === undefined ? {} : { cross }), byPackage: true },
+      'introducedBy',
+    )
+  },
   /** Packages named by a node with a path of 1 to `depth` edges, in one reading, to a dependency naming one of `packages`. */
   dependents(packages: NodesExpr, depth?: number, cross?: GraphCrossingEntry, within?: NodesExpr): NodesExpr {
     return new NodesExpr({
@@ -772,6 +785,12 @@ export type GraphVariant = {
   readonly dependencies: readonly number[]
 }
 
+/** `uses` in subject order. */
+export type GraphIntroduced = {
+  readonly package: number
+  readonly uses: readonly (readonly number[])[]
+}
+
 /** States in position order; edges index them, one per list entry; attributions by state, then overlay as given, then subject. */
 export type GraphExplanation = {
   readonly package: number
@@ -839,6 +858,7 @@ export type GraphQueryValue =
   | { readonly sort: 'dropped'; readonly listings: readonly GraphDropped[] }
   | { readonly sort: 'variants'; readonly listings: readonly GraphVariant[] }
   | { readonly sort: 'countBy'; readonly counts: readonly GraphKeyCount[] }
+  | { readonly sort: 'introducedBy'; readonly listings: readonly GraphIntroduced[] }
   | { readonly sort: 'explain'; readonly listings: readonly GraphExplanation[] }
 
 /** The flagged nodes and sources the run read, of which more may exist (`unresolved`) or do (`incomplete`). */
@@ -1343,6 +1363,8 @@ function joined(runs: readonly GraphQueryValue[]): GraphQueryValue {
       return { sort: 'variants', listings: entries(runs, 'variants', run => run.listings) }
     case 'countBy':
       return { sort: 'countBy', counts: entries(runs, 'countBy', run => run.counts) }
+    case 'introducedBy':
+      return { sort: 'introducedBy', listings: entries(runs, 'introducedBy', run => run.listings) }
     case 'explain':
       return { sort: 'explain', listings: entries(runs, 'explain', run => run.listings) }
   }

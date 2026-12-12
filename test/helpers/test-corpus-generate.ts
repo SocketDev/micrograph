@@ -577,6 +577,7 @@ function operatorCases(cases: Cases, first: string, second = first): void {
     cases.reference(`why/${label}/groups`, Q.why(named(first), 2, { ...(cross ? { cross } : {}), sources: groups, bySource: true }))
     cases.reference(`introduced-by/${label}`, Q.introducedBy('use', named(first), cross))
     cases.reference(`introduced-by/${label}/all`, Q.introducedBy('use', packages, cross))
+    cases.reference(`introduced-by/${label}/by-package`, Q.introducedByPackage(packages, cross))
     cases.reference(`dependents/${label}`, Q.dependents(named(first), undefined, cross))
     cases.reference(`dependents/${label}/depth-1`, Q.dependents(named(second), 1, cross))
     cases.reference(`dependencies/${label}`, Q.dependencies(named(first), undefined, cross))
@@ -618,6 +619,7 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   cases.reference('marks/dropped', Q.dropped(named(first), { cross: 'all', bySource: true }), marks)
   cases.reference('marks/reverse-steps', Q.reverseSteps('group', dependenciesOf(named(first))), marks)
   cases.reference('marks/introduced-by', Q.introducedBy('use', named(first), 'all'), marks)
+  cases.reference('marks/introduced-by/by-package', Q.introducedByPackage(packages, 'all'), marks)
   cases.reference('marks/subjects-use', Q.subjects('use'), marks)
   cases.reference('marks/member-dependencies', Q.subjects('memberDependency'), marks)
   cases.reference('marks/variants', Q.variants(), marks)
@@ -648,6 +650,19 @@ function exampleCases(cases: Cases): void {
   cases.add('docs/introduced-by', 'docs', Q.introducedBy('use', failureaccess, 'all'), {
     ok: true,
     value: { sort: 'subjects', kind: 'use', subjects: [[19, 18, 15, 12, 6], [19, 18, 15, 14, 6], [19, 18, 16, 13, 8]] },
+    problems: [],
+  })
+  cases.add('docs/introduced-by/by-package', 'docs', Q.introducedByPackage(Q.nodes('package'), 'all'), {
+    ok: true,
+    value: {
+      sort: 'introducedBy',
+      listings: [
+        { package: 0, uses: [[19, 18, 16, 13, 7]] },
+        { package: 1, uses: [[19, 18, 15, 12, 6], [19, 18, 15, 14, 6], [19, 18, 16, 13, 8]] },
+        { package: 2, uses: [[19, 18, 15, 12, 6], [19, 18, 15, 14, 6], [19, 18, 16, 13, 7], [19, 18, 16, 13, 8]] },
+        { package: 3, uses: [[19, 18, 16, 13, 7]] },
+      ],
+    },
     problems: [],
   })
   cases.add('docs/at', 'docs', Q.subjects('use').at(Q.nodes('dependencyGroup', 'name', 'test')), {
@@ -787,6 +802,7 @@ function exampleCases(cases: Cases): void {
   ] as const) {
     cases.refused(`c1/${spec}`, query, 'spec', { spec })
   }
+  cases.refused('c1/micro-sbom-without-uses/by-package', Q.introducedByPackage(packages), 'spec', { spec: 'micro-sbom-without-uses' })
   cases.refused('c1/micro-sbom-without-unreached/dependencies', Q.dependencies(packages), 'spec', {
     spec: 'micro-sbom-without-unreached',
   })
@@ -807,6 +823,12 @@ function exampleCases(cases: Cases): void {
   cases.refused('c2/explain-sources', Q.explain(packages, [], { sources: Q.nodes('dependency') }), 'sort')
   cases.refused('c2/explain-overlay-kind', Q.explain(packages, ['environment']), 'sort')
   cases.refused('c2/introduced-by', Q.introducedBy('use', members), 'sort')
+  cases.refused('c2/introduced-by/by-package', Q.introducedByPackage(members), 'sort')
+  cases.refused(
+    'c2/introduced-by/by-package-operand',
+    { op: 'set', operation: 'union', left: Q.introducedByPackage(packages).node, right: Q.subjects('use').node },
+    'sort',
+  )
   cases.refused('c2/dependents', Q.dependents(members), 'sort')
   cases.refused('c2/dependencies', Q.dependencies(members), 'sort')
   cases.refused('c2/dropped-packages', Q.dropped(members), 'sort')
@@ -877,6 +899,7 @@ function domainOnAtlas(cases: Cases): void {
   const places = Q.nodes('place')
   for (const [name, query] of [
     ['introduced-by', Q.introducedBy('leg', places)],
+    ['introduced-by-package', Q.introducedByPackage(places)],
     ['dependents', Q.dependents(places)],
     ['dependencies', Q.dependencies(places)],
     ['dropped', Q.dropped(places)],

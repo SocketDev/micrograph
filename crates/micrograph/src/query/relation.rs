@@ -3,6 +3,7 @@ mod cyclic;
 mod depth;
 mod dominators;
 mod dropped;
+mod introduced;
 mod lister;
 mod within;
 
@@ -13,6 +14,7 @@ pub use cyclic::Cyclic;
 pub use depth::Depth;
 pub use dominators::Dominated;
 pub use dropped::Dropped;
+pub use introduced::Introducing;
 
 use crate::query::counts::{Count, Counts, affords, sized};
 use crate::query::hits::{Components, Lists};

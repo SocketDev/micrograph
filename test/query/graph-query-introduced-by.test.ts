@@ -9,6 +9,8 @@ import { queryEngine, refusal, subjectPaths, valueOf } from '../helpers/test-que
 import { randomModules } from '../helpers/test-utils.js'
 import { fieldsAt, groupWalk, withUnresolved } from '../helpers/test-walk-reference.js'
 
+import type { GraphIntroduced } from '../../src/query/graph-query.js'
+
 describe('introducedBy', () => {
   it('gives §10 the direct dependencies that bring a package in', async () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(example('micro-sbom.md')))
@@ -71,6 +73,31 @@ describe('introducedBy, against brute force', () => {
       expect(await subjectPaths(found.value)).toEqual(expected)
       expect(found.caveat).toEqual(paths.caveat(walk.sources))
       expect(found.incomplete).toEqual(found.caveat.filter(node => fieldsAt(doc, node)['incomplete'] === true))
+    }
+  })
+})
+
+describe('introducedBy by package', () => {
+  it.each([1, 2, 3, 4, 5, 6])('answers each package as introducedBy of it alone, modules %i', async seed => {
+    const doc = withUnresolved(randomModules(seed))
+    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const packages = [...dependenciesOf(doc)].map(([pkg]) => pkg).sort((a, b) => a - b)
+    for (const cross of [undefined, 'all', 'matching'] as const) {
+      const found = await valueOf(engine, Q.introducedByPackage(Q.nodes('package'), cross), 'introducedBy')
+      const expected: GraphIntroduced[] = []
+      for (const pkg of packages) {
+        const ids = [String(fieldsAt(doc, pkg)['id'])]
+        const alone = await valueOf(engine, Q.introducedBy('use', Q.named('package', 'id', Q.param('ids')), cross), 'subjects', {
+          params: { ids },
+        })
+        const uses = await subjectPaths(alone.value)
+        if (uses.length > 0) {
+          expected.push({ package: pkg, uses })
+        }
+      }
+      expect(found.value.listings).toEqual(expected)
+      const union = await valueOf(engine, Q.introducedBy('use', Q.nodes('package'), cross), 'subjects')
+      expect(found.caveat).toEqual(union.caveat)
     }
   })
 })

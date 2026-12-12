@@ -12,6 +12,7 @@ use crate::query::encode;
 use crate::query::ends::{Ends, Positions, words_for};
 use crate::query::explain::{Attributing, Explaining};
 use crate::query::grouped::{self, Grouped};
+use crate::query::introduced::Introductions;
 use crate::query::members::{Crossings, Entry, IdentityHits, Reads, Unresolved};
 use crate::query::model::{Model, Reverses, span_of};
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
@@ -157,6 +158,7 @@ pub enum Value {
     Dropped(Arc<Vec<Dropped>>),
     Variants(Arc<Vec<Variant>>),
     CountBy(Arc<Vec<Grouped>>),
+    Introduced(Arc<Introductions>),
     Explain(Arc<Explaining>),
 }
 
@@ -187,6 +189,7 @@ impl HeapBytes for Value {
             Value::Dropped(found) => shared_bytes(found),
             Value::Variants(found) => shared_bytes(found),
             Value::CountBy(found) => shared_bytes(found),
+            Value::Introduced(found) => shared_bytes(found),
             Value::Explain(found) => shared_bytes(found),
         }
     }
@@ -221,6 +224,7 @@ impl Value {
             Value::Dropped(_) => "dropped",
             Value::Variants(_) => "variants",
             Value::CountBy(_) => "countBy",
+            Value::Introduced(_) => "introducedBy",
             Value::Explain(_) => "explain",
             Value::Shortest(_) => "shortest",
             Value::Dominators(_) => "dominators",
@@ -676,11 +680,7 @@ impl Engine {
         largest: usize,
     ) -> Done<String> {
         self.listing(meter, largest, |engine, work| {
-            let mut paths = Held::new(work);
-            set.each_path(&mut engine.space, work, &mut |_, path| {
-                paths.push_with(size_of_val(path), || path.to_vec())
-            })?;
-            let ordered = engine.space.in_subject_order(&set.kind, paths, work)?;
+            let ordered = set.ordered_paths(&mut engine.space, work)?;
             encode::listing_value(&ordered, work, largest)
         })
     }
@@ -1512,14 +1512,18 @@ impl Scope<'_> {
                 let reaches = relation.reaches(self.work, reads.as_ref(), split)?;
                 Ok(Value::Reaches(Arc::new(reaches.into_vec())))
             }
-            Node::IntroducedBy { packages, cross } => {
+            Node::IntroducedBy {
+                packages,
+                cross,
+                by_package,
+            } => {
                 let spec = engine.spec.clone();
                 let (domain, walk) = spec.domain_walk()?;
                 let uses = domain.uses()?;
                 let packages = self.nodes_of(engine, packages, scope)?;
                 let _packages = self.work.take(shared_bytes(&packages))?;
                 let listers = Self::named_by(engine, domain, self.work)?;
-                let (_, targets) = dependencies_of(&packages, &listers, self.work)?;
+                let (packages, targets) = dependencies_of(&packages, &listers, self.work)?;
                 let _targets = self.work.take(targets.heap_bytes())?;
                 let sources = Arc::new(self.matching(engine, walk.from, None, None, false)?);
                 let counted = self.work.take(shared_bytes(&sources))?;
@@ -1532,6 +1536,14 @@ impl Scope<'_> {
                 )?;
                 // The relation counts the sources it keeps.
                 drop(counted);
+                if *by_package {
+                    return Ok(Value::Introduced(Arc::new(Introductions {
+                        uses: uses.to_string(),
+                        relation,
+                        listers,
+                        packages,
+                    })));
+                }
                 let mut found = SetBuilder::new(&engine.space, uses, self.work)?;
                 relation.each_rooted(self.work, |source, node| found.end_at_every(source, node))?;
                 Ok(Value::Subjects(found.done(&mut engine.space, self.work)?))
