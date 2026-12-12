@@ -82,9 +82,9 @@ jobs:
       - if: matrix.test
         run: |
           pnpm install --frozen-lockfile
+          mkdir -p target
+          cp "out/micrograph-native-${{ matrix.target }}.node" target/micrograph-native.node
           pnpm test
-        env:
-          MICROGRAPH_NATIVE: out/micrograph-native-${{ matrix.target }}.node
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
