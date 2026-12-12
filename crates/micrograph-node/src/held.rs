@@ -5,7 +5,7 @@ use napi::bindgen_prelude::{AsyncTask, Int32Array};
 use napi::{Env, Task};
 use napi_derive::napi;
 
-use micrograph::{Fail, Held, Registry, Store};
+use micrograph::{Fail, Held, Registry};
 
 use crate::overlay::{NativeRegistry, registries};
 use crate::store::{NativeStore, Shared, unbroken};
@@ -13,10 +13,6 @@ use crate::{failed, locked, overlay_refused, thrown};
 
 struct Bound {
     held: Held,
-    // The store's roll-backs when the last value was set, and one past the
-    // highest node the values name: nodes a later roll-back may not drop.
-    cuts: usize,
-    named: usize,
     // A panic mid-write leaves the values neither as they were nor written.
     broken: bool,
 }
@@ -28,15 +24,10 @@ pub struct NativeHeld {
     bound: Arc<Mutex<Bound>>,
 }
 
-fn intact(bound: &Bound, store: &Store) -> napi::Result<()> {
+fn unbroken_values(bound: &Bound) -> napi::Result<()> {
     if bound.broken {
         return Err(thrown(Fail::Error(
             "The overlay values failed in an earlier write".into(),
-        )));
-    }
-    if !store.intact(bound.cuts, bound.named) {
-        return Err(thrown(Fail::Error(
-            "The store rolled back nodes overlay values name".into(),
         )));
     }
     Ok(())
@@ -57,8 +48,6 @@ impl NativeHeld {
             store: store.shared(),
             bound: Arc::new(Mutex::new(Bound {
                 held,
-                cuts: 0,
-                named: 0,
                 broken: false,
             })),
         })
@@ -70,21 +59,17 @@ impl NativeHeld {
         let store = locked(&self.store);
         unbroken(&store)?;
         let mut bound = locked(&self.bound);
-        intact(&bound, &store.store)?;
-        bound.cuts = store.store.cuts();
+        unbroken_values(&bound)?;
         let bound = &mut *bound;
         match panic::catch_unwind(AssertUnwindSafe(|| {
             bound.held.set(&store.store, &key, &path, &value)
         })) {
-            Ok(set) => set.map_err(overlay_refused)?,
+            Ok(set) => set.map_err(overlay_refused),
             Err(cause) => {
                 bound.broken = true;
-                return Err(failed("overlay values", cause));
+                Err(failed("overlay values", cause))
             }
         }
-        let highest = path.iter().map(|&node| node as usize + 1).max();
-        bound.named = bound.named.max(highest.unwrap_or(0));
-        Ok(())
     }
 
     /// The store's micrograph text with the values set.
@@ -110,7 +95,7 @@ impl Task for HeldDocumentTask {
         let mut store = locked(&self.store);
         unbroken(&store)?;
         let mut bound = locked(&self.bound);
-        intact(&bound, &store.store)?;
+        unbroken_values(&bound)?;
         let bound = &mut *bound;
         match panic::catch_unwind(AssertUnwindSafe(|| bound.held.document(&mut store.store))) {
             Ok(written) => written.map_err(overlay_refused),

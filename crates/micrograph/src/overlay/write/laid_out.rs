@@ -135,7 +135,7 @@ pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
         else {
             continue;
         };
-        let mut distinct: Vec<Id> = overlay
+        let values = overlay
             .records
             .iter()
             .flat_map(|record| {
@@ -146,9 +146,7 @@ pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
                     .map(|&k| record.reading.listed[k])
             })
             .collect();
-        distinct.sort_unstable();
-        distinct.dedup();
-        held.push((owner.key.clone(), distinct));
+        held.push((owner.key.clone(), values));
         let cursor = Cursor {
             overlay,
             record: None,
@@ -156,8 +154,8 @@ pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
         };
         add_by_kind(&mut kinds, &overlay.kind, &owner.key, cursor);
     }
-    let spec = trees.shared_spec().clone();
-    write_overlays(&spec, owners, values, held, &mut |lay| {
-        layouts_of(trees, std::mem::take(&mut kinds), lay)
+    let spec = trees.spec().clone();
+    write_overlays(&spec, owners, values, held, |lay| {
+        layouts_of(trees, kinds, lay)
     })
 }

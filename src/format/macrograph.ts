@@ -27,7 +27,6 @@ import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 import type {
   GraphDeclarationRecord,
   GraphDeclared,
-  GraphOverlayOwner,
   GraphOverlayOwners,
 } from '../overlay/overlay-declarations.js'
 import type { MicroSBOMSubjectKind } from '../overlay/overlay-registry.js'
@@ -286,23 +285,16 @@ export function macrographKeys(
   keys: readonly string[],
   index: (declared: GraphDeclared) => number,
 ): Map<string, string> {
-  const ownerOf = (key: string): GraphOverlayOwner => {
-    const owner = owners.owner(key)
-    if (!owner) {
-      throw new Error(`No overlay ${key}`)
-    }
-    return owner
-  }
   const declaredNames = new Map<string, number>()
   for (const key of keys) {
-    const { name, declared } = ownerOf(key)
+    const { name, declared } = owners.ownerOf(key)
     if (declared) {
       declaredNames.set(name, (declaredNames.get(name) ?? 0) + 1)
     }
   }
   return new Map(
     keys.map(key => {
-      const { name, declared } = ownerOf(key)
+      const { name, declared } = owners.ownerOf(key)
       const clashes =
         declared &&
         (owners.isBuiltIn(name) || (declaredNames.get(name) ?? 0) > 1)

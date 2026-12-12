@@ -63,6 +63,7 @@ pub struct Pool {
     // A seed per pool keeps a document from choosing colliding values.
     seed: RandomState,
     table: HashTable<Id>,
+    absent: Option<Id>,
     // Each list and object holding an absent value, at any depth.
     absent_in: HashSet<Id>,
 }
@@ -104,11 +105,20 @@ impl Pool {
 
     /// Whether `id` is an absent value or holds one.
     pub fn holds_absent(&self, id: Id) -> bool {
-        matches!(self.nodes[id.index()], Node::Absent) || self.absent_in.contains(&id)
+        self.absent == Some(id) || self.absent_in.contains(&id)
+    }
+
+    fn present<'a>(&self, members: &'a [(Symbol, Id)]) -> impl Iterator<Item = &'a (Symbol, Id)> {
+        let absent = self.absent;
+        members
+            .iter()
+            .filter(move |&&(_, member)| Some(member) != absent)
     }
 
     pub fn absent(&mut self) -> Done<Id> {
-        self.intern(Candidate::Scalar(Node::Absent))
+        let absent = self.intern(Candidate::Scalar(Node::Absent))?;
+        self.absent = Some(absent);
+        Ok(absent)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -156,11 +166,14 @@ impl Pool {
         let Ok(id) = u32::try_from(self.nodes.len()) else {
             return error("The overlays hold more distinct values than ids");
         };
-        let holds_absent = match &candidate {
-            Candidate::Scalar(_) => false,
-            Candidate::Array(elements) => elements.iter().any(|&each| self.holds_absent(each)),
-            Candidate::Object(members) => members.iter().any(|&(_, each)| self.holds_absent(each)),
-        };
+        let holds_absent = self.absent.is_some()
+            && match &candidate {
+                Candidate::Scalar(_) => false,
+                Candidate::Array(elements) => elements.iter().any(|&each| self.holds_absent(each)),
+                Candidate::Object(members) => {
+                    members.iter().any(|&(_, each)| self.holds_absent(each))
+                }
+            };
         let node = match candidate {
             Candidate::Scalar(node) => node,
             Candidate::Array(elements) => {
@@ -383,9 +396,7 @@ impl Pool {
                 Value::Array(elements.iter().map(|&element| self.json(element)).collect())
             }
             View::Object(members) => Value::Object(
-                members
-                    .iter()
-                    .filter(|&&(_, member)| !matches!(self.view(member), View::Absent))
+                self.present(members)
                     .map(|&(name, member)| (self.name(name).to_string(), self.json(member)))
                     .collect(),
             ),
@@ -417,10 +428,7 @@ impl Pool {
             }
             View::Object(members) => {
                 out.push('{');
-                let present = members
-                    .iter()
-                    .filter(|&&(_, member)| !matches!(self.view(member), View::Absent));
-                for (at, &(name, member)) in present.enumerate() {
+                for (at, &(name, member)) in self.present(members).enumerate() {
                     if at > 0 {
                         out.push(',');
                     }

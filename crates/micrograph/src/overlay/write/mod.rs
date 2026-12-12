@@ -223,17 +223,18 @@ fn numbers(values: &[u64]) -> String {
 /// Takes each scoped record a walk lays out.
 pub type Lay<'a> = dyn FnMut(Layout) -> Read<()> + 'a;
 
-/// The records §8 writes for overlays of `held` keys, each with its
-/// distinct values: declarations, chunks, each at its index in its block,
+/// The records §8 writes for overlays of `held` keys, each with the values
+/// its subjects hold: declarations, chunks, each at its index in its block,
 /// then the scoped records `walk` lays out, in walk order, and those of
 /// their item spaces.
 pub fn write_overlays(
     spec: &Spec,
     owners: &Owners,
     pool: &mut Pool,
-    held: Vec<(String, Vec<Id>)>,
-    walk: &mut dyn FnMut(&mut Lay) -> Read<()>,
+    mut held: Vec<(String, Vec<Id>)>,
+    walk: impl FnOnce(&mut Lay) -> Read<()>,
 ) -> Read<WrittenOverlays> {
+    held.retain(|(_, values)| !values.is_empty());
     let mut types: HashMap<String, Type> = HashMap::default();
     let mut declared = Vec::new();
     for (key, _) in &held {
@@ -253,9 +254,11 @@ pub fn write_overlays(
         chunks: ChunkPool::default(),
         scoped: Vec::new(),
     };
-    for (key, values) in held {
+    for (key, mut values) in held {
         let type_ = &types[&key];
         if written_apart(type_) {
+            values.sort_unstable();
+            values.dedup();
             for value in values {
                 writer.items.collect(writer.pool, &key, type_, value)?;
             }

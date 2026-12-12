@@ -1490,11 +1490,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   }
 
   ownerOf(key: string): GraphOverlayOwner {
-    const owner = this.owners.owner(key)
-    if (!owner) {
-      throw new Error(`No overlay ${key}`)
-    }
-    return owner
+    return this.owners.ownerOf(key)
   }
 
   overlaySpec(key: string): GraphOverlaySpec<unknown> {

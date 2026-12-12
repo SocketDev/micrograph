@@ -6,6 +6,7 @@ use crate::overlay::types::{
     Type, TypeError, ValueType, fail, named_types, object, refuse_slash, same_type, shared_types,
     text, texts, unions_in_order, value_type,
 };
+use crate::spec::DECLARATION_MEMBERS;
 use crate::util::js::compare_code_units;
 
 /// What a registry or document says of an overlay or shared type (§8 Registry).
@@ -99,7 +100,7 @@ impl Registry {
             };
             if let Some((name, _)) = known
                 .iter()
-                .find(|(name, _)| !DECLARED.contains(&name.as_str()))
+                .find(|(name, _)| !DECLARATION_MEMBERS.contains(&name.as_str()))
             {
                 return fail(
                     "registry",
@@ -194,9 +195,6 @@ impl Registry {
         Ok(())
     }
 }
-
-// A declaration record's members (§8 Records).
-const DECLARED: [&str; 6] = ["name", "subject", "repeatable", "shared", "value", "uses"];
 
 /// The character §8 keeps out of names, if `name` has one.
 pub fn name_break(name: &str) -> Option<char> {

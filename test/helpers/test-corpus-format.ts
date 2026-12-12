@@ -445,7 +445,6 @@ function rewritten(doc: Doc, entries: (members: [string, unknown][]) => [string,
 }
 
 function validateCases(): ValidateCase[] {
-  const set = (fields: Record<string, unknown>) => (record: Record<string, unknown>) => ({ ...record, ...fields })
   const without = (name: string) => (record: Record<string, unknown>) => {
     const { [name]: _, ...rest } = record
     return rest
@@ -645,12 +644,21 @@ function chunkCount(doc: Doc): number {
   return blockOf(doc, MICRO_SBOM_SPEC.chunks).length
 }
 
+const set = (fields: Record<string, unknown>) => (record: Record<string, unknown>) => ({ ...record, ...fields })
+
+function undeclared(doc: Doc): unknown[] {
+  const { overlays } = MICRO_SBOM_SPEC
+  return blockOf(doc, overlays).filter(record => named(overlays, record)['declaration'] === undefined)
+}
+
+// A scoped record giving every package of the example the one value `entry`.
+function packageRecord(name: string, declaration: number, entry: unknown): Record<string, unknown> {
+  return graphKeyedRecord(MICRO_SBOM_SPEC.overlays, { at: [0], declaration, entries: [entry], name, scope: [], subjects: 5 })
+}
+
 // Two types named T, one used through A, each by its own overlay.
 function typesOfOneName(doc: Doc): Doc {
   const { declarations, overlays } = MICRO_SBOM_SPEC
-  const undeclared = blockOf(doc, overlays).filter(record => named(overlays, record)['declaration'] === undefined)
-  const scoped = (name: string, declaration: number, entry: unknown) =>
-    graphKeyedRecord(overlays, { at: [0], declaration, entries: [entry], name, scope: [], subjects: 5 })
   return {
     ...doc,
     [declarations.key]: [
@@ -660,7 +668,7 @@ function typesOfOneName(doc: Doc): Doc {
       { name: 'example.label', subject: 'package', uses: [1], value: { ref: 'T' } },
       { name: 'example.count', subject: 'package', uses: [2], value: { ref: 'A' } },
     ].map((record: Record<string, unknown>) => graphKeyedRecord(declarations, record)),
-    [overlays.key]: [...undeclared, scoped('example.label', 3, 'x'), scoped('example.count', 4, 7)],
+    [overlays.key]: [...undeclared(doc), packageRecord('example.label', 3, 'x'), packageRecord('example.count', 4, 7)],
   }
 }
 
@@ -668,8 +676,6 @@ function typesOfOneName(doc: Doc): Doc {
 // that differ from the order their records are read in; declaration 4 repeats 2 (W8).
 function namesClash(doc: Doc): Doc {
   const { declarations, overlays } = MICRO_SBOM_SPEC
-  const scoped = (name: string, declaration: number, entry: unknown) =>
-    graphKeyedRecord(overlays, { at: [0], declaration, entries: [entry], name, scope: [], subjects: 5 })
   const label = { name: 'example.label', subject: 'package', value: { type: 'string' } }
   return {
     ...doc,
@@ -681,10 +687,10 @@ function namesClash(doc: Doc): Doc {
       label,
     ].map((record: Record<string, unknown>) => graphKeyedRecord(declarations, record)),
     [overlays.key]: [
-      ...blockOf(doc, overlays).filter(record => named(overlays, record)['declaration'] === undefined),
-      scoped('example.label', 3, 7),
-      scoped('example.label', 4, 'x'),
-      scoped('environment', 1, 'y'),
+      ...undeclared(doc),
+      packageRecord('example.label', 3, 7),
+      packageRecord('example.label', 4, 'x'),
+      packageRecord('environment', 1, 'y'),
     ],
   }
 }
@@ -709,7 +715,6 @@ function declaring(
 function declarationCases(valid: Doc): ValidateCase[] {
   const at = (index: number, edit: (record: Record<string, unknown>) => Record<string, unknown>) => (records: Record<string, unknown>[]) =>
     records.map((record, each) => (each === index ? edit(record) : record))
-  const set = (fields: Record<string, unknown>) => (record: Record<string, unknown>) => ({ ...record, ...fields })
   const without = (member: string) => (record: Record<string, unknown>) =>
     Object.fromEntries(Object.entries(record).filter(([name]) => name !== member))
   const adding = (...added: Record<string, unknown>[]) => (records: Record<string, unknown>[]) => [...records, ...added]
@@ -784,7 +789,6 @@ function declarationCases(valid: Doc): ValidateCase[] {
 // second item, held by no value, or by no item.
 function unheldMapEntry(doc: Doc, heldByItem: boolean): Doc {
   const { declarations, overlays } = MICRO_SBOM_SPEC
-  const undeclared = blockOf(doc, overlays).filter(record => named(overlays, record)['declaration'] === undefined)
   const items = heldByItem ? [[0], [1]] : [[0]]
   const records: Record<string, unknown>[] = [
     { declaration: 0, entries: items, name: 'example.env', scope: [], subjects: items.length },
@@ -798,12 +802,11 @@ function unheldMapEntry(doc: Doc, heldByItem: boolean): Doc {
       { name: 'example.env', shared: true, value: { type: 'map', values: { type: 'string' } } },
       { name: 'example.envs', repeatable: true, subject: 'package', uses: [0], value: { ref: 'example.env' } },
     ].map((record: Record<string, unknown>) => graphKeyedRecord(declarations, record)),
-    [overlays.key]: [...undeclared, ...records.map(record => graphKeyedRecord(overlays, record))],
+    [overlays.key]: [...undeclared(doc), ...records.map(record => graphKeyedRecord(overlays, record))],
   }
 }
 
 function overlayCases(): ValidateCase[] {
-  const set = (fields: Record<string, unknown>) => (record: Record<string, unknown>) => ({ ...record, ...fields })
   const at = (position: number, value: unknown) => [undefined, undefined, undefined, undefined, undefined].map((none, each) => (each === position ? value : none))
   const flaw = (fields: Record<string, unknown> = {}) => ({ id: 'EX-1', summary: 'A flaw', ...fields })
   const valid = exampleWith(at(2, [flaw({ aliases: ['a', 'b'] })]))
@@ -1173,12 +1176,7 @@ function firstDeclaration(declarations: ReadonlyMap<number, GraphDeclared>): (de
 
 // The micrograph a document's loaded overlays write again, with the nodes they were loaded for.
 export async function corpusRewritten(doc: unknown, registry: CorpusRegistryName): Promise<string> {
-  const loaded = await MicroSBOMOverlays.load(doc, identity, CORPUS_REGISTRIES[registry])
-  let text = ''
-  for await (const chunk of loaded.chunks()) {
-    text += chunk
-  }
-  return text
+  return exportedText(await MicroSBOMOverlays.load(doc, identity, CORPUS_REGISTRIES[registry]), { encoding: 'micrograph' })
 }
 
 export type ListAnswer = GraphDocumentOverlays | { readonly refused: string }

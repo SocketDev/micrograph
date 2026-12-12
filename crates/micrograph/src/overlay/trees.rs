@@ -98,11 +98,7 @@ impl Trees {
         }
     }
 
-    pub fn spec(&self) -> &Spec {
-        &self.spec
-    }
-
-    pub fn shared_spec(&self) -> &Arc<Spec> {
+    pub fn spec(&self) -> &Arc<Spec> {
         &self.spec
     }
 

@@ -5,8 +5,8 @@ import { compactDocument, readCorpus } from '../helpers/test-corpus.js'
 import { engine } from '../../src/engine/engine.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
 import { identity } from '../helpers/test-utils.js'
-import { graphDocumentOverlays, nativeOverlayRegistry } from '../../src/overlay/document-overlays.js'
-import { MICRO_SBOM_OVERLAYS, graphOverlaySpecs } from '../../src/overlay/overlay-registry.js'
+import { graphDocumentOverlays, nativeOverlayRegistries } from '../../src/overlay/document-overlays.js'
+import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 
 import type { GraphValueType } from '../../src/graph/graph-spec.js'
 import type { MicroSBOMNumbering } from '../../src/store/store.js'
@@ -54,11 +54,7 @@ describe('NativeHeld', () => {
     const native = engine()
     const store = new MicroSBOMStore(identity)
     const before = store.native.mark()
-    const values = new native.NativeHeld(
-      store.native,
-      nativeOverlayRegistry(MICRO_SBOM_SPEC, MICRO_SBOM_OVERLAYS, () => graphOverlaySpecs(MICRO_SBOM_OVERLAYS)),
-      nativeOverlayRegistry(MICRO_SBOM_SPEC, MICRO_SBOM_BUILT_INS, () => [...MICRO_SBOM_BUILT_INS]),
-    )
+    const values = new native.NativeHeld(store.native, ...nativeOverlayRegistries(MICRO_SBOM_SPEC, MICRO_SBOM_OVERLAYS, MICRO_SBOM_BUILT_INS))
     const numbering = await store.loadWritten(JSON.parse(new TextDecoder().decode(DOCUMENT)))
     return { store, before, values, workspace: lastWorkspace(numbering) }
   }

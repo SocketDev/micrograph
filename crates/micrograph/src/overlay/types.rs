@@ -266,9 +266,6 @@ impl ValueType {
     }
 
     pub fn accepts(&self, pool: &Pool, value: Id) -> bool {
-        if pool.holds_absent(value) {
-            return false;
-        }
         match self.named() {
             ValueType::Named { .. } => unreachable!("named types are followed"),
             ValueType::String => matches!(pool.view(value), View::Text(_)),
@@ -293,7 +290,8 @@ impl ValueType {
                 }
                 _ => false,
             },
-            ValueType::Json => true,
+            // Every other type refuses an absent value as it reads it.
+            ValueType::Json => !pool.holds_absent(value),
             ValueType::Union(alternatives) => alternatives
                 .iter()
                 .any(|(_, alternative)| alternative.accepts(pool, value)),

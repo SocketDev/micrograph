@@ -1035,26 +1035,7 @@ fn roundtrip_corpus() {
             text(&case["micrograph"])
         )));
         let registry = corpus_registry(text(&case["registry"]));
-        let written = || -> Result<String, String> {
-            let mut store = Store::new(spec.clone());
-            store.load(micrograph.as_bytes()).map_err(unexpected)?;
-            let mut document = store.document().map_err(unexpected)?;
-            let records = Records::parse(&spec, micrograph.as_bytes()).map_err(unexpected)?;
-            let mut loaded = load_overlays(
-                spec.clone(),
-                &micrograph,
-                Arc::new(records),
-                &registry,
-                built_ins.clone(),
-                LoadOptions::default(),
-            )
-            .map_err(refusal)?;
-            write_loaded(&mut loaded)
-                .map_err(refusal)?
-                .append_to(&spec, &mut document);
-            Ok(document)
-        };
-        match written() {
+        match rewritten_answer(&spec, &micrograph, &registry, &built_ins) {
             Ok(document) if document == micrograph => {}
             Ok(document) => failed.push(format!(
                 "{}\n  expected {micrograph}\n  found    {document}",

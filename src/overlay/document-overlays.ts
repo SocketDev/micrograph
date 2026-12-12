@@ -56,8 +56,7 @@ export async function graphDocumentOverlays<Values>(
     listed = await engine().documentOverlaysOf(
       nativeGraphSpec(spec),
       document,
-      nativeOverlayRegistry(spec, registry, () => graphOverlaySpecs(registry)),
-      nativeOverlayRegistry(spec, builtIns, () => [...builtIns]),
+      ...nativeOverlayRegistries(spec, registry, builtIns),
     )
   } catch (error) {
     throw engineError(error, (rule, message) => new GraphRecordError(rule, message), overlayError)
@@ -87,12 +86,24 @@ function isGraphOverlayRule(rule: string): rule is GraphOverlayRule {
   return rule === 'O1' || rule === 'O2' || rule === 'O3' || rule === 'O4'
 }
 
+/** A registry and map of built-ins, each as `nativeOverlayRegistry` gives it. */
+export function nativeOverlayRegistries<Values>(
+  spec: GraphSpec,
+  registry: GraphOverlayRegistry<Values>,
+  builtIns: ReadonlyMap<string, GraphOverlayDeclaration<unknown>>,
+): [NativeRegistry, NativeRegistry] {
+  return [
+    nativeOverlayRegistry(spec, registry, () => graphOverlaySpecs(registry)),
+    nativeOverlayRegistry(spec, builtIns, () => [...builtIns]),
+  ]
+}
+
 /**
  * `of`, a registry or map of built-ins, as the engine reads it: its entries'
  * declarations and the types they use as one declaration block (§8 Records),
  * compiled the first time it is passed with a spec.
  */
-export function nativeOverlayRegistry(
+function nativeOverlayRegistry(
   spec: GraphSpec,
   of: object,
   entries: () => readonly (readonly [string, GraphOverlayDeclaration<unknown>])[],
