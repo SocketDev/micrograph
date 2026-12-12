@@ -53,8 +53,11 @@ impl Index {
     }
 }
 
-/// Nodes here, as bits by their index here.
-pub struct Shade(Vec<u64>);
+/// Nodes here, by their index here: as bits, or ascending where that is smaller.
+pub enum Shade {
+    Bits(Vec<u64>),
+    Sorted(Vec<u32>),
+}
 
 struct Parts {
     reverse: Arc<Keyed>,
@@ -198,7 +201,10 @@ impl Within {
     }
 
     pub fn shades(&self, shade: &Shade, node: i32) -> bool {
-        self.nodes.get(node).is_some_and(|at| is_set(&shade.0, at))
+        self.nodes.get(node).is_some_and(|at| match shade {
+            Shade::Bits(bits) => is_set(bits, at),
+            Shade::Sorted(sorted) => sorted.binary_search(&at).is_ok(),
+        })
     }
 
     /// The sources among `sources`, ascending, that walk a root kept here: a source of the
@@ -272,6 +278,7 @@ impl Within {
         let mut bits = vec![0u64; words];
         let mut walk = Vec::new();
         let mut walking = held.split(0)?;
+        let mut count = 0;
         let mut parents_of =
             |node: i32, bits: &mut Vec<u64>, walk: &mut Vec<i32>, work: &mut Work| {
                 let parents = self.parts.reverse.of(node);
@@ -281,6 +288,7 @@ impl Within {
                         && !is_set(bits, at)
                     {
                         bits[at as usize / 64] |= 1 << (at % 64);
+                        count += 1;
                         walking.room(walk, 1)?;
                         walk.push(parent);
                     }
@@ -293,7 +301,23 @@ impl Within {
         while let Some(node) = walk.pop() {
             parents_of(node, &mut bits, &mut walk, work)?;
         }
-        Ok(Arc::new(Shade(bits)))
+        drop((walk, walking));
+        if count * size_of::<u32>() >= words * size_of::<u64>() {
+            return Ok(Arc::new(Shade::Bits(bits)));
+        }
+        held.add(count * size_of::<u32>())?;
+        work.steps(count)?;
+        let mut sorted = Vec::with_capacity(count);
+        for (at, &word) in bits.iter().enumerate() {
+            let mut word = word;
+            while word != 0 {
+                sorted.push((at * 64) as u32 + word.trailing_zeros());
+                word &= word - 1;
+            }
+        }
+        drop(bits);
+        held.release(words * size_of::<u64>());
+        Ok(Arc::new(Shade::Sorted(sorted)))
     }
 }
 
