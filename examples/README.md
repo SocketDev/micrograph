@@ -18,3 +18,5 @@ Each directory shows one idea of MicroSBOM:
 | [composition](composition) | two producers' documents composed into one |
 
 `pnpm run examples` rewrites the `.json` files from the scripts; `pnpm test` fails when they differ.
+
+[interactive](interactive) is a page that queries the engine as the mouse moves: `pnpm run build:native && pnpm run build && node examples/interactive/server.ts`.
