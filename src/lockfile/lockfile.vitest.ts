@@ -17,8 +17,8 @@ describe('LockfileContents', () => {
     const unresolved = contents.content({ package: k, unresolved: true })
     expect(unresolved).not.toBe(resolved)
     expect(contents.content({ package: k, unresolved: true })).toBe(unresolved)
-    expect(contents.labelOf(unresolved)).toBe(contents.labelOf(resolved))
-    expect(contents.compareContents(resolved, unresolved)).toBeLessThan(0)
+    expect(contents.of(unresolved).label).toBe(contents.of(resolved).label)
+    expect(resolved).toBeLessThan(unresolved)
   })
 
   it('gives an incomplete package a content of its own, after its unresolved one', () => {
@@ -29,8 +29,8 @@ describe('LockfileContents', () => {
     const incomplete = contents.content({ package: k, unresolved: true, incomplete: true })
     expect(incomplete).not.toBe(unresolved)
     expect(contents.of(incomplete).subject).toEqual({ package: k, unresolved: true, incomplete: true })
-    expect(contents.labelOf(incomplete)).toBe(contents.labelOf(unresolved))
-    expect(contents.compareContents(unresolved, incomplete)).toBeLessThan(0)
+    expect(contents.of(incomplete).label).toBe(contents.of(unresolved).label)
+    expect(unresolved).toBeLessThan(incomplete)
   })
 
   it('writes a package one group resolves and another does not as one replacement', async () => {
@@ -46,7 +46,7 @@ describe('LockfileContents', () => {
       contents.content({ package: k, unresolved: true }),
     ]
     const { groups } = await encoder.addMember(
-      await lockfileGraph(graph, [[1], [], [3], []]),
+      lockfileGraph(graph, [[1], [], [3], []]),
       [[0], [2]],
     )
     const encoding = await encoder.finish()

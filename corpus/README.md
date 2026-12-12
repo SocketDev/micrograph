@@ -15,7 +15,9 @@ Language-neutral cases, read by the TypeScript and Rust tests alike.
 - `format/write.jsonl`: builder input (nodes, overlay values) and the exact micrograph text.
 - `format/store.jsonl`: how stores are made (a document loaded, documents added, builder batches), composed in turn, and the micrograph text they write or the first refusal. Also read by `crates/micrograph/tests/corpus.rs`.
 - `format/roundtrip.jsonl`: names a micrograph in `format/micrographs/` and its macrograph in `format/macrographs/`.
-- Format cases name an overlay `registry`, declared in `src/testing/test-corpus.ts`, and are read by `src/format/format-corpus.vitest.ts`.
+- `format/lockfile.jsonl`: lockfile encoder input, members added in turn (`contents`, `children`, `groups`, optional `declarations` and `asked`), and the encoding `expected`; a content is a label shifted left by `flags` bits, labels ordered as numbers. Read by `src/lockfile/lockfile-corpus.vitest.ts` and `crates/micrograph/tests/lockfile.rs`.
+- `format/lockfile-form.jsonl`: a document, optional `declared` (`name` and `subject` of the overlay `lockfileForm` reads, and its `paths` by node position), and the spec's extensions' `expected` problems. Read by the same runners.
+- `format/validate.jsonl`, `text.jsonl`, `write.jsonl` and `roundtrip.jsonl` cases name an overlay `registry`, declared in `src/testing/test-corpus.ts`, and are read by `src/format/format-corpus.vitest.ts`.
 
 ## Expected answers
 

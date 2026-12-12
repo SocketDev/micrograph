@@ -1,0 +1,32 @@
+pub mod encoding;
+pub mod form;
+#[cfg(test)]
+mod tests;
+
+use crate::graph::document::Problem;
+use crate::graph::problems::core_graph;
+use crate::spec::Spec;
+use crate::work::Done;
+use form::{Declared, bind_extensions};
+
+/// The spec's extensions on a document's JSON text, past its own rules: a
+/// document that breaks those gets their breaks alone.
+pub fn extension_problems<'a>(
+    spec: &Spec,
+    json: &[u8],
+    declared: impl Fn(&str) -> Option<Declared<'a>>,
+) -> Done<Vec<Problem>> {
+    let extensions = bind_extensions(spec)?;
+    let core = core_graph(spec, json)?;
+    let Some((layout, records)) = core.graph else {
+        return Ok(core.problems);
+    };
+    let mut problems = Vec::new();
+    for extension in &extensions {
+        let declared = declared(extension.declarations());
+        for problem in extension.breaks(spec, &records, declared.as_ref())? {
+            problems.push(problem.placed(spec, &layout));
+        }
+    }
+    Ok(problems)
+}

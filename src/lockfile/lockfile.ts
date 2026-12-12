@@ -11,7 +11,6 @@ export type LockfileSubject =
 const UNRESOLVED = 1
 const INCOMPLETE = 2
 const FLAG_BITS = 2
-const FLAG_MASK = (1 << FLAG_BITS) - 1
 
 type Content = {
   readonly subject: LockfileSubject
@@ -20,6 +19,7 @@ type Content = {
 
 // A package is a stored node or a batch's ref, whichever `idOf` reads.
 export class LockfileContents implements LockfileOrder {
+  readonly flagBits = FLAG_BITS
   private readonly packageLabels = new Map<number, number>()
   private readonly memberLabels = new Map<string, number>()
   private readonly subjects: LockfileSubject[] = []
@@ -73,10 +73,6 @@ export class LockfileContents implements LockfileOrder {
     return { subject: { package: subject.package, ...flags }, label }
   }
 
-  labelOf(content: number): number {
-    return content >> FLAG_BITS
-  }
-
   compareLabels(a: number, b: number): number {
     if (a === b) {
       return 0
@@ -93,13 +89,6 @@ export class LockfileContents implements LockfileOrder {
       return compareCodeUnits(left.member, right.member)
     }
     return 'package' in left ? -1 : 1
-  }
-
-  compareContents(a: number, b: number): number {
-    return (
-      this.compareLabels(a >> FLAG_BITS, b >> FLAG_BITS) ||
-      (a & FLAG_MASK) - (b & FLAG_MASK)
-    )
   }
 
   private id(pkg: number): string {

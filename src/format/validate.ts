@@ -1,11 +1,7 @@
 import { MICRO_SBOM_SPEC } from './document.js'
-import { bindGraphExtensions } from '../graph/graph-extensions.js'
+import { engine } from '../engine/engine.js'
 import { graphNodePlace } from '../graph/graph-layout.js'
-import {
-  graphCoreProblems,
-  graphExtensionProblems,
-} from '../graph/graph-validate.js'
-import { LOCKFILE_FORM } from '../lockfile/lockfile-form.js'
+import { graphCoreProblems } from '../graph/graph-validate.js'
 import {
   GraphOverlayError,
   documentSubjectGraph,
@@ -23,13 +19,22 @@ import {
 } from '../overlay/overlay-registry.js'
 import { MICRO_SBOM_BUILT_INS } from './micro-sbom-built-ins.js'
 import { GraphRecordReader, graphItemBudget } from '../overlay/overlay-records.js'
+import { rethrowing } from '../query/graph-query.js'
 
 import type { GraphItemReader } from '../overlay/overlay-items.js'
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
+import type { NativeOverlayPaths, NativeSpec } from '../query/graph-query-native.js'
 
 const SPEC = MICRO_SBOM_SPEC
 
-const EXTENSIONS = bindGraphExtensions(SPEC, [LOCKFILE_FORM])
+const EXTENSION_RULES = new Set(SPEC.extensions.map(({ rule }) => rule))
+
+const EXTENSION_OVERLAYS = SPEC.extensions.flatMap(({ params }) => {
+  const name = params.get('declarations')
+  return typeof name === 'string' ? [name] : []
+})
+
+let engineSpec: NativeSpec | undefined
 
 const MICRO_SBOM_RULES = [
   'W0',
@@ -206,28 +211,44 @@ export async function validateMicroSBOM<Values>(
   if (!lockfileForm) {
     return problems
   }
-  for (const problem of await graphExtensionProblems(
-    EXTENSIONS,
-    core.graph,
-    name => {
-      if (!isGraphOverlayName(registry, name)) {
-        return undefined
-      }
-      const spec = registry[name]
-      const subject = isGraphSharedSpec(spec)
-        ? undefined
-        : SPEC.subjects.get(spec.subject)
-      const values = scopedRecords.has(name)
-        ? walked[registered.findIndex(overlay => overlay.name === name)]
-        : []
-      return subject && Array.isArray(values)
-        ? { subject, paths: values.map(({ path }) => path) }
-        : undefined
-    },
-  )) {
-    problems.push({ ...problem, rule: rule(problem.rule) })
+  const overlayPaths: NativeOverlayPaths[] = []
+  for (const name of EXTENSION_OVERLAYS) {
+    if (!isGraphOverlayName(registry, name)) {
+      continue
+    }
+    const spec = registry[name]
+    const values = scopedRecords.has(name)
+      ? walked[registered.findIndex(overlay => overlay.name === name)]
+      : []
+    if (!isGraphSharedSpec(spec) && SPEC.subjects.has(spec.subject) && Array.isArray(values)) {
+      overlayPaths.push({ name, subject: spec.subject, paths: flatPaths(values) })
+    }
+  }
+  const { NativeSpec, extensionProblemsOf } = engine()
+  engineSpec ??= new NativeSpec(SPEC.source)
+  const text = new TextEncoder().encode(JSON.stringify(doc))
+  for (const problem of await rethrowing(extensionProblemsOf(engineSpec, text, overlayPaths))) {
+    if (!EXTENSION_RULES.has(problem.rule)) {
+      throw new Error(`The engine breaks ${problem.rule} on a document whose own rules hold`)
+    }
+    problems.push({
+      rule: rule(problem.rule),
+      ...(problem.block === undefined ? {} : { block: problem.block }),
+      ...(problem.at === undefined ? {} : { at: problem.at }),
+      detail: problem.detail,
+    })
   }
   return problems
+}
+
+function flatPaths(values: readonly { readonly path: readonly number[] }[]): Int32Array {
+  const flat = new Int32Array(values.reduce((size, { path }) => size + path.length, 0))
+  let at = 0
+  for (const { path } of values) {
+    flat.set(path, at)
+    at += path.length
+  }
+  return flat
 }
 
 function rule(name: string): MicroSBOMRule {

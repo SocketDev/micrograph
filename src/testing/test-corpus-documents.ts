@@ -88,7 +88,7 @@ export async function lockfileDocument(
       )
       added.push(
         await encoder.addMember(
-          await lockfileGraph(
+          lockfileGraph(
             subjects.map(subject => contents.content(subject)),
             plan?.children ?? [],
           ),

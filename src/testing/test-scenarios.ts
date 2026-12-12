@@ -656,7 +656,7 @@ async function randomLockfile(
     )
     const declarations = next() < 0.5 ? [pick(size)] : []
     const added = await encoder.addMember(
-      await lockfileGraph(graph, children),
+      lockfileGraph(graph, children),
       groups,
       declarations,
     )

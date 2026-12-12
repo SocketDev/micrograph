@@ -2,6 +2,8 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+pub mod lockfile;
+
 use std::any::Any;
 use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
@@ -95,6 +97,24 @@ pub struct NativeProblem {
     pub detail: String,
 }
 
+impl From<Problem> for NativeProblem {
+    fn from(
+        Problem {
+            rule,
+            block,
+            at,
+            detail,
+        }: Problem,
+    ) -> Self {
+        NativeProblem {
+            rule,
+            block,
+            at: at.map(|at| at as f64),
+            detail,
+        }
+    }
+}
+
 pub struct CoreProblemsTask {
     spec: Arc<Spec>,
     document: Buffer,
@@ -114,22 +134,7 @@ impl Task for CoreProblemsTask {
     }
 
     fn resolve(&mut self, _: Env, problems: Vec<Problem>) -> napi::Result<Vec<NativeProblem>> {
-        Ok(problems
-            .into_iter()
-            .map(
-                |Problem {
-                     rule,
-                     block,
-                     at,
-                     detail,
-                 }| NativeProblem {
-                    rule,
-                    block,
-                    at: at.map(|at| at as f64),
-                    detail,
-                },
-            )
-            .collect())
+        Ok(problems.into_iter().map(NativeProblem::from).collect())
     }
 }
 
@@ -179,6 +184,12 @@ pub struct NativeEngine {
     overlays: Mutex<Overlays>,
     default_memory_limit: f64,
     engine: Arc<Mutex<Engine>>,
+}
+
+fn starts_cover(starts: &[u32], values: usize) -> bool {
+    starts.first() == Some(&0)
+        && starts.windows(2).all(|pair| pair[0] <= pair[1])
+        && starts.last().copied() == u32::try_from(values).ok()
 }
 
 pub(crate) fn locked<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -244,10 +255,7 @@ impl NativeEngine {
         texts: Vec<String>,
     ) -> napi::Result<()> {
         let starts = starts.to_vec();
-        let ordered = starts.first() == Some(&0)
-            && starts.windows(2).all(|pair| pair[0] <= pair[1])
-            && starts.len() == texts.len() + 1
-            && starts.last().copied() == u32::try_from(paths.len()).ok();
+        let ordered = starts.len() == texts.len() + 1 && starts_cover(&starts, paths.len());
         if !ordered {
             return Err(Error::new(
                 Status::InvalidArg,
