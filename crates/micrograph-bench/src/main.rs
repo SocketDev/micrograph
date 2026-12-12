@@ -133,6 +133,7 @@ const USAGE: &str = "usage: micrograph-bench <dir> list
        micrograph-bench <dir> <query> cold|warm <runs>
        micrograph-bench <dir> <query> mem
        micrograph-bench <dir> <query> digest
+       micrograph-bench <dir> <query> stream
        micrograph-bench <dir> <query> bound
        micrograph-bench <dir> session <rounds>
 
@@ -143,6 +144,8 @@ HOST_MARKS names the overlays whose subjects the host could not resolve, comma-s
 `bound` runs the query under a fraction of each limit it needs warm, and reports how far
 each refusal passed its limit and how far its allocations passed the bytes it counted;
 AUDIT_TRACE_MB prints where allocations first pass what is counted by that much.
+`stream` reads a cold run's chunks as a host would, dropping each, and reports when the
+first came, the whole run's time and the most it allocated.
 `session` runs every query in turn on one engine, `rounds` times, and reports per round
 what the runs built and what the cache keeps; CACHE_LIMIT_MB sets its limit.";
 
@@ -327,6 +330,7 @@ fn main() -> ExitCode {
             .and_then(|runs| timed(dir, name, round == "warm", runs)),
         [dir, name, mem] if mem == "mem" => measured(dir, name),
         [dir, name, digest] if digest == "digest" => digested(dir, name),
+        [dir, name, stream] if stream == "stream" => streamed(dir, name),
         [dir, name, bound] if bound == "bound" => bounded(dir, name),
         [dir, session, rounds] if session == "session" => rounds
             .parse::<usize>()
@@ -478,6 +482,40 @@ fn digested(dir: &str, name: &str) -> Result<(), String> {
             hasher.finish()
         );
         return Ok(());
+    }
+}
+
+fn streamed(dir: &str, name: &str) -> Result<(), String> {
+    let setup = Setup::read(dir, name)?;
+    let mut engine = setup.engine()?;
+    let options = setup.options(&engine)?;
+    let start = peak_from_now();
+    let started = Instant::now();
+    let mut cursor = engine
+        .start(&setup.node, &setup.plan, &options, setup.overlays.clone())
+        .map_err(failed)?;
+    let (mut first, mut chunks, mut bytes) = (None, 0, 0);
+    loop {
+        let chunk = cursor
+            .next(&mut engine, RUN_CHUNK_BYTES, usize::MAX)
+            .map_err(failed)?;
+        first.get_or_insert_with(|| started.elapsed().as_secs_f64() * 1000.0);
+        if chunk.end {
+            let ms = started.elapsed().as_secs_f64() * 1000.0;
+            let end: serde_json::Value =
+                serde_json::from_str(&chunk.json).map_err(|e| e.to_string())?;
+            println!(
+                "{name} stream: first {:.1} ms, total {ms:.1} ms, chunks {chunks}, items {} MB, held {} MB | peak {} MB, {}",
+                first.unwrap_or(ms),
+                mb(bytes as f64),
+                mb(end["stats"]["held"].as_f64().unwrap_or(0.0)),
+                mb(peak().saturating_sub(start) as f64),
+                end["status"]
+            );
+            return Ok(());
+        }
+        chunks += 1;
+        bytes += chunk.json.len();
     }
 }
 

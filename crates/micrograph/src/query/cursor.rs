@@ -76,7 +76,7 @@ impl Cursor {
         if let Ok(value) = &self.outcome
             && self.items.is_none()
         {
-            match Items::new(value, &mut self.work) {
+            match Items::new(value, &mut engine.space, &mut self.work) {
                 Ok(items) => self.items = Some(items),
                 Err(fail) => {
                     self.fail(fail)?;
@@ -90,8 +90,14 @@ impl Cursor {
         {
             let mut handles = Handles::default();
             let mut writer = Writer::new(&mut self.work, &mut self.writing, value, largest);
-            let (written, failed) =
-                writer.run(value, items, &mut self.carried, max_bytes, &mut handles);
+            let (written, failed) = writer.run(
+                value,
+                items,
+                &mut engine.space,
+                &mut self.carried,
+                max_bytes,
+                &mut handles,
+            );
             let json = writer.finish();
             if let Some(fail) = failed {
                 self.fail(fail)?;
@@ -178,8 +184,7 @@ mod tests {
     use super::Cursor;
     use crate::graph::records::Records;
     use crate::query::encode;
-    use crate::query::engine::{Answer, Engine, HostMarks, RunOptions, Value};
-    use crate::query::explain::Explanation;
+    use crate::query::engine::{Answer, Engine, HostMarks, RunOptions, Value, Variant};
     use crate::query::node::{LIMITS, Node, compile};
     use crate::query::overlays::Overlays;
     use crate::spec::Spec;
@@ -488,16 +493,15 @@ mod tests {
 
     #[test]
     fn fails_memory_while_writing_an_item_and_keeps_those_before() {
-        let explained = |package: i32, size: usize| Explanation {
+        let variant = |package: i32, size: i32| Variant {
+            workspace: Vec::new(),
             package,
-            states: (0..size as i32).map(|node| (1, node)).collect(),
-            edges: (1..size).map(|at| (at - 1, at)).collect(),
-            attributions: Vec::new(),
+            dependencies: (0..size).collect(),
         };
-        let value = Value::Explain(Arc::new(vec![
-            explained(1, 2),
-            explained(2, 2),
-            explained(3, 100_000),
+        let value = Value::Variants(Arc::new(vec![
+            variant(1, 2),
+            variant(2, 2),
+            variant(3, 100_000),
         ]));
         let answer = value.heap_bytes() as f64;
         let mut meter = options(f64::INFINITY).meter;

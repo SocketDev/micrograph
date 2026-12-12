@@ -10,12 +10,14 @@ use crate::query::counts::Count;
 use crate::query::cursor::Cursor;
 use crate::query::encode;
 use crate::query::ends::{Ends, Positions, words_for};
-use crate::query::explain::{Attributing, Explanation};
+use crate::query::explain::{Attributing, Explaining};
 use crate::query::members::{Crossings, Entry, Unresolved};
 use crate::query::model::Model;
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
-use crate::query::relation::{Chained, Dropped, Near, Placed, Reach, Reading, Relation, Why};
+use crate::query::relation::{
+    Chained, Dropped, Near, Placed, Reach, Reading, Relation, WhyListing,
+};
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Listers, Operation, Row, SetBuilder, Space, SubjectSet,
     charge_sort, combine_sets, lift_to, lower_one, lower_to, sorted_unique,
@@ -145,10 +147,10 @@ pub enum Value {
     Graphs(Arc<Relation>),
     Shortest(Arc<Chained<(i32, i32)>>),
     All(Arc<Placed>),
-    Why(Arc<Why>),
+    Why(Arc<WhyListing>),
     Dropped(Arc<Vec<Dropped>>),
     Variants(Arc<Vec<Variant>>),
-    Explain(Arc<Vec<Explanation>>),
+    Explain(Arc<Explaining>),
 }
 
 // Sets and relations hold their own bytes; a shared list counts once per answer.
@@ -1470,20 +1472,14 @@ impl Scope<'_> {
                 cross,
                 total,
                 by_source,
-            } => self.domain_paths(
-                engine,
-                (packages, sources, *cross),
-                scope,
-                |relation, named, _, work| {
-                    Ok(Value::Why(Arc::new(relation.why(
-                        &named,
-                        *k as usize,
-                        *total,
-                        *by_source,
-                        work,
-                    )?)))
-                },
-            ),
+            } => {
+                let (relation, listers, packages) =
+                    self.domain_relation(engine, (packages, sources, *cross), scope)?;
+                let asked = (*k as usize, *total, *by_source);
+                Ok(Value::Why(Arc::new(
+                    relation.why(listers, packages, asked, self.work)?,
+                )))
+            }
             Node::Dropped {
                 packages,
                 sources,
@@ -1527,31 +1523,16 @@ impl Scope<'_> {
                 let attributing =
                     Attributing::new(&spec, walk, &engine.overlays, overlays, self.work)?;
                 let model = engine.model(&domain.walk, self.work)?;
-                let unranked = self.domain_paths(
-                    engine,
-                    (packages, sources, *cross),
-                    scope,
-                    |relation, named, engine, work| {
-                        let mut found = Held::new(work);
-                        for (package, targets) in named {
-                            let (explained, held) = relation.explained(targets, work)?;
-                            if !explained.states.is_empty() {
-                                let unranked = attributing.explain(
-                                    &model,
-                                    walk,
-                                    package,
-                                    explained,
-                                    &mut engine.space,
-                                    work,
-                                )?;
-                                found.push_held(unranked, held)?;
-                            }
-                        }
-                        Ok(found)
-                    },
-                )?;
-                let found = attributing.attribute(&mut engine.space, unranked, self.work)?;
-                Ok(Value::Explain(Arc::new(found.into_vec())))
+                let (relation, listers, packages) =
+                    self.domain_relation(engine, (packages, sources, *cross), scope)?;
+                Ok(Value::Explain(Arc::new(Explaining {
+                    spec,
+                    relation,
+                    listers,
+                    packages,
+                    attributing,
+                    model,
+                })))
             }
             Node::Graph { input } => Ok(Value::Graphs(self.relation_of(engine, input, scope)?)),
             Node::Sources { input } => {
@@ -1602,10 +1583,23 @@ impl Scope<'_> {
     fn domain_paths<T>(
         &mut self,
         engine: &mut Engine,
-        (packages, sources, cross): (&Node, &Option<Box<Node>>, Option<node::Entry>),
+        asked: (&Node, &Option<Box<Node>>, Option<node::Entry>),
         scope: &mut HashMap<String, Value>,
         then: impl FnOnce(&Relation, Named, &mut Engine, &mut Work) -> Done<T>,
     ) -> Done<T> {
+        let (relation, listers, packages) = self.domain_relation(engine, asked, scope)?;
+        let named = named_in(&packages, &listers);
+        then(&relation, named, engine, self.work)
+    }
+
+    // The relation from the sources to the packages' dependencies, the packages' dependencies
+    // and the packages that have any.
+    fn domain_relation(
+        &mut self,
+        engine: &mut Engine,
+        (packages, sources, cross): (&Node, &Option<Box<Node>>, Option<node::Entry>),
+        scope: &mut HashMap<String, Value>,
+    ) -> Done<(Relation, Arc<Listers>, Vec<i32>)> {
         let spec = engine.spec.clone();
         let (domain, walk) = spec.domain_walk()?;
         let members = walk.cross.map_or(walk.from, |crossing| crossing.into);
@@ -1615,9 +1609,9 @@ impl Scope<'_> {
             None => Arc::new(self.matching(engine, members, None, None, false)?),
         };
         let listers = Self::named_by(engine, domain, self.work)?;
-        let (named, targets) = dependencies_of(&packages, &listers, self.work)?;
+        let (packages, targets) = dependencies_of(&packages, &listers, self.work)?;
         let relation = self.paths_relation(engine, &domain.walk, cross, &sources, &targets)?;
-        then(&relation, named, engine, self.work)
+        Ok((relation, listers, packages))
     }
 
     fn named_by(engine: &mut Engine, domain: &Domain, work: &mut Work) -> Done<Arc<Listers>> {
@@ -3478,17 +3472,19 @@ impl Engine {
 // Per package with dependencies, those naming it, ascending.
 type Named<'a> = Vec<(i32, &'a [i32])>;
 
-fn dependencies_of<'a>(
+// The packages some dependency names, and those dependencies, ascending.
+fn dependencies_of(
     packages: &[i32],
-    listers: &'a Listers,
+    listers: &Listers,
     work: &mut Work,
-) -> Done<(Named<'a>, Vec<i32>)> {
+) -> Done<(Vec<i32>, Vec<i32>)> {
     work.steps(packages.len())?;
-    let named: Named = packages
+    let named: Vec<i32> = packages
         .iter()
-        .filter_map(|package| Some((*package, listers.get(package)?.as_slice())))
+        .copied()
+        .filter(|package| listers.contains_key(package))
         .collect();
-    let mut targets: Vec<i32> = named
+    let mut targets: Vec<i32> = named_in(&named, listers)
         .iter()
         .flat_map(|(_, listers)| listers.iter().copied())
         .collect();
@@ -3496,6 +3492,13 @@ fn dependencies_of<'a>(
     targets.sort_unstable();
     targets.dedup();
     Ok((named, targets))
+}
+
+fn named_in<'a>(packages: &[i32], listers: &'a Listers) -> Named<'a> {
+    packages
+        .iter()
+        .filter_map(|package| Some((*package, listers.get(package)?.as_slice())))
+        .collect()
 }
 
 fn entry_of(entry: node::Entry) -> Entry {

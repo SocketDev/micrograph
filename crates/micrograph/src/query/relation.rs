@@ -11,7 +11,7 @@ use crate::query::counts::{Count, Counts, affords, sized};
 use crate::query::hits::{Components, Lists};
 use crate::query::members::{Entry, enter_of, entered_from};
 use crate::query::model::{Model, components_of, reverse_of};
-use crate::query::subjects::{charge_sort, sorted_unique};
+use crate::query::subjects::{Listers, charge_sort, sorted_unique};
 use crate::util::bytes::{HeapBytes, grown_table, table_bytes, table_bytes_for};
 use crate::util::hybrid::HybridSet;
 use crate::util::interner::Symbol;
@@ -377,9 +377,18 @@ impl<K: HeapBytes> HeapBytes for Chained<K> {
     }
 }
 
-impl HeapBytes for Why {
+impl HeapBytes for WhyListing {
     fn heap_bytes(&self) -> usize {
-        self.chained.heap_bytes() + self.totals.heap_bytes()
+        self.packages.heap_bytes()
+            + self.merged.heap_bytes()
+            + self.partitions.heap_bytes()
+            + self.totals.heap_bytes()
+    }
+}
+
+impl HeapBytes for WhyItem {
+    fn heap_bytes(&self) -> usize {
+        self.chains.heap_bytes() + self.paths.heap_bytes() + self.total.heap_bytes()
     }
 }
 
@@ -482,13 +491,227 @@ impl<K> Chained<K> {
     }
 }
 
-/// `why`'s chained paths, keyed by package and source, with each item's total when asked.
-pub struct Why {
-    pub chained: Chained<(i32, Option<i32>)>,
-    pub totals: Option<Counts>,
+/// `why`'s items, per package with a path and by source when asked, listed as they are
+/// written.
+pub struct WhyListing {
+    relation: Relation,
+    listers: Arc<Listers>,
+    packages: Vec<i32>,
+    // Every source's roots as one partition, when items are not by source.
+    merged: Option<Vec<(i32, i32)>>,
+    // Per item, its package's index and its partition.
+    partitions: Vec<(u32, u32)>,
+    totals: Option<Counts>,
+    apart: bool,
+    cap: usize,
 }
 
-type Partition<'a> = (Option<i32>, &'a [(i32, i32)]);
+impl WhyListing {
+    fn partition(&self, at: u32) -> (Option<i32>, &[(i32, i32)]) {
+        match &self.merged {
+            Some(merged) => (None, merged),
+            None => {
+                let (source, roots) = &self.relation.roots[at as usize];
+                (Some(*source), roots)
+            }
+        }
+    }
+
+    fn partition_count(&self) -> usize {
+        match &self.merged {
+            Some(_) => 1,
+            None => self.relation.roots.len(),
+        }
+    }
+
+    fn dependencies(&self, package: u32) -> &[i32] {
+        let package = self.packages[package as usize];
+        self.listers.get(&package).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// One `why` item: the chains it lists first and its paths, numbered across items (§6).
+pub struct WhyItem {
+    pub package: i32,
+    pub source: Option<i32>,
+    pub chains: Vec<Chain>,
+    pub paths: Vec<u32>,
+    pub total: Option<Count>,
+}
+
+/// §6's `why` value, a package's items listed at a time.
+// Apart groups share no chain, so a group's chains go once it is listed.
+pub struct WhyItems {
+    listing: Arc<WhyListing>,
+    shared: Shared,
+    next: usize,
+    chains: Chains,
+    numbering: Numbering,
+    // Chains built before those `chains` holds.
+    dropped: usize,
+    // The group's items left to write, last first.
+    ready: Vec<WhyItem>,
+    held: Ticket,
+}
+
+impl WhyItems {
+    pub fn new(listing: Arc<WhyListing>, work: &mut Work) -> Done<WhyItems> {
+        let shared = Shared::new(&listing.relation, work)?;
+        let chains = Chains::new(listing.apart, work)?;
+        Ok(WhyItems {
+            listing,
+            shared,
+            next: 0,
+            chains,
+            numbering: Numbering {
+                renamed: Vec::new(),
+                next: 0,
+                held: work.ticket(),
+            },
+            dropped: 0,
+            ready: Vec::new(),
+            held: work.ticket(),
+        })
+    }
+
+    pub fn done(&self) -> bool {
+        self.ready.is_empty() && self.next == self.listing.partitions.len()
+    }
+
+    pub fn next(&mut self, work: &mut Work) -> Done<Option<WhyItem>> {
+        if self.ready.is_empty() && !self.done() {
+            self.list_group(work)?;
+        }
+        let item = self.ready.pop();
+        if let Some(item) = &item {
+            self.held.release(item.heap_bytes());
+        }
+        Ok(item)
+    }
+
+    fn list_group(&mut self, work: &mut Work) -> Done<()> {
+        let listing = self.listing.clone();
+        let start = self.next;
+        let package = listing.partitions[start].0;
+        let group = &listing.partitions[start..];
+        let group = &group[..group.partition_point(|&(at, _)| at == package)];
+        self.next += group.len();
+        self.chains.group();
+        let dependencies = listing.dependencies(package);
+        let is_target = |node| dependencies.binary_search(&node).is_ok();
+        let _lists = work.take(group.len() * size_of::<&[(i32, i32)]>())?;
+        let lists: Vec<&[(i32, i32)]> = group
+            .iter()
+            .map(|&(_, partition)| listing.partition(partition).1)
+            .collect();
+        let lister = Lister::new(
+            &listing.relation,
+            &mut self.shared,
+            is_target,
+            listing.cap,
+            &lists,
+            work,
+        )?;
+        let mut suffixes = Suffixes::new(lister, work);
+        for (at, &(package, partition)) in group.iter().enumerate() {
+            let (source, roots) = listing.partition(partition);
+            let from = self.chains.paths.len();
+            suffixes.paths(roots, &mut self.chains, work)?;
+            let (chains, paths) = self.numbering.item(&self.chains, from, work)?;
+            let total = listing.totals.as_ref().map(|totals| totals.get(start + at));
+            let item = WhyItem {
+                package: listing.packages[package as usize],
+                source,
+                chains,
+                paths,
+                total,
+            };
+            self.held.add(item.total.heap_bytes())?;
+            self.held.room(&mut self.ready, 1)?;
+            self.ready.push(item);
+        }
+        drop(suffixes);
+        self.ready.reverse();
+        self.chains.paths = Vec::new();
+        if self.listing.apart || self.next == self.listing.partitions.len() {
+            if self.numbering.next as usize != self.dropped + self.chains.chains.len() {
+                return crate::work::error("A chain is built for no listed path");
+            }
+            if self.listing.apart {
+                self.dropped += self.chains.chains.len();
+                self.chains.chains = Vec::new();
+                self.numbering.renamed = Vec::new();
+            }
+        }
+        self.chains.counted()?;
+        self.numbering
+            .held
+            .resize(self.numbering.renamed.heap_bytes())?;
+        self.held.resize(
+            self.ready.capacity() * size_of::<WhyItem>()
+                + self.ready.iter().map(HeapBytes::heap_bytes).sum::<usize>(),
+        )
+    }
+}
+
+// The ids listed paths gave chains so far.
+struct Numbering {
+    // Per chain built, its id once a listed path takes one, or `NONE`.
+    renamed: Vec<u32>,
+    next: u32,
+    held: Ticket,
+}
+
+impl Numbering {
+    // §6's numbering: each path from its last state back, each chain no earlier path listed
+    // takes the next id. The item's new chains, by id, and its paths' ids.
+    fn item(
+        &mut self,
+        chains: &Chains,
+        from: usize,
+        work: &mut Work,
+    ) -> Done<(Vec<Chain>, Vec<u32>)> {
+        let Chains { chains, paths, .. } = chains;
+        let heads = &paths[from..];
+        let more = chains.len() - self.renamed.len();
+        self.held.room(&mut self.renamed, more)?;
+        self.renamed.resize(chains.len(), NONE);
+        let renamed = &mut self.renamed;
+        self.held.add(size_of_val(heads))?;
+        let mut listed = Vec::with_capacity(heads.len());
+        let mut item = Vec::new();
+        for &head in heads {
+            let mut fresh = 0;
+            let mut at = head;
+            while at != NONE && renamed[at as usize] == NONE {
+                work.one()?;
+                fresh += 1;
+                at = chains[at as usize].next;
+            }
+            if self.next.checked_add(fresh).is_none() {
+                return crate::work::error("More chains than an id can name");
+            }
+            self.held.room(&mut item, fresh as usize)?;
+            let start = item.len();
+            let mut at = head;
+            for id in (self.next..self.next + fresh).rev() {
+                renamed[at as usize] = id;
+                item.push(chains[at as usize]);
+                at = chains[at as usize].next;
+            }
+            item[start..].reverse();
+            self.next += fresh;
+            listed.push(renamed[head as usize]);
+        }
+        work.steps(2 * item.len())?;
+        for chain in &mut item {
+            if let Some(next) = chain.next() {
+                chain.next = renamed[next as usize];
+            }
+        }
+        Ok((item, listed))
+    }
+}
 
 pub struct Reach {
     pub source: i32,
@@ -1767,47 +1990,53 @@ impl Relation {
     }
 
     /// Per package, and per source with `by_source`, the first `cap` paths in path order to any
-    /// of its dependencies (§5), as chains, bounded before any is listed (B3). Dependencies
-    /// ascending.
+    /// of its dependencies (§5), to list as chains, bounded before any is listed (B3).
+    /// Dependencies ascending.
     pub fn why(
-        &self,
-        packages: &[(i32, &[i32])],
-        cap: usize,
-        total: bool,
-        by_source: bool,
+        self,
+        listers: Arc<Listers>,
+        packages: Vec<i32>,
+        (cap, total, by_source): (usize, bool, bool),
         work: &mut Work,
-    ) -> Done<Why> {
+    ) -> Done<WhyListing> {
         let mut scratch = work.ticket();
-        let mut merged = Vec::new();
-        let sources: Vec<Partition> = if by_source {
-            scratch.add(self.roots.len() * size_of::<Partition>())?;
-            self.roots
-                .iter()
-                .map(|(source, roots)| (Some(*source), roots.as_slice()))
-                .collect()
-        } else {
-            let all = self.roots.iter().map(|(_, roots)| roots.len()).sum();
-            scratch.room(&mut merged, all)?;
-            scratch.add(size_of::<Partition>())?;
-            merged.extend(
-                self.roots
-                    .iter()
-                    .flat_map(|(_, roots)| roots.iter().copied()),
-            );
-            charge_sort(merged.len(), work)?;
-            merged.sort_unstable();
-            merged.dedup();
-            vec![(None, merged.as_slice())]
+        let merged = (!by_source)
+            .then(|| -> Done<Vec<(i32, i32)>> {
+                let all = self.roots.iter().map(|(_, roots)| roots.len()).sum();
+                let mut merged = Vec::new();
+                scratch.room(&mut merged, all)?;
+                merged.extend(
+                    self.roots
+                        .iter()
+                        .flat_map(|(_, roots)| roots.iter().copied()),
+                );
+                charge_sort(merged.len(), work)?;
+                merged.sort_unstable();
+                merged.dedup();
+                Ok(merged)
+            })
+            .transpose()?;
+        let mut listing = WhyListing {
+            relation: self,
+            listers,
+            packages,
+            merged,
+            partitions: Vec::new(),
+            totals: None,
+            apart: false,
+            cap,
         };
         let lists = work.take(
-            sources.len() * size_of::<&[(i32, i32)]>() + packages.len() * size_of::<&[i32]>(),
+            listing.partition_count() * size_of::<&[(i32, i32)]>()
+                + listing.packages.len() * size_of::<&[i32]>(),
         )?;
-        let partitions: Vec<&[(i32, i32)]> = sources.iter().map(|&(_, roots)| roots).collect();
-        let groups: Vec<&[i32]> = packages
-            .iter()
-            .map(|&(_, dependencies)| dependencies)
+        let partitions: Vec<&[(i32, i32)]> = (0..listing.partition_count() as u32)
+            .map(|at| listing.partition(at).1)
             .collect();
-        let (mut found, mut held) = self.tallied(&partitions, &groups, work)?;
+        let groups: Vec<&[i32]> = (0..listing.packages.len() as u32)
+            .map(|package| listing.dependencies(package))
+            .collect();
+        let (mut found, mut held) = listing.relation.tallied(&partitions, &groups, work)?;
         drop((partitions, groups, lists));
         charge_sort(found.len(), work)?;
         found.sort_unstable_by_key(|pair| (pair.group, pair.partition));
@@ -1824,30 +2053,11 @@ impl Relation {
         }
         drop(held);
         bound.afforded(work)?;
-        let apart = targets_disjoint(packages, &partitions, work)?;
-        let mut shared = Shared::new(self, work)?;
-        let mut listing = Listing::new(partitions.len(), apart, work)?;
-        for group in partitions.chunk_by(|a, b| a.0 == b.0) {
-            listing.chains.group();
-            let dependencies = packages[group[0].0 as usize].1;
-            let is_target = |node| dependencies.binary_search(&node).is_ok();
-            let lists: Vec<&[(i32, i32)]> = group
-                .iter()
-                .map(|&(_, source)| sources[source as usize].1)
-                .collect();
-            let lister = Lister::new(self, &mut shared, is_target, cap, &lists, work)?;
-            let mut suffixes = Suffixes::new(lister, work);
-            for &(package, source) in group {
-                let (source, roots) = sources[source as usize];
-                suffixes.paths(roots, &mut listing.chains, work)?;
-                listing.close((packages[package as usize].0, source))?;
-            }
-        }
-        drop(shared);
-        Ok(Why {
-            chained: listing.chained(work)?,
-            totals: total.then(|| totals.into_inner()),
-        })
+        listing.apart = targets_disjoint(&listing, &partitions, work)?;
+        listing.partitions = partitions.into_vec();
+        listing.totals = total.then(|| totals.into_inner());
+        drop(scratch);
+        Ok(listing)
     }
 
     fn routes(&self, work: &mut Work) -> Done<Routes> {
@@ -2046,6 +2256,18 @@ struct Chains {
 }
 
 impl Chains {
+    fn new(apart: bool, work: &mut Work) -> Done<Chains> {
+        let mut chains = Chains {
+            chains: Vec::new(),
+            ids: HashTable::new(),
+            apart,
+            paths: Vec::new(),
+            held: work.ticket(),
+        };
+        chains.counted()?;
+        Ok(chains)
+    }
+
     fn counted(&mut self) -> Done<()> {
         let bytes = self.chains.heap_bytes() + self.ids.allocation_size() + self.paths.heap_bytes();
         self.held.resize(bytes)
@@ -2103,14 +2325,7 @@ struct Listing<K> {
 
 impl<K: HeapBytes> Listing<K> {
     fn new(items: usize, apart: bool, work: &mut Work) -> Done<Listing<K>> {
-        let mut chains = Chains {
-            chains: Vec::new(),
-            ids: HashTable::new(),
-            apart,
-            paths: Vec::new(),
-            held: work.ticket(),
-        };
-        chains.counted()?;
+        let chains = Chains::new(apart, work)?;
         let items = Vec::with_capacity(items);
         let held = work.take(items.heap_bytes())?;
         Ok(Listing {
@@ -2656,13 +2871,13 @@ fn table_room<T>(table: &HashTable<T>, held: &mut Ticket) -> Done<bool> {
 }
 
 fn targets_disjoint(
-    packages: &[(i32, &[i32])],
+    listing: &WhyListing,
     partitions: &[(u32, u32)],
     work: &mut Work,
 ) -> Done<bool> {
     let mut targets: Held<i32> = Held::new(work);
     for group in partitions.chunk_by(|a, b| a.0 == b.0) {
-        targets.extend_from_slice(packages[group[0].0 as usize].1)?;
+        targets.extend_from_slice(listing.dependencies(group[0].0))?;
     }
     charge_sort(targets.len(), work)?;
     let (mut targets, _counting) = targets.into_parts();
@@ -2677,9 +2892,10 @@ mod tests {
 
     use rustc_hash::FxHashSet as FxSet;
 
-    use super::{Reading, Relation, crossed_cycles, read};
+    use super::{Chain, Reading, Relation, WhyItems, crossed_cycles, read};
     use crate::graph::records::Records;
     use crate::query::model::Model;
+    use crate::query::subjects::Listers;
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::work::{Done, Meter, Work, unmetered};
@@ -2860,20 +3076,24 @@ mod tests {
     }
 
     #[test]
-    fn why_lists_a_chain_once_across_packages_sharing_a_dependency() {
+    fn why_numbers_chains_across_packages_and_lists_shared_ones_once() {
         let spec = Spec::compile(ROUTES).expect("spec");
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
         let (model, _held) =
             Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
         let mut work = unmetered();
-        let relation = relation(&model, from, &[6, 7], &[2, 3], &mut work).expect("build");
-        let packages: [(i32, &[i32]); 3] = [(100, &[2, 3]), (101, &[2]), (102, &[3])];
+        let listers: Arc<Listers> = Arc::new(
+            [(100, vec![2, 3]), (101, vec![2]), (102, vec![3])]
+                .into_iter()
+                .collect(),
+        );
         let seven = vec![(6, 0), (6, 2)];
         let eight = vec![(7, 0), (7, 3)];
         let expected = [
             (
                 false,
+                vec![100, 101, 102],
                 vec![
                     (100, 4, vec![seven.clone(), eight.clone()]),
                     (101, 0, vec![seven.clone()]),
@@ -2882,34 +3102,50 @@ mod tests {
             ),
             (
                 true,
+                vec![100, 101, 102],
                 vec![
                     (100, 2, vec![seven.clone()]),
                     (100, 2, vec![eight.clone()]),
-                    (101, 0, vec![seven]),
-                    (102, 0, vec![eight]),
+                    (101, 0, vec![seven.clone()]),
+                    (102, 0, vec![eight.clone()]),
                 ],
             ),
+            (
+                false,
+                vec![101, 102],
+                vec![(101, 2, vec![seven]), (102, 2, vec![eight])],
+            ),
         ];
-        for (by_source, expected) in expected {
-            let why = relation
-                .why(&packages, 10, false, by_source, &mut work)
+        for (by_source, packages, expected) in expected {
+            let relation = relation(&model, from, &[6, 7], &[2, 3], &mut work).expect("build");
+            let listing = relation
+                .why(listers.clone(), packages, (10, false, by_source), &mut work)
                 .expect("why");
-            let chained = &why.chained;
+            let mut listed = WhyItems::new(Arc::new(listing), &mut work).expect("items");
+            let mut chains = Vec::new();
+            let mut items = Vec::new();
+            while let Some(item) = listed.next(&mut work).expect("item") {
+                chains.extend_from_slice(&item.chains);
+                items.push((item.package, item.chains.len(), item.paths));
+            }
             let states = |id: u32| {
                 let mut states = Vec::new();
                 let mut at = Some(id);
                 while let Some(id) = at {
-                    let chain = chained.chains[id as usize];
+                    let chain: Chain = chains[id as usize];
                     states.push((chain.read, chain.node));
                     at = chain.next();
                 }
                 states
             };
-            let items: Vec<_> = (0..chained.items.len())
-                .map(|at| {
-                    let (&(package, _), chains, paths) = chained.item(at);
-                    let paths: Vec<_> = paths.iter().map(|&id| states(id)).collect();
-                    (package, chains.len(), paths)
+            let items: Vec<_> = items
+                .into_iter()
+                .map(|(package, chains, paths)| {
+                    (
+                        package,
+                        chains,
+                        paths.into_iter().map(states).collect::<Vec<_>>(),
+                    )
                 })
                 .collect();
             assert_eq!(items, expected, "by source: {by_source}");
