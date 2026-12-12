@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>micrograph explorer</title>
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#f7f3ef,#17121a);--surface:light-dark(#fff,#221a26);--surface2:light-dark(#fbf8f5,#1d1620);
+--line:light-dark(#e8e0d9,#352a3a);--line2:light-dark(#d6ccc3,#4a3b50);
+--ink:light-dark(#18181b,#f3eee9);--mute:light-dark(#625b66,#b5a9ba);--faint:light-dark(#8f8794,#8a7f8f);
+--bar:#29202e;--bar2:#322735;--bar3:#3c2f40;--bar-ink:#f7f3ef;--on-bar:#cfc4d3;--bar-focus:#463849;
+--accent:#ff0095;--accent2:#8735d9;--focus:#ff5cb8;--grad:linear-gradient(135deg,var(--accent),var(--accent2));
+--up:light-dark(#d1006f,#ff6cc0);--down:light-dark(#6d28d9,#b794f6);--dev:light-dark(#b85f17,#fcb07a);--twice:light-dark(#2c7a4b,#97e0af);
+--dot:light-dark(#cbbfc4,#4d3f52);--grey-bg:light-dark(#f2eff3,#29222c);
+--ease:cubic-bezier(.2,.7,.2,1);--mono:ui-monospace,"SF Mono",Menlo,monospace;
+--sh:0 1px 2px rgba(16,16,24,.04);--sh2:0 8px 24px rgba(16,16,24,.10),0 2px 6px rgba(16,16,24,.05)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.top{position:sticky;top:0;z-index:20;background:var(--bar);color:var(--bar-ink);box-shadow:0 1px 0 var(--bar3)}
+.bar{display:flex;align-items:center;gap:14px;padding:10px 18px}
+.brand{display:flex;align-items:center;gap:10px;font:700 18px/1 system-ui,sans-serif;letter-spacing:-.01em;white-space:nowrap}
+.mark{width:28px;height:28px;border-radius:8px;background:var(--grad);display:grid;place-items:center;flex:none;font-size:17px;color:#fff}
+.src{font-size:13px;color:var(--on-bar);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.search{position:relative;flex:1;max-width:460px;margin-left:auto}
+.search label{display:flex;align-items:center;gap:8px;background:var(--bar2);border:1px solid var(--bar3);border-radius:10px;padding:0 10px}
+.search label:focus-within{border-color:var(--focus);background:var(--bar-focus)}
+.search input{flex:1;border:0;background:none;outline:0;padding:8px 0;color:var(--bar-ink)}
+.search input::placeholder{color:var(--on-bar);opacity:.8}
+.search .ms{font:12px var(--mono);color:var(--on-bar)}
+.results{position:absolute;left:0;right:0;top:calc(100% + 6px);background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:12px;box-shadow:var(--sh2);max-height:360px;overflow:auto;display:none;padding:4px}
+.results.on{display:block}
+.results button{display:block;width:100%;text-align:left;border:0;background:none;padding:6px 10px;border-radius:8px;font:13px var(--mono);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.results button:hover{background:var(--grey-bg)}
+.results p{margin:6px 10px;color:var(--faint);font-size:12px}
+.ibtn{width:34px;height:34px;border-radius:10px;border:1px solid var(--bar3);background:var(--bar2);display:grid;place-items:center;color:var(--bar-ink);flex:none}
+.meter{display:grid;grid-template-columns:auto auto auto minmax(160px,1fr) auto auto;gap:4px 22px;align-items:end;padding:10px 18px 12px;background:var(--bar2);border-top:1px solid var(--bar3)}
+.m{display:flex;flex-direction:column;gap:2px}
+.m b{font:700 28px/1 var(--mono);letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:#fff}
+.m b small{font-size:14px;font-weight:600;color:var(--on-bar);margin-left:2px}
+.m.big b{font-size:34px;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.m.big b small{color:var(--on-bar);-webkit-text-fill-color:var(--on-bar)}
+.m span{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--on-bar)}
+.m i{font:12px var(--mono);font-style:normal;color:var(--on-bar);max-width:420px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.spark{width:100%;height:42px;display:block}
+.facts{display:flex;flex-direction:column;gap:3px;font:12px var(--mono);color:var(--on-bar);white-space:nowrap}
+.facts em{font-style:normal;color:#fff}
+main{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(380px,1fr);gap:16px;padding:16px 18px 32px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--sh);overflow:hidden}
+.ph{display:flex;align-items:baseline;gap:10px;padding:12px 14px 8px;flex-wrap:wrap}
+.ph h2{font:700 16px/1.2 system-ui,sans-serif;margin:0}
+.ph .hint{font-size:12px;color:var(--faint)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;padding:0 14px 8px;font-size:12px;color:var(--mute)}
+.legend span{display:flex;align-items:center;gap:6px}.legend i{width:9px;height:9px;border-radius:50%;background:var(--c)}
+.stage{position:relative}
+canvas{display:block;width:100%;height:calc(100vh - 250px);min-height:420px;cursor:crosshair}
+.tip{position:absolute;pointer-events:none;background:var(--bar);color:var(--bar-ink);border-radius:10px;padding:8px 10px;font-size:12px;box-shadow:var(--sh2);max-width:360px;opacity:0;transition:opacity .12s;z-index:5}
+.tip.on{opacity:1}.tip b{font:600 12px var(--mono);display:block;margin-bottom:2px;overflow-wrap:anywhere}
+.tip .q{color:var(--on-bar);font-family:var(--mono)}
+.bands{display:flex;justify-content:space-between;padding:6px 14px 10px;font-size:11px;color:var(--faint)}
+.focus{display:flex;flex-direction:column;max-height:calc(100vh - 160px);overflow:auto}
+.fh{padding:14px 16px 10px;border-bottom:1px solid var(--line);background:linear-gradient(180deg,color-mix(in srgb,var(--accent) 7%,var(--surface)),var(--surface));position:sticky;top:0;z-index:2}
+.fh h2{font:600 16px/1.3 var(--mono);margin:2px 0 6px;overflow-wrap:anywhere}
+.fh .k{font-size:12px;color:var(--mute)}
+.badges{display:flex;flex-wrap:wrap;gap:6px}
+.badge{font-size:12px;font-weight:600;padding:1px 9px;border-radius:999px;background:color-mix(in srgb,var(--c) 14%,transparent);color:var(--c)}
+.empty{padding:40px 22px;color:var(--mute);text-align:center}
+.empty h3{font:700 18px/1.3 system-ui,sans-serif;color:var(--ink);margin:0 0 6px}
+.card{padding:12px 16px;border-bottom:1px solid var(--line)}
+.card:last-child{border:0}
+.ch{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:6px}
+.ch h3{font:600 14px/1.3 system-ui,sans-serif;margin:0}
+.lat{font:11px var(--mono);color:var(--faint);white-space:nowrap;text-align:right}
+.lat b{color:var(--accent);font-weight:600}
+.q{font:11px var(--mono);color:var(--faint);margin:-2px 0 8px;overflow-wrap:anywhere}
+.num{font:700 22px/1.2 var(--mono);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.note{font-size:12px;color:var(--mute)}
+.caveat{font-size:12px;color:var(--dev);margin-top:4px}
+.list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px;max-height:220px;overflow:auto}
+.list li{display:flex;gap:8px;align-items:baseline;font-size:12px;padding:2px 0}
+.list .n{font:600 12px var(--mono);color:var(--mute);min-width:56px;text-align:right;font-variant-numeric:tabular-nums}
+.pk{border:0;background:none;padding:0;font:12px var(--mono);color:var(--ink);text-decoration:underline;text-decoration-color:var(--line2);text-underline-offset:2px;text-align:left;overflow-wrap:anywhere}
+.pk:hover{color:var(--accent);text-decoration-color:var(--accent)}
+.chips{display:flex;flex-wrap:wrap;gap:4px}
+.chip{font:12px var(--mono);border:1px solid var(--line);border-radius:999px;padding:1px 8px;background:var(--surface2)}
+.path{font:11px var(--mono);color:var(--mute);overflow-wrap:anywhere}
+.tree{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface2)}
+.tree svg{display:block}
+.tree text{font:11px var(--mono);fill:var(--ink)}
+.tree .lbl{cursor:pointer}.tree .lbl:hover text{fill:var(--accent)}
+.tree path{fill:none;stroke:var(--line2);stroke-width:1.5}
+.tree path.cross{stroke:var(--down);stroke-dasharray:4 3}
+.tree path.back{stroke:var(--up);stroke-dasharray:1 3}
+.tree circle{fill:var(--surface);stroke:var(--mute);stroke-width:1.5}
+.tree circle.x{fill:var(--accent);stroke:var(--accent)}
+.tree .grp rect{fill:var(--down);stroke:none}
+.tree .grp text{fill:var(--mute)}
+footer{grid-column:1/-1;font-size:12px;color:var(--faint);display:flex;flex-wrap:wrap;gap:6px 18px}
+footer code{font:12px var(--mono)}
+@media(max-width:1000px){main{grid-template-columns:1fr}.meter{grid-template-columns:repeat(3,auto)}.focus{max-height:none}}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <div class="brand"><span class="mark">μ</span><span>micrograph explorer</span></div>
+    <span class="src" id="src">Loading</span>
+    <div class="search">
+      <label><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q" type="search" placeholder="Find a package (engine glob match)" autocomplete="off" aria-label="Find a package"><span class="ms" id="qms"></span></label>
+      <div class="results" id="results"></div>
+    </div>
+    <button class="ibtn" id="theme" title="Theme" aria-label="Switch theme"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><path d="M12 1v3M12 20v3M1 12h3M20 12h3"/></svg></button>
+  </div>
+  <div class="meter" aria-live="polite">
+    <div class="m big" title="Sum of the engine's own stats.ms for the queries of the last hover, click or search, measured inside the native engine"><span>Engine time · last interaction</span><b id="engine">–</b><i id="engine-detail">hover a dot</i></div>
+    <div class="m" title="Browser fetch, from request to parsed answer: engine time plus waiting for the server's one-at-a-time queue, shaping the answer, HTTP and JSON"><span>Round trip · browser</span><b id="trip">–</b><i id="trip-detail">&nbsp;</i></div>
+    <div class="m" title="Queries the server's engine has answered since it started"><span>Queries answered</span><b id="answered">0</b><i id="pct">p50 – · p95 –</i></div>
+    <div class="m" title="Engine time of recent interactions, log scale"><span>Engine time · recent (log)</span><svg class="spark" id="spark" viewBox="0 0 200 42" preserveAspectRatio="none"></svg></div>
+    <div class="facts" title="The engine's memory for the last interaction: held is the most one of its queries held at once (B5), against that query's memory limit; built is cache they built (B6)">
+      <span>engine held <em id="held">–</em> of <em id="limit">–</em> limit</span>
+      <span>engine built <em id="built">–</em> cache</span>
+      <span>steps <em id="steps">–</em> · server RSS <em id="rss">–</em></span>
+    </div>
+    <div class="facts" title="The loaded document">
+      <span>file <em id="bytes">–</em> raw · <em id="brotli">–</em> brotli</span>
+      <span><em id="nodes">–</em> nodes · <em id="edges">–</em> edges</span>
+      <span><em id="pkgs">–</em> packages · <em id="members">–</em> members</span>
+    </div>
+  </div>
+</header>
+<main>
+  <section class="panel">
+    <div class="ph"><h2>Every package</h2><span class="hint">Move the mouse: each dot under it asks the engine for its dependents and what it brings in. Click to explain it.</span></div>
+    <div class="legend" id="legend"></div>
+    <div class="stage"><canvas id="cv"></canvas><div class="tip" id="tip"></div></div>
+    <div class="bands"><span>← brought in directly by a group</span><span>deeper in the trees →</span></div>
+  </section>
+  <section class="panel focus" id="focus">
+    <div class="empty"><h3>Pick a package</h3><p>Click a dot, or find one by name. Every answer on this side is a fresh engine query, with its own engine time.</p></div>
+  </section>
+  <footer id="foot"></footer>
+</main>
+<script>
+{
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const short = (id) => String(id).replace(/^pkg:[^/]+\//, '');
+const ms = (v) => (v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : Math.round(v).toString());
+const bytes = (n) => (n == null ? '…' : n < 1e3 ? `${n} B` : n < 1e6 ? `${(n / 1e3).toFixed(1)} kB` : `${(n / 1e6).toFixed(1)} MB`);
+const num = (n) => Math.round(Number(n)).toLocaleString();
+const big = (s) => BigInt(s).toLocaleString();
+const sum = (xs, f) => xs.reduce((s, x) => s + f(x), 0);
+const head = (xs, n, f) => xs.slice(0, n).map(f).join(' ') + (xs.length > n ? ` <span class="note">+${num(xs.length - n)}</span>` : '');
+const clip = (s, n) => (s.length > n ? `${s.slice(0, Math.ceil(n / 2) - 1)}…${s.slice(-Math.floor(n / 2))}` : s);
+
+let O = null, TEXT = {};
+let hovered = -1, focused = -1, up = new Set(), down = new Set();
+const recent = [];
+const ctl = {};
+
+async function ask(kind, path) {
+  ctl[kind]?.abort();
+  const c = (ctl[kind] = new AbortController());
+  const t0 = performance.now();
+  try {
+    const res = await fetch(path, { signal: c.signal });
+    if (!res.ok) throw new Error(await res.text());
+    const body = await res.json();
+    meter(body, performance.now() - t0, kind);
+    sample(body.timings);
+    return body;
+  } catch (e) {
+    if (e.name !== 'AbortError') console.error(e);
+    return null;
+  }
+}
+
+function meter(body, trip, kind) {
+  const t = body.timings ?? [];
+  if (t.length) {
+    $('#engine').innerHTML = `${ms(sum(t, (x) => x.stats.ms))}<small>ms</small>`;
+    $('#engine-detail').textContent = `${kind}: ${t.length} quer${t.length === 1 ? 'y' : 'ies'} · ${t.map((x) => `${x.query} ${ms(x.stats.ms)}`).join(' · ')}`;
+    $('#trip').innerHTML = trip == null ? '–' : `${ms(trip)}<small>ms</small>`;
+    $('#trip-detail').textContent = `server wall ${ms(sum(t, (x) => x.wallMs))} ms`;
+    const peak = t.reduce((a, x) => (x.stats.held > a.stats.held ? x : a));
+    $('#held').textContent = bytes(peak.stats.held);
+    $('#limit').textContent = bytes(peak.memoryLimit);
+    $('#built').textContent = bytes(sum(t, (x) => x.stats.built));
+    $('#steps').textContent = num(sum(t, (x) => x.stats.steps));
+    for (const id of ['#engine', '#trip']) $(id).animate([{ filter: 'brightness(1.8)' }, { filter: 'none' }], { duration: 500, easing: 'cubic-bezier(.2,.7,.2,1)' });
+  }
+  const s = body.server;
+  if (s) {
+    $('#answered').textContent = num(s.answered);
+    $('#rss').textContent = bytes(s.rss);
+    $('#brotli').textContent = bytes(s.brotli);
+  }
+}
+
+function sample(timings) {
+  if (!timings?.length) return;
+  recent.push(sum(timings, (x) => x.stats.ms));
+  if (recent.length > 120) recent.shift();
+  const sorted = [...recent].sort((a, b) => a - b);
+  const q = (p) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
+  $('#pct').textContent = `per interaction: p50 ${ms(q(0.5))} · p95 ${ms(q(0.95))} ms (last ${recent.length})`;
+  const max = sorted[sorted.length - 1] || 0.001, w = 200 / 120;
+  $('#spark').innerHTML = recent.map((v, i) => {
+    const h = Math.max(1.5, (Math.log1p(v) / Math.log1p(max)) * 40);
+    return `<rect x="${(120 - recent.length + i) * w}" y="${42 - h}" width="${w * 0.7}" height="${h}" rx=".6" fill="url(#g)"/>`;
+  }).join('') + '<defs><linearGradient id="g" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#ff0095"/><stop offset="1" stop-color="#8735d9"/></linearGradient></defs>';
+}
+
+const cv = $('#cv'), g = cv.getContext('2d');
+let dots = [], W = 0, H = 0, C = null;
+// Canvas cannot read light-dark(); an element's computed color resolves it.
+const probe = document.body.appendChild(document.createElement('i'));
+const css = (v) => { probe.style.color = `var(${v})`; return getComputedStyle(probe).color; };
+const colors = () => (C ??= Object.fromEntries(['dot', 'up', 'down', 'dev', 'twice', 'ink', 'accent', 'surface'].map((k) => [k, css(`--${k}`)])));
+
+function layout() {
+  const r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  W = r.width; H = r.height;
+  cv.width = W * dpr; cv.height = H * dpr;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const bands = [];
+  O.packages.forEach((p, i) => (bands[p.band] ??= []).push(i));
+  for (const band of bands) band?.sort((a, b) => O.packages[a].rank - O.packages[b].rank);
+  const pad = 14, n = O.packages.length;
+  let s = Math.max(3, Math.sqrt(((W - 2 * pad) * (H - 2 * pad)) / n) * 0.9);
+  for (let tries = 0; tries < 12; tries++) {
+    const rows = Math.max(1, Math.floor((H - 2 * pad) / s)), gap = Math.min(18, s * 2);
+    let x = pad;
+    dots = new Array(n);
+    for (const band of bands) {
+      if (!band) continue;
+      const cols = Math.ceil(band.length / rows), here = Math.ceil(band.length / cols);
+      const top = pad + (H - 2 * pad - here * s) / 2;
+      band.forEach((p, k) => { dots[p] = { x: x + Math.floor(k / here) * s + s / 2, y: top + (k % here) * s + s / 2 }; });
+      x += cols * s + gap;
+    }
+    if (x - gap <= W - pad || s <= 3) break;
+    s = Math.max(3, s * 0.95);
+  }
+  draw();
+}
+
+function draw() {
+  if (!O) return;
+  const k = colors();
+  g.clearRect(0, 0, W, H);
+  const r = Math.max(1.4, Math.min(3.2, Math.sqrt((W * H) / O.packages.length) * 0.22));
+  const lit = hovered >= 0 && (up.size || down.size);
+  const paint = (i, color, rad) => { const d = dots[i]; g.fillStyle = color; g.beginPath(); g.arc(d.x, d.y, rad, 0, 7); g.fill(); };
+  O.packages.forEach((p, i) => paint(i, p.reads > 1 ? k.twice : p.devOnly ? k.dev : k.dot, r));
+  if (lit) {
+    g.globalAlpha = 0.6; g.fillStyle = k.surface; g.fillRect(0, 0, W, H); g.globalAlpha = 1;
+    for (const i of down) paint(i, k.down, r + 0.4);
+    for (const i of up) paint(i, k.up, r + 0.4);
+  }
+  for (const [i, color] of [[focused, k.ink], [hovered, k.accent]]) {
+    if (i < 0) continue;
+    const d = dots[i];
+    g.strokeStyle = color; g.lineWidth = 2; g.beginPath(); g.arc(d.x, d.y, r + 4, 0, 7); g.stroke();
+    paint(i, color, r + 1);
+  }
+}
+
+function nearest(x, y) {
+  let best = -1, bd = 196;
+  for (let i = 0; i < dots.length; i++) {
+    const dx = dots[i].x - x, dy = dots[i].y - y, d = dx * dx + dy * dy;
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
+}
+
+let pending = -1, frame = 0;
+cv.addEventListener('mousemove', (e) => {
+  const r = cv.getBoundingClientRect();
+  const p = nearest(e.clientX - r.left, e.clientY - r.top);
+  if (p === pending) return;
+  pending = p;
+  cancelAnimationFrame(frame);
+  frame = requestAnimationFrame(() => hover(p));
+});
+cv.addEventListener('mouseleave', () => { pending = -1; cancelAnimationFrame(frame); hover(-1); });
+cv.addEventListener('click', () => { if (hovered >= 0) focus(hovered); });
+
+async function hover(p) {
+  hovered = p;
+  up = new Set(); down = new Set();
+  if (p < 0) { ctl.hover?.abort(); $('#tip').classList.remove('on'); draw(); return; }
+  tip(p, '<div class="q">asking…</div>');
+  draw();
+  const body = await ask('hover', `/api/hover?p=${p}`);
+  if (hovered !== p) return;
+  const bad = body?.timings.find((t) => !t.ok);
+  if (!body || bad) { tip(p, bad ? failed(bad) : '<div class="caveat">The request failed.</div>'); return; }
+  up = new Set(body.dependents); down = new Set(body.bringsIn);
+  tip(p, `<div><span style="color:var(--up)">●</span> ${num(body.dependents.length)} dependents · <span style="color:var(--down)">●</span> ${num(body.bringsIn.length)} brought in</div><div class="q">engine ${body.timings.map((t) => ms(t.stats.ms)).join(' + ')} ms</div>`);
+  draw();
+}
+
+function tip(p, html) {
+  const el = $('#tip'), pk = O.packages[p], d = dots[p];
+  const flags = [pk.devOnly && 'development only', pk.reads > 1 && `read ${pk.reads} ways`].filter(Boolean).join(' · ');
+  el.innerHTML = `<b>${esc(short(pk.id))}</b>${flags ? `<div>${esc(flags)}</div>` : ''}${html}`;
+  el.style.left = `${Math.min(d.x + 14, W - 240)}px`;
+  el.style.top = `${d.y + 14 > H - 70 ? d.y - 70 : d.y + 14}px`;
+  el.classList.add('on');
+}
+
+const lat = (t) => `<span class="lat" title="engine stats.ms · steps · held bytes"><b>${ms(t.stats.ms)} ms</b> · ${num(t.stats.steps)} steps · ${bytes(t.stats.held)}</span>`;
+const caveat = (t) => (t.caveat ? `<div class="caveat">Exact as the document states it; ${num(t.caveat)} unresolved node${t.caveat === 1 ? '' : 's'} read could change it (query language §7).</div>` : '');
+const failed = (t) => (t.ok ? '' : `<div class="caveat">${['steps', 'time', 'memory'].includes(t.error.kind) ? `The engine stopped at its ${esc(t.error.kind)} limit.` : `The engine could not answer (${esc(t.error.kind)}): ${esc(t.error.message)}`}</div>`);
+const pkBtn = (i) => `<button class="pk" data-p="${i}">${esc(short(O.packages[i].id))}</button>`;
+
+function dag(why) {
+  if (!why.chains.length) return '<p class="note">No group reaches it: it is listed only as unreached, or as a member\'s own package.</p>';
+  const ch = why.chains, sink = `p${focused}`, nodes = new Map(), edges = new Map();
+  const node = (key, label, pkg, group) => (nodes.get(key) ?? nodes.set(key, { key, label, pkg, group, next: new Set() }).get(key)).key;
+  const link = (a, b, read, cross) => {
+    if (a === b) return;
+    nodes.get(a).next.add(b);
+    const id = `${a}>${b}`;
+    const e = edges.get(id) ?? edges.set(id, { a, b, reads: new Set(), cross: false, paths: 0 }).get(id);
+    e.reads.add(read); e.cross ||= cross; e.paths++;
+  };
+  for (const p of why.paths) {
+    let prev = node(`g${ch[p].read}`, ch[p].read, -1, true), read = ch[p].read;
+    for (let c = p; c >= 0; c = ch[c].next) {
+      const s = ch[c], k = node(s.pkg >= 0 ? `p${s.pkg}` : `m${s.label}`, s.label, s.pkg, false);
+      link(prev, k, s.read, s.read !== read);
+      prev = k; read = s.read;
+    }
+  }
+  const layer = new Map([[sink, 0]]), visiting = new Set();
+  const depth = (k) => {
+    if (layer.has(k)) return layer.get(k);
+    if (visiting.has(k)) return 0;
+    visiting.add(k);
+    let d = 0;
+    for (const n of nodes.get(k).next) d = Math.max(d, depth(n) + 1);
+    visiting.delete(k);
+    layer.set(k, d);
+    return d;
+  };
+  const inner = [...nodes.values()].filter((n) => !n.group).map((n) => n.key);
+  const outer = Math.max(...inner.map(depth)) + 1;
+  for (const n of nodes.values()) if (n.group) layer.set(n.key, outer);
+  const layers = [];
+  for (const k of nodes.keys()) (layers[layer.get(k)] ??= []).push(k);
+  const rowH = 26, colW = 150, y = new Map();
+  for (const keys of layers) {
+    if (!keys) continue;
+    const bary = new Map(keys.map((k) => {
+      const ys = [...nodes.get(k).next].filter((n) => y.has(n)).map((n) => y.get(n));
+      return [k, ys.length ? sum(ys, (v) => v) / ys.length : 0];
+    }));
+    keys.sort((a, b) => bary.get(a) - bary.get(b));
+    let last = -Infinity;
+    for (const k of keys) { last = Math.max(bary.get(k), last + rowH); y.set(k, last); }
+  }
+  const ys = [...y.values()], top = Math.min(...ys) - 22;
+  const left = 16 + 6.7 * Math.max(0, ...[...nodes.values()].filter((n) => n.group).map((n) => clip(n.label, 26).length));
+  const height = Math.max(...ys) - top + 16, width = left + (layers.length - 1) * colW + 220;
+  const X = (k) => width - 220 - layer.get(k) * colW, Y = (k) => y.get(k) - top;
+  let svg = '', backs = 0;
+  for (const e of edges.values()) {
+    const x1 = X(e.a), y1 = Y(e.a), x2 = X(e.b), y2 = Y(e.b), reads = [...e.reads].join(', ');
+    const back = layer.get(e.a) <= layer.get(e.b);
+    if (back) backs++;
+    svg += `<path class="${back ? 'back' : e.cross ? 'cross' : ''}" style="stroke-width:${1.2 + Math.log2(e.paths)}" d="M${x1} ${y1} C${x1 + colW / 2} ${y1} ${x2 - colW / 2} ${y2} ${x2} ${y2}"><title>${e.paths} of the drawn paths, ${e.cross ? 'crossing into' : 'in'} ${esc(reads)}</title></path>`;
+  }
+  for (const n of nodes.values()) {
+    const x = X(n.key), yy = Y(n.key), lab = n.pkg >= 0 ? short(n.label) : n.label;
+    if (n.key === sink) {
+      svg += `<circle class="x" cx="${x}" cy="${yy}" r="6"/><text x="${x + 10}" y="${yy + 4}">${esc(short(n.label))}</text>`;
+    } else if (n.group) {
+      svg += `<g class="grp"><rect x="${x - 4}" y="${yy - 4}" width="8" height="8" rx="1.5"/><text x="${x - 8}" y="${yy + 4}" text-anchor="end">${esc(clip(lab, 26))}</text><title>Group ${esc(lab)}: the paths start in it</title></g>`;
+    } else {
+      svg += `<g class="lbl" data-p="${n.pkg}"><circle cx="${x}" cy="${yy}" r="4"/><text x="${x}" y="${yy - 8}" text-anchor="middle">${esc(clip(lab, 21))}</text><title>${esc(n.label)}</title></g>`;
+    }
+  }
+  return `<div class="tree" id="tree"><svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${svg}</svg></div>${backs ? `<p class="note">Dotted: ${backs} edge${backs === 1 ? '' : 's'} closing a cycle among packages.</p>` : ''}`;
+}
+
+function groups(v, color) {
+  return `<div class="chips" style="--c:var(${color})">${v.length ? head(v, 48, (s) => `<span class="chip">${esc(s.member)} · ${esc(s.group)}</span>`) : '<span class="note">None.</span>'}</div>`;
+}
+
+const CARDS = {
+  why: ['Why is it here?', (v) => `<div class="num">${big(v.total)} <span class="note">paths from every member, counted exactly; the ${v.paths.length} shortest drawn as one graph, ending here</span></div>${dag(v)}<p class="note">One node per package. Squares: the groups the paths start in. Thicker: shared by more of the drawn paths. Dashed: crosses a module dependency into another member's group.</p>`],
+  members: ['Which members reach it', (v) => (v.length
+    ? `<ul class="list">${v.map((m) => `<li><span class="n">${big(m.total)}</span><span><b>${esc(m.member)}</b> <span class="path">paths${m.targets > 1 ? `, to ${m.targets} of its dependency records` : ''}</span></span></li>`).join('')}</ul><p class="note">${v.length} of ${num(O.document.members)} members reach it; exact path counts per member, crossing module dependencies.</p>`
+    : '<p class="note">No member reaches it.</p>')],
+  introducedBy: ['Introduced by', (v) => {
+    const by = new Map();
+    for (const u of v) (by.get(u.label) ?? by.set(u.label, { pkg: u.pkg, uses: [] }).get(u.label)).uses.push(`${u.member} · ${u.group}`);
+    return by.size
+      ? `<ul class="list">${[...by].map(([label, d]) => `<li><span class="n">${d.uses.length}×</span><span>${d.pkg >= 0 ? pkBtn(d.pkg) : esc(label)} <span class="path">${esc(d.uses.slice(0, 6).join(', '))}${d.uses.length > 6 ? ` +${d.uses.length - 6}` : ''}</span></span></li>`).join('')}</ul><p class="note">The direct dependencies of each group whose trees bring it in.</p>`
+      : '<p class="note">No direct dependency brings it in.</p>';
+  }],
+  prodGroups: ['Used by production groups', (v) => groups(v, '--down')],
+  devGroups: ['Used by development groups', (v) => groups(v, '--dev')],
+  directDependents: ['Who depends on it directly', (v) => `<div class="num">${num(v.length)}</div><div class="chips">${head(v, 60, pkBtn)}</div>`],
+  explain: ['Size of the why-graph', (v) => (v ? `<div class="num">${num(v.states)} <span class="note">states · ${num(v.edges)} edges · ${num(v.reads)} groups read</span></div><p class="note">Every state and edge on some path to it, in one graph.</p>` : '')],
+};
+const ORDER = ['why', 'members', 'prodGroups', 'devGroups', 'introducedBy', 'directDependents', 'explain'];
+
+function verdict(prod, dev) {
+  if (prod.length + dev.length === 0) return '';
+  const [t, c] = prod.length === 0 ? ['development only', '--dev'] : dev.length ? ['production and development', '--down'] : ['production only', '--down'];
+  return `<span class="badge" style="--c:var(${c})">${t}</span>`;
+}
+
+async function focus(p) {
+  focused = p;
+  draw();
+  ctl.focus?.abort();
+  const c = (ctl.focus = new AbortController());
+  const t0 = performance.now();
+  const pk = O.packages[p], answers = {}, timings = [];
+  const shown = ORDER.filter((q) => q in TEXT);
+  $('#focus').innerHTML = `<div class="fh"><div class="k">Focused package${short(pk.id) === pk.id ? '' : ` · ${esc(pk.id)}`}</div><h2>${esc(short(pk.id))}</h2><div class="badges" id="badges">${pk.reads > 1 ? `<span class="badge" style="--c:var(--twice)">read ${pk.reads} ways in a workspace</span>` : ''}</div></div>`
+    + shown.map((q) => `<div class="card" id="card-${q}"><div class="ch"><h3>${CARDS[q][0]}</h3><span class="lat">asking…</span></div><div class="q">${esc(TEXT[q])}</div></div>`).join('')
+    + '<div class="card" id="card-dependsOn"><div class="ch"><h3>What it brings in directly</h3></div></div>';
+  const fail = (message) => {
+    const pending = [...document.querySelectorAll('#focus .lat')].filter((el) => el.textContent === 'asking…');
+    for (const el of pending) el.textContent = 'failed';
+    if (pending.length) $('#badges').insertAdjacentHTML('beforeend', `<span class="caveat">${esc(message)}</span>`);
+  };
+  let reader;
+  try {
+    const res = await fetch(`/api/focus?p=${p}`, { signal: c.signal });
+    if (!res.ok) throw new Error(await res.text());
+    reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  } catch (e) { if (!c.signal.aborted) fail(e.message); return; }
+  let buf = '';
+  for (;;) {
+    let chunk;
+    try { chunk = await reader.read(); } catch (e) { if (!c.signal.aborted) fail(e.message); return; }
+    if (c.signal.aborted) return;
+    if (chunk.done) { sample(timings); fail('The answer stream ended early.'); return; }
+    buf += chunk.value;
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = JSON.parse(buf.slice(0, nl));
+      buf = buf.slice(nl + 1);
+      if (line.error) {
+        fail(line.error);
+      } else if (line.dependsOn) {
+        $('#card-dependsOn').insertAdjacentHTML('beforeend', `<div class="chips">${line.dependsOn.length ? line.dependsOn.map(pkBtn).join(' ') : '<span class="note">Nothing: a leaf.</span>'}</div><p class="note">Read from its dependency records in the document.</p>`);
+      } else {
+        const t = line.timings[0];
+        if (t.ok) answers[line.query] = line.value;
+        timings.push(t);
+        meter({ timings, server: line.server }, performance.now() - t0, 'focus');
+        $(`#card-${line.query}`).innerHTML = `<div class="ch"><h3>${CARDS[line.query][0]}</h3>${lat(t)}</div><div class="q">${esc(TEXT[line.query])}</div>${failed(t)}${t.ok ? CARDS[line.query][1](line.value) : ''}${caveat(t)}`;
+        if (line.query === 'why') { const tr = $('#tree'); if (tr) tr.scrollLeft = tr.scrollWidth; }
+        if ((line.query === 'prodGroups' || line.query === 'devGroups') && answers.prodGroups && answers.devGroups) $('#badges').insertAdjacentHTML('afterbegin', verdict(answers.prodGroups, answers.devGroups));
+      }
+    }
+  }
+}
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-p]');
+  if (el && Number(el.dataset.p) >= 0) { focus(Number(el.dataset.p)); $('#results').classList.remove('on'); }
+});
+document.addEventListener('mouseover', (e) => {
+  const el = e.target.closest('[data-p]');
+  if (el && Number(el.dataset.p) >= 0 && Number(el.dataset.p) !== hovered) hover(Number(el.dataset.p));
+});
+
+document.addEventListener('mouseout', (e) => {
+  const el = e.target.closest('[data-p]');
+  if (el && !el.contains(e.relatedTarget) && Number(el.dataset.p) === hovered) hover(-1);
+});
+
+let st;
+$('#q').addEventListener('input', () => {
+  clearTimeout(st);
+  st = setTimeout(async () => {
+    const v = $('#q').value.trim();
+    if (!v) { ctl.search?.abort(); $('#results').classList.remove('on'); return; }
+    const body = await ask('search', `/api/search?q=${encodeURIComponent(v)}`);
+    if (!body) return;
+    const t = body.timings[0];
+    $('#qms').textContent = `${ms(t.stats.ms)} ms`;
+    $('#results').innerHTML = !t.ok ? failed(t) : body.packages.map((i) => `<button data-p="${i}">${esc(short(O.packages[i].id))}</button>`).join('') + `<p>${num(body.total)} match <code>*${esc(v)}*</code>${body.total > body.packages.length ? `, first ${body.packages.length} shown` : ''}</p>`;
+    $('#results').classList.add('on');
+  }, 40);
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === '/' && document.activeElement !== $('#q')) { e.preventDefault(); $('#q').focus(); }
+  if (e.key === 'Escape') { ctl.search?.abort(); $('#results').classList.remove('on'); }
+});
+
+const recolor = () => { C = null; draw(); };
+const modes = ['system', 'light', 'dark'];
+$('#theme').addEventListener('click', () => {
+  const now = document.documentElement.dataset.theme ?? 'system';
+  const next = modes[(modes.indexOf(now) + 1) % 3];
+  if (next === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = next;
+  recolor();
+});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', recolor);
+
+setInterval(async () => { const s = await fetch('/api/server').then((r) => r.json()).catch(() => null); if (s) meter({ server: s }, null, 'poll'); }, 3000);
+
+(async () => {
+  O = await (await fetch('/api/overview')).json();
+  TEXT = Object.fromEntries(O.focus.map((f) => [f.query, f.text]));
+  const d = O.document;
+  $('#src').textContent = O.source;
+  $('#bytes').textContent = bytes(d.bytes);
+  $('#nodes').textContent = num(d.nodes); $('#edges').textContent = num(d.edges);
+  $('#pkgs').textContent = num(d.packages); $('#members').textContent = num(d.members);
+  meter({ timings: O.startup, server: O.server }, null, 'startup');
+  $('#engine-detail').textContent = `startup: ${O.startup.map((t) => `${t.query} ${ms(t.stats.ms)} ms`).join(' · ')}; now hover a dot`;
+  const devCount = O.packages.filter((p) => p.devOnly).length, twice = O.packages.filter((p) => p.reads > 1).length;
+  $('#legend').innerHTML = [
+    ['--up', 'depends on the hovered package'], ['--down', 'brought in by it'],
+    O.development && ['--dev', `development only (${num(devCount)}, from devOnly)`], ['--twice', `read in two or more ways (${num(twice)}, from variants)`],
+  ].filter(Boolean).map(([c, t]) => `<span><i style="--c:var(${c})"></i>${esc(t)}</span>`).join('');
+  $('#foot').innerHTML = `Document read in ${ms(d.loadMs)} ms, engine built in ${ms(d.engineMs)} ms. Startup queries: ${O.startup.map((t) => `<code>${esc(t.text)}</code> ${ms(t.stats.ms)} ms`).join(', ')}.`;
+  layout();
+  addEventListener('resize', layout);
+})();
+}
+</script>
+</body>
+</html>
