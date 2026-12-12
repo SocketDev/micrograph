@@ -284,3 +284,23 @@ fn refuses_flags_no_form_has() {
         Err(Fail::Error(message)) if message == "No dependency form has a member subject and flags 1"
     ));
 }
+
+#[test]
+fn refuses_a_root_that_is_not_the_one_member() {
+    let mut spec: Value = serde_json::from_str(MICRO_SBOM).expect("the spec is JSON");
+    let rules = spec["nodeRules"].as_array_mut().expect("node rules");
+    rules.retain(|rule| rule["rule"] != "W3");
+    let spec = Spec::compile(&spec.to_string()).expect("a spec");
+    let roles = Roles::bind(&spec).expect("bound");
+    let mut store = Store::new(Arc::new(spec));
+    let document = r#"{"spec":"micro-sbom","version":1,"k":[{"i":"pkg:a"},{"i":"pkg:b"}],"g":[{"n":"deps"}],"m":[{"k":"pkg:a","p":0,"d":[0]},{"k":"pkg:b","p":1}],"w":[{"r":0,"m":[1]}],"p":[{"t":"t","w":[0]}]}"#;
+    store.load(document.as_bytes()).expect("loaded");
+    let producer_kind = kind(&store, "producer");
+    let producer = (0..store.size() as i32)
+        .find(|&node| store.records().kind_of(node) == producer_kind)
+        .expect("a producer");
+    assert_eq!(
+        single_member_graph(store.spec(), store.records(), &roles, producer, "deps").err(),
+        Some("The workspace is not one member with a package".into())
+    );
+}
