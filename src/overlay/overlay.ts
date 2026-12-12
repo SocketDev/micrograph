@@ -656,14 +656,30 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     )
     // Each read from the engine is a round trip, so small pieces are cut from large reads.
     const units = Math.min(Math.max(size, 1 << 16), 0xffffffff)
-    for (;;) {
-      const read = await this.nativeTask(() => text.next(units))
-      if (read === null) {
-        yield* pieces.end()
-        return
+    try {
+      for (;;) {
+        const read = await this.nativeTask(() => text.next(units))
+        if (read === null) {
+          yield* pieces.end()
+          return
+        }
+        yield* pieces.write(read)
       }
-      yield* pieces.write(read)
+    } finally {
+      text.close()
     }
+  }
+
+  /** Frees its values now, but not its store, which closes apart; every later read or write of values throws. */
+  close(): void {
+    this.native.close()
+    this.loaded?.native.close()
+    this.loaded = undefined
+    this.nativeOverlays.clear()
+  }
+
+  [Symbol.dispose](): void {
+    this.close()
   }
 
   async document(): Promise<unknown> {

@@ -853,6 +853,19 @@ export class GraphQueryEngine {
     this.defaultCacheLimit = this.engine.defaultCacheLimit()
   }
 
+  /**
+   * Frees its records, model, caches and overlay values, and the answers of
+   * its streams and subject sets, now, or as a run in flight ends. Every
+   * later call throws.
+   */
+  close(): void {
+    this.engine.close()
+  }
+
+  [Symbol.dispose](): void {
+    this.close()
+  }
+
   /** Keeps at most `bytes` of cache entries between runs, from the next run's start or end on. */
   setCacheLimit(bytes: number): void {
     try {
@@ -883,7 +896,7 @@ export class GraphQueryEngine {
         kinds[name] = kind
       }
     }
-    this.engine.overlayKinds(kinds)
+    rethrowingNow(() => this.engine.overlayKinds(kinds))
   }
 
   /** Decides each node's sort and the params it reads, refusing what cannot run. */
@@ -1010,7 +1023,7 @@ export class GraphQueryEngine {
       }
       const read = await overlays.engineValues?.(name)
       if (read) {
-        this.engine.overlayValuesOf(name, read)
+        rethrowingNow(() => this.engine.overlayValuesOf(name, read))
         this.sent.set(name, revision)
         continue
       }
@@ -1022,10 +1035,10 @@ export class GraphQueryEngine {
         starts.push(paths.length)
         texts.push(text)
       })
-      this.engine.overlayValues(name, Uint32Array.from(starts), Int32Array.from(paths), texts)
+      rethrowingNow(() => this.engine.overlayValues(name, Uint32Array.from(starts), Int32Array.from(paths), texts))
       this.sent.set(name, revision)
     }
-    this.engine.overlayRevision(revision)
+    rethrowingNow(() => this.engine.overlayRevision(revision))
   }
 
   private valueOf(value: NativeQueryValue, chunk: NativeChunk): GraphQueryValue {

@@ -372,7 +372,7 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   readonly spec: GraphSpec
   /** @internal */
   readonly native: NativeStore
-  private readonly view: StoredView
+  private view: StoredView
   // Nodes the engine holds outside a write in flight.
   private held = 0
   // What the store is doing that takes no other writes.
@@ -674,13 +674,30 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     } catch (error) {
       throw this.refused(error)
     }
-    for (;;) {
-      const read = await this.engine(text.next(1 << 20))
-      if (read === null) {
-        return
+    try {
+      for (;;) {
+        const read = await this.engine(text.next(1 << 20))
+        if (read === null) {
+          return
+        }
+        yield read
       }
-      yield read
+    } finally {
+      text.close()
     }
+  }
+
+  /** Frees its nodes once a write or read in flight ends; every later read or write throws. */
+  close(): void {
+    this.native.close()
+    this.view = new StoredView(this.spec)
+    this.held = 0
+    this.numbered = undefined
+    this.documentNumbered = undefined
+  }
+
+  [Symbol.dispose](): void {
+    this.close()
   }
 }
 

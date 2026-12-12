@@ -650,6 +650,18 @@ describe('MicroSBOMStore', () => {
     expect(await textOf(a)).toBe(await text(reactor))
   })
 
+  it('frees its nodes on close, then refuses every read and write', async () => {
+    const store = await storeOf(reactor)
+    const other = await storeOf(reactor)
+    store.close()
+    expect(store.size).toBe(0)
+    expect(() => store.add({ kind: 'package', id: 'a@1' })).toThrow(/closed/)
+    await expect(store.numbering()).rejects.toThrow(/closed/)
+    await expect(other.addStore(store)).rejects.toThrow(/closed/)
+    await expect(store.addStore(other)).rejects.toThrow(/closed/)
+    expect(await textOf(other)).toBe(await text(reactor))
+  })
+
   it('composes only what its producers reach', async () => {
     const store = await storeOf(reactor)
     store.add({ kind: 'member', key: 'unreached' })

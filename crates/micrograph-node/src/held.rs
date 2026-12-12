@@ -1,4 +1,5 @@
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use napi::bindgen_prelude::{AsyncTask, Int32Array, Int32ArraySlice};
@@ -10,12 +11,13 @@ use micrograph::{Fail, Held, Pieces, Refusal, ValueCopies, held_values};
 use crate::loaded::{self, NativeLoaded, NativeUnder, listed, listed_all, nodes_at};
 use crate::overlay::{NativeRegistry, registries};
 use crate::store::{NativeNumbering, NativeStore, Shared, unbroken};
-use crate::{failed, invalid, locked, overlay_refused, thrown};
+use crate::{closed, failed, invalid, locked, overlay_refused, thrown};
 
 struct Bound {
     held: Held,
     // A panic mid-write leaves the values neither as they were nor written.
     broken: bool,
+    closed: bool,
 }
 
 /// Overlay values set on the subjects of one store's nodes.
@@ -26,6 +28,9 @@ pub struct NativeHeld {
 }
 
 fn unbroken_values(bound: &Bound) -> napi::Result<()> {
+    if bound.closed {
+        return Err(closed("overlay values"));
+    }
     if bound.broken {
         return Err(thrown(Fail::Error(
             "The overlay values failed in an earlier write".into(),
@@ -99,7 +104,7 @@ fn two_stores<'a>(
 fn changing_loaded<T>(
     bound: &mut Bound,
     loaded: &NativeLoaded,
-    read: &mut loaded::Bound,
+    read: &mut Option<loaded::Bound>,
     change: impl FnOnce(&mut Held, &mut loaded::Bound) -> Result<T, Refusal>,
 ) -> napi::Result<T> {
     unbroken_values(bound)?;
@@ -179,8 +184,18 @@ impl NativeHeld {
             bound: Arc::new(Mutex::new(Bound {
                 held,
                 broken: false,
+                closed: false,
             })),
         })
+    }
+
+    /// Drops every value it holds, once a write or read in flight ends; every
+    /// later write or read refuses.
+    #[napi]
+    pub fn close(&self) {
+        let mut bound = locked(&self.bound);
+        bound.closed = true;
+        bound.held.release();
     }
 
     /// The overlay a registry's name or a key `own` gave names.
@@ -555,8 +570,9 @@ pub struct NativeText {
     store: Shared,
     size: usize,
     cuts: usize,
-    // None once a read panicked midway, leaving the rest torn.
+    // None once a read panicked midway, leaving the rest torn, or once closed.
     pieces: Arc<Mutex<Option<Pieces>>>,
+    closed: Arc<AtomicBool>,
 }
 
 impl NativeText {
@@ -566,6 +582,7 @@ impl NativeText {
             size,
             cuts,
             pieces: Arc::new(Mutex::new(Some(pieces))),
+            closed: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -581,8 +598,16 @@ impl NativeText {
             size: self.size,
             cuts: self.cuts,
             pieces: self.pieces.clone(),
+            closed: self.closed.clone(),
             units: size as usize,
         })
+    }
+
+    /// Drops what is left to write; every later read refuses.
+    #[napi]
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        locked(&self.pieces).take();
     }
 }
 
@@ -591,6 +616,7 @@ pub struct TextTask {
     size: usize,
     cuts: usize,
     pieces: Arc<Mutex<Option<Pieces>>>,
+    closed: Arc<AtomicBool>,
     units: usize,
 }
 
@@ -607,6 +633,9 @@ impl Task for TextTask {
             )));
         }
         let mut slot = locked(&self.pieces);
+        if self.closed.load(Ordering::Acquire) {
+            return Err(closed("text"));
+        }
         let Some(pieces) = slot.as_mut() else {
             return Err(thrown(Fail::Error(
                 "The text failed in an earlier read".into(),

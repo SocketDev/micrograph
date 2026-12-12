@@ -34,6 +34,8 @@ export type NativeEngine = {
   defaultMemoryLimit(): number
   defaultCacheLimit(): number
   setCacheLimit(bytes: number): void
+  // Drops its memory now, or as a run in flight ends; every later call throws.
+  close(): void
 }
 
 export type NativeSpec = { compiled(): string }
@@ -80,6 +82,7 @@ export type NativeValidation = {
 // `error:` and a newline, and leave the store as it was.
 export type NativeStore = {
   readonly size: number
+  close(): void
   add(input: Int32Array, text: string): number
   commit(inputs: Int32Array, text: string): Promise<Int32Array>
   mark(): NativeMark
@@ -245,6 +248,7 @@ export type NativeRegistry = { readonly [registryBrand]: never }
 // for. Each refuses once the store has rolled back nodes a value names.
 // Neither the values nor the store may change until `write` settles.
 export type NativeHeld = {
+  close(): void
   overlay(key: string): number | null
   own(key: string, name: string, declarations: string | null, at: number | null): number
   set(overlay: number, path: Int32Array, value: string): void
@@ -319,6 +323,7 @@ export type NativeOverlayValues = { texts(): { readonly positions: Int32Array; r
 // lists trees for; `treeReads` counts what loading and lookups read. `overlayValues` gives way to
 // `held`'s values in `heldOverlay`, which follow.
 export type NativeLoaded = {
+  close(): void
   overlays(): NativeLoadedOverlay[]
   owners(): NativeLoadedOwner[]
   declarations(): NativeDeclarationMembers[]
@@ -340,7 +345,7 @@ export type NativeLoaded = {
 
 // A micrograph's text in pieces of `size` UTF-16 code units, one fewer where a surrogate pair would
 // straddle the end; null past the end. Refuses with `error:` once the store drops nodes it wrote.
-export type NativeText = { next(size: number): Promise<string | null> }
+export type NativeText = { next(size: number): Promise<string | null>; close(): void }
 
 export type GraphQueryNative = {
   version(): string
