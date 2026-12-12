@@ -1383,7 +1383,7 @@ impl Scope<'_> {
                 targets,
             } => {
                 let sources = self.nodes_of(engine, sources, scope)?;
-                let _sources = self.work.take(shared_bytes(&sources))?;
+                let counted = self.work.take(shared_bytes(&sources))?;
                 let targets = self.nodes_of(engine, targets, scope)?;
                 let _targets = self.work.take(shared_bytes(&targets))?;
                 let relation = self.paths_relation(
@@ -1393,6 +1393,8 @@ impl Scope<'_> {
                     &targets,
                     true,
                 )?;
+                // The relation counts the sources it keeps.
+                drop(counted);
                 Ok(Value::Relation(Arc::new(relation)))
             }
             Node::Reaches { input } => {
@@ -1418,7 +1420,7 @@ impl Scope<'_> {
                 let (_, targets) = dependencies_of(&packages, &listers, self.work)?;
                 let _targets = self.work.take(targets.heap_bytes())?;
                 let sources = Arc::new(self.matching(engine, walk.from, None, None, false)?);
-                let _sources = self.work.take(shared_bytes(&sources))?;
+                let counted = self.work.take(shared_bytes(&sources))?;
                 let relation = self.paths_relation(
                     engine,
                     (&domain.walk, *cross, Span::Toward),
@@ -1426,6 +1428,8 @@ impl Scope<'_> {
                     &targets,
                     true,
                 )?;
+                // The relation counts the sources it keeps.
+                drop(counted);
                 let mut found = SetBuilder::new(&engine.space, uses, self.work)?;
                 relation.each_rooted(self.work, |source, node| found.end_at_every(source, node))?;
                 Ok(Value::Subjects(found.done(&mut engine.space, self.work)?))
@@ -1651,7 +1655,7 @@ impl Scope<'_> {
         let caveat = matches!(span, Span::Around);
         for (walk, cross) in [(walk, cross), (unreached, None)] {
             let sources = Arc::new(self.matching(engine, walk.from, None, None, false)?);
-            let _sources = self.work.take(shared_bytes(&sources))?;
+            let counted = self.work.take(shared_bytes(&sources))?;
             let relation = self.paths_relation(
                 engine,
                 (&walk.name, cross, span),
@@ -1659,6 +1663,8 @@ impl Scope<'_> {
                 &targets,
                 caveat,
             )?;
+            // The relation counts the sources it keeps.
+            drop(counted);
             let (near, held) = near(&relation, depth, self.work)?;
             found.extend(near.len(), near)?;
             drop(held);

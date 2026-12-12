@@ -866,8 +866,9 @@ impl<'a> Reader<'a> {
         })
     }
 
+    // A rewrite to no node gives -1, which the whole reading keeps a state of.
     fn reads(&self, node: i32) -> bool {
-        self.within.is_none_or(|within| within.has(node))
+        node < 0 || self.within.is_none_or(|within| within.has(node))
     }
 
     fn free(&mut self, class: usize) -> Done<usize> {
@@ -1260,8 +1261,7 @@ impl Relation {
             asked: Some((sources, walk, entry)),
             held,
         };
-        let bytes = kept + relation.heap_bytes();
-        relation.held.shrink(bytes);
+        relation.held.resize(kept + relation.heap_bytes())?;
         Ok(relation)
     }
 

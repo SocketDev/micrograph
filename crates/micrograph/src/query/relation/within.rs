@@ -304,7 +304,7 @@ struct Reached<'a> {
 
 impl Reached<'_> {
     fn add(&mut self, node: i32) -> Done<()> {
-        if self.found.contains(&node) {
+        if node < 0 || self.found.contains(&node) {
             return Ok(());
         }
         self.held.room(&mut self.found, 1)?;
