@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>μgraph train tracks</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <span class="brand"><span class="mark">μ</span><span>Train tracks</span></span>
+    <span class="live" id="live"><span class="pulse"></span><span id="status">starting</span></span>
+    <div class="seg" id="theme" role="group" aria-label="Theme">
+      <button data-theme="auto" aria-pressed="true">Auto</button>
+      <button data-theme="light" aria-pressed="false">Light</button>
+      <button data-theme="dark" aria-pressed="false">Dark</button>
+    </div>
+    <select id="skin" class="skin" aria-label="Skin">
+      <option value="">Plum</option>
+      <option value="graphite">Graphite</option>
+      <option value="forest">Forest</option>
+      <option value="paper">Paper</option>
+    </select>
+  </div>
+</header>
+<main>
+  <section class="readout" id="readout" aria-label="Live readout"></section>
+  <div class="stage">
+    <section class="panel trackpanel">
+      <svg id="track" role="img" aria-label="Track layout with the trains running on it"></svg>
+      <p class="hint">Pick a train, then click a <b>switch</b> (◆) to throw it for that train alone: the page adds or drops a replacement in the micrograph. Shift-click a piece to start the train there.</p>
+      <div class="tip" id="tip" hidden></div>
+    </section>
+    <aside class="panel side">
+      <h3>Trains <span>a train reads the layout through its own replacements</span></h3>
+      <div id="trains" class="trains"></div>
+      <div class="acts">
+        <button class="btn" id="add">Add train</button>
+        <button class="btn" id="remove">Remove train</button>
+        <button class="btn" id="reset">Reset layout</button>
+      </div>
+      <div id="route" class="route"></div>
+    </aside>
+  </div>
+  <section class="panel">
+    <h3>Queries <span>run by the engine on every edit; times and memory are the engine’s own stats</span></h3>
+    <table class="runs" id="runs"></table>
+  </section>
+  <div class="files">
+    <section class="panel">
+      <h3>micrograph.json <span id="docsize">editable</span></h3>
+      <div class="editor">
+        <pre class="gutter" id="gutter" aria-hidden="true"></pre>
+        <textarea id="doc" spellcheck="false" autocomplete="off" aria-label="Micrograph JSON"></textarea>
+      </div>
+      <ul class="problems" id="problems"></ul>
+    </section>
+    <section class="panel">
+      <h3>spec.json <span>read-only</span></h3>
+      <pre class="code" id="spec"></pre>
+    </section>
+  </div>
+</main>
+<div class="toast" id="toast"></div>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

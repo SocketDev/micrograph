@@ -1,0 +1,146 @@
+{
+  "name": "train-tracks",
+  "version": 1,
+  "inputTypeMember": "of",
+  "rules": {
+    "header": "T0",
+    "version": "T1",
+    "record": "T2",
+    "member": "T3",
+    "target": "T3",
+    "form": "T4",
+    "emptyList": "T5",
+    "lists": "T6",
+    "blocks": "T7",
+    "shared": "T8",
+    "reachable": "T9"
+  },
+  "kinds": [
+    {
+      "name": "piece",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [
+        { "role": "next", "arity": "optional", "target": "piece" },
+        { "role": "branch", "arity": "optional", "target": "piece" }
+      ],
+      "keys": { "name": "n", "next": "x", "branch": "b" }
+    },
+    {
+      "name": "replacement",
+      "identity": [],
+      "slots": [
+        { "role": "from", "arity": "one", "target": "piece" },
+        { "role": "to", "arity": "one", "target": "piece" }
+      ],
+      "keys": { "from": "f", "to": "t" }
+    },
+    {
+      "name": "train",
+      "identity": [{ "name": "colour", "type": "string" }],
+      "slots": [
+        { "role": "start", "arity": "ordered", "target": "piece", "required": true },
+        { "role": "replacements", "arity": "set", "target": "replacement" }
+      ],
+      "keys": { "colour": "c", "start": "s", "replacements": "r" }
+    },
+    {
+      "name": "layout",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [
+        { "role": "track", "arity": "set", "target": "piece", "required": true },
+        { "role": "trains", "arity": "ordered", "target": "train" }
+      ],
+      "keys": { "name": "n", "track": "p", "trains": "t" }
+    }
+  ],
+  "blocks": [
+    { "kind": "piece", "key": "p" },
+    { "kind": "replacement", "key": "r" },
+    { "kind": "train", "key": "t" },
+    { "kind": "layout", "key": "l" }
+  ],
+  "declarations": {
+    "name": "declaration",
+    "key": "e",
+    "keys": { "name": "n", "subject": "s", "repeatable": "r", "shared": "h", "value": "v", "uses": "u" }
+  },
+  "chunks": {
+    "name": "chunk",
+    "key": "c",
+    "keys": { "name": "n", "declaration": "d", "value": "v" }
+  },
+  "overlays": {
+    "name": "overlay",
+    "key": "o",
+    "keys": {
+      "name": "n",
+      "scope": "s",
+      "subjects": "u",
+      "values": "v",
+      "column": "c",
+      "lengths": "l",
+      "at": "a",
+      "entries": "e",
+      "declaration": "d"
+    }
+  },
+  "roots": "layout",
+  "nodeRules": [
+    {
+      "rule": "T10",
+      "check": "nonEmpty",
+      "kind": "layout",
+      "slot": "track",
+      "detail": "the layout has no track"
+    },
+    {
+      "rule": "T11",
+      "check": "nonEmpty",
+      "kind": "train",
+      "slot": "start",
+      "detail": "the train starts nowhere"
+    },
+    {
+      "rule": "T12",
+      "check": "functionalPairs",
+      "kind": "train",
+      "slot": "replacements",
+      "from": "from",
+      "to": "to",
+      "detail": "two replacements of the train share a from, or a to is a from"
+    }
+  ],
+  "cycles": {
+    "rule": "T13",
+    "through": [
+      { "kind": "piece", "slot": "next" },
+      { "kind": "piece", "slot": "branch" }
+    ]
+  },
+  "references": {
+    "rule": "T14",
+    "forward": [
+      { "kind": "piece", "slot": "next", "within": "cycle" },
+      { "kind": "piece", "slot": "branch", "within": "cycle" }
+    ]
+  },
+  "walks": {
+    "ride": {
+      "from": "train",
+      "roots": "start",
+      "step": "next",
+      "rewrite": { "slot": "replacements", "from": "from", "to": "to" }
+    }
+  },
+  "subjects": {
+    "layout": [{ "block": "layout" }],
+    "train": [{ "block": "layout" }, { "slot": "trains" }],
+    "ride": [{ "block": "layout" }, { "slot": "trains" }, { "walk": "ride" }],
+    "piece": [{ "block": "piece" }]
+  },
+  "lifts": [
+    { "from": "ride", "to": "train", "form": "end" },
+    { "from": "train", "to": "layout", "form": "end" }
+  ],
+  "extensions": []
+}
