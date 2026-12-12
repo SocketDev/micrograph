@@ -1,6 +1,6 @@
 # Examples
 
-Each directory shows one idea of MicroSBOM:
+Each directory in the table shows one idea of MicroSBOM:
 
 - `build.ts` builds it through the package's API.
 - `micrograph.json` is the document, one record per line, so a record's position is its line number less two. The writer writes the same records without line breaks.
@@ -19,4 +19,7 @@ Each directory shows one idea of MicroSBOM:
 
 `pnpm run examples` rewrites the `.json` files from the scripts; `pnpm test` fails when they differ.
 
-[interactive](interactive) is a page that queries the engine as the mouse moves: `pnpm run build:native && pnpm run build && node examples/interactive/server.ts`.
+## Interactive
+
+- [interactive](interactive): a page that queries the engine as the mouse moves. `pnpm run build:native && pnpm run build && node examples/interactive/server.ts`
+- [train-tracks](train-tracks): trains reading one track through their own replacements, with a spec of its own. `pnpm run build:native && pnpm run build && node examples/train-tracks/server.ts`
