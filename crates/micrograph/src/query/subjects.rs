@@ -535,6 +535,7 @@ pub struct Space {
     by_last: Cache<(usize, i32), Arc<ByLast>>,
     listers: Cache<(i32, usize), Arc<Listers>>,
     ranks: Cache<(i32, usize, i32), Ranks>,
+    top: [Arc<Prefixes>; 2],
     pub lifts: Vec<Lift>,
 }
 
@@ -551,6 +552,7 @@ impl Space {
             by_last,
             listers,
             ranks,
+            top: _,
             lifts,
         } = self;
         vec![
@@ -600,6 +602,13 @@ impl Space {
             by_last: Cache::default(),
             listers: Cache::default(),
             ranks: Cache::default(),
+            top: [0, 1].map(|count| {
+                Arc::new(Prefixes {
+                    flat: Vec::new(),
+                    width: 0,
+                    count,
+                })
+            }),
             lifts,
         })
     }
@@ -729,6 +738,14 @@ impl Space {
             subject,
             ..
         } = self.shapes[shape];
+        // An anchor at the first level has the empty prefix if it is of the level's kind,
+        // which costs less to tell than an entry per node.
+        if at == 0 {
+            work.one()?;
+            let first = self.spec.subjects[subject].levels.first().map(Level::kind);
+            let at_top = Some(self.graph.kind_of(a)) == first;
+            return Ok(self.top[usize::from(at_top)].clone());
+        }
         let frame = match self.prefixes.find(work, &(anchor, a))? {
             Lookup::Hit(known) => return Ok(known.clone()),
             Lookup::Build(frame) => frame,
@@ -1045,16 +1062,6 @@ impl Space {
         let a = path[at];
         let p = self.prefix_index_by(shape, a, &path[..at], work)?;
         Ok(p.map(|p| (a, p, paired.then(|| path[at + 1]))))
-    }
-
-    pub fn prefix_index(
-        &mut self,
-        kind: &str,
-        a: i32,
-        prefix: &[i32],
-        work: &mut Work,
-    ) -> Done<Option<u32>> {
-        self.prefix_index_by(self.shape_at(kind)?, a, prefix, work)
     }
 
     fn by_last_of(

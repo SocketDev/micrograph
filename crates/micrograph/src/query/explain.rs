@@ -108,14 +108,16 @@ impl Attributing {
             };
             let levels: Vec<i32> = subject.levels.iter().map(Level::kind).collect();
             let group = levels.iter().position(|&level| level == walk.from);
-            work.steps(values.texts.len())?;
+            work.steps(values.len())?;
             let mut anchors = Groups::new(work);
-            for at in 0..values.texts.len() {
-                let path = values.path(at);
-                if path.len() == levels.len() {
-                    work.steps(path.len())?;
-                    let last = path[path.len() - 1];
-                    let side = group.map_or(-1, |level| path[level]);
+            for (prefix, range) in values.runs() {
+                if prefix.len() + 1 != levels.len() {
+                    continue;
+                }
+                for at in range {
+                    work.steps(levels.len())?;
+                    let last = values.last(at);
+                    let side = group.map_or(-1, |level| prefix.get(level).copied().unwrap_or(last));
                     anchors.push((last, side), at)?;
                 }
             }
@@ -163,6 +165,7 @@ impl Attributing {
                     Ok(())
                 })?;
             }
+            let mut path = Vec::new();
             for (state, &(group, node)) in states.iter().enumerate() {
                 let members = admitted.get(&group).map_or(&[][..], Vec::as_slice);
                 let root = roots.contains(&(group, node));
@@ -182,12 +185,12 @@ impl Attributing {
                     let side = if overlay.grouped { group } else { -1 };
                     for &anchor in anchors {
                         for &at in overlay.anchors.get(&(anchor, side)).into_iter().flatten() {
-                            let path = overlay.values.path(at);
+                            overlay.values.path_into(at, &mut path);
                             work.steps(path.len())?;
-                            if !agrees(path, &overlay.levels, walk, group, members) {
+                            if !agrees(&path, &overlay.levels, walk, group, members) {
                                 continue;
                             }
-                            let text = &overlay.values.texts[at];
+                            let text = overlay.values.text(at);
                             work.steps(1 + text.len() / 8)?;
                             match serde_json::from_str(text) {
                                 Ok(value) => {
@@ -241,7 +244,9 @@ impl Attributing {
                 .collect();
             asked.sort_unstable();
             asked.dedup();
-            let paths: Vec<&[i32]> = asked.iter().map(|&at| overlay.values.path(at)).collect();
+            let _paths = work.take(paths_bytes(asked.len(), overlay.levels.len()))?;
+            let (flat, ends) = paths_of(&overlay.values, &asked);
+            let paths = sliced(&flat, &ends);
             let ordered = space.subject_order(&overlay.kind, &paths, work)?;
             let place: FxMap<usize, u32> = ordered
                 .iter()
@@ -293,12 +298,13 @@ impl Attributing {
             charge_sort(asked.len(), work)?;
             asked.sort_unstable();
             asked.dedup();
-            let _paths = work.take(asked.len() * size_of::<&[i32]>())?;
-            let paths: Vec<&[i32]> = asked.iter().map(|&at| overlay.values.path(at)).collect();
+            let _paths = work.take(paths_bytes(asked.len(), overlay.levels.len()))?;
+            let (flat, ends) = paths_of(&overlay.values, &asked);
+            let paths = sliced(&flat, &ends);
             let ordered = space.subject_order(&overlay.kind, &paths, work)?;
-            placed += overlay.values.texts.len() * size_of::<u32>();
+            placed += overlay.values.len() * size_of::<u32>();
             placing.resize(placed)?;
-            let mut place = vec![u32::MAX; overlay.values.texts.len()];
+            let mut place = vec![u32::MAX; overlay.values.len()];
             for (rank, &at) in ordered.iter().enumerate() {
                 work.tick()?;
                 place[asked[at as usize]] = rank as u32;
@@ -332,11 +338,11 @@ impl Attributing {
                 work.tick()?;
                 let overlay = &self.overlays[found.overlay];
                 let subject = overlay.values.path(found.at);
-                let bytes = overlay.name.len() + size_of_val(subject) + found.value.heap_bytes();
+                let bytes = overlay.name.len() + size_of_val(&*subject) + found.value.heap_bytes();
                 attributions.push_with(bytes, || Attribution {
                     state: found.state,
                     overlay: overlay.name.clone(),
-                    subject: subject.to_vec(),
+                    subject,
                     value: found.value,
                 })?;
             }
@@ -346,6 +352,32 @@ impl Attributing {
         }
         Ok(explanations)
     }
+}
+
+fn paths_bytes(count: usize, width: usize) -> usize {
+    count * (size_of::<&[i32]>() + size_of::<usize>() + width * size_of::<i32>())
+}
+
+fn paths_of(values: &OverlayValues, asked: &[usize]) -> (Vec<i32>, Vec<usize>) {
+    let (mut flat, mut ends) = (Vec::new(), Vec::with_capacity(asked.len()));
+    let mut path = Vec::new();
+    for &at in asked {
+        values.path_into(at, &mut path);
+        flat.extend_from_slice(&path);
+        ends.push(flat.len());
+    }
+    (flat, ends)
+}
+
+fn sliced<'a>(flat: &'a [i32], ends: &[usize]) -> Vec<&'a [i32]> {
+    let mut start = 0;
+    ends.iter()
+        .map(|&end| {
+            let path = &flat[start..end];
+            start = end;
+            path
+        })
+        .collect()
 }
 
 // Per source, ascending, the members whose routes enter it: a member source, the member

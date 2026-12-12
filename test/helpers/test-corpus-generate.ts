@@ -124,6 +124,22 @@ function testOverlays(doc: readonly unknown[], seed: number): Map<string, Refere
         (at + seed) % 2 ? [] : [[path, canonicalJson('a')] as const, ...(at % 3 ? [] : [[path, canonicalJson('b')] as const])],
       ),
   })
+  // Paths that name no subject of the kind, among the values on its subjects: they match nothing.
+  const stray = (kind: SubjectKind, other: number) =>
+    subjects.of(kind).flatMap((path, at): (readonly [SubjectPath, string])[] =>
+      (at + seed) % 2
+        ? []
+        : [
+            [path, canonicalJson(at % 3 ? 'x' : 'y')],
+            [path.slice(0, -1), canonicalJson('x')],
+            [[...path, other], canonicalJson('x')],
+            [[], canonicalJson('y')],
+            [[...path.slice(0, -1), other], canonicalJson('x')],
+          ],
+    )
+  const dependency = doc.findIndex((_, at) => fieldsAt(doc, at)['type'] === 'dependency')
+  overlays.set('test.stray', { kind: 'use', values: stray('use', dependency) })
+  overlays.set('test.strayPackage', { kind: 'package', values: stray('package', dependency) })
   const unknown = doc.findIndex((_, at) => fieldsAt(doc, at)['type'] === 'package')
   overlays.set('test.unknown', { kind: 'package', values: [[[unknown], canonicalJson(true)]] })
   const member = subjects.of('member').at(-1)
@@ -389,6 +405,13 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   cases.reference('where/repeatable/eq', Q.subjects('use').where(Q.overlay('test.tags').eq('b')))
   cases.reference('where/repeatable/not-eq', Q.subjects('use').where(Q.overlay('test.tags').eq('a').not()))
   cases.reference('where/eq/null', Q.subjects('member').where(Q.overlay('test.member').eq(null)))
+  for (const [kind, overlay] of [['use', 'test.stray'], ['package', 'test.strayPackage']] as const) {
+    cases.reference(`where/stray/${kind}/exists`, Q.subjects(kind).where(Q.overlay(overlay).exists()))
+    cases.reference(`where/stray/${kind}/eq`, Q.subjects(kind).where(Q.overlay(overlay).eq('x')))
+    cases.reference(`where/stray/${kind}/not-eq`, Q.subjects(kind).where(Q.overlay(overlay).eq('y').not()))
+    cases.reference(`where/stray/${kind}/missing`, Q.subjects(kind).where(Q.overlay(overlay).eq('z')))
+  }
+  cases.reference('where/stray/package-use', Q.subjects('package').where(Q.overlay('test.strayPackage').eq('x')).under('use'))
   cases.reference(
     'set/subjects',
     Q.subjects('use')

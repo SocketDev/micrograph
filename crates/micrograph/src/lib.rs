@@ -41,13 +41,14 @@ pub use query::engine::{
     Answer, Engine, HostMarks, ParamValue, Params, RUN_CHUNK_BYTES, RunOptions, Universe,
 };
 pub use query::node::{LIMITS, Limits, Node, Plan, compile};
-pub use query::overlays::{OverlayValues, Overlays};
+pub use query::overlays::{OverlayValues, Overlays, ValuesBuilder};
 pub use query::subjects::SubjectSet;
 pub use spec::{Spec, SpecError};
 pub use store::{Numbering, Pieces, Prefix, Reached, ReadDocument, Store, StoreMark};
 pub use util::bytes::HeapBytes;
 pub use util::i_json::i_json_string;
 pub use util::js::{number as js_number, read_optional_number};
+pub use util::lists::starts_cover;
 #[cfg(feature = "measure")]
 pub use work::audit;
 pub use work::{Done, Fail, Meter, Rule, Stats};

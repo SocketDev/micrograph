@@ -8,7 +8,7 @@ use napi_derive::napi;
 
 use micrograph::{
     Fail, LoadOptions, Loaded, Numbering, OverlayValues, Refusal, Registry, Spec, Unknown,
-    UnknownParts, ValueId, ValuePool, held_values, load_overlays,
+    UnknownParts, ValueId, ValuePool, ValuesBuilder, held_values, load_overlays,
 };
 
 use crate::held::{NativeHeld, NativeHeldTexts};
@@ -341,11 +341,7 @@ impl NativeLoaded {
                 Some(at) => held.reading(|held| held.texts(at as usize, &numbering))?,
             };
             let values = reading(&loaded, Some(extent), |bound| {
-                let mut values = OverlayValues {
-                    starts: vec![0],
-                    paths: Vec::new(),
-                    texts: Vec::new(),
-                };
+                let mut values = ValuesBuilder::default();
                 let to = (!Arc::ptr_eq(&numbering, &bound.numbering)).then_some(&numbering);
                 let Bound {
                     loaded,
@@ -384,18 +380,14 @@ impl NativeLoaded {
                         return Ok(());
                     }
                     for &value in held_values(repeatable, pool, &value) {
-                        values.paths.extend_from_slice(&subject);
-                        values.starts.push(values.paths.len() as u32);
-                        values.texts.push(pool.canonical(value));
+                        values.push_pooled(&subject, pool, value);
                     }
                     Ok(())
                 })?;
-                for (text, path) in held_texts.into_iter().zip(held_positions.chunks(width)) {
-                    values.paths.extend_from_slice(path);
-                    values.starts.push(values.paths.len() as u32);
-                    values.texts.push(text);
+                for (text, path) in held_texts.iter().zip(held_positions.chunks(width)) {
+                    values.push_text(path, text);
                 }
-                Ok(values)
+                Ok(values.done())
             })?;
             Ok(NativeOverlayValues {
                 values: Arc::new(values),
@@ -472,8 +464,8 @@ impl NativeOverlayValues {
     #[napi]
     pub fn texts(&self) -> NativeHeldTexts {
         NativeHeldTexts {
-            positions: Int32Array::new(self.values.paths.clone()),
-            texts: self.values.texts.clone(),
+            positions: Int32Array::new(self.values.positions()),
+            texts: self.values.listed_texts(),
         }
     }
 }
