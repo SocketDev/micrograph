@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { GraphTextError } from '../graph/graph-validate.js'
+import { GraphTextError } from '../graph/graph-errors.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import { MICRO_SBOM_SPEC } from './document.js'
 import { MicroSBOMStore, microSBOMNodesOf } from '../store/store.js'
@@ -20,6 +20,7 @@ import {
 import { exportedText } from '../testing/test-generated-values.js'
 import { laidOut } from '../testing/test-record-list.js'
 import { identity } from '../testing/test-utils.js'
+import { storeAnswer, storeCaseOf } from '../testing/test-corpus-store.js'
 import { importMicroSBOM } from './micro-sbom-import.js'
 import { validateMicroSBOM } from './validate.js'
 
@@ -205,5 +206,12 @@ describe('the corpus hosts', () => {
       }
       expect(stated(hosted?.values ?? []), overlay).toEqual(stated(found))
     }
+  })
+})
+
+describe('the format corpus: stores', () => {
+  const cases = corpusLines('format/store.jsonl').map(storeCaseOf)
+  it.each(cases.map(each => [each.name, each] as const))('%s', async (_, { spec, stores, expected }) => {
+    expect(await storeAnswer(spec, stores)).toEqual(expected)
   })
 })

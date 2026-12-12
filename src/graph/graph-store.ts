@@ -1,11 +1,8 @@
 import { canonicalJson } from '../util/canonical-json.js'
 import { bindGraphExtensions } from './graph-extensions.js'
 import { graphLayoutNodes } from './graph-layout.js'
-import {
-  GraphRecordError,
-  graphCoreProblems,
-  graphExtensionProblems,
-} from './graph-validate.js'
+import { graphCoreProblems, graphExtensionProblems } from './graph-validate.js'
+import { GraphRecordError } from './graph-errors.js'
 
 import type { GraphExtension } from './graph-extensions.js'
 import type { GraphLayout, GraphWrittenRecord } from './graph-layout.js'

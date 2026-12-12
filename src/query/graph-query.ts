@@ -1,5 +1,5 @@
 import { GraphSpecError } from '../graph/graph-spec.js'
-import { GraphRecordError, GraphTextError } from '../graph/graph-validate.js'
+import { GraphRecordError, engineError } from '../graph/graph-errors.js'
 import { isJsonValue } from '../util/canonical-json.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
@@ -696,27 +696,17 @@ export class GraphQueryPlan {
   ) {}
 }
 
-// The native side writes `<kind>:<rule>` on the first line of what it throws.
 function rethrown(error: unknown): unknown {
-  if (!(error instanceof Error)) {
-    return error
-  }
-  const split = error.message.indexOf('\n')
-  const [kind, rule] = error.message.slice(0, split).split(':')
-  const message = error.message.slice(split + 1)
-  if (kind === 'query' && rule !== undefined && isGraphQueryRule(rule)) {
-    return new GraphQueryError(rule, message)
-  }
-  if (kind === 'record' && rule !== undefined) {
-    return new GraphRecordError(rule, message)
-  }
-  if (kind === 'spec') {
-    return new GraphSpecError(message)
-  }
-  if (kind === 'text') {
-    return new GraphTextError(message)
-  }
-  return split < 0 ? error : new Error(message)
+  return engineError(
+    error,
+    (rule, message) => new GraphRecordError(rule, message),
+    (kind, rule, message) =>
+      kind === 'query' && rule !== undefined && isGraphQueryRule(rule)
+        ? new GraphQueryError(rule, message)
+        : kind === 'spec'
+          ? new GraphSpecError(message)
+          : undefined,
+  )
 }
 
 async function rethrowing<T>(call: Promise<T>): Promise<T> {

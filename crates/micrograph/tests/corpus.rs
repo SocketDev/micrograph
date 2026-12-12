@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use micrograph::encode::Handles;
 use micrograph::{
     Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues, Overlays, ParamValue,
-    Params, RUN_CHUNK_BYTES, Records, RunOptions, Spec, compile, core_problems,
+    Params, RUN_CHUNK_BYTES, Records, RunOptions, Spec, Store, compile, core_problems,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -401,6 +401,147 @@ fn text_corpus() {
         }
     }
     assert!(run > 0, "the corpus has no text cases");
+    assert!(
+        failed.is_empty(),
+        "{} of {run} cases differ:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+#[derive(serde::Deserialize)]
+struct StoreSteps {
+    load: Option<String>,
+    #[serde(default)]
+    documents: Vec<String>,
+    #[serde(default)]
+    batches: Vec<Vec<Map<String, Value>>>,
+}
+
+#[derive(serde::Deserialize)]
+struct StoreCase {
+    name: String,
+    spec: String,
+    stores: Vec<StoreSteps>,
+    expected: Value,
+}
+
+// A batch's rows as `Store::commit` takes them; a target in the batch is its
+// ref, one of an earlier batch the node that row gave.
+fn store_rows(
+    spec: &Spec,
+    inputs: &[Map<String, Value>],
+    first: usize,
+    nodes: &[i32],
+) -> (Vec<i32>, Vec<u16>) {
+    let (mut rows, mut units) = (Vec::new(), Vec::new());
+    for input in inputs {
+        let name = text(&input[&spec.input_type_member]);
+        let kind = &spec.kinds[spec.kind_named(name).expect("a kind")];
+        let has = |member: &str| input.get(member).is_some_and(|value| !value.is_null());
+        let is_true = |member: &str| input.get(member) == Some(&Value::Bool(true));
+        let form = kind.form_of(has, is_true).expect("a form");
+        rows.extend([kind.index as i32, form.index as i32]);
+        for field in &kind.strings {
+            match input.get(&field.name).and_then(Value::as_str) {
+                Some(value) => {
+                    let encoded: Vec<u16> = value.encode_utf16().collect();
+                    rows.push(encoded.len() as i32);
+                    units.extend(encoded);
+                }
+                None => rows.push(-1),
+            }
+        }
+        for slot in &form.slots {
+            let targets: Vec<usize> = match input.get(&slot.name) {
+                Some(Value::Array(entries)) => entries
+                    .iter()
+                    .map(|entry| entry.as_u64().expect("a row") as usize)
+                    .collect(),
+                Some(value) => vec![value.as_u64().expect("a row") as usize],
+                None => Vec::new(),
+            };
+            rows.push(targets.len() as i32);
+            rows.extend(targets.into_iter().map(|row| {
+                if row >= first {
+                    !((row - first) as i32)
+                } else {
+                    nodes[row]
+                }
+            }));
+        }
+    }
+    (rows, units)
+}
+
+fn made(spec: &Arc<Spec>, steps: &StoreSteps) -> Result<Store, Fail> {
+    let mut store = Store::new(spec.clone());
+    if let Some(load) = &steps.load {
+        store.load(load.as_bytes())?;
+    }
+    for document in &steps.documents {
+        store.add_document(document.as_bytes())?;
+    }
+    let mut nodes = Vec::new();
+    for inputs in &steps.batches {
+        let (rows, units) = store_rows(spec, inputs, nodes.len(), &nodes);
+        nodes.extend(store.commit(&rows, &units)?);
+    }
+    Ok(store)
+}
+
+fn store_answer(spec: &Arc<Spec>, stores: &[StoreSteps]) -> Value {
+    let written = || -> Result<String, Fail> {
+        let mut built = stores
+            .iter()
+            .map(|steps| made(spec, steps))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut store = if built.len() > 1 {
+            let mut composed = Store::new(spec.clone());
+            for part in &built {
+                composed.add_store(&part.reached(part.size())?)?;
+            }
+            composed
+        } else {
+            built.pop().expect("a case makes a store")
+        };
+        store.document()
+    };
+    match written() {
+        Ok(text) => json!({ "text": text }),
+        Err(Fail::Record { rule, message }) => {
+            json!({ "refused": { "kind": "record", "rule": rule, "message": message } })
+        }
+        Err(Fail::Text(message)) => json!({ "refused": { "kind": "text", "message": message } }),
+        Err(Fail::Error(message)) => json!({ "refused": { "kind": "error", "message": message } }),
+        Err(other) => json!({ "failed": unexpected(other) }),
+    }
+}
+
+#[test]
+fn store_corpus() {
+    let mut specs: HashMap<String, Arc<Spec>> = HashMap::new();
+    let mut failed = Vec::new();
+    let mut run = 0;
+    for line in read("format/store.jsonl")
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        let case: StoreCase = serde_json::from_str(line).expect("a case is JSON");
+        run += 1;
+        let spec = specs.entry(case.spec.clone()).or_insert_with(|| {
+            let source = read(&format!("specs/{}.json", case.spec));
+            Arc::new(Spec::compile(&source).expect("a spec"))
+        });
+        let found = store_answer(spec, &case.stores);
+        if found != case.expected {
+            failed.push(format!(
+                "{}\n  expected {}\n  found    {found}",
+                case.name, case.expected
+            ));
+        }
+    }
+    assert!(run > 0, "the corpus has no store cases");
     assert!(
         failed.is_empty(),
         "{} of {run} cases differ:\n{}",

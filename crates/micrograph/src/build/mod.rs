@@ -6,8 +6,9 @@ use hashbrown::HashTable;
 use hashbrown::hash_table::Entry;
 use rustc_hash::FxHashSet;
 
-use crate::graph::nodes::{list_break, node_breaks};
-use crate::graph::records::Records;
+use crate::graph::layout::Layout;
+use crate::graph::nodes::{Alike, copy_rows, list_break, node_breaks, same_rows, slots_of};
+use crate::graph::records::{Records, read_records};
 use crate::spec::{Arity, Form, Kind, Slot, Spec};
 use crate::util::interner::Symbol;
 use crate::work::{Done, Fail, error};
@@ -36,6 +37,16 @@ pub struct Builder {
     cycles: cycle::Cycles,
     targets: Vec<i32>,
     ends: Vec<usize>,
+    /// A store that loaded a document takes no cycles: it holds no record of the ones it read.
+    pub(crate) loaded: bool,
+}
+
+/// What a builder held, to roll back to.
+#[derive(Clone, Copy)]
+pub(crate) struct Mark {
+    pub size: usize,
+    pub strings: usize,
+    cycles: cycle::CyclesMark,
 }
 
 impl Builder {
@@ -48,10 +59,15 @@ impl Builder {
             cycles: cycle::Cycles::default(),
             targets: Vec::new(),
             ends: Vec::new(),
+            loaded: false,
         }
     }
 
     pub fn spec(&self) -> &Spec {
+        &self.spec
+    }
+
+    pub fn shared_spec(&self) -> &Arc<Spec> {
         &self.spec
     }
 
@@ -95,6 +111,44 @@ impl Builder {
         self.rows.push_row(kind, form, rows.strings_of(row), lists);
         (self.targets, self.ends) = (targets, ends);
         self.intern_last(node)
+    }
+
+    /// Rows of `nodes` of `from`, as a batch: their strings interned here,
+    /// their targets as `to` gives them.
+    pub(crate) fn batch_of(
+        &mut self,
+        from: &Records,
+        nodes: &[i32],
+        to: impl Fn(i32) -> i32,
+    ) -> Done<Records> {
+        let spec = self.spec.clone();
+        copy_rows(&spec, from, nodes, |_, text| self.intern(text), to)
+    }
+
+    /// Reads a document's records into an empty builder, each its node,
+    /// refusing a record alike to an earlier one.
+    pub(crate) fn read_document(&mut self, json: &[u8]) -> Done<Layout> {
+        let Builder {
+            spec,
+            rows,
+            seed,
+            index,
+            ..
+        } = self;
+        read_records(spec, json, rows, true, |rows, node| {
+            let hash = row_hash(seed, spec, rows, node);
+            match index.entry(
+                hash,
+                |&found| same_rows(spec, rows, found, node),
+                |&found| row_hash(seed, spec, rows, found),
+            ) {
+                Entry::Occupied(found) => Some(*found.get()),
+                Entry::Vacant(vacant) => {
+                    vacant.insert(node);
+                    None
+                }
+            }
+        })
     }
 
     fn shape(&self, kind: i32, form: i32) -> Done<(&Kind, &Form)> {
@@ -146,7 +200,7 @@ impl Builder {
         let hash = row_hash(seed, spec, rows, node);
         let entry = index.entry(
             hash,
-            |&found| same(spec, rows, found, node),
+            |&found| same_rows(spec, rows, found, node),
             |&found| row_hash(seed, spec, rows, found),
         );
         match entry {
@@ -176,7 +230,7 @@ impl Builder {
     }
 
     fn builder_break(&self, node: i32) -> Option<Fail> {
-        node_breaks(&self.spec, &self.rows, node)
+        node_breaks(&self.spec, &self.rows, node, Alike::Merge)
             .find(|rule| rule.builder)
             .map(|rule| Fail::Record {
                 rule: rule.rule.clone(),
@@ -197,17 +251,6 @@ impl Builder {
     pub(crate) fn row_at(&self, node: i32) -> Row {
         row_of(&self.spec, &self.rows, node)
     }
-}
-
-fn slots_of<'s>(spec: &'s Spec, rows: &Records, node: i32) -> &'s [Slot] {
-    spec.slots(rows.kind_of(node) as usize, rows.form_of(node).unwrap_or(0))
-}
-
-fn same(spec: &Spec, rows: &Records, x: i32, y: i32) -> bool {
-    rows.kind_of(x) == rows.kind_of(y)
-        && rows.form_of(x) == rows.form_of(y)
-        && rows.strings_of(x) == rows.strings_of(y)
-        && (0..slots_of(spec, rows, x).len()).all(|slot| rows.list(x, slot) == rows.list(y, slot))
 }
 
 pub(super) fn string_id(string: Option<Symbol>) -> u32 {

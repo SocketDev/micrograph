@@ -1,0 +1,217 @@
+use std::sync::Arc;
+
+use crate::build::{Builder, Mark};
+use crate::graph::records::Records;
+use crate::spec::Spec;
+use crate::work::{Done, error};
+
+mod compose;
+mod number;
+mod read;
+mod write;
+
+pub use compose::Reached;
+pub use write::RecordWriter;
+
+/// Where each node falls in the document a store writes: its block's kind's
+/// table, in order, and its position across the node blocks.
+pub struct Numbering {
+    pub tables: Vec<Vec<i32>>,
+    positions: Vec<i32>,
+    starts: Vec<usize>,
+}
+
+impl Numbering {
+    fn new(spec: &Spec, tables: Vec<Vec<i32>>, size: usize) -> Done<Numbering> {
+        let mut positions = vec![-1; size];
+        let mut starts = vec![0; spec.kinds.len()];
+        let mut start = 0;
+        for &kind in &spec.blocks {
+            let nodes = &tables[kind as usize];
+            starts[kind as usize] = start;
+            for (at, &node) in nodes.iter().enumerate() {
+                if positions[node as usize] != -1 {
+                    return error(format!("Node {node} has two positions"));
+                }
+                positions[node as usize] = (start + at) as i32;
+            }
+            start += nodes.len();
+        }
+        Ok(Numbering {
+            tables,
+            positions,
+            starts,
+        })
+    }
+
+    /// The position of the first node of `kind`'s block.
+    pub fn start(&self, kind: usize) -> usize {
+        self.starts[kind]
+    }
+
+    pub fn position(&self, node: i32) -> Option<usize> {
+        let at = *self.positions.get(usize::try_from(node).ok()?)?;
+        usize::try_from(at).ok()
+    }
+
+    /// The nodes in position order.
+    pub fn order<'n>(&'n self, spec: &'n Spec) -> impl Iterator<Item = i32> + 'n {
+        spec.blocks
+            .iter()
+            .flat_map(|&kind| self.tables[kind as usize].iter().copied())
+    }
+}
+
+/// What a store held, to roll back to.
+pub struct StoreMark {
+    builder: Mark,
+    read: Option<Arc<Numbering>>,
+}
+
+impl StoreMark {
+    pub fn size(&self) -> usize {
+        self.builder.size
+    }
+
+    pub fn strings(&self) -> usize {
+        self.builder.strings
+    }
+}
+
+/// Nodes by identity, numbered and written as a micrograph (§3, §6).
+pub struct Store {
+    builder: Builder,
+    numbered: Option<Arc<Numbering>>,
+    // The numbering of the document loaded, until the store changes.
+    read: Option<Arc<Numbering>>,
+}
+
+impl Store {
+    pub fn new(spec: Arc<Spec>) -> Self {
+        Store {
+            builder: Builder::new(spec),
+            numbered: None,
+            read: None,
+        }
+    }
+
+    pub fn spec(&self) -> &Spec {
+        self.builder.spec()
+    }
+
+    pub fn shared_spec(&self) -> &Arc<Spec> {
+        self.builder.shared_spec()
+    }
+
+    pub fn size(&self) -> usize {
+        self.builder.size()
+    }
+
+    /// How many strings it holds, the empty one included.
+    pub fn string_count(&self) -> usize {
+        self.builder.records().string_count()
+    }
+
+    pub fn records(&self) -> &Records {
+        self.builder.records()
+    }
+
+    pub(crate) fn resolve(&self, symbol: crate::util::interner::Symbol) -> &str {
+        self.builder.records().resolve(symbol)
+    }
+
+    /// The texts of the string ids from `from` on; ids start at 1, the empty string's.
+    pub fn texts(&self, from: usize) -> impl Iterator<Item = &str> {
+        (from.max(1)..=self.string_count())
+            .map(|id| self.resolve(crate::util::interner::Symbol::from_first_seen(id as u32)))
+    }
+
+    /// A row as `Builder::commit` takes it, naming only stored nodes.
+    pub fn add(&mut self, row: &[i32], text: &[u16]) -> Done<i32> {
+        let size = self.size();
+        let node = self.builder.add(row, text)?;
+        self.changed_since(size);
+        Ok(node)
+    }
+
+    /// Rows as `Builder::commit` takes them.
+    pub fn commit(&mut self, rows: &[i32], text: &[u16]) -> Done<Vec<i32>> {
+        let size = self.size();
+        let nodes = self.builder.commit(rows, text)?;
+        self.changed_since(size);
+        Ok(nodes)
+    }
+
+    /// Every row of `from`, as a batch whose targets `to` gives.
+    fn add_rows(&mut self, from: &Records, to: impl Fn(i32) -> i32) -> Done<Vec<i32>> {
+        let rows: Vec<i32> = (0..from.size as i32).collect();
+        let size = self.size();
+        let nodes = self.atomically(|store| {
+            let batch = store.builder.batch_of(from, &rows, to)?;
+            store.builder.commit_rows(&batch)
+        })?;
+        self.changed_since(size);
+        Ok(nodes)
+    }
+
+    /// Runs `write`, leaving the store as it was if it fails.
+    fn atomically<T>(&mut self, write: impl FnOnce(&mut Store) -> Done<T>) -> Done<T> {
+        let mark = self.mark();
+        let written = write(self);
+        if written.is_err() {
+            self.roll_back(mark);
+        }
+        written
+    }
+
+    pub fn mark(&self) -> StoreMark {
+        StoreMark {
+            builder: self.builder.mark(),
+            read: self.read.clone(),
+        }
+    }
+
+    pub fn roll_back(&mut self, mark: StoreMark) {
+        if mark.size() != self.size() {
+            self.numbered = None;
+        }
+        self.builder.roll_back(mark.builder);
+        self.read = mark.read;
+    }
+
+    pub(super) fn changed_since(&mut self, size: usize) {
+        if self.size() != size {
+            self.numbered = None;
+            self.read = None;
+        }
+    }
+
+    fn holds(&self, size: usize) -> Done<()> {
+        if size > self.size() {
+            return error(format!("The store holds no {size} nodes"));
+        }
+        Ok(())
+    }
+
+    /// The numbering of the first `size` nodes, as the store held them.
+    pub fn numbering(&mut self, size: usize) -> Done<Arc<Numbering>> {
+        self.holds(size)?;
+        if size != self.size() {
+            return Ok(Arc::new(self.number(size)?));
+        }
+        if let Some(numbered) = &self.numbered {
+            return Ok(numbered.clone());
+        }
+        let numbered = Arc::new(self.number(size)?);
+        self.numbered = Some(numbered.clone());
+        Ok(numbered)
+    }
+
+    /// The numbering of the document loaded, until the store changes; else its own.
+    pub fn document_numbering(&mut self, size: usize) -> Done<Arc<Numbering>> {
+        match &self.read {
+            Some(read) if size == self.size() => Ok(read.clone()),
+            _ => self.numbering(size),
+        }
+    }
+}

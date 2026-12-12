@@ -11,7 +11,8 @@ import { type Random, below, random } from '../testing/test-scenarios.js'
 import { laidOut } from '../testing/test-record-list.js'
 import { type GraphSpec, compileGraphSpec } from './graph-spec.js'
 import { GraphQueryEngine } from '../query/graph-query.js'
-import { GraphTextError, graphCoreProblems, validateGraph } from './graph-validate.js'
+import { graphCoreProblems, validateGraph } from './graph-validate.js'
+import { GraphTextError } from './graph-errors.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
 

@@ -8,12 +8,13 @@ const UNKNOWN: i32 = -1;
 const MANY: i32 = -2;
 
 /// Each module dependency a workspace reaches whose member it does not list,
-/// as (workspace, member), sorted.
+/// as (workspace, member), sorted; with a limit, the first that many found, in the order found.
 pub fn reached_within_breaks(
     within: &ReachedWithin,
     records: &Records,
     dependencies: &[i32],
     workspaces: &[i32],
+    limit: Option<usize>,
 ) -> Vec<(i32, i32)> {
     let size = records.size;
     let is_module = |dependency: i32| {
@@ -144,6 +145,9 @@ pub fn reached_within_breaks(
                 // Each break is reported once.
                 if members.insert(member) {
                     breaks.push((workspace, member));
+                    if limit.is_some_and(|limit| breaks.len() >= limit) {
+                        return breaks;
+                    }
                 }
             }
         }

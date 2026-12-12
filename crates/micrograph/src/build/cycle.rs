@@ -14,35 +14,44 @@ type Alike = HashMap<String, Vec<i32>>;
 #[derive(Default)]
 pub(super) struct Cycles {
     by_text: HashMap<String, Vec<i32>>,
-    // A commit's texts, kept apart until it is not refused.
-    pending: HashMap<String, Vec<i32>>,
+    // The texts in the order they were remembered, so a roll-back forgets the later ones.
+    texts: Vec<String>,
     of_node: FxHashMap<i32, usize>,
     keys: Vec<Alike>,
 }
 
+/// How many cycles and cycle texts a builder held.
+#[derive(Clone, Copy)]
+pub(super) struct CyclesMark {
+    cycles: usize,
+    texts: usize,
+}
+
 impl Cycles {
-    pub(super) fn count(&self) -> usize {
-        self.keys.len()
+    pub(super) fn mark(&self) -> CyclesMark {
+        CyclesMark {
+            cycles: self.keys.len(),
+            texts: self.texts.len(),
+        }
     }
 
-    pub(super) fn keep(&mut self) {
-        self.by_text.extend(self.pending.drain());
-    }
-
-    pub(super) fn roll_back(&mut self, cycles: usize, dropped: Range<i32>) {
-        self.pending.clear();
+    pub(super) fn roll_back(&mut self, mark: CyclesMark, dropped: Range<i32>) {
+        for text in self.texts.drain(mark.texts..) {
+            self.by_text.remove(&text);
+        }
         for node in dropped {
             self.of_node.remove(&node);
         }
-        self.keys.truncate(cycles);
+        self.keys.truncate(mark.cycles);
     }
 
     fn found(&self, text: &str) -> Option<&Vec<i32>> {
-        self.by_text.get(text).or_else(|| self.pending.get(text))
+        self.by_text.get(text)
     }
 
     fn remember(&mut self, text: &str, nodes: Vec<i32>) {
-        self.pending.insert(text.to_owned(), nodes);
+        self.by_text.insert(text.to_owned(), nodes);
+        self.texts.push(text.to_owned());
     }
 }
 
@@ -172,6 +181,9 @@ fn cycle_key(spec: &Spec, row: &Row) -> String {
 impl Builder {
     /// The nodes of a quotient's classes: stored alike ones, else new ones.
     pub(super) fn intern_cycle(&mut self, text: &str, rows: &[Row]) -> Done<Vec<i32>> {
+        if self.loaded {
+            return error("A loaded store takes no cycles");
+        }
         if let Some(found) = self.cycles.found(text) {
             return Ok(found.clone());
         }

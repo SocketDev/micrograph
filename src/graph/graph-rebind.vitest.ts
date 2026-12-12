@@ -4,7 +4,7 @@ import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import { GraphBuilder } from './graph-builder.js'
 import { rebindGraphOverlays } from './graph-rebind.js'
 import { compileGraphSpec } from './graph-spec.js'
-import { GraphRecordError } from './graph-validate.js'
+import { GraphRecordError } from './graph-errors.js'
 import { GraphOverlays } from '../overlay/overlay.js'
 import { GraphTreeMeter } from '../overlay/subject-index.js'
 import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
