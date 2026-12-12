@@ -8,6 +8,7 @@ use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use crate::util::bytes::{HeapBytes, exact};
 use crate::util::interner::{Interner, Symbol};
 use crate::util::js::{compare_code_units, number};
+use crate::util::seeded::HashSet;
 use crate::work::{Done, error};
 
 /// A JSON value's id in one pool: equal ids are equal values, as their
@@ -33,6 +34,8 @@ enum Node {
     Text(Symbol),
     Array(u32, u32),
     Object(u32, u32),
+    // A map entry's missing value (§8 Spots): no type accepts it.
+    Absent,
 }
 
 crate::util::bytes::flat!(Node);
@@ -46,6 +49,7 @@ pub enum View<'a> {
     Text(&'a str),
     Array(&'a [Id]),
     Object(&'a [(Symbol, Id)]),
+    Absent,
 }
 
 /// Each distinct JSON value once, its lists and objects as ids of their
@@ -59,6 +63,8 @@ pub struct Pool {
     // A seed per pool keeps a document from choosing colliding values.
     seed: RandomState,
     table: HashTable<Id>,
+    // Each list and object holding an absent value, at any depth.
+    absent_in: HashSet<Id>,
 }
 
 impl HeapBytes for Pool {
@@ -68,6 +74,7 @@ impl HeapBytes for Pool {
             + self.members.capacity() * size_of::<(Symbol, Id)>()
             + self.strings.heap_bytes()
             + self.table.allocation_size()
+            + self.absent_in.capacity() * size_of::<Id>()
     }
 }
 
@@ -91,7 +98,17 @@ impl Pool {
             Node::Object(start, count) => {
                 View::Object(&self.members[start as usize..(start + count) as usize])
             }
+            Node::Absent => View::Absent,
         }
+    }
+
+    /// Whether `id` is an absent value or holds one.
+    pub fn holds_absent(&self, id: Id) -> bool {
+        matches!(self.nodes[id.index()], Node::Absent) || self.absent_in.contains(&id)
+    }
+
+    pub fn absent(&mut self) -> Done<Id> {
+        self.intern(Candidate::Scalar(Node::Absent))
     }
 
     pub fn is_empty(&self) -> bool {
@@ -139,6 +156,11 @@ impl Pool {
         let Ok(id) = u32::try_from(self.nodes.len()) else {
             return error("The overlays hold more distinct values than ids");
         };
+        let holds_absent = match &candidate {
+            Candidate::Scalar(_) => false,
+            Candidate::Array(elements) => elements.iter().any(|&each| self.holds_absent(each)),
+            Candidate::Object(members) => members.iter().any(|&(_, each)| self.holds_absent(each)),
+        };
         let node = match candidate {
             Candidate::Scalar(node) => node,
             Candidate::Array(elements) => {
@@ -154,6 +176,9 @@ impl Pool {
         };
         self.nodes.push(node);
         let id = Id(id);
+        if holds_absent {
+            self.absent_in.insert(id);
+        }
         let Pool {
             table,
             nodes,
@@ -317,6 +342,7 @@ impl Pool {
     pub fn copy(&mut self, from: &Pool, id: Id) -> Done<Id> {
         match from.view(id) {
             View::Null => self.null(),
+            View::Absent => self.absent(),
             View::Bool(flag) => self.boolean(flag),
             View::Number(value) => self.number(value),
             View::Text(text) => self.text(text),
@@ -341,7 +367,7 @@ impl Pool {
     pub fn json(&self, id: Id) -> serde_json::Value {
         use serde_json::Value;
         match self.view(id) {
-            View::Null => Value::Null,
+            View::Null | View::Absent => Value::Null,
             View::Bool(flag) => Value::Bool(flag),
             View::Number(value) => {
                 if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
@@ -359,6 +385,7 @@ impl Pool {
             View::Object(members) => Value::Object(
                 members
                     .iter()
+                    .filter(|&&(_, member)| !matches!(self.view(member), View::Absent))
                     .map(|&(name, member)| (self.name(name).to_string(), self.json(member)))
                     .collect(),
             ),
@@ -374,7 +401,7 @@ impl Pool {
 
     pub fn write(&self, id: Id, out: &mut String) {
         match self.view(id) {
-            View::Null => out.push_str("null"),
+            View::Null | View::Absent => out.push_str("null"),
             View::Bool(flag) => out.push_str(if flag { "true" } else { "false" }),
             View::Number(value) => out.push_str(&number(value)),
             View::Text(text) => write_string(text, out),
@@ -390,7 +417,10 @@ impl Pool {
             }
             View::Object(members) => {
                 out.push('{');
-                for (at, &(name, member)) in members.iter().enumerate() {
+                let present = members
+                    .iter()
+                    .filter(|&&(_, member)| !matches!(self.view(member), View::Absent));
+                for (at, &(name, member)) in present.enumerate() {
                     if at > 0 {
                         out.push(',');
                     }

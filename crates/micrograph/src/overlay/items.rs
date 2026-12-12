@@ -445,7 +445,6 @@ impl ItemReader {
         let mut items: u64 = 1;
         let mut depth = 0;
         let mut last: Option<String> = None;
-        let mut complete = true;
         for entry in entries {
             let key = pool
                 .member(entry.value, key_name)
@@ -458,26 +457,18 @@ impl ItemReader {
             let Some(key) = key else {
                 return refused("O3", spot, "holds map entries out of key order or repeated");
             };
-            let value = pool.member(entry.value, value_name);
-            if let Some(value) = value {
-                members.push((pool.symbol(&key)?, value));
-            }
-            complete &= value.is_some();
+            let value = match pool.member(entry.value, value_name) {
+                Some(value) => value,
+                None => pool.absent()?,
+            };
+            members.push((pool.symbol(&key)?, value));
             last = Some(key);
             // An entry holds its key and value; the map holds the value.
             items = items.saturating_add(entry.counted.items.saturating_sub(2));
             depth = depth.max(entry.counted.depth.saturating_sub(1));
         }
-        // Held as its entries, which no map type accepts, so a check of its
-        // type refuses it where one runs (O3), and nothing earlier does.
-        let value = if complete {
-            pool.object(members)?
-        } else {
-            let entries: Vec<Id> = entries.iter().map(|entry| entry.value).collect();
-            pool.array(&entries)?
-        };
         Ok(ReadValue {
-            value,
+            value: pool.object(members)?,
             counted: Counted {
                 items,
                 depth: depth + 1,

@@ -266,6 +266,9 @@ impl ValueType {
     }
 
     pub fn accepts(&self, pool: &Pool, value: Id) -> bool {
+        if pool.holds_absent(value) {
+            return false;
+        }
         match self.named() {
             ValueType::Named { .. } => unreachable!("named types are followed"),
             ValueType::String => matches!(pool.view(value), View::Text(_)),
