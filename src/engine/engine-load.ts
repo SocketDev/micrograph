@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 
 import { GRAPH_QUERY_NATIVE_VERSION } from '../query/graph-query-native.js'
@@ -50,7 +49,9 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
 
 /** Loads the engine at `path`, refusing one of another version. */
 export function loadGraphQueryNative(path: string): GraphQueryNative {
-  const loaded: unknown = createRequire(import.meta.url)(resolve(path))
+  const absolute = resolve(path)
+  // Node's own require: bundlers replace theirs with one that cannot load a file named at run time.
+  const loaded: unknown = process.getBuiltinModule('node:module').createRequire(absolute)(absolute)
   if (!isGraphQueryNative(loaded)) {
     throw new Error(`${path} is no micro-sbom native build`)
   }
