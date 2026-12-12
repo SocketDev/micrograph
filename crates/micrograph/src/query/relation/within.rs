@@ -3,14 +3,14 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
-use crate::query::members::enter_of;
-use crate::query::model::Model;
+use crate::query::model::{Contexts, Entering, Keyed, Model};
 use crate::query::subjects::{charge_sort, sorted_unique};
 use crate::util::bytes::{HeapBytes, table_bytes, table_bytes_for};
 use crate::work::{Done, Ticket, Work};
 
 /// The nodes a reading keeps states of: every path an answer reads lies among them.
 pub struct Within {
+    parts: Parts,
     nodes: Index,
     count: usize,
     shadows: RefCell<Shadows>,
@@ -56,34 +56,39 @@ impl Index {
 /// Nodes here, as bits by their index here.
 pub struct Shade(Vec<u64>);
 
+struct Parts {
+    reverse: Arc<Keyed>,
+    contexts: Arc<Contexts>,
+    listers: Arc<Keyed>,
+    entering: Arc<Entering>,
+}
+
 // Each edge some reading of the walk may have into or out of a node: a step, a step a
 // context rewrites, and, when `crossing`, a crossing into each root of each source it enters.
 struct Edges<'a> {
     model: &'a Model,
+    parts: &'a Parts,
     crossing: bool,
 }
 
 impl Edges<'_> {
     fn toward(&self, node: i32, work: &mut Work, add: &mut dyn FnMut(i32) -> Done<()>) -> Done<()> {
-        let model = self.model;
+        let parts = self.parts;
         let mut from = |at: i32, work: &mut Work| {
-            let sources = model.reverse_step.of(at);
+            let sources = parts.reverse.of(at);
             work.steps(sources.len() + 1)?;
             sources.iter().try_for_each(|&source| add(source))
         };
         from(node, work)?;
-        for rewritten in model.rewritten_into(node) {
+        for rewritten in parts.contexts.rewritten_into(node) {
             from(rewritten, work)?;
         }
         if !self.crossing {
             return Ok(());
         }
-        let Some(owners) = &model.owners else {
-            return Ok(());
-        };
-        for &source in model.root_listers.of(node) {
-            for &member in owners.of(source) {
-                let crossings = model.by_into.of(member);
+        for &source in parts.listers.of(node) {
+            for &member in parts.entering.owners.of(source) {
+                let crossings = parts.entering.by_into.of(member);
                 work.steps(crossings.len() + 1)?;
                 crossings.iter().try_for_each(|&crossing| add(crossing))?;
             }
@@ -93,20 +98,20 @@ impl Edges<'_> {
 
     fn onward(&self, node: i32, work: &mut Work, add: &mut dyn FnMut(i32) -> Done<()>) -> Done<()> {
         let model = self.model;
-        let children = model.step.of(node);
+        let children = model.step(node);
         work.steps(children.len() + 1)?;
         for &child in children {
             add(child)?;
-            for to in model.rewrites_of(child) {
+            for to in self.parts.contexts.rewrites_of(child) {
                 work.one()?;
                 add(to)?;
             }
         }
-        if !self.crossing || model.crossing.get(node as usize) != Some(&1) {
+        if !self.crossing || !model.crossing(node) {
             return Ok(());
         }
-        for &source in enter_of(model, model.subject_of[node as usize]) {
-            let roots = model.roots.of(source);
+        for &source in model.enter(model.subject_of(node)) {
+            let roots = model.roots(source);
             work.steps(roots.len() + 1)?;
             roots.iter().try_for_each(|&root| add(root))?;
         }
@@ -123,12 +128,23 @@ impl Within {
         (crossing, onward): (bool, bool),
         work: &mut Work,
     ) -> Done<Within> {
-        let edges = Edges { model, crossing };
+        let parts = Parts {
+            reverse: model.reverse(work)?,
+            contexts: model.contexts(work)?,
+            listers: model.listers(work)?,
+            entering: model.entering(work)?,
+        };
         let mut within = Within {
+            parts,
             nodes: Index::Few(FxMap::default()),
             count: 0,
             shadows: RefCell::default(),
             held: RefCell::new(work.ticket()),
+        };
+        let edges = Edges {
+            model,
+            parts: &within.parts,
+            crossing,
         };
         let mut held = within.held.borrow_mut();
         let mut found = closure(targets, &mut held, work, |node, work, add| {
@@ -187,22 +203,19 @@ impl Within {
 
     /// The sources among `sources`, ascending, that walk a root kept here: a source of the
     /// walk's `from` its own, one of its `into` those it enters.
-    pub fn sources(&self, model: &Model, sources: &[i32], work: &mut Work) -> Done<Vec<i32>> {
+    pub fn sources(&self, sources: &[i32], work: &mut Work) -> Done<Vec<i32>> {
         let listed = |source: &i32| sources.binary_search(source).is_ok();
         let mut found = Vec::new();
         let mut held = self.held.borrow_mut();
         for node in self.nodes.each() {
-            let walked = model.root_listers.of(node);
+            let walked = self.parts.listers.of(node);
             work.steps(walked.len() + 1)?;
             for &source in walked {
                 if listed(&source) {
                     held.room(&mut found, 1)?;
                     found.push(source);
                 }
-                let Some(owners) = &model.owners else {
-                    continue;
-                };
-                let entering = owners.of(source);
+                let entering = self.parts.entering.owners.of(source);
                 work.steps(entering.len())?;
                 for member in entering.iter().filter(|member| listed(member)) {
                     held.room(&mut found, 1)?;
@@ -217,13 +230,13 @@ impl Within {
     /// The nodes here that reach, by steps between nodes here, a node with a step into one
     /// the context rewrites where that node or what it is rewritten to is here. Outside them
     /// a context's reading keeps the same paths here as the reading without rewrites.
-    pub fn shadow(&self, model: &Model, context: usize, work: &mut Work) -> Done<Arc<Shade>> {
+    pub fn shadow(&self, context: usize, work: &mut Work) -> Done<Arc<Shade>> {
         if let Some(known) = self.shadows.borrow().of_context.get(&context) {
             return Ok(known.clone());
         }
         let mut keys = Vec::new();
         let mut held = self.held.borrow_mut();
-        if let Some(replace) = model.replace.get(context) {
+        if let Some(replace) = self.parts.contexts.replace.get(context) {
             work.steps(replace.pairs().len())?;
             for &(from, to) in replace.pairs() {
                 if self.has(from) || self.has(to) {
@@ -239,7 +252,7 @@ impl Within {
                 known
             }
             None => {
-                let found = self.above(model, &keys, &mut held, work)?;
+                let found = self.above(&keys, &mut held, work)?;
                 let mut shadows = self.shadows.borrow_mut();
                 held.room(&mut shadows.of_keys, 1)?;
                 shadows.of_keys.insert(keys, found.clone());
@@ -252,13 +265,7 @@ impl Within {
         Ok(found)
     }
 
-    fn above(
-        &self,
-        model: &Model,
-        keys: &[i32],
-        held: &mut Ticket,
-        work: &mut Work,
-    ) -> Done<Arc<Shade>> {
+    fn above(&self, keys: &[i32], held: &mut Ticket, work: &mut Work) -> Done<Arc<Shade>> {
         let words = self.count.div_ceil(64);
         held.add(words * size_of::<u64>())?;
         work.steps(words)?;
@@ -267,7 +274,7 @@ impl Within {
         let mut walking = held.split(0)?;
         let mut parents_of =
             |node: i32, bits: &mut Vec<u64>, walk: &mut Vec<i32>, work: &mut Work| {
-                let parents = model.reverse_step.of(node);
+                let parents = self.parts.reverse.of(node);
                 work.steps(parents.len() + 1)?;
                 for &parent in parents {
                     if let Some(at) = self.nodes.get(parent)

@@ -142,13 +142,14 @@ and optionally overlays.json ([{name, starts, paths, texts}]) with declarations.
 the overlays' declaration block, its records by their members' names.
 MEMORY_LIMIT_MB sets the runs' memory limit: a number, or `default`.
 HOST_MARKS names the overlays whose subjects the host could not resolve, comma-separated.
+CACHE_LIMIT_MB sets the cache limit of `mem` and `session`.
 `bound` runs the query under a fraction of each limit it needs warm, and reports how far
 each refusal passed its limit and how far its allocations passed the bytes it counted;
 AUDIT_TRACE_MB prints where allocations first pass what is counted by that much.
 `stream` reads a cold run's chunks as a host would, dropping each, and reports when the
 first came, the whole run's time and the most it allocated.
 `session` runs every query in turn on one engine, `rounds` times, and reports per round
-what the runs built and what the cache keeps; CACHE_LIMIT_MB sets its limit.";
+what the runs built and what the cache keeps.";
 
 #[derive(Deserialize)]
 struct Query {
@@ -395,17 +396,25 @@ fn timed(dir: &str, name: &str, warm: bool, runs: usize) -> Result<(), String> {
     Ok(())
 }
 
+fn cache_limit(engine: &mut Engine) -> Result<(), String> {
+    let Ok(limit) = std::env::var("CACHE_LIMIT_MB") else {
+        return Ok(());
+    };
+    let mb = limit
+        .parse::<f64>()
+        .ok()
+        .filter(|mb| mb.is_finite() && *mb >= 0.0)
+        .ok_or(format!("CACHE_LIMIT_MB is no size: {limit}"))?;
+    engine.ledger().set_limit(mb * 1024.0 * 1024.0);
+    Ok(())
+}
+
 fn sessions(dir: &str, rounds: usize) -> Result<(), String> {
     let queries = Queries::read(dir)?;
     let first = queries.queries.first().ok_or("no queries")?;
     let setup = Setup::read(dir, &first.name)?;
     let mut engine = setup.engine()?;
-    if let Ok(limit) = std::env::var("CACHE_LIMIT_MB") {
-        let limit = limit
-            .parse::<f64>()
-            .map_err(|_| format!("CACHE_LIMIT_MB is no number: {limit}"))?;
-        engine.ledger().set_limit(limit * 1024.0 * 1024.0);
-    }
+    cache_limit(&mut engine)?;
     println!("cache limit {} MB", mb(engine.ledger().limit()));
     let declared = |name: &str| setup.overlays.declared.get(name).cloned();
     let mut plans = Vec::new();
@@ -553,6 +562,7 @@ fn measured(dir: &str, name: &str) -> Result<(), String> {
     let setup = Setup::read(dir, name)?;
     let setup_bytes = live().saturating_sub(before_setup);
     let mut engine = setup.engine()?;
+    cache_limit(&mut engine)?;
     for round in ["cold", "warm"] {
         let start = peak_from_now();
         let started = Instant::now();
