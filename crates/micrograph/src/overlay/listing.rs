@@ -50,7 +50,7 @@ pub fn document_overlays(
     spec: &Spec,
     json: &[u8],
     registry: &Registry,
-    built_ins: Registry,
+    built_ins: impl Into<Arc<Registry>>,
 ) -> Read<DocumentOverlays> {
     let text = laid_out(spec, json)?;
     let Document {

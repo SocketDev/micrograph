@@ -135,7 +135,7 @@ impl Task for DocumentOverlaysTask {
                 &self.spec,
                 &self.document,
                 &self.registry,
-                Registry::clone(&self.built_ins),
+                self.built_ins.clone(),
             )
             .map_err(overlay_refused)
         })) {

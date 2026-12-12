@@ -8,11 +8,11 @@ use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use crate::util::bytes::{HeapBytes, exact};
 use crate::util::interner::{Interner, Symbol};
 use crate::util::js::{compare_code_units, number};
-use crate::util::seeded::HashSet;
 use crate::work::{Done, error};
 
 /// A JSON value's id in one pool: equal ids are equal values, as their
-/// canonical JSON (§6) is.
+/// canonical JSON (§6) is; a value holding an absent one, which no type
+/// accepts, is apart from every JSON value.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct Id(u32);
 
@@ -64,8 +64,6 @@ pub struct Pool {
     seed: RandomState,
     table: HashTable<Id>,
     absent: Option<Id>,
-    // Each list and object holding an absent value, at any depth.
-    absent_in: HashSet<Id>,
 }
 
 impl HeapBytes for Pool {
@@ -75,7 +73,6 @@ impl HeapBytes for Pool {
             + self.members.capacity() * size_of::<(Symbol, Id)>()
             + self.strings.heap_bytes()
             + self.table.allocation_size()
-            + self.absent_in.heap_bytes()
     }
 }
 
@@ -103,9 +100,8 @@ impl Pool {
         }
     }
 
-    /// Whether `id` is an absent value or holds one.
-    pub fn holds_absent(&self, id: Id) -> bool {
-        self.absent == Some(id) || self.absent_in.contains(&id)
+    pub fn is_absent(&self, id: Id) -> bool {
+        self.absent == Some(id)
     }
 
     fn present<'a>(&self, members: &'a [(Symbol, Id)]) -> impl Iterator<Item = &'a (Symbol, Id)> {
@@ -166,14 +162,6 @@ impl Pool {
         let Ok(id) = u32::try_from(self.nodes.len()) else {
             return error("The overlays hold more distinct values than ids");
         };
-        let holds_absent = self.absent.is_some()
-            && match &candidate {
-                Candidate::Scalar(_) => false,
-                Candidate::Array(elements) => elements.iter().any(|&each| self.holds_absent(each)),
-                Candidate::Object(members) => {
-                    members.iter().any(|&(_, each)| self.holds_absent(each))
-                }
-            };
         let node = match candidate {
             Candidate::Scalar(node) => node,
             Candidate::Array(elements) => {
@@ -189,9 +177,6 @@ impl Pool {
         };
         self.nodes.push(node);
         let id = Id(id);
-        if holds_absent {
-            self.absent_in.insert(id);
-        }
         let Pool {
             table,
             nodes,

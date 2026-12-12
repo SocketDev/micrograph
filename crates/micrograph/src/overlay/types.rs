@@ -290,8 +290,8 @@ impl ValueType {
                 }
                 _ => false,
             },
-            // Every other type refuses an absent value as it reads it.
-            ValueType::Json => !pool.holds_absent(value),
+            // A json value is read as written, so it meets an absent only as a map's value.
+            ValueType::Json => !pool.is_absent(value),
             ValueType::Union(alternatives) => alternatives
                 .iter()
                 .any(|(_, alternative)| alternative.accepts(pool, value)),

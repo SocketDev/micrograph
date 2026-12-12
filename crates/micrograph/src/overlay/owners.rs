@@ -23,7 +23,7 @@ pub struct Owner {
 /// names, and every other a document gives, declared or built in, by a key no
 /// registry name has.
 pub struct Owners {
-    pub built_ins: Registry,
+    pub built_ins: Arc<Registry>,
     owners: Vec<Owner>,
     by_key: HashMap<String, usize>,
     by_digest: HashMap<String, usize>,
@@ -38,9 +38,9 @@ pub struct Owners {
 }
 
 impl Owners {
-    pub fn of(registry: &Registry, built_ins: Registry) -> Result<Owners, String> {
+    pub fn of(registry: &Registry, built_ins: impl Into<Arc<Registry>>) -> Result<Owners, String> {
         let mut owners = Owners {
-            built_ins,
+            built_ins: built_ins.into(),
             owners: Vec::new(),
             by_key: HashMap::default(),
             by_digest: HashMap::default(),

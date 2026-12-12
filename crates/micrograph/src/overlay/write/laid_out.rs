@@ -121,7 +121,7 @@ pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
         owners,
         overlays,
         trees,
-        values,
+        values: pool,
     } = loaded;
     let mut kinds = ByKind::new();
     let mut held = Vec::new();
@@ -155,7 +155,7 @@ pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
         add_by_kind(&mut kinds, &overlay.kind, &owner.key, cursor);
     }
     let spec = trees.spec().clone();
-    write_overlays(&spec, owners, values, held, |lay| {
+    write_overlays(&spec, owners, pool, held, |lay| {
         layouts_of(trees, kinds, lay)
     })
 }

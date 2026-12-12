@@ -806,6 +806,21 @@ function unheldMapEntry(doc: Doc, heldByItem: boolean): Doc {
   }
 }
 
+// A map of json values whose second entry has no value: the json type refuses it too.
+function jsonMapEntryNoValue(doc: Doc): Doc {
+  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const records: Record<string, unknown>[] = [
+    { at: [0], declaration: 0, entries: [[0, 1]], name: 'example.vars', scope: [], subjects: 5 },
+    { declaration: 0, entries: ['a', 'b'], name: 'example.vars//key', scope: [], subjects: 2 },
+    { at: [0], declaration: 0, entries: [{ x: 1 }], name: 'example.vars//value', scope: [], subjects: 2 },
+  ]
+  return {
+    ...doc,
+    [declarations.key]: [graphKeyedRecord(declarations, { name: 'example.vars', subject: 'package', value: { type: 'map', values: { type: 'json' } } })],
+    [overlays.key]: [...undeclared(doc), ...records.map(record => graphKeyedRecord(overlays, record))],
+  }
+}
+
 function overlayCases(): ValidateCase[] {
   const at = (position: number, value: unknown) => [undefined, undefined, undefined, undefined, undefined].map((none, each) => (each === position ? value : none))
   const flaw = (fields: Record<string, unknown> = {}) => ({ id: 'EX-1', summary: 'A flaw', ...fields })
@@ -937,6 +952,7 @@ function overlayCases(): ValidateCase[] {
       document: editedOverlays(valid, { 'environment//value': set({ at: [0], entries: ['21.0.3'] }) }),
       expected: ['O3'],
     },
+    { name: 'O3/json-map-entry-no-value', document: jsonMapEntryNoValue(valid), expected: ['O3'] },
     ...declarationCases(valid),
   ]
   return cases.map(each => ({ ...each, registry: 'example' }))

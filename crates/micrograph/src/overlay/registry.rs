@@ -385,6 +385,8 @@ mod tests {
     fn refuses_what_a_registry_cannot_declare() {
         for (records, unwritten, refusal) in [
             (r#"{}"#, &[][..], "is no list of declarations"),
+            ("[", &[], "is no JSON"),
+            ("[1]", &[], "that is no object"),
             (
                 r#"[{"name":"x","value":{"type":"true"},"type":1}]"#,
                 &[],

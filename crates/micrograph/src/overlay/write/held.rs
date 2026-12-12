@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::overlay::chunks::{MAX_VALUE_DEPTH, deeper};
 use crate::overlay::error::{Read, refused};
 use crate::overlay::json::{Id, Pool};
@@ -46,7 +48,7 @@ impl Subjects for &mut Positioned {
 }
 
 impl Held {
-    pub fn new(registry: &Registry, built_ins: Registry) -> Result<Held, String> {
+    pub fn new(registry: &Registry, built_ins: impl Into<Arc<Registry>>) -> Result<Held, String> {
         Ok(Held {
             owners: Owners::of(registry, built_ins)?,
             values: Pool::default(),
@@ -121,7 +123,8 @@ impl Held {
                 refused("O3", name, format!("has two values for one {subject}"))?
             }
             Some(_) if !repeatable => {}
-            _ => held.push(value),
+            _ if !held.contains(&value) => held.push(value),
+            _ => {}
         }
         let highest = path.iter().map(|&node| node as usize + 1).max();
         self.named = self.named.max(highest.unwrap_or(0));
@@ -167,8 +170,6 @@ impl Held {
                     [one] if !repeatable => *one,
                     _ => {
                         let mut sorted = held.clone();
-                        sorted.sort_unstable();
-                        sorted.dedup();
                         texts.sort(&self.values, &mut sorted);
                         self.values.array(&sorted)?
                     }
@@ -184,25 +185,27 @@ impl Held {
                 matched: 0,
             });
         }
-        let mut kinds = ByKind::new();
-        for overlay in positioned.iter_mut() {
-            let (subject, key) = (overlay.subject.clone(), overlay.key.clone());
-            add_by_kind(&mut kinds, &subject, &key, overlay);
-        }
-        let written = write_overlays(&spec, &self.owners, &mut self.values, held_values, |lay| {
-            layouts_of(&mut trees, kinds, lay)
+        let owners = &self.owners;
+        let written = write_overlays(&spec, owners, &mut self.values, held_values, |lay| {
+            let mut kinds = ByKind::new();
+            for overlay in positioned.iter_mut() {
+                let (subject, key) = (overlay.subject.clone(), overlay.key.clone());
+                add_by_kind(&mut kinds, &subject, &key, overlay);
+            }
+            layouts_of(&mut trees, kinds, lay)?;
+            for overlay in &positioned {
+                if overlay.matched != overlay.held {
+                    return Ok(error(format!(
+                        "Overlay {} has {} values for subjects the document has no {} for",
+                        owners.written(&overlay.key),
+                        overlay.held - overlay.matched,
+                        overlay.subject
+                    ))?);
+                }
+            }
+            Ok(())
         })?;
         drop(trees);
-        for overlay in positioned {
-            if overlay.matched != overlay.held {
-                return Ok(error(format!(
-                    "Overlay {} has {} values for subjects the document has no {} for",
-                    self.owners.written(&overlay.key),
-                    overlay.held - overlay.matched,
-                    overlay.subject
-                ))?);
-            }
-        }
         let mut document = store.document()?;
         written.append_to(&spec, &mut document);
         Ok(document)
@@ -303,11 +306,13 @@ mod tests {
     fn refuses_once_the_store_rolls_back_nodes_a_value_names() {
         let (mut store, mut held, [p, w, ..]) = held();
         let other = DOCUMENT.replace("a@1", "c@1").replace("example", "other");
+        held.set(&store, "environment", &[p, w], "{}")
+            .expect("a value");
         let mark = store.mark();
         store.add_document(other.as_bytes()).expect("a document");
         store.roll_back(mark);
-        held.set(&store, "environment", &[p, w], "{}")
-            .expect("a value");
+        held.document(&mut store)
+            .expect("values a roll-back leaves alone");
         let before = store.size();
         let mark = store.mark();
         store.add_document(other.as_bytes()).expect("a document");
@@ -322,10 +327,11 @@ mod tests {
         held.set(&store, "environment", &path, "{}")
             .expect("a value set after a harmless roll-back");
         store.roll_back(mark);
-        assert!(
-            refusal(held.document(&mut store).map(|_| ()))
-                .contains("The store rolled back nodes overlay values name")
-        );
+        let rolled_back = "The store rolled back nodes overlay values name";
+        assert!(refusal(held.document(&mut store).map(|_| ())).contains(rolled_back));
+        store.add_document(other.as_bytes()).expect("a document");
+        assert!(refusal(held.set(&store, "environment", &path, "{}")).contains(rolled_back));
+        assert!(refusal(held.document(&mut store).map(|_| ())).contains(rolled_back));
     }
 
     #[test]

@@ -53,7 +53,7 @@ pub fn overlay_problems(
     layout: &Layout,
     records: Arc<Records>,
     registry: &Registry,
-    built_ins: Registry,
+    built_ins: impl Into<Arc<Registry>>,
     budget: Option<f64>,
 ) -> Read<Vec<Problem>> {
     let Document {
@@ -284,7 +284,7 @@ pub fn validate(
     spec: &Arc<Spec>,
     json: &[u8],
     registry: &Registry,
-    built_ins: Registry,
+    built_ins: impl Into<Arc<Registry>>,
     item_budget: Option<f64>,
 ) -> Read<Vec<Problem>> {
     let core = core_graph(spec, json)?;

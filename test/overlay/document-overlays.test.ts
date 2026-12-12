@@ -85,7 +85,8 @@ describe('NativeHeld', () => {
     store.native.rollBack(mark)
     await store.addDocument(other)
     values.set('environment', lastWorkspace(await store.documentNumbering()), '{"node":"22"}')
-    expect(await values.document()).toContain('"n":"environment"')
+    const entries = /\{"e":\[([^\]]*)\],"n":"environment\/\/value"/.exec(await values.document())?.[1]
+    expect(entries?.split(',')).toEqual(['"22"', '"24"'])
   })
 
   it('refuses once the store rolls back nodes a value names', async () => {

@@ -5,7 +5,7 @@ use napi::bindgen_prelude::{AsyncTask, Int32Array};
 use napi::{Env, Task};
 use napi_derive::napi;
 
-use micrograph::{Fail, Held, Registry};
+use micrograph::{Fail, Held};
 
 use crate::overlay::{NativeRegistry, registries};
 use crate::store::{NativeStore, Shared, unbroken};
@@ -42,8 +42,8 @@ impl NativeHeld {
         built_ins: &NativeRegistry,
     ) -> napi::Result<Self> {
         let (registry, built_ins) = registries(store.spec(), registry, built_ins)?;
-        let held = Held::new(&registry, Registry::clone(&built_ins))
-            .map_err(|problem| thrown(Fail::Error(problem)))?;
+        let held =
+            Held::new(&registry, built_ins).map_err(|problem| thrown(Fail::Error(problem)))?;
         Ok(NativeHeld {
             store: store.shared(),
             bound: Arc::new(Mutex::new(Bound {
@@ -99,9 +99,9 @@ impl Task for HeldDocumentTask {
         let bound = &mut *bound;
         match panic::catch_unwind(AssertUnwindSafe(|| bound.held.document(&mut store.store))) {
             Ok(written) => written.map_err(overlay_refused),
+            // The store changes only by caching its numbering, which a panic leaves whole.
             Err(cause) => {
                 bound.broken = true;
-                store.broken = true;
                 Err(failed("overlay writer", cause))
             }
         }

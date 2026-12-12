@@ -293,9 +293,8 @@ pub fn write_overlays(
             keyed(&spec.chunks, members)
         })
         .collect();
-    let overlays = writer
-        .scoped
-        .iter()
+    let overlays = std::mem::take(&mut writer.scoped)
+        .into_iter()
         .map(|scoped| {
             let mut members = vec![
                 ("name", json_string(&scoped.name)),
@@ -333,7 +332,12 @@ impl WrittenOverlays {
             document.push(',');
             document.push_str(&json_string(&block.key));
             document.push_str(":[");
-            document.push_str(&records.join(","));
+            for (at, record) in records.iter().enumerate() {
+                if at > 0 {
+                    document.push(',');
+                }
+                document.push_str(record);
+            }
             document.push(']');
         }
         document.push('}');

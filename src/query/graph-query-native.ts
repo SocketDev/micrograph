@@ -205,9 +205,10 @@ declare const registryBrand: unique symbol
 export type NativeRegistry = { readonly [registryBrand]: never }
 
 // Overlay values set on the subjects of one store's nodes. `set` refuses with `overlay:<rule>` as
-// `documentOverlaysOf` does, `text:` for value text that is no I-JSON, and `error:` for a path
-// naming no subject. `set` and `document` refuse once the store has rolled back nodes a value
-// names.
+// `documentOverlaysOf` does, `text:` for value text that is no I-JSON, and `error:` for an unknown
+// overlay or a path whose nodes are not its subject's kinds. `document` refuses with `error:` while a value names a subject the
+// document has no path for; nothing removes a value. Both refuse once the store has rolled back
+// nodes a value names. Neither the values nor the store may change until `document` settles.
 export type NativeHeld = {
   set(key: string, path: Int32Array, value: string): void
   // The store's micrograph text with the values set.
@@ -244,10 +245,13 @@ export type GraphQueryNative = {
   // A registry as a declaration block's JSON text (§8 Records), its records by their members'
   // names, and the overlays writers leave out. Throws `error:` for one the spec refuses.
   NativeRegistry: new (spec: NativeSpec, declarations: string, unwritten: string[]) => NativeRegistry
+  // Throws `error:` for registries of another spec than the store's, or an overlay declared
+  // where its shared type is built in, or the reverse.
   NativeHeld: new (store: NativeStore, registry: NativeRegistry, builtIns: NativeRegistry) => NativeHeld
   // The overlays a document's JSON text has records of. The text must not change until it
   // settles. Throws `text:` for text I-JSON refuses, `record:<rule>` for a broken header or
-  // layout, and `overlay:<rule>` with the overlay's name and detail as a JSON pair.
+  // layout, `overlay:<rule>` with the overlay's name and detail as a JSON pair, and, at once,
+  // `error:` for registries of another spec.
   documentOverlaysOf(
     spec: NativeSpec,
     document: Uint8Array,
