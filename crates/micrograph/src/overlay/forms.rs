@@ -284,18 +284,23 @@ fn read_values(name: &str, pool: &Pool, values: &Member, in_order: bool) -> Read
     Ok(listed.to_vec())
 }
 
-fn read_symbols(name: &str, column: &Column, count: usize, symbols: usize) -> Read<Symbols> {
+fn read_symbols(name: &str, column: &Column, count: f64, symbols: usize) -> Read<Symbols> {
     let width = width_of(symbols);
     let units: Option<Vec<u16>> = match column {
         Column::Text(text) => Some(text.encode_utf16().collect()),
         _ => None,
     };
-    let Some(units) = units.filter(|units| Some(units.len()) == count.checked_mul(width)) else {
+    let fits = |units: &Vec<u16>| Some(units.len()) == (count as usize).checked_mul(width);
+    let Some(units) = units.filter(fits) else {
         return unfit(
             name,
-            format!("has a column that is not {count} symbols of {width}"),
+            format!(
+                "has a column that is not {} symbols of {width}",
+                number(count)
+            ),
         );
     };
+    let count = count as usize;
     let mut read = Symbols::of(count, symbols);
     for (at, symbol) in units.chunks_exact(width).enumerate() {
         let mut index = 0usize;
@@ -400,7 +405,7 @@ pub fn read_form(
             });
         }
         let listed = read_values(name, pool, values, in_order)?;
-        let symbols = read_symbols(name, column, positions.len(), listed.len())?;
+        let symbols = read_symbols(name, column, positions.len() as f64, listed.len())?;
         let (used, _) = first_uses(&symbols, listed.len());
         return Ok(Reading {
             listed,
@@ -439,7 +444,7 @@ pub fn read_form(
     let listed = read_values(name, pool, values, in_order)?;
     let none = listed.len();
     if !lengths.present() {
-        let symbols = read_symbols(name, column, subjects as usize, none + 1)?;
+        let symbols = read_symbols(name, column, subjects, none + 1)?;
         let (used, valued) = first_uses(&symbols, none);
         return Ok(Reading {
             listed,
@@ -451,7 +456,7 @@ pub fn read_form(
     let Some(runs) = lengths.list().filter(|runs| !runs.is_empty()) else {
         return unfit(name, "has no run lengths");
     };
-    let symbols = read_symbols(name, column, runs.len(), none + 1)?;
+    let symbols = read_symbols(name, column, runs.len() as f64, none + 1)?;
     let mut starts = Vec::with_capacity(runs.len() + 1);
     starts.push(0.0);
     let mut valued = 0usize;

@@ -44,3 +44,5 @@
 {"name":"O1/scope-no-subject","from":"snapshot","registry":"example","validate":"O1/scope-no-subject","expected":{"refused":"O1: overlay example.affects of declaration 1 has scope [9], over no subject of its kind"}}
 {"name":"O2/scope-count","from":"snapshot","registry":"example","validate":"O2/scope-count","expected":{"refused":"O2: overlay example.affects of declaration 1 has 4 subjects where scope [] has 5"}}
 {"name":"O3/value-refused","from":"snapshot","registry":"example","validate":"O3/value-refused","expected":{"refused":"O3: overlay example.affects of declaration 1 holds values out of order or repeated"}}
+{"name":"O1/declaration-no-index","from":"snapshot","registry":"example","validate":"O1/declaration-no-index","expected":{"refused":"O1: overlay example.affects has a record, overlay 17, whose declaration 99 is no declaration's index"}}
+{"name":"O2/column-past-subjects","from":"snapshot","registry":"example","validate":"O2/column-past-subjects","expected":{"refused":"O2: overlay example.advisory/id of declaration 0 has a column that is not 1e+21 symbols of 1"}}

@@ -456,14 +456,13 @@ pub fn read_document(
     };
     let mut pool = Pool::default();
     let written = read_written(spec, text, &mut pool)?;
-    Ok(match overlay_records(spec, &written, &pool, &mut owners) {
-        Ok(records) => Ok(Document {
+    Ok(
+        overlay_records(spec, &written, &pool, &mut owners).map(|records| Document {
             owners,
             pool,
             records,
         }),
-        Err(error) => Err(owners.written_error(&error)),
-    })
+    )
 }
 
 /// The host's limits on loading, as `GraphOverlayLoadOptions` gives them.

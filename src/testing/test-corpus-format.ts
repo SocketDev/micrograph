@@ -632,6 +632,10 @@ function overlayCases(): ValidateCase[] {
   const affects = blockOf(valid, MICRO_SBOM_SPEC.overlays)
     .map(record => named(MICRO_SBOM_SPEC.overlays, record))
     .find(record => record['name'] === 'example.affects')
+  const appended = (doc: Doc, record: Record<string, unknown>): Doc => ({
+    ...doc,
+    [MICRO_SBOM_SPEC.overlays.key]: [...blockOf(doc, MICRO_SBOM_SPEC.overlays), graphKeyedRecord(MICRO_SBOM_SPEC.overlays, record)],
+  })
   const cases: ValidateCase[] = [
     { name: 'O/valid', document: valid, expected: [] },
     { name: 'O/valid-chunked', document: chunked, expected: [] },
@@ -709,6 +713,8 @@ function overlayCases(): ValidateCase[] {
     { name: 'O1/scope-no-subject', document: editedOverlays(valid, { 'example.affects': set({ scope: [9] }) }), expected: ['O1'] },
     { name: 'O2/scope-count', document: editedOverlays(valid, { 'example.affects': set({ subjects: 4 }) }), expected: ['O2'] },
     { name: 'O3/value-refused', document: editedOverlays(valid, { 'example.affects': set({ entries: [[0, 0]] }) }), expected: ['O3'] },
+    { name: 'O1/declaration-no-index', document: appended(valid, { ...affects, declaration: 99 }), expected: ['O1'] },
+    { name: 'O2/column-past-subjects', document: editedOverlays(valid, { 'example.advisory/id': set({ entries: undefined, column: '0', subjects: 1e21, values: ['EX-1'] }) }), expected: ['O2'] },
   ]
   return cases.map(each => ({ ...each, registry: 'example' }))
 }
