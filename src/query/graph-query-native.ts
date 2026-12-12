@@ -248,6 +248,8 @@ export type NativeHeld = {
   overlay(key: string): number | null
   own(key: string, name: string, declarations: string | null, at: number | null): number
   set(overlay: number, path: Int32Array, value: string): void
+  // Per value: its overlay, its path's length, its path, and its text's index in `texts`.
+  setMany(rows: Int32Array, texts: string[]): void
   value(text: string): number
   setValue(overlay: number, path: Int32Array, value: number): void
   begin(): void
