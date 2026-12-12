@@ -1,6 +1,6 @@
 pub fn sort_cost(len: usize) -> f64 {
     let len = len as f64;
-    len * len.max(2.0).log2()
+    (len * len.max(2.0).log2()).ceil()
 }
 
 // `others` must be sorted; the bits are cleared as they are listed.
@@ -116,7 +116,13 @@ impl NodeSet {
 
 #[cfg(test)]
 mod tests {
-    use super::{NodeOrder, NodeSet};
+    use super::{NodeOrder, NodeSet, sort_cost};
+
+    #[test]
+    fn charges_whole_steps_to_sort() {
+        assert!((0..1000).all(|len| sort_cost(len).fract() == 0.0));
+        assert_eq!(sort_cost(3), 5.0);
+    }
 
     #[test]
     fn lists_what_it_holds_once_ascending() {
