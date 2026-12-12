@@ -1,19 +1,16 @@
 import { once } from '../demos/demo.ts'
-import { explorer, syntheticDocument } from './server.ts'
+import { Scan, demoName, explorer, explorerPage, syntheticDocument } from './server.ts'
 
-import type { Charge, Demo } from '../demos/demo.ts'
+import type { Demo } from '../demos/demo.ts'
 
 const SEED = 1
 const SCALE = 3
 const STRIDE = 7919
 
-let viewRan: (charge: Charge) => void = () => undefined
-
-// The explorer meters its own runs from its build on; only the full view's reach `ran`, tiles pass their own.
+// The explorer meters its own runs from its build on; the tile passes its own.
 const opened = once(async () => {
   const document = new TextEncoder().encode(await syntheticDocument(SEED, SCALE))
-  const source = `synthetic monorepo (seed ${SEED}, scale ${SCALE})`
-  return { found: await explorer({ document, source, ran: charge => viewRan(charge) }), bytes: document.length }
+  return { found: await explorer({ document, source: demoName(SEED, SCALE) }), bytes: document.length }
 })
 
 export const demo: Demo = {
@@ -38,8 +35,9 @@ export const demo: Demo = {
     }
   },
   async view(ran) {
-    const { found } = await opened()
-    viewRan = ran
-    return { route: found.route }
+    const scan = new Scan({ ran })
+    await scan.addDemo(SEED, SCALE)
+    const page = await explorerPage()
+    return { route: (request, response, path) => scan.route(request, response, path, page) }
   },
 }

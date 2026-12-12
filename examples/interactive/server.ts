@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { basename } from 'node:path'
@@ -9,6 +10,7 @@ import { MICRO_SBOM_SPEC, isObject } from '@socketsecurity/micrograph/document'
 import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
 import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/micrograph/lockfile'
 import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
+import { importMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-import'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { MICRO_SBOM_OVERLAY_DECLARATIONS, defineGraphOverlayRegistry } from '@socketsecurity/micrograph/overlay-registry'
 import { MicroSBOMStore, microSBOMNodesOf } from '@socketsecurity/micrograph/store'
@@ -249,14 +251,6 @@ export type DocumentIndex = {
   // The package block is first, so a package's index is its position.
   readonly packages: readonly string[]
   readonly edges: number
-  readonly declares: ReadonlySet<string>
-}
-
-function declared(doc: unknown): Set<string> {
-  const block = isObject(doc) ? doc['e'] : undefined
-  return new Set(
-    (Array.isArray(block) ? block : []).flatMap(record => (isObject(record) && typeof record['n'] === 'string' ? [record['n']] : [])),
-  )
 }
 
 function edgesOf(node: Node): number {
@@ -267,13 +261,12 @@ function edgesOf(node: Node): number {
   return count
 }
 
-export async function indexDocument(document: Uint8Array, doc: unknown): Promise<DocumentIndex> {
+export async function indexDocument(document: Uint8Array): Promise<DocumentIndex> {
   const nodes = await microSBOMNodesOf(document)
   return {
     nodes,
     packages: nodes.flatMap(node => (node.kind === 'package' ? [node.id] : [])),
     edges: nodes.reduce((sum, node) => sum + edgesOf(node), 0),
-    declares: declared(doc),
   }
 }
 
@@ -332,9 +325,12 @@ function topology({ nodes, packages }: DocumentIndex): Topology {
       }
     }
   }
+  const levels = Array.from({ length: unreached + 1 }, (): number[] => [])
+  for (const [pkg, level] of band.entries()) {
+    at(levels, level).push(pkg)
+  }
   const rank = packages.map(() => 0)
-  for (let level = 0; level <= unreached; level++) {
-    const members = packages.flatMap((_, pkg) => (band[pkg] === level ? [pkg] : []))
+  for (const [level, members] of levels.entries()) {
     const key = new Map(
       members.map(pkg => {
         const above = at(parents, pkg).filter(parent => band[parent] === level - 1)
@@ -353,7 +349,9 @@ const pkg = Q.named('package', 'id', Q.param('id'))
 const deps = pkg.listers('subject', 'dependency')
 const devUses = Q.subjects('group').where(Q.overlay(DEVELOPMENT).exists()).under('use')
 
-type Query = { readonly query: QueryExpr<GraphQuerySort>; readonly text: string; readonly development?: true }
+type Needs = 'development' | 'declarations'
+
+type Query = { readonly query: QueryExpr<GraphQuerySort>; readonly text: string; readonly needs?: Needs }
 
 const QUERIES = {
   dependents: { query: Q.dependents(pkg, undefined, 'all'), text: 'dependents(pkg, cross: all)' },
@@ -364,22 +362,27 @@ const QUERIES = {
   directDependents: { query: Q.dependents(pkg, 1, 'all'), text: 'dependents(pkg, depth: 1, cross: all)' },
   introducedBy: { query: Q.introducedBy('use', pkg, 'all'), text: 'introducedBy(pkg, cross: all)' },
   explain: { query: Q.explain(pkg, [], { cross: 'all' }), text: 'explain(pkg, [], cross: all)' },
+  declared: {
+    query: Q.subjects('memberDependency').at(deps).where(Q.overlay('declarations').exists()),
+    text: 'where(at(subjects(memberDependency), deps(pkg)), declarations)',
+    needs: 'declarations',
+  },
   search: { query: Q.nodes('package', 'id', Q.param('glob')), text: 'nodes(package, id, glob)' },
   variants: { query: Q.variants(), text: 'variants()' },
   prodGroups: {
     query: Q.subjects('use').at(deps).except(devUses).up('group'),
     text: 'up(at(subjects(use), deps(pkg)) − D, group), D = under(where(subjects(group), example.development), use)',
-    development: true,
+    needs: 'development',
   },
   devGroups: {
     query: Q.subjects('use').at(deps).intersect(devUses).up('group'),
     text: 'up(at(subjects(use), deps(pkg)) ∩ D, group)',
-    development: true,
+    needs: 'development',
   },
   devOnly: {
     query: Q.subjects('use').intersect(devUses).up('package').ends().except(Q.subjects('use').except(devUses).up('package').ends()),
     text: 'ends(up(subjects(use) ∩ D, package)) − ends(up(subjects(use) − D, package))',
-    development: true,
+    needs: 'development',
   },
 } satisfies Record<string, Query>
 
@@ -387,7 +390,7 @@ type QueryName = keyof typeof QUERIES
 
 const HOVER: readonly QueryName[] = ['dependents', 'bringsIn', 'dropped']
 
-const FOCUS: readonly QueryName[] = ['bringsIn', 'dropped', 'directDependents', 'introducedBy', 'members', 'prodGroups', 'devGroups', 'explain', 'why']
+const FOCUS: readonly QueryName[] = ['prodGroups', 'devGroups', 'introducedBy', 'declared', 'why', 'dropped', 'bringsIn', 'members', 'directDependents', 'explain']
 
 // Listing `why` on a dense graph can hold far more than the engine's default, which follows document size.
 const WHY_MEMORY = 256_000_000
@@ -425,11 +428,11 @@ class Explorer {
   private turn: Promise<unknown> = Promise.resolve()
   private readonly ran: Ran
 
-  constructor(engine: GraphQueryEngine, development: boolean, ran: Ran) {
+  constructor(engine: GraphQueryEngine, has: ReadonlySet<Needs>, ran: Ran) {
     this.engine = engine
     this.ran = ran
     for (const [name, query] of Object.entries(QUERIES)) {
-      if (development || !('development' in query)) {
+      if (!('needs' in query) || has.has(query.needs)) {
         this.plans.set(name, engine.compile(query.query))
       }
     }
@@ -497,6 +500,11 @@ function timed(answer: Answer): Timed {
   return answer.ok ? { query, memoryLimit, wallMs, caveat, stats, ok: true } : { query, memoryLimit, wallMs, caveat, stats, ok: false, error: answer.error }
 }
 
+// A producer is named by its source, its input's path, where it has one.
+function projectName(node: Node & { readonly kind: 'producer' }): string {
+  return node.source ?? node.tool
+}
+
 function labeller({ nodes }: DocumentIndex) {
   const name = (position: number) => {
     const node = at(nodes, position)
@@ -507,6 +515,8 @@ function labeller({ nodes }: DocumentIndex) {
         return node.name
       case 'package':
         return node.id
+      case 'producer':
+        return projectName(node)
       default:
         throw new Error(`Node ${position} is a ${node.kind}`)
     }
@@ -518,21 +528,38 @@ function labeller({ nodes }: DocumentIndex) {
     }
     return node.package !== undefined ? { label: name(node.package), pkg: node.package } : { label: `module ${name(node.member)}`, pkg: -1 }
   }
-  const membersOf = new Map<number, string[]>()
+  // Alike members and groups are one node (§5), so one group may stand in several projects and members.
+  const projectsOf = new Map<number, Set<string>>()
   for (const node of nodes) {
-    if (node.kind === 'member') {
-      for (const group of node.dependencyGroups ?? []) {
-        membersOf.set(group, [...(membersOf.get(group) ?? []), node.key])
+    if (node.kind !== 'producer') {
+      continue
+    }
+    for (const workspace of node.workspaces) {
+      const found = at(nodes, workspace)
+      for (const member of found.kind === 'workspace' ? found.members : []) {
+        projectsOf.set(member, (projectsOf.get(member) ?? new Set()).add(projectName(node)))
       }
     }
   }
-  const groups = new Map([...membersOf].map(([group, keys]) => [group, `${keys.join(', ')} · ${name(group)}`]))
+  const usersOf = new Map<number, { readonly project: string; readonly member: string }[]>()
+  for (const [position, node] of nodes.entries()) {
+    if (node.kind === 'member') {
+      for (const group of node.dependencyGroups ?? []) {
+        for (const project of projectsOf.get(position) ?? []) {
+          usersOf.set(group, [...(usersOf.get(group) ?? []), { project, member: node.key }])
+        }
+      }
+    }
+  }
+  const groups = new Map([...usersOf].map(([group, users]) => [group, { group: name(group), users }]))
   return {
     dependency,
     group: (position: number) => got(groups, position),
-    member: name,
-    // A subject path is [producer, workspace, member, group, dependency?], one position per level.
-    subject: (path: readonly number[]) => ({
+    member: (position: number) => ({ member: name(position), projects: [...(projectsOf.get(position) ?? [])] }),
+    // A subject path is [producer, workspace, member, group or dependency, …], one position per level.
+    subject: (path: readonly number[]) => ({ project: name(at(path, 0)), member: name(at(path, 2)) }),
+    use: (path: readonly number[]) => ({
+      project: name(at(path, 0)),
       member: name(at(path, 2)),
       group: name(at(path, 3)),
       ...(path.length > 4 ? dependency(at(path, 4)) : {}),
@@ -544,7 +571,7 @@ type Labels = ReturnType<typeof labeller>
 
 function chainsOf(listings: readonly { readonly chains: readonly GraphChain[] }[], labels: Labels) {
   return listings.flatMap(listing =>
-    listing.chains.map(([read, node, next]) => ({ ...labels.dependency(node), read: labels.group(read), next: next ?? -1 })),
+    listing.chains.map(([read, node, next]) => ({ ...labels.dependency(node), read, group: labels.group(read), next: next ?? -1 })),
   )
 }
 
@@ -556,7 +583,7 @@ function perSource(counts: readonly GraphPathCount[], labels: Labels) {
   }
   return [...totals]
     .sort(([, a], [, b]) => (b.total > a.total ? 1 : b.total < a.total ? -1 : 0))
-    .map(([source, { total, targets }]) => ({ member: labels.member(source), total, targets }))
+    .map(([source, { total, targets }]) => ({ ...labels.member(source), total, targets }))
 }
 
 function unexpected(value: Listed): never {
@@ -572,9 +599,18 @@ function droppedOf(value: Listed): readonly number[] {
   return value.sort === 'dropped' ? (value.listings[0]?.packages ?? []) : unexpected(value)
 }
 
+function fileOf(value: unknown): string[] {
+  return isObject(value) && typeof value['file'] === 'string' ? [value['file']] : []
+}
+
 // JSON has no bigint; exact path counts go out as decimal strings.
 function json(value: unknown): string {
   return JSON.stringify(value, (_, item: unknown) => (typeof item === 'bigint' ? item.toString() : item))
+}
+
+// A package id written as a package URL names its type; any other id is counted apart.
+function ecosystemOf(id: string): string {
+  return /^pkg:([a-z0-9.+-]+)\//i.exec(id)?.[1]?.toLowerCase() ?? 'other'
 }
 
 export type ExplorerOptions = {
@@ -586,13 +622,20 @@ export type ExplorerOptions = {
 export async function explorer({ document, source, ran = () => undefined }: ExplorerOptions) {
   const loadStarted = performance.now()
   const bytes = document.length
-  const doc: unknown = JSON.parse(new TextDecoder().decode(document))
-  const index = await indexDocument(document, doc)
-  const development = index.declares.has(DEVELOPMENT)
-  const overlays = development ? await MicroSBOMOverlays.load(document, (id: string) => id, REGISTRY) : undefined
+  const index = await indexDocument(document)
+  const overlays = await MicroSBOMOverlays.load(document, (id: string) => id, REGISTRY)
+  const numbering = await overlays.store.documentNumbering()
+  const names = new Set<string>(overlays.names)
+  const has = new Set<Needs>()
+  if (names.has(DEVELOPMENT)) {
+    has.add('development')
+  }
+  if (names.has('declarations')) {
+    has.add('declarations')
+  }
   const loadMs = performance.now() - loadStarted
   const engineStarted = performance.now()
-  const explorer = new Explorer(new GraphQueryEngine(MICRO_SBOM_SPEC, document, overlays ? { overlays } : {}), development, ran)
+  const explorer = new Explorer(new GraphQueryEngine(MICRO_SBOM_SPEC, document, { overlays }), has, ran)
   const engineMs = performance.now() - engineStarted
   const labels = labeller(index)
   const { band, rank, dependsOn } = topology(index)
@@ -616,16 +659,25 @@ export async function explorer({ document, source, ran = () => undefined }: Expl
   for (const listing of variants.value.listings) {
     readsOf.set(listing.package, Math.max(readsOf.get(listing.package) ?? 0, listing.dependencies.length))
   }
-  const devOnly = development ? await answered('devOnly') : undefined
+  const devOnly = has.has('development') ? await answered('devOnly') : undefined
   const devOnlySet = new Set(devOnly ? packagesOf(devOnly.value, index) : [])
-  let brotli: number | undefined
-  promisify(brotliCompress)(document).then(
-    compressed => {
-      brotli = compressed.length
-    },
-    () => undefined,
-  )
-  const server = () => ({ answered: explorer.answered, rss: process.memoryUsage.rss(), brotli })
+  const server = () => ({ answered: explorer.answered, rss: process.memoryUsage.rss() })
+
+  const projects = index.nodes.flatMap(node => {
+    if (node.kind !== 'producer') {
+      return []
+    }
+    const members = new Set(node.workspaces.flatMap(workspace => {
+      const found = at(index.nodes, workspace)
+      return found.kind === 'workspace' ? found.members : []
+    }))
+    return [{ name: projectName(node), tool: node.tool, workspaces: node.workspaces.length, members: members.size }]
+  })
+  const ecosystems = new Map<string, number>()
+  for (const id of index.packages) {
+    const type = ecosystemOf(id)
+    ecosystems.set(type, (ecosystems.get(type) ?? 0) + 1)
+  }
 
   const overview = () => ({
     source,
@@ -638,7 +690,9 @@ export async function explorer({ document, source, ran = () => undefined }: Expl
       loadMs,
       engineMs,
     },
-    development,
+    development: has.has('development'),
+    projects,
+    ecosystems: [...ecosystems].sort(([, a], [, b]) => b - a),
     focus: focusQueries.map(query => ({ query, text: QUERIES[query].text })),
     packages: index.packages.map((id, position) => ({
       id,
@@ -653,16 +707,21 @@ export async function explorer({ document, source, ran = () => undefined }: Expl
 
   const others = (value: Listed, pkg: number) => packagesOf(value, index).filter(node => node !== pkg)
 
-  const groupsOf = (value: Listed) => (value.sort === 'subjects' ? value.paths.map(labels.subject) : unexpected(value))
+  const pathsOf = (value: Listed) => (value.sort === 'subjects' ? value.paths : unexpected(value))
   const shapes: { readonly [Name in QueryName]?: (value: Listed, pkg: number) => unknown } = {
     dependents: others,
     bringsIn: others,
     dropped: droppedOf,
     directDependents: value => packagesOf(value, index),
-    introducedBy: groupsOf,
+    introducedBy: value => pathsOf(value).map(labels.use),
     members: value => (value.sort === 'count' ? perSource(value.counts, labels) : unexpected(value)),
-    prodGroups: groupsOf,
-    devGroups: groupsOf,
+    prodGroups: value => pathsOf(value).map(labels.use),
+    devGroups: value => pathsOf(value).map(labels.use),
+    declared: value =>
+      pathsOf(value).map(path => ({
+        ...labels.subject(path),
+        files: overlays.valuesOf('declarations', path.map(position => numbering.node(position))).flatMap(fileOf),
+      })),
     explain: value => {
       if (value.sort !== 'explain') {
         return unexpected(value)
@@ -713,8 +772,6 @@ export async function explorer({ document, source, ran = () => undefined }: Expl
     return { packages: matched?.slice(0, 50), total: matched?.length, timings: [timed(found)], server: server() }
   }
 
-  const page = await readFile(new URL('./index.html', import.meta.url))
-
   // `path` is below where the page is mounted.
   async function route(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://localhost')
@@ -727,17 +784,11 @@ export async function explorer({ document, source, ran = () => undefined }: Expl
     const pkg = asked ? Number(asked) : -1
     const known = Number.isInteger(pkg) && pkg >= 0 && pkg < index.packages.length
     const send = (body: unknown) => {
-      if (body === undefined || closed) {
-        return
+      if (body !== undefined && !closed) {
+        sendJson(res, 200, body)
       }
-      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' })
-      res.end(json(body))
     }
     switch (path) {
-      case '/':
-        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-        res.end(page)
-        return
       case '/api/overview':
         return send(overview())
       case '/api/hover':
@@ -756,28 +807,336 @@ export async function explorer({ document, source, ran = () => undefined }: Expl
         return
       case '/api/search':
         return send(await search(`*${url.searchParams.get('q') ?? ''}*`, live))
-      case '/api/server':
-        return send(server())
       default:
         return notFound(res)
     }
   }
 
-  return { route, hover, packages: index.packages.length, band, rank }
+  return { route, hover, packages: index.packages.length, band, rank, server, loadMs, engineMs }
 }
 
-export type ServeOptions = ExplorerOptions & { readonly port?: number }
+type View = Awaited<ReturnType<typeof explorer>>
 
-export async function startExplorer({ port = 0, ...options }: ServeOptions) {
-  const { route } = await explorer(options)
+/** The most bytes one added file may hold. */
+export const MAX_UPLOAD = 256 * 2 ** 20
+
+const DEMO_SEED = 1
+const DEMO_SCALE = 3
+
+export const demoName = (seed: number, scale: number) => `synthetic monorepo (seed ${seed}, scale ${scale})`
+
+type Input = { readonly name: string; readonly bytes: number }
+
+type Add = Input & {
+  readonly readMs: number
+  readonly composeMs: number
+  readonly writeMs: number
+  readonly viewMs: number
+  readonly rssBefore: number
+  readonly rssAfter: number
+  readonly rssPeak: number
+  readonly digest: string
+  readonly changed: boolean
+}
+
+type Written = { readonly bytes: number; readonly digest: string; brotli: number | undefined }
+
+export class RefusedInput extends Error {}
+
+function emptyComposition() {
+  return new MicroSBOMOverlays(new MicroSBOMStore((id: string) => id), REGISTRY)
+}
+
+async function readInput(bytes: Uint8Array) {
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    throw new RefusedInput('The file is not UTF-8 text, so no MicroSBOM')
+  }
+  try {
+    return await importMicroSBOM(text, (id: string) => id, REGISTRY)
+  } catch (error) {
+    throw new RefusedInput(`Not a MicroSBOM this explorer reads: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
+/**
+ * Files composed one add at a time (§6), and the explorer over what they compose to.
+ * Adds run one at a time; queries keep running on the view they started on.
+ */
+export type ScanOptions = { readonly ran?: Ran; readonly maxUpload?: number }
+
+export class Scan {
+  private composed = emptyComposition()
+  private readonly inputs: { readonly name: string; readonly bytes: Uint8Array }[] = []
+  private readonly adds: Add[] = []
+  private view: View | undefined
+  private unshown: Uint8Array | undefined
+  private written: Written | undefined
+  private generation = 0
+  private turn: Promise<unknown> = Promise.resolve()
+
+  private readonly ran: Ran
+  private readonly maxUpload: number
+
+  constructor({ ran = () => undefined, maxUpload = MAX_UPLOAD }: ScanOptions = {}) {
+    this.ran = ran
+    this.maxUpload = maxUpload
+  }
+
+  private queued<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.turn.then(work)
+    this.turn = next.catch(() => undefined)
+    return next
+  }
+
+  /** Without `show`, the view stays on what was composed before until a later add or `refresh` shows it. */
+  add(name: string, bytes: Uint8Array, show = true): Promise<Add> {
+    return this.queued(async () => {
+      const rssBefore = process.memoryUsage.rss()
+      let rssPeak = rssBefore
+      const sampler = setInterval(() => {
+        rssPeak = Math.max(rssPeak, process.memoryUsage.rss())
+      }, 5)
+      try {
+        const started = performance.now()
+        const part = await readInput(bytes)
+        const read = performance.now()
+        try {
+          part.copyTo(this.composed, await this.composed.store.addStore(part.store))
+        } catch (error) {
+          await this.recompose()
+          throw new RefusedInput(`Does not compose with what is loaded: ${error instanceof Error ? error.message : String(error)}`)
+        }
+        this.inputs.push({ name, bytes })
+        const composed = performance.now()
+        const before = this.written?.digest
+        const document = await this.write()
+        const wrote = performance.now()
+        const same = this.written?.digest === before && this.view !== undefined && this.unshown === undefined
+        this.unshown = show || same ? undefined : document
+        if (show && !same) {
+          await this.show(document)
+        }
+        const viewed = performance.now()
+        const digest = this.written?.digest ?? ''
+        const add: Add = {
+          name,
+          bytes: bytes.length,
+          readMs: read - started,
+          composeMs: composed - read,
+          writeMs: wrote - composed,
+          viewMs: viewed - wrote,
+          rssBefore,
+          rssAfter: process.memoryUsage.rss(),
+          rssPeak: Math.max(rssPeak, process.memoryUsage.rss()),
+          digest,
+          changed: digest !== before,
+        }
+        this.adds.push(add)
+        return add
+      } finally {
+        clearInterval(sampler)
+      }
+    })
+  }
+
+  addDemo(seed = DEMO_SEED, scale = DEMO_SCALE): Promise<Add> {
+    return syntheticDocument(seed, scale).then(text => this.add(demoName(seed, scale), new TextEncoder().encode(text)))
+  }
+
+  refresh(): Promise<void> {
+    return this.queued(async () => {
+      const document = this.unshown
+      this.unshown = undefined
+      if (document) {
+        await this.show(document)
+      }
+    })
+  }
+
+  clear(): Promise<void> {
+    return this.queued(async () => {
+      this.composed = emptyComposition()
+      this.inputs.length = 0
+      this.adds.length = 0
+      this.view = undefined
+      this.unshown = undefined
+      this.written = undefined
+      this.generation++
+    })
+  }
+
+  // A refused part may have added some of its nodes or values; the inputs before it compose again.
+  private async recompose(): Promise<void> {
+    this.composed = emptyComposition()
+    for (const { bytes } of this.inputs) {
+      const part = await readInput(bytes)
+      part.copyTo(this.composed, await this.composed.store.addStore(part.store))
+    }
+  }
+
+  private async write(): Promise<Uint8Array> {
+    const encoder = new TextEncoder()
+    const pieces: Uint8Array[] = []
+    let length = 0
+    for await (const chunk of exportMicroSBOM(this.composed, { encoding: 'micrograph' })) {
+      const piece = encoder.encode(chunk)
+      pieces.push(piece)
+      length += piece.length
+    }
+    const document = new Uint8Array(length)
+    let offset = 0
+    for (const piece of pieces) {
+      document.set(piece, offset)
+      offset += piece.length
+    }
+    const written: Written = { bytes: length, digest: createHash('sha256').update(document).digest('hex'), brotli: undefined }
+    this.written = written
+    this.compress(written, document)
+    return document
+  }
+
+  // One compression at a time, of the latest document only: queued ones would hold the threadpool the engine runs on.
+  private compressing: Promise<unknown> = Promise.resolve()
+
+  private compress(written: Written, document: Uint8Array): void {
+    this.compressing = this.compressing.then(async () => {
+      if (this.written === written) {
+        written.brotli = (await promisify(brotliCompress)(document)).length
+      }
+    }).catch(() => undefined)
+  }
+
+  private async show(document: Uint8Array): Promise<void> {
+    const source = this.inputs.length === 1 ? at(this.inputs, 0).name : `${this.inputs.length} files composed`
+    this.view = await explorer({ document, source, ran: this.ran })
+    this.generation++
+  }
+
+  state() {
+    return {
+      generation: this.view ? this.generation : null,
+      shown: this.unshown === undefined,
+      inputs: this.inputs.map(({ name, bytes }): Input => ({ name, bytes: bytes.length })),
+      adds: this.adds,
+      written: this.written ?? null,
+      view: this.view ? { loadMs: this.view.loadMs, engineMs: this.view.engineMs } : null,
+      maxUpload: this.maxUpload,
+      demo: demoName(DEMO_SEED, DEMO_SCALE),
+      rss: process.memoryUsage.rss(),
+    }
+  }
+
+  async route(req: IncomingMessage, res: ServerResponse, path: string, page: Uint8Array): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://localhost')
+    const post = req.method === 'POST'
+    try {
+      switch (`${req.method} ${path}`) {
+        case 'GET /':
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+          res.end(page)
+          return
+        case 'GET /api/scan':
+        case 'GET /api/server':
+          return sendJson(res, 200, this.state())
+        case 'POST /api/add': {
+          const bytes = await upload(req, this.maxUpload)
+          const add = await this.add(url.searchParams.get('name') || 'unnamed', bytes, url.searchParams.get('view') !== '0')
+          return sendJson(res, 200, { add, scan: this.state() })
+        }
+        case 'POST /api/demo':
+          return sendJson(res, 200, { add: await this.addDemo(), scan: this.state() })
+        case 'POST /api/refresh':
+          await this.refresh()
+          return sendJson(res, 200, { scan: this.state() })
+        case 'POST /api/clear':
+          await this.clear()
+          return sendJson(res, 200, { scan: this.state() })
+      }
+    } catch (error) {
+      if (error instanceof RefusedInput) {
+        return sendJson(res, error instanceof TooLarge ? 413 : 400, { error: error.message })
+      }
+      throw error
+    }
+    if (post || !path.startsWith('/api/')) {
+      return notFound(res)
+    }
+    const view = this.view
+    if (!view) {
+      return sendJson(res, 409, { error: 'Nothing is loaded' })
+    }
+    const asked = url.searchParams.get('g')
+    if (asked !== null && asked !== String(this.generation)) {
+      return sendJson(res, 409, { error: 'The scan has changed' })
+    }
+    return view.route(req, res, path)
+  }
+}
+
+class TooLarge extends RefusedInput {}
+
+function upload(req: IncomingMessage, limit: number): Promise<Uint8Array> {
+  const declared = Number(req.headers['content-length'])
+  if (declared > limit) {
+    req.resume()
+    return Promise.reject(new TooLarge(`The file holds ${declared} bytes, more than ${limit}`))
+  }
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let length = 0
+    req.on('data', (chunk: Buffer) => {
+      length += chunk.length
+      if (length > limit) {
+        req.destroy()
+        reject(new TooLarge(`The file holds more than ${limit} bytes`))
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => resolve(new Uint8Array(Buffer.concat(chunks, length))))
+    req.on('error', reject)
+  })
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' })
+  res.end(json(body))
+}
+
+export async function explorerPage(): Promise<Uint8Array> {
+  return readFile(new URL('./index.html', import.meta.url))
+}
+
+export type ServeOptions = {
+  readonly files?: readonly { readonly name: string; readonly bytes: Uint8Array }[]
+  readonly port?: number
+  readonly maxUpload?: number
+}
+
+/** Serves a scan of `files`, or of the synthetic monorepo when there are none. */
+export async function startExplorer({ files = [], port = 0, maxUpload }: ServeOptions = {}) {
+  const scan = new Scan(maxUpload === undefined ? {} : { maxUpload })
+  for (const [at, { name, bytes }] of files.entries()) {
+    await scan.add(name, bytes, at === files.length - 1)
+  }
+  if (files.length === 0) {
+    await scan.addDemo()
+  }
+  const page = await explorerPage()
   // Only this server's own names, so a page whose name rebinds to 127.0.0.1 cannot read the document.
   const hosts = new Set<string>()
   const http = createServer((req, res) => {
-    if (!hosts.has(req.headers.host ?? '')) {
+    // Another site's page can still send simple POSTs to this port; browsers mark them.
+    const site = req.headers['sec-fetch-site']
+    const crossSite = req.method !== 'GET' && site !== undefined && site !== 'same-origin' && site !== 'none'
+    if (!hosts.has(req.headers.host ?? '') || crossSite) {
       res.writeHead(403, { 'content-type': 'text/plain' }).end('Forbidden')
       return
     }
-    route(req, res, new URL(req.url ?? '/', 'http://localhost').pathname).catch((error: unknown) => {
+    scan.route(req, res, new URL(req.url ?? '/', 'http://localhost').pathname, page).catch((error: unknown) => {
       if (!res.headersSent) {
         res.writeHead(500, { 'content-type': 'text/plain' })
       }
@@ -791,6 +1150,7 @@ export async function startExplorer({ port = 0, ...options }: ServeOptions) {
   hosts.add(`127.0.0.1:${bound}`).add(`localhost:${bound}`)
   return {
     url: `http://127.0.0.1:${bound}/`,
+    scan,
     close: () => new Promise<void>(resolve => http.close(() => resolve())),
   }
 }
@@ -800,28 +1160,17 @@ function notFound(res: ServerResponse): void {
   res.end('Not found')
 }
 
-function integer(name: string, text: string, least?: number): number {
-  const value = Number(text)
-  if (!Number.isSafeInteger(value) || (least !== undefined && value < least)) {
-    throw new Error(`--${name} must be an integer${least === undefined ? '' : ` of at least ${least}`}, not ${text}`)
-  }
-  return value
-}
-
 async function main(args: string[]): Promise<void> {
   const { values, positionals } = parseArgs({
     args,
     allowPositionals: true,
-    options: { seed: { type: 'string', default: '1' }, scale: { type: 'string', default: '3' }, port: { type: 'string', default: '4949' } },
+    options: { port: { type: 'string', default: '4949' } },
   })
-  const [file] = positionals
-  const seed = integer('seed', values.seed)
-  const scale = integer('scale', values.scale, 1)
-  const started = performance.now()
-  const document = file ? await readFile(file) : new TextEncoder().encode(await syntheticDocument(seed, scale))
-  const source = file ? basename(file) : `synthetic monorepo (seed ${seed}, scale ${scale})`
-  console.log(`${source}: ${document.length} bytes in ${Math.round(performance.now() - started)} ms`)
-  const { url } = await startExplorer({ document, source, port: Number(values.port) })
+  const files = await Promise.all(positionals.map(async file => ({ name: basename(file), bytes: new Uint8Array(await readFile(file)) })))
+  const { url, scan } = await startExplorer({ files, port: Number(values.port) })
+  for (const add of scan.state().adds) {
+    console.log(`${add.name}: ${add.bytes} bytes, composed in ${Math.round(add.composeMs)} ms`)
+  }
   console.log(`micrograph explorer on ${url}`)
 }
 
