@@ -119,7 +119,7 @@ impl Relation {
         scratch.release(table_bytes_for::<(i32, u32)>(self.targets.len()));
         let partitions = self.depth_partitions(by_source, &mut scratch, work)?;
         let live_partitions = partitions.iter().filter(|roots| !roots.is_empty()).count();
-        work.steps(size)?;
+        work.steps(3 * size)?;
         let ending = target_of.iter().filter(|&&target| target != NONE).count();
         let ends = grouped(
             (self.targets.len(), ending),
@@ -238,7 +238,7 @@ impl Relation {
     ) -> Done<()> {
         let size = self.nodes.len();
         let mut scratch = work.ticket();
-        work.steps(size + self.edges.targets.len())?;
+        work.steps(size + self.edges.targets.len() + partitions.len())?;
         let entering = reverse_of(size, &self.edges, &mut scratch, work)?;
         let rooted = grouped(
             (size, partitions.iter().map(Vec::len).sum()),
@@ -296,6 +296,9 @@ fn grouped<I: Iterator<Item = (usize, i32)>>(
     let mut start = vec![0i32; keys + 1];
     for (key, _) in pairs() {
         start[key + 1] += 1;
+    }
+    if start.iter().map(|&count| count as usize).sum::<usize>() != total {
+        return crate::work::error("Grouped pairs differ from their count");
     }
     for at in 0..keys {
         start[at + 1] += start[at];
