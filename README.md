@@ -37,8 +37,8 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
   </picture>
   <br>
   One graph per part, unioned into the whole<br>
-  Same result in any order, nothing recomputed<br>
-  Shared nodes and subgraphs stored once
+  Commutative, Associative, Idempotent<br>
+  Shared nodes and subgraphs stored once, only indexing recomputed
 </p>
 
 <p align="center">
@@ -48,8 +48,8 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/extensible-banner-light.svg" alt="Extensible" height="110">
   </picture>
   <br>
-  New node kinds, edges and overlays, no new version<br>
-  Older readers skip what they don't know, read the rest the same
+  New node kinds, edges and overlays without needing version bump<br>
+  Readers read what they know and skip the rest
 </p>
 
 <p align="center">
@@ -59,9 +59,8 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/lightweight-banner-light.svg" alt="Lightweight" height="110">
   </picture>
   <br>
-  References are indices, not repeated ids<br>
-  Each string and subgraph written once<br>
-  Expands for reading, imports back losslessly
+  Minimal file size, minimal memory footprint<br>
+  A node is its data: no ids, no duplicates
 </p>
 
 <p align="center">
