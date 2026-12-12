@@ -7,11 +7,11 @@ import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { GRAPH_QUERY_NATIVE_VERSION } from '../query/graph-query-native.js'
 import { engine } from './engine.js'
 
-const ADDON = fileURLToPath(new URL('../../target/micrograph-native.node', import.meta.url))
+const ENGINE = fileURLToPath(new URL('../../target/micrograph-native.node', import.meta.url))
 
 const IN_WORKER = `
 const { parentPort, workerData } = require('node:worker_threads')
-const native = require(workerData.addon)
+const native = require(workerData.engine)
 const spec = new native.NativeSpec(workerData.spec)
 native.coreProblemsOf(spec, new TextEncoder().encode('{}')).then(() => parentPort.postMessage(native.version()))
 `
@@ -19,10 +19,10 @@ native.coreProblemsOf(spec, new TextEncoder().encode('{}')).then(() => parentPor
 const IN_TURN = `
 const { once } = require('node:events')
 const { Worker } = require('node:worker_threads')
-const [addon, spec] = process.argv.slice(1)
+const [engine, spec] = process.argv.slice(1)
 ;(async () => {
   for (let at = 0; at < 4; at++) {
-    const worker = new Worker(${JSON.stringify(IN_WORKER)}, { eval: true, workerData: { addon, spec } })
+    const worker = new Worker(${JSON.stringify(IN_WORKER)}, { eval: true, workerData: { engine, spec } })
     worker.on('message', console.log)
     await once(worker, 'exit')
   }
@@ -37,13 +37,13 @@ describe('engine', () => {
     expect(engine()).toBe(engine())
   })
 
-  // Only workers load the addon, so the first to exit was the first to allocate; a
+  // Only workers load the engine, so the first to exit was the first to allocate; a
   // process of its own, so a crash fails the test instead of the runner.
   it('loads in worker threads that come and go', { timeout: 30_000 }, async () => {
     const { stderr, ...run } = await new Promise<Exit>(resolve => {
       execFile(
         process.execPath,
-        ['-e', IN_TURN, ADDON, MICRO_SBOM_SPEC.source],
+        ['-e', IN_TURN, ENGINE, MICRO_SBOM_SPEC.source],
         { encoding: 'utf8', timeout: 20_000 },
         (error, stdout, stderr) => resolve({ code: error ? (error.code ?? null) : 0, signal: error?.signal ?? null, stdout, stderr }),
       )
