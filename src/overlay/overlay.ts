@@ -519,7 +519,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       return
     }
     const width = subjectKinds(this.store.spec, kind).length
-    let read = (await this.engineValues(name))?.texts()
+    let read = this.loadedOf(name) ? (await this.engineValues(name))?.texts() : undefined
     if (!read) {
       const overlay = this.knownOverlay(name)
       if (overlay === undefined) {
@@ -537,15 +537,18 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     }
   }
 
-  /** @internal The values the engine reads of the registry's overlay `name`, loaded ones and held ones; none for one not loaded. */
+  /** @internal The values the engine reads of the registry's overlay `name`, loaded ones and held ones; none for one with neither. */
   async engineValues(name: string): Promise<NativeOverlayValues | undefined> {
     const read = this.loadedOf(name)
-    if (!read || this.subjectOf(name) === undefined) {
+    const held = this.knownOverlay(name)
+    if (this.subjectOf(name) === undefined || (!read && held === undefined)) {
       return undefined
     }
     const numbering = await this.store.documentNumbering()
-    const held = this.knownOverlay(name) ?? null
-    return this.loadedTask(() => read.native.overlayValues(read.at, numbering.native, this.native, held))
+    if (read) {
+      return this.loadedTask(() => read.native.overlayValues(read.at, numbering.native, this.native, held ?? null))
+    }
+    return held === undefined ? undefined : this.nativeTask(() => this.native.overlayValues(held, numbering.native, name))
   }
 
   /** Loaded subjects in walk order, then those only the host added. */

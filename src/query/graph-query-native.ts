@@ -265,6 +265,7 @@ export type NativeHeld = {
   under(overlay: number, prefix: Int32Array): { readonly nodes: Int32Array; readonly values: string }
   paths(overlay: number): Int32Array
   texts(overlay: number, numbering: NativeNumbering): { readonly positions: Int32Array; readonly texts: string[] }
+  overlayValues(overlay: number, numbering: NativeNumbering, key: string): Promise<NativeOverlayValues>
   copy(from: NativeHeld, overlay: number, into: number, nodes: Int32Array): void
   // Loaded values as set values, of subjects it does not hold yet: `pull` one subject's, whether it
   // did; `holdLoaded` every subject's, how many; `copyLoaded` those of subjects `from` does not

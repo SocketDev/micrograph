@@ -15,6 +15,7 @@ use crate::overlay::trees::{TreeMeter, Trees};
 use crate::overlay::write::laid_out::{ByKind, Subjects, add_by_kind, layouts_of};
 use crate::overlay::write::texts::Texts;
 use crate::overlay::write::write_overlays;
+use crate::query::overlays::{OverlayValues, ValuesBuilder};
 use crate::store::{Numbering, Pieces, Store};
 use crate::util::i_json::i_json_text;
 use crate::util::seeded::{HashMap, HashSet};
@@ -822,6 +823,23 @@ impl Held {
     /// `numbering`, those it numbers: each value's canonical JSON (§6).
     pub fn texts(&self, overlay: usize, numbering: &Numbering) -> (Vec<i32>, Vec<String>) {
         let (mut positions, mut texts) = (Vec::new(), Vec::new());
+        self.each_at(overlay, numbering, |path, value| {
+            positions.extend_from_slice(path);
+            texts.push(self.values.canonical(value));
+        });
+        (positions, texts)
+    }
+
+    /// As `texts`, for an engine to take.
+    pub fn values_at(&self, overlay: usize, numbering: &Numbering) -> OverlayValues {
+        let mut values = ValuesBuilder::default();
+        self.each_at(overlay, numbering, |path, value| {
+            values.push_pooled(path, &self.values, value);
+        });
+        values.done()
+    }
+
+    fn each_at(&self, overlay: usize, numbering: &Numbering, mut visit: impl FnMut(&[i32], Id)) {
         let mut path = Vec::new();
         for subject in self.subjects(overlay) {
             path.clear();
@@ -834,11 +852,9 @@ impl Held {
                 continue;
             }
             for value in subject.values {
-                positions.extend_from_slice(&path);
-                texts.push(self.values.canonical(value));
+                visit(&path, value);
             }
         }
-        (positions, texts)
     }
 }
 #[cfg(test)]
