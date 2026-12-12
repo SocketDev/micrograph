@@ -112,6 +112,11 @@ impl Overlay {
         self.lasts[id as usize]
     }
 
+    fn names(&self, id: u32, path: &[i32]) -> bool {
+        let (prefix, last) = split(path);
+        self.lasts.get(id as usize) == Some(&last) && self.scope_path(self.scope_at(id)) == prefix
+    }
+
     fn find(&self, seed: &RandomState, path: &[i32]) -> Option<u32> {
         let (prefix, last) = split(path);
         let scope = self.scope(seed, prefix)?;
@@ -264,7 +269,7 @@ impl Subjects for &mut Walked<'_> {
         self.nodes
             .extend(path.iter().map(|&position| self.order[position as usize]));
         let overlay = self.overlay;
-        let id = if (self.next as usize) < overlay.len() && overlay.path(self.next) == self.nodes {
+        let id = if overlay.names(self.next, &self.nodes) {
             self.next
         } else {
             overlay.find(self.seed, &self.nodes)?
