@@ -540,12 +540,7 @@ pub(crate) fn read_records(
     };
     let layout = match read_layout(spec, text, &mut reader)? {
         Ok(layout) => layout,
-        Err(broken) => {
-            return Err(Fail::Record {
-                message: format!("{}: {}", broken.rule, broken.detail),
-                rule: broken.rule,
-            });
-        }
+        Err(broken) => return Err(broken.refused()),
     };
     let Reader { far, failed, .. } = reader;
     let unbound = records.bind(spec, &layout, &far);

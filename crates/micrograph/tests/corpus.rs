@@ -12,7 +12,7 @@ use micrograph::encode::Handles;
 use micrograph::{
     Engine, Fail, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node, OverlayValues, Overlays,
     ParamValue, Params, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions, Spec,
-    Store, ValueId, compile, core_problems, load_overlays, validate,
+    Store, ValueId, compile, core_problems, document_overlays, load_overlays, validate,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -370,6 +370,7 @@ fn refusal(refusal: Refusal) -> String {
     match refusal {
         Refusal::Overlay(error) => error.message(),
         Refusal::Budget { budget, limit } => Refusal::budget_message(budget, limit),
+        Refusal::Fail(Fail::Record { message, .. }) => message,
         Refusal::Fail(fail) => panic!("loading failed: {fail:?}"),
     }
 }
@@ -434,13 +435,24 @@ fn validate_corpus() {
     );
 }
 
+fn list_answer(spec: &Spec, document: &str, registry: &Registry, built_ins: &Registry) -> Value {
+    match document_overlays(spec, document.as_bytes(), registry, built_ins.clone()) {
+        Ok(listed) => serde_json::from_str(&listed.json()).expect("a listing is JSON"),
+        Err(stopped) => json!({ "refused": refusal(stopped) }),
+    }
+}
+
 fn load_answer(
     spec: &Arc<Spec>,
     document: &str,
     registry: &Registry,
     built_ins: &Registry,
 ) -> Value {
-    let records = Records::parse(spec, document.as_bytes()).expect("a document's records");
+    let records = match Records::parse(spec, document.as_bytes()) {
+        Ok(records) => records,
+        Err(Fail::Record { message, .. }) => return json!({ "refused": message }),
+        Err(fail) => panic!("reading failed: {fail:?}"),
+    };
     let loaded = load_overlays(
         spec.clone(),
         document,
@@ -531,6 +543,14 @@ fn overlay_corpus() {
                 case["expected"]
             ));
         }
+        let listed = list_answer(&spec, &document, &registry, &built_ins);
+        if listed != case["listed"] {
+            failed.push(format!(
+                "{} listed\n  expected {}\n  found    {listed}",
+                text(&case["name"]),
+                case["listed"]
+            ));
+        }
     }
     assert!(run > 0, "the corpus has no overlay cases");
     assert!(
@@ -605,6 +625,8 @@ fn core_corpus() {
 #[test]
 fn text_corpus() {
     let spec = Spec::compile(&read("specs/micro-sbom.json")).expect("a spec");
+    let registry = corpus_registry("micro-sbom");
+    let built_ins = built_ins();
     let mut failed = Vec::new();
     let mut run = 0;
     for line in read("format/text.jsonl")
@@ -627,9 +649,14 @@ fn text_corpus() {
             Err(Fail::Text(message)) => Some(message),
             _ => None,
         };
-        if found != case["expected"] || parsed.as_deref() != refused {
+        let listed = match document_overlays(&spec, json, &registry, built_ins.clone()) {
+            Err(Refusal::Fail(Fail::Text(message))) => Some(message),
+            _ => None,
+        };
+        if found != case["expected"] || parsed.as_deref() != refused || listed.as_deref() != refused
+        {
             failed.push(format!(
-                "{}\n  expected {}\n  found    {found}, parsing refused {parsed:?}",
+                "{}\n  expected {}\n  found    {found}, parsing refused {parsed:?}, listing refused {listed:?}",
                 text(&case["name"]),
                 case["expected"]
             ));

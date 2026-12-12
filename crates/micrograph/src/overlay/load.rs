@@ -6,14 +6,16 @@ use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::graph::records::Records;
 use crate::overlay::chunks::{BEFORE_ALL, ITEM_FLOOR, ITEMS_PER_VALUE, RecordReader, chunk_spot};
-use crate::overlay::error::{OverlayError, Read, Refusal};
+use crate::overlay::error::{OverlayError, Read, Refusal, refused};
 use crate::overlay::forms::{
     Column, FormRecord, Member, Reading, column_width, is_position, read_form,
 };
-use crate::overlay::items::{ItemReader, SpaceRecord, item_spot, written_apart, written_type};
+use crate::overlay::items::{
+    ItemReader, ItemSpot, SpaceRecord, item_spot, written_apart, written_type,
+};
 use crate::overlay::json::{Ascending, Id, Pool};
 use crate::overlay::owners::Owners;
-use crate::overlay::records::{OverlayRecords, member, overlay_records, read_written};
+use crate::overlay::records::{Kept, OverlayRecords, member, overlay_records, read_written};
 use crate::overlay::registry::{Declaration, Registry};
 use crate::overlay::subject_graph::Graph;
 use crate::overlay::trees::{TreeMeter, Trees};
@@ -179,6 +181,22 @@ pub fn read_record(
     Ok(read)
 }
 
+/// The item spot a scoped record names, refused where its owner has no such
+/// spot (O1); none for an overlay's own records and an unknown owner's.
+pub fn space_spot(owners: &Owners, spot: &str) -> Read<Option<ItemSpot>> {
+    let owner = spot.split('/').next().unwrap_or(spot);
+    let Some(spec) = owners.spec(owner) else {
+        return Ok(None);
+    };
+    if matches!(owners.spec(spot), Some(Declaration::Overlay { .. })) {
+        return Ok(None);
+    }
+    match item_spot(owner, spec, spot) {
+        Some(known) => Ok(Some(known)),
+        None => refused("O1", spot, format!("names no spot of {owner}")),
+    }
+}
+
 /// Reads the records of a document's item spaces in their forms (§8 Items).
 pub fn prepare_items(
     owners: &Owners,
@@ -187,14 +205,9 @@ pub fn prepare_items(
     items: &mut ItemReader,
 ) -> Read<()> {
     for (spot, records) in scoped {
-        let owner = spot.split('/').next().unwrap_or(spot);
-        let Some(spec) = owners.spec(owner) else {
+        let Some(known) = space_spot(owners, spot)? else {
             continue;
         };
-        if matches!(owners.spec(spot), Some(Declaration::Overlay { .. })) {
-            continue;
-        }
-        let known = item_spot(owner, spec, spot);
         let first = records.first();
         let record = SpaceRecord {
             spot,
@@ -203,7 +216,7 @@ pub fn prepare_items(
             subjects: first.and_then(|first| member(first, "subjects")),
             has_values: first.is_some_and(|first| member(first, "values").is_some()),
         };
-        items.prepare(reader, record, known, owner, |reader, type_| {
+        items.prepare(reader, record, known, |reader, type_| {
             read_members(reader, spot, type_, first.map_or(&[], Vec::as_slice))
         })?;
     }
@@ -449,13 +462,14 @@ pub fn read_document(
     text: &str,
     registry: &Registry,
     built_ins: Registry,
+    kept: Kept,
 ) -> Read<Result<Document, OverlayError>> {
     let mut owners = match Owners::of(registry, built_ins) {
         Ok(owners) => owners,
         Err(problem) => return Err(Refusal::Fail(crate::work::Fail::Error(problem))),
     };
     let mut pool = Pool::default();
-    let written = read_written(spec, text, &mut pool)?;
+    let written = read_written(spec, text, &mut pool, kept)?;
     Ok(
         overlay_records(spec, &written, &pool, &mut owners).map(|records| Document {
             owners,
@@ -519,7 +533,7 @@ pub fn load(
         owners,
         mut pool,
         records: overlay,
-    } = read_document(&spec, text, registry, built_ins)?.map_err(Refusal::Overlay)?;
+    } = read_document(&spec, text, registry, built_ins, Kept::Whole)?.map_err(Refusal::Overlay)?;
     let budget = match options.item_budget {
         Some(budget) => budget,
         None => item_budget(text)?,

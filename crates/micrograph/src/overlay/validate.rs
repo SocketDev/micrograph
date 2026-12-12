@@ -14,6 +14,7 @@ use crate::overlay::load::{
     Document, ReadScope, Registered, ValueCheck, item_budget, prepare_items, read_document,
     read_record, registered, scope_count_error, scope_positions, scopes_of,
 };
+use crate::overlay::records::Kept;
 use crate::overlay::registry::Registry;
 use crate::overlay::subject_graph::Graph;
 use crate::overlay::trees::{TreeMeter, Trees};
@@ -59,7 +60,7 @@ pub fn overlay_problems(
         owners,
         mut pool,
         records: overlay,
-    } = match read_document(&spec, text, registry, built_ins)? {
+    } = match read_document(&spec, text, registry, built_ins, Kept::Whole)? {
         Ok(document) => document,
         Err(error) => return Ok(vec![Problem::of(error.rule, error.message())]),
     };

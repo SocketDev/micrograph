@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { GraphTextError } from '../graph/graph-errors.js'
+import { GraphRecordError, GraphTextError } from '../graph/graph-errors.js'
+import { GraphOverlayError } from '../overlay/overlay-forms.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
+import { graphDocumentOverlays } from '../overlay/document-overlays.js'
+import { MICRO_SBOM_BUILT_INS } from './micro-sbom-built-ins.js'
 import { MICRO_SBOM_SPEC } from './document.js'
 import { MicroSBOMStore, microSBOMNodesOf } from '../store/store.js'
 import {
@@ -133,26 +136,55 @@ describe('the format corpus: validation', () => {
   })
 })
 
-describe('the format corpus: loading overlays', () => {
+describe('the format corpus: loading and listing overlays', () => {
   const documents = new Map(corpusLines('format/validate.jsonl').map(each => [text(each, 'name'), field(each, 'document')]))
   const cases = corpusLines('format/overlays.jsonl')
+  const validateDocument = (name: string): unknown => {
+    if (!documents.has(name)) {
+      throw new Error(`The corpus has no validate case ${name}`)
+    }
+    return documents.get(name)
+  }
   it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
     const micrograph = field(each, 'micrograph')
-    const doc: unknown =
+    const document =
       typeof micrograph === 'string'
-        ? JSON.parse(compactDocument(readCorpus(`format/micrographs/${micrograph}.json`)))
-        : documents.get(text(each, 'validate'))
+        ? compactDocument(readCorpus(`format/micrographs/${micrograph}.json`))
+        : JSON.stringify(validateDocument(text(each, 'validate')))
     const registry = text(each, 'registry')
     if (!isCorpusRegistryName(registry)) {
       throw new Error(`The corpus has no registry ${registry}`)
     }
-    expect(await corpusLoadAnswer(doc, registry)).toEqual(field(each, 'expected'))
+    expect(await corpusLoadAnswer(JSON.parse(document), registry)).toEqual(field(each, 'expected'))
+    let listed: unknown
+    try {
+      listed = await graphDocumentOverlays(
+        MICRO_SBOM_SPEC,
+        new TextEncoder().encode(document),
+        CORPUS_REGISTRIES[registry],
+        MICRO_SBOM_BUILT_INS,
+      )
+    } catch (error) {
+      if (!(error instanceof GraphOverlayError || error instanceof GraphRecordError)) {
+        throw error
+      }
+      listed = { refused: error.message }
+    }
+    expect(listed).toEqual(field(each, 'listed'))
   })
 })
 
 describe('the format corpus: document text', () => {
   const cases = corpusLines('format/text.jsonl')
   it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
+    const textRefused = field(field(each, 'expected'), 'refused')
+    if (typeof textRefused === 'string') {
+      const bytes = new TextEncoder().encode(text(each, 'text'))
+      const listed = graphDocumentOverlays(MICRO_SBOM_SPEC, bytes, registryOf(each), MICRO_SBOM_BUILT_INS)
+      const error = await listed.then(() => undefined, (thrown: unknown) => thrown)
+      expect(error).toBeInstanceOf(GraphTextError)
+      expect(error).toHaveProperty('message', textRefused)
+    }
     const doc: unknown = JSON.parse(text(each, 'text'))
     const answer = field(each, 'parsed') ?? field(each, 'expected')
     const refused = field(answer, 'refused')
