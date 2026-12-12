@@ -157,7 +157,7 @@ type LoadedOverlays = {
 type LoadedOverlay = { readonly native: NativeLoaded; readonly at: number; readonly loaded: LoadedOverlays }
 
 // Values an atomic write states, sent to the engine together: rows as `setMany` takes them.
-type PendingValues = { readonly rows: IntColumn; readonly texts: string[]; readonly textAt: Map<string, number>; refused?: unknown }
+type PendingValues = { readonly rows: IntColumn; readonly texts: string[]; readonly textAt: Map<string, number> }
 
 const PENDING_ROWS = 1 << 18
 
@@ -177,6 +177,8 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   // A path for the engine, by its length, written over by each call.
   private readonly paths: Int32Array[] = []
   private pending: PendingValues | undefined
+  // An open atomic write, and the first refusal of its sets, caught or not.
+  private atomic: { refusal?: { readonly error: unknown } } | undefined
 
   /** `builtIns`: the overlays every reader of the store's spec has, undeclared. */
   constructor(
@@ -695,6 +697,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     this.nativeCall(() => this.native.begin())
     // Values read from a document are pulled into the engine one subject at a time, before any set on it.
     this.pending = this.loaded ? undefined : { rows: new IntColumn(), texts: [], textAt: new Map() }
+    this.atomic = {}
     try {
       write()
       this.flush()
@@ -707,16 +710,18 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       throw error
     } finally {
       this.pending = undefined
+      this.atomic = undefined
     }
   }
 
   // Sends the values pending to the engine, which reads only what it holds.
   // A refusal the write caught still refuses every later flush, and so the write.
   private flush(): void {
-    const pending = this.pending
-    if (pending?.refused !== undefined) {
-      throw pending.refused
+    const refusal = this.atomic?.refusal
+    if (refusal) {
+      throw refusal.error
     }
+    const pending = this.pending
     if (!pending?.rows.length) {
       return
     }
@@ -724,8 +729,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     try {
       this.setInEngine(() => this.native.setMany(rows.view(0, rows.length), texts))
     } catch (error) {
-      pending.refused = error
-      throw error
+      throw this.refuse(error)
     } finally {
       rows.truncate(0)
       texts.length = 0
@@ -753,6 +757,21 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   }
 
   private add(name: string, path: readonly number[], value: unknown): void {
+    try {
+      this.stated(name, path, value)
+    } catch (error) {
+      throw this.refuse(error)
+    }
+  }
+
+  private refuse(error: unknown): unknown {
+    if (this.atomic) {
+      this.atomic.refusal ??= { error }
+    }
+    return error
+  }
+
+  private stated(name: string, path: readonly number[], value: unknown): void {
     const overlay = this.overlayOf(name)
     const nodes = this.held(name, overlay, path)
     const text = graphOverlayValueText(value)

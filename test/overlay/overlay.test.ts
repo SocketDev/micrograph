@@ -712,7 +712,26 @@ describe('MicroSBOMOverlays', () => {
         overlays.set('producer', [store.size], { name: 'example-tool' })
       }),
     ).toThrow(`names ${store.size} as a producer`)
+    const loaded = await MicroSBOMOverlays.load(before, identity, HOST)
+    const loadedBefore = JSON.stringify(await loaded.document())
+    for (const [into, refused] of [
+      [overlays, () => overlays.set('producer', [store.size], { name: 'example-tool' })],
+      [overlays, () => overlays.set('test.notes', [producer, guava], '\ud800')],
+      [loaded, () => loaded.set('producer', [store.size], { name: 'example-tool' })],
+    ] as const) {
+      expect(() =>
+        into.atomically(() => {
+          into.set('test.labels', [aPackage], { type: 3, key: 'c' })
+          try {
+            refused()
+          } catch {
+            // The write goes on, but is refused.
+          }
+        }),
+      ).toThrow()
+    }
     expect(JSON.stringify(await overlays.document())).toBe(before)
+    expect(JSON.stringify(await loaded.document())).toBe(loadedBefore)
   })
 
   it('counts loaded values once after an atomic write that read them throws', async () => {
