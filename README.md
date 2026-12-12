@@ -44,29 +44,6 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
 <p align="center">
   <br>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/lightweight-banner-dark.svg">
-    <img src="docs/mascot/lightweight-banner-light.svg" alt="Lightweight" height="110">
-  </picture>
-  <br>
-  References are indices, not repeated ids<br>
-  Each string and subgraph written once<br>
-  Expands for reading, imports back losslessly
-</p>
-
-<p align="center">
-  <br>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/fast-banner-dark.svg">
-    <img src="docs/mascot/fast-banner-light.svg" alt="Fast" height="110">
-  </picture>
-  <br>
-  Native Rust engine over compact bitsets<br>
-  Answers stream in chunks
-</p>
-
-<p align="center">
-  <br>
-  <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/extensible-banner-dark.svg">
     <img src="docs/mascot/extensible-banner-light.svg" alt="Extensible" height="110">
   </picture>
@@ -182,3 +159,26 @@ writes:
   ]
 }
 ```
+<p align="center">
+  <br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/lightweight-banner-dark.svg">
+    <img src="docs/mascot/lightweight-banner-light.svg" alt="Lightweight" height="110">
+  </picture>
+  <br>
+  References are indices, not repeated ids<br>
+  Each string and subgraph written once<br>
+  Expands for reading, imports back losslessly
+</p>
+
+<p align="center">
+  <br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/fast-banner-dark.svg">
+    <img src="docs/mascot/fast-banner-light.svg" alt="Fast" height="110">
+  </picture>
+  <br>
+  Native Rust engine over compact bitsets<br>
+  Answers stream in chunks
+</p>
+
