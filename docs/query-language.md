@@ -77,7 +77,7 @@ Subjects ::= { op: "subjects", kind: Name, field?: Name, match?: Arg }      -- f
 Paths    ::= { op: "paths", walk: Name, cross?: Entry, sources: Nodes, targets: Nodes,
                within?: Nodes }
            | Let<Paths> | Ref
-Answer   ::= { op: "count" | "all" | "reaches" | "graph", input: Paths }
+Answer   ::= { op: "count" | "all" | "reaches" | "graph" | "components", input: Paths }
            | { op: "depth", input: Paths, bySource: Bool }
            | { op: "shortest", input: Paths, k: Pos }
            | { op: "why", packages: Nodes, k: Pos, sources?: Nodes, cross?: Entry,
@@ -205,9 +205,12 @@ The **graph** of `s` is the states and edges on some walk from a root state of `
 | `all` | `(s, t)` | every path, as places, and their exact count (§6) | as `count`, then linear in its canonical routes (§4.5) and places |
 | `reaches` | `s` | whether any path exists, and the caveat from `s` (§7) | linear |
 | `graph` | `s` | the graph of `s`, as the blocks of its reads (§6) | linear |
+| `components` | — | the strongly connected components of the sources' graphs as one, each with more than one state or an edge from a state to itself (Tarjan, §0) | linear in the graph, then per component with a cycle that reads share, in the states with a path to it |
 | `sources` | — | the sources with a path, as nodes | linear |
 
 Without `bySource`, `depth` reads the sources as one source whose root states are theirs. A depth is the number of states of `shortest 1`'s path, so the edges from the source, a root state being one: a target the source lists directly has depth 1, as a direct dependent does in `dependents` (§5).
+
+The sources' graphs as one are their states and edges united. A component of it is a component of every source's graph that holds one of its states, since each of its states reaches the others and a target. With every node of `N` as targets, they are the reading graph's components that a source reaches.
 
 **Path order:** fewer states first, then the lexicographically lesser sequence of `(source, node)` positions.
 
@@ -307,6 +310,7 @@ Rule    ::= "param" | "limit"                              -- §9
 | `shortest` | `{source, target, chains: [Chain*], paths: [Nat+]}` | source, target; paths in path order |
 | `all` | `{source, target, count, places: [Place*], starts: [Nat+]}` | source, target; places as numbered; starts ascending |
 | `reaches` | `{source, reaches, unresolved: [Nat*], incomplete: [Nat*]}`, every source | source |
+| `components` | `{reads: [Nat+], nodes: [Nat+]}` or `{states: [[Nat, Nat]+]}` | more states first, then the lesser first state; reads, nodes and states ascending |
 | `graph` | `{read, nodes: [Nat+], edges: [[Nat, Nat]*], crossings: [[Nat, Nat, Nat]*]}` or `{source, reads: [Nat+]}` | by source: the blocks of its reads not listed before, by read, then the source; nodes ascending; edges and crossings ascending |
 | `why` | `{package, source?, chains: [Chain*], paths: [Nat+], total?}` | package, then source; paths in path order |
 | `dropped` | `{source?, nodes: [Nat+], packages: [Nat*], unresolved: [Nat*], incomplete: [Nat*]}` | source; nodes, packages and caveat ascending |
@@ -329,6 +333,7 @@ Rule    ::= "param" | "limit"                              -- §9
   - Places are numbered from 0 across the value's items in order: place `i` is entry `i` of the items' `places` joined. An item's `places` are those reached from its `starts` that no earlier item lists: depth first from each start in order, along `c` in order, each place takes the next number after its `c`. So `c` precedes its place.
 - Walk answers are keyed by node, not subject: a reading depends only on its source node (RS §5). `at(subjects(K), …)` maps nodes to subjects.
 - Counts are natural numbers of any size.
+- A `components` item `{reads, nodes}` stands for a component `{(r, n) | n ∈ nodes}` in each `r` of `reads`, those of one read with the same nodes as one item; its first state is `(reads[0], nodes[0])`. A component of several reads, joined by crossings, is `{states}`.
 - `count`, `depth`, `shortest` and `all` leave out pairs with no path; only `reaches` lists every source.
 
 ## 7. Unresolved nodes and the caveat
@@ -431,4 +436,4 @@ RS §10's micrograph.
 | `into` | `reaches` over `paths` with `cross` | |
 | `chains` | `why`, or `shortest k` over `paths` with `cross` | packages as targets via `deps` |
 | `GraphAttribution`, `identityCounts` | removed | |
-| — | `graph`, `sources`, `depth`, `introducedBy`, `dependents`, `dependencies`, `dropped`, `variants`, `explain` | §4.4, §5 |
+| — | `graph`, `sources`, `depth`, `components`, `introducedBy`, `dependents`, `dependencies`, `dropped`, `variants`, `explain` | §4.4, §5 |

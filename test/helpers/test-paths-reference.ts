@@ -1,4 +1,4 @@
-import type { GraphAllListing, GraphBlock, GraphChain, GraphChained, GraphCrossingEntry, GraphItem, GraphPlace } from '../../src/query/graph-query.js'
+import type { GraphAllListing, GraphBlock, GraphChain, GraphChained, GraphComponent, GraphCrossingEntry, GraphItem, GraphPlace } from '../../src/query/graph-query.js'
 import { type ReferenceWalk, stepsReference } from './test-walk-reference.js'
 
 type State = readonly [source: number, node: number]
@@ -634,4 +634,74 @@ export function referenceWhy(
     return found
   }
   return { together: partitioned(false), bySource: partitioned(true) }
+}
+
+function first<T>(list: readonly T[]): T {
+  const [head] = list
+  if (head === undefined) {
+    throw new Error('A component is never empty')
+  }
+  return head
+}
+
+/** The strongly connected components of the graphs' union with a cycle, by mutual reachability: those within one read grouped by their nodes, more states first, then by first state. */
+export function referenceComponents(graphs: readonly ReferenceGraph[]): GraphComponent[] {
+  const keyed = new Map<string, State>()
+  const next = new Map<string, Set<string>>()
+  for (const { states, edges } of graphs) {
+    for (const state of states) {
+      keyed.set(String(state), state)
+      next.set(String(state), next.get(String(state)) ?? new Set())
+    }
+    for (const [from, to] of edges) {
+      next.get(String(states[from]))?.add(String(states[to]))
+    }
+  }
+  const reachedFrom = (start: string): Set<string> => {
+    const seen = new Set<string>()
+    const stack = [...(next.get(start) ?? [])]
+    for (let key = stack.pop(); key !== undefined; key = stack.pop()) {
+      if (!seen.has(key)) {
+        seen.add(key)
+        stack.push(...(next.get(key) ?? []))
+      }
+    }
+    return seen
+  }
+  const reach = new Map([...keyed.keys()].map(key => [key, reachedFrom(key)]))
+  const placed = new Set<string>()
+  const across: State[][] = []
+  const within = new Map<string, { nodes: number[]; reads: number[] }>()
+  for (const key of keyed.keys()) {
+    if (placed.has(key) || !reach.get(key)?.has(key)) {
+      continue
+    }
+    const states: State[] = []
+    for (const other of keyed.keys()) {
+      const state = keyed.get(other)
+      if (state && (other === key || (reach.get(key)?.has(other) && reach.get(other)?.has(key)))) {
+        placed.add(other)
+        states.push(state)
+      }
+    }
+    states.sort(compareStates)
+    const reads = new Set(states.map(([read]) => read))
+    const [read] = reads
+    if (reads.size > 1 || read === undefined) {
+      across.push(states)
+      continue
+    }
+    const nodes = states.map(([, node]) => node)
+    const group = within.get(String(nodes)) ?? { nodes, reads: [] }
+    group.reads.push(read)
+    within.set(String(nodes), group)
+  }
+  const sized: [size: number, first: State, item: GraphComponent][] = [
+    ...across.map((states): [number, State, GraphComponent] => [states.length, first(states), { states }]),
+    ...[...within.values()].map(({ nodes, reads }): [number, State, GraphComponent] => {
+      const sorted = reads.sort((a, b) => a - b)
+      return [nodes.length, [first(sorted), first(nodes)], { reads: sorted, nodes }]
+    }),
+  ]
+  return sized.sort((a, b) => b[0] - a[0] || compareStates(a[1], b[1])).map(([, , item]) => item)
 }

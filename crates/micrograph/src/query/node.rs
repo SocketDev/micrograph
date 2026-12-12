@@ -150,6 +150,9 @@ pub enum Node {
         #[serde(rename = "bySource")]
         by_source: bool,
     },
+    Components {
+        input: Box<Node>,
+    },
     All {
         input: Box<Node>,
     },
@@ -245,6 +248,7 @@ impl Node {
             Node::Shortest { .. } => "shortest",
             Node::Count { .. } => "count",
             Node::Depth { .. } => "depth",
+            Node::Components { .. } => "components",
             Node::All { .. } => "all",
             Node::Paths { .. } => "paths",
             Node::Why { .. } => "why",
@@ -301,6 +305,7 @@ impl Node {
             | Node::Shortest { input, .. }
             | Node::Count { input }
             | Node::Depth { input, .. }
+            | Node::Components { input }
             | Node::All { input }
             | Node::Reaches { input }
             | Node::Graph { input }
@@ -376,6 +381,7 @@ enum Sort {
     Relation { walk: String, sources: Vec<i32> },
     Count,
     Depth,
+    Components,
     Shortest,
     All,
     Reaches,
@@ -396,6 +402,7 @@ impl Sort {
             Sort::Relation { walk, .. } => format!("paths:{walk}"),
             Sort::Count => "count".into(),
             Sort::Depth => "depth".into(),
+            Sort::Components => "components".into(),
             Sort::Shortest => "shortest".into(),
             Sort::All => "all".into(),
             Sort::Reaches => "reaches".into(),
@@ -1033,6 +1040,10 @@ impl<'a> Compiler<'a> {
             Node::Depth { input, .. } => {
                 self.relation(input, deeper, op)?;
                 Sort::Depth
+            }
+            Node::Components { input } => {
+                self.relation(input, deeper, op)?;
+                Sort::Components
             }
         })
     }

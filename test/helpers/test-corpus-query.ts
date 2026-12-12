@@ -125,6 +125,7 @@ function parsedQuery(value: unknown): GraphQueryNode {
     case 'all':
     case 'reaches':
     case 'graph':
+    case 'components':
     case 'sources':
       return { op, input: input() }
     case 'where': {

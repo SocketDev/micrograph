@@ -11,7 +11,7 @@ import { lockfileDocument } from './test-corpus-documents.js'
 import { lockfileCorpusFiles } from './test-corpus-lockfile.js'
 import { FAILUREACCESS, example, exampleDoc } from './test-domain.js'
 import { type Generated, formatFiles } from './test-corpus-format.js'
-import { chainedPaths, referencePaths } from './test-paths-reference.js'
+import { chainedPaths, referenceComponents, referencePaths } from './test-paths-reference.js'
 import { corpusCount, referenceAnswer } from './test-query-reference.js'
 import { type SubjectKind, type SubjectPath, SUBJECT_KINDS, referenceSubjects } from './test-subjects-reference.js'
 import { laidOut, nodeListOf } from './test-record-list.js'
@@ -431,6 +431,7 @@ function operatorCases(cases: Cases, first: string, second = first): void {
     cases.reference(`paths/${label}/all`, relation.all())
     cases.reference(`paths/${label}/reaches`, relation.reaches())
     cases.reference(`paths/${label}/graph`, relation.graph())
+    cases.reference(`paths/${label}/components`, relation.components())
     cases.reference(`paths/${label}/sources`, relation.sources())
     const other = Q.paths('group', groups, dependenciesOf(named(second)), cross)
     cases.reference(`paths/${label}/count-other`, other.count())
@@ -443,6 +444,7 @@ function operatorCases(cases: Cases, first: string, second = first): void {
       `paths/${label}/depth-every-target-by-source`,
       Q.paths('group', everySource, Q.nodes('dependency'), cross).depth({ bySource: true }),
     )
+    cases.reference(`paths/${label}/components-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).components())
     cases.reference(`paths/${label}/no-targets`, Q.paths('group', groups, dependenciesOf(named('nothing')), cross).count())
     const avoiding = Q.nodes('dependency').except(dependenciesOf(named(second)))
     const within = Q.paths('group', everySource, dependenciesOf(named(first)), cross, avoiding)
@@ -885,6 +887,12 @@ function atlasCountCases(cases: Cases): void {
       cases.add(`depth/${label}/${name}`, 'reference', Q.paths('route', sources, targets, cross).depth({ bySource: true }), {
         ok: true,
         value: { sort: 'depth', depths },
+        problems: [],
+      })
+      const components = referenceComponents(from.flatMap(source => paths.graph(source) ?? []))
+      cases.add(`components/${label}/${name}`, 'reference', Q.paths('route', sources, targets, cross).components(), {
+        ok: true,
+        value: { sort: 'components', components },
         problems: [],
       })
     }
