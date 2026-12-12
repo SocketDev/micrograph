@@ -1,10 +1,10 @@
 import atlasJson from './test-atlas-spec.json' with { type: 'json' }
 import { GraphBuilder } from '../../src/graph/graph-builder.js'
-import { compileGraphSpec } from '../../src/graph/graph-spec.js'
 import { GraphRecordError } from '../../src/graph/graph-errors.js'
 import { GraphOverlays } from '../../src/overlay/overlay.js'
 import { defineGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import { laidOut } from './test-record-list.js'
+import { compiledSpec } from './test-spec-source.js'
 import { ATLAS_OVERLAY_SPECS } from './test-atlas-overlays.generated.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from './test-atlas.generated.js'
 
@@ -13,7 +13,7 @@ import type { GraphOverlayDeclaration } from '../../src/overlay/overlay-registry
 import type { AtlasOverlayValues } from './test-atlas-overlays.generated.js'
 import type { AtlasNodeInput } from './test-atlas.generated.js'
 
-export const ATLAS = compileGraphSpec(atlasJson)
+export const ATLAS = compiledSpec(atlasJson)
 
 export const FAR_STEPS = 300
 export const WIDE_STEPS = 20
@@ -24,12 +24,12 @@ function reachAfter(steps: number) {
 }
 
 /** The atlas with places reached after a long and after a branching run of stops. */
-export const ATLAS_REACH = compileGraphSpec({
+export const ATLAS_REACH = compiledSpec({
   ...atlasJson,
   subjects: { ...atlasJson.subjects, farPlace: reachAfter(FAR_STEPS), widePlace: reachAfter(WIDE_STEPS) },
 })
 /** The atlas with hops, whose stop kind is at two levels. */
-export const ATLAS_HOPS = compileGraphSpec({
+export const ATLAS_HOPS = compiledSpec({
   ...atlasJson,
   subjects: { ...atlasJson.subjects, hop: [{ block: 'stop' }, { slot: 'next' }] },
 })

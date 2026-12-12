@@ -1,5 +1,3 @@
-import { GraphSpecError } from './graph-spec.js'
-
 export class GraphRecordError extends Error {
   constructor(
     readonly rule: string,
@@ -8,6 +6,8 @@ export class GraphRecordError extends Error {
     super(message)
   }
 }
+
+export class GraphSpecError extends Error {}
 
 /** A document's text that is not I-JSON (RFC 7493). */
 export class GraphTextError extends Error {}

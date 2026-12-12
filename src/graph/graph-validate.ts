@@ -1,6 +1,6 @@
 import { engine } from '../engine/engine.js'
 import { engineCall } from './graph-errors.js'
-import { graphValueBytes, nativeGraphSpec } from './graph-builder.js'
+import { graphValueBytes } from './graph-builder.js'
 
 import type { GraphSpec } from './graph-spec.js'
 import type { NativeOverlayPaths } from '../query/graph-query-native.js'
@@ -20,7 +20,7 @@ export type GraphProblem = {
  * past `GRAPH_MAX_DEPTH`. The bytes must not change until it settles.
  */
 export async function graphCoreProblems(spec: GraphSpec, bytes: Uint8Array): Promise<GraphProblem[]> {
-  return engineCall(() => engine().coreProblemsOf(nativeGraphSpec(spec), bytes))
+  return engineCall(() => engine().coreProblemsOf(spec.native, bytes))
 }
 
 /**
@@ -35,8 +35,7 @@ export async function graphExtensionProblems(
   if (!spec.extensions.length) {
     return []
   }
-  const native = nativeGraphSpec(spec)
-  const problems = await engineCall(() => engine().extensionProblemsOf(native, bytes, [...overlays]))
+  const problems = await engineCall(() => engine().extensionProblemsOf(spec.native, bytes, [...overlays]))
   const rules = new Set(spec.extensions.map(({ rule }) => rule))
   return problems.map(({ rule, block, at, detail }) => {
     if (!rules.has(rule)) {

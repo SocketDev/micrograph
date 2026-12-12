@@ -2,13 +2,7 @@ import { compileGraphSpec, graphKindSlot } from '../graph/graph-spec.js'
 import { MICRO_SBOM_KIND_NAMES } from './micro-sbom.generated.js'
 import specJson from './micro-sbom-spec.json' with { type: 'json' }
 
-import type {
-  GraphForm,
-  GraphNumbering,
-  GraphReachedWithin,
-  GraphRebinding,
-  GraphSpec,
-} from '../graph/graph-spec.js'
+import type { GraphForm, GraphRebinding, GraphSpec } from '../graph/graph-spec.js'
 import type {
   MicroSBOM,
   MicroSBOMKind,
@@ -65,18 +59,14 @@ export function microSBOMListFlags(flags: {
     : { unresolved: true }
 }
 
-export type MicroSBOMGraphSpec = GraphSpec & {
-  readonly reachedWithin: GraphReachedWithin
-  readonly numbering: GraphNumbering
-  readonly rebinding: GraphRebinding
-}
+export type MicroSBOMGraphSpec = GraphSpec & { readonly rebinding: GraphRebinding }
 
 function composable(spec: GraphSpec): MicroSBOMGraphSpec {
-  const { reachedWithin, numbering, rebinding } = spec
-  if (!reachedWithin || !numbering || !rebinding) {
+  const { rebinding } = spec
+  if (!rebinding) {
     throw new Error('The spec does not say how documents compose')
   }
-  return { ...spec, reachedWithin, numbering, rebinding }
+  return { ...spec, rebinding }
 }
 
 export const MICRO_SBOM_SPEC: MicroSBOMGraphSpec = composable(

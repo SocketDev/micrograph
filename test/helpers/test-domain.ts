@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs'
 
 import specJson from '../../src/format/micro-sbom-spec.json' with { type: 'json' }
-import { type GraphSpec, compileGraphSpec } from '../../src/graph/graph-spec.js'
+import { compiledSpec } from './test-spec-source.js'
+
+import type { GraphSpec } from '../../src/graph/graph-spec.js'
 import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
 import { nodeListOf } from './test-record-list.js'
 import { fieldsAt } from './test-walk-reference.js'
@@ -23,16 +25,16 @@ export function exampleDoc(): Record<string, unknown>[] {
 export function microSBOMSpecWithout(field: 'uses' | 'unreached' | 'workspace' | 'reads'): GraphSpec {
   const json = structuredClone(specJson)
   Reflect.deleteProperty(json.domain, field)
-  return compileGraphSpec(json)
+  return compiledSpec(json)
 }
 
 /** MicroSBOM with no edge a cycle may pass through, so that W6 has cycles to report. */
 export function microSBOMSpecAcyclic(): GraphSpec {
-  return compileGraphSpec({ ...specJson, cycles: { ...specJson.cycles, through: [] } })
+  return compiledSpec({ ...specJson, cycles: { ...specJson.cycles, through: [] } })
 }
 
 export function microSBOMSpecReadingDirect(): GraphSpec {
-  return compileGraphSpec({
+  return compiledSpec({
     ...specJson,
     subjects: { ...specJson.subjects, directDependency: [...specJson.subjects.group, { slot: 'direct' }] },
     lifts: [...specJson.lifts, { from: 'directDependency', to: 'group', form: 'end' }],

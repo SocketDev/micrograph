@@ -218,8 +218,8 @@ export type NativeHeld = {
 export type GraphQueryNative = {
   version(): string
   queryRules(): string[]
-  // Compiles a spec's JSON text as `compileGraphSpec` compiles its value, also refusing duplicate
-  // names and numbers beyond binary64; refusals start `spec:` and a newline.
+  // Compiles a spec's JSON text, refusing duplicate names and numbers beyond binary64; refusals
+  // start `spec:` and a newline.
   NativeSpec: new (spec: string) => NativeSpec
   NativeStore: new (spec: NativeSpec) => NativeStore
   NativeEngine: new (

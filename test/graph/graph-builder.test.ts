@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import atlasJson from '../helpers/test-atlas-spec.json' with { type: 'json' }
 import { MICRO_SBOM_KINDS, MICRO_SBOM_SPEC } from '../../src/format/document.js'
-import { GraphBuilder, nativeGraphSpec } from '../../src/graph/graph-builder.js'
+import { GraphBuilder } from '../../src/graph/graph-builder.js'
 import { compileGraphSpec } from '../../src/graph/graph-spec.js'
 import { validateGraph } from '../../src/graph/graph-validate.js'
 import { GraphRecordError, GraphTextError } from '../../src/graph/graph-errors.js'
@@ -338,7 +338,7 @@ describe('a store read from a value', () => {
 describe('a store\'s records', () => {
   it('are written by a numbering of that store alone', async () => {
     const native = engine()
-    const spec = nativeGraphSpec(MICRO_SBOM_SPEC)
+    const spec = MICRO_SBOM_SPEC.native
     const [own, other] = [new native.NativeStore(spec), new native.NativeStore(spec)]
     const numbering = await own.numbering(0)
     expect(() => other.records(numbering)).toThrow("The numbering numbers another store's nodes")

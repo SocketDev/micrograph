@@ -5,10 +5,11 @@ import { corpusParams, corpusQuery, corpusRunOptions, engineAnswer, wrapperAnswe
 import { corpusStore, documentText } from '../helpers/test-corpus-store.js'
 import { GraphQueryEngine, Q } from '../../src/query/graph-query.js'
 import { listedResult } from '../helpers/test-query.js'
+import { specSource } from '../helpers/test-spec-source.js'
 
 describe('the corpus specs', () => {
   it.each(Object.keys(CORPUS_SPECS))('are the authored form of %s', name => {
-    expect(JSON.parse(readCorpus(`specs/${name}.json`))).toEqual(JSON.parse(corpusSpec(name).source))
+    expect(JSON.parse(readCorpus(`specs/${name}.json`))).toEqual(JSON.parse(specSource(corpusSpec(name))))
   })
 })
 

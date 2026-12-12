@@ -4,7 +4,7 @@ Language-neutral cases, read by the TypeScript and Rust tests alike.
 
 ## Layout
 
-- `format/spec.jsonl`: one case per line: `name`, `base` (a spec file from the repository's root), `edits` applied in turn (`path` and `value`, or `path` and `delete`; a member set anew goes last, and a final `-` appends to a list), and `expected`: `{compiled}`, the spec as `NativeSpec.compiled` describes it (path tries flat, in preorder, each step with its `depth`), or `{refused}`, the error's message. Read by `test/graph/graph-spec-corpus.test.ts` (`--update` rewrites it) and `crates/micrograph/src/spec/tests.rs`.
+- `format/spec.jsonl`: one case per line: `name`, `base` (a spec file from the repository's root), `edits` applied in turn (`path` and `value`, or `path` and `delete`; a member set anew goes last, and a final `-` appends to a list), and `expected`: `{compiled}`, the spec as `NativeSpec.compiled` describes it (path tries flat, in preorder, each step with its `depth`), a snapshot of the engine's output, or `{refused}`, the error's message, as `test/helpers/test-spec-corpus.ts` states it. Read by `test/graph/graph-spec-corpus.test.ts` (`--update` rewrites it) and `crates/micrograph/src/spec/tests.rs`.
 - `specs/<name>.json`: an authored spec, as `compileGraphSpec` and `Spec::compile` read it.
 - `documents/<name>.json`: a well-formed micrograph, one record per line; generated ones are recorded through the lockfile encoder.
 - `hosts/<name>.json`: host overlays by name, each its subject kind and `[path, value as JSON text]` pairs.

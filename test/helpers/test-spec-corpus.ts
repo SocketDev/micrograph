@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 
 import { GraphSpecError, compileGraphSpec } from '../../src/graph/graph-spec.js'
-import { describeGraphSpec } from './test-spec-description.js'
+
+import type { GraphSpec } from '../../src/graph/graph-spec.js'
 
 export type SpecEdit =
   | { readonly path: readonly (string | number)[]; readonly value: unknown }
@@ -78,10 +79,14 @@ function present(parent: unknown, key: string | number): unknown {
   return found
 }
 
-/** What `compileGraphSpec` makes of a spec: its description or its refusal. */
+export function engineDescription(spec: GraphSpec): unknown {
+  return JSON.parse(spec.native.compiled())
+}
+
+/** What `compileGraphSpec` makes of a spec: the engine's description of it, or its refusal. */
 export function specOutcome(json: unknown): SpecOutcome {
   try {
-    return { compiled: describeGraphSpec(compileGraphSpec(json)) }
+    return { compiled: engineDescription(compileGraphSpec(json)) }
   } catch (error) {
     if (error instanceof GraphSpecError) {
       return { refused: error.message }

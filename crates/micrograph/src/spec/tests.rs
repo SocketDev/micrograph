@@ -76,7 +76,7 @@ fn edit(base: &mut Json, edit: &Json) {
 }
 
 #[test]
-fn compiles_the_corpus_as_typescript_does() {
+fn compiles_the_corpus_as_described() {
     let corpus = read("corpus/format/spec.jsonl");
     let mut cases = 0;
     for line in corpus.lines() {
