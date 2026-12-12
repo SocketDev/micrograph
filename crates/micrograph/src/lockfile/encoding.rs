@@ -6,7 +6,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::util::id_sets::IdSets;
 use crate::util::list_index::ListIndex;
 use crate::util::lists::{Lists, for_each_strongly_connected};
-use crate::util::refine::{Rankable, rank_in_order};
+use crate::util::refine::{Rankable, rank_by_first};
 
 /// A member's dependencies as its lockfile writes them: each position's
 /// content and the positions it depends on.
@@ -252,7 +252,8 @@ impl Workspace {
             } else {
                 let identity: Vec<u32> = (0..self.keys.len() as u32).collect();
                 let usual = self.choose_usual(&identity, |a, b| {
-                    self.compare_first(a, b, &ranks, &child_labels)
+                    self.first(a, &ranks, &child_labels)
+                        .cmp(&self.first(b, &ranks, &child_labels))
                 });
                 (usual, identity)
             }
@@ -507,9 +508,10 @@ impl Workspace {
             nodes.end_list(false);
             nodes.end_node();
         }
-        rank_in_order(&nodes, |a, b| {
-            self.compare_first(a, b, label_rank, child_labels)
-        })
+        rank_by_first(
+            &nodes,
+            (0..self.keys.len() as u32).map(|id| self.first(id, label_rank, child_labels)),
+        )
     }
 
     // The labels the keys name, ranked apart in the order of `label_rank`.
@@ -538,11 +540,17 @@ impl Workspace {
 
     // Contents of one label differ only in their flag bits, so they compare
     // as numbers.
-    fn compare_first(&self, a: u32, b: u32, label_rank: &[u32], child_labels: &Lists) -> Ordering {
-        label_rank[self.label_of(a) as usize]
-            .cmp(&label_rank[self.label_of(b) as usize])
-            .then_with(|| child_labels.of(a as i32).cmp(child_labels.of(b as i32)))
-            .then_with(|| self.keys.at(a)[0].cmp(&self.keys.at(b)[0]))
+    fn first<'a>(
+        &self,
+        id: u32,
+        label_rank: &[u32],
+        child_labels: &'a Lists,
+    ) -> (u32, &'a [i32], i32) {
+        (
+            label_rank[self.label_of(id) as usize],
+            child_labels.of(id as i32),
+            self.keys.at(id)[0],
+        )
     }
 
     fn child_labels(&self, label_rank: &[u32]) -> Lists {
@@ -572,7 +580,10 @@ impl Workspace {
             nodes.end_list(false);
             nodes.end_node();
         }
-        rank_in_order(&nodes, |a, b| self.keys.at(a)[0].cmp(&self.keys.at(b)[0]))
+        rank_by_first(
+            &nodes,
+            (0..self.keys.len() as u32).map(|id| self.keys.at(id)[0]),
+        )
     }
 
     // A package or member the group reaches as two dependencies gets exact
@@ -878,10 +889,7 @@ impl<'g> MemberReading<'g> {
                 targets_at: graph.child_start.clone(),
                 targets: graph.children.iter().map(|&child| child as i32).collect(),
             };
-            rank_in_order(&nodes, |a, b| {
-                graph.contents[a as usize].cmp(&graph.contents[b as usize])
-            })
-            .into()
+            rank_by_first(&nodes, graph.contents.iter().copied()).into()
         });
         alike.clone()
     }
