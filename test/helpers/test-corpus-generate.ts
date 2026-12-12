@@ -11,7 +11,7 @@ import { lockfileDocument } from './test-corpus-documents.js'
 import { lockfileCorpusFiles } from './test-corpus-lockfile.js'
 import { FAILUREACCESS, example, exampleDoc } from './test-domain.js'
 import { type Generated, formatFiles } from './test-corpus-format.js'
-import { chainedPaths, referenceComponents, referencePaths } from './test-paths-reference.js'
+import { chainedPaths, referenceComponents, referenceDominators, referencePaths } from './test-paths-reference.js'
 import { corpusCount, referenceAnswer } from './test-query-reference.js'
 import { type SubjectKind, type SubjectPath, SUBJECT_KINDS, referenceSubjects } from './test-subjects-reference.js'
 import { laidOut, nodeListOf } from './test-record-list.js'
@@ -426,6 +426,8 @@ function operatorCases(cases: Cases, first: string, second = first): void {
     cases.reference(`paths/${label}/count`, relation.count())
     cases.reference(`paths/${label}/depth`, relation.depth())
     cases.reference(`paths/${label}/depth-by-source`, relation.depth({ bySource: true }))
+    cases.reference(`paths/${label}/dominators`, relation.dominators())
+    cases.reference(`paths/${label}/dominators-by-source`, relation.dominators({ bySource: true }))
     cases.reference(`paths/${label}/shortest-1`, relation.shortest(1))
     cases.reference(`paths/${label}/shortest-2`, relation.shortest(2))
     cases.reference(`paths/${label}/all`, relation.all())
@@ -445,6 +447,11 @@ function operatorCases(cases: Cases, first: string, second = first): void {
       Q.paths('group', everySource, Q.nodes('dependency'), cross).depth({ bySource: true }),
     )
     cases.reference(`paths/${label}/components-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).components())
+    cases.reference(`paths/${label}/dominators-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).dominators())
+    cases.reference(
+      `paths/${label}/dominators-every-target-by-source`,
+      Q.paths('group', everySource, Q.nodes('dependency'), cross).dominators({ bySource: true }),
+    )
     cases.reference(`paths/${label}/no-targets`, Q.paths('group', groups, dependenciesOf(named('nothing')), cross).count())
 
     cases.reference(`why/${label}/k1`, Q.why(packages, 1, { ...(cross ? { cross } : {}), total: true }))
@@ -578,6 +585,18 @@ function exampleCases(cases: Cases): void {
     problems: [],
   })
   cases.add('docs/depth', 'docs', reaching.depth(), { ok: true, value: { sort: 'depth', depths: [{ target: 5, depth: 2 }] }, problems: [] })
+  cases.add('docs/dominators-by-source', 'docs', reaching.dominators({ bySource: true }), {
+    ok: true,
+    value: {
+      sort: 'dominators',
+      listings: [
+        { chains: [], source: 15, target: 5 },
+        { chains: [[13, 8]], dominators: 0, source: 16, target: 5 },
+      ],
+    },
+    problems: [],
+  })
+  cases.add('docs/dominators', 'docs', reaching.dominators(), { ok: true, value: { sort: 'dominators', listings: [{ chains: [], target: 5 }] }, problems: [] })
   cases.add('docs/variants', 'docs', Q.variants(), {
     ok: true,
     value: { sort: 'variants', listings: [{ workspace: [19, 18], package: 2, dependencies: [6, 10] }] },
@@ -868,6 +887,14 @@ function atlasCountCases(cases: Cases): void {
         value: { sort: 'components', components },
         problems: [],
       })
+      for (const bySource of [false, true]) {
+        const listings = referenceDominators(paths, from, to, bySource)
+        cases.add(`dominators/${label}/${name}${bySource ? '-by-source' : ''}`, 'reference', Q.paths('route', sources, targets, cross).dominators({ bySource }), {
+          ok: true,
+          value: { sort: 'dominators', listings },
+          problems: [],
+        })
+      }
     }
     const sources = cross ? Q.nodes('route').union(Q.nodes('region')) : Q.nodes('route')
     const from = cross ? [...routes, ...regions] : routes

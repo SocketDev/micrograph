@@ -1,6 +1,7 @@
 mod counting;
 mod cyclic;
 mod depth;
+mod dominators;
 mod dropped;
 mod lister;
 mod within;
@@ -10,6 +11,7 @@ use std::sync::Arc;
 use counting::PairCount;
 pub use cyclic::Cyclic;
 pub use depth::Depth;
+pub use dominators::Dominated;
 pub use dropped::Dropped;
 
 use crate::query::counts::{Count, Counts, affords, sized};

@@ -162,6 +162,8 @@ function parsedQuery(value: unknown): GraphQueryNode {
       return { op, walk: text(value, 'walk'), input: input(), ...optionalDepth }
     case 'shortest':
       return { op, input: input(), k: count(value, 'k') }
+    case 'dominators':
+      return { op, input: input(), bySource: flag(value, 'bySource') }
     case 'paths':
       return {
         op,

@@ -80,6 +80,7 @@ export type GraphQueryNode =
   | { readonly op: 'rewrites'; readonly walk: string; readonly input: GraphQueryNode }
   | { readonly op: 'count'; readonly input: GraphQueryNode }
   | { readonly op: 'depth'; readonly input: GraphQueryNode; readonly bySource: boolean }
+  | { readonly op: 'dominators'; readonly input: GraphQueryNode; readonly bySource: boolean }
   | { readonly op: 'shortest'; readonly input: GraphQueryNode; readonly k: number }
   | {
       readonly op: 'paths'
@@ -126,6 +127,7 @@ export type GraphQuerySort =
   | 'rewrites'
   | 'count'
   | 'depth'
+  | 'dominators'
   | 'shortest'
   | 'all'
   | 'reaches'
@@ -316,6 +318,10 @@ export class PathsExpr<W extends string> extends QueryExpr<`paths:${W}`> {
   /** Per target, or per source and target with `bySource`, the fewest states of a path to it. */
   depth(options: { readonly bySource?: boolean } = {}): QueryExpr<'depth'> {
     return new QueryExpr({ op: 'depth', input: this.node, bySource: options.bySource ?? false }, 'depth')
+  }
+  /** Per target, or per source and target with `bySource`, the states every path to it passes, nearest first. */
+  dominators(options: { readonly bySource?: boolean } = {}): QueryExpr<'dominators'> {
+    return new QueryExpr({ op: 'dominators', input: this.node, bySource: options.bySource ?? false }, 'dominators')
   }
   /** The first `k` paths per source and target, in path order. */
   shortest(k: number): QueryExpr<'shortest'> {
@@ -639,6 +645,14 @@ export type GraphChained = { readonly chains: readonly GraphChain[]; readonly pa
 /** Paths in path order. */
 export type GraphShortestListing = GraphChained & { readonly source: number; readonly target: number }
 
+/** `dominators` is the chain of the nearest dominator, each chain's next that of its state's immediate dominator; absent when none. Without `bySource`, one per target over every source. */
+export type GraphDominators = {
+  readonly chains: readonly GraphChain[]
+  readonly dominators?: number
+  readonly source?: number
+  readonly target: number
+}
+
 /** Without `bySource`, one listing per package over every source. */
 export type GraphWhyListing = GraphChained & {
   readonly package: number
@@ -710,6 +724,7 @@ export type GraphQueryValue =
   | { readonly sort: 'count'; readonly counts: readonly GraphPathCount[] }
   | { readonly sort: 'depth'; readonly depths: readonly GraphDepth[] }
   | { readonly sort: 'shortest'; readonly listings: readonly GraphShortestListing[] }
+  | { readonly sort: 'dominators'; readonly listings: readonly GraphDominators[] }
   | { readonly sort: 'all'; readonly listings: readonly GraphAllListing[] }
   | { readonly sort: 'reaches'; readonly reaches: readonly GraphReach[] }
   | { readonly sort: 'graph'; readonly graphs: readonly GraphItem[] }
@@ -1174,6 +1189,8 @@ function joined(runs: readonly GraphQueryValue[]): GraphQueryValue {
       return { sort: 'depth', depths: entries(runs, 'depth', run => run.depths) }
     case 'shortest':
       return { sort: 'shortest', listings: entries(runs, 'shortest', run => run.listings) }
+    case 'dominators':
+      return { sort: 'dominators', listings: entries(runs, 'dominators', run => run.listings) }
     case 'all':
       return { sort: 'all', listings: entries(runs, 'all', run => run.listings) }
     case 'reaches':
