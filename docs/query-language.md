@@ -9,6 +9,7 @@ One query language for graphs of any spec. A query is a JSON tree (§2) that `Q`
 - **Fixpoints:** crossings, `reaches`, `dependents`, `dependencies` and `introducedBy` are least fixpoints of positive Datalog (AHV Thm 12.3.4). Negation (`except`, `where … not`, and `dropped`'s difference of two searches) applies only to finished operands, so every query is stratified (AHV §15.2).
 - **Removal:** the states a set dominates are those every path from the root states to them passes through it (Lengauer, Tarjan, ACM TOPLAS 1979, §1). The General Step they recount there finds them, the set contracted to one vertex: a search from the roots that avoids the set misses exactly them.
 - **Depths:** breadth-first search reaches states in order of their distance from its start (Cormen, Leiserson, Rivest, Stein, *Introduction to Algorithms*, 3rd ed., 2009, §22.2). Several starts are one, a start before them all.
+- **Dominators:** the immediate dominators form a tree in which a state's dominators are its proper ancestors (ibid. §1, Thm 1). Their §3 algorithm with §4's simple LINK and EVAL builds it in O(m log n) for n states and m edges.
 - **Paths:** path modes and selectors from GQL and SQL/PGQ (Deutsch et al., SIGMOD 2022, §5, §5.1). An unbounded repetition needs a restrictor or a selector, and a selector partitions paths by their endpoints.
 - **Counts:** the counting semiring ℕ (Green, Karvounarakis, Tannen, PODS 2007, §3).
   - Walk counts are infinite on cycles (ibid. §5, ℕ∞).
@@ -78,6 +79,7 @@ Paths    ::= { op: "paths", walk: Name, cross?: Entry, sources: Nodes, targets: 
 Answer   ::= { op: "count" | "all" | "reaches" | "graph" | "components", input: Paths }
            | { op: "depth", input: Paths, bySource: Bool }
            | { op: "shortest", input: Paths, k: Pos }
+           | { op: "dominators", input: Paths, bySource: Bool }
            | { op: "why", packages: Nodes, k: Pos, sources?: Nodes, cross?: Entry,
                total: Bool, bySource: Bool }                                  -- §5
            | { op: "dropped", packages: Nodes, sources?: Nodes, cross?: Entry,
@@ -202,6 +204,9 @@ The **graph** of `s` is the states and edges on some walk from a root state of `
 | `graph` | `s` | the graph of `s`, as the blocks of its reads (§6) | linear |
 | `components` | — | the strongly connected components of the sources' graphs as one, each with more than one state or an edge from a state to itself (Tarjan, §0) | linear in the graph, then per component with a cycle that reads share, in the states with a path to it |
 | `sources` | — | the sources with a path, as nodes | linear |
+| `dominators` | `t`, or `(s, t)` with `bySource` | the states other than `t`'s that every path from a root state to a state of `t` passes (§0) | O(m log n) in the sources' graphs as one, or with `bySource` in each source's graph |
+
+Without `bySource`, `dominators` reads the sources as one source whose root states are theirs. A state of `t` that every path to `t` passes is `t`'s own, so it is left out. Dominators are states: a node every path passes, but through states of different reads, dominates nothing.
 
 Without `bySource`, `depth` reads the sources as one source whose root states are theirs. A depth is the number of states of `shortest 1`'s path, so the edges from the source, a root state being one: a target the source lists directly has depth 1, as a direct dependent does in `dependents` (§5).
 
@@ -304,6 +309,7 @@ Rule    ::= "param" | "limit"                              -- §9
 | `components` | `{reads: [Nat+], nodes: [Nat+]}` or `{states: [[Nat, Nat]+]}` | more states first, then the lesser first state; reads, nodes and states ascending |
 | `graph` | `{read, nodes: [Nat+], edges: [[Nat, Nat]*], crossings: [[Nat, Nat, Nat]*]}` or `{source, reads: [Nat+]}` | by source: the blocks of its reads not listed before, by read, then the source; nodes ascending; edges and crossings ascending |
 | `why` | `{package, source?, chains: [Chain*], paths: [Nat+], total?}` | package, then source; paths in path order |
+| `dominators` | `{source?, target, chains: [Chain*], dominators?: Nat}` | source, then target |
 | `dropped` | `{source?, nodes: [Nat+], packages: [Nat*], unresolved: [Nat*], incomplete: [Nat*]}` | source; nodes, packages and caveat ascending |
 | `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in RS §8 order, then package |
 | `explain` | `{package, states: [[source, node]+], edges: [[Nat, Nat]*], attributions: [{state: Nat, overlay, subject: path, value}*]}` | package; states in position order; edges as indices into `states`, one per list entry, ascending; attributions by state, then overlay as given, then subject in RS §8 order |
@@ -318,6 +324,7 @@ Rule    ::= "param" | "limit"                              -- §9
   - An item's `chains` are the suffixes of its paths no earlier item lists: per path in order, from its last state back to its first, each suffix not yet listed takes the next number. So `c` precedes its chain.
   - A path is the number of its first state's chain. Its states are that chain's state, then those of its `c`, until a chain without one.
   - Paths whose states are equal but whose parallel edges differ (§1) are **copies**: each counts toward `k` and is written as the same number.
+- `dominators` writes a target's dominators as one such path, nearest first, so a chain's `c` is its state's immediate dominator's chain. `dominators` is the nearest's chain, absent when none.
 - `all` writes paths as **places** `[r, n, c*]`: a state `(r, n)` and the places a path may take after it.
   - The place of a prefix `q` of a path of the value is its last state and, ascending by `y`, the place of `q` extended by each state `y` a path of the value takes after `q`, once per edge to `y` such a path takes there. Places with the same state and the same `c` are one.
   - `starts` are the places of `s`'s root states that begin a path of the value from `s` to any target, ascending by state. A path of `(s, t)` is a start, then one entry of each place's `c` in turn, ending at a place of a state `(·, t)`. Equal entries are separate, so copies are separate paths; `count` counts them.
@@ -325,7 +332,7 @@ Rule    ::= "param" | "limit"                              -- §9
 - Walk answers are keyed by node, not subject: a reading depends only on its source node (RS §5). `at(subjects(K), …)` maps nodes to subjects.
 - Counts are natural numbers of any size.
 - A `components` item `{reads, nodes}` stands for a component `{(r, n) | n ∈ nodes}` in each `r` of `reads`, those of one read with the same nodes as one item; its first state is `(reads[0], nodes[0])`. A component of several reads, joined by crossings, is `{states}`.
-- `count`, `depth`, `shortest` and `all` leave out pairs with no path; only `reaches` lists every source.
+- `count`, `depth`, `shortest`, `all` and `dominators` leave out pairs with no path; only `reaches` lists every source.
 
 ## 7. Unresolved nodes and the caveat
 
@@ -394,6 +401,7 @@ RS §10's micrograph.
 - `dependencies` of jimfs is `[0, 2]`, by the same reading. With `depth: 1` it is `[2]`. `follow(steps("group", deps(jimfs)), "subject")`, unrewritten, is `[1, 2]`.
 - `dropped` of guava with `cross: "all"` and `bySource` gives `a` (15) nodes `[5]` and packages `[1]`, and `b` (16) nodes `[5, 9]` and packages `[0, 1]`: under its replacing guava `b` loses 1.0.1, and beyond its crossing `a`'s 1.0.2.
   - Of jimfs, only `b`, with nodes `[9, 10]` and packages `[0]`: guava 10 goes, but guava stays, since `b` still reads `a`'s guava (6) through the crossing. Without `cross`, the packages are `[0, 2]`.
+- `dominators` of failureaccess 1.0.2 with `cross: "all"` and `bySource` gives `a` (15) none, since its `main` and `test` reach it apart, and `b` (16) chains `[[13, 8]]`: every path from `b` crosses at its dependency on `a`.
 - `variants()` is `[{"workspace":[19,18],"package":2,"dependencies":[6,10]}]`: guava is read with failureaccess 1.0.2 and with 1.0.1.
 - `explain` of failureaccess 1.0.2 with overlays `declarations` and `definedAt` and `cross: "all"` gives states `[[12,5],[12,6],[13,8],[14,5],[14,6]]` and edges `[[1,0],[2,1],[2,4],[4,3]]`.
   - `a`'s declaration of guava, `[19,18,15,6]`, is on states 1 and 4, its reads of guava in `main` and `test`.
@@ -427,4 +435,4 @@ RS §10's micrograph.
 | `into` | `reaches` over `paths` with `cross` | |
 | `chains` | `why`, or `shortest k` over `paths` with `cross` | packages as targets via `deps` |
 | `GraphAttribution`, `identityCounts` | removed | |
-| — | `graph`, `sources`, `depth`, `components`, `introducedBy`, `dependents`, `dependencies`, `dropped`, `variants`, `explain` | §4.4, §5 |
+| — | `graph`, `sources`, `depth`, `components`, `dominators`, `introducedBy`, `dependents`, `dependencies`, `dropped`, `variants`, `explain` | §4.4, §5 |

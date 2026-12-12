@@ -461,6 +461,7 @@ export type NativeQueryValue =
           | 'rewrites'
           | 'count'
           | 'depth'
+          | 'dominators'
           | 'shortest'
           | 'all'
           | 'reaches'

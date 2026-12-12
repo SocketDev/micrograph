@@ -7,6 +7,7 @@ import {
   nearTargets,
   placedPaths,
   referenceComponents,
+  referenceDominators,
   referenceGraphItems,
   referencePaths,
   referenceWhy,
@@ -459,6 +460,16 @@ export function referenceAnswer(
           sources: nodesOf(evaluate(at.sources, scope)),
           targets: nodesOf(evaluate(at.targets, scope)),
         }
+      }
+      case 'dominators': {
+        const relation = evaluate(at.input, scope)
+        if (relation.sort !== 'paths') {
+          throw new Error(`${at.op} takes paths`)
+        }
+        const { sources, targets, cross } = relation
+        const paths = pathsOf(groups, sources, targets, cross)
+        add(paths.caveat(sources))
+        return { sort: 'answer', value: { sort: 'dominators', listings: referenceDominators(paths, sources, targets, at.bySource) } }
       }
       case 'count':
       case 'shortest':

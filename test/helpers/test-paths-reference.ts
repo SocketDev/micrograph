@@ -1,4 +1,14 @@
-import type { GraphAllListing, GraphBlock, GraphChain, GraphChained, GraphComponent, GraphCrossingEntry, GraphItem, GraphPlace } from '../../src/query/graph-query.js'
+import type {
+  GraphAllListing,
+  GraphBlock,
+  GraphChain,
+  GraphChained,
+  GraphComponent,
+  GraphCrossingEntry,
+  GraphDominators,
+  GraphItem,
+  GraphPlace,
+} from '../../src/query/graph-query.js'
 import { type ReferenceWalk, stepsReference } from './test-walk-reference.js'
 
 type State = readonly [source: number, node: number]
@@ -688,4 +698,44 @@ export function referenceComponents(graphs: readonly ReferenceGraph[]): GraphCom
     }),
   ]
   return sized.sort((a, b) => b[0] - a[0] || compareStates(a[1], b[1])).map(([, , item]) => item)
+}
+
+/** Per target, and per source with `bySource`, the states other than the target's that every path from the root states to it passes, by the General Step: those whose removal leaves it unreached. */
+export function referenceDominators(paths: ReferencePaths, sources: readonly number[], targets: readonly number[], bySource: boolean): GraphDominators[] {
+  const parts = bySource ? sources.map(source => ({ source, from: [source] })) : [{ source: undefined, from: sources }]
+  const found = parts.flatMap(({ source, from }) => {
+    const { states, edges, roots } = paths.reading(from)
+    const next = states.map((): number[] => [])
+    for (const [edgeFrom, to] of edges) {
+      next[edgeFrom]?.push(to)
+    }
+    const reached = (avoided: number): Set<number> => {
+      const seen = new Set<number>()
+      const walk = roots.filter(root => root !== avoided)
+      for (let state = walk.pop(); state !== undefined; state = walk.pop()) {
+        if (!seen.has(state)) {
+          seen.add(state)
+          walk.push(...(next[state] ?? []).filter(to => to !== avoided))
+        }
+      }
+      return seen
+    }
+    const all = reached(-1)
+    const dominates = (by: number, of: (state: number) => boolean): boolean => ![...reached(by)].some(of)
+    return targets.flatMap(target => {
+      const ofTarget = (state: number): boolean => states[state]?.[1] === target
+      if (![...all].some(ofTarget)) {
+        return []
+      }
+      const dominators = [...all].filter(state => !ofTarget(state) && dominates(state, ofTarget))
+      const above = (state: number): number => dominators.filter(by => by !== state && dominates(by, at => at === state)).length
+      const nearestFirst = dominators.map(state => ({ state, above: above(state) })).sort((a, b) => b.above - a.above)
+      return [{ source, target, dominators: nearestFirst.map(({ state }) => stateAt(states, state)) }]
+    })
+  })
+  const chained = chainedPaths(found.map(({ dominators }) => (dominators.length ? [dominators] : [])))
+  return found.map(({ source, target }, index) => {
+    const { chains = [], paths: [nearest] = [] } = chained[index] ?? {}
+    return { chains, ...(nearest === undefined ? {} : { dominators: nearest }), ...(source === undefined ? {} : { source }), target }
+  })
 }
