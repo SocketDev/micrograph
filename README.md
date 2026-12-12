@@ -60,7 +60,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
   </picture>
   <br>
   Minimal file size, minimal memory footprint<br>
-  A node is its data: no ids, no duplicates
+  A node is its data: no ids added, no duplicates
 </p>
 
 <p align="center">
