@@ -232,6 +232,22 @@ impl NativeEngine {
     ) -> napi::Result<Self> {
         let spec = spec.spec.clone();
         let records = Arc::new(Records::parse(&spec, &document).map_err(thrown)?);
+        NativeEngine::of(
+            spec,
+            records,
+            has_overlays,
+            unresolved_overlays,
+            unresolved_kinds,
+        )
+    }
+
+    pub(crate) fn of(
+        spec: Arc<Spec>,
+        records: Arc<Records>,
+        has_overlays: bool,
+        unresolved_overlays: Vec<String>,
+        unresolved_kinds: HashMap<String, String>,
+    ) -> napi::Result<Self> {
         let registered = |name: &str| unresolved_kinds.contains_key(name);
         let registry: Option<&dyn Fn(&str) -> bool> = has_overlays.then_some(&registered);
         let marks = HostMarks::new(unresolved_overlays, registry).map_err(thrown)?;

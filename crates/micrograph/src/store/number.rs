@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use super::{Numbering, Store};
+use super::{Numbering, Prefix};
 use crate::graph::nodes::slots_of;
 use crate::graph::records::Records;
 use crate::spec::{Arity, IdentityField, PathTrie, Spec};
@@ -49,9 +49,10 @@ fn text_ranks(rows: &Records) -> Vec<u32> {
     rank
 }
 
-impl Store {
+impl Prefix {
     /// Numbers what the first `size` nodes' roots reach, which no later node joins.
-    pub(super) fn number(&self, size: usize) -> Done<Numbering> {
+    pub(super) fn number(&self) -> Done<Numbering> {
+        let size = self.size;
         let spec = self.spec();
         let rows = self.records();
         let (reached, local) = reachable(spec, rows, &roots(spec, rows, size));

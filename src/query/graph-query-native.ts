@@ -72,6 +72,8 @@ export type NativeStore = {
   addStore(reached: NativeReached): Promise<Int32Array>
   numbering(size: number): Promise<NativeNumbering>
   documentNumbering(size: number): Promise<NativeNumbering>
+  // A query engine over the first `size` nodes, as over the document they write.
+  engine(size: number, hasOverlays: boolean, unresolvedOverlays: string[], unresolvedKinds: Record<string, string>): Promise<NativeEngine>
   records(numbering: NativeNumbering): NativeRecords
   rows(from: number): NativeRows
   // The texts of string ids from `from` on; ids start at 1, the empty string's.

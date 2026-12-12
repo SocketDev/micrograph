@@ -11,6 +11,7 @@ import type {
   GraphCrossingEntry,
   GraphOverlayView,
   GraphQueryArg,
+  GraphQueryHost,
   GraphQueryLimits,
   GraphQueryNode,
   GraphQueryResult,
@@ -295,9 +296,21 @@ export async function wrapperAnswer(
   params: Readonly<Record<string, string | readonly string[]>>,
   options: CorpusRunOptions,
 ): Promise<unknown> {
+  return engineAnswer(host => new GraphQueryEngine(spec, document, host), overlays, unresolvedOverlays, query, params, options)
+}
+
+/** As `wrapperAnswer`, over the engine `build` makes for the corpus host. */
+export async function engineAnswer(
+  build: (host: GraphQueryHost) => GraphQueryEngine | Promise<GraphQueryEngine>,
+  overlays: ReadonlyMap<string, CorpusHostOverlay> | undefined,
+  unresolvedOverlays: readonly string[],
+  query: GraphQueryNode,
+  params: Readonly<Record<string, string | readonly string[]>>,
+  options: CorpusRunOptions,
+): Promise<unknown> {
   let engine: GraphQueryEngine
   try {
-    engine = new GraphQueryEngine(spec, document, {
+    engine = await build({
       ...(overlays === undefined ? {} : { overlays: overlayView(overlays) }),
       unresolvedOverlays,
     })

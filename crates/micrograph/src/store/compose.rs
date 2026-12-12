@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
-use super::Store;
 use super::number::{reachable, roots};
+use super::{Prefix, Store};
 use crate::graph::nodes::copy_rows;
 use crate::graph::records::Records;
 use crate::spec::Spec;
@@ -16,13 +16,12 @@ pub struct Reached {
     pub nodes: Vec<i32>,
 }
 
-impl Store {
-    /// What the roots among the first `size` nodes reach.
-    pub fn reached(&self, size: usize) -> Done<Reached> {
-        self.holds(size)?;
+impl Prefix {
+    /// What its roots reach.
+    pub fn reached(&self) -> Done<Reached> {
         let spec = self.shared_spec().clone();
         let from = self.records();
-        let (nodes, local) = reachable(&spec, from, &roots(&spec, from, size));
+        let (nodes, local) = reachable(&spec, from, &roots(&spec, from, self.size));
         let rows = copy_rows(
             &spec,
             from,
@@ -31,6 +30,13 @@ impl Store {
             |target| !local[target as usize],
         )?;
         Ok(Reached { spec, rows, nodes })
+    }
+}
+
+impl Store {
+    /// What the roots among the first `size` nodes reach.
+    pub fn reached(&self, size: usize) -> Done<Reached> {
+        self.prefix(size)?.reached()
     }
 
     /// Adds what another store reached, giving each of its rows' nodes here.

@@ -6,7 +6,7 @@ import {
   defineGraphOverlayRegistry,
 } from '../overlay/overlay-registry.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
-import { microSBOMQueryEngine } from './micro-sbom-query.js'
+import { microSBOMQueryEngine, microSBOMStoreQueryEngine } from './micro-sbom-query.js'
 import { SOCKET_OVERLAYS, SOCKET_UNRESOLVED_OVERLAYS } from '../socket/socket-overlays.js'
 import { NATIVE, documentText, subjectPaths } from '../testing/test-query.js'
 import { answered, identity, microSBOMOf } from '../testing/test-utils.js'
@@ -40,13 +40,16 @@ const DOC: unknown[] = [
 
 async function engine(
   unresolvedOverlays: readonly string[] = SOCKET_UNRESOLVED_OVERLAYS,
+  fromStore = false,
 ): Promise<GraphQueryEngine> {
   const overlays = await MicroSBOMOverlays.load(microSBOMOf(DOC), identity, REGISTRY)
   const numbering = await overlays.store.numbering()
   const node = (position: number) => numbering.nodeAt(position) ?? -1
   overlays.set('socket.unknown', [node(0)], true)
   overlays.set('maven.scope', [13, 12, 11, 6, 2].map(node), 'test')
-  return microSBOMQueryEngine(documentText(microSBOMOf(DOC)), overlays, { unresolvedOverlays })
+  return fromStore
+    ? microSBOMStoreQueryEngine(overlays, { unresolvedOverlays })
+    : microSBOMQueryEngine(documentText(microSBOMOf(DOC)), overlays, { unresolvedOverlays })
 }
 
 const USES = Q.subjects('group').under('use')
@@ -61,6 +64,12 @@ describe('MicroSBOM queries through the generic engine', () => {
       await found.run(found.compile(test.ends().follow('subject'))),
     )
     expect(packages.value).toMatchObject({ nodes: [0] })
+  })
+
+  it('answers over the store of its overlays as over their document', async () => {
+    const test = Q.why(Q.nodes('package').intersect(USES.where(Q.overlay('maven.scope').eq('test')).ends().follow('subject')), 2, { total: true })
+    const [text, store] = await Promise.all([engine(), engine(SOCKET_UNRESOLVED_OVERLAYS, true)])
+    expect(answered(await store.run(store.compile(test))).value).toEqual(answered(await text.run(text.compile(test))).value)
   })
 
   it('explains packages an overlay picks', async () => {

@@ -30,6 +30,7 @@ impl Symbol {
 }
 
 /// Each distinct string once, under an id that compares and hashes as a number.
+#[derive(Clone)]
 pub struct Interner {
     text: String,
     /// Symbol `k`'s text is `text[bounds[k - 1]..bounds[k]]`.
