@@ -143,8 +143,8 @@ function counted(largestBytes?: number): {
     overlayRevision(revision: number): void {
       this.#engine.overlayRevision(revision)
     }
-    overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): void {
-      this.#engine.overlayValues(name, starts, paths, texts)
+    overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): Promise<void> {
+      return this.#engine.overlayValues(name, starts, paths, texts)
     }
     overlayValuesOf(name: string, values: NativeOverlayValues): void {
       this.#engine.overlayValuesOf(name, values)

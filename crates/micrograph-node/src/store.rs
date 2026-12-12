@@ -2,9 +2,7 @@ use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, Weak};
 
-use napi::bindgen_prelude::{
-    AsyncTask, Buffer, Int32Array, ToNapiValue, TypeName, Uint32Array, Utf16String,
-};
+use napi::bindgen_prelude::{Buffer, Int32Array, ToNapiValue, TypeName, Uint32Array, Utf16String};
 use napi::{Env, Task};
 use napi_derive::napi;
 
@@ -13,6 +11,7 @@ use micrograph::{
 };
 
 use crate::held::NativeText;
+use crate::pool::Queued;
 use crate::{
     NativeEngine, NativeSpec, NativeUnknown, closed, failed, invalid, locked, native_unknown,
     thrown,
@@ -74,11 +73,11 @@ fn numbered(held: &Mutex<Held>, prefix: &Prefix) -> napi::Result<Arc<Numbering>>
     Ok(numbering)
 }
 
-/// A store's nodes, as `Store` holds them, behind a lock the threadpool shares.
+/// A store's nodes, as `Store` holds them, behind a lock the engine's threads share.
 #[napi]
 pub struct NativeStore {
     held: Shared,
-    // Kept apart from the lock, which a task on the threadpool may hold.
+    // Kept apart from the lock, which a task on the engine's threads may hold.
     spec: Arc<Spec>,
 }
 
@@ -90,7 +89,7 @@ pub struct NativeNumbering {
     size: usize,
     // The store's roll-backs when it was numbered.
     cuts: usize,
-    // Built on the threadpool, not by the getter on the JS thread.
+    // Built on the engine's threads, not by the getter on the JS thread.
     order: Vec<i32>,
 }
 
@@ -316,16 +315,16 @@ impl NativeStore {
     /// Inputs as `Builder::commit` takes them, `~at` for input `at`. Gives each
     /// input's node; a refused batch leaves the store as it was.
     #[napi(ts_return_type = "Promise<Int32Array>")]
-    pub fn commit(&self, inputs: Int32Array, text: Utf16String) -> AsyncTask<StoreTask<Vec<i32>>> {
+    pub fn commit(&self, inputs: Int32Array, text: Utf16String) -> Queued<StoreTask<Vec<i32>>> {
         let inputs = inputs.to_vec();
         self.write_task(move |store| store.commit(&inputs, &text))
     }
 
-    /// A task on the threadpool under the store's lock; a panic in it breaks the store.
+    /// A task on the engine's threads under the store's lock; a panic in it breaks the store.
     pub(crate) fn write_task<T: Settled>(
         &self,
         write: impl FnOnce(&mut Store) -> Done<T> + Send + 'static,
-    ) -> AsyncTask<StoreTask<T>> {
+    ) -> Queued<StoreTask<T>> {
         StoreTask::new(self, move |held| writing(held, write))
     }
 
@@ -355,7 +354,7 @@ impl NativeStore {
 
     /// Into an empty store, a document's JSON text, numbered as it is.
     #[napi(ts_return_type = "Promise<NativeNumbering>")]
-    pub fn load(&self, document: Buffer) -> AsyncTask<StoreTask<NativeNumbering>> {
+    pub fn load(&self, document: Buffer) -> Queued<StoreTask<NativeNumbering>> {
         // The host may change its buffer while the task reads it.
         let document = document.to_vec();
         let spec = self.spec.clone();
@@ -380,7 +379,7 @@ impl NativeStore {
         &self,
         document: Buffer,
         drop_unknown: bool,
-    ) -> AsyncTask<StoreTask<UnknownParts>> {
+    ) -> Queued<StoreTask<UnknownParts>> {
         let document = document.to_vec();
         let spec = self.spec.clone();
         StoreTask::new(self, move |held| {
@@ -396,7 +395,7 @@ impl NativeStore {
     /// What the roots among the first `size` nodes reach; refused where the
     /// store holds what its spec does not know, unless `drop_unknown`.
     #[napi(ts_return_type = "Promise<NativeReached>")]
-    pub fn reached(&self, size: u32, drop_unknown: bool) -> AsyncTask<StoreTask<Arc<Reached>>> {
+    pub fn reached(&self, size: u32, drop_unknown: bool) -> Queued<StoreTask<Arc<Reached>>> {
         StoreTask::new(self, move |held| {
             let prefix = prefix(held, size)?;
             unwinding(|| prefix.reached(drop_unknown)).map(Arc::new)
@@ -413,14 +412,14 @@ impl NativeStore {
 
     /// Gives each reached row's node here.
     #[napi(ts_return_type = "Promise<Int32Array>")]
-    pub fn add_store(&self, reached: &NativeReached) -> AsyncTask<StoreTask<Vec<i32>>> {
+    pub fn add_store(&self, reached: &NativeReached) -> Queued<StoreTask<Vec<i32>>> {
         let reached = reached.reached.clone();
         self.write_task(move |store| store.add_store(&reached))
     }
 
     /// The numbering of the first `size` nodes, which no later node changes.
     #[napi(ts_return_type = "Promise<NativeNumbering>")]
-    pub fn numbering(&self, size: u32) -> AsyncTask<StoreTask<NativeNumbering>> {
+    pub fn numbering(&self, size: u32) -> Queued<StoreTask<NativeNumbering>> {
         let token = self.token();
         StoreTask::new(self, move |held| {
             let prefix = prefix(held, size)?;
@@ -431,7 +430,7 @@ impl NativeStore {
 
     /// The numbering of the document loaded, until the store changes; else its own.
     #[napi(ts_return_type = "Promise<NativeNumbering>")]
-    pub fn document_numbering(&self, size: u32) -> AsyncTask<StoreTask<NativeNumbering>> {
+    pub fn document_numbering(&self, size: u32) -> Queued<StoreTask<NativeNumbering>> {
         let token = self.token();
         StoreTask::new(self, move |held| {
             let prefix = prefix(held, size)?;
@@ -452,7 +451,7 @@ impl NativeStore {
         has_overlays: bool,
         unresolved_overlays: Vec<String>,
         unresolved_kinds: HashMap<String, String>,
-    ) -> AsyncTask<StoreTask<NativeEngine>> {
+    ) -> Queued<StoreTask<NativeEngine>> {
         StoreTask::new(self, move |held| {
             let prefix = prefix(held, size)?;
             let numbering = numbered(held, &prefix)?;
@@ -553,7 +552,7 @@ impl Settled for Arc<Reached> {
 
 type Work<T> = Box<dyn FnOnce(&Mutex<Held>) -> napi::Result<T> + Send>;
 
-/// A store's write or read, on the threadpool.
+/// A store's write or read, on the engine's threads.
 pub struct StoreTask<T: Settled> {
     held: Shared,
     work: Option<Work<T>>,
@@ -563,15 +562,15 @@ impl<T: Settled> StoreTask<T> {
     fn new(
         store: &NativeStore,
         work: impl FnOnce(&Mutex<Held>) -> napi::Result<T> + Send + 'static,
-    ) -> AsyncTask<StoreTask<T>> {
+    ) -> Queued<StoreTask<T>> {
         StoreTask::of(store.held.clone(), work)
     }
 
     pub(crate) fn of(
         held: Shared,
         work: impl FnOnce(&Mutex<Held>) -> napi::Result<T> + Send + 'static,
-    ) -> AsyncTask<StoreTask<T>> {
-        AsyncTask::new(StoreTask {
+    ) -> Queued<StoreTask<T>> {
+        Queued::new(StoreTask {
             held,
             work: Some(Box::new(work)),
         })

@@ -932,7 +932,7 @@ export type GraphQueryHeldBytes = {
 
 type Built = { readonly engine: NativeEngine; readonly unresolved: string[]; readonly kinds: Record<string, string> }
 
-// What `ofStore` built, taken by the constructor it calls; set nowhere else.
+// What `built` built, taken by the constructor it calls; set nowhere else.
 let handed: Built | undefined
 
 /** Queries over a document of any spec: its subjects, walks and overlays. */
@@ -1003,11 +1003,28 @@ export class GraphQueryEngine {
    * writes, without writing it. Overlay values are sent at the positions the
    * store gives when they are sent, so a store written since needs a new engine.
    */
-  static async ofStore(store: GraphQueryStore, host: GraphQueryHost = {}): Promise<GraphQueryEngine> {
+  static ofStore(store: GraphQueryStore, host: GraphQueryHost = {}): Promise<GraphQueryEngine> {
+    return GraphQueryEngine.built(store.spec, host, (unresolved, kinds) =>
+      store.nativeEngine(host.overlays !== undefined, unresolved, kinds),
+    )
+  }
+
+  /** As the constructor builds it, reading `document` off the JS thread; it must not change until this settles. */
+  static ofDocument(spec: GraphSpec, document: Uint8Array, host: GraphQueryHost = {}): Promise<GraphQueryEngine> {
+    return GraphQueryEngine.built(spec, host, (unresolved, kinds) =>
+      engine().engineOf(spec.native, document, host.overlays !== undefined, unresolved, kinds),
+    )
+  }
+
+  private static async built(
+    spec: GraphSpec,
+    host: GraphQueryHost,
+    build: (unresolved: string[], kinds: Record<string, string>) => Promise<NativeEngine>,
+  ): Promise<GraphQueryEngine> {
     const { unresolved, kinds } = hostKinds(host)
-    const engine = await rethrowing(store.nativeEngine(host.overlays !== undefined, unresolved, kinds))
-    handed = { engine, unresolved, kinds }
-    return new GraphQueryEngine(store.spec, new Uint8Array(), host)
+    const native = await rethrowing(build(unresolved, kinds))
+    handed = { engine: native, unresolved, kinds }
+    return new GraphQueryEngine(spec, new Uint8Array(), host)
   }
 
   private declare(names: Iterable<string>): void {
@@ -1162,7 +1179,7 @@ export class GraphQueryEngine {
         starts.push(paths.length)
         texts.push(text)
       })
-      rethrowingNow(() => this.engine.overlayValues(name, Uint32Array.from(starts), Int32Array.from(paths), texts))
+      await rethrowing(this.engine.overlayValues(name, Uint32Array.from(starts), Int32Array.from(paths), texts))
       this.sent.set(name, revision)
     }
     rethrowingNow(() => this.engine.overlayRevision(revision))

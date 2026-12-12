@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest'
 
 import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
 import { canonicalJson } from '../../src/util/canonical-json.js'
-import { GRAPH_QUERY_LIMITS, GraphQueryError, Q, V, type GraphChained } from '../../src/query/graph-query.js'
+import { GRAPH_QUERY_LIMITS, GraphQueryEngine, GraphQueryError, Q, V, type GraphChained } from '../../src/query/graph-query.js'
 import { ATLAS, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../helpers/test-atlas-docs.js'
-import { listedNodes, queryEngine, refusal, subjectPaths, universeNodes, valueOf } from '../helpers/test-query.js'
+import { documentText, listedNodes, queryEngine, refusal, subjectPaths, universeNodes, valueOf } from '../helpers/test-query.js'
+import { documentOf } from '../helpers/test-record-list.js'
 import { chainedPaths, expandedPaths, expandedPlaces, placedPaths, rebuiltGraph, referenceGraphItems, referencePaths } from '../helpers/test-paths-reference.js'
 import {
   answered,
@@ -27,7 +28,6 @@ import {
 } from '../helpers/test-walk-reference.js'
 
 import type {
-  GraphQueryEngine,
   GraphQueryHost,
   GraphQueryNode,
   GraphQuerySort,
@@ -408,6 +408,20 @@ describe('the query language over a spec of another format', () => {
     expect(build({ overlays, unresolvedOverlays: ['atlas.closed', 'atlas.closd'] })).toThrow(refused)
     expect(build({ unresolvedOverlays: ['atlas.closed'] })).toThrow(
       expect.objectContaining({ rule: 'overlay', message: 'The engine has no overlays, so none names atlas.closed' }),
+    )
+  })
+
+  it('builds an engine off the JS thread as the constructor does', async () => {
+    const { written, overlays } = await atlasOverlaid(atlas(), set => set.set('atlas.scenic', [15, 13, 11], true))
+    const host = { overlays, unresolvedOverlays: ['atlas.closed'] }
+    const text = documentText(documentOf(ATLAS, written))
+    const built = await GraphQueryEngine.ofDocument(ATLAS, text, host)
+    const constructed = queryEngine(ATLAS, written, host)
+    const query = Q.subjects('route').where(Q.overlay('atlas.scenic').exists())
+    expect(await subjectPaths((await answer(built, query)).value)).toEqual(await subjectPaths((await answer(constructed, query)).value))
+    expect(built.heldBytes()).toEqual(constructed.heldBytes())
+    await expect(GraphQueryEngine.ofDocument(ATLAS, text, { ...host, unresolvedOverlays: ['atlas.closd'] })).rejects.toThrow(
+      expect.objectContaining({ rule: 'overlay' }),
     )
   })
 
