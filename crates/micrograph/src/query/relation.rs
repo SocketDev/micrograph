@@ -1050,9 +1050,12 @@ impl Relation {
 
     /// The nodes of states with a path of 1 to `depth` edges to a target.
     pub fn within(&self, depth: Option<f64>, work: &mut Work) -> Done<Vec<i32>> {
-        work.steps(self.nodes.len() + self.edges.targets.len())?;
-        let leading = reverse_of(self.nodes.len(), &self.edges);
-        self.near_targets(&leading, depth, work)
+        let (size, total) = (self.nodes.len(), self.edges.targets.len());
+        work.steps(size + total)?;
+        let mut leading = work.take((2 * size + 1 + total) * size_of::<i32>())?;
+        let reversed = reverse_of(size, &self.edges);
+        leading.resize(work, reversed.heap_bytes())?;
+        self.near_targets(&reversed, depth, work)
     }
 
     /// The nodes of states with a path of 1 to `depth` edges from a target.
@@ -1063,9 +1066,12 @@ impl Relation {
     fn near_targets(&self, edges: &Lists, depth: Option<f64>, work: &mut Work) -> Done<Vec<i32>> {
         let size = self.nodes.len();
         work.steps(2 * size + edges.targets.len() + self.targets.len())?;
+        let mut scratch = work.take(table_bytes::<i32>(self.targets.len()))?;
         let targets: FxSet<i32> = self.targets.iter().copied().collect();
+        let bytes = 2 * size * size_of::<u32>() + size + table_bytes::<i32>(targets.capacity());
+        scratch.resize(work, bytes)?;
         let mut distance = vec![NONE; size];
-        let mut order: Vec<i32> = Vec::new();
+        let mut order: Vec<i32> = Vec::with_capacity(size);
         for (state, node) in self.nodes.iter().enumerate() {
             if targets.contains(node) {
                 distance[state] = 0;
@@ -1090,14 +1096,22 @@ impl Relation {
                 }
             }
         }
-        charge_sort(size, work)?;
-        Ok(sorted_unique(
+        drop((targets, distance, order));
+        scratch.resize(work, size)?;
+        let count = found.iter().filter(|&&found| found).count();
+        let _near = work.take(count * size_of::<i32>())?;
+        let mut near = Vec::with_capacity(count);
+        near.extend(
             self.nodes
                 .iter()
                 .zip(&found)
                 .filter(|&(_, &found)| found)
                 .map(|(&node, _)| node),
-        ))
+        );
+        charge_sort(count, work)?;
+        near.sort_unstable();
+        near.dedup();
+        Ok(near)
     }
 
     pub fn sources(&self) -> Vec<i32> {
@@ -2743,6 +2757,25 @@ mod tests {
             asked: Instant::now(),
         };
         assert!(build(&mut Work::new("test", &meter)).is_err());
+    }
+
+    #[test]
+    fn holds_the_scratch_of_finding_nearby_states() {
+        let spec = Spec::compile(ROUTES).expect("spec");
+        let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
+        let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let from = spec.walks[model.walk].from;
+        let relation = relation(&model, from, &[6, 7], &[2], &mut unmetered()).expect("build");
+        let size = relation.nodes.len();
+        let scratch = 9 * size;
+        let reversed = 4 * (size + 1 + relation.edges.targets.len());
+        let held = |near: fn(&Relation, Option<f64>, &mut Work) -> Done<Vec<i32>>| {
+            let mut work = unmetered();
+            near(&relation, None, &mut work).expect("near");
+            work.stats().held
+        };
+        assert!(held(Relation::onward) >= scratch as f64);
+        assert!(held(Relation::within) >= (scratch + reversed) as f64);
     }
 
     #[test]

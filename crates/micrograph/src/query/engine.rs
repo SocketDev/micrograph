@@ -1483,14 +1483,17 @@ impl Scope<'_> {
         let packages = self.nodes_of(engine, packages, scope)?;
         let listers = Self::named_by(engine, domain, self.work)?;
         let (_, targets) = dependencies_of(&packages, &listers, self.work)?;
+        let _targets = self.work.take(targets.heap_bytes())?;
         let mut found = Counted::new(Vec::new(), self.work)?;
         for (walk, cross) in [(walk, cross), (unreached, None)] {
             let sources = self.matching(engine, walk.from, None, None, false)?;
             let _sources = self.work.take(sources.heap_bytes())?;
             let relation = self.paths_relation(engine, &walk.name, cross, &sources, &targets)?;
             let near = near(&relation, depth, self.work)?;
+            let held = self.work.take(near.heap_bytes())?;
             found.update(self.work, |found, _| {
                 found.extend(near);
+                drop(held);
                 Ok(())
             })?;
         }
