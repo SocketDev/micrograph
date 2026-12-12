@@ -6,7 +6,8 @@ One query language for graphs of any spec. A query is a JSON tree (§2) that `Q`
 
 - **Sets:** relational algebra under set semantics (Codd, CACM 1970, §2.1; Abiteboul, Hull, Vianu, *Foundations of Databases*, 1995, ch. 4–5). `at`, `under` and `where` are semi-joins (ibid. §6.4).
 - **Reachability:** regular path queries with non-counting `*`/`+`, as in SPARQL 1.1 property paths (W3C Recommendation 2013, §9.4, §18.4). Polynomial by the product construction (Mendelzon, Wood, SIAM J. Comput. 1995, Lemma 1).
-- **Fixpoints:** crossings, `reaches`, `dependents`, `dependencies` and `introducedBy` are least fixpoints of positive Datalog (AHV Thm 12.3.4). Negation (`except`, `where … not`) applies only to finished operands, so every query is stratified (AHV §15.2).
+- **Fixpoints:** crossings, `reaches`, `dependents`, `dependencies` and `introducedBy` are least fixpoints of positive Datalog (AHV Thm 12.3.4). Negation (`except`, `where … not`, and `dropped`'s difference of two searches) applies only to finished operands, so every query is stratified (AHV §15.2).
+- **Removal:** the states a set dominates are those every path from the root states to them passes through it (Lengauer, Tarjan, ACM TOPLAS 1979, §1). The General Step they recount there finds them, the set contracted to one vertex: a search from the roots that avoids the set misses exactly them.
 - **Paths:** path modes and selectors from GQL and SQL/PGQ (Deutsch et al., SIGMOD 2022, §5, §5.1). An unbounded repetition needs a restrictor or a selector, and a selector partitions paths by their endpoints.
 - **Counts:** the counting semiring ℕ (Green, Karvounarakis, Tannen, PODS 2007, §3).
   - Walk counts are infinite on cycles (ibid. §5, ℕ∞).
@@ -76,6 +77,8 @@ Answer   ::= { op: "count" | "all" | "reaches" | "graph", input: Paths }
            | { op: "shortest", input: Paths, k: Pos }
            | { op: "why", packages: Nodes, k: Pos, sources?: Nodes, cross?: Entry,
                total: Bool, bySource: Bool }                                  -- §5
+           | { op: "dropped", packages: Nodes, sources?: Nodes, cross?: Entry,
+               bySource: Bool }                                               -- §5
            | { op: "variants", workspaces?: Subjects }                         -- §5
            | { op: "explain", packages: Nodes, overlays: [Name*], sources?: Nodes,
                cross?: Entry }                                                -- §5
@@ -122,7 +125,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - A set operation over two sorts, or over subjects of two kinds.
   - `at` whose nodes' kinds are not each at exactly one level of `K`, or `subjects` with `field` whose anchor's kind is not.
   - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` kinds are not `N`.
-  - `why`, `explain`, `introducedBy`, `dependents` or `dependencies` whose `packages` are not of the domain's `package` kind, or `why` or `explain` whose `sources` kinds are not `from` or `into`.
+  - `why`, `explain`, `introducedBy`, `dependents`, `dependencies` or `dropped` whose `packages` are not of the domain's `package` kind, or `why`, `explain` or `dropped` whose `sources` kinds are not `from` or `into`.
   - `explain` naming an overlay whose subject kind's last level is not of kind `N`, `from` or `into`.
   - `variants` whose `workspaces` are not of the domain's `workspace` kind.
 - **C3 `overlay`:** `where` or `explain` naming an overlay the registry lacks, `where` naming one whose subject kind is not `K`, or `explain` naming one twice. Also a host with no overlays.
@@ -237,6 +240,13 @@ In MicroSBOM:
   - It gives the packages named by a node `b` with a path of 1 to `depth` edges (∞ without `depth`) from a node of `deps(x)` to `b` in some source's reading, or in a workspace's `unreached` walk, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
   - The mirror of `dependents`. Reachability is per reading, so each source's replacements apply: it is not `steps` lifted to packages, whose steps are not rewritten and need lie in no reading.
   - Cost: linear in the reading graphs.
+- **`dropped(packages, sources, cross, bySource)`:** what taking packages out would take with them.
+  - Per source `s`: `R` is the states of its graph (§1, crossed under `cross`) reached from its root states, `D` those of `R` whose node is in `deps(x)` for an `x` in `packages`, and `K` those reached from root states outside `D` along edges between states outside `D`. The states of `R − D − K` are those `D` dominates (§0).
+  - It gives the nodes in no `deps(x)` with a state in `R` and none in `K`, and the packages, not in `packages`, named by a node with a state in `R` and by none with a state in `K`, each with `s`'s caveat (§7).
+  - With `bySource`, one item per source, ordered by source; without, one item for all sources, read as one source whose root states are theirs. Items with no node are left out.
+  - `sources` are as in `why`. A crossing node is never in `D`, but it can be dominated, and what it enters with it. Nothing is resolved again: removal is from the micrograph as stated.
+  - Composing it would need a path that avoids nodes, which `paths` has not.
+  - Cost: linear in the graph once, then per item in the states of `R` with a path to a state of `D`, or to a node below `D` or one naming a package such a node names.
 - **`variants(workspaces)`:** packages that one workspace reads in several ways.
   - Per workspace subject (default: all), it lists each package named by two or more distinct dependencies that the workspace's `reads` subjects end in, with those dependencies.
   - These are the packages the workspace reads in two ways (RS §5, "twice"). Package ids are opaque (RS §3), so versions of one name are not compared.
@@ -283,6 +293,7 @@ Rule    ::= "param" | "limit"                              -- §9
 | `reaches` | `{source, reaches, unresolved: [Nat*], incomplete: [Nat*]}`, every source | source |
 | `graph` | `{read, nodes: [Nat+], edges: [[Nat, Nat]*], crossings: [[Nat, Nat, Nat]*]}` or `{source, reads: [Nat+]}` | by source: the blocks of its reads not listed before, by read, then the source; nodes ascending; edges and crossings ascending |
 | `why` | `{package, source?, chains: [Chain*], paths: [Nat+], total?}` | package, then source; paths in path order |
+| `dropped` | `{source?, nodes: [Nat+], packages: [Nat*], unresolved: [Nat*], incomplete: [Nat*]}` | source; nodes, packages and caveat ascending |
 | `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in RS §8 order, then package |
 | `explain` | `{package, states: [[source, node]+], edges: [[Nat, Nat]*], attributions: [{state: Nat, overlay, subject: path, value}*]}` | package; states in position order; edges as indices into `states`, one per list entry, ascending; attributions by state, then overlay as given, then subject in RS §8 order |
 
@@ -316,7 +327,8 @@ Rule    ::= "param" | "limit"                              -- §9
   - `under` reads as `subjects` does, below the paths in `⟦input⟧` or lifting into it when its lift starts with an end lift, and below every path otherwise.
   - `subjects` with `field` and `where` with `via` (§11) read what their rewrites read.
   - An operator that asks what reaches a node adds what may hide a way to it: `reverseSteps` every unresolved node of `N`, and `dependents` every unresolved node and source of its walks.
-  - `reaches` also gives each source's own caveat.
+  - `reaches` also gives each source's own caveat, and `dropped` each item's.
+  - Hidden steps cut both ways in `dropped`: one from a state of `K` may keep a node it lists, and one below `D` may reach a node it leaves out.
 - **Problems.** The run's caveat is its `problems`, kept on failure too: `incomplete` the nodes whose record carries a flag some walk declares as `incomplete`, of which more exist, and `unresolved` the rest, of which more may exist. Each is left out when empty. `reaches` splits each source's caveat the same way.
 
 ## 8. Budgets
@@ -367,6 +379,8 @@ RS §10's micrograph.
 - `introducedBy` of the same package with `cross: "all"` is `[[19,18,15,12,6], [19,18,15,14,6], [19,18,16,13,8]]`.
 - `dependents` of failureaccess 1.0.1 is `[2, 3]`: in `b`'s reading, jimfs steps to the replacing guava (10), which brings in 1.0.1. With `depth: 1` it is `[2]`.
 - `dependencies` of jimfs is `[0, 2]`, by the same reading. With `depth: 1` it is `[2]`. `follow(steps("group", deps(jimfs)), "subject")`, unrewritten, is `[1, 2]`.
+- `dropped` of guava with `cross: "all"` and `bySource` gives `a` (15) nodes `[5]` and packages `[1]`, and `b` (16) nodes `[5, 9]` and packages `[0, 1]`: under its replacing guava `b` loses 1.0.1, and beyond its crossing `a`'s 1.0.2.
+  - Of jimfs, only `b`, with nodes `[9, 10]` and packages `[0]`: guava 10 goes, but guava stays, since `b` still reads `a`'s guava (6) through the crossing. Without `cross`, the packages are `[0, 2]`.
 - `variants()` is `[{"workspace":[19,18],"package":2,"dependencies":[6,10]}]`: guava is read with failureaccess 1.0.2 and with 1.0.1.
 - `explain` of failureaccess 1.0.2 with overlays `declarations` and `definedAt` and `cross: "all"` gives states `[[12,5],[12,6],[13,8],[14,5],[14,6]]` and edges `[[1,0],[2,1],[2,4],[4,3]]`.
   - `a`'s declaration of guava, `[19,18,15,6]`, is on states 1 and 4, its reads of guava in `main` and `test`.
@@ -399,5 +413,5 @@ RS §10's micrograph.
 | `allPaths` | `all` | as places |
 | `into` | `reaches` over `paths` with `cross` | |
 | `chains` | `why`, or `shortest k` over `paths` with `cross` | packages as targets via `deps` |
-| `GraphAttribution`, `identityCounts` | dropped | |
-| — | `graph`, `sources`, `introducedBy`, `dependents`, `dependencies`, `variants`, `explain` | §4.4, §5 |
+| `GraphAttribution`, `identityCounts` | removed | |
+| — | `graph`, `sources`, `introducedBy`, `dependents`, `dependencies`, `dropped`, `variants`, `explain` | §4.4, §5 |

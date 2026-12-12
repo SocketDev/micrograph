@@ -191,6 +191,14 @@ function parsedQuery(value: unknown): GraphQueryNode {
         total: flag(value, 'total'),
         bySource: flag(value, 'bySource'),
       }
+    case 'dropped':
+      return {
+        op,
+        packages: parsedQuery(field(value, 'packages')),
+        ...optionalSources,
+        ...optionalCross,
+        bySource: flag(value, 'bySource'),
+      }
     case 'explain':
       return {
         op,

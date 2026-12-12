@@ -105,6 +105,13 @@ export type GraphQueryNode =
       readonly bySource: boolean
     }
   | {
+      readonly op: 'dropped'
+      readonly packages: GraphQueryNode
+      readonly sources?: GraphQueryNode
+      readonly cross?: GraphCrossingEntry
+      readonly bySource: boolean
+    }
+  | {
       readonly op: 'explain'
       readonly packages: GraphQueryNode
       readonly overlays: readonly string[]
@@ -121,6 +128,7 @@ export type GraphQuerySort =
   | 'reaches'
   | 'graph'
   | 'why'
+  | 'dropped'
   | 'variants'
   | 'explain'
   | `paths:${string}`
@@ -431,6 +439,26 @@ export const Q = {
       'why',
     )
   },
+  /**
+   * Per source, or for all of them as one without `bySource`, the nodes and packages its graph reaches only through a
+   * dependency naming one of `packages`; `sources` defaults as in `why`.
+   */
+  dropped(
+    packages: NodesExpr,
+    options: { readonly sources?: NodesExpr; readonly cross?: GraphCrossingEntry; readonly bySource?: boolean } = {},
+  ): QueryExpr<'dropped'> {
+    const { sources, cross, bySource = false } = options
+    return new QueryExpr(
+      {
+        op: 'dropped',
+        packages: packages.node,
+        ...(sources === undefined ? {} : { sources: sources.node }),
+        ...(cross === undefined ? {} : { cross }),
+        bySource,
+      },
+      'dropped',
+    )
+  },
   /** Per workspace subject, the packages named by two or more distinct dependencies it reads; `workspaces` defaults to all. */
   variants(workspaces?: SubjectsExpr<string>): QueryExpr<'variants'> {
     return new QueryExpr({ op: 'variants', ...(workspaces === undefined ? {} : { workspaces: workspaces.node }) }, 'variants')
@@ -622,6 +650,15 @@ export type GraphStateAttribution = {
   readonly value: unknown
 }
 
+/** `unresolved` and `incomplete` as the run's problems, for this item's sources alone. */
+export type GraphDropped = {
+  readonly source?: number
+  readonly nodes: readonly number[]
+  readonly packages: readonly number[]
+  readonly unresolved: readonly number[]
+  readonly incomplete: readonly number[]
+}
+
 /** `unresolved` and `incomplete` as the run's problems, for this source alone. */
 export type GraphReach = {
   readonly source: number
@@ -654,6 +691,7 @@ export type GraphQueryValue =
   | { readonly sort: 'reaches'; readonly reaches: readonly GraphReach[] }
   | { readonly sort: 'graph'; readonly graphs: readonly GraphItem[] }
   | { readonly sort: 'why'; readonly listings: readonly GraphWhyListing[] }
+  | { readonly sort: 'dropped'; readonly listings: readonly GraphDropped[] }
   | { readonly sort: 'variants'; readonly listings: readonly GraphVariant[] }
   | { readonly sort: 'explain'; readonly listings: readonly GraphExplanation[] }
 
@@ -774,6 +812,7 @@ function childrenOf(node: GraphQueryNode): readonly GraphQueryNode[] {
     case 'dependencies':
       return [node.packages]
     case 'why':
+    case 'dropped':
     case 'explain':
       return node.sources ? [node.packages, node.sources] : [node.packages]
     case 'variants':
@@ -825,6 +864,7 @@ function sortOf(sort: string): GraphQuerySort {
     case 'reaches':
     case 'graph':
     case 'why':
+    case 'dropped':
     case 'variants':
     case 'explain':
       return sort
@@ -1161,6 +1201,8 @@ function joined(runs: readonly GraphQueryValue[]): GraphQueryValue {
       return { sort: 'graph', graphs: entries(runs, 'graph', run => run.graphs) }
     case 'why':
       return { sort: 'why', listings: entries(runs, 'why', run => run.listings) }
+    case 'dropped':
+      return { sort: 'dropped', listings: entries(runs, 'dropped', run => run.listings) }
     case 'variants':
       return { sort: 'variants', listings: entries(runs, 'variants', run => run.listings) }
     case 'explain':

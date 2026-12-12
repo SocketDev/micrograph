@@ -7,7 +7,7 @@ use serde::Serialize;
 use crate::query::counts::Count;
 use crate::query::engine::{Failure, Nodes, Occurrences, Universe, Value};
 use crate::query::explain::Explanation;
-use crate::query::relation::{Chain, Chained, GraphItem, GraphItems, Placed, Why};
+use crate::query::relation::{Chain, Chained, Dropped, GraphItem, GraphItems, Placed, Why};
 use crate::query::subjects::SubjectSet;
 use crate::work::{Budget, Done, Fail, Stats, Ticket, Work, error};
 
@@ -370,6 +370,23 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    fn dropped(&mut self, item: &Dropped) -> Done<()> {
+        self.raw(r#"{"incomplete":"#);
+        self.numbers(&item.incomplete)?;
+        self.raw(r#","nodes":"#);
+        self.numbers(&item.nodes)?;
+        self.raw(r#","packages":"#);
+        self.numbers(&item.packages)?;
+        if let Some(source) = item.source {
+            self.raw(r#","source":"#);
+            self.number(source);
+        }
+        self.raw(r#","unresolved":"#);
+        self.numbers(&item.unresolved)?;
+        self.raw("}");
+        Ok(())
+    }
+
     fn explanation(&mut self, explanation: &Explanation) -> Done<()> {
         self.raw(r#"{"attributions":["#);
         for (at, each) in explanation.attributions.iter().enumerate() {
@@ -462,6 +479,7 @@ impl<'a> Writer<'a> {
             Value::Shortest(found) => self.shortest(found, at)?,
             Value::All(found) => self.placed(found, at)?,
             Value::Why(found) => self.why(found, at)?,
+            Value::Dropped(found) => self.dropped(&found[at])?,
             Value::Variants(found) => {
                 let variant = &found[at];
                 self.raw(r#"{"dependencies":"#);
@@ -498,6 +516,7 @@ impl Items {
             Value::Shortest(found) => found.items.len(),
             Value::All(found) => found.len(),
             Value::Why(found) => found.chained.items.len(),
+            Value::Dropped(found) => found.len(),
             Value::Variants(found) => found.len(),
             Value::Explain(found) => found.len(),
             Value::Nodes(_) | Value::Subjects(_) | Value::Occurrences(_) => 1,
@@ -530,6 +549,7 @@ fn listed(value: &Value) -> Option<&'static str> {
         Value::Shortest(_)
         | Value::All(_)
         | Value::Why(_)
+        | Value::Dropped(_)
         | Value::Variants(_)
         | Value::Explain(_) => "listings",
     })
@@ -711,7 +731,7 @@ mod tests {
         use crate::query::counts::Count;
         use crate::query::engine::{Nodes, Occurrences, Value, Variant};
         use crate::query::explain::Explanation;
-        use crate::query::relation::{Chained, GraphItem, Placed, Why};
+        use crate::query::relation::{Chained, Dropped, GraphItem, Placed, Why};
         use crate::query::subjects::SubjectSet;
 
         fn set(handles: &mut Handles, set: &SubjectSet) -> Json {
@@ -810,6 +830,19 @@ mod tests {
             written
         }
 
+        fn dropped(item: &Dropped) -> Json {
+            let mut written = json!({
+                "nodes": item.nodes,
+                "packages": item.packages,
+                "unresolved": item.unresolved,
+                "incomplete": item.incomplete,
+            });
+            if let Some(source) = item.source {
+                written["source"] = json!(source);
+            }
+            written
+        }
+
         fn shortest(found: &Chained<(i32, i32)>, at: usize) -> Json {
             let (mut written, &(source, target)) = chained(found, at);
             written["source"] = json!(source);
@@ -873,6 +906,7 @@ mod tests {
                 Value::Shortest(found) => shortest(found, at),
                 Value::All(found) => placed(found, at),
                 Value::Why(found) => why(found, at),
+                Value::Dropped(found) => dropped(&found[at]),
                 Value::Variants(found) => variant(&found[at]),
                 Value::Explain(found) => explanation(&found[at]),
             };

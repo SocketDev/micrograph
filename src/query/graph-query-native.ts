@@ -264,7 +264,17 @@ export type NativeQueryValue =
   | Extract<
       GraphQueryValue,
       {
-        readonly sort: 'rewrites' | 'count' | 'shortest' | 'all' | 'reaches' | 'graph' | 'why' | 'variants' | 'explain'
+        readonly sort:
+          | 'rewrites'
+          | 'count'
+          | 'shortest'
+          | 'all'
+          | 'reaches'
+          | 'graph'
+          | 'why'
+          | 'dropped'
+          | 'variants'
+          | 'explain'
       }
     >
 

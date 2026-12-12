@@ -5,6 +5,8 @@ type State = readonly [source: number, node: number]
 
 export type ReferenceGraph = { readonly states: readonly State[]; readonly edges: readonly (readonly [number, number])[] }
 
+export type ReferenceReading = ReferenceGraph & { readonly roots: readonly number[] }
+
 type ReferenceBlock = Pick<GraphBlock, 'nodes' | 'edges'> & {
   readonly crossings: readonly (readonly [from: number, into: number, node: number])[]
 }
@@ -21,8 +23,8 @@ export type ReferencePaths = {
   /** The unresolved nodes any of `sources` reaches, ascending. */
   caveat(sources: readonly number[]): number[]
   graph(source: number): ReferenceGraph | undefined
-  /** Every state `sources` reach from their root states, in state order, with an edge per list entry. */
-  reading(sources: readonly number[]): ReferenceGraph
+  /** Every state `sources` reach from their root states, in state order, with an edge per list entry, and the indices of the root states. */
+  reading(sources: readonly number[]): ReferenceReading
   /** `read`'s states on a path from its own roots, by node, with the edges from them; crossings name the entered state's node. */
   block(read: number): ReferenceBlock
 }
@@ -525,7 +527,12 @@ export function referencePaths(
       const on = [...reachedFrom(source)].filter(state => leads[state])
       return on.length ? graphOn(on) : undefined
     },
-    reading: sources => graphOn([...reach(sources.flatMap(source => rootsOf.get(source) ?? []))]),
+    reading(sources) {
+      const roots = sources.flatMap(source => rootsOf.get(source) ?? [])
+      const graph = graphOn([...reach(roots)])
+      const rooted = new Set(roots.map(root => String(stateAt(states, root))))
+      return { ...graph, roots: graph.states.flatMap((state, at) => (rooted.has(String(state)) ? [at] : [])) }
+    },
     block(read) {
       const roots = walk.roots(read).map(root => {
         const id = ids.get(`${read}:${root}`)
