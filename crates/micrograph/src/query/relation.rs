@@ -305,7 +305,8 @@ impl HeapBytes for BuiltBlock {
     }
 }
 
-pub type Near = fn(&Relation, Option<f64>, &mut Work) -> Done<(Vec<i32>, Ticket)>;
+pub type Near =
+    fn(&Relation, Option<f64>, Option<&HybridSet>, &mut Work) -> Done<(Vec<i32>, Ticket)>;
 
 type SpannedGraph = (Vec<(i32, i32)>, Vec<(usize, usize)>);
 
@@ -764,6 +765,7 @@ struct Reader<'a> {
     contexts: &'a Contexts,
     entry: Option<Entry>,
     within: Option<&'a Within>,
+    through: Option<&'a HybridSet>,
     split: &'a FxSet<Class>,
     ids: FxMap<Class, usize>,
     classes: Vec<(i32, Class)>,
@@ -953,6 +955,12 @@ impl<'a> Reader<'a> {
             let (class, node) = self.states[next];
             let source = self.classes[class].0;
             work.one()?;
+            if !passes(self.through, node) {
+                self.held.room(&mut start, 1)?;
+                start.push(targets.len() as i32);
+                next += 1;
+                continue;
+            }
             let context = self.context(class);
             for &child in model.step(node) {
                 work.one()?;
@@ -1016,11 +1024,15 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn passes(through: Option<&HybridSet>, node: i32) -> bool {
+    through.is_none_or(|through| u32::try_from(node).is_ok_and(|node| through.contains(node)))
+}
+
 fn read(
     model: &Model,
     from: i32,
     sources: &[i32],
-    (entry, within): (Option<Entry>, Option<&Within>),
+    bounds: Bounds,
     split: &FxSet<Class>,
     work: &mut Work,
 ) -> Done<(Graph, Components, Ticket)> {
@@ -1028,8 +1040,9 @@ fn read(
     let reader = Reader {
         model,
         contexts: &contexts,
-        entry,
-        within,
+        entry: bounds.entry,
+        within: bounds.within,
+        through: bounds.through,
         split,
         ids: FxMap::default(),
         classes: Vec::new(),
@@ -1064,23 +1077,29 @@ fn crossed_cycles(graph: &Graph, components: &Components, work: &mut Work) -> Do
     Ok(found)
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Bounds<'a> {
+    pub entry: Option<Entry>,
+    pub within: Option<&'a Within>,
+    // The query's `within` (§4.4): edges only out of states at these nodes.
+    pub through: Option<&'a HybridSet>,
+}
+
 impl Reading {
     /// `sources` ascending; a source of the walk's `into` kind stands for every source it
-    /// enters. With `within`, only the states of its nodes. The ticket counts the reading
-    /// toward the run.
+    /// enters. The ticket counts the reading toward the run.
     pub fn read(
         model: &Model,
         from: i32,
         sources: &[i32],
-        (entry, within): (Option<Entry>, Option<&Within>),
+        bounds: Bounds,
         work: &mut Work,
     ) -> Done<(Reading, Ticket)> {
         let mut split = FxSet::default();
         // Splitting a context-free class keeps its contexts below their shadows, which may
         // put them on a crossing cycle in turn.
         let (graph, mut components, mut reading) = loop {
-            let (graph, components, reading) =
-                read(model, from, sources, (entry, within), &split, work)?;
+            let (graph, components, reading) = read(model, from, sources, bounds, &split, work)?;
             let found = crossed_cycles(&graph, &components, work)?;
             if found.is_empty() {
                 break (graph, components, reading);
@@ -1348,24 +1367,38 @@ impl Relation {
         Ok(())
     }
 
-    /// The nodes of states with a path of 1 to `depth` edges to a target.
-    pub fn within(&self, depth: Option<f64>, work: &mut Work) -> Done<(Vec<i32>, Ticket)> {
+    /// The nodes of states with a path of 1 to `depth` edges to a target, each state of it
+    /// but the last at a node `through` holds.
+    pub fn within(
+        &self,
+        depth: Option<f64>,
+        through: Option<&HybridSet>,
+        work: &mut Work,
+    ) -> Done<(Vec<i32>, Ticket)> {
         let (size, total) = (self.nodes.len(), self.edges.targets.len());
         work.steps(size + total)?;
         let mut leading = work.ticket();
         let reversed = reverse_of(size, &self.edges, &mut leading, work)?;
-        self.near_targets(&reversed, depth, work)
+        self.near_targets(&reversed, depth, (through, true), work)
     }
 
-    /// The nodes of states with a path of 1 to `depth` edges from a target.
-    pub fn onward(&self, depth: Option<f64>, work: &mut Work) -> Done<(Vec<i32>, Ticket)> {
-        self.near_targets(&self.edges, depth, work)
+    /// The nodes of states with a path of 1 to `depth` edges from a target, each state of it
+    /// but the last at a node `through` holds.
+    pub fn onward(
+        &self,
+        depth: Option<f64>,
+        through: Option<&HybridSet>,
+        work: &mut Work,
+    ) -> Done<(Vec<i32>, Ticket)> {
+        self.near_targets(&self.edges, depth, (through, false), work)
     }
 
+    // `reversed` when `edges` run against the walk, so an edge leaves the state it reaches.
     fn near_targets(
         &self,
         edges: &Lists,
         depth: Option<f64>,
+        (through, reversed): (Option<&HybridSet>, bool),
         work: &mut Work,
     ) -> Done<(Vec<i32>, Ticket)> {
         let size = self.nodes.len();
@@ -1390,9 +1423,15 @@ impl Relation {
             if depth.is_some_and(|depth| f64::from(length) > depth) {
                 break;
             }
+            if !reversed && !passes(through, self.nodes[state as usize]) {
+                continue;
+            }
             let next = edges.of(state);
             work.steps(next.len() + 1)?;
             for &next in next {
+                if reversed && !passes(through, self.nodes[next as usize]) {
+                    continue;
+                }
                 found[next as usize] = true;
                 if distance[next as usize] == NONE {
                     distance[next as usize] = length;
@@ -3010,7 +3049,7 @@ mod tests {
 
     use rustc_hash::FxHashSet as FxSet;
 
-    use super::{Chain, Reading, Relation, WhyItems, crossed_cycles, read};
+    use super::{Bounds, Chain, Reading, Relation, WhyItems, crossed_cycles, read};
     use crate::graph::records::Records;
     use crate::query::model::Model;
     use crate::query::subjects::Listers;
@@ -3025,7 +3064,7 @@ mod tests {
         targets: &[i32],
         work: &mut Work,
     ) -> Done<Relation> {
-        let (reading, _held) = Reading::read(model, from, sources, (None, None), work)?;
+        let (reading, _held) = Reading::read(model, from, sources, Bounds::default(), work)?;
         Relation::build(Arc::new(reading), targets, &[], work)
     }
 
@@ -3041,7 +3080,7 @@ mod tests {
             &model,
             from,
             &sources,
-            (None, None),
+            Bounds::default(),
             &FxSet::default(),
             &mut reading,
         )
@@ -3072,7 +3111,7 @@ mod tests {
         let reversed = 4 * (size + 1 + relation.edges.targets.len());
         let held = |near: super::Near| {
             let mut work = unmetered();
-            near(&relation, None, &mut work).expect("near");
+            near(&relation, None, None, &mut work).expect("near");
             work.stats().held
         };
         assert!(held(Relation::onward) >= scratch as f64);

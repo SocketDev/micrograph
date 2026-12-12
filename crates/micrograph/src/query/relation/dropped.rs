@@ -145,7 +145,7 @@ impl Relation {
         work: &mut Work,
     ) -> Done<Option<Search<'_>>> {
         let size = self.nodes.len();
-        let (below, mut scratch) = self.onward(None, work)?;
+        let (below, mut scratch) = self.onward(None, None, work)?;
         work.steps(2 * size + self.targets.len() + asked.len())?;
         let mut held = work.take(size * size_of::<u32>())?;
         let mut ids: FxMap<i32, u32> = FxMap::default();
@@ -350,7 +350,7 @@ mod tests {
     use super::Relation;
     use crate::graph::records::Records;
     use crate::query::model::Model;
-    use crate::query::relation::Reading;
+    use crate::query::relation::{Bounds, Reading};
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::util::bytes::HeapBytes;
@@ -363,7 +363,8 @@ mod tests {
         let model = Model::testing(&spec, "route", records);
         let from = spec.walks[model.walk].from;
         let (reading, _held) =
-            Reading::read(&model, from, &[6, 7], (None, None), &mut unmetered()).expect("read");
+            Reading::read(&model, from, &[6, 7], Bounds::default(), &mut unmetered())
+                .expect("read");
         let relation =
             Relation::build(Arc::new(reading), &[0], &[0, 2, 3], &mut unmetered()).expect("build");
         let held = |keep: bool| {

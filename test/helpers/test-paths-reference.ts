@@ -295,9 +295,18 @@ function comparePaths(a: readonly State[], b: readonly State[]): number {
 }
 
 /** `graph`'s states with a path of 1 to `depth` edges from a state at a node of `targets`, or to one with `'to'`. */
-export function nearTargets(graph: ReferenceGraph, targets: ReadonlySet<number>, depth: number, direction: 'from' | 'to'): number[] {
+export function nearTargets(
+  graph: ReferenceGraph,
+  targets: ReadonlySet<number>,
+  depth: number,
+  direction: 'from' | 'to',
+  within?: ReadonlySet<number>,
+): number[] {
   const edges = new Map<number, number[]>()
   for (const [from, to] of graph.edges) {
+    if (within && !within.has(graph.states[from]?.[1] ?? -1)) {
+      continue
+    }
     const [tail, head] = direction === 'from' ? [from, to] : [to, from]
     edges.set(tail, [...(edges.get(tail) ?? []), head])
   }
@@ -312,7 +321,9 @@ export function referencePaths(
   targets: readonly number[],
   cross: GraphCrossingEntry | undefined,
   isUnresolved: (node: number) => boolean,
+  within?: ReadonlySet<number>,
 ): ReferencePaths {
+  const passes = (node: number) => within?.has(node) ?? true
   const states: State[] = []
   const ids = new Map<string, number>()
   const id = (source: number, node: number): number => {
@@ -338,6 +349,11 @@ export function referencePaths(
   const enteredOf: number[][] = []
   for (let at = 0; at < states.length; at++) {
     const [source, node] = stateAt(states, at)
+    if (!passes(node)) {
+      out.push([])
+      enteredOf.push([])
+      continue
+    }
     const next = walk.steps(source, node).map(child => id(source, child))
     const read: number[] = []
     const into = cross === undefined ? undefined : walk.crossesInto(node)
@@ -484,7 +500,7 @@ export function referencePaths(
         sources.flatMap(source => {
           const reached = [...reachedFrom(source)]
           return [
-            ...reached.map(state => stateAt(states, state)[1]),
+            ...reached.map(state => stateAt(states, state)[1]).filter(passes),
             ...(flaggedOf.get(source) ?? []),
             ...reached.flatMap(state => enteredOf[state] ?? []),
           ].filter(isUnresolved)
