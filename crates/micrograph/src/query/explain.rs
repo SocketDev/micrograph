@@ -5,11 +5,11 @@ use serde_json::Value as Json;
 
 use crate::query::model::Model;
 use crate::query::overlays::{OverlayValues, Overlays};
-use crate::query::relation::{Explained, Route};
-use crate::query::subjects::{Space, charge_sort};
+use crate::query::relation::{Explained, Relation, Route};
+use crate::query::subjects::{Listers, Space, charge_sort};
 use crate::spec::{Level, Spec, Walk};
 use crate::util::bytes::HeapBytes;
-use crate::work::{Counted, Done, Fail, Groups, Held, Rule, Work, error, query_error};
+use crate::work::{Counted, Done, Fail, Groups, Held, Rule, Ticket, Work, error, query_error};
 
 /// A package's states on a path to it, and the overlay values their subjects hold.
 pub struct Explanation {
@@ -265,29 +265,26 @@ impl Attributing {
         }))
     }
 
-    /// The explanations with their attributions: by state, then overlay, then
+    /// The explanation with its attributions: by state, then overlay, then
     /// subject in RS §8 order, ties by value; values on no subject are left out.
-    pub fn attribute(
-        &self,
-        space: &mut Space,
-        unranked: Held<Unranked>,
-        work: &mut Work,
-    ) -> Done<Held<Explanation>> {
+    fn ranked(&self, space: &mut Space, unranked: Unranked, work: &mut Work) -> Done<Explanation> {
+        let Unranked {
+            mut explanation,
+            found,
+        } = unranked;
+        // Per overlay, the subjects asked, ascending, and each one's rank.
+        let mut placing = work.ticket();
         let mut asked = vec![Vec::new(); self.overlays.len()];
-        let mut asking = work.ticket();
-        for each in unranked.iter() {
-            work.steps(each.found.len())?;
-            for found in &each.found {
-                let asked = &mut asked[found.overlay];
-                asking.room(asked, 1)?;
-                asked.push(found.at);
-            }
+        work.steps(found.len())?;
+        for candidate in &found {
+            let asked = &mut asked[candidate.overlay];
+            placing.room(asked, 1)?;
+            asked.push(candidate.at);
         }
-        let mut places = Vec::with_capacity(self.overlays.len());
-        let (mut placing, mut placed) = (work.ticket(), 0);
+        let mut places: Vec<(Vec<usize>, Vec<u32>)> = Vec::with_capacity(self.overlays.len());
         for (overlay, mut asked) in self.overlays.iter().zip(asked) {
             if asked.is_empty() {
-                places.push(Vec::new());
+                places.push((asked, Vec::new()));
                 continue;
             }
             charge_sort(asked.len(), work)?;
@@ -296,55 +293,150 @@ impl Attributing {
             let _paths = work.take(asked.len() * size_of::<&[i32]>())?;
             let paths: Vec<&[i32]> = asked.iter().map(|&at| overlay.values.path(at)).collect();
             let ordered = space.subject_order(&overlay.kind, &paths, work)?;
-            placed += overlay.values.texts.len() * size_of::<u32>();
-            placing.resize(placed)?;
-            let mut place = vec![u32::MAX; overlay.values.texts.len()];
-            for (rank, &at) in ordered.iter().enumerate() {
+            placing.add(asked.len() * size_of::<u32>())?;
+            let mut rank = vec![u32::MAX; asked.len()];
+            for (place, &at) in ordered.iter().enumerate() {
                 work.tick()?;
-                place[asked[at as usize]] = rank as u32;
+                rank[at as usize] = place as u32;
             }
-            places.push(place);
+            places.push((asked, rank));
         }
-        drop(asking);
-        let (unranked, mut pending) = unranked.into_parts();
-        let mut explanations = Held::with_capacity(unranked.len(), work)?;
-        for each in unranked {
-            let unplaced = each.heap_bytes();
-            let Unranked {
-                mut explanation,
-                found,
-            } = each;
-            work.steps(found.len())?;
-            let _ranking = work.take(found.len() * size_of::<(u32, Candidate)>())?;
-            let mut ranked = Vec::with_capacity(found.len());
-            ranked.extend(
-                found
-                    .into_iter()
-                    .map(|found| (places[found.overlay][found.at], found))
-                    .filter(|&(place, _)| place != u32::MAX),
-            );
-            charge_sort(ranked.len(), work)?;
-            ranked.sort_unstable_by_key(|(place, found)| {
-                (found.state, found.overlay, *place, found.at)
-            });
-            let mut attributions = Held::new(work);
-            for (_, found) in ranked {
-                work.tick()?;
-                let overlay = &self.overlays[found.overlay];
-                let subject = overlay.values.path(found.at);
-                let bytes = overlay.name.len() + size_of_val(subject) + found.value.heap_bytes();
-                attributions.push_with(bytes, || Attribution {
-                    state: found.state,
-                    overlay: overlay.name.clone(),
-                    subject: subject.to_vec(),
-                    value: found.value,
-                })?;
+        work.steps(found.len())?;
+        let _ranking = work.take(found.len() * size_of::<(u32, Candidate)>())?;
+        let mut ranked = Vec::with_capacity(found.len());
+        ranked.extend(found.into_iter().filter_map(|found| {
+            let (asked, rank) = &places[found.overlay];
+            let place = rank[asked.binary_search(&found.at).ok()?];
+            (place != u32::MAX).then_some((place, found))
+        }));
+        drop(places);
+        drop(placing);
+        charge_sort(ranked.len(), work)?;
+        ranked
+            .sort_unstable_by_key(|(place, found)| (found.state, found.overlay, *place, found.at));
+        let mut attributions = Held::new(work);
+        for (_, found) in ranked {
+            work.tick()?;
+            let overlay = &self.overlays[found.overlay];
+            let subject = overlay.values.path(found.at);
+            let bytes = overlay.name.len() + size_of_val(subject) + found.value.heap_bytes();
+            attributions.push_with(bytes, || Attribution {
+                state: found.state,
+                overlay: overlay.name.clone(),
+                subject: subject.to_vec(),
+                value: found.value,
+            })?;
+        }
+        explanation.attributions = attributions.into_vec();
+        Ok(explanation)
+    }
+}
+
+impl HeapBytes for Attributing {
+    fn heap_bytes(&self) -> usize {
+        self.overlays.capacity() * size_of::<Attributed>()
+            + (self.overlays.iter())
+                .map(|overlay| {
+                    overlay.name.heap_bytes()
+                        + overlay.kind.heap_bytes()
+                        + overlay.levels.heap_bytes()
+                })
+                .sum::<usize>()
+    }
+}
+
+impl HeapBytes for Explaining {
+    fn heap_bytes(&self) -> usize {
+        self.packages.heap_bytes() + self.attributing.heap_bytes()
+    }
+}
+
+/// `explain`'s packages and what explains them, each explained as it is written.
+pub struct Explaining {
+    pub spec: Arc<Spec>,
+    pub relation: Relation,
+    pub listers: Arc<Listers>,
+    pub packages: Vec<i32>,
+    pub attributing: Attributing,
+    pub model: Arc<Model>,
+}
+
+/// §6's `explain` value, built a package at a time: the next one with a path, held until
+/// it is written.
+pub struct ExplainItems {
+    explaining: Arc<Explaining>,
+    next: usize,
+    pending: Option<Explanation>,
+    // Met building the next item, reported when it would be written.
+    failed: Option<Fail>,
+    held: Ticket,
+}
+
+impl ExplainItems {
+    pub fn new(
+        explaining: Arc<Explaining>,
+        space: &mut Space,
+        work: &mut Work,
+    ) -> Done<ExplainItems> {
+        let mut items = ExplainItems {
+            explaining,
+            next: 0,
+            pending: None,
+            failed: None,
+            held: work.ticket(),
+        };
+        items.explain_next(space, work)?;
+        Ok(items)
+    }
+
+    pub fn done(&self) -> bool {
+        self.pending.is_none() && self.failed.is_none()
+    }
+
+    pub fn take(&mut self) -> Done<Explanation> {
+        match self.failed.take() {
+            Some(fail) => Err(fail),
+            None => Ok(self.pending.take().expect("an explanation until done")),
+        }
+    }
+
+    pub fn advance(&mut self, space: &mut Space, work: &mut Work) {
+        if let Err(fail) = self.explain_next(space, work) {
+            self.failed = Some(fail);
+        }
+    }
+
+    /// Explains the next package with a path, past those without.
+    fn explain_next(&mut self, space: &mut Space, work: &mut Work) -> Done<()> {
+        self.pending = None;
+        self.held.resize(0)?;
+        let explaining = &*self.explaining;
+        let (_, walk) = explaining.spec.domain_walk()?;
+        while let Some(&package) = explaining.packages.get(self.next) {
+            self.next += 1;
+            let targets = explaining
+                .listers
+                .get(&package)
+                .map_or(&[][..], Vec::as_slice);
+            let (explained, held) = explaining.relation.explained(targets, work)?;
+            if explained.states.is_empty() {
+                continue;
             }
-            explanation.attributions = attributions.into_vec();
-            pending.shrink(pending.bytes().saturating_sub(unplaced));
-            explanations.push(explanation)?;
+            let unranked = explaining.attributing.explain(
+                &explaining.model,
+                walk,
+                package,
+                explained,
+                space,
+                work,
+            )?;
+            self.held.join(held);
+            let explanation = explaining.attributing.ranked(space, unranked, work)?;
+            self.held.resize(explanation.heap_bytes())?;
+            self.pending = Some(explanation);
+            return Ok(());
         }
-        Ok(explanations)
+        Ok(())
     }
 }
 

@@ -5,9 +5,11 @@ use serde::Serialize;
 
 use crate::query::counts::Count;
 use crate::query::engine::{Failure, Nodes, Occurrences, Universe, Value};
-use crate::query::explain::Explanation;
-use crate::query::relation::{Chain, Chained, Dropped, GraphItem, GraphItems, Placed, Why};
-use crate::query::subjects::SubjectSet;
+use crate::query::explain::{ExplainItems, Explanation};
+use crate::query::relation::{
+    Chain, Chained, Dropped, GraphItem, GraphItems, Placed, WhyItem, WhyItems,
+};
+use crate::query::subjects::{Space, SubjectSet};
 use crate::work::{Budget, Done, Fail, Stats, Ticket, Work, error};
 
 /// The sets and universes an answer names, each by its index here.
@@ -114,6 +116,7 @@ impl<'a> Writer<'a> {
         &mut self,
         value: &Value,
         items: &mut Items,
+        space: &mut Space,
         carried: &mut Option<Vec<u8>>,
         max_bytes: usize,
         handles: &mut Handles,
@@ -147,10 +150,12 @@ impl<'a> Writer<'a> {
                 self.kept = item.capacity();
                 *carried = Some(item);
                 self.out.truncate(mark);
-                break;
+                items.advance(space, self.work);
+                return (written, None);
             }
             written += 1;
             bytes += size;
+            items.advance(space, self.work);
         }
         (written, None)
     }
@@ -422,21 +427,20 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn why(&mut self, found: &Why, at: usize) -> Done<()> {
-        let (&(package, source), chains, paths) = found.chained.item(at);
+    fn why(&mut self, item: &WhyItem) -> Done<()> {
         self.raw(r#"{"chains":"#);
-        self.chains(chains)?;
+        self.chains(&item.chains)?;
         self.raw(r#","package":"#);
-        self.number(package);
+        self.number(item.package);
         self.raw(r#","paths":"#);
-        self.list(paths, |writer, path| writer.number(path))?;
-        if let Some(source) = source {
+        self.list(&item.paths, |writer, path| writer.number(path))?;
+        if let Some(source) = item.source {
             self.raw(r#","source":"#);
             self.number(source);
         }
-        if let Some(totals) = &found.totals {
+        if let Some(total) = &item.total {
             self.raw(r#","total":"#);
-            self.count(&totals.get(at));
+            self.count(total);
         }
         self.raw("}");
         Ok(())
@@ -492,6 +496,13 @@ impl<'a> Writer<'a> {
                     unreachable!("graphs are written until done");
                 };
                 self.graph_item(&item)?;
+            }
+            Items::Explain(explained) => self.explanation(&explained.take()?)?,
+            Items::Why(listed) => {
+                let Some(item) = listed.next(self.work)? else {
+                    unreachable!("why's items are written until done");
+                };
+                self.why(&item)?;
             }
             Items::Listed { at, .. } => {
                 self.entry(value, *at, handles)?;
@@ -550,7 +561,7 @@ impl<'a> Writer<'a> {
             Value::Graphs(_) => unreachable!("graphs are written from their items"),
             Value::Shortest(found) => self.shortest(found, at)?,
             Value::All(found) => self.placed(found, at)?,
-            Value::Why(found) => self.why(found, at)?,
+            Value::Why(_) => unreachable!("why's items are written from their items"),
             Value::Dropped(found) => self.dropped(&found[at])?,
             Value::Variants(found) => {
                 let variant = &found[at];
@@ -562,7 +573,7 @@ impl<'a> Writer<'a> {
                 self.numbers(&variant.workspace)?;
                 self.raw("}");
             }
-            Value::Explain(found) => self.explanation(&found[at])?,
+            Value::Explain(_) => unreachable!("explanations are written from their items"),
         }
         Ok(())
     }
@@ -573,13 +584,25 @@ impl<'a> Writer<'a> {
 pub enum Items {
     Listed { at: usize, len: usize },
     Graphs(GraphItems),
+    Explain(ExplainItems),
+    Why(WhyItems),
 }
 
 impl Items {
-    pub fn new(value: &Value, work: &mut Work) -> Done<Items> {
+    pub fn new(value: &Value, space: &mut Space, work: &mut Work) -> Done<Items> {
         let len = match value {
             Value::Graphs(relation) => {
                 return Ok(Items::Graphs(GraphItems::new(relation.clone(), work)?));
+            }
+            Value::Why(listing) => {
+                return Ok(Items::Why(WhyItems::new(listing.clone(), work)?));
+            }
+            Value::Explain(explaining) => {
+                return Ok(Items::Explain(ExplainItems::new(
+                    explaining.clone(),
+                    space,
+                    work,
+                )?));
             }
             Value::Nodes(found) if !written_whole(found) => found.nodes.len(),
             Value::Rewrites(uses) => uses.len(),
@@ -587,20 +610,27 @@ impl Items {
             Value::Reaches(reaches) => reaches.len(),
             Value::Shortest(found) => found.items.len(),
             Value::All(found) => found.len(),
-            Value::Why(found) => found.chained.items.len(),
             Value::Dropped(found) => found.len(),
             Value::Variants(found) => found.len(),
-            Value::Explain(found) => found.len(),
             Value::Nodes(_) | Value::Subjects(_) | Value::Occurrences(_) => 1,
             Value::Relation(_) => unreachable!("compile refuses a relation as an answer"),
         };
         Ok(Items::Listed { at: 0, len })
     }
 
+    /// Builds the next item of a value built as it is written, once the last is written.
+    fn advance(&mut self, space: &mut Space, work: &mut Work) {
+        if let Items::Explain(explained) = self {
+            explained.advance(space, work);
+        }
+    }
+
     pub fn done(&self) -> bool {
         match self {
             Items::Listed { at, len } => at >= len,
             Items::Graphs(graphs) => graphs.done(),
+            Items::Explain(explained) => explained.done(),
+            Items::Why(listed) => listed.done(),
         }
     }
 }
@@ -791,10 +821,11 @@ mod tests {
     use crate::query::explain::{Attribution, Explanation};
     use crate::query::node::{LIMITS, Node, compile};
     use crate::query::overlays::Overlays;
-    use crate::query::relation::{Chain, Chained, Place, Placed, Reach, Why};
+    use crate::query::relation::{Chain, Chained, Place, Placed, Reach, WhyItem};
+    use crate::query::subjects::Space;
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
-    use crate::work::{Meter, Work, unmetered};
+    use crate::work::{Done, Meter, Work, unmetered};
 
     // A reference encoding through serde's value tree.
     mod tree {
@@ -809,7 +840,7 @@ mod tests {
         use crate::query::counts::Count;
         use crate::query::engine::{Nodes, Occurrences, Value, Variant};
         use crate::query::explain::Explanation;
-        use crate::query::relation::{Chained, Dropped, GraphItem, Placed, Why};
+        use crate::query::relation::{Chained, Dropped, GraphItem, Placed, WhyItem};
         use crate::query::subjects::SubjectSet;
 
         fn set(handles: &mut Handles, set: &SubjectSet) -> Json {
@@ -866,7 +897,7 @@ mod tests {
             })
         }
 
-        fn explanation(explanation: &Explanation) -> Json {
+        pub fn explanation(explanation: &Explanation) -> Json {
             json!({
                 "package": explanation.package,
                 "states": explanation.states,
@@ -896,14 +927,22 @@ mod tests {
             (json!({ "chains": chains, "paths": paths }), of)
         }
 
-        fn why(found: &Why, at: usize) -> Json {
-            let (mut written, &(package, source)) = chained(&found.chained, at);
-            written["package"] = json!(package);
-            if let Some(source) = source {
+        pub fn why(item: &WhyItem) -> Json {
+            let chains: Vec<Json> = item
+                .chains
+                .iter()
+                .map(|chain| match chain.next() {
+                    None => json!([chain.read, chain.node]),
+                    Some(next) => json!([chain.read, chain.node, next]),
+                })
+                .collect();
+            let mut written =
+                json!({ "chains": chains, "package": item.package, "paths": item.paths });
+            if let Some(source) = item.source {
                 written["source"] = json!(source);
             }
-            if let Some(totals) = &found.totals {
-                written["total"] = count(&totals.get(at));
+            if let Some(total) = &item.total {
+                written["total"] = count(total);
             }
             written
         }
@@ -947,6 +986,10 @@ mod tests {
             })
         }
 
+        pub fn raw(written: &Json) -> Box<RawValue> {
+            serde_json::value::to_raw_value(written).expect("an item is JSON")
+        }
+
         pub fn graph_item(item: &GraphItem) -> Box<RawValue> {
             let written = match item {
                 GraphItem::Block(block) => {
@@ -983,10 +1026,10 @@ mod tests {
                 Value::Graphs(_) => unreachable!("graphs are written from their items"),
                 Value::Shortest(found) => shortest(found, at),
                 Value::All(found) => placed(found, at),
-                Value::Why(found) => why(found, at),
+                Value::Why(_) => unreachable!("why's items are written from their items"),
                 Value::Dropped(found) => dropped(&found[at]),
                 Value::Variants(found) => variant(&found[at]),
-                Value::Explain(found) => explanation(&found[at]),
+                Value::Explain(_) => unreachable!("explanations are written from their items"),
             };
             serde_json::value::to_raw_value(&written).expect("an item is JSON")
         }
@@ -1051,14 +1094,15 @@ mod tests {
         }
     }
 
-    fn written(value: &Value, work: &mut Work) -> String {
-        let mut items = Items::new(value, work).expect("items");
+    fn written(value: &Value, space: &mut Space, work: &mut Work) -> String {
+        let mut items = Items::new(value, space, work).expect("items");
         let mut ticket = work.ticket();
         let mut writer = Writer::new(work, &mut ticket, value, usize::MAX);
         let mut carried = None;
         let (_, failed) = writer.run(
             value,
             &mut items,
+            space,
             &mut carried,
             usize::MAX,
             &mut Handles::default(),
@@ -1067,15 +1111,48 @@ mod tests {
         writer.finish()
     }
 
-    fn by_tree(value: &Value) -> String {
+    // Items written as listings of a value written in listings.
+    fn written_listings(
+        work: &mut Work,
+        count: usize,
+        mut write: impl FnMut(&mut Writer, usize) -> Done<()>,
+    ) -> String {
+        let listings = Value::Variants(Arc::new(Vec::new()));
+        let mut ticket = work.ticket();
+        let mut writer = Writer::new(work, &mut ticket, &listings, usize::MAX);
+        for at in 0..count {
+            writer.start(at == 0);
+            writer.element().expect("element");
+            write(&mut writer, at).expect("item");
+        }
+        writer.finish()
+    }
+
+    fn written_explanation(explanation: &Explanation, work: &mut Work) -> String {
+        written_listings(work, 1, |writer, _| writer.explanation(explanation))
+    }
+
+    fn by_tree_listings(items: &[serde_json::Value]) -> String {
+        let listings = Value::Variants(Arc::new(Vec::new()));
+        let items: Vec<_> = items.iter().map(tree::raw).collect();
+        tree::items_chunk(&listings, &items)
+    }
+
+    fn by_tree(value: &Value, space: &mut Space) -> String {
         let mut handles = Handles::default();
         let mut work = unmetered();
-        let items: Vec<_> = match Items::new(value, &mut work).expect("items") {
+        let items: Vec<_> = match Items::new(value, space, &mut work).expect("items") {
             Items::Graphs(mut graphs) => {
                 std::iter::from_fn(|| graphs.next(&mut work).expect("an item"))
                     .map(|item| tree::graph_item(&item))
                     .collect()
             }
+            Items::Why(mut listed) => {
+                std::iter::from_fn(|| listed.next(&mut work).expect("an item"))
+                    .map(|item| tree::raw(&tree::why(&item)))
+                    .collect()
+            }
+            Items::Explain(_) => unreachable!("written values are listed"),
             Items::Listed { len, .. } => (0..len)
                 .map(|at| tree::item(value, at, &mut handles))
                 .collect(),
@@ -1160,55 +1237,10 @@ mod tests {
                 paths: vec![0, 1, 1, 2],
                 items: vec![((1, 4), 2, 3), ((2, 3), 3, 4)],
             })),
-            Value::Why(Arc::new(Why {
-                chained: Chained {
-                    chains: vec![Chain::new(1, 4, None), Chain::new(7, 1, Some(0))],
-                    paths: vec![1, 0, 1],
-                    items: vec![((4, Some(1)), 2, 1), ((5, None), 2, 3), ((6, None), 2, 3)],
-                },
-                totals: Some({
-                    let (mut totals, mut held) = (Counts::default(), unmetered().ticket());
-                    for total in [
-                        Count::Big(BigUint::from(7u8).pow(40)),
-                        Count::Small(3),
-                        Count::Small(0),
-                    ] {
-                        totals.push(total, &mut held).expect("push");
-                    }
-                    totals
-                }),
-            })),
-            Value::Why(Arc::new(Why {
-                chained: Chained {
-                    chains: vec![Chain::new(2, 9, None)],
-                    paths: vec![0],
-                    items: vec![((6, None), 1, 1)],
-                },
-                totals: None,
-            })),
             Value::Variants(Arc::new(vec![Variant {
                 workspace: vec![1, 2],
                 package: 3,
                 dependencies: vec![4, 5, 6],
-            }])),
-            Value::Explain(Arc::new(vec![Explanation {
-                package: 4,
-                states: vec![(1, 0), (4, 2)],
-                edges: vec![(0, 1)],
-                attributions: vec![
-                    Attribution {
-                        state: 1,
-                        overlay: "atlas.\"scenic\"".into(),
-                        subject: vec![1, 4],
-                        value: json!({ "z": [1, 2.5, null], "a": { "\u{1f600}": "\t" } }),
-                    },
-                    Attribution {
-                        state: 0,
-                        overlay: "atlas.rank".into(),
-                        subject: Vec::new(),
-                        value: json!(-0.0),
-                    },
-                ],
             }])),
         ]
     }
@@ -1223,10 +1255,13 @@ mod tests {
         r#"{"op":"ends","input":{"op":"set","operation":"except","left":{"op":"subjects","kind":"leg"},"right":{"op":"set","operation":"except","left":{"op":"subjects","kind":"leg"},"right":{"op":"subjects","kind":"leg"}}}}"#,
     ];
 
-    fn answered(query: &str) -> Value {
+    fn engine() -> Engine {
         let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let records = Arc::new(Records::parse(&spec, ROUTE_DOCUMENT).expect("records"));
-        let mut engine = Engine::new(spec, records, HostMarks::default()).expect("engine");
+        Engine::new(spec, records, HostMarks::default()).expect("engine")
+    }
+
+    fn answered(engine: &mut Engine, query: &str) -> Value {
         let node = Node::parse(query).expect("query");
         let plan = compile(&engine.spec, &node, &|_| None, LIMITS).expect("plan");
         let options = RunOptions {
@@ -1247,14 +1282,16 @@ mod tests {
 
     #[test]
     fn writes_what_the_value_tree_wrote() {
-        let values = written_values()
-            .into_iter()
-            .chain(QUERIES.iter().map(|query| answered(query)));
+        let mut engine = engine();
+        let answers: Vec<Value> = QUERIES
+            .iter()
+            .map(|query| answered(&mut engine, query))
+            .collect();
         let mut sorts = Vec::new();
-        for value in values {
+        for value in written_values().into_iter().chain(answers) {
             assert_eq!(
-                written(&value, &mut unmetered()),
-                by_tree(&value),
+                written(&value, &mut engine.space, &mut unmetered()),
+                by_tree(&value, &mut engine.space),
                 "{}",
                 value.sort()
             );
@@ -1265,22 +1302,80 @@ mod tests {
         }
         sorts.sort_unstable();
         sorts.dedup();
-        assert_eq!(sorts.len(), 13);
+        assert_eq!(sorts.len(), 11);
+    }
+
+    #[test]
+    fn writes_an_explanation_as_the_value_tree_does() {
+        let explanation = Explanation {
+            package: 4,
+            states: vec![(1, 0), (4, 2)],
+            edges: vec![(0, 1)],
+            attributions: vec![
+                Attribution {
+                    state: 1,
+                    overlay: "atlas.\"scenic\"".into(),
+                    subject: vec![1, 4],
+                    value: json!({ "z": [1, 2.5, null], "a": { "\u{1f600}": "\t" } }),
+                },
+                Attribution {
+                    state: 0,
+                    overlay: "atlas.rank".into(),
+                    subject: Vec::new(),
+                    value: json!(-0.0),
+                },
+            ],
+        };
+        assert_eq!(
+            written_explanation(&explanation, &mut unmetered()),
+            by_tree_listings(&[tree::explanation(&explanation)])
+        );
+    }
+
+    #[test]
+    fn writes_why_items_as_the_value_tree_does() {
+        let items = [
+            WhyItem {
+                package: 4,
+                source: Some(1),
+                chains: vec![Chain::new(1, 4, None), Chain::new(7, 1, Some(0))],
+                paths: vec![1, 0, 1],
+                total: Some(Count::Big(BigUint::from(7u8).pow(40))),
+            },
+            WhyItem {
+                package: 5,
+                source: None,
+                chains: Vec::new(),
+                paths: vec![1],
+                total: Some(Count::Small(0)),
+            },
+            WhyItem {
+                package: 6,
+                source: None,
+                chains: vec![Chain::new(2, 9, None)],
+                paths: vec![2],
+                total: None,
+            },
+        ];
+        let tree: Vec<_> = items.iter().map(tree::why).collect();
+        assert_eq!(
+            written_listings(&mut unmetered(), items.len(), |writer, at| writer
+                .why(&items[at])),
+            by_tree_listings(&tree)
+        );
     }
 
     #[test]
     fn charges_a_step_per_element_written() {
-        let explained = |size: usize| {
-            Value::Explain(Arc::new(vec![Explanation {
-                package: 1,
-                states: (0..size as i32).map(|node| (1, node)).collect(),
-                edges: (1..size).map(|at| (at - 1, at)).collect(),
-                attributions: Vec::new(),
-            }]))
+        let explained = |size: usize| Explanation {
+            package: 1,
+            states: (0..size as i32).map(|node| (1, node)).collect(),
+            edges: (1..size).map(|at| (at - 1, at)).collect(),
+            attributions: Vec::new(),
         };
         let steps = |size: usize| {
             let mut work = unmetered();
-            written(&explained(size), &mut work);
+            written_explanation(&explained(size), &mut work);
             work.spent
         };
         assert_eq!(steps(0), 1.0);
