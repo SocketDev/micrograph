@@ -56,7 +56,7 @@ export async function exportCycloneDX<
   producer: number,
   options: CycloneDXExportOptions,
 ): Promise<CycloneDXJsonObject[]> {
-  if (overlays.get('cyclonedx.bom', [producer]) !== undefined) {
+  if (overlays.all('cyclonedx.bom', [producer]).length) {
     return [await writeCycloneDX(overlays, producer)]
   }
   const projections = await projectSBOMs(overlays, producer, options)
@@ -127,25 +127,17 @@ function cycloneDXOf<P, Values extends MicroSBOMOverlayValues>(
     aggregate,
     dependencies: stated[aggregate].sort(compareCodeUnits),
   }))
-  const generatedBy = overlays.get('producer', [producer])
+  const tools = overlays.all('producer', [producer]).map(generatedBy => ({
+    type: 'application',
+    name: generatedBy.name,
+    ...(generatedBy.version === undefined ? {} : { version: generatedBy.version }),
+  }))
   return cycloneDXJson({
     rest: {
       $schema: `http://cyclonedx.org/schema/bom-${CYCLONEDX_EXPORT_VERSION}.schema.json`,
       bomFormat: 'CycloneDX',
       specVersion: CYCLONEDX_EXPORT_VERSION,
-      metadata: generatedBy
-        ? {
-            tools: {
-              components: [
-                {
-                  type: 'application',
-                  name: generatedBy.name,
-                  ...(generatedBy.version === undefined ? {} : { version: generatedBy.version }),
-                },
-              ],
-            },
-          }
-        : {},
+      metadata: tools.length ? { tools: { components: tools } } : {},
       ...(compositions.length ? { compositions } : {}),
     },
     root: root.bomRef,

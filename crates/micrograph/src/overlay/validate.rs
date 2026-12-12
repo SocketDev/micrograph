@@ -236,6 +236,7 @@ fn overlay_values<'a>(
         let depth = trees.depth(subject)?;
         let read = scopes_of(
             name,
+            !overlay.repeatable,
             depth,
             overlay.records,
             reader,
@@ -297,17 +298,21 @@ fn overlay_values<'a>(
                     scope.reached = true;
                     let position = scope.count;
                     scope.count += 1.0;
-                    let Some(k) = scope.read.reading.index_at(position) else {
+                    let reading = &scope.read.reading;
+                    let mut indices = reading.indices_at(position).peekable();
+                    if indices.peek().is_none() {
                         break;
-                    };
+                    }
                     if let Some(paths) = &mut walk.found.paths {
                         paths.extend_from_slice(path);
                     }
-                    let value = scope.read.reading.listed[k];
-                    if let Err(error) = walk.check.check(pool, value)
-                        && walk.refused.insert(value)
-                    {
-                        walk.found.problems.push(report(&error, path));
+                    for k in indices {
+                        let value = reading.listed[k];
+                        if let Err(error) = walk.check.check(pool, value)
+                            && walk.refused.insert(value)
+                        {
+                            walk.found.problems.push(report(&error, path));
+                        }
                     }
                     break;
                 }

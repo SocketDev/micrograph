@@ -1,4 +1,4 @@
-import { singleMemberGraph } from '../lockfile/lockfile.js'
+import { singleClaim, singleMemberGraph } from '../lockfile/lockfile.js'
 import { CycloneDXError, cycloneDXCompleteness, cycloneDXJson } from './cyclonedx-bom.js'
 import {
   CYCLONEDX_COMPONENT_MEMBERS,
@@ -39,7 +39,7 @@ export async function cycloneDXBomOf<P, Values extends CycloneDXOverlayValues>(
   if (overlays.store.kindOf(producer) !== 'producer') {
     return unwritable(`Node ${producer} is not a producer`)
   }
-  const rest = overlays.get('cyclonedx.bom', [producer])
+  const rest = singleClaim(overlays.all('cyclonedx.bom', [producer]), `Producer ${producer}'s cyclonedx.bom`, unwritable)
   if (rest === undefined) {
     throw new CycloneDXError('notRead', `Producer ${producer} was not read from a CycloneDX BOM`)
   }
@@ -92,9 +92,10 @@ async function componentValues<P, Values extends CycloneDXOverlayValues>(
   entry: Map<number, true>
   purlIsRef: Map<number, true>
 }> {
-  const one = <T>(found: Map<number, T[]>) => {
+  const one = <T>(found: Map<number, T[]>, name: string) => {
     const values = new Map<number, T>()
-    for (const [pkg, [value]] of found) {
+    for (const [pkg, claims] of found) {
+      const value = singleClaim(claims, `Package ${pkg}'s ${name}`, unwritable)
       if (value !== undefined) {
         values.set(pkg, value)
       }
@@ -103,11 +104,9 @@ async function componentValues<P, Values extends CycloneDXOverlayValues>(
   }
   const members = new Map<number, Map<CycloneDXComponentMember, JsonValue>>()
   for (const member of CYCLONEDX_COMPONENT_MEMBERS) {
-    const found: Map<number, JsonValue[]> = await overlays.under(
-      cycloneDXComponentOverlay(member),
-      [producer],
-    )
-    for (const [pkg, value] of one(found)) {
+    const name = cycloneDXComponentOverlay(member)
+    const found: Map<number, JsonValue[]> = await overlays.under(name, [producer])
+    for (const [pkg, value] of one(found, name)) {
       const held = members.get(pkg)
       if (held) {
         held.set(member, value)
@@ -118,9 +117,9 @@ async function componentValues<P, Values extends CycloneDXOverlayValues>(
   }
   return {
     members,
-    parent: one(await overlays.under('cyclonedx.parent', [producer])),
-    provides: one(await overlays.under('cyclonedx.provides', [producer])),
-    entry: one(await overlays.under('cyclonedx.entry', [producer])),
-    purlIsRef: one(await overlays.under('cyclonedx.purlIsRef', [producer])),
+    parent: one(await overlays.under('cyclonedx.parent', [producer]), 'cyclonedx.parent'),
+    provides: one(await overlays.under('cyclonedx.provides', [producer]), 'cyclonedx.provides'),
+    entry: one(await overlays.under('cyclonedx.entry', [producer]), 'cyclonedx.entry'),
+    purlIsRef: one(await overlays.under('cyclonedx.purlIsRef', [producer]), 'cyclonedx.purlIsRef'),
   }
 }

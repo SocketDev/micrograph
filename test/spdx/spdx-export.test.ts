@@ -245,6 +245,26 @@ describe('exportSPDX', () => {
     expect(exported?.['creationInfo']).toEqual({ created: '2000-01-01T00:00:00Z', creators: ['Tool: example-tool-1.0.0'] })
   })
 
+  it('names each claim of the generating tool as a creator, and refuses a read document of claims', async () => {
+    const { store, producer } = reactor(newStore())
+    const overlays = new MicroSBOMOverlays(store, REGISTRY)
+    overlays.state('producer', [producer], { name: 'example-tool', version: '2.0.0' })
+    overlays.claimOf('producer', [producer], { name: 'example-tool', version: '1.0.0' })
+    const [exported] = await exportSPDX(overlays, producer, elements())
+    expect(spdx23Errors(exported)).toEqual([])
+    expect(exported?.['creationInfo']).toEqual({
+      created: '2000-01-01T00:00:00Z',
+      creators: ['Organization: Example', 'Tool: example-tool-1.0.0', 'Tool: example-tool-2.0.0'],
+    })
+    const read = new MicroSBOMOverlays(new MicroSBOMStore(identity), REGISTRY)
+    const from = await addSPDX(read, SPDX_FULL)
+    read.claimOf('spdx.document', [from], {})
+    await expect(exportSPDX(read, from, elements())).rejects.toMatchObject({
+      rule: 'unwritable',
+      message: expect.stringContaining(`Producer ${from}'s spdx.document has 2 claims`),
+    })
+  })
+
   it('writes a document read from SPDX back as read', async () => {
     const overlays = new MicroSBOMOverlays(new MicroSBOMStore(identity), REGISTRY)
     const producer = await addSPDX(overlays, SPDX_FULL)

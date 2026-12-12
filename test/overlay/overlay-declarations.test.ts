@@ -219,19 +219,34 @@ describe('Declared overlays', () => {
     await expect(MicroSBOMOverlays.load(JSON.stringify(declared), identity, AS_TEXT)).rejects.toMatchObject({ rule: 'O1', overlay: 'producer', detail })
   })
 
-  it('refuse, as O3, two values of one single-valued overlay on a subject, registered or not', async () => {
+  it('keep, as its claims, two values of one single-valued overlay on a subject, registered or not', async () => {
+    const one = await asText()
     const two = await documentOf(AS_TEXT, (overlays, { guava }) => overlays.set('example.x', [guava], 'two'))
-    const compose = async <Values>(registry: GraphOverlayRegistry<Values>) =>
-      composeMicroSBOMOverlays(
-        registry,
-        identity,
-        [
-          await MicroSBOMOverlays.load(JSON.stringify(await asText()), identity, registry),
-          await MicroSBOMOverlays.load(JSON.stringify(two), identity, registry),
-        ],
-      )
-    await expect(compose(AS_TEXT)).rejects.toMatchObject({ rule: 'O3', overlay: 'example.x' })
-    await expect(compose(MICRO_SBOM_OVERLAYS)).rejects.toMatchObject({ rule: 'O3', overlay: 'example.x' })
+    const compose = async <Values>(registry: GraphOverlayRegistry<Values>, docs: readonly MicroSBOM[]) => {
+      const parts = []
+      for (const doc of docs) {
+        parts.push(await MicroSBOMOverlays.load(JSON.stringify(doc), identity, registry))
+      }
+      return (await composeMicroSBOMOverlays(registry, identity, parts)).document()
+    }
+    const doc = await compose(AS_TEXT, [one, two])
+    expect(await compose(AS_TEXT, [two, one])).toEqual(doc)
+    expect(await compose(MICRO_SBOM_OVERLAYS, [one, two])).toEqual(doc)
+    expect(await compose(AS_TEXT, [doc, two, one, doc])).toEqual(doc)
+    expect(await validateMicroSBOM(JSON.stringify(doc), AS_TEXT)).toEqual([])
+    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, AS_TEXT)
+    const guava = [await packageIn(read.store, GUAVA)]
+    expect(read.all('example.x', guava)).toEqual(['one', 'two'])
+    expect(() => read.get('example.x', guava)).toThrow(/^Overlay example\.x of declaration 0 has 2 claims of the subject$/)
+    read.set('example.x', guava, 'two')
+    expect(() => read.set('example.x', guava, 'three')).toThrow(/^O3: overlay example\.x has two values for one package$/)
+    const macrograph = await microSBOMMacrograph(read)
+    expect(macrograph.packages?.find(({ package: { id } }) => id === GUAVA)).toEqual({
+      package: { id: GUAVA },
+      claims: { example: { x: ['one', 'two'] } },
+    })
+    const imported = await importMicroSBOM(macrographText(macrograph), identity, AS_TEXT)
+    expect(await imported.document()).toEqual(doc)
   })
 
   it('refuse, as W11, a chunk block after the scoped records, and, as O2, a scoped record with no subject count', async () => {
@@ -276,7 +291,9 @@ describe('Declared overlays', () => {
         await MicroSBOMOverlays.load(JSON.stringify(eight), identity, AS_TEXT),
       ],
     )
-    await expect(composing).rejects.toThrow(/^O3: overlay example\.x has two values for one package$/)
+    const composed = await composing
+    const numbers = await MicroSBOMOverlays.load(JSON.stringify(await composed.document()), identity, AS_NUMBER)
+    expect(numbers.all('example.x', [await packageIn(numbers.store, GUAVA)])).toEqual([7, 8])
   })
 
   it('differ only in members a reader does not know, and are merged once rewritten dropping them', async () => {

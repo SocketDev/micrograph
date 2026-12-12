@@ -179,7 +179,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
 - **`up`:** `{ lift(t) | t ∈ ⟦input⟧ }`.
 - **`under`:** `{ t ∈ subjects(kind) | lift(t) ∈ ⟦input⟧ }`, the preimage of the lift from `kind`.
 - **`where`:** the subjects of `⟦input⟧` with a value of `overlay`.
-  - With `eq`, the value must have canonical JSON (RS §6) equal to `equals`'s. With `match`, `match` must hold for it. For a repeatable overlay, any one of its values counts. A value that references a body is tested as the body's value.
+  - With `eq`, the value must have canonical JSON (RS §6) equal to `equals`'s. With `match`, `match` must hold for it. For a repeatable overlay, or a subject with several claims (RS §8 Claims), any one of its values counts. A value that references a body is tested as the body's value.
   - A `Pred` is true or false of every value `v`:
     - `eq`: `v`'s canonical JSON equals `value`'s; `in`: `eq` holds for one of `values`.
     - `cmp`: `v` is a number that compares so with `value`.

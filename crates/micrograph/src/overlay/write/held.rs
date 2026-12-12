@@ -1,4 +1,5 @@
 use std::hash::BuildHasher;
+use std::ops::Range;
 use std::sync::Arc;
 
 use foldhash::fast::RandomState;
@@ -34,8 +35,8 @@ fn parse(values: &mut Pool, what: impl Fn() -> String, text: &str) -> Read<Id> {
 }
 
 // One overlay's subjects, numbered in the order they were first given a
-// value: each one's path of nodes, its first value and, for a repeatable
-// overlay, its other distinct values.
+// value: each one's path of nodes, its first value and its other distinct
+// values, a repeatable overlay's or a single-valued one's claims (§8 Claims).
 #[derive(Default)]
 struct Overlay {
     width: usize,
@@ -145,17 +146,21 @@ struct Walked<'a> {
     seed: &'a RandomState,
     order: &'a [i32],
     values: &'a [Id],
+    claims: &'a HashMap<u32, Range<usize>>,
     nodes: Vec<i32>,
     matched: usize,
 }
 
 impl Subjects for &mut Walked<'_> {
-    fn value(&mut self, path: &[i32]) -> Option<Id> {
+    fn value(&mut self, path: &[i32], claims: &mut Vec<Id>) -> Option<Id> {
         self.nodes.clear();
         self.nodes
             .extend(path.iter().map(|&position| self.order[position as usize]));
         let id = self.overlay.find(self.seed, &self.nodes)?;
         self.matched += 1;
+        if let Some(later) = self.claims.get(&id) {
+            claims.extend_from_slice(&self.values[later.clone()]);
+        }
         Some(self.values[id as usize])
     }
 }
@@ -295,14 +300,23 @@ impl Held {
         let Some(overlay) = self.overlay(key) else {
             return Ok(error(format!("No overlay {key}"))?);
         };
-        self.set_at(store, overlay, path, value)
+        self.set_at(store, overlay, path, value, false)
     }
 
     /// A value, as JSON text, of `overlay` for the subject `path` names.
-    /// Refuses one its type refuses or nesting too deep, a second for one
-    /// subject of a single-valued overlay (O3), and any once the store has
-    /// rolled back nodes values name.
-    pub fn set_at(&mut self, store: &Store, overlay: usize, path: &[i32], value: &str) -> Read<()> {
+    /// Refuses one its type refuses or nesting too deep, and any once the
+    /// store has rolled back nodes values name. A single-valued overlay's
+    /// subject holding a value refuses another (§8 Claims: a writer states
+    /// one), unless `claims`: then it keeps both, as a rewrite keeps what it
+    /// is given.
+    pub fn set_at(
+        &mut self,
+        store: &Store,
+        overlay: usize,
+        path: &[i32],
+        value: &str,
+        claims: bool,
+    ) -> Read<()> {
         self.subject_of(store, overlay, path)?;
         let Held { owners, values, .. } = self;
         let key = &owners.all()[overlay].key;
@@ -311,7 +325,7 @@ impl Held {
             || format!("Overlay {} value", owners.written(key)),
             value,
         )?;
-        self.hold(overlay, path, value)
+        self.hold_all(overlay, path, &[value], claims)
     }
 
     /// The pool's value of `text`, held for `set_value`, so a text set on
@@ -401,7 +415,7 @@ impl Held {
             .collect::<Done<Vec<Id>>>()?;
         copied.sort_unstable();
         copied.dedup();
-        self.hold_all(overlay, path, &copied)
+        self.hold_all(overlay, path, &copied, true)
     }
 
     // Large values many subjects share are copied, and so hashed, once.
@@ -465,12 +479,14 @@ impl Held {
     }
 
     fn hold(&mut self, overlay: usize, path: &[i32], value: Id) -> Read<()> {
-        self.hold_all(overlay, path, &[value])
+        self.hold_all(overlay, path, &[value], false)
     }
 
     // Holds distinct values of the pool, each checked against its overlay's
-    // type before any is held, so a refusal holds none.
-    fn hold_all(&mut self, overlay: usize, path: &[i32], values: &[Id]) -> Read<()> {
+    // type before any is held, so a refusal holds none. `claims`: values a
+    // single-valued overlay's subject holds already or is given besides are
+    // its claims (§8 Claims), as composing keeps them, not a second value.
+    fn hold_all(&mut self, overlay: usize, path: &[i32], values: &[Id], claims: bool) -> Read<()> {
         let owner = &self.owners.all()[overlay];
         let Declaration::Overlay {
             subject,
@@ -498,8 +514,9 @@ impl Held {
         let Some(&first) = values.first() else {
             return Ok(());
         };
+        let several = *repeatable || claims;
         let two = || refused("O3", name(), format!("has two values for one {subject}"));
-        if !repeatable && values.len() > 1 {
+        if !several && values.len() > 1 {
             return two();
         }
         if self.overlays.len() <= overlay {
@@ -532,7 +549,7 @@ impl Held {
         if fresh.is_empty() {
             return Ok(());
         }
-        if !repeatable {
+        if !several {
             return two();
         }
         if let Some(batch) = &mut self.batch
@@ -706,7 +723,7 @@ impl Held {
                 for value in held.values(id) {
                     values.push(this.copied(&from.values, value, &mut copies)?);
                 }
-                this.hold_all(into, &path, &values)?;
+                this.hold_all(into, &path, &values, true)?;
             }
             Ok(())
         })
@@ -736,7 +753,8 @@ impl Held {
         let graph = Graph::new(&spec, records);
         let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(f64::INFINITY));
         let mut written = Vec::new();
-        let mut held_values = Vec::new();
+        let mut collected = Vec::new();
+        let mut claimed = Vec::new();
         let mut texts = Texts::default();
         for (at, owner) in self.owners.all().iter().enumerate() {
             let Declaration::Overlay {
@@ -751,17 +769,28 @@ impl Held {
             let Some(held) = self.overlays.get(at).filter(|held| held.len() > 0) else {
                 continue;
             };
-            let values = (0..held.len() as u32)
+            // Each subject's value, then each subject's later claims.
+            let mut later = Vec::new();
+            let mut claims: HashMap<u32, Range<usize>> = HashMap::default();
+            let mut values = (0..held.len() as u32)
                 .map(|id| match held.more.get(&id) {
                     None if !repeatable => Ok(held.first[id as usize]),
                     _ => {
                         let values = sorted(&self.values, held, id, &mut texts);
-                        self.values.array(&values)
+                        if *repeatable {
+                            return self.values.array(&values);
+                        }
+                        let start = held.len() + later.len();
+                        later.extend_from_slice(&values[1..]);
+                        claims.insert(id, start..held.len() + later.len());
+                        Ok(values[0])
                     }
                 })
                 .collect::<Done<Vec<Id>>>()?;
-            written.push((at, subject.clone()));
-            held_values.push((owner.key.clone(), values));
+            values.extend(later);
+            written.push((at, subject.clone(), held.len()));
+            collected.push((owner.key.clone(), values));
+            claimed.push(claims);
         }
         let owners = &self.owners;
         let (overlays, seed) = (&self.overlays, &self.seed);
@@ -769,36 +798,38 @@ impl Held {
             &spec,
             owners,
             &mut self.values,
-            &held_values,
+            &collected,
             texts,
             |lay| {
                 let mut walked: Vec<Walked> = written
                     .iter()
-                    .zip(&held_values)
-                    .map(|(&(at, _), (_, values))| Walked {
+                    .zip(&collected)
+                    .zip(&claimed)
+                    .map(|((&(at, _, _), (_, values)), claims)| Walked {
                         overlay: &overlays[at],
                         seed,
                         order: &order,
                         values,
+                        claims,
                         nodes: Vec::new(),
                         matched: 0,
                     })
                     .collect();
                 let mut kinds = ByKind::new();
-                for (walk, ((_, subject), (key, _))) in
-                    walked.iter_mut().zip(written.iter().zip(&held_values))
+                for (walk, ((_, subject, _), (key, _))) in
+                    walked.iter_mut().zip(written.iter().zip(&collected))
                 {
                     add_by_kind(&mut kinds, subject, key, walk);
                 }
                 layouts_of(&mut trees, kinds, lay)?;
-                for (walk, ((_, subject), (key, values))) in
-                    walked.iter().zip(written.iter().zip(&held_values))
+                for (walk, ((_, subject, subjects), (key, _))) in
+                    walked.iter().zip(written.iter().zip(&collected))
                 {
-                    if walk.matched != values.len() {
+                    if walk.matched != *subjects {
                         return Ok(error(format!(
                             "Overlay {} has {} values for subjects the document has no {subject} for",
                             owners.written(key),
-                            values.len() - walk.matched,
+                            subjects - walk.matched,
                         ))?);
                     }
                 }
@@ -1191,18 +1222,38 @@ mod tests {
             let index = held.value(text).expect("a value");
             held.pool().id(index).expect("an id")
         });
-        assert!(
-            refusal(into.adopt(
-                &store,
-                producer,
-                &[p],
-                held.pool(),
-                &two,
-                &mut ValueCopies::default()
-            ))
-            .contains("O3")
+        into.adopt(
+            &store,
+            producer,
+            &[p],
+            held.pool(),
+            &two[1..],
+            &mut ValueCopies::default(),
+        )
+        .expect("a value adopted");
+        into.adopt(
+            &store,
+            producer,
+            &[p],
+            held.pool(),
+            &two,
+            &mut ValueCopies::default(),
+        )
+        .expect("claims adopted");
+        assert_eq!(
+            texts(&into, into.values(producer, &[p])),
+            [r#"{"name":"a"}"#, r#"{"name":"b"}"#]
         );
-        assert_eq!(into.size(producer), 0);
+        assert_eq!(into.size(producer), 1);
+        assert!(
+            refusal(into.set(&store, "producer", &[p], r#"{"name":"c"}"#))
+                .contains("has two values for one producer")
+        );
+        let document = into.document(&mut store).expect("a document");
+        assert!(
+            document.contains(r#"{"a":[0,0],"e":[0,1],"n":"producer","s":[],"u":1}"#),
+            "{document}"
+        );
     }
 
     #[test]

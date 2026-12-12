@@ -37,23 +37,42 @@ const MACROGRAPH_ENCODING = 'macrograph'
 
 export type MicroSBOMMacrographOverlays = { [name: string]: unknown }
 
+/** A subject's values: `claims` holds each single-valued overlay it has several claims of, as their list (§8 Claims). */
+export type MicroSBOMMacrographValues = {
+  overlays?: MicroSBOMMacrographOverlays
+  claims?: MicroSBOMMacrographOverlays
+}
+
 /** A declaration record without its type, `uses` indices into `declarations`. */
 export type MicroSBOMMacrographDeclaration = GraphDeclarationRecord
 
 export type MicroSBOMMacrographPackage = {
   id: string
-  overlays?: MicroSBOMMacrographOverlays
+} & MicroSBOMMacrographValues
+
+/** Values of a subject listed only for them: one member at least. */
+export type MicroSBOMMacrographSomeValues =
+  | { overlays: MicroSBOMMacrographOverlays; claims?: MicroSBOMMacrographOverlays }
+  | { overlays?: MicroSBOMMacrographOverlays; claims: MicroSBOMMacrographOverlays }
+
+/** `overlays` and `claims` as given, none where neither has members. */
+export function macrographSomeValues(
+  overlays: MicroSBOMMacrographOverlays | undefined,
+  claims: MicroSBOMMacrographOverlays | undefined,
+): MicroSBOMMacrographSomeValues | undefined {
+  if (overlays) {
+    return claims ? { overlays, claims } : { overlays }
+  }
+  return claims ? { claims } : undefined
 }
 
 export type MicroSBOMMacrographPackageValues = {
   package: { id: string }
-  overlays: MicroSBOMMacrographOverlays
-}
+} & MicroSBOMMacrographSomeValues
 
 export type MicroSBOMMacrographDependencyValues = {
   dependency: number
-  overlays: MicroSBOMMacrographOverlays
-}
+} & MicroSBOMMacrographSomeValues
 
 export type MicroSBOMMacrographReplacement = { from: number; to: number }
 
@@ -86,33 +105,30 @@ type Group<K extends ListKind> = {
   name: string
   direct?: number[]
   replacements?: MicroSBOMMacrographReplacement[]
-  overlays?: MicroSBOMMacrographOverlays
   uses?: List<K, MicroSBOMMacrographDependencyValues>
-} & MicroSBOMListFlags
+} & MicroSBOMMacrographValues &
+  MicroSBOMListFlags
 
 type Member<K extends ListKind> = {
   key: string
   package?: MicroSBOMMacrographPackage
   dependencyGroups?: List<K, Group<K>>
-  overlays?: MicroSBOMMacrographOverlays
   dependencies?: List<K, MicroSBOMMacrographDependencyValues>
-}
+} & MicroSBOMMacrographValues
 
 type Workspace<K extends ListKind> = {
   root: string
   members: List<K, Member<K>>
   dependencies?: List<K, MicroSBOMMacrographDependency>
   unreached?: number[]
-  overlays?: MicroSBOMMacrographOverlays
-}
+} & MicroSBOMMacrographValues
 
 type Producer<K extends ListKind> = {
   tool: string
   source?: string
   run?: string
   workspaces: List<K, Workspace<K>>
-  overlays?: MicroSBOMMacrographOverlays
-}
+} & MicroSBOMMacrographValues
 
 type Macrograph<K extends ListKind> = {
   spec: typeof MICRO_SBOM_NAME
@@ -203,7 +219,7 @@ function difference(
   for (const name of names) {
     const path = `${at}.${name}`
     const found =
-      name === 'overlays'
+      name === 'overlays' || name === 'claims'
         ? sameJson(written[name], given[name], path)
         : difference(written[name], given[name], path)
     if (found !== undefined) {
@@ -319,7 +335,7 @@ function* mapped<T, U>(
 // position, ascending.
 type SubjectValues = Map<
   string,
-  Map<string, Map<number, MicroSBOMMacrographOverlays>>
+  Map<string, Map<number, MicroSBOMMacrographSomeValues>>
 >
 
 async function subjectValues<P, Values>(
@@ -360,33 +376,40 @@ async function subjectValues<P, Values>(
   }
   const values: SubjectValues = new Map()
   for (const [kind, ofKind] of names) {
-    const byPrefix = new Map<string, Map<number, MicroSBOMMacrographOverlays>>()
+    const byPrefix = new Map<string, Map<number, MicroSBOMMacrographSomeValues>>()
     values.set(kind, byPrefix)
     const written = new Map(ofKind.map(({ name }) => [name, 0]))
     await index.forEach(kind, path => {
       const nodes = path.map(position => numbering.node(position))
       const found: MicroSBOMMacrographOverlays = {}
+      let claimed: MicroSBOMMacrographOverlays | undefined
       for (const { name, macroKey, repeatable, space } of ofKind) {
         const values = overlays.valuesOf(name, nodes)
         if (values.length === 0) {
           continue
         }
-        const value = repeatable ? values : values[0]
+        const claims = !repeatable && values.length > 1
+        const value = repeatable || claims ? values : values[0]
+        const into = claims ? (claimed ??= {}) : found
         if (space) {
-          const group = Object.hasOwn(found, space.namespace)
-            ? found[space.namespace]
+          const group = Object.hasOwn(into, space.namespace)
+            ? into[space.namespace]
             : undefined
           defineMember(
-            isObject(group) ? group : defineMember(found, space.namespace, {}),
+            isObject(group) ? group : defineMember(into, space.namespace, {}),
             space.member,
             value,
           )
         } else {
-          defineMember(found, macroKey, value)
+          defineMember(into, macroKey, value)
         }
         written.set(name, (written.get(name) ?? 0) + 1)
       }
-      if (Object.keys(found).length === 0) {
+      const subject = macrographSomeValues(
+        Object.keys(found).length ? found : undefined,
+        claimed,
+      )
+      if (!subject) {
         return
       }
       const prefix = path.slice(0, -1).join(',')
@@ -395,7 +418,7 @@ async function subjectValues<P, Values>(
         byLast = new Map()
         byPrefix.set(prefix, byLast)
       }
-      byLast.set(path.at(-1) ?? -1, found)
+      byLast.set(path.at(-1) ?? -1, subject)
     })
     for (const [prefix, byLast] of byPrefix) {
       byPrefix.set(prefix, new Map([...byLast].sort(([x], [y]) => x - y)))
@@ -487,10 +510,10 @@ function treeView(graph: GraphSubjectGraph): TreeView {
 // Both dependency forms keep their package or member in this slot.
 const DEPENDENCY_SUBJECT = microSBOMSlot('dependency', 'package')
 
-const NO_VALUES: ReadonlyMap<number, MicroSBOMMacrographOverlays> = new Map()
+const NO_VALUES: ReadonlyMap<number, MicroSBOMMacrographSomeValues> = new Map()
 
 // By workspace, by the member or dependency whose package object holds them.
-type Placed = ReadonlyMap<number, ReadonlyMap<number, MicroSBOMMacrographOverlays>>
+type Placed = ReadonlyMap<number, ReadonlyMap<number, MicroSBOMMacrographSomeValues>>
 
 type Prepared = {
   readonly at: number
@@ -537,7 +560,7 @@ class MacrographWriter<P, K extends ListKind> {
     const source = this.identity(at, 'source')
     const run = this.identity(at, 'run')
     const workspaces = Array.from(this.graph.workspaces(at))
-    const overlays = this.overlaysOf('producer', [], at)
+    const values = this.valuesOf('producer', [], at)
     const placed = this.placed(at, workspaces)
     return {
       tool,
@@ -548,7 +571,7 @@ class MacrographWriter<P, K extends ListKind> {
           this.workspace([at], workspace, placed.get(workspace)),
         ),
       ),
-      ...(overlays ? { overlays } : {}),
+      ...values,
     }
   }
 
@@ -557,10 +580,10 @@ class MacrographWriter<P, K extends ListKind> {
       return this.placement.placed
     }
     const values = this.under('producerPackage', [producer])
-    const placed = new Map<number, Map<number, MicroSBOMMacrographOverlays>>()
+    const placed = new Map<number, Map<number, MicroSBOMMacrographSomeValues>>()
     const seen = new Set<number>()
     for (const workspace of values.size ? workspaces : []) {
-      const here = new Map<number, MicroSBOMMacrographOverlays>()
+      const here = new Map<number, MicroSBOMMacrographSomeValues>()
       const place = (pkg: number | undefined, node: number) => {
         if (pkg === undefined || seen.has(pkg)) {
           return
@@ -590,9 +613,9 @@ class MacrographWriter<P, K extends ListKind> {
       return undefined
     }
     return this.list(() =>
-      mapped(values, ([pkg, overlays]) => ({
+      mapped(values, ([pkg, held]) => ({
         package: this.package(pkg),
-        overlays,
+        ...held,
       })),
     )
   }
@@ -600,12 +623,12 @@ class MacrographWriter<P, K extends ListKind> {
   private workspace(
     prefix: readonly number[],
     at: number,
-    placed: ReadonlyMap<number, MicroSBOMMacrographOverlays> | undefined,
+    placed: ReadonlyMap<number, MicroSBOMMacrographSomeValues> | undefined,
   ): Workspace<K> {
     const path = [...prefix, at]
     const { members, keys, root, order, localOf } = this.prepare(at)
     const unreached = Array.from(this.graph.unreached(at), localOf)
-    const overlays = this.overlaysOf('workspace', prefix, at)
+    const values = this.valuesOf('workspace', prefix, at)
     return {
       root,
       members: this.list(() =>
@@ -629,7 +652,7 @@ class MacrographWriter<P, K extends ListKind> {
           }
         : {}),
       ...(unreached.length ? { unreached } : {}),
-      ...(overlays ? { overlays } : {}),
+      ...values,
     }
   }
 
@@ -663,7 +686,7 @@ class MacrographWriter<P, K extends ListKind> {
     at: number,
     keys: ReadonlyMap<number, string>,
     localOf: (dependency: number) => number,
-    values: MicroSBOMMacrographOverlays | undefined,
+    values: MicroSBOMMacrographValues | undefined,
   ): MicroSBOMMacrographDependency {
     const dependsOn = Array.from(this.graph.dependsOn(at), localOf)
     const rest = dependsOn.length ? { dependsOn } : {}
@@ -716,12 +739,12 @@ class MacrographWriter<P, K extends ListKind> {
     prefix: readonly number[],
     at: number,
     localOf: (dependency: number) => number,
-    values: MicroSBOMMacrographOverlays | undefined,
+    values: MicroSBOMMacrographValues | undefined,
   ): Member<K> {
     const path = [...prefix, at]
     const pkg = this.graph.memberPackage(at)
     const groups = Array.from(this.graph.groups(at))
-    const overlays = this.overlaysOf('member', prefix, at)
+    const own = this.valuesOf('member', prefix, at)
     const dependencies = this.dependencyValues(
       'memberDependency',
       path,
@@ -737,7 +760,7 @@ class MacrographWriter<P, K extends ListKind> {
             ),
           }
         : {}),
-      ...(overlays ? { overlays } : {}),
+      ...own,
       ...(dependencies ? { dependencies } : {}),
     }
   }
@@ -753,14 +776,14 @@ class MacrographWriter<P, K extends ListKind> {
       this.graph.replacements(at),
       ([from, to]) => ({ from: localOf(from), to: localOf(to) }),
     ).sort((x, y) => x.from - y.from)
-    const overlays = this.overlaysOf('group', prefix, at)
+    const values = this.valuesOf('group', prefix, at)
     const uses = this.dependencyValues('use', path, localOf)
     return {
       name: this.required(at, 'name'),
       ...this.listFlags(at),
       ...(direct.length ? { direct } : {}),
       ...(replacements.length ? { replacements } : {}),
-      ...(overlays ? { overlays } : {}),
+      ...values,
       ...(uses ? { uses } : {}),
     }
   }
@@ -783,19 +806,18 @@ class MacrographWriter<P, K extends ListKind> {
       return undefined
     }
     return this.list(() =>
-      mapped(values, ([dependency, overlays]) => ({
+      mapped(values, ([dependency, held]) => ({
         dependency: localOf(dependency),
-        overlays,
+        ...held,
       })),
     )
   }
 
   private package(
     at: number,
-    overlays?: MicroSBOMMacrographOverlays,
+    values?: MicroSBOMMacrographValues,
   ): MicroSBOMMacrographPackage {
-    const id = this.required(at, 'id')
-    return overlays ? { id, overlays } : { id }
+    return { id: this.required(at, 'id'), ...values }
   }
 
   private identity(at: number, field: string): string | undefined {
@@ -818,18 +840,18 @@ class MacrographWriter<P, K extends ListKind> {
     return this.numbering.position(target)
   }
 
-  private overlaysOf(
+  private valuesOf(
     kind: MicroSBOMSubjectKind,
     prefix: readonly number[],
     at: number,
-  ): MicroSBOMMacrographOverlays | undefined {
+  ): MicroSBOMMacrographValues | undefined {
     return this.under(kind, prefix).get(at)
   }
 
   private under(
     kind: MicroSBOMSubjectKind,
     prefix: readonly number[],
-  ): ReadonlyMap<number, MicroSBOMMacrographOverlays> {
+  ): ReadonlyMap<number, MicroSBOMMacrographSomeValues> {
     return this.values.get(kind)?.get(prefix.join(',')) ?? NO_VALUES
   }
 }
@@ -848,7 +870,7 @@ export function macrographText(macrograph: MicroSBOMMacrograph): string {
 // A JS object lists integer-like keys first, so only the writer can put
 // members in code-unit order.
 function sortsBelow(sorted: boolean, name: string | undefined): boolean {
-  return sorted || name === 'overlays' || name === 'value'
+  return sorted || name === 'overlays' || name === 'claims' || name === 'value'
 }
 
 function isList(value: object): value is readonly unknown[] | LazyList<unknown> {

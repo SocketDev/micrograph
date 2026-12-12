@@ -199,12 +199,23 @@ impl Positions {
     }
 
     fn last_at_most(&self, value: f64) -> Option<usize> {
-        let below = match self {
-            Positions::Narrow(read) => read.partition_point(|&each| f64::from(each) <= value),
-            Positions::Middle(read) => read.partition_point(|&each| f64::from(each) <= value),
-            Positions::Wide(read) => read.partition_point(|&each| each <= value),
-        };
-        below.checked_sub(1)
+        self.count_at_most(value).checked_sub(1)
+    }
+
+    fn count_at_most(&self, value: f64) -> usize {
+        self.partition(|each| each <= value)
+    }
+
+    fn count_below(&self, value: f64) -> usize {
+        self.partition(|each| each < value)
+    }
+
+    fn partition(&self, below: impl Fn(f64) -> bool) -> usize {
+        match self {
+            Positions::Narrow(read) => read.partition_point(|&each| below(f64::from(each))),
+            Positions::Middle(read) => read.partition_point(|&each| below(f64::from(each))),
+            Positions::Wide(read) => read.partition_point(|&each| below(each)),
+        }
     }
 
     fn iter(&self) -> impl Iterator<Item = f64> + '_ {
@@ -231,7 +242,8 @@ impl HeapBytes for Positions {
 }
 
 enum Layout {
-    /// Each subject at `positions[k]` has `listed[k]`, or `listed[symbols[k]]`.
+    /// Each subject at `positions[k]` has `listed[k]`, or `listed[symbols[k]]`;
+    /// one at several has a claim at each (§8 Claims).
     Sparse {
         positions: Positions,
         symbols: Option<Symbols>,
@@ -249,8 +261,24 @@ enum Layout {
 /// A record's form as written, never expanded per subject.
 pub struct Reading {
     pub listed: Vec<Id>,
+    /// How many subjects have a value.
     pub valued: usize,
     layout: Layout,
+}
+
+/// The indices into `listed` of one subject's values.
+pub struct Indices<'a> {
+    symbols: Option<&'a Symbols>,
+    ks: std::ops::Range<usize>,
+}
+
+impl Iterator for Indices<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let k = self.ks.next()?;
+        Some(self.symbols.map_or(k, |symbols| symbols.get(k)))
+    }
 }
 
 pub fn last_at_most(sorted: &[f64], value: f64) -> Option<usize> {
@@ -258,39 +286,57 @@ pub fn last_at_most(sorted: &[f64], value: f64) -> Option<usize> {
 }
 
 impl Reading {
+    /// The index into `listed` of the value of the subject at `position`, the
+    /// first of its claims where it has several.
     pub fn index_at(&self, position: f64) -> Option<usize> {
+        self.indices_at(position).next()
+    }
+
+    /// The indices into `listed` of the values of the subject at `position`:
+    /// one, or each of its claims in order.
+    pub fn indices_at(&self, position: f64) -> Indices<'_> {
         let none = self.listed.len();
+        let one = |index: Option<usize>| Indices {
+            symbols: None,
+            ks: index.map_or(0..0, |index| index..index + 1),
+        };
         match &self.layout {
-            Layout::Sparse { positions, symbols } => {
-                let k = positions.last_at_most(position)?;
-                if positions.get(k) != position {
-                    return None;
-                }
-                Some(symbols.as_ref().map_or(k, |symbols| symbols.get(k)))
-            }
+            Layout::Sparse { positions, symbols } => Indices {
+                symbols: symbols.as_ref(),
+                ks: positions.count_below(position)..positions.count_at_most(position),
+            },
             Layout::Entries => {
-                (is_position(position) && position < none as f64).then_some(position as usize)
+                one((is_position(position) && position < none as f64).then_some(position as usize))
             }
             Layout::Column { symbols } => {
                 let at = position as usize;
-                (is_position(position) && at < symbols.len())
+                one((is_position(position) && at < symbols.len())
                     .then(|| symbols.get(at))
-                    .filter(|&symbol| symbol != none)
+                    .filter(|&symbol| symbol != none))
             }
-            Layout::Runs { symbols, starts } => {
-                let run = starts.last_at_most(position)?;
-                (run < symbols.len())
-                    .then(|| symbols.get(run))
-                    .filter(|&symbol| symbol != none)
-            }
+            Layout::Runs { symbols, starts } => one(starts
+                .last_at_most(position)
+                .filter(|&run| run < symbols.len())
+                .map(|run| symbols.get(run))
+                .filter(|&symbol| symbol != none)),
         }
     }
 
-    /// The positions of the subjects with a value, in order.
+    /// The positions of the subjects with a value, in order, each once.
     pub fn positions(&self) -> Box<dyn Iterator<Item = f64> + '_> {
         let none = self.listed.len();
         match &self.layout {
-            Layout::Sparse { positions, .. } => Box::new(positions.iter()),
+            Layout::Sparse { positions, .. } if self.valued == positions.len() => {
+                Box::new(positions.iter())
+            }
+            Layout::Sparse { positions, .. } => {
+                let mut last = None;
+                Box::new(
+                    positions
+                        .iter()
+                        .filter(move |&position| last.replace(position) != Some(position)),
+                )
+            }
             Layout::Entries => Box::new((0..none).map(|at| at as f64)),
             Layout::Column { symbols } => Box::new(
                 (0..symbols.len())
@@ -407,20 +453,32 @@ fn read_symbols(name: &str, column: &Column, count: f64, symbols: usize) -> Read
     Ok(read)
 }
 
-fn read_positions(name: &str, pool: &Pool, at: &Member, subjects: f64) -> Read<Positions> {
+// `claims`: a gap of 0 gives the subject before another claim (§8 Claims).
+// With the positions, the number of such gaps.
+fn read_positions(
+    name: &str,
+    pool: &Pool,
+    at: &Member,
+    subjects: f64,
+    claims: bool,
+) -> Read<(Positions, usize)> {
     let Some(gaps) = at.list().filter(|gaps| !gaps.is_empty()) else {
         return unfit(name, "has no positions");
     };
     let mut positions = Positions::with_capacity(gaps.len(), subjects);
     let mut position = -1.0;
+    let mut repeats = 0;
     for (k, &gap) in gaps.iter().enumerate() {
-        let least = if k == 0 { 0.0 } else { 1.0 };
+        let least = if k == 0 || claims { 0.0 } else { 1.0 };
         let Some(step) = pool
             .as_number(gap)
             .filter(|&step| is_position(step) && step >= least)
         else {
             return unfit(name, format!("has a gap {}", js_string(pool, gap)));
         };
+        if k > 0 && step == 0.0 {
+            repeats += 1;
+        }
         position = if k == 0 { step } else { position + step };
         if position >= subjects {
             return unfit(
@@ -430,7 +488,7 @@ fn read_positions(name: &str, pool: &Pool, at: &Member, subjects: f64) -> Read<P
         }
         positions.push(position);
     }
-    Ok(positions)
+    Ok((positions, repeats))
 }
 
 fn first_uses(symbols: &Symbols, none: usize) -> impl Iterator<Item = usize> + '_ {
@@ -444,14 +502,50 @@ fn no_form<T>(name: &str) -> Read<T> {
     unfit(name, "is in no form")
 }
 
+// How many subjects `positions` gives; refused where one's claims are not in
+// order (O3).
+fn claimed(
+    name: &str,
+    pool: &Pool,
+    (positions, repeats): &(Positions, usize),
+    value: impl Fn(usize) -> Id,
+) -> Read<usize> {
+    if *repeats == 0 {
+        return Ok(positions.len());
+    }
+    let mut subjects = 0;
+    let mut ascending = Ascending::default();
+    for k in 0..positions.len() {
+        if k > 0 && positions.get(k - 1) == positions.get(k) {
+            if !ascending.next(pool, value(k)) {
+                return refused(
+                    "O3",
+                    name,
+                    "has claims of a subject out of order or repeated",
+                );
+            }
+            continue;
+        }
+        subjects += 1;
+        ascending = Ascending::default();
+        if k + 1 < positions.len() && positions.get(k + 1) == positions.get(k) {
+            ascending.next(pool, value(k));
+        }
+    }
+    Ok(subjects)
+}
+
 /// Reads a record's form over `subjects` subjects (O2); `in_order`, checks
-/// that `values` are in order, as an overlay's own records hold them.
+/// that `values` are in order, as an overlay's own records hold them;
+/// `claims`, reads a subject's several claims, as a single-valued overlay's
+/// own records may hold them (§8 Claims).
 pub fn read_form(
     name: &str,
     pool: &Pool,
     record: &FormRecord,
     subjects: f64,
     in_order: bool,
+    claims: bool,
 ) -> Read<Reading> {
     let FormRecord {
         at,
@@ -465,7 +559,8 @@ pub fn read_form(
         if lengths.present() {
             return no_form(name);
         }
-        let positions = read_positions(name, pool, at, subjects)?;
+        let read = read_positions(name, pool, at, subjects, claims)?;
+        let positions = &read.0;
         if entries.present() {
             let Some(listed) = entries.list() else {
                 return no_form(name);
@@ -473,22 +568,24 @@ pub fn read_form(
             if values.present() || column_present || listed.len() != positions.len() {
                 return no_form(name);
             }
+            let valued = claimed(name, pool, &read, |k| listed[k])?;
             return Ok(Reading {
                 listed: listed.to_vec(),
-                valued: positions.len(),
+                valued,
                 layout: Layout::Sparse {
-                    positions,
+                    positions: read.0,
                     symbols: None,
                 },
             });
         }
         let listed = read_values(name, pool, values, in_order)?;
         let symbols = read_symbols(name, column, positions.len() as f64, listed.len())?;
+        let valued = claimed(name, pool, &read, |k| listed[symbols.get(k)])?;
         return Ok(Reading {
             listed,
-            valued: positions.len(),
+            valued,
             layout: Layout::Sparse {
-                positions,
+                positions: read.0,
                 symbols: Some(symbols),
             },
         });
@@ -595,7 +692,7 @@ mod tests {
             entries: Member::Absent,
             column: Column::Text("120".into()),
         };
-        let reading = read_form("x", &pool, &runs, 5.0, true).unwrap();
+        let reading = read_form("x", &pool, &runs, 5.0, true, false).unwrap();
         let read: Vec<Option<usize>> = (0..5).map(|at| reading.index_at(at as f64)).collect();
         assert_eq!(read, [Some(1), Some(1), None, Some(0), Some(0)]);
         assert_eq!(
@@ -615,7 +712,7 @@ mod tests {
             entries: Member::Absent,
             column: Column::Text("10".into()),
         };
-        let reading = read_form("x", &pool, &sparse, 3.0, true).unwrap();
+        let reading = read_form("x", &pool, &sparse, 3.0, true, false).unwrap();
         let read: Vec<Option<usize>> = (0..3).map(|at| reading.index_at(at as f64)).collect();
         assert_eq!(read, [Some(1), None, Some(0)]);
 
@@ -629,7 +726,7 @@ mod tests {
                 entries: Member::List(vec![a, b]),
                 column: Column::Absent,
             };
-            let reading = read_form("x", &pool, &wide, subjects, true).unwrap();
+            let reading = read_form("x", &pool, &wide, subjects, true, false).unwrap();
             assert_eq!(reading.positions().collect::<Vec<_>>(), [0.0, last]);
             assert_eq!(
                 [0.0, last - 1.0, last].map(|at| reading.index_at(at)),
@@ -641,7 +738,7 @@ mod tests {
             values: Member::List(vec![b, a]),
             ..sparse
         };
-        let Err(refusal) = read_form("x", &pool, &unsorted, 3.0, true) else {
+        let Err(refusal) = read_form("x", &pool, &unsorted, 3.0, true, false) else {
             panic!("values out of order were read");
         };
         assert!(
@@ -683,7 +780,7 @@ mod tests {
     ) -> Read<Vec<serde_json::Value>> {
         let mut pool = Pool::default();
         let record = form(&mut pool, members);
-        let reading = read_form("x", &pool, &record, subjects, true)?;
+        let reading = read_form("x", &pool, &record, subjects, true, false)?;
         Ok(positions
             .iter()
             .map(|&at| match reading.index_at(at) {
@@ -761,6 +858,60 @@ mod tests {
             .flat_map(|at| [digits[at / 62] as char, digits[at % 62] as char])
             .collect();
         assert_eq!(read(json!({ "values": wide, "column": column }), 100), wide);
+    }
+
+    fn claims_of(members: serde_json::Value, subjects: f64) -> Read<Vec<Vec<serde_json::Value>>> {
+        let mut pool = Pool::default();
+        let record = form(&mut pool, members);
+        let reading = read_form("x", &pool, &record, subjects, true, true)?;
+        Ok(reading
+            .positions()
+            .map(|at| {
+                reading
+                    .indices_at(at)
+                    .map(|index| pool.json(reading.listed[index]))
+                    .collect()
+            })
+            .collect())
+    }
+
+    #[test]
+    fn reads_a_subjects_claims_where_a_gap_is_0() {
+        use serde_json::json;
+        assert_eq!(
+            claims_of(json!({ "at": [0, 0, 2], "entries": ["a", "b", "c"] }), 3.0).unwrap(),
+            [vec![json!("a"), json!("b")], vec![json!("c")]]
+        );
+        assert_eq!(
+            claims_of(
+                json!({ "at": [1, 0, 1], "values": ["a", "b"], "column": "011" }),
+                3.0
+            )
+            .unwrap(),
+            [vec![json!("a"), json!("b")], vec![json!("b")]]
+        );
+        let message = |refusal| match refusal {
+            crate::overlay::error::Refusal::Overlay(error) => error.message(),
+            _ => panic!("not an overlay's refusal"),
+        };
+        for members in [
+            json!({ "at": [0, 0], "entries": ["b", "a"] }),
+            json!({ "at": [0, 0], "entries": ["a", "a"] }),
+            json!({ "at": [1, 0, 0, 1], "values": ["a", "b"], "column": "0101" }),
+        ] {
+            let Err(refusal) = claims_of(members.clone(), 3.0) else {
+                panic!("{members} was read");
+            };
+            assert_eq!(
+                message(refusal),
+                "O3: overlay x has claims of a subject out of order or repeated"
+            );
+        }
+        let Err(refusal) = read_of(json!({ "at": [0, 0], "entries": ["a", "b"] }), 3.0, &[0.0])
+        else {
+            panic!("a gap of 0 was read where claims are not");
+        };
+        assert_eq!(message(refusal), "O2: overlay x has a gap 0");
     }
 
     #[test]
