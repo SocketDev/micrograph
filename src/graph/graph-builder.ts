@@ -191,6 +191,8 @@ export function graphTextBytes(document: Uint8Array | string): Uint8Array {
   return new TextEncoder().encode(document)
 }
 
+const ROW_KEPT = 1 << 12
+
 const ABSENT = -1
 const TRUE = -2
 const OTHER = -3
@@ -367,6 +369,8 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   private view: StoredView
   // Nodes the engine holds outside a write in flight.
   private held = 0
+  // The input `addRow` encodes, written over by each.
+  private row = new IntColumn()
   // What the store is doing that takes no other writes.
   private writing: string | undefined
   private queue: Promise<unknown> = Promise.resolve()
@@ -461,6 +465,15 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     })
   }
 
+  /** @internal */
+  engineNow<T>(call: () => T): T {
+    try {
+      return call()
+    } catch (error) {
+      throw this.refused(error)
+    }
+  }
+
   /** Refused while a batch commits or a document loads; `serially` queues it. */
   add(node: Input): number {
     this.writable()
@@ -476,7 +489,8 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   }
 
   private addRow(node: Input): number {
-    const row = new IntColumn()
+    const row = this.row
+    row.truncate(0)
     const text = encodeInput(this.spec, this.toStored(node), row)
     let added: number
     try {
@@ -484,7 +498,17 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     } catch (error) {
       throw this.refused(error)
     }
-    this.settle()
+    if (this.writing) {
+      this.settle()
+    } else if (added >= this.held) {
+      // One input adds at most its own node, at the end.
+      this.held = added + 1
+      this.numbered = undefined
+      this.documentNumbered = undefined
+    }
+    if (row.values.length > ROW_KEPT) {
+      this.row = new IntColumn()
+    }
     return added
   }
 
