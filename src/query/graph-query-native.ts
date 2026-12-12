@@ -450,6 +450,7 @@ export type NativeQueryValue =
         readonly sort:
           | 'rewrites'
           | 'count'
+          | 'depth'
           | 'shortest'
           | 'all'
           | 'reaches'

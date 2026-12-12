@@ -424,6 +424,8 @@ function operatorCases(cases: Cases, first: string, second = first): void {
     const relation = Q.paths('group', cross ? groups.union(members) : groups, dependenciesOf(named(first)), cross)
     const label = crossName(cross)
     cases.reference(`paths/${label}/count`, relation.count())
+    cases.reference(`paths/${label}/depth`, relation.depth())
+    cases.reference(`paths/${label}/depth-by-source`, relation.depth({ bySource: true }))
     cases.reference(`paths/${label}/shortest-1`, relation.shortest(1))
     cases.reference(`paths/${label}/shortest-2`, relation.shortest(2))
     cases.reference(`paths/${label}/all`, relation.all())
@@ -436,6 +438,11 @@ function operatorCases(cases: Cases, first: string, second = first): void {
     const everySource = cross ? groups.union(members) : groups
     cases.reference(`paths/${label}/every-source-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).count())
     cases.reference(`paths/${label}/all-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).all())
+    cases.reference(`paths/${label}/depth-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).depth())
+    cases.reference(
+      `paths/${label}/depth-every-target-by-source`,
+      Q.paths('group', everySource, Q.nodes('dependency'), cross).depth({ bySource: true }),
+    )
     cases.reference(`paths/${label}/no-targets`, Q.paths('group', groups, dependenciesOf(named('nothing')), cross).count())
 
     cases.reference(`why/${label}/k1`, Q.why(packages, 1, { ...(cross ? { cross } : {}), total: true }))
@@ -556,6 +563,19 @@ function exampleCases(cases: Cases): void {
   ] as const) {
     cases.add(`docs/dropped-${name}`, 'docs', query, { ok: true, value: { sort: 'dropped', listings }, problems: [] })
   }
+  const reaching = Q.paths('group', members, dependenciesOf(failureaccess), 'all')
+  cases.add('docs/depth-by-source', 'docs', reaching.depth({ bySource: true }), {
+    ok: true,
+    value: {
+      sort: 'depth',
+      depths: [
+        { source: 15, target: 5, depth: 2 },
+        { source: 16, target: 5, depth: 3 },
+      ],
+    },
+    problems: [],
+  })
+  cases.add('docs/depth', 'docs', reaching.depth(), { ok: true, value: { sort: 'depth', depths: [{ target: 5, depth: 2 }] }, problems: [] })
   cases.add('docs/variants', 'docs', Q.variants(), {
     ok: true,
     value: { sort: 'variants', listings: [{ workspace: [19, 18], package: 2, dependencies: [6, 10] }] },
@@ -590,6 +610,7 @@ function exampleCases(cases: Cases): void {
   cases.reference('explain/no-overlays', Q.explain(failureaccess))
   cases.reference('explain/written-at', Q.explain(packages, ['definedAt', 'declarations', 'writtenAt'], { cross: 'all' }))
   cases.reference('paths/count', Q.paths('group', members, dependenciesOf(failureaccess), 'all').count())
+  cases.reference('paths/depth', Q.paths('group', members, dependenciesOf(packages), 'matching').depth({ bySource: true }))
   cases.reference('paths/all', Q.paths('group', members, dependenciesOf(packages), 'matching').all())
   cases.reference('where/environment', Q.subjects('workspace').where(Q.overlay('environment').eq({ maven: '3.9.9', java: '21.0.3' })))
   cases.reference('where/declarations', Q.subjects('memberDependency').where(Q.overlay('declarations').exists()).up('package'))
@@ -748,6 +769,24 @@ function layerCases(cases: Cases, doc: readonly unknown[], layers: number): void
     value: { sort: 'count', counts: [group, member].sort((a, b) => a - b).map(source => ({ source, target, count })) },
     problems: [],
   })
+  cases.add('depth', 'construction', Q.paths('group', groups, dependenciesOf(x)).depth({ bySource: true }), {
+    ok: true,
+    value: { sort: 'depth', depths: [{ source: group, target, depth: listed.length }] },
+    problems: [],
+  })
+  // A dependency of layer l, numbered from the top, is l + 1 states down.
+  const depths = [
+    ...Array.from({ length: layers }, (_, layer) => {
+      const below = layers - 1 - layer
+      return [dependencyOf(`a${below}@1`), dependencyOf(`b${below}@1`)].map(node => ({ target: node, depth: layer + 1 }))
+    }).flat(),
+    { target, depth: listed.length },
+  ].sort((a, b) => a.target - b.target)
+  cases.add('depth-every-target', 'construction', Q.paths('group', groups, Q.nodes('dependency')).depth(), {
+    ok: true,
+    value: { sort: 'depth', depths },
+    problems: [],
+  })
   cases.add('why-total', 'construction', Q.why(x, 1, { total: true }), {
     ok: true,
     value: { sort: 'why', listings: [{ package: at(fields => fields['id'] === 'x@1'), ...chained, total: count }] },
@@ -805,6 +844,20 @@ function atlasCountCases(cases: Cases): void {
       cases.add(`count/${label}/${name}`, 'reference', Q.paths('route', sources, targets, cross).count(), {
         ok: true,
         value: { sort: 'count', counts },
+        problems: [],
+      })
+      const depths = from.flatMap(source => {
+        const found = paths.listed(source, 200_000)
+        if (!found) {
+          throw new Error(`${cases.document.name}/${name}: the reference gave up`)
+        }
+        return [...found]
+          .sort(([a], [b]) => a - b)
+          .map(([target, listed]) => ({ source, target, depth: listed.reduce((least, path) => Math.min(least, path.states.length), Infinity) }))
+      })
+      cases.add(`depth/${label}/${name}`, 'reference', Q.paths('route', sources, targets, cross).depth({ bySource: true }), {
+        ok: true,
+        value: { sort: 'depth', depths },
         problems: [],
       })
     }
