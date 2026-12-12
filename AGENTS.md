@@ -24,8 +24,8 @@
   - No inline dynamic imports.
   - Never create barrel-only `index.ts` files; add one `exports` subpath
     per module in `package.json`.
-  - Each module lives in the `src/` folder of its area; test helpers in
-    `src/testing`.
+  - Each module lives in the `src/` folder of its area; `src/` holds
+    library code only.
   - ES modules with `.js` import suffixes; modules import nothing from a
     host.
   - Zero comments by default; any comment is a terse non-obvious why,
@@ -38,7 +38,9 @@
     drop structure to make something fit.
 
 - Testing
-  - Tests are `*.vitest.ts` next to the module they test.
+  - Tests of `src/<area>` are `test/<area>/*.test.ts`; test helpers
+    live in `test/helpers`. Examples and scripts keep their
+    `*.test.ts` beside them.
   - `pnpm run typecheck` and `pnpm test` pass before every commit.
 
 - Git

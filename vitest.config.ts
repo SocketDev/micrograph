@@ -20,7 +20,7 @@ export default defineConfig({
     })),
   },
   test: {
-    include: ['src/**/*.vitest.ts', 'examples/**/*.vitest.ts', 'scripts/**/*.vitest.ts'],
-    globalSetup: ['src/testing/test-isolation-setup.ts'],
+    include: ['test/**/*.test.ts', 'examples/**/*.test.ts', 'scripts/**/*.test.ts'],
+    globalSetup: ['test/helpers/test-isolation-setup.ts'],
   },
 })

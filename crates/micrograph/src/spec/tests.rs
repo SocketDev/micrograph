@@ -113,7 +113,7 @@ fn compiles_the_corpus_as_typescript_does() {
 #[test]
 fn compiles_paths_of_any_length() {
     let mut spec: serde_json::Value =
-        serde_json::from_str(&read("src/testing/test-atlas-spec.json")).expect("atlas");
+        serde_json::from_str(&read("test/helpers/test-atlas-spec.json")).expect("atlas");
     spec["kinds"][1]["slots"]
         .as_array_mut()
         .expect("slots")

@@ -232,8 +232,8 @@
     "typecheck": "tsc -b && tsc -p tsconfig.test.json",
     "test": "vitest run",
     "examples": "vitest run examples --update",
-    "generate": "vitest run src/graph/spec-codegen --update",
-    "corpus": "MICROGRAPH_CORPUS_OUT=${MICROGRAPH_CORPUS_OUT:-corpus} vitest run src/testing/test-corpus-generate",
+    "generate": "vitest run test/graph/spec-codegen --update",
+    "corpus": "MICROGRAPH_CORPUS_OUT=${MICROGRAPH_CORPUS_OUT:-corpus} vitest run test/helpers/test-corpus-generate",
     "sizes": "MICROGRAPH_SIZES=1 vitest run scripts/sizes"
   },
   "devDependencies": {
