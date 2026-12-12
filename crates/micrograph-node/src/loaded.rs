@@ -8,7 +8,7 @@ use napi_derive::napi;
 
 use micrograph::{
     Fail, LoadOptions, Loaded, Numbering, OverlayValues, Refusal, Registry, Spec, Unknown,
-    UnknownParts, ValueId, ValuePool, ValuesBuilder, held_values, load_overlays,
+    UnknownParts, ValueId, ValuePool, ValuesBuilder, load_overlays,
 };
 
 use crate::held::{NativeHeld, NativeHeldTexts};
@@ -357,10 +357,7 @@ impl NativeLoaded {
                     spec,
                     ..
                 } = bound;
-                let (repeatable, kind) = {
-                    let overlay = loaded.overlay_at(overlay as usize)?;
-                    (overlay.repeatable, overlay.kind.clone())
-                };
+                let kind = loaded.overlay_at(overlay as usize)?.kind.clone();
                 let width = spec
                     .subject(&kind)
                     .ok_or_else(|| Fail::Error(format!("The spec has no subject kind {kind}")))?
@@ -368,7 +365,7 @@ impl NativeLoaded {
                     .len();
                 let shadowed: HashSet<&[i32]> = held_positions.chunks(width).collect();
                 let (mut nodes, mut subject) = (Vec::new(), Vec::new());
-                loaded.each_at(overlay as usize, &mut |pool, path, value| {
+                loaded.each_at(overlay as usize, &mut |pool, path, held| {
                     subject.clear();
                     match to {
                         None => subject.extend_from_slice(path),
@@ -387,7 +384,7 @@ impl NativeLoaded {
                     if shadowed.contains(subject.as_slice()) {
                         return Ok(());
                     }
-                    for &value in held_values(repeatable, pool, &value) {
+                    for &value in held {
                         values.push_pooled(&subject, pool, value);
                     }
                     Ok(())

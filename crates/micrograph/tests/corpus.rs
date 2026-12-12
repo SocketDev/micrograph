@@ -485,43 +485,33 @@ fn load_answer(
         Ok(loaded) => loaded,
         Err(stopped) => return json!({ "refused": refusal(stopped) }),
     };
-    let valued: Vec<(String, String, bool)> = loaded
+    let valued: Vec<(String, String)> = loaded
         .overlays
         .iter()
         .filter(|overlay| overlay.valued > 0)
-        .map(|overlay| {
-            (
-                overlay.key.clone(),
-                overlay.kind.clone(),
-                overlay.repeatable,
-            )
-        })
+        .map(|overlay| (overlay.key.clone(), overlay.kind.clone()))
         .collect();
     let owned: Vec<&str> = valued.iter().map(|(key, ..)| key.as_str()).collect();
     let written = loaded.owners.document_keys(&owned);
     let mut keys: Vec<_> = written.into_iter().zip(valued).collect();
     keys.sort_by(|(x, _), (y, _)| x.encode_utf16().cmp(y.encode_utf16()));
     let mut overlays = Vec::new();
-    for (written, (key, kind, repeatable)) in keys {
-        let mut found: Vec<(Vec<i32>, ValueId)> = Vec::new();
+    for (written, (key, kind)) in keys {
+        let mut found: Vec<(Vec<i32>, Vec<ValueId>)> = Vec::new();
         loaded
-            .each(&key, &mut |path, value| {
-                found.push((path.to_vec(), value));
+            .each(&key, &mut |path, values| {
+                found.push((path.to_vec(), values.to_vec()));
                 Ok(())
             })
             .unwrap_or_else(|stopped| panic!("{key}: {}", refusal(stopped)));
         let values: Vec<Value> = found
             .into_iter()
-            .map(|(path, value)| {
-                let text = loaded.values.canonical(value);
-                json!([
-                    path,
-                    if repeatable {
-                        text
-                    } else {
-                        format!("[{text}]")
-                    }
-                ])
+            .map(|(path, values)| {
+                let texts: Vec<String> = values
+                    .iter()
+                    .map(|&value| loaded.values.canonical(value))
+                    .collect();
+                json!([path, format!("[{}]", texts.join(","))])
             })
             .collect();
         overlays.push(json!({ "key": written, "kind": kind, "values": values }));

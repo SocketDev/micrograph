@@ -5,7 +5,7 @@ import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
 import { graphLayout } from '../../src/graph/graph-layout.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
 import { graphKeyedRecord, readGraphDeclarations } from '../../src/overlay/overlay-declarations.js'
-import { GraphOverlayError, MicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { GraphOverlayError, MicroSBOMOverlays, composeMicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { graphDocumentOverlays } from '../../src/overlay/document-overlays.js'
 import { graphScopedSpec, graphSubjectValueType } from '../../src/overlay/overlay-registry.js'
 import { GraphBudgetError, GraphRecordError } from '../../src/graph/graph-errors.js'
@@ -15,12 +15,12 @@ import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
 import { compactDocument, documentLines, field } from './test-corpus.js'
 import { below, random } from './test-scenarios.js'
 import { example, exampleDoc } from './test-domain.js'
-import { exportedText, withValues } from './test-generated-values.js'
+import { GENERATED_REGISTRY, exportedText, withValues } from './test-generated-values.js'
 import { macrographKeys } from '../../src/format/macrograph.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { RecordList, laidOut } from './test-record-list.js'
 import { fieldsAt } from './test-walk-reference.js'
-import { ReferenceWriter, referenceOverlayRecord } from './test-chunks-reference.js'
+import { ReferenceClaims, ReferenceWriter, referenceOverlayRecord } from './test-chunks-reference.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { referenceDeclarations } from './test-declarations-reference.js'
 import { storeCases, storeLine } from './test-corpus-store.js'
@@ -842,6 +842,10 @@ function overlayCases(): ValidateCase[] {
   const nine = exampleWith(at(2, [flaw({ aliases: words('a', 9) })]))
   const ninePlaced = (value: unknown) => set({ entries: [value] })
   const hashes = exampleWith([], at(1, { alg: 'SHA-1', content: 'ab01' }).map((value, each) => (each === 2 ? { alg: 'X', content: 'Not hex' } : value)))
+  const sha1 = { alg: 'SHA-1', content: 'ab01' }
+  const sha256 = { alg: 'SHA-256', content: 'cd02' }
+  const claimed = exampleWith([], [undefined, new ReferenceClaims([sha256, sha1]), sha1, undefined, undefined])
+  const claimedEach = exampleWith([], [0, 1, 2, 3, 4].map(() => new ReferenceClaims([sha1, sha256])))
   const { declarations, chunks } = MICRO_SBOM_SPEC
   const affects = blockOf(valid, MICRO_SBOM_SPEC.overlays)
     .map(record => named(MICRO_SBOM_SPEC.overlays, record))
@@ -872,6 +876,12 @@ function overlayCases(): ValidateCase[] {
       expected: [],
     },
     { name: 'O/small-in-place', document: nine, expected: [] },
+    { name: 'O/valid-claims', document: claimed, expected: [] },
+    { name: 'O/valid-claims-values', document: claimedEach, expected: [] },
+    { name: 'O3/claims-order', document: editedOverlays(claimed, { 'example.hash': set({ entries: [1, 0, 0] }) }), expected: ['O3'] },
+    { name: 'O3/claims-repeated', document: editedOverlays(claimed, { 'example.hash': set({ entries: [0, 0, 0] }) }), expected: ['O3'] },
+    { name: 'O2/repeatable-claims', document: editedOverlays(valid, { 'example.affects': set({ at: [2, 0], entries: [[0], [0]] }) }), expected: ['O2'] },
+    { name: 'O2/item-claims', document: editedOverlays(claimed, { 'example.hash/alg': set({ at: [0, 0], entries: ['SHA-1', 'SHA-256'] }) }), expected: ['O2'] },
     { name: 'O1/space-scope', document: editedOverlays(valid, { 'example.advisory/id': set({ scope: [0] }) }), expected: ['O1'] },
     {
       name: 'O1/space-twice',
@@ -1121,6 +1131,11 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
     const macrograph = await exportedText(overlays, { encoding: 'macrograph' })
     await add(`generated-${seed}`, 'snapshot', 'test', documentLines(JSON.parse(micrograph)), macrograph)
   }
+  // One document with two runs' values: subjects valued differently keep both as claims.
+  const { written } = await lockfileDocument(1, 2, false)
+  const composed = await composeMicroSBOMOverlays(GENERATED_REGISTRY, identity, [await withValues(written, 1), await withValues(written, 5)])
+  const micrograph = await exportedText(composed, { encoding: 'micrograph' })
+  await add('generated-claims', 'snapshot', 'test', documentLines(JSON.parse(micrograph)), await exportedText(composed, { encoding: 'macrograph' }))
   return { cases, files }
 }
 

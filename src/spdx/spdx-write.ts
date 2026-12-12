@@ -1,4 +1,4 @@
-import { packageIdOf, singleMemberGraph } from '../lockfile/lockfile.js'
+import { packageIdOf, singleClaim, singleMemberGraph } from '../lockfile/lockfile.js'
 import { isJsonObject } from '../util/canonical-json.js'
 import { SPDXError, parseSPDXUnranked, spdxGraphStatements, spdxJson } from './spdx-document.js'
 import { SPDX_PACKAGE_VALUE_MEMBERS, spdxPackageOverlay } from './spdx-overlays.js'
@@ -26,7 +26,7 @@ export async function writeSPDX<P, Values extends SPDXOverlayValues>(
   if (overlays.store.kindOf(producer) !== 'producer') {
     return unwritable(`Node ${producer} is not a producer`)
   }
-  const rest = overlays.get('spdx.document', [producer])
+  const rest = singleClaim(overlays.all('spdx.document', [producer]), `Producer ${producer}'s spdx.document`, unwritable)
   if (rest === undefined) {
     throw new SPDXError('notRead', `Producer ${producer} was not read from an SPDX document`)
   }
@@ -61,7 +61,7 @@ export async function writeSPDX<P, Values extends SPDXOverlayValues>(
       return unwritable(`Package ${spdxId} has SPDX values but is not in the graph`)
     }
   }
-  const relationships = (overlays.get('spdx.relationships', [producer]) ?? []).map(relationship =>
+  const relationships = (singleClaim(overlays.all('spdx.relationships', [producer]), `Producer ${producer}'s spdx.relationships`, unwritable) ?? []).map(relationship =>
     isJsonObject(relationship) ? relationship : unwritable('A relationship is not an object'),
   )
   return statingTheGraph({ rest, namespace, root: spdxIdOf(graph.root), packages, dependencies, relationships })
@@ -105,8 +105,10 @@ async function packageValues<P, Values extends SPDXOverlayValues>(
 }> {
   const members = new Map<number, { [member: string]: JsonValue }>()
   for (const member of SPDX_PACKAGE_VALUE_MEMBERS) {
-    const found: Map<number, JsonValue[]> = await overlays.under(spdxPackageOverlay(member), [producer])
-    for (const [pkg, [value]] of found) {
+    const name = spdxPackageOverlay(member)
+    const found: Map<number, JsonValue[]> = await overlays.under(name, [producer])
+    for (const [pkg, claims] of found) {
+      const value = singleClaim(claims, `Package ${pkg}'s ${name}`, unwritable)
       if (value === undefined) {
         continue
       }
@@ -119,7 +121,8 @@ async function packageValues<P, Values extends SPDXOverlayValues>(
     }
   }
   const statements = new Map<number, SPDXJsonObject[]>()
-  for (const [pkg, [value]] of await overlays.under('spdx.dependencies', [producer])) {
+  for (const [pkg, claims] of await overlays.under('spdx.dependencies', [producer])) {
+    const value = singleClaim(claims, `Package ${pkg}'s spdx.dependencies`, unwritable)
     if (value !== undefined) {
       statements.set(
         pkg,
