@@ -15,3 +15,4 @@ pub mod subject_index;
 pub mod trees;
 pub mod types;
 pub mod validate;
+pub mod write;

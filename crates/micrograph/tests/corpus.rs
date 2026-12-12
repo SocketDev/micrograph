@@ -10,9 +10,10 @@ use serde_json::{Map, Value, json};
 
 use micrograph::encode::Handles;
 use micrograph::{
-    Engine, Fail, HeapBytes, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node, OverlayValues,
-    Overlays, ParamValue, Params, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions,
-    Spec, Store, ValueId, compile, core_problems, document_overlays, load_overlays, validate,
+    Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node,
+    OverlayValues, Overlays, ParamValue, Params, Problem, RUN_CHUNK_BYTES, Records, Refusal,
+    Registry, RunOptions, Spec, Store, ValueId, compile, core_problems, document_overlays,
+    load_overlays, validate, write_loaded,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -960,6 +961,137 @@ fn store_corpus_numbers_as_written() {
         }
     }
     assert!(run > 0, "the corpus has no store cases");
+    assert!(
+        failed.is_empty(),
+        "{} of {run} cases differ:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+// A corpus micrograph, one record per line, as its writer gives it on one.
+fn compact(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .map(|line| match line.starts_with('"') {
+            true => line.replacen("\": ", "\":", 1),
+            false => line.to_string(),
+        })
+        .collect()
+}
+
+#[test]
+fn roundtrip_corpus() {
+    let spec = Arc::new(Spec::compile(&read("specs/micro-sbom.json")).expect("a spec"));
+    let built_ins = built_ins();
+    let mut failed = Vec::new();
+    let mut run = 0;
+    for line in read("format/roundtrip.jsonl")
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        let case: Value = serde_json::from_str(line).expect("a case is JSON");
+        run += 1;
+        let micrograph = compact(&read(&format!(
+            "format/micrographs/{}.json",
+            text(&case["micrograph"])
+        )));
+        let registry = corpus_registry(text(&case["registry"]));
+        let written = || -> Result<String, String> {
+            let mut store = Store::new(spec.clone());
+            store.load(micrograph.as_bytes()).map_err(unexpected)?;
+            let mut document = store.document().map_err(unexpected)?;
+            let records = Records::parse(&spec, micrograph.as_bytes()).map_err(unexpected)?;
+            let mut loaded = load_overlays(
+                spec.clone(),
+                &micrograph,
+                Arc::new(records),
+                &registry,
+                built_ins.clone(),
+                LoadOptions::default(),
+            )
+            .map_err(refusal)?;
+            write_loaded(&mut loaded)
+                .map_err(refusal)?
+                .append_to(&spec, &mut document);
+            Ok(document)
+        };
+        match written() {
+            Ok(document) if document == micrograph => {}
+            Ok(document) => failed.push(format!(
+                "{}\n  expected {micrograph}\n  found    {document}",
+                text(&case["name"])
+            )),
+            Err(stopped) => failed.push(format!("{}: {stopped}", text(&case["name"]))),
+        }
+    }
+    assert!(run > 0, "the corpus has no round trips");
+    assert!(
+        failed.is_empty(),
+        "{} of {run} cases differ:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+#[test]
+fn write_corpus() {
+    let spec = Arc::new(Spec::compile(&read("specs/micro-sbom.json")).expect("a spec"));
+    let mut failed = Vec::new();
+    let mut run = 0;
+    for line in read("format/write.jsonl")
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        let case: Value = serde_json::from_str(line).expect("a case is JSON");
+        run += 1;
+        let input = &case["input"];
+        let written = || -> Result<String, String> {
+            // Its nodes name their kind by `type`.
+            let inputs: Vec<Map<String, Value>> = input["nodes"]
+                .as_array()
+                .expect("nodes are a list")
+                .iter()
+                .map(|node| {
+                    let mut node = node.as_object().expect("a node is an object").clone();
+                    let kind = node.remove("type").expect("a node names its kind");
+                    node.insert(spec.input_type_member.clone(), kind);
+                    node
+                })
+                .collect();
+            let (rows, units) = store_rows(&spec, &inputs, 0, &[]);
+            let mut store = Store::new(spec.clone());
+            let nodes = store.commit(&rows, &units).map_err(unexpected)?;
+            let registry = corpus_registry(text(&case["registry"]));
+            let mut held = Held::new(&registry, built_ins())?;
+            for value in input["values"].as_array().expect("values are a list") {
+                let path: Vec<i32> = value["subject"]
+                    .as_array()
+                    .expect("a subject is a list")
+                    .iter()
+                    .map(|at| nodes[at.as_u64().expect("an input") as usize])
+                    .collect();
+                held.set(
+                    &store,
+                    text(&value["overlay"]),
+                    &path,
+                    &value["value"].to_string(),
+                )
+                .map_err(refusal)?;
+            }
+            held.document(&mut store).map_err(refusal)
+        };
+        match written() {
+            Ok(document) if document == text(&case["expected"]) => {}
+            Ok(document) => failed.push(format!(
+                "{}\n  expected {}\n  found    {document}",
+                text(&case["name"]),
+                text(&case["expected"])
+            )),
+            Err(stopped) => failed.push(format!("{}: {stopped}", text(&case["name"]))),
+        }
+    }
+    assert!(run > 0, "the corpus has no write cases");
     assert!(
         failed.is_empty(),
         "{} of {run} cases differ:\n{}",

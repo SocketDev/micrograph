@@ -28,6 +28,8 @@ pub use overlay::listing::{DocumentOverlay, DocumentOverlays, DocumentType, docu
 pub use overlay::load::{LoadOptions, Loaded, load as load_overlays};
 pub use overlay::registry::Registry;
 pub use overlay::validate::validate;
+pub use overlay::write::held::Held;
+pub use overlay::write::{WrittenOverlays, write_loaded};
 pub use query::cursor::{Chunk, Cursor};
 pub use query::encode;
 pub use query::engine::{

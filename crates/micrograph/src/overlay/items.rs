@@ -58,7 +58,7 @@ pub fn shared_space(name: &str, type_: &Type) -> Space {
     }
 }
 
-fn held_space(spot: &str, type_: &Type) -> Space {
+pub(crate) fn held_space(spot: &str, type_: &Type) -> Space {
     match &**type_.resolved() {
         ValueType::Named {
             name,
@@ -83,7 +83,7 @@ fn entry_type(values: &Type) -> Type {
     Arc::new(object_type(properties, required).expect("an entry has its key and value"))
 }
 
-fn element_space(spot: &str, list: &ValueType) -> Space {
+pub(crate) fn element_space(spot: &str, list: &ValueType) -> Space {
     let below = chunk_spot(spot, "");
     match list {
         ValueType::List(items) => held_space(&below, items),
@@ -222,8 +222,11 @@ fn scalar(value: Id) -> ReadValue {
     }
 }
 
+pub(crate) const BASE64: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
 const BASE64_DIGITS: [u8; 256] = {
-    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let alphabet = BASE64;
     let mut digits = [u8::MAX; 256];
     let mut at = 0;
     while at < alphabet.len() {
