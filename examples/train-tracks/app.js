@@ -214,7 +214,12 @@ function applyAnswer(text, answer, roundTrip, started) {
   }
   renderAll()
   reroute()
-  setStatus('valid · engine answered', 'on')
+  const failed = answer.runs.filter(run => !run.ok).length
+  if (failed) {
+    setStatus(`valid · ${failed} quer${failed === 1 ? 'y' : 'ies'} failed`, 'bad')
+  } else {
+    setStatus('valid · engine answered', 'on')
+  }
   requestAnimationFrame(() => {
     state.metrics.reroute = performance.now() - started
     renderReadout()
@@ -872,9 +877,12 @@ async function start() {
   setUpTrack()
   const response = await fetch('/api/start')
   const { spec, layout, queries } = await response.json()
-  const { blocks } = JSON.parse(spec)
+  const { blocks, declarations, chunks, overlays } = JSON.parse(spec)
   state.blockKeys = blocks.map(block => block.key)
   state.blockOfName = new Map(blocks.map(block => [block.kind, block.key]))
+  for (const block of [declarations, chunks, overlays].filter(Boolean)) {
+    state.blockOfName.set(block.name, block.key)
+  }
   state.layoutText = layout
   state.queries = queries
   $('spec').textContent = spec
