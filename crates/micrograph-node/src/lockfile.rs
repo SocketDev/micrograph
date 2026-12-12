@@ -13,11 +13,9 @@ use micrograph::{
 };
 
 use crate::store::{NativeStore, Settled, StoreTask, StoreToken};
-use crate::{NativeProblem, NativeSpec, failed, locked, panicked, refused, starts_cover, thrown};
-
-fn invalid(message: String) -> Error {
-    Error::new(Status::InvalidArg, message)
-}
+use crate::{
+    NativeProblem, NativeSpec, failed, invalid, locked, panicked, refused, starts_cover, thrown,
+};
 
 struct State<W> {
     workspace: W,

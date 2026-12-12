@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest'
 
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import { MICRO_SBOM_KINDS, MICRO_SBOM_SPEC } from '../format/document.js'
-import { GraphBuilder } from './graph-builder.js'
+import { GraphBuilder, nativeGraphSpec } from './graph-builder.js'
 import { compileGraphSpec } from './graph-spec.js'
 import { validateGraph } from './graph-validate.js'
 import { GraphRecordError, GraphTextError } from './graph-errors.js'
+import { engine } from '../engine/engine.js'
 import { microSBOMNodeInputOf } from '../format/micro-sbom.generated.js'
 import { MicroSBOMStore } from '../store/store.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../testing/test-atlas.generated.js'
@@ -331,5 +332,16 @@ describe('a store read from a value', () => {
       expect(error).toBeInstanceOf(GraphTextError)
       expect(error).toHaveProperty('message', cannot)
     }
+  })
+})
+
+describe('a store\'s records', () => {
+  it('are written by a numbering of that store alone', async () => {
+    const native = engine()
+    const spec = nativeGraphSpec(MICRO_SBOM_SPEC)
+    const [own, other] = [new native.NativeStore(spec), new native.NativeStore(spec)]
+    const numbering = await own.numbering(0)
+    expect(() => other.records(numbering)).toThrow("The numbering numbers another store's nodes")
+    expect((await own.records(numbering).next(1)).block).toBeUndefined()
   })
 })
