@@ -37,8 +37,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
   </picture>
   <br>
   One graph per part, unioned into the whole<br>
-  Commutative, associative, idempotent<br>
-  Shared nodes and subgraphs stored once, only indexing recomputed
+  Commutative, associative, idempotent
 </p>
 
 <p align="center">
