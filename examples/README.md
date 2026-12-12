@@ -22,7 +22,7 @@ Each directory in the table shows one idea of MicroSBOM:
 ## Interactive
 
 - [demos](demos): every demo below live in one page, as tiles that open their full views. `pnpm run build:native && pnpm run build && node examples/demos/server.ts`
-- [interactive](interactive): a page that queries the engine as the mouse moves. `pnpm run build:native && pnpm run build && node examples/interactive/server.ts`
+- [interactive](interactive): composes MicroSBOM files at runtime and queries the result as the mouse moves. `pnpm run build:native && pnpm run build && node examples/interactive/server.ts`
 - [train-tracks](train-tracks): trains reading one track through their own replacements, with a spec of its own. `pnpm run build:native && pnpm run build && node examples/train-tracks/server.ts`
 - [lightning](lightning): a burst of path queries per strike, drawn as bolts. `pnpm run build:native && pnpm run build && node examples/lightning/server.ts`
 - [blackout](blackout): a city whose lights go out where only a tripped substation feeds them. `pnpm run build:native && pnpm run build && node examples/blackout/server.ts`

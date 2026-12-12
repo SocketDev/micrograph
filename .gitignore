@@ -4,3 +4,4 @@ dist/
 /target/
 /out/
 /.sizes/
+/examples/interactive/data/
