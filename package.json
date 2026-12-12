@@ -162,10 +162,6 @@
       "types": "./dist/projection/sbom-projection.d.ts",
       "default": "./dist/projection/sbom-projection.js"
     },
-    "./sharing": {
-      "types": "./dist/util/sharing.d.ts",
-      "default": "./dist/util/sharing.js"
-    },
     "./socket-overlays": {
       "types": "./dist/socket/socket-overlays.d.ts",
       "default": "./dist/socket/socket-overlays.js"

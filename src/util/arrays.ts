@@ -1,7 +1,3 @@
-export function arrayUniq<T>(arr: readonly T[] | undefined): T[] {
-  return Array.from(new Set(arr))
-}
-
 /**
  * The last index of ascending `sorted` whose value is at most `value`, or -1.
  * `hint`, the previous answer, makes calls in ascending order constant time.
@@ -37,11 +33,6 @@ export function lastAtMost(
     }
   }
   return low
-}
-
-export function sortedUniq(values: Iterable<number>): number[] {
-  const sorted = Array.from(values).sort((a, b) => a - b)
-  return sorted.filter((value, at) => at === 0 || value !== sorted[at - 1])
 }
 
 /** Each list's start in the lists laid end to end, and one past the last. */
