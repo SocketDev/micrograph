@@ -54,7 +54,7 @@ pub(crate) struct Mark {
 }
 
 impl Builder {
-    /// The codes of an input's members that are no list.
+    /// The codes of an input's members that are no string or list.
     pub const ABSENT: i32 = -1;
     pub const TRUE: i32 = -2;
     pub const OTHER: i32 = -3;

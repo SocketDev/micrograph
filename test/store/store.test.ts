@@ -333,6 +333,7 @@ describe('MicroSBOMStore', () => {
     expect(() => store.add({ kind: 'package', id: 'pkg:generic/\ud800@1' })).toThrow(
       new TypeError('A string that has a lone surrogate is not I-JSON'),
     )
+    expect(() => store.add({ kind: 'package', id: 'pkg:generic/\ud800@1' })).toThrow(TypeError)
     expect(store.size).toBe(0)
   })
 

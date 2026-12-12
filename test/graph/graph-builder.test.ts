@@ -165,8 +165,15 @@ describe('a builder over another spec', () => {
     expect(() => store.add({ of: 'stop', place, unmapped: 'yes' })).toThrow(
       `${ATLAS.rules.form}: stop has unmapped other than true`,
     )
-    expect(() => store.add({ of: 'stop', place: 'P' })).toThrow('stop place names no node P')
-    expect(() => store.add({ of: 'place', code: 5 })).toThrow(new TypeError('place code is no string'))
+    const refusals: readonly [GraphBuilderInput, string][] = [
+      [{ of: 'stop', place: 'P' }, 'stop has no place'],
+      [{ of: 'stop', place: [place, 0.5] }, 'stop has no place'],
+      [{ of: 'place', code: 5 }, 'place has no code'],
+    ]
+    for (const [input, refused] of refusals) {
+      expect(() => store.add(input)).toThrow(GraphRecordError)
+      expect(() => store.add(input)).toThrow(`${ATLAS.rules.member}: ${refused}`)
+    }
     const size = store.size
     const batch = store.batch()
     batch.add({ of: 'stop', place })

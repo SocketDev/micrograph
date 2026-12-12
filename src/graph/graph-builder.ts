@@ -1,4 +1,3 @@
-import { refuseNonIJsonString } from '../util/canonical-json.js'
 import { engine } from '../engine/engine.js'
 import { GraphRecordError, GraphTextError, engineError } from './graph-errors.js'
 import { graphKindAt } from './graph-spec.js'
@@ -195,6 +194,10 @@ function slotNamesOf(kind: GraphKind): readonly string[] {
   return names
 }
 
+function isInt32(value: unknown): value is number {
+  return typeof value === 'number' && (value | 0) === value
+}
+
 // One input as the engine takes it, which picks its form; gives its strings' text.
 function encodeInput(spec: GraphSpec, fields: GraphBuilderInput, out: IntColumn): string {
   const kind = graphInputKind(spec, fields)
@@ -202,15 +205,11 @@ function encodeInput(spec: GraphSpec, fields: GraphBuilderInput, out: IntColumn)
   let text = ''
   for (const { name } of kind.strings) {
     const value = fields[name]
-    if (value === undefined) {
-      out.push(ABSENT)
-    } else if (typeof value === 'string') {
-      // A host's string that is not I-JSON is its TypeError, not a refusal of the record.
-      refuseNonIJsonString(value)
+    if (typeof value === 'string') {
       out.push(value.length)
       text += value
     } else {
-      throw new TypeError(`${kind.name} ${name} is no string`)
+      out.push(value === undefined ? ABSENT : OTHER)
     }
   }
   for (const name of kind.flagNames) {
@@ -219,17 +218,16 @@ function encodeInput(spec: GraphSpec, fields: GraphBuilderInput, out: IntColumn)
   }
   for (const name of slotNamesOf(kind)) {
     const value = fields[name]
+    const targets: readonly unknown[] = Array.isArray(value) ? value : [value]
     if (value === undefined) {
       out.push(ABSENT)
-    } else {
-      const targets: readonly unknown[] = Array.isArray(value) ? value : [value]
+    } else if (targets.every(isInt32)) {
       out.push(targets.length)
       for (const target of targets) {
-        if (typeof target !== 'number' || (target | 0) !== target) {
-          throw new Error(`${kind.name} ${name} names no node ${String(target)}`)
-        }
         out.push(target)
       }
+    } else {
+      out.push(OTHER)
     }
   }
   return text

@@ -12,9 +12,9 @@ use crate::work::{Done, Fail, error};
 impl Builder {
     /// Adds inputs that name stored nodes or each other, `!at` for input `at`,
     /// and gives each input's node. Each input is its kind, each of its kind's
-    /// strings by its length in UTF-16 code units of `text` or `ABSENT`, then
-    /// each of its kind's `input_members`: `ABSENT`, `TRUE`, `OTHER` for another
-    /// value, or a list by length and targets, which may repeat. The members
+    /// strings by its length in UTF-16 code units of `text`, `ABSENT` or
+    /// `OTHER`, then each of its kind's `input_members` as a list by length
+    /// and targets, which may repeat, `ABSENT`, `TRUE` or `OTHER`. The members
     /// choose the form. A refused batch leaves the store as it was.
     pub fn commit(&mut self, inputs: &[i32], text: &[u16]) -> Done<Vec<i32>> {
         self.atomically(|builder| {
@@ -147,10 +147,10 @@ impl Builder {
             symbols.clear();
             for field in &kind.strings {
                 let length = next(&mut at)?;
+                if length == Builder::OTHER || (length == Builder::ABSENT && !field.optional) {
+                    return Err(member_refusal(format!("{subject} has no {}", field.name)));
+                }
                 if length == Builder::ABSENT {
-                    if !field.optional {
-                        return Err(member_refusal(format!("{subject} has no {}", field.name)));
-                    }
                     symbols.push(None);
                     continue;
                 }
@@ -161,7 +161,10 @@ impl Builder {
                     return error("The text does not hold the inputs' strings");
                 };
                 unit += length;
-                i_json_utf16(units, &mut decoded)?;
+                i_json_utf16(units, &mut decoded).map_err(|fail| match fail {
+                    Fail::Error(message) => Fail::Type(message),
+                    fail => fail,
+                })?;
                 symbols.push(Some(self.intern(&decoded)?));
             }
             codes.clear();
@@ -191,7 +194,7 @@ impl Builder {
             for (slot, &member) in form.slots.iter().zip(&kind.slot_members[form.index]) {
                 let (code, list) = &codes[member];
                 if *code == Builder::TRUE || *code == Builder::OTHER {
-                    return error(format!("{subject} {} names no node", slot.name));
+                    return Err(member_refusal(format!("{subject} has no {}", slot.name)));
                 }
                 if !refs
                     && let Some(&target) = inputs[list.clone()].iter().find(|&&target| target < 0)

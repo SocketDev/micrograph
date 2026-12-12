@@ -47,6 +47,7 @@ fn units(text: &str) -> Vec<u16> {
 fn message(fail: Fail) -> String {
     match fail {
         Fail::Error(message) | Fail::Record { message, .. } => message,
+        Fail::Type(message) => format!("type: {message}"),
         _ => String::from("another failure"),
     }
 }
@@ -251,6 +252,10 @@ fn refuses_inputs_their_form_or_text_does_not_hold() {
     );
     assert_eq!(refused(&[PLACE, -2], &[]), "A string has length -2");
     assert_eq!(
+        refused(&[PLACE, OTHER], &[]),
+        "A3: place input 0 has no code"
+    );
+    assert_eq!(
         refused(&[PLACE, ABSENT], &[]),
         "A3: place input 0 has no code"
     );
@@ -265,15 +270,15 @@ fn refuses_inputs_their_form_or_text_does_not_hold() {
     );
     assert_eq!(
         refused(&[ATLAS_STOP, ABSENT, TRUE, ABSENT, ABSENT], &[]),
-        "stop input 0 place names no node"
+        "A3: stop input 0 has no place"
     );
     assert_eq!(
         refused(&[PLACE, 1], &earth[..1]),
-        "A string that has a lone surrogate is not I-JSON"
+        "type: A string that has a lone surrogate is not I-JSON"
     );
     assert_eq!(
         refused(&[PLACE, 1], &[0xFFFF]),
-        "A string that has noncharacter U+FFFF is not I-JSON"
+        "type: A string that has noncharacter U+FFFF is not I-JSON"
     );
     assert_eq!(refused(&[9], &[]), "No atlas kind 9");
 }

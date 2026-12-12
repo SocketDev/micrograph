@@ -56,9 +56,9 @@ export type NativeRecordBatch = { readonly block?: string; readonly text: string
 export type NativeRecords = { next(maxBytes: number): Promise<NativeRecordBatch> }
 
 // Inputs name stored nodes or each other, `~at` for input `at`. Each input is its kind, each of its
-// kind's strings by its length in `text`, in turn, or -1 for none, then each of its flags and its
-// forms' slots, each name once: -1 absent, -2 true, -3 another value, or a list by length and
-// targets, which may repeat. The engine picks the form. Refusals start `record:<rule>`, `text:` or
+// kind's strings by its length in `text`, in turn, then each of its flags and its forms' slots,
+// each name once, as a list by length and targets, which may repeat. -1 is absent, -3 another
+// value, and -2 a flag's true. The engine picks the form. Refusals start `record:<rule>`, `text:` or
 // `error:` and a newline, and leave the store as it was.
 export type NativeStore = {
   readonly size: number
