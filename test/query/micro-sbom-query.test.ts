@@ -5,13 +5,15 @@ import {
   MICRO_SBOM_OVERLAY_DECLARATIONS,
   defineGraphOverlayRegistry,
 } from '../../src/overlay/overlay-registry.js'
-import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { MicroSBOMOverlays, composeMicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { microSBOMQueryEngine, microSBOMStoreQueryEngine } from '../../src/query/micro-sbom-query.js'
 import { SOCKET_OVERLAY_DECLARATIONS, SOCKET_UNRESOLVED_OVERLAYS } from '../../src/socket/socket-overlays.js'
+import { MicroSBOMStore } from '../../src/store/store.js'
+import { CORPUS_REGISTRIES, readCorpus } from '../helpers/test-corpus.js'
 import { NATIVE, documentText, subjectPaths } from '../helpers/test-query.js'
 import { answered, identity, microSBOMOf } from '../helpers/test-utils.js'
 
-import type { GraphQueryEngine } from '../../src/query/graph-query.js'
+import type { GraphQueryEngine, GraphQueryNode, QueryExpr, GraphQuerySort } from '../../src/query/graph-query.js'
 
 const REGISTRY = defineGraphOverlayRegistry({ ...MICRO_SBOM_OVERLAY_DECLARATIONS, ...SOCKET_OVERLAY_DECLARATIONS })
 
@@ -140,5 +142,80 @@ describe('the caveat of a lowering', () => {
 
   it('names only what the group walk passes for uses', async () => {
     expect(await unresolvedOf(Q.subjects('group').under('use'))).toEqual([{ kind: 'unresolved', nodes: [4] }])
+  })
+})
+
+const PARTS = [1, 2, 3, 4, 5].flatMap(at => [`workspaces-${at}`, `modules-${at}`])
+const PART_REGISTRY = CORPUS_REGISTRIES['micro-sbom']
+
+type PartOverlays = MicroSBOMOverlays<string, Record<string, unknown>>
+
+async function written(overlays: PartOverlays): Promise<string> {
+  const pieces: string[] = []
+  for await (const piece of overlays.chunks()) {
+    pieces.push(piece)
+  }
+  return pieces.join('')
+}
+
+const COMPOSED_QUERIES: readonly (QueryExpr<GraphQuerySort> | GraphQueryNode)[] = [
+  Q.variants(),
+  Q.dependencies(Q.nodes('package'), undefined, 'all'),
+  Q.subjects('memberDependency').where(Q.overlay('declarations').exists()).ends(),
+  Q.why(Q.nodes('package'), 2, { total: true }),
+  Q.explain(Q.nodes('package'), ['declarations']),
+]
+
+async function answers(engine: GraphQueryEngine): Promise<unknown[]> {
+  const found: unknown[] = []
+  for (const query of COMPOSED_QUERIES) {
+    found.push(answered(await engine.run(engine.compile(query))).value)
+  }
+  return found
+}
+
+describe('Composing part by part', () => {
+  it('writes and answers as composing every part at once, in any order', async () => {
+    const parts = await Promise.all(
+      PARTS.map(name => MicroSBOMOverlays.load(readCorpus(`documents/${name}.json`), identity, PART_REGISTRY)),
+    )
+    const whole = await written(await composeMicroSBOMOverlays(PART_REGISTRY, identity, parts))
+    const forward = parts.map((_, at) => at)
+    const interleaved = [...forward.filter(at => at % 2 === 1), ...forward.filter(at => at % 2 === 0).toReversed()]
+    for (const order of [forward, forward.toReversed(), interleaved]) {
+      const composed: PartOverlays = new MicroSBOMOverlays(new MicroSBOMStore(identity), PART_REGISTRY)
+      for (const at of order) {
+        const part = parts[at]
+        if (!part) {
+          throw new Error(`No part ${at}`)
+        }
+        part.copyTo(composed, await composed.store.addStore(part.store))
+        const text = await written(composed)
+        const fromText = microSBOMQueryEngine(
+          new TextEncoder().encode(text),
+          await MicroSBOMOverlays.load(text, identity, PART_REGISTRY),
+        )
+        expect(await composed.engineValues('declarations')).toBeDefined()
+        expect(await answers(await microSBOMStoreQueryEngine(composed))).toEqual(await answers(fromText))
+      }
+      expect(await written(composed)).toBe(whole)
+    }
+  })
+
+  it('refuses values numbered after its store grew, never answering at shifted positions', async () => {
+    const [first, second] = await Promise.all(
+      ['workspaces-1', 'workspaces-2'].map(name =>
+        MicroSBOMOverlays.load(readCorpus(`documents/${name}.json`), identity, PART_REGISTRY),
+      ),
+    )
+    if (!first || !second) {
+      throw new Error('Two parts')
+    }
+    const composed: PartOverlays = new MicroSBOMOverlays(new MicroSBOMStore(identity), PART_REGISTRY)
+    first.copyTo(composed, await composed.store.addStore(first.store))
+    const engine = await microSBOMStoreQueryEngine(composed)
+    second.copyTo(composed, await composed.store.addStore(second.store))
+    const declared = Q.subjects('memberDependency').where(Q.overlay('declarations').exists()).ends()
+    await expect(engine.run(engine.compile(declared))).rejects.toThrow(/numbered apart/)
   })
 })

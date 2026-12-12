@@ -8,9 +8,11 @@ use napi_derive::napi;
 
 use micrograph::{Fail, Held, Pieces, Refusal, ValueCopies, held_values};
 
-use crate::loaded::{self, NativeLoaded, NativeUnder, listed, listed_all, nodes_at};
+use crate::loaded::{
+    self, NativeLoaded, NativeOverlayValues, NativeUnder, listed, listed_all, nodes_at,
+};
 use crate::overlay::{NativeRegistry, registries};
-use crate::store::{NativeNumbering, NativeStore, Shared, unbroken};
+use crate::store::{NativeNumbering, NativeStore, Shared, StoreTask, unbroken};
 use crate::{closed, failed, invalid, locked, overlay_refused, thrown};
 
 struct Bound {
@@ -350,6 +352,37 @@ impl NativeHeld {
                 texts,
             }
         })
+    }
+
+    /// The values of `overlay` for an engine to take as those of `key`, in
+    /// the numbering's positions; refuses a subject it does not number.
+    #[napi(ts_return_type = "Promise<NativeOverlayValues>")]
+    pub fn overlay_values(
+        &self,
+        overlay: u32,
+        numbering: &NativeNumbering,
+        key: String,
+    ) -> napi::Result<AsyncTask<StoreTask<NativeOverlayValues>>> {
+        let (size, cuts) = numbering.extent();
+        let numbering = numbering.of_store(&self.store)?.clone();
+        let held = HeldValues(self.bound.clone());
+        Ok(StoreTask::of(self.store.clone(), move |store| {
+            let store = locked(store);
+            unbroken(&store)?;
+            if !store.store.intact(cuts, size) {
+                return Err(thrown(Fail::Error(
+                    "The store dropped nodes the numbering numbers".into(),
+                )));
+            }
+            let values = held
+                .reading(|held| held.values_at(&store.store, overlay as usize, &numbering))?
+                .map_err(thrown)?;
+            Ok(NativeOverlayValues {
+                values: Arc::new(values),
+                numbering,
+                key,
+            })
+        }))
     }
 
     /// `from`'s values of its `overlay` as values of `into`, each node as `nodes` maps it.

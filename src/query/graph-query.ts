@@ -505,7 +505,7 @@ export type GraphOverlayView = {
   readonly revision: number
   subjectOf(name: string): string | undefined
   forEachText(name: string, visit: (positions: readonly number[], text: string) => void): Promise<void>
-  /** @internal Values the engine read itself, which `forEachText` would visit; none to visit them. */
+  /** @internal The values as the engine takes them, which `forEachText` would visit; none to visit them. */
   engineValues?(name: string): Promise<NativeOverlayValues | undefined>
 }
 

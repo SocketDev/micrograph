@@ -15,6 +15,7 @@ use crate::overlay::trees::{TreeMeter, Trees};
 use crate::overlay::write::laid_out::{ByKind, Subjects, add_by_kind, layouts_of};
 use crate::overlay::write::texts::Texts;
 use crate::overlay::write::write_overlays;
+use crate::query::overlays::{OverlayValues, ValuesBuilder};
 use crate::store::{Numbering, Pieces, Store};
 use crate::util::i_json::i_json_text;
 use crate::util::seeded::{HashMap, HashSet};
@@ -840,6 +841,34 @@ impl Held {
         }
         (positions, texts)
     }
+
+    /// Every value of `overlay` for an engine to take, refusing values whose
+    /// subject `numbering` does not number, as a write refuses them.
+    pub fn values_at(
+        &self,
+        store: &Store,
+        overlay: usize,
+        numbering: &Numbering,
+    ) -> Done<OverlayValues> {
+        self.intact(store)?;
+        let mut values = ValuesBuilder::default();
+        let mut path = Vec::new();
+        for subject in self.subjects(overlay) {
+            path.clear();
+            for &node in subject.path {
+                let Some(at) = numbering.position(node) else {
+                    return error(format!(
+                        "Overlay values name node {node}, which the numbering does not number"
+                    ));
+                };
+                path.push(at as i32);
+            }
+            for value in subject.values {
+                values.push_pooled(&path, &self.values, value);
+            }
+        }
+        Ok(values.done())
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -896,6 +925,22 @@ mod tests {
         assert!(document.ends_with(
             r#""o":[{"e":[[0,1]],"n":"definedAt","s":[0,0],"u":1},{"e":["a","b"],"n":"definedAt//file","s":[],"u":2}]}"#
         ), "{document}");
+    }
+
+    #[test]
+    fn hands_an_engine_every_value_or_refuses() {
+        let (mut store, mut held, [p, w, ..]) = held();
+        held.set(&store, "environment", &[p, w], r#"{"A":"1"}"#)
+            .expect("a value");
+        let overlay = held.overlay("environment").expect("an overlay");
+        let numbering = store.numbering(store.size()).expect("a numbering");
+        let values = held.values_at(&store, overlay, &numbering).expect("values");
+        assert_eq!(values.len(), 1);
+        let none = store.numbering(0).expect("a numbering");
+        assert!(matches!(
+            held.values_at(&store, overlay, &none),
+            Err(Fail::Error(message)) if message.ends_with("which the numbering does not number")
+        ));
     }
 
     #[test]
