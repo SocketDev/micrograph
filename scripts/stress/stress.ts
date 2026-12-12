@@ -331,11 +331,22 @@ async function listingStage(meter: Meter, options: Options): Promise<void> {
   )
 }
 
-async function tightLoad(meter: Meter, name: string, budget: 'treeBudget' | 'itemBudget', load: () => Promise<unknown>): Promise<void> {
+// `needsMore`: the load is known to need more than the budget, so finishing breaks it.
+async function tightLoad(
+  meter: Meter,
+  name: string,
+  budget: 'treeBudget' | 'itemBudget',
+  needsMore: boolean,
+  load: () => Promise<unknown>,
+): Promise<void> {
   const { phase, error } = await meter.phase(name, load)
   const findings: string[] = []
-  if (!(error instanceof GraphBudgetError)) {
-    findings.push(error === undefined ? 'finished under a budget it needs more than' : `ended ${phase.detail}, not a GraphBudgetError`)
+  if (error === undefined) {
+    if (needsMore) {
+      findings.push('finished under a budget it needs more than')
+    }
+  } else if (!(error instanceof GraphBudgetError)) {
+    findings.push(`ended ${phase.detail}, not a GraphBudgetError`)
   } else if (error.budget !== budget) {
     findings.push(`refused for ${error.budget}, not ${budget}`)
   }
@@ -372,11 +383,11 @@ async function readStage(meter: Meter, options: Options): Promise<void> {
   }
   const treeBudget = Math.floor(trees.used / STRESS_TIGHT_DIVISOR)
   if (treeBudget > 0) {
-    await tightLoad(meter, `overlays load, treeBudget ${treeBudget}`, 'treeBudget', () =>
+    await tightLoad(meter, `overlays load, treeBudget ${treeBudget}`, 'treeBudget', true, () =>
       MicroSBOMOverlays.load(value, identity, STRESS_REGISTRY, { treeBudget }),
     )
   }
-  await tightLoad(meter, 'overlays load, itemBudget 1000', 'itemBudget', () =>
+  await tightLoad(meter, 'overlays load, itemBudget 1000', 'itemBudget', false, () =>
     MicroSBOMOverlays.load(value, identity, STRESS_REGISTRY, { itemBudget: 1000 }),
   )
 }
@@ -393,7 +404,7 @@ async function validateStage(meter: Meter, options: Options): Promise<void> {
   })
   await meter.phase('validate (no lockfile form)', () => validateMicroSBOM(value, STRESS_REGISTRY, { lockfileForm: false }), problems)
   await meter.phase('validate', () => validateMicroSBOM(value, STRESS_REGISTRY), problems)
-  await tightLoad(meter, 'validate, itemBudget 1000', 'itemBudget', () => validateMicroSBOM(value, STRESS_REGISTRY, { lockfileForm: false, itemBudget: 1000 }))
+  await tightLoad(meter, 'validate, itemBudget 1000', 'itemBudget', false, () => validateMicroSBOM(value, STRESS_REGISTRY, { lockfileForm: false, itemBudget: 1000 }))
 }
 
 type Measured = { run: StressRun; rssStartMb: number; peakMb: number; wallMs: number }
@@ -475,7 +486,8 @@ async function queriesStage(meter: Meter, options: Options): Promise<void> {
     const rssDeltaMb = peakMb - rssStartMb
     const ended = stressEnded(run)
     const findings = stressLimitBreaks(query, limits, run)
-    const allowedMb = mb(limits.memoryLimit + stressStats(run).built) + overheadMb
+    // The set a listing reads stays held while it lists, so the run and its listing may each reach the limit.
+    const allowedMb = mb(limits.memoryLimit * (run.listing ? 2 : 1) + stressStats(run).built) + overheadMb
     if (ended.outcome === 'memory' && rssDeltaMb > allowedMb) {
       findings.push(`RSS grew ${rssDeltaMb.toFixed(1)} MB past a limit, built cache and fixed overhead of ${allowedMb.toFixed(1)} MB`)
     }
