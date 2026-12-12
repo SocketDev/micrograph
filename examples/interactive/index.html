@@ -262,8 +262,8 @@ function draw() {
   if (lit) {
     g.globalAlpha = 0.6; g.fillStyle = k.surface; g.fillRect(0, 0, W, H); g.globalAlpha = 1;
     for (const i of down) paint(i, k.down, r + 0.4);
-    for (const i of drop) paint(i, k.drop, r + 1);
     for (const i of up) paint(i, k.up, r + 0.4);
+    for (const i of drop) paint(i, k.drop, r + 1);
   }
   for (const [i, color] of [[focused, k.ink], [hovered, k.accent]]) {
     if (i < 0) continue;
