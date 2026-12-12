@@ -904,15 +904,14 @@ mod tests {
 
     #[test]
     fn counts_as_enumerating_condensed_paths_both_ways() {
-        let spec = Spec::compile(ROUTES).expect("spec");
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let mut random = Random(0x9e37_79b9_7f4a_7c15);
         let (mut parallel, mut cyclic, mut several) = (0, 0, 0);
         for _ in 0..400 {
             let routes = Routes::random(&mut random);
             let document = routes.document();
             let records = Records::parse(&spec, document.as_bytes()).expect("records");
-            let (model, _held) =
-                Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+            let model = Model::testing(&spec, "route", records);
             let from = spec.walks[model.walk].from;
             let first_route = (routes.next.len() + routes.detours.len()) as i32;
             let sources: Vec<i32> = (0..routes.routes.len() as i32)
@@ -1027,11 +1026,10 @@ mod tests {
             detours: Vec::new(),
             routes: vec![(vec![2 * layers - 1, 2 * layers], Vec::new())],
         };
-        let spec = Spec::compile(ROUTES).expect("spec");
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let document = routes.document();
         let records = Records::parse(&spec, document.as_bytes()).expect("records");
-        let (model, _held) =
-            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let model = Model::testing(&spec, "route", records);
         let from = spec.walks[model.walk].from;
         let route = routes.next.len() as i32;
         let targets: Vec<i32> = (0..routes.next.len() as i32).collect();

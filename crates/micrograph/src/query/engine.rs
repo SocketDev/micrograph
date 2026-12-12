@@ -11,8 +11,8 @@ use crate::query::cursor::Cursor;
 use crate::query::encode;
 use crate::query::ends::{Ends, Positions, words_for};
 use crate::query::explain::{Attributing, Explaining};
-use crate::query::members::{Crossings, Entry, Reads, Unresolved};
-use crate::query::model::Model;
+use crate::query::members::{Crossings, Entry, IdentityHits, Reads, Unresolved};
+use crate::query::model::{Model, Reverses, span_of};
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
 use crate::query::relation::{
@@ -347,6 +347,7 @@ pub struct Engine {
     overlay_index: OverlayIndex,
     host_marks: HostMarks,
     models: Cache<String, Arc<Model>>,
+    reverses: Arc<Reverses>,
     ends: Cache<String, Arc<Vec<i32>>>,
     universes: Cache<String, Arc<UniverseNodes>>,
     // Per subject kind and end nodes asked about, how many subjects end in each.
@@ -356,6 +357,7 @@ pub struct Engine {
     crossings: Cache<String, Arc<Crossings>>,
     readings: Cache<ReadingKey, Arc<Reading>>,
     unresolved: Cache<String, Arc<Unresolved>>,
+    unresolved_hits: Cache<String, Arc<IdentityHits>>,
     unresolved_revision: f64,
     // The (kind, form) pairs that carry some walk's `incomplete` flag.
     incomplete_forms: FxSet<(i32, usize)>,
@@ -450,6 +452,7 @@ impl Engine {
             overlay_index: OverlayIndex::default(),
             host_marks,
             models: Cache::default(),
+            reverses: Arc::default(),
             ends: Cache::default(),
             universes: Cache::default(),
             end_totals: Cache::default(),
@@ -457,6 +460,7 @@ impl Engine {
             crossings: Cache::default(),
             readings: Cache::default(),
             unresolved: Cache::default(),
+            unresolved_hits: Cache::default(),
             unresolved_revision: 0.0,
             incomplete_forms,
             default_memory_limit,
@@ -477,6 +481,7 @@ impl Engine {
         }
         self.models
             .evict_nested(&victims, |model| model.evict(&victims));
+        self.reverses.evict(&victims);
         self.space.evict(&victims);
         self.ends.evict(&victims);
         self.universes.evict(&victims);
@@ -485,6 +490,7 @@ impl Engine {
         self.crossings.evict(&victims);
         self.readings.evict(&victims);
         self.unresolved.evict(&victims);
+        self.unresolved_hits.evict(&victims);
         self.overlay_index.evict(&victims);
     }
 
@@ -498,6 +504,7 @@ impl Engine {
             overlay_index,
             host_marks,
             models,
+            reverses,
             ends,
             universes,
             end_totals,
@@ -505,6 +512,7 @@ impl Engine {
             crossings,
             readings,
             unresolved,
+            unresolved_hits,
             unresolved_revision: _,
             incomplete_forms,
             default_memory_limit: _,
@@ -517,6 +525,10 @@ impl Engine {
                 Err(shared) => parts.push(("model (shared)", Box::new(shared))),
             }
         }
+        match Arc::try_unwrap(reverses) {
+            Ok(reverses) => parts.push(("reverses", Box::new(reverses))),
+            Err(shared) => parts.push(("reverses (shared)", Box::new(shared))),
+        }
         parts.extend(space.parts());
         parts.extend([
             ("ends", Box::new(ends) as Box<dyn std::any::Any>),
@@ -526,6 +538,7 @@ impl Engine {
             ("crossings", Box::new(crossings)),
             ("readings", Box::new(readings)),
             ("unresolved", Box::new(unresolved)),
+            ("unresolved_hits", Box::new(unresolved_hits)),
             ("overlay_index", Box::new(overlay_index)),
             ("overlays (engine)", Box::new(overlays)),
             ("host_marks", Box::new(host_marks)),
@@ -562,9 +575,10 @@ impl Engine {
             Lookup::Hit(model) => return Ok(model.clone()),
             Lookup::Build(frame) => frame,
         };
-        let (model, building) = Model::load(&self.spec, walk, &self.records, work)?;
+        let graph = &self.space.graph;
+        let spans = |kind: i32| span_of(graph.block(kind));
+        let model = Model::load(&self.spec, walk, &self.records, spans, &self.reverses, work)?;
         let model = Arc::new(model);
-        drop(building);
         self.models
             .keep_arc(work, frame, walk.to_string(), model.clone())?;
         Ok(model)
@@ -750,10 +764,15 @@ impl Engine {
             Some(_) => Some(self.crossings_of(walk, work)?),
             None => None,
         };
+        let reaching = match unresolved.nodes.is_empty() && crossings.is_none() {
+            true => None,
+            false => Some((model.identities(work)?, self.unresolved_hits(walk, work)?)),
+        };
         Ok(Reads {
             from: self.spec.walks[model.walk].from,
             model,
             unresolved,
+            reaching,
             crossings,
             entry,
         })
@@ -824,7 +843,7 @@ impl Engine {
         let crossing = entry.is_some();
         let onward = span == Span::Around;
         let within = Within::new(model, targets, (crossing, onward), work)?;
-        let read = within.sources(model, sources, work)?;
+        let read = within.sources(sources, work)?;
         let from = self.spec.walks[model.walk].from;
         let (reading, holding) = Reading::read(model, from, &read, (entry, Some(&within)), work)?;
         drop((read, within));
@@ -848,6 +867,7 @@ impl Engine {
         };
         if revision != self.unresolved_revision {
             self.unresolved.clear();
+            self.unresolved_hits.clear();
             self.unresolved_revision = revision;
         }
         let frame = match self.unresolved.find(work, walk)? {
@@ -862,6 +882,20 @@ impl Engine {
         self.unresolved
             .keep_arc(work, frame, walk.to_string(), built.clone())?;
         Ok((model, built))
+    }
+
+    fn unresolved_hits(&mut self, walk: &str, work: &mut Work) -> Done<Arc<IdentityHits>> {
+        let (model, unresolved) = self.unresolved_of(walk, work)?;
+        let frame = match self.unresolved_hits.find(work, walk)? {
+            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Build(frame) => frame,
+        };
+        let (built, building) = unresolved.hits(&model, work)?;
+        let built = Arc::new(built);
+        drop(building);
+        self.unresolved_hits
+            .keep_arc(work, frame, walk.to_string(), built.clone())?;
+        Ok(built)
     }
 
     fn is_incomplete(&self, node: i32) -> bool {
@@ -903,9 +937,7 @@ impl Engine {
         let mut marks: Vec<i32> = subjects
             .iter()
             .copied()
-            .filter(|&at| {
-                usize::try_from(at).ok().and_then(|at| model.kinds.get(at)) == Some(&node)
-            })
+            .filter(|&at| model.kind(at) == node)
             .collect();
         // A mark is the node's, so a walk without `via` marks through another walk's over its kind.
         let mut vias: Vec<usize> = self
@@ -2305,9 +2337,10 @@ impl Scope<'_> {
         let spec = engine.spec.clone();
         if let Some(Level::Walk { walk, .. }) = spec.subjects[subject].levels.last() {
             let model = engine.model(walk, self.work)?;
+            let identities = model.identities(self.work)?;
             let mut reached = SetBuilder::new(&engine.space, kind, self.work)?;
             model.each_hit(nodes, self.work, &mut |work, identity, found| {
-                for &source in model.sources_of(identity) {
+                for &source in identities.sources_of(identity) {
                     for &node in found {
                         work.one()?;
                         reached.end_at_every(source, node)?;
@@ -2358,7 +2391,7 @@ impl Scope<'_> {
             if engine.space.total_by(shape, a, self.work)? == 0 {
                 continue;
             }
-            let roots = model.roots.of(a);
+            let roots = model.roots(a);
             self.work.steps(roots.len())?;
             for &root in roots {
                 rooted.end_at_every(a, root)?;
@@ -2642,11 +2675,12 @@ impl Scope<'_> {
         let spec = engine.spec.clone();
         if let Some(Level::Walk { walk, .. }) = spec.subjects[subject].levels.last() {
             let model = engine.model(walk, self.work)?;
+            let identities = model.identities(self.work)?;
             let space = &mut engine.space;
             model.each_hit(ends, self.work, &mut |work, identity, reached| {
                 let mut total = 0.0;
-                work.steps(model.sources_of(identity).len())?;
-                for &source in model.sources_of(identity) {
+                work.steps(identities.sources_of(identity).len())?;
+                for &source in identities.sources_of(identity) {
                     total += space.total_by(shape_at, source, work)? as f64;
                 }
                 work.steps(reached.len())?;
@@ -2798,10 +2832,13 @@ impl Scope<'_> {
     ) -> Done<Value> {
         let model = engine.model(walk, self.work)?;
         let seeds = self.nodes_of(engine, input, scope)?;
-        let edges = if forward {
-            &model.step
-        } else {
-            &model.reverse_step
+        let reverse = match forward {
+            true => None,
+            false => Some(model.reverse(self.work)?),
+        };
+        let edges = |node: i32| match &reverse {
+            Some(reverse) => reverse.of(node),
+            None => model.step(node),
         };
         if !forward {
             self.passed_steps(engine, walk)?;
@@ -2824,7 +2861,7 @@ impl Scope<'_> {
             if depth.is_some_and(|depth| level >= depth) {
                 break;
             }
-            let next = edges.of(queue[head]);
+            let next = edges(queue[head]);
             head += 1;
             self.work.steps(next.len() + 1)?;
             for &child in next {
@@ -2875,10 +2912,10 @@ impl Scope<'_> {
         let wanted = node_set(nodes, self.work)?;
         let (mut by_pair, mut held) = (FxMap::<i32, Vec<i32>>::default(), self.work.ticket());
         for source in 0..model.size as i32 {
-            let pairs = model.rewrites.of(source);
+            let pairs = model.rewrites(source);
             self.work.steps(pairs.len() + 1)?;
             for &pair in pairs {
-                let from = model.pair_from.get(pair as usize).copied().unwrap_or(-1);
+                let (from, _) = model.pair(pair);
                 if !wanted.contains(&from) {
                     continue;
                 }
@@ -2896,8 +2933,8 @@ impl Scope<'_> {
             .into_iter()
             .map(|(pair, sources)| RewriteUse {
                 pair,
-                from: model.pair_from.get(pair as usize).copied().unwrap_or(-1),
-                to: model.pair_to.get(pair as usize).copied().unwrap_or(-1),
+                from: model.pair(pair).0,
+                to: model.pair(pair).1,
                 sources,
             })
             .collect();
@@ -2915,6 +2952,8 @@ impl Scope<'_> {
     ) -> Done<Occurrences> {
         let walk_name = engine.walk_ending(kind)?;
         let model = engine.model(&walk_name, self.work)?;
+        let identities = model.identities(self.work)?;
+        let entering = model.entering(self.work)?;
         let crosses = engine
             .spec
             .walk(&walk_name)
@@ -2927,11 +2966,8 @@ impl Scope<'_> {
                      (pending, queued): (&mut Vec<i32>, &mut Ticket),
                      work: &mut Work|
          -> Done<()> {
-            for &source in model.sources_of(identity) {
-                let owners = model
-                    .owners
-                    .as_ref()
-                    .map_or(&[][..], |owners| owners.of(source));
+            for &source in identities.sources_of(identity) {
+                let owners = entering.owners.of(source);
                 work.steps(1 + owners.len())?;
                 queued.room(pending, owners.len())?;
                 pending.extend_from_slice(owners);
@@ -2942,7 +2978,7 @@ impl Scope<'_> {
         let (mut reaching, mut known) = (FxSet::<i32>::default(), self.work.ticket());
         let (mut pending, mut queued) = (Vec::<i32>::new(), self.work.ticket());
         model.each_hit(&targets, self.work, &mut |work, identity, found| {
-            for &source in model.sources_of(identity) {
+            for &source in identities.sources_of(identity) {
                 for &node in found {
                     work.one()?;
                     reached.end_at_every(source, node)?;
@@ -2969,7 +3005,7 @@ impl Scope<'_> {
                 .flat_map(|crossings| crossings.by_into(next))
             {
                 self.work.one()?;
-                let sources = model.sources_of(crossing.identity);
+                let sources = identities.sources_of(crossing.identity);
                 using.room(&mut uses, sources.len())?;
                 uses.extend(sources.iter().map(|&source| (source, crossing.node)));
                 if !reaching.contains(&crossing.identity) {
@@ -3524,8 +3560,10 @@ impl Scope<'_> {
 
     fn passed_from(&mut self, engine: &mut Engine, walk: &str, sources: &[i32]) -> Done<()> {
         let (model, unresolved) = engine.unresolved_of(walk, self.work)?;
+        let identities = model.identities(self.work)?;
+        let found = engine.unresolved_hits(walk, self.work)?;
         for &source in sources {
-            let hits = unresolved.hits.get(model.identity(source));
+            let hits = found.get(identities.identity(source));
             self.work.steps(1 + hits.len())?;
             self.caveat.extend(hits.iter().copied())?;
             if unresolved.sources.binary_search(&source).is_ok() {
@@ -3760,7 +3798,8 @@ mod tests {
     // A model and one of its shadows, as a run builds them.
     fn shadowed(engine: &mut Engine, work: &mut Work) -> Result<(), Fail> {
         let model = engine.model("route", work)?;
-        let context = model.context_of(7).expect("a rewrite");
+        let contexts = model.contexts(work)?;
+        let context = model.context_of(&contexts, 7).expect("a rewrite");
         model.shadow(context, work).map(|_| ())
     }
 
