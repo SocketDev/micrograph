@@ -78,7 +78,7 @@ describe('a spec compiled natively', () => {
   it('compiles mutated specs as compileGraphSpec does', () => {
     const next = random(0x2545f491)
     const pick = (bound: number) => below(next, bound)
-    const bases = ['src/format/micro-sbom-spec.json', 'src/testing/test-atlas-spec.json'].map(specBase)
+    const bases = ['src/format/micro-sbom-spec.json', 'test/helpers/test-atlas-spec.json'].map(specBase)
     const pool: unknown[] = [null, true, false, 0, 1, 2, -1, 1.5, '', [], {}, [[]], ['reached'], 'cycle', '0', '10', ...TEXTS.map(([text]) => text)]
     for (const base of bases) {
       pool.push(...new Set(texts(base)))
@@ -131,7 +131,7 @@ describe('a spec compiled natively', () => {
   })
 
   it('refuses lone surrogates and noncharacters as compileGraphSpec does', () => {
-    const base = specBase('src/testing/test-atlas-spec.json')
+    const base = specBase('test/helpers/test-atlas-spec.json')
     for (const [text, refused] of TEXTS) {
       for (const json of [
         editedSpec(base, [{ path: ['name'], value: text }]),
@@ -145,7 +145,7 @@ describe('a spec compiled natively', () => {
   })
 
   it('refuses a spec nested past the limit as compileGraphSpec does', () => {
-    const base = specBase('src/testing/test-atlas-spec.json')
+    const base = specBase('test/helpers/test-atlas-spec.json')
     // An unread root member holds the nesting below the root.
     const nested = (depth: number) => {
       let value: unknown = 1

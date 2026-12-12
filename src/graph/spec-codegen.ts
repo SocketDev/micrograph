@@ -1,3 +1,5 @@
+import { posix } from 'node:path'
+
 import { graphMemberKey } from './graph-spec.js'
 
 import type {
@@ -14,7 +16,7 @@ export type GraphTypeNames = {
   readonly prefix: string
   // Of the `const` listing the subject kinds.
   readonly subjectKinds: string
-  // The folder of `src/` the generated file is in.
+  // The generated file's folder, relative to `src/`.
   readonly folder: string
 }
 
@@ -347,7 +349,8 @@ function withHostSource(spec: GraphSpec, prefix: string): string {
 }
 
 function moduleFrom(at: string, folder: string, module: string): string {
-  return at === folder ? `./${module}.js` : `../${folder}/${module}.js`
+  const path = posix.relative(posix.join('/src', at), posix.join('/src', folder, `${module}.js`))
+  return path.startsWith('../') ? path : `./${path}`
 }
 
 function lowerFirst(name: string): string {

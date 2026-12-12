@@ -18,7 +18,7 @@ export type SpecCase = {
 }
 
 const MICRO_SBOM = 'src/format/micro-sbom-spec.json'
-const ATLAS = 'src/testing/test-atlas-spec.json'
+const ATLAS = 'test/helpers/test-atlas-spec.json'
 
 export function specBase(base: string): unknown {
   return JSON.parse(readFileSync(new URL(`../../${base}`, import.meta.url), 'utf8'))

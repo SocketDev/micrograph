@@ -13,7 +13,7 @@ declare module 'vitest' {
   }
 }
 
-const SOURCES = fileURLToPath(new URL('..', import.meta.url))
+const SOURCES = fileURLToPath(new URL('../..', import.meta.url))
 const WORKER = fileURLToPath(new URL('./test-isolation-worker.ts', import.meta.url))
 const TARGET = fileURLToPath(new URL('../../target', import.meta.url))
 
@@ -37,7 +37,7 @@ export default function setup(project: TestProject): () => void {
         '--target', 'esnext',
         '--resolveJsonModule',
         '--rootDir', SOURCES,
-        '--outDir', join(out, 'src'),
+        '--outDir', out,
         WORKER,
       ],
       { stdio: 'inherit' },
@@ -48,7 +48,7 @@ export default function setup(project: TestProject): () => void {
   }
   project.provide(
     'isolationWorker',
-    pathToFileURL(join(out, 'src', 'testing', 'test-isolation-worker.js')).href,
+    pathToFileURL(join(out, 'test', 'helpers', 'test-isolation-worker.js')).href,
   )
   return remove
 }

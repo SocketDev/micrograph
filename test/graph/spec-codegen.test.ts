@@ -97,7 +97,7 @@ describe('the generated files', () => {
       graphTypesSource(compileGraphSpec(atlasJson), 'test-atlas-spec.json', {
         prefix: 'Atlas',
         subjectKinds: 'ATLAS_SUBJECT_KINDS',
-        folder: 'testing',
+        folder: '../test/helpers',
       }),
     ).toMatchFileSnapshot('../helpers/test-atlas.generated.ts')
   })
@@ -115,7 +115,7 @@ describe('the generated files', () => {
           specs: 'ATLAS_OVERLAY_SPECS',
           subjectKinds: 'ATLAS_SUBJECT_KINDS',
           subjectKindsFrom: './test-atlas.generated.js',
-          folder: 'testing',
+          folder: '../test/helpers',
         },
       ),
     ).toMatchFileSnapshot('../helpers/test-atlas-overlays.generated.ts')
