@@ -35,7 +35,7 @@ const SMOKE_QUERIES = [
   'count.hot',
   'graph.many',
   'introducedBy.many',
-  'overlay.advised.mirrored.runtime',
+  'overlay.advised.mirrored.run',
   'overlay.advised.testOnly.members',
 ]
 // Time limits are left to the stress run: a smoke size's queries take too few milliseconds to time.
@@ -75,7 +75,7 @@ beforeAll(async () => {
 
 describe('the stress generator', () => {
   it('writes the same document for the same seed', () => {
-    expect(createHash('sha256').update(text).digest('hex')).toBe('1870d5b9b4ed585c7c977fc2362edb7a011ef4a5f5b2c9c4090834ceca90679b')
+    expect(createHash('sha256').update(text).digest('hex')).toBe('a389b53db827a2518df9422450cdd0ee76c67b55334267644e8b6ab80690eae6')
   })
 
   it('writes a document the spec accepts, lockfile form included', async () => {
@@ -106,8 +106,10 @@ describe('the stress generator', () => {
       'definedAt',
       'environment',
       'example.advisory',
+      'example.digest',
       'example.license',
       'example.repository',
+      'example.stage',
       'maven.scope',
       'producer',
       'socket.dev',
