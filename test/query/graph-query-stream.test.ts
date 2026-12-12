@@ -90,6 +90,8 @@ function itemsOf(value: GraphQueryValue): readonly unknown[] {
       return value.reaches
     case 'graph':
       return value.graphs
+    case 'components':
+      return value.components
     default:
       return value.listings
   }

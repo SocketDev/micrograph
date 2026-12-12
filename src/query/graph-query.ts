@@ -88,7 +88,7 @@ export type GraphQueryNode =
       readonly sources: GraphQueryNode
       readonly targets: GraphQueryNode
     }
-  | { readonly op: 'all' | 'reaches' | 'graph' | 'sources'; readonly input: GraphQueryNode }
+  | { readonly op: 'all' | 'reaches' | 'graph' | 'components' | 'sources'; readonly input: GraphQueryNode }
   | { readonly op: 'introducedBy'; readonly packages: GraphQueryNode; readonly cross?: GraphCrossingEntry }
   | { readonly op: 'variants'; readonly workspaces?: GraphQueryNode }
   | {
@@ -130,6 +130,7 @@ export type GraphQuerySort =
   | 'all'
   | 'reaches'
   | 'graph'
+  | 'components'
   | 'why'
   | 'dropped'
   | 'variants'
@@ -328,6 +329,10 @@ export class PathsExpr<W extends string> extends QueryExpr<`paths:${W}`> {
   }
   graph(): QueryExpr<'graph'> {
     return new QueryExpr({ op: 'graph', input: this.node }, 'graph')
+  }
+  /** The strongly connected components of the sources' graphs with a cycle, more states first. */
+  components(): QueryExpr<'components'> {
+    return new QueryExpr({ op: 'components', input: this.node }, 'components')
   }
   sources(): NodesExpr {
     return new NodesExpr({ op: 'sources', input: this.node })
@@ -692,6 +697,11 @@ export type GraphSourceReads = { readonly source: number; readonly reads: readon
 
 export type GraphItem = GraphBlock | GraphSourceReads
 
+/** A strongly connected component with a cycle: in each of `reads`, the states of `nodes`; or states of several reads, joined by crossings. Ascending. */
+export type GraphComponent =
+  | { readonly reads: readonly number[]; readonly nodes: readonly number[] }
+  | { readonly states: readonly (readonly [read: number, node: number])[] }
+
 export type GraphQueryValue =
   | GraphNodes
   | { readonly sort: 'subjects'; readonly set: GraphSubjectSet }
@@ -703,6 +713,7 @@ export type GraphQueryValue =
   | { readonly sort: 'all'; readonly listings: readonly GraphAllListing[] }
   | { readonly sort: 'reaches'; readonly reaches: readonly GraphReach[] }
   | { readonly sort: 'graph'; readonly graphs: readonly GraphItem[] }
+  | { readonly sort: 'components'; readonly components: readonly GraphComponent[] }
   | { readonly sort: 'why'; readonly listings: readonly GraphWhyListing[] }
   | { readonly sort: 'dropped'; readonly listings: readonly GraphDropped[] }
   | { readonly sort: 'variants'; readonly listings: readonly GraphVariant[] }
@@ -1169,6 +1180,8 @@ function joined(runs: readonly GraphQueryValue[]): GraphQueryValue {
       return { sort: 'reaches', reaches: entries(runs, 'reaches', run => run.reaches) }
     case 'graph':
       return { sort: 'graph', graphs: entries(runs, 'graph', run => run.graphs) }
+    case 'components':
+      return { sort: 'components', components: entries(runs, 'components', run => run.components) }
     case 'why':
       return { sort: 'why', listings: entries(runs, 'why', run => run.listings) }
     case 'dropped':
