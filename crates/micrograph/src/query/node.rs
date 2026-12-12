@@ -183,6 +183,13 @@ pub enum Node {
         #[serde(rename = "bySource")]
         by_source: bool,
     },
+    Dropped {
+        packages: Box<Node>,
+        sources: Option<Box<Node>>,
+        cross: Option<Entry>,
+        #[serde(rename = "bySource")]
+        by_source: bool,
+    },
     Explain {
         packages: Box<Node>,
         overlays: Vec<String>,
@@ -231,6 +238,7 @@ impl Node {
             Node::All { .. } => "all",
             Node::Paths { .. } => "paths",
             Node::Why { .. } => "why",
+            Node::Dropped { .. } => "dropped",
             Node::IntroducedBy { .. } => "introducedBy",
             Node::Dependents { .. } => "dependents",
             Node::Dependencies { .. } => "dependencies",
@@ -282,6 +290,7 @@ enum Sort {
     Reaches,
     Graph,
     Why,
+    Dropped,
     Variants,
     Explain,
 }
@@ -300,6 +309,7 @@ impl Sort {
             Sort::Reaches => "reaches".into(),
             Sort::Graph => "graph".into(),
             Sort::Why => "why".into(),
+            Sort::Dropped => "dropped".into(),
             Sort::Variants => "variants".into(),
             Sort::Explain => "explain".into(),
         }
@@ -846,6 +856,15 @@ impl<'a> Compiler<'a> {
                 self.domain_sources(packages, sources.as_deref(), cross.is_some(), op, deeper)?;
                 positive(*k, "k", op)?;
                 Sort::Why
+            }
+            Node::Dropped {
+                packages,
+                sources,
+                cross,
+                ..
+            } => {
+                self.domain_sources(packages, sources.as_deref(), cross.is_some(), op, deeper)?;
+                Sort::Dropped
             }
             Node::Explain {
                 packages,

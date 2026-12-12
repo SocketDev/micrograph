@@ -1,5 +1,6 @@
 import { canonicalJson } from '../util/canonical-json.js'
 import { dependenciesOf as dependenciesByPackage } from './test-domain.js'
+import { referenceDropped } from './test-dropped-reference.js'
 import { type ReferencePaths, chainedPaths, nearTargets, placedPaths, referenceGraphItems, referencePaths, referenceWhy } from './test-paths-reference.js'
 import { type SubjectKind, type SubjectPath, isSubjectKind, referenceSubjects } from './test-subjects-reference.js'
 import {
@@ -490,6 +491,29 @@ export function referenceAnswer(
             })),
           },
         }
+      }
+      case 'dropped': {
+        const packages = nodesOf(evaluate(at.packages, scope))
+        const sources = at.sources ? nodesOf(evaluate(at.sources, scope)) : of('member')
+        const removed = new Set([...dependenciesOf(packages).values()].flat())
+        const paths = pathsOf(groups, sources, [...removed], at.cross)
+        add(paths.caveat(sources))
+        const items = (at.bySource ? sources.map(source => [source]) : [sources]).flatMap(read => {
+          const found = referenceDropped(paths.reading(read), node => removed.has(node), node => slotOf(node, 'package'), packages)
+          if (!found) {
+            return []
+          }
+          const caveat = paths.caveat(read)
+          return [
+            {
+              ...(at.bySource ? { source: read[0] ?? -1 } : {}),
+              ...found,
+              unresolved: caveat.filter(node => !isIncomplete(node)),
+              incomplete: caveat.filter(isIncomplete),
+            },
+          ]
+        })
+        return { sort: 'answer', value: { sort: 'dropped', listings: items } }
       }
       case 'introducedBy': {
         const packages = nodesOf(evaluate(at.packages, scope))

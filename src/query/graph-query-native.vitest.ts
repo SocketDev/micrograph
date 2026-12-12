@@ -80,6 +80,8 @@ const queries: QueryExpr<GraphQuerySort>[] = [
   crossed.reaches(),
   crossed.sources(),
   crossed.shortest(3),
+  Q.dropped(Q.nodes('package').except(packages(tests))),
+  Q.dropped(Q.nodes('package').except(packages(tests)), { cross: 'all', bySource: true }),
   Q.let('all', Q.subjects('use'), all => all.except(all.except(tests)).ends()),
 ]
 

@@ -1,4 +1,8 @@
+mod dropped;
+
 use std::sync::Arc;
+
+pub use dropped::Dropped;
 
 use crate::query::counts::{Count, Counts, affords, sized};
 use crate::query::hits::{Components, Lists};

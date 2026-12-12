@@ -15,7 +15,7 @@ use crate::query::members::{Crossings, Entry, Unresolved};
 use crate::query::model::Model;
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
-use crate::query::relation::{Chained, Placed, Reach, Relation, Why};
+use crate::query::relation::{Chained, Dropped, Placed, Reach, Relation, Why};
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Listers, Operation, Row, SetBuilder, Space, SubjectSet,
     charge_sort, combine_sets, lift_to, lower_one, lower_to, sorted_unique,
@@ -146,6 +146,7 @@ pub enum Value {
     Shortest(Arc<Chained<(i32, i32)>>),
     All(Arc<Placed>),
     Why(Arc<Why>),
+    Dropped(Arc<Vec<Dropped>>),
     Variants(Arc<Vec<Variant>>),
     Explain(Arc<Vec<Explanation>>),
 }
@@ -171,6 +172,7 @@ impl HeapBytes for Value {
             Value::Shortest(found) => shared_bytes(found),
             Value::All(found) => shared_bytes(found),
             Value::Why(found) => shared_bytes(found),
+            Value::Dropped(found) => shared_bytes(found),
             Value::Variants(found) => shared_bytes(found),
             Value::Explain(found) => shared_bytes(found),
         }
@@ -201,6 +203,7 @@ impl Value {
             Value::Reaches(_) => "reaches",
             Value::Graphs(_) => "graph",
             Value::Why(_) => "why",
+            Value::Dropped(_) => "dropped",
             Value::Variants(_) => "variants",
             Value::Explain(_) => "explain",
             Value::Shortest(_) => "shortest",
@@ -1283,6 +1286,38 @@ impl Scope<'_> {
                     )?)))
                 },
             ),
+            Node::Dropped {
+                packages,
+                sources,
+                cross,
+                by_source,
+            } => {
+                let spec = engine.spec.clone();
+                let (domain, _) = spec.domain_walk()?;
+                let found = self.domain_paths(
+                    engine,
+                    (packages, sources, *cross),
+                    scope,
+                    |relation, named, engine, work| {
+                        let asked: Vec<i32> = named.iter().map(|&(package, _)| package).collect();
+                        let graph = &engine.space.graph;
+                        relation.dropped(
+                            *by_source,
+                            &asked,
+                            |node, work| {
+                                if graph.kind_of(node) == domain.dependencies.kind {
+                                    packages_named(graph, domain, node, work)
+                                } else {
+                                    Ok(Vec::new())
+                                }
+                            },
+                            |caveat| engine.split(caveat),
+                            work,
+                        )
+                    },
+                )?;
+                Ok(Value::Dropped(Arc::new(found.into_vec())))
+            }
             Node::Explain {
                 packages,
                 overlays,
@@ -1298,14 +1333,20 @@ impl Scope<'_> {
                     engine,
                     (packages, sources, *cross),
                     scope,
-                    |relation, named, space, work| {
+                    |relation, named, engine, work| {
                         let mut found = Held::new(work);
                         for (package, targets) in named {
                             let explained = relation.explained(targets, work)?;
                             if !explained.states.is_empty() {
                                 let held = work.take(explained.heap_bytes())?;
-                                let unranked = attributing
-                                    .explain(&model, walk, package, explained, space, work)?;
+                                let unranked = attributing.explain(
+                                    &model,
+                                    walk,
+                                    package,
+                                    explained,
+                                    &mut engine.space,
+                                    work,
+                                )?;
                                 drop(held);
                                 found.push(unranked, work)?;
                             }
@@ -1371,7 +1412,7 @@ impl Scope<'_> {
         engine: &mut Engine,
         (packages, sources, cross): (&Node, &Option<Box<Node>>, Option<node::Entry>),
         scope: &mut HashMap<String, Value>,
-        then: impl FnOnce(&Relation, Named, &mut Space, &mut Work) -> Done<T>,
+        then: impl FnOnce(&Relation, Named, &mut Engine, &mut Work) -> Done<T>,
     ) -> Done<T> {
         let spec = engine.spec.clone();
         let (domain, walk) = spec.domain_walk()?;
@@ -1384,7 +1425,7 @@ impl Scope<'_> {
         let listers = Self::named_by(engine, domain, self.work)?;
         let (named, targets) = dependencies_of(&packages, &listers, self.work)?;
         let relation = self.paths_relation(engine, &domain.walk, cross, &sources, &targets)?;
-        then(&relation, named, &mut engine.space, self.work)
+        then(&relation, named, engine, self.work)
     }
 
     fn named_by(engine: &mut Engine, domain: &Domain, work: &mut Work) -> Done<Arc<Listers>> {
