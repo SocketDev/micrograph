@@ -24,7 +24,7 @@ import {
   unreachedWalk,
 } from './test-walk-reference.js'
 
-import type { GraphCrossingEntry, GraphQueryNode } from '../../src/query/graph-query.js'
+import type { GraphCrossingEntry, GraphQueryArg, GraphQueryNode, GraphValuePredicate } from '../../src/query/graph-query.js'
 
 export type ReferenceOverlay = {
   readonly kind: SubjectKind
@@ -97,6 +97,11 @@ function globMatches(glob: string, text: string): boolean {
   return from(0, 0)
 }
 
+// Values `eq`, `in` and `equals` compare with are data, whatever they hold.
+function isComparedValue(holder: object, name: string): boolean {
+  return name === 'equals' || ('pred' in holder && (holder.pred === 'eq' || holder.pred === 'in') && name !== 'pred')
+}
+
 function paramNames(value: unknown, found: Set<string>): Set<string> {
   if (Array.isArray(value)) {
     value.forEach(item => paramNames(item, found))
@@ -104,9 +109,45 @@ function paramNames(value: unknown, found: Set<string>): Set<string> {
     if ('arg' in value && value.arg === 'param' && 'name' in value && typeof value.name === 'string') {
       found.add(value.name)
     }
-    Object.entries(value).forEach(([name, item]) => name === 'equals' || paramNames(item, found))
+    Object.entries(value).forEach(([name, item]) => isComparedValue(value, name) || paramNames(item, found))
   }
   return found
+}
+
+function isJsonObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Two-valued: a value of a type a test does not take fails it. */
+function predicateHolds(pred: GraphValuePredicate, value: unknown, globs: (arg: GraphQueryArg) => readonly string[]): boolean {
+  const holds = (test: GraphValuePredicate, at: unknown) => predicateHolds(test, at, globs)
+  switch (pred.pred) {
+    case 'eq':
+      return canonicalJson(value) === canonicalJson(pred.value)
+    case 'in':
+      return pred.values.some(each => canonicalJson(value) === canonicalJson(each))
+    case 'cmp': {
+      if (typeof value !== 'number') {
+        return false
+      }
+      const orders = { '<': value < pred.value, '<=': value <= pred.value, '>': value > pred.value, '>=': value >= pred.value }
+      return orders[pred.op]
+    }
+    case 'glob':
+      return typeof value === 'string' && globs(pred.match).some(glob => globMatches(glob, value))
+    case 'field':
+      return isJsonObject(value) && Object.hasOwn(value, pred.name) && holds(pred.test, value[pred.name])
+    case 'any':
+      return Array.isArray(value) && value.some(element => holds(pred.test, element))
+    case 'and':
+      return pred.tests.every(test => holds(test, value))
+    case 'or':
+      return pred.tests.some(test => holds(test, value))
+    case 'not':
+      return !holds(pred.test, value)
+    case 'exists':
+      return true
+  }
 }
 
 /**
@@ -230,7 +271,7 @@ export function referenceAnswer(
     const wanted = new Set([...paths].map(path => path.join()))
     return subjects.of(kind).filter(path => wanted.has(path.join()))
   }
-  const textValue = (arg: { arg: 'literal'; value: string } | { arg: 'param'; name: string }): readonly string[] => {
+  const textValue = (arg: GraphQueryArg): readonly string[] => {
     if (arg.arg === 'literal') {
       return [arg.value]
     }
@@ -440,10 +481,12 @@ export function referenceAnswer(
         if (!overlay || overlay.kind !== input.kind) {
           throw new Error(`No reference for where ${at.overlay}`)
         }
-        const equals = at.test === 'eq' ? canonicalJson(at.equals) : undefined
-        const matching = new Set(
-          overlay.values.flatMap(([path, text]) => (equals === undefined || text === equals ? [path.join()] : [])),
-        )
+        const { test, equals, match } = at
+        const held = (text: string): boolean =>
+          test === 'exists' ||
+          (test === 'eq' && text === canonicalJson(equals)) ||
+          (test === 'match' && match !== undefined && predicateHolds(match, JSON.parse(text), textValue))
+        const matching = new Set(overlay.values.flatMap(([path, text]) => (held(text) ? [path.join()] : [])))
         return {
           sort: 'subjects',
           kind: input.kind,

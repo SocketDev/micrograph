@@ -32,7 +32,7 @@ pub use overlay::json::{Id as ValueId, Pool as ValuePool};
 pub use overlay::listing::{DocumentOverlay, DocumentOverlays, DocumentType, document_overlays};
 pub use overlay::load::{LoadOptions, Loaded, held as held_values, load as load_overlays};
 pub use overlay::owners::Owner;
-pub use overlay::registry::Registry;
+pub use overlay::registry::{Declaration, Registry};
 pub use overlay::validate::{ValidateOptions, validate};
 pub use overlay::write::held::{Held, ValueCopies};
 pub use overlay::write::{WrittenOverlays, write_loaded};

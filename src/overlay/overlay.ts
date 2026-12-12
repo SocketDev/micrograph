@@ -502,11 +502,15 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   }
 
   subjectOf(name: string): string | undefined {
+    return this.specOf(name)?.subject
+  }
+
+  specOf(name: string): GraphOverlaySpec<unknown> | undefined {
     if (!isGraphOverlayName(this.registry, name)) {
       return undefined
     }
     const spec = this.registry[name]
-    return isGraphSharedSpec(spec) ? undefined : spec.subject
+    return isGraphSharedSpec(spec) ? undefined : spec
   }
 
   /** `positions` is reused: it is valid during its visit only. */

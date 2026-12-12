@@ -24,8 +24,9 @@ mod store;
 use micrograph::{
     Chunk, Cursor, DocumentEncoding, Done, Engine, Fail, HeapBytes, HostMarks, LIMITS, Ledger,
     Limits, Meter, Node, Numbering, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records,
-    Refusal, Rule, RunOptions, Spec, SubjectSet, Universe, Unknown, UnknownParts, ValuesBuilder,
-    compile, core_problems, document_encoding, js_number, read_optional_number, shared_bytes,
+    Refusal, Registry, Rule, RunOptions, Spec, SubjectSet, Universe, Unknown, UnknownParts,
+    ValuesBuilder, compile, core_problems, document_encoding, js_number, read_optional_number,
+    shared_bytes,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -500,11 +501,10 @@ impl NativeEngine {
             Positions::Read(counts) => counts.heap_bytes(),
         };
         let index_bytes = (engine.index_bytes() + numbering) as f64;
-        let mut overlays = Overlays {
+        let overlays = Overlays {
             present: has_overlays,
             ..Overlays::default()
         };
-        overlays.kinds.extend(unresolved_kinds);
         Ok(NativeEngine {
             spec,
             positions: Mutex::new(positions),
@@ -577,11 +577,20 @@ impl NativeEngine {
         Ok(())
     }
 
-    /// The subject kinds of overlays a query names, as the host gives them.
-    #[napi]
-    pub fn overlay_kinds(&self, kinds: HashMap<String, String>) -> napi::Result<()> {
+    /// Overlays a query names, as the host's registry declares them: a
+    /// declaration block's JSON text, its records by their members' names.
+    #[napi(catch_unwind)]
+    pub fn overlay_declarations(&self, declarations: String) -> napi::Result<()> {
         self.engine.open()?;
-        locked(&self.overlays).kinds.extend(kinds);
+        let subjects: Vec<String> = self
+            .spec
+            .subjects
+            .iter()
+            .map(|subject| subject.name.clone())
+            .collect();
+        let registry = Registry::declared(&declarations, &subjects, &[])
+            .map_err(|error| thrown(Fail::Error(error.0)))?;
+        locked(&self.overlays).declare(&registry);
         Ok(())
     }
 
@@ -664,8 +673,8 @@ impl NativeEngine {
             None => LIMITS,
         };
         let overlays = locked(&self.overlays);
-        let kind_of = |name: &str| overlays.kind_of(name).map(str::to_string);
-        let plan = compile(&self.spec, &node, &kind_of, limits).map_err(thrown)?;
+        let declared = |name: &str| overlays.declared.get(name).cloned();
+        let plan = compile(&self.spec, &node, &declared, limits).map_err(thrown)?;
         Ok(NativeCompiled {
             sort: plan.sort,
             params: plan.params,

@@ -1314,16 +1314,18 @@ impl Scope<'_> {
                 overlay,
                 test,
                 equals,
+                match_,
                 negate,
                 via,
             } => {
                 let set = self.set_of(engine, input, scope)?;
-                let predicate = match test {
-                    Test::Eq => match equals {
-                        Some(equals) => Predicate::Eq(equals.clone()),
-                        None => return error("A compiled eq has a value"),
-                    },
-                    Test::Exists => Predicate::Exists,
+                let predicate = match (test, equals, match_) {
+                    (Test::Eq, Some(equals), _) => Predicate::Eq(equals.clone()),
+                    (Test::Exists, _, _) => Predicate::Exists,
+                    (Test::Match, _, Some(pred)) => {
+                        Predicate::Match(pred.resolve(&mut |arg| self.values(arg))?)
+                    }
+                    _ => return error("A compiled where has its test's value"),
                 };
                 self.where_(engine, &set, overlay, &predicate, *negate, via.as_deref())
                     .map(Value::Subjects)
@@ -3727,8 +3729,10 @@ mod tests {
 
     use super::{Caveat, Engine, HostMarks, Params, Scope, SetBuilder, SubjectSet};
     use crate::graph::records::Records;
+    use crate::overlay::types::ValueType;
     use crate::query::model::Model;
     use crate::query::overlays::{Overlays, Predicate, ValuesBuilder};
+    use crate::query::predicate::{Order, Resolved};
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::work::{Fail, Meter, Rule, Work, unmetered};
@@ -3933,9 +3937,12 @@ mod tests {
         let overlays = Overlays {
             present: true,
             revision: 1.0,
-            kinds: [("tag".to_string(), "route".to_string())]
-                .into_iter()
-                .collect(),
+            declared: [(
+                "tag".to_string(),
+                ("route".to_string(), Arc::new(ValueType::Json)),
+            )]
+            .into_iter()
+            .collect(),
             values: [(
                 "tag".to_string(),
                 Arc::new({
@@ -3949,14 +3956,18 @@ mod tests {
             .collect(),
         };
         let mut engine = engine();
-        for predicate in [Predicate::Exists, Predicate::Eq(json!(1))] {
+        for predicate in [
+            Predicate::Exists,
+            Predicate::Eq(json!(1)),
+            Predicate::Match(Resolved::Cmp(Order::Above, 1.0)),
+        ] {
             let mut work = run_of(&engine, f64::INFINITY, f64::INFINITY);
             engine
                 .overlay_index
                 .matching(&mut engine.space, &overlays, "tag", &predicate, &mut work)
                 .expect("set");
         }
-        assert_eq!(engine.overlay_index.indexed("tag"), Some(2));
+        assert_eq!(engine.overlay_index.indexed("tag"), Some(3));
         engine.ledger.set_limit(0.0);
         engine.settle();
         assert_eq!(engine.overlay_index.indexed("tag"), None);

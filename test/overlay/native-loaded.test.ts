@@ -188,7 +188,7 @@ describe('NativeLoaded', () => {
     const at = new Map(registered(loaded).map(({ key, at }) => [key, at]))
     const native: GraphOverlayView = {
       revision: read.revision,
-      subjectOf: key => read.subjectOf(key),
+      specOf: key => read.specOf(key),
       forEachText: () => Promise.reject(new Error('Read by the engine')),
       engineValues: async key => {
         const overlay = at.get(key)
