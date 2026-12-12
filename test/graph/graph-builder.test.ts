@@ -139,6 +139,16 @@ describe('a builder over another spec', () => {
     )
   })
 
+  it('stores an input whose conversion adds another node', () => {
+    const store: GraphBuilder<string, GraphBuilderInput, GraphBuilderInput> = new GraphBuilder(
+      graphBuilderSpec(ATLAS),
+      (node: GraphBuilderInput) =>
+        node.of === 'stop' && node.region === undefined ? { ...node, region: store.add({ of: 'region', name: 'R' }) } : node,
+    )
+    const stop = store.add({ of: 'stop' })
+    expect(store.readStored(stop)).toEqual({ of: 'stop', region: stop - 1 })
+  })
+
   it('takes the form its members choose, refusing an input no form fits', async () => {
     const store = new GraphBuilder(graphBuilderSpec(ATLAS), (node: GraphBuilderInput) => node)
     const place = store.add({ of: 'place', code: 'P' })

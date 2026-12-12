@@ -598,6 +598,20 @@ impl NativeLockfileWriter {
         &self,
         member: NativeLockfileMemberInput,
     ) -> napi::Result<Queued<AddWrittenMemberTask>> {
+        Ok(Queued::new(self.member_task(member)?))
+    }
+
+    /// Like `addMember`, on this thread.
+    #[napi(catch_unwind)]
+    pub fn add_member_now(
+        &self,
+        member: NativeLockfileMemberInput,
+    ) -> napi::Result<NativeLockfileMember> {
+        let mut task = self.member_task(member)?;
+        Ok(task.compute()?.into())
+    }
+
+    fn member_task(&self, member: NativeLockfileMemberInput) -> napi::Result<AddWrittenMemberTask> {
         let size = member.subjects.len();
         if member.child_starts.len() != size + 1 {
             return Err(invalid(format!(
@@ -630,7 +644,7 @@ impl NativeLockfileWriter {
             .zip(directs)
             .map(|((name, &flags), direct)| (name.to_vec(), flags, direct))
             .collect();
-        Ok(Queued::new(AddWrittenMemberTask {
+        Ok(AddWrittenMemberTask {
             state: self.state.clone(),
             _running: running,
             member: Some(RawMember {
@@ -645,7 +659,7 @@ impl NativeLockfileWriter {
             }),
             declarations: member.declarations.to_vec(),
             asked: member.asked.to_vec(),
-        }))
+        })
     }
 
     /// Writes the workspace rooted at the member keyed `root` to `store`;

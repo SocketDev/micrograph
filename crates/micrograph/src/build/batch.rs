@@ -30,7 +30,9 @@ impl Builder {
             if batch.size != 1 {
                 return error("An add takes one input");
             }
-            Ok(builder.commit_rows(&batch)?[0])
+            let size = builder.size() as i32;
+            builder.check_targets(&batch, 0, size, &mut Vec::new())?;
+            builder.intern_from(&batch, 0, Ok)
         })
     }
 
@@ -80,23 +82,7 @@ impl Builder {
         let size = self.size() as i32;
         let mut edges = Lists::default();
         for row in 0..rows.size as i32 {
-            let kind = &self.spec.kinds[rows.kind_of(row) as usize];
-            for (index, slot) in slots_of(&self.spec, rows, row).iter().enumerate() {
-                for &target in rows.list(row, index) {
-                    if target >= 0 {
-                        self.check_target(&kind.name, slot, target, size)?;
-                        continue;
-                    }
-                    if !target >= rows.size as i32 {
-                        return error(format!(
-                            "{} {} names no row {}",
-                            kind.name, slot.name, !target
-                        ));
-                    }
-                    self.check_kind(&kind.name, slot, rows.kind_of(!target))?;
-                    edges.targets.push(!target);
-                }
-            }
+            self.check_targets(rows, row, size, &mut edges.targets)?;
             edges.start.push(edges.targets.len() as i32);
         }
         let mut resolved = vec![-1i32; rows.size];
@@ -112,6 +98,33 @@ impl Builder {
             Some(fail) => Err(fail),
             None => Ok(resolved),
         }
+    }
+
+    fn check_targets(
+        &self,
+        rows: &Records,
+        row: i32,
+        size: i32,
+        rows_named: &mut Vec<i32>,
+    ) -> Done<()> {
+        let kind = &self.spec.kinds[rows.kind_of(row) as usize];
+        for (index, slot) in slots_of(&self.spec, rows, row).iter().enumerate() {
+            for &target in rows.list(row, index) {
+                if target >= 0 {
+                    self.check_target(&kind.name, slot, target, size)?;
+                    continue;
+                }
+                if !target >= rows.size as i32 {
+                    return error(format!(
+                        "{} {} names no row {}",
+                        kind.name, slot.name, !target
+                    ));
+                }
+                self.check_kind(&kind.name, slot, rows.kind_of(!target))?;
+                rows_named.push(!target);
+            }
+        }
+        Ok(())
     }
 
     fn decode(&mut self, inputs: &[i32], text: &[u16], refs: bool) -> Done<Records> {

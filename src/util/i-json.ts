@@ -124,10 +124,9 @@ function plainKeys(value: object): string[] | undefined {
   if (Array.isArray(value) || hasToJSON(value) || !isBareRoot(Object.getPrototypeOf(value))) {
     return undefined
   }
-  const keys = Reflect.ownKeys(value)
-  return keys.every((key): key is string => typeof key === 'string' && Object.prototype.propertyIsEnumerable.call(value, key))
-    ? keys
-    : undefined
+  // Enumerable string keys are a subset of the own keys, so equal counts mean no other own key.
+  const keys = Object.keys(value)
+  return keys.length === Reflect.ownKeys(value).length ? keys : undefined
 }
 
 // Another realm's Object.prototype is not this one's, so every root is judged alike.
