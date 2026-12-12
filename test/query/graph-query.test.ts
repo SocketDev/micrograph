@@ -609,6 +609,41 @@ describe('the paths relation', () => {
     }
   })
 
+  it('reads a cycle through a crossing once for sources that read alike when only reach is asked', async () => {
+    // Every group reads c, which crosses into h, whose root is c again; c reaches x through a chain.
+    const read = async (chain: number, groups: number) => {
+      const doc: unknown[] = [{ type: 'package', id: 'p@1' }, { type: 'package', id: 'x@1' }]
+      const target = push(doc, { type: 'dependency', package: 1 })
+      const first = doc.length
+      for (let at = 0; at < chain; at++) {
+        doc.push({ type: 'dependency', package: 0, dependsOn: [at + 1 < chain ? first + at + 1 : target] })
+      }
+      const crossing = doc.length
+      const host = crossing + 2 + 2 * groups
+      doc.push({ type: 'dependency', member: host, dependsOn: [first] })
+      const own = push(doc, { type: 'dependencyGroup', name: 'h', direct: [crossing] })
+      const sources = Array.from({ length: groups }, (_, at) => push(doc, { type: 'dependencyGroup', name: `g${at}`, direct: [crossing] }))
+      const members = sources.map((group, at) => push(doc, { type: 'member', key: `m${at}`, dependencyGroups: [group] }))
+      expect(push(doc, { type: 'member', key: 'h', dependencyGroups: [own] })).toBe(host)
+      const workspace = push(doc, { type: 'workspace', root: host, members: [host, ...members] })
+      doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
+      const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+      const x = Q.nodes('package', 'id', 'x@1')
+      const p = Q.nodes('package', 'id', 'p@1')
+      return [
+        (await valueOf(engine, Q.dependents(x, undefined, 'all'), 'nodes')).steps,
+        (await valueOf(engine, Q.dependencies(p, undefined, 'all'), 'nodes')).steps,
+        (await valueOf(engine, Q.introducedBy('use', x, 'all'), 'subjects')).steps,
+        (await valueOf(engine, Q.dropped(p, { cross: 'all' }), 'dropped')).steps,
+      ]
+    }
+    const chain = 200
+    const [fewer, more] = await Promise.all([read(chain, 10), read(chain, 20)])
+    for (const [at, steps] of more.entries()) {
+      expect(steps - (fewer[at] ?? 0)).toBeLessThan(15 * chain)
+    }
+  })
+
   it('lists paths through parallel entries side by side', async () => {
     // The group reads 6 as 5, so 7 has two entries to 5, which reaches 2 through 3 and through 4.
     const doc: unknown[] = [

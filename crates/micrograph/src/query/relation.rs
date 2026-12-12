@@ -33,10 +33,18 @@ use std::hash::BuildHasher;
 use std::ops::{Deref, Range};
 pub use within::{Shade, Within};
 
+/// What a reading answers: what its sources reach, or their paths.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Answers {
+    Reach,
+    #[default]
+    Paths,
+}
+
 /// §1's reading graph of a walk's sources, crossed under `entry` when it has one: every state
 /// reachable from their root states.
-// States are shared by sources that read alike, and a crossing edge names the source it
-// enters, so each path of §1's graph is one path here.
+// Sources that read alike have the same edges, so sharing their states keeps what each reaches.
+// For paths no class shares states on a cycle through a crossing, so each of §1's is one here.
 pub struct Reading {
     nodes: Vec<i32>,
     // Per state, the source of its class when the class is one source's own, or -1.
@@ -1083,6 +1091,7 @@ pub struct Bounds<'a> {
     pub within: Option<&'a Within>,
     // The query's `within` (§4.4): edges only out of states at these nodes.
     pub through: Option<&'a HybridSet>,
+    pub answers: Answers,
 }
 
 impl Reading {
@@ -1100,6 +1109,9 @@ impl Reading {
         // put them on a crossing cycle in turn.
         let (graph, mut components, mut reading) = loop {
             let (graph, components, reading) = read(model, from, sources, bounds, &split, work)?;
+            if bounds.answers == Answers::Reach {
+                break (graph, components, reading);
+            }
             let found = crossed_cycles(&graph, &components, work)?;
             if found.is_empty() {
                 break (graph, components, reading);
