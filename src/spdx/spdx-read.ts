@@ -1,4 +1,4 @@
-import { addSingleMemberProducer } from '../lockfile/single-member-graph.js'
+import { addSingleMemberProducer } from '../lockfile/lockfile.js'
 import { parseSPDX, spdxStatesOnlyTheGraph } from './spdx-document.js'
 import { spdxRun } from './spdx-equivalence.js'
 import { SPDX_PACKAGE_VALUE_MEMBERS, spdxPackageOverlay } from './spdx-overlays.js'

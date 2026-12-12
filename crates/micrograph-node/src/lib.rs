@@ -20,7 +20,7 @@ mod store;
 use micrograph::{
     Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues,
     Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Rule, RunOptions, Spec,
-    SpecError, SubjectSet, Universe, compile, core_problems, read_optional_number,
+    SubjectSet, Universe, compile, core_problems, read_optional_number,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -65,7 +65,7 @@ pub(crate) fn thrown(fail: Fail) -> Error {
     }
 }
 
-fn refused(error: SpecError) -> Error {
+pub(crate) fn refused(error: impl std::fmt::Display) -> Error {
     Error::new(Status::GenericFailure, format!("spec:\n{error}"))
 }
 
@@ -400,13 +400,17 @@ fn asked_before(now: Instant, waited_ms: f64) -> Instant {
         .unwrap_or(now)
 }
 
-pub(crate) fn failed(what: &str, cause: Box<dyn Any + Send>) -> Error {
+pub(crate) fn panicked(what: &str, cause: Box<dyn Any + Send>) -> Fail {
     let cause = cause
         .downcast_ref::<&str>()
         .map(|cause| cause.to_string())
         .or_else(|| cause.downcast_ref::<String>().cloned())
         .unwrap_or_default();
-    thrown(Fail::Error(format!("The native {what} failed: {cause}")))
+    Fail::Error(format!("The native {what} failed: {cause}"))
+}
+
+pub(crate) fn failed(what: &str, cause: Box<dyn Any + Send>) -> Error {
+    thrown(panicked(what, cause))
 }
 
 // Caches a panic left half built must not answer a later call.

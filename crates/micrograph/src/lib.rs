@@ -18,7 +18,10 @@ pub use lockfile::encoding::{
     AddedMember, EncodedGroup, Encoding, Graph as LockfileGraph, Workspace as LockfileWorkspace,
 };
 pub use lockfile::extension_problems;
-pub use lockfile::form::Declared;
+pub use lockfile::form::{Declared, bind_extensions};
+pub use lockfile::roles::{FlagOrder, Roles};
+pub use lockfile::single_member::{SingleMember, single_member_graph};
+pub use lockfile::write::{Encoded, GroupInput, LockfileWriter, MemberInput, Subjects, Written};
 pub use overlay::error::{Budget as OverlayBudget, OverlayError, Refusal};
 pub use overlay::json::{Id as ValueId, Pool as ValuePool};
 pub use overlay::load::{LoadOptions, Loaded, load as load_overlays};
@@ -35,5 +38,6 @@ pub use query::subjects::SubjectSet;
 pub use spec::{Spec, SpecError};
 pub use store::{Numbering, Reached, RecordWriter, Store, StoreMark};
 pub use util::bytes::HeapBytes;
+pub use util::i_json::i_json_string;
 pub use util::js::read_optional_number;
 pub use work::{Done, Fail, Meter, Rule, Stats};

@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest'
 
-import { addSingleMemberProducer, singleMemberGraph } from './single-member-graph.js'
+import { LockfileWorkspace, addSingleMemberProducer, lockfileGraph, singleMemberGraph } from './lockfile.js'
 import { MicroSBOMStore } from '../store/store.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import { MICRO_SBOM_OVERLAYS } from '../overlay/overlay-registry.js'
 
-import type { SingleMemberDependencies, SingleMemberDocument, SingleMemberOverlays } from './single-member-graph.js'
+import type {
+  LockfileGraph,
+  LockfileMemberInput,
+  SingleMemberDependencies,
+  SingleMemberDocument,
+  SingleMemberOverlays,
+} from './lockfile.js'
 
 function unwritable(message: string): never {
   throw new Error(message)
@@ -49,7 +55,7 @@ async function roundTrip(doc: SingleMemberDocument) {
       nodes.set(ref, packageAt(ref))
     }
   })
-  const { root, packages } = singleMemberGraph(store, producer, doc.group, unwritable)
+  const { root, packages } = await singleMemberGraph(store, producer, doc.group, unwritable)
   for (const ref of doc.refs) {
     expect(packages.get(doc.idOf(ref))?.node).toBe(nodes.get(ref))
   }
@@ -114,10 +120,107 @@ describe('single-member graphs', () => {
     })
   })
 
+  type Member = LockfileMemberInput & { readonly graph: LockfileGraph }
+
+  async function producerOf(store: MicroSBOMStore<string>, ...workspaces: Member[][]): Promise<number> {
+    const listed: number[] = []
+    for (const members of workspaces) {
+      const workspace = new LockfileWorkspace(store)
+      for (const { graph, ...member } of members) {
+        await workspace.addMember(member, graph)
+      }
+      listed.push((await workspace.commit(members[0]?.key ?? '')).workspace)
+    }
+    return store.add({ kind: 'producer', tool: 't', workspaces: listed })
+  }
+
+  const none = lockfileGraph([], [])
+
+  it.each<[string, (store: MicroSBOMStore<string>, root: number, a: number) => Promise<number>, string]>([
+    ['a node that is no producer', async (_, root) => root, 'Node 0 is not a producer'],
+    [
+      'two workspaces',
+      (store, root, a) =>
+        producerOf(
+          store,
+          [{ key: 'pkg:root', package: root, groups: [], graph: none }],
+          [{ key: 'pkg:a', package: a, groups: [], graph: none }],
+        ),
+      'The producer is not one workspace',
+    ],
+    [
+      'two members',
+      (store, root) =>
+        producerOf(store, [
+          { key: 'pkg:root', package: root, groups: [], graph: none },
+          { key: 'lib', groups: [], graph: none },
+        ]),
+      'The workspace is not one member with a package',
+    ],
+    [
+      'a member with no package',
+      store => producerOf(store, [{ key: 'pkg:root', groups: [], graph: none }]),
+      'The workspace is not one member with a package',
+    ],
+    [
+      "a key that is not its package's id",
+      (store, root) => producerOf(store, [{ key: 'app', package: root, groups: [], graph: none }]),
+      'The root member app is not package pkg:root',
+    ],
+    [
+      'two groups',
+      (store, root) =>
+        producerOf(store, [
+          {
+            key: 'pkg:root',
+            package: root,
+            groups: [
+              { name: 'deps', direct: [] },
+              { name: 'test', direct: [] },
+            ],
+            graph: none,
+          },
+        ]),
+      'The root member has one group, deps, with no replacements',
+    ],
+    [
+      'a module dependency with dependencies',
+      (store, root, a) =>
+        producerOf(store, [
+          {
+            key: 'pkg:root',
+            package: root,
+            groups: [{ name: 'deps', direct: [0] }],
+            graph: lockfileGraph([{ member: 'pkg:root' }, { package: a }], [[1], []]),
+          },
+        ]),
+      'A module dependency names the root member, and nothing else',
+    ],
+    [
+      'a dependency on its own package',
+      (store, root) =>
+        producerOf(store, [
+          {
+            key: 'pkg:root',
+            package: root,
+            groups: [{ name: 'deps', direct: [0] }],
+            graph: lockfileGraph([{ package: root }], [[]]),
+          },
+        ]),
+      'Package pkg:root has two dependencies',
+    ],
+  ])('refuses %s', async (_, producerIn, message) => {
+    const store = new MicroSBOMStore((id: string) => id)
+    const root = store.add({ kind: 'package', id: 'pkg:root' })
+    const a = store.add({ kind: 'package', id: 'pkg:a' })
+    const producer = await producerIn(store, root, a)
+    await expect(singleMemberGraph(store, producer, 'deps', unwritable)).rejects.toThrow(new Error(message))
+  })
+
   it('refuses a group of another name', async () => {
     const store = new MicroSBOMStore((id: string) => id)
     const producer = await addSingleMemberProducer(overlaysOf(store), documentOf({ root: [] }), () => {})
-    expect(() => singleMemberGraph(store, producer, 'other', unwritable)).toThrow('one group, other')
+    await expect(singleMemberGraph(store, producer, 'other', unwritable)).rejects.toThrow('one group, other')
   })
 
   it('leaves the store and overlays as they were when stating a value throws', async () => {

@@ -4,13 +4,13 @@ import { engineError } from './graph-errors.js'
 import { graphFormFailure, graphFormOf, graphKindAt } from './graph-spec.js'
 import { graphBlockKeys } from './graph-layout.js'
 import { graphRecordReader } from './graph-records.js'
-import { refuseGraphText } from './graph-validate.js'
+import { nativeSpec, refuseGraphText } from './graph-validate.js'
 import { IntColumn } from '../util/int-column.js'
 
 import type { GraphForm, GraphKind, GraphSlot, GraphSpec } from './graph-spec.js'
 import type { GraphWrittenRecord } from './graph-layout.js'
 import type { GraphRecordReader } from './graph-records.js'
-import type { NativeMark, NativeNumbering, NativeReached, NativeSpec, NativeStore } from '../query/graph-query-native.js'
+import type { NativeMark, NativeNumbering, NativeReached, NativeStore } from '../query/graph-query-native.js'
 
 // Edges are store nodes or, in a batch, refs it reserved.
 export type GraphBuilderInput = { readonly [member: string]: unknown }
@@ -129,17 +129,6 @@ export class TextChunks {
       yield this.buffer
     }
   }
-}
-
-const nativeSpecs = new WeakMap<GraphSpec, NativeSpec>()
-
-function nativeSpec(spec: GraphSpec): NativeSpec {
-  let found = nativeSpecs.get(spec)
-  if (!found) {
-    found = new (engine().NativeSpec)(spec.source)
-    nativeSpecs.set(spec, found)
-  }
-  return found
 }
 
 async function documentBytes(doc: unknown): Promise<Uint8Array> {
@@ -388,6 +377,18 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   /** Refused while a batch commits or a document loads; `serially` queues it. */
   add(node: Input): number {
     this.writable()
+    return this.addRow(node)
+  }
+
+  /** @internal As `add`, within `exclusively`'s write. */
+  addWithin(node: Input): number {
+    if (!this.writing) {
+      throw new Error('addWithin adds only within an exclusive write')
+    }
+    return this.addRow(node)
+  }
+
+  private addRow(node: Input): number {
     const fields: GraphBuilderInput = this.toStored(node)
     const from = String(fields[this.spec.inputTypeMember])
     const row = new IntColumn()

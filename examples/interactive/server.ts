@@ -8,8 +8,7 @@ import { brotliCompress } from 'node:zlib'
 import { MICRO_SBOM_SPEC, isObject } from '@socketsecurity/micrograph/document'
 import { engine } from '@socketsecurity/micrograph/engine'
 import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
-import { LockfileContents, defineLockfile } from '@socketsecurity/micrograph/lockfile'
-import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/micrograph/lockfile-encoding'
+import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/micrograph/lockfile'
 import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
 import { MicroSBOMOverlays } from '@socketsecurity/micrograph/overlay'
 import { MICRO_SBOM_OVERLAYS } from '@socketsecurity/micrograph/overlay-registry'
@@ -29,7 +28,6 @@ import type {
   GraphQuerySort,
 } from '@socketsecurity/micrograph/graph-query'
 import type { LockfileSubject } from '@socketsecurity/micrograph/lockfile'
-import type { LockfileMember } from '@socketsecurity/micrograph/lockfile-encoding'
 import type { GraphOverlayRegistry, MicroSBOMOverlayValues } from '@socketsecurity/micrograph/overlay-registry'
 import type { MicroSBOMNodeInput } from '@socketsecurity/micrograph/store'
 
@@ -214,10 +212,8 @@ export async function syntheticDocument(seed: number, scale = 1): Promise<string
   const refs = new Map(used.map(release => [release, packages.add({ kind: 'package', id: at(world.releases, release).id })]))
   const packageNode = await packages.commit()
   const nodeOf = (release: number) => packageNode(got(refs, release))
-  const ids = new Map(used.map(release => [nodeOf(release), at(world.releases, release).id]))
-  const contents = new LockfileContents(node => got(ids, node))
-  const encoder = new LockfileWorkspace(contents)
-  const encoded: LockfileMember[] = []
+  const encoder = new LockfileWorkspace(store)
+  const devGroups: [number, number][] = []
   for (const [member, plan] of plans.entries()) {
     const graph = at(graphs, member)
     const subjects = graph.order.map((release): LockfileSubject => {
@@ -226,37 +222,22 @@ export async function syntheticDocument(seed: number, scale = 1): Promise<string
       return incomplete ? { package: pkg, unresolved: true, incomplete: true } : unresolved ? { package: pkg, unresolved: true } : { package: pkg }
     })
     const modules = plan.modules.map((module): LockfileSubject => ({ member: at(plans, module).key }))
-    encoded.push(
-      await encoder.addMember(await lockfileGraph([...subjects, ...modules].map(subject => contents.content(subject)), graph.children), graph.groups),
-    )
-  }
-  const encoding = await encoder.finish()
-  const batch = store.batch()
-  const members = new Map(plans.map(plan => [plan.key, batch.reserve()]))
-  const lockfile = defineLockfile(batch, contents, encoding, key => got(members, key))
-  const devGroups: [number, number][] = []
-  for (const [member, plan] of plans.entries()) {
-    const ref = got(members, plan.key)
-    const groups: number[] = []
-    for (const [index, name] of ['main', 'dev'].entries()) {
-      const found = at(lockfile.groups, at(at(encoded, member).groups, index))
-      if (found.direct.length > 0) {
-        const group = batch.add({ kind: 'dependencyGroup', name, ...found })
-        groups.push(group)
-        if (name === 'dev') {
-          devGroups.push([ref, group])
-        }
-      }
+    const groups = ['main', 'dev']
+      .map((name, index) => ({ name, direct: at(graph.groups, index) }))
+      .filter(({ direct }) => direct.length > 0)
+    await encoder.addMember({ key: plan.key, groups }, lockfileGraph([...subjects, ...modules], graph.children))
+    const dev = groups.findIndex(({ name }) => name === 'dev')
+    if (dev >= 0) {
+      devGroups.push([member, dev])
     }
-    batch.define(ref, { kind: 'member', key: plan.key, dependencyGroups: groups })
   }
-  const listed = [...members.values()]
-  const workspace = batch.add({ kind: 'workspace', root: at(listed, 0), members: listed, unreached: lockfile.unreached })
-  const producer = batch.add({ kind: 'producer', tool: 'interactive-example', workspaces: [workspace] })
+  const lockfile = await encoder.commit(at(plans, 0).key)
+  const batch = store.batch()
+  const producer = batch.add({ kind: 'producer', tool: 'interactive-example', workspaces: [lockfile.workspace] })
   const node = await batch.commit()
   const overlays = new MicroSBOMOverlays(store, REGISTRY)
   for (const [member, group] of devGroups) {
-    overlays.set(DEVELOPMENT, [node(producer), node(workspace), node(member), node(group)], true)
+    overlays.set(DEVELOPMENT, [node(producer), lockfile.workspace, at(lockfile.members, member), at(at(lockfile.groups, member), group)], true)
   }
   const chunks: string[] = []
   for await (const chunk of exportMicroSBOM(overlays, { encoding: 'micrograph' })) {

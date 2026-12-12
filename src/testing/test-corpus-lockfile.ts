@@ -17,7 +17,7 @@ import { laidOut } from './test-record-list.js'
 import { below, random } from './test-scenarios.js'
 
 import type { CorpusFrom } from './test-corpus.js'
-import type { LockfileCase, LockfileFormCase, LockfileMemberInput } from './test-lockfile.js'
+import type { LockfileCase, LockfileFormCase, ContentsMemberInput } from './test-lockfile.js'
 import type { Random } from './test-scenarios.js'
 
 // A content is a package or member and a variant of its facts, two flag bits.
@@ -27,26 +27,26 @@ function variant(label: number, bits = 0): number {
   return (label << FLAGS) | bits
 }
 
-const chain = (leaf: number): LockfileMemberInput => ({
+const chain = (leaf: number): ContentsMemberInput => ({
   contents: [variant(0), variant(1), variant(2), variant(3, leaf)],
   children: [[1], [2], [3], []],
   groups: [[0]],
 })
 
-const tie = (leaf: number): LockfileMemberInput => ({
+const tie = (leaf: number): ContentsMemberInput => ({
   contents: [variant(0), variant(1, leaf)],
   children: [[1], []],
   groups: [[0]],
 })
 
-const cycle: LockfileMemberInput = {
+const cycle: ContentsMemberInput = {
   contents: [variant(0), variant(1)],
   children: [[1], [0]],
   groups: [],
   declarations: [0],
 }
 
-function fan(order: readonly number[]): LockfileMemberInput {
+function fan(order: readonly number[]): ContentsMemberInput {
   return {
     contents: [variant(0), ...order.map(label => variant(label))],
     children: [order.map((_, index) => index + 1), ...order.map(() => [])],
@@ -54,7 +54,7 @@ function fan(order: readonly number[]): LockfileMemberInput {
   }
 }
 
-function fans(count: number): LockfileMemberInput[] {
+function fans(count: number): ContentsMemberInput[] {
   const labels = Array.from({ length: count }, (_, index) => index + 1)
   return [
     fan(labels),
@@ -63,7 +63,7 @@ function fans(count: number): LockfileMemberInput[] {
   ]
 }
 
-const HANDMADE: readonly [string, readonly LockfileMemberInput[]][] = [
+const HANDMADE: readonly [string, readonly ContentsMemberInput[]][] = [
   ['a difference deep in a tree', [chain(0), chain(0), chain(1)]],
   ['a tie broken by the contents that sort first', [tie(1), tie(0)]],
   [
@@ -111,7 +111,7 @@ export function lockfileRandom(seed: number): (below: number) => number {
   }
 }
 
-export function randomLockfileMember(next: (below: number) => number, cycles: boolean): LockfileMemberInput {
+export function randomLockfileMember(next: (below: number) => number, cycles: boolean): ContentsMemberInput {
   const size = 2 + next(24)
   const contents = Array.from({ length: size }, () => variant(next(6), next(2)))
   const children = contents.map((_, position) => {
@@ -138,7 +138,7 @@ export function randomLockfileMember(next: (below: number) => number, cycles: bo
 
 const RANDOM_SEEDS = 60
 
-async function encoderCase(name: string, from: CorpusFrom, members: readonly LockfileMemberInput[]): Promise<LockfileCase> {
+async function encoderCase(name: string, from: CorpusFrom, members: readonly ContentsMemberInput[]): Promise<LockfileCase> {
   return { name, from, flags: FLAGS, members, expected: await lockfileEncoding(FLAGS, members) }
 }
 

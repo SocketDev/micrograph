@@ -1,3 +1,5 @@
+import { GraphSpecError } from './graph-spec.js'
+
 export class GraphRecordError extends Error {
   constructor(
     readonly rule: string,
@@ -10,8 +12,17 @@ export class GraphRecordError extends Error {
 /** A document's text that is not I-JSON (RFC 7493). */
 export class GraphTextError extends Error {}
 
+// Takes the call itself, which may refuse before it gives a promise.
+export async function engineCall<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call()
+  } catch (error) {
+    throw engineError(error, (rule, message) => new GraphRecordError(rule, message))
+  }
+}
+
 // An engine refusal's first line is `<kind>:<rule>`; `other` reads the
-// kinds other than `record` and `text`.
+// kinds other than `record`, `text` and `spec`.
 export function engineError(
   error: unknown,
   refuse: (rule: string, message: string) => Error,
@@ -31,6 +42,9 @@ export function engineError(
   }
   if (kind === 'text') {
     return new GraphTextError(message)
+  }
+  if (kind === 'spec') {
+    return new GraphSpecError(message)
   }
   return other(kind, rule, message) ?? new Error(message)
 }

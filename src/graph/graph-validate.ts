@@ -1,12 +1,12 @@
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
-import { GraphRecordError, GraphTextError } from './graph-errors.js'
+import { engine } from '../engine/engine.js'
+import { GraphRecordError, GraphTextError, engineCall } from './graph-errors.js'
 import {
   graphForwardBreak,
   graphListBreak,
   graphNodeBreaks,
   graphReachedWithinBreaks,
 } from '../format/core-rules.js'
-import { bindGraphExtensions } from './graph-extensions.js'
 import { graphEdgeIn } from './graph-spec.js'
 import { graphLayout, graphLayoutNodes, graphNodeNamed, graphNodePlace } from './graph-layout.js'
 import { parseGraphRecord } from './graph-records.js'
@@ -15,14 +15,10 @@ import { forEachStronglyConnected } from '../util/sharing.js'
 import { iJsonBreak } from '../util/i-json.js'
 import { shouldYieldEventLoop, yieldEventLoop } from '../util/yield.js'
 
-import type {
-  GraphBoundExtension,
-  GraphExtension,
-  GraphExtensionInput,
-} from './graph-extensions.js'
 import type { GraphLayout } from './graph-layout.js'
 import type { GraphRecord, GraphUnboundTarget } from './graph-records.js'
 import type { GraphNodeAccess, GraphRecordBlock, GraphSpec } from './graph-spec.js'
+import type { NativeOverlayPaths, NativeSpec } from '../query/graph-query-native.js'
 
 /** A break, at the record of `block` it names by its index there. */
 export type GraphProblem = {
@@ -42,7 +38,6 @@ type NodeProblem = {
 export type GraphDocument = {
   readonly layout: GraphLayout
   readonly records: readonly (GraphRecord | undefined)[]
-  readonly access: GraphNodeAccess
   ofKind(kind: number): readonly number[]
 }
 
@@ -344,38 +339,53 @@ export async function graphCoreProblems(
   }
   return problems.length || unscoped.length
     ? failed()
-    : { problems: [], graph: { layout, records: nodes, access, ofKind } }
+    : { problems: [], graph: { layout, records: nodes, ofKind } }
 }
 
+const nativeSpecs = new WeakMap<GraphSpec, NativeSpec>()
+
+/** @internal */
+export function nativeSpec(spec: GraphSpec): NativeSpec {
+  let found = nativeSpecs.get(spec)
+  if (!found) {
+    found = new (engine().NativeSpec)(spec.source)
+    nativeSpecs.set(spec, found)
+  }
+  return found
+}
+
+/**
+ * The spec's extensions on a document whose own rules hold, run by the
+ * engine, given the paths of the overlays they read.
+ */
 export async function graphExtensionProblems(
-  extensions: readonly GraphBoundExtension[],
-  graph: GraphDocument,
-  overlayPaths: GraphExtensionInput['overlayPaths'],
+  spec: GraphSpec,
+  doc: unknown,
+  overlays: readonly NativeOverlayPaths[] = [],
 ): Promise<GraphProblem[]> {
-  const input: GraphExtensionInput = {
-    nodes: graph.access,
-    size: graph.records.length,
-    ofKind: graph.ofKind,
-    overlayPaths,
+  if (!spec.extensions.length) {
+    return []
   }
-  const problems: NodeProblem[] = []
-  for (const { rule, check } of extensions) {
-    for (const { at, detail } of await check(input)) {
-      problems.push({ rule, at, detail })
+  const { extensionProblemsOf } = engine()
+  const native = nativeSpec(spec)
+  const text = new TextEncoder().encode(JSON.stringify(doc))
+  const problems = await engineCall(() => extensionProblemsOf(native, text, [...overlays]))
+  const rules = new Set(spec.extensions.map(({ rule }) => rule))
+  return problems.map(({ rule, block, at, detail }) => {
+    if (!rules.has(rule)) {
+      throw new Error(`The engine breaks ${rule} on a document whose own rules hold`)
     }
-  }
-  return graphPlacedProblems(graph.layout, problems)
+    return {
+      rule,
+      ...(block === undefined ? {} : { block }),
+      ...(at === undefined ? {} : { at }),
+      detail,
+    }
+  })
 }
 
 /** A spec's own rules and extensions, for a spec with no overlays. */
-export async function validateGraph(
-  spec: GraphSpec,
-  doc: unknown,
-  extensions: readonly GraphExtension[] = [],
-): Promise<GraphProblem[]> {
-  const bound = bindGraphExtensions(spec, extensions)
+export async function validateGraph(spec: GraphSpec, doc: unknown): Promise<GraphProblem[]> {
   const { problems, graph } = await graphCoreProblems(spec, doc)
-  return graph
-    ? graphExtensionProblems(bound, graph, () => undefined)
-    : problems
+  return graph ? graphExtensionProblems(spec, doc) : problems
 }

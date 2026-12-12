@@ -1,10 +1,8 @@
 import { canonicalJson } from '../util/canonical-json.js'
-import { bindGraphExtensions } from './graph-extensions.js'
 import { graphLayoutNodes } from './graph-layout.js'
 import { graphCoreProblems, graphExtensionProblems } from './graph-validate.js'
 import { GraphRecordError } from './graph-errors.js'
 
-import type { GraphExtension } from './graph-extensions.js'
 import type { GraphLayout, GraphWrittenRecord } from './graph-layout.js'
 import type { GraphRecord } from './graph-records.js'
 import type { GraphSpec } from './graph-spec.js'
@@ -30,19 +28,9 @@ export class GraphDocumentStore implements GraphOverlayStore {
    * `GRAPH_MAX_DEPTH`, else a `GraphRecordError` for the first rule the
    * document breaks.
    */
-  static async read(
-    spec: GraphSpec,
-    doc: unknown,
-    extensions: readonly GraphExtension[] = [],
-  ): Promise<GraphDocumentStore> {
+  static async read(spec: GraphSpec, doc: unknown): Promise<GraphDocumentStore> {
     const { problems, graph } = await graphCoreProblems(spec, doc)
-    const [first] = graph
-      ? await graphExtensionProblems(
-          bindGraphExtensions(spec, extensions),
-          graph,
-          () => undefined,
-        )
-      : problems
+    const [first] = graph ? await graphExtensionProblems(spec, doc) : problems
     if (first || !graph) {
       const rule = first?.rule ?? spec.rules.record
       const at = first?.at === undefined ? '' : `${first.block} ${first.at}: `

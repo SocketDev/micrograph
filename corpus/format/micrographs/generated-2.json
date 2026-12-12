@@ -82,13 +82,13 @@
     {"d":7,"n":"test.lists/lines//entries/chunks","v":[4,5]}
   ],
   "o": [
-    {"a":[1],"e":[[1]],"n":"declarations","s":[0,0,0],"u":9},
-    {"a":[3],"e":[[3]],"n":"declarations","s":[0,0,4],"u":14},
+    {"a":[1],"e":[[0]],"n":"declarations","s":[0,0,0],"u":9},
+    {"a":[3],"e":[[1]],"n":"declarations","s":[0,0,4],"u":14},
     {"a":[1],"e":[[0]],"n":"declarations","s":[0,1,1],"u":9},
-    {"a":[3],"e":[[2]],"n":"declarations","s":[0,1,5],"u":14},
+    {"a":[3],"e":[[1]],"n":"declarations","s":[0,1,5],"u":14},
     {"a":[1],"e":[[0]],"n":"declarations","s":[1,1,1],"u":9},
-    {"a":[3],"e":[[2]],"n":"declarations","s":[1,1,5],"u":14},
-    {"e":["m-1","m-29","m-3","m-31"],"n":"declarations//file","s":[],"u":4},
+    {"a":[3],"e":[[1]],"n":"declarations","s":[1,1,5],"u":14},
+    {"e":["m0","m2"],"n":"declarations//file","s":[],"u":2},
     {"d":0,"e":0,"n":"test.note","s":[],"u":23},
     {"d":1,"e":[{"id":"n0"}],"n":"test.group","s":[0,0,0],"u":1},
     {"a":[1],"d":1,"e":[{"10":0,"9":["xxxxxxxxxxxxxxxxxxxxxxxxx",{"a":[],"b":1}],"text":"xxxxxxxxxxxxxxxxxxxxxxxxx"}],"n":"test.group","s":[0,0,2],"u":2},

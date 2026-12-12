@@ -1,30 +1,26 @@
 import { describe, expect, it } from 'vitest'
 
-import { LockfileWorkspace, lockfileGraph } from './lockfile-encoding.js'
-import { lockfileRandom, randomLockfileMember } from '../testing/test-corpus-lockfile.js'
+import { ContentsWorkspace, contentsGraph } from './test-lockfile.js'
+import { lockfileRandom, randomLockfileMember } from './test-corpus-lockfile.js'
 
-import type {
-  LockfileEncoding,
-  LockfileOrder,
-} from './lockfile-encoding.js'
-import type { LockfileMemberInput } from '../testing/test-lockfile.js'
+import type { ContentsEncoding, ContentsMemberInput } from './test-lockfile.js'
 
 // A content is a package or member and a variant of its facts.
-const ORDER: LockfileOrder = { flagBits: 2, compareLabels: (a, b) => a - b }
+const FLAG_BITS = 2
 
 function labelOf(content: number): number {
-  return content >> ORDER.flagBits
+  return content >> FLAG_BITS
 }
 
-type Member = LockfileMemberInput
+type Member = ContentsMemberInput
 
 async function encode(members: readonly Member[]) {
-  const workspace = new LockfileWorkspace(ORDER)
+  const workspace = new ContentsWorkspace(FLAG_BITS)
   const added = []
   for (const member of members) {
     added.push(
       await workspace.addMember(
-        lockfileGraph(member.contents, member.children),
+        contentsGraph(member.contents, member.children),
         member.groups,
         member.declarations,
       ),
@@ -34,7 +30,7 @@ async function encode(members: readonly Member[]) {
 }
 
 function readsAs(
-  encoding: LockfileEncoding,
+  encoding: ContentsEncoding,
   member: Member,
   pairs: [number, number][],
   replacements: readonly [number, number][],
@@ -174,7 +170,7 @@ async function expectFaithful(members: readonly Member[]) {
 }
 
 function described(
-  encoding: LockfileEncoding,
+  encoding: ContentsEncoding,
   dependency: number,
   depth: number,
 ): string {
@@ -204,11 +200,11 @@ async function replacementsByGroup(
   )
 }
 
-describe('LockfileWorkspace', () => {
+describe('the lockfile encoder', () => {
   it('refuses a call while an earlier one runs', async () => {
-    const workspace = new LockfileWorkspace(ORDER)
+    const workspace = new ContentsWorkspace(FLAG_BITS)
     const member = { contents: [0, 4], children: [[1], []], groups: [[0]] }
-    const added = workspace.addMember(lockfileGraph(member.contents, member.children), member.groups)
+    const added = workspace.addMember(contentsGraph(member.contents, member.children), member.groups)
     await expect(workspace.finish()).rejects.toThrow('still running')
     await added
     expect((await workspace.finish()).contents).toHaveLength(2)
@@ -328,7 +324,7 @@ describe('LockfileWorkspace', () => {
     for (const count of [3, 12, 40]) {
       const labels = Array.from({ length: count }, (_, index) => index + 1)
       const fan = (order: readonly number[]): Member => ({
-        contents: [0, ...order.map(label => label << ORDER.flagBits)],
+        contents: [0, ...order.map(label => label << FLAG_BITS)],
         children: [order.map((_, index) => index + 1), ...order.map(() => [])],
         groups: [[0]],
       })

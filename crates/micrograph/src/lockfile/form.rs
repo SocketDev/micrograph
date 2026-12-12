@@ -26,24 +26,24 @@ impl<'a> Declared<'a> {
     }
 }
 
-struct Shape {
-    scope: i32,
-    members: usize,
-    member: i32,
-    groups: usize,
-    group: i32,
-    group_name: String,
-    unreached: usize,
-    direct: usize,
-    replacements: usize,
-    from: usize,
-    to: usize,
-    dependency: i32,
-    depends_on: usize,
-    via: usize,
-    flags: Vec<usize>,
-    labels: Vec<i32>,
-    declarations: String,
+pub(super) struct Shape {
+    pub(super) scope: i32,
+    pub(super) members: usize,
+    pub(super) member: i32,
+    pub(super) groups: usize,
+    pub(super) group: i32,
+    pub(super) group_name: String,
+    pub(super) unreached: usize,
+    pub(super) direct: usize,
+    pub(super) replacements: usize,
+    pub(super) from: usize,
+    pub(super) to: usize,
+    pub(super) dependency: i32,
+    pub(super) depends_on: usize,
+    pub(super) via: usize,
+    pub(super) flags: Vec<usize>,
+    pub(super) labels: Vec<i32>,
+    pub(super) declarations: String,
 }
 
 /// W13 as the spec's `lockfileForm` extension states it.
@@ -169,6 +169,13 @@ impl LockfileForm {
             "reads its unreached otherwise than its groups",
         )?;
         let via = params.slot(walk.node, "via")?;
+        let flags = params.flags(walk.node, "flags")?;
+        // Contents shift a label past the flags within an i32.
+        params.expect(flags.len() <= 30, "lists more than 30 flags")?;
+        params.expect(
+            flags.iter().collect::<FxHashSet<_>>().len() == flags.len(),
+            "lists a flag twice",
+        )?;
         let shape = Shape {
             scope,
             members,
@@ -186,7 +193,7 @@ impl LockfileForm {
             dependency: walk.node,
             depends_on: walk.step,
             via,
-            flags: params.flags(walk.node, "flags")?,
+            flags,
             labels: params.kinds("labels")?,
             declarations: params.text("declarations")?.to_string(),
         };
@@ -194,6 +201,10 @@ impl LockfileForm {
             rule: extension.rule.clone(),
             shape,
         })
+    }
+
+    pub(super) fn shape(&self) -> &Shape {
+        &self.shape
     }
 
     /// The overlay whose paths `breaks` reads which `unreached` a workspace lists by.
@@ -326,19 +337,7 @@ impl Labels {
             let (Some(order), Some(identity)) = (order, identity) else {
                 return error(format!("Record {dependency} is no dependency"));
             };
-            let kind = records.kind_of(dependency);
-            let form = records.form_of(dependency).unwrap_or(0);
-            let bits = shape
-                .flags
-                .iter()
-                .enumerate()
-                .fold(0, |bits, (bit, &flag)| {
-                    bits | if spec.form_has(kind, form, flag) {
-                        1 << bit
-                    } else {
-                        0
-                    }
-                });
+            let bits = flag_bits(spec, records, dependency, &shape.flags);
             texts.push((dependency, order, identity, bits));
         }
         let mut keyed: Vec<(usize, &str)> = texts
@@ -362,7 +361,7 @@ impl Labels {
                 .unwrap_or(0)
         ];
         for (dependency, order, identity, bits) in texts {
-            contents[dependency as usize] = (label_of[&(order, identity)] << shift) | bits;
+            contents[dependency as usize] = (label_of[&(order, identity)] << shift) | bits as i32;
         }
         Ok(Labels {
             contents,
@@ -656,6 +655,14 @@ impl Document<'_> {
             .find(|&&dependency| !listable.contains(&of_document(dependency)))
             .map(|unlisted| format!("it lists {unlisted} as unreached, which a group reads alike"))
     }
+}
+
+/// A bit per flag of `flags` the record's form has.
+pub(super) fn flag_bits(spec: &Spec, records: &Records, at: i32, flags: &[usize]) -> u32 {
+    let (kind, form) = (records.kind_of(at), records.form_of(at).unwrap_or(0));
+    flags.iter().enumerate().fold(0, |bits, (bit, &flag)| {
+        bits | u32::from(spec.form_has(kind, form, flag)) << bit
+    })
 }
 
 pub fn bind_extensions(spec: &Spec) -> Done<Vec<LockfileForm>> {

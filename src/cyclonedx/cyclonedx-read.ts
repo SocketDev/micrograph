@@ -1,9 +1,9 @@
-import { addSingleMemberProducer } from '../lockfile/single-member-graph.js'
+import { addSingleMemberProducer } from '../lockfile/lockfile.js'
 import { cycloneDXCompleteness, parseCycloneDX } from './cyclonedx-bom.js'
 import { cycloneDXRun } from './cyclonedx-equivalence.js'
 import { cycloneDXComponentOverlay } from './cyclonedx-overlays.js'
 
-import type { SingleMemberDependencies } from '../lockfile/single-member-graph.js'
+import type { SingleMemberDependencies } from '../lockfile/lockfile.js'
 import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 import type { SBOMCompleteness } from '../projection/sbom-projection.js'
 import type { CycloneDXBom, CycloneDXDependency } from './cyclonedx-bom.js'

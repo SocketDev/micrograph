@@ -125,6 +125,49 @@ export type NativeLockfileWorkspace = {
   finish(rank: Uint32Array): Promise<NativeLockfileEncoding>
 }
 
+// A subject is a stored package, or `~k` for the member keyed `keys[k]`; flag bits are in the
+// writer's order of the flags. The arrays are copied before the call returns.
+export type NativeLockfileMemberInput = {
+  readonly key: string
+  readonly package?: number
+  readonly groupNames: string[]
+  readonly groupFlags: Uint32Array
+  readonly directStarts: Uint32Array
+  readonly direct: Uint32Array
+  readonly subjects: Int32Array
+  readonly keys: string[]
+  readonly flags: Uint32Array
+  readonly childStarts: Uint32Array
+  readonly children: Uint32Array
+  readonly declarations: Uint32Array
+  readonly asked: Uint32Array
+}
+
+export type NativeLockfileWritten = {
+  readonly workspace: number
+  readonly members: Int32Array
+  readonly groupStarts: Uint32Array
+  readonly groups: Int32Array
+  // Per dependency id, its dependency's node, or -1.
+  readonly dependencies: Int32Array
+}
+
+// Writes to the store it is made for alone. `commit` writes the workspace rooted at the member
+// keyed `root` as one batch, refused as `NativeStore.commit` refuses one.
+export type NativeLockfileWriter = {
+  addMember(member: NativeLockfileMemberInput): Promise<NativeLockfileMember>
+  commit(store: NativeStore, root: string): Promise<NativeLockfileWritten>
+}
+
+// The root member's package first, then walk order; or why the producer is not one.
+export type NativeSingleMember = {
+  readonly unwritable?: string
+  readonly packages: Int32Array
+  readonly flags: Uint32Array
+  readonly dependsOnStarts: Uint32Array
+  readonly dependsOn: Int32Array
+}
+
 export type NativeOverlayPaths = {
   readonly name: string
   readonly subject: string
@@ -151,6 +194,10 @@ export type GraphQueryNative = {
   // `GRAPH_MAX_DEPTH`, `error:` for other text that is no JSON.
   coreProblemsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeProblem[]>
   NativeLockfileWorkspace: new (flags: number) => NativeLockfileWorkspace
+  // Flag bits in the order `flags` lists the spec's lockfileForm flags.
+  NativeLockfileWriter: new (store: NativeStore, flags: string[]) => NativeLockfileWriter
+  // A producer's one workspace of one member whose package it is, with one group named `group`.
+  singleMemberGraphOf(store: NativeStore, producer: number, group: string, flags: string[]): Promise<NativeSingleMember>
   // The spec's extensions past its own rules, as `coreProblemsOf` reads the text; a document that
   // breaks those gets their breaks alone. Neither the text nor the overlays' paths may change
   // until it settles.
@@ -175,6 +222,10 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     typeof value.coreProblemsOf === 'function' &&
     'NativeLockfileWorkspace' in value &&
     typeof value.NativeLockfileWorkspace === 'function' &&
+    'NativeLockfileWriter' in value &&
+    typeof value.NativeLockfileWriter === 'function' &&
+    'singleMemberGraphOf' in value &&
+    typeof value.singleMemberGraphOf === 'function' &&
     'extensionProblemsOf' in value &&
     typeof value.extensionProblemsOf === 'function'
   )

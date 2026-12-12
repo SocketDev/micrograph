@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap;
 
 use super::{Builder, Mark, Row, cycle, row_hash, row_of, slots_of};
 use crate::graph::records::Records;
-use crate::spec::Arity;
+use crate::spec::{Arity, Form, Kind, Slot};
 use crate::util::i_json::i_json_utf16;
 use crate::util::lists::{Lists, for_each_strongly_connected};
 use crate::work::{Done, Fail, error};
@@ -163,19 +163,7 @@ impl Builder {
                 {
                     return error(format!("{named} {} names no node {target}", slot.name));
                 }
-                let present = form.allowed.contains(&slot.name);
-                let member = &slot.name;
-                let refused = match (present, slot.arity) {
-                    (false, _) if length > 0 => {
-                        Some(format!("{} {named} has no {member}", form.name))
-                    }
-                    (true, Arity::One) if length != 1 => Some(format!("{named} has no {member}")),
-                    (true, Arity::Optional) if length > 1 => {
-                        Some(format!("{named} has more than one {member}"))
-                    }
-                    _ => None,
-                };
-                if let Some(refused) = refused {
+                if let Some(refused) = list_refusal(kind, form, slot, length) {
                     return error(refused);
                 }
                 bounds.push(at..at + length);
@@ -188,6 +176,19 @@ impl Builder {
             return error("The text does not hold the rows' strings");
         }
         Ok(batch)
+    }
+}
+
+/// Why a row of `form` refuses `length` targets in `slot`, if it does.
+pub(crate) fn list_refusal(kind: &Kind, form: &Form, slot: &Slot, length: usize) -> Option<String> {
+    let (named, member) = (&kind.name, &slot.name);
+    match (form.allowed.contains(member), slot.arity) {
+        (false, _) if length > 0 => Some(format!("{} {named} has no {member}", form.name)),
+        (true, Arity::One) if length != 1 => Some(format!("{named} has no {member}")),
+        (true, Arity::Optional) if length > 1 => {
+            Some(format!("{named} has more than one {member}"))
+        }
+        _ => None,
     }
 }
 

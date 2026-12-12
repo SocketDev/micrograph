@@ -92,7 +92,7 @@
                 {
                   "dependency": 2,
                   "overlays": {
-                    "declarations": [{ "file": "m-29" }],
+                    "declarations": [{ "file": "m0" }],
                     "test": {
                       "memberDependency": {
                         "10": 0,
@@ -299,7 +299,7 @@
                 },
                 {
                   "dependency": 9,
-                  "overlays": { "declarations": [{ "file": "m-31" }] }
+                  "overlays": { "declarations": [{ "file": "m2" }] }
                 },
                 {
                   "dependency": 10,
@@ -747,7 +747,7 @@
               "dependencies": [
                 {
                   "dependency": 1,
-                  "overlays": { "declarations": [{ "file": "m-1" }] }
+                  "overlays": { "declarations": [{ "file": "m0" }] }
                 },
                 {
                   "dependency": 10,
@@ -966,7 +966,7 @@
                 },
                 {
                   "dependency": 14,
-                  "overlays": { "declarations": [{ "file": "m-3" }] }
+                  "overlays": { "declarations": [{ "file": "m2" }] }
                 },
                 {
                   "dependency": 17,
@@ -1069,7 +1069,7 @@
                 {
                   "dependency": 1,
                   "overlays": {
-                    "declarations": [{ "file": "m-1" }],
+                    "declarations": [{ "file": "m0" }],
                     "test": {
                       "memberDependency": {
                         "10": 1,
@@ -1296,7 +1296,7 @@
                 },
                 {
                   "dependency": 14,
-                  "overlays": { "declarations": [{ "file": "m-3" }] }
+                  "overlays": { "declarations": [{ "file": "m2" }] }
                 }
               ]
             }

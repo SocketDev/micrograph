@@ -244,6 +244,13 @@ pub(crate) fn i_json_utf16(units: &[u16], into: &mut String) -> Done<()> {
     Ok(())
 }
 
+/// The string these UTF-16 units spell, refused unless it is I-JSON.
+pub fn i_json_string(units: &[u16]) -> Done<String> {
+    let mut text = String::new();
+    i_json_utf16(units, &mut text)?;
+    Ok(text)
+}
+
 fn noncharacter(point: u32) -> Result<(), String> {
     if is_noncharacter(point) {
         return Err(format!("has noncharacter U+{point:04X}"));

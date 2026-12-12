@@ -1,4 +1,3 @@
-import { GraphSpecError } from '../graph/graph-spec.js'
 import { GraphRecordError, engineError } from '../graph/graph-errors.js'
 import { isJsonValue } from '../util/canonical-json.js'
 
@@ -701,15 +700,11 @@ function rethrown(error: unknown): unknown {
     error,
     (rule, message) => new GraphRecordError(rule, message),
     (kind, rule, message) =>
-      kind === 'query' && rule !== undefined && isGraphQueryRule(rule)
-        ? new GraphQueryError(rule, message)
-        : kind === 'spec'
-          ? new GraphSpecError(message)
-          : undefined,
+      kind === 'query' && rule !== undefined && isGraphQueryRule(rule) ? new GraphQueryError(rule, message) : undefined,
   )
 }
 
-export async function rethrowing<T>(call: Promise<T>): Promise<T> {
+async function rethrowing<T>(call: Promise<T>): Promise<T> {
   try {
     return await call
   } catch (error) {
