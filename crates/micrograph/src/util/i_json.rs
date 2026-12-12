@@ -76,7 +76,7 @@ struct Object<'a> {
 /// past binary64's range (§2.2's SHOULD NOT, required here) or a repeated member
 /// name (§2.3); or nesting past `GRAPH_MAX_DEPTH`. Text that is no JSON may break
 /// here before its parser fails.
-fn i_json_text(json: &[u8]) -> Result<&str, String> {
+pub(crate) fn i_json_text(json: &[u8]) -> Result<&str, String> {
     let Ok(text) = std::str::from_utf8(json) else {
         return Err("is not UTF-8".into());
     };

@@ -98,6 +98,10 @@ impl Trees {
         }
     }
 
+    pub fn spec(&self) -> &Spec {
+        &self.spec
+    }
+
     pub fn depth(&self, kind: &str) -> Read<usize> {
         Ok(self.subject(kind)?.levels.len())
     }

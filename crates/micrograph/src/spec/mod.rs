@@ -531,6 +531,16 @@ impl Spec {
     }
 }
 
+impl RecordBlock {
+    pub fn key(&self, member: &str) -> &str {
+        self.keys
+            .iter()
+            .find(|(name, _)| name == member)
+            .map(|(_, key)| key.as_str())
+            .expect("a block keys each member it writes")
+    }
+}
+
 impl Kind {
     /// A member's short key; every member a record may have has one.
     pub fn key(&self, name: &str) -> &str {

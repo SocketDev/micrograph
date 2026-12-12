@@ -1,0 +1,345 @@
+pub mod declarations;
+pub mod forms;
+pub mod held;
+pub mod items;
+pub mod laid_out;
+pub mod pool;
+pub mod texts;
+
+use crate::overlay::chunks::chunk_spot;
+use crate::overlay::error::Read;
+use crate::overlay::forms::column_width;
+use crate::overlay::items::written_apart;
+use crate::overlay::json::{Id, Pool, json_string};
+use crate::overlay::load::Loaded;
+use crate::overlay::owners::Owners;
+use crate::overlay::types::Type;
+use crate::spec::{RecordBlock, Spec};
+use crate::util::js::compare_code_units;
+use crate::work::{Done, error};
+
+use self::declarations::{Placed, place};
+use self::forms::{Form, lay_out};
+use self::items::{ItemWriter, Written};
+use self::pool::{ChunkPool, Element, Placed as Chunked};
+use self::texts::Texts;
+
+/// One scoped record's subjects, by an overlay's key: each one's value, or none.
+pub struct Layout {
+    pub key: String,
+    /// Each level's index in its block.
+    pub scope: Vec<u64>,
+    pub subjects: Vec<Option<Id>>,
+}
+
+/// The declaration, chunk and overlay blocks as written, each record's
+/// canonical JSON under its block's keys, in block order.
+pub struct WrittenOverlays {
+    pub declarations: Vec<String>,
+    pub chunks: Vec<String>,
+    pub overlays: Vec<String>,
+}
+
+enum Member {
+    List(Chunked<Vec<Element>>),
+    Column(Chunked<String>),
+}
+
+struct Scoped {
+    name: String,
+    declaration: Option<usize>,
+    scope: Vec<u64>,
+    subjects: usize,
+    members: Vec<(&'static str, Member)>,
+}
+
+struct Writer<'a> {
+    owners: &'a Owners,
+    placed: Placed,
+    pool: &'a mut Pool,
+    texts: Texts,
+    items: ItemWriter,
+    chunks: ChunkPool,
+    scoped: Vec<Scoped>,
+}
+
+impl Writer<'_> {
+    fn written_as(owners: &Owners, placed: &Placed, spot: &str) -> (String, Option<usize>) {
+        let owner = owners
+            .owner_of_spot(spot)
+            .expect("a writer's spots are its owners'");
+        let name = format!("{}{}", owner.name, &spot[owner.key.len()..]);
+        let declaration = owner
+            .declared
+            .as_ref()
+            .map(|declared| placed.position(declared));
+        (name, declaration)
+    }
+
+    fn element(&mut self, name: &str, type_: &Type, value: Id) -> Done<Element> {
+        Ok(match self.items.written(self.pool, name, type_, value)? {
+            Written::Value(id) => Element::Value(id),
+            Written::Number(number) => Element::Value(self.pool.number(number as f64)?),
+            Written::Numbers(numbers) => {
+                let ids = numbers
+                    .into_iter()
+                    .map(|number| self.pool.number(number as f64))
+                    .collect::<Done<Vec<Id>>>()?;
+                let elements = ids.iter().copied().map(Element::Value).collect();
+                match self
+                    .chunks
+                    .list(self.pool, &chunk_spot(name, "value"), elements)
+                {
+                    Chunked::InPlace(_) => Element::Value(self.pool.array(&ids)?),
+                    Chunked::Root(root) => Element::Root(root),
+                }
+            }
+        })
+    }
+
+    fn values(
+        &mut self,
+        name: &str,
+        member: &'static str,
+        type_: &Type,
+        values: Vec<Id>,
+    ) -> Done<Member> {
+        let elements = values
+            .into_iter()
+            .map(|value| self.element(name, type_, value))
+            .collect::<Done<Vec<_>>>()?;
+        Ok(Member::List(self.chunks.list(
+            self.pool,
+            &chunk_spot(name, member),
+            elements,
+        )))
+    }
+
+    fn positions(&mut self, name: &str, member: &'static str, positions: Vec<u64>) -> Done<Member> {
+        let elements = positions
+            .into_iter()
+            .map(|position| Ok(Element::Value(self.pool.number(position as f64)?)))
+            .collect::<Done<Vec<_>>>()?;
+        Ok(Member::List(self.chunks.list(
+            self.pool,
+            &chunk_spot(name, member),
+            elements,
+        )))
+    }
+
+    fn column(&mut self, name: &str, column: String, values: usize, sparse: bool) -> Member {
+        let width = column_width(values, sparse);
+        Member::Column(
+            self.chunks
+                .column(&chunk_spot(name, "column"), column, width),
+        )
+    }
+
+    fn add(
+        &mut self,
+        name: &str,
+        type_: &Type,
+        scope: Vec<u64>,
+        listed: &[Option<Id>],
+    ) -> Done<()> {
+        self.texts.know(self.pool, listed.iter().flatten().copied());
+        let texts = &self.texts;
+        let Some(form) = lay_out(listed, |x, y| texts.order(x, y)) else {
+            return Ok(());
+        };
+        let members = match form {
+            Form::Entries { at, entries } => {
+                let mut members = Vec::new();
+                if let Some(at) = at {
+                    members.push(("at", self.positions(name, "at", at)?));
+                }
+                members.push(("entries", self.values(name, "entries", type_, entries)?));
+                members
+            }
+            Form::Column {
+                values,
+                column,
+                lengths,
+            } => {
+                let count = values.len();
+                let column = self.column(name, column, count, false);
+                let values = self.values(name, "values", type_, values)?;
+                let mut members = vec![("values", values), ("column", column)];
+                if let Some(lengths) = lengths {
+                    members.push(("lengths", self.positions(name, "lengths", lengths)?));
+                }
+                members
+            }
+            Form::Sparse { values, at, column } => {
+                let count = values.len();
+                let column = self.column(name, column, count, true);
+                let at = self.positions(name, "at", at)?;
+                let values = self.values(name, "values", type_, values)?;
+                vec![("at", at), ("values", values), ("column", column)]
+            }
+        };
+        let (written, declaration) = Writer::written_as(self.owners, &self.placed, name);
+        self.scoped.push(Scoped {
+            name: written,
+            declaration,
+            scope,
+            subjects: listed.len(),
+            members,
+        });
+        Ok(())
+    }
+
+    fn member_text(&self, member: &Member) -> String {
+        match member {
+            Member::List(Chunked::InPlace(elements)) => self.chunks.list_text(self.pool, elements),
+            Member::Column(Chunked::InPlace(column)) => json_string(column),
+            Member::List(Chunked::Root(root)) | Member::Column(Chunked::Root(root)) => {
+                self.chunks.position(*root).to_string()
+            }
+        }
+    }
+}
+
+fn keyed(block: &RecordBlock, members: Vec<(&str, String)>) -> String {
+    let mut keyed: Vec<(&str, String)> = members
+        .into_iter()
+        .map(|(member, text)| (block.key(member), text))
+        .collect();
+    keyed.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
+    let members: Vec<String> = keyed
+        .into_iter()
+        .map(|(key, text)| format!("{}:{text}", json_string(key)))
+        .collect();
+    format!("{{{}}}", members.join(","))
+}
+
+fn numbers(values: &[u64]) -> String {
+    let texts: Vec<String> = values.iter().map(u64::to_string).collect();
+    format!("[{}]", texts.join(","))
+}
+
+/// The records §8 writes for scoped records laid out so: declarations, chunks,
+/// each at its index in its block, then the scoped records and those of their
+/// item spaces.
+pub fn write_overlays(
+    spec: &Spec,
+    owners: &Owners,
+    pool: &mut Pool,
+    layouts: Vec<Layout>,
+) -> Done<WrittenOverlays> {
+    let mut typed = Vec::with_capacity(layouts.len());
+    for layout in layouts {
+        let Some(owner) = owners.owner(&layout.key) else {
+            return error(format!("No overlay {}", layout.key));
+        };
+        typed.push((owner.spec.subject_type(), layout));
+    }
+    let placed = place(
+        typed
+            .iter()
+            .filter_map(|(_, layout)| owners.owner(&layout.key)?.declared.clone()),
+        &spec.declarations,
+    );
+    let mut writer = Writer {
+        owners,
+        placed,
+        pool,
+        texts: Texts::default(),
+        items: ItemWriter::default(),
+        chunks: ChunkPool::default(),
+        scoped: Vec::new(),
+    };
+    for (type_, layout) in &typed {
+        if written_apart(type_) {
+            let mut distinct: Vec<Id> = layout.subjects.iter().flatten().copied().collect();
+            distinct.sort_unstable();
+            distinct.dedup();
+            for value in distinct {
+                writer
+                    .items
+                    .collect(writer.pool, &layout.key, type_, value)?;
+            }
+        }
+    }
+    writer.items.number(writer.pool, &mut writer.texts);
+    for (type_, layout) in typed {
+        writer.add(&layout.key, &type_, layout.scope, &layout.subjects)?;
+    }
+    for column in writer.items.columns(writer.pool) {
+        writer.add(&column.spot, &column.type_, Vec::new(), &column.values)?;
+    }
+    writer.scoped.sort_by(|x, y| {
+        x.declaration
+            .cmp(&y.declaration)
+            .then_with(|| compare_code_units(&x.name, &y.name))
+    });
+    let (owners, placed) = (writer.owners, &writer.placed);
+    let chunks = writer.chunks.place(writer.pool, &|spot| {
+        Writer::written_as(owners, placed, spot)
+    });
+    let chunks = chunks
+        .into_iter()
+        .map(|chunk| {
+            let mut members = vec![("name", json_string(&chunk.name)), ("value", chunk.value)];
+            if let Some(declaration) = chunk.declaration {
+                members.push(("declaration", declaration.to_string()));
+            }
+            keyed(&spec.chunks, members)
+        })
+        .collect();
+    let overlays = writer
+        .scoped
+        .iter()
+        .map(|scoped| {
+            let mut members = vec![
+                ("name", json_string(&scoped.name)),
+                ("scope", numbers(&scoped.scope)),
+                ("subjects", scoped.subjects.to_string()),
+            ];
+            if let Some(declaration) = scoped.declaration {
+                members.push(("declaration", declaration.to_string()));
+            }
+            for (member, written) in &scoped.members {
+                members.push((member, writer.member_text(written)));
+            }
+            keyed(&spec.overlays, members)
+        })
+        .collect();
+    Ok(WrittenOverlays {
+        declarations: writer.placed.records,
+        chunks,
+        overlays,
+    })
+}
+
+impl WrittenOverlays {
+    pub fn append_to(&self, spec: &Spec, document: &mut String) {
+        let end = document.pop();
+        debug_assert_eq!(end, Some('}'), "a micrograph ends its object");
+        for (block, records) in [
+            (&spec.declarations, &self.declarations),
+            (&spec.chunks, &self.chunks),
+            (&spec.overlays, &self.overlays),
+        ] {
+            if records.is_empty() {
+                continue;
+            }
+            document.push(',');
+            document.push_str(&json_string(&block.key));
+            document.push_str(":[");
+            document.push_str(&records.join(","));
+            document.push(']');
+        }
+        document.push('}');
+    }
+}
+
+pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
+    let layouts = laid_out::loaded_layouts(loaded)?;
+    Ok(write_overlays(
+        loaded.trees.spec(),
+        &loaded.owners,
+        &mut loaded.values,
+        layouts,
+    )?)
+}

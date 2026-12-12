@@ -40,7 +40,7 @@ impl Drop for Declared {
     }
 }
 
-fn known_members(
+pub(crate) fn known_members(
     name: &str,
     subject: &Option<String>,
     repeatable: bool,
