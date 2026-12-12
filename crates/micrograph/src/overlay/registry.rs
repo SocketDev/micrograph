@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::overlay::declarations::{DeclarationMembers, read_declarations};
 use crate::overlay::ordered::Json;
 use crate::overlay::types::{
     Type, TypeError, ValueType, fail, named_types, object, refuse_slash, same_type, shared_types,
@@ -75,6 +76,80 @@ impl Registry {
         Ok(registry)
     }
 
+    /// A registry as a declaration block (§8 Records), its records by their
+    /// members' names: each overlay and shared type declared, each named type
+    /// it uses before it; `unwritten`, the overlays writers leave out.
+    pub fn declared(
+        records: &str,
+        subjects: &[String],
+        unwritten: &[String],
+    ) -> Result<Registry, TypeError> {
+        let json: Json = serde_json::from_str(records)
+            .or_else(|problem| fail("registry", &format!("is no JSON: {problem}")))?;
+        let Json::Array(records) = json else {
+            return fail("registry", "is no list of declarations");
+        };
+        let mut members = Vec::with_capacity(records.len());
+        for (at, record) in records.into_iter().enumerate() {
+            let Json::Object(known) = record else {
+                return fail(
+                    "registry",
+                    &format!("has a declaration, {at}, that is no object"),
+                );
+            };
+            if let Some((name, _)) = known
+                .iter()
+                .find(|(name, _)| !DECLARED.contains(&name.as_str()))
+            {
+                return fail(
+                    "registry",
+                    &format!("has a declaration, {at}, with a member {name}"),
+                );
+            }
+            members.push((
+                at,
+                DeclarationMembers {
+                    known,
+                    unknown: Vec::new(),
+                },
+            ));
+        }
+        let read = read_declarations(&members, subjects, &Registry::default())
+            .map_err(|error| TypeError(error.message()))?;
+        let mut entries: Vec<(String, Declaration)> = Vec::new();
+        for (_, declared, value) in read {
+            let declaration = match &declared.subject {
+                Some(subject) => Declaration::Overlay {
+                    subject: subject.clone(),
+                    repeatable: declared.repeatable,
+                    value,
+                    written: !unwritten.contains(&declared.name),
+                },
+                None if declared.shared => Declaration::Shared { value },
+                None => continue,
+            };
+            if entries.iter().any(|(name, _)| *name == declared.name) {
+                return fail("registry", &format!("declares {} twice", declared.name));
+            }
+            entries.push((declared.name.clone(), declaration));
+        }
+        if let Some(name) = unwritten.iter().find(|name| {
+            !matches!(
+                entries.iter().find(|(known, _)| known == *name),
+                Some((_, Declaration::Overlay { .. }))
+            )
+        }) {
+            return fail(
+                "registry",
+                &format!("leaves out {name}, which it declares no overlay"),
+            );
+        }
+        entries.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
+        let registry = Registry { entries };
+        registry.define().map_err(TypeError)?;
+        Ok(registry)
+    }
+
     fn define(&self) -> Result<(), String> {
         for (name, declaration) in &self.entries {
             refuse_declared_name(name, "Overlay")?;
@@ -119,6 +194,9 @@ impl Registry {
         Ok(())
     }
 }
+
+// A declaration record's members (§8 Records).
+const DECLARED: [&str; 6] = ["name", "subject", "repeatable", "shared", "value", "uses"];
 
 /// The character §8 keeps out of names, if `name` has one.
 pub fn name_break(name: &str) -> Option<char> {
@@ -276,5 +354,62 @@ impl SetResolver<'_> {
             shared: self.shared.iter().any(|known| known == name),
             value,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn declared(records: &str, unwritten: &[&str]) -> Result<Registry, String> {
+        let subjects = ["package".to_string()];
+        let unwritten: Vec<String> = unwritten.iter().map(|name| name.to_string()).collect();
+        Registry::declared(records, &subjects, &unwritten).map_err(|error| error.0)
+    }
+
+    #[test]
+    fn reads_two_named_types_of_one_name() {
+        let registry = declared(
+            r#"[{"name":"T","value":{"type":"natural"}},{"name":"T","value":{"type":"string"}},
+                {"name":"A","value":{"ref":"T"},"uses":[1]},
+                {"name":"x.label","subject":"package","value":{"properties":{"a":{"ref":"T"},"b":{"ref":"A"}},"type":"object"},"uses":[0,2]}]"#,
+            &["x.label"],
+        )
+        .expect("a registry");
+        assert!(matches!(
+            registry.get("x.label"),
+            Some(Declaration::Overlay { written: false, .. })
+        ));
+        assert!(registry.get("T").is_none() && registry.get("A").is_none());
+    }
+
+    #[test]
+    fn refuses_what_a_registry_cannot_declare() {
+        for (records, unwritten, refusal) in [
+            (r#"{}"#, &[][..], "is no list of declarations"),
+            (
+                r#"[{"name":"x","value":{"type":"true"},"type":1}]"#,
+                &[],
+                "with a member type",
+            ),
+            (
+                r#"[{"name":"x","value":{"type":"true"}}]"#,
+                &["x"],
+                "leaves out x",
+            ),
+            (
+                r#"[{"name":"x","subject":"package","value":{"type":"true"}},{"name":"x","subject":"package","value":{"type":"string"}}]"#,
+                &[],
+                "declares x twice",
+            ),
+            (
+                r#"[{"name":"x","subject":"nope","value":{"type":"true"}}]"#,
+                &[],
+                "no subject kind",
+            ),
+        ] {
+            let found = declared(records, unwritten).expect_err("refused");
+            assert!(found.contains(refusal), "{found}");
+        }
     }
 }

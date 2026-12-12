@@ -199,6 +199,20 @@ export type NativeDocumentOverlays = {
   readonly types: NativeDocumentType[]
 }
 
+declare const registryBrand: unique symbol
+
+// An overlay registry compiled once for a spec: a handle with no members of its own.
+export type NativeRegistry = { readonly [registryBrand]: never }
+
+// Overlay values set on the subjects of one store's nodes. `set` refuses with `overlay:<rule>` as
+// `documentOverlaysOf` does, and with `error:` for a path naming no subject; both refuse once the
+// store has rolled back nodes a value names.
+export type NativeHeld = {
+  set(key: string, path: Int32Array, value: string): void
+  // The store's micrograph text with the values set.
+  document(): Promise<string>
+}
+
 export type GraphQueryNative = {
   version(): string
   queryRules(): string[]
@@ -226,15 +240,18 @@ export type GraphQueryNative = {
   // breaks those gets their breaks alone. Neither the text nor the overlays' paths may change
   // until it settles.
   extensionProblemsOf(spec: NativeSpec, document: Uint8Array, overlays: NativeOverlayPaths[]): Promise<NativeProblem[]>
-  // The overlays a document's JSON text has records of; `registry` and `builtIns` are overlay
-  // sets. The text must not change until it settles. Throws `text:` for text I-JSON refuses,
+  // A registry as a declaration block's JSON text (§8 Records), its records by their members'
+  // names, and the overlays writers leave out. Throws `error:` for one the spec refuses.
+  NativeRegistry: new (spec: NativeSpec, declarations: string, unwritten: string[]) => NativeRegistry
+  NativeHeld: new (store: NativeStore, registry: NativeRegistry, builtIns: NativeRegistry) => NativeHeld
+  // The overlays a document's JSON text has records of. The text must not change until it settles. Throws `text:` for text I-JSON refuses,
   // `record:<rule>` for a broken header or layout, and `overlay:<rule>` with the overlay's name
   // and detail as a JSON pair.
   documentOverlaysOf(
     spec: NativeSpec,
     document: Uint8Array,
-    registry: string[],
-    builtIns: string[],
+    registry: NativeRegistry,
+    builtIns: NativeRegistry,
   ): Promise<NativeDocumentOverlays>
 }
 

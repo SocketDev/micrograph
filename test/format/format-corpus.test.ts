@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest'
 import { GraphRecordError, GraphTextError } from '../../src/graph/graph-errors.js'
 import { GraphOverlayError } from '../../src/overlay/overlay-forms.js'
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
-import { graphDocumentOverlays } from '../../src/overlay/document-overlays.js'
+import { graphDocumentOverlays, nativeOverlayRegistry } from '../../src/overlay/document-overlays.js'
+import { graphOverlaySpecs } from '../../src/overlay/overlay-registry.js'
+import { engine } from '../../src/engine/engine.js'
+import { canonicalJson } from '../../src/util/canonical-json.js'
 import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
 import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
 import { MicroSBOMStore, microSBOMNodesOf } from '../../src/store/store.js'
@@ -233,6 +236,16 @@ describe('the format corpus: writing', () => {
     const written = await exportedText(overlays, { encoding: 'micrograph' })
     expect(written).toBe(field(each, 'expected'))
     expect(await validateMicroSBOM(JSON.parse(written), registry)).toEqual([])
+    const held = new (engine().NativeHeld)(
+      store.native,
+      nativeOverlayRegistry(MICRO_SBOM_SPEC, registry, () => graphOverlaySpecs(registry)),
+      nativeOverlayRegistry(MICRO_SBOM_SPEC, MICRO_SBOM_BUILT_INS, () => [...MICRO_SBOM_BUILT_INS]),
+    )
+    for (const value of list(input, 'values')) {
+      const nodes = Int32Array.from(positions(field(value, 'subject')).map(handle))
+      held.set(text(value, 'overlay'), nodes, canonicalJson(field(value, 'value')))
+    }
+    expect(await held.document()).toBe(written)
   })
 })
 

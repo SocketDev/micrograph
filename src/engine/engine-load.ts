@@ -30,7 +30,11 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     'extensionProblemsOf' in value &&
     typeof value.extensionProblemsOf === 'function' &&
     'documentOverlaysOf' in value &&
-    typeof value.documentOverlaysOf === 'function'
+    typeof value.documentOverlaysOf === 'function' &&
+    'NativeRegistry' in value &&
+    typeof value.NativeRegistry === 'function' &&
+    'NativeHeld' in value &&
+    typeof value.NativeHeld === 'function'
   )
 }
 
