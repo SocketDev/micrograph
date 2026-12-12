@@ -37,7 +37,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
   </picture>
   <br>
   One graph per part, unioned into the whole<br>
-  Commutative, Associative, Idempotent<br>
+  Commutative, associative, idempotent<br>
   Shared nodes and subgraphs stored once, only indexing recomputed
 </p>
 
@@ -48,7 +48,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/extensible-banner-light.svg" alt="Extensible" height="110">
   </picture>
   <br>
-  New node kinds, edges and overlays without needing version bump<br>
+  New node kinds, edges and overlays without a version bump<br>
   Readers read what they know and skip the rest
 </p>
 
