@@ -2,7 +2,6 @@ import { engine } from '../engine/engine.js'
 import { GraphRecordError, GraphTextError, engineError } from './graph-errors.js'
 import { graphKindAt } from './graph-spec.js'
 import { graphRecordReader } from './graph-records.js'
-import { iJsonBreak } from '../util/i-json.js'
 import { IntColumn } from '../util/int-column.js'
 
 import type { GraphForm, GraphKind, GraphSpec } from './graph-spec.js'
@@ -178,13 +177,6 @@ export class TextChunks {
     if (this.buffer) {
       yield this.buffer
     }
-  }
-}
-
-export async function refuseGraphText(doc: unknown): Promise<void> {
-  const text = await iJsonBreak(doc)
-  if (text) {
-    throw new GraphTextError(`Document text: ${text}`)
   }
 }
 

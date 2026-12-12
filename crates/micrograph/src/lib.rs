@@ -14,6 +14,7 @@ mod work;
 pub use build::Builder;
 pub use cache::Ledger;
 pub use graph::document::Problem;
+pub use graph::encoding::{DocumentEncoding, document_encoding};
 pub use graph::problems::Validation;
 pub use graph::problems::core_problems;
 pub use graph::records::Records;

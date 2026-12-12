@@ -363,6 +363,10 @@ export type GraphQueryNative = {
   // A document's node records as read, each target its position; refuses the first record a
   // reader refuses.
   recordsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeDocumentRecords>
+  // A micrograph is an object with no `encoding`, a macrograph one whose `encoding` is
+  // "macrograph"; null for other JSON. Throws `text:` for text that is no JSON, or no I-JSON
+  // unless a micrograph, whose reader refuses it.
+  encodingOf(document: Uint8Array): Promise<'micrograph' | 'macrograph' | null>
   NativeLockfileWorkspace: new (flags: number) => NativeLockfileWorkspace
   // Flag bits in the order `flags` lists the spec's lockfileForm flags.
   NativeLockfileWriter: new (store: NativeStore, flags: string[]) => NativeLockfileWriter
