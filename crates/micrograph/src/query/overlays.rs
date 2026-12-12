@@ -22,36 +22,46 @@ pub struct OverlayValues {
     runs: Vec<Run>,
     prefixes: Vec<i32>,
     lasts: Vec<i32>,
-    values: Vec<u32>,
+    mixed: Vec<u32>,
     texts: Vec<String>,
     hasher: RandomState,
     numbers: HashTable<u32>,
 }
 
-// A run's values reach up to the next run's `first`.
+// A run's values reach up to the next run's `first`. They are all `value`, or,
+// when it is MIXED, those in `mixed` from `at`.
 #[derive(Clone, Copy)]
 struct Run {
     start: u32,
     end: u32,
     first: u32,
+    value: u32,
+    at: u32,
 }
+
+// No text is numbered so: a value is numbered below the count of values.
+const MIXED: u32 = u32::MAX;
 
 impl OverlayValues {
     pub fn len(&self) -> usize {
-        self.values.len()
+        self.lasts.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.values.is_empty()
+        self.lasts.is_empty()
     }
 
     /// The number of the value at `at`, the same for equal texts.
     pub fn value(&self, at: usize) -> u32 {
-        self.values[at]
+        let run = self.run_of(at);
+        match run.value {
+            MIXED => self.mixed[run.at as usize + at - run.first as usize],
+            value => value,
+        }
     }
 
     pub fn text(&self, at: usize) -> &str {
-        &self.texts[self.values[at] as usize]
+        &self.texts[self.value(at) as usize]
     }
 
     pub fn numbered(&self, text: &str) -> Option<u32> {
@@ -65,21 +75,34 @@ impl OverlayValues {
         self.lasts[at]
     }
 
-    pub fn runs(&self) -> impl Iterator<Item = (&[i32], Range<usize>)> {
+    /// Each run's prefix, its values and their numbers.
+    pub fn runs(&self) -> impl Iterator<Item = (&[i32], Range<usize>, Numbers<'_>)> {
         self.runs.iter().enumerate().map(|(at, run)| {
             let end = self
                 .runs
                 .get(at + 1)
-                .map_or(self.values.len(), |next| next.first as usize);
+                .map_or(self.lasts.len(), |next| next.first as usize);
+            let numbers = match run.value {
+                MIXED => {
+                    let from = run.at as usize;
+                    Numbers::Each(&self.mixed[from..from + end - run.first as usize])
+                }
+                value => Numbers::All(value),
+            };
             (
                 &self.prefixes[run.start as usize..run.end as usize],
                 run.first as usize..end,
+                numbers,
             )
         })
     }
 
+    fn run_of(&self, at: usize) -> Run {
+        self.runs[self.runs.partition_point(|run| run.first as usize <= at) - 1]
+    }
+
     pub fn path_into(&self, at: usize, path: &mut Vec<i32>) {
-        let run = self.runs[self.runs.partition_point(|run| run.first as usize <= at) - 1];
+        let run = self.run_of(at);
         path.clear();
         path.extend_from_slice(&self.prefixes[run.start as usize..run.end as usize]);
         path.push(self.lasts[at]);
@@ -94,9 +117,9 @@ impl OverlayValues {
     pub fn positions(&self) -> Vec<i32> {
         let size = self
             .runs()
-            .map(|(prefix, values)| (prefix.len() + 1) * values.len());
+            .map(|(prefix, values, _)| (prefix.len() + 1) * values.len());
         let mut positions = Vec::with_capacity(size.sum());
-        for (prefix, values) in self.runs() {
+        for (prefix, values, _) in self.runs() {
             for at in values {
                 positions.extend_from_slice(prefix);
                 positions.push(self.lasts[at]);
@@ -107,10 +130,29 @@ impl OverlayValues {
 
     /// Each value's canonical text, one per value.
     pub fn listed_texts(&self) -> Vec<String> {
-        self.values
-            .iter()
-            .map(|&value| self.texts[value as usize].clone())
-            .collect()
+        let mut listed = Vec::with_capacity(self.len());
+        for (_, values, numbers) in self.runs() {
+            for at in 0..values.len() {
+                listed.push(self.texts[numbers.at(at) as usize].clone());
+            }
+        }
+        listed
+    }
+}
+
+/// The numbers of a run's values: one for all, or each in turn.
+#[derive(Clone, Copy)]
+pub enum Numbers<'a> {
+    All(u32),
+    Each(&'a [u32]),
+}
+
+impl Numbers<'_> {
+    pub fn at(self, at: usize) -> u32 {
+        match self {
+            Numbers::All(value) => value,
+            Numbers::Each(values) => values[at],
+        }
     }
 }
 
@@ -126,7 +168,7 @@ impl Default for ValuesBuilder {
                 runs: Vec::new(),
                 prefixes: Vec::new(),
                 lasts: Vec::new(),
-                values: Vec::new(),
+                mixed: Vec::new(),
                 texts: Vec::new(),
                 hasher: RandomState::default(),
                 numbers: HashTable::new(),
@@ -168,31 +210,48 @@ impl ValuesBuilder {
         at
     }
 
-    // A value on the empty path names no subject.
     fn push(&mut self, path: &[i32], value: u32) {
         let Some((&last, prefix)) = path.split_last() else {
             return;
         };
-        let values = &mut self.values;
-        let same = values
-            .runs
-            .last()
-            .is_some_and(|run| values.prefixes[run.start as usize..run.end as usize] == *prefix);
-        if !same {
-            let start = values.prefixes.len() as u32;
-            values.prefixes.extend_from_slice(prefix);
-            values.runs.push(Run {
-                start,
-                end: values.prefixes.len() as u32,
-                first: values.values.len() as u32,
-            });
+        let OverlayValues {
+            runs,
+            prefixes,
+            lasts,
+            mixed,
+            ..
+        } = &mut self.values;
+        match runs.last_mut() {
+            Some(run) if prefixes[run.start as usize..run.end as usize] == *prefix => {
+                if run.value != MIXED && run.value != value {
+                    run.at = mixed.len() as u32;
+                    mixed.resize(mixed.len() + lasts.len() - run.first as usize, run.value);
+                    run.value = MIXED;
+                }
+                if run.value == MIXED {
+                    mixed.push(value);
+                }
+            }
+            _ => {
+                let start = prefixes.len() as u32;
+                prefixes.extend_from_slice(prefix);
+                runs.push(Run {
+                    start,
+                    end: prefixes.len() as u32,
+                    first: lasts.len() as u32,
+                    value,
+                    at: 0,
+                });
+            }
         }
-        values.lasts.push(last);
-        values.values.push(value);
+        lasts.push(last);
     }
 
     /// Adds the value `pool` holds as `value`, writing its text once per pool id.
     pub fn push_pooled(&mut self, path: &[i32], pool: &Pool, value: Id) {
+        if path.is_empty() {
+            return;
+        }
         let number = match self.pooled.get(&value) {
             Some(&number) => number,
             None => {
@@ -204,7 +263,11 @@ impl ValuesBuilder {
         self.push(path, number);
     }
 
+    // A value on the empty path names no subject.
     pub fn push_text(&mut self, path: &[i32], text: &str) {
+        if path.is_empty() {
+            return;
+        }
         let value = self.number(text);
         self.push(path, value);
     }
@@ -214,7 +277,7 @@ impl ValuesBuilder {
         values.runs.shrink_to_fit();
         values.prefixes.shrink_to_fit();
         values.lasts.shrink_to_fit();
-        values.values.shrink_to_fit();
+        values.mixed.shrink_to_fit();
         values.texts.shrink_to_fit();
         values
             .numbers
@@ -307,14 +370,20 @@ impl OverlayIndex {
                 (shape.at, shape.paired)
             };
             let mut path = Vec::new();
-            for (prefix, range) in values.runs() {
+            for (prefix, range, numbers) in values.runs() {
                 if prefix.len() != at + usize::from(paired) {
                     continue;
                 }
+                if let (Some(wanted), Numbers::All(shared)) = (wanted, numbers)
+                    && wanted != shared
+                {
+                    continue;
+                }
+                let first = range.start;
                 // A paired kind's anchor is in the prefix, so the run shares one row.
                 let mut row = None;
                 for index in range {
-                    if wanted.is_some_and(|wanted| values.value(index) != wanted) {
+                    if wanted.is_some_and(|wanted| numbers.at(index - first) != wanted) {
                         continue;
                     }
                     work.steps(prefix.len() + 1)?;
@@ -336,5 +405,62 @@ impl OverlayIndex {
         let set = out.done(space, work)?;
         sets.keep(work, frame, text, set.clone(), 0)?;
         Ok(set)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Numbers, ValuesBuilder};
+
+    #[test]
+    fn values_keep_their_order_paths_and_texts() {
+        let held: [(&[i32], &str); 7] = [
+            (&[1, 2, 3], "a"),
+            (&[1, 2, 4], "a"),
+            (&[1, 5, 6], "a"),
+            (&[1, 5, 7], "b"),
+            (&[1, 5, 7], "a"),
+            (&[], "c"),
+            (&[8], "b"),
+        ];
+        let mut builder = ValuesBuilder::default();
+        for (path, text) in held {
+            builder.push_text(path, text);
+        }
+        let values = builder.done();
+        let kept: Vec<_> = held.iter().filter(|(path, _)| !path.is_empty()).collect();
+        assert_eq!(values.len(), kept.len());
+        for (at, (path, text)) in kept.iter().enumerate() {
+            assert_eq!(values.path(at), path.to_vec());
+            assert_eq!(values.text(at), *text);
+        }
+        let listed: Vec<String> = kept.iter().map(|(_, text)| text.to_string()).collect();
+        assert_eq!(values.listed_texts(), listed);
+        let flat: Vec<i32> = kept
+            .iter()
+            .flat_map(|(path, _)| path.iter().copied())
+            .collect();
+        assert_eq!(values.positions(), flat);
+        let runs: Vec<_> = values
+            .runs()
+            .map(|(prefix, range, numbers)| {
+                let shared = match numbers {
+                    Numbers::All(value) => Some(value),
+                    Numbers::Each(_) => None,
+                };
+                (prefix.to_vec(), range, shared)
+            })
+            .collect();
+        let a = values.numbered("a");
+        assert_eq!(
+            runs,
+            vec![
+                (vec![1, 2], 0..2, a),
+                (vec![1, 5], 2..5, None),
+                (vec![], 5..6, values.numbered("b")),
+            ]
+        );
+        assert_eq!(values.numbered("c"), None);
+        assert_eq!(values.numbered("d"), None);
     }
 }

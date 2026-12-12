@@ -110,7 +110,7 @@ impl Attributing {
             let group = levels.iter().position(|&level| level == walk.from);
             work.steps(values.len())?;
             let mut anchors = Groups::new(work);
-            for (prefix, range) in values.runs() {
+            for (prefix, range, _) in values.runs() {
                 if prefix.len() + 1 != levels.len() {
                     continue;
                 }
