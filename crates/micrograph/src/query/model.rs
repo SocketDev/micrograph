@@ -388,12 +388,20 @@ impl Model {
     #[cfg(feature = "measure")]
     pub fn parts(self) -> Vec<(&'static str, Box<dyn std::any::Any>)> {
         let Model {
+            size: _,
+            walk: _,
+            spec: _,
+            records: _,
+            nodes: _,
+            sources: _,
+            intos: _,
+            pair_kind: _,
+            flagged,
+            reverses: _,
             entering,
             contexts,
             identities,
             shadows,
-            flagged,
-            ..
         } = self;
         vec![
             ("model.flagged", Box::new(flagged)),
