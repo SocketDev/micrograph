@@ -64,6 +64,17 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
   Answers stream in chunks
 </p>
 
+<p align="center">
+  <br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/mascot/extensible-banner-dark.svg">
+    <img src="docs/mascot/extensible-banner-light.svg" alt="Extensible" height="110">
+  </picture>
+  <br>
+  New node kinds, edges and overlays, no new version<br>
+  Older readers skip what they don't know, read the rest the same
+</p>
+
 ## MicroSBOM
 
 <p align="center">
