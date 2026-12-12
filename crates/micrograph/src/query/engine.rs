@@ -1733,9 +1733,9 @@ impl Scope<'_> {
         let (domain, walk) = spec.domain_walk()?;
         let unreached = spec.walk_named(domain.unreached()?)?;
         let packages = self.nodes_of(engine, packages, scope)?;
-        let (through, _through) = self.through_of(engine, within, scope)?;
+        let (through, counted) = self.through_of(engine, within, scope)?;
         let passing = passing(through.as_ref(), engine.space.graph.size(), self.work)?;
-        drop(through);
+        drop((through, counted));
         let listers = Self::named_by(engine, domain, self.work)?;
         let (_, targets) = dependencies_of(&packages, &listers, self.work)?;
         let _targets = self.work.take(targets.heap_bytes())?;
