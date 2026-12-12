@@ -124,15 +124,15 @@ impl Relation {
             joined.extend(reads);
             drop(listed);
         }
-        for (nodes, reads) in within {
+        for (nodes, mut reads) in within {
             work.steps(nodes.len() + reads.len())?;
             charge_sort(reads.len(), work)?;
-            let bytes = nodes.heap_bytes() + reads.capacity() * INT;
-            found.push_with(nodes.heap_bytes() + reads.len() * INT, || Cyclic::Within {
-                reads: sorted_unique(reads),
-                nodes,
-            })?;
+            reads.sort_unstable();
+            reads.dedup();
+            let item = Cyclic::Within { reads, nodes };
+            let bytes = item.heap_bytes();
             grouping.release(bytes);
+            found.push_with(bytes, || item)?;
         }
         drop(grouping);
         charge_sort(found.len(), work)?;
@@ -184,11 +184,13 @@ impl Search {
         for &(read, root) in relation.roots.iter().flat_map(|(_, roots)| roots) {
             reads.put(root, read);
         }
+        let entering = Entering {
+            before: before.done(),
+            reads: reads.done(),
+        };
+        held.release(2 * (size + 1) * INT);
         Ok(Search {
-            entering: Entering {
-                before: before.done(),
-                reads: reads.done(),
-            },
+            entering,
             seen: vec![0; size],
             epoch: 0,
             walk: Vec::with_capacity(size),
