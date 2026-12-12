@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>μgraph lightning</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <span class="brand"><span class="mark">μ</span><span>Lightning</span></span>
+    <span class="live" id="live"><span class="pulse"></span><span id="status">starting</span></span>
+    <div class="seg" id="theme" role="group" aria-label="Theme">
+      <button data-theme="auto" aria-pressed="true">Auto</button>
+      <button data-theme="light" aria-pressed="false">Light</button>
+      <button data-theme="dark" aria-pressed="false">Dark</button>
+    </div>
+    <select id="skin" class="skin" aria-label="Skin">
+      <option value="">Plum</option>
+      <option value="graphite">Graphite</option>
+      <option value="forest">Forest</option>
+      <option value="paper">Paper</option>
+    </select>
+  </div>
+</header>
+<main>
+  <section class="readout" id="readout" aria-label="Live readout"></section>
+  <div class="stage">
+    <section class="panel">
+      <canvas id="sky" role="img" aria-label="A layered graph from sky to ground with lightning bolts drawn along the engine's shortest paths"></canvas>
+      <p class="hint">The strike point sweeps along the top; move the pointer over the sky to steer it, click to strike there. Each strike asks the engine for one shortest path per shade, from that shade’s bolt at the nearest top cell to the ground.</p>
+    </section>
+    <aside class="panel">
+      <h3>Strike <span id="where">waiting</span></h3>
+      <div class="acts">
+        <button class="btn" id="pause" aria-pressed="false">Pause</button>
+        <button class="btn" id="now">Strike now</button>
+      </div>
+      <label class="field">Shades <output id="shadesOut"></output>
+        <input type="range" id="shades" min="20" step="1">
+      </label>
+      <label class="field">Every
+        <select id="every">
+          <option value="600">0.6 s</option>
+          <option value="1200" selected>1.2 s</option>
+          <option value="2500">2.5 s</option>
+        </select>
+      </label>
+      <table class="bolts" id="bolts"></table>
+    </aside>
+  </div>
+  <section class="panel">
+    <h3>The query <span>compiled once; each run passes a shade and a top cell as params</span></h3>
+    <pre class="code" id="query"></pre>
+  </section>
+</main>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

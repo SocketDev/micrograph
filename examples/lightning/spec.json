@@ -1,0 +1,87 @@
+{
+  "name": "lightning",
+  "version": 1,
+  "inputTypeMember": "of",
+  "rules": {
+    "header": "L0",
+    "version": "L1",
+    "record": "L2",
+    "member": "L3",
+    "target": "L3",
+    "form": "L4",
+    "emptyList": "L5",
+    "lists": "L6",
+    "blocks": "L7",
+    "shared": "L8",
+    "reachable": "L9"
+  },
+  "kinds": [
+    {
+      "name": "cell",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [{ "role": "down", "arity": "set", "target": "cell" }],
+      "keys": { "name": "n", "down": "d" }
+    },
+    {
+      "name": "replacement",
+      "identity": [],
+      "slots": [
+        { "role": "from", "arity": "one", "target": "cell" },
+        { "role": "to", "arity": "one", "target": "cell" }
+      ],
+      "keys": { "from": "f", "to": "t" }
+    },
+    {
+      "name": "bolt",
+      "identity": [{ "name": "shade", "type": "string" }],
+      "slots": [
+        { "role": "start", "arity": "one", "target": "cell" },
+        { "role": "replacements", "arity": "set", "target": "replacement" }
+      ],
+      "keys": { "shade": "h", "start": "s", "replacements": "r" }
+    },
+    {
+      "name": "sky",
+      "identity": [{ "name": "name", "type": "string" }],
+      "slots": [
+        { "role": "cells", "arity": "set", "target": "cell", "required": true },
+        { "role": "bolts", "arity": "set", "target": "bolt" },
+        { "role": "ground", "arity": "set", "target": "cell" }
+      ],
+      "keys": { "name": "n", "cells": "a", "bolts": "b", "ground": "g" }
+    }
+  ],
+  "blocks": [
+    { "kind": "cell", "key": "a" },
+    { "kind": "replacement", "key": "r" },
+    { "kind": "bolt", "key": "b" },
+    { "kind": "sky", "key": "s" }
+  ],
+  "declarations": {
+    "name": "declaration",
+    "key": "e",
+    "keys": { "name": "n", "subject": "s", "repeatable": "r", "shared": "h", "value": "v", "uses": "u" }
+  },
+  "chunks": {
+    "name": "chunk",
+    "key": "c",
+    "keys": { "name": "n", "declaration": "d", "value": "v" }
+  },
+  "overlays": {
+    "name": "overlay",
+    "key": "o",
+    "keys": { "name": "n", "scope": "s", "subjects": "u", "values": "v", "column": "c", "lengths": "l", "at": "a", "entries": "e", "declaration": "d" }
+  },
+  "roots": "sky",
+  "nodeRules": [
+    { "rule": "L10", "check": "functionalPairs", "kind": "bolt", "slot": "replacements", "from": "from", "to": "to", "detail": "two replacements of the bolt share a from, or a to is a from" }
+  ],
+  "cycles": { "rule": "L11", "through": [] },
+  "references": { "rule": "L12", "forward": [] },
+  "walks": {
+    "strike": { "from": "bolt", "roots": "start", "step": "down", "rewrite": { "slot": "replacements", "from": "from", "to": "to" } }
+  },
+  "subjects": {},
+  "lifts": [],
+  "extensions": []
+}
