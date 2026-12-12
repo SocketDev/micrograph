@@ -807,28 +807,38 @@ impl Work {
         budget_error(&self.operator, self.memory_limit, Budget::Memory)
     }
 
+    #[inline]
     pub fn step(&mut self, count: f64) -> Done<()> {
         self.spent += count;
-        if self.spent > self.limit {
-            return Err(budget_error(&self.operator, self.limit, Budget::Steps));
-        }
-        if self.spent >= self.clock_at {
-            self.clock_at = self.spent + STEPS_PER_CLOCK;
-            if self.ms() > self.time_limit_ms {
-                return Err(budget_error(
-                    &self.operator,
-                    self.time_limit_ms,
-                    Budget::Time,
-                ));
-            }
+        if self.spent > self.limit || self.spent >= self.clock_at {
+            return self.check_budget();
         }
         Ok(())
     }
 
+    // Out of line, so the steps that pass both checks cost no call.
+    #[inline(never)]
+    fn check_budget(&mut self) -> Done<()> {
+        if self.spent > self.limit {
+            return Err(budget_error(&self.operator, self.limit, Budget::Steps));
+        }
+        self.clock_at = self.spent + STEPS_PER_CLOCK;
+        if self.ms() > self.time_limit_ms {
+            return Err(budget_error(
+                &self.operator,
+                self.time_limit_ms,
+                Budget::Time,
+            ));
+        }
+        Ok(())
+    }
+
+    #[inline]
     pub fn steps(&mut self, count: usize) -> Done<()> {
         self.step(count as f64)
     }
 
+    #[inline]
     pub fn one(&mut self) -> Done<()> {
         self.step(1.0)
     }
