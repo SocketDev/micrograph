@@ -3,6 +3,7 @@ import { GraphRecordError, engineError } from '../graph/graph-errors.js'
 import { nativeGraphSpec } from '../graph/graph-builder.js'
 import { graphDeclarationOf, placeGraphDeclarations } from './overlay-declarations.js'
 import { GraphOverlayError } from './overlay-forms.js'
+import { GraphBudgetError } from './subject-index.js'
 import { graphOverlaySpecs, isGraphSharedSpec } from './overlay-registry.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
@@ -59,7 +60,7 @@ export async function graphDocumentOverlays<Values>(
       ...nativeOverlayRegistries(spec, registry, builtIns),
     )
   } catch (error) {
-    throw engineError(error, (rule, message) => new GraphRecordError(rule, message), overlayError)
+    throw graphOverlayEngineError(error)
   }
   return {
     overlays: listed.overlays.map(overlay => ({ ...overlay, value: parsed(overlay.value) })),
@@ -71,7 +72,15 @@ function parsed(text: string): unknown {
   return JSON.parse(text)
 }
 
+/** An engine refusal of reading overlays as the error the host catches. */
+export function graphOverlayEngineError(error: unknown): unknown {
+  return engineError(error, (rule, message) => new GraphRecordError(rule, message), overlayError)
+}
+
 function overlayError(kind: string, rule: string | undefined, message: string): Error | undefined {
+  if (kind === 'budget' && (rule === 'treeBudget' || rule === 'itemBudget')) {
+    return new GraphBudgetError(rule, Number(message))
+  }
   if (kind !== 'overlay' || rule === undefined || !isGraphOverlayRule(rule)) {
     return undefined
   }
