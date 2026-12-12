@@ -209,7 +209,7 @@ function definedAt(form: Record<string, unknown>): Record<string, unknown> {
   return {
     type: 'overlay',
     name: 'definedAt',
-    scope: [PRODUCER, WORKSPACE],
+    scope: [],
     subjects: 3,
     ...form,
   }
@@ -686,7 +686,7 @@ describe.concurrent('overlay forms and items', { timeout: 60_000 }, () => {
   const affects = (...numbers: unknown[]) => ({
     type: 'overlay',
     name: 'example.affects',
-    scope: [PRODUCER],
+    scope: [],
     subjects: 2,
     entries: [numbers, numbers],
   })
@@ -733,6 +733,7 @@ describe.concurrent('overlay forms and items', { timeout: 60_000 }, () => {
         {
           ...definedAt({ at: [0], entries: [{}] }),
           name: 'example.advisory',
+          scope: [PRODUCER, WORKSPACE],
         },
       ],
       'O1',

@@ -195,14 +195,13 @@ function formCases(): WriteCase[] {
     const repeatable = label === 'repeatable'
     const overlay = repeatable ? 'test.use' : 'test.producerPackage'
     const perSubject = Array.from({ length: count }, (_, at) => valueAt(at))
-    const scope = (repeatable ? core.subjects['group'] : core.subjects['producer']) ?? []
     cases.push({
       name: `forms/${label}`,
       from: 'reference',
       registry: 'test',
       nodes: core.nodes,
       values: repeatable ? useValues(core, overlay, perSubject) : producerPackageValues(core, overlay, perSubject),
-      expected: writtenDocument('test', core.nodes, [referenceOverlayRecord(overlay, scope, perSubject, repeatable)]),
+      expected: writtenDocument('test', core.nodes, [referenceOverlayRecord(overlay, [], perSubject, repeatable)]),
     })
   }
   const wide = flatCore(200)
@@ -213,7 +212,7 @@ function formCases(): WriteCase[] {
     registry: 'test',
     nodes: wide.nodes,
     values: producerPackageValues(wide, 'test.producerPackage', values),
-    expected: writtenDocument('test', wide.nodes, [referenceOverlayRecord('test.producerPackage', wide.subjects['producer'] ?? [], values, false)]),
+    expected: writtenDocument('test', wide.nodes, [referenceOverlayRecord('test.producerPackage', [], values, false)]),
   })
   return cases
 }
@@ -231,8 +230,6 @@ function words(prefix: string, length: number): string[] {
 function chunkCases(): WriteCase[] {
   const count = 12
   const core = flatCore(count)
-  const producer = core.subjects['producer'] ?? []
-  const group = core.subjects['group'] ?? []
   const note = (at: number) => (at % 3 ? { id: `n${at % 4}` } : { text: 'x'.repeat(at), '10': at, '9': [{ b: 1, a: [] }] })
   const lists = Array.from({ length: count }, (_, at) =>
     at % 4 === 3
@@ -255,7 +252,7 @@ function chunkCases(): WriteCase[] {
       registry: 'test',
       nodes: core.nodes,
       values: producerPackageValues(core, 'test.lists', lists),
-      expected: writtenDocument('test', core.nodes, [referenceOverlayRecord('test.lists', producer, lists, false)]),
+      expected: writtenDocument('test', core.nodes, [referenceOverlayRecord('test.lists', [], lists, false)]),
     },
     {
       name: 'chunks/spots',
@@ -264,8 +261,8 @@ function chunkCases(): WriteCase[] {
       nodes: core.nodes,
       values: [...useValues(core, 'chunks.items', items), ...producerPackageValues(core, 'chunks.tags', tags)],
       expected: writtenDocument('chunks', core.nodes, [
-        referenceOverlayRecord('chunks.items', group, items, true),
-        referenceOverlayRecord('chunks.tags', producer, tags, false),
+        referenceOverlayRecord('chunks.items', [], items, true),
+        referenceOverlayRecord('chunks.tags', [], tags, false),
       ]),
     },
   ]

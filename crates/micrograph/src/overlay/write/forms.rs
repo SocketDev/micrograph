@@ -24,13 +24,41 @@ pub enum Form<V> {
     },
 }
 
-fn decimal_digits(x: f64) -> usize {
-    (x.floor() as u64).to_string().len()
+pub fn digits(number: u64) -> u64 {
+    u64::from(number.checked_ilog10().unwrap_or(0)) + 1
+}
+
+/// The form §8 Choosing a form gives `n` subjects, `s` values, each claim
+/// counted, `k` distinct values and `r` runs, `claimed` where a subject has
+/// several claims: Entries, or the other form's index and estimate.
+pub enum Estimate {
+    Entries,
+    Smallest(usize, u64),
+}
+
+pub fn estimate(n: u64, s: u64, k: u64, r: u64, claimed: bool) -> Estimate {
+    if 3 * k > s {
+        return Estimate::Entries;
+    }
+    let column = width_of(k as usize + 1) as u64;
+    let sparse = width_of(k as usize) as u64;
+    let sizes = [
+        n * column,
+        r * (column + digits(n / r) + 1),
+        s * (sparse + digits(n / s) + 1),
+    ];
+    let smallest = match claimed {
+        true => 2,
+        false => (0..sizes.len())
+            .min_by_key(|&at| sizes[at])
+            .expect("three sizes"),
+    };
+    Estimate::Smallest(smallest, sizes[smallest])
 }
 
 fn symbols_of(indices: impl Iterator<Item = usize>, symbols: usize) -> String {
     let width = width_of(symbols);
-    let mut out = String::new();
+    let mut out = String::with_capacity(indices.size_hint().0 * width);
     let mut digits = vec![0u8; width];
     for mut index in indices {
         for digit in digits.iter_mut().rev() {
@@ -42,74 +70,81 @@ fn symbols_of(indices: impl Iterator<Item = usize>, symbols: usize) -> String {
     out
 }
 
+// Each value stated with its gap (§8 Forms), a subject's later claims after its value.
+fn stated<V: Copy>(
+    subjects: impl Iterator<Item = Option<V>>,
+    claims: &[(usize, V)],
+    mut each: impl FnMut(u64, V),
+) {
+    let mut later = claims.iter().peekable();
+    let mut previous: Option<usize> = None;
+    for (position, subject) in subjects.enumerate() {
+        let Some(value) = subject else { continue };
+        each(
+            previous.map_or(position, |previous| position - previous) as u64,
+            value,
+        );
+        previous = Some(position);
+        while let Some(&(_, claim)) = later.next_if(|(at, _)| *at == position) {
+            each(0, claim);
+        }
+    }
+}
+
 /// The form a writer chooses for subjects' values (§8 Choosing a form), none
 /// when no subject has one; `claims` are the later claims of subjects with
 /// several (§8 Claims), by position, each after the subject's value and its
 /// claims before it; `order` compares values by their canonical JSON.
+/// Counts first, so it builds only the form it chooses.
 pub fn lay_out<V: Copy + Eq + std::hash::Hash>(
-    subjects: &[Option<V>],
+    subjects: impl Iterator<Item = Option<V>> + Clone,
     claims: &[(usize, V)],
     order: impl Fn(&V, &V) -> Ordering,
 ) -> Option<Form<V>> {
-    let n = subjects.len();
-    let mut listed: HashMap<V, usize> = HashMap::default();
+    let mut n = 0;
+    let mut listed: HashMap<V, u32> = HashMap::default();
     let mut distinct: Vec<V> = Vec::new();
-    let mut index_of = |value: V| {
-        *listed.entry(value).or_insert_with(|| {
-            distinct.push(value);
-            distinct.len() - 1
-        })
-    };
-    let mut indices: Vec<Option<usize>> = Vec::with_capacity(n);
-    let mut at: Vec<u64> = Vec::new();
-    let mut stated: Vec<usize> = Vec::new();
-    let mut runs: Vec<Option<usize>> = Vec::new();
-    let mut lengths: Vec<u64> = Vec::new();
-    let mut last: Option<usize> = None;
-    let mut later = claims.iter().peekable();
-    for (position, subject) in subjects.iter().enumerate() {
-        let index = subject.map(&mut index_of);
-        if let Some(index) = index {
-            at.push(match last {
-                None => position as u64,
-                Some(last) => (position - last) as u64,
-            });
-            stated.push(index);
-            last = Some(position);
-            while let Some(&(_, value)) = later.next_if(|(at, _)| *at == position) {
-                at.push(0);
-                stated.push(index_of(value));
+    let (mut s, mut r) = (0, 0);
+    let mut last: Option<Option<V>> = None;
+    for subject in subjects.clone() {
+        n += 1;
+        if last != Some(subject) {
+            r += 1;
+            last = Some(subject);
+            if let Some(value) = subject {
+                listed.entry(value).or_insert_with(|| {
+                    distinct.push(value);
+                    distinct.len() as u32 - 1
+                });
             }
         }
-        indices.push(index);
-        if runs.last() == Some(&index) {
-            *lengths.last_mut().expect("a run has a length") += 1;
-        } else {
-            runs.push(index);
-            lengths.push(1);
-        }
+        s += usize::from(subject.is_some());
     }
-    let (s, k) = (stated.len(), distinct.len());
+    for &(_, value) in claims {
+        listed.entry(value).or_insert_with(|| {
+            distinct.push(value);
+            distinct.len() as u32 - 1
+        });
+    }
+    s += claims.len();
+    let claimed = !claims.is_empty();
+    let k = distinct.len();
     if s == 0 {
         return None;
     }
-    if 3 * k > s {
-        let entries = stated.iter().map(|&index| distinct[index]).collect();
-        let at = (s != n || !claims.is_empty()).then_some(at);
+    let estimated = estimate(n as u64, s as u64, k as u64, r as u64, claimed);
+    let Estimate::Smallest(smallest, _) = estimated else {
+        let gaps = s != n || claimed;
+        let mut at = Vec::with_capacity(if gaps { s } else { 0 });
+        let mut entries = Vec::with_capacity(s);
+        stated(subjects, claims, |gap, value| {
+            if gaps {
+                at.push(gap);
+            }
+            entries.push(value);
+        });
+        let at = gaps.then_some(at);
         return Some(Form::Entries { at, entries });
-    }
-    let r = runs.len();
-    let column_width = width_of(k + 1);
-    let sizes = [
-        n * column_width,
-        r * (column_width + decimal_digits(n as f64 / r as f64) + 1),
-        s * (width_of(k) + decimal_digits(n as f64 / s as f64) + 1),
-    ];
-    let smallest = match claims.is_empty() {
-        true => (0..sizes.len())
-            .min_by_key(|&at| sizes[at])
-            .expect("three sizes"),
-        false => 2,
     };
     let mut sorted: Vec<usize> = (0..k).collect();
     sorted.sort_by(|&x, &y| order(&distinct[x], &distinct[y]));
@@ -117,24 +152,53 @@ pub fn lay_out<V: Copy + Eq + std::hash::Hash>(
     for (at, &first) in sorted.iter().enumerate() {
         rank[first] = at;
     }
-    let symbol = |index: &Option<usize>| index.map_or(k, |index| rank[index]);
+    let mut known: Option<(V, usize)> = None;
+    let mut ranked = |value: &V| match known {
+        Some((last, symbol)) if last == *value => symbol,
+        _ => {
+            let symbol = rank[listed[value] as usize];
+            known = Some((*value, symbol));
+            symbol
+        }
+    };
+    let mut symbol = |subject: Option<V>| subject.map_or(k, |value| ranked(&value));
     let values = sorted.iter().map(|&at| distinct[at]).collect();
     Some(match smallest {
         0 => Form::Column {
             values,
-            column: symbols_of(indices.iter().map(symbol), k + 1),
+            column: symbols_of(subjects.map(&mut symbol), k + 1),
             lengths: None,
         },
-        1 => Form::Column {
-            values,
-            column: symbols_of(runs.iter().map(symbol), k + 1),
-            lengths: Some(lengths),
-        },
-        _ => Form::Sparse {
-            values,
-            at,
-            column: symbols_of(stated.iter().map(|&index| rank[index]), k),
-        },
+        1 => {
+            let mut runs: Vec<Option<V>> = Vec::with_capacity(r);
+            let mut lengths: Vec<u64> = Vec::with_capacity(r);
+            for subject in subjects {
+                if runs.last() == Some(&subject) {
+                    *lengths.last_mut().expect("a run has a length") += 1;
+                } else {
+                    runs.push(subject);
+                    lengths.push(1);
+                }
+            }
+            Form::Column {
+                values,
+                column: symbols_of(runs.into_iter().map(&mut symbol), k + 1),
+                lengths: Some(lengths),
+            }
+        }
+        _ => {
+            let mut at = Vec::with_capacity(s);
+            let mut symbols = Vec::with_capacity(s);
+            stated(subjects, claims, |gap, value| {
+                at.push(gap);
+                symbols.push(ranked(&value));
+            });
+            Form::Sparse {
+                values,
+                at,
+                column: symbols_of(symbols.into_iter(), k),
+            }
+        }
     })
 }
 
@@ -143,31 +207,29 @@ mod tests {
     use super::*;
 
     fn laid_out<'a>(subjects: &[Option<&'a str>]) -> Option<Form<&'a str>> {
-        lay_out(subjects, &[], |x, y| x.cmp(y))
+        lay_out(subjects.iter().copied(), &[], |x, y| x.cmp(y))
     }
 
     #[test]
     fn writes_a_subjects_later_claims_at_a_gap_of_0() {
         let order = |x: &&str, y: &&str| x.cmp(y);
         assert_eq!(
-            lay_out(&[None, Some("a"), Some("c")], &[(1, "b")], order),
+            lay_out([None, Some("a"), Some("c")].into_iter(), &[(1, "b")], order),
             Some(Form::Entries {
                 at: Some(vec![1, 0, 1]),
                 entries: vec!["a", "b", "c"],
             })
         );
         assert_eq!(
-            lay_out(&[Some("a"), Some("b")], &[(0, "b")], order),
+            lay_out([Some("a"), Some("b")].into_iter(), &[(0, "b")], order),
             Some(Form::Entries {
                 at: Some(vec![0, 0, 1]),
                 entries: vec!["a", "b", "b"],
             })
         );
-        let subjects: Vec<_> = (0..12)
-            .map(|at| Some(if at % 2 == 0 { "t" } else { "f" }))
-            .collect();
+        let subjects = (0..12).map(|at| Some(if at % 2 == 0 { "t" } else { "f" }));
         assert_eq!(
-            lay_out(&subjects, &[(3, "t")], order),
+            lay_out(subjects, &[(3, "t")], order),
             Some(Form::Sparse {
                 values: vec!["f", "t"],
                 at: vec![0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1],

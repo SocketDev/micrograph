@@ -149,6 +149,8 @@ struct Walked<'a> {
     claims: &'a HashMap<u32, Range<usize>>,
     nodes: Vec<i32>,
     matched: usize,
+    // The subject after the last one found, which a host setting values in walk order asks next.
+    next: u32,
 }
 
 impl Subjects for &mut Walked<'_> {
@@ -156,7 +158,13 @@ impl Subjects for &mut Walked<'_> {
         self.nodes.clear();
         self.nodes
             .extend(path.iter().map(|&position| self.order[position as usize]));
-        let id = self.overlay.find(self.seed, &self.nodes)?;
+        let overlay = self.overlay;
+        let id = if (self.next as usize) < overlay.len() && overlay.path(self.next) == self.nodes {
+            self.next
+        } else {
+            overlay.find(self.seed, &self.nodes)?
+        };
+        self.next = id + 1;
         self.matched += 1;
         if let Some(later) = self.claims.get(&id) {
             claims.extend_from_slice(&self.values[later.clone()]);
@@ -813,6 +821,7 @@ impl Held {
                         claims,
                         nodes: Vec::new(),
                         matched: 0,
+                        next: 0,
                     })
                     .collect();
                 let mut kinds = ByKind::new();
@@ -954,8 +963,62 @@ mod tests {
         }
         let document = held.document(&mut store).expect("a document");
         assert!(document.ends_with(
-            r#""o":[{"e":[[0,1]],"n":"definedAt","s":[0,0],"u":1},{"e":["a","b"],"n":"definedAt//file","s":[],"u":2}]}"#
+            r#""o":[{"e":[[0,1]],"n":"definedAt","s":[],"u":1},{"e":["a","b"],"n":"definedAt//file","s":[],"u":2}]}"#
         ), "{document}");
+    }
+
+    // Two workspaces of 120 members each, each member at one of 40 files of
+    // its workspace's, or of one set the two share.
+    fn located(shared: bool) -> String {
+        let spec = Arc::new(Spec::compile(SPEC).expect("a spec"));
+        let subjects: Vec<String> = spec.subjects.iter().map(|s| s.name.clone()).collect();
+        let registry = || Registry::compile(&[OVERLAYS], &subjects).expect("a registry");
+        let members: Vec<String> = (0..240)
+            .map(|at| format!(r#"{{"k":"m{at:03}"}}"#))
+            .collect();
+        let listed = |from: usize| {
+            (from..from + 120)
+                .map(|at| at.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let document = format!(
+            r#"{{"spec":"micro-sbom","version":1,"m":[{}],"w":[{{"m":[{}],"r":0}},{{"m":[{}],"r":120}}],"p":[{{"t":"example","w":[0,1]}}]}}"#,
+            members.join(","),
+            listed(0),
+            listed(120),
+        );
+        let mut store = Store::new(spec.clone());
+        let numbering = store.load(document.as_bytes()).expect("a document");
+        let node =
+            |kind: &str, at: usize| numbering.tables[spec.kind_named(kind).expect("a kind")][at];
+        let mut held = Held::new(&registry(), registry()).expect("overlays");
+        for at in 0..240 {
+            let workspace = at / 120;
+            let set = if shared { 0 } else { workspace };
+            let value = format!(r#"{{"file":"f{set}-{:02}"}}"#, at % 40);
+            let path = [
+                node("producer", 0),
+                node("workspace", workspace),
+                node("member", at),
+            ];
+            held.set(&store, "definedAt", &path, &value)
+                .expect("a value");
+        }
+        held.document(&mut store).expect("a document")
+    }
+
+    #[test]
+    fn writes_a_record_per_scope_where_that_costs_less() {
+        let scopes = |document: &str| -> Vec<String> {
+            document
+                .split(r#""n":"definedAt","s":"#)
+                .skip(1)
+                .map(|rest| rest[..rest.find(']').expect("a scope") + 1].to_string())
+                .collect()
+        };
+        assert_eq!(scopes(&located(false)), ["[0,0]", "[0,1]"]);
+        assert_eq!(scopes(&located(true)), ["[]"]);
     }
 
     #[test]

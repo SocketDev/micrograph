@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use crate::util::seeded::HashMap;
@@ -183,8 +184,12 @@ pub fn chunk_spot(owner: &str, member: &str) -> String {
 }
 
 /// A member name escaped as in JSON Pointer (RFC 6901, section 3).
-pub fn pointer_token(name: &str) -> String {
-    name.replace('~', "~0").replace('/', "~1")
+pub fn pointer_token(name: &str) -> Cow<'_, str> {
+    if name.contains(['~', '/']) {
+        Cow::Owned(name.replace('~', "~0").replace('/', "~1"))
+    } else {
+        Cow::Borrowed(name)
+    }
 }
 
 /// Reads the lists of scoped records out of their chunks, checking each
