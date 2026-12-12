@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::cache::{Cache, Lookup};
 use crate::graph::records::Records;
 use crate::spec::{Spec, Walk};
-use crate::util::bytes::table_bytes_for;
+use crate::util::bytes::{HeapBytes, table_bytes_for};
 use crate::work::{Done, Work, error};
 
 /// A document's nodes by position, as `graphSubjectGraph` reads them.
@@ -15,6 +15,11 @@ pub struct Graph {
 }
 
 impl Graph {
+    /// The bytes of its nodes by block, apart from cached rewrites.
+    pub fn index_bytes(&self) -> usize {
+        self.blocks.heap_bytes()
+    }
+
     pub fn new(spec: &Spec, records: Arc<Records>) -> Graph {
         let mut counts = vec![0; spec.kinds.len()];
         for at in 0..records.size as i32 {

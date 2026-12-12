@@ -11,6 +11,7 @@ use crate::cache::{Cache, Lookup};
 use crate::overlay::json::{Id, Pool};
 use crate::query::ends::Ends;
 use crate::query::subjects::{SetBuilder, Space, SubjectSet};
+use crate::util::bytes::{HeapBytes, table_bytes};
 use crate::util::js::canonical_json;
 use crate::util::lists::starts_cover;
 use crate::work::{Done, Work, error};
@@ -26,6 +27,17 @@ pub struct OverlayValues {
     texts: Vec<String>,
     hasher: RandomState,
     numbers: HashTable<u32>,
+}
+
+impl HeapBytes for OverlayValues {
+    fn heap_bytes(&self) -> usize {
+        self.runs.capacity() * size_of::<Run>()
+            + self.prefixes.heap_bytes()
+            + self.lasts.heap_bytes()
+            + self.mixed.heap_bytes()
+            + self.texts.heap_bytes()
+            + table_bytes::<u32>(self.numbers.capacity())
+    }
 }
 
 // A run's values reach up to the next run's `first`. They are all `value`, or,

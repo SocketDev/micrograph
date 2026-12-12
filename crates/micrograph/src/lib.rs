@@ -46,7 +46,7 @@ pub use query::overlays::{OverlayValues, Overlays, ValuesBuilder};
 pub use query::subjects::SubjectSet;
 pub use spec::{Spec, SpecError};
 pub use store::{Numbering, Pieces, Prefix, Reached, ReadDocument, Store, StoreMark};
-pub use util::bytes::HeapBytes;
+pub use util::bytes::{HeapBytes, shared_bytes};
 pub use util::i_json::i_json_string;
 pub use util::js::{number as js_number, read_optional_number};
 pub use util::lists::starts_cover;

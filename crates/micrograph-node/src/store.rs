@@ -301,6 +301,12 @@ impl NativeStore {
         held.store = Store::new(self.spec.clone());
     }
 
+    /// The bytes its nodes, their index and the numberings it keeps hold.
+    #[napi]
+    pub fn held_bytes(&self) -> f64 {
+        locked(&self.held).store.held_bytes() as f64
+    }
+
     /// One input as `commit` takes it, naming only stored nodes.
     #[napi(catch_unwind)]
     pub fn add(&self, input: Int32Array, text: Utf16String) -> napi::Result<i32> {

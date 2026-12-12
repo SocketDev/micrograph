@@ -815,6 +815,14 @@ function hostKinds(host: GraphQueryHost): { unresolved: string[]; kinds: Record<
   return { unresolved, kinds }
 }
 
+export type GraphQueryHeldBytes = {
+  readonly records: number
+  readonly index: number
+  readonly overlays: number
+  readonly caches: number
+  readonly total: number
+}
+
 type Built = { readonly engine: NativeEngine; readonly unresolved: string[]; readonly kinds: Record<string, string> }
 
 // What `ofStore` built, taken by the constructor it calls; set nowhere else.
@@ -873,6 +881,17 @@ export class GraphQueryEngine {
     } catch (error) {
       throw rethrown(error)
     }
+  }
+
+  /**
+   * The bytes the engine holds: its records, the per-node tables over them and the numbering it
+   * reads positions by, the overlay values sent to it, and its model and other cache entries.
+   * What it shares with the store it was built from, with overlays or with other engines counts
+   * in each.
+   */
+  heldBytes(): GraphQueryHeldBytes {
+    const { records, index, overlays, caches } = this.engine.heldBytes()
+    return { records, index, overlays, caches, total: records + index + overlays + caches }
   }
 
   /**

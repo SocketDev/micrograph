@@ -36,6 +36,14 @@ export type NativeEngine = {
   setCacheLimit(bytes: number): void
   // Drops its memory now, or as a run in flight ends; every later call throws.
   close(): void
+  heldBytes(): NativeEngineBytes
+}
+
+export type NativeEngineBytes = {
+  readonly records: number
+  readonly index: number
+  readonly overlays: number
+  readonly caches: number
 }
 
 export type NativeSpec = { compiled(): string }
@@ -83,6 +91,7 @@ export type NativeValidation = {
 export type NativeStore = {
   readonly size: number
   close(): void
+  heldBytes(): number
   add(input: Int32Array, text: string): number
   commit(inputs: Int32Array, text: string): Promise<Int32Array>
   mark(): NativeMark
