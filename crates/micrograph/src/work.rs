@@ -302,6 +302,11 @@ impl<K: Eq + Hash, V> Cache<K, V> {
     pub fn is_empty(&self) -> bool {
         self.table.is_empty()
     }
+
+    #[cfg(feature = "measure")]
+    pub fn into_values(self) -> impl Iterator<Item = V> {
+        self.table.into_values().map(|(_, value)| value)
+    }
 }
 
 impl<K: HeapBytes + Clone + Eq + Hash + Send + 'static, V> Cache<K, V> {

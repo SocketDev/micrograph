@@ -1,19 +1,91 @@
+use std::alloc::{GlobalAlloc, Layout};
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
-use cap::Cap;
 use mimalloc::MiMalloc;
 use serde::Deserialize;
 
 use micrograph::{
-    Engine, HostMarks, LIMITS, Meter, Node, Overlays, Records, RunOptions, Spec, compile,
+    Answer, Engine, HostMarks, LIMITS, Meter, Node, OverlayValues, Overlays, ParamValue, Plan,
+    RUN_CHUNK_BYTES, Records, RunOptions, Spec, compile,
 };
 
-#[global_allocator]
-static ALLOCATOR: Cap<MiMalloc> = Cap::new(MiMalloc, usize::MAX);
+struct Counting;
 
-const USAGE: &str = "usage: micrograph-bench <spec.json> <document.json> <queries.json> <query>";
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+fn grew(by: usize) {
+    let now = LIVE.fetch_add(by, Ordering::Relaxed) + by;
+    PEAK.fetch_max(now, Ordering::Relaxed);
+}
+
+// SAFETY: forwards every call to mimalloc unchanged; only counts the sizes.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let at = unsafe { MiMalloc.alloc(layout) };
+        if !at.is_null() {
+            grew(layout.size());
+        }
+        at
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let at = unsafe { MiMalloc.alloc_zeroed(layout) };
+        if !at.is_null() {
+            grew(layout.size());
+        }
+        at
+    }
+
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
+        unsafe { MiMalloc.dealloc(at, layout) };
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+    }
+
+    unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        let moved = unsafe { MiMalloc.realloc(at, layout, size) };
+        if !moved.is_null() {
+            match size.checked_sub(layout.size()) {
+                Some(more) => grew(more),
+                None => {
+                    LIVE.fetch_sub(layout.size() - size, Ordering::Relaxed);
+                }
+            }
+        }
+        moved
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+fn live() -> usize {
+    LIVE.load(Ordering::Relaxed)
+}
+
+fn peak_from_now() -> usize {
+    let now = live();
+    PEAK.store(now, Ordering::Relaxed);
+    now
+}
+
+fn peak() -> usize {
+    PEAK.load(Ordering::Relaxed)
+}
+
+const USAGE: &str = "usage: micrograph-bench <dir> list
+       micrograph-bench <dir> <query> cold|warm <runs>
+       micrograph-bench <dir> <query> mem
+       micrograph-bench <dir> <query> digest
+
+<dir> holds spec.json, doc.json, queries.json ({params, queries: [{name, node}]})
+and optionally overlays.json ([{name, kind, starts, paths, texts}]).
+MEMORY_LIMIT_MB sets the runs' memory limit: a number, or `default`.";
 
 #[derive(Deserialize)]
 struct Query {
@@ -21,52 +93,171 @@ struct Query {
     node: serde_json::Value,
 }
 
-fn heap() -> usize {
-    ALLOCATOR.allocated()
+#[derive(Deserialize)]
+struct Queries {
+    #[serde(default)]
+    params: HashMap<String, Vec<String>>,
+    queries: Vec<Query>,
 }
 
-fn report(part: &str, bytes: usize) {
-    let tenths = bytes * 10 / (1024 * 1024);
-    println!("{part:<28} {:>8}.{} MB", tenths / 10, tenths % 10);
+#[derive(Deserialize)]
+struct Overlay {
+    name: String,
+    kind: String,
+    starts: Vec<u32>,
+    paths: Vec<i32>,
+    texts: Vec<String>,
 }
 
-fn freed(part: &str, release: impl FnOnce()) {
-    let before = heap();
-    release();
-    report(part, before.saturating_sub(heap()));
+struct Setup {
+    spec: Arc<Spec>,
+    records: Arc<Records>,
+    overlays: Overlays,
+    node: Node,
+    plan: Plan,
+    params: HashMap<String, Vec<String>>,
 }
 
-fn replaced(
-    part: &str,
-    engine: &mut Engine,
-    swap: impl FnOnce(&mut Engine, &mut Engine),
-) -> Result<(), String> {
-    let before = heap();
-    let mut fresh = engine.fresh().map_err(failed)?;
-    swap(engine, &mut fresh);
-    drop(fresh);
-    report(part, before.saturating_sub(heap()));
-    Ok(())
+fn mb(bytes: f64) -> String {
+    format!("{:.2}", bytes / (1024.0 * 1024.0))
 }
 
-fn read<'a, T>(
-    path: &'a str,
-    read: impl FnOnce(&'a str) -> std::io::Result<T>,
-) -> Result<T, String> {
-    read(path).map_err(|problem| format!("{path}: {problem}"))
+impl Queries {
+    fn read(dir: &str) -> Result<Queries, String> {
+        serde_json::from_str(&read(&format!("{dir}/queries.json"))?).map_err(|e| e.to_string())
+    }
+}
+
+fn read(path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|problem| format!("{path}: {problem}"))
 }
 
 fn failed(fail: micrograph::Fail) -> String {
     format!("{fail:?}")
 }
 
+fn overlays(dir: &str) -> Result<Overlays, String> {
+    let path = format!("{dir}/overlays.json");
+    if !std::fs::exists(&path).map_err(|problem| problem.to_string())? {
+        return Ok(Overlays::default());
+    }
+    let read: Vec<Overlay> = serde_json::from_str(&read(&path)?).map_err(|e| e.to_string())?;
+    let mut overlays = Overlays {
+        present: true,
+        revision: 1.0,
+        ..Overlays::default()
+    };
+    for Overlay {
+        name,
+        kind,
+        starts,
+        paths,
+        texts,
+    } in read
+    {
+        overlays.kinds.insert(name.clone(), kind);
+        let values = OverlayValues {
+            starts,
+            paths,
+            texts,
+        };
+        overlays.values.insert(name, Arc::new(values));
+    }
+    Ok(overlays)
+}
+
+impl Setup {
+    fn read(dir: &str, name: &str) -> Result<Setup, String> {
+        let spec = Spec::compile(&read(&format!("{dir}/spec.json"))?).map_err(|e| e.to_string())?;
+        let spec = Arc::new(spec);
+        let queries = Queries::read(dir)?;
+        let query = queries
+            .queries
+            .iter()
+            .find(|query| query.name == name)
+            .ok_or_else(|| format!("{name} is not in the queries"))?;
+        let overlays = overlays(dir)?;
+        let node = Node::parse(&query.node.to_string()).map_err(failed)?;
+        let kind_of = |name: &str| overlays.kind_of(name).map(str::to_string);
+        let plan = compile(&spec, &node, &kind_of, LIMITS).map_err(failed)?;
+        let document = format!("{dir}/doc.json");
+        let bytes = std::fs::read(&document).map_err(|problem| format!("{document}: {problem}"))?;
+        let records = Arc::new(Records::parse(&spec, &bytes).map_err(failed)?);
+        Ok(Setup {
+            spec,
+            records,
+            overlays,
+            node,
+            plan,
+            params: queries.params,
+        })
+    }
+
+    fn engine(&self) -> Result<Engine, String> {
+        Engine::new(
+            self.spec.clone(),
+            self.records.clone(),
+            HostMarks::default(),
+        )
+        .map_err(failed)
+    }
+
+    fn options(&self, engine: &Engine) -> Result<RunOptions, String> {
+        let memory_limit = match std::env::var("MEMORY_LIMIT_MB").ok().as_deref() {
+            None => f64::INFINITY,
+            Some("default") => engine.default_memory_limit(),
+            Some(mb) => {
+                mb.parse::<f64>()
+                    .map_err(|_| format!("MEMORY_LIMIT_MB is no number: {mb}"))?
+                    * 1024.0
+                    * 1024.0
+            }
+        };
+        let mut params = micrograph::Params::default();
+        for name in &self.plan.params {
+            let values = self
+                .params
+                .get(name)
+                .ok_or_else(|| format!("The queries give no parameter {name}"))?;
+            params.insert(name.clone(), ParamValue::Many(values.clone()));
+        }
+        Ok(RunOptions {
+            params,
+            limits: LIMITS,
+            meter: Meter {
+                budget: f64::INFINITY,
+                time_limit_ms: f64::INFINITY,
+                memory_limit,
+                asked: Instant::now(),
+            },
+        })
+    }
+
+    fn run(&self, engine: &mut Engine) -> Result<Answer, String> {
+        let options = self.options(engine)?;
+        let answer = engine
+            .run(&self.node, &self.plan, &options, self.overlays.clone())
+            .map_err(failed)?;
+        if let Err(failure) = &answer.outcome {
+            return Err(format!("failed: {}: {}", failure.kind, failure.message));
+        }
+        Ok(answer)
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [spec, document, queries, name] = &args[..] else {
-        eprintln!("{USAGE}");
-        return ExitCode::from(2);
+    let outcome = match &args[..] {
+        [dir, list] if list == "list" => listed(dir),
+        [dir, name, round, runs] if round == "cold" || round == "warm" => runs
+            .parse::<usize>()
+            .map_err(|_| USAGE.to_string())
+            .and_then(|runs| timed(dir, name, round == "warm", runs)),
+        [dir, name, mem] if mem == "mem" => measured(dir, name),
+        [dir, name, digest] if digest == "digest" => digested(dir, name),
+        _ => Err(USAGE.to_string()),
     };
-    match measure(spec, document, queries, name) {
+    match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => {
             eprintln!("{problem}");
@@ -75,79 +266,158 @@ fn main() -> ExitCode {
     }
 }
 
-// One cold run on a fresh engine per process: the allocator's peak is never reset.
-fn measure(spec: &str, document: &str, queries: &str, name: &str) -> Result<(), String> {
-    let spec = Arc::new(
-        Spec::compile(&read(spec, std::fs::read_to_string)?).map_err(|error| error.to_string())?,
+fn listed(dir: &str) -> Result<(), String> {
+    let queries = Queries::read(dir)?;
+    for query in queries.queries {
+        println!("{}", query.name);
+    }
+    Ok(())
+}
+
+fn timed(dir: &str, name: &str, warm: bool, runs: usize) -> Result<(), String> {
+    let setup = Setup::read(dir, name)?;
+    let mut kept = None;
+    let mut ms = Vec::with_capacity(runs);
+    for _ in 0..runs.max(1) {
+        if !warm {
+            kept = None;
+        }
+        let engine = match &mut kept {
+            Some(engine) => engine,
+            None => {
+                let mut engine = setup.engine()?;
+                if warm {
+                    setup.run(&mut engine)?;
+                }
+                kept.insert(engine)
+            }
+        };
+        let started = Instant::now();
+        let answer = setup.run(engine)?;
+        ms.push(started.elapsed().as_secs_f64() * 1000.0);
+        drop(std::hint::black_box(answer));
+    }
+    ms.sort_by(f64::total_cmp);
+    let round = if warm { "warm" } else { "cold" };
+    println!(
+        "{name} {round}: runs {} min {:.1} median {:.1} ms",
+        ms.len(),
+        ms[0],
+        ms[ms.len() / 2]
     );
-    let queries: Vec<Query> = serde_json::from_str(&read(queries, std::fs::read_to_string)?)
-        .map_err(|problem| problem.to_string())?;
-    let query = queries
-        .into_iter()
-        .find(|query| query.name == name)
-        .ok_or_else(|| format!("{name} is not in the queries"))?;
-    let node = Node::parse(&query.node.to_string()).map_err(failed)?;
-    let plan = compile(&spec, &node, &|_| None, LIMITS).map_err(failed)?;
-    if !plan.params.is_empty() {
-        return Err(format!(
-            "{name} takes parameters, which the bench does not pass"
-        ));
-    }
-    let start = heap();
-    let setup_peak = ALLOCATOR.max_allocated();
-    let bytes = read(document, std::fs::read)?;
-    let records = Arc::new(Records::parse(&spec, &bytes).map_err(failed)?);
-    drop(bytes);
-    let mut engine = Engine::new(spec, records, HostMarks::default()).map_err(failed)?;
-    let options = RunOptions {
-        params: Default::default(),
-        limits: LIMITS,
-        meter: Meter {
-            budget: f64::INFINITY,
-            time_limit_ms: f64::INFINITY,
-            memory_limit: f64::INFINITY,
-            asked: Instant::now(),
-        },
-    };
-    let started = Instant::now();
-    let answer = engine
-        .run(&node, &plan, &options, Overlays::default())
+    Ok(())
+}
+
+fn digested(dir: &str, name: &str) -> Result<(), String> {
+    let setup = Setup::read(dir, name)?;
+    let mut engine = setup.engine()?;
+    let options = setup.options(&engine)?;
+    let mut cursor = engine
+        .start(&setup.node, &setup.plan, &options, setup.overlays.clone())
         .map_err(failed)?;
-    let ms = started.elapsed().as_secs_f64() * 1000.0;
-    if let Err(failure) = &answer.outcome {
-        return Err(format!(
-            "{name} failed: {}: {}",
-            failure.kind, failure.message
-        ));
+    let mut hasher = DefaultHasher::new();
+    let mut listed = 0.0;
+    loop {
+        let chunk = cursor
+            .next(&mut engine, RUN_CHUNK_BYTES, usize::MAX)
+            .map_err(failed)?;
+        if !chunk.end {
+            chunk.json.hash(&mut hasher);
+            let meter = &options.meter;
+            let mut listings = Vec::new();
+            for set in &chunk.handles.sets {
+                listings.push(engine.subject_paths(set, meter, usize::MAX));
+            }
+            for universe in &chunk.handles.universes {
+                listings.push(engine.universe_listing(universe, meter, usize::MAX));
+            }
+            for listing in listings {
+                let (listing, steps) = without_stats(&listing.map_err(failed)?)?;
+                listing.hash(&mut hasher);
+                listed += steps;
+            }
+            continue;
+        }
+        let (end, steps) = without_stats(&chunk.json)?;
+        let outcome: serde_json::Value = serde_json::from_str(&end).map_err(|e| e.to_string())?;
+        if outcome["status"] != "ok" {
+            return Err(format!("failed: {end}"));
+        }
+        end.hash(&mut hasher);
+        println!(
+            "{name}: digest {:016x} steps {steps} listing steps {listed}",
+            hasher.finish()
+        );
+        return Ok(());
     }
-    if ALLOCATOR.max_allocated() <= setup_peak {
-        return Err(
-            "The heap peaked before the document was read, so the run's peak is unknown".into(),
+}
+
+fn without_stats(json: &str) -> Result<(String, f64), String> {
+    let mut value: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let steps = value["stats"]["steps"]
+        .as_f64()
+        .ok_or_else(|| format!("no steps in {json}"))?;
+    if let Some(value) = value.as_object_mut() {
+        value.remove("stats");
+    }
+    Ok((value.to_string(), steps))
+}
+
+fn row(part: &str, bytes: usize) {
+    println!("  {part:<30} {:>10} MB", mb(bytes as f64));
+}
+
+fn freed(part: &str, release: impl FnOnce()) -> usize {
+    let before = live();
+    release();
+    let bytes = before.saturating_sub(live());
+    row(part, bytes);
+    bytes
+}
+
+fn measured(dir: &str, name: &str) -> Result<(), String> {
+    let before_setup = live();
+    let setup = Setup::read(dir, name)?;
+    let setup_bytes = live().saturating_sub(before_setup);
+    let mut engine = setup.engine()?;
+    for round in ["cold", "warm"] {
+        let start = peak_from_now();
+        let started = Instant::now();
+        let answer = setup.run(&mut engine)?;
+        let ms = started.elapsed().as_secs_f64() * 1000.0;
+        let run_peak = peak().saturating_sub(start);
+        let with_answer = live();
+        let stats = &answer.stats;
+        let (steps, held, built) = (stats.steps, stats.held, stats.built);
+        drop(answer);
+        let after = live();
+        println!(
+            "{name} {round}: {ms:.1} ms, steps {steps}, held {} MB, built {} MB | peak {} MB, answer {} MB, kept {} MB",
+            mb(held),
+            mb(built),
+            mb(run_peak as f64),
+            mb(with_answer as f64 - after as f64),
+            mb(after as f64 - start as f64),
         );
     }
-    let peak = ALLOCATOR.max_allocated().saturating_sub(start);
-    let live = heap().saturating_sub(start);
-    println!("{name}: {ms:.0} ms");
-    report("peak heap", peak);
-    report("live after the run", live);
-    report("peak over live", peak.saturating_sub(live));
-    freed("answer", || drop(answer));
-    replaced("subject index, over fresh", &mut engine, |engine, fresh| {
-        std::mem::swap(&mut engine.space.index, &mut fresh.space.index)
-    })?;
-    replaced("space caches, over fresh", &mut engine, |engine, fresh| {
-        std::mem::swap(&mut engine.space, &mut fresh.space)
-    })?;
-    replaced("other caches, over fresh", &mut engine, std::mem::swap)?;
-    let records = engine.records.clone();
-    let spec = engine.spec.clone();
-    freed("fresh engine", || drop(engine));
-    drop(spec);
-    let records = Arc::try_unwrap(records).map_err(|_| "The records are still shared")?;
-    let mut interner = None;
-    freed("records but the interner", || {
-        interner = Some(records.into_interner())
-    });
-    freed("interner", || drop(interner));
+    println!("{name} parts, bytes each frees when dropped:");
+    let mut total = 0;
+    for (part, value) in engine.parts() {
+        total += freed(part, || drop(value));
+    }
+    let Setup {
+        spec,
+        records,
+        overlays,
+        node,
+        plan,
+        params,
+    } = setup;
+    total += freed("query", || drop((node, plan, params)));
+    total += freed("overlays", || drop(overlays));
+    total += freed("records", || drop(records));
+    total += freed("spec", || drop(spec));
+    row("total", total);
+    row("setup read", setup_bytes);
     Ok(())
 }
