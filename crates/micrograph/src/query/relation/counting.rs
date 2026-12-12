@@ -923,7 +923,7 @@ mod tests {
                 .collect();
             let mut work = unmetered();
             let (reading, _held) =
-                Reading::read(&model, from, &sources, None, &mut work).expect("read");
+                Reading::read(&model, from, &sources, (None, None), &mut work).expect("read");
             let relation =
                 Relation::build(Arc::new(reading), &targets, &[], &mut work).expect("build");
             let partitions: Vec<&[(i32, i32)]> = relation
@@ -1037,7 +1037,7 @@ mod tests {
         let targets: Vec<i32> = (0..routes.next.len() as i32).collect();
         let mut work = unmetered();
         let (reading, _held) =
-            Reading::read(&model, from, &[route], None, &mut work).expect("read");
+            Reading::read(&model, from, &[route], (None, None), &mut work).expect("read");
         let relation = Relation::build(Arc::new(reading), &targets, &[], &mut work).expect("build");
         let partitions: Vec<&[(i32, i32)]> = relation
             .roots

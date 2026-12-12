@@ -41,6 +41,10 @@ impl Replace {
         self.0.iter().map(|&(from, _)| from)
     }
 
+    pub fn pairs(&self) -> &[(i32, i32)] {
+        &self.0
+    }
+
     pub fn get(&self, node: i32) -> i32 {
         self.0
             .binary_search_by_key(&node, |&(from, _)| from)
