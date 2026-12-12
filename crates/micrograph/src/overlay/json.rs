@@ -52,6 +52,10 @@ pub enum View<'a> {
     Absent,
 }
 
+// A pool's growth per byte of text it parses, lists at capacity, with half
+// again for the old block while one grows.
+pub const PARSED_BYTES: usize = 32;
+
 /// How much of a pool `Pool::truncate` keeps.
 #[derive(Clone, Copy)]
 pub struct PoolMark {

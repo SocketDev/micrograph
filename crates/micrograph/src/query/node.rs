@@ -876,6 +876,9 @@ impl<'a> Compiler<'a> {
                 let input = self.subjects(input, deeper, op)?;
                 let value = self.tested(overlay, &input, via.as_deref())?;
                 if let Some(by) = by {
+                    for at in 0..=by.len() {
+                        self.counted(deeper + at as f64)?;
+                    }
                     let reached = by
                         .iter()
                         .rev()

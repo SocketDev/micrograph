@@ -176,7 +176,7 @@ function testOverlays(doc: readonly unknown[], seed: number): Map<string, Refere
       .of('package')
       .flatMap((path, at) => ((at + seed) % 3 ? [[path, canonicalJson(`${((at * 11) % 256).toString(16).padStart(2, '0')}0f`)] as const] : [])),
   })
-  // A single-valued overlay as composition leaves it: some packages hold two claims, of one level or of two.
+  // Two values of a single-valued overlay are a subject's claims (RS §8 Claims).
   overlays.set('test.claimed', {
     kind: 'package',
     values: subjects.of('package').flatMap((path, at): (readonly [SubjectPath, string])[] => {
@@ -828,6 +828,7 @@ function exampleCases(cases: Cases): void {
   cases.refused('c6/dependencies-depth-0', Q.dependencies(packages, 0), 'limit')
   const deep = [id('a'), id('b'), id('c'), id('d')].reduce((all, next) => all.union(next))
   cases.refused('c6/depth', deep, 'limit', { limits: { ...LIMITS, maxDepth: 2 } })
+  cases.refused('c6/count-by-depth', Q.countBy(Q.subjects('member'), 'definedAt', { by: ['file'] }), 'limit', { limits: { ...LIMITS, maxDepth: 1 } })
   cases.refused('c6/nodes', deep, 'limit', { limits: { ...LIMITS, maxNodes: 3 } })
   const nested = memberMatch(V.not(V.not(V.not(V.field('file', V.exists())))))
   cases.refused('c6/predicate-depth', nested, 'limit', { limits: { ...LIMITS, maxDepth: 4 } })

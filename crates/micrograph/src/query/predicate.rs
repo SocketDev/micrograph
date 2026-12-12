@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::{Number, Value, json};
 
 use crate::overlay::chunks::pointer_token;
-use crate::overlay::json::{Id, Pool, View};
+use crate::overlay::json::{Id, PARSED_BYTES, Pool, View};
 use crate::overlay::types::{ValueType, property_at};
 use crate::query::engine::glob_matches;
 use crate::query::node::Arg;
@@ -290,10 +290,6 @@ enum Test {
     Exists,
 }
 
-// A pool's growth per byte of text it parses, lists at capacity, with half
-// again for the old block while one grows.
-pub const PARSED_BYTES: usize = 32;
-
 impl Resolved {
     fn json(&self) -> Value {
         let all = |tests: &[Resolved]| Value::Array(tests.iter().map(Resolved::json).collect());
@@ -450,8 +446,8 @@ impl Test {
 mod tests {
     use serde_json::json;
 
-    use super::{Order, PARSED_BYTES, Pred, Resolved};
-    use crate::overlay::json::Pool;
+    use super::{Order, Pred, Resolved};
+    use crate::overlay::json::{PARSED_BYTES, Pool};
     use crate::util::bytes::HeapBytes;
     use crate::util::lists::has_bit;
     use crate::work::unmetered;

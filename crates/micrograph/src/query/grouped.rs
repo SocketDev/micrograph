@@ -1,8 +1,7 @@
 use rustc_hash::FxHashMap as HashMap;
 
-use crate::overlay::json::Pool;
+use crate::overlay::json::{PARSED_BYTES, Pool};
 use crate::query::overlays::OverlayValues;
-use crate::query::predicate::PARSED_BYTES;
 use crate::query::subjects::{Lift, Space, SubjectSet, charge_sort};
 use crate::util::bytes::HeapBytes;
 use crate::util::js::compare_code_units;

@@ -148,7 +148,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
 - **C3 `overlay`:** `where`, `countBy` or `explain` naming an overlay the registry lacks, `where` or `countBy` naming one whose subject kind is not `K` (`via` when given), or `explain` naming one twice. Also a host with no overlays.
 - **C4 `value`:** an `equals`, `eq` or `in` value that is not a JSON value, such as a non-finite number; a `cmp` number that is not finite; the test `eq` without `equals`, or `match` without `match`.
 - **C5 `ref`:** a `ref` no enclosing `let` binds. An inner `let` shadows an outer one.
-- **C6 `limit`:** a `Pos` that is not a whole number ≥ 1; nesting deeper, or more nodes, than the host's limits. A `Pred` is a node, nested one deeper than its parent.
+- **C6 `limit`:** a `Pos` that is not a whole number ≥ 1; nesting deeper, or more nodes, than the host's limits. A `Pred` is a node, nested one deeper than its parent, and a `countBy`'s `by` its `field`s over `exists` (C7).
 - **C7 `value`:** a test that fits no value the overlay's declared type (RS §8) gives the place it tests: named types followed, each alternative of a union a type there. A `countBy` `by` is tested as `field`s over `exists`.
   - `eq` or `in` with a value the type does not accept, or `in` without values; `and` or `or` without tests.
   - `cmp` where the type has no `natural`; `glob` where it has no `string`, `hex` or `enum`.
