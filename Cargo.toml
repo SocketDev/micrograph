@@ -11,6 +11,9 @@ publish = false
 
 [workspace.dependencies]
 micrograph = { path = "crates/micrograph" }
+# mimalloc 3.3 crashes once its first thread exits and a later thread reuses
+# that thread's id (microsoft/mimalloc#1287).
+mimalloc = { version = "0.1", default-features = false, features = ["v2"] }
 
 [profile.release]
 lto = true
