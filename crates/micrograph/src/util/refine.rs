@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::ops::Range;
 
 use rustc_hash::FxHashSet;
 
@@ -43,11 +44,59 @@ impl Rankable {
 const FIXED: u64 = 1;
 const RANKED: u64 = (1 << 31) + 1;
 
+// A split's parts follow the previous split's, up to `end` in `Splits::part_at`.
 struct Split {
-    id: usize,
-    parts: Vec<Vec<u32>>,
+    id: u32,
+    end: u32,
     // The part of the members not compared, if any were not.
-    rest: Option<usize>,
+    rest: Option<u32>,
+}
+
+struct Splits {
+    list: Vec<Split>,
+    nodes: Vec<u32>,
+    // Part p's nodes are `nodes[part_at[p]..part_at[p + 1]]`.
+    part_at: Vec<u32>,
+}
+
+impl Splits {
+    fn new() -> Self {
+        Splits {
+            list: Vec::new(),
+            nodes: Vec::new(),
+            part_at: vec![0],
+        }
+    }
+
+    fn span(&self, parts: Range<usize>) -> &[u32] {
+        &self.nodes[self.part_at[parts.start] as usize..self.part_at[parts.end] as usize]
+    }
+
+    fn part(&self, at: usize) -> &[u32] {
+        self.span(at..at + 1)
+    }
+
+    fn open(&self) -> usize {
+        self.part_at.len() - 1
+    }
+
+    fn end_part(&mut self) {
+        self.part_at.push(self.nodes.len() as u32);
+    }
+
+    fn end_round(&mut self) {
+        self.list.clear();
+        self.nodes.clear();
+        self.part_at.truncate(1);
+    }
+}
+
+// Buffers one round's splits reuse, dropped before its splits apply.
+#[derive(Default)]
+struct Keys {
+    keys: Vec<u64>,
+    key_at: Vec<usize>,
+    sorted: Vec<usize>,
 }
 
 struct State<'a> {
@@ -67,13 +116,34 @@ struct State<'a> {
 
 /// Each node's rank, the position of its class: nodes alike by `compare_first`
 /// and by their lists' ranks share one.
+pub fn rank_in_order(nodes: &Rankable, compare_first: impl Fn(u32, u32) -> Ordering) -> Vec<u32> {
+    let mut members: Vec<u32> = (0..nodes.size as u32).collect();
+    members.sort_by(|&a, &b| compare_first(a, b).then(a.cmp(&b)));
+    let starts = (0..members.len())
+        .map(|at| at == 0 || compare_first(members[at - 1], members[at]).is_ne())
+        .collect();
+    refine(nodes, members, starts)
+}
+
+/// `rank_in_order` comparing nodes by `firsts`, one per node.
+// Sorting keys beside their nodes spares a comparator's lookups of both nodes.
+pub fn rank_by_first<K: Ord>(nodes: &Rankable, firsts: impl Iterator<Item = K>) -> Vec<u32> {
+    let mut sorted: Vec<(K, u32)> = firsts.zip(0..).collect();
+    assert_eq!(sorted.len(), nodes.size, "one first per node");
+    sorted.sort_unstable();
+    let starts = (0..sorted.len())
+        .map(|at| at == 0 || sorted[at - 1].0 != sorted[at].0)
+        .collect();
+    let members = sorted.iter().map(|&(_, node)| node).collect();
+    drop(sorted);
+    refine(nodes, members, starts)
+}
+
 // A split requeues the dependents of every part but the largest: the parts were
 // alike before, so those dependents split no differently, and each node is
 // requeued O(log n) times.
-pub fn rank_in_order(nodes: &Rankable, compare_first: impl Fn(u32, u32) -> Ordering) -> Vec<u32> {
+fn refine(nodes: &Rankable, members: Vec<u32>, starts: Vec<bool>) -> Vec<u32> {
     let size = nodes.size;
-    let mut members: Vec<u32> = (0..size as u32).collect();
-    members.sort_by(|&a, &b| compare_first(a, b).then(a.cmp(&b)));
     let mut state = State {
         nodes,
         class_of: vec![0; size],
@@ -90,9 +160,7 @@ pub fn rank_in_order(nodes: &Rankable, compare_first: impl Fn(u32, u32) -> Order
     let mut at = 0;
     while at < size {
         let mut next = at + 1;
-        while next < size
-            && compare_first(state.members[at], state.members[next]) == Ordering::Equal
-        {
+        while next < size && !starts[next] {
             next += 1;
         }
         let id = state.classes;
@@ -108,8 +176,10 @@ pub fn rank_in_order(nodes: &Rankable, compare_first: impl Fn(u32, u32) -> Order
         }
         at = next;
     }
+    drop(starts);
     let (dependents_at, dependents) = dependents_of(nodes);
     let mut first = true;
+    let mut splits = Splits::new();
     while !state.requeued.is_empty() {
         let mut dirty = Vec::new();
         let requeued = std::mem::take(&mut state.requeued);
@@ -125,10 +195,17 @@ pub fn rank_in_order(nodes: &Rankable, compare_first: impl Fn(u32, u32) -> Order
             }
         }
         first = false;
-        let splits: Vec<Split> = dirty.into_iter().map(|id| state.split_of(id)).collect();
-        for split in splits {
-            state.apply(split);
+        let mut keys = Keys::default();
+        for id in dirty {
+            state.split_of(id, &mut keys, &mut splits);
         }
+        drop(keys);
+        let mut start = 0;
+        for split in &splits.list {
+            state.apply(split, start..split.end as usize, &splits);
+            start = split.end as usize;
+        }
+        splits.end_round();
     }
     (0..size)
         .map(|node| state.class_at[state.class_of[node] as usize])
@@ -165,7 +242,7 @@ impl State<'_> {
         }
     }
 
-    fn split_of(&self, id: usize) -> Split {
+    fn split_of(&self, id: usize, keys: &mut Keys, splits: &mut Splits) {
         let nodes = self.nodes;
         let count = self.class_size[id] as usize;
         let touched = self.compared_count[id] as usize;
@@ -180,8 +257,13 @@ impl State<'_> {
                 self.members[from]
             }
         };
-        let mut keys: Vec<u64> = Vec::new();
-        let mut key_at = Vec::with_capacity(keyed + 1);
+        let Keys {
+            keys,
+            key_at,
+            sorted,
+        } = keys;
+        keys.clear();
+        key_at.clear();
         key_at.push(0);
         for at in 0..keyed {
             let node = node_of(at) as usize;
@@ -191,64 +273,70 @@ impl State<'_> {
                     [nodes.targets_at[list] as usize..nodes.targets_at[list + 1] as usize];
                 keys.extend(targets.iter().map(|&target| self.value_of(target)));
                 if nodes.ordered[list] {
-                    distinct_in_order(&mut keys, start);
+                    distinct_in_order(keys, start);
                 } else {
-                    distinct_sorted(&mut keys, start);
+                    distinct_sorted(keys, start);
                 }
                 keys.push(0);
             }
             key_at.push(keys.len());
         }
         let key = |at: usize| &keys[key_at[at]..key_at[at + 1]];
-        let mut sorted: Vec<usize> = (0..keyed).collect();
-        sorted.sort_by(|&x, &y| key(x).cmp(key(y)).then(x.cmp(&y)));
-        let mut parts: Vec<Vec<u32>> = Vec::new();
+        sorted.clear();
+        sorted.extend(0..keyed);
+        sorted.sort_unstable_by(|&x, &y| key(x).cmp(key(y)).then(x.cmp(&y)));
+        let first_part = splits.open();
         let mut rest = None;
         for (at, &position) in sorted.iter().enumerate() {
-            if at == 0 || key(position) != key(sorted[at - 1]) {
-                parts.push(Vec::new());
+            if at > 0 && key(position) != key(sorted[at - 1]) {
+                splits.end_part();
             }
             if position == touched {
-                rest = Some(parts.len() - 1);
-            } else if let Some(part) = parts.last_mut() {
-                part.push(node_of(position));
+                rest = Some((splits.open() - first_part) as u32);
+            } else {
+                splits.nodes.push(node_of(position));
             }
         }
-        Split { id, parts, rest }
+        splits.end_part();
+        splits.list.push(Split {
+            id: id as u32,
+            end: splits.open() as u32,
+            rest,
+        });
     }
 
-    fn apply(&mut self, Split { id, parts, rest }: Split) {
+    fn apply(&mut self, split: &Split, parts: Range<usize>, splits: &Splits) {
+        let id = split.id as usize;
+        let rest = split.rest.map(|rest| rest as usize);
+        let count = parts.len();
+        let part = |at: usize| splits.part(parts.start + at);
         let from = self.member_from[id] as usize;
         let untouched = (self.class_size[id] - self.compared_count[id]) as usize;
-        for &node in parts.iter().flatten() {
+        for &node in splits.span(parts.clone()) {
             self.compared[node as usize] = false;
         }
         self.compared_count[id] = 0;
-        if parts.len() < 2 {
+        if count < 2 {
             return;
         }
         let kept = rest.unwrap_or(0);
-        let sizes: Vec<usize> = parts
-            .iter()
-            .enumerate()
-            .map(|(at, part)| part.len() + if Some(at) == rest { untouched } else { 0 })
-            .collect();
+        let size = |at: usize| part(at).len() + if Some(at) == rest { untouched } else { 0 };
         let mut largest = 0;
-        for (at, &part_size) in sizes.iter().enumerate() {
-            if part_size > sizes[largest] {
+        for at in 0..count {
+            if size(at) > size(largest) {
                 largest = at;
             }
         }
         // The kept part first in the slice, its untouched members in place.
         let mut member = from + if Some(kept) == rest { untouched } else { 0 };
-        for &node in &parts[kept] {
+        for &node in part(kept) {
             self.members[member] = node;
             self.member_at[node as usize] = member as u32;
             member += 1;
         }
         let mut position = self.class_at[id];
-        for (at, part) in parts.iter().enumerate() {
-            let part_size = sizes[at] as u32;
+        for at in 0..count {
+            let part_size = size(at) as u32;
             if at == kept {
                 self.class_at[id] = position;
                 self.class_size[id] = part_size;
@@ -258,7 +346,7 @@ impl State<'_> {
                 self.class_at[created] = position;
                 self.class_size[created] = part_size;
                 self.member_from[created] = member as u32;
-                for &node in part {
+                for &node in part(at) {
                     self.class_of[node as usize] = created as u32;
                     self.members[member] = node;
                     self.member_at[node as usize] = member as u32;
@@ -267,15 +355,15 @@ impl State<'_> {
             }
             position += part_size;
         }
-        for (at, part) in parts.iter().enumerate() {
+        for at in 0..count {
             if at == largest {
                 continue;
             }
             if at == kept {
                 self.requeued
-                    .extend_from_slice(&self.members[from..from + sizes[at]]);
+                    .extend_from_slice(&self.members[from..from + size(at)]);
             } else {
-                self.requeued.extend_from_slice(part);
+                self.requeued.extend_from_slice(part(at));
             }
         }
     }
@@ -339,7 +427,7 @@ fn dependents_of(nodes: &Rankable) -> (Vec<u32>, Vec<u32>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Rankable, rank_in_order};
+    use super::{Rankable, rank_by_first, rank_in_order};
 
     fn ranks(labels: &[u32], lists: &[&[(bool, &[i32])]]) -> Vec<u32> {
         let mut nodes = Rankable::new();
@@ -352,7 +440,9 @@ mod tests {
             }
             nodes.end_node();
         }
-        rank_in_order(&nodes, |a, b| labels[a as usize].cmp(&labels[b as usize]))
+        let ranks = rank_in_order(&nodes, |a, b| labels[a as usize].cmp(&labels[b as usize]));
+        assert_eq!(rank_by_first(&nodes, labels.iter().copied()), ranks);
+        ranks
     }
 
     #[test]

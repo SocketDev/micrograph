@@ -5,7 +5,7 @@ use crate::graph::records::Records;
 use crate::lockfile::encoding::{Encoding, Graph, Workspace};
 use crate::spec::{Extension, Param, Spec};
 use crate::util::js::compare_code_units;
-use crate::util::refine::{Rankable, rank_in_order};
+use crate::util::refine::{Rankable, rank_by_first};
 use crate::work::{Done, error};
 
 /// The paths of the overlay the extension's `declarations` names: each
@@ -589,12 +589,11 @@ impl Document<'_> {
             edges.end_node();
         }
         let size = 2 * written;
-        let firsts: Vec<i32> = recorded
+        let firsts = recorded
             .iter()
             .map(|&dependency| labels.of(dependency))
-            .chain(encoding.contents.iter().copied())
-            .collect();
-        let rank = rank_in_order(&edges, |a, b| firsts[a as usize].cmp(&firsts[b as usize]));
+            .chain(encoding.contents.iter().copied());
+        let rank = rank_by_first(&edges, firsts);
         let of_document = |dependency: i32| rank[local_of[&dependency] as usize];
         let of_encoding = |dependency: u32| rank[dependency as usize + written];
         let mut sides = vec![0u8; size];

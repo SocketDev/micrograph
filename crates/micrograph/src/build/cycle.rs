@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 
 use super::{Builder, Row, canonicalize_row, string_id};
 use crate::spec::{Arity, Spec};
-use crate::util::refine::{Rankable, rank_in_order};
+use crate::util::refine::{Rankable, rank_by_first};
 use crate::work::{Done, error};
 
 type Alike = HashMap<String, Vec<i32>>;
@@ -85,9 +85,7 @@ fn rank_rows<'r>(
         edges.end_node();
         identities.push(identity(row));
     }
-    Ok(rank_in_order(&edges, |x, y| {
-        identities[x as usize].cmp(&identities[y as usize])
-    }))
+    Ok(rank_by_first(&edges, identities.iter()))
 }
 
 fn write_numbers<T: Display>(out: &mut String, numbers: impl IntoIterator<Item = T>) {
