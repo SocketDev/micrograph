@@ -62,13 +62,23 @@ fn subject_hash(seed: &RandomState, scope: u32, last: i32) -> u64 {
     seed.hash_one((scope, last))
 }
 
+// The last node of a subject of no levels: no node is negative.
+const NO_LAST: i32 = -1;
+
+fn split(path: &[i32]) -> (&[i32], i32) {
+    match path.split_last() {
+        Some((&last, prefix)) => (prefix, last),
+        None => (path, NO_LAST),
+    }
+}
+
 impl Overlay {
     fn len(&self) -> usize {
         self.first.len()
     }
 
     fn scope_path(&self, scope: u32) -> &[i32] {
-        let width = self.width - 1;
+        let width = self.width.saturating_sub(1);
         let start = scope as usize * width;
         &self.scope_paths[start..start + width]
     }
@@ -93,7 +103,9 @@ impl Overlay {
     fn path(&self, id: u32, path: &mut Vec<i32>) {
         path.clear();
         path.extend_from_slice(self.scope_path(self.scope_at(id)));
-        path.push(self.lasts[id as usize]);
+        if self.width > 0 {
+            path.push(self.lasts[id as usize]);
+        }
     }
 
     fn last(&self, id: u32) -> i32 {
@@ -101,7 +113,7 @@ impl Overlay {
     }
 
     fn find(&self, seed: &RandomState, path: &[i32]) -> Option<u32> {
-        let (&last, prefix) = path.split_last()?;
+        let (prefix, last) = split(path);
         let scope = self.scope(seed, prefix)?;
         self.ids
             .find(subject_hash(seed, scope, last), |&id| {
@@ -123,7 +135,7 @@ impl Overlay {
             width,
             ..
         } = self;
-        let width = *width - 1;
+        let width = width.saturating_sub(1);
         scope_ids.insert_unique(seed.hash_one(prefix), scope, |&known| {
             let start = known as usize * width;
             seed.hash_one(&scope_paths[start..start + width])
@@ -133,7 +145,7 @@ impl Overlay {
     }
 
     fn add(&mut self, seed: &RandomState, path: &[i32], value: Id) -> u32 {
-        let (&last, prefix) = path.split_last().expect("a subject's path has a node");
+        let (prefix, last) = split(path);
         let scope = self.intern_scope(seed, prefix);
         let id = self.first.len() as u32;
         if scope != 0 && self.scope_of.is_empty() {
@@ -185,7 +197,7 @@ impl Overlay {
         }
         if scopes < self.scopes {
             self.scope_paths
-                .truncate(scopes as usize * (self.width - 1));
+                .truncate(scopes as usize * self.width.saturating_sub(1));
             self.scopes = scopes;
             self.last_scope.set(None);
         }
@@ -223,13 +235,13 @@ pub struct Held {
 /// A subject's values, a repeatable overlay's in the order of their canonical JSON (§6).
 pub struct HeldValues<'a> {
     pub scope: &'a [i32],
-    pub last: i32,
+    pub last: Option<i32>,
     pub values: Vec<Id>,
 }
 
 impl HeldValues<'_> {
     pub fn path(&self) -> impl Iterator<Item = i32> + '_ {
-        self.scope.iter().copied().chain([self.last])
+        self.scope.iter().copied().chain(self.last)
     }
 }
 
@@ -739,7 +751,7 @@ impl Held {
             let held = held?;
             Some(HeldValues {
                 scope: held.scope_path(held.scope_at(id)),
-                last: held.last(id),
+                last: (held.width > 0).then(|| held.last(id)),
                 values: sorted(&self.values, held, id, &mut texts),
             })
         })
@@ -1242,6 +1254,18 @@ mod tests {
             .expect("a value");
         assert_eq!(held.under(defined, &[p, w])[1].1.len(), 2);
         assert!(held.under(defined, &[p]).is_empty());
+    }
+
+    #[test]
+    fn holds_the_one_subject_of_no_levels() {
+        let seed = RandomState::default();
+        let value = parse(&mut Pool::default(), String::new, "1").expect("a value");
+        let mut overlay = Overlay::default();
+        assert_eq!(overlay.add(&seed, &[], value), 0);
+        assert_eq!(overlay.find(&seed, &[]), Some(0));
+        let mut path = vec![7];
+        overlay.path(0, &mut path);
+        assert!(path.is_empty());
     }
 
     #[test]
