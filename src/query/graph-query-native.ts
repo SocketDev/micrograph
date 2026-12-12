@@ -465,6 +465,7 @@ export type NativeQueryValue =
           | 'all'
           | 'reaches'
           | 'graph'
+          | 'components'
           | 'why'
           | 'dropped'
           | 'variants'

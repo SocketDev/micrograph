@@ -1,4 +1,5 @@
 mod counting;
+mod cyclic;
 mod depth;
 mod dropped;
 mod lister;
@@ -7,6 +8,7 @@ mod within;
 use std::sync::Arc;
 
 use counting::PairCount;
+pub use cyclic::Cyclic;
 pub use depth::Depth;
 pub use dropped::Dropped;
 
