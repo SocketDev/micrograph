@@ -333,17 +333,19 @@ fn digested(dir: &str, name: &str) -> Result<(), String> {
             }
             for listing in listings {
                 let (listing, steps) = without_stats(&listing.map_err(failed)?)?;
-                listing.hash(&mut hasher);
+                if listing["ok"] != true {
+                    return Err(format!("listing failed: {listing}"));
+                }
+                listing.to_string().hash(&mut hasher);
                 listed += steps;
             }
             continue;
         }
         let (end, steps) = without_stats(&chunk.json)?;
-        let outcome: serde_json::Value = serde_json::from_str(&end).map_err(|e| e.to_string())?;
-        if outcome["status"] != "ok" {
+        if end["status"] != "ok" {
             return Err(format!("failed: {end}"));
         }
-        end.hash(&mut hasher);
+        end.to_string().hash(&mut hasher);
         println!(
             "{name}: digest {:016x} steps {steps} listing steps {listed}",
             hasher.finish()
@@ -352,7 +354,7 @@ fn digested(dir: &str, name: &str) -> Result<(), String> {
     }
 }
 
-fn without_stats(json: &str) -> Result<(String, f64), String> {
+fn without_stats(json: &str) -> Result<(serde_json::Value, f64), String> {
     let mut value: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let steps = value["stats"]["steps"]
         .as_f64()
@@ -360,7 +362,7 @@ fn without_stats(json: &str) -> Result<(String, f64), String> {
     if let Some(value) = value.as_object_mut() {
         value.remove("stats");
     }
-    Ok((value.to_string(), steps))
+    Ok((value, steps))
 }
 
 fn row(part: &str, bytes: usize) {
@@ -401,10 +403,13 @@ fn measured(dir: &str, name: &str) -> Result<(), String> {
         );
     }
     println!("{name} parts, bytes each frees when dropped:");
-    let mut total = 0;
+    let before_parts = live();
+    let mut listed = 0;
     for (part, value) in engine.parts() {
-        total += freed(part, || drop(value));
+        listed += freed(part, || drop(value));
     }
+    let mut total = before_parts.saturating_sub(live());
+    row("engine (unlisted)", total.saturating_sub(listed));
     let Setup {
         spec,
         records,
