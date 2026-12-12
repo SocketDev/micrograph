@@ -6,6 +6,7 @@ use rustc_hash::FxHashMap;
 
 use super::{Builder, Row, canonicalize_row, string_id};
 use crate::spec::{Arity, Spec};
+use crate::util::bytes::HeapBytes;
 use crate::util::refine::{Rankable, rank_by_first};
 use crate::work::{Done, error};
 
@@ -18,6 +19,15 @@ pub(super) struct Cycles {
     texts: Vec<String>,
     of_node: FxHashMap<i32, usize>,
     keys: Vec<Alike>,
+}
+
+impl HeapBytes for Cycles {
+    fn heap_bytes(&self) -> usize {
+        self.by_text.heap_bytes()
+            + self.texts.heap_bytes()
+            + self.of_node.heap_bytes()
+            + self.keys.heap_bytes()
+    }
 }
 
 /// How many cycles and cycle texts a builder held.

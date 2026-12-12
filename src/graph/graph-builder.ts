@@ -389,6 +389,11 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     return this.held
   }
 
+  /** The bytes the engine holds for its nodes, their index and the numberings it keeps. */
+  heldBytes(): number {
+    return this.native.heldBytes()
+  }
+
   /** The node blocks and members of the document it loaded that its spec does not know (E3), which a rewrite would drop (E8). */
   get unknown(): GraphUnknownPart[] {
     return graphUnknownParts(this.native.unknown)

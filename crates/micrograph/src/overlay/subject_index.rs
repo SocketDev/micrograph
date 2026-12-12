@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::cache::{Cache, Lookup, Shared};
 use crate::overlay::subject_graph::Graph;
 use crate::spec::{Level, PathTrie, Spec, UnionPart, Walk};
-use crate::util::bytes::arc_slice_bytes;
+use crate::util::bytes::{HeapBytes, arc_slice_bytes};
 use crate::util::order::sort_cost;
 use crate::util::packed::Packed;
 use crate::work::{Counted, Done, Work, error};
@@ -48,6 +48,11 @@ impl SubjectIndex {
             marks: vec![0; size],
             turn: 0,
         }
+    }
+
+    /// The bytes of its marks, apart from cached lists, walks and unions.
+    pub fn index_bytes(&self) -> usize {
+        self.marks.heap_bytes()
     }
 
     pub fn evict(&mut self, victims: &HashSet<u64>) {

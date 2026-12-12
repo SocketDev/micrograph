@@ -416,6 +416,12 @@ impl Engine {
         &self.ledger
     }
 
+    /// The bytes of the per-node tables it builds over its records, apart
+    /// from those its ledger counts.
+    pub fn index_bytes(&self) -> usize {
+        self.space.graph.index_bytes() + self.space.index.index_bytes()
+    }
+
     pub fn new(spec: Arc<Spec>, records: Arc<Records>, host_marks: HostMarks) -> Done<Engine> {
         let ledger = Ledger::new(default_cache_limit(records.heap_bytes()));
         Engine::with_ledger(spec, records, host_marks, ledger)

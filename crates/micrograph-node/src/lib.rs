@@ -22,10 +22,10 @@ use serde::Deserialize;
 mod store;
 
 use micrograph::{
-    Chunk, Cursor, DocumentEncoding, Done, Engine, Fail, HostMarks, LIMITS, Ledger, Limits, Meter,
-    Node, Numbering, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule,
-    RunOptions, Spec, SubjectSet, Universe, Unknown, UnknownParts, ValuesBuilder, compile,
-    core_problems, document_encoding, js_number, read_optional_number,
+    Chunk, Cursor, DocumentEncoding, Done, Engine, Fail, HeapBytes, HostMarks, LIMITS, Ledger,
+    Limits, Meter, Node, Numbering, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records,
+    Refusal, Rule, RunOptions, Spec, SubjectSet, Universe, Unknown, UnknownParts, ValuesBuilder,
+    compile, core_problems, document_encoding, js_number, read_optional_number, shared_bytes,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -350,6 +350,8 @@ pub struct NativeEngine {
     default_memory_limit: f64,
     default_cache_limit: f64,
     ledger: Arc<Ledger>,
+    records_bytes: f64,
+    index_bytes: f64,
     engine: Arc<Slot>,
 }
 
@@ -408,6 +410,17 @@ impl Slot {
             }
         }
     }
+}
+
+/// The bytes an engine holds: its records, the per-node tables over them and
+/// the numbering it reads positions by, the overlay values sent to it, and
+/// its model and every other cache entry.
+#[napi(object, object_from_js = false)]
+pub struct NativeEngineBytes {
+    pub records: f64,
+    pub index: f64,
+    pub overlays: f64,
+    pub caches: f64,
 }
 
 // What a position names: the node a store's numbering puts there, or the
@@ -480,7 +493,13 @@ impl NativeEngine {
         let registered = |name: &str| unresolved_kinds.contains_key(name);
         let registry: Option<&dyn Fn(&str) -> bool> = has_overlays.then_some(&registered);
         let marks = HostMarks::new(unresolved_overlays, registry).map_err(thrown)?;
+        let records_bytes = shared_bytes(&records) as f64;
         let engine = Engine::new(spec.clone(), records, marks).map_err(thrown)?;
+        let numbering = match &positions {
+            Positions::Numbered(numbering) => shared_bytes(numbering),
+            Positions::Read(counts) => counts.heap_bytes(),
+        };
+        let index_bytes = (engine.index_bytes() + numbering) as f64;
         let mut overlays = Overlays {
             present: has_overlays,
             ..Overlays::default()
@@ -493,6 +512,8 @@ impl NativeEngine {
             default_memory_limit: engine.default_memory_limit(),
             default_cache_limit: engine.ledger().limit(),
             ledger: engine.ledger().clone(),
+            records_bytes,
+            index_bytes,
             engine: Arc::new(Slot {
                 engine: Mutex::new(Some(engine)),
                 closed: AtomicBool::new(false),
@@ -519,6 +540,27 @@ impl NativeEngine {
     #[napi]
     pub fn default_cache_limit(&self) -> f64 {
         self.default_cache_limit
+    }
+
+    /// Without waiting for a run.
+    #[napi]
+    pub fn held_bytes(&self) -> NativeEngineBytes {
+        let overlays = locked(&self.overlays)
+            .values
+            .values()
+            .map(shared_bytes)
+            .sum::<usize>();
+        let (records, index) = if self.engine.closed() {
+            (0.0, 0.0)
+        } else {
+            (self.records_bytes, self.index_bytes)
+        };
+        NativeEngineBytes {
+            records,
+            index,
+            overlays: overlays as f64,
+            caches: self.ledger.bytes() as f64,
+        }
     }
 
     /// The bytes the engine keeps cached between runs, which takes effect as
