@@ -206,7 +206,8 @@ export type NativeRegistry = { readonly [registryBrand]: never }
 
 // Overlay values set on the subjects of one store's nodes. `set` refuses with `overlay:<rule>` as
 // `documentOverlaysOf` does, `text:` for value text that is no I-JSON, and `error:` for a path
-// naming no subject; both refuse once the store has rolled back nodes a value names.
+// naming no subject. `set` and `document` refuse once the store has rolled back nodes a value
+// names.
 export type NativeHeld = {
   set(key: string, path: Int32Array, value: string): void
   // The store's micrograph text with the values set.

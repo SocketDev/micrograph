@@ -114,8 +114,8 @@ pub fn layouts_of<S: Subjects>(trees: &mut Trees, kinds: ByKind<S>, lay: &mut La
     Ok(())
 }
 
-/// A loaded document's overlays written again, its overlays' distinct
-/// values collected before the walk lays out their records.
+/// A loaded document's overlays written again, their values collected
+/// before the walk lays out their records.
 pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
     let Loaded {
         owners,

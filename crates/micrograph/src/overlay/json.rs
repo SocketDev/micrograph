@@ -34,7 +34,7 @@ enum Node {
     Text(Symbol),
     Array(u32, u32),
     Object(u32, u32),
-    // A map entry's missing value (§8 Spots): no type accepts it.
+    // A map entry's missing value (§8 Spots, Item spaces as records): no type accepts it.
     Absent,
 }
 

@@ -33,7 +33,7 @@ pub struct Owners {
     others: usize,
     // Each `name#n` key's owner, by `n`.
     numbered: HashMap<usize, usize>,
-    // The document's first declaration of each digest, by its index.
+    // Each digest's first declaration index in the document read.
     indices: HashMap<String, usize>,
 }
 
