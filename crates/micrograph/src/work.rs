@@ -297,6 +297,14 @@ impl<K: Eq + Hash, V> Cache<K, V> {
         self.table.keys()
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.table.iter().map(|(key, (_, value))| (key, value))
+    }
+
+    pub fn len(&self) -> usize {
+        self.table.len()
+    }
+
     pub fn slot_bytes(&self) -> usize {
         table_bytes::<(K, (u64, V))>(self.table.capacity())
     }

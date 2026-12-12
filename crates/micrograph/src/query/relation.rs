@@ -9,7 +9,7 @@ use crate::query::hits::{Components, Lists};
 use crate::query::members::{Entry, enter_of, entered_from};
 use crate::query::model::{Model, components_of, reverse_of};
 use crate::query::subjects::{charge_sort, sorted_unique};
-use crate::util::bytes::{HeapBytes, table_bytes};
+use crate::util::bytes::{HeapBytes, shared_bytes, table_bytes};
 use crate::util::hybrid::HybridSet;
 use crate::util::interner::Symbol;
 use crate::util::js::number;
@@ -19,13 +19,13 @@ use hashbrown::hash_table::Entry as Slot;
 use num_bigint::BigUint;
 use rustc_hash::{FxBuildHasher, FxHashMap as FxMap, FxHashSet as FxSet};
 use std::hash::BuildHasher;
-use std::ops::Range;
+use std::ops::{Deref, Range};
 
-/// A `paths` relation over §1's reading graph of its sources, crossed under `entry` when it has
-/// one: every state reachable from their root states.
+/// §1's reading graph of a walk's sources, crossed under `entry` when it has one: every state
+/// reachable from their root states.
 // States are shared by sources that read alike, and a crossing edge names the source it
 // enters, so each path of §1's graph is one path here.
-pub struct Relation {
+pub struct Reading {
     nodes: Vec<i32>,
     // Per state, the source of its class when the class is one source's own, or -1.
     own: Vec<i32>,
@@ -40,18 +40,14 @@ pub struct Relation {
     leaving: Lists,
     // The same, each component once, ascending.
     below: Lists,
-    targets: Vec<i32>,
-    hit: Vec<bool>,
-    unresolved: Vec<bool>,
     // Per answer source, the flagged sources it walks; per state, those its crossings enter.
     flagged: Vec<Vec<i32>>,
     entered: Lists,
-    held: Ticket,
 }
 
-impl HeapBytes for Relation {
+impl HeapBytes for Reading {
     fn heap_bytes(&self) -> usize {
-        let Relation {
+        let Reading {
             nodes,
             own,
             edges,
@@ -60,12 +56,8 @@ impl HeapBytes for Relation {
             components,
             leaving,
             below,
-            targets,
-            hit,
-            unresolved,
             flagged,
             entered,
-            held: _,
         } = self;
         nodes.heap_bytes()
             + own.heap_bytes()
@@ -75,11 +67,31 @@ impl HeapBytes for Relation {
             + components.heap_bytes()
             + leaving.heap_bytes()
             + below.heap_bytes()
-            + targets.heap_bytes()
-            + hit.heap_bytes()
-            + unresolved.heap_bytes()
             + flagged.heap_bytes()
             + entered.heap_bytes()
+    }
+}
+
+/// A `paths` relation: a reading with its targets.
+pub struct Relation {
+    reading: Arc<Reading>,
+    targets: Vec<i32>,
+    hit: Vec<bool>,
+    unresolved: Vec<bool>,
+    held: Ticket,
+}
+
+impl Deref for Relation {
+    type Target = Reading;
+
+    fn deref(&self) -> &Reading {
+        &self.reading
+    }
+}
+
+impl HeapBytes for Relation {
+    fn heap_bytes(&self) -> usize {
+        self.targets.heap_bytes() + self.hit.heap_bytes() + self.unresolved.heap_bytes()
     }
 }
 
@@ -758,22 +770,20 @@ fn crossed_cycles(graph: &Graph, components: &Components, work: &mut Work) -> Do
     Ok(found)
 }
 
-impl Relation {
-    /// `sources` and `targets` ascending; a source of the walk's `into` kind stands for every
-    /// source it enters. `unresolved` is the walk's, ascending.
-    pub fn build(
+impl Reading {
+    /// `sources` ascending; a source of the walk's `into` kind stands for every source it
+    /// enters.
+    pub fn read(
         model: &Model,
         from: i32,
         sources: &[i32],
-        targets: &[i32],
         entry: Option<Entry>,
-        unresolved: &[i32],
         work: &mut Work,
-    ) -> Done<Relation> {
+    ) -> Done<Reading> {
         let mut split = FxSet::default();
         // Splitting a context-free class keeps its contexts below their shadows, which may
         // put them on a crossing cycle in turn.
-        let (graph, components, reading) = loop {
+        let (graph, mut components, mut reading) = loop {
             let (graph, components) = read(model, from, sources, entry, &split, work)?;
             let reading = work.take(graph.heap_bytes() + components.heap_bytes())?;
             let found = crossed_cycles(&graph, &components, work)?;
@@ -784,8 +794,8 @@ impl Relation {
         };
         let Graph {
             states,
-            edges,
-            enters,
+            mut edges,
+            mut enters,
             roots,
             classes,
             flagged,
@@ -803,7 +813,7 @@ impl Relation {
                 .count();
             start.push(at as i32);
         }
-        let entered = Lists {
+        let mut entered = Lists {
             start,
             targets: entering.into_iter().map(|(_, source)| source).collect(),
         };
@@ -843,21 +853,17 @@ impl Relation {
         }
         fit(&mut leaving.targets, &mut lists, work)?;
         fit(&mut below.targets, &mut lists, work)?;
-        work.steps(targets.len())?;
-        let wanted: FxSet<i32> = targets.iter().copied().collect();
-        let hit = reaching(
-            &components,
-            &below,
-            &nodes,
-            |node| wanted.contains(&node),
-            work,
-        )?;
-        work.steps(nodes.len())?;
-        let unresolved = nodes
-            .iter()
-            .map(|node| unresolved.binary_search(node).is_ok())
-            .collect();
-        let mut relation = Relation {
+        for kept in [
+            &mut edges.start,
+            &mut edges.targets,
+            &mut enters,
+            &mut components.members.start,
+            &mut components.members.targets,
+            &mut entered.targets,
+        ] {
+            fit(kept, &mut reading, work)?;
+        }
+        Ok(Reading {
             nodes,
             own,
             edges,
@@ -866,21 +872,55 @@ impl Relation {
             components,
             leaving,
             below,
-            targets: targets.to_vec(),
-            hit,
-            unresolved,
             flagged,
             entered,
-            held: work.ticket(),
-        };
-        drop((classes, wanted, reading, lists));
-        let bytes = relation.heap_bytes();
-        relation.held.resize(work, bytes)?;
-        Ok(relation)
+        })
     }
 
     fn component(&self, state: i32) -> usize {
         self.components.of[state as usize] as usize
+    }
+}
+
+impl Relation {
+    /// `targets` ascending; `unresolved` is the walk's, ascending. A reading not `cached` is
+    /// the relation's to hold.
+    pub fn build(
+        reading: Arc<Reading>,
+        cached: bool,
+        targets: &[i32],
+        unresolved: &[i32],
+        work: &mut Work,
+    ) -> Done<Relation> {
+        work.steps(targets.len())?;
+        let wanted: FxSet<i32> = targets.iter().copied().collect();
+        let hit = reaching(
+            &reading.components,
+            &reading.below,
+            &reading.nodes,
+            |node| wanted.contains(&node),
+            work,
+        )?;
+        work.steps(reading.nodes.len())?;
+        let unresolved = reading
+            .nodes
+            .iter()
+            .map(|node| unresolved.binary_search(node).is_ok())
+            .collect();
+        let mut relation = Relation {
+            reading,
+            targets: targets.to_vec(),
+            hit,
+            unresolved,
+            held: work.ticket(),
+        };
+        drop(wanted);
+        let mut bytes = relation.heap_bytes();
+        if !cached {
+            bytes += shared_bytes(&relation.reading);
+        }
+        relation.held.resize(work, bytes)?;
+        Ok(relation)
     }
 
     fn on_path(&self, state: i32) -> bool {
@@ -2649,16 +2689,28 @@ fn targets_disjoint(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Instant;
 
     use rustc_hash::FxHashSet as FxSet;
 
-    use super::{Relation, crossed_cycles, read};
+    use super::{Reading, Relation, crossed_cycles, read};
     use crate::graph::records::Records;
     use crate::query::model::Model;
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
-    use crate::work::{Meter, Work, unmetered};
+    use crate::work::{Done, Meter, Work, unmetered};
+
+    fn relation(
+        model: &Model,
+        from: i32,
+        sources: &[i32],
+        targets: &[i32],
+        work: &mut Work,
+    ) -> Done<Relation> {
+        let reading = Reading::read(model, from, sources, None, work)?;
+        Relation::build(Arc::new(reading), false, targets, &[], work)
+    }
 
     #[test]
     fn charges_building_beyond_its_reading() {
@@ -2679,8 +2731,7 @@ mod tests {
         .expect("read");
         crossed_cycles(&graph, &components, &mut reading).expect("cycles");
         model.drop_run(&reading);
-        let build =
-            |work: &mut Work| Relation::build(&model, from, &sources, &[2], None, &[], work);
+        let build = |work: &mut Work| relation(&model, from, &sources, &[2], work);
         let mut free = unmetered();
         let relation = build(&mut free).expect("build");
         model.drop_run(&free);
@@ -2701,8 +2752,7 @@ mod tests {
         let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
         let mut work = unmetered();
-        let relation = Relation::build(&model, from, &[6, 7], &[0, 1, 2, 3], None, &[], &mut work)
-            .expect("build");
+        let relation = relation(&model, from, &[6, 7], &[0, 1, 2, 3], &mut work).expect("build");
         let mut free = unmetered();
         let placed = relation.all(&mut free).expect("all");
         let places: Vec<_> = (0..placed.places.len())
@@ -2758,8 +2808,7 @@ mod tests {
         let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
         let mut work = unmetered();
-        let relation =
-            Relation::build(&model, from, &[6, 7], &[2, 3], None, &[], &mut work).expect("build");
+        let relation = relation(&model, from, &[6, 7], &[2, 3], &mut work).expect("build");
         let packages: [(i32, &[i32]); 3] = [(100, &[2, 3]), (101, &[2]), (102, &[3])];
         let seven = vec![(6, 0), (6, 2)];
         let eight = vec![(7, 0), (7, 3)];

@@ -1,4 +1,5 @@
 use rustc_hash::FxHashMap as HashMap;
+use std::cell::Cell;
 use std::collections::hash_map::Entry as Slot;
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use crate::query::members::{Crossings, Entry, Unresolved};
 use crate::query::model::Model;
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
-use crate::query::relation::{Chained, Dropped, Placed, Reach, Relation, Why};
+use crate::query::relation::{Chained, Dropped, Placed, Reach, Reading, Relation, Why};
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Listers, Operation, Row, SetBuilder, Space, SubjectSet,
     charge_sort, combine_sets, lift_to, lower_one, lower_to, sorted_unique,
@@ -290,6 +291,30 @@ impl HostMarks {
     }
 }
 
+// Few, and together within a run's default memory, since each is as large as its walk's
+// reading graph.
+const READINGS: usize = 4;
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ReadingKey {
+    walk: usize,
+    entry: Option<Entry>,
+    sources: Vec<i32>,
+}
+
+impl HeapBytes for ReadingKey {
+    fn heap_bytes(&self) -> usize {
+        self.sources.heap_bytes()
+    }
+}
+
+struct KeptReading {
+    reading: Arc<Reading>,
+    used: Cell<u64>,
+    run: u64,
+    later: Cell<bool>,
+}
+
 /// Queries over a document of any spec: its subjects, walks and overlays.
 pub struct Engine {
     pub spec: Arc<Spec>,
@@ -306,6 +331,8 @@ pub struct Engine {
     // Per slot name, the nodes that list each node in it; built on first use.
     listers_by_slot: Cache<String, FxMap<i32, Vec<i32>>>,
     crossings: Cache<String, Arc<Crossings>>,
+    readings: Cache<ReadingKey, KeptReading>,
+    used: u64,
     unresolved: Cache<String, Arc<Unresolved>>,
     unresolved_revision: f64,
     // The (kind, form) pairs that carry some walk's `incomplete` flag.
@@ -387,6 +414,8 @@ impl Engine {
             end_totals: Cache::default(),
             listers_by_slot: Cache::default(),
             crossings: Cache::default(),
+            readings: Cache::default(),
+            used: 0,
             unresolved: Cache::default(),
             unresolved_revision: 0.0,
             incomplete_forms,
@@ -403,6 +432,9 @@ impl Engine {
         self.end_totals.drop_run_within(work);
         self.listers_by_slot.drop_run(work);
         self.crossings.drop_run(work);
+        self.readings.drop_run_nested(work, |kept| {
+            kept.later.get() && Arc::strong_count(&kept.reading) > 1
+        });
         self.unresolved.drop_run(work);
         self.overlay_index.drop_run(work);
     }
@@ -422,6 +454,8 @@ impl Engine {
             end_totals,
             listers_by_slot,
             crossings,
+            readings,
+            used: _,
             unresolved,
             unresolved_revision: _,
             incomplete_forms,
@@ -441,6 +475,7 @@ impl Engine {
             ("end_totals", Box::new(end_totals)),
             ("listers_by_slot", Box::new(listers_by_slot)),
             ("crossings", Box::new(crossings)),
+            ("readings", Box::new(readings)),
             ("unresolved", Box::new(unresolved)),
             ("overlay_index", Box::new(overlay_index)),
             ("overlays (engine)", Box::new(overlays)),
@@ -647,6 +682,74 @@ impl Engine {
         self.crossings
             .keep_arc(work, walk.to_string(), built.clone())?;
         Ok(built)
+    }
+
+    fn reading(
+        &mut self,
+        model: &Model,
+        entry: Option<Entry>,
+        sources: &[i32],
+        work: &mut Work,
+    ) -> Done<(Arc<Reading>, bool)> {
+        work.steps(sources.len())?;
+        self.used += 1;
+        let known = self.readings.iter().find(|(key, _)| {
+            (key.walk, key.entry) == (model.walk, entry) && key.sources == sources
+        });
+        if let Some((_, known)) = known {
+            known.used.set(self.used);
+            if known.run != work.run() {
+                known.later.set(true);
+            }
+            return Ok((known.reading.clone(), true));
+        }
+        let from = self.spec.walks[model.walk].from;
+        let reading = Arc::new(Reading::read(model, from, sources, entry, work)?);
+        let bytes = shared_bytes(&reading);
+        // A reading a relation still holds stays, or its bytes would be counted nowhere.
+        let mut free: Vec<_> = self
+            .readings
+            .iter()
+            .filter(|(_, known)| Arc::strong_count(&known.reading) == 1)
+            .map(|(key, known)| (known.used.get(), shared_bytes(&known.reading), key))
+            .collect();
+        work.steps(self.readings.len() + free.len())?;
+        free.sort_unstable_by_key(|&(used, ..)| used);
+        let mut count = self.readings.len();
+        let mut total: usize = self
+            .readings
+            .iter()
+            .map(|(_, known)| shared_bytes(&known.reading))
+            .sum();
+        let mut evicted = 0;
+        while count >= READINGS || (total + bytes) as f64 > self.default_memory_limit {
+            let Some(&(_, freed, _)) = free.get(evicted) else {
+                return Ok((reading, false));
+            };
+            count -= 1;
+            total -= freed;
+            evicted += 1;
+        }
+        let evicted: Vec<ReadingKey> = free[..evicted]
+            .iter()
+            .map(|&(_, _, key)| key.clone())
+            .collect();
+        let key = ReadingKey {
+            walk: model.walk,
+            entry,
+            sources: sources.to_vec(),
+        };
+        let kept = KeptReading {
+            reading: reading.clone(),
+            used: Cell::new(self.used),
+            run: work.run(),
+            later: Cell::new(false),
+        };
+        self.readings.keep(work, key, kept, bytes)?;
+        for evicted in &evicted {
+            self.readings.remove(evicted);
+        }
+        Ok((reading, true))
     }
 
     fn unresolved_of(
@@ -1450,15 +1553,8 @@ impl Scope<'_> {
         targets: &[i32],
     ) -> Done<Relation> {
         let (model, unresolved) = engine.unresolved_of(walk, self.work)?;
-        let relation = Relation::build(
-            &model,
-            engine.spec.walks[model.walk].from,
-            sources,
-            targets,
-            cross.map(entry_of),
-            &unresolved.nodes,
-            self.work,
-        )?;
+        let (reading, cached) = engine.reading(&model, cross.map(entry_of), sources, self.work)?;
+        let relation = Relation::build(reading, cached, targets, &unresolved.nodes, self.work)?;
         self.caveat.extend(relation.caveat());
         Ok(relation)
     }
@@ -3280,12 +3376,13 @@ mod tests {
 
     use serde_json::json;
 
-    use super::{Engine, FxSet, HostMarks, Params, Scope, SetBuilder, SubjectSet};
+    use super::{Engine, FxSet, HostMarks, Params, READINGS, Scope, SetBuilder, SubjectSet};
     use crate::graph::records::Records;
+    use crate::query::model::Model;
     use crate::query::overlays::{OverlayValues, Overlays, Predicate};
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
-    use crate::work::{Fail, Rule, unmetered};
+    use crate::work::{Fail, Rule, Work, unmetered};
 
     #[test]
     fn reads_without_the_last_lowering_what_under_reads() {
@@ -3360,8 +3457,12 @@ mod tests {
     }
 
     fn engine() -> Engine {
+        engine_of(ROUTE_DOCUMENT)
+    }
+
+    fn engine_of(document: &[u8]) -> Engine {
         let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
-        let records = Arc::new(Records::parse(&spec, ROUTE_DOCUMENT).expect("records"));
+        let records = Arc::new(Records::parse(&spec, document).expect("records"));
         Engine::new(spec, records, HostMarks::default()).expect("engine")
     }
 
@@ -3386,6 +3487,75 @@ mod tests {
         engine.drop_run(&failed);
         assert!(engine.models.contains_key("route"));
         assert!(!kept.drop_run(&unmetered()));
+    }
+
+    fn three_routes() -> (Engine, Arc<Model>) {
+        let mut engine = engine_of(
+            br#"{
+                "spec": "routes", "version": 1,
+                "s": [{ "n": [1] }, { "n": [2] }, {}],
+                "r": [{ "s": [0] }, { "s": [1] }, { "s": [2] }]
+            }"#,
+        );
+        let model = engine.model("route", &mut unmetered()).expect("model");
+        (engine, model)
+    }
+
+    #[test]
+    fn keeps_the_readings_asked_for_last() {
+        let (mut engine, model) = three_routes();
+        let read = |engine: &mut Engine, sources: &[i32]| {
+            let (reading, cached) = engine
+                .reading(&model, None, sources, &mut unmetered())
+                .expect("reading");
+            assert!(cached);
+            reading
+        };
+        let first = read(&mut engine, &[3]);
+        for sources in [&[4][..], &[5], &[3, 4]] {
+            read(&mut engine, sources);
+        }
+        assert!(Arc::ptr_eq(&first, &read(&mut engine, &[3])));
+        read(&mut engine, &[4, 5]);
+        assert_eq!(engine.readings.len(), READINGS);
+        assert!(!engine.readings.keys().any(|key| key.sources == [4]));
+    }
+
+    #[test]
+    fn keeps_a_reading_only_once_a_kept_one_is_free() {
+        let (mut engine, model) = three_routes();
+        let read = |engine: &mut Engine, sources: &[i32], work: &mut Work| {
+            engine
+                .reading(&model, None, sources, work)
+                .expect("reading")
+        };
+        let held: Vec<_> = [&[3][..], &[4], &[5], &[3, 4]]
+            .into_iter()
+            .map(|sources| read(&mut engine, sources, &mut unmetered()).0)
+            .collect();
+        assert!(!read(&mut engine, &[4, 5], &mut unmetered()).1);
+        drop(held);
+        let mut failed = unmetered();
+        assert!(read(&mut engine, &[4, 5], &mut failed).1);
+        engine.drop_run(&failed);
+        assert!(!engine.readings.keys().any(|key| key.sources == [4, 5]));
+        assert_eq!(engine.readings.len(), READINGS - 1);
+
+        let mut failed = unmetered();
+        let own = read(&mut engine, &[3, 5], &mut failed).0;
+        engine.drop_run(&failed);
+        assert!(!engine.readings.keys().any(|key| key.sources == [3, 5]));
+        drop(own);
+
+        let mut failed = unmetered();
+        let own = read(&mut engine, &[3, 5], &mut failed).0;
+        let later = read(&mut engine, &[3, 5], &mut unmetered()).0;
+        engine.drop_run(&failed);
+        assert!(engine.readings.keys().any(|key| key.sources == [3, 5]));
+        drop((own, later));
+
+        engine.default_memory_limit = 0.0;
+        assert!(!read(&mut engine, &[3, 4, 5], &mut unmetered()).1);
     }
 
     #[test]
