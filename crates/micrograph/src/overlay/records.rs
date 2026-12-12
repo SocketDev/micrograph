@@ -20,8 +20,16 @@ pub struct Blocks {
     pub overlays: Vec<Option<Id>>,
 }
 
+/// What of a chunk or overlay record is read.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Kept {
+    Whole,
+    /// Its `name` and `declaration` alone.
+    Names,
+}
+
 /// Reads the unscoped blocks of a document's text into `pool`.
-pub fn read_written(spec: &Spec, text: &str, pool: &mut Pool) -> Done<Blocks> {
+pub fn read_written(spec: &Spec, text: &str, pool: &mut Pool, kept: Kept) -> Done<Blocks> {
     let mut written = Blocks {
         declarations: Vec::new(),
         chunks: Vec::new(),
@@ -34,6 +42,7 @@ pub fn read_written(spec: &Spec, text: &str, pool: &mut Pool) -> Done<Blocks> {
         pool,
         written: &mut written,
         failed: &mut failed,
+        kept,
     });
     if let Some(fail) = failed {
         return Err(fail);
@@ -47,6 +56,7 @@ struct DocumentVisitor<'a> {
     pool: &'a mut Pool,
     written: &'a mut Blocks,
     failed: &'a mut Option<Fail>,
+    kept: Kept,
 }
 
 impl<'de> Visitor<'de> for DocumentVisitor<'_> {
@@ -68,15 +78,17 @@ impl<'de> Visitor<'de> for DocumentVisitor<'_> {
                     })
                     .collect();
             } else if key == self.spec.chunks.key || key == self.spec.overlays.key {
-                let records = map.next_value_seed(BlockSeed {
+                let (block, records) = if key == self.spec.chunks.key {
+                    (&self.spec.chunks, &mut self.written.chunks)
+                } else {
+                    (&self.spec.overlays, &mut self.written.overlays)
+                };
+                let keep = (self.kept == Kept::Names).then(|| kept_keys(block));
+                *records = map.next_value_seed(BlockSeed {
                     pool: self.pool,
                     failed: self.failed,
+                    keep,
                 })?;
-                if key == self.spec.chunks.key {
-                    self.written.chunks = records;
-                } else {
-                    self.written.overlays = records;
-                }
             } else {
                 map.next_value::<IgnoredAny>()?;
             }
@@ -85,9 +97,20 @@ impl<'de> Visitor<'de> for DocumentVisitor<'_> {
     }
 }
 
+fn kept_keys(block: &RecordBlock) -> Vec<&str> {
+    block
+        .keys
+        .iter()
+        .filter(|(name, _)| name == "name" || name == "declaration")
+        .map(|(_, key)| key.as_str())
+        .collect()
+}
+
 struct BlockSeed<'a> {
     pool: &'a mut Pool,
     failed: &'a mut Option<Fail>,
+    /// The keys kept of each record, none for all.
+    keep: Option<Vec<&'a str>>,
 }
 
 impl<'de> DeserializeSeed<'de> for BlockSeed<'_> {
@@ -107,7 +130,8 @@ impl<'de> Visitor<'de> for BlockSeed<'_> {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut records = Vec::new();
-        while let Some(record) = seq.next_element_seed(self.pool.seed(self.failed))? {
+        let keep = self.keep.as_deref();
+        while let Some(record) = seq.next_element_seed(self.pool.seed(self.failed, keep))? {
             records.push(Some(record));
         }
         for record in &mut records {

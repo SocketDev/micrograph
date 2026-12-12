@@ -4,6 +4,7 @@ use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess,
 
 use crate::graph::members::Members;
 use crate::spec::{HEADER_MEMBERS, RecordBlock, Spec};
+use crate::util::i_json::text_break;
 use crate::util::js::number;
 use crate::work::{Done, Fail};
 
@@ -39,6 +40,30 @@ impl Layout {
 pub struct LayoutBreak {
     pub rule: String,
     pub detail: String,
+}
+
+impl LayoutBreak {
+    pub fn refused(self) -> Fail {
+        Fail::Record {
+            message: format!("{}: {}", self.rule, self.detail),
+            rule: self.rule,
+        }
+    }
+}
+
+/// The document's text, unless I-JSON or its layout refuses it.
+pub(crate) fn laid_out<'t>(spec: &Spec, json: &'t [u8]) -> Done<&'t str> {
+    struct Unread;
+
+    impl Sink for Unread {
+        fn node(&mut self, _: &Spec, _: usize, _: usize, _: Option<&Members>) -> Done<()> {
+            Ok(())
+        }
+    }
+
+    let text = text_break(json)?;
+    read_layout(spec, text, &mut Unread)?.map_err(LayoutBreak::refused)?;
+    Ok(text)
 }
 
 /// What a reader does with each record the layout holds.

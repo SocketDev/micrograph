@@ -24,6 +24,7 @@ pub use lockfile::single_member::{SingleMember, single_member_graph};
 pub use lockfile::write::{Encoded, GroupInput, LockfileWriter, MemberInput, Subjects, Written};
 pub use overlay::error::{Budget as OverlayBudget, OverlayError, Refusal};
 pub use overlay::json::{Id as ValueId, Pool as ValuePool};
+pub use overlay::listing::{DocumentOverlay, DocumentOverlays, DocumentType, document_overlays};
 pub use overlay::load::{LoadOptions, Loaded, load as load_overlays};
 pub use overlay::registry::Registry;
 pub use overlay::validate::validate;

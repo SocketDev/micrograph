@@ -28,7 +28,9 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     'singleMemberGraphOf' in value &&
     typeof value.singleMemberGraphOf === 'function' &&
     'extensionProblemsOf' in value &&
-    typeof value.extensionProblemsOf === 'function'
+    typeof value.extensionProblemsOf === 'function' &&
+    'documentOverlaysOf' in value &&
+    typeof value.documentOverlaysOf === 'function'
   )
 }
 

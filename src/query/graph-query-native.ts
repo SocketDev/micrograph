@@ -172,6 +172,31 @@ export type NativeOverlayPaths = {
   readonly paths: Int32Array
 }
 
+export type NativeDocumentOverlay = {
+  readonly key: string
+  readonly name: string
+  readonly subject: string
+  readonly repeatable: boolean
+  // As JSON text.
+  readonly value: string
+  readonly uses: number[]
+  readonly declared: boolean
+  readonly registered: boolean
+}
+
+export type NativeDocumentType = {
+  readonly name: string
+  readonly shared: boolean
+  // As JSON text.
+  readonly value: string
+  readonly uses: number[]
+}
+
+export type NativeDocumentOverlays = {
+  readonly overlays: NativeDocumentOverlay[]
+  readonly types: NativeDocumentType[]
+}
+
 export type GraphQueryNative = {
   version(): string
   queryRules(): string[]
@@ -199,6 +224,16 @@ export type GraphQueryNative = {
   // breaks those gets their breaks alone. Neither the text nor the overlays' paths may change
   // until it settles.
   extensionProblemsOf(spec: NativeSpec, document: Uint8Array, overlays: NativeOverlayPaths[]): Promise<NativeProblem[]>
+  // The overlays a document's JSON text has records of; `registry` and `builtIns` are overlay
+  // sets. The text must not change until it settles. Throws `text:` for text I-JSON refuses,
+  // `record:<rule>` for a broken header or layout, and `overlay:<rule>` with the overlay's name
+  // and detail as a JSON pair.
+  documentOverlaysOf(
+    spec: NativeSpec,
+    document: Uint8Array,
+    registry: string[],
+    builtIns: string[],
+  ): Promise<NativeDocumentOverlays>
 }
 
 // A set or universe of a native answer, by its index in the run's handles.

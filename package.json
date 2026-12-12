@@ -46,6 +46,10 @@
       "types": "./dist/format/document.d.ts",
       "default": "./dist/format/document.js"
     },
+    "./document-overlays": {
+      "types": "./dist/overlay/document-overlays.d.ts",
+      "default": "./dist/overlay/document-overlays.js"
+    },
     "./engine": {
       "types": "./dist/engine/engine.d.ts",
       "default": "./dist/engine/engine.js"

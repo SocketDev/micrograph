@@ -499,6 +499,7 @@ impl Pool {
         let read = ValueSeed {
             pool: self,
             failed: &mut failed,
+            keep: None,
         }
         .deserialize(&mut deserializer)
         .and_then(|id| deserializer.end().map(|()| id));
@@ -508,11 +509,17 @@ impl Pool {
         read.or_else(|problem| error(format!("The text is no JSON: {problem}")))
     }
 
+    /// With `keep`, an object holds those of its own members alone.
     pub(crate) fn seed<'p>(
         &'p mut self,
         failed: &'p mut Option<crate::work::Fail>,
+        keep: Option<&'p [&'p str]>,
     ) -> ValueSeed<'p> {
-        ValueSeed { pool: self, failed }
+        ValueSeed {
+            pool: self,
+            failed,
+            keep,
+        }
     }
 }
 
@@ -581,6 +588,7 @@ pub fn json_string(text: &str) -> String {
 pub(crate) struct ValueSeed<'p> {
     pool: &'p mut Pool,
     failed: &'p mut Option<crate::work::Fail>,
+    keep: Option<&'p [&'p str]>,
 }
 
 impl ValueSeed<'_> {
@@ -642,6 +650,7 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
         while let Some(element) = seq.next_element_seed(ValueSeed {
             pool: self.pool,
             failed: self.failed,
+            keep: None,
         })? {
             elements.push(element);
         }
@@ -652,6 +661,10 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
     fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Id, A::Error> {
         let mut members = Vec::new();
         while let Some(name) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+            if self.keep.is_some_and(|keep| !keep.contains(&name.as_ref())) {
+                map.next_value::<serde::de::IgnoredAny>()?;
+                continue;
+            }
             let done = self.pool.symbol(&name);
             let name = done.map_err(|fail| {
                 *self.failed = Some(fail);
@@ -660,6 +673,7 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
             let member = map.next_value_seed(ValueSeed {
                 pool: self.pool,
                 failed: self.failed,
+                keep: None,
             })?;
             members.push((name, member));
         }

@@ -3,6 +3,7 @@
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub mod lockfile;
+pub mod overlay;
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -19,7 +20,7 @@ mod store;
 
 use micrograph::{
     Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Limits, Meter, Node, OverlayValues,
-    Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Rule, RunOptions, Spec,
+    Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule, RunOptions, Spec,
     SubjectSet, Universe, compile, core_problems, read_optional_number,
 };
 
@@ -47,7 +48,8 @@ pub fn query_rules() -> Vec<&'static str> {
     Rule::ALL.iter().map(|rule| rule.name()).collect()
 }
 
-// The wrapper reads the kind from the first line: `query:<rule>`, `record:<rule>`, `text:` or `error:`.
+// The wrapper reads the kind from the first line: `query:<rule>`, `record:<rule>`,
+// `overlay:<rule>`, `spec:`, `text:` or `error:`.
 pub(crate) fn thrown(fail: Fail) -> Error {
     match fail {
         Fail::Query { rule, message } => Error::new(
@@ -67,6 +69,24 @@ pub(crate) fn thrown(fail: Fail) -> Error {
 
 pub(crate) fn refused(error: impl std::fmt::Display) -> Error {
     Error::new(Status::GenericFailure, format!("spec:\n{error}"))
+}
+
+// The overlay's name and the detail follow as a JSON pair: a name may hold a newline.
+pub(crate) fn overlay_refused(refusal: Refusal) -> Error {
+    match refusal {
+        Refusal::Overlay(error) => Error::new(
+            Status::GenericFailure,
+            format!(
+                "overlay:{}\n{}",
+                error.rule,
+                serde_json::json!([error.overlay, error.detail])
+            ),
+        ),
+        Refusal::Budget { budget, limit } => {
+            thrown(Fail::Error(Refusal::budget_message(budget, limit)))
+        }
+        Refusal::Fail(fail) => thrown(fail),
+    }
 }
 
 #[napi]

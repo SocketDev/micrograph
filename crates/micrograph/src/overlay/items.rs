@@ -335,14 +335,13 @@ pub struct SpaceRecord<'a> {
 }
 
 impl ItemReader {
-    /// Takes a record of an item space whose owner knows `spots`; `read`
-    /// gives its form members out of their chunks.
+    /// Takes a record of the item spot `known`; `read` gives its form members
+    /// out of their chunks.
     pub fn prepare(
         &mut self,
         reader: &mut RecordReader<'_>,
         record: SpaceRecord<'_>,
-        known: Option<ItemSpot>,
-        owner: &str,
+        known: ItemSpot,
         read: impl FnOnce(&mut RecordReader<'_>, &Type) -> Read<FormRecord>,
     ) -> Read<()> {
         let SpaceRecord {
@@ -352,9 +351,6 @@ impl ItemReader {
             subjects,
             has_values,
         } = record;
-        let Some(known) = known else {
-            return refused("O1", spot, format!("names no spot of {owner}"));
-        };
         if records == 0 {
             return Ok(());
         }
