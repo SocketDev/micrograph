@@ -346,7 +346,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     return spec
   }
 
-  /** A subject's values of the overlay `key`: a repeatable one's each, in order. */
+  /** A subject's values of the overlay `key`: a repeatable one's each, or a single-valued one's claims, in order. */
   valuesOf(key: string, path: readonly number[]): unknown[] {
     const spec = this.overlaySpec(key)
     return (this.stored(key, path) ?? []).map(value => this.checked(key, spec, value))
@@ -355,6 +355,15 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   /** Like `state`, for the overlay `key`. */
   stateOf(key: string, path: readonly number[], value: unknown): void {
     this.add(key, path, value)
+  }
+
+  /**
+   * Like `stateOf`, but a subject of a single-valued overlay keeps the values
+   * it holds beside this one, as its claims (§8 Claims), as a rewrite keeps
+   * what it is given.
+   */
+  claimOf(key: string, path: readonly number[], value: unknown): void {
+    this.add(key, path, value, true)
   }
 
   size(name: string): number {
@@ -377,6 +386,10 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     return this.generation
   }
 
+  /**
+   * A single-valued overlay's value of the subject, if it has one; refuses a
+   * subject with several claims (§8 Claims), which `all` gives.
+   */
   get<Name extends GraphOverlayName<Values>>(
     name: Name,
     path: readonly number[],
@@ -385,22 +398,27 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     if (isGraphSharedSpec(spec) || spec.repeatable) {
       return undefined
     }
-    const [value] = this.stored(name, path) ?? []
+    const stored = this.stored(name, path) ?? []
+    if (stored.length > 1) {
+      throw new Error(`Overlay ${this.owners.written(name)} has ${stored.length} claims of the subject`)
+    }
+    const [value] = stored
     return value === undefined ? undefined : this.checked(name, spec, value)
   }
 
+  /** A subject's values: a repeatable overlay's each, or a single-valued one's claims, in order. */
   all<Name extends GraphOverlayName<Values>>(
     name: Name,
     path: readonly number[],
   ): Values[Name][] {
     const spec = this.registry[name]
-    if (isGraphSharedSpec(spec) || !spec.repeatable) {
+    if (isGraphSharedSpec(spec)) {
       return []
     }
     return (this.stored(name, path) ?? []).map(value => this.checked(name, spec, value))
   }
 
-  // A subject's values, those held over those loaded, a repeatable overlay's in order; none for no value.
+  // A subject's values, those held over those loaded, in order; none for no value.
   private stored(key: string, path: readonly number[]): unknown[] | undefined {
     this.flush()
     const nodes = this.pathNodes(path)
@@ -502,11 +520,15 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   }
 
   subjectOf(name: string): string | undefined {
+    return this.specOf(name)?.subject
+  }
+
+  specOf(name: string): GraphOverlaySpec<unknown> | undefined {
     if (!isGraphOverlayName(this.registry, name)) {
       return undefined
     }
     const spec = this.registry[name]
-    return isGraphSharedSpec(spec) ? undefined : spec.subject
+    return isGraphSharedSpec(spec) ? undefined : spec
   }
 
   /** `positions` is reused: it is valid during its visit only. */
@@ -775,9 +797,9 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     this.add(name, path, value)
   }
 
-  private add(name: string, path: readonly number[], value: unknown): void {
+  private add(name: string, path: readonly number[], value: unknown, claims = false): void {
     try {
-      this.stated(name, path, value)
+      this.stated(name, path, value, claims)
     } catch (error) {
       throw this.refuse(error)
     }
@@ -790,16 +812,16 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     return error
   }
 
-  private stated(name: string, path: readonly number[], value: unknown): void {
+  private stated(name: string, path: readonly number[], value: unknown, claims: boolean): void {
     const overlay = this.overlayOf(name)
     const nodes = this.held(name, overlay, path)
     const text = graphOverlayValueText(value)
     const pending = this.pending
     const size = this.store.size
     // A node the store does not hold yet is refused at the set that names it.
-    if (!pending || nodes.some(node => node >= size)) {
+    if (!pending || claims || nodes.some(node => node >= size)) {
       this.flush()
-      this.setInEngine(() => this.native.set(overlay, nodes, text))
+      this.setInEngine(() => (claims ? this.native.claim(overlay, nodes, text) : this.native.set(overlay, nodes, text)))
       return
     }
     let at = pending.textAt.get(text)

@@ -10,10 +10,11 @@ use serde_json::{Map, Value, json};
 
 use micrograph::encode::Handles;
 use micrograph::{
-    Builder, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node,
-    Overlays, ParamValue, Params, Pieces, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry,
-    RunOptions, Spec, Store, Unknown, UnknownParts, ValidateOptions, ValueId, ValuesBuilder,
-    compile, core_problems, document_overlays, load_overlays, validate, write_loaded,
+    Builder, Declaration, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits, LoadOptions,
+    Meter, Node, Overlays, ParamValue, Params, Pieces, Problem, RUN_CHUNK_BYTES, Records, Refusal,
+    Registry, RunOptions, Spec, Store, Unknown, UnknownParts, ValidateOptions, ValueId,
+    ValuesBuilder, compile, core_problems, document_overlays, load_overlays, validate,
+    write_loaded,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -72,6 +73,7 @@ fn host_overlays(name: &str) -> Overlays {
         present: true,
         ..Overlays::default()
     };
+    let registry = corpus_registry("query");
     for (overlay, held) in hosted {
         let mut values = ValuesBuilder::default();
         for pair in held["values"].as_array().into_iter().flatten() {
@@ -87,9 +89,14 @@ fn host_overlays(name: &str) -> Overlays {
                 .collect();
             values.push_text(&path, text(&pair[1]));
         }
+        let kind = text(&held["kind"]);
+        let Some(Declaration::Overlay { subject, value, .. }) = registry.get(&overlay) else {
+            panic!("the query registry declares no overlay {overlay}");
+        };
+        assert_eq!(subject, kind, "host overlay {overlay} is of {kind}");
         overlays
-            .kinds
-            .insert(overlay.clone(), text(&held["kind"]).to_string());
+            .declared
+            .insert(overlay.clone(), (subject.clone(), value.clone()));
         overlays.values.insert(overlay, Arc::new(values.done()));
     }
     overlays
@@ -206,7 +213,7 @@ fn answer_over(
 ) -> Result<Value, String> {
     let host = &case["host"];
     let overlays = inputs.host(host["overlays"].as_str());
-    let registered = |name: &str| overlays.kinds.contains_key(name);
+    let registered = |name: &str| overlays.declared.contains_key(name);
     let registry: Option<&dyn Fn(&str) -> bool> = overlays.present.then_some(&registered);
     let marks = match HostMarks::new(texts(&host["unresolvedOverlays"]), registry) {
         Ok(marks) => marks,
@@ -220,8 +227,8 @@ fn answer_over(
     } else {
         serde_json::from_value(options["limits"].clone()).expect("limits")
     };
-    let kind_of = |name: &str| overlays.kind_of(name).map(str::to_string);
-    let plan = match compile(&spec, &node, &kind_of, limits) {
+    let declared = |name: &str| overlays.declared.get(name).cloned();
+    let plan = match compile(&spec, &node, &declared, limits) {
         Ok(plan) => plan,
         Err(fail) => return Ok(json!({ "refused": rule(fail)? })),
     };
@@ -478,43 +485,33 @@ fn load_answer(
         Ok(loaded) => loaded,
         Err(stopped) => return json!({ "refused": refusal(stopped) }),
     };
-    let valued: Vec<(String, String, bool)> = loaded
+    let valued: Vec<(String, String)> = loaded
         .overlays
         .iter()
         .filter(|overlay| overlay.valued > 0)
-        .map(|overlay| {
-            (
-                overlay.key.clone(),
-                overlay.kind.clone(),
-                overlay.repeatable,
-            )
-        })
+        .map(|overlay| (overlay.key.clone(), overlay.kind.clone()))
         .collect();
     let owned: Vec<&str> = valued.iter().map(|(key, ..)| key.as_str()).collect();
     let written = loaded.owners.document_keys(&owned);
     let mut keys: Vec<_> = written.into_iter().zip(valued).collect();
     keys.sort_by(|(x, _), (y, _)| x.encode_utf16().cmp(y.encode_utf16()));
     let mut overlays = Vec::new();
-    for (written, (key, kind, repeatable)) in keys {
-        let mut found: Vec<(Vec<i32>, ValueId)> = Vec::new();
+    for (written, (key, kind)) in keys {
+        let mut found: Vec<(Vec<i32>, Vec<ValueId>)> = Vec::new();
         loaded
-            .each(&key, &mut |path, value| {
-                found.push((path.to_vec(), value));
+            .each(&key, &mut |path, values| {
+                found.push((path.to_vec(), values.to_vec()));
                 Ok(())
             })
             .unwrap_or_else(|stopped| panic!("{key}: {}", refusal(stopped)));
         let values: Vec<Value> = found
             .into_iter()
-            .map(|(path, value)| {
-                let text = loaded.values.canonical(value);
-                json!([
-                    path,
-                    if repeatable {
-                        text
-                    } else {
-                        format!("[{text}]")
-                    }
-                ])
+            .map(|(path, values)| {
+                let texts: Vec<String> = values
+                    .iter()
+                    .map(|&value| loaded.values.canonical(value))
+                    .collect();
+                json!([path, format!("[{}]", texts.join(","))])
             })
             .collect();
         overlays.push(json!({ "key": written, "kind": kind, "values": values }));

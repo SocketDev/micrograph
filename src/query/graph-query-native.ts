@@ -23,7 +23,7 @@ export type NativeChunk = {
 export type NativeCursor = { next(maxBytes?: number, largestBytes?: number): Promise<NativeChunk>; close(): void }
 
 export type NativeEngine = {
-  overlayKinds(kinds: Record<string, string>): void
+  overlayDeclarations(declarations: string): void
   overlayRevision(revision: number): void
   overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): void
   // Refuses with InvalidArg values of another overlay, or numbered apart from its positions.
@@ -261,6 +261,8 @@ export type NativeHeld = {
   overlay(key: string): number | null
   own(key: string, name: string, declarations: string | null, at: number | null): number
   set(overlay: number, path: Int32Array, value: string): void
+  // Like `set`, keeping a single-valued overlay's other values of the subject beside it, as claims.
+  claim(overlay: number, path: Int32Array, value: string): void
   // Per value: its overlay, its path's length, its path, and its text's index in `texts`.
   setMany(rows: Int32Array, texts: string[]): void
   value(text: string): number
@@ -461,6 +463,7 @@ export type NativeQueryValue =
           | 'rewrites'
           | 'count'
           | 'depth'
+          | 'dominators'
           | 'shortest'
           | 'all'
           | 'reaches'

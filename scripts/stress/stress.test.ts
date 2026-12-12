@@ -38,6 +38,7 @@ const SMOKE_QUERIES = [
   'overlay.advised.mirrored.run',
   'overlay.advised.testOnly.members',
   'overlay.advised.mirrored.only',
+  'overlay.severe.dependents',
 ]
 // Time limits are left to the stress run: a smoke size's queries take too few milliseconds to time.
 const SMOKE_LIMITS: readonly GraphQueryBudget[] = ['steps', 'memory']

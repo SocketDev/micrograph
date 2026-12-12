@@ -46,10 +46,21 @@ export type ReferenceRecord = {
   readonly column?: readonly string[]
 }
 
+/** A subject's claims of a single-valued overlay (RS §8 Claims). */
+export class ReferenceClaims {
+  constructor(readonly values: readonly unknown[]) {}
+}
+
+function sortedDistinct(values: readonly unknown[]): unknown[] {
+  return [...new Map(values.map(each => [canonicalJson(each), each])).entries()]
+    .sort(([a], [b]) => compareCodeUnits(a, b))
+    .map(([, each]) => each)
+}
+
 /**
  * RS §8's record of one overlay or spot over one scope's subjects, `values` a value, a repeatable
- * overlay's list or undefined per subject, by its rules for choosing a form; undefined where no
- * subject has one.
+ * overlay's list, a single-valued one's claims or undefined per subject, by its rules for choosing
+ * a form; undefined where no subject has one.
  */
 export function referenceOverlayRecord(
   name: string,
@@ -57,29 +68,39 @@ export function referenceOverlayRecord(
   values: readonly unknown[],
   repeatable: boolean,
 ): ReferenceRecord | undefined {
-  const listed = values.map(value =>
-    repeatable && Array.isArray(value)
-      ? [...new Map(value.map(each => [canonicalJson(each), each])).entries()]
-          .sort(([a], [b]) => compareCodeUnits(a, b))
-          .map(([, each]) => each)
-      : value,
+  const claimed = values.map(value =>
+    value === undefined ? [] : value instanceof ReferenceClaims ? sortedDistinct(value.values) : [repeatable && Array.isArray(value) ? sortedDistinct(value) : value],
   )
+  const listed = claimed.map(([first]) => first)
   const texts = listed.map(value => (value === undefined ? undefined : canonicalJson(value)))
-  const distinct = [...new Set(texts.filter(text => text !== undefined))].sort(compareCodeUnits)
+  const claims = claimed.some(each => each.length > 1)
+  const stated = claimed.flatMap((each, position) => each.map(value => ({ position, value, text: canonicalJson(value) })))
+  const distinct = [...new Set(stated.map(({ text }) => text))].sort(compareCodeUnits)
   const n = values.length
-  const s = texts.filter(text => text !== undefined).length
+  const s = stated.length
   const k = distinct.length
   if (s === 0) {
     return undefined
   }
   const head: ReferenceRecord = { name, scope, subjects: n }
-  const at = texts.flatMap((text, position) => (text === undefined ? [] : [position]))
-  const gaps = at.map((position, index) => (index === 0 ? position : position - (at[index - 1] ?? 0)))
+  const gaps = stated.map(({ position }, index) => (index === 0 ? position : position - (stated[index - 1]?.position ?? 0)))
   const indexOf = (text: string | undefined) => (text === undefined ? k : distinct.indexOf(text))
   const parsed = distinct.map(text => JSON.parse(text))
   if (3 * k > s) {
-    const entries = at.map(position => listed[position])
-    return s === n ? { ...head, entries } : { ...head, at: gaps, entries }
+    const entries = stated.map(({ value }) => value)
+    return claimed.every(each => each.length === 1) ? { ...head, entries } : { ...head, at: gaps, entries }
+  }
+  const sparse = (): ReferenceRecord => ({
+    ...head,
+    at: gaps,
+    column: symbols(
+      stated.map(({ text }) => indexOf(text)),
+      Math.max(k - 1, 0),
+    ),
+    values: parsed,
+  })
+  if (claims) {
+    return sparse()
   }
   const runs: { index: number; length: number }[] = []
   for (const text of texts) {
@@ -110,15 +131,7 @@ export function referenceOverlayRecord(
       values: parsed,
     }
   }
-  return {
-    ...head,
-    at: gaps,
-    column: symbols(
-      at.map(position => indexOf(texts[position])),
-      Math.max(k - 1, 0),
-    ),
-    values: parsed,
-  }
+  return sparse()
 }
 
 type Unscoped = { readonly name: string; readonly value: unknown; readonly digest: string; readonly level: number }

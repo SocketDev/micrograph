@@ -1,4 +1,4 @@
-import { Q } from '@socketsecurity/micrograph/graph-query'
+import { Q, V } from '@socketsecurity/micrograph/graph-query'
 
 import { STRESS_REGISTRY } from './stress-graph.js'
 
@@ -68,7 +68,20 @@ export function stressOverlayQueries(): StressQuery[] {
   const members = Q.nodes('member')
   const throughPrimary = packages.where(Q.overlay('example.repository').eq('primary')).ends().listers('subject', 'dependency')
   const avoidingMirrors = Q.nodes('dependency').except(mirrored.ends().listers('subject', 'dependency'))
+  const advisory = Q.overlay('example.advisory')
+  const severe = packages.where(advisory.match(V.field('severity', V.in(['high', 'critical']))))
+  const scored = packages.where(advisory.match(V.field('score', V.cmp('>=', 70))))
+  const notMirror = packages.where(Q.overlay('example.repository').match(V.glob('*r*'))).except(mirrored)
   return [
+    { name: 'overlay.severe', expr: severe.ends() },
+    { name: 'overlay.scored', expr: scored.ends() },
+    {
+      name: 'overlay.severe.scored',
+      expr: packages.where(advisory.match(V.and(V.field('severity', V.eq('critical')), V.field('score', V.cmp('>=', 70))))).ends(),
+    },
+    { name: 'overlay.repository.glob', expr: notMirror.ends() },
+    { name: 'overlay.stage.in', expr: uses.where(Q.overlay('example.stage').match(V.in(['run', 'build']))).up('package').ends() },
+    { name: 'overlay.severe.dependents', expr: Q.dependents(severe.ends(), undefined, 'all') },
     { name: 'overlay.advised', expr: advised.ends() },
     { name: 'overlay.advised.mirrored', expr: advised.intersect(mirrored).ends() },
     { name: 'overlay.advised.mirrored.run', expr: Q.let('found', advised.intersect(mirrored).under('use'), found => staged('run').intersect(found)) },

@@ -354,6 +354,18 @@ export function placeGraphDeclarations(
   return { records, position }
 }
 
+/** The declaration block's records, as JSON text, of overlays and the types they use. */
+export function graphDeclarationRecords(
+  spec: { readonly declarations: GraphRecordBlock },
+  entries: readonly (readonly [string, GraphOverlayDeclaration<unknown>])[],
+): string {
+  const placed = placeGraphDeclarations(
+    entries.map(([name, declaration]) => graphDeclarationOf(name, declaration)),
+    spec.declarations,
+  )
+  return JSON.stringify(placed.records)
+}
+
 export type GraphOverlayOwner = {
   // Its spots' names start with it: a registry's name, else its name, `#` and a number.
   readonly key: string

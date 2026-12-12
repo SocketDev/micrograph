@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
-import { Q } from '../../src/query/graph-query.js'
+import { Q, V } from '../../src/query/graph-query.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
 import { canonicalJson } from '../../src/util/canonical-json.js'
 import { ATLAS, FAR_STEPS, WIDE_STEPS, atlas } from './test-atlas-docs.js'
@@ -11,7 +11,7 @@ import { lockfileDocument } from './test-corpus-documents.js'
 import { lockfileCorpusFiles } from './test-corpus-lockfile.js'
 import { FAILUREACCESS, example, exampleDoc } from './test-domain.js'
 import { type Generated, formatFiles } from './test-corpus-format.js'
-import { chainedPaths, referenceComponents, referencePaths } from './test-paths-reference.js'
+import { chainedPaths, referenceComponents, referenceDominators, referencePaths } from './test-paths-reference.js'
 import { corpusCount, referenceAnswer } from './test-query-reference.js'
 import { type SubjectKind, type SubjectPath, SUBJECT_KINDS, referenceSubjects } from './test-subjects-reference.js'
 import { laidOut, nodeListOf } from './test-record-list.js'
@@ -28,6 +28,7 @@ import type {
   NodesExpr,
   QueryExpr,
   GraphQuerySort,
+  GraphValuePredicate,
 } from '../../src/query/graph-query.js'
 import type { CorpusFrom } from './test-corpus.js'
 import type { ReferenceHost, ReferenceOverlay, ReferenceParams } from './test-query-reference.js'
@@ -140,6 +141,41 @@ function testOverlays(doc: readonly unknown[], seed: number): Map<string, Refere
   const dependency = doc.findIndex((_, at) => fieldsAt(doc, at)['type'] === 'dependency')
   overlays.set('test.stray', { kind: 'use', values: stray('use', dependency) })
   overlays.set('test.strayPackage', { kind: 'package', values: stray('package', dependency) })
+  const levels = ['low', 'mid', 'high']
+  overlays.set('test.entry', {
+    kind: 'package',
+    values: subjects.of('package').flatMap((path, at): (readonly [SubjectPath, string])[] => {
+      const n = at + seed
+      if (n % 7 === 0) {
+        return []
+      }
+      const entry = {
+        name: `e${n % 5}-${n % 2 ? 'x' : 'y'}`,
+        level: levels[n % 3],
+        ...(n % 3 ? { score: (n * 37) % 100 } : {}),
+        ...(n % 2 ? { tags: ['a', 'b', 'c'].slice(0, n % 4) } : {}),
+        ...(n % 5 === 1 ? { attrs: { k: `v${n % 3}` } } : {}),
+      }
+      const second = n % 3 === 2 ? [[path, canonicalJson({ level: 'low', name: 'second' })] as const] : []
+      return [[path, canonicalJson(entry)], ...second]
+    }),
+  })
+  // Values of each alternative of a union, some uses holding two.
+  overlays.set('test.mixed', {
+    kind: 'use',
+    values: subjects.of('use').flatMap((path, at): (readonly [SubjectPath, string])[] => {
+      const n = at + seed
+      const alternatives = [n % 4, `l${n % 3}`, [n % 2 === 0, true].slice(0, 1 + (n % 2))]
+      const picked = n % 5 === 0 ? [] : n % 3 === 0 ? [0, 1] : [n % 3]
+      return picked.map(pick => [path, canonicalJson(alternatives[pick])] as const)
+    }),
+  })
+  overlays.set('test.digest', {
+    kind: 'package',
+    values: subjects
+      .of('package')
+      .flatMap((path, at) => ((at + seed) % 3 ? [[path, canonicalJson(`${((at * 11) % 256).toString(16).padStart(2, '0')}0f`)] as const] : [])),
+  })
   const unknown = doc.findIndex((_, at) => fieldsAt(doc, at)['type'] === 'package')
   overlays.set('test.unknown', { kind: 'package', values: [[[unknown], canonicalJson(true)]] })
   const member = subjects.of('member').at(-1)
@@ -412,6 +448,38 @@ function operatorCases(cases: Cases, first: string, second = first): void {
     cases.reference(`where/stray/${kind}/missing`, Q.subjects(kind).where(Q.overlay(overlay).eq('z')))
   }
   cases.reference('where/stray/package-use', Q.subjects('package').where(Q.overlay('test.strayPackage').eq('x')).under('use'))
+  const entry = Q.overlay('test.entry')
+  const mixed = Q.overlay('test.mixed')
+  const level = (test: GraphValuePredicate) => V.field('level', test)
+  cases.reference('match/eq', Q.subjects('package').where(entry.match(level(V.eq('high')))))
+  cases.reference('match/in', Q.subjects('package').where(entry.match(level(V.in(['high', 'mid'])))))
+  for (const op of ['<', '<=', '>', '>='] as const) {
+    cases.reference(`match/cmp/${op}`, Q.subjects('package').where(entry.match(V.field('score', V.cmp(op, 48)))))
+  }
+  cases.reference('match/glob', Q.subjects('package').where(entry.match(V.field('name', V.glob('e?-x')))))
+  cases.reference('match/glob-param', Q.subjects('package').where(entry.match(V.field('name', V.glob(Q.param('names'))))), {
+    params: { names: ['e1*', '*-y'] },
+  })
+  cases.reference('match/glob-param-empty', Q.subjects('package').where(entry.match(V.field('name', V.glob(Q.param('names'))))), {
+    params: { names: [] },
+  })
+  cases.reference('match/any', Q.subjects('package').where(entry.match(V.field('tags', V.any(V.eq('c'))))))
+  cases.reference('match/map', Q.subjects('package').where(entry.match(V.field('attrs', V.field('k', V.glob('v1*'))))))
+  cases.reference('match/member', Q.subjects('package').where(entry.match(V.field('score', V.exists()))))
+  cases.reference('match/not-member', Q.subjects('package').where(entry.match(V.not(V.field('score', V.exists())))))
+  cases.reference(
+    'match/and-or',
+    Q.subjects('package').where(entry.match(V.and(V.or(level(V.eq('low')), V.field('score', V.cmp('>', 50))), V.not(V.field('name', V.eq('second')))))),
+  )
+  cases.reference('match/negate', Q.subjects('package').where(entry.match(level(V.eq('low'))).not()))
+  cases.reference('match/via', Q.subjects('use').where(entry.match(level(V.eq('high'))).on('package')))
+  cases.reference('match/hex', Q.subjects('package').where(Q.overlay('test.digest').match(V.glob('0?0f'))))
+  cases.reference('match/union/cmp', Q.subjects('use').where(mixed.match(V.cmp('>=', 2))))
+  cases.reference('match/union/not-cmp', Q.subjects('use').where(mixed.match(V.not(V.cmp('>=', 2)))))
+  cases.reference('match/union/any', Q.subjects('use').where(mixed.match(V.any(V.eq(false)))))
+  cases.reference('match/union/glob', Q.subjects('use').where(mixed.match(V.glob('l1'))))
+  cases.reference('match/json', Q.subjects('use').where(Q.overlay('test.use').match(V.field('at', V.cmp('<', 2)))))
+  cases.reference('match/json-not-object', Q.subjects('use').where(Q.overlay('test.use').match(V.any(V.exists()))))
   cases.reference(
     'set/subjects',
     Q.subjects('use')
@@ -426,6 +494,8 @@ function operatorCases(cases: Cases, first: string, second = first): void {
     cases.reference(`paths/${label}/count`, relation.count())
     cases.reference(`paths/${label}/depth`, relation.depth())
     cases.reference(`paths/${label}/depth-by-source`, relation.depth({ bySource: true }))
+    cases.reference(`paths/${label}/dominators`, relation.dominators())
+    cases.reference(`paths/${label}/dominators-by-source`, relation.dominators({ bySource: true }))
     cases.reference(`paths/${label}/shortest-1`, relation.shortest(1))
     cases.reference(`paths/${label}/shortest-2`, relation.shortest(2))
     cases.reference(`paths/${label}/all`, relation.all())
@@ -445,6 +515,11 @@ function operatorCases(cases: Cases, first: string, second = first): void {
       Q.paths('group', everySource, Q.nodes('dependency'), cross).depth({ bySource: true }),
     )
     cases.reference(`paths/${label}/components-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).components())
+    cases.reference(`paths/${label}/dominators-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).dominators())
+    cases.reference(
+      `paths/${label}/dominators-every-target-by-source`,
+      Q.paths('group', everySource, Q.nodes('dependency'), cross).dominators({ bySource: true }),
+    )
     cases.reference(`paths/${label}/no-targets`, Q.paths('group', groups, dependenciesOf(named('nothing')), cross).count())
     const avoiding = Q.nodes('dependency').except(dependenciesOf(named(second)))
     const within = Q.paths('group', everySource, dependenciesOf(named(first)), cross, avoiding)
@@ -602,6 +677,18 @@ function exampleCases(cases: Cases): void {
     problems: [],
   })
   cases.add('docs/depth', 'docs', reaching.depth(), { ok: true, value: { sort: 'depth', depths: [{ target: 5, depth: 2 }] }, problems: [] })
+  cases.add('docs/dominators-by-source', 'docs', reaching.dominators({ bySource: true }), {
+    ok: true,
+    value: {
+      sort: 'dominators',
+      listings: [
+        { chains: [], source: 15, target: 5 },
+        { chains: [[13, 8]], dominators: 0, source: 16, target: 5 },
+      ],
+    },
+    problems: [],
+  })
+  cases.add('docs/dominators', 'docs', reaching.dominators(), { ok: true, value: { sort: 'dominators', listings: [{ chains: [], target: 5 }] }, problems: [] })
   cases.add('docs/variants', 'docs', Q.variants(), {
     ok: true,
     value: { sort: 'variants', listings: [{ workspace: [19, 18], package: 2, dependencies: [6, 10] }] },
@@ -639,6 +726,9 @@ function exampleCases(cases: Cases): void {
   cases.reference('paths/depth', Q.paths('group', members, dependenciesOf(packages), 'matching').depth({ bySource: true }))
   cases.reference('paths/all', Q.paths('group', members, dependenciesOf(packages), 'matching').all())
   cases.reference('where/environment', Q.subjects('workspace').where(Q.overlay('environment').eq({ maven: '3.9.9', java: '21.0.3' })))
+  cases.reference('match/environment', Q.subjects('workspace').where(Q.overlay('environment').match(V.field('java', V.glob('21.*')))))
+  cases.reference('match/declarations', Q.subjects('memberDependency').where(Q.overlay('declarations').match(V.field('start', V.cmp('>', 800)))))
+  cases.reference('match/defined-at', Q.subjects('member').where(Q.overlay('definedAt').match(V.field('file', V.glob('?/pom.xml')))))
   cases.reference('where/declarations', Q.subjects('memberDependency').where(Q.overlay('declarations').exists()).up('package'))
 
   const id = (value: string) => Q.nodes('package', 'id', value)
@@ -699,6 +789,25 @@ function exampleCases(cases: Cases): void {
   cases.refused('c3/no-overlays', Q.subjects('member').where(Q.overlay('definedAt').exists()), 'overlay', {
     withoutOverlays: true,
   })
+  const memberMatch = (test: GraphValuePredicate) => Q.subjects('member').where(Q.overlay('definedAt').match(test))
+  cases.refused('c7/cmp-object', memberMatch(V.cmp('>', 1)), 'value')
+  cases.refused('c7/field-missing', memberMatch(V.field('nope', V.exists())), 'value')
+  cases.refused('c7/field-cmp-string', memberMatch(V.field('file', V.cmp('>', 1))), 'value')
+  cases.refused('c7/field-glob-number', memberMatch(V.field('start', V.glob('1*'))), 'value')
+  cases.refused('c7/any-object', memberMatch(V.any(V.exists())), 'value')
+  cases.refused('c7/eq', memberMatch(V.field('file', V.eq(1))), 'value')
+  cases.refused('c7/in', memberMatch(V.field('file', V.in(['a', 2]))), 'value')
+  cases.refused('c7/in-empty', memberMatch(V.in([])), 'value')
+  cases.refused('c7/and-empty', memberMatch(V.and()), 'value')
+  cases.refused('c7/not', memberMatch(V.not(V.glob('*'))), 'value')
+  cases.refused('c7/map-any', Q.subjects('workspace').where(Q.overlay('environment').match(V.field('java', V.any(V.exists())))), 'value')
+  cases.refused('c7/where-eq', Q.subjects('workspace').where(Q.overlay('environment').eq({ java: 21 })), 'value')
+  cases.refused('c4/match-missing', { op: 'where', input: Q.subjects('member').node, overlay: 'definedAt', test: 'match', negate: false }, 'value')
+  cases.refused(
+    'c2/match-with-eq',
+    { op: 'where', input: Q.subjects('member').node, overlay: 'definedAt', test: 'eq', equals: 1, match: { pred: 'exists' }, negate: false },
+    'sort',
+  )
   cases.refused('c5/ref', { op: 'ref', name: 'x' }, 'ref')
   cases.refused('c5/ref-outside', packages.union(Q.let('x', members, x => x).withNode({ op: 'ref', name: 'x' })), 'ref')
   cases.refused('c6/shortest-0', Q.paths('group', groups, Q.nodes('dependency')).shortest(0), 'limit')
@@ -709,6 +818,9 @@ function exampleCases(cases: Cases): void {
   const deep = [id('a'), id('b'), id('c'), id('d')].reduce((all, next) => all.union(next))
   cases.refused('c6/depth', deep, 'limit', { limits: { ...LIMITS, maxDepth: 2 } })
   cases.refused('c6/nodes', deep, 'limit', { limits: { ...LIMITS, maxNodes: 3 } })
+  const nested = memberMatch(V.not(V.not(V.not(V.field('file', V.exists())))))
+  cases.refused('c6/predicate-depth', nested, 'limit', { limits: { ...LIMITS, maxDepth: 4 } })
+  cases.refused('c6/predicate-nodes', nested, 'limit', { limits: { ...LIMITS, maxNodes: 5 } })
 
   cases.add('build/marks-unknown', 'docs', packages, { refusedAtBuild: 'overlay' }, { unresolvedOverlays: ['missing'] })
   cases.add('build/marks-without-overlays', 'docs', packages, { refusedAtBuild: 'overlay' }, {
@@ -895,6 +1007,14 @@ function atlasCountCases(cases: Cases): void {
         value: { sort: 'components', components },
         problems: [],
       })
+      for (const bySource of [false, true]) {
+        const listings = referenceDominators(paths, from, to, bySource)
+        cases.add(`dominators/${label}/${name}${bySource ? '-by-source' : ''}`, 'reference', Q.paths('route', sources, targets, cross).dominators({ bySource }), {
+          ok: true,
+          value: { sort: 'dominators', listings },
+          problems: [],
+        })
+      }
     }
     const sources = cross ? Q.nodes('route').union(Q.nodes('region')) : Q.nodes('route')
     const from = cross ? [...routes, ...regions] : routes

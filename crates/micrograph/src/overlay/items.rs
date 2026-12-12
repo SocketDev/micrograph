@@ -373,7 +373,7 @@ impl ItemReader {
             return refused("O2", spot, "has no subject count");
         };
         let written = read(reader, &written_type(&known.type_))?;
-        let reading = read_form(spot, reader.pool_ref(), &written, subjects, false)?;
+        let reading = read_form(spot, reader.pool_ref(), &written, subjects, false, false)?;
         let key: Rc<str> = spot.into();
         self.spot_at.insert(key.clone(), self.spots.len());
         self.spots.push((

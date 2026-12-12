@@ -73,7 +73,7 @@ export async function exportSPDX<P, Values extends MicroSBOMOverlayValues & SPDX
   producer: number,
   options: SPDXExportOptions,
 ): Promise<SPDXJsonObject[]> {
-  if (overlays.get('spdx.document', [producer]) !== undefined) {
+  if (overlays.all('spdx.document', [producer]).length) {
     return [await writeSPDX(overlays, producer)]
   }
   const projections = await projectSBOMs(overlays, producer, options)
@@ -154,10 +154,10 @@ function spdxOf<P, Values extends MicroSBOMOverlayValues>(
   if (!root) {
     throw new Error(`Workspace ${workspace} has no root`)
   }
-  const generatedBy = overlays.get('producer', [producer])
-  const tool = generatedBy?.version === undefined ? undefined : `Tool: ${generatedBy.name}-${generatedBy.version}`
-  const creators =
-    tool === undefined || creationInfo.creators.includes(tool) ? creationInfo.creators : [...creationInfo.creators, tool]
+  const tools = overlays
+    .all('producer', [producer])
+    .flatMap(({ name, version }) => (version === undefined ? [] : [`Tool: ${name}-${version}`]))
+  const creators = [...creationInfo.creators, ...tools.filter(tool => !creationInfo.creators.includes(tool))]
   return spdxJson({
     rest: {
       spdxVersion: SPDX_VERSION,

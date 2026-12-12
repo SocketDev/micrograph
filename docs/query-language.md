@@ -9,8 +9,10 @@ One query language for graphs of any spec. A query is a JSON tree (§2) that `Q`
 - **Fixpoints:** crossings, `reaches`, `dependents`, `dependencies` and `introducedBy` are least fixpoints of positive Datalog (AHV Thm 12.3.4). Negation (`except`, `where … not`, and `dropped`'s difference of two searches) applies only to finished operands, so every query is stratified (AHV §15.2).
 - **Removal:** the states a set dominates are those every path from the root states to them passes through it (Lengauer, Tarjan, ACM TOPLAS 1979, §1). The General Step they recount there finds them, the set contracted to one vertex: a search from the roots that avoids the set misses exactly them.
 - **Depths:** breadth-first search reaches states in order of their distance from its start (Cormen, Leiserson, Rivest, Stein, *Introduction to Algorithms*, 3rd ed., 2009, §22.2). Several starts are one, a start before them all.
+- **Dominators:** the immediate dominators form a tree in which a state's dominators are its proper ancestors (ibid. §1, Thm 1). Their §3 algorithm with §4's simple LINK and EVAL builds it in O(m log n) for n states and m edges.
 - **Paths:** path modes and selectors from GQL and SQL/PGQ (Deutsch et al., SIGMOD 2022, §5, §5.1). An unbounded repetition needs a restrictor or a selector, and a selector partitions paths by their endpoints.
   - `within W` is a repeated path pattern whose `WHERE` holds in each iteration (ibid. §4.4), `[(a)->(b) WHERE a ∈ W]*`: every state of a path but its last is in `W`.
+- **Value predicates:** filters as in JSONPath (RFC 9535, §2.3.5): `and`, `or`, `not` and an existence test. `==` or `<` between values of two types is false (§2.3.5.2.2), and a valid query raises no error as it runs (§2.1); an ill-typed one is refused before (§2.4), here against the registry's declared types (C7). `in` is SPARQL 1.1's `IN` (§17.4.1.9), but never empty. Logic is two-valued, unlike SPARQL's errors (§17.2): under C7, a value a test does not fit arises only in a union.
 - **Counts:** the counting semiring ℕ (Green, Karvounarakis, Tannen, PODS 2007, §3).
   - Walk counts are infinite on cycles (ibid. §5, ℕ∞).
   - Counting simple paths is #P-complete (Valiant, SIAM J. Comput. 1979, Thm 1; Arenas, Conca, Pérez, WWW 2012, Thm 6.3).
@@ -72,6 +74,8 @@ Subjects ::= { op: "subjects", kind: Name, field?: Name, match?: Arg }      -- f
                via?: Name }                                                   -- via: §11
            | { op: "where", input: Subjects, overlay: Name, test: "eq", equals: Json,
                negate: Bool, via?: Name }                                     -- via: §11
+           | { op: "where", input: Subjects, overlay: Name, test: "match", match: Pred,
+               negate: Bool, via?: Name }
            | { op: "introducedBy", packages: Nodes, cross?: Entry }            -- §5
            | Set<Subjects> | Let<Subjects> | Ref
 Paths    ::= { op: "paths", walk: Name, cross?: Entry, sources: Nodes, targets: Nodes,
@@ -80,6 +84,7 @@ Paths    ::= { op: "paths", walk: Name, cross?: Entry, sources: Nodes, targets: 
 Answer   ::= { op: "count" | "all" | "reaches" | "graph" | "components", input: Paths }
            | { op: "depth", input: Paths, bySource: Bool }
            | { op: "shortest", input: Paths, k: Pos }
+           | { op: "dominators", input: Paths, bySource: Bool }
            | { op: "why", packages: Nodes, k: Pos, sources?: Nodes, cross?: Entry,
                within?: Nodes, total: Bool, bySource: Bool }                  -- §5
            | { op: "dropped", packages: Nodes, sources?: Nodes, cross?: Entry,
@@ -91,6 +96,12 @@ Answer   ::= { op: "count" | "all" | "reaches" | "graph" | "components", input: 
 Set<S>   ::= { op: "set", operation: "union" | "intersect" | "except", left: S, right: S }
 Let<S>   ::= { op: "let", name: Name, value: Nodes | Subjects | Paths, body: S }
 Ref      ::= { op: "ref", name: Name }
+Pred     ::= { pred: "eq", value: Json } | { pred: "in", values: [Json+] }
+           | { pred: "cmp", op: "<" | "<=" | ">" | ">=", value: Number }
+           | { pred: "glob", match: Arg }
+           | { pred: "field", name: Name, test: Pred } | { pred: "any", test: Pred }
+           | { pred: "and" | "or", tests: [Pred+] } | { pred: "not", test: Pred }
+           | { pred: "exists" }
 Arg      ::= { arg: "literal", value: String } | { arg: "param", name: Name }
 Entry    ::= "all" | "matching"
 Pos      ::= Nat   -- ≥ 1
@@ -126,7 +137,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - `direct` on a kind whose last level is not a walk.
   - A domain operator on a spec without `domain`, or whose `domain` lacks a field it reads: `uses` for `introducedBy`, `unreached` for `dependents` and `dependencies`, `workspace` and `reads` for `variants`.
 - **C2 `sort`:** an operand of the wrong sort.
-  - `nodes` or `subjects` with only one of `field` and `match`.
+  - `nodes` or `subjects` with only one of `field` and `match`; `where` with `equals` and a test other than `eq`, or `match` and one other than `match`.
   - A set operation over two sorts, or over subjects of two kinds.
   - `at` whose nodes' kinds are not each at exactly one level of `K`, or `subjects` with `field` whose anchor's kind is not.
   - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` or `within` kinds are not `N`.
@@ -135,9 +146,15 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - `explain` naming an overlay whose subject kind's last level is not of kind `N`, `from` or `into`.
   - `variants` whose `workspaces` are not of the domain's `workspace` kind.
 - **C3 `overlay`:** `where` or `explain` naming an overlay the registry lacks, `where` naming one whose subject kind is not `K`, or `explain` naming one twice. Also a host with no overlays.
-- **C4 `value`:** an `equals` that is not a JSON value, such as a non-finite number.
+- **C4 `value`:** an `equals`, `eq` or `in` value that is not a JSON value, such as a non-finite number; a `cmp` number that is not finite; the test `eq` without `equals`, or `match` without `match`.
 - **C5 `ref`:** a `ref` no enclosing `let` binds. An inner `let` shadows an outer one.
-- **C6 `limit`:** a `Pos` that is not a whole number ≥ 1; nesting deeper, or more nodes, than the host's limits.
+- **C6 `limit`:** a `Pos` that is not a whole number ≥ 1; nesting deeper, or more nodes, than the host's limits. A `Pred` is a node, nested one deeper than its parent.
+- **C7 `value`:** a test that fits no value the overlay's declared type (RS §8) gives the place it tests: named types followed, each alternative of a union a type there.
+  - `eq` or `in` with a value the type does not accept, or `in` without values; `and` or `or` without tests.
+  - `cmp` where the type has no `natural`; `glob` where it has no `string`, `hex` or `enum`.
+  - `field` where it has no object with member `name` and no map; its test is checked against that member's or the map's value type.
+  - `any` where it has no list; its test is checked against the item type.
+  - `json` fits every test, and every place below it is `json`.
 
 ## 4. Operators
 
@@ -165,9 +182,18 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
 - **`up`:** `{ lift(t) | t ∈ ⟦input⟧ }`.
 - **`under`:** `{ t ∈ subjects(kind) | lift(t) ∈ ⟦input⟧ }`, the preimage of the lift from `kind`.
 - **`where`:** the subjects of `⟦input⟧` with a value of `overlay`.
-  - With `eq`, the value must have canonical JSON (RS §6) equal to `equals`'s. For a repeatable overlay, any one of its values counts. A value that references a body is compared as the body's value.
+  - With `eq`, the value must have canonical JSON (RS §6) equal to `equals`'s. With `match`, `match` must hold for it. For a repeatable overlay, or a subject with several claims (RS §8 Claims), any one of its values counts. A value that references a body is tested as the body's value.
+  - A `Pred` is true or false of every value `v`:
+    - `eq`: `v`'s canonical JSON equals `value`'s; `in`: `eq` holds for one of `values`.
+    - `cmp`: `v` is a number that compares so with `value`.
+    - `glob`: `v` is a string that matches one of `match`'s values, as in `nodes`.
+    - `field`: `v` is an object with member `name`, whose value `test` holds for.
+    - `any`: `v` is a list with an element `test` holds for.
+    - `and`, `or`, `not`: as in two-valued logic; `not` negates a test of one value, `negate` the subjects.
+    - `exists`: always.
   - `negate` gives `⟦input⟧` minus the matches.
   - To test a lifted subject `V`: `input ∩ under(where(subjects(V), …), K)`.
+  - Cost: linear in the overlay's values, plus, with `match`, each distinct value's text times the size of `match`.
 - **`set`:** ∪, ∩, −, over subjects of one kind.
 
 ### 4.3 Let and params
@@ -207,6 +233,9 @@ The **graph** of `s` is the states and edges on some walk from a root state of `
 | `graph` | `s` | the graph of `s`, as the blocks of its reads (§6) | linear |
 | `components` | — | the strongly connected components of the sources' graphs as one, each with more than one state or an edge from a state to itself (Tarjan, §0) | linear in the graph, then per component with a cycle that reads share, in the states with a path to it |
 | `sources` | — | the sources with a path, as nodes | linear |
+| `dominators` | `t`, or `(s, t)` with `bySource` | the states other than `t`'s that every path from a root state to a state of `t` passes (§0) | O(m log n) in the sources' graphs as one, or with `bySource` in each source's graph |
+
+Without `bySource`, `dominators` reads the sources as one source whose root states are theirs. A state of `t` that every path to `t` passes is `t`'s own, so it is left out. Dominators are states: a node every path passes, but through states of different reads, dominates nothing.
 
 Without `bySource`, `depth` reads the sources as one source whose root states are theirs. A depth is the number of states of `shortest 1`'s path, so the edges from the source, a root state being one: a target the source lists directly has depth 1, as a direct dependent does in `dependents` (§5).
 
@@ -313,6 +342,7 @@ Rule    ::= "param" | "limit"                              -- §9
 | `components` | `{reads: [Nat+], nodes: [Nat+]}` or `{states: [[Nat, Nat]+]}` | more states first, then the lesser first state; reads, nodes and states ascending |
 | `graph` | `{read, nodes: [Nat+], edges: [[Nat, Nat]*], crossings: [[Nat, Nat, Nat]*]}` or `{source, reads: [Nat+]}` | by source: the blocks of its reads not listed before, by read, then the source; nodes ascending; edges and crossings ascending |
 | `why` | `{package, source?, chains: [Chain*], paths: [Nat+], total?}` | package, then source; paths in path order |
+| `dominators` | `{source?, target, chains: [Chain*], dominators?: Nat}` | source, then target |
 | `dropped` | `{source?, nodes: [Nat+], packages: [Nat*], unresolved: [Nat*], incomplete: [Nat*]}` | source; nodes, packages and caveat ascending |
 | `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in RS §8 order, then package |
 | `explain` | `{package, states: [[source, node]+], edges: [[Nat, Nat]*], attributions: [{state: Nat, overlay, subject: path, value}*]}` | package; states in position order; edges as indices into `states`, one per list entry, ascending; attributions by state, then overlay as given, then subject in RS §8 order |
@@ -327,6 +357,7 @@ Rule    ::= "param" | "limit"                              -- §9
   - An item's `chains` are the suffixes of its paths no earlier item lists: per path in order, from its last state back to its first, each suffix not yet listed takes the next number. So `c` precedes its chain.
   - A path is the number of its first state's chain. Its states are that chain's state, then those of its `c`, until a chain without one.
   - Paths whose states are equal but whose parallel edges differ (§1) are **copies**: each counts toward `k` and is written as the same number.
+- `dominators` writes a target's dominators as one such path, nearest first, so a chain's `c` is its state's immediate dominator's chain. `dominators` is the nearest's chain, absent when none.
 - `all` writes paths as **places** `[r, n, c*]`: a state `(r, n)` and the places a path may take after it.
   - The place of a prefix `q` of a path of the value is its last state and, ascending by `y`, the place of `q` extended by each state `y` a path of the value takes after `q`, once per edge to `y` such a path takes there. Places with the same state and the same `c` are one.
   - `starts` are the places of `s`'s root states that begin a path of the value from `s` to any target, ascending by state. A path of `(s, t)` is a start, then one entry of each place's `c` in turn, ending at a place of a state `(·, t)`. Equal entries are separate, so copies are separate paths; `count` counts them.
@@ -334,7 +365,7 @@ Rule    ::= "param" | "limit"                              -- §9
 - Walk answers are keyed by node, not subject: a reading depends only on its source node (RS §5). `at(subjects(K), …)` maps nodes to subjects.
 - Counts are natural numbers of any size.
 - A `components` item `{reads, nodes}` stands for a component `{(r, n) | n ∈ nodes}` in each `r` of `reads`, those of one read with the same nodes as one item; its first state is `(reads[0], nodes[0])`. A component of several reads, joined by crossings, is `{states}`.
-- `count`, `depth`, `shortest` and `all` leave out pairs with no path; only `reaches` lists every source.
+- `count`, `depth`, `shortest`, `all` and `dominators` leave out pairs with no path; only `reaches` lists every source.
 
 ## 7. Unresolved nodes and the caveat
 
@@ -359,7 +390,8 @@ Rule    ::= "param" | "limit"                              -- §9
   - a row and a bitset word in a set operation;
   - a place or chain built, and a path listed as a chain;
   - an answer item written, and each node, state, edge, place, `c` entry, start, chain and attribution in it;
-  - a machine word of a count added.
+  - a machine word of a count added;
+  - a distinct value `match` tests, one per 8 bytes of its text, and each `Pred` applied to it, a `glob` one more per 8 of its bytes times the text's.
 
   Every loop proportional to subjects, writing answers and expanding sets included, is charged per subject it touches. An engine's work in a run is at most a constant times its steps.
 - **B2 Past the step budget,** the run fails `steps`. Work is charged before it is done, and a charge the budget left cannot pay fails unspent, so `steps` never passes the budget.
@@ -373,7 +405,7 @@ Rule    ::= "param" | "limit"                              -- §9
 
 | Where | Kind | Rule | Cause |
 |---|---|---|---|
-| compile | — (thrown) | `spec`, `sort`, `overlay`, `value`, `ref`, `limit` | C1–C6 |
+| compile | — (thrown) | `spec`, `sort`, `overlay`, `value`, `ref`, `limit` | C1–C7 |
 | engine build | — (thrown) | `overlay` | §7 host marks |
 | engine build | — (thrown) | — | more than 2<sup>32</sup> − 2 distinct nonempty values of the string fields its kinds declare, or more than 2<sup>32</sup> − 1 bytes of their UTF-8 in all |
 | run | `query` | `param` | a missing param |
@@ -403,6 +435,7 @@ RS §10's micrograph.
 - `dependencies` of jimfs is `[0, 2]`, by the same reading. With `depth: 1` it is `[2]`. `follow(steps("group", deps(jimfs)), "subject")`, unrewritten, is `[1, 2]`.
 - `dropped` of guava with `cross: "all"` and `bySource` gives `a` (15) nodes `[5]` and packages `[1]`, and `b` (16) nodes `[5, 9]` and packages `[0, 1]`: under its replacing guava `b` loses 1.0.1, and beyond its crossing `a`'s 1.0.2.
   - Of jimfs, only `b`, with nodes `[9, 10]` and packages `[0]`: guava 10 goes, but guava stays, since `b` still reads `a`'s guava (6) through the crossing. Without `cross`, the packages are `[0, 2]`.
+- `dominators` of failureaccess 1.0.2 with `cross: "all"` and `bySource` gives `a` (15) none, since its `main` and `test` reach it apart, and `b` (16) chains `[[13, 8]]`: every path from `b` crosses at its dependency on `a`.
 - `variants()` is `[{"workspace":[19,18],"package":2,"dependencies":[6,10]}]`: guava is read with failureaccess 1.0.2 and with 1.0.1.
 - `explain` of failureaccess 1.0.2 with overlays `declarations` and `definedAt` and `cross: "all"` gives states `[[12,5],[12,6],[13,8],[14,5],[14,6]]` and edges `[[1,0],[2,1],[2,4],[4,3]]`.
   - `a`'s declaration of guava, `[19,18,15,6]`, is on states 1 and 4, its reads of guava in `main` and `test`.
@@ -436,4 +469,4 @@ RS §10's micrograph.
 | `into` | `reaches` over `paths` with `cross` | |
 | `chains` | `why`, or `shortest k` over `paths` with `cross` | packages as targets via `deps` |
 | `GraphAttribution`, `identityCounts` | removed | |
-| — | `graph`, `sources`, `depth`, `components`, `introducedBy`, `dependents`, `dependencies`, `dropped`, `variants`, `explain` | §4.4, §5 |
+| — | `graph`, `sources`, `depth`, `components`, `dominators`, `introducedBy`, `dependents`, `dependencies`, `dropped`, `variants`, `explain` | §4.4, §5 |

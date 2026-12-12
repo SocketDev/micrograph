@@ -6,7 +6,7 @@ use napi::bindgen_prelude::{AsyncTask, Int32Array, Int32ArraySlice};
 use napi::{Env, Task};
 use napi_derive::napi;
 
-use micrograph::{Fail, Held, Pieces, Refusal, ValueCopies, held_values};
+use micrograph::{Fail, Held, Pieces, Refusal, ValueCopies};
 
 use crate::loaded::{
     self, NativeLoaded, NativeOverlayValues, NativeUnder, listed, listed_all, nodes_at,
@@ -235,7 +235,21 @@ impl NativeHeld {
     #[napi(catch_unwind)]
     pub fn set(&self, overlay: u32, path: Int32ArraySlice<'_>, value: String) -> napi::Result<()> {
         changing(self, |held, store| {
-            held.set_at(store, overlay as usize, &path, &value)
+            held.set_at(store, overlay as usize, &path, &value, false)
+        })
+    }
+
+    /// Like `set`, but a subject of a single-valued overlay keeps the values
+    /// it holds beside this one, as its claims.
+    #[napi(catch_unwind)]
+    pub fn claim(
+        &self,
+        overlay: u32,
+        path: Int32ArraySlice<'_>,
+        value: String,
+    ) -> napi::Result<()> {
+        changing(self, |held, store| {
+            held.set_at(store, overlay as usize, &path, &value, true)
         })
     }
 
@@ -464,14 +478,12 @@ impl NativeHeld {
                 spec,
                 ..
             } = bound;
-            let repeatable = loaded.overlay_at(loaded_overlay as usize)?.repeatable;
             let mut pulled = 0;
             let (mut nodes, mut copies) = (Vec::new(), ValueCopies::default());
             held.atomically(|held| {
-                loaded.each_at(loaded_overlay as usize, &mut |pool, path, value| {
+                loaded.each_at(loaded_overlay as usize, &mut |pool, path, values| {
                     nodes_at(numbering, spec, path, &mut nodes)?;
                     if !held.holds(overlay as usize, &nodes) {
-                        let values = held_values(repeatable, pool, &value);
                         held.adopt(store, overlay as usize, &nodes, pool, values, &mut copies)?;
                         pulled += 1;
                     }
@@ -516,11 +528,10 @@ impl NativeHeld {
                 spec,
                 ..
             } = bound;
-            let repeatable = loaded.overlay_at(loaded_overlay as usize)?.repeatable;
             let (mut read_nodes, mut path, mut copies) =
                 (Vec::new(), Vec::new(), ValueCopies::default());
             held.atomically(|held| {
-                loaded.each_at(loaded_overlay as usize, &mut |pool, positions, value| {
+                loaded.each_at(loaded_overlay as usize, &mut |pool, positions, values| {
                     nodes_at(numbering, spec, positions, &mut read_nodes)?;
                     if from_overlay.is_some_and(|at| source.held.holds(at as usize, &read_nodes)) {
                         return Ok(());
@@ -536,7 +547,6 @@ impl NativeHeld {
                             }
                         }
                     }
-                    let values = held_values(repeatable, pool, &value);
                     held.adopt(
                         &store.store,
                         into as usize,
