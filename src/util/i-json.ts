@@ -59,12 +59,7 @@ function* breakSteps(value: unknown): Generator<void, string | undefined> {
         return DEEP
       }
       pending.push(CLOSED)
-      // A hole reads as undefined; queuing stops at the first, so a vast sparse array is refused at once.
-      let end = 0
-      while (end < next.length && next[end] !== undefined) {
-        end++
-      }
-      for (let at = Math.min(end, next.length - 1); at >= 0; at--) {
+      for (let at = next.length - 1; at >= 0; at--) {
         pushMayBreak(pending, next[at])
       }
     } else if (typeof next === 'object' && next !== null) {
@@ -105,9 +100,8 @@ function needsNoCheck(value: unknown): boolean {
   return value === null || typeof value === 'boolean' || Number.isFinite(value)
 }
 
-/** An array with no `toJSON` and no symbol key; its walkers check its holes. */
 export function isPlainArray(value: unknown): value is unknown[] {
-  return Array.isArray(value) && !hasToJSON(value) && Object.getOwnPropertySymbols(value).length === 0
+  return Array.isArray(value) && !hasToJSON(value) && Reflect.ownKeys(value).length === value.length + 1
 }
 
 function hasToJSON(value: object): boolean {
@@ -130,7 +124,7 @@ function plainKeys(value: object): string[] | undefined {
     : undefined
 }
 
-// A root lending no enumerable member; another realm's Object.prototype is not this one's, so none is singled out.
+// Another realm's Object.prototype is not this one's, so every root is judged alike.
 function isBareRoot(prototype: unknown): boolean {
   if (prototype === null) {
     return true

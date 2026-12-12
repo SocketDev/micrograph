@@ -2,7 +2,7 @@ import { runInNewContext } from 'node:vm'
 
 import { describe, expect, it } from 'vitest'
 
-import { GRAPH_MAX_DEPTH, iJsonBreak } from './i-json.js'
+import { GRAPH_MAX_DEPTH, iJsonBreak, iJsonBreakNow } from './i-json.js'
 import { setYieldHook } from './yield.js'
 
 const bare = { a: [1] }
@@ -16,9 +16,10 @@ const listed = [1]
 Object.defineProperty(listed, 'toJSON', { value: () => [2] })
 const unlisted = { a: 1 }
 Object.defineProperty(unlisted, 'b', { value: 2 })
+const hiddenListed = [1]
+Object.defineProperty(hiddenListed, 'extra', { value: 2 })
 const symbolListed = [1]
 Object.defineProperty(symbolListed, Symbol('s'), { value: 2, enumerable: true })
-// Roots like another realm's Object.prototype: one lends an enumerable member, one only a method.
 const lender = { b: 1 }
 Object.setPrototypeOf(lender, null)
 const methods = {}
@@ -55,6 +56,8 @@ describe('iJsonBreak', () => {
     ['a symbol key', { a: 1, [Symbol('s')]: 2 }, 'has a value JSON cannot hold'],
     ['a non-enumerable member', unlisted, 'has a value JSON cannot hold'],
     ['an array with a symbol key', symbolListed, 'has a value JSON cannot hold'],
+    ['an array with a named property', Object.assign([1], { extra: 2 }), 'has a value JSON cannot hold'],
+    ['an array with a hidden property', hiddenListed, 'has a value JSON cannot hold'],
     ['a member inherited from a root', borrowing, 'has a value JSON cannot hold'],
     ['a root lending only a method', methodical, undefined],
     ['an array with toJSON', listed, 'has a value JSON cannot hold'],
@@ -82,7 +85,7 @@ describe('iJsonBreak', () => {
   it('refuses a member this realm\'s Object.prototype lends', async () => {
     Object.defineProperty(Object.prototype, 'lent', { value: 1, enumerable: true, configurable: true, writable: true })
     try {
-      expect(await iJsonBreak({ a: 1 })).toBe('has a value JSON cannot hold')
+      expect(iJsonBreakNow({ a: 1 })).toBe('has a value JSON cannot hold')
     } finally {
       Reflect.deleteProperty(Object.prototype, 'lent')
     }

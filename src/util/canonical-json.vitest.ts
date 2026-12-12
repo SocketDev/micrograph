@@ -79,6 +79,7 @@ describe('isJsonValue', () => {
     Object.defineProperty(unlisted, 'b', { value: 2 })
     for (const value of [
       unlisted,
+      Object.assign([1], { extra: 2 }),
       keyed,
       { a: 1, [Symbol('s')]: 2 },
       borrowing,
