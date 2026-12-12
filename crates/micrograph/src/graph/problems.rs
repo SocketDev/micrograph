@@ -1,5 +1,7 @@
 use crate::graph::document::{Document, NodeProblem, Problem, Read, read_document};
+use crate::graph::layout::Layout;
 use crate::graph::nodes::{Alike, forward_break, list_break, node_breaks};
+use crate::graph::records::Records;
 use crate::graph::within::reached_within_breaks;
 use crate::spec::{Arity, Spec};
 use crate::util::interner::Symbol;
@@ -11,6 +13,22 @@ use crate::work::Done;
 /// Breaks of a record's members or targets are reported alone, as later rules
 /// read edges.
 pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
+    Ok(core_graph(spec, json)?.problems)
+}
+
+/// A document's breaks of the spec's own rules, and its graph where it has none.
+pub struct Core {
+    pub problems: Vec<Problem>,
+    pub graph: Option<(Layout, Records)>,
+}
+
+pub fn core_graph(spec: &Spec, json: &[u8]) -> Done<Core> {
+    let broken = |problems| {
+        Ok(Core {
+            problems,
+            graph: None,
+        })
+    };
     let Document {
         layout,
         records,
@@ -18,7 +36,7 @@ pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
         mut problems,
         unscoped,
     } = match read_document(spec, json)? {
-        Read::Layout(problem) => return Ok(vec![problem]),
+        Read::Layout(problem) => return broken(vec![problem]),
         Read::Records(document) => *document,
     };
     let placed = |problems: Vec<NodeProblem>| -> Vec<Problem> {
@@ -42,7 +60,7 @@ pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
         .iter()
         .any(|problem| stopping.contains(&&problem.rule))
     {
-        return Ok(placed(problems));
+        return broken(placed(problems));
     }
 
     empty.sort_unstable();
@@ -227,7 +245,9 @@ pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
             ));
         }
     }
-    Ok(placed(problems))
+    let problems = placed(problems);
+    let graph = problems.is_empty().then_some((layout, records));
+    Ok(Core { problems, graph })
 }
 
 #[cfg(test)]

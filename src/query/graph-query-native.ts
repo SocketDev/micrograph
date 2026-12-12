@@ -88,6 +88,51 @@ export type NativeProblem = {
   readonly detail: string
 }
 
+export type NativeLockfileMember = {
+  readonly groups: Uint32Array
+  readonly declarationStarts: Uint32Array
+  readonly declarations: Uint32Array
+  // The groups' answers for the asked positions, group after group.
+  readonly uses: Int32Array
+}
+
+export type NativeLockfileEncoding = {
+  readonly contents: Int32Array
+  readonly dependsOnStarts: Uint32Array
+  readonly dependsOn: Uint32Array
+  readonly dependencyOf: Int32Array
+  readonly directStarts: Uint32Array
+  readonly direct: Uint32Array
+  readonly replacementStarts: Uint32Array
+  // Each replacement's from, then its to.
+  readonly replacements: Uint32Array
+  readonly unreached: Uint32Array
+}
+
+// Contents are a label shifted left by the flag bits, plus a bit per flag. Lists are each list's
+// start in their values, and one past the last. The arrays are copied before the call returns.
+export type NativeLockfileWorkspace = {
+  readonly labels: number
+  addMember(
+    contents: Int32Array,
+    childStarts: Uint32Array,
+    children: Uint32Array,
+    directStarts: Uint32Array,
+    direct: Uint32Array,
+    declarations: Uint32Array,
+    asked: Uint32Array,
+  ): Promise<NativeLockfileMember>
+  // `rank` orders the labels, one per label.
+  finish(rank: Uint32Array): Promise<NativeLockfileEncoding>
+}
+
+export type NativeOverlayPaths = {
+  readonly name: string
+  readonly subject: string
+  // Each path's node positions, a level after another.
+  readonly paths: Int32Array
+}
+
 export type GraphQueryNative = {
   version(): string
   queryRules(): string[]
@@ -106,6 +151,10 @@ export type GraphQueryNative = {
   // change until it settles. Throws `text:` for text with an I-JSON break or nesting past
   // `GRAPH_MAX_DEPTH`, `error:` for other text that is no JSON.
   coreProblemsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeProblem[]>
+  NativeLockfileWorkspace: new (flags: number) => NativeLockfileWorkspace
+  // The spec's extensions past its own rules, as `coreProblemsOf` reads the text; a document that
+  // breaks those gets their breaks alone.
+  extensionProblemsOf(spec: NativeSpec, document: Uint8Array, overlays: NativeOverlayPaths[]): Promise<NativeProblem[]>
 }
 
 function isGraphQueryNative(value: unknown): value is GraphQueryNative {
@@ -123,7 +172,11 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     'NativeEngine' in value &&
     typeof value.NativeEngine === 'function' &&
     'coreProblemsOf' in value &&
-    typeof value.coreProblemsOf === 'function'
+    typeof value.coreProblemsOf === 'function' &&
+    'NativeLockfileWorkspace' in value &&
+    typeof value.NativeLockfileWorkspace === 'function' &&
+    'extensionProblemsOf' in value &&
+    typeof value.extensionProblemsOf === 'function'
   )
 }
 

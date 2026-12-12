@@ -5,6 +5,7 @@ import { canonicalJson } from '../util/canonical-json.js'
 import { ATLAS, FAR_STEPS, WIDE_STEPS, atlas } from './test-atlas-docs.js'
 import { CORPUS_REGISTRIES, CORPUS_SPECS, documentLines } from './test-corpus.js'
 import { lockfileDocument } from './test-corpus-documents.js'
+import { lockfileCorpusFiles } from './test-corpus-lockfile.js'
 import { FAILUREACCESS, example, exampleDoc } from './test-domain.js'
 import { type Generated, formatFiles } from './test-corpus-format.js'
 import { chainedPaths } from './test-paths-reference.js'
@@ -748,7 +749,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   for (const [name, lines] of suites) {
     files.push({ path: `queries/${name}.jsonl`, text: `${lines.join('\n')}\n` })
   }
-  for (const file of await formatFiles()) {
+  for (const file of [...(await formatFiles()), ...(await lockfileCorpusFiles())]) {
     files.push(file)
   }
   return new Map(files.map(({ path, text }) => [path, text]))

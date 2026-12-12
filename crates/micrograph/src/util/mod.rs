@@ -2,6 +2,7 @@ pub mod bytes;
 pub mod i_json;
 pub mod interner;
 pub mod js;
+pub mod list_index;
 pub mod lists;
 pub mod order;
 pub mod packed;

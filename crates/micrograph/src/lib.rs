@@ -1,5 +1,6 @@
 mod build;
 mod graph;
+mod lockfile;
 mod overlay;
 mod query;
 mod spec;
@@ -13,6 +14,12 @@ pub use build::Builder;
 pub use graph::document::Problem;
 pub use graph::problems::core_problems;
 pub use graph::records::Records;
+pub use lockfile::encoding::{
+    AddedMember, EncodedGroup, Encoding, FlaggedOrder, Graph as LockfileGraph,
+    Order as LockfileOrder, Workspace as LockfileWorkspace,
+};
+pub use lockfile::extension_problems;
+pub use lockfile::form::Declared;
 pub use query::cursor::{Chunk, Cursor};
 pub use query::encode;
 pub use query::engine::{

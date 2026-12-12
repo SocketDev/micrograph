@@ -2,6 +2,8 @@
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+pub mod lockfile;
+
 use std::any::Any;
 use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
@@ -95,6 +97,24 @@ pub struct NativeProblem {
     pub detail: String,
 }
 
+impl From<Problem> for NativeProblem {
+    fn from(
+        Problem {
+            rule,
+            block,
+            at,
+            detail,
+        }: Problem,
+    ) -> Self {
+        NativeProblem {
+            rule,
+            block,
+            at: at.map(|at| at as f64),
+            detail,
+        }
+    }
+}
+
 pub struct CoreProblemsTask {
     spec: Arc<Spec>,
     document: Buffer,
@@ -114,22 +134,7 @@ impl Task for CoreProblemsTask {
     }
 
     fn resolve(&mut self, _: Env, problems: Vec<Problem>) -> napi::Result<Vec<NativeProblem>> {
-        Ok(problems
-            .into_iter()
-            .map(
-                |Problem {
-                     rule,
-                     block,
-                     at,
-                     detail,
-                 }| NativeProblem {
-                    rule,
-                    block,
-                    at: at.map(|at| at as f64),
-                    detail,
-                },
-            )
-            .collect())
+        Ok(problems.into_iter().map(NativeProblem::from).collect())
     }
 }
 
