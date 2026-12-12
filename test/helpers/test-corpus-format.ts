@@ -15,6 +15,7 @@ import { compactDocument, documentLines, field } from './test-corpus.js'
 import { below, random } from './test-scenarios.js'
 import { example, exampleDoc } from './test-domain.js'
 import { exportedText, withValues } from './test-generated-values.js'
+import { macrographKeys } from '../../src/format/macrograph.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { RecordList, laidOut } from './test-record-list.js'
 import { fieldsAt } from './test-walk-reference.js'
@@ -663,6 +664,31 @@ function typesOfOneName(doc: Doc): Doc {
   }
 }
 
+// Declared overlays named as a built-in and as each other, so §3a keys them by declaration indices
+// that differ from the order their records are read in; declaration 4 repeats 2 (W8).
+function namesClash(doc: Doc): Doc {
+  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const scoped = (name: string, declaration: number, entry: unknown) =>
+    graphKeyedRecord(overlays, { at: [0], declaration, entries: [entry], name, scope: [], subjects: 5 })
+  const label = { name: 'example.label', subject: 'package', value: { type: 'string' } }
+  return {
+    ...doc,
+    [declarations.key]: [
+      { name: 'T', value: { type: 'natural' } },
+      { name: 'environment', subject: 'package', value: { type: 'string' } },
+      label,
+      { name: 'example.label', subject: 'package', uses: [0], value: { ref: 'T' } },
+      label,
+    ].map((record: Record<string, unknown>) => graphKeyedRecord(declarations, record)),
+    [overlays.key]: [
+      ...blockOf(doc, overlays).filter(record => named(overlays, record)['declaration'] === undefined),
+      scoped('example.label', 3, 7),
+      scoped('example.label', 4, 'x'),
+      scoped('environment', 1, 'y'),
+    ],
+  }
+}
+
 // `doc` with its declarations, by their members' names, as `edit` gives them, and `scoped` after its scoped records.
 function declaring(
   doc: Doc,
@@ -895,6 +921,7 @@ function overlayCases(): ValidateCase[] {
       expected: [],
     },
     { name: 'O/types-of-one-name', document: typesOfOneName(valid), expected: [] },
+    { name: 'O/names-clash', document: namesClash(valid), expected: ['W8'] },
     {
       name: 'O/built-in-unregistered',
       document: editedOverlays(valid, {}, { scoped: [{ entries: ['text/plain'], name: 'cyclonedx.mime-type', scope: [0, 0], subjects: 1 }] }),
@@ -1106,7 +1133,13 @@ export async function corpusLoadAnswer(doc: unknown, registry: CorpusRegistryNam
     throw error
   }
   const numbering = await loaded.store.documentNumbering()
-  const overlays = [...loaded.keys].sort(compareCodeUnits).map(key => {
+  const layout = graphLayout(MICRO_SBOM_SPEC, doc)
+  if ('rule' in layout) {
+    throw new Error(`A loaded document breaks ${layout.rule}`)
+  }
+  const { declarations } = graphOverlayRecords(layout, GraphOverlayOwners.of(CORPUS_REGISTRIES[registry], MICRO_SBOM_BUILT_INS))
+  const keys = macrographKeys(loaded.owners, loaded.keys, firstDeclaration(declarations))
+  const overlays = [...keys].sort(([, x], [, y]) => compareCodeUnits(x, y)).map(([key, written]) => {
     const values: [number[], string][] = []
     for (const path of loaded.subjects(key)) {
       const positions: number[] = []
@@ -1116,9 +1149,26 @@ export async function corpusLoadAnswer(doc: unknown, registry: CorpusRegistryNam
       }
       values.push([positions, canonicalJson(loaded.valuesOf(key, path))])
     }
-    return { key, kind: loaded.overlaySpec(key).subject, values }
+    return { key: written, kind: loaded.overlaySpec(key).subject, values }
   })
   return { overlays }
+}
+
+// A declaration's index in a document's declarations: the first of those equal to it.
+function firstDeclaration(declarations: ReadonlyMap<number, GraphDeclared>): (declared: GraphDeclared) => number {
+  const indices = new Map<string, number>()
+  for (const [at, { digest }] of declarations) {
+    if (!indices.has(digest)) {
+      indices.set(digest, at)
+    }
+  }
+  return ({ digest }) => {
+    const at = indices.get(digest)
+    if (at === undefined) {
+      throw new Error(`The document does not declare ${digest}`)
+    }
+    return at
+  }
 }
 
 // The micrograph a document's loaded overlays write again, with the nodes they were loaded for.
@@ -1141,8 +1191,9 @@ export function corpusListAnswer(doc: unknown, registry: CorpusRegistryName): Li
   }
   const owners = GraphOverlayOwners.of(CORPUS_REGISTRIES[registry], MICRO_SBOM_BUILT_INS)
   let scoped: ReadonlyMap<string, unknown>
+  let declarations: ReadonlyMap<number, GraphDeclared>
   try {
-    scoped = graphOverlayRecords(layout, owners).scoped
+    ;({ scoped, declarations } = graphOverlayRecords(layout, owners))
   } catch (error) {
     if (error instanceof GraphOverlayError) {
       return { refused: error.message }
@@ -1178,16 +1229,21 @@ export function corpusListAnswer(doc: unknown, registry: CorpusRegistryName): Li
       types.push({ name: use.name, shared: use.shared, value: use.value, uses })
       return types.length - 1
     })
-  const overlays = [...listed.values()]
-    .sort((x, y) => compareCodeUnits(x.owner.key, y.owner.key))
-    .map(({ owner, spec }) => {
+  const keys = macrographKeys(owners, [...listed.keys()], firstDeclaration(declarations))
+  const overlays = [...keys]
+    .sort(([, x], [, y]) => compareCodeUnits(x, y))
+    .map(([key, written]) => {
+      const { owner, spec } = listed.get(key) ?? {}
+      if (!owner || !spec) {
+        throw new Error(`No overlay ${key} is listed`)
+      }
       const builtIn = MICRO_SBOM_BUILT_INS.get(owner.name)
       const declared = owner.declared ?? (builtIn && graphDeclarationOf(owner.name, builtIn))
       if (!declared) {
         throw new Error(`Overlay ${owner.key} is neither declared nor built in`)
       }
       return {
-        key: owner.key,
+        key: written,
         name: owner.name,
         subject: spec.subject,
         repeatable: spec.repeatable,

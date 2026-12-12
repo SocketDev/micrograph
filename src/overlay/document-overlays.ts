@@ -11,6 +11,7 @@ import type { GraphOverlayRule } from './overlay-forms.js'
 import type { GraphOverlayDeclaration, GraphOverlayRegistry } from './overlay-registry.js'
 
 export type GraphDocumentOverlay = {
+  // As §3a keys it: its name, or `name#i`, i its declaration's index, on a clash.
   readonly key: string
   readonly name: string
   readonly subject: string

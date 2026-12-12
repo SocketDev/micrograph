@@ -14,6 +14,7 @@ use crate::util::seeded::HashMap;
 
 /// An overlay a document has records of.
 pub struct DocumentOverlay {
+    /// As §3a keys it: its name, or `name#i`, *i* its declaration's index, on a clash.
     pub key: String,
     pub name: String,
     pub subject: String,
@@ -75,10 +76,20 @@ pub fn document_overlays(
     }
     listed.sort_by(|(x, ..), (y, ..)| compare_code_units(&x.key, &y.key));
     listed.dedup_by(|(x, ..), (y, ..)| x.key == y.key);
-    let mut types = Types::default();
-    let overlays = listed
+    let keys: Vec<&str> = listed
+        .iter()
+        .map(|(owner, ..)| owner.key.as_str())
+        .collect();
+    let mut keyed: Vec<_> = owners
+        .document_keys(&keys)
         .into_iter()
-        .map(|(owner, subject, repeatable)| {
+        .zip(listed)
+        .collect();
+    keyed.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
+    let mut types = Types::default();
+    let overlays = keyed
+        .into_iter()
+        .map(|(key, (owner, subject, repeatable))| {
             let declaration = match &owner.declared {
                 Some(declared) => declared.clone(),
                 None => {
@@ -90,7 +101,7 @@ pub fn document_overlays(
                 }
             };
             DocumentOverlay {
-                key: owner.key.clone(),
+                key,
                 name: owner.name.clone(),
                 subject: subject.clone(),
                 repeatable,

@@ -475,7 +475,7 @@ fn load_answer(
         Ok(loaded) => loaded,
         Err(stopped) => return json!({ "refused": refusal(stopped) }),
     };
-    let mut keys: Vec<(String, String, bool)> = loaded
+    let valued: Vec<(String, String, bool)> = loaded
         .overlays
         .iter()
         .filter(|overlay| overlay.valued > 0)
@@ -487,9 +487,12 @@ fn load_answer(
             )
         })
         .collect();
-    keys.sort_by(|(x, ..), (y, ..)| x.encode_utf16().cmp(y.encode_utf16()));
+    let owned: Vec<&str> = valued.iter().map(|(key, ..)| key.as_str()).collect();
+    let written = loaded.owners.document_keys(&owned);
+    let mut keys: Vec<_> = written.into_iter().zip(valued).collect();
+    keys.sort_by(|(x, _), (y, _)| x.encode_utf16().cmp(y.encode_utf16()));
     let mut overlays = Vec::new();
-    for (key, kind, repeatable) in keys {
+    for (written, (key, kind, repeatable)) in keys {
         let mut found: Vec<(Vec<i32>, ValueId)> = Vec::new();
         loaded
             .each(&key, &mut |path, value| {
@@ -511,7 +514,7 @@ fn load_answer(
                 ])
             })
             .collect();
-        overlays.push(json!({ "key": key, "kind": kind, "values": values }));
+        overlays.push(json!({ "key": written, "kind": kind, "values": values }));
     }
     json!({ "overlays": overlays })
 }

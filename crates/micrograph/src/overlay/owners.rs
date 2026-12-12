@@ -33,6 +33,8 @@ pub struct Owners {
     others: usize,
     // Each `name#n` key's owner, by `n`.
     numbered: HashMap<usize, usize>,
+    // The document's first declaration of each digest, by its index.
+    indices: HashMap<String, usize>,
 }
 
 impl Owners {
@@ -47,6 +49,7 @@ impl Owners {
             positions: HashMap::default(),
             others: 0,
             numbered: HashMap::default(),
+            indices: HashMap::default(),
         };
         for (name, spec) in &registry.entries {
             owners.register(name, spec);
@@ -247,6 +250,39 @@ impl Owners {
             self.types.insert(at.digest.clone(), type_);
         }
         self.types[&declaration.digest].clone()
+    }
+
+    /// A document's declaration, read at its index `at`.
+    pub fn read_declaration(&mut self, at: usize, declared: &Declared) {
+        self.indices.entry(declared.digest.clone()).or_insert(at);
+    }
+
+    /// Each of `keys` as §3a keys an overlay: its name, or for a declared
+    /// overlay whose name is a built-in's or another of `keys`' declared
+    /// overlays', its name, `#` and its declaration's index in the document
+    /// read, the first of equal ones.
+    pub fn document_keys(&self, keys: &[&str]) -> Vec<String> {
+        let owners: Vec<&Owner> = keys
+            .iter()
+            .map(|key| self.owner(key).expect("a key names an owner"))
+            .collect();
+        let mut declared: HashMap<&str, usize> = HashMap::default();
+        for owner in owners.iter().filter(|owner| owner.declared.is_some()) {
+            *declared.entry(owner.name.as_str()).or_default() += 1;
+        }
+        owners
+            .iter()
+            .map(|owner| match &owner.declared {
+                Some(declaration)
+                    if self.built_ins.get(&owner.name).is_some()
+                        || declared[owner.name.as_str()] > 1 =>
+                {
+                    let at = self.indices[&declaration.digest];
+                    format!("{}#{at}", owner.name)
+                }
+                _ => owner.name.clone(),
+            })
+            .collect()
     }
 
     /// For messages only.
