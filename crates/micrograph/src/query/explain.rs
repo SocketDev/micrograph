@@ -157,7 +157,7 @@ impl Attributing {
             let mut roots = Counted::new(FxSet::default(), work)?;
             for group in states.chunk_by(|a, b| a.0 == b.0) {
                 let group = group[0].0;
-                let of = model.roots.of(group);
+                let of = model.roots(group);
                 work.steps(of.len())?;
                 roots.room(of.len())?;
                 roots.update(work, |roots, _| {
@@ -476,9 +476,11 @@ fn sliced<'a>(flat: &'a [i32], ends: &[usize]) -> Vec<&'a [i32]> {
 // a crossing names, and for a query source every member whose `enter` lists it.
 fn admitted(model: &Model, routes: &[(i32, Route)], work: &mut Work) -> Done<Groups<i32, i32>> {
     let mut admitted = Groups::new(work);
-    let Some(owners) = &model.owners else {
+    if !model.crosses() {
         return Ok(admitted);
-    };
+    }
+    let entering = model.entering(work)?;
+    let owners = &entering.owners;
     for &(group, route) in routes {
         work.one()?;
         match route {
@@ -488,7 +490,7 @@ fn admitted(model: &Model, routes: &[(i32, Route)], work: &mut Work) -> Done<Gro
                 admitted.extend(group, owners.iter().copied())?;
             }
             Route::Source(member) => admitted.push(group, member)?,
-            Route::Crossing(node) => admitted.push(group, model.subject_of[node as usize])?,
+            Route::Crossing(node) => admitted.push(group, model.subject_of(node))?,
         }
     }
     for members in admitted.values() {

@@ -10,8 +10,8 @@ pub use dropped::Dropped;
 
 use crate::query::counts::{Count, Counts, affords, sized};
 use crate::query::hits::{Components, Lists};
-use crate::query::members::{Entry, Reads, enter_of, entered_from};
-use crate::query::model::{Model, components_of, reverse_of};
+use crate::query::members::{Entry, Reads, entered_from};
+use crate::query::model::{Contexts, Model, components_of, reverse_of};
 use crate::query::subjects::{Listers, charge_sort, sorted_unique};
 use crate::util::bytes::{HeapBytes, grown_table, table_bytes, table_bytes_for};
 use crate::util::hybrid::HybridSet;
@@ -755,6 +755,7 @@ struct Graph {
 
 struct Reader<'a> {
     model: &'a Model,
+    contexts: &'a Contexts,
     entry: Option<Entry>,
     within: Option<&'a Within>,
     split: &'a FxSet<Class>,
@@ -790,8 +791,8 @@ impl<'a> Reader<'a> {
     fn class(&mut self, source: i32) -> Done<usize> {
         let context = self
             .model
-            .context_of(source)
-            .filter(|&context| !self.model.contexts[context].to_keys.is_empty());
+            .context_of(self.contexts, source)
+            .filter(|&context| !self.contexts.contexts[context].to_keys.is_empty());
         let alike = Class::Alike(context, self.name(source));
         let class = if self.split.contains(&alike) {
             Class::Own(source)
@@ -819,7 +820,10 @@ impl<'a> Reader<'a> {
     fn leaving_of(&self, source: i32, class: Class) -> Option<Leaving> {
         let (context, name) = match class {
             Class::Alike(context, name) => (context?, name),
-            Class::Own(_) => (self.model.context_of(source)?, self.name(source)),
+            Class::Own(_) => (
+                self.model.context_of(self.contexts, source)?,
+                self.name(source),
+            ),
         };
         (!self.split.contains(&Class::Alike(None, name))).then_some(Leaving {
             context,
@@ -856,7 +860,7 @@ impl<'a> Reader<'a> {
         let shadow = match &mut leaving.shadow {
             Some(shadow) => shadow,
             empty => empty.insert(match within {
-                Some(within) => Shadow::Within(within.shadow(model, context, work)?),
+                Some(within) => Shadow::Within(within.shadow(context, work)?),
                 None => Shadow::Whole(model.shadow(context, work)?),
             }),
         };
@@ -889,7 +893,7 @@ impl<'a> Reader<'a> {
     fn context(&self, class: usize) -> Option<usize> {
         match self.classes[class] {
             (_, Class::Alike(context, _)) => context,
-            (source, Class::Own(_)) => self.model.context_of(source),
+            (source, Class::Own(_)) => self.model.context_of(self.contexts, source),
         }
     }
 
@@ -901,13 +905,13 @@ impl<'a> Reader<'a> {
         self.held.room(&mut flagged, sources.len())?;
         for &source in sources {
             work.one()?;
-            let walked = if model.kinds[source as usize] == from {
+            let walked = if model.kind(source) == from {
                 std::slice::from_ref(&source)
             } else {
-                enter_of(model, source)
+                model.enter(source)
             };
             work.steps(walked.len())?;
-            let unresolved = |walked: &&i32| model.unresolved[**walked as usize] != 0;
+            let unresolved = |walked: &&i32| model.unresolved(**walked);
             let mut marked = Vec::new();
             self.held
                 .room(&mut marked, walked.iter().filter(unresolved).count())?;
@@ -916,7 +920,7 @@ impl<'a> Reader<'a> {
             let mut ids = Vec::new();
             for &walked in walked {
                 let class = self.class(walked)?;
-                for &root in model.roots.of(walked) {
+                for &root in model.roots(walked) {
                     work.one()?;
                     if !self.reads(root) {
                         continue;
@@ -944,9 +948,10 @@ impl<'a> Reader<'a> {
             let source = self.classes[class].0;
             work.one()?;
             let context = self.context(class);
-            for &child in model.step.of(node) {
+            for &child in model.step(node) {
                 work.one()?;
-                let child = context.map_or(child, |context| model.rewritten(context, child));
+                let child =
+                    context.map_or(child, |context| self.contexts.rewritten(context, child));
                 if !self.reads(child) {
                     continue;
                 }
@@ -957,19 +962,19 @@ impl<'a> Reader<'a> {
                 enters.push(-1);
             }
             if let Some(entry) = self.entry
-                && model.crossing[node as usize] != 0
+                && model.crossing(node)
             {
-                let into = model.subject_of[node as usize];
-                let entering = enter_of(model, into);
+                let into = model.subject_of(node);
+                let entering = model.enter(into);
                 work.steps(entering.len())?;
                 let _entered = work.take(size_of_val(entering))?;
                 for entered in entered_from(model, into, source, entry) {
-                    if model.unresolved[entered as usize] != 0 {
+                    if model.unresolved(entered) {
                         self.held.room(&mut entered_flagged, 1)?;
                         entered_flagged.push((next as i32, entered));
                     }
                     let class = self.class(entered)?;
-                    for &root in model.roots.of(entered) {
+                    for &root in model.roots(entered) {
                         work.one()?;
                         if !self.reads(root) {
                             continue;
@@ -1013,8 +1018,10 @@ fn read(
     split: &FxSet<Class>,
     work: &mut Work,
 ) -> Done<(Graph, Components, Ticket)> {
+    let contexts = model.contexts(work)?;
     let reader = Reader {
         model,
+        contexts: &contexts,
         entry,
         within,
         split,
@@ -3018,10 +3025,9 @@ mod tests {
 
     #[test]
     fn charges_building_beyond_its_reading() {
-        let spec = Spec::compile(ROUTES).expect("spec");
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
-        let (model, _held) =
-            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let model = Model::testing(&spec, "route", records);
         let from = spec.walks[model.walk].from;
         let sources = [6, 7];
         let mut reading = unmetered();
@@ -3050,10 +3056,9 @@ mod tests {
 
     #[test]
     fn holds_the_scratch_of_finding_nearby_states() {
-        let spec = Spec::compile(ROUTES).expect("spec");
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
-        let (model, _held) =
-            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let model = Model::testing(&spec, "route", records);
         let from = spec.walks[model.walk].from;
         let relation = relation(&model, from, &[6, 7], &[2], &mut unmetered()).expect("build");
         let size = relation.nodes.len();
@@ -3070,10 +3075,9 @@ mod tests {
 
     #[test]
     fn places_each_read_s_paths_once_and_fails_past_its_budget() {
-        let spec = Spec::compile(ROUTES).expect("spec");
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
-        let (model, _held) =
-            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let model = Model::testing(&spec, "route", records);
         let from = spec.walks[model.walk].from;
         let mut work = unmetered();
         let relation = relation(&model, from, &[6, 7], &[0, 1, 2, 3], &mut work).expect("build");
@@ -3135,10 +3139,9 @@ mod tests {
             ],
             "r": [{ "s": [0] }, { "s": [3] }]
         }"#;
-        let spec = Spec::compile(ROUTES).expect("spec");
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let records = Records::parse(&spec, document).expect("records");
-        let (model, _held) =
-            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let model = Model::testing(&spec, "route", records);
         let from = spec.walks[model.walk].from;
         let mut work = unmetered();
         let relation = relation(&model, from, &[9, 10], &[8], &mut work).expect("build");
@@ -3182,10 +3185,9 @@ mod tests {
 
     #[test]
     fn why_numbers_chains_across_packages_and_lists_shared_ones_once() {
-        let spec = Spec::compile(ROUTES).expect("spec");
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
-        let (model, _held) =
-            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let model = Model::testing(&spec, "route", records);
         let from = spec.walks[model.walk].from;
         let mut work = unmetered();
         let listers: Arc<Listers> = Arc::new(

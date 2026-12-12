@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::query::hits::{Hits, Lists};
-use crate::query::model::{Model, components_of};
+use crate::query::model::{Identities, Model, components_of};
 use crate::query::subjects::{charge_sort, sorted_unique};
 use crate::util::bytes::{HeapBytes, flat, table_bytes_for};
 use crate::util::interner::Symbol;
@@ -80,11 +80,13 @@ impl Crossings {
     pub fn build(model: &Model, work: &mut Work) -> Done<(Crossings, Ticket)> {
         let mut crossing = work.ticket();
         let mut crossings = Vec::new();
-        for (at, &crossed) in model.crossing.iter().enumerate().take(model.size) {
+        let nodes = model.nodes();
+        work.steps(nodes.len())?;
+        for at in nodes {
             work.tick()?;
-            if crossed != 0 {
+            if model.crossing(at) {
                 crossing.room(&mut crossings, 1)?;
-                crossings.push(at as i32);
+                crossings.push(at);
             }
         }
         let (hits, mut held) = model.hits(&crossings, work)?;
@@ -95,7 +97,7 @@ impl Crossings {
         for (identity, nodes) in hits.iter() {
             for &node in nodes {
                 work.tick()?;
-                let into = subject_of(model, node);
+                let into = model.subject_of(node);
                 let at = match into_at.get(&into) {
                     Some(&at) => at,
                     None => {
@@ -119,20 +121,8 @@ impl Crossings {
     }
 }
 
-fn subject_of(model: &Model, node: i32) -> i32 {
-    usize::try_from(node)
-        .ok()
-        .and_then(|at| model.subject_of.get(at))
-        .copied()
-        .unwrap_or(-1)
-}
-
-pub fn enter_of(model: &Model, into: i32) -> &[i32] {
-    model.enter.as_ref().map_or(&[], |enter| enter.of(into))
-}
-
 pub fn entered_from(model: &Model, into: i32, source: i32, entry: Entry) -> Vec<i32> {
-    let sources = enter_of(model, into);
+    let sources = model.enter(into);
     if entry == Entry::All {
         return sources.to_vec();
     }
@@ -149,28 +139,28 @@ pub fn entered_from(model: &Model, into: i32, source: i32, entry: Entry) -> Vec<
 pub struct Unresolved {
     pub nodes: Vec<i32>,
     pub sources: Vec<i32>,
-    pub hits: IdentityHits,
 }
 
 impl Unresolved {
     /// The unresolved nodes, and the ticket that counts them toward the run.
     pub fn load(model: &Model, work: &mut Work, marked: &[i32]) -> Done<(Unresolved, Ticket)> {
-        let count = model.unresolved_nodes.len() + marked.len();
-        work.steps(count + model.unresolved_sources.len())?;
+        let mut held = work.ticket();
+        let (flagged, sources) = model.flagged(&mut held, work)?;
+        let count = flagged.len() + marked.len();
+        work.steps(count + sources.len())?;
         charge_sort(count, work)?;
-        let listed = (count + model.unresolved_sources.len()) * size_of::<i32>();
-        let mut listing = work.take(listed)?;
-        let nodes = sorted_unique(model.unresolved_nodes.iter().chain(marked).copied());
-        let (hits, mut held) = model.hits(&nodes, work)?;
-        let hits = IdentityHits::new(hits, &mut held)?;
-        let unresolved = Unresolved {
-            nodes,
-            sources: model.unresolved_sources.clone(),
-            hits,
-        };
-        listing.shrink(unresolved.nodes.heap_bytes() + unresolved.sources.heap_bytes());
-        held.join(listing);
+        held.add(count * size_of::<i32>())?;
+        let nodes = sorted_unique(flagged.iter().chain(marked).copied());
+        let unresolved = Unresolved { nodes, sources };
+        drop(flagged);
+        held.shrink(unresolved.heap_bytes());
         Ok((unresolved, held))
+    }
+
+    pub fn hits(&self, model: &Model, work: &mut Work) -> Done<(IdentityHits, Ticket)> {
+        let (hits, mut held) = model.hits(&self.nodes, work)?;
+        let hits = IdentityHits::new(hits, &mut held)?;
+        Ok((hits, held))
     }
 }
 
@@ -181,6 +171,9 @@ pub struct Reads {
     pub model: Arc<Model>,
     pub from: i32,
     pub unresolved: Arc<Unresolved>,
+    // What the sources' readings reach, and how they share it: none when they reach no
+    // unresolved node and cross nowhere.
+    pub reaching: Option<(Arc<Identities>, Arc<IdentityHits>)>,
     pub crossings: Option<Arc<Crossings>>,
     pub entry: Option<Entry>,
 }
@@ -199,10 +192,10 @@ struct Alikes {
 
 impl Reads {
     fn each_walked(&self, source: i32, visit: &mut impl FnMut(i32) -> Done<()>) -> Done<()> {
-        if self.model.kinds.get(source as usize) == Some(&self.from) {
+        if self.model.is_source(source) {
             return visit(source);
         }
-        let walked = enter_of(&self.model, source);
+        let walked = self.model.enter(source);
         walked.iter().try_for_each(|&walked| visit(walked))
     }
 
@@ -211,7 +204,13 @@ impl Reads {
             Some(Entry::Matching) => self.model.name(source),
             _ => None,
         };
-        (self.model.identity(source), name)
+        (self.identity(source), name)
+    }
+
+    fn identity(&self, source: i32) -> i32 {
+        self.reaching
+            .as_ref()
+            .map_or(-1, |(identities, _)| identities.identity(source))
     }
 
     fn flagged(&self, source: i32) -> bool {
@@ -227,9 +226,9 @@ impl Reads {
         let (Some(entry), Some(crossings)) = (self.entry, &self.crossings) else {
             return Ok(());
         };
-        for &node in crossings.by_identity.get(self.model.identity(source)) {
-            let into = subject_of(&self.model, node);
-            let entering = enter_of(&self.model, into);
+        for &node in crossings.by_identity.get(self.identity(source)) {
+            let into = self.model.subject_of(node);
+            let entering = self.model.enter(into);
             work.steps(entering.len() + 1)?;
             let _entered = work.take(size_of_val(entering))?;
             for entered in entered_from(&self.model, into, source, entry) {
@@ -298,10 +297,11 @@ impl Reads {
         held: &mut Ticket,
         work: &mut Work,
     ) -> Done<()> {
+        let identity = self.identity(alikes.sources[id as usize]);
         let hits = self
-            .unresolved
-            .hits
-            .get(self.model.identity(alikes.sources[id as usize]));
+            .reaching
+            .as_ref()
+            .map_or(&[][..], |(_, hits)| hits.get(identity));
         let at = id as usize;
         let edges = &alikes.edges.start;
         let entered = &alikes.entered[edges[at] as usize..edges[at + 1] as usize];
@@ -320,7 +320,10 @@ impl Reads {
     /// What reading the walk from every source in `sources` reads, ascending.
     pub fn caveat(&self, sources: &[i32], work: &mut Work) -> Done<(Vec<i32>, Ticket)> {
         let mut graph = work.ticket();
-        let alikes = self.alikes(sources, &mut graph, work)?;
+        let alikes = match self.reaching {
+            Some(_) => Some(self.alikes(sources, &mut graph, work)?),
+            None => None,
+        };
         let mut held = work.ticket();
         let mut found = Vec::new();
         for &source in sources {
@@ -333,8 +336,10 @@ impl Reads {
                 Ok(())
             })?;
         }
-        for id in 0..alikes.sources.len() as i32 {
-            self.own(&alikes, id, &mut found, &mut held, work)?;
+        if let Some(alikes) = &alikes {
+            for id in 0..alikes.sources.len() as i32 {
+                self.own(alikes, id, &mut found, &mut held, work)?;
+            }
         }
         charge_sort(found.len(), work)?;
         Ok((sorted_unique(found), held))
@@ -347,6 +352,23 @@ impl Reads {
         work: &mut Work,
         mut visit: impl FnMut(i32, Vec<i32>, &mut Work) -> Done<()>,
     ) -> Done<()> {
+        if self.reaching.is_none() {
+            for &source in sources {
+                let mut found = Vec::new();
+                let mut finding = work.ticket();
+                self.each_walked(source, &mut |walked| {
+                    work.one()?;
+                    if self.flagged(walked) {
+                        finding.room(&mut found, 1)?;
+                        found.push(walked);
+                    }
+                    Ok(())
+                })?;
+                charge_sort(found.len(), work)?;
+                visit(source, sorted_unique(found), work)?;
+            }
+            return Ok(());
+        }
         let mut graph = work.ticket();
         let alikes = self.alikes(sources, &mut graph, work)?;
         let edges = &alikes.edges;
@@ -408,6 +430,6 @@ impl HeapBytes for Crossings {
 
 impl HeapBytes for Unresolved {
     fn heap_bytes(&self) -> usize {
-        self.nodes.heap_bytes() + self.sources.heap_bytes() + self.hits.heap_bytes()
+        self.nodes.heap_bytes() + self.sources.heap_bytes()
     }
 }

@@ -358,10 +358,9 @@ mod tests {
 
     #[test]
     fn holds_each_caveat_once() {
-        let spec = Spec::compile(ROUTES).expect("spec");
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
-        let (model, _held) =
-            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let model = Model::testing(&spec, "route", records);
         let from = spec.walks[model.walk].from;
         let (reading, _held) =
             Reading::read(&model, from, &[6, 7], (None, None), &mut unmetered()).expect("read");

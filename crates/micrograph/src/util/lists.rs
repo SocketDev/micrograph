@@ -29,6 +29,22 @@ impl Lists {
     }
 }
 
+pub trait Adjacent {
+    fn count(&self) -> usize;
+
+    fn of(&self, node: i32) -> &[i32];
+}
+
+impl Adjacent for Lists {
+    fn count(&self) -> usize {
+        Lists::count(self)
+    }
+
+    fn of(&self, node: i32) -> &[i32] {
+        Lists::of(self, node)
+    }
+}
+
 /// What a walk over a graph pays before it does the work: a unit per node,
 /// and per edge as it enters the node the edge leaves; and the bytes of its
 /// scratch before they are made.
@@ -79,8 +95,8 @@ fn strongly_connected_scratch(size: usize) -> usize {
 
 // No recursion, as a walk can be deeper than the call stack allows. Each
 // component comes after every component it reaches.
-pub fn try_for_each_strongly_connected<P: Pacer>(
-    edges: &Lists,
+pub fn try_for_each_strongly_connected<P: Pacer, E: Adjacent + ?Sized>(
+    edges: &E,
     pacer: &mut P,
     visit: &mut dyn FnMut(&mut P, &mut Vec<i32>) -> Done<()>,
 ) -> Done<()> {
@@ -103,8 +119,7 @@ pub fn try_for_each_strongly_connected<P: Pacer>(
                  next_edge: &mut Vec<i32>,
                  visited: &mut i32|
      -> Done<()> {
-        let node_at = node as usize;
-        pacer.pay(1 + (edges.start[node_at + 1] - edges.start[node_at]) as usize)?;
+        pacer.pay(1 + edges.of(node).len())?;
         pacer.room(stack)?;
         pacer.room(path)?;
         pacer.room(next_edge)?;
@@ -114,7 +129,7 @@ pub fn try_for_each_strongly_connected<P: Pacer>(
         stack.push(node);
         open[node as usize] = true;
         path.push(node);
-        next_edge.push(edges.start[node as usize]);
+        next_edge.push(0);
         Ok(())
     };
     let mut members = Vec::new();
@@ -136,9 +151,8 @@ pub fn try_for_each_strongly_connected<P: Pacer>(
         while let Some(&node) = path.last() {
             let depth = path.len() - 1;
             let edge = next_edge[depth];
-            if edge < edges.start[node as usize + 1] {
+            if let Some(&target) = edges.of(node).get(edge as usize) {
                 next_edge[depth] = edge + 1;
-                let target = edges.targets[edge as usize];
                 if order[target as usize] == -1 {
                     enter(
                         pacer,

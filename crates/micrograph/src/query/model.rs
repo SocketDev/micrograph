@@ -1,56 +1,21 @@
-use std::sync::{Mutex, PoisonError};
+use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::cache::{Cache, Lookup};
 use crate::graph::records::Records;
-use crate::query::hits::{Components, Lists, Replace};
+use crate::query::hits::{Components, Replace};
 use crate::query::subjects::charge_sort;
-use crate::spec::{Spec, Walk, WalkFlag};
+use crate::spec::{Spec, Walk};
 use crate::util::bytes::{HeapBytes, arc_bytes, table_bytes_for};
 use crate::util::hybrid::{Chunk, Chunks, HybridSet};
 use crate::util::interner::Symbol;
-use crate::util::lists::try_for_each_strongly_connected;
-use crate::work::{Done, Groups, Paced, Ticket, Work, error};
+use crate::util::lists::{Adjacent, Lists, try_for_each_strongly_connected};
+use crate::work::{Done, Paced, Ticket, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
-
-pub const MANY: i32 = -1;
-pub const NONE: i32 = -2;
 
 /// Bytes of `count` lists of `total` targets in all.
 fn lists_bytes(count: usize, total: usize) -> usize {
     (count + 1 + total) * size_of::<i32>()
-}
-
-// Counted before it is made, and paced a node at a time.
-fn lists_of<'a>(
-    size: usize,
-    of: impl Fn(usize) -> Option<&'a [i32]>,
-    held: &mut Ticket,
-    work: &mut Work,
-) -> Done<Lists> {
-    let mut total = 0;
-    for at in 0..size {
-        work.tick()?;
-        total += of(at).map_or(0, <[i32]>::len);
-    }
-    held.add(lists_bytes(size, total))?;
-    let mut start = Vec::with_capacity(size + 1);
-    let mut targets = Vec::with_capacity(total);
-    start.push(0);
-    for at in 0..size {
-        work.tick()?;
-        if let Some(list) = of(at) {
-            targets.extend_from_slice(list);
-        }
-        start.push(targets.len() as i32);
-    }
-    Ok(Lists { start, targets })
-}
-
-fn no_lists() -> Lists {
-    Lists {
-        start: vec![0],
-        targets: Vec::new(),
-    }
 }
 
 /// The lists into each node, counted by `held` from before they are made.
@@ -94,47 +59,78 @@ pub fn reverse_of(size: usize, forward: &Lists, held: &mut Ticket, work: &mut Wo
     })
 }
 
-fn keyed(size: usize, keys: &[i32], held: &mut Ticket, work: &mut Work) -> Done<Lists> {
-    let keys_in = |key: i32| usize::try_from(key).ok().filter(|&key| key < size);
-    let fill_bytes = size * size_of::<i32>();
-    let before = held.bytes();
-    held.resize(before + (size + 1) * size_of::<i32>() + fill_bytes)?;
-    let mut start = vec![0i32; size + 1];
-    for &key in keys {
+/// Lists by node, kept only over the span of the nodes that have any.
+#[derive(Default)]
+pub struct Keyed {
+    low: i32,
+    lists: Lists,
+}
+
+impl Keyed {
+    pub fn of(&self, at: i32) -> &[i32] {
+        at.checked_sub(self.low).map_or(&[], |at| self.lists.of(at))
+    }
+}
+
+/// The lists into each node below `size` from those `of` gives each of `sources`, each
+/// ascending by source; counted by `held` from before they are made.
+fn reverse<'a>(
+    sources: Range<i32>,
+    size: usize,
+    of: impl Fn(i32) -> &'a [i32],
+    held: &mut Ticket,
+    work: &mut Work,
+) -> Done<Keyed> {
+    let kept = |target: &&i32| usize::try_from(**target).is_ok_and(|at| at < size);
+    let (mut low, mut high, mut total) = (i32::MAX, i32::MIN, 0);
+    for source in sources.clone() {
         work.tick()?;
-        if let Some(key) = keys_in(key) {
-            start[key + 1] += 1;
+        for &target in of(source).iter().filter(kept) {
+            (low, high, total) = (low.min(target), high.max(target), total + 1);
         }
     }
-    for at in 0..size {
+    work.steps(sources.len() + total)?;
+    if total == 0 {
+        return Ok(Keyed::default());
+    }
+    let span = (high - low + 1) as usize;
+    let fill_bytes = span * size_of::<i32>();
+    held.add(lists_bytes(span, total) + fill_bytes)?;
+    let mut start = vec![0i32; span + 1];
+    for source in sources.clone() {
+        work.tick()?;
+        for &target in of(source).iter().filter(kept) {
+            start[(target - low) as usize + 1] += 1;
+        }
+    }
+    for at in 0..span {
         work.tick()?;
         start[at + 1] += start[at];
     }
-    let values_bytes = start[size] as usize * size_of::<i32>();
-    held.add(values_bytes)?;
-    let mut fill: Vec<i32> = start[..size].to_vec();
-    let mut values = vec![0i32; start[size] as usize];
-    for (at, &key) in keys.iter().enumerate() {
+    let mut fill: Vec<i32> = start[..span].to_vec();
+    let mut targets = vec![0i32; total];
+    for source in sources {
         work.tick()?;
-        if let Some(key) = keys_in(key) {
-            values[fill[key] as usize] = at as i32;
-            fill[key] += 1;
+        for &target in of(source).iter().filter(kept) {
+            let next = &mut fill[(target - low) as usize];
+            targets[*next as usize] = source;
+            *next += 1;
         }
     }
     drop(fill);
     held.release(fill_bytes);
-    Ok(Lists {
-        start,
-        targets: values,
+    Ok(Keyed {
+        low,
+        lists: Lists { start, targets },
     })
 }
 
 /// Strongly connected components, numbered so each comes after those it reaches.
 /// `per` steps paid per node and per edge before the walk reads them; the
 /// scratch counted by `held` while it lives, and the components after.
-pub(crate) fn components_of(
+pub(crate) fn components_of<E: Adjacent + ?Sized>(
     size: usize,
-    edges: &Lists,
+    edges: &E,
     per: usize,
     held: &mut Ticket,
     work: &mut Work,
@@ -184,219 +180,207 @@ fn first_seen(values: impl ExactSizeIterator<Item = i32>) -> Vec<i32> {
     kept
 }
 
+fn bit(bits: &[u64], at: i32) -> bool {
+    usize::try_from(at)
+        .ok()
+        .and_then(|at| bits.get(at / 64).map(|word| word & (1 << (at % 64)) != 0))
+        .unwrap_or(false)
+}
+
+/// The rewrites of a walk's sources: the distinct ones, each source's, and the nodes some
+/// rewrite reads as another.
+pub struct Contexts {
+    pub contexts: Vec<Context>,
+    // Per source from the first, its context; none when the walk rewrites nothing.
+    context_of: Option<(i32, Vec<u32>)>,
+    pub replace: Vec<Replace>,
+    // Every rewrite some context makes, as (from, to) and as (to, from), ascending.
+    rewrite_pairs: Vec<(i32, i32)>,
+    rewrite_into: Vec<(i32, i32)>,
+    // Bits by node: those some context rewrites.
+    is_from: Vec<u64>,
+}
+
+impl Contexts {
+    pub fn is_from(&self, node: i32) -> bool {
+        bit(&self.is_from, node)
+    }
+
+    pub fn rewrites_of(&self, from: i32) -> impl Iterator<Item = i32> + '_ {
+        keyed_by(&self.rewrite_pairs, from)
+    }
+
+    pub fn rewritten_into(&self, to: i32) -> impl Iterator<Item = i32> + '_ {
+        keyed_by(&self.rewrite_into, to)
+    }
+
+    pub fn rewritten(&self, context: usize, node: i32) -> i32 {
+        self.replace
+            .get(context)
+            .map_or(node, |replace| replace.get(node))
+    }
+}
+
+/// Sources grouped by context and roots: those of one identity read alike.
+pub struct Identities {
+    low: i32,
+    identity_of: Vec<i32>,
+    pub identity_context: Vec<i32>,
+    identity_sources: Lists,
+    // Per node, the identities whose context rewrites a node into it.
+    pub replacing_to: Keyed,
+}
+
+impl Identities {
+    pub fn identity(&self, source: i32) -> i32 {
+        source
+            .checked_sub(self.low)
+            .and_then(|at| usize::try_from(at).ok())
+            .and_then(|at| self.identity_of.get(at))
+            .copied()
+            .unwrap_or(-1)
+    }
+
+    pub fn sources_of(&self, identity: i32) -> &[i32] {
+        self.identity_sources.of(identity)
+    }
+
+    // Its first source, whose roots are every source's of it.
+    pub fn first(&self, identity: i32) -> i32 {
+        self.sources_of(identity).first().copied().unwrap_or(-1)
+    }
+}
+
+/// The sources each crossed-into node enters, and the nodes crossing into each.
+pub struct Entering {
+    pub owners: Keyed,
+    pub by_into: Keyed,
+}
+
+// Parts of a model, each built when a run first needs it and kept as its own entry (B6).
+struct Part<K, T>(Mutex<Cache<K, Arc<T>>>);
+
+impl<K, T> Default for Part<K, T> {
+    fn default() -> Self {
+        Part(Mutex::default())
+    }
+}
+
+impl<K: HeapBytes + Eq + std::hash::Hash, T: HeapBytes> Part<K, T> {
+    fn get(
+        &self,
+        work: &mut Work,
+        key: K,
+        build: impl FnOnce(&mut Ticket, &mut Work) -> Done<T>,
+    ) -> Done<Arc<T>> {
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let frame = match cache.find(work, &key)? {
+            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Build(frame) => frame,
+        };
+        let mut held = work.ticket();
+        let built = Arc::new(build(&mut held, work)?);
+        drop(held);
+        cache.keep_arc(work, frame, key, built.clone())?;
+        Ok(built)
+    }
+
+    fn evict(&self, victims: &FxSet<u64>) {
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.evict(victims);
+    }
+}
+
+/// Per kind and slot, the lists into each node from the nodes of that kind listing it there;
+/// shared by the walks, and the parts of walks, that read one slot alike.
+#[derive(Default)]
+pub struct Reverses(Part<(i32, usize), Keyed>);
+
+impl Reverses {
+    pub fn evict(&self, victims: &FxSet<u64>) {
+        self.0.evict(victims);
+    }
+}
+
 #[derive(Default)]
 struct Shadows {
     sets: Cache<usize, HybridSet>,
     chunks: Chunks,
 }
 
-/// One declared walk of a document, laid out for queries.
+/// One declared walk of a document, read from its records; what a query needs beyond them
+/// is built when it first does.
 pub struct Model {
     pub size: usize,
     pub walk: usize,
-    pub kinds: Vec<i32>,
-    pub step: Lists,
-    pub reverse_step: Lists,
-    pub roots: Lists,
-    pub root_listers: Lists,
-    pub rewrites: Lists,
-    pub pair_from: Vec<i32>,
-    pub pair_to: Vec<i32>,
-    pub subject_of: Vec<i32>,
-    pub crossing: Vec<u8>,
-    pub unresolved: Vec<u8>,
-    // The flagged nodes of `N` and sources, ascending.
-    pub unresolved_nodes: Vec<i32>,
-    pub unresolved_sources: Vec<i32>,
-    pub enter: Option<Lists>,
-    pub owners: Option<Lists>,
-    names: Vec<Option<Symbol>>,
-    pub by_into: Lists,
-    pub contexts: Vec<Context>,
-    pub identity_of: Vec<i32>,
-    pub identity_roots: Lists,
-    pub identity_context: Vec<i32>,
-    pub identity_sources: Lists,
-    pub is_from: Vec<u8>,
-    pub replace: Vec<Replace>,
-    // Every rewrite some context makes, as (from, to) and as (to, from), ascending.
-    pub rewrite_pairs: Vec<(i32, i32)>,
-    pub rewrite_into: Vec<(i32, i32)>,
-    pub replacing_to: Lists,
-    pub full: Components,
-    // Empty when the walk rewrites nothing, and the cut graph is the full one.
-    pub cut: Components,
-    pub frontiers: Lists,
-    pub frontier_of: Vec<i32>,
+    spec: Arc<Spec>,
+    records: Arc<Records>,
+    nodes: Range<i32>,
+    sources: Range<i32>,
+    intos: Range<i32>,
+    pair_kind: i32,
+    // Per form of `N`, and of `from`, whether it carries the walk's `unresolved` or
+    // `incomplete` flag.
+    flagged: [Vec<bool>; 2],
+    reverses: Arc<Reverses>,
+    entering: Part<(), Entering>,
+    contexts: Part<(), Contexts>,
+    identities: Part<(), Identities>,
     shadows: Mutex<Shadows>,
 }
 
+pub fn span_of(block: &[i32]) -> Range<i32> {
+    match (block.first(), block.last()) {
+        (Some(&first), Some(&last)) => first..last + 1,
+        _ => 0..0,
+    }
+}
+
 impl Model {
-    fn new(
-        spec: &Spec,
-        walk_at: usize,
-        records: &Records,
-        held: &mut Ticket,
+    /// The model of a walk, its kinds' nodes in `spans` (of `N`, `from` and `into`).
+    pub fn load(
+        spec: &Arc<Spec>,
+        walk_name: &str,
+        records: &Arc<Records>,
+        spans: impl Fn(i32) -> Range<i32>,
+        reverses: &Arc<Reverses>,
         work: &mut Work,
     ) -> Done<Model> {
+        let Some(walk_at) = spec.walks.iter().position(|walk| walk.name == walk_name) else {
+            return error(format!("The spec has no walk {walk_name}"));
+        };
         let walk = &spec.walks[walk_at];
-        let size = records.size;
-        work.steps(size)?;
-        held.add(size * size_of::<i32>())?;
-        let mut kinds = Vec::with_capacity(size);
-        for at in 0..size as i32 {
-            work.tick()?;
-            kinds.push(records.kind_of(at));
-        }
-        let slot = |kind: i32, at: usize, of: Option<usize>| -> Option<&[i32]> {
-            let of = of?;
-            (kinds[at] == kind && kind >= 0).then(|| records.list(at as i32, of))
-        };
-        let charged = |lists: Done<Lists>, work: &mut Work| {
-            lists.and_then(|lists| work.steps(lists.targets.len()).map(|()| lists))
-        };
-        let step = lists_of(size, |at| slot(walk.node, at, Some(walk.step)), held, work);
-        let step = charged(step, work)?;
-        let reverse_step = reverse_of(size, &step, held, work)?;
-        let roots = lists_of(size, |at| slot(walk.from, at, Some(walk.roots)), held, work);
-        let roots = charged(roots, work)?;
-        let root_listers = reverse_of(size, &roots, held, work)?;
-        let rewrite = walk.rewrite;
-        let rewrites = lists_of(
-            size,
-            |at| slot(walk.from, at, rewrite.map(|rewrite| rewrite.slot)),
-            held,
-            work,
-        );
-        let rewrites = charged(rewrites, work)?;
-        let pair_kind = rewrite.map_or(-1, |rewrite| {
+        let pair_kind = walk.rewrite.map_or(-1, |rewrite| {
             spec.kind(walk.from)
                 .and_then(|kind| kind.forms.get(kind.default_form))
                 .and_then(|form| form.slots.get(rewrite.slot))
                 .map_or(-1, |slot| slot.target_kind)
         });
-        let pair = |of: Option<usize>, work: &mut Work| -> Done<Vec<i32>> {
-            let mut pairs = Vec::with_capacity(size);
-            for at in 0..size {
-                work.tick()?;
-                pairs.push(
-                    slot(pair_kind, at, of)
-                        .and_then(|list| list.first().copied())
-                        .unwrap_or(-1),
-                );
-            }
-            Ok(pairs)
-        };
-        held.add(2 * size * size_of::<i32>())?;
-        let pair_from = pair(rewrite.map(|rewrite| rewrite.from), work)?;
-        let pair_to = pair(rewrite.map(|rewrite| rewrite.to), work)?;
-        let into_bytes = size * size_of::<i32>();
-        held.add(size * size_of::<i32>() + 2 * size + into_bytes)?;
-        let mut subject_of = vec![-1; size];
-        let mut crossing = vec![0u8; size];
-        let mut unresolved = vec![0u8; size];
-        let mut unresolved_nodes = Vec::new();
-        let mut unresolved_sources = Vec::new();
-        let mut into_keys = vec![-1; size];
-        for at in 0..size {
-            work.tick()?;
-            let kind = kinds[at];
-            if kind >= 0 && (kind == walk.node || kind == walk.from) {
-                let form = records.form_of(at as i32).unwrap_or(0);
-                let set = |flag: Option<WalkFlag>| {
-                    flag.and_then(|flag| flag.of(walk, kind))
-                        .is_some_and(|flag| spec.form_has(kind, form, flag))
-                };
-                if set(walk.unresolved) || set(walk.incomplete) {
-                    unresolved[at] = 1;
-                    let flagged = match kind == walk.node {
-                        true => &mut unresolved_nodes,
-                        false => &mut unresolved_sources,
-                    };
-                    held.room(flagged, 1)?;
-                    flagged.push(at as i32);
-                }
-            }
-            if kinds[at] != walk.node || kinds[at] < 0 {
-                continue;
-            }
-            if let Some(cross) = walk.cross
-                && let Some(&subject) = records.list(at as i32, cross.via).first()
-            {
-                subject_of[at] = subject;
-                if records.kind_of(subject) == cross.into {
-                    crossing[at] = 1;
-                    into_keys[at] = subject;
-                }
-            }
-        }
-        let by_into = keyed(size, &into_keys, held, work)?;
-        drop(into_keys);
-        held.release(into_bytes);
-        let enter = match walk.cross {
-            Some(cross) => Some(lists_of(
-                size,
-                |at| slot(cross.into, at, Some(cross.enter)),
-                held,
-                work,
-            )?),
-            None => None,
-        };
-        let owners = match &enter {
-            Some(enter) => Some(reverse_of(size, enter, held, work)?),
-            None => None,
-        };
-        held.add(size * (size_of::<Option<Symbol>>() + size_of::<i32>() + size_of::<u8>()))?;
-        let mut names = Vec::with_capacity(size);
-        for (at, &kind) in kinds.iter().enumerate() {
-            work.tick()?;
-            names.push(match walk.cross {
-                Some(cross) if kind == walk.from && kind >= 0 => {
-                    records.symbol(at as i32, cross.match_)
-                }
-                _ => None,
-            });
-        }
+        let flagged = [walk.node, walk.from].map(|kind| {
+            let forms = spec.kind(kind).map_or(0, |kind| kind.forms.len());
+            let set = |form: usize, flag: Option<crate::spec::WalkFlag>| {
+                flag.and_then(|flag| flag.of(walk, kind))
+                    .is_some_and(|flag| spec.form_has(kind, form, flag))
+            };
+            (0..forms)
+                .map(|form| set(form, walk.unresolved) || set(form, walk.incomplete))
+                .collect::<Vec<bool>>()
+        });
+        work.steps(flagged.iter().map(Vec::len).sum::<usize>() + 1)?;
         Ok(Model {
-            size,
+            size: records.size,
             walk: walk_at,
-            kinds,
-            step,
-            reverse_step,
-            roots,
-            root_listers,
-            rewrites,
-            pair_from,
-            pair_to,
-            subject_of,
-            crossing,
-            unresolved,
-            unresolved_nodes,
-            unresolved_sources,
-            enter,
-            owners,
-            names,
-            by_into,
-            contexts: Vec::new(),
-            identity_of: vec![-1; size],
-            identity_roots: no_lists(),
-            identity_context: Vec::new(),
-            identity_sources: no_lists(),
-            is_from: vec![0; size],
-            replace: Vec::new(),
-            rewrite_pairs: Vec::new(),
-            rewrite_into: Vec::new(),
-            replacing_to: no_lists(),
-            full: Components {
-                of: Vec::new(),
-                members: no_lists(),
-            },
-            cut: Components {
-                of: Vec::new(),
-                members: no_lists(),
-            },
-            frontiers: no_lists(),
-            frontier_of: Vec::new(),
+            spec: spec.clone(),
+            records: records.clone(),
+            nodes: spans(walk.node),
+            sources: spans(walk.from),
+            intos: walk.cross.map_or(0..0, |cross| spans(cross.into)),
+            pair_kind,
+            flagged,
+            reverses: reverses.clone(),
+            entering: Part::default(),
+            contexts: Part::default(),
+            identities: Part::default(),
             shadows: Mutex::default(),
         })
     }
@@ -406,245 +390,340 @@ impl Model {
         let Model {
             size: _,
             walk: _,
-            kinds,
-            step,
-            reverse_step,
-            roots,
-            root_listers,
-            rewrites,
-            pair_from,
-            pair_to,
-            subject_of,
-            crossing,
-            unresolved,
-            unresolved_nodes,
-            unresolved_sources,
-            enter,
-            owners,
-            names,
-            by_into,
+            spec: _,
+            records: _,
+            nodes: _,
+            sources: _,
+            intos: _,
+            pair_kind: _,
+            flagged,
+            reverses: _,
+            entering,
             contexts,
-            identity_of,
-            identity_roots,
-            identity_context,
-            identity_sources,
-            is_from,
-            replace,
-            rewrite_pairs,
-            rewrite_into,
-            replacing_to,
-            full,
-            cut,
-            frontiers,
-            frontier_of,
+            identities,
             shadows,
         } = self;
         vec![
-            ("model.kinds", Box::new(kinds)),
-            ("model.step", Box::new(step)),
-            ("model.reverse_step", Box::new(reverse_step)),
-            ("model.roots", Box::new((roots, root_listers))),
-            ("model.rewrites", Box::new((rewrites, pair_from, pair_to))),
-            ("model.subject_of", Box::new(subject_of)),
-            ("model.flags", Box::new((crossing, unresolved, is_from))),
-            (
-                "model.unresolved",
-                Box::new((unresolved_nodes, unresolved_sources)),
-            ),
-            ("model.enter", Box::new((enter, owners))),
-            ("model.names", Box::new(names)),
-            ("model.by_into", Box::new(by_into)),
-            (
-                "model.contexts",
-                Box::new((contexts, replace, rewrite_pairs, rewrite_into, replacing_to)),
-            ),
-            (
-                "model.identities",
-                Box::new((
-                    identity_of,
-                    identity_roots,
-                    identity_context,
-                    identity_sources,
-                )),
-            ),
-            ("model.full", Box::new(full)),
-            ("model.cut", Box::new(cut)),
-            ("model.frontiers", Box::new((frontiers, frontier_of))),
+            ("model.flagged", Box::new(flagged)),
+            ("model.entering", Box::new(entering)),
+            ("model.identities", Box::new(identities)),
             ("model.shadows", Box::new(shadows)),
+            ("model.contexts", Box::new(contexts)),
         ]
     }
 
-    pub fn has_rewrites(&self) -> bool {
-        self.contexts.len() > 1
+    fn walk_of(&self) -> &Walk {
+        &self.spec.walks[self.walk]
     }
 
-    /// The model, and the ticket that counts its bytes toward the run until the engine keeps it.
-    pub fn load(
-        spec: &Spec,
-        walk_name: &str,
-        records: &Records,
-        work: &mut Work,
-    ) -> Done<(Model, Ticket)> {
-        let Some(walk_at) = spec.walks.iter().position(|walk| walk.name == walk_name) else {
-            return error(format!("The spec has no walk {walk_name}"));
-        };
-        let mut held = work.ticket();
-        let mut model = Model::new(spec, walk_at, records, &mut held, work)?;
-        work.steps(model.size)?;
-        model.index_identities(&spec.walks[walk_at], &mut held, work)?;
-        model.full = components_of(model.size, &model.step, 1, &mut held, work)?;
-        if model.has_rewrites() {
-            let cut = model.cut_edges(&mut held, work)?;
-            work.steps(model.step.targets.len() - cut.targets.len())?;
-            model.cut = components_of(model.size, &cut, 1, &mut held, work)?;
-            drop(cut);
-            work.steps(model.size + model.step.targets.len())?;
-            model.index_frontiers(&mut held, work)?;
+    pub fn nodes(&self) -> Range<i32> {
+        self.nodes.clone()
+    }
+
+    pub fn crosses(&self) -> bool {
+        self.walk_of().cross.is_some()
+    }
+
+    pub fn kind(&self, at: i32) -> i32 {
+        self.records.kind_of(at)
+    }
+
+    pub fn is_source(&self, at: i32) -> bool {
+        let from = self.walk_of().from;
+        from >= 0 && self.kind(at) == from
+    }
+
+    fn slot(&self, kind: i32, at: i32, slot: usize) -> &[i32] {
+        match kind >= 0 && self.kind(at) == kind {
+            true => self.records.list(at, slot),
+            false => &[],
         }
-        held.shrink(model.heap_bytes());
-        Ok((model, held))
     }
 
-    fn index_identities(&mut self, walk: &Walk, held: &mut Ticket, work: &mut Work) -> Done<()> {
-        let mut scratch = work.ticket();
-        let mut context_of: FxMap<Vec<i32>, usize> = FxMap::default();
-        scratch.room(&mut context_of, 1)?;
-        context_of.insert(Vec::new(), 0);
-        held.room(&mut self.contexts, 1)?;
-        self.contexts.push(Context {
+    pub fn step(&self, at: i32) -> &[i32] {
+        let walk = self.walk_of();
+        self.slot(walk.node, at, walk.step)
+    }
+
+    pub fn roots(&self, at: i32) -> &[i32] {
+        let walk = self.walk_of();
+        self.slot(walk.from, at, walk.roots)
+    }
+
+    pub fn rewrites(&self, at: i32) -> &[i32] {
+        let walk = self.walk_of();
+        match walk.rewrite {
+            Some(rewrite) => self.slot(walk.from, at, rewrite.slot),
+            None => &[],
+        }
+    }
+
+    /// The `from` and `to` of a rewrite pair, each -1 where it names none.
+    pub fn pair(&self, at: i32) -> (i32, i32) {
+        let Some(rewrite) = self.walk_of().rewrite else {
+            return (-1, -1);
+        };
+        let first = |slot| self.slot(self.pair_kind, at, slot).first().copied();
+        (
+            first(rewrite.from).unwrap_or(-1),
+            first(rewrite.to).unwrap_or(-1),
+        )
+    }
+
+    pub fn subject_of(&self, at: i32) -> i32 {
+        let walk = self.walk_of();
+        walk.cross
+            .and_then(|cross| self.slot(walk.node, at, cross.via).first().copied())
+            .unwrap_or(-1)
+    }
+
+    pub fn crossing(&self, at: i32) -> bool {
+        self.walk_of()
+            .cross
+            .is_some_and(|cross| self.kind(self.subject_of(at)) == cross.into && cross.into >= 0)
+    }
+
+    pub fn unresolved(&self, at: i32) -> bool {
+        let walk = self.walk_of();
+        let kind = self.kind(at);
+        if kind < 0 {
+            return false;
+        }
+        let flags = match kind {
+            _ if kind == walk.node => &self.flagged[0],
+            _ if kind == walk.from => &self.flagged[1],
+            _ => return false,
+        };
+        let form = self.records.form_of(at).unwrap_or(0);
+        flags.get(form).copied().unwrap_or(false)
+    }
+
+    pub fn flagged(&self, held: &mut Ticket, work: &mut Work) -> Done<(Vec<i32>, Vec<i32>)> {
+        let mut found = (Vec::new(), Vec::new());
+        let walk = self.walk_of();
+        let spans = [
+            (walk.node, &self.nodes, &mut found.0),
+            (walk.from, &self.sources, &mut found.1),
+        ];
+        // A source of a walk from `N` is a node of `N`, flagged as one.
+        let both = [true, walk.from != walk.node];
+        for (((kind, span, list), flags), read) in spans.into_iter().zip(&self.flagged).zip(both) {
+            if !read || !flags.contains(&true) {
+                continue;
+            }
+            work.steps(span.len())?;
+            for at in span.clone() {
+                work.tick()?;
+                if self.kind(at) == kind && self.unresolved(at) {
+                    held.room(list, 1)?;
+                    list.push(at);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    pub fn enter(&self, into: i32) -> &[i32] {
+        match self.walk_of().cross {
+            Some(cross) => self.slot(cross.into, into, cross.enter),
+            None => &[],
+        }
+    }
+
+    pub fn name(&self, at: i32) -> Option<Symbol> {
+        let walk = self.walk_of();
+        let cross = walk.cross?;
+        (self.is_source(at))
+            .then(|| self.records.symbol(at, cross.match_))
+            .flatten()
+    }
+
+    pub fn reverse(&self, work: &mut Work) -> Done<Arc<Keyed>> {
+        let walk = self.walk_of();
+        self.reversed((walk.node, walk.step), self.nodes.clone(), work)
+    }
+
+    pub fn listers(&self, work: &mut Work) -> Done<Arc<Keyed>> {
+        let walk = self.walk_of();
+        self.reversed((walk.from, walk.roots), self.sources.clone(), work)
+    }
+
+    // `span` holds every node of the key's kind.
+    fn reversed(&self, key: (i32, usize), span: Range<i32>, work: &mut Work) -> Done<Arc<Keyed>> {
+        let (kind, slot) = key;
+        self.reverses.0.get(work, key, |held, work| {
+            reverse(span, self.size, |at| self.slot(kind, at, slot), held, work)
+        })
+    }
+
+    pub fn entering(&self, work: &mut Work) -> Done<Arc<Entering>> {
+        self.entering.get(work, (), |held, work| {
+            let owners = reverse(
+                self.intos.clone(),
+                self.size,
+                |at| self.enter(at),
+                held,
+                work,
+            )?;
+            let walk = self.walk_of();
+            let by_into = match walk.cross {
+                Some(cross) => reverse(
+                    self.nodes.clone(),
+                    self.size,
+                    |at| {
+                        let via = self.slot(walk.node, at, cross.via);
+                        match via.first() {
+                            Some(&subject) if self.kind(subject) == cross.into => &via[..1],
+                            _ => &[],
+                        }
+                    },
+                    held,
+                    work,
+                )?,
+                None => Keyed::default(),
+            };
+            Ok(Entering { owners, by_into })
+        })
+    }
+
+    pub fn contexts(&self, work: &mut Work) -> Done<Arc<Contexts>> {
+        self.contexts
+            .get(work, (), |held, work| self.index_contexts(held, work))
+    }
+
+    pub fn identities(&self, work: &mut Work) -> Done<Arc<Identities>> {
+        let contexts = self.contexts(work)?;
+        self.identities.get(work, (), |held, work| {
+            self.index_identities(&contexts, held, work)
+        })
+    }
+
+    /// The context of a source of the walk; none for a node that is none.
+    pub fn context_of(&self, contexts: &Contexts, source: i32) -> Option<usize> {
+        if !self.is_source(source) {
+            return None;
+        }
+        let Some((low, of)) = &contexts.context_of else {
+            return Some(0);
+        };
+        let at = usize::try_from(source - low).ok()?;
+        of.get(at).map(|&context| context as usize)
+    }
+
+    fn index_contexts(&self, held: &mut Ticket, work: &mut Work) -> Done<Contexts> {
+        let mut contexts = Contexts {
+            contexts: Vec::new(),
+            context_of: None,
+            replace: Vec::new(),
+            rewrite_pairs: Vec::new(),
+            rewrite_into: Vec::new(),
+            is_from: Vec::new(),
+        };
+        held.room(&mut contexts.contexts, 1)?;
+        contexts.contexts.push(Context {
             pairs: Vec::new(),
             to_keys: Vec::new(),
             from_keys: Vec::new(),
             shadow: 0,
         });
-        let mut identity_of_key: FxMap<(usize, Vec<i32>), usize> = FxMap::default();
-        let mut roots: Vec<Vec<i32>> = Vec::new();
-        let mut contexts: Vec<i32> = Vec::new();
-        let mut sources: Vec<Vec<i32>> = Vec::new();
-        for source in 0..self.size {
-            work.tick()?;
-            if self.kinds[source] != walk.from {
-                continue;
-            }
-            let rewrites = self.rewrites.of(source as i32);
-            let pairs_bytes = 2 * rewrites.len() * size_of::<i32>();
-            scratch.add(pairs_bytes)?;
-            let mut pairs = Vec::with_capacity(2 * rewrites.len());
-            for &rewrite in rewrites {
+        if self.walk_of().rewrite.is_some() {
+            let mut scratch = work.ticket();
+            let span = self.sources.clone();
+            held.add(span.len() * size_of::<u32>())?;
+            let mut context_of = Vec::with_capacity(span.len());
+            let words = self.size.div_ceil(64);
+            held.add(words * size_of::<u64>())?;
+            contexts.is_from = vec![0; words];
+            let mut known: FxMap<Vec<i32>, u32> = FxMap::default();
+            scratch.room(&mut known, 1)?;
+            known.insert(Vec::new(), 0);
+            work.steps(span.len())?;
+            for source in span.clone() {
                 work.tick()?;
-                pairs.push(self.pair_from.get(rewrite as usize).copied().unwrap_or(-1));
-                pairs.push(self.pair_to.get(rewrite as usize).copied().unwrap_or(-1));
-            }
-            let context = match context_of.get(&pairs) {
-                Some(&context) => {
-                    drop(pairs);
-                    scratch.release(pairs_bytes);
-                    context
+                if !self.is_source(source) {
+                    context_of.push(0);
+                    continue;
                 }
-                None => {
-                    let context = self.contexts.len();
-                    for [to, _] in pairs.as_chunks::<2>().0 {
-                        if let Some(mark) = usize::try_from(*to)
-                            .ok()
-                            .and_then(|at| self.is_from.get_mut(at))
-                        {
-                            *mark = 1;
-                        }
+                let rewrites = self.rewrites(source);
+                let pairs_bytes = 2 * rewrites.len() * size_of::<i32>();
+                work.steps(rewrites.len())?;
+                scratch.add(pairs_bytes)?;
+                let mut pairs = Vec::with_capacity(2 * rewrites.len());
+                for &rewrite in rewrites {
+                    let (from, to) = self.pair(rewrite);
+                    pairs.extend([from, to]);
+                }
+                let context = match known.get(&pairs) {
+                    Some(&context) => {
+                        drop(pairs);
+                        scratch.release(pairs_bytes);
+                        context
                     }
-                    held.room(&mut self.contexts, 1)?;
-                    scratch.room(&mut context_of, 1)?;
-                    // The pairs' copy and the keys each side lists, and one side's set of seen keys at a time.
-                    let seen = table_bytes_for::<i32>(pairs.len() / 2);
-                    held.add(2 * pairs_bytes)?;
-                    scratch.add(seen)?;
-                    self.contexts.push(Context {
-                        to_keys: first_seen(pairs.as_chunks::<2>().0.iter().map(|[to, _]| *to)),
-                        from_keys: first_seen(
-                            pairs.as_chunks::<2>().0.iter().map(|[_, from]| *from),
-                        ),
-                        pairs: pairs.clone(),
-                        shadow: 0,
-                    });
-                    scratch.release(seen);
-                    context_of.insert(pairs, context);
-                    context
-                }
-            };
-            let listed = self.roots.of(source as i32);
-            let listed_bytes = size_of_val(listed);
-            let next = roots.len();
-            scratch.add(listed_bytes)?;
-            let key = (context, listed.to_vec());
-            let identity = match identity_of_key.get(&key) {
-                Some(&identity) => {
-                    drop(key);
-                    scratch.release(listed_bytes);
-                    identity
-                }
-                None => {
-                    scratch.add(listed_bytes)?;
-                    scratch.room(&mut identity_of_key, 1)?;
-                    scratch.room(&mut roots, 1)?;
-                    held.room(&mut contexts, 1)?;
-                    scratch.room(&mut sources, 1)?;
-                    identity_of_key.insert(key, next);
-                    roots.push(listed.to_vec());
-                    contexts.push(context as i32);
-                    sources.push(Vec::new());
-                    next
-                }
-            };
-            scratch.room(&mut sources[identity], 1)?;
-            sources[identity].push(source as i32);
-            self.identity_of[source] = identity as i32;
-        }
-        drop(identity_of_key);
-        drop(context_of);
-        let mut replacing = Groups::new(work);
-        for (identity, &context) in contexts.iter().enumerate() {
-            work.tick()?;
-            for &to in &self.contexts[context as usize].from_keys {
-                work.tick()?;
-                replacing.push(to, identity as i32)?;
+                    None => {
+                        let context = contexts.contexts.len() as u32;
+                        for [from, _] in pairs.as_chunks::<2>().0 {
+                            if let Ok(at) = usize::try_from(*from)
+                                && at < self.size
+                            {
+                                contexts.is_from[at / 64] |= 1 << (at % 64);
+                            }
+                        }
+                        held.room(&mut contexts.contexts, 1)?;
+                        scratch.room(&mut known, 1)?;
+                        // The pairs' copy and the keys each side lists, and one side's set of seen keys at a time.
+                        let seen = table_bytes_for::<i32>(pairs.len() / 2);
+                        held.add(2 * pairs_bytes)?;
+                        scratch.add(seen)?;
+                        contexts.contexts.push(Context {
+                            to_keys: first_seen(
+                                pairs.as_chunks::<2>().0.iter().map(|[from, _]| *from),
+                            ),
+                            from_keys: first_seen(
+                                pairs.as_chunks::<2>().0.iter().map(|[_, to]| *to),
+                            ),
+                            pairs: pairs.clone(),
+                            shadow: 0,
+                        });
+                        scratch.release(seen);
+                        known.insert(pairs, context);
+                        context
+                    }
+                };
+                context_of.push(context);
             }
+            drop(known);
+            contexts.context_of = Some((span.start, context_of));
         }
-        self.replacing_to = lists_of(
-            self.size,
-            |at| replacing.get(&(at as i32)).map(Vec::as_slice),
-            held,
-            work,
-        )?;
-        drop(replacing);
-        self.identity_roots = lists_of(roots.len(), |at| Some(&roots[at]), held, work)?;
-        self.identity_sources = lists_of(sources.len(), |at| Some(&sources[at]), held, work)?;
-        drop((roots, sources));
-        self.identity_context = contexts;
-        let pairs = self.contexts.iter().map(|context| context.pairs.len() / 2);
+        let pairs = contexts
+            .contexts
+            .iter()
+            .map(|context| context.pairs.len() / 2);
         let replace_bytes = pairs.sum::<usize>() * size_of::<(i32, i32)>();
-        held.add(self.contexts.len() * size_of::<Replace>() + replace_bytes)?;
-        let mut replace = Vec::with_capacity(self.contexts.len());
-        for context in &self.contexts {
+        held.add(contexts.contexts.len() * size_of::<Replace>() + replace_bytes)?;
+        let mut replace = Vec::with_capacity(contexts.contexts.len());
+        for context in &contexts.contexts {
             work.tick()?;
             replace.push(Replace::new(&context.pairs));
         }
-        self.replace = replace;
-        let total = self.replace.iter().map(|replace| replace.pairs().len());
+        contexts.replace = replace;
+        let total = contexts.replace.iter().map(|replace| replace.pairs().len());
         let total = total.sum::<usize>();
         work.steps(2 * total)?;
         charge_sort(2 * total, work)?;
         held.add(2 * total * size_of::<(i32, i32)>())?;
         let mut pairs = Vec::with_capacity(total);
-        for replace in &self.replace {
+        for replace in &contexts.replace {
             pairs.extend_from_slice(replace.pairs());
         }
         pairs.sort_unstable();
         pairs.dedup();
         let mut into: Vec<(i32, i32)> = pairs.iter().map(|&(from, to)| (to, from)).collect();
         into.sort_unstable();
-        self.rewrite_pairs = pairs;
-        self.rewrite_into = into;
+        contexts.rewrite_pairs = pairs;
+        contexts.rewrite_into = into;
+        let mut scratch = work.ticket();
         let mut shadows: FxMap<Vec<i32>, usize> = FxMap::default();
-        for (context, replace) in self.contexts.iter_mut().zip(&self.replace) {
+        for (context, replace) in contexts.contexts.iter_mut().zip(&contexts.replace) {
             let listed = replace.nodes();
             let bytes = listed.len() * size_of::<i32>();
             scratch.add(bytes)?;
@@ -667,115 +746,75 @@ impl Model {
                 }
             };
         }
-        Ok(())
+        Ok(contexts)
     }
 
-    fn cut_edges(&self, held: &mut Ticket, work: &mut Work) -> Done<Lists> {
-        let kept = |target: &i32| self.is_from[*target as usize] == 0;
-        let mut total = 0;
-        for at in 0..self.size {
+    fn index_identities(
+        &self,
+        contexts: &Contexts,
+        held: &mut Ticket,
+        work: &mut Work,
+    ) -> Done<Identities> {
+        let span = self.sources.clone();
+        let mut scratch = work.ticket();
+        held.add(span.len() * size_of::<i32>())?;
+        let mut identity_of = vec![-1; span.len()];
+        let mut identity_of_key: FxMap<(usize, &[i32]), usize> = FxMap::default();
+        let mut contexts_of: Vec<i32> = Vec::new();
+        let mut sources: Vec<Vec<i32>> = Vec::new();
+        work.steps(span.len())?;
+        for source in span.clone() {
             work.tick()?;
-            total += self
-                .step
-                .of(at as i32)
-                .iter()
-                .filter(|target| kept(target))
-                .count();
-        }
-        held.add(lists_bytes(self.size, total))?;
-        let mut start = Vec::with_capacity(self.size + 1);
-        let mut targets = Vec::with_capacity(total);
-        start.push(0);
-        for at in 0..self.size {
-            work.tick()?;
-            targets.extend(self.step.of(at as i32).iter().copied().filter(kept));
-            start.push(targets.len() as i32);
-        }
-        Ok(Lists { start, targets })
-    }
-
-    // Per component of the graph without edges into rewritten nodes: the
-    // rewritten nodes first met below it. Sets are shared where one stands for
-    // another; past a budget linear in the graph a set is left to the walk.
-    fn index_frontiers(&mut self, held: &mut Ticket, work: &mut Work) -> Done<()> {
-        let count = self.cut.members.count();
-        held.add(count * size_of::<i32>())?;
-        let mut frontier_of = vec![NONE; count];
-        let mut sets = Lists::default();
-        held.add(sets.heap_bytes())?;
-        let mut budget = 8 * (self.size + self.step.targets.len()) as i64;
-        let before = held.bytes();
-        for component in 0..count {
-            let (mut own, mut below) = (Vec::new(), Vec::new());
-            for &at in self.cut.members.of(component as i32) {
-                work.tick()?;
-                for &target in self.step.of(at) {
-                    work.tick()?;
-                    if self.is_from[target as usize] != 0 {
-                        held.room(&mut own, 1)?;
-                        own.push(target);
-                        continue;
-                    }
-                    let child = self.cut.of[target as usize];
-                    if child != component as i32 {
-                        let known = frontier_of[child as usize];
-                        let has = known == MANY || (known >= 0 && !sets.of(known).is_empty());
-                        if has && !below.contains(&known) {
-                            held.room(&mut below, 1)?;
-                            below.push(known);
-                        }
-                    }
-                }
-            }
-            frontier_of[component] = if below.contains(&MANY) {
-                MANY
-            } else if below.len() == 1
-                && own
-                    .iter()
-                    .all(|node| sets.of(below[0]).binary_search(node).is_ok())
-            {
-                below[0]
-            } else if own.is_empty() && below.is_empty() {
-                NONE
-            } else {
-                let cost = own.len() as i64
-                    + below
-                        .iter()
-                        .map(|&set| sets.of(set).len() as i64)
-                        .sum::<i64>();
-                if cost > budget {
-                    MANY
-                } else {
-                    budget -= cost;
-                    let mut all = own;
-                    let more = cost as usize - all.len();
-                    held.room(&mut all, more)?;
-                    for &set in &below {
-                        all.extend_from_slice(sets.of(set));
-                    }
-                    all.sort_unstable();
-                    all.dedup();
-                    held.room(&mut sets.targets, all.len())?;
-                    held.room(&mut sets.start, 1)?;
-                    sets.targets.extend_from_slice(&all);
-                    sets.start.push(sets.targets.len() as i32);
-                    sets.start.len() as i32 - 2
+            let Some(context) = self.context_of(contexts, source) else {
+                continue;
+            };
+            let listed = self.roots(source);
+            let next = contexts_of.len();
+            let identity = match identity_of_key.get(&(context, listed)) {
+                Some(&identity) => identity,
+                None => {
+                    scratch.room(&mut identity_of_key, 1)?;
+                    held.room(&mut contexts_of, 1)?;
+                    scratch.room(&mut sources, 1)?;
+                    identity_of_key.insert((context, listed), next);
+                    contexts_of.push(context as i32);
+                    sources.push(Vec::new());
+                    next
                 }
             };
-            held.shrink(before + sets.heap_bytes());
+            scratch.room(&mut sources[identity], 1)?;
+            sources[identity].push(source);
+            identity_of[(source - span.start) as usize] = identity as i32;
         }
-        self.frontiers = sets;
-        self.frontier_of = frontier_of;
-        Ok(())
+        drop(identity_of_key);
+        let count = contexts_of.len();
+        let identity_sources = lists_of(count, |at| Some(&sources[at]), held, work)?;
+        drop(sources);
+        let replacing_to = reverse(
+            0..count as i32,
+            self.size,
+            |identity| &contexts.contexts[contexts_of[identity as usize] as usize].from_keys,
+            held,
+            work,
+        )?;
+        Ok(Identities {
+            low: span.start,
+            identity_of,
+            identity_context: contexts_of,
+            identity_sources,
+            replacing_to,
+        })
     }
 
     /// The nodes that reach, unrewritten, a node with a step into one the
     /// context rewrites. Built on first use, once for all contexts rewriting
     /// the same nodes.
     pub fn shadow(&self, context: usize, work: &mut Work) -> Done<HybridSet> {
-        let Some(of) = self.contexts.get(context) else {
+        let contexts = self.contexts(work)?;
+        let Some(of) = contexts.contexts.get(context) else {
             return error(format!("The walk has no context {context}"));
         };
+        let reverse = self.reverse(work)?;
         let key = of.shadow;
         let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
         let frame = match shadows.sets.find(work, &key)? {
@@ -786,7 +825,7 @@ impl Model {
         let mut marked = vec![false; self.size];
         let mut found: Vec<u32> = Vec::new();
         let mut add_parents = |node: i32, found: &mut Vec<u32>| -> Done<()> {
-            for &parent in self.reverse_step.of(node) {
+            for &parent in reverse.of(node) {
                 if let Some(mark) = marked.get_mut(parent as usize)
                     && !*mark
                 {
@@ -798,13 +837,13 @@ impl Model {
             Ok(())
         };
         for &from in &of.to_keys {
-            work.steps(self.reverse_step.of(from).len())?;
+            work.steps(reverse.of(from).len())?;
             add_parents(from, &mut found)?;
         }
         let mut at = 0;
         while at < found.len() {
             let node = found[at] as i32;
-            work.steps(self.reverse_step.of(node).len() + 1)?;
+            work.steps(reverse.of(node).len() + 1)?;
             add_parents(node, &mut found)?;
             at += 1;
         }
@@ -817,56 +856,39 @@ impl Model {
     }
 
     pub fn evict(&self, victims: &FxSet<u64>) {
+        self.entering.evict(victims);
+        self.identities.evict(victims);
+        self.contexts.evict(victims);
         let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
         shadows.sets.evict(victims);
         shadows.chunks.prune();
     }
+}
 
-    pub fn name(&self, at: i32) -> Option<Symbol> {
-        usize::try_from(at)
-            .ok()
-            .and_then(|at| self.names.get(at).copied().flatten())
+// Counted before it is made, and paced a node at a time.
+fn lists_of<'a>(
+    size: usize,
+    of: impl Fn(usize) -> Option<&'a [i32]>,
+    held: &mut Ticket,
+    work: &mut Work,
+) -> Done<Lists> {
+    let mut total = 0;
+    for at in 0..size {
+        work.tick()?;
+        total += of(at).map_or(0, <[i32]>::len);
     }
-
-    pub fn sources_of(&self, identity: i32) -> &[i32] {
-        self.identity_sources.of(identity)
+    held.add(lists_bytes(size, total))?;
+    let mut start = Vec::with_capacity(size + 1);
+    let mut targets = Vec::with_capacity(total);
+    start.push(0);
+    for at in 0..size {
+        work.tick()?;
+        if let Some(list) = of(at) {
+            targets.extend_from_slice(list);
+        }
+        start.push(targets.len() as i32);
     }
-
-    pub fn context_of(&self, source: i32) -> Option<usize> {
-        let identity = usize::try_from(source)
-            .ok()
-            .and_then(|at| self.identity_of.get(at))
-            .copied()?;
-        let context = usize::try_from(identity)
-            .ok()
-            .and_then(|at| self.identity_context.get(at))
-            .copied()?;
-        usize::try_from(context)
-            .ok()
-            .filter(|&context| context < self.contexts.len())
-    }
-
-    pub fn identity(&self, source: i32) -> i32 {
-        usize::try_from(source)
-            .ok()
-            .and_then(|at| self.identity_of.get(at))
-            .copied()
-            .unwrap_or(-1)
-    }
-
-    pub fn rewrites_of(&self, from: i32) -> impl Iterator<Item = i32> + '_ {
-        keyed_by(&self.rewrite_pairs, from)
-    }
-
-    pub fn rewritten_into(&self, to: i32) -> impl Iterator<Item = i32> + '_ {
-        keyed_by(&self.rewrite_into, to)
-    }
-
-    pub fn rewritten(&self, context: usize, node: i32) -> i32 {
-        self.replace
-            .get(context)
-            .map_or(node, |replace| replace.get(node))
-    }
+    Ok(Lists { start, targets })
 }
 
 fn keyed_by(pairs: &[(i32, i32)], key: i32) -> impl Iterator<Item = i32> + '_ {
@@ -877,69 +899,94 @@ fn keyed_by(pairs: &[(i32, i32)], key: i32) -> impl Iterator<Item = i32> + '_ {
         .map(|&(_, value)| value)
 }
 
+impl HeapBytes for Keyed {
+    fn heap_bytes(&self) -> usize {
+        self.lists.heap_bytes()
+    }
+}
+
 impl HeapBytes for Context {
     fn heap_bytes(&self) -> usize {
         self.pairs.heap_bytes() + self.to_keys.heap_bytes() + self.from_keys.heap_bytes()
     }
 }
 
-impl HeapBytes for Model {
+impl HeapBytes for Contexts {
     fn heap_bytes(&self) -> usize {
-        let lists = [
-            &self.step,
-            &self.reverse_step,
-            &self.roots,
-            &self.root_listers,
-            &self.rewrites,
-            &self.by_into,
-            &self.identity_roots,
-            &self.identity_sources,
-            &self.replacing_to,
-            &self.frontiers,
-        ];
-        let flat = [
-            &self.kinds,
-            &self.pair_from,
-            &self.pair_to,
-            &self.subject_of,
-            &self.identity_of,
-            &self.identity_context,
-            &self.frontier_of,
-        ];
-        lists.iter().map(|lists| lists.heap_bytes()).sum::<usize>()
-            + flat.iter().map(|values| values.heap_bytes()).sum::<usize>()
-            + self.crossing.heap_bytes()
-            + self.unresolved.heap_bytes()
-            + self.unresolved_nodes.heap_bytes()
-            + self.unresolved_sources.heap_bytes()
-            + self.is_from.heap_bytes()
-            + self.enter.heap_bytes()
-            + self.owners.heap_bytes()
-            + self.names.heap_bytes()
-            + self.contexts.heap_bytes()
+        self.contexts.heap_bytes()
+            + self
+                .context_of
+                .as_ref()
+                .map_or(0, |(_, of)| of.heap_bytes())
             + self.replace.heap_bytes()
             + self.rewrite_pairs.heap_bytes()
             + self.rewrite_into.heap_bytes()
-            + self.full.heap_bytes()
-            + self.cut.heap_bytes()
+            + self.is_from.heap_bytes()
+    }
+}
+
+impl HeapBytes for Identities {
+    fn heap_bytes(&self) -> usize {
+        self.identity_of.heap_bytes()
+            + self.identity_context.heap_bytes()
+            + self.identity_sources.heap_bytes()
+            + self.replacing_to.heap_bytes()
+    }
+}
+
+impl HeapBytes for Entering {
+    fn heap_bytes(&self) -> usize {
+        self.owners.heap_bytes() + self.by_into.heap_bytes()
+    }
+}
+
+impl HeapBytes for Model {
+    fn heap_bytes(&self) -> usize {
+        self.flagged.iter().map(HeapBytes::heap_bytes).sum()
+    }
+}
+
+#[cfg(test)]
+impl Model {
+    /// A walk's model over records, each kind's span found by scanning them.
+    pub fn testing(spec: &Arc<Spec>, walk: &str, records: Records) -> Model {
+        let records = Arc::new(records);
+        let spans = |kind: i32| {
+            let block: Vec<i32> = (0..records.size as i32)
+                .filter(|&at| records.kind_of(at) == kind)
+                .collect();
+            span_of(&block)
+        };
+        let reverses = Arc::new(Reverses::default());
+        let mut work = crate::work::unmetered();
+        Model::load(spec, walk, &records, spans, &reverses, &mut work).expect("model")
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::Model;
     use crate::graph::records::Records;
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::work::unmetered;
 
+    fn routes() -> Model {
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
+        let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
+        Model::testing(&spec, "route", records)
+    }
+
     #[test]
     fn shares_a_shadow_between_contexts_and_charges_each_run_for_it() {
-        let spec = Spec::compile(ROUTES).expect("spec");
-        let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
-        let (model, _held) =
-            Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
-        let (Some(one), Some(other)) = (model.context_of(6), model.context_of(7)) else {
+        let model = routes();
+        let contexts = model.contexts(&mut unmetered()).expect("contexts");
+        let (Some(one), Some(other)) = (
+            model.context_of(&contexts, 6),
+            model.context_of(&contexts, 7),
+        ) else {
             panic!("both routes rewrite");
         };
         assert_ne!(one, other);
