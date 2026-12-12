@@ -314,9 +314,12 @@ impl Search<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::Relation;
     use crate::graph::records::Records;
     use crate::query::model::Model;
+    use crate::query::relation::Reading;
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::util::bytes::HeapBytes;
@@ -328,16 +331,10 @@ mod tests {
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
         let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
         let from = spec.walks[model.walk].from;
-        let relation = Relation::build(
-            &model,
-            from,
-            &[6, 7],
-            &[0],
-            None,
-            &[0, 2, 3],
-            &mut unmetered(),
-        )
-        .expect("build");
+        let reading = Reading::read(&model, from, &[6, 7], None, &mut unmetered()).expect("read");
+        let relation =
+            Relation::build(Arc::new(reading), false, &[0], &[0, 2, 3], &mut unmetered())
+                .expect("build");
         let held = |keep: bool| {
             let mut work = unmetered();
             let found = relation

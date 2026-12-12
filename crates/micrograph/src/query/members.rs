@@ -7,7 +7,7 @@ use rustc_hash::FxHashMap as FxMap;
 
 /// Which walk sources a crossing continues from: every one its `into`
 /// lists, or only those whose `match` field equals the crossing source's.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Entry {
     All,
     Matching,

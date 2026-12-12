@@ -109,13 +109,17 @@ impl Cursor {
         self.end(engine, largest)
     }
 
+    // The answer goes before the run's cache entries, which keep what something still holds.
     fn fail(&mut self, engine: &mut Engine, fail: Fail) -> Done<()> {
         self.items = None;
-        engine.drop_run(&self.work);
-        if let Err(failure) = reported::<()>(Err(fail))? {
+        let reported = reported::<()>(Err(fail));
+        if let Ok(Err(failure)) = reported {
             self.outcome = Err(failure);
+            engine.drop_run(&self.work);
+            return Ok(());
         }
-        Ok(())
+        engine.drop_run(&self.work);
+        reported.map(|_| ())
     }
 
     // The end is held at its longest before its stats are read, so `held` counts it.
