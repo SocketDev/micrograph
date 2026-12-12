@@ -362,6 +362,10 @@ async function main(argv: readonly string[]): Promise<void> {
   const sizeText = args.get('size') ?? '10MB'
   const size = parseSize(sizeText)
   const seed = Number(args.get('seed') ?? 1)
+  // The generator mixes the seed as a 32-bit integer.
+  if (!Number.isInteger(seed) || seed < 0 || seed > 0xffff_ffff) {
+    throw new Error(`--seed takes an integer from 0 to 2^32 - 1, not ${args.get('seed')}`)
+  }
   const dir = args.get('out') ?? join(tmpdir(), 'micrograph-host-build')
   const mode = args.get('mode') ?? 'both'
   if (mode === 'baseline' || mode === 'record') {
