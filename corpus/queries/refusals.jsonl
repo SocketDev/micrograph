@@ -1,5 +1,6 @@
 {"name":"atlas/refused/c1/no-domain/introduced-by","from":"docs","spec":"atlas","document":"atlas","query":{"op":"introducedBy","packages":{"op":"nodes","kind":"place"}},"expected":{"refused":"spec"}}
 {"name":"atlas/refused/c1/no-domain/dependents","from":"docs","spec":"atlas","document":"atlas","query":{"op":"dependents","packages":{"op":"nodes","kind":"place"}},"expected":{"refused":"spec"}}
+{"name":"atlas/refused/c1/no-domain/dependencies","from":"docs","spec":"atlas","document":"atlas","query":{"op":"dependencies","packages":{"op":"nodes","kind":"place"}},"expected":{"refused":"spec"}}
 {"name":"atlas/refused/c1/no-domain/why","from":"docs","spec":"atlas","document":"atlas","query":{"op":"why","packages":{"op":"nodes","kind":"place"},"k":1,"total":false,"bySource":false},"expected":{"refused":"spec"}}
 {"name":"atlas/refused/c1/no-domain/variants","from":"docs","spec":"atlas","document":"atlas","query":{"op":"variants"},"expected":{"refused":"spec"}}
 {"name":"atlas/refused/c1/no-domain/explain","from":"docs","spec":"atlas","document":"atlas","query":{"op":"explain","packages":{"op":"nodes","kind":"place"},"overlays":[]},"expected":{"refused":"spec"}}

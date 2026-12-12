@@ -393,6 +393,9 @@ function operatorCases(cases: Cases, first: string, second = first): void {
     cases.reference(`introduced-by/${label}/all`, Q.introducedBy('use', packages, cross))
     cases.reference(`dependents/${label}`, Q.dependents(named(first), undefined, cross))
     cases.reference(`dependents/${label}/depth-1`, Q.dependents(named(second), 1, cross))
+    cases.reference(`dependencies/${label}`, Q.dependencies(named(first), undefined, cross))
+    cases.reference(`dependencies/${label}/depth-1`, Q.dependencies(named(second), 1, cross))
+    cases.reference(`dependencies/${label}/all`, Q.dependencies(packages, undefined, cross))
     cases.reference(
       `explain/${label}`,
       Q.explain(packages, ['test.use', 'test.memberDependency', 'test.member', 'test.group'], cross ? { cross } : {}),
@@ -404,6 +407,7 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   }
   cases.reference('why/members-and-groups', Q.why(named(second), 1000, { sources: Q.nodes('member', 'key', 'm0').union(Q.nodes('dependencyGroup', 'name', 'test')), total: true }))
   cases.reference('dependents/depth-2', Q.dependents(packages, 2))
+  cases.reference('dependencies/depth-2', Q.dependencies(packages, 2))
   cases.reference('variants/all', Q.variants())
   cases.reference('variants/marked', Q.variants(Q.subjects('workspace').where(Q.overlay('test.workspace').exists())))
   cases.reference('variants/reading-direct/all', Q.variants(), { spec: 'micro-sbom-reading-direct' })
@@ -416,6 +420,7 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   cases.reference('marks/reaches', Q.paths('group', groups, dependenciesOf(named(second)), 'all').reaches(), marks)
   cases.reference('marks/why', Q.why(named(second), 1, { total: true }), marks)
   cases.reference('marks/dependents', Q.dependents(named(first)), marks)
+  cases.reference('marks/dependencies', Q.dependencies(named(first), undefined, 'all'), marks)
   cases.reference('marks/reverse-steps', Q.reverseSteps('group', dependenciesOf(named(first))), marks)
   cases.reference('marks/introduced-by', Q.introducedBy('use', named(first), 'all'), marks)
   cases.reference('marks/subjects-use', Q.subjects('use'), marks)
@@ -460,6 +465,24 @@ function exampleCases(cases: Cases): void {
     value: { sort: 'nodes', nodes: [2] },
     problems: [],
   })
+  const guava = named('pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar')
+  const jimfs = named('pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar')
+  cases.add('docs/dependencies', 'docs', Q.dependencies(jimfs), { ok: true, value: { sort: 'nodes', nodes: [0, 2] }, problems: [] })
+  cases.add('docs/dependencies-depth-1', 'docs', Q.dependencies(jimfs, 1), {
+    ok: true,
+    value: { sort: 'nodes', nodes: [2] },
+    problems: [],
+  })
+  cases.add('docs/dependencies-unrewritten', 'docs', Q.steps('group', dependenciesOf(jimfs)).follow('subject'), {
+    ok: true,
+    value: { sort: 'nodes', nodes: [1, 2] },
+    problems: [],
+  })
+  cases.add('docs/dependencies-guava', 'docs', Q.dependencies(guava, undefined, 'all'), {
+    ok: true,
+    value: { sort: 'nodes', nodes: [0, 1] },
+    problems: [],
+  })
   cases.add('docs/variants', 'docs', Q.variants(), {
     ok: true,
     value: { sort: 'variants', listings: [{ workspace: [19, 18], package: 2, dependencies: [6, 10] }] },
@@ -487,6 +510,8 @@ function exampleCases(cases: Cases): void {
   }
   cases.reference('why-matching', Q.why(failureaccess, 3, { cross: 'matching', total: true, bySource: true }))
   cases.reference('member-dependencies', Q.subjects('memberDependency'))
+  cases.reference('dependencies/jimfs', Q.dependencies(jimfs))
+  cases.reference('dependencies/matching', Q.dependencies(packages, undefined, 'matching'))
   cases.reference('explain/no-overlays', Q.explain(failureaccess))
   cases.reference('explain/written-at', Q.explain(packages, ['definedAt', 'declarations', 'writtenAt'], { cross: 'all' }))
   cases.reference('paths/count', Q.paths('group', members, dependenciesOf(failureaccess), 'all').count())
@@ -517,6 +542,9 @@ function exampleCases(cases: Cases): void {
   ] as const) {
     cases.refused(`c1/${spec}`, query, 'spec', { spec })
   }
+  cases.refused('c1/micro-sbom-without-unreached/dependencies', Q.dependencies(packages), 'spec', {
+    spec: 'micro-sbom-without-unreached',
+  })
   cases.refused('c2/field-only', { op: 'nodes', kind: 'package', field: 'id' }, 'sort')
   cases.refused('c2/match-only', { op: 'nodes', kind: 'package', match: { arg: 'literal', value: 'x' } }, 'sort')
   cases.refused('c2/subjects-field-only', { op: 'subjects', kind: 'use', field: 'name' }, 'sort')
@@ -532,6 +560,7 @@ function exampleCases(cases: Cases): void {
   cases.refused('c2/explain-overlay-kind', Q.explain(packages, ['environment']), 'sort')
   cases.refused('c2/introduced-by', Q.introducedBy('use', members), 'sort')
   cases.refused('c2/dependents', Q.dependents(members), 'sort')
+  cases.refused('c2/dependencies', Q.dependencies(members), 'sort')
   cases.refused('c2/variants', Q.variants(Q.subjects('member')), 'sort')
   cases.refused('c2/at-level', Q.subjects('member').at(Q.nodes('dependency')), 'sort')
   cases.refused('c2/at-nodes', { op: 'at', input: Q.subjects('use').node, nodes: Q.subjects('use').node }, 'sort')
@@ -549,6 +578,7 @@ function exampleCases(cases: Cases): void {
   cases.refused('c6/why-fraction', Q.why(packages, 1.5), 'limit')
   cases.refused('c6/steps-depth-0', Q.steps('group', Q.nodes('dependency'), 0), 'limit')
   cases.refused('c6/dependents-depth-0', Q.dependents(packages, 0), 'limit')
+  cases.refused('c6/dependencies-depth-0', Q.dependencies(packages, 0), 'limit')
   const deep = [id('a'), id('b'), id('c'), id('d')].reduce((all, next) => all.union(next))
   cases.refused('c6/depth', deep, 'limit', { limits: { ...LIMITS, maxDepth: 2 } })
   cases.refused('c6/nodes', deep, 'limit', { limits: { ...LIMITS, maxNodes: 3 } })
@@ -570,6 +600,7 @@ function domainOnAtlas(cases: Cases): void {
   for (const [name, query] of [
     ['introduced-by', Q.introducedBy('leg', places)],
     ['dependents', Q.dependents(places)],
+    ['dependencies', Q.dependencies(places)],
     ['why', Q.why(places, 1)],
     ['variants', Q.variants()],
     ['explain', Q.explain(places)],

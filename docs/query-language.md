@@ -6,7 +6,7 @@ One query language for graphs of any spec. A query is a JSON tree (§2) that `Q`
 
 - **Sets:** relational algebra under set semantics (Codd, CACM 1970, §2.1; Abiteboul, Hull, Vianu, *Foundations of Databases*, 1995, ch. 4–5). `at`, `under` and `where` are semi-joins (ibid. §6.4).
 - **Reachability:** regular path queries with non-counting `*`/`+`, as in SPARQL 1.1 property paths (W3C Recommendation 2013, §9.4, §18.4). Polynomial by the product construction (Mendelzon, Wood, SIAM J. Comput. 1995, Lemma 1).
-- **Fixpoints:** crossings, `reaches`, `dependents` and `introducedBy` are least fixpoints of positive Datalog (AHV Thm 12.3.4). Negation (`except`, `where … not`) applies only to finished operands, so every query is stratified (AHV §15.2).
+- **Fixpoints:** crossings, `reaches`, `dependents`, `dependencies` and `introducedBy` are least fixpoints of positive Datalog (AHV Thm 12.3.4). Negation (`except`, `where … not`) applies only to finished operands, so every query is stratified (AHV §15.2).
 - **Paths:** path modes and selectors from GQL and SQL/PGQ (Deutsch et al., SIGMOD 2022, §5, §5.1). An unbounded repetition needs a restrictor or a selector, and a selector partitions paths by their endpoints.
 - **Counts:** the counting semiring ℕ (Green, Karvounarakis, Tannen, PODS 2007, §3).
   - Walk counts are infinite on cycles (ibid. §5, ℕ∞).
@@ -39,7 +39,7 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
   - **reach:** go to `[first position, node]` for the node the last node names; `to` is a block level and a `reach` over `from`'s walk, whose step is the walk's and whose roots include the walk's roots and rewrite targets.
   - **name:** go to `[node]`; `to` is a single block level of kind `k`, and `from`'s last node kind has exactly one slot that can hold `k`.
   - The lift from `K` to `K′` is the shortest chain of declared lifts, a chain of end lifts alone first. A spec in which two distinct shortest chains join one pair of kinds is refused (`spec`).
-- **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}, uses?, unreached?, workspace?, reads?}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`; `uses` is a subject kind whose last level is `walk`; `unreached` is a further walk over `kind` whose readings `dependents` also searches; `reads` is a subject kind ending in `kind` that `variants` groups by its `workspace` subjects.
+- **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}, uses?, unreached?, workspace?, reads?}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`; `uses` is a subject kind whose last level is `walk`; `unreached` is a further walk over `kind` whose readings `dependents` and `dependencies` also search; `reads` is a subject kind ending in `kind` that `variants` groups by its `workspace` subjects.
   - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, some form of `kind` holds a node of `package` in `slot`, `uses`, if given, ends in `walk`, `unreached`, if given, is a walk over `kind`, and `reads`, if given, ends in `kind` and, with `workspace`, lifts to it by end lifts.
   - `why`'s and `explain`'s sources default to every node of the walk's `into`, or of `from` when it does not cross.
 - **Unresolved nodes** of `W` (§7): nodes of `N` and `from` with `W`'s `unresolved` or `incomplete` flag, and nodes of `N` a host marks.
@@ -57,7 +57,8 @@ Nodes    ::= { op: "nodes", kind: Name, field?: Name, match?: Arg, exact?: true 
            | { op: "steps" | "reverseSteps", walk: Name, input: Nodes, depth?: Pos }
            | { op: "ends", input: Subjects }
            | { op: "sources", input: Paths }
-           | { op: "dependents", packages: Nodes, depth?: Pos, cross?: Entry }   -- §5
+           | { op: "dependents" | "dependencies", packages: Nodes, depth?: Pos,
+               cross?: Entry }                                                -- §5
            | Set<Nodes> | Let<Nodes> | Ref
 Subjects ::= { op: "subjects", kind: Name, field?: Name, match?: Arg }      -- field: §11
            | { op: "at", input: Subjects, nodes: Nodes }
@@ -115,13 +116,13 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - `cross` on a walk without `cross`.
   - `up`/`under` with no lift between the kinds, or an earlier `where` with `via` (§11) with none from the input's kind to `via`.
   - `direct` on a kind whose last level is not a walk.
-  - A domain operator on a spec without `domain`, or whose `domain` lacks a field it reads: `uses` for `introducedBy`, `unreached` for `dependents`, `workspace` and `reads` for `variants`.
+  - A domain operator on a spec without `domain`, or whose `domain` lacks a field it reads: `uses` for `introducedBy`, `unreached` for `dependents` and `dependencies`, `workspace` and `reads` for `variants`.
 - **C2 `sort`:** an operand of the wrong sort.
   - `nodes` or `subjects` with only one of `field` and `match`.
   - A set operation over two sorts, or over subjects of two kinds.
   - `at` whose nodes' kinds are not each at exactly one level of `K`, or `subjects` with `field` whose anchor's kind is not.
   - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` kinds are not `N`.
-  - `why`, `explain`, `introducedBy` or `dependents` whose `packages` are not of the domain's `package` kind, or `why` or `explain` whose `sources` kinds are not `from` or `into`.
+  - `why`, `explain`, `introducedBy`, `dependents` or `dependencies` whose `packages` are not of the domain's `package` kind, or `why` or `explain` whose `sources` kinds are not `from` or `into`.
   - `explain` naming an overlay whose subject kind's last level is not of kind `N`, `from` or `into`.
   - `variants` whose `workspaces` are not of the domain's `workspace` kind.
 - **C3 `overlay`:** `where` or `explain` naming an overlay the registry lacks, `where` naming one whose subject kind is not `K`, or `explain` naming one twice. Also a host with no overlays.
@@ -232,6 +233,10 @@ In MicroSBOM:
   - It gives the packages named by a node `a` in some source's reading, or in a workspace's `unreached` walk, with a path of 1 to `depth` edges (∞ without `depth`) from `a` to `deps(x)` in that reading, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
   - Reachability is per reading, because two dependencies of one package differ below (RS §5). So it is not `reverseSteps` lifted to packages.
   - Cost: linear in the reading graphs.
+- **`dependencies(packages, depth, cross)`:** packages a package brings in.
+  - It gives the packages named by a node `b` with a path of 1 to `depth` edges (∞ without `depth`) from a node of `deps(x)` to `b` in some source's reading, or in a workspace's `unreached` walk, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
+  - The mirror of `dependents`. Reachability is per reading, so each source's replacements apply: it is not `steps` lifted to packages, whose steps are not rewritten and need lie in no reading.
+  - Cost: linear in the reading graphs.
 - **`variants(workspaces)`:** packages that one workspace reads in several ways.
   - Per workspace subject (default: all), it lists each package named by two or more distinct dependencies that the workspace's `reads` subjects end in, with those dependencies.
   - These are the packages the workspace reads in two ways (RS §5, "twice"). Package ids are opaque (RS §3), so versions of one name are not compared.
@@ -248,7 +253,7 @@ In MicroSBOM:
 - Members affected by `x`: `at(subjects("member"), sources(paths("group", e, nodes("member"), deps(x))))`.
 - Packages `U` uses only through `S` (dev or test only, `S` from a host overlay): `ends(up(U ∩ S, "package")) − ends(up(U − S, "package"))`.
 - Uses reaching `D` through crossings: `at(subjects("use"), D ∪ listers(sources(paths("group", "all", nodes("member"), D)), "dependency", "subject"))`.
-- Direct dependents: `dependents(…, depth: 1)`.
+- Direct dependents: `dependents(…, depth: 1)`; direct dependencies as read: `dependencies(…, depth: 1)`.
 
 ## 6. Answers
 
@@ -305,7 +310,7 @@ Rule    ::= "param" | "limit"                              -- §9
   - Every name must be in the host's registry; a misspelt name is refused when the engine is built (`overlay`).
 - **What a node hides.** An unresolved node of `N` may have steps beyond those it lists, and an unresolved source roots beyond those it lists. An incomplete one has them. An answer is exact for the micrograph as stated, and the caveat lists every unresolved node that could change it.
 - **Caveat.** An operator adds each unresolved node whose list it reads, through a walk or a slot: a source's roots or a node's steps. Reading a walk from a source reads its roots, whether or not it lists any, and the steps of each node it reaches, through crossings when it crosses.
-  - A walk read from an `into` source reads from each source it stands for, and a crossing reads from the source it enters. `introducedBy` reads from every source.
+  - A walk read from an `into` source reads from each source it stands for, and a crossing reads from the source it enters. `introducedBy` reads from every source, and `dependencies` from every source of both its walks.
   - `follow` and `steps` read the slot of each node they step from; `listers` reads it on every node of its kind.
   - `subjects` reads, below each path through the levels above a level: a walk level, alone or in a union, from each source it names, a slot level the slot of the node the path ends in, and a reach level each list its reach reads from the node the path ends in. `direct` reads the roots of its input's sources.
   - `under` reads as `subjects` does, below the paths in `⟦input⟧` or lifting into it when its lift starts with an end lift, and below every path otherwise.
@@ -361,6 +366,7 @@ RS §10's micrograph.
   - With `cross: "matching"`, `b`'s `main` enters only `a`'s `main` (12), and `b`'s total is 1.
 - `introducedBy` of the same package with `cross: "all"` is `[[19,18,15,12,6], [19,18,15,14,6], [19,18,16,13,8]]`.
 - `dependents` of failureaccess 1.0.1 is `[2, 3]`: in `b`'s reading, jimfs steps to the replacing guava (10), which brings in 1.0.1. With `depth: 1` it is `[2]`.
+- `dependencies` of jimfs is `[0, 2]`, by the same reading. With `depth: 1` it is `[2]`. `follow(steps("group", deps(jimfs)), "subject")`, unrewritten, is `[1, 2]`.
 - `variants()` is `[{"workspace":[19,18],"package":2,"dependencies":[6,10]}]`: guava is read with failureaccess 1.0.2 and with 1.0.1.
 - `explain` of failureaccess 1.0.2 with overlays `declarations` and `definedAt` and `cross: "all"` gives states `[[12,5],[12,6],[13,8],[14,5],[14,6]]` and edges `[[1,0],[2,1],[2,4],[4,3]]`.
   - `a`'s declaration of guava, `[19,18,15,6]`, is on states 1 and 4, its reads of guava in `main` and `test`.
@@ -394,4 +400,4 @@ RS §10's micrograph.
 | `into` | `reaches` over `paths` with `cross` | |
 | `chains` | `why`, or `shortest k` over `paths` with `cross` | packages as targets via `deps` |
 | `GraphAttribution`, `identityCounts` | dropped | |
-| — | `graph`, `sources`, `introducedBy`, `dependents`, `variants`, `explain` | §4.4, §5 |
+| — | `graph`, `sources`, `introducedBy`, `dependents`, `dependencies`, `variants`, `explain` | §4.4, §5 |

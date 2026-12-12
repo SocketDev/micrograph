@@ -361,7 +361,7 @@ type Query = { readonly query: QueryExpr<GraphQuerySort>; readonly text: string;
 
 const QUERIES = {
   dependents: { query: Q.dependents(pkg, undefined, 'all'), text: 'dependents(pkg, cross: all)' },
-  bringsIn: { query: Q.steps('group', deps).follow('subject'), text: 'follow(steps(group, deps(pkg)), subject)' },
+  bringsIn: { query: Q.dependencies(pkg, undefined, 'all'), text: 'dependencies(pkg, cross: all)' },
   why: { query: Q.why(pkg, 6, { cross: 'all', total: true }), text: 'why(pkg, k: 6, cross: all, total)' },
   members: { query: Q.paths('group', Q.nodes('member'), deps, 'all').count(), text: 'count(paths(group, all, nodes(member), deps(pkg)))' },
   directDependents: { query: Q.dependents(pkg, 1, 'all'), text: 'dependents(pkg, depth: 1, cross: all)' },

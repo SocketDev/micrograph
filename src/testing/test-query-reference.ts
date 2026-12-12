@@ -1,6 +1,6 @@
 import { canonicalJson } from '../util/canonical-json.js'
 import { dependenciesOf as dependenciesByPackage } from './test-domain.js'
-import { type ReferencePaths, chainedPaths, placedPaths, referenceGraphItems, referencePaths, referenceWhy } from './test-paths-reference.js'
+import { type ReferencePaths, chainedPaths, nearTargets, placedPaths, referenceGraphItems, referencePaths, referenceWhy } from './test-paths-reference.js'
 import { type SubjectKind, type SubjectPath, isSubjectKind, referenceSubjects } from './test-subjects-reference.js'
 import {
   type ReferenceWalk,
@@ -509,27 +509,23 @@ export function referenceAnswer(
           }),
         }
       }
-      case 'dependents': {
+      case 'dependents':
+      case 'dependencies': {
+        const direction = at.op === 'dependencies' ? 'from' : 'to'
         const packages = nodesOf(evaluate(at.packages, scope))
         const targets = new Set([...dependenciesOf(packages).values()].flat())
-        add([...of('dependency'), ...of('dependencyGroup')].filter(isUnresolved))
+        if (direction === 'to') {
+          add([...of('dependency'), ...of('dependencyGroup')].filter(isUnresolved))
+        }
         const found = new Set<number>()
-        const readings = [
-          [groups, pathsOf(groups, groups.sources, [...targets], at.cross)],
-          [unreached, pathsOf(unreached, unreached.sources, [...targets], undefined)],
-        ] as const
-        for (const [walk, paths] of readings) {
+        const readFrom = (walk: ReferenceWalk, cross: GraphCrossingEntry | undefined): void => {
+          const paths = pathsOf(walk, walk.sources, [...targets], cross)
+          if (direction === 'from') {
+            add(paths.caveat(walk.sources))
+          }
           for (const source of walk.sources) {
-            const graph = paths.graph(source)
-            if (!graph) {
-              continue
-            }
-            const edges = new Map<number, number[]>()
-            for (const [from, to] of graph.edges) {
-              edges.set(from, [...(edges.get(from) ?? []), to])
-            }
-            const endsAt = graph.states.flatMap(([, state], index) => (targets.has(state) ? [index] : []))
-            for (const state of stepsReference(transposed(edges), endsAt, at.depth ?? Infinity, graph.states.length)) {
+            const graph = paths.reading([source])
+            for (const state of nearTargets(graph, targets, at.depth ?? Infinity, direction)) {
               const named = fieldsAt(doc, graph.states[state]?.[1] ?? -1)['package']
               if (typeof named === 'number') {
                 found.add(named)
@@ -537,6 +533,8 @@ export function referenceAnswer(
             }
           }
         }
+        readFrom(groups, at.cross)
+        readFrom(unreached, undefined)
         return { sort: 'nodes', nodes: sortedUnique(found) }
       }
       case 'variants': {

@@ -1,5 +1,5 @@
 import type { GraphAllListing, GraphBlock, GraphChain, GraphChained, GraphCrossingEntry, GraphItem, GraphPlace } from '../query/graph-query.js'
-import type { ReferenceWalk } from './test-walk-reference.js'
+import { type ReferenceWalk, stepsReference } from './test-walk-reference.js'
 
 type State = readonly [source: number, node: number]
 
@@ -21,6 +21,8 @@ export type ReferencePaths = {
   /** The unresolved nodes any of `sources` reaches, ascending. */
   caveat(sources: readonly number[]): number[]
   graph(source: number): ReferenceGraph | undefined
+  /** Every state `sources` reach from their root states, in state order, with an edge per list entry. */
+  reading(sources: readonly number[]): ReferenceGraph
   /** `read`'s states on a path from its own roots, by node, with the edges from them; crossings name the entered state's node. */
   block(read: number): ReferenceBlock
 }
@@ -280,6 +282,17 @@ function comparePaths(a: readonly State[], b: readonly State[]): number {
   return 0
 }
 
+/** `graph`'s states with a path of 1 to `depth` edges from a state at a node of `targets`, or to one with `'to'`. */
+export function nearTargets(graph: ReferenceGraph, targets: ReadonlySet<number>, depth: number, direction: 'from' | 'to'): number[] {
+  const edges = new Map<number, number[]>()
+  for (const [from, to] of graph.edges) {
+    const [tail, head] = direction === 'from' ? [from, to] : [to, from]
+    edges.set(tail, [...(edges.get(tail) ?? []), head])
+  }
+  const at = graph.states.flatMap(([, node], index) => (targets.has(node) ? [index] : []))
+  return stepsReference(edges, at, depth, graph.states.length)
+}
+
 /** §1's reading graph of `sources`, crossed under `cross`, and §4.4–4.5's paths over it, by search. */
 export function referencePaths(
   walk: ReferenceWalk,
@@ -438,6 +451,21 @@ export function referencePaths(
   }
 
   const reachedFrom = (source: number) => reach(rootsOf.get(source) ?? [])
+  const graphOn = (on: number[]): ReferenceGraph => {
+    on.sort((a, b) => compareStates(stateAt(states, a), stateAt(states, b)))
+    const index = new Map(on.map((state, at) => [state, at]))
+    const edges: [number, number][] = []
+    on.forEach((state, from) => {
+      for (const next of edgesOf(state)) {
+        const to = index.get(next)
+        if (to !== undefined) {
+          edges.push([from, to])
+        }
+      }
+    })
+    edges.sort(compareStates)
+    return { states: on.map(state => stateAt(states, state)), edges }
+  }
   const caveat = (sources: readonly number[]): number[] =>
     [
       ...new Set(
@@ -495,23 +523,9 @@ export function referencePaths(
     caveat,
     graph(source) {
       const on = [...reachedFrom(source)].filter(state => leads[state])
-      if (!on.length) {
-        return undefined
-      }
-      on.sort((a, b) => compareStates(stateAt(states, a), stateAt(states, b)))
-      const index = new Map(on.map((state, at) => [state, at]))
-      const edges: [number, number][] = []
-      on.forEach((state, from) => {
-        for (const next of edgesOf(state)) {
-          const to = index.get(next)
-          if (to !== undefined) {
-            edges.push([from, to])
-          }
-        }
-      })
-      edges.sort(compareStates)
-      return { states: on.map(state => stateAt(states, state)), edges }
+      return on.length ? graphOn(on) : undefined
     },
+    reading: sources => graphOn([...reach(sources.flatMap(source => rootsOf.get(source) ?? []))]),
     block(read) {
       const roots = walk.roots(read).map(root => {
         const id = ids.get(`${read}:${root}`)

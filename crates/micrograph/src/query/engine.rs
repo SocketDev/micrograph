@@ -1252,40 +1252,16 @@ impl Scope<'_> {
             } => {
                 let spec = engine.spec.clone();
                 let (domain, walk) = spec.domain_walk()?;
-                let unreached = spec.walk_named(domain.unreached()?)?;
-                let packages = self.nodes_of(engine, packages, scope)?;
-                let listers = Self::named_by(engine, domain, self.work)?;
-                let (_, targets) = dependencies_of(&packages, &listers, self.work)?;
-                let walks = [(walk, *cross), (unreached, None)];
-                for (walk, _) in walks {
-                    self.passed_everything(engine, &walk.name)?;
-                }
-                let mut found = Counted::new(Vec::new(), self.work)?;
-                for (walk, cross) in walks {
-                    let sources = self.matching(engine, walk.from, None, None, false)?;
-                    let _sources = self.work.take(sources.heap_bytes())?;
-                    let relation =
-                        self.paths_relation(engine, &walk.name, cross, &sources, &targets)?;
-                    let within = relation.within(*depth, self.work)?;
-                    found.update(self.work, |found, _| {
-                        found.extend(within);
-                        Ok(())
-                    })?;
-                }
-                let graph = &engine.space.graph;
-                let mut named = Counted::new(Vec::new(), self.work)?;
-                for &node in found.iter() {
-                    let packages = packages_named(graph, domain, node, self.work)?;
-                    named.update(self.work, |named, _| {
-                        named.extend(packages);
-                        Ok(())
-                    })?;
-                }
-                charge_sort(named.len(), self.work)?;
-                Ok(Value::Nodes(Nodes::plain(sorted_unique(
-                    named.into_inner(),
-                ))))
+                // §7: what asks what reaches a node reads every unresolved node of its walks.
+                self.passed_everything(engine, &walk.name)?;
+                self.passed_everything(engine, domain.unreached()?)?;
+                self.packages_near(engine, packages, *depth, *cross, scope, Relation::within)
             }
+            Node::Dependencies {
+                packages,
+                depth,
+                cross,
+            } => self.packages_near(engine, packages, *depth, *cross, scope, Relation::onward),
             Node::Why {
                 packages,
                 k,
@@ -1346,6 +1322,47 @@ impl Scope<'_> {
                 Ok(Value::Nodes(Nodes::plain(relation.sources())))
             }
         }
+    }
+
+    fn packages_near(
+        &mut self,
+        engine: &mut Engine,
+        packages: &Node,
+        depth: Option<f64>,
+        cross: Option<node::Entry>,
+        scope: &mut HashMap<String, Value>,
+        near: fn(&Relation, Option<f64>, &mut Work) -> Done<Vec<i32>>,
+    ) -> Done<Value> {
+        let spec = engine.spec.clone();
+        let (domain, walk) = spec.domain_walk()?;
+        let unreached = spec.walk_named(domain.unreached()?)?;
+        let packages = self.nodes_of(engine, packages, scope)?;
+        let listers = Self::named_by(engine, domain, self.work)?;
+        let (_, targets) = dependencies_of(&packages, &listers, self.work)?;
+        let mut found = Counted::new(Vec::new(), self.work)?;
+        for (walk, cross) in [(walk, cross), (unreached, None)] {
+            let sources = self.matching(engine, walk.from, None, None, false)?;
+            let _sources = self.work.take(sources.heap_bytes())?;
+            let relation = self.paths_relation(engine, &walk.name, cross, &sources, &targets)?;
+            let near = near(&relation, depth, self.work)?;
+            found.update(self.work, |found, _| {
+                found.extend(near);
+                Ok(())
+            })?;
+        }
+        let graph = &engine.space.graph;
+        let mut named = Counted::new(Vec::new(), self.work)?;
+        for &node in found.iter() {
+            let packages = packages_named(graph, domain, node, self.work)?;
+            named.update(self.work, |named, _| {
+                named.extend(packages);
+                Ok(())
+            })?;
+        }
+        charge_sort(named.len(), self.work)?;
+        Ok(Value::Nodes(Nodes::plain(sorted_unique(
+            named.into_inner(),
+        ))))
     }
 
     // §5's paths from `sources` to every package's dependencies, given per package to `then`.

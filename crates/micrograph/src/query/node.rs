@@ -167,6 +167,12 @@ pub enum Node {
         depth: Option<f64>,
         cross: Option<Entry>,
     },
+    Dependencies {
+        packages: Box<Node>,
+        #[serde(default, deserialize_with = "read_optional_number")]
+        depth: Option<f64>,
+        cross: Option<Entry>,
+    },
     Why {
         packages: Box<Node>,
         #[serde(deserialize_with = "read_number")]
@@ -227,6 +233,7 @@ impl Node {
             Node::Why { .. } => "why",
             Node::IntroducedBy { .. } => "introducedBy",
             Node::Dependents { .. } => "dependents",
+            Node::Dependencies { .. } => "dependencies",
             Node::Variants { .. } => "variants",
             Node::Explain { .. } => "explain",
             Node::Reaches { .. } => "reaches",
@@ -811,6 +818,11 @@ impl<'a> Compiler<'a> {
                 Sort::Variants
             }
             Node::Dependents {
+                packages,
+                depth,
+                cross,
+            }
+            | Node::Dependencies {
                 packages,
                 depth,
                 cross,

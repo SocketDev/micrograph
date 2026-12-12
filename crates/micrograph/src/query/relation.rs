@@ -1006,9 +1006,19 @@ impl Relation {
 
     /// The nodes of states with a path of 1 to `depth` edges to a target.
     pub fn within(&self, depth: Option<f64>, work: &mut Work) -> Done<Vec<i32>> {
+        work.steps(self.nodes.len() + self.edges.targets.len())?;
+        let leading = reverse_of(self.nodes.len(), &self.edges);
+        self.near_targets(&leading, depth, work)
+    }
+
+    /// The nodes of states with a path of 1 to `depth` edges from a target.
+    pub fn onward(&self, depth: Option<f64>, work: &mut Work) -> Done<Vec<i32>> {
+        self.near_targets(&self.edges, depth, work)
+    }
+
+    fn near_targets(&self, edges: &Lists, depth: Option<f64>, work: &mut Work) -> Done<Vec<i32>> {
         let size = self.nodes.len();
-        work.steps(3 * size + 2 * self.edges.targets.len() + self.targets.len())?;
-        let leading = reverse_of(size, &self.edges);
+        work.steps(2 * size + edges.targets.len() + self.targets.len())?;
         let targets: FxSet<i32> = self.targets.iter().copied().collect();
         let mut distance = vec![NONE; size];
         let mut order: Vec<i32> = Vec::new();
@@ -1026,13 +1036,13 @@ impl Relation {
             if depth.is_some_and(|depth| f64::from(length) > depth) {
                 break;
             }
-            let from = leading.of(state);
-            work.steps(from.len() + 1)?;
-            for &from in from {
-                found[from as usize] = true;
-                if distance[from as usize] == NONE {
-                    distance[from as usize] = length;
-                    order.push(from);
+            let next = edges.of(state);
+            work.steps(next.len() + 1)?;
+            for &next in next {
+                found[next as usize] = true;
+                if distance[next as usize] == NONE {
+                    distance[next as usize] = length;
+                    order.push(next);
                 }
             }
         }
