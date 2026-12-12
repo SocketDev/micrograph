@@ -404,6 +404,51 @@ impl Engine {
         self.overlay_index.drop_run(work);
     }
 
+    #[cfg(feature = "measure")]
+    pub fn parts(self) -> Vec<(&'static str, Box<dyn std::any::Any>)> {
+        let Engine {
+            spec,
+            records,
+            space,
+            overlays,
+            overlay_index,
+            host_marks,
+            models,
+            ends,
+            universes,
+            end_totals,
+            listers_by_slot,
+            crossings,
+            unresolved,
+            unresolved_revision: _,
+            incomplete_forms,
+            default_memory_limit: _,
+        } = self;
+        let mut parts: Vec<(&'static str, Box<dyn std::any::Any>)> = Vec::new();
+        for model in models.into_values() {
+            match Arc::try_unwrap(model) {
+                Ok(model) => parts.extend(model.parts()),
+                Err(shared) => parts.push(("model (shared)", Box::new(shared))),
+            }
+        }
+        parts.extend(space.parts());
+        parts.extend([
+            ("ends", Box::new(ends) as Box<dyn std::any::Any>),
+            ("universes", Box::new(universes)),
+            ("end_totals", Box::new(end_totals)),
+            ("listers_by_slot", Box::new(listers_by_slot)),
+            ("crossings", Box::new(crossings)),
+            ("unresolved", Box::new(unresolved)),
+            ("overlay_index", Box::new(overlay_index)),
+            ("overlays (engine)", Box::new(overlays)),
+            ("host_marks", Box::new(host_marks)),
+            ("incomplete_forms", Box::new(incomplete_forms)),
+            ("spec (shared)", Box::new(spec)),
+            ("records (shared)", Box::new(records)),
+        ]);
+        parts
+    }
+
     pub fn fresh(&self) -> Done<Engine> {
         Engine::new(
             self.spec.clone(),

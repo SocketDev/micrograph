@@ -527,6 +527,31 @@ pub struct Space {
 }
 
 impl Space {
+    #[cfg(feature = "measure")]
+    pub fn parts(self) -> Vec<(&'static str, Box<dyn std::any::Any>)> {
+        let Space {
+            spec: _,
+            graph,
+            index,
+            shapes,
+            shape_index,
+            prefixes,
+            by_last,
+            listers,
+            ranks,
+            lifts,
+        } = self;
+        vec![
+            ("subject index", Box::new(index)),
+            ("subject graph", Box::new(graph)),
+            ("space.prefixes", Box::new(prefixes)),
+            ("space.by_last", Box::new(by_last)),
+            ("space.listers", Box::new(listers)),
+            ("space.ranks", Box::new(ranks)),
+            ("space.shapes", Box::new((shapes, shape_index, lifts))),
+        ]
+    }
+
     pub fn drop_run(&mut self, work: &Work) {
         self.prefixes.drop_run(work);
         self.by_last.drop_run(work);

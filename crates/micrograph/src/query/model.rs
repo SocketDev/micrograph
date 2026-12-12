@@ -306,6 +306,78 @@ impl Model {
         }
     }
 
+    #[cfg(feature = "measure")]
+    pub fn parts(self) -> Vec<(&'static str, Box<dyn std::any::Any>)> {
+        let Model {
+            size: _,
+            walk: _,
+            kinds,
+            step,
+            reverse_step,
+            roots,
+            root_listers,
+            rewrites,
+            pair_from,
+            pair_to,
+            subject_of,
+            crossing,
+            unresolved,
+            unresolved_nodes,
+            unresolved_sources,
+            enter,
+            owners,
+            names,
+            by_subject,
+            by_into,
+            contexts,
+            identity_of,
+            identity_roots,
+            identity_context,
+            identity_sources,
+            is_from,
+            replace,
+            replacing_to,
+            full,
+            cut,
+            frontiers,
+            frontier_of,
+            shadows,
+        } = self;
+        vec![
+            ("model.kinds", Box::new(kinds)),
+            ("model.step", Box::new(step)),
+            ("model.reverse_step", Box::new(reverse_step)),
+            ("model.roots", Box::new((roots, root_listers))),
+            ("model.rewrites", Box::new((rewrites, pair_from, pair_to))),
+            ("model.subject_of", Box::new(subject_of)),
+            ("model.flags", Box::new((crossing, unresolved, is_from))),
+            (
+                "model.unresolved",
+                Box::new((unresolved_nodes, unresolved_sources)),
+            ),
+            ("model.enter", Box::new((enter, owners))),
+            ("model.names", Box::new(names)),
+            ("model.by_subject", Box::new((by_subject, by_into))),
+            (
+                "model.contexts",
+                Box::new((contexts, replace, replacing_to)),
+            ),
+            (
+                "model.identities",
+                Box::new((
+                    identity_of,
+                    identity_roots,
+                    identity_context,
+                    identity_sources,
+                )),
+            ),
+            ("model.full", Box::new(full)),
+            ("model.cut", Box::new(cut)),
+            ("model.frontiers", Box::new((frontiers, frontier_of))),
+            ("model.shadows", Box::new(shadows)),
+        ]
+    }
+
     pub fn has_rewrites(&self) -> bool {
         self.contexts.len() > 1
     }
