@@ -3,14 +3,15 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
+import { MICRO_SBOM_SUBJECT_KINDS } from '../format/micro-sbom.generated.js'
+import { compileOverlaySet, graphSharedType, graphValueCheck } from '../graph/graph-spec.js'
 import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS, ATLAS_HOPS, ATLAS_REACH } from './test-atlas-docs.js'
 import { microSBOMSpecReadingDirect, microSBOMSpecWithout } from './test-domain.js'
-import { GENERATED_REGISTRY } from './test-generated-values.js'
 import { canonicalJson } from '../util/canonical-json.js'
 
 import type { GraphSpec, GraphValueType } from '../graph/graph-spec.js'
-import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
+import type { GraphOverlayDeclaration, GraphOverlayRegistry } from '../overlay/overlay-registry.js'
 
 /** `MICROGRAPH_CORPUS` reads another corpus, such as a larger one the generator wrote. */
 const CORPUS_DIR =
@@ -30,93 +31,34 @@ export const CORPUS_SPECS: Readonly<Record<string, () => GraphSpec>> = {
   'atlas-with-hops': () => ATLAS_HOPS,
 }
 
-function isJsonObject(value: unknown): value is { readonly [name: string]: unknown } {
-  return isObject(value)
+/** The corpus registries' overlay sets, which every corpus the generator writes copies. */
+export const CORPUS_REGISTRY_DIR = fileURLToPath(new URL('../../corpus/registries/', import.meta.url))
+
+function overlaySetRegistry(file: string): GraphOverlayRegistry<Record<string, unknown>> {
+  const json: unknown = JSON.parse(readFileSync(join(CORPUS_REGISTRY_DIR, `${file}.json`), 'utf8'))
+  const set = compileOverlaySet(json, MICRO_SBOM_SUBJECT_KINDS)
+  const registry: Record<string, GraphOverlayDeclaration<unknown>> = { ...MICRO_SBOM_OVERLAYS }
+  const checked = (type: GraphValueType) => {
+    const check = graphValueCheck(type)
+    return (value: unknown): value is unknown => check(value)
+  }
+  for (const name of set.shared) {
+    const value = graphSharedType(set, name)
+    registry[name] = { shared: true, value, isValue: checked(value) }
+  }
+  for (const { name, subject, repeatable, value, written } of set.overlays) {
+    registry[name] = { subject, repeatable, value, written, isValue: checked(value) }
+  }
+  return defineGraphOverlayRegistry(registry)
 }
-
-const ADVISORY: GraphValueType = {
-  type: 'object',
-  properties: new Map<string, GraphValueType>([
-    ['id', { type: 'string' }],
-    ['summary', { type: 'string' }],
-    ['aliases', { type: 'list', items: { type: 'string' } }],
-  ]),
-  required: ['id', 'summary'],
-}
-
-const HASH: GraphValueType = {
-  type: 'object',
-  properties: new Map<string, GraphValueType>([
-    ['alg', { type: 'string' }],
-    [
-      'content',
-      {
-        type: 'union',
-        alternatives: new Map<string, GraphValueType>([
-          ['hex', { type: 'hex' }],
-          ['text', { type: 'string' }],
-        ]),
-      },
-    ],
-  ]),
-  required: ['alg', 'content'],
-}
-
-const EXAMPLE_REGISTRY = defineGraphOverlayRegistry({
-  ...MICRO_SBOM_OVERLAYS,
-  'example.optional': {
-    subject: 'use',
-    repeatable: false,
-    value: { type: 'true' },
-    isValue: (value: unknown): value is true => value === true,
-  },
-  'example.advisory': { shared: true, value: ADVISORY, isValue: isJsonObject },
-  'example.affects': {
-    subject: 'package',
-    repeatable: true,
-    value: { type: 'shared', name: 'example.advisory', value: ADVISORY },
-    isValue: isJsonObject,
-  },
-  'example.hash': {
-    subject: 'package',
-    repeatable: false,
-    value: HASH,
-    isValue: isJsonObject,
-  },
-})
-
-const TAGS: GraphValueType = { type: 'list', items: { type: 'string' } }
-
-const CHUNKS_REGISTRY = defineGraphOverlayRegistry({
-  ...MICRO_SBOM_OVERLAYS,
-  'chunks.tags': {
-    subject: 'producerPackage',
-    repeatable: false,
-    value: {
-      type: 'object',
-      properties: new Map<string, GraphValueType>([
-        ['a/b~c', { type: 'list', items: { type: 'natural' } }],
-        ['byName', { type: 'map', values: TAGS }],
-      ]),
-      required: [],
-    },
-    isValue: isJsonObject,
-  },
-  'chunks.items': {
-    subject: 'use',
-    repeatable: true,
-    value: { type: 'object', properties: new Map([['tags', TAGS]]), required: [] },
-    isValue: isJsonObject,
-  },
-})
 
 export type CorpusRegistryName = 'micro-sbom' | 'test' | 'example' | 'chunks'
 
 export const CORPUS_REGISTRIES: Readonly<Record<CorpusRegistryName, GraphOverlayRegistry<Record<string, unknown>>>> = {
   'micro-sbom': defineGraphOverlayRegistry(MICRO_SBOM_OVERLAYS),
-  test: GENERATED_REGISTRY,
-  example: EXAMPLE_REGISTRY,
-  chunks: CHUNKS_REGISTRY,
+  test: overlaySetRegistry('test'),
+  example: overlaySetRegistry('example'),
+  chunks: overlaySetRegistry('chunks'),
 }
 
 export function isCorpusRegistryName(name: unknown): name is CorpusRegistryName {

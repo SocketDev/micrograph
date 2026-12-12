@@ -1,0 +1,23 @@
+{
+  "overlays": [
+    {
+      "name": "chunks.tags",
+      "subject": "producerPackage",
+      "repeatable": false,
+      "value": {
+        "type": "object",
+        "properties": {
+          "a/b~c": { "type": "list", "items": { "type": "natural" } },
+          "byName": { "type": "map", "values": { "type": "list", "items": { "type": "string" } } }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "chunks.items",
+      "subject": "use",
+      "repeatable": true,
+      "value": { "type": "object", "properties": { "tags": { "type": "list", "items": { "type": "string" } } }, "required": [] }
+    }
+  ]
+}

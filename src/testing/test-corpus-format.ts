@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs'
 import { MICRO_SBOM_SPEC, isObject } from '../format/document.js'
 import { validateMicroSBOM } from '../format/validate.js'
 import { graphKeyedRecord } from '../overlay/overlay-declarations.js'
+import { GraphOverlayError, MicroSBOMOverlays } from '../overlay/overlay.js'
 import { graphScopedSpec, graphSubjectValueType } from '../overlay/overlay-registry.js'
+import { GraphBudgetError } from '../overlay/subject-index.js'
+import { identity } from './test-utils.js'
 import { canonicalJson, compareCodeUnits } from '../util/canonical-json.js'
 import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
 import { compactDocument, documentLines, field } from './test-corpus.js'
@@ -408,7 +411,7 @@ type ValidateCase = {
   readonly problems?: readonly ProblemPlace[]
 }
 
-type ProblemPlace = { readonly rule: string; readonly block?: string; readonly at?: number }
+type ProblemPlace = { readonly rule: string; readonly block?: string; readonly at?: number; readonly detail?: string }
 
 // RS §10's node records with each record `edit` names changed, or dropped where it gives undefined.
 function editedList(edit: Readonly<Record<number, (record: Record<string, unknown>) => unknown>>): unknown[] {
@@ -625,6 +628,14 @@ function overlayCases(): ValidateCase[] {
   const nine = exampleWith(at(2, [flaw({ aliases: words('a', 9) })]))
   const ninePlaced = (value: unknown) => set({ entries: [value] })
   const hashes = exampleWith([], at(1, { alg: 'SHA-1', content: 'ab01' }).map((value, each) => (each === 2 ? { alg: 'X', content: 'Not hex' } : value)))
+  const { declarations, chunks } = MICRO_SBOM_SPEC
+  const affects = blockOf(valid, MICRO_SBOM_SPEC.overlays)
+    .map(record => named(MICRO_SBOM_SPEC.overlays, record))
+    .find(record => record['name'] === 'example.affects')
+  const appended = (doc: Doc, record: Record<string, unknown>): Doc => ({
+    ...doc,
+    [MICRO_SBOM_SPEC.overlays.key]: [...blockOf(doc, MICRO_SBOM_SPEC.overlays), graphKeyedRecord(MICRO_SBOM_SPEC.overlays, record)],
+  })
   const cases: ValidateCase[] = [
     { name: 'O/valid', document: valid, expected: [] },
     { name: 'O/valid-chunked', document: chunked, expected: [] },
@@ -693,6 +704,17 @@ function overlayCases(): ValidateCase[] {
       expected: ['O4'],
     },
     { name: 'O4/no-chunk', document: editedOverlays(chunked, { 'example.advisory/aliases': ninePlaced(chunkCount(chunked)) }), expected: ['O4'] },
+    { name: 'W8/declaration-twice', document: { ...valid, [declarations.key]: [...blockOf(valid, declarations), blockOf(valid, declarations)[0]] }, expected: ['W8'] },
+    { name: 'W8/chunk-twice', document: editedOverlays(chunked, {}, { chunks: [named(chunks, blockOf(chunked, chunks)[0])] }), expected: ['W8'] },
+    { name: 'O3/chunk-no-value', document: editedOverlays(chunked, {}, { chunks: [{ name: 'example.advisory/aliases/value/chunk' }] }), expected: ['O3'] },
+    { name: 'O1/chunk-of-no-list', document: editedOverlays(valid, {}, { chunks: [{ name: 'example.advisory/id', value: ['x'] }] }), expected: ['O1'] },
+    { name: 'O1/no-scope', document: editedOverlays(valid, { 'example.affects': set({ scope: undefined }) }), expected: ['O1'] },
+    { name: 'O1/scope-twice', document: editedOverlays(valid, {}, { scoped: affects ? [affects] : [] }), expected: ['O1'] },
+    { name: 'O1/scope-no-subject', document: editedOverlays(valid, { 'example.affects': set({ scope: [9] }) }), expected: ['O1'] },
+    { name: 'O2/scope-count', document: editedOverlays(valid, { 'example.affects': set({ subjects: 4 }) }), expected: ['O2'] },
+    { name: 'O3/value-refused', document: editedOverlays(valid, { 'example.affects': set({ entries: [[0, 0]] }) }), expected: ['O3'] },
+    { name: 'O1/declaration-no-index', document: appended(valid, { ...affects, declaration: 99 }), expected: ['O1'] },
+    { name: 'O2/column-past-subjects', document: editedOverlays(valid, { 'example.advisory/id': set({ entries: undefined, column: '0', subjects: 1e21, values: ['EX-1'] }) }), expected: ['O2'] },
   ]
   return cases.map(each => ({ ...each, registry: 'example' }))
 }
@@ -845,10 +867,77 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
   return { cases, files }
 }
 
+// An overlay case's problems in full, so each runner checks their messages.
+async function withProblems(each: ValidateCase): Promise<ValidateCase> {
+  const problems = await validateMicroSBOM(each.document, CORPUS_REGISTRIES[each.registry ?? 'micro-sbom'])
+  return {
+    ...each,
+    problems: problems.map(({ rule, block, at, detail }) => ({
+      rule,
+      ...(block === undefined ? {} : { block }),
+      ...(at === undefined ? {} : { at }),
+      detail,
+    })),
+  }
+}
+
+type LoadAnswer =
+  | { readonly overlays: readonly { readonly key: string; readonly kind: string; readonly values: readonly (readonly [readonly number[], string])[] }[] }
+  | { readonly refused: string }
+
+// Each overlay's subjects by their positions in the document, each with its values' canonical JSON.
+export async function corpusLoadAnswer(doc: unknown, registry: CorpusRegistryName): Promise<LoadAnswer> {
+  let loaded: MicroSBOMOverlays<string, Record<string, unknown>>
+  try {
+    loaded = await MicroSBOMOverlays.load(doc, identity, CORPUS_REGISTRIES[registry])
+  } catch (error) {
+    if (error instanceof GraphOverlayError || error instanceof GraphBudgetError) {
+      return { refused: error.message }
+    }
+    throw error
+  }
+  const numbering = await loaded.store.documentNumbering()
+  const overlays = [...loaded.keys].sort(compareCodeUnits).map(key => {
+    const values: [number[], string][] = []
+    for (const path of loaded.subjects(key)) {
+      const positions: number[] = []
+      positions.length = path.length
+      if (!numbering.positionsOf(path, positions)) {
+        throw new Error(`Overlay ${key} has a subject the document does not number`)
+      }
+      values.push([positions, canonicalJson(loaded.valuesOf(key, path))])
+    }
+    return { key, kind: loaded.overlaySpec(key).subject, values }
+  })
+  return { overlays }
+}
+
+async function loadCases(
+  trips: readonly RoundTrip[],
+  files: readonly Generated[],
+  overlays: readonly ValidateCase[],
+): Promise<string[]> {
+  const lines: string[] = []
+  for (const { name, registry, micrograph } of trips) {
+    const file = files.find(({ path }) => path === `format/micrographs/${micrograph}.json`)
+    if (!file) {
+      throw new Error(`No micrograph ${micrograph} was generated`)
+    }
+    const doc: unknown = JSON.parse(compactDocument(file.text))
+    lines.push(JSON.stringify({ name, from: 'snapshot', registry, micrograph, expected: await corpusLoadAnswer(doc, registry) }))
+  }
+  for (const { name, registry = 'micro-sbom', document } of overlays) {
+    lines.push(JSON.stringify({ name, from: 'snapshot', registry, validate: name, expected: await corpusLoadAnswer(document, registry) }))
+  }
+  return lines
+}
+
 export async function formatFiles(): Promise<Generated[]> {
   const { cases, files } = await roundTrips()
+  const overlays = await Promise.all(overlayCases().map(withProblems))
   return [
-    { path: 'format/validate.jsonl', text: `${[...validateCases(), ...overlayCases()].map(validateLine).join('\n')}\n` },
+    { path: 'format/validate.jsonl', text: `${[...validateCases(), ...overlays].map(validateLine).join('\n')}\n` },
+    { path: 'format/overlays.jsonl', text: `${(await loadCases(cases, files, overlays)).join('\n')}\n` },
     { path: 'format/text.jsonl', text: `${textCases().map(({ name, ...each }) => JSON.stringify({ name, from: 'construction', registry: 'micro-sbom', ...each })).join('\n')}\n` },
     { path: 'format/write.jsonl', text: `${writeCases().map(writeLine).join('\n')}\n` },
     { path: 'format/store.jsonl', text: `${(await storeCases()).map(storeLine).join('\n')}\n` },

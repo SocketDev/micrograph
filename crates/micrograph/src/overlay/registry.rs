@@ -1,0 +1,280 @@
+use std::sync::Arc;
+
+use crate::overlay::ordered::Json;
+use crate::overlay::types::{
+    Type, TypeError, ValueType, fail, named_types, object, refuse_slash, same_type, shared_types,
+    text, texts, unions_in_order, value_type,
+};
+use crate::util::js::compare_code_units;
+
+/// What a registry or document says of an overlay or shared type (§8 Registry).
+#[derive(Clone, Debug)]
+pub enum Declaration {
+    Overlay {
+        subject: String,
+        repeatable: bool,
+        value: Type,
+        /// False, writers leave the overlay's values out.
+        written: bool,
+    },
+    Shared {
+        value: Type,
+    },
+}
+
+impl Declaration {
+    pub fn value(&self) -> &Type {
+        match self {
+            Declaration::Overlay { value, .. } | Declaration::Shared { value } => value,
+        }
+    }
+
+    /// A subject's value: a repeatable overlay's is the list of its values.
+    pub fn subject_type(&self) -> Type {
+        match self {
+            Declaration::Overlay {
+                repeatable: true,
+                value,
+                ..
+            } => Arc::new(ValueType::List(value.clone())),
+            other => other.value().clone(),
+        }
+    }
+}
+
+/// Overlays and shared types by name, in code-unit order.
+#[derive(Clone, Debug, Default)]
+pub struct Registry {
+    pub(crate) entries: Vec<(String, Declaration)>,
+}
+
+impl Registry {
+    pub fn get(&self, name: &str) -> Option<&Declaration> {
+        self.entries
+            .iter()
+            .find(|(known, _)| known == name)
+            .map(|(_, declaration)| declaration)
+    }
+
+    /// Overlay sets' overlays and shared types, a later set's entry in place
+    /// of an earlier one of its name; refused as `defineGraphOverlayRegistry`
+    /// refuses one.
+    pub fn compile(sets: &[&str], subjects: &[String]) -> Result<Registry, TypeError> {
+        let mut entries: Vec<(String, Declaration)> = Vec::new();
+        for set in sets {
+            let json: Json = serde_json::from_str(set)
+                .or_else(|problem| fail("overlay set", &format!("is no JSON: {problem}")))?;
+            for (name, declaration) in overlay_set(&json, subjects)? {
+                entries.retain(|(known, _)| *known != name);
+                entries.push((name, declaration));
+            }
+        }
+        entries.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
+        let registry = Registry { entries };
+        registry.define().map_err(TypeError)?;
+        Ok(registry)
+    }
+
+    fn define(&self) -> Result<(), String> {
+        for (name, declaration) in &self.entries {
+            refuse_declared_name(name, "Overlay")?;
+            if let Declaration::Overlay {
+                repeatable: false,
+                value,
+                ..
+            } = declaration
+                && value.is_union()
+            {
+                return Err(format!(
+                    "Overlay {name} has a union for its value, which no record of its own holds"
+                ));
+            }
+            let mut named = Vec::new();
+            named_types(declaration.value(), &mut named);
+            for (type_name, _) in &named {
+                refuse_declared_name(type_name, &format!("Overlay {name} names type"))?;
+            }
+            if !unions_in_order(declaration.value())
+                || !named.iter().all(|(_, value)| unions_in_order(value))
+            {
+                return Err(format!(
+                    "Overlay {name} has a union whose alternatives are not in code-unit order"
+                ));
+            }
+            let mut shared = Vec::new();
+            shared_types(declaration.value(), &mut shared);
+            for (shared_name, value) in shared {
+                let Some(Declaration::Shared { value: registered }) = self.get(&shared_name) else {
+                    return Err(format!(
+                        "Overlay {name} references {shared_name}, which is no shared type"
+                    ));
+                };
+                if !same_type(registered, &value) {
+                    return Err(format!(
+                        "Overlay {name} gives shared type {shared_name} another type"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The character §8 keeps out of names, if `name` has one.
+pub fn name_break(name: &str) -> Option<char> {
+    ['/', '#']
+        .into_iter()
+        .find(|&character| name.contains(character))
+}
+
+fn refuse_declared_name(name: &str, what: &str) -> Result<(), String> {
+    match name_break(name) {
+        Some(character) => Err(format!("{what} {name} has a {character} in its name")),
+        None => Ok(()),
+    }
+}
+
+/// `compileOverlaySet`: its overlays, then its shared types, each by name.
+pub fn overlay_set(
+    json: &Json,
+    subjects: &[String],
+) -> Result<Vec<(String, Declaration)>, TypeError> {
+    object(json, "overlay set")?;
+    let typed: Vec<(String, Json)> = match json.get("types") {
+        None => Vec::new(),
+        Some(types) => object(types, "types")?.to_vec(),
+    };
+    let shared = match json.get("shared") {
+        None => Vec::new(),
+        Some(shared) => texts(Some(shared), "shared")?,
+    };
+    for name in &shared {
+        if !typed.iter().any(|(known, _)| known == name) {
+            return fail("shared", &format!("names no type {name}"));
+        }
+        refuse_slash(name, &format!("shared {name}"))?;
+    }
+    let resolver = SetResolver {
+        types: &typed,
+        shared: &shared,
+    };
+    let mut compiled: Vec<(String, Type)> = Vec::new();
+    for (name, value) in &typed {
+        let place = format!("type {name}");
+        if let Some(description) = object(value, &place)?
+            .iter()
+            .find(|(member, _)| member == "description")
+        {
+            text(Some(&description.1), &format!("{place}.description"))?;
+        }
+        compiled.push((
+            name.clone(),
+            value_type(
+                value,
+                &|reference, at| resolver.resolve(reference, at, &[name]),
+                &place,
+                false,
+            )?,
+        ));
+    }
+    let Some(Json::Array(overlays)) = json.get("overlays") else {
+        return fail("overlays", "is no list");
+    };
+    let mut found: Vec<(String, Declaration)> = Vec::new();
+    for entry in overlays {
+        object(entry, "overlay")?;
+        let name = text(entry.get("name"), "overlay.name")?.to_string();
+        let place = format!("overlay {name}");
+        if found.iter().any(|(known, _)| *known == name) {
+            return fail(&place, "is named twice");
+        }
+        if shared.contains(&name) {
+            return fail(&place, "is named as a shared type");
+        }
+        refuse_slash(&name, &place)?;
+        match entry.get("merge") {
+            None => {}
+            Some(Json::String(merge)) if merge == "agree" => {}
+            Some(_) => return fail(&place, "has no merge rule but agree"),
+        }
+        let subject = text(entry.get("subject"), &format!("{place}.subject"))?.to_string();
+        if !subjects.contains(&subject) {
+            return fail(&place, &format!("has no subject kind {subject}"));
+        }
+        let value = value_type(
+            entry.get("value").unwrap_or(&Json::Null),
+            &|name, at| resolver.resolve(name, at, &[]),
+            &format!("{place}.value"),
+            false,
+        )?;
+        let repeatable = flag(
+            entry.get("repeatable"),
+            &format!("{place}.repeatable"),
+            false,
+        )?;
+        if !repeatable && value.is_union() {
+            return fail(
+                &format!("{place}.value"),
+                "is a union, which no record of its own holds",
+            );
+        }
+        let written = flag(entry.get("written"), &format!("{place}.written"), true)?;
+        found.push((
+            name,
+            Declaration::Overlay {
+                subject,
+                repeatable,
+                value,
+                written,
+            },
+        ));
+    }
+    for name in &shared {
+        if let Some((_, value)) = compiled.iter().find(|(known, _)| known == name) {
+            found.push((
+                name.clone(),
+                Declaration::Shared {
+                    value: value.clone(),
+                },
+            ));
+        }
+    }
+    Ok(found)
+}
+
+fn flag(value: Option<&Json>, place: &str, absent: bool) -> Result<bool, TypeError> {
+    match value {
+        None => Ok(absent),
+        Some(Json::Bool(flag)) => Ok(*flag),
+        Some(_) => fail(place, "is no boolean"),
+    }
+}
+
+struct SetResolver<'a> {
+    types: &'a [(String, Json)],
+    shared: &'a [String],
+}
+
+impl SetResolver<'_> {
+    fn resolve(&self, name: &str, place: &str, resolving: &[&str]) -> Result<Type, TypeError> {
+        if resolving.contains(&name) {
+            return fail(place, &format!("names type {name} within itself"));
+        }
+        let Some((_, value)) = self.types.iter().find(|(known, _)| known == name) else {
+            return fail(place, &format!("names no type {name}"));
+        };
+        let mut deeper = resolving.to_vec();
+        deeper.push(name);
+        let value = value_type(
+            value,
+            &|inner, at| self.resolve(inner, at, &deeper),
+            &format!("type {name}"),
+            false,
+        )?;
+        Ok(Arc::new(ValueType::Named {
+            name: name.to_string(),
+            shared: self.shared.iter().any(|known| known == name),
+            value,
+        }))
+    }
+}

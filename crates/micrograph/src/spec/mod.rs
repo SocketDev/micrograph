@@ -265,10 +265,7 @@ impl Drop for PathTrie {
     }
 }
 
-/// Recursion as deep as a spec's paths, on a stack grown as it needs.
-fn deeper<T>(step: impl FnOnce() -> T) -> T {
-    stacker::maybe_grow(64 * 1024, 1024 * 1024, step)
-}
+use crate::util::stack::deeper;
 
 /// A `Level` part walks from the level two above it.
 #[derive(PartialEq)]
