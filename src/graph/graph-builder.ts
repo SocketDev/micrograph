@@ -370,7 +370,8 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   // Nodes the engine holds outside a write in flight.
   private held = 0
   // The input `addRow` encodes, written over by each.
-  private row = new IntColumn()
+  // Taken while an add encodes, so an add nested in `toStored` takes its own.
+  private row: IntColumn | undefined = new IntColumn()
   // What the store is doing that takes no other writes.
   private writing: string | undefined
   private queue: Promise<unknown> = Promise.resolve()
@@ -489,14 +490,21 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   }
 
   private addRow(node: Input): number {
-    const row = this.row
+    const row = this.row ?? new IntColumn()
+    this.row = undefined
     row.truncate(0)
-    const text = encodeInput(this.spec, this.toStored(node), row)
     let added: number
     try {
-      added = this.native.add(row.view(0, row.length), text)
-    } catch (error) {
-      throw this.refused(error)
+      const text = encodeInput(this.spec, this.toStored(node), row)
+      try {
+        added = this.native.add(row.view(0, row.length), text)
+      } catch (error) {
+        throw this.refused(error)
+      }
+    } finally {
+      if (row.values.length <= ROW_KEPT) {
+        this.row = row
+      }
     }
     if (this.writing) {
       this.settle()
@@ -505,9 +513,6 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
       this.held = added + 1
       this.numbered = undefined
       this.documentNumbered = undefined
-    }
-    if (row.values.length > ROW_KEPT) {
-      this.row = new IntColumn()
     }
     return added
   }
