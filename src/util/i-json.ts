@@ -54,37 +54,38 @@ function* breakSteps(value: unknown): Generator<void, string | undefined> {
       if (broken) {
         return broken
       }
-    } else if (isJsonContainer(next)) {
+    } else if (isPlainArray(next)) {
       if (++depth > GRAPH_MAX_DEPTH) {
-        return `nests deeper than ${GRAPH_MAX_DEPTH}`
+        return DEEP
       }
       pending.push(CLOSED)
-      if (Array.isArray(next)) {
-        const elements: readonly unknown[] = next
-        // A hole reads as undefined; queuing stops at the first, so a vast sparse array is refused at once.
-        let end = 0
-        while (end < elements.length && elements[end] !== undefined) {
-          end++
-        }
-        for (let at = Math.min(end, elements.length - 1); at >= 0; at--) {
-          pushMayBreak(pending, elements[at])
-        }
-      } else {
-        const names = Object.keys(next)
-        const members = Object.values(next)
-        for (let at = names.length - 1; at >= 0; at--) {
-          pushMayBreak(pending, members[at])
-          pending.push(names[at])
-        }
+      for (let at = next.length - 1; at >= 0; at--) {
+        pushMayBreak(pending, next[at])
+      }
+    } else if (typeof next === 'object' && next !== null) {
+      const names = plainKeys(next)
+      if (names === undefined) {
+        return CANNOT
+      }
+      if (++depth > GRAPH_MAX_DEPTH) {
+        return DEEP
+      }
+      pending.push(CLOSED)
+      for (const name of names.reverse()) {
+        pushMayBreak(pending, Reflect.get(next, name))
+        pending.push(name)
       }
     } else if (next === Infinity || next === -Infinity) {
       return "has a number beyond binary64's range"
     } else if (!needsNoCheck(next)) {
-      return 'has a value JSON cannot hold'
+      return CANNOT
     }
   }
   return undefined
 }
+
+const DEEP = `nests deeper than ${GRAPH_MAX_DEPTH}`
+const CANNOT = 'has a value JSON cannot hold'
 
 // Marks where a container's members end on the walk's stack.
 const CLOSED = Symbol('closed')
@@ -99,22 +100,48 @@ function needsNoCheck(value: unknown): boolean {
   return value === null || typeof value === 'boolean' || Number.isFinite(value)
 }
 
-function isJsonContainer(value: unknown): value is object {
-  return Array.isArray(value) ? !hasToJSON(value) : isPlainObject(value)
+export function isPlainArray(value: unknown): value is unknown[] {
+  if (!Array.isArray(value) || hasToJSON(value)) {
+    return false
+  }
+  // Own keys list indices in order, then `length`, then later names: `length` sits at
+  // `value.length` only when no index is missing.
+  const keys = Reflect.ownKeys(value)
+  return keys.length === value.length + 1 && keys[value.length] === 'length'
 }
 
 function hasToJSON(value: object): boolean {
   return 'toJSON' in value && typeof value.toJSON === 'function'
 }
 
-/** An object JSON writes by its own enumerable members: no class instance, and no `toJSON`. */
+/** An object JSON writes by its own members alone, nothing dropped. */
 export function isPlainObject(value: unknown): value is object {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  return typeof value === 'object' && value !== null && plainKeys(value) !== undefined
+}
+
+/** A plain object's member names, in the order JSON writes them. */
+function plainKeys(value: object): string[] | undefined {
+  if (Array.isArray(value) || hasToJSON(value) || !isBareRoot(Object.getPrototypeOf(value))) {
+    return undefined
+  }
+  const keys = Reflect.ownKeys(value)
+  return keys.every((key): key is string => typeof key === 'string' && Object.prototype.propertyIsEnumerable.call(value, key))
+    ? keys
+    : undefined
+}
+
+// Another realm's Object.prototype is not this one's, so every root is judged alike.
+function isBareRoot(prototype: unknown): boolean {
+  if (prototype === null) {
+    return true
+  }
+  if (typeof prototype !== 'object' || Object.getPrototypeOf(prototype) !== null) {
     return false
   }
-  const prototype: unknown = Object.getPrototypeOf(value)
-  // Another realm's Object.prototype is not this one's, but is a root too.
-  return (prototype === null || Object.getPrototypeOf(prototype) === null) && !hasToJSON(value)
+  for (const _name in prototype) {
+    return false
+  }
+  return true
 }
 
 /** Whether arrays and objects in `value` nest more than `limit` deep: a cycle does. */

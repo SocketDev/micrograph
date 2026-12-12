@@ -1,4 +1,4 @@
-import { GRAPH_MAX_DEPTH, iJsonStringBreak, isPlainObject } from './i-json.js'
+import { GRAPH_MAX_DEPTH, iJsonStringBreak, isPlainArray, isPlainObject } from './i-json.js'
 
 // A member whose value is `undefined` is absent, as in JSON. Any other object
 // is written by its own enumerable members, so a Map or a Set is `{}`, and
@@ -311,14 +311,8 @@ function isJsonScalar(value: unknown): boolean {
 }
 
 function jsonMembers(value: unknown): readonly unknown[] | undefined {
-  if (Array.isArray(value)) {
-    const elements: readonly unknown[] = value
-    for (let at = 0; at < elements.length; at++) {
-      if (!(at in elements)) {
-        return undefined
-      }
-    }
-    return elements
+  if (isPlainArray(value)) {
+    return value
   }
   return isPlainObject(value) ? Object.values(value) : undefined
 }

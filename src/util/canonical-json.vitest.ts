@@ -69,7 +69,20 @@ describe('isJsonValue', () => {
     holed[1] = 2
     const cyclic: unknown[] = []
     cyclic.push([cyclic])
+    const keyed = [1]
+    Object.defineProperty(keyed, Symbol('s'), { value: 2, enumerable: true })
+    const lender = { b: 1 }
+    Object.setPrototypeOf(lender, null)
+    const borrowing = { a: 1 }
+    Object.setPrototypeOf(borrowing, lender)
+    const unlisted = { a: 1 }
+    Object.defineProperty(unlisted, 'b', { value: 2 })
     for (const value of [
+      unlisted,
+      Object.assign([1], { extra: 2 }),
+      keyed,
+      { a: 1, [Symbol('s')]: 2 },
+      borrowing,
       undefined,
       Number.NaN,
       Number.POSITIVE_INFINITY,
