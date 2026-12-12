@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
+import specJson from '../../src/format/micro-sbom-spec.json' with { type: 'json' }
 import { GRAPH_QUERY_NATIVE_VERSION } from '../../src/query/graph-query-native.js'
 import { engine } from '../../src/engine/engine.js'
 
@@ -47,7 +47,7 @@ describe('engine', () => {
     const { stderr, ...run } = await new Promise<Exit>(resolve => {
       execFile(
         process.execPath,
-        ['-e', IN_TURN, ENGINE, MICRO_SBOM_SPEC.source],
+        ['-e', IN_TURN, ENGINE, JSON.stringify(specJson)],
         { encoding: 'utf8', timeout: 20_000 },
         (error, stdout, stderr) => resolve({ code: error ? (error.code ?? null) : 0, signal: error?.signal ?? null, stdout, stderr }),
       )

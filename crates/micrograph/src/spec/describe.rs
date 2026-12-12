@@ -8,7 +8,7 @@ use super::{
 };
 
 impl Spec {
-    /// The compiled spec as JSON, by the names the TypeScript types give its parts.
+    /// The compiled spec as JSON, which the host's typed spec is read from.
     pub fn describe(&self) -> String {
         self.description().to_string()
     }

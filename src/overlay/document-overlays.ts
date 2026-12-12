@@ -1,6 +1,5 @@
 import { engine } from '../engine/engine.js'
 import { GraphRecordError, engineError } from '../graph/graph-errors.js'
-import { nativeGraphSpec } from '../graph/graph-builder.js'
 import { graphDeclarationOf, placeGraphDeclarations } from './overlay-declarations.js'
 import { GraphOverlayError } from './overlay-forms.js'
 import { graphOverlaySpecs, isGraphSharedSpec } from './overlay-registry.js'
@@ -54,7 +53,7 @@ export async function graphDocumentOverlays<Values>(
   let listed: NativeDocumentOverlays
   try {
     listed = await engine().documentOverlaysOf(
-      nativeGraphSpec(spec),
+      spec.native,
       document,
       ...nativeOverlayRegistries(spec, registry, builtIns),
     )
@@ -125,7 +124,7 @@ function nativeOverlayRegistry(
   const unwritten = listed.flatMap(([name, declaration]) =>
     !isGraphSharedSpec(declaration) && declaration.written === false ? [name] : [],
   )
-  const native = new (engine().NativeRegistry)(nativeGraphSpec(spec), JSON.stringify(placed.records), unwritten)
+  const native = new (engine().NativeRegistry)(spec.native, JSON.stringify(placed.records), unwritten)
   compiled.set(of, native)
   return native
 }

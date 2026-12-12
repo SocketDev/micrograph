@@ -273,7 +273,7 @@ describe('stream', () => {
     }
     expect(next.done).toBe(false)
     expect(await chunks.next()).toEqual({ done: true, value: undefined })
-    const native = new NATIVE.NativeEngine(new NATIVE.NativeSpec(MICRO_SBOM_SPEC.source), documentText(microSBOMOf(randomModules(3))), false, [], {})
+    const native = new NATIVE.NativeEngine(MICRO_SBOM_SPEC.native, documentText(microSBOMOf(randomModules(3))), false, [], {})
     const node = JSON.stringify(packages.node)
     native.compile(node, null)
     const cursor = await native.start(node, [], '{}')
@@ -347,7 +347,7 @@ describe('stream', () => {
       )
     }
     expect([started(), closed()]).toEqual([5, 5])
-    const cursor = await new NATIVE.NativeEngine(new NATIVE.NativeSpec(MICRO_SBOM_SPEC.source), documentText(microSBOMOf(doc)), false, [], {}).start(
+    const cursor = await new NATIVE.NativeEngine(MICRO_SBOM_SPEC.native, documentText(microSBOMOf(doc)), false, [], {}).start(
       JSON.stringify(packages.node),
       [],
       '{}',

@@ -1,21 +1,22 @@
 import { describe, expect, it } from 'vitest'
 
-import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
-import { GraphQueryEngine } from '../../src/query/graph-query.js'
 import { NATIVE } from '../helpers/test-query.js'
 import { below, random } from '../helpers/test-scenarios.js'
 import {
-  type SpecOutcome,
   child,
   editedSpec,
+  engineDescription,
   isRecord,
   specBase,
   specCorpus,
   specCorpusText,
   specOutcome,
 } from '../helpers/test-spec-corpus.js'
-import { GraphSpecError } from '../../src/graph/graph-spec.js'
+import { describeGraphSpec } from '../helpers/test-spec-description.js'
+import { GraphSpecError, compileGraphSpec } from '../../src/graph/graph-spec.js'
 import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
+
+import type { GraphSpec } from '../../src/graph/graph-spec.js'
 
 const CASES = specCorpus()
 
@@ -29,26 +30,34 @@ const TEXTS: readonly (readonly [string, string | undefined])[] = [
   ['\ufffd', undefined],
 ]
 
-function nativeOutcome(json: unknown): SpecOutcome {
-  try {
-    return { compiled: JSON.parse(new NATIVE.NativeSpec(JSON.stringify(json)).compiled()) }
-  } catch (error) {
-    const thrown = error instanceof Error ? error.message : ''
-    if (thrown.startsWith('spec:\n')) {
-      return { refused: thrown.slice('spec:\n'.length) }
-    }
-    throw error
+// The engine's description, kept to the members the decoded spec describes.
+function heldPart(compiled: unknown, held: unknown): unknown {
+  if (Array.isArray(compiled) && Array.isArray(held)) {
+    return compiled.map((each, at) => heldPart(each, held[at]))
   }
+  if (isRecord(compiled) && isRecord(held)) {
+    return Object.fromEntries(Object.keys(held).map(key => [key, heldPart(compiled[key], held[key])]))
+  }
+  return compiled
+}
+
+function decoded(spec: GraphSpec): { readonly held: unknown; readonly expected: unknown } {
+  const held = describeGraphSpec(spec)
+  return { held, expected: heldPart(engineDescription(spec), held) }
 }
 
 describe('the spec corpus', () => {
-  it('is what compileGraphSpec makes of each case', async () => {
+  it('is what the engine makes of each case', async () => {
     await expect(specCorpusText(CASES)).toMatchFileSnapshot('../../corpus/format/spec.jsonl')
   })
 
-  it.each(CASES.map(entry => [entry.name, entry] as const))('compiles natively alike: %s', (_, entry) => {
-    expect(nativeOutcome(editedSpec(specBase(entry.base), entry.edits))).toEqual(entry.expected)
-  })
+  it.each(CASES.filter(entry => 'compiled' in entry.expected).map(entry => [entry.name, entry] as const))(
+    'decodes as the engine describes it: %s',
+    (_, entry) => {
+      const { held, expected } = decoded(compileGraphSpec(editedSpec(specBase(entry.base), entry.edits)))
+      expect(held).toEqual(expected)
+    },
+  )
 })
 
 type Path = readonly (string | number)[]
@@ -74,8 +83,8 @@ function texts(value: unknown): string[] {
   })
 }
 
-describe('a spec compiled natively', () => {
-  it('compiles mutated specs as compileGraphSpec does', () => {
+describe('a compiled spec', () => {
+  it('decodes mutated specs as the engine describes them', () => {
     const next = random(0x2545f491)
     const pick = (bound: number) => below(next, bound)
     const bases = ['src/format/micro-sbom-spec.json', 'test/helpers/test-atlas-spec.json'].map(specBase)
@@ -116,35 +125,52 @@ describe('a spec compiled natively', () => {
           changes.push(`${path.join('.')} = ${JSON.stringify(value)}`)
         }
       }
-      const expected = specOutcome(json)
-      compiled += 'compiled' in expected ? 1 : 0
-      expect({ changes, outcome: nativeOutcome(json) }).toEqual({ changes, outcome: expected })
+      let spec: GraphSpec
+      try {
+        spec = compileGraphSpec(json)
+      } catch (error) {
+        if (error instanceof GraphSpecError) {
+          continue
+        }
+        throw new Error(`After ${changes.join('; ')}`, { cause: error })
+      }
+      compiled++
+      const { held, expected } = decoded(spec)
+      expect({ changes, held }).toEqual({ changes, held: expected })
     }
     expect(compiled).toBeGreaterThan(100)
   }, 60_000)
 
-  it('throws a refusal as a GraphSpecError', () => {
-    const spec = { ...MICRO_SBOM_SPEC, source: '{}' }
-    expect(() => new GraphQueryEngine(spec, new Uint8Array())).toThrow(
-      new GraphSpecError('Spec blocks: is no list'),
+  it('decodes a reach path of any length', () => {
+    const path = ['regions', 'routes', 'starts', ...Array.from({ length: 100_000 }, () => 'next')]
+    const spec = compileGraphSpec(
+      editedSpec(specBase('test/helpers/test-atlas-spec.json'), [
+        { path: ['subjects', 'mapPlace'], value: [{ block: 'map' }, { reach: { roots: [path], step: 'next', collect: [['reached', 'at']], kind: 'place' } }] },
+      ]),
     )
+    const level = spec.subjects.get('mapPlace')?.levels[1]
+    let below = level?.type === 'reach' ? level.roots : []
+    let depth = 0
+    while (below[0]) {
+      depth++
+      below = below[0].below
+    }
+    expect(depth).toBe(path.length)
   })
 
-  it('refuses lone surrogates and noncharacters as compileGraphSpec does', () => {
+  it('refuses lone surrogates and noncharacters', () => {
     const base = specBase('test/helpers/test-atlas-spec.json')
     for (const [text, refused] of TEXTS) {
       for (const json of [
         editedSpec(base, [{ path: ['name'], value: text }]),
         editedSpec(base, [{ path: ['subjects', text], value: [{ block: 'place' }] }]),
       ]) {
-        const expected = specOutcome(json)
-        expect(expected).toEqual(refused === undefined ? { compiled: expect.anything() } : { refused })
-        expect(nativeOutcome(json)).toEqual(expected)
+        expect(specOutcome(json)).toEqual(refused === undefined ? { compiled: expect.anything() } : { refused })
       }
     }
   })
 
-  it('refuses a spec nested past the limit as compileGraphSpec does', () => {
+  it('refuses a spec nested past the limit', () => {
     const base = specBase('test/helpers/test-atlas-spec.json')
     // An unread root member holds the nesting below the root.
     const nested = (depth: number) => {
@@ -158,9 +184,7 @@ describe('a spec compiled natively', () => {
       [GRAPH_MAX_DEPTH, { compiled: expect.anything() }],
       [GRAPH_MAX_DEPTH + 1, { refused: `Spec text: nests deeper than ${GRAPH_MAX_DEPTH}` }],
     ] as const) {
-      const json = nested(depth)
-      expect(specOutcome(json)).toEqual(expected)
-      expect(nativeOutcome(json)).toEqual(specOutcome(json))
+      expect(specOutcome(nested(depth))).toEqual(expected)
     }
   })
 

@@ -10,7 +10,7 @@ import { IntColumn } from '../util/int-column.js'
 import type { GraphForm, GraphKind, GraphSlot, GraphSpec } from './graph-spec.js'
 import type { GraphWrittenRecord } from './graph-layout.js'
 import type { GraphRecordReader } from './graph-records.js'
-import type { NativeEngine, NativeMark, NativeNumbering, NativeReached, NativeSpec, NativeStore } from '../query/graph-query-native.js'
+import type { NativeEngine, NativeMark, NativeNumbering, NativeReached, NativeStore } from '../query/graph-query-native.js'
 
 // Edges are store nodes or, in a batch, refs it reserved.
 export type GraphBuilderInput = { readonly [member: string]: unknown }
@@ -168,17 +168,6 @@ export class TextChunks {
       yield this.buffer
     }
   }
-}
-
-const nativeSpecs = new WeakMap<GraphSpec, NativeSpec>()
-
-export function nativeGraphSpec(spec: GraphSpec): NativeSpec {
-  let found = nativeSpecs.get(spec)
-  if (!found) {
-    found = new (engine().NativeSpec)(spec.source)
-    nativeSpecs.set(spec, found)
-  }
-  return found
 }
 
 export async function refuseGraphText(doc: unknown): Promise<void> {
@@ -357,7 +346,7 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     private readonly toStored: (node: Input) => Stored,
   ) {
     this.spec = bound.spec
-    this.native = new (engine().NativeStore)(nativeGraphSpec(bound.spec))
+    this.native = new (engine().NativeStore)(bound.spec.native)
     this.view = new StoredView(bound.spec, this.native)
   }
 

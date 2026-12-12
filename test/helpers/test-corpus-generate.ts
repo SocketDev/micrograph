@@ -6,7 +6,7 @@ import { Q } from '../../src/query/graph-query.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
 import { canonicalJson } from '../../src/util/canonical-json.js'
 import { ATLAS, FAR_STEPS, WIDE_STEPS, atlas } from './test-atlas-docs.js'
-import { CORPUS_REGISTRIES, CORPUS_REGISTRY_DIR, CORPUS_SPECS, documentLines } from './test-corpus.js'
+import { CORPUS_REGISTRIES, CORPUS_REGISTRY_DIR, CORPUS_SPECS, corpusSpec, documentLines } from './test-corpus.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { lockfileCorpusFiles } from './test-corpus-lockfile.js'
 import { FAILUREACCESS, example, exampleDoc } from './test-domain.js'
@@ -17,6 +17,8 @@ import { type SubjectKind, type SubjectPath, SUBJECT_KINDS, referenceSubjects } 
 import { laidOut, nodeListOf } from './test-record-list.js'
 import { dependencyLayers, identity, memberLayers, microSBOMOf, shortBesideLong } from './test-utils.js'
 import { fieldsAt } from './test-walk-reference.js'
+import { specSource } from './test-spec-source.js'
+import { child, engineDescription } from './test-spec-corpus.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
 
 import type {
@@ -201,7 +203,7 @@ class Cases {
       ...(this.document.overlays ? { overlays: this.document.overlays } : {}),
       unresolvedOverlays,
     }
-    const reads = CORPUS_SPECS[spec]?.().domain?.reads
+    const reads = domainReads(spec)
     const answer = referenceAnswer(this.document.doc, referenceHost, node, params, (limits ?? LIMITS).maxParamValues, reads)
     if (!answer) {
       if (this.allowGiveUp) {
@@ -798,7 +800,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   }
 
   for (const [name, spec] of Object.entries(CORPUS_SPECS)) {
-    files.push({ path: `specs/${name}.json`, text: `${JSON.stringify(JSON.parse(spec().source), undefined, 2)}\n` })
+    files.push({ path: `specs/${name}.json`, text: `${JSON.stringify(JSON.parse(specSource(spec())), undefined, 2)}\n` })
   }
   for (const { name, atlas: ofAtlas, doc, overlays, written: given } of documents) {
     const written = given ?? laidOut(ofAtlas ? ATLAS : MICRO_SBOM_SPEC, doc)
@@ -823,4 +825,14 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
     files.push({ path: `registries/${name}`, text: readFileSync(join(CORPUS_REGISTRY_DIR, name), 'utf8') })
   }
   return new Map(files.map(({ path, text }) => [path, text]))
+}
+
+const READS = new Map<string, string | undefined>()
+
+function domainReads(name: string): string | undefined {
+  if (!READS.has(name)) {
+    const reads = child(child(engineDescription(corpusSpec(name)), 'domain'), 'reads')
+    READS.set(name, typeof reads === 'string' ? reads : undefined)
+  }
+  return READS.get(name)
 }

@@ -1,25 +1,12 @@
 import type {
-  GraphEdgeSet,
   GraphPathTrie,
   GraphRecordBlock,
   GraphSpec,
   GraphSubjectLevel,
-  GraphWalkFlag,
 } from '../../src/graph/graph-spec.js'
 
 function tries(list: readonly GraphPathTrie[], depth = 0): unknown[] {
   return list.flatMap(({ slot, leaf, below }) => [{ depth, slot, leaf }, ...tries(below, depth + 1)])
-}
-
-function edgeSet({ rule, edges }: GraphEdgeSet): unknown {
-  return {
-    rule,
-    edges: edges.map(({ kind, slot, form, withinCycle }) => ({ kind, slot, form: form ?? null, withinCycle })),
-  }
-}
-
-function walkFlag(flag: GraphWalkFlag | undefined): unknown {
-  return flag === undefined ? null : { node: flag.node ?? null, from: flag.from ?? null }
 }
 
 function level(at: GraphSubjectLevel): unknown {
@@ -33,9 +20,7 @@ function level(at: GraphSubjectLevel): unknown {
     case 'union':
       return {
         type: 'union',
-        parts: at.parts.map(part =>
-          'each' in part ? { each: part.each, walk: part.walk.name } : { level: part.level, walk: part.walk.name },
-        ),
+        parts: at.parts.map(part => ({ ...part, walk: part.walk.name })),
         kind: at.kind,
       }
     case 'reach':
@@ -54,9 +39,9 @@ function recordBlock({ name, key, keys }: GraphRecordBlock) {
   return { name, key, keys: Object.fromEntries(keys) }
 }
 
-/** A compiled spec as the native build's `NativeSpec.compiled` writes it. */
-export function describeGraphSpec(spec: GraphSpec): unknown {
-  const { reachedWithin: within, numbering, domain, rebinding } = spec
+/** The parts of `NativeSpec.compiled` a `GraphSpec` holds, as it writes them. */
+export function describeGraphSpec(spec: GraphSpec): Record<string, unknown> {
+  const { rebinding } = spec
   return {
     name: spec.name,
     version: spec.version,
@@ -70,7 +55,6 @@ export function describeGraphSpec(spec: GraphSpec): unknown {
       keys: Object.fromEntries(kind.keys),
       strings: kind.strings.map(({ name, key, optional, host }) => ({ name, key, optional, host })),
       flagNames: kind.flagNames,
-      flagKeys: kind.flagKeys,
       identity: kind.identity,
       roles: kind.roles,
       arities: kind.arities,
@@ -93,35 +77,11 @@ export function describeGraphSpec(spec: GraphSpec): unknown {
       })),
       defaultForm: kind.defaultForm.index,
       discriminators: kind.discriminators,
-      cyclic: kind.cyclic,
     })),
     blocks: spec.blocks,
     declarations: recordBlock(spec.declarations),
     chunks: recordBlock(spec.chunks),
     overlays: recordBlock(spec.overlays),
-    roots: spec.roots,
-    stringColumns: spec.stringColumns,
-    nodeRules: spec.nodeRules.map(rules =>
-      rules.map(({ rule, detail, builder, test }) => ({ rule, detail, builder, test })),
-    ),
-    cycles: edgeSet(spec.cycles),
-    references: edgeSet(spec.references),
-    reachedWithin: within
-      ? {
-          rule: within.rule,
-          scope: within.scope,
-          within: within.within,
-          listed: tries(within.listed),
-          own: tries(within.own),
-          step: within.step,
-          kind: within.kind,
-          form: within.form,
-          target: within.target,
-        }
-      : null,
-    numbering: numbering
-      ? { rule: numbering.rule, kind: numbering.kind, step: numbering.step, roots: tries(numbering.roots) }
-      : null,
     walks: [...spec.walks.values()].map(walk => ({
       name: walk.name,
       from: walk.from,
@@ -129,9 +89,6 @@ export function describeGraphSpec(spec: GraphSpec): unknown {
       step: walk.step,
       node: walk.node,
       rewrite: walk.rewrite ?? null,
-      cross: walk.cross ?? null,
-      unresolved: walkFlag(walk.unresolved),
-      incomplete: walkFlag(walk.incomplete),
     })),
     subjects: [...spec.subjects.values()].map(subject => ({
       name: subject.name,
@@ -139,18 +96,6 @@ export function describeGraphSpec(spec: GraphSpec): unknown {
       kinds: subject.kinds,
       keys: subject.keys,
     })),
-    lifts: spec.lifts,
-    domain: domain
-      ? {
-          walk: domain.walk,
-          package: domain.package,
-          dependencies: domain.dependencies,
-          uses: domain.uses ?? null,
-          unreached: domain.unreached ?? null,
-          workspace: domain.workspace ?? null,
-          reads: domain.reads ?? null,
-        }
-      : null,
     rebinding: rebinding
       ? {
           match: [...rebinding.match].map(([kind, match]) =>

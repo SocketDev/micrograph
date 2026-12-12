@@ -929,7 +929,7 @@ export class GraphQueryEngine {
     } else {
       try {
         const native = engine()
-        this.engine = new native.NativeEngine(new native.NativeSpec(spec.source), document, host.overlays !== undefined, unresolved, kinds)
+        this.engine = new native.NativeEngine(spec.native, document, host.overlays !== undefined, unresolved, kinds)
       } catch (error) {
         throw rethrown(error)
       }

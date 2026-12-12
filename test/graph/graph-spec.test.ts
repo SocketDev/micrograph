@@ -5,12 +5,27 @@ import atlasJson from '../helpers/test-atlas-spec.json' with { type: 'json' }
 import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
 import { laidOut } from '../helpers/test-record-list.js'
 import { valueCoreProblems } from '../helpers/test-corpus-core.js'
+import { isRecord } from '../helpers/test-spec-corpus.js'
 import {
   GraphSpecError,
   compileGraphSpec,
   compileOverlaySet,
   graphOverlayCheck,
 } from '../../src/graph/graph-spec.js'
+
+type Lift = { readonly from: string; readonly to: string; readonly form: string; readonly slot?: number }
+
+// The parts of the engine's description no `GraphSpec` holds.
+type Described = { readonly domain: unknown; readonly lifts: readonly Lift[] }
+
+function described(json: unknown): Described {
+  return JSON.parse(compileGraphSpec(json).native.compiled())
+}
+
+function domainOf(json: unknown): Record<string, unknown> {
+  const { domain } = described(json)
+  return isRecord(domain) ? domain : {}
+}
 
 describe('a spec', () => {
   it('names builder inputs by its own member', () => {
@@ -23,7 +38,7 @@ describe('a spec', () => {
       deep = [deep]
     }
     const spec = { ...atlasJson, unread: deep, later: () => 0 }
-    expect(compileGraphSpec(spec).source).toBe(JSON.stringify(spec))
+    expect(described(spec)).toEqual(described(atlasJson))
     expect(() => compileGraphSpec({ ...spec, unread: [deep] })).toThrow(
       new GraphSpecError(`Spec text: nests deeper than ${GRAPH_MAX_DEPTH}`),
     )
@@ -292,7 +307,7 @@ describe('the domain binding', () => {
   it('reads the walk, package kind and naming slot', () => {
     const spec = compileGraphSpec(microSBOMJson)
     const dependency = spec.kindIndex.get('dependency')
-    expect(spec.domain).toEqual({
+    expect(described(microSBOMJson).domain).toEqual({
       walk: 'group',
       package: spec.kindIndex.get('package'),
       dependencies: { kind: dependency, slot: spec.kinds[dependency ?? -1]?.roles.indexOf('subject') },
@@ -301,7 +316,7 @@ describe('the domain binding', () => {
       workspace: 'workspace',
       reads: 'memberDependency',
     })
-    expect(compileGraphSpec(atlasJson).domain).toBeUndefined()
+    expect(described(atlasJson).domain).toBeNull()
   })
 
   it('binds a domain with none of the fields only some operators read', () => {
@@ -310,10 +325,12 @@ describe('the domain binding', () => {
         Reflect.deleteProperty(json.domain, field)
       }
     })
-    expect(compileGraphSpec(bare).domain).toEqual({
-      walk: 'group',
-      package: compileGraphSpec(microSBOMJson).domain?.package,
-      dependencies: compileGraphSpec(microSBOMJson).domain?.dependencies,
+    expect(described(bare).domain).toEqual({
+      ...domainOf(microSBOMJson),
+      uses: null,
+      unreached: null,
+      workspace: null,
+      reads: null,
     })
   })
 
@@ -424,11 +441,11 @@ describe('lifts', () => {
     const spec = compileGraphSpec(microSBOMJson)
     const subject = spec.kinds.find(kind => kind.name === 'dependency')?.roles.indexOf('subject')
     expect(subject).toBeGreaterThanOrEqual(0)
-    const lift = (to: string) => spec.lifts.find(each => each.from === 'use' && each.to === to)
+    const lift = (to: string) => described(microSBOMJson).lifts.find(each => each.from === 'use' && each.to === to)
     expect(lift('package')).toEqual({ from: 'use', to: 'package', form: 'name', slot: subject })
     expect(lift('producerPackage')).toEqual({ from: 'use', to: 'producerPackage', form: 'reach' })
     const unlifted = { ...microSBOMJson, lifts: undefined, domain: { ...microSBOMJson.domain, workspace: undefined, reads: undefined } }
-    expect(compileGraphSpec(unlifted).lifts).toEqual([])
+    expect(described(unlifted).lifts).toEqual([])
   })
 
   const walkRoots = [
@@ -455,23 +472,22 @@ describe('lifts', () => {
   })
 
   it('lifts by a reach over the walk', () => {
-    const spec = compileGraphSpec(reaching('next'))
-    expect(spec.lifts).toEqual([{ from: 'leg', to: 'mapPlace', form: 'reach' }])
+    expect(described(reaching('next')).lifts).toEqual([{ from: 'leg', to: 'mapPlace', form: 'reach' }])
   })
 
   it('lifts across a union level the two kinds share', () => {
-    const spec = compileGraphSpec(
+    const { lifts } = described(
       microSBOMWith(json => {
         Object.assign(json.subjects, { dependencyNext: [...json.subjects.memberDependency, { slot: 'dependsOn' }] })
         json.lifts.push({ from: 'dependencyNext', to: 'memberDependency', form: 'end' })
       }),
     )
-    expect(spec.lifts.at(-1)).toEqual({ from: 'dependencyNext', to: 'memberDependency', form: 'end' })
+    expect(lifts.at(-1)).toEqual({ from: 'dependencyNext', to: 'memberDependency', form: 'end' })
   })
 
   it('lifts across a reach level the two kinds share, whatever order it lists its paths in', () => {
     const reach = (roots: string[][]) => ({ reach: { roots, step: 'next', collect: [['reached', 'at']], kind: 'region' } })
-    const spec = compileGraphSpec({
+    const { lifts } = described({
       ...atlasJson,
       subjects: {
         ...atlasJson.subjects,
@@ -480,7 +496,7 @@ describe('lifts', () => {
       },
       lifts: [{ from: 'reachedRoute', to: 'reachedRegion', form: 'end' }],
     })
-    expect(spec.lifts).toEqual([{ from: 'reachedRoute', to: 'reachedRegion', form: 'end' }])
+    expect(lifts).toEqual([{ from: 'reachedRoute', to: 'reachedRegion', form: 'end' }])
   })
 
   refuses([
