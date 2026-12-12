@@ -342,13 +342,7 @@ impl NativeHeld {
     /// Each subject's path of nodes, in the order they were first set, one after another.
     #[napi(catch_unwind)]
     pub fn paths(&self, overlay: u32) -> napi::Result<Int32Array> {
-        reading(self, |held| {
-            Int32Array::new(
-                held.paths(overlay as usize)
-                    .flat_map(|path| path.iter().copied())
-                    .collect(),
-            )
-        })
+        reading(self, |held| Int32Array::new(held.paths(overlay as usize)))
     }
 
     /// The values of `overlay` as their canonical JSON, each with the
