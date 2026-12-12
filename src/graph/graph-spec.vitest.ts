@@ -4,7 +4,7 @@ import microSBOMJson from '../format/micro-sbom-spec.json' with { type: 'json' }
 import atlasJson from '../testing/test-atlas-spec.json' with { type: 'json' }
 import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
 import { laidOut } from '../testing/test-record-list.js'
-import { graphCoreProblems } from './graph-validate.js'
+import { valueCoreProblems } from '../testing/test-corpus-core.js'
 import {
   GraphSpecError,
   compileGraphSpec,
@@ -552,7 +552,7 @@ describe('distinctByUnlessAlike', () => {
     { type: 'producer', tool: 'example', workspaces: [5] },
   ]
   const rules = async (label: string | undefined) =>
-    (await graphCoreProblems(labelled, laidOut(labelled, doc(label)))).problems.map(
+    (await valueCoreProblems(labelled, laidOut(labelled, doc(label)))).map(
       ({ rule, block, at }) => `${rule}@${block} ${at}`,
     )
 

@@ -11,8 +11,8 @@ use serde_json::{Map, Value, json};
 use micrograph::encode::Handles;
 use micrograph::{
     Engine, Fail, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node, OverlayValues, Overlays,
-    ParamValue, Params, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions, Spec, Store,
-    ValueId, compile, core_problems, load_overlays, validate,
+    ParamValue, Params, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions, Spec,
+    Store, ValueId, compile, core_problems, load_overlays, validate,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -415,21 +415,8 @@ fn validate_corpus() {
         };
         let detailed = places.iter().any(|place| place.get("detail").is_some());
         let found: Vec<Value> = problems
-            .iter()
-            .map(|problem| {
-                let mut place = Map::new();
-                place.insert("rule".into(), json!(problem.rule));
-                if let Some(block) = &problem.block {
-                    place.insert("block".into(), json!(block));
-                }
-                if let Some(at) = problem.at {
-                    place.insert("at".into(), json!(at));
-                }
-                if detailed {
-                    place.insert("detail".into(), json!(problem.detail));
-                }
-                Value::Object(place)
-            })
+            .into_iter()
+            .map(|problem| placed(problem, detailed))
             .collect();
         if &found != places {
             failed.push(format!(
@@ -546,6 +533,67 @@ fn overlay_corpus() {
         }
     }
     assert!(run > 0, "the corpus has no overlay cases");
+    assert!(
+        failed.is_empty(),
+        "{} of {run} cases differ:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+fn placed(problem: Problem, detailed: bool) -> Value {
+    let mut placed = Map::new();
+    placed.insert("rule".into(), json!(problem.rule));
+    if let Some(block) = problem.block {
+        placed.insert("block".into(), json!(block));
+    }
+    if let Some(at) = problem.at {
+        placed.insert("at".into(), json!(at));
+    }
+    if detailed {
+        placed.insert("detail".into(), json!(problem.detail));
+    }
+    Value::Object(placed)
+}
+
+#[derive(serde::Deserialize)]
+struct CoreCase<'a> {
+    name: String,
+    spec: String,
+    #[serde(borrow)]
+    document: &'a serde_json::value::RawValue,
+    expected: Value,
+}
+
+#[test]
+fn core_corpus() {
+    let mut inputs = Inputs::default();
+    let mut failed = Vec::new();
+    let mut run = 0;
+    for line in read("format/core.jsonl")
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        let case: CoreCase = serde_json::from_str(line).expect("a case is JSON");
+        run += 1;
+        let spec = inputs.spec(&case.spec);
+        let found = match core_problems(&spec, case.document.get().as_bytes()) {
+            Ok(problems) => Value::Array(
+                problems
+                    .into_iter()
+                    .map(|problem| placed(problem, true))
+                    .collect(),
+            ),
+            Err(fail) => json!({ "failed": unexpected(fail) }),
+        };
+        if found != case.expected {
+            failed.push(format!(
+                "{}\n  expected {}\n  found    {found}",
+                case.name, case.expected
+            ));
+        }
+    }
+    assert!(run > 0, "the corpus has no core cases");
     assert!(
         failed.is_empty(),
         "{} of {run} cases differ:\n{}",

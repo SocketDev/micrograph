@@ -1,7 +1,6 @@
 import atlasJson from './test-atlas-spec.json' with { type: 'json' }
 import { GraphBuilder } from '../graph/graph-builder.js'
 import { compileGraphSpec } from '../graph/graph-spec.js'
-import { GraphDocumentStore } from '../graph/graph-store.js'
 import { GraphRecordError } from '../graph/graph-errors.js'
 import { GraphOverlays } from '../overlay/overlay.js'
 import { defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
@@ -37,7 +36,9 @@ export const ATLAS_HOPS = compileGraphSpec({
 export const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_SPECS)
 export const ATLAS_BUILT_INS: ReadonlyMap<string, GraphOverlayDeclaration<unknown>> = new Map()
 
-export type AtlasOverlays = GraphOverlays<GraphDocumentStore, AtlasOverlayValues>
+export type AtlasStore = ReturnType<typeof atlasStore>
+
+export type AtlasOverlays = GraphOverlays<AtlasStore, AtlasOverlayValues>
 
 /** A builder of atlas nodes, under the atlas spec or one extending it. */
 export function atlasStore(spec: GraphSpec = ATLAS) {
@@ -50,6 +51,39 @@ export function atlasStore(spec: GraphSpec = ATLAS) {
     },
     (node: AtlasNodeInput<string>) => node,
   )
+}
+
+/** A builder holding a written atlas document, numbered as it is. */
+export async function loadedAtlas(doc: unknown): Promise<AtlasStore> {
+  const store = atlasStore()
+  await store.loadWritten(doc)
+  return store
+}
+
+// Two routes of one region from A through B; the second detours from B to
+// a stop at C, past which nothing is mapped.
+export function atlasList(): Record<string, unknown>[] {
+  return [
+    { type: 'place', code: 'A' },
+    { type: 'place', code: 'B' },
+    { type: 'place', code: 'C' },
+    { type: 'stop', place: 2, unmapped: true },
+    { type: 'stop', place: 1, next: [3] },
+    { type: 'stop', place: 0, next: [4] },
+    { type: 'stop', place: 2 },
+    { type: 'detour', skip: 4, take: 6 },
+    { type: 'route', label: 'main', starts: [5] },
+    { type: 'route', label: 'alt', starts: [5], detours: [7] },
+    { type: 'region', name: 'north', routes: [8, 9] },
+    { type: 'map', title: 't', regions: [10] },
+  ]
+}
+
+/** `atlasList` laid out, its record at `at` replaced. */
+export function changedAtlas(at: number, record: Record<string, unknown>): Record<string, unknown> {
+  const list = atlasList()
+  list[at] = record
+  return laidOut(ATLAS, list)
 }
 
 // Region north has routes main and alt from A through B, alt detouring at
@@ -146,7 +180,7 @@ export async function atlasOverlaid(
   set: (overlays: AtlasOverlays) => void,
 ): Promise<{ written: unknown; overlays: AtlasOverlays }> {
   const overlays = new GraphOverlays(
-    await GraphDocumentStore.read(ATLAS, laidOut(ATLAS, list)),
+    await loadedAtlas(laidOut(ATLAS, list)),
     ATLAS_OVERLAYS,
     ATLAS_BUILT_INS,
   )
@@ -154,6 +188,6 @@ export async function atlasOverlaid(
   const written = await overlays.document()
   return {
     written,
-    overlays: await GraphOverlays.read(await GraphDocumentStore.read(ATLAS, written), written, ATLAS_OVERLAYS, ATLAS_BUILT_INS),
+    overlays: await GraphOverlays.read(await loadedAtlas(written), written, ATLAS_OVERLAYS, ATLAS_BUILT_INS),
   }
 }

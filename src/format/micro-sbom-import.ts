@@ -6,7 +6,7 @@ import {
   isPosition,
   microSBOMListFlags,
 } from './document.js'
-import { refuseGraphText } from '../graph/graph-validate.js'
+import { refuseGraphText } from '../graph/graph-builder.js'
 import { macrographDifference } from './macrograph.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import {

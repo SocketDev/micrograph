@@ -47,20 +47,12 @@ function isRecord(
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** A target its block holds no record at, as the record writes it. */
-export type GraphUnboundTarget = { readonly slot: number; readonly to: number }
-
-/**
- * Reads only the members the spec names, by their keys. Each target is a
- * position; one past its block is -1, and listed in `unbound`.
- */
+/** Reads only the members the spec names, by their keys. Each target is a position. */
 export function parseGraphRecord(
   layout: GraphLayout,
   kind: GraphKind,
   position: number,
-  refuseEmptyLists: boolean,
   fail: GraphRecordFailure,
-  unbound?: GraphUnboundTarget[],
 ): GraphRecord {
   const { spec, starts, counts } = layout
   const { rules } = spec
@@ -112,14 +104,10 @@ export function parseGraphRecord(
       if (entry >= 0 && entry < count) {
         return start + entry
       }
-      if (!unbound) {
-        return fail(
-          rules.target,
-          `${rules.target}: ${where()}'s ${slot.name} names no ${slot.target} at ${entry}`,
-        )
-      }
-      unbound.push({ slot: step.slot, to: entry })
-      return -1
+      return fail(
+        rules.target,
+        `${rules.target}: ${where()}'s ${slot.name} names no ${slot.target} at ${entry}`,
+      )
     }
     const value: unknown = record[slot.key]
     if (slot.arity === 'one' || slot.arity === 'optional') {
@@ -136,9 +124,6 @@ export function parseGraphRecord(
       missing(slot.name)
     }
     const entries: readonly unknown[] = Array.isArray(value) ? value : []
-    if (refuseEmptyLists && entries.length === 0) {
-      fail(rules.emptyList, `${rules.emptyList}: ${where()} has no ${slot.name}`)
-    }
     lists[step.slot] = entries.map(target)
   }
   return { kind, form, strings, lists }

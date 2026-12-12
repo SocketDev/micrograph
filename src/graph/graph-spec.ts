@@ -63,16 +63,6 @@ export type GraphKind = {
 
 export type GraphBreak = { readonly rule: string; readonly detail: string }
 
-export type GraphTargets = ArrayLike<number> & Iterable<number>
-
-export type GraphNodeAccess = {
-  kindOf(node: number): number
-  formOf(node: number): GraphForm
-  targetsOf(node: number, slot: number): GraphTargets
-  // Equal exactly when the strings are.
-  stringOf(node: number, column: number): unknown
-}
-
 export type GraphNodeTest =
   | { readonly check: 'nonEmpty'; readonly slot: number }
   | { readonly check: 'listedIn'; readonly slot: number; readonly list: number }
@@ -81,20 +71,11 @@ export type GraphNodeTest =
   | { readonly check: 'functionalPairs'; readonly slot: number; readonly from: number; readonly to: number }
   | { readonly check: 'twoOfOne'; readonly from: number; readonly to: number; readonly via: number }
 
-// How `distinctByUnlessAlike` takes two alike targets of one name: a reader
-// merges them, a validator reports W8 and the rule both.
-export type GraphAlike = 'merge' | 'break'
-
 export type GraphNodeRule = {
   readonly rule: string
   readonly detail: string
   readonly builder: boolean
   readonly test: GraphNodeTest
-  readonly check: (
-    nodes: GraphNodeAccess,
-    node: number,
-    alike: GraphAlike,
-  ) => GraphBreak | undefined
 }
 
 // A trie of slot paths: each step's targets in turn, every branch below a
@@ -187,20 +168,6 @@ export type GraphEdgeSet = {
     readonly form: number | undefined
     readonly withinCycle: boolean
   }[]
-}
-
-export function graphEdgeIn(
-  set: GraphEdgeSet,
-  kind: number,
-  form: number,
-  slot: number,
-): GraphEdgeSet['edges'][number] | undefined {
-  return set.edges.find(
-    edge =>
-      edge.kind === kind &&
-      edge.slot === slot &&
-      (edge.form === undefined || edge.form === form),
-  )
 }
 
 export type GraphReachedWithin = {
@@ -1195,7 +1162,7 @@ function compileParsed(json: unknown, source: string): GraphSpec {
       default:
         return fail(where, `has no check ${check}`)
     }
-    nodeRules[kind]?.push({ ...broken, builder, test, check: nodeCheck(kinds, test, broken) })
+    nodeRules[kind]?.push({ ...broken, builder, test })
   }
 
   const walks = new Map<string, GraphWalk>()
@@ -2234,119 +2201,6 @@ function ruleNames(value: unknown): GraphRuleNames {
     shared: name('shared'),
     reachable: name('reachable'),
   }
-}
-
-export function distinctUnlessAlike(
-  targets: Iterable<number>,
-  nameOf: (target: number) => unknown,
-  alike: (a: number, b: number) => boolean,
-): boolean {
-  const named = new Map<unknown, number>()
-  for (const target of targets) {
-    const name = nameOf(target)
-    const first = named.get(name)
-    if (first === undefined) {
-      named.set(name, target)
-    } else if (first !== target && !alike(first, target)) {
-      return false
-    }
-  }
-  return true
-}
-
-function nodeCheck(kinds: readonly GraphKind[], test: GraphNodeTest, broken: GraphBreak): GraphNodeRule['check'] {
-  switch (test.check) {
-    case 'nonEmpty':
-      return (nodes, node) => (nodes.targetsOf(node, test.slot).length ? undefined : broken)
-    case 'listedIn':
-      return (nodes, node) => {
-        const [one] = nodes.targetsOf(node, test.slot)
-        if (one === undefined) {
-          return broken
-        }
-        for (const listed of nodes.targetsOf(node, test.list)) {
-          if (listed === one) {
-            return undefined
-          }
-        }
-        return broken
-      }
-    case 'distinctBy':
-      return (nodes, node) => {
-        const targets = nodes.targetsOf(node, test.slot)
-        const seen = new Set<unknown>()
-        for (const target of targets) {
-          seen.add(nodes.stringOf(target, test.field))
-        }
-        return seen.size === targets.length ? undefined : broken
-      }
-    case 'distinctByUnlessAlike':
-      return (nodes, node, alike) =>
-        distinctUnlessAlike(
-          nodes.targetsOf(node, test.slot),
-          target => nodes.stringOf(target, test.field),
-          (a, b) => alike === 'merge' && alikeRecords(nodes, kinds[nodes.kindOf(a)]?.strings.length ?? 0, a, b),
-        )
-          ? undefined
-          : broken
-    case 'functionalPairs':
-      return (nodes, node) => {
-        const pairs = nodes.targetsOf(node, test.slot)
-        const froms = new Set<number | undefined>()
-        const tos: (number | undefined)[] = []
-        for (const entry of pairs) {
-          froms.add(nodes.targetsOf(entry, test.from)[0])
-          tos.push(nodes.targetsOf(entry, test.to)[0])
-        }
-        return froms.size === pairs.length && !tos.some(target => froms.has(target)) ? undefined : broken
-      }
-    case 'twoOfOne': {
-      // Nodes of two kinds are two nodes, so the target alone tells its form.
-      const through = (nodes: GraphNodeAccess, target: number | undefined) =>
-        target === undefined ? undefined : nodes.targetsOf(target, test.via)[0]
-      return (nodes, node) => {
-        const [left] = nodes.targetsOf(node, test.from)
-        const [right] = nodes.targetsOf(node, test.to)
-        return left !== undefined && left !== right && through(nodes, left) === through(nodes, right)
-          ? undefined
-          : broken
-      }
-    }
-  }
-}
-
-// §5's one rule, edges compared by target: records of one kind alike in
-// form (which fixes the flags), identity strings and targets.
-function alikeRecords(
-  nodes: GraphNodeAccess,
-  strings: number,
-  a: number,
-  b: number,
-): boolean {
-  const form = nodes.formOf(a)
-  if (form.index !== nodes.formOf(b).index) {
-    return false
-  }
-  for (let column = 0; column < strings; column++) {
-    if (nodes.stringOf(a, column) !== nodes.stringOf(b, column)) {
-      return false
-    }
-  }
-  return form.slots.every((_, at) =>
-    equalTargets(nodes.targetsOf(a, at), nodes.targetsOf(b, at)),
-  )
-}
-
-export function equalTargets(a: GraphTargets, b: GraphTargets): boolean {
-  if (a.length !== b.length) {
-    return false
-  }
-  for (let at = 0; at < a.length; at++) {
-    if (a[at] !== b[at]) {
-      return false
-    }
-  }
-  return true
 }
 
 /**

@@ -35,12 +35,6 @@ export function graphBlockKeys(spec: GraphSpec): string[] {
   ]
 }
 
-/** The header's break (W0, E5), else the blocks' (W11). */
-export function graphLayoutBreak(spec: GraphSpec, doc: unknown): GraphBreak | undefined {
-  const layout = graphLayout(spec, doc)
-  return 'rule' in layout ? layout : undefined
-}
-
 export function graphLayout(spec: GraphSpec, doc: unknown): GraphLayout | GraphBreak {
   const { header, version: versionRule, blocks: blocksRule } = spec.rules
   if (!isObject(doc)) {
@@ -139,8 +133,7 @@ function jsonTypeOf(value: unknown): string {
   return typeof value === 'object' ? 'an object' : `a ${typeof value}`
 }
 
-/** A node's block's kind. */
-export function graphKindOfPosition(layout: GraphLayout, position: number): number {
+function graphKindOfPosition(layout: GraphLayout, position: number): number {
   const { spec, starts, counts } = layout
   for (const kind of spec.blocks) {
     const start = starts[kind] ?? 0

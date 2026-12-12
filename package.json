@@ -18,10 +18,6 @@
       "types": "./dist/util/canonical-json.d.ts",
       "default": "./dist/util/canonical-json.js"
     },
-    "./core-rules": {
-      "types": "./dist/format/core-rules.d.ts",
-      "default": "./dist/format/core-rules.js"
-    },
     "./cyclonedx-bom": {
       "types": "./dist/cyclonedx/cyclonedx-bom.d.ts",
       "default": "./dist/cyclonedx/cyclonedx-bom.js"
@@ -85,10 +81,6 @@
     "./graph-spec": {
       "types": "./dist/graph/graph-spec.d.ts",
       "default": "./dist/graph/graph-spec.js"
-    },
-    "./graph-store": {
-      "types": "./dist/graph/graph-store.d.ts",
-      "default": "./dist/graph/graph-store.js"
     },
     "./graph-validate": {
       "types": "./dist/graph/graph-validate.d.ts",

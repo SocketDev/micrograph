@@ -7,7 +7,7 @@ import { MICRO_SBOM_SUBJECT_KINDS } from '../format/micro-sbom.generated.js'
 import { compileOverlaySet, graphSharedType, graphValueCheck } from '../graph/graph-spec.js'
 import { MICRO_SBOM_OVERLAYS, defineGraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import { ATLAS, ATLAS_HOPS, ATLAS_REACH } from './test-atlas-docs.js'
-import { microSBOMSpecReadingDirect, microSBOMSpecWithout } from './test-domain.js'
+import { microSBOMSpecAcyclic, microSBOMSpecReadingDirect, microSBOMSpecWithout } from './test-domain.js'
 import { canonicalJson } from '../util/canonical-json.js'
 
 import type { GraphSpec, GraphValueType } from '../graph/graph-spec.js'
@@ -26,9 +26,18 @@ export const CORPUS_SPECS: Readonly<Record<string, () => GraphSpec>> = {
   'micro-sbom-without-workspace': () => microSBOMSpecWithout('workspace'),
   'micro-sbom-without-reads': () => microSBOMSpecWithout('reads'),
   'micro-sbom-reading-direct': microSBOMSpecReadingDirect,
+  'micro-sbom-acyclic': microSBOMSpecAcyclic,
   atlas: () => ATLAS,
   'atlas-reach': () => ATLAS_REACH,
   'atlas-with-hops': () => ATLAS_HOPS,
+}
+
+export function corpusSpec(name: string): GraphSpec {
+  const spec = Object.hasOwn(CORPUS_SPECS, name) ? CORPUS_SPECS[name] : undefined
+  if (!spec) {
+    throw new Error(`The corpus has no spec ${name}`)
+  }
+  return spec()
 }
 
 /** The corpus registries' overlay sets, which every corpus the generator writes copies. */

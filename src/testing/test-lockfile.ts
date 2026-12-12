@@ -1,4 +1,5 @@
 import { MICRO_SBOM_SPEC } from '../format/document.js'
+import { graphValueBytes } from '../graph/graph-builder.js'
 import { graphExtensionProblems } from '../graph/graph-validate.js'
 import { engine } from '../engine/engine.js'
 import { engineCall } from '../graph/graph-errors.js'
@@ -68,7 +69,7 @@ export async function lockfileEncoding(flags: number, members: readonly Contents
 
 export async function lockfileFormProblems(document: unknown, declared: LockfileDeclared | undefined): Promise<GraphProblem[]> {
   const overlays = declared ? [{ name: declared.name, subject: declared.subject, paths: Int32Array.from(declared.paths.flat()) }] : []
-  return graphExtensionProblems(MICRO_SBOM_SPEC, document, overlays)
+  return graphExtensionProblems(MICRO_SBOM_SPEC, await graphValueBytes(document), overlays)
 }
 
 function lists(value: unknown): number[][] {
