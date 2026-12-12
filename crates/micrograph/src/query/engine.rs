@@ -664,7 +664,7 @@ impl Engine {
         if let Some(known) = self.unresolved.get(walk) {
             return Ok((model, known.clone()));
         }
-        let marks = self.unresolved_marks(&model);
+        let marks = self.unresolved_marks(&model, work)?;
         let built = Arc::new(Unresolved::load(&model, work, &marks)?);
         self.unresolved
             .keep_arc(work, walk.to_string(), built.clone())?;
@@ -683,26 +683,50 @@ impl Engine {
             .partition(|&node| !self.is_incomplete(node))
     }
 
-    fn unresolved_marks(&self, model: &Model) -> Vec<i32> {
+    fn unresolved_marks(&self, model: &Model, work: &mut Work) -> Done<Vec<i32>> {
         let mut subjects = FxSet::default();
         for name in &self.host_marks.0 {
             if let Some(values) = self.overlays.values.get(name) {
+                work.steps(values.texts.len())?;
                 for (path, _) in values.each() {
                     subjects.insert(path.last().copied().unwrap_or(-1));
                 }
             }
         }
-        let sorted = sorted_unique(subjects);
         let node = self.spec.walks[model.walk].node;
-        let mut marks: Vec<i32> = sorted
+        let mut marks: Vec<i32> = subjects
             .iter()
             .copied()
             .filter(|&at| {
                 usize::try_from(at).ok().and_then(|at| model.kinds.get(at)) == Some(&node)
             })
             .collect();
-        marks.extend(model.naming(&sorted));
-        marks
+        // A mark is the node's, so a walk without `via` marks through another walk's over its kind.
+        let mut vias: Vec<usize> = self
+            .spec
+            .walks
+            .iter()
+            .filter(|walk| walk.node == node)
+            .filter_map(|walk| walk.cross.map(|cross| cross.via))
+            .collect();
+        vias.sort_unstable();
+        vias.dedup();
+        if subjects.is_empty() || vias.is_empty() {
+            return Ok(marks);
+        }
+        let block = self.space.graph.block(node);
+        work.steps(block.len() * (vias.len() + 1))?;
+        for &at in block {
+            if vias.iter().any(|&via| {
+                self.records
+                    .list(at, via)
+                    .first()
+                    .is_some_and(|named| subjects.contains(named))
+            }) {
+                marks.push(at);
+            }
+        }
+        Ok(marks)
     }
 
     fn walk_ending(&self, kind: &str) -> Done<String> {

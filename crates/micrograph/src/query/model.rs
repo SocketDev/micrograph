@@ -165,7 +165,6 @@ pub struct Model {
     pub enter: Option<Lists>,
     pub owners: Option<Lists>,
     names: Vec<Option<Symbol>>,
-    pub by_subject: Lists,
     pub by_into: Lists,
     pub contexts: Vec<Context>,
     pub identity_of: Vec<i32>,
@@ -222,7 +221,6 @@ impl Model {
         let mut unresolved = vec![0u8; size];
         let mut unresolved_nodes = Vec::new();
         let mut unresolved_sources = Vec::new();
-        let mut subject_keys = vec![-1; size];
         let mut into_keys = vec![-1; size];
         for at in 0..size {
             let kind = kinds[at];
@@ -251,12 +249,9 @@ impl Model {
                 if records.kind_of(subject) == cross.into {
                     crossing[at] = 1;
                     into_keys[at] = subject;
-                } else {
-                    subject_keys[at] = subject;
                 }
             }
         }
-        let by_subject = keyed(size, &subject_keys);
         let by_into = keyed(size, &into_keys);
         let enter = walk
             .cross
@@ -289,7 +284,6 @@ impl Model {
             enter,
             owners,
             names,
-            by_subject,
             by_into,
             contexts: Vec::new(),
             identity_of: vec![-1; size],
@@ -334,7 +328,6 @@ impl Model {
             enter,
             owners,
             names,
-            by_subject,
             by_into,
             contexts,
             identity_of,
@@ -364,7 +357,7 @@ impl Model {
             ),
             ("model.enter", Box::new((enter, owners))),
             ("model.names", Box::new(names)),
-            ("model.by_subject", Box::new((by_subject, by_into))),
+            ("model.by_into", Box::new(by_into)),
             (
                 "model.contexts",
                 Box::new((contexts, replace, replacing_to)),
@@ -624,16 +617,6 @@ impl Model {
         !shadows.sets.is_empty()
     }
 
-    /// The walk nodes whose subject is one of `subjects`, crossings left out.
-    pub fn naming(&self, subjects: &[i32]) -> Vec<i32> {
-        let mut found: Vec<i32> = subjects
-            .iter()
-            .flat_map(|&subject| self.by_subject.of(subject).iter().copied())
-            .collect();
-        found.sort_unstable();
-        found
-    }
-
     pub fn name(&self, at: i32) -> Option<Symbol> {
         usize::try_from(at)
             .ok()
@@ -679,7 +662,6 @@ impl HeapBytes for Model {
             &self.roots,
             &self.root_listers,
             &self.rewrites,
-            &self.by_subject,
             &self.by_into,
             &self.identity_roots,
             &self.identity_sources,

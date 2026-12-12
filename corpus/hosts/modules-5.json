@@ -82,5 +82,8 @@
   ]},
   "test.unknown": {"kind": "package", "values": [
     [[0],"true"]
+  ]},
+  "test.unknownMember": {"kind": "member", "values": [
+    [[33,32,31],"true"]
   ]}
 }
