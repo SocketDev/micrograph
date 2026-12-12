@@ -7,6 +7,7 @@ import {
   microSBOMListFlags,
 } from './document.js'
 import { refuseGraphText } from '../graph/graph-builder.js'
+import { GraphTextError } from '../graph/graph-errors.js'
 import { macrographDifference } from './macrograph.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
 import {
@@ -60,6 +61,14 @@ export class MicroSBOMMacrographError extends Error {
   }
 }
 
+function parsedText(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch (error) {
+    throw new GraphTextError(`Document text: is no JSON: ${error instanceof Error ? error.message : String(error)}`)
+  }
+}
+
 /** The overlays of a micrograph or a macrograph, whichever `text` is. */
 export async function importMicroSBOM<P, Values>(
   text: string,
@@ -67,7 +76,7 @@ export async function importMicroSBOM<P, Values>(
   registry: GraphOverlayRegistry<Values>,
   options: MicroSBOMLoadOptions = {},
 ): Promise<MicroSBOMOverlays<P, Values>> {
-  const parsed: unknown = JSON.parse(text)
+  const parsed = parsedText(text)
   if (isObject(parsed) && !('encoding' in parsed)) {
     return MicroSBOMOverlays.load(parsed, idOf, registry, options)
   }

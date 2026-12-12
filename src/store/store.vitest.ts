@@ -32,6 +32,7 @@ import {
   replacedRecords,
 } from '../testing/test-utils.js'
 import { graphBlockKeys } from '../graph/graph-layout.js'
+import { GraphTextError } from '../graph/graph-errors.js'
 import { laidOut, nodeListOf, writtenText } from '../testing/test-record-list.js'
 import { validateMicroSBOM } from '../format/validate.js'
 
@@ -1014,16 +1015,19 @@ describe('MicroSBOMStore', () => {
     }
   })
 
-  it('refuses a version of a symbol or a null-prototype object as E5', async () => {
+  it('refuses a version of a null-prototype object as E5, and of a symbol as no JSON text', async () => {
     const bare: object = Object.create(null)
-    for (const version of [Symbol('1'), bare]) {
+    for (const [version, refused, matched] of [
+      [bare, MicroSBOMRecordError, { rule: 'E5' }],
+      [Symbol('1'), GraphTextError, { message: 'Document text: has a value JSON cannot hold' }],
+    ] as const) {
       const doc = { ...laidOut(MICRO_SBOM_SPEC, reactorRecords()), version }
       for (const read of [
         () => MicroSBOMStore.load(doc, identity),
         () => newStore().addDocument(doc),
       ]) {
-        await expect(read()).rejects.toThrow(MicroSBOMRecordError)
-        await expect(read()).rejects.toMatchObject({ rule: 'E5' })
+        await expect(read()).rejects.toThrow(refused)
+        await expect(read()).rejects.toMatchObject(matched)
       }
     }
   })

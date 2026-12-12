@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { GRAPH_MAX_DEPTH } from '../util/i-json.js'
+import { GraphTextError } from '../graph/graph-errors.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../overlay/overlay-records.js'
 import { MICRO_SBOM_SPEC, isObject } from './document.js'
 import {
@@ -1053,11 +1054,11 @@ describe.concurrent('random documents', { timeout: 120_000 }, () => {
 
 describe('documents built in memory', () => {
   it.for([Number.NaN, undefined, () => 1])(
-    'reports values JSON cannot hold, such as %s',
+    'refuses values JSON cannot hold, such as %s',
     async value => {
       const doc = withRecords(definedAt({ values: [value], column: '000' }))
-      const problems = await validateMicroSBOM(microSBOMOf(doc), MICRO_SBOM_OVERLAYS)
-      expect(problems.map(({ rule }) => rule)).toEqual(['O3'])
+      const validated = validateMicroSBOM(microSBOMOf(doc), MICRO_SBOM_OVERLAYS)
+      await expect(validated).rejects.toThrow(GraphTextError)
     },
   )
 })

@@ -36,6 +36,11 @@ export function nestedObjectText(depth: number): string {
   return `${'{"notes":'.repeat(depth - 1)}{}${'}'.repeat(depth - 1)}`
 }
 
+/** What `promise` rejects with, or undefined once it fulfils. */
+export function rejection(promise: Promise<unknown>): Promise<unknown> {
+  return promise.then(() => undefined, (thrown: unknown) => thrown)
+}
+
 export function identity(id: string): string {
   return id
 }

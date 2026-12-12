@@ -23,7 +23,7 @@ import {
 import { corpusLoadAnswer } from '../testing/test-corpus-format.js'
 import { exportedText } from '../testing/test-generated-values.js'
 import { laidOut } from '../testing/test-record-list.js'
-import { identity } from '../testing/test-utils.js'
+import { identity, rejection } from '../testing/test-utils.js'
 import { storeAnswer, storeCaseOf } from '../testing/test-corpus-store.js'
 import { importMicroSBOM } from './micro-sbom-import.js'
 import { validateMicroSBOM } from './validate.js'
@@ -181,12 +181,16 @@ describe('the format corpus: document text', () => {
     if (typeof textRefused === 'string') {
       const bytes = new TextEncoder().encode(text(each, 'text'))
       const listed = graphDocumentOverlays(MICRO_SBOM_SPEC, bytes, registryOf(each), MICRO_SBOM_BUILT_INS)
-      const error = await listed.then(() => undefined, (thrown: unknown) => thrown)
+      const error = await rejection(listed)
       expect(error).toBeInstanceOf(GraphTextError)
       expect(error).toHaveProperty('message', textRefused)
     }
+    const parsed = field(each, 'parsed')
+    if (parsed === null) {
+      return
+    }
     const doc: unknown = JSON.parse(text(each, 'text'))
-    const answer = field(each, 'parsed') ?? field(each, 'expected')
+    const answer = parsed ?? field(each, 'expected')
     const refused = field(answer, 'refused')
     const validated = validateMicroSBOM(doc, registryOf(each))
     if (typeof refused !== 'string') {
@@ -194,7 +198,7 @@ describe('the format corpus: document text', () => {
       return
     }
     for (const read of [validated, MicroSBOMStore.load(doc, identity)]) {
-      const error = await read.then(() => undefined, (thrown: unknown) => thrown)
+      const error = await rejection(read)
       expect(error).toBeInstanceOf(GraphTextError)
       expect(error).toHaveProperty('message', refused)
     }
@@ -272,5 +276,9 @@ describe('the format corpus: stores', () => {
   const cases = corpusLines('format/store.jsonl').map(storeCaseOf)
   it.each(cases.map(each => [each.name, each] as const))('%s', async (_, { spec, stores, expected }) => {
     expect(await storeAnswer(spec, stores)).toEqual(expected)
+    // A refusal of the text may be one its parsed value cannot show.
+    if (field(field(expected, 'refused'), 'kind') !== 'text') {
+      expect(await storeAnswer(spec, stores, text => JSON.parse(text))).toEqual(expected)
+    }
   })
 })

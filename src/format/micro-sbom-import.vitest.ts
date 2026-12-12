@@ -468,6 +468,12 @@ describe('importMicroSBOM', () => {
     }
   })
 
+  it('refuses text that is no JSON as text', async () => {
+    const error = await refusal('{"spec":')
+    expect(error).toBeInstanceOf(GraphTextError)
+    expect(error).toHaveProperty('message', expect.stringMatching(/^Document text: is no JSON: /))
+  })
+
   it('reads the registry it is given', async () => {
     const [doc = []] = await generatedDocuments(1)
     const macrograph = await asMacrograph(await withValues(doc, 2))

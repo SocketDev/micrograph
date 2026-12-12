@@ -95,7 +95,7 @@ export async function validateMicroSBOM<Values>(
   }
   const layout = graphLayout(SPEC, doc)
   if ('rule' in layout) {
-    throw new Error(`The value breaks ${layout.rule} where its JSON text, which drops or rewrites what JSON cannot hold, breaks none`)
+    throw new Error(`The value breaks ${layout.rule} where its JSON text breaks none`)
   }
 
   const owners = GraphOverlayOwners.of(registry, MICRO_SBOM_BUILT_INS)

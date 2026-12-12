@@ -4,7 +4,7 @@ use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess,
 
 use crate::graph::members::Members;
 use crate::spec::{HEADER_MEMBERS, RecordBlock, Spec};
-use crate::util::i_json::text_break;
+use crate::util::i_json::{text_break, text_refused};
 use crate::util::js::number;
 use crate::work::{Done, Fail};
 
@@ -106,11 +106,11 @@ pub(crate) fn read_layout<S: Sink>(
     let read = deserializer
         .deserialize_any(&mut reader)
         .and_then(|()| deserializer.end());
+    if let Err(problem) = read {
+        return Err(text_refused(format!("is no JSON: {problem}")));
+    }
     if let Some(fail) = reader.failed {
         return Err(fail);
-    }
-    if let Err(problem) = read {
-        return Err(Fail::Error(format!("The document is no JSON: {problem}")));
     }
     let rules = &spec.rules;
     let broken = |rule: &str, detail: String| {

@@ -14,6 +14,7 @@ import {
 } from '../testing/test-utils.js'
 import { declaredDocument } from '../testing/test-declarations.js'
 import { validateMicroSBOM } from './validate.js'
+import { GraphTextError } from '../graph/graph-errors.js'
 
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
 import type { MicroSBOMRule } from './validate.js'
@@ -279,7 +280,6 @@ describe('validateMicroSBOM', () => {
       [{ version: 2 }, 'E5'],
       [{ version: undefined }, 'E5'],
       [{ version: '1' }, 'E5'],
-      [{ version: Symbol('1') }, 'E5'],
       [{ version: bare }, 'E5'],
     ] as const) {
       const other: Doc = { ...doc, ...changed }
@@ -290,6 +290,7 @@ describe('validateMicroSBOM', () => {
       }
       expect(await validateMicroSBOM(other, MICRO_SBOM_OVERLAYS)).toMatchObject([{ rule }])
     }
+    await expect(validateMicroSBOM({ ...doc, version: Symbol('1') }, MICRO_SBOM_OVERLAYS)).rejects.toThrow(GraphTextError)
   })
 
   it('reports a block out of its place, one that is no list, or an empty one as W11, alone', async () => {
@@ -584,17 +585,16 @@ describe('validateMicroSBOM on shared types', () => {
     expect(await sharedRules(appended(doc, { ...record, [KEYS.name]: 'example.advisory/id' }))).toEqual(['O1'])
   })
 
-  it('reports a chunk that is no chunk of a list as O1, and one with no JSON value as O3, but skips one of no declared overlay', async () => {
+  it('reports a chunk that is no chunk of a list as O1, and one with no value as O3, but skips one of no declared overlay unless JSON cannot hold its value', async () => {
     const doc = await withShared()
     expect(await sharedRules(withChunks(doc, { [KEYS.name]: 'example.note', [KEYS.value]: { id: 'EX-3' } }))).toEqual(['O1'])
-    for (const chunk of [
-      { [KEYS.name]: 'example.affects/entries/chunk' },
-      { [KEYS.name]: 'example.affects/entries/chunk', [KEYS.value]: Number.NaN },
-    ]) {
-      expect(await sharedRules(withChunks(doc, chunk))).toEqual(['O3'])
-    }
-    const undeclared = { [KEYS.name]: 'example.unknown/entries/chunk', [KEYS.value]: [undefined] }
+    expect(await sharedRules(withChunks(doc, { [KEYS.name]: 'example.affects/entries/chunk' }))).toEqual(['O3'])
+    const undeclared = { [KEYS.name]: 'example.unknown/entries/chunk', [KEYS.value]: [null] }
     expect(await sharedRules(withChunks(doc, undeclared))).toEqual([])
+    for (const value of [Number.NaN, [undefined]]) {
+      const chunk = { [KEYS.name]: 'example.unknown/entries/chunk', [KEYS.value]: value }
+      await expect(sharedRules(withChunks(doc, chunk))).rejects.toThrow(GraphTextError)
+    }
   })
 
   it('reports a space record, or a scoped record, without a subject count as O2', async () => {

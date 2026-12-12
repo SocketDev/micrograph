@@ -10,10 +10,11 @@ function isNoncharacter(point: number): boolean {
 }
 
 /**
- * The first thing in a parsed JSON value that I-JSON (RFC 7493) refuses: a
- * lone surrogate or noncharacter (§2.1) or a number past binary64's range
- * (§2.2's SHOULD NOT, required here); or nesting past `GRAPH_MAX_DEPTH`. A
- * repeated member name (§2.3) is lost to parsing.
+ * The first thing in a value that JSON cannot hold or I-JSON (RFC 7493)
+ * refuses: a lone surrogate or noncharacter (§2.1) or a number past
+ * binary64's range (§2.2's SHOULD NOT, required here); or nesting past
+ * `GRAPH_MAX_DEPTH`, as a cycle does. A repeated member name (§2.3) is lost
+ * to parsing.
  */
 export async function iJsonBreak(value: unknown): Promise<string | undefined> {
   const steps = breakSteps(value)
@@ -48,21 +49,25 @@ function* breakSteps(value: unknown): Generator<void, string | undefined> {
     const next = pending.pop()
     if (next === CLOSED) {
       depth--
-    } else if (next === Infinity || next === -Infinity) {
-      return "has a number beyond binary64's range"
     } else if (typeof next === 'string') {
       const broken = iJsonStringBreak(next)
       if (broken) {
         return broken
       }
-    } else if (typeof next === 'object' && next !== null) {
+    } else if (isJsonContainer(next)) {
       if (++depth > GRAPH_MAX_DEPTH) {
         return `nests deeper than ${GRAPH_MAX_DEPTH}`
       }
       pending.push(CLOSED)
       if (Array.isArray(next)) {
-        for (let at = next.length - 1; at >= 0; at--) {
-          pushMayBreak(pending, next[at])
+        const elements: readonly unknown[] = next
+        // A hole reads as undefined; queuing stops at the first, so a vast sparse array is refused at once.
+        let end = 0
+        while (end < elements.length && elements[end] !== undefined) {
+          end++
+        }
+        for (let at = Math.min(end, elements.length - 1); at >= 0; at--) {
+          pushMayBreak(pending, elements[at])
         }
       } else {
         const names = Object.keys(next)
@@ -72,6 +77,10 @@ function* breakSteps(value: unknown): Generator<void, string | undefined> {
           pending.push(names[at])
         }
       }
+    } else if (next === Infinity || next === -Infinity) {
+      return "has a number beyond binary64's range"
+    } else if (!needsNoCheck(next)) {
+      return 'has a value JSON cannot hold'
     }
   }
   return undefined
@@ -81,14 +90,31 @@ function* breakSteps(value: unknown): Generator<void, string | undefined> {
 const CLOSED = Symbol('closed')
 
 function pushMayBreak(pending: unknown[], value: unknown): void {
-  if (
-    typeof value === 'string' ||
-    typeof value === 'object' ||
-    value === Infinity ||
-    value === -Infinity
-  ) {
+  if (!needsNoCheck(value)) {
     pending.push(value)
   }
+}
+
+function needsNoCheck(value: unknown): boolean {
+  return value === null || typeof value === 'boolean' || Number.isFinite(value)
+}
+
+function isJsonContainer(value: unknown): value is object {
+  return Array.isArray(value) ? !hasToJSON(value) : isPlainObject(value)
+}
+
+function hasToJSON(value: object): boolean {
+  return 'toJSON' in value && typeof value.toJSON === 'function'
+}
+
+/** An object JSON writes by its own enumerable members: no class instance, and no `toJSON`. */
+export function isPlainObject(value: unknown): value is object {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false
+  }
+  const prototype: unknown = Object.getPrototypeOf(value)
+  // Another realm's Object.prototype is not this one's, but is a root too.
+  return (prototype === null || Object.getPrototypeOf(prototype) === null) && !hasToJSON(value)
 }
 
 /** Whether arrays and objects in `value` nest more than `limit` deep: a cycle does. */

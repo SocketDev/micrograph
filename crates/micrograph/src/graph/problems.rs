@@ -363,7 +363,13 @@ mod tests {
     #[test]
     fn refuses_text_that_is_no_json() {
         let spec = Spec::compile(ROUTES).expect("a spec");
-        assert!(core_problems(&spec, b"{").is_err());
+        let refused = "Document text: is no JSON: EOF while parsing an object at line 1 column 1";
+        assert!(
+            matches!(core_problems(&spec, b"{"), Err(Fail::Text(message)) if message == refused)
+        );
+        assert!(
+            matches!(Records::parse(&spec, b"{"), Err(Fail::Text(message)) if message == refused)
+        );
     }
 
     #[test]
@@ -391,8 +397,14 @@ mod tests {
     fn refuses_a_repeated_name_and_text_that_is_no_json() {
         let spec = Spec::compile(ROUTES).expect("a spec");
         let broken = doc(r#""s": [{ "n": [0], "x": }]"#);
-        assert!(core_problems(&spec, broken.as_bytes()).is_err());
-        assert!(Records::parse(&spec, broken.as_bytes()).is_err());
+        assert!(matches!(
+            core_problems(&spec, broken.as_bytes()),
+            Err(Fail::Text(_))
+        ));
+        assert!(matches!(
+            Records::parse(&spec, broken.as_bytes()),
+            Err(Fail::Text(_))
+        ));
         let repeated = doc(r#""s": [{ "n": [], "n": 1 }], "r": [{ "s": [0] }]"#);
         let refused = r#"Document text: duplicate member "n""#;
         assert!(

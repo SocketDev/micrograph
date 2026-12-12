@@ -186,7 +186,11 @@ pub(crate) fn i_json_text(json: &[u8]) -> Result<&str, String> {
 
 /// The text, unless I-JSON refuses it.
 pub(crate) fn text_break(json: &[u8]) -> Done<&str> {
-    i_json_text(json).map_err(|problem| Fail::Text(format!("Document text: {problem}")))
+    i_json_text(json).map_err(text_refused)
+}
+
+pub(crate) fn text_refused(problem: impl std::fmt::Display) -> Fail {
+    Fail::Text(format!("Document text: {problem}"))
 }
 
 // Where a string's closing quote is, and whether it has escapes; `None` for text
