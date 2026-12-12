@@ -424,6 +424,14 @@ export class GraphOverlayOwners {
     return this.byKey.get(key)
   }
 
+  ownerOf(key: string): GraphOverlayOwner {
+    const owner = this.byKey.get(key)
+    if (!owner) {
+      throw new Error(`No overlay ${key}`)
+    }
+    return owner
+  }
+
   spec(key: string): GraphOverlayDeclaration<unknown> | undefined {
     return this.byKey.get(key)?.spec
   }

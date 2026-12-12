@@ -15,6 +15,7 @@ import { compactDocument, documentLines, field } from './test-corpus.js'
 import { below, random } from './test-scenarios.js'
 import { example, exampleDoc } from './test-domain.js'
 import { exportedText, withValues } from './test-generated-values.js'
+import { macrographKeys } from '../../src/format/macrograph.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { RecordList, laidOut } from './test-record-list.js'
 import { fieldsAt } from './test-walk-reference.js'
@@ -444,7 +445,6 @@ function rewritten(doc: Doc, entries: (members: [string, unknown][]) => [string,
 }
 
 function validateCases(): ValidateCase[] {
-  const set = (fields: Record<string, unknown>) => (record: Record<string, unknown>) => ({ ...record, ...fields })
   const without = (name: string) => (record: Record<string, unknown>) => {
     const { [name]: _, ...rest } = record
     return rest
@@ -644,12 +644,21 @@ function chunkCount(doc: Doc): number {
   return blockOf(doc, MICRO_SBOM_SPEC.chunks).length
 }
 
+const set = (fields: Record<string, unknown>) => (record: Record<string, unknown>) => ({ ...record, ...fields })
+
+function undeclared(doc: Doc): unknown[] {
+  const { overlays } = MICRO_SBOM_SPEC
+  return blockOf(doc, overlays).filter(record => named(overlays, record)['declaration'] === undefined)
+}
+
+// A scoped record giving every package of the example the one value `entry`.
+function packageRecord(name: string, declaration: number, entry: unknown): Record<string, unknown> {
+  return graphKeyedRecord(MICRO_SBOM_SPEC.overlays, { at: [0], declaration, entries: [entry], name, scope: [], subjects: 5 })
+}
+
 // Two types named T, one used through A, each by its own overlay.
 function typesOfOneName(doc: Doc): Doc {
   const { declarations, overlays } = MICRO_SBOM_SPEC
-  const undeclared = blockOf(doc, overlays).filter(record => named(overlays, record)['declaration'] === undefined)
-  const scoped = (name: string, declaration: number, entry: unknown) =>
-    graphKeyedRecord(overlays, { at: [0], declaration, entries: [entry], name, scope: [], subjects: 5 })
   return {
     ...doc,
     [declarations.key]: [
@@ -659,12 +668,160 @@ function typesOfOneName(doc: Doc): Doc {
       { name: 'example.label', subject: 'package', uses: [1], value: { ref: 'T' } },
       { name: 'example.count', subject: 'package', uses: [2], value: { ref: 'A' } },
     ].map((record: Record<string, unknown>) => graphKeyedRecord(declarations, record)),
-    [overlays.key]: [...undeclared, scoped('example.label', 3, 'x'), scoped('example.count', 4, 7)],
+    [overlays.key]: [...undeclared(doc), packageRecord('example.label', 3, 'x'), packageRecord('example.count', 4, 7)],
+  }
+}
+
+// Declared overlays named as a built-in and as each other, so §3a keys them by declaration indices
+// that differ from the order their records are read in; declaration 4 repeats 2 (W8).
+function namesClash(doc: Doc): Doc {
+  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const label = { name: 'example.label', subject: 'package', value: { type: 'string' } }
+  return {
+    ...doc,
+    [declarations.key]: [
+      { name: 'T', value: { type: 'natural' } },
+      { name: 'environment', subject: 'package', value: { type: 'string' } },
+      label,
+      { name: 'example.label', subject: 'package', uses: [0], value: { ref: 'T' } },
+      label,
+    ].map((record: Record<string, unknown>) => graphKeyedRecord(declarations, record)),
+    [overlays.key]: [
+      ...undeclared(doc),
+      packageRecord('example.label', 3, 7),
+      packageRecord('example.label', 4, 'x'),
+      packageRecord('environment', 1, 'y'),
+    ],
+  }
+}
+
+// `doc` with its declarations, by their members' names, as `edit` gives them, and `scoped` after its scoped records.
+function declaring(
+  doc: Doc,
+  edit: (records: Record<string, unknown>[]) => Record<string, unknown>[],
+  scoped: readonly Record<string, unknown>[] = [],
+): Doc {
+  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const records = edit(blockOf(doc, declarations).map(record => named(declarations, record)))
+  return {
+    ...doc,
+    [declarations.key]: records.map(record => graphKeyedRecord(declarations, record)),
+    [overlays.key]: [...blockOf(doc, overlays), ...scoped.map(record => graphKeyedRecord(overlays, record))],
+  }
+}
+
+// Each break of O1 a declaration alone makes, on the example's declarations: 0 the shared
+// `example.advisory`, 1 the overlay `example.affects` using it.
+function declarationCases(valid: Doc): ValidateCase[] {
+  const at = (index: number, edit: (record: Record<string, unknown>) => Record<string, unknown>) => (records: Record<string, unknown>[]) =>
+    records.map((record, each) => (each === index ? edit(record) : record))
+  const without = (member: string) => (record: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(record).filter(([name]) => name !== member))
+  const adding = (...added: Record<string, unknown>[]) => (records: Record<string, unknown>[]) => [...records, ...added]
+  const affectsRecord = (declaration: number) => ({ at: [0], declaration, entries: ['x'], name: 'example.t', scope: [], subjects: 5 })
+  const cases: [string, Doc][] = [
+    ['no-name', declaring(valid, at(1, without('name')))],
+    ['slash-name', declaring(valid, at(1, set({ name: 'example/affects' })))],
+    ['hash-name', declaring(valid, at(1, set({ name: 'example.affects#1' })))],
+    ['no-subject-kind', declaring(valid, at(1, set({ subject: 'nope' })))],
+    ['false-flag', declaring(valid, at(1, set({ repeatable: false })))],
+    ['repeatable-type', declaring(valid, at(0, set({ repeatable: true })))],
+    ['shared-overlay', declaring(valid, at(1, set({ shared: true })))],
+    ['uses-empty', declaring(valid, at(1, set({ uses: [] })))],
+    ['uses-later', declaring(valid, at(1, set({ uses: [1] })))],
+    ['uses-text', declaring(valid, at(1, set({ uses: ['0'] })))],
+    [
+      'uses-overlay',
+      declaring(valid, adding({ name: 'example.t', subject: 'package', uses: [1], value: { ref: 'example.affects' } })),
+    ],
+    [
+      'uses-one-name-twice',
+      declaring(
+        valid,
+        adding(
+          { name: 'T', value: { type: 'natural' } },
+          { name: 'T', value: { type: 'string' } },
+          { name: 'example.t', subject: 'package', uses: [2, 3], value: { ref: 'T' } },
+        ),
+      ),
+    ],
+    ['uses-descending', declaring(valid, adding({ name: 'T', value: { type: 'natural' } }, { name: 'U', uses: [2, 0], value: { ref: 'T' } }))],
+    ['type-uncompiled', declaring(valid, at(1, set({ value: { type: 'nope' } })))],
+    ['use-unnamed', declaring(valid, at(1, set({ value: { type: 'string' } })))],
+    [
+      'single-valued-union',
+      declaring(
+        valid,
+        adding({
+          name: 'example.t',
+          subject: 'package',
+          value: { alternatives: { a: { type: 'string' }, b: { type: 'natural' } }, type: 'union' },
+        }),
+      ),
+    ],
+    [
+      'other-spelling',
+      declaring(
+        valid,
+        at(
+          0,
+          set({
+            value: {
+              properties: { id: { type: 'string' }, summary: { type: 'string' } },
+              required: ['summary', 'id'],
+              type: 'object',
+            },
+          }),
+        ),
+      ),
+    ],
+    [
+      'built-in',
+      declaring(valid, adding({ name: 'environment', subject: 'workspace', value: { type: 'map', values: { type: 'string' } } })),
+    ],
+    ['type-with-records', declaring(valid, adding({ name: 'example.t', value: { type: 'string' } }), [affectsRecord(2)])],
+    ['unnamed', declaring(valid, adding({ name: 'example.t', value: { type: 'string' } }))],
+  ]
+  return cases.map(([name, document]) => ({ name: `O1/declaration-${name}`, document, expected: ['O1'] }))
+}
+
+// A shared map type with two entries, the second with no value: held by the type's
+// second item, held by no value, or by no item.
+function unheldMapEntry(doc: Doc, heldByItem: boolean): Doc {
+  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const items = heldByItem ? [[0], [1]] : [[0]]
+  const records: Record<string, unknown>[] = [
+    { declaration: 0, entries: items, name: 'example.env', scope: [], subjects: items.length },
+    { declaration: 0, entries: ['a', 'b'], name: 'example.env//key', scope: [], subjects: 2 },
+    { at: [0], declaration: 0, entries: ['1'], name: 'example.env//value', scope: [], subjects: 2 },
+    { at: [0], declaration: 1, entries: [[0]], name: 'example.envs', scope: [], subjects: 5 },
+  ]
+  return {
+    ...doc,
+    [declarations.key]: [
+      { name: 'example.env', shared: true, value: { type: 'map', values: { type: 'string' } } },
+      { name: 'example.envs', repeatable: true, subject: 'package', uses: [0], value: { ref: 'example.env' } },
+    ].map((record: Record<string, unknown>) => graphKeyedRecord(declarations, record)),
+    [overlays.key]: [...undeclared(doc), ...records.map(record => graphKeyedRecord(overlays, record))],
+  }
+}
+
+// A map of json values whose second entry has no value: the json type refuses it too.
+function jsonMapEntryNoValue(doc: Doc): Doc {
+  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const records: Record<string, unknown>[] = [
+    { at: [0], declaration: 0, entries: [[0, 1]], name: 'example.vars', scope: [], subjects: 5 },
+    { declaration: 0, entries: ['a', 'b'], name: 'example.vars//key', scope: [], subjects: 2 },
+    { at: [0], declaration: 0, entries: [{ x: 1 }], name: 'example.vars//value', scope: [], subjects: 2 },
+  ]
+  return {
+    ...doc,
+    [declarations.key]: [graphKeyedRecord(declarations, { name: 'example.vars', subject: 'package', value: { type: 'map', values: { type: 'json' } } })],
+    [overlays.key]: [...undeclared(doc), ...records.map(record => graphKeyedRecord(overlays, record))],
   }
 }
 
 function overlayCases(): ValidateCase[] {
-  const set = (fields: Record<string, unknown>) => (record: Record<string, unknown>) => ({ ...record, ...fields })
   const at = (position: number, value: unknown) => [undefined, undefined, undefined, undefined, undefined].map((none, each) => (each === position ? value : none))
   const flaw = (fields: Record<string, unknown> = {}) => ({ id: 'EX-1', summary: 'A flaw', ...fields })
   const valid = exampleWith(at(2, [flaw({ aliases: ['a', 'b'] })]))
@@ -688,17 +845,24 @@ function overlayCases(): ValidateCase[] {
     ...doc,
     [MICRO_SBOM_SPEC.overlays.key]: [...blockOf(doc, MICRO_SBOM_SPEC.overlays), graphKeyedRecord(MICRO_SBOM_SPEC.overlays, record)],
   })
+  // A second advisory, which no value of the document's declared overlays holds.
+  const unheldSecond = {
+    'example.advisory/aliases': set({ at: [0], subjects: 2 }),
+    'example.advisory/id': set({ entries: ['EX-1', 'EX-2'], subjects: 2 }),
+    'example.advisory/summary': set({ entries: ['A flaw', 'A flaw'], subjects: 2 }),
+  }
   const cases: ValidateCase[] = [
     { name: 'O/valid', document: valid, expected: [] },
     { name: 'O/valid-chunked', document: chunked, expected: [] },
     { name: 'O/valid-hashes', document: hashes, expected: [] },
     {
       name: 'O/shared-unheld',
-      document: editedOverlays(valid, {
-        'example.advisory/aliases': set({ at: [0], subjects: 2 }),
-        'example.advisory/id': set({ entries: ['EX-1', 'EX-2'], subjects: 2 }),
-        'example.advisory/summary': set({ entries: ['A flaw', 'A flaw'], subjects: 2 }),
-      }),
+      document: editedOverlays(valid, unheldSecond),
+      expected: [],
+    },
+    {
+      name: 'O/shared-held-by-skipped',
+      document: editedOverlays(valid, unheldSecond, { scoped: [{ at: [0], entries: [[1]], name: 'example.unknown', scope: [], subjects: 5 }] }),
       expected: [],
     },
     { name: 'O/small-in-place', document: nine, expected: [] },
@@ -775,11 +939,21 @@ function overlayCases(): ValidateCase[] {
       expected: [],
     },
     { name: 'O/types-of-one-name', document: typesOfOneName(valid), expected: [] },
+    { name: 'O/names-clash', document: namesClash(valid), expected: ['W8'] },
     {
       name: 'O/built-in-unregistered',
       document: editedOverlays(valid, {}, { scoped: [{ entries: ['text/plain'], name: 'cyclonedx.mime-type', scope: [0, 0], subjects: 1 }] }),
       expected: [],
     },
+    { name: 'O3/map-entry-unused', document: unheldMapEntry(valid, false), expected: ['O3'] },
+    { name: 'O3/map-entry-in-unheld-item', document: unheldMapEntry(valid, true), expected: ['O3'] },
+    {
+      name: 'O3/map-entry-no-value',
+      document: editedOverlays(valid, { 'environment//value': set({ at: [0], entries: ['21.0.3'] }) }),
+      expected: ['O3'],
+    },
+    { name: 'O3/json-map-entry-no-value', document: jsonMapEntryNoValue(valid), expected: ['O3'] },
+    ...declarationCases(valid),
   ]
   return cases.map(each => ({ ...each, registry: 'example' }))
 }
@@ -978,7 +1152,13 @@ export async function corpusLoadAnswer(doc: unknown, registry: CorpusRegistryNam
     throw error
   }
   const numbering = await loaded.store.documentNumbering()
-  const overlays = [...loaded.keys].sort(compareCodeUnits).map(key => {
+  const layout = graphLayout(MICRO_SBOM_SPEC, doc)
+  if ('rule' in layout) {
+    throw new Error(`A loaded document breaks ${layout.rule}`)
+  }
+  const { declarations } = graphOverlayRecords(layout, GraphOverlayOwners.of(CORPUS_REGISTRIES[registry], MICRO_SBOM_BUILT_INS))
+  const keys = macrographKeys(loaded.owners, loaded.keys, firstDeclaration(declarations))
+  const overlays = [...keys].sort(([, x], [, y]) => compareCodeUnits(x, y)).map(([key, written]) => {
     const values: [number[], string][] = []
     for (const path of loaded.subjects(key)) {
       const positions: number[] = []
@@ -988,9 +1168,31 @@ export async function corpusLoadAnswer(doc: unknown, registry: CorpusRegistryNam
       }
       values.push([positions, canonicalJson(loaded.valuesOf(key, path))])
     }
-    return { key, kind: loaded.overlaySpec(key).subject, values }
+    return { key: written, kind: loaded.overlaySpec(key).subject, values }
   })
   return { overlays }
+}
+
+// A declaration's index in a document's declarations: the first of those equal to it.
+function firstDeclaration(declarations: ReadonlyMap<number, GraphDeclared>): (declared: GraphDeclared) => number {
+  const indices = new Map<string, number>()
+  for (const [at, { digest }] of declarations) {
+    if (!indices.has(digest)) {
+      indices.set(digest, at)
+    }
+  }
+  return ({ digest }) => {
+    const at = indices.get(digest)
+    if (at === undefined) {
+      throw new Error(`The document does not declare ${digest}`)
+    }
+    return at
+  }
+}
+
+// The micrograph a document's loaded overlays write again, with the nodes they were loaded for.
+export async function corpusRewritten(doc: unknown, registry: CorpusRegistryName): Promise<string> {
+  return exportedText(await MicroSBOMOverlays.load(doc, identity, CORPUS_REGISTRIES[registry]), { encoding: 'micrograph' })
 }
 
 export type ListAnswer = GraphDocumentOverlays | { readonly refused: string }
@@ -1003,8 +1205,9 @@ export function corpusListAnswer(doc: unknown, registry: CorpusRegistryName): Li
   }
   const owners = GraphOverlayOwners.of(CORPUS_REGISTRIES[registry], MICRO_SBOM_BUILT_INS)
   let scoped: ReadonlyMap<string, unknown>
+  let declarations: ReadonlyMap<number, GraphDeclared>
   try {
-    scoped = graphOverlayRecords(layout, owners).scoped
+    ;({ scoped, declarations } = graphOverlayRecords(layout, owners))
   } catch (error) {
     if (error instanceof GraphOverlayError) {
       return { refused: error.message }
@@ -1040,16 +1243,21 @@ export function corpusListAnswer(doc: unknown, registry: CorpusRegistryName): Li
       types.push({ name: use.name, shared: use.shared, value: use.value, uses })
       return types.length - 1
     })
-  const overlays = [...listed.values()]
-    .sort((x, y) => compareCodeUnits(x.owner.key, y.owner.key))
-    .map(({ owner, spec }) => {
+  const keys = macrographKeys(owners, [...listed.keys()], firstDeclaration(declarations))
+  const overlays = [...keys]
+    .sort(([, x], [, y]) => compareCodeUnits(x, y))
+    .map(([key, written]) => {
+      const { owner, spec } = listed.get(key) ?? {}
+      if (!owner || !spec) {
+        throw new Error(`No overlay ${key} is listed`)
+      }
       const builtIn = MICRO_SBOM_BUILT_INS.get(owner.name)
       const declared = owner.declared ?? (builtIn && graphDeclarationOf(owner.name, builtIn))
       if (!declared) {
         throw new Error(`Overlay ${owner.key} is neither declared nor built in`)
       }
       return {
-        key: owner.key,
+        key: written,
         name: owner.name,
         subject: spec.subject,
         repeatable: spec.repeatable,
@@ -1077,7 +1285,9 @@ async function loadCases(
     lines.push(JSON.stringify({ name, from: 'snapshot', registry, micrograph, expected: await corpusLoadAnswer(doc, registry), listed: corpusListAnswer(doc, registry) }))
   }
   for (const { name, registry = 'micro-sbom', document } of overlays) {
-    lines.push(JSON.stringify({ name, from: 'snapshot', registry, validate: name, expected: await corpusLoadAnswer(document, registry), listed: corpusListAnswer(document, registry) }))
+    const expected = await corpusLoadAnswer(document, registry)
+    const rewritten = 'refused' in expected ? {} : { rewritten: await corpusRewritten(document, registry) }
+    lines.push(JSON.stringify({ name, from: 'snapshot', registry, validate: name, expected, ...rewritten, listed: corpusListAnswer(document, registry) }))
   }
   return lines
 }

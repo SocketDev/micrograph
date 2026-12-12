@@ -11,7 +11,8 @@ use crate::util::js::{compare_code_units, number};
 use crate::work::{Done, error};
 
 /// A JSON value's id in one pool: equal ids are equal values, as their
-/// canonical JSON (§6) is.
+/// canonical JSON (§6) is; a value holding an absent one, which no type
+/// accepts, is apart from every JSON value.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
 pub struct Id(u32);
 
@@ -33,6 +34,8 @@ enum Node {
     Text(Symbol),
     Array(u32, u32),
     Object(u32, u32),
+    // A map entry's missing value (§8 Spots, Item spaces as records): no type accepts it.
+    Absent,
 }
 
 crate::util::bytes::flat!(Node);
@@ -46,6 +49,7 @@ pub enum View<'a> {
     Text(&'a str),
     Array(&'a [Id]),
     Object(&'a [(Symbol, Id)]),
+    Absent,
 }
 
 /// Each distinct JSON value once, its lists and objects as ids of their
@@ -59,6 +63,7 @@ pub struct Pool {
     // A seed per pool keeps a document from choosing colliding values.
     seed: RandomState,
     table: HashTable<Id>,
+    absent: Option<Id>,
 }
 
 impl HeapBytes for Pool {
@@ -91,7 +96,25 @@ impl Pool {
             Node::Object(start, count) => {
                 View::Object(&self.members[start as usize..(start + count) as usize])
             }
+            Node::Absent => View::Absent,
         }
+    }
+
+    pub fn is_absent(&self, id: Id) -> bool {
+        self.absent == Some(id)
+    }
+
+    fn present<'a>(&self, members: &'a [(Symbol, Id)]) -> impl Iterator<Item = &'a (Symbol, Id)> {
+        let absent = self.absent;
+        members
+            .iter()
+            .filter(move |&&(_, member)| Some(member) != absent)
+    }
+
+    pub fn absent(&mut self) -> Done<Id> {
+        let absent = self.intern(Candidate::Scalar(Node::Absent))?;
+        self.absent = Some(absent);
+        Ok(absent)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -317,6 +340,7 @@ impl Pool {
     pub fn copy(&mut self, from: &Pool, id: Id) -> Done<Id> {
         match from.view(id) {
             View::Null => self.null(),
+            View::Absent => self.absent(),
             View::Bool(flag) => self.boolean(flag),
             View::Number(value) => self.number(value),
             View::Text(text) => self.text(text),
@@ -341,7 +365,7 @@ impl Pool {
     pub fn json(&self, id: Id) -> serde_json::Value {
         use serde_json::Value;
         match self.view(id) {
-            View::Null => Value::Null,
+            View::Null | View::Absent => Value::Null,
             View::Bool(flag) => Value::Bool(flag),
             View::Number(value) => {
                 if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
@@ -357,8 +381,7 @@ impl Pool {
                 Value::Array(elements.iter().map(|&element| self.json(element)).collect())
             }
             View::Object(members) => Value::Object(
-                members
-                    .iter()
+                self.present(members)
                     .map(|&(name, member)| (self.name(name).to_string(), self.json(member)))
                     .collect(),
             ),
@@ -374,7 +397,7 @@ impl Pool {
 
     pub fn write(&self, id: Id, out: &mut String) {
         match self.view(id) {
-            View::Null => out.push_str("null"),
+            View::Null | View::Absent => out.push_str("null"),
             View::Bool(flag) => out.push_str(if flag { "true" } else { "false" }),
             View::Number(value) => out.push_str(&number(value)),
             View::Text(text) => write_string(text, out),
@@ -390,7 +413,7 @@ impl Pool {
             }
             View::Object(members) => {
                 out.push('{');
-                for (at, &(name, member)) in members.iter().enumerate() {
+                for (at, &(name, member)) in self.present(members).enumerate() {
                     if at > 0 {
                         out.push(',');
                     }
@@ -493,7 +516,8 @@ impl Pool {
         });
     }
 
-    pub fn parse(&mut self, text: &str) -> Done<Id> {
+    /// The value `text` holds, or why it is no JSON.
+    pub fn parse(&mut self, text: &str) -> Done<Result<Id, String>> {
         let mut deserializer = serde_json::Deserializer::from_str(text);
         let mut failed = None;
         let read = ValueSeed {
@@ -506,7 +530,7 @@ impl Pool {
         if let Some(fail) = failed {
             return Err(fail);
         }
-        read.or_else(|problem| error(format!("The text is no JSON: {problem}")))
+        Ok(read.map_err(|problem| problem.to_string()))
     }
 
     /// With `keep`, an object holds those of its own members alone.
@@ -691,14 +715,17 @@ mod tests {
         let mut pool = Pool::default();
         let a = pool
             .parse(r#"{"b":[1,-0,"x"],"a":{"c":null}}"#)
+            .expect("held")
             .expect("JSON");
         let b = pool
             .parse(r#"{"a":{"c":null},"b":[1,0,"x"]}"#)
+            .expect("held")
             .expect("JSON");
         assert_eq!(a, b);
         assert_eq!(pool.canonical(a), r#"{"a":{"c":null},"b":[1,0,"x"]}"#);
         let other = pool
             .parse(r#"{"a":{"c":null},"b":[1,0,"y"]}"#)
+            .expect("held")
             .expect("JSON");
         assert_ne!(a, other);
         assert_eq!(

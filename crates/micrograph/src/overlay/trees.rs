@@ -98,7 +98,7 @@ impl Trees {
         }
     }
 
-    pub fn spec(&self) -> &Spec {
+    pub fn spec(&self) -> &Arc<Spec> {
         &self.spec
     }
 

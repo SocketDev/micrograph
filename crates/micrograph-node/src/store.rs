@@ -12,15 +12,15 @@ use micrograph::{Done, Fail, Numbering, Prefix, Reached, RecordWriter, Spec, Sto
 
 use crate::{NativeEngine, NativeSpec, failed, invalid, locked, thrown};
 
-struct Held {
-    store: Store,
+pub(crate) struct Held {
+    pub(crate) store: Store,
     // A panic mid-write leaves the store neither as it was nor written.
-    broken: bool,
+    pub(crate) broken: bool,
 }
 
-type Shared = Arc<Mutex<Held>>;
+pub(crate) type Shared = Arc<Mutex<Held>>;
 
-fn unbroken(held: &Held) -> napi::Result<()> {
+pub(crate) fn unbroken(held: &Held) -> napi::Result<()> {
     if held.broken {
         return Err(thrown(Fail::Error(
             "The store failed in an earlier write".into(),
@@ -176,6 +176,10 @@ impl NativeReached {
 impl NativeStore {
     pub(crate) fn spec(&self) -> &Arc<Spec> {
         &self.spec
+    }
+
+    pub(crate) fn shared(&self) -> Shared {
+        self.held.clone()
     }
 
     pub(crate) fn token(&self) -> StoreToken {

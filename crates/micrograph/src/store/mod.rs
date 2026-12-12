@@ -128,6 +128,11 @@ impl Store {
         self.builder.spec()
     }
 
+    /// How many roll-backs dropped nodes.
+    pub fn cuts(&self) -> usize {
+        self.cuts.len()
+    }
+
     pub fn shared_spec(&self) -> &Arc<Spec> {
         self.builder.shared_spec()
     }

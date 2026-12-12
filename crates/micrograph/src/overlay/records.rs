@@ -224,6 +224,9 @@ pub fn overlay_records(
             .into_iter()
             .map(|(at, declared, _)| (at, declared))
             .collect();
+    for (at, declared) in &declarations {
+        owners.read_declaration(*at, declared);
+    }
     let declared_at: HashMap<u64, usize> = declarations
         .iter()
         .enumerate()

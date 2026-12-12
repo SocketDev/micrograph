@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use crate::graph::records::Records;
 use crate::overlay::chunks::{MAX_VALUE_DEPTH, deeper};
 use crate::overlay::error::{Read, refused};
 use crate::overlay::json::{Id, Pool};
@@ -14,7 +13,7 @@ use crate::overlay::write::write_overlays;
 use crate::store::Store;
 use crate::util::i_json::i_json_text;
 use crate::util::seeded::HashMap;
-use crate::work::{Fail, error};
+use crate::work::{Done, Fail, error};
 
 // Each subject's values by its path of nodes; a single-valued overlay's
 // subject holds one, a repeatable overlay's each value it was given.
@@ -25,6 +24,10 @@ pub struct Held {
     owners: Owners,
     values: Pool,
     overlays: HashMap<String, Values>,
+    // The store's roll-backs when the last value was set, and one past the
+    // highest node the values name: nodes a later roll-back may not drop.
+    cuts: usize,
+    named: usize,
 }
 
 // An overlay's subjects by their path of positions in the document written.
@@ -45,18 +48,30 @@ impl Subjects for &mut Positioned {
 }
 
 impl Held {
-    pub fn new(registry: &Registry, built_ins: Registry) -> Result<Held, String> {
+    pub fn new(registry: &Registry, built_ins: impl Into<Arc<Registry>>) -> Result<Held, String> {
         Ok(Held {
             owners: Owners::of(registry, built_ins)?,
             values: Pool::default(),
             overlays: HashMap::default(),
+            cuts: 0,
+            named: 0,
         })
+    }
+
+    fn intact(&self, store: &Store) -> Done<()> {
+        if !store.intact(self.cuts, self.named) {
+            return error("The store rolled back nodes overlay values name");
+        }
+        Ok(())
     }
 
     /// `GraphOverlays.set`: a value of the overlay `key` for the subject
     /// `path` names. Refuses one its type refuses or nesting too deep, and a
-    /// second for one subject of a single-valued overlay (O3).
+    /// second for one subject of a single-valued overlay (O3), and any once
+    /// the store has rolled back nodes values name.
     pub fn set(&mut self, store: &Store, key: &str, path: &[i32], value: &str) -> Read<()> {
+        self.intact(store)?;
+        self.cuts = store.cuts();
         let Some(Declaration::Overlay {
             subject,
             repeatable,
@@ -87,7 +102,9 @@ impl Held {
         if let Err(problem) = i_json_text(value.as_bytes()) {
             return Err(Fail::Text(format!("Overlay {name} value text: {problem}")).into());
         }
-        let value = self.values.parse(value)?;
+        let value = self.values.parse(value)?.map_err(|problem| {
+            Fail::Text(format!("Overlay {name} value text: is no JSON: {problem}"))
+        })?;
         if self.values.depth(value) > MAX_VALUE_DEPTH as usize - usize::from(*repeatable) {
             return deeper(&name);
         }
@@ -106,22 +123,27 @@ impl Held {
                 refused("O3", name, format!("has two values for one {subject}"))?
             }
             Some(_) if !repeatable => {}
-            _ => held.push(value),
+            _ if !held.contains(&value) => held.push(value),
+            _ => {}
         }
+        let highest = path.iter().map(|&node| node as usize + 1).max();
+        self.named = self.named.max(highest.unwrap_or(0));
         Ok(())
     }
 
     /// The store's micrograph with the values held (§8). Refuses values of
-    /// subjects the document has no path for.
+    /// subjects the document has no path for, or once the store has rolled
+    /// back nodes values name.
     pub fn document(&mut self, store: &mut Store) -> Read<String> {
-        let mut document = store.document()?;
+        self.intact(store)?;
         let numbering = store.numbering(store.size())?;
+        let records = store.prefix(store.size())?.numbered_records(&numbering)?;
         let spec = store.shared_spec().clone();
-        let records = Records::parse(&spec, document.as_bytes())?;
-        let graph = Graph::new(&spec, Arc::new(records));
+        let graph = Graph::new(&spec, records);
         let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(f64::INFINITY));
         let mut texts = Texts::default();
         let mut positioned = Vec::new();
+        let mut held_values = Vec::new();
         for owner in self.owners.all() {
             let Declaration::Overlay {
                 subject,
@@ -148,14 +170,13 @@ impl Held {
                     [one] if !repeatable => *one,
                     _ => {
                         let mut sorted = held.clone();
-                        sorted.sort_unstable();
-                        sorted.dedup();
                         texts.sort(&self.values, &mut sorted);
                         self.values.array(&sorted)?
                     }
                 };
                 values.insert(positions, value);
             }
+            held_values.push((owner.key.clone(), values.values().copied().collect()));
             positioned.push(Positioned {
                 key: owner.key.clone(),
                 subject: subject.clone(),
@@ -164,31 +185,37 @@ impl Held {
                 matched: 0,
             });
         }
-        let mut kinds = ByKind::new();
-        for overlay in positioned.iter_mut() {
-            let (subject, key) = (overlay.subject.clone(), overlay.key.clone());
-            add_by_kind(&mut kinds, &subject, &key, overlay);
-        }
-        let layouts = layouts_of(&mut trees, kinds)?;
-        drop(trees);
-        for overlay in positioned {
-            if overlay.matched != overlay.held {
-                return Ok(error(format!(
-                    "Overlay {} has {} values for subjects the document has no {} for",
-                    self.owners.written(&overlay.key),
-                    overlay.held - overlay.matched,
-                    overlay.subject
-                ))?);
+        let owners = &self.owners;
+        let written = write_overlays(&spec, owners, &mut self.values, held_values, |lay| {
+            let mut kinds = ByKind::new();
+            for overlay in positioned.iter_mut() {
+                let (subject, key) = (overlay.subject.clone(), overlay.key.clone());
+                add_by_kind(&mut kinds, &subject, &key, overlay);
             }
-        }
-        write_overlays(&spec, &self.owners, &mut self.values, layouts)?
-            .append_to(&spec, &mut document);
+            layouts_of(&mut trees, kinds, lay)?;
+            for overlay in &positioned {
+                if overlay.matched != overlay.held {
+                    return Ok(error(format!(
+                        "Overlay {} has {} values for subjects the document has no {} for",
+                        owners.written(&overlay.key),
+                        overlay.held - overlay.matched,
+                        overlay.subject
+                    ))?);
+                }
+            }
+            Ok(())
+        })?;
+        drop(trees);
+        let mut document = store.document()?;
+        written.append_to(&spec, &mut document);
         Ok(document)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::overlay::error::Refusal;
     use crate::spec::Spec;
@@ -256,13 +283,13 @@ mod tests {
     }
 
     #[test]
-    fn refuses_value_text_i_json_refuses() {
+    fn refuses_value_text_i_json_or_its_parser_refuses() {
         let (store, mut held, [p, w, ..]) = held();
-        for text in [r#"{"A":"1","A":"2"}"#, "{\"A\":\"\u{ffff}\"}"] {
-            assert!(
-                refusal(held.set(&store, "environment", &[p, w], text))
-                    .contains("Overlay environment value text")
-            );
+        for text in [r#"{"A":"1","A":"2"}"#, "{\"A\":\"\u{ffff}\"}", "{", "{} x"] {
+            assert!(matches!(
+                held.set(&store, "environment", &[p, w], text),
+                Err(Refusal::Fail(Fail::Text(message))) if message.starts_with("Overlay environment value text: ")
+            ));
         }
     }
 
@@ -273,6 +300,38 @@ mod tests {
             refusal(held.set(&store, "environment", &[p, w], r#"{"A":1}"#)),
             r#"O3: overlay environment refuses the value {"A":1}"#
         );
+    }
+
+    #[test]
+    fn refuses_once_the_store_rolls_back_nodes_a_value_names() {
+        let (mut store, mut held, [p, w, ..]) = held();
+        let other = DOCUMENT.replace("a@1", "c@1").replace("example", "other");
+        held.set(&store, "environment", &[p, w], "{}")
+            .expect("a value");
+        let mark = store.mark();
+        store.add_document(other.as_bytes()).expect("a document");
+        store.roll_back(mark);
+        held.document(&mut store)
+            .expect("values a roll-back leaves alone");
+        let before = store.size();
+        let mark = store.mark();
+        store.add_document(other.as_bytes()).expect("a document");
+        let spec = store.shared_spec().clone();
+        let added = |kind: &str| {
+            (before..store.size())
+                .map(|node| node as i32)
+                .find(|&node| spec.kinds[store.records().kind_of(node) as usize].name == kind)
+                .expect("an added node")
+        };
+        let path = [added("producer"), added("workspace")];
+        held.set(&store, "environment", &path, "{}")
+            .expect("a value set after a harmless roll-back");
+        store.roll_back(mark);
+        let rolled_back = "The store rolled back nodes overlay values name";
+        assert!(refusal(held.document(&mut store).map(|_| ())).contains(rolled_back));
+        store.add_document(other.as_bytes()).expect("a document");
+        assert!(refusal(held.set(&store, "environment", &path, "{}")).contains(rolled_back));
+        assert!(refusal(held.document(&mut store).map(|_| ())).contains(rolled_back));
     }
 
     #[test]

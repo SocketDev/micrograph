@@ -457,8 +457,9 @@ impl ItemReader {
             let Some(key) = key else {
                 return refused("O3", spot, "holds map entries out of key order or repeated");
             };
-            let Some(value) = pool.member(entry.value, value_name) else {
-                return refused("O3", spot, "holds a map entry with no value");
+            let value = match pool.member(entry.value, value_name) {
+                Some(value) => value,
+                None => pool.absent()?,
             };
             members.push((pool.symbol(&key)?, value));
             last = Some(key);

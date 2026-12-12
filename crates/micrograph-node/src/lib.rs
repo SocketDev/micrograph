@@ -2,6 +2,7 @@
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+mod held;
 pub mod lockfile;
 pub mod overlay;
 

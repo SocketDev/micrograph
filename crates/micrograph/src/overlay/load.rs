@@ -461,7 +461,7 @@ pub fn read_document(
     spec: &Spec,
     text: &str,
     registry: &Registry,
-    built_ins: Registry,
+    built_ins: impl Into<Arc<Registry>>,
     kept: Kept,
 ) -> Read<Result<Document, OverlayError>> {
     let mut owners = match Owners::of(registry, built_ins) {
@@ -526,7 +526,7 @@ pub fn load(
     text: &str,
     records: Arc<Records>,
     registry: &Registry,
-    built_ins: Registry,
+    built_ins: impl Into<Arc<Registry>>,
     options: LoadOptions,
 ) -> Read<Loaded> {
     let Document {

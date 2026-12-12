@@ -37,13 +37,14 @@ pub fn is_position(value: f64) -> bool {
 pub fn js_string(pool: &Pool, value: Id) -> String {
     match pool.view(value) {
         View::Null => "null".to_string(),
+        View::Absent => "undefined".to_string(),
         View::Bool(value) => value.to_string(),
         View::Number(value) => number(value),
         View::Text(text) => text.to_string(),
         View::Array(elements) => elements
             .iter()
             .map(|&element| match pool.view(element) {
-                View::Null => String::new(),
+                View::Null | View::Absent => String::new(),
                 _ => js_string(pool, element),
             })
             .collect::<Vec<_>>()

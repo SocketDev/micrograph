@@ -11,11 +11,11 @@ use crate::overlay::error::Read;
 use crate::overlay::forms::column_width;
 use crate::overlay::items::written_apart;
 use crate::overlay::json::{Id, Pool, json_string};
-use crate::overlay::load::Loaded;
 use crate::overlay::owners::Owners;
 use crate::overlay::types::Type;
 use crate::spec::{RecordBlock, Spec};
 use crate::util::js::compare_code_units;
+use crate::util::seeded::HashMap;
 use crate::work::{Done, error};
 
 use self::declarations::{Placed, place};
@@ -23,6 +23,8 @@ use self::forms::{Form, lay_out};
 use self::items::{ItemWriter, Written};
 use self::pool::{ChunkPool, Element, Placed as Chunked};
 use self::texts::Texts;
+
+pub use self::laid_out::write_loaded;
 
 /// One scoped record's subjects, by an overlay's key: each one's value, or none.
 pub struct Layout {
@@ -218,28 +220,31 @@ fn numbers(values: &[u64]) -> String {
     format!("[{}]", texts.join(","))
 }
 
-/// The records §8 writes for scoped records laid out so: declarations, chunks,
-/// each at its index in its block, then the scoped records and those of their
-/// item spaces.
+/// Takes each scoped record a walk lays out.
+pub type Lay<'a> = dyn FnMut(Layout) -> Read<()> + 'a;
+
+/// The records §8 writes for overlays of `held` keys, each with the values
+/// its subjects hold: declarations, chunks, each at its index in its block,
+/// then the scoped records `walk` lays out, in walk order, and those of
+/// their item spaces.
 pub fn write_overlays(
     spec: &Spec,
     owners: &Owners,
     pool: &mut Pool,
-    layouts: Vec<Layout>,
-) -> Done<WrittenOverlays> {
-    let mut typed = Vec::with_capacity(layouts.len());
-    for layout in layouts {
-        let Some(owner) = owners.owner(&layout.key) else {
-            return error(format!("No overlay {}", layout.key));
+    mut held: Vec<(String, Vec<Id>)>,
+    walk: impl FnOnce(&mut Lay) -> Read<()>,
+) -> Read<WrittenOverlays> {
+    held.retain(|(_, values)| !values.is_empty());
+    let mut types: HashMap<String, Type> = HashMap::default();
+    let mut declared = Vec::new();
+    for (key, _) in &held {
+        let Some(owner) = owners.owner(key) else {
+            return Ok(error(format!("No overlay {key}"))?);
         };
-        typed.push((owner.spec.subject_type(), layout));
+        types.insert(key.clone(), owner.spec.subject_type());
+        declared.extend(owner.declared.clone());
     }
-    let placed = place(
-        typed
-            .iter()
-            .filter_map(|(_, layout)| owners.owner(&layout.key)?.declared.clone()),
-        &spec.declarations,
-    );
+    let placed = place(declared.into_iter(), &spec.declarations);
     let mut writer = Writer {
         owners,
         placed,
@@ -249,22 +254,23 @@ pub fn write_overlays(
         chunks: ChunkPool::default(),
         scoped: Vec::new(),
     };
-    for (type_, layout) in &typed {
+    for (key, mut values) in held {
+        let type_ = &types[&key];
         if written_apart(type_) {
-            let mut distinct: Vec<Id> = layout.subjects.iter().flatten().copied().collect();
-            distinct.sort_unstable();
-            distinct.dedup();
-            for value in distinct {
-                writer
-                    .items
-                    .collect(writer.pool, &layout.key, type_, value)?;
+            values.sort_unstable();
+            values.dedup();
+            for value in values {
+                writer.items.collect(writer.pool, &key, type_, value)?;
             }
         }
     }
     writer.items.number(writer.pool, &mut writer.texts);
-    for (type_, layout) in typed {
-        writer.add(&layout.key, &type_, layout.scope, &layout.subjects)?;
-    }
+    walk(&mut |layout| {
+        let type_ = types
+            .get(&layout.key)
+            .expect("a walk lays out the overlays held");
+        Ok(writer.add(&layout.key, type_, layout.scope, &layout.subjects)?)
+    })?;
     for column in writer.items.columns(writer.pool) {
         writer.add(&column.spot, &column.type_, Vec::new(), &column.values)?;
     }
@@ -287,9 +293,8 @@ pub fn write_overlays(
             keyed(&spec.chunks, members)
         })
         .collect();
-    let overlays = writer
-        .scoped
-        .iter()
+    let overlays = std::mem::take(&mut writer.scoped)
+        .into_iter()
         .map(|scoped| {
             let mut members = vec![
                 ("name", json_string(&scoped.name)),
@@ -327,19 +332,14 @@ impl WrittenOverlays {
             document.push(',');
             document.push_str(&json_string(&block.key));
             document.push_str(":[");
-            document.push_str(&records.join(","));
+            for (at, record) in records.iter().enumerate() {
+                if at > 0 {
+                    document.push(',');
+                }
+                document.push_str(record);
+            }
             document.push(']');
         }
         document.push('}');
     }
-}
-
-pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
-    let layouts = laid_out::loaded_layouts(loaded)?;
-    Ok(write_overlays(
-        loaded.trees.spec(),
-        &loaded.owners,
-        &mut loaded.values,
-        layouts,
-    )?)
 }

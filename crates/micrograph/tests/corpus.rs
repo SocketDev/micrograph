@@ -475,7 +475,7 @@ fn load_answer(
         Ok(loaded) => loaded,
         Err(stopped) => return json!({ "refused": refusal(stopped) }),
     };
-    let mut keys: Vec<(String, String, bool)> = loaded
+    let valued: Vec<(String, String, bool)> = loaded
         .overlays
         .iter()
         .filter(|overlay| overlay.valued > 0)
@@ -487,9 +487,12 @@ fn load_answer(
             )
         })
         .collect();
-    keys.sort_by(|(x, ..), (y, ..)| x.encode_utf16().cmp(y.encode_utf16()));
+    let owned: Vec<&str> = valued.iter().map(|(key, ..)| key.as_str()).collect();
+    let written = loaded.owners.document_keys(&owned);
+    let mut keys: Vec<_> = written.into_iter().zip(valued).collect();
+    keys.sort_by(|(x, _), (y, _)| x.encode_utf16().cmp(y.encode_utf16()));
     let mut overlays = Vec::new();
-    for (key, kind, repeatable) in keys {
+    for (written, (key, kind, repeatable)) in keys {
         let mut found: Vec<(Vec<i32>, ValueId)> = Vec::new();
         loaded
             .each(&key, &mut |path, value| {
@@ -511,9 +514,35 @@ fn load_answer(
                 ])
             })
             .collect();
-        overlays.push(json!({ "key": key, "kind": kind, "values": values }));
+        overlays.push(json!({ "key": written, "kind": kind, "values": values }));
     }
     json!({ "overlays": overlays })
+}
+
+// The micrograph a document's loaded overlays write again, with the nodes they were loaded for.
+fn rewritten_answer(
+    spec: &Arc<Spec>,
+    document: &str,
+    registry: &Registry,
+    built_ins: &Registry,
+) -> Result<String, String> {
+    let mut store = Store::new(spec.clone());
+    store.load(document.as_bytes()).map_err(unexpected)?;
+    let mut written = store.document().map_err(unexpected)?;
+    let records = Records::parse(spec, document.as_bytes()).map_err(unexpected)?;
+    let mut loaded = load_overlays(
+        spec.clone(),
+        document,
+        Arc::new(records),
+        registry,
+        built_ins.clone(),
+        LoadOptions::default(),
+    )
+    .map_err(refusal)?;
+    write_loaded(&mut loaded)
+        .map_err(refusal)?
+        .append_to(spec, &mut written);
+    Ok(written)
 }
 
 #[test]
@@ -552,6 +581,15 @@ fn overlay_corpus() {
                 text(&case["name"]),
                 case["expected"]
             ));
+        }
+        if let Some(rewritten) = case["rewritten"].as_str() {
+            let found = rewritten_answer(&spec, &document, &registry, &built_ins);
+            if found.as_deref() != Ok(rewritten) {
+                failed.push(format!(
+                    "{} rewritten\n  expected {rewritten}\n  found    {found:?}",
+                    text(&case["name"])
+                ));
+            }
         }
         let listed = list_answer(&spec, &document, &registry, &built_ins);
         if listed != case["listed"] {
@@ -997,26 +1035,7 @@ fn roundtrip_corpus() {
             text(&case["micrograph"])
         )));
         let registry = corpus_registry(text(&case["registry"]));
-        let written = || -> Result<String, String> {
-            let mut store = Store::new(spec.clone());
-            store.load(micrograph.as_bytes()).map_err(unexpected)?;
-            let mut document = store.document().map_err(unexpected)?;
-            let records = Records::parse(&spec, micrograph.as_bytes()).map_err(unexpected)?;
-            let mut loaded = load_overlays(
-                spec.clone(),
-                &micrograph,
-                Arc::new(records),
-                &registry,
-                built_ins.clone(),
-                LoadOptions::default(),
-            )
-            .map_err(refusal)?;
-            write_loaded(&mut loaded)
-                .map_err(refusal)?
-                .append_to(&spec, &mut document);
-            Ok(document)
-        };
-        match written() {
+        match rewritten_answer(&spec, &micrograph, &registry, &built_ins) {
             Ok(document) if document == micrograph => {}
             Ok(document) => failed.push(format!(
                 "{}\n  expected {micrograph}\n  found    {document}",
