@@ -362,6 +362,7 @@ type Query = { readonly query: QueryExpr<GraphQuerySort>; readonly text: string;
 const QUERIES = {
   dependents: { query: Q.dependents(pkg, undefined, 'all'), text: 'dependents(pkg, cross: all)' },
   bringsIn: { query: Q.dependencies(pkg, undefined, 'all'), text: 'dependencies(pkg, cross: all)' },
+  dropped: { query: Q.dropped(pkg, { cross: 'all' }), text: 'dropped(pkg, cross: all)' },
   why: { query: Q.why(pkg, 6, { cross: 'all', total: true }), text: 'why(pkg, k: 6, cross: all, total)' },
   members: { query: Q.paths('group', Q.nodes('member'), deps, 'all').count(), text: 'count(paths(group, all, nodes(member), deps(pkg)))' },
   directDependents: { query: Q.dependents(pkg, 1, 'all'), text: 'dependents(pkg, depth: 1, cross: all)' },
@@ -388,7 +389,9 @@ const QUERIES = {
 
 type QueryName = keyof typeof QUERIES
 
-const FOCUS: readonly QueryName[] = ['directDependents', 'introducedBy', 'members', 'prodGroups', 'devGroups', 'explain', 'why']
+const HOVER: readonly QueryName[] = ['dependents', 'bringsIn', 'dropped']
+
+const FOCUS: readonly QueryName[] = ['bringsIn', 'dropped', 'directDependents', 'introducedBy', 'members', 'prodGroups', 'devGroups', 'explain', 'why']
 
 // Listing `why` on a dense graph can hold far more than the engine's default, which follows document size.
 const WHY_MEMORY = 256_000_000
@@ -557,6 +560,11 @@ function packagesOf(value: Listed, index: DocumentIndex): number[] {
   return value.sort === 'nodes' ? value.nodes.filter(node => node < index.packages.length) : unexpected(value)
 }
 
+// Without bySource, all sources are one item, absent when nothing drops out.
+function droppedOf(value: Listed): readonly number[] {
+  return value.sort === 'dropped' ? (value.listings[0]?.packages ?? []) : unexpected(value)
+}
+
 // JSON has no bigint; exact path counts go out as decimal strings.
 function json(value: unknown): string {
   return JSON.stringify(value, (_, item: unknown) => (typeof item === 'bigint' ? item.toString() : item))
@@ -635,24 +643,13 @@ export async function startExplorer({ document, source, port = 0 }: ExplorerOpti
     server: server(),
   })
 
-  const hover = async (pkg: number, live: () => boolean) => {
-    const params = { id: at(index.packages, pkg) }
-    const dependents = await explorer.ask('dependents', params, live)
-    const bringsIn = dependents && (await explorer.ask('bringsIn', params, live))
-    if (!dependents || !bringsIn) {
-      return undefined
-    }
-    return {
-      pkg,
-      dependents: dependents.ok ? packagesOf(dependents.value, index).filter(node => node !== pkg) : undefined,
-      bringsIn: bringsIn.ok ? packagesOf(bringsIn.value, index).filter(node => node !== pkg) : undefined,
-      timings: [dependents, bringsIn].map(timed),
-      server: server(),
-    }
-  }
+  const others = (value: Listed, pkg: number) => packagesOf(value, index).filter(node => node !== pkg)
 
   const groupsOf = (value: Listed) => (value.sort === 'subjects' ? value.paths.map(labels.subject) : unexpected(value))
-  const shapes: { readonly [Name in QueryName]?: (value: Listed) => unknown } = {
+  const shapes: { readonly [Name in QueryName]?: (value: Listed, pkg: number) => unknown } = {
+    dependents: others,
+    bringsIn: others,
+    dropped: droppedOf,
     directDependents: value => packagesOf(value, index),
     introducedBy: groupsOf,
     members: value => (value.sort === 'count' ? perSource(value.counts, labels) : unexpected(value)),
@@ -671,6 +668,21 @@ export async function startExplorer({ document, source, port = 0 }: ExplorerOpti
         : unexpected(value),
   }
 
+  const hover = async (pkg: number, live: () => boolean) => {
+    const params = { id: at(index.packages, pkg) }
+    // Queued at once, so no focus query runs between them.
+    const answers = await Promise.all(HOVER.map(name => explorer.ask(name, params, live)))
+    if (!answers.every((found): found is Answer => found !== undefined)) {
+      return undefined
+    }
+    return {
+      pkg,
+      ...Object.fromEntries(answers.map(found => [found.query, found.ok ? shapes[found.query]?.(found.value, pkg) : undefined])),
+      timings: answers.map(timed),
+      server: server(),
+    }
+  }
+
   // One line per answer as it is ready, so quick answers are not held back by slow ones.
   const focus = async (pkg: number, live: () => boolean, write: (line: unknown) => void) => {
     const params = { id: at(index.packages, pkg) }
@@ -680,7 +692,7 @@ export async function startExplorer({ document, source, port = 0 }: ExplorerOpti
       if (!found) {
         return
       }
-      write({ query: name, value: found.ok ? shapes[name]?.(found.value) : undefined, timings: [timed(found)], server: server() })
+      write({ query: name, value: found.ok ? shapes[name]?.(found.value, pkg) : undefined, timings: [timed(found)], server: server() })
     }
   }
 

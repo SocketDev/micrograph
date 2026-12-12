@@ -18,6 +18,8 @@ Then open http://127.0.0.1:4949/. Node runs `server.ts` by stripping its types (
 |---|---|---|
 | hover a dot | `dependents(pkg, cross: all)` | every package that brings it in, per reading |
 | hover a dot | `dependencies(pkg, cross: all)` | every package it brings in, per reading |
+| hover a dot | `dropped(pkg, cross: all)` | of those, the packages that drop out without it: nothing else keeps them |
+| click | `dependencies(pkg, cross: all)`, `dropped(pkg, cross: all)` | side by side: all it brings in, and what drops out without it |
 | click | `why(pkg, k: 6, cross: all, total)` | the six shortest paths, drawn as one graph with a node per package, and the exact count of all |
 | click | `count(paths(group, all, nodes(member), deps(pkg)))` | which members reach it, and by how many paths |
 | click | `introducedBy(pkg, cross: all)` | the direct dependencies that bring it in, per group |

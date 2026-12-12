@@ -11,7 +11,7 @@
 --ink:light-dark(#18181b,#f3eee9);--mute:light-dark(#625b66,#b5a9ba);--faint:light-dark(#8f8794,#8a7f8f);
 --bar:#29202e;--bar2:#322735;--bar3:#3c2f40;--bar-ink:#f7f3ef;--on-bar:#cfc4d3;--bar-focus:#463849;
 --accent:#ff0095;--accent2:#8735d9;--focus:#ff5cb8;--grad:linear-gradient(135deg,var(--accent),var(--accent2));
---up:light-dark(#d1006f,#ff6cc0);--down:light-dark(#6d28d9,#b794f6);--dev:light-dark(#b85f17,#fcb07a);--twice:light-dark(#2c7a4b,#97e0af);
+--up:light-dark(#d1006f,#ff6cc0);--down:light-dark(#6d28d9,#b794f6);--dev:light-dark(#b85f17,#fcb07a);--twice:light-dark(#2c7a4b,#97e0af);--drop:light-dark(#0369a1,#38bdf8);
 --dot:light-dark(#cbbfc4,#4d3f52);--grey-bg:light-dark(#f2eff3,#29222c);
 --ease:cubic-bezier(.2,.7,.2,1);--mono:ui-monospace,"SF Mono",Menlo,monospace;
 --sh:0 1px 2px rgba(16,16,24,.04);--sh2:0 8px 24px rgba(16,16,24,.10),0 2px 6px rgba(16,16,24,.05)}
@@ -88,6 +88,8 @@ canvas{display:block;width:100%;height:calc(100vh - 250px);min-height:420px;curs
 .chips{display:flex;flex-wrap:wrap;gap:4px}
 .chip{font:12px var(--mono);border:1px solid var(--line);border-radius:999px;padding:1px 8px;background:var(--surface2)}
 .path{font:11px var(--mono);color:var(--mute);overflow-wrap:anywhere}
+.share{display:flex;height:8px;border-radius:999px;overflow:hidden;background:var(--down);margin:4px 0 8px}
+.share i{background:var(--drop);min-width:2px}
 .tree{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface2)}
 .tree svg{display:block}
 .tree text{font:11px var(--mono);fill:var(--ink)}
@@ -134,7 +136,7 @@ footer code{font:12px var(--mono)}
 </header>
 <main>
   <section class="panel">
-    <div class="ph"><h2>Every package</h2><span class="hint">Move the mouse: each dot under it asks the engine for its dependents and what it brings in. Click to explain it.</span></div>
+    <div class="ph"><h2>Every package</h2><span class="hint">Move the mouse: each dot under it asks the engine for its dependents, what it brings in, and what would drop out without it. Click to explain it.</span></div>
     <div class="legend" id="legend"></div>
     <div class="stage"><canvas id="cv"></canvas><div class="tip" id="tip"></div></div>
     <div class="bands"><span>← brought in directly by a group</span><span>deeper in the trees →</span></div>
@@ -158,7 +160,7 @@ const head = (xs, n, f) => xs.slice(0, n).map(f).join(' ') + (xs.length > n ? ` 
 const clip = (s, n) => (s.length > n ? `${s.slice(0, Math.ceil(n / 2) - 1)}…${s.slice(-Math.floor(n / 2))}` : s);
 
 let O = null, TEXT = {};
-let hovered = -1, focused = -1, up = new Set(), down = new Set();
+let hovered = -1, focused = -1, up = new Set(), down = new Set(), drop = new Set();
 const recent = [];
 const ctl = {};
 
@@ -220,7 +222,7 @@ let dots = [], W = 0, H = 0, C = null;
 // Canvas cannot read light-dark(); an element's computed color resolves it.
 const probe = document.body.appendChild(document.createElement('i'));
 const css = (v) => { probe.style.color = `var(${v})`; return getComputedStyle(probe).color; };
-const colors = () => (C ??= Object.fromEntries(['dot', 'up', 'down', 'dev', 'twice', 'ink', 'accent', 'surface'].map((k) => [k, css(`--${k}`)])));
+const colors = () => (C ??= Object.fromEntries(['dot', 'up', 'down', 'drop', 'dev', 'twice', 'ink', 'accent', 'surface'].map((k) => [k, css(`--${k}`)])));
 
 function layout() {
   const r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1;
@@ -260,6 +262,7 @@ function draw() {
   if (lit) {
     g.globalAlpha = 0.6; g.fillStyle = k.surface; g.fillRect(0, 0, W, H); g.globalAlpha = 1;
     for (const i of down) paint(i, k.down, r + 0.4);
+    for (const i of drop) paint(i, k.drop, r + 1);
     for (const i of up) paint(i, k.up, r + 0.4);
   }
   for (const [i, color] of [[focused, k.ink], [hovered, k.accent]]) {
@@ -293,16 +296,18 @@ cv.addEventListener('click', () => { if (hovered >= 0) focus(hovered); });
 
 async function hover(p) {
   hovered = p;
-  up = new Set(); down = new Set();
+  up = new Set(); down = new Set(); drop = new Set();
   if (p < 0) { ctl.hover?.abort(); $('#tip').classList.remove('on'); draw(); return; }
   tip(p, '<div class="q">asking…</div>');
   draw();
   const body = await ask('hover', `/api/hover?p=${p}`);
   if (hovered !== p) return;
-  const bad = body?.timings.find((t) => !t.ok);
+  const t = Object.fromEntries((body?.timings ?? []).map((x) => [x.query, x]));
+  const bad = [t.dependents, t.bringsIn].find((x) => !x?.ok), dropT = t.dropped;
   if (!body || bad) { tip(p, bad ? failed(bad) : '<div class="caveat">The request failed.</div>'); return; }
-  up = new Set(body.dependents); down = new Set(body.bringsIn);
-  tip(p, `<div><span style="color:var(--up)">●</span> ${num(body.dependents.length)} dependents · <span style="color:var(--down)">●</span> ${num(body.bringsIn.length)} brought in</div><div class="q">engine ${body.timings.map((t) => ms(t.stats.ms)).join(' + ')} ms</div>`);
+  up = new Set(body.dependents); down = new Set(body.bringsIn); drop = new Set(body.dropped ?? []);
+  const dropped = dropT.ok ? ` · <span style="color:var(--drop)">●</span> ${num(drop.size)} of them drop${drop.size === 1 ? 's' : ''} out without it` : ' · drop-outs not answered';
+  tip(p, `<div><span style="color:var(--up)">●</span> ${num(body.dependents.length)} dependents · <span style="color:var(--down)">●</span> ${num(body.bringsIn.length)} brought in${dropped}</div>${failed(dropT)}<div class="q">engine ${body.timings.map((t) => ms(t.stats.ms)).join(' + ')} ms</div>`);
   draw();
 }
 
@@ -395,6 +400,14 @@ function groups(v, color) {
 }
 
 const CARDS = {
+  bringsIn: ['What it brings in', (v) => `<div class="num">${num(v.length)} <span class="note">packages reachable from it, kept or not</span></div><div class="chips">${head(v, 30, pkBtn)}</div>`],
+  dropped: ['What drops out without it', (v, a) => {
+    const all = a.bringsIn?.length;
+    return `<div class="num" style="color:var(--drop)">${num(v.length)}${!all ? '' : ` <span class="note">of the ${num(all)} it brings in: no group reaches these but through it</span>`}</div>`
+      + (all ? `<div class="share" title="${num(v.length)} of ${num(all)}">${v.length ? `<i style="width:${(100 * v.length) / all}%"></i>` : ''}</div>` : '')
+      + `<div class="chips">${v.length ? head(v, 60, pkBtn) : `<span class="note">${all === 0 ? 'It brings in nothing.' : 'Nothing it brings in hangs on it alone from the members\' groups.'}</span>`}</div>`
+      + '<p class="note">Every path from a member to these passes through it (dominance), so removing it from the document as stated takes them along, with nothing resolved again.</p>';
+  }],
   why: ['Why is it here?', (v) => `<div class="num">${big(v.total)} <span class="note">paths from every member, counted exactly; the ${v.paths.length} shortest drawn as one graph, ending here</span></div>${dag(v)}<p class="note">One node per package. Squares: the groups the paths start in. Thicker: shared by more of the drawn paths. Dashed: crosses a module dependency into another member's group.</p>`],
   members: ['Which members reach it', (v) => (v.length
     ? `<ul class="list">${v.map((m) => `<li><span class="n">${big(m.total)}</span><span><b>${esc(m.member)}</b> <span class="path">paths${m.targets > 1 ? `, to ${m.targets} of its dependency records` : ''}</span></span></li>`).join('')}</ul><p class="note">${v.length} of ${num(O.document.members)} members reach it; exact path counts per member, crossing module dependencies.</p>`
@@ -411,7 +424,7 @@ const CARDS = {
   directDependents: ['Who depends on it directly', (v) => `<div class="num">${num(v.length)}</div><div class="chips">${head(v, 60, pkBtn)}</div>`],
   explain: ['Size of the why-graph', (v) => (v ? `<div class="num">${num(v.states)} <span class="note">states · ${num(v.edges)} edges · ${num(v.reads)} groups read</span></div><p class="note">Every state and edge on some path to it, in one graph.</p>` : '')],
 };
-const ORDER = ['why', 'members', 'prodGroups', 'devGroups', 'introducedBy', 'directDependents', 'explain'];
+const ORDER = ['bringsIn', 'dropped', 'why', 'members', 'prodGroups', 'devGroups', 'introducedBy', 'directDependents', 'explain'];
 
 function verdict(prod, dev) {
   if (prod.length + dev.length === 0) return '';
@@ -461,7 +474,7 @@ async function focus(p) {
         if (t.ok) answers[line.query] = line.value;
         timings.push(t);
         meter({ timings, server: line.server }, performance.now() - t0, 'focus');
-        $(`#card-${line.query}`).innerHTML = `<div class="ch"><h3>${CARDS[line.query][0]}</h3>${lat(t)}</div><div class="q">${esc(TEXT[line.query])}</div>${failed(t)}${t.ok ? CARDS[line.query][1](line.value) : ''}${caveat(t)}`;
+        $(`#card-${line.query}`).innerHTML = `<div class="ch"><h3>${CARDS[line.query][0]}</h3>${lat(t)}</div><div class="q">${esc(TEXT[line.query])}</div>${failed(t)}${t.ok ? CARDS[line.query][1](line.value, answers) : ''}${caveat(t)}`;
         if (line.query === 'why') { const tr = $('#tree'); if (tr) tr.scrollLeft = tr.scrollWidth; }
         if ((line.query === 'prodGroups' || line.query === 'devGroups') && answers.prodGroups && answers.devGroups) $('#badges').insertAdjacentHTML('afterbegin', verdict(answers.prodGroups, answers.devGroups));
       }
@@ -526,7 +539,7 @@ setInterval(async () => { const s = await fetch('/api/server').then((r) => r.jso
   $('#engine-detail').textContent = `startup: ${O.startup.map((t) => `${t.query} ${ms(t.stats.ms)} ms`).join(' · ')}; now hover a dot`;
   const devCount = O.packages.filter((p) => p.devOnly).length, twice = O.packages.filter((p) => p.reads > 1).length;
   $('#legend').innerHTML = [
-    ['--up', 'depends on the hovered package'], ['--down', 'brought in by it'],
+    ['--up', 'depends on the hovered package'], ['--down', 'brought in by it'], ['--drop', 'of those, what drops out without it'],
     O.development && ['--dev', `development only (${num(devCount)}, from devOnly)`], ['--twice', `read in two or more ways (${num(twice)}, from variants)`],
   ].filter(Boolean).map(([c, t]) => `<span><i style="--c:var(${c})"></i>${esc(t)}</span>`).join('');
   $('#foot').innerHTML = `Document read in ${ms(d.loadMs)} ms, engine built in ${ms(d.engineMs)} ms. Startup queries: ${O.startup.map((t) => `<code>${esc(t.text)}</code> ${ms(t.stats.ms)} ms`).join(', ')}.`;

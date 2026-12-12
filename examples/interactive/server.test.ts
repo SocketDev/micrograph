@@ -14,7 +14,12 @@ type Overview = {
   readonly startup: readonly Timing[]
 }
 
-type Hover = { readonly dependents: readonly number[]; readonly timings: readonly Timing[] }
+type Hover = {
+  readonly dependents: readonly number[]
+  readonly bringsIn: readonly number[]
+  readonly dropped: readonly number[]
+  readonly timings: readonly Timing[]
+}
 
 type Line = { readonly query?: string; readonly timings?: readonly Timing[] }
 
@@ -43,7 +48,13 @@ function isOverview(value: unknown): value is Overview {
 }
 
 function isHover(value: unknown): value is Hover {
-  return isRecord(value) && isNumbers(value['dependents']) && isTimings(value['timings'])
+  return (
+    isRecord(value) &&
+    isNumbers(value['dependents']) &&
+    isNumbers(value['bringsIn']) &&
+    isNumbers(value['dropped']) &&
+    isTimings(value['timings'])
+  )
 }
 
 function isLine(value: unknown): value is Line {
@@ -114,6 +125,8 @@ describe('interactive example', () => {
       throw new Error('A focus line of another shape')
     }
     expect(lines.flatMap(line => (line.query ? [line.query] : []))).toEqual([
+      'bringsIn',
+      'dropped',
       'directDependents',
       'introducedBy',
       'members',
@@ -129,6 +142,21 @@ describe('interactive example', () => {
       throw new Error('No search answer')
     }
     expect(found.packages).toContain(production)
+  })
+
+  it('drops out only packages that the excluded one brings in', async () => {
+    let dropping = false
+    for (let pkg = 0; pkg < 200 && !dropping; pkg++) {
+      const hover = await get(`/api/hover?p=${pkg}`)
+      if (!isHover(hover)) {
+        throw new Error('No hover answer')
+      }
+      expect(hover.timings.every(timing => timing.ok)).toBe(true)
+      const bringsIn = new Set(hover.bringsIn)
+      expect(hover.dropped.filter(node => !bringsIn.has(node))).toEqual([])
+      dropping = hover.dropped.length > 0
+    }
+    expect(dropping).toBe(true)
   })
 
   it('refuses unknown packages and other host names', async () => {
