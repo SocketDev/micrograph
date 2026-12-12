@@ -438,10 +438,25 @@ mod tests {
         }
     }
 
+    // Routes along one line of stops, so a graph stream's summaries outgrow its reading.
+    fn parallel_routes() -> Engine {
+        let (stops, routes) = (8, 16);
+        let mut records: Vec<String> = (0..stops - 1)
+            .map(|at| format!(r#"{{"n":[{}]}}"#, at + 1))
+            .collect();
+        records.push("{}".to_string());
+        let document = format!(
+            r#"{{"spec":"routes","version":1,"s":[{}],"r":[{}]}}"#,
+            records.join(","),
+            vec![r#"{"s":[0]}"#; routes].join(",")
+        );
+        engine_of(document.as_bytes())
+    }
+
     #[test]
     fn fails_a_graph_stream_past_its_memory_keeping_the_items_before() {
         let warmed = || {
-            let mut engine = engine();
+            let mut engine = parallel_routes();
             ran(&mut engine, &graphs());
             engine
         };

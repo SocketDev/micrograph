@@ -232,15 +232,15 @@ In MicroSBOM:
   - Cost: as `count` and `shortest k`.
 - **`introducedBy(packages, cross)`:** the direct dependencies that bring a package in.
   - It gives the `use` subjects `(…, g, r)` with `r ∈ direct(g)` such that some path of `P(g, ·, ⋃ deps(x))` starts at `r`. The case `r ∈ deps(x)` counts.
-  - Composing it from `all` would count and place every path. It is answered by one backward reachability per reading graph, at linear cost.
+  - Composing it from `all` would count and place every path. It is answered by one backward reachability per reading graph, read only at nodes with a path to `deps(x)` in some reading, at linear cost.
 - **`dependents(packages, depth, cross)`:** packages that bring a package in.
   - It gives the packages named by a node `a` in some source's reading, or in a workspace's `unreached` walk, with a path of 1 to `depth` edges (∞ without `depth`) from `a` to `deps(x)` in that reading, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
   - Reachability is per reading, because two dependencies of one package differ below (RS §5). So it is not `reverseSteps` lifted to packages.
-  - Cost: linear in the reading graphs.
+  - Cost: linear in the reading graphs, read only at nodes with a path to `deps(x)` in some reading.
 - **`dependencies(packages, depth, cross)`:** packages a package brings in.
   - It gives the packages named by a node `b` with a path of 1 to `depth` edges (∞ without `depth`) from a node of `deps(x)` to `b` in some source's reading, or in a workspace's `unreached` walk, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
   - The mirror of `dependents`. Reachability is per reading, so each source's replacements apply: it is not `steps` lifted to packages, whose steps are not rewritten and need lie in no reading.
-  - Cost: linear in the reading graphs.
+  - Cost: linear in the reading graphs, read only at nodes with a path to or from `deps(x)` in some reading.
 - **`dropped(packages, sources, cross, bySource)`:** what taking packages out would take with them.
   - Per source `s`: `R` is the states of its graph (§1, crossed under `cross`) reached from its root states, `D` those of `R` whose node is in `deps(x)` for an `x` in `packages`, and `K` those reached from root states outside `D` along edges between states outside `D`. The states of `R − D − K` are those `D` dominates (§0).
   - It gives the nodes in no `deps(x)` with a state in `R` and none in `K`, and the packages, not in `packages`, named by a node with a state in `R` and by none with a state in `K`, each with `s`'s caveat (§7).

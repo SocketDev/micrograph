@@ -1,8 +1,11 @@
-use crate::query::hits::Hits;
-use crate::query::model::Model;
+use std::sync::Arc;
+
+use crate::query::hits::{Hits, Lists};
+use crate::query::model::{Model, components_of};
 use crate::query::subjects::{charge_sort, sorted_unique};
 use crate::util::bytes::{HeapBytes, flat, table_bytes_for};
-use crate::work::{Done, Ticket, Work};
+use crate::util::interner::Symbol;
+use crate::work::{Done, Held, Ticket, Work};
 use rustc_hash::FxHashMap as FxMap;
 
 /// Which walk sources a crossing continues from: every one its `into`
@@ -168,6 +171,224 @@ impl Unresolved {
         listing.shrink(unresolved.nodes.heap_bytes() + unresolved.sources.heap_bytes());
         held.join(listing);
         Ok((unresolved, held))
+    }
+}
+
+/// What reading a walk from its sources reads (§7), source by source: each source's flag,
+/// the unresolved nodes its reading reaches, and, crossed under `entry`, the sources its
+/// crossings enter.
+pub struct Reads {
+    pub model: Arc<Model>,
+    pub from: i32,
+    pub unresolved: Arc<Unresolved>,
+    pub crossings: Option<Arc<Crossings>>,
+    pub entry: Option<Entry>,
+}
+
+// Sources whose readings read alike (§7): one identity, and under `matching` one name.
+type Alike = (i32, Option<Symbol>);
+
+// What reads alike from some sources walk, each with one of its sources, and per one the
+// sources its crossings enter, as they are and as what they read alike.
+struct Alikes {
+    ids: FxMap<Alike, i32>,
+    sources: Vec<i32>,
+    edges: Lists,
+    entered: Vec<i32>,
+}
+
+impl Reads {
+    fn each_walked(&self, source: i32, visit: &mut impl FnMut(i32) -> Done<()>) -> Done<()> {
+        if self.model.kinds.get(source as usize) == Some(&self.from) {
+            return visit(source);
+        }
+        let walked = enter_of(&self.model, source);
+        walked.iter().try_for_each(|&walked| visit(walked))
+    }
+
+    fn alike(&self, source: i32) -> Alike {
+        let name = match self.entry {
+            Some(Entry::Matching) => self.model.name(source),
+            _ => None,
+        };
+        (self.model.identity(source), name)
+    }
+
+    fn flagged(&self, source: i32) -> bool {
+        self.unresolved.sources.binary_search(&source).is_ok()
+    }
+
+    fn entered(
+        &self,
+        source: i32,
+        work: &mut Work,
+        visit: &mut impl FnMut(i32) -> Done<()>,
+    ) -> Done<()> {
+        let (Some(entry), Some(crossings)) = (self.entry, &self.crossings) else {
+            return Ok(());
+        };
+        for &node in crossings.by_identity.get(self.model.identity(source)) {
+            let into = subject_of(&self.model, node);
+            let entering = enter_of(&self.model, into);
+            work.steps(entering.len() + 1)?;
+            let _entered = work.take(size_of_val(entering))?;
+            for entered in entered_from(&self.model, into, source, entry) {
+                visit(entered)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn alikes(&self, sources: &[i32], held: &mut Ticket, work: &mut Work) -> Done<Alikes> {
+        let mut alikes = Alikes {
+            ids: FxMap::default(),
+            sources: Vec::new(),
+            edges: Lists::default(),
+            entered: Vec::new(),
+        };
+        let add = |alikes: &mut Alikes, source: i32, held: &mut Ticket| -> Done<i32> {
+            let alike = self.alike(source);
+            if let Some(&id) = alikes.ids.get(&alike) {
+                return Ok(id);
+            }
+            held.room(&mut alikes.ids, 1)?;
+            held.room(&mut alikes.sources, 1)?;
+            let id = alikes.sources.len() as i32;
+            alikes.ids.insert(alike, id);
+            alikes.sources.push(source);
+            Ok(id)
+        };
+        for &source in sources {
+            work.one()?;
+            self.each_walked(source, &mut |walked| {
+                add(&mut alikes, walked, held).map(|_| ())
+            })?;
+        }
+        let mut entering = held.split(0)?;
+        let mut next = 0;
+        while let Some(&source) = alikes.sources.get(next) {
+            let mut entered = Vec::new();
+            self.entered(source, work, &mut |source| {
+                entering.room(&mut entered, 1)?;
+                entered.push(source);
+                Ok(())
+            })?;
+            held.room(&mut alikes.edges.targets, entered.len())?;
+            held.room(&mut alikes.entered, entered.len())?;
+            held.room(&mut alikes.edges.start, 1)?;
+            for source in entered {
+                let id = add(&mut alikes, source, held)?;
+                alikes.edges.targets.push(id);
+                alikes.entered.push(source);
+            }
+            entering.shrink(0);
+            alikes.edges.start.push(alikes.edges.targets.len() as i32);
+            next += 1;
+        }
+        Ok(alikes)
+    }
+
+    // What one that reads alike reads itself: the unresolved nodes its reading reaches, and
+    // the flagged sources its crossings enter.
+    fn own(
+        &self,
+        alikes: &Alikes,
+        id: i32,
+        found: &mut Vec<i32>,
+        held: &mut Ticket,
+        work: &mut Work,
+    ) -> Done<()> {
+        let hits = self
+            .unresolved
+            .hits
+            .get(self.model.identity(alikes.sources[id as usize]));
+        let at = id as usize;
+        let edges = &alikes.edges.start;
+        let entered = &alikes.entered[edges[at] as usize..edges[at + 1] as usize];
+        work.steps(hits.len() + entered.len() + 1)?;
+        held.room(found, hits.len() + entered.len())?;
+        found.extend_from_slice(hits);
+        found.extend(
+            entered
+                .iter()
+                .copied()
+                .filter(|&source| self.flagged(source)),
+        );
+        Ok(())
+    }
+
+    /// What reading the walk from every source in `sources` reads, ascending.
+    pub fn caveat(&self, sources: &[i32], work: &mut Work) -> Done<(Vec<i32>, Ticket)> {
+        let mut graph = work.ticket();
+        let alikes = self.alikes(sources, &mut graph, work)?;
+        let mut held = work.ticket();
+        let mut found = Vec::new();
+        for &source in sources {
+            self.each_walked(source, &mut |walked| {
+                work.one()?;
+                if self.flagged(walked) {
+                    held.room(&mut found, 1)?;
+                    found.push(walked);
+                }
+                Ok(())
+            })?;
+        }
+        for id in 0..alikes.sources.len() as i32 {
+            self.own(&alikes, id, &mut found, &mut held, work)?;
+        }
+        charge_sort(found.len(), work)?;
+        Ok((sorted_unique(found), held))
+    }
+
+    /// Each of `sources` with what reading the walk from it reads, ascending.
+    pub fn each(
+        &self,
+        sources: &[i32],
+        work: &mut Work,
+        mut visit: impl FnMut(i32, Vec<i32>, &mut Work) -> Done<()>,
+    ) -> Done<()> {
+        let mut graph = work.ticket();
+        let alikes = self.alikes(sources, &mut graph, work)?;
+        let edges = &alikes.edges;
+        let components = components_of(alikes.sources.len(), edges, 1, &mut graph, work)?;
+        let count = components.members.count();
+        let mut reached: Held<Vec<i32>> = Held::with_capacity(count, work)?;
+        for component in 0..count as i32 {
+            let mut found = Vec::new();
+            let mut finding = work.ticket();
+            for &member in components.members.of(component) {
+                self.own(&alikes, member, &mut found, &mut finding, work)?;
+                for &to in edges.of(member) {
+                    let below = components.of[to as usize];
+                    if below != component {
+                        let more = &reached[below as usize];
+                        work.steps(more.len() + 1)?;
+                        finding.room(&mut found, more.len())?;
+                        found.extend_from_slice(more);
+                    }
+                }
+            }
+            charge_sort(found.len(), work)?;
+            reached.push_held(sorted_unique(found), finding)?;
+        }
+        for &source in sources {
+            let mut found = Vec::new();
+            let mut finding = work.ticket();
+            self.each_walked(source, &mut |walked| {
+                let id = alikes.ids[&self.alike(walked)];
+                let more = &reached[components.of[id as usize] as usize];
+                work.steps(more.len() + 1)?;
+                finding.room(&mut found, more.len() + 1)?;
+                found.extend_from_slice(more);
+                if self.flagged(walked) {
+                    found.push(walked);
+                }
+                Ok(())
+            })?;
+            charge_sort(found.len(), work)?;
+            visit(source, sorted_unique(found), work)?;
+        }
+        Ok(())
     }
 }
 

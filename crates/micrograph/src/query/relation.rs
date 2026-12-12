@@ -1,6 +1,7 @@
 mod counting;
 mod dropped;
 mod lister;
+mod within;
 
 use std::sync::Arc;
 
@@ -9,7 +10,7 @@ pub use dropped::Dropped;
 
 use crate::query::counts::{Count, Counts, affords, sized};
 use crate::query::hits::{Components, Lists};
-use crate::query::members::{Entry, enter_of, entered_from};
+use crate::query::members::{Entry, Reads, enter_of, entered_from};
 use crate::query::model::{Model, components_of, reverse_of};
 use crate::query::subjects::{Listers, charge_sort, sorted_unique};
 use crate::util::bytes::{HeapBytes, grown_table, table_bytes, table_bytes_for};
@@ -24,6 +25,7 @@ use num_bigint::BigUint;
 use rustc_hash::{FxBuildHasher, FxHashMap as FxMap, FxHashSet as FxSet};
 use std::hash::BuildHasher;
 use std::ops::{Deref, Range};
+pub use within::{Shade, Within};
 
 /// §1's reading graph of a walk's sources, crossed under `entry` when it has one: every state
 /// reachable from their root states.
@@ -82,6 +84,9 @@ pub struct Relation {
     targets: Vec<i32>,
     hit: Vec<bool>,
     unresolved: Vec<bool>,
+    // Set when the reading holds only states within reach of the targets: every source asked,
+    // ascending, and the walk and entry rule of their readings.
+    asked: Option<(Arc<Vec<i32>>, usize, Option<Entry>)>,
     held: Ticket,
 }
 
@@ -95,7 +100,13 @@ impl Deref for Relation {
 
 impl HeapBytes for Relation {
     fn heap_bytes(&self) -> usize {
-        self.targets.heap_bytes() + self.hit.heap_bytes() + self.unresolved.heap_bytes()
+        self.targets.heap_bytes()
+            + self.hit.heap_bytes()
+            + self.unresolved.heap_bytes()
+            + self
+                .asked
+                .as_ref()
+                .map_or(0, |(sources, _, _)| sources.heap_bytes())
     }
 }
 
@@ -745,6 +756,7 @@ struct Graph {
 struct Reader<'a> {
     model: &'a Model,
     entry: Option<Entry>,
+    within: Option<&'a Within>,
     split: &'a FxSet<Class>,
     ids: FxMap<Class, usize>,
     classes: Vec<(i32, Class)>,
@@ -758,8 +770,13 @@ struct Reader<'a> {
 struct Leaving {
     context: usize,
     name: Option<Symbol>,
-    shadow: Option<HybridSet>,
+    shadow: Option<Shadow>,
     free: Option<usize>,
+}
+
+enum Shadow {
+    Whole(HybridSet),
+    Within(Arc<Shade>),
 }
 
 impl<'a> Reader<'a> {
@@ -831,16 +848,27 @@ impl<'a> Reader<'a> {
     }
 
     fn keeps(&mut self, class: usize, node: i32, work: &mut Work) -> Done<bool> {
-        let model = self.model;
+        let (model, within) = (self.model, self.within);
         let Some(leaving) = &mut self.leaving[class] else {
             return Ok(true);
         };
         let context = leaving.context;
         let shadow = match &mut leaving.shadow {
             Some(shadow) => shadow,
-            empty => empty.insert(model.shadow(context, work)?),
+            empty => empty.insert(match within {
+                Some(within) => Shadow::Within(within.shadow(model, context, work)?),
+                None => Shadow::Whole(model.shadow(context, work)?),
+            }),
         };
-        Ok(u32::try_from(node).is_ok_and(|node| shadow.contains(node)))
+        Ok(match shadow {
+            Shadow::Whole(shadow) => u32::try_from(node).is_ok_and(|node| shadow.contains(node)),
+            Shadow::Within(shade) => within.is_some_and(|within| within.shades(shade, node)),
+        })
+    }
+
+    // A rewrite to no node gives -1, which the whole reading keeps a state of.
+    fn reads(&self, node: i32) -> bool {
+        node < 0 || self.within.is_none_or(|within| within.has(node))
     }
 
     fn free(&mut self, class: usize) -> Done<usize> {
@@ -890,6 +918,9 @@ impl<'a> Reader<'a> {
                 let class = self.class(walked)?;
                 for &root in model.roots.of(walked) {
                     work.one()?;
+                    if !self.reads(root) {
+                        continue;
+                    }
                     let id = self.id(class, root, work)?;
                     self.held.room(&mut ids, 1)?;
                     ids.push((walked, id));
@@ -916,6 +947,9 @@ impl<'a> Reader<'a> {
             for &child in model.step.of(node) {
                 work.one()?;
                 let child = context.map_or(child, |context| model.rewritten(context, child));
+                if !self.reads(child) {
+                    continue;
+                }
                 let id = self.id(class, child, work)?;
                 self.held.room(&mut targets, 1)?;
                 self.held.room(&mut enters, 1)?;
@@ -937,6 +971,9 @@ impl<'a> Reader<'a> {
                     let class = self.class(entered)?;
                     for &root in model.roots.of(entered) {
                         work.one()?;
+                        if !self.reads(root) {
+                            continue;
+                        }
                         let id = self.id(class, root, work)?;
                         self.held.room(&mut crossings, 1)?;
                         self.held.room(&mut targets, 1)?;
@@ -972,13 +1009,14 @@ fn read(
     model: &Model,
     from: i32,
     sources: &[i32],
-    entry: Option<Entry>,
+    (entry, within): (Option<Entry>, Option<&Within>),
     split: &FxSet<Class>,
     work: &mut Work,
 ) -> Done<(Graph, Components, Ticket)> {
     let reader = Reader {
         model,
         entry,
+        within,
         split,
         ids: FxMap::default(),
         classes: Vec::new(),
@@ -1015,19 +1053,21 @@ fn crossed_cycles(graph: &Graph, components: &Components, work: &mut Work) -> Do
 
 impl Reading {
     /// `sources` ascending; a source of the walk's `into` kind stands for every source it
-    /// enters. The ticket counts the reading toward the run.
+    /// enters. With `within`, only the states of its nodes. The ticket counts the reading
+    /// toward the run.
     pub fn read(
         model: &Model,
         from: i32,
         sources: &[i32],
-        entry: Option<Entry>,
+        (entry, within): (Option<Entry>, Option<&Within>),
         work: &mut Work,
     ) -> Done<(Reading, Ticket)> {
         let mut split = FxSet::default();
         // Splitting a context-free class keeps its contexts below their shadows, which may
         // put them on a crossing cycle in turn.
         let (graph, mut components, mut reading) = loop {
-            let (graph, components, reading) = read(model, from, sources, entry, &split, work)?;
+            let (graph, components, reading) =
+                read(model, from, sources, (entry, within), &split, work)?;
             let found = crossed_cycles(&graph, &components, work)?;
             if found.is_empty() {
                 break (graph, components, reading);
@@ -1182,10 +1222,46 @@ impl Relation {
             targets: targets.to_vec(),
             hit,
             unresolved: marked,
+            asked: None,
             held,
         };
         let bytes = kept + relation.heap_bytes();
         relation.held.shrink(bytes);
+        Ok(relation)
+    }
+
+    /// A relation over a reading of `walk` under `entry` of the states within reach of
+    /// `targets` (ascending) from those of `sources` (ascending) with a path.
+    pub fn narrowed(
+        reading: Arc<Reading>,
+        targets: &[i32],
+        (sources, walk, entry): (Arc<Vec<i32>>, usize, Option<Entry>),
+        work: &mut Work,
+    ) -> Done<Relation> {
+        work.steps(targets.len())?;
+        let mut held = work.ticket();
+        let kept = held.bytes();
+        let wanting = table_bytes_for::<i32>(targets.len());
+        held.resize(kept + wanting + size_of_val(targets))?;
+        let wanted: FxSet<i32> = targets.iter().copied().collect();
+        let hit = reaching(
+            &reading.components,
+            &reading.below,
+            &reading.nodes,
+            |node| wanted.contains(&node),
+            &mut held,
+            work,
+        )?;
+        drop(wanted);
+        let mut relation = Relation {
+            reading,
+            targets: targets.to_vec(),
+            hit,
+            unresolved: Vec::new(),
+            asked: Some((sources, walk, entry)),
+            held,
+        };
+        relation.held.resize(kept + relation.heap_bytes())?;
         Ok(relation)
     }
 
@@ -1337,12 +1413,41 @@ impl Relation {
             .collect()
     }
 
-    /// Each source's caveat, split into what may have more and what has more.
+    pub fn narrowed_walk(&self) -> Option<(usize, Option<Entry>)> {
+        self.asked.as_ref().map(|&(_, walk, entry)| (walk, entry))
+    }
+
+    /// Each source's caveat, split into what may have more and what has more; `reads` what
+    /// reading a narrowed relation's walk reads.
     pub fn reaches(
         &self,
         work: &mut Work,
+        reads: Option<&Reads>,
         split: impl Fn(Vec<i32>) -> (Vec<i32>, Vec<i32>),
     ) -> Done<Held<Reach>> {
+        if let Some((sources, _, _)) = &self.asked {
+            let Some(reads) = reads else {
+                return crate::work::error(
+                    "A narrowed relation's reaches needs what its walk reads",
+                );
+            };
+            let mut found = Held::with_capacity(sources.len(), work)?;
+            reads.each(sources, work, |source, caveat, work| {
+                let roots = match self.roots.binary_search_by_key(&source, |&(at, _)| at) {
+                    Ok(at) => self.roots[at].1.as_slice(),
+                    Err(_) => &[],
+                };
+                work.steps(roots.len())?;
+                let (unresolved, incomplete) = split(caveat);
+                found.push(Reach {
+                    source,
+                    reaches: roots.iter().any(|&(_, root)| self.on_path(root)),
+                    unresolved,
+                    incomplete,
+                })
+            })?;
+            return Ok(found);
+        }
         let size = self.below.count();
         let mut reached: Held<Vec<i32>> = Held::with_capacity(size, work)?;
         for component in 0..size {
@@ -2907,7 +3012,7 @@ mod tests {
         targets: &[i32],
         work: &mut Work,
     ) -> Done<Relation> {
-        let (reading, _held) = Reading::read(model, from, sources, None, work)?;
+        let (reading, _held) = Reading::read(model, from, sources, (None, None), work)?;
         Relation::build(Arc::new(reading), targets, &[], work)
     }
 
@@ -2924,7 +3029,7 @@ mod tests {
             &model,
             from,
             &sources,
-            None,
+            (None, None),
             &FxSet::default(),
             &mut reading,
         )

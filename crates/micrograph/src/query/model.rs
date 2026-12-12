@@ -3,6 +3,7 @@ use std::sync::{Mutex, PoisonError};
 use crate::cache::{Cache, Lookup};
 use crate::graph::records::Records;
 use crate::query::hits::{Components, Lists, Replace};
+use crate::query::subjects::charge_sort;
 use crate::spec::{Spec, Walk, WalkFlag};
 use crate::util::bytes::{HeapBytes, arc_bytes, table_bytes_for};
 use crate::util::hybrid::{Chunk, Chunks, HybridSet};
@@ -218,6 +219,9 @@ pub struct Model {
     pub identity_sources: Lists,
     pub is_from: Vec<u8>,
     pub replace: Vec<Replace>,
+    // Every rewrite some context makes, as (from, to) and as (to, from), ascending.
+    pub rewrite_pairs: Vec<(i32, i32)>,
+    pub rewrite_into: Vec<(i32, i32)>,
     pub replacing_to: Lists,
     pub full: Components,
     // Empty when the walk rewrites nothing, and the cut graph is the full one.
@@ -380,6 +384,8 @@ impl Model {
             identity_sources: no_lists(),
             is_from: vec![0; size],
             replace: Vec::new(),
+            rewrite_pairs: Vec::new(),
+            rewrite_into: Vec::new(),
             replacing_to: no_lists(),
             full: Components {
                 of: Vec::new(),
@@ -424,6 +430,8 @@ impl Model {
             identity_sources,
             is_from,
             replace,
+            rewrite_pairs,
+            rewrite_into,
             replacing_to,
             full,
             cut,
@@ -448,7 +456,7 @@ impl Model {
             ("model.by_into", Box::new(by_into)),
             (
                 "model.contexts",
-                Box::new((contexts, replace, replacing_to)),
+                Box::new((contexts, replace, rewrite_pairs, rewrite_into, replacing_to)),
             ),
             (
                 "model.identities",
@@ -620,6 +628,21 @@ impl Model {
             replace.push(Replace::new(&context.pairs));
         }
         self.replace = replace;
+        let total = self.replace.iter().map(|replace| replace.pairs().len());
+        let total = total.sum::<usize>();
+        work.steps(2 * total)?;
+        charge_sort(2 * total, work)?;
+        held.add(2 * total * size_of::<(i32, i32)>())?;
+        let mut pairs = Vec::with_capacity(total);
+        for replace in &self.replace {
+            pairs.extend_from_slice(replace.pairs());
+        }
+        pairs.sort_unstable();
+        pairs.dedup();
+        let mut into: Vec<(i32, i32)> = pairs.iter().map(|&(from, to)| (to, from)).collect();
+        into.sort_unstable();
+        self.rewrite_pairs = pairs;
+        self.rewrite_into = into;
         let mut shadows: FxMap<Vec<i32>, usize> = FxMap::default();
         for (context, replace) in self.contexts.iter_mut().zip(&self.replace) {
             let listed = replace.nodes();
@@ -823,11 +846,35 @@ impl Model {
             .filter(|&context| context < self.contexts.len())
     }
 
+    pub fn identity(&self, source: i32) -> i32 {
+        usize::try_from(source)
+            .ok()
+            .and_then(|at| self.identity_of.get(at))
+            .copied()
+            .unwrap_or(-1)
+    }
+
+    pub fn rewrites_of(&self, from: i32) -> impl Iterator<Item = i32> + '_ {
+        keyed_by(&self.rewrite_pairs, from)
+    }
+
+    pub fn rewritten_into(&self, to: i32) -> impl Iterator<Item = i32> + '_ {
+        keyed_by(&self.rewrite_into, to)
+    }
+
     pub fn rewritten(&self, context: usize, node: i32) -> i32 {
         self.replace
             .get(context)
             .map_or(node, |replace| replace.get(node))
     }
+}
+
+fn keyed_by(pairs: &[(i32, i32)], key: i32) -> impl Iterator<Item = i32> + '_ {
+    let start = pairs.partition_point(|&(at, _)| at < key);
+    pairs[start..]
+        .iter()
+        .take_while(move |&&(at, _)| at == key)
+        .map(|&(_, value)| value)
 }
 
 impl HeapBytes for Context {
@@ -871,6 +918,8 @@ impl HeapBytes for Model {
             + self.names.heap_bytes()
             + self.contexts.heap_bytes()
             + self.replace.heap_bytes()
+            + self.rewrite_pairs.heap_bytes()
+            + self.rewrite_into.heap_bytes()
             + self.full.heap_bytes()
             + self.cut.heap_bytes()
     }
