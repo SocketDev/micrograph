@@ -312,11 +312,6 @@ function isJsonScalar(value: unknown): boolean {
 
 function jsonMembers(value: unknown): readonly unknown[] | undefined {
   if (isPlainArray(value)) {
-    for (let at = 0; at < value.length; at++) {
-      if (!(at in value)) {
-        return undefined
-      }
-    }
     return value
   }
   return isPlainObject(value) ? Object.values(value) : undefined

@@ -101,7 +101,13 @@ function needsNoCheck(value: unknown): boolean {
 }
 
 export function isPlainArray(value: unknown): value is unknown[] {
-  return Array.isArray(value) && !hasToJSON(value) && Reflect.ownKeys(value).length === value.length + 1
+  if (!Array.isArray(value) || hasToJSON(value)) {
+    return false
+  }
+  // Own keys list indices in order, then `length`, then later names: `length` sits at
+  // `value.length` only when no index is missing.
+  const keys = Reflect.ownKeys(value)
+  return keys.length === value.length + 1 && keys[value.length] === 'length'
 }
 
 function hasToJSON(value: object): boolean {

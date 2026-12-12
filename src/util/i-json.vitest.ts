@@ -58,6 +58,7 @@ describe('iJsonBreak', () => {
     ['an array with a symbol key', symbolListed, 'has a value JSON cannot hold'],
     ['an array with a named property', Object.assign([1], { extra: 2 }), 'has a value JSON cannot hold'],
     ['an array with a hidden property', hiddenListed, 'has a value JSON cannot hold'],
+    ['a hole beside a named property', Object.assign([0, , 2], { extra: 3 }), 'has a value JSON cannot hold'],
     ['a member inherited from a root', borrowing, 'has a value JSON cannot hold'],
     ['a root lending only a method', methodical, undefined],
     ['an array with toJSON', listed, 'has a value JSON cannot hold'],
@@ -88,6 +89,16 @@ describe('iJsonBreak', () => {
       expect(iJsonBreakNow({ a: 1 })).toBe('has a value JSON cannot hold')
     } finally {
       Reflect.deleteProperty(Object.prototype, 'lent')
+    }
+  })
+
+  it('refuses a hole Array.prototype fills', () => {
+    Object.defineProperty(Array.prototype, 1, { value: 1, enumerable: true, configurable: true, writable: true })
+    try {
+      expect(iJsonBreakNow(Object.assign([0, , 2], { extra: 3 }))).toBe('has a value JSON cannot hold')
+      expect(iJsonBreakNow([0, , 2])).toBe('has a value JSON cannot hold')
+    } finally {
+      Reflect.deleteProperty(Array.prototype, 1)
     }
   })
 
