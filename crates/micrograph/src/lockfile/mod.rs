@@ -1,7 +1,10 @@
 pub mod encoding;
 pub mod form;
+pub mod roles;
+pub mod single_member;
 #[cfg(test)]
 mod tests;
+pub mod write;
 
 use crate::graph::document::Problem;
 use crate::graph::problems::core_graph;

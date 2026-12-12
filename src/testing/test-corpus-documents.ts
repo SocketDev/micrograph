@@ -1,13 +1,12 @@
-import { LockfileContents, defineLockfile } from '../lockfile/lockfile.js'
-import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.js'
+import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile.js'
 import { MicroSBOMOverlays } from '../overlay/overlay.js'
-import { MICRO_SBOM_SPEC } from '../format/document.js'
+import { MICRO_SBOM_SPEC, microSBOMListFlags } from '../format/document.js'
 import { MicroSBOMStore } from '../store/store.js'
 import { nodeListOf } from './test-record-list.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { exportedText } from './test-generated-values.js'
 import { below, random } from './test-scenarios.js'
-import { identity, storedPackageId } from './test-utils.js'
+import { identity } from './test-utils.js'
 
 import type { LockfileSubject } from '../lockfile/lockfile.js'
 
@@ -59,8 +58,6 @@ export async function lockfileDocument(
   const packages = store.batch()
   const refs = [0, 1, 2].map(at => packages.add({ kind: 'package', id: `p${at}@1` }))
   const packageNode = await packages.commit()
-  const contents = new LockfileContents(storedPackageId(store))
-  const batch = store.batch()
   const reach = (from: readonly number[]) => {
     const found = new Set(from)
     for (const member of found) {
@@ -74,10 +71,10 @@ export async function lockfileDocument(
   }
   const everyMember = plans.map((_, at) => at)
   const workspaces = shared ? [everyMember, reach(everyMember.filter(at => at % 2 === 0))] : [everyMember]
-  const declared: { workspace: number; member: number; dependency: number }[] = []
+  const declared: { workspace: number; member: number; key: string; dependency: number }[] = []
   const written: number[] = []
   for (const listed of workspaces) {
-    const encoder = new LockfileWorkspace(contents)
+    const encoder = new LockfileWorkspace(store)
     const added = []
     for (const member of listed) {
       const plan = plans[member]
@@ -86,49 +83,43 @@ export async function lockfileDocument(
           ? { member: `m${subject.member}` }
           : { ...subject, package: packageNode(refs[subject.package] ?? 0) },
       )
+      const groups = (plan?.groups ?? []).map((direct, index) => {
+        const roll = below(next, 8)
+        return {
+          name: GROUP_NAMES[index] ?? `g${index}`,
+          direct,
+          ...microSBOMListFlags({ unresolved: roll <= 1, incomplete: roll === 1 }),
+        }
+      })
       added.push(
         await encoder.addMember(
-          lockfileGraph(
-            subjects.map(subject => contents.content(subject)),
-            plan?.children ?? [],
-          ),
-          plan?.groups ?? [],
+          { key: `m${member}`, groups },
+          lockfileGraph(subjects, plan?.children ?? []),
           plan?.declarations ?? [],
         ),
       )
     }
-    const encoding = await encoder.finish()
-    const members = listed.map(() => batch.reserve())
-    const lockfile = defineLockfile(batch, contents, encoding, key => members[listed.indexOf(Number(key.slice(1)))] ?? -1)
-    for (const [at, member] of members.entries()) {
-      const groups = (added[at]?.groups ?? []).map((id, index) => {
-        const roll = below(next, 8)
-        return batch.add({
-          kind: 'dependencyGroup',
-          name: GROUP_NAMES[index] ?? `g${index}`,
-          ...(lockfile.groups[id] ?? { direct: [], replacements: [] }),
-          ...(roll === 0 ? { unresolved: true } : roll === 1 ? { unresolved: true, incomplete: true } : {}),
-        })
-      })
-      batch.define(member, { kind: 'member', key: `m${listed[at] ?? 0}`, dependencyGroups: groups })
+    const lockfile = await encoder.commit(`m${listed[0] ?? 0}`)
+    for (const [at, member] of lockfile.members.entries()) {
       for (const ids of added[at]?.declarations ?? []) {
         for (const id of ids) {
-          declared.push({ workspace: written.length, member, dependency: lockfile.dependency(encoding.dependencyOf[id] ?? -1) })
+          declared.push({ workspace: written.length, member, key: `m${listed[at] ?? 0}`, dependency: lockfile.dependency(id) })
         }
       }
     }
-    written.push(batch.add({ kind: 'workspace', root: members[0] ?? -1, members, unreached: lockfile.unreached }))
+    written.push(lockfile.workspace)
   }
+  const batch = store.batch()
   const producer = batch.add({ kind: 'producer', tool: 't', workspaces: written })
   const other = shared ? batch.add({ kind: 'producer', tool: 'u', workspaces: [written[0] ?? -1] }) : undefined
   const node = await batch.commit()
   const overlays = new MicroSBOMOverlays(store, CORPUS_REGISTRIES['micro-sbom'])
-  for (const { workspace, member, dependency } of declared) {
+  for (const { workspace, member, key, dependency } of declared) {
     for (const holder of other === undefined || workspace > 0 ? [producer] : [producer, other]) {
       overlays.set(
         'declarations',
-        [node(holder), node(written[workspace] ?? -1), node(member), node(dependency)],
-        { file: `m${member}` },
+        [node(holder), written[workspace] ?? -1, member, dependency],
+        { file: key },
       )
     }
   }

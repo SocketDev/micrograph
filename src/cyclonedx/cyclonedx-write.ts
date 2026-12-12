@@ -1,4 +1,4 @@
-import { singleMemberGraph } from '../lockfile/single-member-graph.js'
+import { singleMemberGraph } from '../lockfile/lockfile.js'
 import { CycloneDXError, cycloneDXCompleteness, cycloneDXJson } from './cyclonedx-bom.js'
 import {
   CYCLONEDX_COMPONENT_MEMBERS,
@@ -43,7 +43,7 @@ export async function cycloneDXBomOf<P, Values extends CycloneDXOverlayValues>(
   if (rest === undefined) {
     throw new CycloneDXError('notRead', `Producer ${producer} was not read from a CycloneDX BOM`)
   }
-  const { root, packages } = singleMemberGraph(overlays.store, producer, CYCLONEDX_GROUP, unwritable)
+  const { root, packages } = await singleMemberGraph(overlays.store, producer, CYCLONEDX_GROUP, unwritable)
   const values = await componentValues(overlays, producer)
   let completeness: ReadonlyMap<string, SBOMCompleteness>
   try {

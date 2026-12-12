@@ -197,9 +197,9 @@ Index              ::= Nat    -- a position in the enclosing workspace's depende
 
 A reader may rely on these rules without checking them. The builder writes well-formed documents when its host meets these preconditions, which it does not check:
 
-- Each workspace's dependencies are recorded through the lockfile encoder (`LockfileWorkspace`, `defineLockfile`), so they are in lockfile form (W13).
+- Each workspace's dependencies are recorded through the lockfile encoder (`LockfileWorkspace`), so they are in lockfile form (W13).
 - A member's groups have distinct names (W3d).
-- A module dependency a workspace reaches names one of that workspace's members (W3b).
+- A module dependency a workspace reaches names one of that workspace's members (W3b). `LockfileWorkspace` refuses a workspace whose own module dependencies do not, with a `MicroSBOMRecordError`.
 
 A write the builder refuses, a node, a batch or a load, leaves the store as it was. A read `addCycloneDX` or `addSPDX` refuses (§8) leaves the store and its overlays as they were.
 

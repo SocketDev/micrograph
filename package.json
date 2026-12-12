@@ -114,10 +114,6 @@
       "types": "./dist/lockfile/lockfile.d.ts",
       "default": "./dist/lockfile/lockfile.js"
     },
-    "./lockfile-encoding": {
-      "types": "./dist/lockfile/lockfile-encoding.d.ts",
-      "default": "./dist/lockfile/lockfile-encoding.js"
-    },
     "./macrograph": {
       "types": "./dist/format/macrograph.d.ts",
       "default": "./dist/format/macrograph.js"
@@ -173,10 +169,6 @@
     "./sharing": {
       "types": "./dist/util/sharing.d.ts",
       "default": "./dist/util/sharing.js"
-    },
-    "./single-member-graph": {
-      "types": "./dist/lockfile/single-member-graph.d.ts",
-      "default": "./dist/lockfile/single-member-graph.js"
     },
     "./socket-overlays": {
       "types": "./dist/socket/socket-overlays.d.ts",

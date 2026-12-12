@@ -11,9 +11,8 @@ import {
   MicroSBOMStore,
   composeMicroSBOMs,
 } from '../store/store.js'
-import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.js'
-import { LockfileContents, defineLockfile } from '../lockfile/lockfile.js'
-import { identity, push, storedPackageId } from './test-utils.js'
+import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile.js'
+import { identity, push } from './test-utils.js'
 import { HOST } from './test-host.js'
 import { declaredIn } from './test-declarations.js'
 import { laidOut } from './test-record-list.js'
@@ -628,9 +627,7 @@ async function randomLockfile(
   )
   const packageNode = await packages.commit()
   const pkgs = refs.map(packageNode)
-  const contents = new LockfileContents(storedPackageId(store))
-  const encoder = new LockfileWorkspace(contents)
-  const groupIds: number[][] = []
+  const encoder = new LockfileWorkspace(store)
   const declared: { member: number; ids: number[] }[] = []
   for (let member = 0; member < memberCount; member++) {
     const size = 1 + pick(8)
@@ -647,79 +644,44 @@ async function randomLockfile(
                 : {}),
           }
     })
-    const graph = subjects.map(subject => contents.content(subject))
     const children = subjects.map(() =>
       Array.from({ length: pick(3) }, () => pick(size)),
     )
-    const groups = Array.from({ length: pick(3) }, () =>
-      Array.from({ length: 1 + pick(2) }, () => pick(size)),
-    )
+    // A member's groups have names of their own (W3d).
+    const groups = Array.from({ length: pick(3) }, (_, index) => ({
+      name: `g${index}`,
+      direct: Array.from({ length: 1 + pick(2) }, () => pick(size)),
+    }))
     const declarations = next() < 0.5 ? [pick(size)] : []
     const added = await encoder.addMember(
-      lockfileGraph(graph, children),
-      groups,
+      { key: `m${member}`, groups },
+      lockfileGraph(subjects, children),
       declarations,
     )
-    groupIds.push(added.groups)
     for (const ids of added.declarations) {
       declared.push({ member, ids })
     }
   }
-  const encoding = await encoder.finish()
+  const lockfile = await encoder.commit('m0')
   const batch = store.batch()
-  const members = Array.from({ length: memberCount }, () => batch.reserve())
-  const lockfile = defineLockfile(batch, contents, encoding, key => {
-    const member = members[Number(key.slice(1))]
-    if (member === undefined) {
-      throw new Error(`No member ${key}`)
-    }
-    return member
-  })
-  for (const [at, member] of members.entries()) {
-    // A member's groups have names of their own (W3d).
-    const groups = (groupIds[at] ?? []).map((id, index) => {
-      const encoded = lockfile.groups[id]
-      if (encoded === undefined) {
-        throw new Error(`No group ${id}`)
-      }
-      const { direct, replacements } = encoded
-      return batch.add({
-        kind: 'dependencyGroup',
-        name: `g${index}`,
-        direct,
-        replacements,
-      })
-    })
-    batch.define(member, {
-      kind: 'member',
-      key: `m${at}`,
-      dependencyGroups: groups,
-    })
-  }
-  const workspace = batch.add({
-    kind: 'workspace',
-    root: members[0] ?? 0,
-    members,
-    unreached: lockfile.unreached,
-  })
   const producer = batch.add({
     kind: 'producer',
     tool: 'example',
     source: `s${pick(2)}`,
-    workspaces: [workspace],
+    workspaces: [lockfile.workspace],
   })
   const node = await batch.commit()
+  const { members, workspace } = lockfile
   const overlays = located(store, next, node, producer, workspace, members)
   for (const { member, ids } of declared) {
     for (const id of ids) {
-      const dependency = lockfile.dependency(encoding.dependencyOf[id] ?? -1)
       overlays.set(
         'declarations',
         [
           node(producer),
-          node(workspace),
-          node(members[member] ?? 0),
-          node(dependency),
+          workspace,
+          members[member] ?? 0,
+          lockfile.dependency(id),
         ],
         { file: `f${member}` },
       )

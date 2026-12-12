@@ -64,9 +64,9 @@
   "o": [
     {"a":[4],"e":[[0]],"n":"declarations","s":[0,0,2],"u":12},
     {"a":[1],"e":[[1]],"n":"declarations","s":[0,0,3],"u":17},
-    {"a":[1],"e":[[2]],"n":"declarations","s":[0,1,4],"u":12},
+    {"a":[1],"e":[[1]],"n":"declarations","s":[0,1,4],"u":12},
     {"a":[4],"e":[[0]],"n":"declarations","s":[1,0,2],"u":12},
     {"a":[1],"e":[[1]],"n":"declarations","s":[1,0,3],"u":17},
-    {"e":["m-2","m-3","m-32"],"n":"declarations//file","s":[],"u":3}
+    {"e":["m1","m2"],"n":"declarations//file","s":[],"u":2}
   ]
 }

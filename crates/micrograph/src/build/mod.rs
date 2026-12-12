@@ -14,6 +14,7 @@ use crate::util::interner::Symbol;
 use crate::work::{Done, Fail, error};
 
 mod batch;
+pub(crate) use batch::list_refusal;
 mod cycle;
 
 /// A node as its kind and form give it, before the store numbers it. A

@@ -80,7 +80,7 @@
                 {
                   "dependency": 1,
                   "overlays": {
-                    "declarations": [{ "file": "m-1" }],
+                    "declarations": [{ "file": "m0" }],
                     "test": {
                       "memberDependency": {
                         "10": 0,
@@ -699,7 +699,7 @@
                 },
                 {
                   "dependency": 1,
-                  "overlays": { "declarations": [{ "file": "m-31" }] }
+                  "overlays": { "declarations": [{ "file": "m0" }] }
                 },
                 {
                   "dependency": 2,
@@ -860,7 +860,7 @@
                 {
                   "dependency": 1,
                   "overlays": {
-                    "declarations": [{ "file": "m-1" }],
+                    "declarations": [{ "file": "m0" }],
                     "test": { "memberDependency": { "id": "n0" } }
                   }
                 },

@@ -237,7 +237,7 @@
                 {
                   "dependency": 16,
                   "overlays": {
-                    "declarations": [{ "file": "m-2" }],
+                    "declarations": [{ "file": "m1" }],
                     "test": { "memberDependency": { "id": "n1" } }
                   }
                 },
@@ -695,7 +695,7 @@
                 },
                 {
                   "dependency": 59,
-                  "overlays": { "declarations": [{ "file": "m-4" }] }
+                  "overlays": { "declarations": [{ "file": "m3" }] }
                 }
               ]
             },
@@ -744,7 +744,7 @@
                 {
                   "dependency": 0,
                   "overlays": {
-                    "declarations": [{ "file": "m-5" }],
+                    "declarations": [{ "file": "m4" }],
                     "test": { "memberDependency": { "id": "n1" } }
                   }
                 },
@@ -951,7 +951,7 @@
               "dependencies": [
                 {
                   "dependency": 0,
-                  "overlays": { "declarations": [{ "file": "m-6" }] }
+                  "overlays": { "declarations": [{ "file": "m5" }] }
                 },
                 {
                   "dependency": 2,

@@ -9,9 +9,9 @@ import { example } from '../testing/test-domain.js'
 import { NATIVE, documentText } from '../testing/test-query.js'
 import { type Random, below, random } from '../testing/test-scenarios.js'
 import { laidOut } from '../testing/test-record-list.js'
-import { type GraphSpec, compileGraphSpec } from './graph-spec.js'
+import { type GraphSpec, GraphSpecError, compileGraphSpec } from './graph-spec.js'
 import { GraphQueryEngine } from '../query/graph-query.js'
-import { graphCoreProblems, validateGraph } from './graph-validate.js'
+import { graphCoreProblems, graphExtensionProblems, validateGraph } from './graph-validate.js'
 import { GraphTextError } from './graph-errors.js'
 
 const ATLAS = compileGraphSpec(atlasJson)
@@ -471,5 +471,17 @@ describe('the native core rules', () => {
     await expect(
       NATIVE.coreProblemsOf(new NATIVE.NativeSpec(MICRO_SBOM_SPEC.source), new TextEncoder().encode('[{')),
     ).rejects.toThrow(/^error:\nThe document is no JSON/)
+  })
+})
+
+describe('spec extensions', () => {
+  it('refuses a spec that names an extension the engine has no check for', async () => {
+    const spec = compileGraphSpec({
+      ...microSBOMJson,
+      extensions: microSBOMJson.extensions.map(extension => ({ ...extension, name: 'elsewhere' })),
+    })
+    await expect(graphExtensionProblems(spec, {})).rejects.toThrow(
+      new GraphSpecError('Spec extension elsewhere has no registered check'),
+    )
   })
 })

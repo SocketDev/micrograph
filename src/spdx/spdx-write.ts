@@ -1,4 +1,4 @@
-import { packageIdOf, singleMemberGraph } from '../lockfile/single-member-graph.js'
+import { packageIdOf, singleMemberGraph } from '../lockfile/lockfile.js'
 import { isJsonObject } from '../util/canonical-json.js'
 import { SPDXError, parseSPDXUnranked, spdxGraphStatements, spdxJson } from './spdx-document.js'
 import { SPDX_PACKAGE_VALUE_MEMBERS, spdxPackageOverlay } from './spdx-overlays.js'
@@ -37,7 +37,7 @@ export async function writeSPDX<P, Values extends SPDXOverlayValues>(
   const prefix = spdxPackageId(namespace, '')
   const spdxIdOf = (id: string) =>
     id.startsWith(prefix) ? id.slice(prefix.length) : unwritable(`Package ${id} is not of ${namespace}`)
-  const graph = singleMemberGraph(overlays.store, producer, SPDX_GROUP, unwritable)
+  const graph = await singleMemberGraph(overlays.store, producer, SPDX_GROUP, unwritable)
   const values = await packageValues(overlays, producer)
   const packages: SPDXPackage[] = []
   const dependencies = new Map<string, SPDXDependencies>()

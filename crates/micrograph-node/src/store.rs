@@ -1,5 +1,5 @@
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use napi::bindgen_prelude::{
     AsyncTask, Buffer, Int32Array, ToNapiValue, TypeName, Uint32Array, Utf16String,
@@ -133,6 +133,31 @@ impl NativeReached {
         Int32Array::new(self.reached.nodes.clone())
     }
 }
+
+impl NativeStore {
+    /// A write or read on the threadpool, under the store's lock.
+    pub(crate) fn write_task<T: Settled>(
+        &self,
+        write: impl FnOnce(&mut Store) -> Done<T> + Send + 'static,
+    ) -> AsyncTask<StoreTask<T>> {
+        StoreTask::new(self, write)
+    }
+
+    pub(crate) fn spec(&self) -> &Arc<Spec> {
+        &self.spec
+    }
+
+    pub(crate) fn token(&self) -> StoreToken {
+        StoreToken(Arc::downgrade(&self.held))
+    }
+
+    pub(crate) fn is(&self, token: &StoreToken) -> bool {
+        Weak::ptr_eq(&token.0, &Arc::downgrade(&self.held))
+    }
+}
+
+/// Which store a value belongs to, without keeping the store alive.
+pub(crate) struct StoreToken(Weak<Mutex<Held>>);
 
 #[napi]
 impl NativeStore {

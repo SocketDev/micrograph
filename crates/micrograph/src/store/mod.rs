@@ -142,6 +142,19 @@ impl Store {
         Ok(nodes)
     }
 
+    pub(crate) fn intern(&mut self, text: &str) -> Done<crate::util::interner::Symbol> {
+        self.builder.intern(text)
+    }
+
+    /// Rows as `Builder::commit_rows` takes them, their strings from
+    /// `intern`; a refused batch leaves what it added for the caller to roll back.
+    pub(crate) fn commit_records(&mut self, rows: &Records) -> Done<Vec<i32>> {
+        let size = self.size();
+        let nodes = self.builder.commit_rows(rows);
+        self.changed_since(size);
+        nodes
+    }
+
     /// Every row of `from`, as a batch whose targets `to` gives.
     fn add_rows(&mut self, from: &Records, to: impl Fn(i32) -> i32) -> Done<Vec<i32>> {
         let rows: Vec<i32> = (0..from.size as i32).collect();

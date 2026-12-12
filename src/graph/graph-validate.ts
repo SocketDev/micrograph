@@ -38,7 +38,6 @@ type NodeProblem = {
 export type GraphDocument = {
   readonly layout: GraphLayout
   readonly records: readonly (GraphRecord | undefined)[]
-  readonly access: GraphNodeAccess
   ofKind(kind: number): readonly number[]
 }
 
@@ -340,10 +339,20 @@ export async function graphCoreProblems(
   }
   return problems.length || unscoped.length
     ? failed()
-    : { problems: [], graph: { layout, records: nodes, access, ofKind } }
+    : { problems: [], graph: { layout, records: nodes, ofKind } }
 }
 
-const ENGINE_SPECS = new WeakMap<GraphSpec, NativeSpec>()
+const nativeSpecs = new WeakMap<GraphSpec, NativeSpec>()
+
+/** @internal */
+export function nativeSpec(spec: GraphSpec): NativeSpec {
+  let found = nativeSpecs.get(spec)
+  if (!found) {
+    found = new (engine().NativeSpec)(spec.source)
+    nativeSpecs.set(spec, found)
+  }
+  return found
+}
 
 /**
  * The spec's extensions on a document whose own rules hold, run by the
@@ -357,14 +366,10 @@ export async function graphExtensionProblems(
   if (!spec.extensions.length) {
     return []
   }
-  const { NativeSpec, extensionProblemsOf } = engine()
-  let native = ENGINE_SPECS.get(spec)
-  if (!native) {
-    native = new NativeSpec(spec.source)
-    ENGINE_SPECS.set(spec, native)
-  }
+  const { extensionProblemsOf } = engine()
+  const native = nativeSpec(spec)
   const text = new TextEncoder().encode(JSON.stringify(doc))
-  const problems = await engineCall(extensionProblemsOf(native, text, [...overlays]))
+  const problems = await engineCall(() => extensionProblemsOf(native, text, [...overlays]))
   const rules = new Set(spec.extensions.map(({ rule }) => rule))
   return problems.map(({ rule, block, at, detail }) => {
     if (!rules.has(rule)) {
