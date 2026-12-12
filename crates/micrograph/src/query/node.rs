@@ -3,7 +3,9 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::overlay::types::Type;
 use crate::query::counts::MAX_SAFE_INTEGER;
+use crate::query::predicate::{Pred, check};
 use crate::query::subjects::sorted_unique;
 use crate::spec::{Kind, Level, Spec, Subject, Walk};
 use crate::util::js::{compare_code_units, number, read_number, read_optional_number};
@@ -46,6 +48,7 @@ impl SetOperation {
 pub enum Test {
     Eq,
     Exists,
+    Match,
 }
 
 /// `GraphQueryNode`, as the wrapper sends it.
@@ -95,6 +98,8 @@ pub enum Node {
         test: Test,
         #[serde(default, deserialize_with = "present")]
         equals: Option<Value>,
+        #[serde(rename = "match")]
+        match_: Option<Pred>,
         negate: bool,
         via: Option<String>,
     },
@@ -418,7 +423,7 @@ pub struct Plan {
 
 struct Compiler<'a> {
     spec: &'a Spec,
-    overlay_kind: &'a dyn Fn(&str) -> Option<String>,
+    declared: &'a dyn Fn(&str) -> Option<(String, Type)>,
     limits: Limits,
     params: Vec<String>,
     count: f64,
@@ -428,12 +433,12 @@ struct Compiler<'a> {
 pub fn compile(
     spec: &Spec,
     node: &Node,
-    overlay_kind: &dyn Fn(&str) -> Option<String>,
+    declared: &dyn Fn(&str) -> Option<(String, Type)>,
     limits: Limits,
 ) -> Done<Plan> {
     let mut compiler = Compiler {
         spec,
-        overlay_kind,
+        declared,
         limits,
         params: Vec::new(),
         count: 0.0,
@@ -569,13 +574,13 @@ impl<'a> Compiler<'a> {
             .join(", ")
     }
 
-    fn arg(&mut self, value: &Option<Arg>) {
+    fn arg(&mut self, value: Option<&Arg>) {
         if let Some(Arg::Param { name }) = value {
             self.params.push(name.clone());
         }
     }
 
-    fn sort_of(&mut self, at: &Node, depth: f64) -> Done<Sort> {
+    fn counted(&mut self, depth: f64) -> Done<()> {
         if depth > self.limits.max_depth {
             return query_error(
                 Rule::Limit,
@@ -595,6 +600,23 @@ impl<'a> Compiler<'a> {
                 ),
             );
         }
+        Ok(())
+    }
+
+    // A predicate's nodes count as the query's (C6).
+    fn predicate(&mut self, pred: &Pred, depth: f64) -> Done<()> {
+        self.counted(depth)?;
+        if let Pred::Glob { match_ } = pred {
+            self.arg(Some(match_));
+        }
+        for test in pred.tests() {
+            self.predicate(test, depth + 1.0)?;
+        }
+        Ok(())
+    }
+
+    fn sort_of(&mut self, at: &Node, depth: f64) -> Done<Sort> {
+        self.counted(depth)?;
         let deeper = depth + 1.0;
         let op = at.name();
         Ok(match at {
@@ -622,7 +644,7 @@ impl<'a> Compiler<'a> {
                         );
                     }
                 }
-                self.arg(match_);
+                self.arg(match_.as_ref());
                 Sort::Nodes(vec![at])
             }
             Node::Follow { input, slot } => {
@@ -706,7 +728,7 @@ impl<'a> Compiler<'a> {
                         );
                     }
                 }
-                self.arg(match_);
+                self.arg(match_.as_ref());
                 Sort::Subjects(kind.clone())
             }
             Node::Up { input, kind } => {
@@ -749,14 +771,32 @@ impl<'a> Compiler<'a> {
                 overlay,
                 test,
                 equals,
+                match_,
                 via,
                 ..
             } => {
-                if *test == Test::Eq && equals.is_none() {
-                    return query_error(Rule::Value, "eq takes a JSON value".into());
+                match (test, equals, match_) {
+                    (Test::Eq, None, _) => {
+                        return query_error(Rule::Value, "eq takes a JSON value".into());
+                    }
+                    (Test::Match, _, None) => {
+                        return query_error(Rule::Value, "match takes a predicate".into());
+                    }
+                    (Test::Eq, Some(_), None)
+                    | (Test::Exists, None, None)
+                    | (Test::Match, None, Some(_)) => {}
+                    _ => {
+                        return query_error(
+                            Rule::Sort,
+                            "where takes equals with eq alone, and match with match alone".into(),
+                        );
+                    }
+                }
+                if let Some(pred) = match_ {
+                    self.predicate(pred, deeper)?;
                 }
                 let input = self.subjects(input, deeper, op)?;
-                let Some(kind) = (self.overlay_kind)(overlay) else {
+                let Some((kind, value)) = (self.declared)(overlay) else {
                     return query_error(
                         Rule::Overlay,
                         format!("No overlay {overlay} names subjects"),
@@ -774,6 +814,17 @@ impl<'a> Compiler<'a> {
                         Rule::Overlay,
                         format!("Overlay {overlay} names {kind} subjects, not {tested}"),
                     );
+                }
+                match (equals, match_) {
+                    (Some(equals), _) => check(
+                        &Pred::Eq {
+                            value: equals.clone(),
+                        },
+                        &value,
+                        overlay,
+                    )?,
+                    (_, Some(pred)) => check(pred, &value, overlay)?,
+                    _ => {}
                 }
                 Sort::Subjects(input)
             }
@@ -949,7 +1000,7 @@ impl<'a> Compiler<'a> {
                             format!("{op} names overlay {overlay} twice"),
                         );
                     }
-                    let Some(kind) = (self.overlay_kind)(overlay) else {
+                    let Some((kind, _)) = (self.declared)(overlay) else {
                         return query_error(
                             Rule::Overlay,
                             format!("No overlay {overlay} names subjects"),

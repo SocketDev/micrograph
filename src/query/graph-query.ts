@@ -1,8 +1,10 @@
 import { engine } from '../engine/engine.js'
 import { GraphRecordError, engineError } from '../graph/graph-errors.js'
+import { graphDeclarationRecords } from '../overlay/overlay-declarations.js'
 import { isJsonValue } from '../util/canonical-json.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
+import type { GraphOverlaySpec } from '../overlay/overlay-registry.js'
 import type {
   NativeEngine,
   NativeListOptions,
@@ -22,6 +24,20 @@ export type GraphCrossingEntry = 'all' | 'matching'
 export type GraphQueryArg =
   | { readonly arg: 'literal'; readonly value: string }
   | { readonly arg: 'param'; readonly name: string }
+
+export type GraphValueOrder = '<' | '<=' | '>' | '>='
+
+/** A test of one overlay value: true or false of every value, false where its type does not fit. */
+export type GraphValuePredicate =
+  | { readonly pred: 'eq'; readonly value: unknown }
+  | { readonly pred: 'in'; readonly values: readonly unknown[] }
+  | { readonly pred: 'cmp'; readonly op: GraphValueOrder; readonly value: number }
+  | { readonly pred: 'glob'; readonly match: GraphQueryArg }
+  | { readonly pred: 'field'; readonly name: string; readonly test: GraphValuePredicate }
+  | { readonly pred: 'any'; readonly test: GraphValuePredicate }
+  | { readonly pred: 'and' | 'or'; readonly tests: readonly GraphValuePredicate[] }
+  | { readonly pred: 'not'; readonly test: GraphValuePredicate }
+  | { readonly pred: 'exists' }
 
 export type GraphQueryNode =
   | {
@@ -51,8 +67,9 @@ export type GraphQueryNode =
       readonly op: 'where'
       readonly input: GraphQueryNode
       readonly overlay: string
-      readonly test: 'eq' | 'exists'
+      readonly test: 'eq' | 'exists' | 'match'
       readonly equals?: unknown
+      readonly match?: GraphValuePredicate
       readonly negate: boolean
       readonly via?: string
     }
@@ -204,20 +221,24 @@ export class NodesExpr extends QueryExpr<'nodes'> {
   }
 }
 
+export type GraphOverlayTestOf =
+  | { readonly test: 'exists' }
+  | { readonly test: 'eq'; readonly equals: unknown }
+  | { readonly test: 'match'; readonly match: GraphValuePredicate }
+
 export class OverlayTest {
   constructor(
     readonly overlay: string,
-    readonly test: 'eq' | 'exists',
-    readonly value: unknown,
+    readonly of: GraphOverlayTestOf,
     readonly negate: boolean,
     readonly via: string | undefined,
   ) {}
   not(): OverlayTest {
-    return new OverlayTest(this.overlay, this.test, this.value, !this.negate, this.via)
+    return new OverlayTest(this.overlay, this.of, !this.negate, this.via)
   }
   /** Tests the subject the overlay names, lifted from the subject at hand. */
   on(via: string): OverlayTest {
-    return new OverlayTest(this.overlay, this.test, this.value, this.negate, via)
+    return new OverlayTest(this.overlay, this.of, this.negate, via)
   }
 }
 
@@ -237,8 +258,7 @@ export class SubjectsExpr<K extends string> extends QueryExpr<`subjects:${K}`> {
         op: 'where',
         input: this.node,
         overlay: test.overlay,
-        test: test.test,
-        ...(test.test === 'eq' ? { equals: test.value } : {}),
+        ...test.of,
         negate: test.negate,
         ...(test.via ? { via: test.via } : {}),
       },
@@ -326,6 +346,44 @@ export class PathsExpr<W extends string> extends QueryExpr<`paths:${W}`> {
   sources(): NodesExpr {
     return new NodesExpr({ op: 'sources', input: this.node })
   }
+}
+
+/** Tests of one overlay value, for `Q.overlay(name).match`. */
+export const V = {
+  eq(value: unknown): GraphValuePredicate {
+    return { pred: 'eq', value }
+  },
+  in(values: readonly unknown[]): GraphValuePredicate {
+    return { pred: 'in', values }
+  },
+  /** A number that compares so with `value`. */
+  cmp(op: GraphValueOrder, value: number): GraphValuePredicate {
+    return { pred: 'cmp', op, value }
+  },
+  /** A string matching the glob, or one of a param's globs. */
+  glob(match: string | GraphQueryArg): GraphValuePredicate {
+    return { pred: 'glob', match: argOf(match) }
+  },
+  /** An object with member `name`, which `test` holds for. */
+  field(name: string, test: GraphValuePredicate): GraphValuePredicate {
+    return { pred: 'field', name, test }
+  },
+  /** A list with an element `test` holds for. */
+  any(test: GraphValuePredicate): GraphValuePredicate {
+    return { pred: 'any', test }
+  },
+  and(...tests: readonly GraphValuePredicate[]): GraphValuePredicate {
+    return { pred: 'and', tests }
+  },
+  or(...tests: readonly GraphValuePredicate[]): GraphValuePredicate {
+    return { pred: 'or', tests }
+  },
+  not(test: GraphValuePredicate): GraphValuePredicate {
+    return { pred: 'not', test }
+  },
+  exists(): GraphValuePredicate {
+    return { pred: 'exists' }
+  },
 }
 
 function setNode<S extends GraphQuerySort>(
@@ -482,10 +540,11 @@ export const Q = {
       'explain',
     )
   },
-  overlay(name: string): { eq(value: unknown): OverlayTest; exists(): OverlayTest } {
+  overlay(name: string): { eq(value: unknown): OverlayTest; exists(): OverlayTest; match(test: GraphValuePredicate): OverlayTest } {
     return {
-      eq: value => new OverlayTest(name, 'eq', value, false, undefined),
-      exists: () => new OverlayTest(name, 'exists', undefined, false, undefined),
+      eq: equals => new OverlayTest(name, { test: 'eq', equals }, false, undefined),
+      exists: () => new OverlayTest(name, { test: 'exists' }, false, undefined),
+      match: match => new OverlayTest(name, { test: 'match', match }, false, undefined),
     }
   },
   let<
@@ -503,7 +562,8 @@ export const Q = {
  */
 export type GraphOverlayView = {
   readonly revision: number
-  subjectOf(name: string): string | undefined
+  /** The registry's declaration of overlay `name`, none for a shared type or a name it lacks. */
+  specOf(name: string): GraphOverlaySpec<unknown> | undefined
   forEachText(name: string, visit: (positions: readonly number[], text: string) => void): Promise<void>
   /** @internal Values the engine read itself, which `forEachText` would visit; none to visit them. */
   engineValues?(name: string): Promise<NativeOverlayValues | undefined>
@@ -788,12 +848,23 @@ function written(value: unknown): string {
     if (key === 'equals' && isWhere(this) && !isJsonValue(this.equals)) {
       throw new GraphQueryError('value', 'eq takes a JSON value')
     }
-    return typeof at === 'number' && !Number.isFinite(at) && NUMBERS.has(key) ? String(at) : at
+    if (isPredicate(this, 'eq') && key === 'value' && !isJsonValue(at)) {
+      throw new GraphQueryError('value', 'eq takes a JSON value')
+    }
+    if (isPredicate(this, 'in') && key === 'values' && !isJsonValue(at)) {
+      throw new GraphQueryError('value', 'in takes JSON values')
+    }
+    const numeric = NUMBERS.has(key) || (key === 'value' && isPredicate(this, 'cmp'))
+    return typeof at === 'number' && !Number.isFinite(at) && numeric ? String(at) : at
   })
 }
 
 function isWhere(holder: unknown): holder is { readonly op: 'where'; readonly equals?: unknown } {
   return typeof holder === 'object' && holder !== null && 'op' in holder && holder.op === 'where'
+}
+
+function isPredicate(holder: unknown, pred: GraphValuePredicate['pred']): boolean {
+  return typeof holder === 'object' && holder !== null && 'pred' in holder && holder.pred === pred
 }
 
 /** A store a query engine reads, such as a `GraphBuilder`. */
@@ -807,7 +878,7 @@ function hostKinds(host: GraphQueryHost): { unresolved: string[]; kinds: Record<
   const unresolved = [...(host.unresolvedOverlays ?? [])]
   const kinds: Record<string, string> = {}
   for (const name of unresolved) {
-    const kind = host.overlays?.subjectOf(name)
+    const kind = host.overlays?.specOf(name)?.subject
     if (kind !== undefined) {
       kinds[name] = kind
     }
@@ -827,7 +898,7 @@ export class GraphQueryEngine {
   /** The bytes kept cached between runs unless `setCacheLimit` sets another limit. */
   readonly defaultCacheLimit: number
   private readonly sent = new Map<string, number>()
-  private readonly kinds = new Set<string>()
+  private readonly declared = new Set<string>()
   private turn: Promise<unknown> = Promise.resolve()
 
   /** `document` is the document's JSON text. */
@@ -839,9 +910,6 @@ export class GraphQueryEngine {
     const built = handed
     handed = undefined
     const { unresolved, kinds } = built ?? hostKinds(host)
-    for (const name of Object.keys(kinds)) {
-      this.kinds.add(name)
-    }
     if (built !== undefined) {
       this.engine = built.engine
     } else {
@@ -874,16 +942,20 @@ export class GraphQueryEngine {
     return new GraphQueryEngine(store.spec, new Uint8Array(), host)
   }
 
-  private learnKinds(names: Iterable<string>): void {
-    const kinds: Record<string, string> = {}
+  private declare(names: Iterable<string>): void {
+    const specs = new Map<string, GraphOverlaySpec<unknown>>()
     for (const name of names) {
-      const kind = this.host.overlays?.subjectOf(name)
-      if (kind !== undefined && !this.kinds.has(name)) {
-        this.kinds.add(name)
-        kinds[name] = kind
+      const spec = this.host.overlays?.specOf(name)
+      if (spec !== undefined && !this.declared.has(name)) {
+        specs.set(name, spec)
       }
     }
-    this.engine.overlayKinds(kinds)
+    if (specs.size > 0) {
+      rethrowingNow(() => this.engine.overlayDeclarations(graphDeclarationRecords(this.spec, [...specs])))
+      for (const name of specs.keys()) {
+        this.declared.add(name)
+      }
+    }
   }
 
   /** Decides each node's sort and the params it reads, refusing what cannot run. */
@@ -891,7 +963,7 @@ export class GraphQueryEngine {
     const at = 'node' in node ? node.node : node
     const text = written(at)
     if (this.host.overlays) {
-      this.learnKinds(rethrowingNow(() => this.engine.overlaysIn(text)))
+      this.declare(rethrowingNow(() => this.engine.overlaysIn(text)))
     }
     const { sort, params } = rethrowingNow(() => this.engine.compile(text, limits ? written(limits) : null))
     if ('node' in node && node.sort !== sort) {
@@ -1002,7 +1074,7 @@ export class GraphQueryEngine {
       return
     }
     const names = new Set([...unresolvedOverlays, ...rethrowingNow(() => this.engine.overlaysIn(node))])
-    this.learnKinds(names)
+    this.declare(names)
     const { revision } = overlays
     for (const name of names) {
       if (this.sent.get(name) === revision) {

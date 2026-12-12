@@ -9,6 +9,7 @@ One query language for graphs of any spec. A query is a JSON tree (§2) that `Q`
 - **Fixpoints:** crossings, `reaches`, `dependents`, `dependencies` and `introducedBy` are least fixpoints of positive Datalog (AHV Thm 12.3.4). Negation (`except`, `where … not`, and `dropped`'s difference of two searches) applies only to finished operands, so every query is stratified (AHV §15.2).
 - **Removal:** the states a set dominates are those every path from the root states to them passes through it (Lengauer, Tarjan, ACM TOPLAS 1979, §1). The General Step they recount there finds them, the set contracted to one vertex: a search from the roots that avoids the set misses exactly them.
 - **Paths:** path modes and selectors from GQL and SQL/PGQ (Deutsch et al., SIGMOD 2022, §5, §5.1). An unbounded repetition needs a restrictor or a selector, and a selector partitions paths by their endpoints.
+- **Value predicates:** filters as in JSONPath (RFC 9535, §2.3.5): `and`, `or`, `not` and an existence test. `==` or `<` between values of two types is false (§2.3.5.2.2), and a valid query raises no error as it runs (§2.1); an ill-typed one is refused before (§2.4), here against the registry's declared types (C7). `in` is SPARQL 1.1's `IN` (§17.4.1.9), but never empty. Logic is two-valued, unlike SPARQL's errors (§17.2): under C7, a value a test does not fit arises only in a union.
 - **Counts:** the counting semiring ℕ (Green, Karvounarakis, Tannen, PODS 2007, §3).
   - Walk counts are infinite on cycles (ibid. §5, ℕ∞).
   - Counting simple paths is #P-complete (Valiant, SIAM J. Comput. 1979, Thm 1; Arenas, Conca, Pérez, WWW 2012, Thm 6.3).
@@ -70,6 +71,8 @@ Subjects ::= { op: "subjects", kind: Name, field?: Name, match?: Arg }      -- f
                via?: Name }                                                   -- via: §11
            | { op: "where", input: Subjects, overlay: Name, test: "eq", equals: Json,
                negate: Bool, via?: Name }                                     -- via: §11
+           | { op: "where", input: Subjects, overlay: Name, test: "match", match: Pred,
+               negate: Bool, via?: Name }
            | { op: "introducedBy", packages: Nodes, cross?: Entry }            -- §5
            | Set<Subjects> | Let<Subjects> | Ref
 Paths    ::= { op: "paths", walk: Name, cross?: Entry, sources: Nodes, targets: Nodes }
@@ -87,6 +90,12 @@ Answer   ::= { op: "count" | "all" | "reaches" | "graph", input: Paths }
 Set<S>   ::= { op: "set", operation: "union" | "intersect" | "except", left: S, right: S }
 Let<S>   ::= { op: "let", name: Name, value: Nodes | Subjects | Paths, body: S }
 Ref      ::= { op: "ref", name: Name }
+Pred     ::= { pred: "eq", value: Json } | { pred: "in", values: [Json+] }
+           | { pred: "cmp", op: "<" | "<=" | ">" | ">=", value: Number }
+           | { pred: "glob", match: Arg }
+           | { pred: "field", name: Name, test: Pred } | { pred: "any", test: Pred }
+           | { pred: "and" | "or", tests: [Pred+] } | { pred: "not", test: Pred }
+           | { pred: "exists" }
 Arg      ::= { arg: "literal", value: String } | { arg: "param", name: Name }
 Entry    ::= "all" | "matching"
 Pos      ::= Nat   -- ≥ 1
@@ -122,7 +131,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - `direct` on a kind whose last level is not a walk.
   - A domain operator on a spec without `domain`, or whose `domain` lacks a field it reads: `uses` for `introducedBy`, `unreached` for `dependents` and `dependencies`, `workspace` and `reads` for `variants`.
 - **C2 `sort`:** an operand of the wrong sort.
-  - `nodes` or `subjects` with only one of `field` and `match`.
+  - `nodes` or `subjects` with only one of `field` and `match`; `where` with `equals` and a test other than `eq`, or `match` and one other than `match`.
   - A set operation over two sorts, or over subjects of two kinds.
   - `at` whose nodes' kinds are not each at exactly one level of `K`, or `subjects` with `field` whose anchor's kind is not.
   - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` kinds are not `N`.
@@ -130,9 +139,15 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - `explain` naming an overlay whose subject kind's last level is not of kind `N`, `from` or `into`.
   - `variants` whose `workspaces` are not of the domain's `workspace` kind.
 - **C3 `overlay`:** `where` or `explain` naming an overlay the registry lacks, `where` naming one whose subject kind is not `K`, or `explain` naming one twice. Also a host with no overlays.
-- **C4 `value`:** an `equals` that is not a JSON value, such as a non-finite number.
+- **C4 `value`:** an `equals`, `eq` or `in` value that is not a JSON value, such as a non-finite number; a `cmp` number that is not finite; the test `eq` without `equals`, or `match` without `match`.
 - **C5 `ref`:** a `ref` no enclosing `let` binds. An inner `let` shadows an outer one.
-- **C6 `limit`:** a `Pos` that is not a whole number ≥ 1; nesting deeper, or more nodes, than the host's limits.
+- **C6 `limit`:** a `Pos` that is not a whole number ≥ 1; nesting deeper, or more nodes, than the host's limits. A `Pred` is a node, nested one deeper than its parent.
+- **C7 `value`:** a test that fits no value the overlay's declared type (RS §8) gives the place it tests: named types followed, each alternative of a union a type there.
+  - `eq` or `in` with a value the type does not accept, or `in` without values; `and` or `or` without tests.
+  - `cmp` where the type has no `natural`; `glob` where it has no `string`, `hex` or `enum`.
+  - `field` where it has no object with member `name` and no map; its test is checked against that member's or the map's value type.
+  - `any` where it has no list; its test is checked against the item type.
+  - `json` fits every test, and every place below it is `json`.
 
 ## 4. Operators
 
@@ -160,9 +175,18 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
 - **`up`:** `{ lift(t) | t ∈ ⟦input⟧ }`.
 - **`under`:** `{ t ∈ subjects(kind) | lift(t) ∈ ⟦input⟧ }`, the preimage of the lift from `kind`.
 - **`where`:** the subjects of `⟦input⟧` with a value of `overlay`.
-  - With `eq`, the value must have canonical JSON (RS §6) equal to `equals`'s. For a repeatable overlay, any one of its values counts. A value that references a body is compared as the body's value.
+  - With `eq`, the value must have canonical JSON (RS §6) equal to `equals`'s. With `match`, `match` must hold for it. For a repeatable overlay, any one of its values counts. A value that references a body is tested as the body's value.
+  - A `Pred` is true or false of every value `v`:
+    - `eq`: `v`'s canonical JSON equals `value`'s; `in`: `eq` holds for one of `values`.
+    - `cmp`: `v` is a number that compares so with `value`.
+    - `glob`: `v` is a string that matches one of `match`'s values, as in `nodes`.
+    - `field`: `v` is an object with member `name`, whose value `test` holds for.
+    - `any`: `v` is a list with an element `test` holds for.
+    - `and`, `or`, `not`: as in two-valued logic; `not` negates a test of one value, `negate` the subjects.
+    - `exists`: always.
   - `negate` gives `⟦input⟧` minus the matches.
   - To test a lifted subject `V`: `input ∩ under(where(subjects(V), …), K)`.
+  - Cost: linear in the overlay's values, plus, with `match`, each distinct value's text times the size of `match`.
 - **`set`:** ∪, ∩, −, over subjects of one kind.
 
 ### 4.3 Let and params
@@ -339,7 +363,8 @@ Rule    ::= "param" | "limit"                              -- §9
   - a row and a bitset word in a set operation;
   - a place or chain built, and a path listed as a chain;
   - an answer item written, and each node, state, edge, place, `c` entry, start, chain and attribution in it;
-  - a machine word of a count added.
+  - a machine word of a count added;
+  - a distinct value `match` tests, one per 8 bytes of its text, and each `Pred` applied to it, a `glob` one more per 8 of its bytes times the text's.
 
   Every loop proportional to subjects, writing answers and expanding sets included, is charged per subject it touches. An engine's work in a run is at most a constant times its steps.
 - **B2 Past the step budget,** the run fails `steps`. Work is charged before it is done, and a charge the budget left cannot pay fails unspent, so `steps` never passes the budget.
@@ -353,7 +378,7 @@ Rule    ::= "param" | "limit"                              -- §9
 
 | Where | Kind | Rule | Cause |
 |---|---|---|---|
-| compile | — (thrown) | `spec`, `sort`, `overlay`, `value`, `ref`, `limit` | C1–C6 |
+| compile | — (thrown) | `spec`, `sort`, `overlay`, `value`, `ref`, `limit` | C1–C7 |
 | engine build | — (thrown) | `overlay` | §7 host marks |
 | engine build | — (thrown) | — | more than 2<sup>32</sup> − 2 distinct nonempty values of the string fields its kinds declare, or more than 2<sup>32</sup> − 1 bytes of their UTF-8 in all |
 | run | `query` | `param` | a missing param |

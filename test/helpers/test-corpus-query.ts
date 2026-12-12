@@ -1,12 +1,14 @@
 import { isObject } from '../../src/format/document.js'
 import { GraphQueryEngine, GraphQueryError, collectGraphQuery } from '../../src/query/graph-query.js'
 import { canonicalJson } from '../../src/util/canonical-json.js'
-import { field, text, texts } from './test-corpus.js'
+import { graphScopedSpec } from '../../src/overlay/overlay-registry.js'
+import { CORPUS_REGISTRIES, field, text, texts } from './test-corpus.js'
 import { NATIVE, listedNodes } from './test-query.js'
 import { corpusCount } from './test-query-reference.js'
 import { unwrapped } from './test-utils.js'
 
 import type { GraphSpec } from '../../src/graph/graph-spec.js'
+import type { GraphOverlaySpec } from '../../src/overlay/overlay-registry.js'
 import type {
   GraphCrossingEntry,
   GraphOverlayView,
@@ -17,6 +19,8 @@ import type {
   GraphQueryResult,
   GraphQueryValue,
   GraphStreamOptions,
+  GraphValueOrder,
+  GraphValuePredicate,
 } from '../../src/query/graph-query.js'
 import type { CorpusHostOverlay } from './test-corpus.js'
 
@@ -64,6 +68,48 @@ function arg(value: unknown): GraphQueryArg {
   throw new Error(`No arg ${kind}`)
 }
 
+function order(value: unknown): GraphValueOrder {
+  const found = text(value, 'op')
+  if (found === '<' || found === '<=' || found === '>' || found === '>=') {
+    return found
+  }
+  throw new Error(`No order ${found}`)
+}
+
+function list(value: unknown, name: string): readonly unknown[] {
+  const found = field(value, name)
+  if (!Array.isArray(found)) {
+    throw new Error(`No list ${name} in ${JSON.stringify(value)}`)
+  }
+  return found
+}
+
+function predicate(value: unknown): GraphValuePredicate {
+  const pred = text(value, 'pred')
+  switch (pred) {
+    case 'eq':
+      return { pred, value: field(value, 'value') }
+    case 'in':
+      return { pred, values: list(value, 'values') }
+    case 'cmp':
+      return { pred, op: order(value), value: count(value, 'value') }
+    case 'glob':
+      return { pred, match: arg(field(value, 'match')) }
+    case 'field':
+      return { pred, name: text(value, 'name'), test: predicate(field(value, 'test')) }
+    case 'any':
+    case 'not':
+      return { pred, test: predicate(field(value, 'test')) }
+    case 'and':
+    case 'or':
+      return { pred, tests: list(value, 'tests').map(predicate) }
+    case 'exists':
+      return { pred }
+    default:
+      throw new Error(`No predicate ${pred}`)
+  }
+}
+
 function operation(value: unknown): 'union' | 'intersect' | 'except' {
   const found = text(value, 'operation')
   if (found === 'union' || found === 'intersect' || found === 'except') {
@@ -94,16 +140,16 @@ function parsedQuery(value: unknown): GraphQueryNode {
   const workspaces = child('workspaces')
   const optionalSources = sources === undefined ? {} : { sources }
   const match = field(value, 'match')
-  const matched = {
+  const matched = () => ({
     ...(kindField === undefined ? {} : { field: kindField }),
     ...(match === undefined ? {} : { match: arg(match) }),
-  }
+  })
   switch (op) {
     case 'nodes':
       return {
         op,
         kind: text(value, 'kind'),
-        ...matched,
+        ...matched(),
         ...(field(value, 'exact') === true ? { exact: true } : {}),
       }
     case 'follow':
@@ -111,7 +157,7 @@ function parsedQuery(value: unknown): GraphQueryNode {
     case 'listers':
       return { op, input: input(), slot: text(value, 'slot'), kind: text(value, 'kind') }
     case 'subjects':
-      return { op, kind: text(value, 'kind'), ...matched }
+      return { op, kind: text(value, 'kind'), ...matched() }
     case 'up':
     case 'under':
       return { op, input: input(), kind: text(value, 'kind') }
@@ -127,7 +173,7 @@ function parsedQuery(value: unknown): GraphQueryNode {
       return { op, input: input() }
     case 'where': {
       const test = text(value, 'test')
-      if (test !== 'eq' && test !== 'exists') {
+      if (test !== 'eq' && test !== 'exists' && test !== 'match') {
         throw new Error(`No test ${test}`)
       }
       return {
@@ -136,6 +182,7 @@ function parsedQuery(value: unknown): GraphQueryNode {
         overlay: text(value, 'overlay'),
         test,
         ...(isObject(value) && 'equals' in value ? { equals: value['equals'] } : {}),
+        ...(match === undefined ? {} : { match: predicate(match) }),
         ...(isObject(value) && 'via' in value ? { via: text(value, 'via') } : {}),
         negate: flag(value, 'negate'),
       }
@@ -212,10 +259,23 @@ function parsedQuery(value: unknown): GraphQueryNode {
   }
 }
 
+// The query registry declares each overlay a host file holds, of the kind it names.
+function corpusSpecOf(overlays: ReadonlyMap<string, CorpusHostOverlay>, name: string): GraphOverlaySpec<unknown> | undefined {
+  const held = overlays.get(name)
+  if (!held) {
+    return undefined
+  }
+  const spec = graphScopedSpec(CORPUS_REGISTRIES.query, name)
+  if (spec.subject !== held.kind) {
+    throw new Error(`Host overlay ${name} is of ${held.kind}, not ${spec.subject}`)
+  }
+  return spec
+}
+
 function overlayView(overlays: ReadonlyMap<string, CorpusHostOverlay>): GraphOverlayView {
   return {
     revision: 1,
-    subjectOf: name => overlays.get(name)?.kind,
+    specOf: name => corpusSpecOf(overlays, name),
     forEachText: async (name, visit) => {
       for (const [path, value] of overlays.get(name)?.values ?? []) {
         visit(path, value)

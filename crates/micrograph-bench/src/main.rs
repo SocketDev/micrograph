@@ -11,7 +11,7 @@ use tikv_jemallocator::Jemalloc;
 
 use micrograph::{
     Answer, Engine, HostMarks, LIMITS, Meter, Node, Overlays, ParamValue, Plan, RUN_CHUNK_BYTES,
-    Records, RunOptions, Spec, Stats, ValuesBuilder, compile,
+    Records, Registry, RunOptions, Spec, Stats, ValuesBuilder, compile,
 };
 
 struct Counting;
@@ -138,7 +138,8 @@ const USAGE: &str = "usage: micrograph-bench <dir> list
        micrograph-bench <dir> session <rounds>
 
 <dir> holds spec.json, doc.json, queries.json ({params, queries: [{name, node}]})
-and optionally overlays.json ([{name, kind, starts, paths, texts}]).
+and optionally overlays.json ([{name, starts, paths, texts}]) with declarations.json,
+the overlays' declaration block, its records by their members' names.
 MEMORY_LIMIT_MB sets the runs' memory limit: a number, or `default`.
 HOST_MARKS names the overlays whose subjects the host could not resolve, comma-separated.
 `bound` runs the query under a fraction of each limit it needs warm, and reports how far
@@ -165,7 +166,6 @@ struct Queries {
 #[derive(Deserialize)]
 struct Overlay {
     name: String,
-    kind: String,
     starts: Vec<u32>,
     paths: Vec<i32>,
     texts: Vec<String>,
@@ -198,26 +198,32 @@ fn failed(fail: micrograph::Fail) -> String {
     format!("{fail:?}")
 }
 
-fn overlays(dir: &str) -> Result<Overlays, String> {
+fn overlays(dir: &str, spec: &Spec) -> Result<Overlays, String> {
     let path = format!("{dir}/overlays.json");
     if !std::fs::exists(&path).map_err(|problem| problem.to_string())? {
         return Ok(Overlays::default());
     }
-    let read: Vec<Overlay> = serde_json::from_str(&read(&path)?).map_err(|e| e.to_string())?;
+    let listed: Vec<Overlay> = serde_json::from_str(&read(&path)?).map_err(|e| e.to_string())?;
     let mut overlays = Overlays {
         present: true,
         revision: 1.0,
         ..Overlays::default()
     };
+    let subjects: Vec<String> = spec
+        .subjects
+        .iter()
+        .map(|subject| subject.name.clone())
+        .collect();
+    let declarations = read(&format!("{dir}/declarations.json"))
+        .map_err(|problem| format!("overlays.json needs declarations.json: {problem}"))?;
+    overlays.declare(&Registry::declared(&declarations, &subjects, &[]).map_err(|e| e.0)?);
     for Overlay {
         name,
-        kind,
         starts,
         paths,
         texts,
-    } in read
+    } in listed
     {
-        overlays.kinds.insert(name.clone(), kind);
         let values = ValuesBuilder::listed(&starts, &paths, &texts)
             .ok_or_else(|| format!("The values of {name} do not start where their paths do"))?;
         overlays.values.insert(name, Arc::new(values));
@@ -235,10 +241,10 @@ impl Setup {
             .iter()
             .find(|query| query.name == name)
             .ok_or_else(|| format!("{name} is not in the queries"))?;
-        let overlays = overlays(dir)?;
+        let overlays = overlays(dir, &spec)?;
         let node = Node::parse(&query.node.to_string()).map_err(failed)?;
-        let kind_of = |name: &str| overlays.kind_of(name).map(str::to_string);
-        let plan = compile(&spec, &node, &kind_of, LIMITS).map_err(failed)?;
+        let declared = |name: &str| overlays.declared.get(name).cloned();
+        let plan = compile(&spec, &node, &declared, LIMITS).map_err(failed)?;
         let document = format!("{dir}/doc.json");
         let bytes = std::fs::read(&document).map_err(|problem| format!("{document}: {problem}"))?;
         let records = Arc::new(Records::parse(&spec, &bytes).map_err(failed)?);
@@ -401,11 +407,11 @@ fn sessions(dir: &str, rounds: usize) -> Result<(), String> {
         engine.ledger().set_limit(limit * 1024.0 * 1024.0);
     }
     println!("cache limit {} MB", mb(engine.ledger().limit()));
-    let kind_of = |name: &str| setup.overlays.kind_of(name).map(str::to_string);
+    let declared = |name: &str| setup.overlays.declared.get(name).cloned();
     let mut plans = Vec::new();
     for query in &queries.queries {
         let node = Node::parse(&query.node.to_string()).map_err(failed)?;
-        let plan = compile(&setup.spec, &node, &kind_of, LIMITS).map_err(failed)?;
+        let plan = compile(&setup.spec, &node, &declared, LIMITS).map_err(failed)?;
         plans.push((query.name.clone(), node, plan));
     }
     for round in 0..rounds {

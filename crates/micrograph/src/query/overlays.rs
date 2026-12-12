@@ -9,11 +9,14 @@ use serde_json::Value;
 
 use crate::cache::{Cache, Lookup};
 use crate::overlay::json::{Id, Pool};
+use crate::overlay::registry::{Declaration, Registry};
+use crate::overlay::types::Type;
 use crate::query::ends::Ends;
+use crate::query::predicate::Resolved;
 use crate::query::subjects::{SetBuilder, Space, SubjectSet};
 use crate::util::js::canonical_json;
-use crate::util::lists::starts_cover;
-use crate::work::{Done, Work, error};
+use crate::util::lists::{has_bit, set_bit, starts_cover};
+use crate::work::{Done, Ticket, Work, error};
 
 /// One overlay's values as the host holds them, in the host's order: each
 /// value's subject path, kept as runs of paths that share all but their last
@@ -126,6 +129,29 @@ impl OverlayValues {
             }
         }
         positions
+    }
+
+    /// The numbers of the values on paths whose prefix is `depth` long, as bits.
+    pub fn used(&self, depth: usize, work: &mut Work) -> Done<(Vec<u64>, Ticket)> {
+        let words = self.texts.len().div_ceil(64);
+        let ticket = work.take(words * 8)?;
+        let mut used = vec![0u64; words];
+        for (prefix, range, numbers) in self.runs() {
+            work.one()?;
+            if prefix.len() != depth {
+                continue;
+            }
+            match numbers {
+                Numbers::All(value) => set_bit(&mut used, value as usize),
+                Numbers::Each(values) => {
+                    work.steps(range.len())?;
+                    for &value in values {
+                        set_bit(&mut used, value as usize);
+                    }
+                }
+            }
+        }
+        Ok((used, ticket))
     }
 
     /// Each value's canonical text, one per value.
@@ -286,24 +312,51 @@ impl ValuesBuilder {
     }
 }
 
-/// The overlays the host last sent, under the revision they were read at.
+/// The overlays the host last sent, under the revision they were read at:
+/// each one's subject kind and value type as its registry declares them.
 #[derive(Default, Clone)]
 pub struct Overlays {
     pub present: bool,
     pub revision: f64,
-    pub kinds: HashMap<String, String>,
+    pub declared: HashMap<String, (String, Type)>,
     pub values: HashMap<String, Arc<OverlayValues>>,
 }
 
 impl Overlays {
     pub fn kind_of(&self, name: &str) -> Option<&str> {
-        self.kinds.get(name).map(String::as_str)
+        self.declared.get(name).map(|(kind, _)| kind.as_str())
+    }
+
+    pub fn declare(&mut self, registry: &Registry) {
+        for (name, declaration) in &registry.entries {
+            if let Declaration::Overlay { subject, value, .. } = declaration {
+                self.declared
+                    .insert(name.clone(), (subject.clone(), value.clone()));
+            }
+        }
     }
 }
 
 pub enum Predicate {
     Eq(Value),
     Exists,
+    Match(Resolved),
+}
+
+enum Wanted {
+    Every,
+    One(u32),
+    Some(Vec<u64>),
+}
+
+impl Wanted {
+    fn holds(&self, value: u32) -> bool {
+        match self {
+            Wanted::Every => true,
+            Wanted::One(wanted) => value == *wanted,
+            Wanted::Some(bits) => has_bit(bits, value as usize),
+        }
+    }
 }
 
 const EXISTS: &str = "\u{0}exists";
@@ -345,6 +398,7 @@ impl OverlayIndex {
         let text = match predicate {
             Predicate::Exists => EXISTS.to_string(),
             Predicate::Eq(value) => canonical_json(value),
+            Predicate::Match(test) => test.key(),
         };
         let sets = self.sets.within(work, name)?;
         let frame = match sets.find(work, &text)? {
@@ -352,30 +406,38 @@ impl OverlayIndex {
             Lookup::Build(frame) => frame,
         };
         let mut out = SetBuilder::new(space, kind, work)?;
+        let (depth, paired) = {
+            let shape = space.shape_by(out.shape);
+            (shape.at + usize::from(shape.paired), shape.paired)
+        };
         let values = overlays.values.get(name);
-        // `Some(None)`: every value; `None`: no value holds the predicate.
+        let mut counted = None;
         let wanted = match (predicate, values) {
             (_, None) => None,
-            (Predicate::Exists, Some(_)) => Some(None),
+            (Predicate::Exists, Some(_)) => Some(Wanted::Every),
             (Predicate::Eq(_), Some(values)) => {
                 work.steps(1 + text.len() / 8)?;
-                values.numbered(&text).map(Some)
+                values.numbered(&text).map(Wanted::One)
+            }
+            (Predicate::Match(test), Some(values)) => {
+                let (used, _counted) = values.used(depth, work)?;
+                let (bits, ticket) = test.holding(name, &values.texts, &used, work)?;
+                counted = Some(ticket);
+                bits.iter()
+                    .any(|&word| word != 0)
+                    .then_some(Wanted::Some(bits))
             }
         };
         if let (Some(values), Some(wanted)) = (values, wanted) {
             work.steps(values.len())?;
             let shape = out.shape;
-            let (at, paired) = {
-                let shape = space.shape_by(shape);
-                (shape.at, shape.paired)
-            };
             let mut path = Vec::new();
             for (prefix, range, numbers) in values.runs() {
-                if prefix.len() != at + usize::from(paired) {
+                if prefix.len() != depth {
                     continue;
                 }
-                if let (Some(wanted), Numbers::All(shared)) = (wanted, numbers)
-                    && wanted != shared
+                if let Numbers::All(shared) = numbers
+                    && !wanted.holds(shared)
                 {
                     continue;
                 }
@@ -383,7 +445,7 @@ impl OverlayIndex {
                 // A paired kind's anchor is in the prefix, so the run shares one row.
                 let mut row = None;
                 for index in range {
-                    if wanted.is_some_and(|wanted| numbers.at(index - first) != wanted) {
+                    if !wanted.holds(numbers.at(index - first)) {
                         continue;
                     }
                     work.steps(prefix.len() + 1)?;
@@ -402,6 +464,7 @@ impl OverlayIndex {
                 }
             }
         }
+        drop(counted);
         let set = out.done(space, work)?;
         sets.keep(work, frame, text, set.clone(), 0)?;
         Ok(set)

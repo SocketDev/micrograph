@@ -39,6 +39,15 @@
     [[],"\"y\""],
     [[2],"\"x\""]
   ]},
+  "test.entry": {"kind": "package", "values": [
+    [[1],"{\"attrs\":{\"k\":\"v1\"},\"level\":\"mid\",\"name\":\"e1-x\",\"score\":37,\"tags\":[\"a\"]}"]
+  ]},
+  "test.mixed": {"kind": "use", "values": [
+    [[12,11,9,6,3],"\"l1\""]
+  ]},
+  "test.digest": {"kind": "package", "values": [
+    [[1],"\"0b0f\""]
+  ]},
   "test.unknown": {"kind": "package", "values": [
     [[0],"true"]
   ]},

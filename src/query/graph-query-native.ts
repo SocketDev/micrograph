@@ -23,7 +23,7 @@ export type NativeChunk = {
 export type NativeCursor = { next(maxBytes?: number, largestBytes?: number): Promise<NativeChunk>; close(): void }
 
 export type NativeEngine = {
-  overlayKinds(kinds: Record<string, string>): void
+  overlayDeclarations(declarations: string): void
   overlayRevision(revision: number): void
   overlayValues(name: string, starts: Uint32Array, paths: Int32Array, texts: string[]): void
   // Refuses with InvalidArg values of another overlay, or numbered apart from its positions.

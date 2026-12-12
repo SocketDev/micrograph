@@ -12,6 +12,7 @@ import { identity, randomModules } from '../helpers/test-utils.js'
 import { type ReferenceWalk, fieldsAt, groupWalk, withUnresolved } from '../helpers/test-walk-reference.js'
 
 import type { GraphCrossingEntry, GraphStateAttribution, NodesExpr } from '../../src/query/graph-query.js'
+import type { GraphOverlaySpec } from '../../src/overlay/overlay-registry.js'
 
 const PACKAGE = Q.nodes('package', 'id', FAILUREACCESS)
 
@@ -72,12 +73,17 @@ const KINDS: Readonly<Record<string, string>> = {
   'test.group': 'group',
 }
 
+function jsonSpec(name: string): GraphOverlaySpec<unknown> | undefined {
+  const subject = KINDS[name]
+  return subject === undefined ? undefined : { subject, repeatable: true, value: { type: 'json' } }
+}
+
 type Values = Map<string, (readonly [path: readonly number[], value: unknown])[]>
 
 function overlayView(values: Values): GraphOverlayView {
   return {
     revision: 1,
-    subjectOf: name => KINDS[name],
+    specOf: jsonSpec,
     forEachText: async (name, visit) => {
       for (const [path, value] of values.get(name) ?? []) {
         visit(path, JSON.stringify(value))
@@ -302,7 +308,7 @@ describe('explain, on values that hold no JSON', () => {
   function textView(texts: Map<string, (readonly [readonly number[], string])[]>): GraphOverlayView {
     return {
       revision: 1,
-      subjectOf: name => KINDS[name],
+      specOf: jsonSpec,
       forEachText: async (name, visit) => {
         for (const [path, text] of texts.get(name) ?? []) {
           visit(path, text)
