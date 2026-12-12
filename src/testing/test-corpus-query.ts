@@ -174,6 +174,7 @@ function parsedQuery(value: unknown): GraphQueryNode {
     case 'variants':
       return { op, ...(workspaces === undefined ? {} : { workspaces }) }
     case 'dependents':
+    case 'dependencies':
       return {
         op,
         packages: parsedQuery(field(value, 'packages')),

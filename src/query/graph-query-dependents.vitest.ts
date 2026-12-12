@@ -4,19 +4,19 @@ import { MICRO_SBOM_SPEC } from '../format/document.js'
 import { Q } from './graph-query.js'
 import { ATLAS, atlas } from '../testing/test-atlas-docs.js'
 import { FAILUREACCESS, dependenciesOf, exampleDoc, microSBOMSpecWithout } from '../testing/test-domain.js'
-import { type ReferenceGraph, referencePaths } from '../testing/test-paths-reference.js'
+import { nearTargets, referencePaths } from '../testing/test-paths-reference.js'
 import { queryEngine, refusal, subjectPaths, valueOf } from '../testing/test-query.js'
 import { randomModules } from '../testing/test-utils.js'
 import {
   fieldsAt,
   groupWalk,
-  stepsReference,
-  transposed,
   unreachedWalk,
   withUnresolved,
 } from '../testing/test-walk-reference.js'
 
 const FAILUREACCESS_1 = 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar'
+const GUAVA = 'pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar'
+const JIMFS = 'pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar'
 
 describe('dependents', () => {
   it('gives §10 the packages that bring a package in, per reading', async () => {
@@ -56,15 +56,6 @@ describe('dependents', () => {
   })
 })
 
-function bringing(graph: ReferenceGraph, targets: ReadonlySet<number>, depth = Infinity): number[] {
-  const edges = new Map<number, number[]>()
-  for (const [from, to] of graph.edges) {
-    edges.set(from, [...(edges.get(from) ?? []), to])
-  }
-  const ends = graph.states.flatMap(([, node], at) => (targets.has(node) ? [at] : []))
-  return stepsReference(transposed(edges), ends, depth, graph.states.length)
-}
-
 describe('dependents, against brute force', () => {
   const seeds = Array.from({ length: 20 }, (_, at) => at + 1)
 
@@ -97,7 +88,7 @@ describe('dependents, against brute force', () => {
               if (!graph) {
                 continue
               }
-              for (const state of bringing(graph, targets, depth)) {
+              for (const state of nearTargets(graph, targets, depth ?? Infinity, 'to')) {
                 const subject = fieldsAt(doc, graph.states[state]?.[1] ?? -1)['package']
                 if (typeof subject === 'number') {
                   expected.add(subject)
@@ -106,6 +97,71 @@ describe('dependents, against brute force', () => {
             }
           }
           const found = await valueOf(engine, Q.dependents(Q.nodes('package', 'id', id), depth, cross), 'nodes')
+          expect(found.value.nodes, `${pkg} ${cross} ${depth}`).toEqual([...expected].sort((a, b) => a - b))
+          expect(found.caveat).toEqual(caveat)
+          expect(found.incomplete).toEqual(caveat.filter(node => fieldsAt(doc, node)['incomplete'] === true))
+        }
+      }
+    }
+  })
+})
+
+describe('dependencies', () => {
+  it('gives §10 the packages a package brings in, per reading', async () => {
+    const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
+    const of = async (id: string, depth?: number, cross?: 'all') =>
+      (await valueOf(engine, Q.dependencies(Q.nodes('package', 'id', id), depth, cross), 'nodes')).value.nodes
+    expect(await of(JIMFS)).toEqual([0, 2])
+    expect(await of(JIMFS, 1)).toEqual([2])
+    expect(await of(GUAVA, undefined, 'all')).toEqual([0, 1])
+    expect(await of(FAILUREACCESS)).toEqual([])
+  })
+
+  it('searches the readings of what a workspace leaves unreached', async () => {
+    const example = exampleDoc()
+    const doc = example.map((record, at) => (at === 18 ? { ...fieldsAt(example, at), unreached: [7] } : record))
+    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const found = await valueOf(engine, Q.dependencies(Q.nodes('package', 'id', JIMFS)), 'nodes')
+    expect(found.value.nodes).toEqual([0, 1, 2])
+  })
+})
+
+describe('dependencies, against brute force', () => {
+  const seeds = Array.from({ length: 20 }, (_, at) => at + 1)
+
+  it.each(seeds)('finds the packages a package brings in, modules %i', async seed => {
+    const modules = withUnresolved(randomModules(seed, 2))
+    const workspace = modules.findIndex((_, at) => fieldsAt(modules, at)['type'] === 'workspace')
+    const unreached = modules.flatMap((_, at) =>
+      fieldsAt(modules, at)['type'] === 'dependency' && at % 4 === seed % 4 ? [at] : [],
+    )
+    const doc = modules.map((record, at) => (at === workspace ? { ...fieldsAt(modules, at), unreached } : record))
+    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
+    const groups = groupWalk(doc)
+    const workspaces = unreachedWalk(doc)
+    for (const [pkg, dependencies] of dependenciesOf(doc)) {
+      const targets = new Set(dependencies)
+      const id = String(fieldsAt(doc, pkg)['id'])
+      const unread = referencePaths(workspaces, workspaces.sources, dependencies, undefined, isUnresolved)
+      for (const cross of [undefined, 'all', 'matching'] as const) {
+        const read = [
+          { walk: groups, paths: referencePaths(groups, groups.sources, dependencies, cross, isUnresolved) },
+          { walk: workspaces, paths: unread },
+        ]
+        const caveat = [...new Set(read.flatMap(({ walk, paths }) => paths.caveat(walk.sources)))].sort((a, b) => a - b)
+        const graphs = read.flatMap(({ walk, paths }) => walk.sources.map(source => paths.reading([source])))
+        for (const depth of [1, 2, undefined]) {
+          const expected = new Set<number>()
+          for (const graph of graphs) {
+            for (const state of nearTargets(graph, targets, depth ?? Infinity, 'from')) {
+              const subject = fieldsAt(doc, graph.states[state]?.[1] ?? -1)['package']
+              if (typeof subject === 'number') {
+                expected.add(subject)
+              }
+            }
+          }
+          const found = await valueOf(engine, Q.dependencies(Q.nodes('package', 'id', id), depth, cross), 'nodes')
           expect(found.value.nodes, `${pkg} ${cross} ${depth}`).toEqual([...expected].sort((a, b) => a - b))
           expect(found.caveat).toEqual(caveat)
           expect(found.incomplete).toEqual(caveat.filter(node => fieldsAt(doc, node)['incomplete'] === true))

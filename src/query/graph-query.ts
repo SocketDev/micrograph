@@ -90,7 +90,7 @@ export type GraphQueryNode =
   | { readonly op: 'introducedBy'; readonly packages: GraphQueryNode; readonly cross?: GraphCrossingEntry }
   | { readonly op: 'variants'; readonly workspaces?: GraphQueryNode }
   | {
-      readonly op: 'dependents'
+      readonly op: 'dependents' | 'dependencies'
       readonly packages: GraphQueryNode
       readonly depth?: number
       readonly cross?: GraphCrossingEntry
@@ -392,6 +392,15 @@ export const Q = {
   dependents(packages: NodesExpr, depth?: number, cross?: GraphCrossingEntry): NodesExpr {
     return new NodesExpr({
       op: 'dependents',
+      packages: packages.node,
+      ...(depth === undefined ? {} : { depth }),
+      ...(cross === undefined ? {} : { cross }),
+    })
+  },
+  /** Packages named by a node with a path of 1 to `depth` edges, in one reading, from a dependency naming one of `packages`. */
+  dependencies(packages: NodesExpr, depth?: number, cross?: GraphCrossingEntry): NodesExpr {
+    return new NodesExpr({
+      op: 'dependencies',
       packages: packages.node,
       ...(depth === undefined ? {} : { depth }),
       ...(cross === undefined ? {} : { cross }),
@@ -762,6 +771,7 @@ function childrenOf(node: GraphQueryNode): readonly GraphQueryNode[] {
       return [node.sources, node.targets]
     case 'introducedBy':
     case 'dependents':
+    case 'dependencies':
       return [node.packages]
     case 'why':
     case 'explain':
