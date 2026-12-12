@@ -102,7 +102,7 @@ function exampleOverlays(): Map<string, ReferenceOverlay> {
 }
 
 // Values on about two thirds of each kind's subjects, some repeated, and a repeatable overlay with two
-// values on some uses; `test.unknown` names a package a host could not resolve.
+// values on some uses; `test.unknown` names a package a host could not resolve, `test.unknownMember` a member.
 function testOverlays(doc: readonly unknown[], seed: number): Map<string, ReferenceOverlay> {
   const subjects = referenceSubjects(doc)
   const overlays = new Map<string, ReferenceOverlay>()
@@ -124,6 +124,8 @@ function testOverlays(doc: readonly unknown[], seed: number): Map<string, Refere
   })
   const unknown = doc.findIndex((_, at) => fieldsAt(doc, at)['type'] === 'package')
   overlays.set('test.unknown', { kind: 'package', values: [[[unknown], canonicalJson(true)]] })
+  const member = subjects.of('member').at(-1)
+  overlays.set('test.unknownMember', { kind: 'member', values: member ? [[member, canonicalJson(true)]] : [] })
   return overlays
 }
 
@@ -417,6 +419,11 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   cases.reference('marks/reverse-steps', Q.reverseSteps('group', dependenciesOf(named(first))), marks)
   cases.reference('marks/introduced-by', Q.introducedBy('use', named(first), 'all'), marks)
   cases.reference('marks/subjects-use', Q.subjects('use'), marks)
+  cases.reference('marks/member-dependencies', Q.subjects('memberDependency'), marks)
+  cases.reference('marks/variants', Q.variants(), marks)
+  const memberMarks = { unresolvedOverlays: ['test.unknownMember'] }
+  cases.reference('marks/member/reaches', Q.paths('group', groups, dependenciesOf(named(second)), 'all').reaches(), memberMarks)
+  cases.reference('marks/member/member-dependencies', Q.subjects('memberDependency'), memberMarks)
 
   cases.reference('params/missing', Q.named('package', 'id', Q.param('ids')))
   cases.reference('params/too-many', Q.named('package', 'id', Q.param('ids')), {
