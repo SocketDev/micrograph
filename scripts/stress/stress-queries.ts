@@ -66,6 +66,8 @@ export function stressOverlayQueries(): StressQuery[] {
   const staged = (stage: string) => uses.where(Q.overlay('example.stage').eq(stage))
   const dev = staged('develop')
   const members = Q.nodes('member')
+  const throughPrimary = packages.where(Q.overlay('example.repository').eq('primary')).ends().listers('subject', 'dependency')
+  const avoidingMirrors = Q.nodes('dependency').except(mirrored.ends().listers('subject', 'dependency'))
   const advisory = Q.overlay('example.advisory')
   const severe = packages.where(advisory.match(V.field('severity', V.in(['high', 'critical']))))
   const scored = packages.where(advisory.match(V.field('score', V.cmp('>=', 70))))
@@ -102,6 +104,15 @@ export function stressOverlayQueries(): StressQuery[] {
     { name: 'overlay.advised.mirrored.dependents', expr: Q.dependents(advised.intersect(mirrored).ends(), undefined, 'all') },
     { name: 'overlay.advised.mirrored.why', expr: Q.why(advised.intersect(mirrored).ends(), 1, { cross: 'all', total: true }) },
     { name: 'overlay.advised.sources', expr: Q.paths('group', members, advised.ends().listers('subject', 'dependency'), 'all').sources() },
+    {
+      name: 'overlay.advised.primary.sources',
+      expr: Q.paths('group', members, advised.ends().listers('subject', 'dependency'), 'all', throughPrimary).sources(),
+    },
+    { name: 'overlay.advised.primary.why', expr: Q.why(advised.ends(), 1, { cross: 'all', within: throughPrimary, total: true }) },
+    {
+      name: 'overlay.advised.mirrored.only',
+      expr: Q.dependents(advised.ends(), undefined, 'all').except(Q.dependents(advised.ends(), undefined, 'all', avoidingMirrors)),
+    },
   ]
 }
 

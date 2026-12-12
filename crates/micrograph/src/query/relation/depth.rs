@@ -320,7 +320,7 @@ mod tests {
     use super::Relation;
     use crate::graph::records::Records;
     use crate::query::model::Model;
-    use crate::query::relation::Reading;
+    use crate::query::relation::{Bounds, Reading};
     use crate::spec::Spec;
     use crate::testing::{ROUTES, Random};
     use crate::work::unmetered;
@@ -371,7 +371,7 @@ mod tests {
             let targets: Vec<i32> = (0..stops as i32).filter(|_| random.index(3) != 0).collect();
             let mut work = unmetered();
             let (reading, _held) =
-                Reading::read(&model, from, &sources, (None, None), &mut work).expect("read");
+                Reading::read(&model, from, &sources, Bounds::default(), &mut work).expect("read");
             let relation =
                 Relation::build(Arc::new(reading), &targets, &[], &mut work).expect("build");
             for by_source in [false, true] {

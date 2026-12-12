@@ -11,6 +11,7 @@ One query language for graphs of any spec. A query is a JSON tree (§2) that `Q`
 - **Depths:** breadth-first search reaches states in order of their distance from its start (Cormen, Leiserson, Rivest, Stein, *Introduction to Algorithms*, 3rd ed., 2009, §22.2). Several starts are one, a start before them all.
 - **Dominators:** the immediate dominators form a tree in which a state's dominators are its proper ancestors (ibid. §1, Thm 1). Their §3 algorithm with §4's simple LINK and EVAL builds it in O(m log n) for n states and m edges.
 - **Paths:** path modes and selectors from GQL and SQL/PGQ (Deutsch et al., SIGMOD 2022, §5, §5.1). An unbounded repetition needs a restrictor or a selector, and a selector partitions paths by their endpoints.
+  - `within W` is a repeated path pattern whose `WHERE` holds in each iteration (ibid. §4.4), `[(a)->(b) WHERE a ∈ W]*`: every state of a path but its last is in `W`.
 - **Value predicates:** filters as in JSONPath (RFC 9535, §2.3.5): `and`, `or`, `not` and an existence test. `==` or `<` between values of two types is false (§2.3.5.2.2), and a valid query raises no error as it runs (§2.1); an ill-typed one is refused before (§2.4), here against the registry's declared types (C7). `in` is SPARQL 1.1's `IN` (§17.4.1.9), but never empty. Logic is two-valued, unlike SPARQL's errors (§17.2): under C7, a value a test does not fit arises only in a union.
 - **Counts:** the counting semiring ℕ (Green, Karvounarakis, Tannen, PODS 2007, §3).
   - Walk counts are infinite on cycles (ibid. §5, ℕ∞).
@@ -63,7 +64,7 @@ Nodes    ::= { op: "nodes", kind: Name, field?: Name, match?: Arg, exact?: true 
            | { op: "ends", input: Subjects }
            | { op: "sources", input: Paths }
            | { op: "dependents" | "dependencies", packages: Nodes, depth?: Pos,
-               cross?: Entry }                                                -- §5
+               cross?: Entry, within?: Nodes }                                -- §5
            | Set<Nodes> | Let<Nodes> | Ref
 Subjects ::= { op: "subjects", kind: Name, field?: Name, match?: Arg }      -- field: §11
            | { op: "at", input: Subjects, nodes: Nodes }
@@ -77,14 +78,15 @@ Subjects ::= { op: "subjects", kind: Name, field?: Name, match?: Arg }      -- f
                negate: Bool, via?: Name }
            | { op: "introducedBy", packages: Nodes, cross?: Entry }            -- §5
            | Set<Subjects> | Let<Subjects> | Ref
-Paths    ::= { op: "paths", walk: Name, cross?: Entry, sources: Nodes, targets: Nodes }
+Paths    ::= { op: "paths", walk: Name, cross?: Entry, sources: Nodes, targets: Nodes,
+               within?: Nodes }
            | Let<Paths> | Ref
 Answer   ::= { op: "count" | "all" | "reaches" | "graph" | "components", input: Paths }
            | { op: "depth", input: Paths, bySource: Bool }
            | { op: "shortest", input: Paths, k: Pos }
            | { op: "dominators", input: Paths, bySource: Bool }
            | { op: "why", packages: Nodes, k: Pos, sources?: Nodes, cross?: Entry,
-               total: Bool, bySource: Bool }                                  -- §5
+               within?: Nodes, total: Bool, bySource: Bool }                  -- §5
            | { op: "dropped", packages: Nodes, sources?: Nodes, cross?: Entry,
                bySource: Bool }                                               -- §5
            | { op: "variants", workspaces?: Subjects }                         -- §5
@@ -138,8 +140,9 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - `nodes` or `subjects` with only one of `field` and `match`; `where` with `equals` and a test other than `eq`, or `match` and one other than `match`.
   - A set operation over two sorts, or over subjects of two kinds.
   - `at` whose nodes' kinds are not each at exactly one level of `K`, or `subjects` with `field` whose anchor's kind is not.
-  - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` kinds are not `N`.
+  - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` or `within` kinds are not `N`.
   - `why`, `explain`, `introducedBy`, `dependents`, `dependencies` or `dropped` whose `packages` are not of the domain's `package` kind, or `why`, `explain` or `dropped` whose `sources` kinds are not `from` or `into`.
+  - `why`, `dependents` or `dependencies` whose `within` kinds are not the domain walk's `N`.
   - `explain` naming an overlay whose subject kind's last level is not of kind `N`, `from` or `into`.
   - `variants` whose `workspaces` are not of the domain's `workspace` kind.
 - **C3 `overlay`:** `where` or `explain` naming an overlay the registry lacks, `where` naming one whose subject kind is not `K`, or `explain` naming one twice. Also a host with no overlays.
@@ -210,6 +213,8 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
 
 Targets are walk nodes; package targets go through `deps(x)` (§5). `cross` names the entry rule; without it, nothing is crossed.
 
+**Within** `W`: the graph keeps only the edges out of states whose node is in `⟦W⟧`, so every state of a path but its last has its node in `⟦W⟧` (§0). Every selector reads this graph. Cost: linear in it, plus `⟦W⟧`.
+
 Root states of a source `s` of kind `from` are `(s, r)` for `r ∈ roots(s)`. A source `c` of kind `into` stands for every source in `enter(c)`. A path may pass through other targets.
 
 `all` writes its paths as places, and `shortest` and `why` write theirs as chains (§6).
@@ -261,29 +266,32 @@ In MicroSBOM:
 
 **Direct operators.** These are not compositions of the core: each defines its answer, cost and budget behaviour, and its definition is the test oracle.
 
-- **`why(packages, k, sources, cross, total, bySource)`:** why each package is present.
+- **`why(packages, k, sources, cross, within, total, bySource)`:** why each package is present.
   - Per package `x` and source `s`, it gives the first `k` paths, in path order, of `⋃ₜ P(s, t)` for `t ∈ deps(x)`, and with `total`, their exact count.
   - `sources` are members or groups; the default is every member.
   - Without `bySource`, one partition per `x`.
   - Ordered by `x`, then `s`. Partitions with no path are left out.
+  - With `within`, its paths are read as in §4.4.
   - Cost: as `count` and `shortest k`.
 - **`introducedBy(packages, cross)`:** the direct dependencies that bring a package in.
   - It gives the `use` subjects `(…, g, r)` with `r ∈ direct(g)` such that some path of `P(g, ·, ⋃ deps(x))` starts at `r`. The case `r ∈ deps(x)` counts.
   - Composing it from `all` would count and place every path. It is answered by one backward reachability per reading graph, read only at nodes with a path to `deps(x)` in some reading, at linear cost.
-- **`dependents(packages, depth, cross)`:** packages that bring a package in.
+- **`dependents(packages, depth, cross, within)`:** packages that bring a package in.
   - It gives the packages named by a node `a` in some source's reading, or in a workspace's `unreached` walk, with a path of 1 to `depth` edges (∞ without `depth`) from `a` to `deps(x)` in that reading, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
   - Reachability is per reading, because two dependencies of one package differ below (RS §5). So it is not `reverseSteps` lifted to packages.
+  - With `within`, every node of the path from `a` but its last is in `⟦W⟧`; the readings are as without.
   - Cost: linear in the reading graphs, read only at nodes with a path to `deps(x)` in some reading.
-- **`dependencies(packages, depth, cross)`:** packages a package brings in.
+- **`dependencies(packages, depth, cross, within)`:** packages a package brings in.
   - It gives the packages named by a node `b` with a path of 1 to `depth` edges (∞ without `depth`) from a node of `deps(x)` to `b` in some source's reading, or in a workspace's `unreached` walk, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
   - The mirror of `dependents`. Reachability is per reading, so each source's replacements apply: it is not `steps` lifted to packages, whose steps are not rewritten and need lie in no reading.
+  - `within` as in `dependents`.
   - Cost: linear in the reading graphs, read only at nodes with a path to or from `deps(x)` in some reading.
 - **`dropped(packages, sources, cross, bySource)`:** what taking packages out would take with them.
   - Per source `s`: `R` is the states of its graph (§1, crossed under `cross`) reached from its root states, `D` those of `R` whose node is in `deps(x)` for an `x` in `packages`, and `K` those reached from root states outside `D` along edges between states outside `D`. The states of `R − D − K` are those `D` dominates (§0).
   - It gives the nodes in no `deps(x)` with a state in `R` and none in `K`, and the packages, not in `packages`, named by a node with a state in `R` and by none with a state in `K`, each with `s`'s caveat (§7).
   - With `bySource`, one item per source, ordered by source; without, one item for all sources, read as one source whose root states are theirs. Items with no node are left out.
   - `sources` are as in `why`. A crossing node is never in `D`, but it can be dominated, and what it enters with it. Nothing is resolved again: removal is from the micrograph as stated.
-  - Composing it would need a path that avoids nodes, which `paths` has not.
+  - Composing it would need, as a set, the nodes a reading reaches along states outside `D`, which no operator gives.
   - Cost: linear in the graph once, then per item in the states of `R` with a path to a state of `D`, or to a node below `D` or one naming a package such a node names.
 - **`variants(workspaces)`:** packages that one workspace reads in several ways.
   - Per workspace subject (default: all), it lists each package named by two or more distinct dependencies that the workspace's `reads` subjects end in, with those dependencies.
@@ -302,6 +310,7 @@ In MicroSBOM:
 - Packages `U` uses only through `S` (dev or test only, `S` from a host overlay): `ends(up(U ∩ S, "package")) − ends(up(U − S, "package"))`.
 - Uses reaching `D` through crossings: `at(subjects("use"), D ∪ listers(sources(paths("group", "all", nodes("member"), D)), "dependency", "subject"))`.
 - Direct dependents: `dependents(…, depth: 1)`; direct dependencies as read: `dependencies(…, depth: 1)`.
+- Packages `x` brings in only through packages `M`: `dependencies(x) − dependencies(x, within: nodes("dependency") − deps(M))`.
 
 ## 6. Answers
 
@@ -363,7 +372,7 @@ Rule    ::= "param" | "limit"                              -- §9
 - **Host marks.** A host names overlays whose subjects it could not resolve. A mark is the node's, whatever walk reads it: a node of `N` is marked when such a subject ends in it, or when the `via` slot of a walk over its kind names a node one ends in.
   - Every name must be in the host's registry; a misspelt name is refused when the engine is built (`overlay`).
 - **What a node hides.** An unresolved node of `N` may have steps beyond those it lists, and an unresolved source roots beyond those it lists. An incomplete one has them. An answer is exact for the micrograph as stated, and the caveat lists every unresolved node that could change it.
-- **Caveat.** An operator adds each unresolved node whose list it reads, through a walk or a slot: a source's roots or a node's steps. Reading a walk from a source reads its roots, whether or not it lists any, and the steps of each node it reaches, through crossings when it crosses.
+- **Caveat.** An operator adds each unresolved node whose list it reads, through a walk or a slot: a source's roots or a node's steps. Reading a walk from a source reads its roots, whether or not it lists any, and the steps of each node it reaches, through crossings when it crosses. `paths` and `why` under `within` (§4.4) read only the steps of nodes in `⟦W⟧`.
   - A walk read from an `into` source reads from each source it stands for, and a crossing reads from the source it enters. `introducedBy` reads from every source, and `dependencies` from every source of both its walks.
   - `follow` and `steps` read the slot of each node they step from; `listers` reads it on every node of its kind.
   - `subjects` reads, below each path through the levels above a level: a walk level, alone or in a union, from each source it names, a slot level the slot of the node the path ends in, and a reach level each list its reach reads from the node the path ends in. `direct` reads the roots of its input's sources.

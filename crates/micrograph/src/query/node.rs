@@ -171,6 +171,7 @@ pub enum Node {
         cross: Option<Entry>,
         sources: Box<Node>,
         targets: Box<Node>,
+        within: Option<Box<Node>>,
     },
     IntroducedBy {
         packages: Box<Node>,
@@ -184,12 +185,14 @@ pub enum Node {
         #[serde(default, deserialize_with = "read_optional_number")]
         depth: Option<f64>,
         cross: Option<Entry>,
+        within: Option<Box<Node>>,
     },
     Dependencies {
         packages: Box<Node>,
         #[serde(default, deserialize_with = "read_optional_number")]
         depth: Option<f64>,
         cross: Option<Entry>,
+        within: Option<Box<Node>>,
     },
     Why {
         packages: Box<Node>,
@@ -197,6 +200,7 @@ pub enum Node {
         k: f64,
         sources: Option<Box<Node>>,
         cross: Option<Entry>,
+        within: Option<Box<Node>>,
         total: bool,
         #[serde(rename = "bySource")]
         by_source: bool,
@@ -290,11 +294,13 @@ impl Node {
         }
     }
 
-    fn parts(&self) -> (&[String], [Option<&Node>; 2]) {
+    fn parts(&self) -> (&[String], [Option<&Node>; 3]) {
         match self {
-            Node::Nodes { .. } | Node::Subjects { .. } | Node::Ref { .. } => (&[], [None, None]),
+            Node::Nodes { .. } | Node::Subjects { .. } | Node::Ref { .. } => {
+                (&[], [None, None, None])
+            }
             Node::Where { input, overlay, .. } => {
-                (std::slice::from_ref(overlay), [Some(input), None])
+                (std::slice::from_ref(overlay), [Some(input), None, None])
             }
             Node::Follow { input, .. }
             | Node::Listers { input, .. }
@@ -315,29 +321,39 @@ impl Node {
             | Node::All { input }
             | Node::Reaches { input }
             | Node::Graph { input }
-            | Node::Sources { input } => (&[], [Some(input), None]),
-            Node::At { input, nodes } => (&[], [Some(input), Some(nodes)]),
-            Node::Set { left, right, .. } => (&[], [Some(left), Some(right)]),
-            Node::Let { value, body, .. } => (&[], [Some(value), Some(body)]),
+            | Node::Sources { input } => (&[], [Some(input), None, None]),
+            Node::At { input, nodes } => (&[], [Some(input), Some(nodes), None]),
+            Node::Set { left, right, .. } => (&[], [Some(left), Some(right), None]),
+            Node::Let { value, body, .. } => (&[], [Some(value), Some(body), None]),
             Node::Paths {
-                sources, targets, ..
-            } => (&[], [Some(sources), Some(targets)]),
-            Node::IntroducedBy { packages, .. }
-            | Node::Dependents { packages, .. }
-            | Node::Dependencies { packages, .. } => (&[], [Some(packages), None]),
-            Node::Why {
-                packages, sources, ..
+                sources,
+                targets,
+                within,
+                ..
+            } => (&[], [Some(sources), Some(targets), within.as_deref()]),
+            Node::IntroducedBy { packages, .. } => (&[], [Some(packages), None, None]),
+            Node::Dependents {
+                packages, within, ..
             }
-            | Node::Dropped {
+            | Node::Dependencies {
+                packages, within, ..
+            } => (&[], [Some(packages), within.as_deref(), None]),
+            Node::Why {
+                packages,
+                sources,
+                within,
+                ..
+            } => (&[], [Some(packages), sources.as_deref(), within.as_deref()]),
+            Node::Dropped {
                 packages, sources, ..
-            } => (&[], [Some(packages), sources.as_deref()]),
+            } => (&[], [Some(packages), sources.as_deref(), None]),
             Node::Explain {
                 packages,
                 overlays,
                 sources,
                 ..
-            } => (overlays, [Some(packages), sources.as_deref()]),
-            Node::Variants { workspaces } => (&[], [workspaces.as_deref(), None]),
+            } => (overlays, [Some(packages), sources.as_deref(), None]),
+            Node::Variants { workspaces } => (&[], [workspaces.as_deref(), None, None]),
         }
     }
 
@@ -935,6 +951,7 @@ impl<'a> Compiler<'a> {
                 cross,
                 sources,
                 targets,
+                within,
             } => {
                 let spec_walk = self.walk_of(walk)?;
                 let (from, node) = (spec_walk.from, spec_walk.node);
@@ -943,6 +960,9 @@ impl<'a> Compiler<'a> {
                 let about = format!("paths over {walk}");
                 let sources = self.kinds_within(sources, &allowed, &about, "sources", deeper)?;
                 self.kinds_within(targets, &[node], &about, "targets", deeper)?;
+                if let Some(within) = within {
+                    self.kinds_within(within, &[node], &about, "within", deeper)?;
+                }
                 Sort::Relation {
                     walk: walk.clone(),
                     sources,
@@ -974,11 +994,13 @@ impl<'a> Compiler<'a> {
                 packages,
                 depth,
                 cross,
+                within,
             }
             | Node::Dependencies {
                 packages,
                 depth,
                 cross,
+                within,
             } => {
                 let (domain, walk) = self.spec.domain_walk()?;
                 self.walk_of(domain.unreached()?)?;
@@ -987,6 +1009,9 @@ impl<'a> Compiler<'a> {
                     positive(*depth, "depth", op)?;
                 }
                 self.kinds_within(packages, &[domain.package], op, "packages", deeper)?;
+                if let Some(within) = within {
+                    self.kinds_within(within, &[walk.node], op, "within", deeper)?;
+                }
                 Sort::Nodes(vec![domain.package])
             }
             Node::Why {
@@ -994,9 +1019,14 @@ impl<'a> Compiler<'a> {
                 k,
                 sources,
                 cross,
+                within,
                 ..
             } => {
-                self.domain_sources(packages, sources.as_deref(), cross.is_some(), op, deeper)?;
+                let (walk, _) =
+                    self.domain_sources(packages, sources.as_deref(), cross.is_some(), op, deeper)?;
+                if let Some(within) = within {
+                    self.kinds_within(within, &[walk.node], op, "within", deeper)?;
+                }
                 positive(*k, "k", op)?;
                 Sort::Why
             }

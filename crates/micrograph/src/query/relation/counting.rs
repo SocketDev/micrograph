@@ -632,7 +632,7 @@ mod tests {
     use crate::graph::records::Records;
     use crate::query::counts::{Count, MAX_SAFE_INTEGER};
     use crate::query::model::Model;
-    use crate::query::relation::Reading;
+    use crate::query::relation::{Bounds, Reading};
     use crate::spec::Spec;
     use crate::testing::{ROUTES, Random};
     use crate::work::unmetered;
@@ -922,7 +922,7 @@ mod tests {
                 .collect();
             let mut work = unmetered();
             let (reading, _held) =
-                Reading::read(&model, from, &sources, (None, None), &mut work).expect("read");
+                Reading::read(&model, from, &sources, Bounds::default(), &mut work).expect("read");
             let relation =
                 Relation::build(Arc::new(reading), &targets, &[], &mut work).expect("build");
             let partitions: Vec<&[(i32, i32)]> = relation
@@ -1035,7 +1035,7 @@ mod tests {
         let targets: Vec<i32> = (0..routes.next.len() as i32).collect();
         let mut work = unmetered();
         let (reading, _held) =
-            Reading::read(&model, from, &[route], (None, None), &mut work).expect("read");
+            Reading::read(&model, from, &[route], Bounds::default(), &mut work).expect("read");
         let relation = Relation::build(Arc::new(reading), &targets, &[], &mut work).expect("build");
         let partitions: Vec<&[(i32, i32)]> = relation
             .roots

@@ -139,6 +139,8 @@ function parsedQuery(value: unknown): GraphQueryNode {
   const sources = child('sources')
   const workspaces = child('workspaces')
   const optionalSources = sources === undefined ? {} : { sources }
+  const within = child('within')
+  const optionalWithin = within === undefined ? {} : { within }
   const match = field(value, 'match')
   const matched = () => ({
     ...(kindField === undefined ? {} : { field: kindField }),
@@ -218,6 +220,7 @@ function parsedQuery(value: unknown): GraphQueryNode {
         ...optionalCross,
         sources: parsedQuery(field(value, 'sources')),
         targets: parsedQuery(field(value, 'targets')),
+        ...optionalWithin,
       }
     case 'introducedBy':
       return { op, packages: parsedQuery(field(value, 'packages')), ...optionalCross }
@@ -230,6 +233,7 @@ function parsedQuery(value: unknown): GraphQueryNode {
         packages: parsedQuery(field(value, 'packages')),
         ...optionalDepth,
         ...optionalCross,
+        ...optionalWithin,
       }
     case 'depth':
       return { op, input: input(), bySource: flag(value, 'bySource') }
@@ -240,6 +244,7 @@ function parsedQuery(value: unknown): GraphQueryNode {
         k: count(value, 'k'),
         ...optionalSources,
         ...optionalCross,
+        ...optionalWithin,
         total: flag(value, 'total'),
         bySource: flag(value, 'bySource'),
       }
