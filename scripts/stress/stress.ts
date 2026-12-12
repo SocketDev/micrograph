@@ -31,6 +31,7 @@ import {
   stressEnded,
   stressLimitBreaks,
   stressOvershoot,
+  stressOverlayQueries,
   stressQueries,
   stressStats,
 } from './stress-queries.js'
@@ -486,7 +487,8 @@ async function queriesStage(meter: Meter, options: Options): Promise<void> {
     return findings
   }
   const ample: StressLimits = { ...base, memoryLimit: options.ampleMb * 1048576 }
-  for (const query of stressQueries(overlays ? STRESS_EXPLAINED : [])) {
+  const queries = overlays ? [...stressQueries(STRESS_EXPLAINED), ...stressOverlayQueries()] : stressQueries([])
+  for (const query of queries) {
     let limits = base
     let cold = await measured(engine, query, params, limits, meter, `${query.name} cold`)
     runPhase(meter, `${query.name} cold`, limits, cold, breaks(limits, cold))

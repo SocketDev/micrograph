@@ -893,9 +893,9 @@ impl Engine {
         let mut subjects = FxSet::default();
         for name in &self.host_marks.0 {
             if let Some(values) = self.overlays.values.get(name) {
-                work.steps(values.texts.len())?;
-                for (path, _) in values.each() {
-                    subjects.insert(path.last().copied().unwrap_or(-1));
+                work.steps(values.len())?;
+                for at in 0..values.len() {
+                    subjects.insert(values.last(at));
                 }
             }
         }
@@ -2152,6 +2152,10 @@ impl Scope<'_> {
         };
         self.passed_all(engine, &step.from)?;
         let candidates = self.ending_in(engine, &step.from, &named)?;
+        // A name lift's subjects are its nodes, so every candidate is in the preimage.
+        if matches!(step.lift, LiftType::Name { .. }) {
+            return Ok(candidates);
+        }
         let steps = [step.clone()];
         let mut positions = EndPositions::new(self.work)?;
         self.filtered(engine, &candidates, &mut |engine, work, path| {
@@ -3652,7 +3656,7 @@ mod tests {
     use super::{Caveat, Engine, HostMarks, Params, Scope, SetBuilder, SubjectSet};
     use crate::graph::records::Records;
     use crate::query::model::Model;
-    use crate::query::overlays::{OverlayValues, Overlays, Predicate};
+    use crate::query::overlays::{Overlays, Predicate, ValuesBuilder};
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::work::{Fail, Meter, Rule, Work, unmetered};
@@ -3861,10 +3865,11 @@ mod tests {
                 .collect(),
             values: [(
                 "tag".to_string(),
-                Arc::new(OverlayValues {
-                    starts: vec![0, 1, 2],
-                    paths: vec![7, 8],
-                    texts: vec!["1".into(), "2".into()],
+                Arc::new({
+                    let mut values = ValuesBuilder::default();
+                    values.push_text(&[7], "1");
+                    values.push_text(&[8], "2");
+                    values.done()
                 }),
             )]
             .into_iter()

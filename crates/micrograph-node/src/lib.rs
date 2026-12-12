@@ -22,9 +22,9 @@ mod store;
 
 use micrograph::{
     Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Ledger, Limits, Meter, Node, Numbering,
-    OverlayValues, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule,
-    RunOptions, Spec, SubjectSet, Universe, Unknown, UnknownParts, compile, core_problems,
-    js_number, read_optional_number,
+    Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule, RunOptions, Spec,
+    SubjectSet, Universe, Unknown, UnknownParts, ValuesBuilder, compile, core_problems, js_number,
+    read_optional_number,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -322,12 +322,6 @@ enum Positions {
     Read(Vec<usize>),
 }
 
-fn starts_cover(starts: &[u32], values: usize) -> bool {
-    starts.first() == Some(&0)
-        && starts.windows(2).all(|pair| pair[0] <= pair[1])
-        && starts.last().copied() == u32::try_from(values).ok()
-}
-
 pub(crate) fn locked<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     value
         .lock()
@@ -486,17 +480,10 @@ impl NativeEngine {
         paths: Int32Array,
         texts: Vec<String>,
     ) -> napi::Result<()> {
-        let starts = starts.to_vec();
-        let ordered = starts.len() == texts.len() + 1 && starts_cover(&starts, paths.len());
-        if !ordered {
+        let Some(values) = ValuesBuilder::listed(&starts, &paths, &texts) else {
             return Err(invalid(format!(
                 "The values of {name} do not start where their paths do"
             )));
-        }
-        let values = OverlayValues {
-            starts,
-            paths: paths.to_vec(),
-            texts,
         };
         locked(&self.overlays).values.insert(name, Arc::new(values));
         Ok(())

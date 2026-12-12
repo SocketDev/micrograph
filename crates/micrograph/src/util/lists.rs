@@ -58,6 +58,12 @@ impl Pacer for Unpaced {
     }
 }
 
+pub fn starts_cover(starts: &[u32], values: usize) -> bool {
+    starts.first() == Some(&0)
+        && starts.windows(2).all(|pair| pair[0] <= pair[1])
+        && starts.last().copied() == u32::try_from(values).ok()
+}
+
 pub fn for_each_strongly_connected(edges: &Lists, visit: &mut dyn FnMut(&mut Vec<i32>)) {
     let unpaced = try_for_each_strongly_connected(edges, &mut Unpaced, &mut |_, members| {
         visit(members);

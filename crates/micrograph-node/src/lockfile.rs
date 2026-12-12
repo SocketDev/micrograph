@@ -9,12 +9,12 @@ use napi_derive::napi;
 use micrograph::{
     Declared, Done, Encoding, Fail, FlagOrder, GroupInput, LockfileGraph, LockfileWorkspace,
     LockfileWriter, MemberInput, Roles, SingleMember, Spec, Subjects, Validation, Written,
-    bind_extensions, extension_problems, i_json_string, single_member_graph,
+    bind_extensions, extension_problems, i_json_string, single_member_graph, starts_cover,
 };
 
 use crate::overlay::NativeValidation;
 use crate::store::{NativeStore, Settled, StoreTask, StoreToken};
-use crate::{NativeSpec, failed, invalid, locked, panicked, refused, starts_cover, thrown};
+use crate::{NativeSpec, failed, invalid, locked, panicked, refused, thrown};
 
 struct State<W> {
     workspace: W,

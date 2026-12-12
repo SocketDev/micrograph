@@ -17,6 +17,34 @@ export const STRESS_REGISTRY = defineGraphOverlayRegistry({
     repeatable: false,
     value: { type: 'string' },
   },
+  'example.stage': {
+    subject: 'use',
+    repeatable: false,
+    value: { type: 'string' },
+  },
+  'example.repository': {
+    subject: 'package',
+    repeatable: false,
+    value: { type: 'string' },
+  },
+  'example.digest': {
+    subject: 'package',
+    repeatable: false,
+    value: { type: 'hex' },
+  },
+  'example.advisory': {
+    subject: 'package',
+    repeatable: true,
+    value: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        severity: { type: 'enum', values: ['low', 'medium', 'high', 'critical'] },
+        score: { type: 'natural' },
+      },
+      required: ['id', 'severity', 'score'],
+    },
+  },
 })
 
 export type StressValues = GraphOverlayValues<typeof STRESS_REGISTRY>
@@ -112,6 +140,26 @@ const ECOSYSTEMS: readonly [Ecosystem, Ecosystem, Ecosystem] = [NPM, MAVEN, PYPI
 
 const LICENSES = ['MIT', 'Apache-2.0', 'BSD-3-Clause', 'ISC', 'BSD-2-Clause', 'MPL-2.0', 'LGPL-2.1-only', 'MIT OR Apache-2.0']
 
+const REPOSITORIES: readonly (readonly [string, number])[] = [
+  ['primary', 0.75],
+  ['mirror', 0.15],
+  ['vendored', 0.07],
+  ['archive', 0.03],
+]
+
+const STAGES: readonly (readonly [string, number])[] = [
+  ['run', 0.6],
+  ['test', 0.25],
+  ['develop', 0.1],
+  ['build', 0.05],
+]
+
+const SEVERITIES = ['low', 'medium', 'high', 'critical'] as const
+
+// The share of names with advisories, and the most advisories one name has.
+const ADVISED = 0.06
+const MAX_ADVISORIES = 3
+
 const SYLLABLES = ['ba', 'ko', 'ri', 'te', 'mu', 'za', 'lo', 'fi', 'ne', 'su', 'dy', 'pa', 'xo', 'ge', 'vi', 'hu']
 
 // A 32-bit mix of the parts, the same for the same parts whatever was drawn before.
@@ -152,7 +200,7 @@ function word(at: number): string {
   return text
 }
 
-const SALT = { pick: 17, ecosystem: 1, versions: 2, fanOut: 3, target: 4, resolve: 5, nested: 6, members: 7, direct: 8, pin: 9, flag: 10, module: 11, extra: 12, workspaces: 13, variant: 14, groupFlag: 15, age: 16 }
+const SALT = { pick: 17, ecosystem: 1, versions: 2, fanOut: 3, target: 4, resolve: 5, nested: 6, members: 7, direct: 8, pin: 9, flag: 10, module: 11, extra: 12, workspaces: 13, variant: 14, groupFlag: 15, age: 16, repository: 18, advisory: 19, digest: 20, stage: 21 }
 
 class Universe {
   readonly seed: number
@@ -340,6 +388,8 @@ export async function buildStressGraph(
     overlays.set(name, path, value)
     counts.values++
   }
+  // Packages whose own values are stated; a package may be reached by several producers.
+  const stated = new Set<number>()
   let workspaceId = 0
   for (let p = 0; p < shape.producers; p++) {
     const ecosystem = ecosystemOf(shape.seed, p)
@@ -363,13 +413,48 @@ export async function buildStressGraph(
       counts.members += workspace.members
       counts.positions += workspace.positions
     }
-    for (const [pkg, name] of shape.values === 'all' ? reached : []) {
+    for (const [pkg, key] of shape.values === 'all' ? reached : []) {
+      const name = Math.floor(key / (1 << VERSION_BITS))
       set('example.license', [producer, pkg], at(LICENSES, hash(shape.seed, name) % LICENSES.length))
+      if (!stated.has(pkg)) {
+        stated.add(pkg)
+        statePackage(shape.seed, ecosystem, pkg, key, set)
+      }
     }
     counts.producers++
     progress(p + 1, shape.producers)
   }
   return { overlays, counts }
+}
+
+// Where a package came from, its digest, and the advisories against its version: an advisory names a name and holds for some of its versions.
+function statePackage(seed: number, ecosystem: Ecosystem, pkg: number, key: number, set: Setter): void {
+  const name = Math.floor(key / (1 << VERSION_BITS))
+  const version = key % (1 << VERSION_BITS)
+  set('example.repository', [pkg], weighted(REPOSITORIES, unit(seed, SALT.repository, ecosystem.salt, name)))
+  const digest = Array.from({ length: 8 }, (_, at) => hash(seed, SALT.digest, ecosystem.salt, key, at).toString(16).padStart(8, '0'))
+  set('example.digest', [pkg], digest.join(''))
+  if (unit(seed, SALT.advisory, ecosystem.salt, name) >= ADVISED) {
+    return
+  }
+  const advisories = 1 + (hash(seed, SALT.advisory, ecosystem.salt, name) % MAX_ADVISORIES)
+  for (let k = 0; k < advisories; k++) {
+    if (unit(seed, SALT.advisory, ecosystem.salt, name, k, version >> 1) >= 0.6) {
+      continue
+    }
+    const u = unit(seed, SALT.advisory, ecosystem.salt, name, k, -1)
+    const band = u < 0.25 ? 0 : u < 0.65 ? 1 : u < 0.9 ? 2 : 3
+    set('example.advisory', [pkg], {
+      id: `ADV-${ecosystem.salt}-${name}-${k}`,
+      severity: at(SEVERITIES, band),
+      score: band * 25 + (hash(seed, SALT.advisory, ecosystem.salt, name, k) % 25),
+    })
+  }
+}
+
+function weighted(choices: readonly (readonly [string, number])[], draw: number): string {
+  let left = draw
+  return (choices.find(([, weight]) => (left -= weight) < 0) ?? at(choices, 0))[0]
 }
 
 function ecosystemOf(seed: number, producer: number): Ecosystem {
@@ -392,7 +477,6 @@ async function writeWorkspace(
   ecosystem: Ecosystem,
   workspace: number,
   dir: string,
-  // Each package reached, by node, with its name.
   reached: Map<number, number>,
   perDependency: boolean,
 ): Promise<WrittenWorkspace> {
@@ -460,7 +544,7 @@ async function writeWorkspace(
         unknown.add(pkg)
       }
       if (perDependency) {
-        reached.set(pkg, Math.floor(subject.packageKey / (1 << VERSION_BITS)))
+        reached.set(pkg, subject.packageKey)
       }
       return { package: pkg, ...microSBOMListFlags(subject) }
     })
@@ -478,7 +562,7 @@ async function writeWorkspace(
       perDependency ? asked : [],
     )
     if (perDependency && graph.packageKey !== undefined) {
-      reached.set(nodeOf(graph.packageKey), Math.floor(graph.packageKey / (1 << VERSION_BITS)))
+      reached.set(nodeOf(graph.packageKey), graph.packageKey)
     }
     added.push({ ...member, groups: graph.groups.map(({ group }) => group) })
   }
@@ -523,6 +607,7 @@ async function writeWorkspace(
             throw new Error(`No group ${g} of member ${j} written`)
           }
           const { scope, dev } = group
+          const stage = weighted(STAGES, unit(universe.seed, SALT.stage, workspace, j, g))
           const used = new Set<number>()
           for (const [at, id] of uses.entries()) {
             if (id < 0) {
@@ -542,6 +627,7 @@ async function writeWorkspace(
               continue
             }
             used.add(dependency)
+            set('example.stage', [producer, ws, member, groupNode, dependency], stage)
             if (scope !== undefined) {
               set('maven.scope', [producer, ws, member, groupNode, dependency], scope)
             } else if (dev) {

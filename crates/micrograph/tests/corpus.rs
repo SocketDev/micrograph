@@ -11,8 +11,8 @@ use serde_json::{Map, Value, json};
 use micrograph::encode::Handles;
 use micrograph::{
     Builder, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node,
-    OverlayValues, Overlays, ParamValue, Params, Pieces, Problem, RUN_CHUNK_BYTES, Records,
-    Refusal, Registry, RunOptions, Spec, Store, Unknown, UnknownParts, ValidateOptions, ValueId,
+    Overlays, ParamValue, Params, Pieces, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry,
+    RunOptions, Spec, Store, Unknown, UnknownParts, ValidateOptions, ValueId, ValuesBuilder,
     compile, core_problems, document_overlays, load_overlays, validate, write_loaded,
 };
 
@@ -73,27 +73,24 @@ fn host_overlays(name: &str) -> Overlays {
         ..Overlays::default()
     };
     for (overlay, held) in hosted {
-        let mut values = OverlayValues {
-            starts: vec![0],
-            paths: Vec::new(),
-            texts: Vec::new(),
-        };
+        let mut values = ValuesBuilder::default();
         for pair in held["values"].as_array().into_iter().flatten() {
-            let path = pair[0].as_array().expect("a subject path");
-            values.paths.extend(path.iter().map(|at| {
-                at.as_i64()
-                    .and_then(|at| i32::try_from(at).ok())
-                    .expect("a position")
-            }));
-            values
-                .starts
-                .push(u32::try_from(values.paths.len()).expect("few positions"));
-            values.texts.push(text(&pair[1]).to_string());
+            let path: Vec<i32> = pair[0]
+                .as_array()
+                .expect("a subject path")
+                .iter()
+                .map(|at| {
+                    at.as_i64()
+                        .and_then(|at| i32::try_from(at).ok())
+                        .expect("a position")
+                })
+                .collect();
+            values.push_text(&path, text(&pair[1]));
         }
         overlays
             .kinds
             .insert(overlay.clone(), text(&held["kind"]).to_string());
-        overlays.values.insert(overlay, Arc::new(values));
+        overlays.values.insert(overlay, Arc::new(values.done()));
     }
     overlays
 }

@@ -10,8 +10,8 @@ use serde::Deserialize;
 use tikv_jemallocator::Jemalloc;
 
 use micrograph::{
-    Answer, Engine, HostMarks, LIMITS, Meter, Node, OverlayValues, Overlays, ParamValue, Plan,
-    RUN_CHUNK_BYTES, Records, RunOptions, Spec, Stats, compile,
+    Answer, Engine, HostMarks, LIMITS, Meter, Node, Overlays, ParamValue, Plan, RUN_CHUNK_BYTES,
+    Records, RunOptions, Spec, Stats, ValuesBuilder, compile,
 };
 
 struct Counting;
@@ -140,6 +140,7 @@ const USAGE: &str = "usage: micrograph-bench <dir> list
 <dir> holds spec.json, doc.json, queries.json ({params, queries: [{name, node}]})
 and optionally overlays.json ([{name, kind, starts, paths, texts}]).
 MEMORY_LIMIT_MB sets the runs' memory limit: a number, or `default`.
+HOST_MARKS names the overlays whose subjects the host could not resolve, comma-separated.
 `bound` runs the query under a fraction of each limit it needs warm, and reports how far
 each refusal passed its limit and how far its allocations passed the bytes it counted;
 AUDIT_TRACE_MB prints where allocations first pass what is counted by that much.
@@ -217,11 +218,8 @@ fn overlays(dir: &str) -> Result<Overlays, String> {
     } in read
     {
         overlays.kinds.insert(name.clone(), kind);
-        let values = OverlayValues {
-            starts,
-            paths,
-            texts,
-        };
+        let values = ValuesBuilder::listed(&starts, &paths, &texts)
+            .ok_or_else(|| format!("The values of {name} do not start where their paths do"))?;
         overlays.values.insert(name, Arc::new(values));
     }
     Ok(overlays)
@@ -255,12 +253,18 @@ impl Setup {
     }
 
     fn engine(&self) -> Result<Engine, String> {
-        Engine::new(
-            self.spec.clone(),
-            self.records.clone(),
-            HostMarks::default(),
-        )
-        .map_err(failed)
+        let names: Vec<String> = std::env::var("HOST_MARKS")
+            .map(|names| {
+                names
+                    .split(',')
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let registered = |name: &str| self.overlays.kind_of(name).is_some();
+        let marks = HostMarks::new(names, Some(&registered)).map_err(failed)?;
+        Engine::new(self.spec.clone(), self.records.clone(), marks).map_err(failed)
     }
 
     fn options(&self, engine: &Engine) -> Result<RunOptions, String> {
