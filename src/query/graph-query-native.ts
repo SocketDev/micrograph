@@ -460,10 +460,12 @@ export type NativeQueryValue =
         readonly sort:
           | 'rewrites'
           | 'count'
+          | 'depth'
           | 'shortest'
           | 'all'
           | 'reaches'
           | 'graph'
+          | 'components'
           | 'why'
           | 'dropped'
           | 'variants'

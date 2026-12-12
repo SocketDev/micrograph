@@ -79,6 +79,7 @@ export type GraphQueryNode =
     }
   | { readonly op: 'rewrites'; readonly walk: string; readonly input: GraphQueryNode }
   | { readonly op: 'count'; readonly input: GraphQueryNode }
+  | { readonly op: 'depth'; readonly input: GraphQueryNode; readonly bySource: boolean }
   | { readonly op: 'shortest'; readonly input: GraphQueryNode; readonly k: number }
   | {
       readonly op: 'paths'
@@ -87,7 +88,7 @@ export type GraphQueryNode =
       readonly sources: GraphQueryNode
       readonly targets: GraphQueryNode
     }
-  | { readonly op: 'all' | 'reaches' | 'graph' | 'sources'; readonly input: GraphQueryNode }
+  | { readonly op: 'all' | 'reaches' | 'graph' | 'components' | 'sources'; readonly input: GraphQueryNode }
   | { readonly op: 'introducedBy'; readonly packages: GraphQueryNode; readonly cross?: GraphCrossingEntry }
   | { readonly op: 'variants'; readonly workspaces?: GraphQueryNode }
   | {
@@ -131,10 +132,12 @@ export type GraphQuerySort =
   | 'nodes'
   | 'rewrites'
   | 'count'
+  | 'depth'
   | 'shortest'
   | 'all'
   | 'reaches'
   | 'graph'
+  | 'components'
   | 'why'
   | 'dropped'
   | 'variants'
@@ -318,6 +321,10 @@ export class PathsExpr<W extends string> extends QueryExpr<`paths:${W}`> {
   count(): QueryExpr<'count'> {
     return new QueryExpr({ op: 'count', input: this.node }, 'count')
   }
+  /** Per target, or per source and target with `bySource`, the fewest states of a path to it. */
+  depth(options: { readonly bySource?: boolean } = {}): QueryExpr<'depth'> {
+    return new QueryExpr({ op: 'depth', input: this.node, bySource: options.bySource ?? false }, 'depth')
+  }
   /** The first `k` paths per source and target, in path order. */
   shortest(k: number): QueryExpr<'shortest'> {
     return new QueryExpr({ op: 'shortest', input: this.node, k }, 'shortest')
@@ -330,6 +337,10 @@ export class PathsExpr<W extends string> extends QueryExpr<`paths:${W}`> {
   }
   graph(): QueryExpr<'graph'> {
     return new QueryExpr({ op: 'graph', input: this.node }, 'graph')
+  }
+  /** The strongly connected components of the sources' graphs with a cycle, more states first. */
+  components(): QueryExpr<'components'> {
+    return new QueryExpr({ op: 'components', input: this.node }, 'components')
   }
   sources(): NodesExpr {
     return new NodesExpr({ op: 'sources', input: this.node })
@@ -627,6 +638,9 @@ export type GraphCount = number | bigint
 
 export type GraphPathCount = { readonly source: number; readonly target: number; readonly count: GraphCount }
 
+/** Without `bySource`, one per target over every source. */
+export type GraphDepth = { readonly source?: number; readonly target: number; readonly depth: number }
+
 /** A state, then the ids of the places a path may take after it, once per edge it takes there. */
 export type GraphPlace = readonly [read: number, node: number, ...next: number[]]
 
@@ -709,16 +723,23 @@ export type GraphSourceReads = { readonly source: number; readonly reads: readon
 
 export type GraphItem = GraphBlock | GraphSourceReads
 
+/** A strongly connected component with a cycle: in each of `reads`, the states of `nodes`; or states of several reads, joined by crossings. Ascending. */
+export type GraphComponent =
+  | { readonly reads: readonly number[]; readonly nodes: readonly number[] }
+  | { readonly states: readonly (readonly [read: number, node: number])[] }
+
 export type GraphQueryValue =
   | GraphNodes
   | { readonly sort: 'subjects'; readonly set: GraphSubjectSet }
   | { readonly sort: 'occurrences'; readonly occurrences: GraphOccurrences }
   | { readonly sort: 'rewrites'; readonly rewrites: readonly GraphRewriteUse[] }
   | { readonly sort: 'count'; readonly counts: readonly GraphPathCount[] }
+  | { readonly sort: 'depth'; readonly depths: readonly GraphDepth[] }
   | { readonly sort: 'shortest'; readonly listings: readonly GraphShortestListing[] }
   | { readonly sort: 'all'; readonly listings: readonly GraphAllListing[] }
   | { readonly sort: 'reaches'; readonly reaches: readonly GraphReach[] }
   | { readonly sort: 'graph'; readonly graphs: readonly GraphItem[] }
+  | { readonly sort: 'components'; readonly components: readonly GraphComponent[] }
   | { readonly sort: 'why'; readonly listings: readonly GraphWhyListing[] }
   | { readonly sort: 'dropped'; readonly listings: readonly GraphDropped[] }
   | { readonly sort: 'variants'; readonly listings: readonly GraphVariant[] }
@@ -1176,6 +1197,8 @@ function joined(runs: readonly GraphQueryValue[]): GraphQueryValue {
       return { sort: 'rewrites', rewrites: entries(runs, 'rewrites', run => run.rewrites) }
     case 'count':
       return { sort: 'count', counts: entries(runs, 'count', run => run.counts) }
+    case 'depth':
+      return { sort: 'depth', depths: entries(runs, 'depth', run => run.depths) }
     case 'shortest':
       return { sort: 'shortest', listings: entries(runs, 'shortest', run => run.listings) }
     case 'all':
@@ -1184,6 +1207,8 @@ function joined(runs: readonly GraphQueryValue[]): GraphQueryValue {
       return { sort: 'reaches', reaches: entries(runs, 'reaches', run => run.reaches) }
     case 'graph':
       return { sort: 'graph', graphs: entries(runs, 'graph', run => run.graphs) }
+    case 'components':
+      return { sort: 'components', components: entries(runs, 'components', run => run.components) }
     case 'why':
       return { sort: 'why', listings: entries(runs, 'why', run => run.listings) }
     case 'dropped':

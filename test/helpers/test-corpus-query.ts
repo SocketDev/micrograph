@@ -123,6 +123,7 @@ function parsedQuery(value: unknown): GraphQueryNode {
     case 'all':
     case 'reaches':
     case 'graph':
+    case 'components':
     case 'sources':
       return { op, input: input() }
     case 'where': {
@@ -194,6 +195,8 @@ function parsedQuery(value: unknown): GraphQueryNode {
         ...optionalDepth,
         ...optionalCross,
       }
+    case 'depth':
+      return { op, input: input(), bySource: flag(value, 'bySource') }
     case 'why':
       return {
         op,

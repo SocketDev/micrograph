@@ -17,7 +17,7 @@ use crate::query::model::{Model, Reverses, span_of};
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
 use crate::query::relation::{
-    Chained, Dropped, Near, Placed, Reach, Reading, Relation, WhyListing, Within,
+    Chained, Cyclic, Depth, Dropped, Near, Placed, Reach, Reading, Relation, WhyListing, Within,
 };
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Listers, Operation, Row, SetBuilder, Space, SubjectSet,
@@ -144,6 +144,8 @@ pub enum Value {
     Rewrites(Arc<Vec<RewriteUse>>),
     Relation(Arc<Relation>),
     PathCounts(Arc<Vec<(i32, i32, Count)>>),
+    Depths(Arc<Vec<Depth>>),
+    Components(Arc<Vec<Cyclic>>),
     Reaches(Arc<Vec<Reach>>),
     Graphs(Arc<Relation>),
     Shortest(Arc<Chained<(i32, i32)>>),
@@ -172,6 +174,8 @@ impl HeapBytes for Value {
             }
             Value::Rewrites(uses) => shared_bytes(uses),
             Value::PathCounts(counts) => shared_bytes(counts),
+            Value::Depths(depths) => shared_bytes(depths),
+            Value::Components(found) => shared_bytes(found),
             Value::Reaches(reaches) => shared_bytes(reaches),
             Value::Shortest(found) => shared_bytes(found),
             Value::All(found) => shared_bytes(found),
@@ -205,6 +209,8 @@ impl Value {
             Value::Rewrites(_) => "rewrites",
             Value::Relation(_) => "relation",
             Value::PathCounts(_) => "count",
+            Value::Depths(_) => "depth",
+            Value::Components(_) => "components",
             Value::Reaches(_) => "reaches",
             Value::Graphs(_) => "graph",
             Value::Why(_) => "why",
@@ -1417,6 +1423,18 @@ impl Scope<'_> {
             Node::Count { input } => {
                 let relation = self.relation_of(engine, input, scope)?;
                 Ok(Value::PathCounts(Arc::new(relation.counts(self.work)?)))
+            }
+            Node::Depth { input, by_source } => {
+                let relation = self.relation_of(engine, input, scope)?;
+                Ok(Value::Depths(Arc::new(
+                    relation.depths(*by_source, self.work)?,
+                )))
+            }
+            Node::Components { input } => {
+                let relation = self.relation_of(engine, input, scope)?;
+                Ok(Value::Components(Arc::new(
+                    relation.cyclic(self.work)?.into_vec(),
+                )))
             }
             Node::Paths {
                 walk,

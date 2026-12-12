@@ -1,7 +1,16 @@
 import { canonicalJson } from '../../src/util/canonical-json.js'
 import { dependenciesOf as dependenciesByPackage } from './test-domain.js'
 import { referenceDropped } from './test-dropped-reference.js'
-import { type ReferencePaths, chainedPaths, nearTargets, placedPaths, referenceGraphItems, referencePaths, referenceWhy } from './test-paths-reference.js'
+import {
+  type ReferencePaths,
+  chainedPaths,
+  nearTargets,
+  placedPaths,
+  referenceComponents,
+  referenceGraphItems,
+  referencePaths,
+  referenceWhy,
+} from './test-paths-reference.js'
 import { type SubjectKind, type SubjectPath, isSubjectKind, referenceSubjects } from './test-subjects-reference.js'
 import {
   type ReferenceWalk,
@@ -506,7 +515,8 @@ export function referenceAnswer(
       case 'shortest':
       case 'all':
       case 'reaches':
-      case 'graph': {
+      case 'graph':
+      case 'components': {
         const relation = evaluate(at.input, scope)
         if (relation.sort !== 'paths') {
           throw new Error(`${at.op} takes paths`)
@@ -515,6 +525,33 @@ export function referenceAnswer(
         const paths = pathsOf(groups, sources, targets, cross)
         add(paths.caveat(sources))
         return { sort: 'answer', value: selected(at.op, at.op === 'shortest' ? at.k : Infinity, paths, sources) }
+      }
+      case 'depth': {
+        const relation = evaluate(at.input, scope)
+        if (relation.sort !== 'paths') {
+          throw new Error('depth takes paths')
+        }
+        const { sources, targets, cross } = relation
+        const paths = pathsOf(groups, sources, targets, cross)
+        add(paths.caveat(sources))
+        const fewest = (source: number) => {
+          const found = paths.listed(source, MOST)
+          if (!found) {
+            throw new Unanswerable()
+          }
+          return new Map([...found].map(([target, listed]) => [target, listed.reduce((least, path) => Math.min(least, path.states.length), Infinity)]))
+        }
+        const depths = at.bySource
+          ? sources.flatMap(source => [...fewest(source)].sort(([a], [b]) => a - b).map(([target, depth]) => ({ source, target, depth })))
+          : [
+              ...sources
+                .map(fewest)
+                .flatMap(found => [...found])
+                .reduce((least, [target, depth]) => least.set(target, Math.min(depth, least.get(target) ?? depth)), new Map<number, number>()),
+            ]
+              .sort(([a], [b]) => a - b)
+              .map(([target, depth]) => ({ target, depth }))
+        return { sort: 'answer', value: { sort: 'depth', depths } }
       }
       case 'why': {
         const packages = nodesOf(evaluate(at.packages, scope))
@@ -675,7 +712,7 @@ export function referenceAnswer(
   }
 
   const selected = (
-    op: 'count' | 'shortest' | 'all' | 'reaches' | 'graph',
+    op: 'count' | 'shortest' | 'all' | 'reaches' | 'graph' | 'components',
     k: number,
     paths: ReferencePaths,
     sources: readonly number[],
@@ -721,6 +758,8 @@ export function referenceAnswer(
         }
       case 'graph':
         return { sort: 'graph', graphs: referenceGraphItems(paths, sources) }
+      case 'components':
+        return { sort: 'components', components: referenceComponents(sources.flatMap(source => paths.graph(source) ?? [])) }
     }
   }
 
