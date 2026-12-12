@@ -1,6 +1,3 @@
-use std::sync::Arc;
-
-use crate::graph::records::Records;
 use crate::overlay::chunks::{MAX_VALUE_DEPTH, deeper};
 use crate::overlay::error::{Read, refused};
 use crate::overlay::json::{Id, Pool};
@@ -116,12 +113,13 @@ impl Held {
     pub fn document(&mut self, store: &mut Store) -> Read<String> {
         let mut document = store.document()?;
         let numbering = store.numbering(store.size())?;
+        let records = store.prefix(store.size())?.numbered_records(&numbering)?;
         let spec = store.shared_spec().clone();
-        let records = Records::parse(&spec, document.as_bytes())?;
-        let graph = Graph::new(&spec, Arc::new(records));
+        let graph = Graph::new(&spec, records);
         let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(f64::INFINITY));
         let mut texts = Texts::default();
         let mut positioned = Vec::new();
+        let mut held_values = Vec::new();
         for owner in self.owners.all() {
             let Declaration::Overlay {
                 subject,
@@ -156,6 +154,10 @@ impl Held {
                 };
                 values.insert(positions, value);
             }
+            let mut distinct: Vec<Id> = values.values().copied().collect();
+            distinct.sort_unstable();
+            distinct.dedup();
+            held_values.push((owner.key.clone(), distinct));
             positioned.push(Positioned {
                 key: owner.key.clone(),
                 subject: subject.clone(),
@@ -169,7 +171,13 @@ impl Held {
             let (subject, key) = (overlay.subject.clone(), overlay.key.clone());
             add_by_kind(&mut kinds, &subject, &key, overlay);
         }
-        let layouts = layouts_of(&mut trees, kinds)?;
+        let written = write_overlays(
+            &spec,
+            &self.owners,
+            &mut self.values,
+            held_values,
+            &mut |lay| layouts_of(&mut trees, std::mem::take(&mut kinds), lay),
+        )?;
         drop(trees);
         for overlay in positioned {
             if overlay.matched != overlay.held {
@@ -181,14 +189,15 @@ impl Held {
                 ))?);
             }
         }
-        write_overlays(&spec, &self.owners, &mut self.values, layouts)?
-            .append_to(&spec, &mut document);
+        written.append_to(&spec, &mut document);
         Ok(document)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::overlay::error::Refusal;
     use crate::spec::Spec;

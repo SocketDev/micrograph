@@ -3,7 +3,7 @@ use crate::overlay::json::Id;
 use crate::overlay::load::{Loaded, LoadedOverlay};
 use crate::overlay::registry::Declaration;
 use crate::overlay::trees::Trees;
-use crate::overlay::write::Layout;
+use crate::overlay::write::{Lay, Layout, WrittenOverlays, write_overlays};
 
 /// An overlay's values by subject, asked in walk order.
 pub trait Subjects {
@@ -55,8 +55,9 @@ pub fn add_by_kind<S>(kinds: &mut ByKind<S>, kind: &str, key: &str, subjects: S)
 }
 
 /// Each overlay laid out for writing, a scoped record for each parent scope
-/// of its kind with a value, its subjects in walk order.
-pub fn layouts_of<S: Subjects>(trees: &mut Trees, kinds: ByKind<S>) -> Read<Vec<Layout>> {
+/// of its kind with a value, its subjects in walk order, each given to `lay`
+/// as the walk leaves its scope.
+pub fn layouts_of<S: Subjects>(trees: &mut Trees, kinds: ByKind<S>, lay: &mut Lay) -> Read<()> {
     let records = trees.graph.records.clone();
     let starts: Vec<i32> = (0..trees.spec().kinds.len() as i32)
         .map(|kind| trees.graph.block(kind).first().copied().unwrap_or(0))
@@ -67,17 +68,17 @@ pub fn layouts_of<S: Subjects>(trees: &mut Trees, kinds: ByKind<S>) -> Read<Vec<
             .map(|&position| (position - starts[records.kind_of(position) as usize]) as u64)
             .collect()
     };
-    let mut layouts = Vec::new();
-    let mut flush = |layout: &mut Layout, scope: Vec<u64>| {
+    let mut flush = |layout: &mut Layout, scope: Vec<u64>| -> Read<()> {
         let full = std::mem::take(&mut layout.subjects);
         let scope = std::mem::replace(&mut layout.scope, scope);
         if full.iter().any(Option::is_some) {
-            layouts.push(Layout {
+            lay(Layout {
                 key: layout.key.clone(),
                 scope,
                 subjects: full,
-            });
+            })?;
         }
+        Ok(())
     };
     for (kind, overlays) in kinds {
         let mut overlays: Vec<(S, Layout)> = overlays
@@ -98,7 +99,7 @@ pub fn layouts_of<S: Subjects>(trees: &mut Trees, kinds: ByKind<S>) -> Read<Vec<
                 last = Some(parent.to_vec());
                 let scope = scope_of(parent);
                 for (_, layout) in overlays.iter_mut() {
-                    flush(layout, scope.clone());
+                    flush(layout, scope.clone())?;
                 }
             }
             for (subjects, layout) in overlays.iter_mut() {
@@ -107,20 +108,23 @@ pub fn layouts_of<S: Subjects>(trees: &mut Trees, kinds: ByKind<S>) -> Read<Vec<
             Ok(())
         })?;
         for (_, layout) in overlays.iter_mut() {
-            flush(layout, Vec::new());
+            flush(layout, Vec::new())?;
         }
     }
-    Ok(layouts)
+    Ok(())
 }
 
-pub fn loaded_layouts(loaded: &mut Loaded) -> Read<Vec<Layout>> {
+/// A loaded document's overlays written again, its overlays' distinct
+/// values collected before the walk lays out their records.
+pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
     let Loaded {
         owners,
         overlays,
         trees,
-        ..
+        values,
     } = loaded;
     let mut kinds = ByKind::new();
+    let mut held = Vec::new();
     for owner in owners.all() {
         if !matches!(owner.spec, Declaration::Overlay { written: true, .. }) {
             continue;
@@ -131,6 +135,20 @@ pub fn loaded_layouts(loaded: &mut Loaded) -> Read<Vec<Layout>> {
         else {
             continue;
         };
+        let mut distinct: Vec<Id> = overlay
+            .records
+            .iter()
+            .flat_map(|record| {
+                record
+                    .reading
+                    .used
+                    .iter()
+                    .map(|&k| record.reading.listed[k])
+            })
+            .collect();
+        distinct.sort_unstable();
+        distinct.dedup();
+        held.push((owner.key.clone(), distinct));
         let cursor = Cursor {
             overlay,
             record: None,
@@ -138,5 +156,8 @@ pub fn loaded_layouts(loaded: &mut Loaded) -> Read<Vec<Layout>> {
         };
         add_by_kind(&mut kinds, &overlay.kind, &owner.key, cursor);
     }
-    layouts_of(trees, kinds)
+    let spec = trees.shared_spec().clone();
+    write_overlays(&spec, owners, values, held, &mut |lay| {
+        layouts_of(trees, std::mem::take(&mut kinds), lay)
+    })
 }

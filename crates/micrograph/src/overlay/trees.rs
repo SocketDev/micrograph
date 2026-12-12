@@ -102,6 +102,10 @@ impl Trees {
         &self.spec
     }
 
+    pub fn shared_spec(&self) -> &Arc<Spec> {
+        &self.spec
+    }
+
     pub fn depth(&self, kind: &str) -> Read<usize> {
         Ok(self.subject(kind)?.levels.len())
     }
