@@ -8,6 +8,7 @@ One query language for graphs of any spec. A query is a JSON tree (§2) that `Q`
 - **Reachability:** regular path queries with non-counting `*`/`+`, as in SPARQL 1.1 property paths (W3C Recommendation 2013, §9.4, §18.4). Polynomial by the product construction (Mendelzon, Wood, SIAM J. Comput. 1995, Lemma 1).
 - **Fixpoints:** crossings, `reaches`, `dependents`, `dependencies` and `introducedBy` are least fixpoints of positive Datalog (AHV Thm 12.3.4). Negation (`except`, `where … not`, and `dropped`'s difference of two searches) applies only to finished operands, so every query is stratified (AHV §15.2).
 - **Removal:** the states a set dominates are those every path from the root states to them passes through it (Lengauer, Tarjan, ACM TOPLAS 1979, §1). The General Step they recount there finds them, the set contracted to one vertex: a search from the roots that avoids the set misses exactly them.
+- **Depths:** breadth-first search reaches states in order of their distance from its start (Cormen, Leiserson, Rivest, Stein, *Introduction to Algorithms*, 3rd ed., 2009, §22.2). Several starts are one, a start before them all.
 - **Paths:** path modes and selectors from GQL and SQL/PGQ (Deutsch et al., SIGMOD 2022, §5, §5.1). An unbounded repetition needs a restrictor or a selector, and a selector partitions paths by their endpoints.
 - **Value predicates:** filters as in JSONPath (RFC 9535, §2.3.5): `and`, `or`, `not` and an existence test. `==` or `<` between values of two types is false (§2.3.5.2.2), and a valid query raises no error as it runs (§2.1); an ill-typed one is refused before (§2.4), here against the registry's declared types (C7). `in` is SPARQL 1.1's `IN` (§17.4.1.9), but never empty. Logic is two-valued, unlike SPARQL's errors (§17.2): under C7, a value a test does not fit arises only in a union.
 - **Counts:** the counting semiring ℕ (Green, Karvounarakis, Tannen, PODS 2007, §3).
@@ -78,6 +79,7 @@ Subjects ::= { op: "subjects", kind: Name, field?: Name, match?: Arg }      -- f
 Paths    ::= { op: "paths", walk: Name, cross?: Entry, sources: Nodes, targets: Nodes }
            | Let<Paths> | Ref
 Answer   ::= { op: "count" | "all" | "reaches" | "graph", input: Paths }
+           | { op: "depth", input: Paths, bySource: Bool }
            | { op: "shortest", input: Paths, k: Pos }
            | { op: "why", packages: Nodes, k: Pos, sources?: Nodes, cross?: Entry,
                total: Bool, bySource: Bool }                                  -- §5
@@ -217,11 +219,14 @@ The **graph** of `s` is the states and edges on some walk from a root state of `
 | Selector | Partition | Answer per partition | Cost |
 |---|---|---|---|
 | `count` | `(s, t)` | the number of paths, exact | linear in the graph once, then in each source's graph or in the states with a path to each target, for whichever of the sources and targets with a path are fewer |
+| `depth` | `t`, or `(s, t)` with `bySource` | the fewest states of a path, from any source or from `s` | linear in the graph once; with `bySource`, as `count` |
 | `shortest k` | `(s, t)` | the first `k` paths in path order | bounded before listing (§6) |
 | `all` | `(s, t)` | every path, as places, and their exact count (§6) | as `count`, then linear in its canonical routes (§4.5) and places |
 | `reaches` | `s` | whether any path exists, and the caveat from `s` (§7) | linear |
 | `graph` | `s` | the graph of `s`, as the blocks of its reads (§6) | linear |
 | `sources` | — | the sources with a path, as nodes | linear |
+
+Without `bySource`, `depth` reads the sources as one source whose root states are theirs. A depth is the number of states of `shortest 1`'s path, so the edges from the source, a root state being one: a target the source lists directly has depth 1, as a direct dependent does in `dependents` (§5).
 
 **Path order:** fewer states first, then the lexicographically lesser sequence of `(source, node)` positions.
 
@@ -313,6 +318,7 @@ Rule    ::= "param" | "limit"                              -- §9
 | nodes | positions | ascending |
 | subjects | subject paths | RS §8 order of the kind |
 | `count` | `{source, target, count}`, count exact | source, then target |
+| `depth` | `{source?, target, depth}` | source, then target |
 | `shortest` | `{source, target, chains: [Chain*], paths: [Nat+]}` | source, target; paths in path order |
 | `all` | `{source, target, count, places: [Place*], starts: [Nat+]}` | source, target; places as numbered; starts ascending |
 | `reaches` | `{source, reaches, unresolved: [Nat*], incomplete: [Nat*]}`, every source | source |
@@ -338,7 +344,7 @@ Rule    ::= "param" | "limit"                              -- §9
   - Places are numbered from 0 across the value's items in order: place `i` is entry `i` of the items' `places` joined. An item's `places` are those reached from its `starts` that no earlier item lists: depth first from each start in order, along `c` in order, each place takes the next number after its `c`. So `c` precedes its place.
 - Walk answers are keyed by node, not subject: a reading depends only on its source node (RS §5). `at(subjects(K), …)` maps nodes to subjects.
 - Counts are natural numbers of any size.
-- `count`, `shortest` and `all` leave out pairs with no path; only `reaches` lists every source.
+- `count`, `depth`, `shortest` and `all` leave out pairs with no path; only `reaches` lists every source.
 
 ## 7. Unresolved nodes and the caveat
 
@@ -402,6 +408,7 @@ RS §10's micrograph.
 
   - `a` reads 1.0.2 through guava (6) in `main` (12) and `test` (14). `b` reaches it only by crossing from its dependency on `a` (8) into both, so its paths continue `a`'s chains 1 and 3. Its own reading rewrites jimfs's guava (6) to 10, which brings in 1.0.1.
   - With `cross: "matching"`, `b`'s `main` enters only `a`'s `main` (12), and `b`'s total is 1.
+- `depth` of `paths("group", "all", nodes("member"), deps(failureaccess 1.0.2))` with `bySource` is `[{"source":15,"target":5,"depth":2}, {"source":16,"target":5,"depth":3}]`, the lengths of `why`'s first paths; without, `[{"target":5,"depth":2}]`.
 - `introducedBy` of the same package with `cross: "all"` is `[[19,18,15,12,6], [19,18,15,14,6], [19,18,16,13,8]]`.
 - `dependents` of failureaccess 1.0.1 is `[2, 3]`: in `b`'s reading, jimfs steps to the replacing guava (10), which brings in 1.0.1. With `depth: 1` it is `[2]`.
 - `dependencies` of jimfs is `[0, 2]`, by the same reading. With `depth: 1` it is `[2]`. `follow(steps("group", deps(jimfs)), "subject")`, unrewritten, is `[1, 2]`.
@@ -440,4 +447,4 @@ RS §10's micrograph.
 | `into` | `reaches` over `paths` with `cross` | |
 | `chains` | `why`, or `shortest k` over `paths` with `cross` | packages as targets via `deps` |
 | `GraphAttribution`, `identityCounts` | removed | |
-| — | `graph`, `sources`, `introducedBy`, `dependents`, `dependencies`, `dropped`, `variants`, `explain` | §4.4, §5 |
+| — | `graph`, `sources`, `depth`, `introducedBy`, `dependents`, `dependencies`, `dropped`, `variants`, `explain` | §4.4, §5 |

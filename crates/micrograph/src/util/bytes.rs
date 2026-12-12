@@ -230,6 +230,9 @@ mod tests {
     use rustc_hash::{FxHashMap, FxHashSet};
 
     use super::{HeapBytes, arc_bytes, arc_slice_bytes};
+    use crate::query::overlays::ValuesBuilder;
+    use crate::spec::Spec;
+    use crate::store::Store;
     use crate::util::packed::Packed;
 
     struct Counting;
@@ -317,5 +320,45 @@ mod tests {
         }
         assert_eq!(allocated(|| Arc::new([0u8; 3])).1, arc_bytes::<[u8; 3]>());
         assert_eq!(allocated(|| Arc::new(0u128)).1, arc_bytes::<u128>());
+    }
+
+    #[test]
+    fn sizes_what_stores_and_overlay_values_allocate() {
+        let corpus = concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/");
+        let read = |path: &str| std::fs::read(format!("{corpus}{path}")).expect(path);
+        let spec = Arc::new(
+            Spec::compile(&String::from_utf8(read("specs/micro-sbom.json")).expect("UTF-8"))
+                .expect("a spec"),
+        );
+        let document = |name: &str| read(&format!("documents/{name}.json"));
+        let cases: [(Option<&str>, &[&str]); 2] = [
+            (Some("spec-example"), &[]),
+            (None, &["crossed-cycles", "workspaces-1", "modules-2"]),
+        ];
+        for (loaded, added) in cases {
+            let loaded = loaded.map(document);
+            let added: Vec<Vec<u8>> = added.iter().map(|name| document(name)).collect();
+            let (store, bytes) = allocated(|| {
+                let mut store = Store::new(spec.clone());
+                if let Some(loaded) = &loaded {
+                    store.load(loaded).expect("loads");
+                }
+                for document in &added {
+                    store.add_document(document, false).expect("adds");
+                }
+                store.numbering(store.size()).expect("numbered");
+                store
+            });
+            assert_eq!(store.held_bytes(), bytes);
+        }
+        for count in [0, 1, 5, 100] {
+            sized_as_allocated(|| {
+                let mut values = ValuesBuilder::default();
+                for at in 0..count {
+                    values.push_text(&[at % 3, at / 3, at], if at % 4 == 0 { "a" } else { "b" });
+                }
+                values.done()
+            });
+        }
     }
 }

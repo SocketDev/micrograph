@@ -4,6 +4,7 @@ use crate::build::{Builder, Mark};
 use crate::graph::records::Records;
 use crate::graph::unknown::UnknownParts;
 use crate::spec::Spec;
+use crate::util::bytes::{HeapBytes, shared_bytes};
 use crate::work::{Done, error};
 
 mod compose;
@@ -73,6 +74,12 @@ impl Numbering {
         spec.blocks
             .iter()
             .flat_map(|&kind| self.tables[kind as usize].iter().copied())
+    }
+}
+
+impl HeapBytes for Numbering {
+    fn heap_bytes(&self) -> usize {
+        self.tables.heap_bytes() + self.positions.heap_bytes() + self.starts.heap_bytes()
     }
 }
 
@@ -154,6 +161,16 @@ impl Store {
 
     pub fn spec(&self) -> &Spec {
         self.builder.spec()
+    }
+
+    /// The bytes its nodes, their index and the numberings it keeps hold.
+    pub fn held_bytes(&self) -> usize {
+        let numbered = self.numbered.as_ref().map_or(0, shared_bytes);
+        let read = match (&self.read, &self.numbered) {
+            (Some(read), Some(numbered)) if Arc::ptr_eq(read, numbered) => 0,
+            (read, _) => read.as_ref().map_or(0, shared_bytes),
+        };
+        self.builder.heap_bytes() + numbered + read
     }
 
     /// How many roll-backs dropped nodes.

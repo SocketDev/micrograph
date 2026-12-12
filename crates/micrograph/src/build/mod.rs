@@ -10,6 +10,7 @@ use crate::graph::layout::Layout;
 use crate::graph::nodes::{Alike, copy_rows, list_break, node_breaks, same_rows, slots_of};
 use crate::graph::records::{Records, read_records};
 use crate::spec::{Arity, Slot, Spec};
+use crate::util::bytes::{HeapBytes, shared_bytes, table_bytes};
 use crate::util::interner::Symbol;
 use crate::work::{Done, Fail, error};
 
@@ -43,6 +44,17 @@ pub struct Builder {
     pub(crate) loaded: bool,
     /// Whether any write reached its rows since it was last cleared.
     pub(crate) touched: bool,
+}
+
+// Rows shared with a prefix being read count here too.
+impl HeapBytes for Builder {
+    fn heap_bytes(&self) -> usize {
+        shared_bytes(&self.rows)
+            + table_bytes::<i32>(self.index.capacity())
+            + self.cycles.heap_bytes()
+            + self.targets.heap_bytes()
+            + self.ends.heap_bytes()
+    }
 }
 
 /// What a builder held, to roll back to.

@@ -7,7 +7,7 @@ use crate::query::counts::Count;
 use crate::query::engine::{Failure, Nodes, Occurrences, Universe, Value};
 use crate::query::explain::{ExplainItems, Explanation};
 use crate::query::relation::{
-    Chain, Chained, Dropped, GraphItem, GraphItems, Placed, WhyItem, WhyItems,
+    Chain, Chained, Depth, Dropped, GraphItem, GraphItems, Placed, WhyItem, WhyItems,
 };
 use crate::query::subjects::{Space, SubjectSet};
 use crate::work::{Budget, Done, Fail, Stats, Ticket, Work, error};
@@ -446,6 +446,18 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    fn depth(&mut self, item: &Depth) {
+        self.raw(r#"{"depth":"#);
+        self.number(item.depth);
+        if let Some(source) = item.source {
+            self.raw(r#","source":"#);
+            self.number(source);
+        }
+        self.raw(r#","target":"#);
+        self.number(item.target);
+        self.raw("}");
+    }
+
     fn dropped(&mut self, item: &Dropped) -> Done<()> {
         self.raw(r#"{"incomplete":"#);
         self.numbers(&item.incomplete)?;
@@ -546,6 +558,7 @@ impl<'a> Writer<'a> {
                 self.number(*target);
                 self.raw("}");
             }
+            Value::Depths(depths) => self.depth(&depths[at]),
             Value::Reaches(reaches) => {
                 let each = &reaches[at];
                 self.raw(r#"{"incomplete":"#);
@@ -607,6 +620,7 @@ impl Items {
             Value::Nodes(found) if !written_whole(found) => found.nodes.len(),
             Value::Rewrites(uses) => uses.len(),
             Value::PathCounts(counts) => counts.len(),
+            Value::Depths(depths) => depths.len(),
             Value::Reaches(reaches) => reaches.len(),
             Value::Shortest(found) => found.items.len(),
             Value::All(found) => found.len(),
@@ -646,6 +660,7 @@ fn listed(value: &Value) -> Option<&'static str> {
         Value::Relation(_) => unreachable!("compile refuses a relation as an answer"),
         Value::Rewrites(_) => "rewrites",
         Value::PathCounts(_) => "counts",
+        Value::Depths(_) => "depths",
         Value::Reaches(_) => "reaches",
         Value::Graphs(_) => "graphs",
         Value::Shortest(_)
@@ -821,7 +836,7 @@ mod tests {
     use crate::query::explain::{Attribution, Explanation};
     use crate::query::node::{LIMITS, Node, compile};
     use crate::query::overlays::Overlays;
-    use crate::query::relation::{Chain, Chained, Place, Placed, Reach, WhyItem};
+    use crate::query::relation::{Chain, Chained, Depth, Place, Placed, Reach, WhyItem};
     use crate::query::subjects::Space;
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
@@ -1019,6 +1034,14 @@ mod tests {
                     let (source, target, found) = &counts[at];
                     json!({ "source": source, "target": target, "count": count(found) })
                 }
+                Value::Depths(depths) => {
+                    let each = &depths[at];
+                    let mut written = json!({ "target": each.target, "depth": each.depth });
+                    if let Some(source) = each.source {
+                        written["source"] = json!(source);
+                    }
+                    written
+                }
                 Value::Reaches(reaches) => {
                     let each = &reaches[at];
                     json!({ "source": each.source, "reaches": each.reaches, "unresolved": each.unresolved, "incomplete": each.incomplete })
@@ -1193,6 +1216,18 @@ mod tests {
                 (1, 2, Count::Small(u64::MAX)),
                 (3, 4, big.clone()),
             ])),
+            Value::Depths(Arc::new(vec![
+                Depth {
+                    source: Some(1),
+                    target: 2,
+                    depth: u32::MAX,
+                },
+                Depth {
+                    source: None,
+                    target: 4,
+                    depth: 1,
+                },
+            ])),
             Value::Reaches(Arc::new(vec![Reach {
                 source: 1,
                 reaches: true,
@@ -1302,7 +1337,7 @@ mod tests {
         }
         sorts.sort_unstable();
         sorts.dedup();
-        assert_eq!(sorts.len(), 11);
+        assert_eq!(sorts.len(), 12);
     }
 
     #[test]

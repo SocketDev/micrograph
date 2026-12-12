@@ -96,6 +96,7 @@ export type GraphQueryNode =
     }
   | { readonly op: 'rewrites'; readonly walk: string; readonly input: GraphQueryNode }
   | { readonly op: 'count'; readonly input: GraphQueryNode }
+  | { readonly op: 'depth'; readonly input: GraphQueryNode; readonly bySource: boolean }
   | { readonly op: 'shortest'; readonly input: GraphQueryNode; readonly k: number }
   | {
       readonly op: 'paths'
@@ -141,6 +142,7 @@ export type GraphQuerySort =
   | 'nodes'
   | 'rewrites'
   | 'count'
+  | 'depth'
   | 'shortest'
   | 'all'
   | 'reaches'
@@ -329,6 +331,10 @@ export class PathsExpr<W extends string> extends QueryExpr<`paths:${W}`> {
   }
   count(): QueryExpr<'count'> {
     return new QueryExpr({ op: 'count', input: this.node }, 'count')
+  }
+  /** Per target, or per source and target with `bySource`, the fewest states of a path to it. */
+  depth(options: { readonly bySource?: boolean } = {}): QueryExpr<'depth'> {
+    return new QueryExpr({ op: 'depth', input: this.node, bySource: options.bySource ?? false }, 'depth')
   }
   /** The first `k` paths per source and target, in path order. */
   shortest(k: number): QueryExpr<'shortest'> {
@@ -565,7 +571,7 @@ export type GraphOverlayView = {
   /** The registry's declaration of overlay `name`, none for a shared type or a name it lacks. */
   specOf(name: string): GraphOverlaySpec<unknown> | undefined
   forEachText(name: string, visit: (positions: readonly number[], text: string) => void): Promise<void>
-  /** @internal Values the engine read itself, which `forEachText` would visit; none to visit them. */
+  /** @internal The values as the engine takes them, which `forEachText` would visit; none to visit them. */
   engineValues?(name: string): Promise<NativeOverlayValues | undefined>
 }
 
@@ -664,6 +670,9 @@ export type GraphCount = number | bigint
 
 export type GraphPathCount = { readonly source: number; readonly target: number; readonly count: GraphCount }
 
+/** Without `bySource`, one per target over every source. */
+export type GraphDepth = { readonly source?: number; readonly target: number; readonly depth: number }
+
 /** A state, then the ids of the places a path may take after it, once per edge it takes there. */
 export type GraphPlace = readonly [read: number, node: number, ...next: number[]]
 
@@ -749,6 +758,7 @@ export type GraphQueryValue =
   | { readonly sort: 'occurrences'; readonly occurrences: GraphOccurrences }
   | { readonly sort: 'rewrites'; readonly rewrites: readonly GraphRewriteUse[] }
   | { readonly sort: 'count'; readonly counts: readonly GraphPathCount[] }
+  | { readonly sort: 'depth'; readonly depths: readonly GraphDepth[] }
   | { readonly sort: 'shortest'; readonly listings: readonly GraphShortestListing[] }
   | { readonly sort: 'all'; readonly listings: readonly GraphAllListing[] }
   | { readonly sort: 'reaches'; readonly reaches: readonly GraphReach[] }
@@ -886,6 +896,14 @@ function hostKinds(host: GraphQueryHost): { unresolved: string[]; kinds: Record<
   return { unresolved, kinds }
 }
 
+export type GraphQueryHeldBytes = {
+  readonly records: number
+  readonly index: number
+  readonly overlays: number
+  readonly caches: number
+  readonly total: number
+}
+
 type Built = { readonly engine: NativeEngine; readonly unresolved: string[]; readonly kinds: Record<string, string> }
 
 // What `ofStore` built, taken by the constructor it calls; set nowhere else.
@@ -921,6 +939,19 @@ export class GraphQueryEngine {
     this.defaultCacheLimit = this.engine.defaultCacheLimit()
   }
 
+  /**
+   * Frees its records, model, caches and overlay values, and the answers of
+   * its streams and subject sets, now, or as a run in flight ends. Every
+   * later call throws.
+   */
+  close(): void {
+    this.engine.close()
+  }
+
+  [Symbol.dispose](): void {
+    this.close()
+  }
+
   /** Keeps at most `bytes` of cache entries between runs, from the next run's start or end on. */
   setCacheLimit(bytes: number): void {
     try {
@@ -928,6 +959,17 @@ export class GraphQueryEngine {
     } catch (error) {
       throw rethrown(error)
     }
+  }
+
+  /**
+   * The bytes the engine holds: its records, the per-node tables over them and the numbering it
+   * reads positions by, the overlay values sent to it, and its model and other cache entries.
+   * What it shares with the store it was built from, with overlays or with other engines counts
+   * in each.
+   */
+  heldBytes(): GraphQueryHeldBytes {
+    const { records, index, overlays, caches } = this.engine.heldBytes()
+    return { records, index, overlays, caches, total: records + index + overlays + caches }
   }
 
   /**
@@ -1082,7 +1124,7 @@ export class GraphQueryEngine {
       }
       const read = await overlays.engineValues?.(name)
       if (read) {
-        this.engine.overlayValuesOf(name, read)
+        rethrowingNow(() => this.engine.overlayValuesOf(name, read))
         this.sent.set(name, revision)
         continue
       }
@@ -1094,10 +1136,10 @@ export class GraphQueryEngine {
         starts.push(paths.length)
         texts.push(text)
       })
-      this.engine.overlayValues(name, Uint32Array.from(starts), Int32Array.from(paths), texts)
+      rethrowingNow(() => this.engine.overlayValues(name, Uint32Array.from(starts), Int32Array.from(paths), texts))
       this.sent.set(name, revision)
     }
-    this.engine.overlayRevision(revision)
+    rethrowingNow(() => this.engine.overlayRevision(revision))
   }
 
   private valueOf(value: NativeQueryValue, chunk: NativeChunk): GraphQueryValue {
@@ -1189,6 +1231,8 @@ function joined(runs: readonly GraphQueryValue[]): GraphQueryValue {
       return { sort: 'rewrites', rewrites: entries(runs, 'rewrites', run => run.rewrites) }
     case 'count':
       return { sort: 'count', counts: entries(runs, 'count', run => run.counts) }
+    case 'depth':
+      return { sort: 'depth', depths: entries(runs, 'depth', run => run.depths) }
     case 'shortest':
       return { sort: 'shortest', listings: entries(runs, 'shortest', run => run.listings) }
     case 'all':
