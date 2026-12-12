@@ -125,7 +125,7 @@ describe('a spec compiled natively', () => {
 
   it('throws a refusal as a GraphSpecError', () => {
     const spec = { ...MICRO_SBOM_SPEC, source: '{}' }
-    expect(() => new GraphQueryEngine(NATIVE, spec, new Uint8Array())).toThrow(
+    expect(() => new GraphQueryEngine(spec, new Uint8Array())).toThrow(
       new GraphSpecError('Spec blocks: is no list'),
     )
   })

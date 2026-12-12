@@ -6,7 +6,6 @@ import { parseArgs, promisify } from 'node:util'
 import { brotliCompress } from 'node:zlib'
 
 import { MICRO_SBOM_SPEC, isObject } from '@socketsecurity/micrograph/document'
-import { engine } from '@socketsecurity/micrograph/engine'
 import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
 import { LockfileWorkspace, lockfileGraph } from '@socketsecurity/micrograph/lockfile'
 import { exportMicroSBOM } from '@socketsecurity/micrograph/micro-sbom-export'
@@ -577,7 +576,7 @@ export async function startExplorer({ document, source, port = 0 }: ExplorerOpti
   const overlays = development ? await MicroSBOMOverlays.load(doc, (id: string) => id, REGISTRY) : undefined
   const loadMs = performance.now() - loadStarted
   const engineStarted = performance.now()
-  const explorer = new Explorer(new GraphQueryEngine(engine(), MICRO_SBOM_SPEC, document, overlays ? { overlays } : {}), development)
+  const explorer = new Explorer(new GraphQueryEngine(MICRO_SBOM_SPEC, document, overlays ? { overlays } : {}), development)
   const engineMs = performance.now() - engineStarted
   const labels = labeller(index)
   const { band, rank, dependsOn } = topology(index)

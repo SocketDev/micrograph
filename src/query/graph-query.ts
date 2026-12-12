@@ -1,9 +1,9 @@
+import { engine } from '../engine/engine.js'
 import { GraphRecordError, engineError } from '../graph/graph-errors.js'
 import { isJsonValue } from '../util/canonical-json.js'
 
 import type { GraphSpec } from '../graph/graph-spec.js'
 import type {
-  GraphQueryNative,
   NativeEngine,
   NativeListOptions,
   NativeChunk,
@@ -840,7 +840,6 @@ export class GraphQueryEngine {
 
   /** `document` is the document's JSON text. */
   constructor(
-    native: GraphQueryNative,
     readonly spec: GraphSpec,
     document: Uint8Array,
     readonly host: GraphQueryHost = {},
@@ -855,6 +854,7 @@ export class GraphQueryEngine {
       }
     }
     try {
+      const native = engine()
       this.engine = new native.NativeEngine(new native.NativeSpec(spec.source), document, host.overlays !== undefined, unresolved, kinds)
     } catch (error) {
       throw rethrown(error)

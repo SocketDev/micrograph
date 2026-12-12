@@ -21,7 +21,7 @@ export function documentText(doc: unknown): Uint8Array {
 }
 
 export function queryEngine(spec: GraphSpec, doc: unknown, host: GraphQueryHost = {}): GraphQueryEngine {
-  return new GraphQueryEngine(NATIVE, spec, documentText(documentOf(spec, doc)), host)
+  return new GraphQueryEngine(spec, documentText(documentOf(spec, doc)), host)
 }
 
 type ValueOf<S extends GraphQueryValue['sort']> = Extract<GraphQueryValue, { readonly sort: S }>

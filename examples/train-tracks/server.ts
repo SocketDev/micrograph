@@ -2,7 +2,6 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 
-import { engine } from '@socketsecurity/micrograph/engine'
 import { GraphQueryEngine } from '@socketsecurity/micrograph/graph-query'
 import { compileGraphSpec } from '@socketsecurity/micrograph/graph-spec'
 import { GraphRecordError, GraphTextError } from '@socketsecurity/micrograph/graph-errors'
@@ -196,7 +195,7 @@ export async function answer(text: string): Promise<Answer> {
   at = performance.now()
   let queries: GraphQueryEngine
   try {
-    queries = new GraphQueryEngine(engine(), SPEC, bytes)
+    queries = new GraphQueryEngine(SPEC, bytes)
   } catch (error) {
     timings.buildMs = since(at)
     return refused([refusal(error)], minifiedBytes)

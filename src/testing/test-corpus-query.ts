@@ -297,7 +297,7 @@ export async function wrapperAnswer(
 ): Promise<unknown> {
   let engine: GraphQueryEngine
   try {
-    engine = new GraphQueryEngine(NATIVE, spec, document, {
+    engine = new GraphQueryEngine(spec, document, {
       ...(overlays === undefined ? {} : { overlays: overlayView(overlays) }),
       unresolvedOverlays,
     })

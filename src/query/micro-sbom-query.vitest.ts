@@ -46,7 +46,7 @@ async function engine(
   const node = (position: number) => numbering.nodeAt(position) ?? -1
   overlays.set('socket.unknown', [node(0)], true)
   overlays.set('maven.scope', [13, 12, 11, 6, 2].map(node), 'test')
-  return microSBOMQueryEngine(NATIVE, documentText(microSBOMOf(DOC)), overlays, { unresolvedOverlays })
+  return microSBOMQueryEngine(documentText(microSBOMOf(DOC)), overlays, { unresolvedOverlays })
 }
 
 const USES = Q.subjects('group').under('use')
@@ -119,7 +119,7 @@ describe('the caveat of a lowering', () => {
     const numbering = await overlays.store.numbering()
     const node = (position: number) => numbering.nodeAt(position) ?? -1
     overlays.state('writtenAt', [9, 8, 7, 5].map(node), { file: 'a.lock' })
-    const found = microSBOMQueryEngine(NATIVE, documentText(microSBOMOf(UNREACHED)), overlays, {
+    const found = microSBOMQueryEngine(documentText(microSBOMOf(UNREACHED)), overlays, {
       unresolvedOverlays: ['writtenAt'],
     })
     return (await found.run(found.compile(query))).problems

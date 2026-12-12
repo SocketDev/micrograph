@@ -436,7 +436,7 @@ describe('the native core rules', () => {
         await expect(read).rejects.toHaveProperty('message', `text:\n${refused}`)
         let error: unknown
         try {
-          new GraphQueryEngine(NATIVE, MICRO_SBOM_SPEC, bytes)
+          new GraphQueryEngine(MICRO_SBOM_SPEC, bytes)
         } catch (thrown) {
           error = thrown
         }
