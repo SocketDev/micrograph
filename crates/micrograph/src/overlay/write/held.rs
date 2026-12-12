@@ -183,6 +183,15 @@ impl Held {
         })
     }
 
+    /// Drops every value and overlay it holds, keeping its owners.
+    pub fn release(&mut self) {
+        self.values = Pool::default();
+        self.overlays = Vec::new();
+        self.aliases = HashMap::default();
+        self.batch = None;
+        self.accepted = None;
+    }
+
     fn intact(&self, store: &Store) -> Done<()> {
         if !store.intact(self.cuts, self.named) {
             return error("The store rolled back nodes overlay values name");

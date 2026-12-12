@@ -650,6 +650,36 @@ describe('MicroSBOMStore', () => {
     expect(await textOf(a)).toBe(await text(reactor))
   })
 
+  it('frees its nodes on close, then refuses every read and write', async () => {
+    const store = await storeOf(reactor)
+    const other = await storeOf(reactor)
+    store.close()
+    expect(store.size).toBe(0)
+    expect(() => store.add({ kind: 'package', id: 'a@1' })).toThrow(/closed/)
+    await expect(store.numbering()).rejects.toThrow(/closed/)
+    await expect(other.addStore(store)).rejects.toThrow(/closed/)
+    await expect(store.addStore(other)).rejects.toThrow(/closed/)
+    expect(await textOf(other)).toBe(await text(reactor))
+  })
+
+  it('refuses a write in flight as it closes, holding nothing', async () => {
+    const document = await text(reactor)
+    for (const write of [
+      (store: MicroSBOMStore<string>) => store.addDocument(document),
+      (store: MicroSBOMStore<string>) => store.loadWritten(document),
+    ]) {
+      const store = newStore()
+      const writing = write(store)
+      await Promise.resolve()
+      // Blocks this thread, not the engine's, so the write ends natively before close.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+      store.close()
+      await expect(writing).rejects.toThrow(/closed/)
+      expect(store.size).toBe(0)
+      await expect(store.numbering()).rejects.toThrow(/closed/)
+    }
+  })
+
   it('composes only what its producers reach', async () => {
     const store = await storeOf(reactor)
     store.add({ kind: 'member', key: 'unreached' })

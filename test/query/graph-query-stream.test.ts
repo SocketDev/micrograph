@@ -162,6 +162,10 @@ function counted(largestBytes?: number): {
     setCacheLimit(bytes: number): void {
       this.#engine.setCacheLimit(bytes)
     }
+
+    close(): void {
+      this.#engine.close()
+    }
     async start(node: string, params: string[], options: string): Promise<NativeCursor> {
       started++
       sent.push(options)

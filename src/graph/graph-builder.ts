@@ -364,12 +364,13 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   readonly spec: GraphSpec
   /** @internal */
   readonly native: NativeStore
-  private readonly view: StoredView
+  private view: StoredView
   // Nodes the engine holds outside a write in flight.
   private held = 0
   // What the store is doing that takes no other writes.
   private writing: string | undefined
   private queue: Promise<unknown> = Promise.resolve()
+  private closed = false
   private numbered: Promise<GraphBuilderNumbering<Kind>> | undefined
   private documentNumbered: Promise<GraphBuilderNumbering<Kind>> | undefined
   /** What adding documents and stores with `dropUnknown` dropped. */
@@ -508,9 +509,16 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
       this.writing = writing
       try {
         const written = await write()
+        if (this.closed) {
+          throw new Error('The store is closed')
+        }
         this.settle()
         return written
       } catch (error) {
+        if (this.closed) {
+          this.forget()
+          throw error
+        }
         try {
           this.native.rollBack(mark)
         } catch {
@@ -666,13 +674,35 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     } catch (error) {
       throw this.refused(error)
     }
-    for (;;) {
-      const read = await this.engine(text.next(1 << 20))
-      if (read === null) {
-        return
+    try {
+      for (;;) {
+        const read = await this.engine(text.next(1 << 20))
+        if (read === null) {
+          return
+        }
+        yield read
       }
-      yield read
+    } finally {
+      text.close()
     }
+  }
+
+  /** Frees its nodes once a write or read in flight ends; every later read or write throws. */
+  close(): void {
+    this.native.close()
+    this.closed = true
+    this.forget()
+  }
+
+  private forget(): void {
+    this.view = new StoredView(this.spec)
+    this.held = 0
+    this.numbered = undefined
+    this.documentNumbered = undefined
+  }
+
+  [Symbol.dispose](): void {
+    this.close()
   }
 }
 

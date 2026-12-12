@@ -16,7 +16,7 @@ use crate::overlay::{NativeRegistry, registries};
 use crate::store::{
     self, NativeNumbering, NativeStore, Settled, Shared, StoreTask, prefix, unbroken,
 };
-use crate::{NativeUnknown, failed, locked, native_unknown, overlay_refused, thrown};
+use crate::{NativeUnknown, closed, failed, locked, native_unknown, overlay_refused, thrown};
 
 type Read<T> = Result<T, Refusal>;
 
@@ -99,7 +99,8 @@ pub struct Facts {
 #[derive(Clone)]
 pub struct NativeLoaded {
     pub(crate) store: Shared,
-    pub(crate) bound: Arc<Mutex<Bound>>,
+    // None once closed.
+    pub(crate) bound: Arc<Mutex<Option<Bound>>>,
     facts: Arc<Facts>,
     // The nodes read for, and the store's roll-backs when they were.
     size: usize,
@@ -184,6 +185,13 @@ fn caught<T>(read: impl FnOnce() -> napi::Result<T>) -> napi::Result<T> {
 
 #[napi]
 impl NativeLoaded {
+    /// Drops the overlays read, once a read in flight ends; every later read
+    /// of their values refuses.
+    #[napi]
+    pub fn close(&self) {
+        locked(&self.bound).take();
+    }
+
     /// The overlays read, in the order `overlay` numbers them.
     #[napi]
     pub fn overlays(&self) -> Vec<NativeLoadedOverlay> {
@@ -431,9 +439,12 @@ impl NativeLoaded {
     /// `read` on the bound values, already locked; a panic in it breaks them.
     pub(crate) fn read_bound<T>(
         &self,
-        bound: &mut Bound,
+        bound: &mut Option<Bound>,
         read: impl FnOnce(&mut Bound) -> Read<T>,
     ) -> napi::Result<T> {
+        let Some(bound) = bound.as_mut() else {
+            return Err(closed("overlays"));
+        };
         if bound.broken {
             return Err(thrown(Fail::Error(
                 "The overlays failed in an earlier read".into(),
@@ -591,7 +602,7 @@ impl Task for LoadTask {
     ) -> napi::Result<NativeLoaded> {
         Ok(NativeLoaded {
             store: self.store.clone(),
-            bound: Arc::new(Mutex::new(bound)),
+            bound: Arc::new(Mutex::new(Some(bound))),
             facts: Arc::new(facts),
             size,
             cuts,
