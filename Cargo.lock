@@ -251,6 +251,7 @@ version = "0.0.1"
 dependencies = [
  "foldhash",
  "hashbrown",
+ "itoa",
  "num-bigint",
  "rustc-hash",
  "serde",

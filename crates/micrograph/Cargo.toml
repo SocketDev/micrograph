@@ -10,6 +10,7 @@ publish.workspace = true
 # Its std feature adds time and heap entropy to the seed.
 foldhash = "0.2"
 hashbrown = { version = "0.16", default-features = false }
+itoa = "1"
 num-bigint = "0.4"
 rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
