@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn searches_forward_and_backward_alike() {
-        let spec = Spec::compile(ROUTES).expect("spec");
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
         let mut random = Random(0x2545_f491_4f6c_dd1d);
         for _ in 0..300 {
             let stops = 2 + random.index(6);
@@ -365,8 +365,7 @@ mod tests {
                 routes.join(",")
             );
             let records = Records::parse(&spec, document.as_bytes()).expect("records");
-            let (model, _held) =
-                Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+            let model = Model::testing(&spec, "route", records);
             let from = spec.walks[model.walk].from;
             let sources: Vec<i32> = (0..routes.len()).map(|at| (stops + at) as i32).collect();
             let targets: Vec<i32> = (0..stops as i32).filter(|_| random.index(3) != 0).collect();
