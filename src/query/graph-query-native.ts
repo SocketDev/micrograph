@@ -34,6 +34,16 @@ export type NativeEngine = {
   defaultMemoryLimit(): number
   defaultCacheLimit(): number
   setCacheLimit(bytes: number): void
+  // Drops its memory now, or as a run in flight ends; every later call throws.
+  close(): void
+  heldBytes(): NativeEngineBytes
+}
+
+export type NativeEngineBytes = {
+  readonly records: number
+  readonly index: number
+  readonly overlays: number
+  readonly caches: number
 }
 
 export type NativeSpec = { compiled(): string }
@@ -80,6 +90,8 @@ export type NativeValidation = {
 // `error:` and a newline, and leave the store as it was.
 export type NativeStore = {
   readonly size: number
+  close(): void
+  heldBytes(): number
   add(input: Int32Array, text: string): number
   commit(inputs: Int32Array, text: string): Promise<Int32Array>
   mark(): NativeMark
@@ -245,6 +257,7 @@ export type NativeRegistry = { readonly [registryBrand]: never }
 // for. Each refuses once the store has rolled back nodes a value names.
 // Neither the values nor the store may change until `write` settles.
 export type NativeHeld = {
+  close(): void
   overlay(key: string): number | null
   own(key: string, name: string, declarations: string | null, at: number | null): number
   set(overlay: number, path: Int32Array, value: string): void
@@ -261,6 +274,7 @@ export type NativeHeld = {
   under(overlay: number, prefix: Int32Array): { readonly nodes: Int32Array; readonly values: string }
   paths(overlay: number): Int32Array
   texts(overlay: number, numbering: NativeNumbering): { readonly positions: Int32Array; readonly texts: string[] }
+  overlayValues(overlay: number, numbering: NativeNumbering, key: string): Promise<NativeOverlayValues>
   copy(from: NativeHeld, overlay: number, into: number, nodes: Int32Array): void
   // Loaded values as set values, of subjects it does not hold yet: `pull` one subject's, whether it
   // did; `holdLoaded` every subject's, how many; `copyLoaded` those of subjects `from` does not
@@ -319,6 +333,7 @@ export type NativeOverlayValues = { texts(): { readonly positions: Int32Array; r
 // lists trees for; `treeReads` counts what loading and lookups read. `overlayValues` gives way to
 // `held`'s values in `heldOverlay`, which follow.
 export type NativeLoaded = {
+  close(): void
   overlays(): NativeLoadedOverlay[]
   owners(): NativeLoadedOwner[]
   declarations(): NativeDeclarationMembers[]
@@ -340,7 +355,7 @@ export type NativeLoaded = {
 
 // A micrograph's text in pieces of `size` UTF-16 code units, one fewer where a surrogate pair would
 // straddle the end; null past the end. Refuses with `error:` once the store drops nodes it wrote.
-export type NativeText = { next(size: number): Promise<string | null> }
+export type NativeText = { next(size: number): Promise<string | null>; close(): void }
 
 export type GraphQueryNative = {
   version(): string
@@ -363,6 +378,10 @@ export type GraphQueryNative = {
   // A document's node records as read, each target its position; refuses the first record a
   // reader refuses.
   recordsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeDocumentRecords>
+  // A micrograph is an object with no `encoding`, a macrograph one whose `encoding` is
+  // "macrograph"; null for other JSON. Throws `text:` for text that is no JSON, or no I-JSON
+  // unless a micrograph, whose reader refuses it.
+  encodingOf(document: Uint8Array): Promise<'micrograph' | 'macrograph' | null>
   NativeLockfileWorkspace: new (flags: number) => NativeLockfileWorkspace
   // Flag bits in the order `flags` lists the spec's lockfileForm flags.
   NativeLockfileWriter: new (store: NativeStore, flags: string[]) => NativeLockfileWriter
@@ -441,6 +460,7 @@ export type NativeQueryValue =
         readonly sort:
           | 'rewrites'
           | 'count'
+          | 'depth'
           | 'shortest'
           | 'all'
           | 'reaches'

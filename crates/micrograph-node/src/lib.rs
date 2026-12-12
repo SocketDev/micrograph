@@ -10,7 +10,8 @@ pub mod overlay;
 use std::any::Any;
 use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
 use napi::bindgen_prelude::{AsyncTask, Buffer, Int32Array, Uint32Array};
@@ -21,10 +22,10 @@ use serde::Deserialize;
 mod store;
 
 use micrograph::{
-    Chunk, Cursor, Done, Engine, Fail, HostMarks, LIMITS, Ledger, Limits, Meter, Node, Numbering,
-    Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records, Refusal, Rule, RunOptions, Spec,
-    SubjectSet, Universe, Unknown, UnknownParts, ValuesBuilder, compile, core_problems, js_number,
-    read_optional_number,
+    Chunk, Cursor, DocumentEncoding, Done, Engine, Fail, HeapBytes, HostMarks, LIMITS, Ledger,
+    Limits, Meter, Node, Numbering, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records,
+    Refusal, Rule, RunOptions, Spec, SubjectSet, Universe, Unknown, UnknownParts, ValuesBuilder,
+    compile, core_problems, document_encoding, js_number, read_optional_number, shared_bytes,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -67,6 +68,10 @@ pub(crate) fn thrown(fail: Fail) -> Error {
         | Fail::Unanswerable(message)
         | Fail::Error(message) => Error::new(Status::GenericFailure, format!("error:\n{message}")),
     }
+}
+
+pub(crate) fn closed(what: &str) -> Error {
+    thrown(Fail::Error(format!("The {what} is closed")))
 }
 
 pub(crate) fn invalid(message: String) -> Error {
@@ -263,6 +268,39 @@ impl Task for DocumentRecordsTask {
     }
 }
 
+pub struct EncodingTask {
+    document: Buffer,
+}
+
+impl Task for EncodingTask {
+    type Output = Option<DocumentEncoding>;
+    type JsValue = Option<String>;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        match panic::catch_unwind(AssertUnwindSafe(|| document_encoding(&self.document))) {
+            Ok(done) => done.map_err(thrown),
+            Err(cause) => Err(failed("reader", cause)),
+        }
+    }
+
+    fn resolve(&mut self, _: Env, output: Self::Output) -> napi::Result<Option<String>> {
+        Ok(output.map(|encoding| {
+            match encoding {
+                DocumentEncoding::Micrograph => "micrograph",
+                DocumentEncoding::Macrograph => "macrograph",
+            }
+            .into()
+        }))
+    }
+}
+
+/// Which encoding a document's text is, read on the threadpool, as
+/// `document_encoding` tells.
+#[napi(ts_return_type = "Promise<'micrograph' | 'macrograph' | null>")]
+pub fn encoding_of(document: Buffer) -> AsyncTask<EncodingTask> {
+    AsyncTask::new(EncodingTask { document })
+}
+
 /// A document's node records, read on the threadpool; refuses the first
 /// record a reader refuses.
 #[napi(ts_return_type = "Promise<NativeDocumentRecords>")]
@@ -307,12 +345,82 @@ pub struct NativeCompiled {
 #[napi]
 pub struct NativeEngine {
     spec: Arc<Spec>,
-    positions: Positions,
+    positions: Mutex<Positions>,
     overlays: Mutex<Overlays>,
     default_memory_limit: f64,
     default_cache_limit: f64,
     ledger: Arc<Ledger>,
-    engine: Arc<Mutex<Engine>>,
+    records_bytes: f64,
+    index_bytes: f64,
+    engine: Arc<Slot>,
+}
+
+// An engine and what its runs answered, all dropped once it closes: by
+// `close`, or, where a run holds it, as that run ends.
+pub(crate) struct Slot {
+    engine: Mutex<Option<Engine>>,
+    closed: AtomicBool,
+    answers: Mutex<Vec<Weak<dyn Release>>>,
+}
+
+trait Release: Send + Sync {
+    fn release(&self);
+}
+
+impl<T: Send> Release for Mutex<Option<T>> {
+    fn release(&self) {
+        match self.try_lock() {
+            Ok(mut held) => drop(held.take()),
+            Err(TryLockError::Poisoned(poisoned)) => drop(poisoned.into_inner().take()),
+            Err(TryLockError::WouldBlock) => {}
+        }
+    }
+}
+
+impl Slot {
+    fn closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    fn open(&self) -> napi::Result<()> {
+        if self.closed() {
+            return Err(closed("engine"));
+        }
+        Ok(())
+    }
+
+    // An answer of a run, dropped when the engine closes.
+    fn answer<T: Send + 'static>(&self, value: T) -> Arc<Mutex<Option<T>>> {
+        let held = Arc::new(Mutex::new(Some(value)));
+        let mut answers = locked(&self.answers);
+        if answers.len() == answers.capacity() {
+            answers.retain(|answer| answer.strong_count() > 0);
+        }
+        let release: Arc<dyn Release> = held.clone();
+        answers.push(Arc::downgrade(&release));
+        held
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.engine.release();
+        for answer in std::mem::take(&mut *locked(&self.answers)) {
+            if let Some(answer) = answer.upgrade() {
+                answer.release();
+            }
+        }
+    }
+}
+
+/// The bytes an engine holds: its records, the per-node tables over them and
+/// the numbering it reads positions by, the overlay values sent to it, and
+/// its model and every other cache entry.
+#[napi(object, object_from_js = false)]
+pub struct NativeEngineBytes {
+    pub records: f64,
+    pub index: f64,
+    pub overlays: f64,
+    pub caches: f64,
 }
 
 // What a position names: the node a store's numbering puts there, or the
@@ -385,7 +493,13 @@ impl NativeEngine {
         let registered = |name: &str| unresolved_kinds.contains_key(name);
         let registry: Option<&dyn Fn(&str) -> bool> = has_overlays.then_some(&registered);
         let marks = HostMarks::new(unresolved_overlays, registry).map_err(thrown)?;
+        let records_bytes = shared_bytes(&records) as f64;
         let engine = Engine::new(spec.clone(), records, marks).map_err(thrown)?;
+        let numbering = match &positions {
+            Positions::Numbered(numbering) => shared_bytes(numbering),
+            Positions::Read(counts) => counts.heap_bytes(),
+        };
+        let index_bytes = (engine.index_bytes() + numbering) as f64;
         let mut overlays = Overlays {
             present: has_overlays,
             ..Overlays::default()
@@ -393,13 +507,29 @@ impl NativeEngine {
         overlays.kinds.extend(unresolved_kinds);
         Ok(NativeEngine {
             spec,
-            positions,
+            positions: Mutex::new(positions),
             overlays: Mutex::new(overlays),
             default_memory_limit: engine.default_memory_limit(),
             default_cache_limit: engine.ledger().limit(),
             ledger: engine.ledger().clone(),
-            engine: Arc::new(Mutex::new(engine)),
+            records_bytes,
+            index_bytes,
+            engine: Arc::new(Slot {
+                engine: Mutex::new(Some(engine)),
+                closed: AtomicBool::new(false),
+                answers: Mutex::new(Vec::new()),
+            }),
         })
+    }
+
+    /// Drops its records, model, caches, overlay values and every answer its
+    /// runs gave, now or, during a run, as the run ends; every later query,
+    /// listing or chunk refuses.
+    #[napi]
+    pub fn close(&self) {
+        self.engine.close();
+        *locked(&self.overlays) = Overlays::default();
+        *locked(&self.positions) = Positions::Read(Vec::new());
     }
 
     #[napi]
@@ -412,10 +542,32 @@ impl NativeEngine {
         self.default_cache_limit
     }
 
+    /// Without waiting for a run.
+    #[napi]
+    pub fn held_bytes(&self) -> NativeEngineBytes {
+        let overlays = locked(&self.overlays)
+            .values
+            .values()
+            .map(shared_bytes)
+            .sum::<usize>();
+        let (records, index) = if self.engine.closed() {
+            (0.0, 0.0)
+        } else {
+            (self.records_bytes, self.index_bytes)
+        };
+        NativeEngineBytes {
+            records,
+            index,
+            overlays: overlays as f64,
+            caches: self.ledger.bytes() as f64,
+        }
+    }
+
     /// The bytes the engine keeps cached between runs, which takes effect as
     /// a run starts or ends.
     #[napi]
     pub fn set_cache_limit(&self, bytes: f64) -> napi::Result<()> {
+        self.engine.open()?;
         if bytes.is_nan() || bytes < 0.0 {
             return Err(thrown(Fail::Type(format!(
                 "A cache limit is a number of bytes, not {bytes}"
@@ -427,13 +579,17 @@ impl NativeEngine {
 
     /// The subject kinds of overlays a query names, as the host gives them.
     #[napi]
-    pub fn overlay_kinds(&self, kinds: HashMap<String, String>) {
+    pub fn overlay_kinds(&self, kinds: HashMap<String, String>) -> napi::Result<()> {
+        self.engine.open()?;
         locked(&self.overlays).kinds.extend(kinds);
+        Ok(())
     }
 
     #[napi]
-    pub fn overlay_revision(&self, revision: f64) {
+    pub fn overlay_revision(&self, revision: f64) -> napi::Result<()> {
+        self.engine.open()?;
         locked(&self.overlays).revision = revision;
+        Ok(())
     }
 
     /// One overlay's values as read from a document; refuses those of
@@ -446,6 +602,7 @@ impl NativeEngine {
         name: String,
         values: &loaded::NativeOverlayValues,
     ) -> napi::Result<()> {
+        self.engine.open()?;
         if values.key != name {
             return Err(invalid(format!(
                 "The values are of {}, not {name}",
@@ -453,7 +610,7 @@ impl NativeEngine {
             )));
         }
         let numbered = &values.numbering;
-        let same = match &self.positions {
+        let same = match &*locked(&self.positions) {
             Positions::Numbered(numbering) => Arc::ptr_eq(numbering, numbered),
             Positions::Read(counts) => counts
                 .iter()
@@ -480,6 +637,7 @@ impl NativeEngine {
         paths: Int32Array,
         texts: Vec<String>,
     ) -> napi::Result<()> {
+        self.engine.open()?;
         let Some(values) = ValuesBuilder::listed(&starts, &paths, &texts) else {
             return Err(invalid(format!(
                 "The values of {name} do not start where their paths do"
@@ -491,11 +649,13 @@ impl NativeEngine {
 
     #[napi(catch_unwind)]
     pub fn overlays_in(&self, node: String) -> napi::Result<Vec<String>> {
+        self.engine.open()?;
         Ok(Node::parse(&node).map_err(thrown)?.overlays())
     }
 
     #[napi(catch_unwind)]
     pub fn compile(&self, node: String, limits: Option<String>) -> napi::Result<NativeCompiled> {
+        self.engine.open()?;
         let node = Node::parse(&node).map_err(thrown)?;
         let limits = match limits {
             Some(limits) => {
@@ -535,7 +695,7 @@ impl NativeEngine {
 /// A started run's answer, written a chunk at a time.
 #[napi]
 pub struct QueryCursor {
-    engine: Arc<Mutex<Engine>>,
+    engine: Arc<Slot>,
     cursor: Arc<Mutex<Option<Cursor>>>,
 }
 
@@ -569,6 +729,10 @@ impl QueryCursor {
     }
 }
 
+fn taken<T: Clone>(held: &Mutex<Option<T>>, what: &str) -> napi::Result<T> {
+    locked(held).clone().ok_or_else(|| closed(what))
+}
+
 #[napi(object, object_from_js = false)]
 pub struct NativeChunk {
     pub json: String,
@@ -579,32 +743,38 @@ pub struct NativeChunk {
 /// A run's subject set, listed by the engine that found it.
 #[napi]
 pub struct NativeSubjects {
-    engine: Arc<Mutex<Engine>>,
-    set: SubjectSet,
+    engine: Arc<Slot>,
+    set: Arc<Mutex<Option<SubjectSet>>>,
 }
 
 #[napi]
 impl NativeSubjects {
     /// Every subject's path, in order, as JSON.
     #[napi(ts_return_type = "Promise<string>")]
-    pub fn paths(&self, options: NativeListOptions) -> AsyncTask<ListTask> {
-        ListTask::new(&self.engine, Listed::Paths(self.set.clone()), options)
+    pub fn paths(&self, options: NativeListOptions) -> napi::Result<AsyncTask<ListTask>> {
+        let set = taken(&self.set, "engine")?;
+        Ok(ListTask::new(&self.engine, Listed::Paths(set), options))
     }
 }
 
 /// A run's universe, listed by the engine that found it.
 #[napi]
 pub struct NativeUniverse {
-    engine: Arc<Mutex<Engine>>,
-    universe: Arc<Universe>,
+    engine: Arc<Slot>,
+    universe: Arc<Mutex<Option<Arc<Universe>>>>,
 }
 
 #[napi]
 impl NativeUniverse {
     /// Every node of the universe, as JSON.
     #[napi(ts_return_type = "Promise<string>")]
-    pub fn nodes(&self, options: NativeListOptions) -> AsyncTask<ListTask> {
-        ListTask::new(&self.engine, Listed::Nodes(self.universe.clone()), options)
+    pub fn nodes(&self, options: NativeListOptions) -> napi::Result<AsyncTask<ListTask>> {
+        let universe = taken(&self.universe, "engine")?;
+        Ok(ListTask::new(
+            &self.engine,
+            Listed::Nodes(universe),
+            options,
+        ))
     }
 }
 
@@ -638,12 +808,21 @@ pub(crate) fn failed(what: &str, cause: Box<dyn Any + Send>) -> Error {
 }
 
 // Caches a panic left half built must not answer a later call.
-fn guarded<T>(
-    engine: &Mutex<Engine>,
-    call: impl FnOnce(&mut Engine) -> Done<T>,
-) -> napi::Result<T> {
-    let mut engine = locked(engine);
-    match panic::catch_unwind(AssertUnwindSafe(|| call(&mut engine))) {
+fn guarded<T>(slot: &Slot, call: impl FnOnce(&mut Engine) -> Done<T>) -> napi::Result<T> {
+    let answer = run_held(slot, call);
+    // After unlocking: a close that found the engine locked set the flag first.
+    if slot.closed() {
+        slot.engine.release();
+    }
+    answer
+}
+
+fn run_held<T>(slot: &Slot, call: impl FnOnce(&mut Engine) -> Done<T>) -> napi::Result<T> {
+    let mut held = locked(&slot.engine);
+    let Some(engine) = held.as_mut().filter(|_| !slot.closed()) else {
+        return Err(closed("engine"));
+    };
+    match panic::catch_unwind(AssertUnwindSafe(|| call(engine))) {
         Ok(done) => done.map_err(thrown),
         Err(cause) => {
             if let Ok(fresh) = engine.renewed() {
@@ -655,7 +834,7 @@ fn guarded<T>(
 }
 
 pub struct StartTask {
-    engine: Arc<Mutex<Engine>>,
+    engine: Arc<Slot>,
     overlays: Overlays,
     node: String,
     params: Vec<String>,
@@ -706,15 +885,16 @@ impl Task for StartTask {
     }
 
     fn resolve(&mut self, _: Env, cursor: Cursor) -> napi::Result<QueryCursor> {
+        self.engine.open()?;
         Ok(QueryCursor {
             engine: self.engine.clone(),
-            cursor: Arc::new(Mutex::new(Some(cursor))),
+            cursor: self.engine.answer(cursor),
         })
     }
 }
 
 pub struct NextTask {
-    engine: Arc<Mutex<Engine>>,
+    engine: Arc<Slot>,
     cursor: Arc<Mutex<Option<Cursor>>>,
     max_bytes: usize,
     largest: usize,
@@ -736,11 +916,16 @@ impl Task for NextTask {
         if chunk.is_err() {
             *slot = None;
         }
+        drop(slot);
+        if self.engine.closed() {
+            self.cursor.release();
+        }
         chunk
     }
 
     fn resolve(&mut self, _: Env, chunk: Chunk) -> napi::Result<NativeChunk> {
         let engine = &self.engine;
+        engine.open()?;
         Ok(NativeChunk {
             json: chunk.json,
             sets: chunk
@@ -749,7 +934,7 @@ impl Task for NextTask {
                 .into_iter()
                 .map(|set| NativeSubjects {
                     engine: engine.clone(),
-                    set,
+                    set: engine.answer(set),
                 })
                 .collect(),
             universes: chunk
@@ -758,7 +943,7 @@ impl Task for NextTask {
                 .into_iter()
                 .map(|universe| NativeUniverse {
                     engine: engine.clone(),
-                    universe,
+                    universe: engine.answer(universe),
                 })
                 .collect(),
         })
@@ -771,18 +956,14 @@ enum Listed {
 }
 
 pub struct ListTask {
-    engine: Arc<Mutex<Engine>>,
+    engine: Arc<Slot>,
     listed: Listed,
     options: NativeListOptions,
     asked: Instant,
 }
 
 impl ListTask {
-    fn new(
-        engine: &Arc<Mutex<Engine>>,
-        listed: Listed,
-        options: NativeListOptions,
-    ) -> AsyncTask<ListTask> {
+    fn new(engine: &Arc<Slot>, listed: Listed, options: NativeListOptions) -> AsyncTask<ListTask> {
         let asked = asked_before(Instant::now(), options.waited_ms);
         AsyncTask::new(ListTask {
             engine: engine.clone(),

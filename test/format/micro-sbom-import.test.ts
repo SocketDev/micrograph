@@ -497,10 +497,52 @@ describe('importMicroSBOM', () => {
     }
   })
 
+  it('refuses a macrograph that repeats a member name or holds a lone surrogate', async () => {
+    const [doc = []] = await generatedDocuments(1)
+    const overlays = await withValues(doc, 2)
+    const rest = (await asMacrograph(overlays)).trimStart().slice(1)
+    for (const [text, message] of [
+      [`{"x":1,"x":2,${rest}`, 'duplicate member "x"'],
+      [`{"x":1,"\\u0078":2,${rest}`, 'duplicate member "x"'],
+      [`{"x":"a\ud800",${rest}`, 'has a lone surrogate'],
+    ] as const) {
+      const error = await refusal(text)
+      expect(error).toBeInstanceOf(GraphTextError)
+      expect(error).toHaveProperty('message', `Document text: ${message}`)
+    }
+  })
+
+  it('refuses a micrograph that repeats a member name', async () => {
+    const [doc = []] = await generatedDocuments(1)
+    const overlays = await withValues(doc, 2)
+    const rest = (await asMicrograph(overlays)).trimStart().slice(1)
+    for (const text of [`{"x":1,"x":2,${rest}`, `{"x":1,"\\u0078":2,${rest}`]) {
+      const error = await refusal(text)
+      expect(error).toBeInstanceOf(GraphTextError)
+      expect(error).toHaveProperty('message', expect.stringContaining('duplicate member "x"'))
+    }
+  })
+
   it('refuses text that is no JSON as text', async () => {
     const error = await refusal('{"spec":')
     expect(error).toBeInstanceOf(GraphTextError)
     expect(error).toHaveProperty('message', expect.stringMatching(/^Document text: is no JSON: /))
+  })
+
+  it('refuses a macrograph that repeats a member name as text', async () => {
+    const [doc = []] = await generatedDocuments(1)
+    const macrograph = await asMacrograph(await withValues(doc, 2))
+    const error = await refusal(`{"encoding":"macrograph",${macrograph.trimStart().slice(1)}`)
+    expect(error).toBeInstanceOf(GraphTextError)
+    expect(error).toHaveProperty('message', expect.stringMatching(/^Document text: .*encoding/))
+  })
+
+  it('refuses JSON other than an object as neither encoding', async () => {
+    for (const text of ['[]', '"macrograph"', 'null', '[{"encoding":"macrograph"}]']) {
+      const error = await refusal(text)
+      expect(error).toBeInstanceOf(MicroSBOMMacrographError)
+      expect(error).toHaveProperty('rule', 'encoding')
+    }
   })
 
   it('reads the registry it is given', async () => {

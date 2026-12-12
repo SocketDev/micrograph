@@ -470,6 +470,33 @@ export function referenceAnswer(
         add(paths.caveat(sources))
         return { sort: 'answer', value: selected(at.op, at.op === 'shortest' ? at.k : Infinity, paths, sources) }
       }
+      case 'depth': {
+        const relation = evaluate(at.input, scope)
+        if (relation.sort !== 'paths') {
+          throw new Error('depth takes paths')
+        }
+        const { sources, targets, cross } = relation
+        const paths = pathsOf(groups, sources, targets, cross)
+        add(paths.caveat(sources))
+        const fewest = (source: number) => {
+          const found = paths.listed(source, MOST)
+          if (!found) {
+            throw new Unanswerable()
+          }
+          return new Map([...found].map(([target, listed]) => [target, listed.reduce((least, path) => Math.min(least, path.states.length), Infinity)]))
+        }
+        const depths = at.bySource
+          ? sources.flatMap(source => [...fewest(source)].sort(([a], [b]) => a - b).map(([target, depth]) => ({ source, target, depth })))
+          : [
+              ...sources
+                .map(fewest)
+                .flatMap(found => [...found])
+                .reduce((least, [target, depth]) => least.set(target, Math.min(depth, least.get(target) ?? depth)), new Map<number, number>()),
+            ]
+              .sort(([a], [b]) => a - b)
+              .map(([target, depth]) => ({ target, depth }))
+        return { sort: 'answer', value: { sort: 'depth', depths } }
+      }
       case 'why': {
         const packages = nodesOf(evaluate(at.packages, scope))
         const sources = at.sources ? nodesOf(evaluate(at.sources, scope)) : of('member')

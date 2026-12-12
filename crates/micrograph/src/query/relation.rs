@@ -1,4 +1,5 @@
 mod counting;
+mod depth;
 mod dropped;
 mod lister;
 mod within;
@@ -6,6 +7,7 @@ mod within;
 use std::sync::Arc;
 
 use counting::PairCount;
+pub use depth::Depth;
 pub use dropped::Dropped;
 
 use crate::query::counts::{Count, Counts, affords, sized};

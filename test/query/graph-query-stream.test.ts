@@ -8,7 +8,7 @@ import { FAILUREACCESS, example } from '../helpers/test-domain.js'
 import { NATIVE, documentText, listedResult, listedValue, queryEngine } from '../helpers/test-query.js'
 import { identity, microSBOMOf, randomModules } from '../helpers/test-utils.js'
 
-import type { NativeCursor, NativeEngine, NativeOverlayValues, NativeSpec } from '../../src/query/graph-query-native.js'
+import type { NativeCursor, NativeEngine, NativeEngineBytes, NativeOverlayValues, NativeSpec } from '../../src/query/graph-query-native.js'
 import type {
   GraphQueryChunk,
   GraphQueryEnd,
@@ -84,6 +84,8 @@ function itemsOf(value: GraphQueryValue): readonly unknown[] {
       return value.rewrites
     case 'count':
       return value.counts
+    case 'depth':
+      return value.depths
     case 'reaches':
       return value.reaches
     case 'graph':
@@ -161,6 +163,14 @@ function counted(largestBytes?: number): {
 
     setCacheLimit(bytes: number): void {
       this.#engine.setCacheLimit(bytes)
+    }
+
+    close(): void {
+      this.#engine.close()
+    }
+
+    heldBytes(): NativeEngineBytes {
+      return this.#engine.heldBytes()
     }
     async start(node: string, params: string[], options: string): Promise<NativeCursor> {
       started++

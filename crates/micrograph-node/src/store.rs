@@ -14,18 +14,23 @@ use micrograph::{
 
 use crate::held::NativeText;
 use crate::{
-    NativeEngine, NativeSpec, NativeUnknown, failed, invalid, locked, native_unknown, thrown,
+    NativeEngine, NativeSpec, NativeUnknown, closed, failed, invalid, locked, native_unknown,
+    thrown,
 };
 
 pub(crate) struct Held {
     pub(crate) store: Store,
     // A panic mid-write leaves the store neither as it was nor written.
     pub(crate) broken: bool,
+    pub(crate) closed: bool,
 }
 
 pub(crate) type Shared = Arc<Mutex<Held>>;
 
 pub(crate) fn unbroken(held: &Held) -> napi::Result<()> {
+    if held.closed {
+        return Err(closed("store"));
+    }
     if held.broken {
         return Err(thrown(Fail::Error(
             "The store failed in an earlier write".into(),
@@ -276,6 +281,7 @@ impl NativeStore {
             held: Arc::new(Mutex::new(Held {
                 store: Store::new(spec.spec.clone()),
                 broken: false,
+                closed: false,
             })),
             spec: spec.spec.clone(),
         }
@@ -284,6 +290,21 @@ impl NativeStore {
     #[napi(getter)]
     pub fn size(&self) -> u32 {
         locked(&self.held).store.size() as u32
+    }
+
+    /// Drops every node it holds, once a write or read in flight ends; every
+    /// later write or read refuses.
+    #[napi]
+    pub fn close(&self) {
+        let mut held = locked(&self.held);
+        held.closed = true;
+        held.store = Store::new(self.spec.clone());
+    }
+
+    /// The bytes its nodes, their index and the numberings it keeps hold.
+    #[napi]
+    pub fn held_bytes(&self) -> f64 {
+        locked(&self.held).store.held_bytes() as f64
     }
 
     /// One input as `commit` takes it, naming only stored nodes.
@@ -456,7 +477,10 @@ impl NativeStore {
     #[napi]
     pub fn text(&self, numbering: &NativeNumbering) -> napi::Result<NativeText> {
         let own = numbering.of_store(&self.held)?.clone();
-        let pieces = locked(&self.held).store.pieces(own).map_err(thrown)?;
+        let held = locked(&self.held);
+        unbroken(&held)?;
+        let pieces = held.store.pieces(own).map_err(thrown)?;
+        drop(held);
         let (size, cuts) = numbering.extent();
         Ok(NativeText::of(self.held.clone(), size, cuts, pieces))
     }
