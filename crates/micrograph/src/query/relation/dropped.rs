@@ -90,7 +90,7 @@ impl Relation {
                 .flat_map(|(_, roots)| roots.iter().map(|&(_, root)| root));
             vec![(None, roots.collect())]
         };
-        let (caveats, _caveats) = if by_source {
+        let (caveats, mut counted) = if by_source {
             let (reaches, held) = self.reaches(work, &split)?.into_parts();
             let caveats = reaches
                 .into_iter()
@@ -102,7 +102,10 @@ impl Relation {
             charge_sort(caveat.len(), work)?;
             (vec![split(sorted_unique(caveat))], work.ticket())
         };
+        let mut left = counted.bytes();
         for ((source, roots), (unresolved, incomplete)) in reads.into_iter().zip(caveats) {
+            left = left.saturating_sub(unresolved.heap_bytes() + incomplete.heap_bytes());
+            counted.resize(work, left)?;
             if let Some((nodes, packages)) = search.item(&roots, work)? {
                 let item = Dropped {
                     source,
@@ -306,5 +309,56 @@ impl Search<'_> {
             self.kept[at] = epoch;
             self.queue.push(state);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Relation;
+    use crate::graph::records::Records;
+    use crate::query::model::Model;
+    use crate::spec::Spec;
+    use crate::testing::{ROUTE_DOCUMENT, ROUTES};
+    use crate::util::bytes::HeapBytes;
+    use crate::work::unmetered;
+
+    #[test]
+    fn holds_each_caveat_once() {
+        let spec = Spec::compile(ROUTES).expect("spec");
+        let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
+        let model = Model::load(&spec, "route", &records, &mut unmetered()).expect("model");
+        let from = spec.walks[model.walk].from;
+        let relation = Relation::build(
+            &model,
+            from,
+            &[6, 7],
+            &[0],
+            None,
+            &[0, 2, 3],
+            &mut unmetered(),
+        )
+        .expect("build");
+        let held = |keep: bool| {
+            let mut work = unmetered();
+            let found = relation
+                .dropped(
+                    true,
+                    &[],
+                    |_, _| Ok(Vec::new()),
+                    |caveat| (if keep { caveat } else { Vec::new() }, Vec::new()),
+                    &mut work,
+                )
+                .expect("dropped");
+            let caveats: usize = found.iter().map(|item| item.unresolved.heap_bytes()).sum();
+            (work.held, caveats, found.len())
+        };
+        let (with, caveats, items) = held(true);
+        let (without, _, _) = held(false);
+        assert_eq!(items, 2);
+        assert!(caveats > 0);
+        assert!(
+            with - without <= caveats as f64,
+            "{with} - {without} > {caveats}"
+        );
     }
 }
