@@ -823,23 +823,6 @@ impl Held {
     /// `numbering`, those it numbers: each value's canonical JSON (§6).
     pub fn texts(&self, overlay: usize, numbering: &Numbering) -> (Vec<i32>, Vec<String>) {
         let (mut positions, mut texts) = (Vec::new(), Vec::new());
-        self.each_at(overlay, numbering, |path, value| {
-            positions.extend_from_slice(path);
-            texts.push(self.values.canonical(value));
-        });
-        (positions, texts)
-    }
-
-    /// As `texts`, for an engine to take.
-    pub fn values_at(&self, overlay: usize, numbering: &Numbering) -> OverlayValues {
-        let mut values = ValuesBuilder::default();
-        self.each_at(overlay, numbering, |path, value| {
-            values.push_pooled(path, &self.values, value);
-        });
-        values.done()
-    }
-
-    fn each_at(&self, overlay: usize, numbering: &Numbering, mut visit: impl FnMut(&[i32], Id)) {
         let mut path = Vec::new();
         for subject in self.subjects(overlay) {
             path.clear();
@@ -852,9 +835,39 @@ impl Held {
                 continue;
             }
             for value in subject.values {
-                visit(&path, value);
+                positions.extend_from_slice(&path);
+                texts.push(self.values.canonical(value));
             }
         }
+        (positions, texts)
+    }
+
+    /// Every value of `overlay` for an engine to take, refusing values whose
+    /// subject `numbering` does not number, as a write refuses them.
+    pub fn values_at(
+        &self,
+        store: &Store,
+        overlay: usize,
+        numbering: &Numbering,
+    ) -> Done<OverlayValues> {
+        self.intact(store)?;
+        let mut values = ValuesBuilder::default();
+        let mut path = Vec::new();
+        for subject in self.subjects(overlay) {
+            path.clear();
+            for &node in subject.path {
+                let Some(at) = numbering.position(node) else {
+                    return error(format!(
+                        "Overlay values name node {node}, which the numbering does not number"
+                    ));
+                };
+                path.push(at as i32);
+            }
+            for value in subject.values {
+                values.push_pooled(&path, &self.values, value);
+            }
+        }
+        Ok(values.done())
     }
 }
 #[cfg(test)]
@@ -912,6 +925,22 @@ mod tests {
         assert!(document.ends_with(
             r#""o":[{"e":[[0,1]],"n":"definedAt","s":[0,0],"u":1},{"e":["a","b"],"n":"definedAt//file","s":[],"u":2}]}"#
         ), "{document}");
+    }
+
+    #[test]
+    fn hands_an_engine_every_value_or_refuses() {
+        let (mut store, mut held, [p, w, ..]) = held();
+        held.set(&store, "environment", &[p, w], r#"{"A":"1"}"#)
+            .expect("a value");
+        let overlay = held.overlay("environment").expect("an overlay");
+        let numbering = store.numbering(store.size()).expect("a numbering");
+        let values = held.values_at(&store, overlay, &numbering).expect("values");
+        assert_eq!(values.len(), 1);
+        let none = store.numbering(0).expect("a numbering");
+        assert!(matches!(
+            held.values_at(&store, overlay, &none),
+            Err(Fail::Error(message)) if message.ends_with("which the numbering does not number")
+        ));
     }
 
     #[test]

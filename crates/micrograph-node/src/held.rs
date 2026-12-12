@@ -354,8 +354,8 @@ impl NativeHeld {
         })
     }
 
-    /// The values of `overlay` for an engine to take as those of `key`, as
-    /// `texts` gives them, in the numbering's positions.
+    /// The values of `overlay` for an engine to take as those of `key`, in
+    /// the numbering's positions; refuses a subject it does not number.
     #[napi(ts_return_type = "Promise<NativeOverlayValues>")]
     pub fn overlay_values(
         &self,
@@ -363,10 +363,20 @@ impl NativeHeld {
         numbering: &NativeNumbering,
         key: String,
     ) -> napi::Result<AsyncTask<StoreTask<NativeOverlayValues>>> {
+        let (size, cuts) = numbering.extent();
         let numbering = numbering.of_store(&self.store)?.clone();
         let held = HeldValues(self.bound.clone());
-        Ok(StoreTask::of(self.store.clone(), move |_| {
-            let values = held.reading(|held| held.values_at(overlay as usize, &numbering))?;
+        Ok(StoreTask::of(self.store.clone(), move |store| {
+            let store = locked(store);
+            unbroken(&store)?;
+            if !store.store.intact(cuts, size) {
+                return Err(thrown(Fail::Error(
+                    "The store dropped nodes the numbering numbers".into(),
+                )));
+            }
+            let values = held
+                .reading(|held| held.values_at(&store.store, overlay as usize, &numbering))?
+                .map_err(thrown)?;
             Ok(NativeOverlayValues {
                 values: Arc::new(values),
                 numbering,
