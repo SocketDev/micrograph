@@ -516,6 +516,32 @@ fn load_answer(
     json!({ "overlays": overlays })
 }
 
+// The micrograph a document's loaded overlays write again, with the nodes they were loaded for.
+fn rewritten_answer(
+    spec: &Arc<Spec>,
+    document: &str,
+    registry: &Registry,
+    built_ins: &Registry,
+) -> Result<String, String> {
+    let mut store = Store::new(spec.clone());
+    store.load(document.as_bytes()).map_err(unexpected)?;
+    let mut written = store.document().map_err(unexpected)?;
+    let records = Records::parse(spec, document.as_bytes()).map_err(unexpected)?;
+    let mut loaded = load_overlays(
+        spec.clone(),
+        document,
+        Arc::new(records),
+        registry,
+        built_ins.clone(),
+        LoadOptions::default(),
+    )
+    .map_err(refusal)?;
+    write_loaded(&mut loaded)
+        .map_err(refusal)?
+        .append_to(spec, &mut written);
+    Ok(written)
+}
+
 #[test]
 fn overlay_corpus() {
     let spec = Arc::new(Spec::compile(&read("specs/micro-sbom.json")).expect("a spec"));
@@ -552,6 +578,15 @@ fn overlay_corpus() {
                 text(&case["name"]),
                 case["expected"]
             ));
+        }
+        if let Some(rewritten) = case["rewritten"].as_str() {
+            let found = rewritten_answer(&spec, &document, &registry, &built_ins);
+            if found.as_deref() != Ok(rewritten) {
+                failed.push(format!(
+                    "{} rewritten\n  expected {rewritten}\n  found    {found:?}",
+                    text(&case["name"])
+                ));
+            }
         }
         let listed = list_answer(&spec, &document, &registry, &built_ins);
         if listed != case["listed"] {

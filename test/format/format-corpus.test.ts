@@ -20,7 +20,7 @@ import {
   text,
   texts,
 } from '../helpers/test-corpus.js'
-import { corpusLoadAnswer } from '../helpers/test-corpus-format.js'
+import { corpusLoadAnswer, corpusRewritten } from '../helpers/test-corpus-format.js'
 import { exportedText } from '../helpers/test-generated-values.js'
 import { laidOut } from '../helpers/test-record-list.js'
 import { identity, rejection } from '../helpers/test-utils.js'
@@ -156,6 +156,10 @@ describe('the format corpus: loading and listing overlays', () => {
       throw new Error(`The corpus has no registry ${registry}`)
     }
     expect(await corpusLoadAnswer(JSON.parse(document), registry)).toEqual(field(each, 'expected'))
+    const rewritten = field(each, 'rewritten')
+    if (rewritten !== undefined) {
+      expect(await corpusRewritten(JSON.parse(document), registry)).toBe(rewritten)
+    }
     let listed: unknown
     try {
       listed = await graphDocumentOverlays(
