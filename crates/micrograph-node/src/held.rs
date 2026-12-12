@@ -222,6 +222,13 @@ impl NativeHeld {
         })
     }
 
+    /// Values as `set` takes them, many in one call: per value its overlay,
+    /// its path's length, its path, and the index of its JSON text in `texts`.
+    #[napi(catch_unwind)]
+    pub fn set_many(&self, rows: Int32Array, texts: Vec<String>) -> napi::Result<()> {
+        changing(self, |held, store| held.set_many(store, &rows, &texts))
+    }
+
     /// The number of a value, as JSON text, for `setValue`, so a text set on
     /// many subjects is read once.
     #[napi(catch_unwind)]

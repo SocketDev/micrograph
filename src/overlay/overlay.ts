@@ -26,6 +26,7 @@ import { engine } from '../engine/engine.js'
 import { graphOverlayEngineError, nativeOverlayRegistries } from './document-overlays.js'
 import { GRAPH_MAX_DEPTH, isPlainArray, isPlainObject } from '../util/i-json.js'
 import { GraphTreeMeter, storeSubjectGraph } from './subject-index.js'
+import { IntColumn } from '../util/int-column.js'
 
 import type { MicroSBOM } from '../format/document.js'
 import type {
@@ -155,6 +156,11 @@ type LoadedOverlays = {
 
 type LoadedOverlay = { readonly native: NativeLoaded; readonly at: number; readonly loaded: LoadedOverlays }
 
+// Values an atomic write states, sent to the engine together: rows as `setMany` takes them.
+type PendingValues = { readonly rows: IntColumn; readonly texts: string[]; readonly textAt: Map<string, number>; refused?: unknown }
+
+const PENDING_ROWS = 1 << 18
+
 export class GraphOverlays<S extends GraphOverlayStore, Values> {
   /**
    * The registry's overlays, by their names, and every other overlay read or
@@ -170,6 +176,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   private readonly readAround: GraphUnknownPart[] = []
   // A path for the engine, by its length, written over by each call.
   private readonly paths: Int32Array[] = []
+  private pending: PendingValues | undefined
 
   /** `builtIns`: the overlays every reader of the store's spec has, undeclared. */
   constructor(
@@ -349,6 +356,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   }
 
   size(name: string): number {
+    this.flush()
     const held = this.knownOverlay(name)
     const read = this.loadedOf(name)
     return (held === undefined ? 0 : this.native.size(held)) + (read ? (read.loaded.unpulled[read.at] ?? 0) : 0)
@@ -392,6 +400,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
 
   // A subject's values, those held over those loaded, a repeatable overlay's in order; none for no value.
   private stored(key: string, path: readonly number[]): unknown[] | undefined {
+    this.flush()
     const nodes = this.pathNodes(path)
     if (!nodes) {
       return undefined
@@ -468,6 +477,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     name: Name,
     prefix: readonly number[],
   ): Promise<Map<number, Values[Name][]>> {
+    this.flush()
     const found = new Map<number, Values[Name][]>()
     const scope = this.pathNodes(prefix)
     if (!scope) {
@@ -550,6 +560,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     if (overlay === undefined) {
       return
     }
+    this.flush()
     const paths = this.native.paths(overlay)
     for (let k = 0; k < paths.length; k += width) {
       const path = paths.subarray(k, k + width)
@@ -604,6 +615,8 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     nodeOf: (node: number) => number,
     options: GraphRewriteOptions = {},
   ): void {
+    this.flush()
+    target.flush()
     addUnknownParts(target.store.dropped, this.dropping(options))
     const nodes = new Int32Array(this.store.size)
     for (let node = 0; node < nodes.length; node++) {
@@ -672,12 +685,19 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     }
   }
 
-  /** Runs `write`, keeping the values it states only if it does not throw. */
+  /**
+   * Runs `write`, keeping the values it states only if it does not throw.
+   * The engine checks them together, as late as when `write` returns, so a
+   * refused one may throw from a later call, and always from `atomically`.
+   */
   atomically(write: () => undefined): void {
     const unpulled = this.loaded && [...this.loaded.unpulled]
     this.nativeCall(() => this.native.begin())
+    // Values read from a document are pulled into the engine one subject at a time, before any set on it.
+    this.pending = this.loaded ? undefined : { rows: new IntColumn(), texts: [], textAt: new Map() }
     try {
       write()
+      this.flush()
       this.nativeCall(() => this.native.commit())
     } catch (error) {
       if (this.loaded && unpulled) {
@@ -685,6 +705,41 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       }
       this.nativeCall(() => this.native.rollBack())
       throw error
+    } finally {
+      this.pending = undefined
+    }
+  }
+
+  // Sends the values pending to the engine, which reads only what it holds.
+  // A refusal the write caught still refuses every later flush, and so the write.
+  private flush(): void {
+    const pending = this.pending
+    if (pending?.refused !== undefined) {
+      throw pending.refused
+    }
+    if (!pending?.rows.length) {
+      return
+    }
+    const { rows, texts, textAt } = pending
+    try {
+      this.setInEngine(() => this.native.setMany(rows.view(0, rows.length), texts))
+    } catch (error) {
+      pending.refused = error
+      throw error
+    } finally {
+      rows.truncate(0)
+      texts.length = 0
+      textAt.clear()
+    }
+  }
+
+  private setInEngine(set: () => void): void {
+    try {
+      set()
+    } catch (error) {
+      const refused = graphOverlayEngineError(error)
+      // A host's string that is not I-JSON is its TypeError (§3).
+      throw refused instanceof GraphTextError ? new TypeError(refused.message) : refused
     }
   }
 
@@ -701,12 +756,28 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     const overlay = this.overlayOf(name)
     const nodes = this.held(name, overlay, path)
     const text = graphOverlayValueText(value)
-    try {
-      this.native.set(overlay, nodes, text)
-    } catch (error) {
-      const refused = graphOverlayEngineError(error)
-      // A host's string that is not I-JSON is its TypeError (§3).
-      throw refused instanceof GraphTextError ? new TypeError(refused.message) : refused
+    const pending = this.pending
+    const size = this.store.size
+    // A node the store does not hold yet is refused at the set that names it.
+    if (!pending || nodes.some(node => node >= size)) {
+      this.flush()
+      this.setInEngine(() => this.native.set(overlay, nodes, text))
+      return
+    }
+    let at = pending.textAt.get(text)
+    if (at === undefined) {
+      at = pending.texts.push(text) - 1
+      pending.textAt.set(text, at)
+    }
+    const { rows } = pending
+    rows.push(overlay)
+    rows.push(nodes.length)
+    for (const node of nodes) {
+      rows.push(node)
+    }
+    rows.push(at)
+    if (rows.length >= PENDING_ROWS) {
+      this.flush()
     }
   }
 

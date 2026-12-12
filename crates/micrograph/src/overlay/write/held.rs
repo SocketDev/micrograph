@@ -17,7 +17,7 @@ use crate::overlay::write::texts::Texts;
 use crate::overlay::write::write_overlays;
 use crate::store::{Numbering, Pieces, Store};
 use crate::util::i_json::i_json_text;
-use crate::util::seeded::HashMap;
+use crate::util::seeded::{HashMap, HashSet};
 use crate::work::{Done, Fail, error};
 
 pub type ValueCopies = HashMap<Id, Id>;
@@ -325,6 +325,53 @@ impl Held {
         self.hold(overlay, path, value)
     }
 
+    /// Values as `set_at` takes them, many in one call: each row is the
+    /// overlay, the path's length, the path, and the index in `texts` of the
+    /// value's JSON text, which is read once however many rows give it.
+    /// Refuses as `set_at` does, at the first row refused.
+    pub fn set_many(&mut self, store: &Store, rows: &[i32], texts: &[String]) -> Read<()> {
+        let mut read: Vec<Option<Id>> = vec![None; texts.len()];
+        let mut checked: HashSet<(usize, Id)> = HashSet::default();
+        let mut rest = rows;
+        while let [overlay, width, tail @ ..] = rest {
+            let (Ok(overlay), Ok(width)) = (usize::try_from(*overlay), usize::try_from(*width))
+            else {
+                return Ok(error("A row names no overlay or path")?);
+            };
+            let Some((path, [text, after @ ..])) = tail.split_at_checked(width) else {
+                return Ok(error("The rows end early")?);
+            };
+            rest = after;
+            self.subject_of(store, overlay, path)?;
+            let Some(slot) = usize::try_from(*text).ok().and_then(|at| read.get_mut(at)) else {
+                return Ok(error(format!("No value text {text}"))?);
+            };
+            let value = match *slot {
+                Some(value) => value,
+                None => {
+                    let Held { owners, values, .. } = self;
+                    let key = &owners.all()[overlay].key;
+                    let value = parse(
+                        values,
+                        || format!("Overlay {} value", owners.written(key)),
+                        &texts[*text as usize],
+                    )?;
+                    *slot = Some(value);
+                    value
+                }
+            };
+            if checked.contains(&(overlay, value)) {
+                self.accepted = Some((overlay, value));
+            }
+            self.hold(overlay, path, value)?;
+            checked.insert((overlay, value));
+        }
+        if !rest.is_empty() {
+            return Ok(error("The rows end early")?);
+        }
+        Ok(())
+    }
+
     /// Like `set_value`, for values of another pool, such as a loaded
     /// document's. `copies` maps values of `from` copied already, so it
     /// lasts one change: a write drops what it interns.
@@ -384,19 +431,19 @@ impl Held {
     fn subject_path(&self, store: &Store, subject: &str, key: &str, path: &[i32]) -> Read<()> {
         let name = || self.owners.written(key);
         let spec = store.spec();
-        let Some(kinds) = spec.subject(subject).map(|subject| &subject.kinds) else {
+        let Some(subject) = spec.subject(subject) else {
             return Ok(error(format!("No subject kind {subject}"))?);
         };
-        if path.len() != kinds.len() {
+        if path.len() != subject.levels.len() {
             return Ok(error(format!(
                 "Overlay {} names a subject by {} nodes",
                 name(),
                 path.len()
             ))?);
         }
-        for (&node, kind) in path.iter().zip(kinds) {
+        for ((&node, level), kind) in path.iter().zip(&subject.levels).zip(&subject.kinds) {
             let named = usize::try_from(node).is_ok_and(|at| at < store.size())
-                && spec.kinds[store.records().kind_of(node) as usize].name == *kind;
+                && store.records().kind_of(node) == level.kind();
             if !named {
                 return Ok(error(format!(
                     "Overlay {} names {node} as a {kind}",
