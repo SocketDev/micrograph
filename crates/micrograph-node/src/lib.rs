@@ -45,8 +45,8 @@ pub fn query_rules() -> Vec<&'static str> {
     Rule::ALL.iter().map(|rule| rule.name()).collect()
 }
 
-// The wrapper reads the kind from the first line: `query:<rule>`, `record:<rule>`,
-// `overlay:<rule>`, `spec:`, `text:` or `error:`.
+// The wrapper reads only Status::GenericFailure errors, by the kind on their first
+// line: `query:<rule>`, `record:<rule>`, `overlay:<rule>`, `spec:`, `text:` or `error:`.
 pub(crate) fn thrown(fail: Fail) -> Error {
     match fail {
         Fail::Query { rule, message } => Error::new(

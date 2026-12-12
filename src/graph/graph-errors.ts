@@ -28,7 +28,9 @@ export function engineError(
   refuse: (rule: string, message: string) => Error,
   other: (kind: string, rule: string | undefined, message: string) => Error | undefined = () => undefined,
 ): unknown {
-  if (!(error instanceof Error)) {
+  // napi gives the engine's errors their status as `code`; a failed `require`
+  // of the engine, or a host's error, may span lines too.
+  if (!(error instanceof Error) || !('code' in error) || error.code !== 'GenericFailure') {
     return error
   }
   const split = error.message.indexOf('\n')
