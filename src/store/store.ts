@@ -1,13 +1,10 @@
 import {
   MICRO_SBOM_KINDS,
   MICRO_SBOM_SPEC,
-  microSBOMSlotsOfForm,
 } from '../format/document.js'
 import {
   GraphBuilder,
   graphDocument,
-  graphInputForm,
-  graphInputKind,
 } from '../graph/graph-builder.js'
 import { graphLayout, graphLayoutNodes } from '../graph/graph-layout.js'
 import { graphRecordReader, parseGraphRecord } from '../graph/graph-records.js'
@@ -16,14 +13,12 @@ import {
   microSBOMNodeWithHost,
 } from '../format/micro-sbom.generated.js'
 
-import type { MicroSBOM, MicroSBOMKind, MicroSBOMSlot } from '../format/document.js'
+import type { MicroSBOM, MicroSBOMKind } from '../format/document.js'
 import type {
   GraphBuilderBatch,
-  GraphBuilderInput,
   GraphBuilderNumbering,
   GraphBuilderSpec,
 } from '../graph/graph-builder.js'
-import type { GraphForm } from '../graph/graph-spec.js'
 import type { MicroSBOMNodeInput } from '../format/micro-sbom.generated.js'
 
 export {
@@ -131,20 +126,6 @@ export async function composeMicroSBOMs<P>(
     await composed.addStore(store)
   }
   return composed
-}
-
-function inputForm(node: MicroSBOMNodeInput<unknown>): GraphForm {
-  const fields: GraphBuilderInput = node
-  return graphInputForm(SPEC, graphInputKind(SPEC, fields), fields)
-}
-
-export function microSBOMInputSlots(
-  node: MicroSBOMNodeInput<unknown>,
-): readonly MicroSBOMSlot[] {
-  return microSBOMSlotsOfForm(
-    graphInputKind(SPEC, node).index,
-    inputForm(node).index,
-  )
 }
 
 /** A document's nodes in order, reading only the members §3 names. */

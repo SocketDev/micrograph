@@ -2,9 +2,8 @@ import { compileGraphSpec, graphKindSlot } from '../graph/graph-spec.js'
 import { MICRO_SBOM_KIND_NAMES } from './micro-sbom.generated.js'
 import specJson from './micro-sbom-spec.json' with { type: 'json' }
 
-import type { GraphForm, GraphRebinding, GraphSpec } from '../graph/graph-spec.js'
+import type { GraphRebinding, GraphSpec } from '../graph/graph-spec.js'
 import type {
-  MicroSBOM,
   MicroSBOMKind,
   MicroSBOMModuleDependency,
   MicroSBOMNodeInput,
@@ -98,28 +97,6 @@ if (
 export const MICRO_SBOM_KINDS: readonly MicroSBOMKind[] =
   MICRO_SBOM_SPEC.kinds.map(kind => kindNamed(kind.name))
 
-export const MICRO_SBOM_BLOCKS: readonly MicroSBOMKind[] =
-  MICRO_SBOM_SPEC.blocks.map(kind => MICRO_SBOM_KINDS[kind] ?? kindNamed(''))
-
-export type MicroSBOMArity = 'one' | 'optional' | 'ordered' | 'set'
-
-export type MicroSBOMSlot = {
-  readonly name: string
-  readonly arity: MicroSBOMArity
-  readonly target: MicroSBOMKind
-}
-
-function slotsOfForm(form: GraphForm): readonly MicroSBOMSlot[] {
-  return form.slots.map(({ name, arity, target }) => ({
-    name,
-    arity,
-    target: kindNamed(target),
-  }))
-}
-
-const FORM_SLOTS: readonly (readonly (readonly MicroSBOMSlot[])[])[] =
-  MICRO_SBOM_SPEC.kinds.map(kind => kind.forms.map(slotsOfForm))
-
 function kindIndex(kind: MicroSBOMKind): number {
   const index = MICRO_SBOM_SPEC.kindIndex.get(kind)
   if (index === undefined) {
@@ -128,54 +105,12 @@ function kindIndex(kind: MicroSBOMKind): number {
   return index
 }
 
-const MODULE_FORM =
-  MICRO_SBOM_SPEC.kinds[kindIndex('dependency')]?.forms.find(
-    form => form.name === 'module',
-  )?.index ?? -1
-
 // A dependency's lists are a package dependency's.
-export const MICRO_SBOM_SLOTS: {
-  readonly [Kind in MicroSBOMKind]: readonly MicroSBOMSlot[]
-} = {
-  producer: defaultSlots('producer'),
-  workspace: defaultSlots('workspace'),
-  member: defaultSlots('member'),
-  dependencyGroup: defaultSlots('dependencyGroup'),
-  dependency: defaultSlots('dependency'),
-  replacement: defaultSlots('replacement'),
-  package: defaultSlots('package'),
-}
-
-function defaultSlots(kind: MicroSBOMKind): readonly MicroSBOMSlot[] {
-  const found = MICRO_SBOM_SPEC.kinds[kindIndex(kind)]
-  return found ? slotsOfForm(found.defaultForm) : []
-}
-
-export function microSBOMSlotsOfForm(
-  kind: number,
-  form: number,
-): readonly MicroSBOMSlot[] {
-  const slots = FORM_SLOTS[kind]?.[form]
-  if (!slots) {
-    throw new Error(`No form ${form} of kind ${kind}`)
-  }
-  return slots
-}
-
-export function microSBOMSlots(
-  kind: MicroSBOMKind,
-  module: boolean,
-): readonly MicroSBOMSlot[] {
-  return kind === 'dependency' && module
-    ? microSBOMSlotsOfForm(kindIndex(kind), MODULE_FORM)
-    : MICRO_SBOM_SLOTS[kind]
-}
-
 export function microSBOMSlot<Kind extends MicroSBOMKind>(
   kind: Kind,
   name: MicroSBOMSlotNames[Kind],
 ): number {
-  const slot = MICRO_SBOM_SLOTS[kind].findIndex(slot => slot.name === name)
+  const slot = MICRO_SBOM_SPEC.kinds[kindIndex(kind)]?.defaultForm.slots.findIndex(slot => slot.name === name) ?? -1
   if (slot < 0) {
     throw new Error(`${kind} has no ${name}`)
   }
@@ -187,29 +122,6 @@ export function microSBOMRole<Kind extends MicroSBOMKind>(
   role: MicroSBOMRoles[Kind],
 ): number {
   return graphKindSlot(MICRO_SBOM_SPEC, kind, role)
-}
-
-// The string identity fields, in §5's comparison order.
-export const MICRO_SBOM_IDENTITY_FIELDS: {
-  readonly [Kind in MicroSBOMKind]: readonly string[]
-} = {
-  producer: stringFields('producer'),
-  workspace: stringFields('workspace'),
-  member: stringFields('member'),
-  dependencyGroup: stringFields('dependencyGroup'),
-  dependency: stringFields('dependency'),
-  replacement: stringFields('replacement'),
-  package: stringFields('package'),
-}
-
-function stringFields(kind: MicroSBOMKind): readonly string[] {
-  return (MICRO_SBOM_SPEC.kinds[kindIndex(kind)]?.strings ?? []).map(
-    ({ name }) => name,
-  )
-}
-
-export function emptyMicroSBOM(): MicroSBOM {
-  return { spec: MICRO_SBOM_NAME, version: MICRO_SBOM_VERSION }
 }
 
 export function isMicroSBOMKind(type: unknown): type is MicroSBOMKind {
