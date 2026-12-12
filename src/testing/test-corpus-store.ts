@@ -42,7 +42,7 @@ export function corpusStore(spec: GraphSpec): CorpusStore {
   return new GraphBuilder(graphBuilderSpec(spec), (node: GraphBuilderInput) => node)
 }
 
-async function documentText(store: CorpusStore): Promise<string> {
+export async function documentText(store: CorpusStore): Promise<string> {
   let out = ''
   for await (const chunk of store.chunks()) {
     out += chunk

@@ -84,6 +84,9 @@ pub(super) fn within_refusal(spec: &Spec, records: &Records, layout: &Layout) ->
     ))
 }
 
+/// A document's records that passed the checks `add_document` makes.
+pub struct ReadDocument(Records);
+
 impl Store {
     /// Into an empty store, takes a document; the numbering is the
     /// document's own (§3).
@@ -110,6 +113,8 @@ impl Store {
         }
         let numbering = Arc::new(Numbering::new(&spec, tables, records.size)?);
         self.builder.loaded = records.size > 0;
+        self.builder.shrink_to_fit();
+        self.builder.touched = false;
         self.numbered = Some(numbering.clone());
         self.read = Some(numbering.clone());
         Ok(numbering)
@@ -118,16 +123,52 @@ impl Store {
     /// Unlike `load`, takes each block's records in any order, merging them
     /// with what the store holds.
     pub fn add_document(&mut self, json: &[u8]) -> Done<()> {
-        let spec = self.builder.shared_spec().clone();
+        let records = Store::read_document(self.spec(), json)?;
+        self.add_read(records)
+            .map_err(|fail| Store::named(self.spec(), json, fail))
+    }
+
+    /// A document's records as `add_document` takes them, read apart from any store.
+    pub fn read_document(spec: &Spec, json: &[u8]) -> Done<ReadDocument> {
         let mut records = Records::default();
-        let layout = read_records(&spec, json, &mut records, true, |_, _| None)?;
-        if let Some(fail) = node_refusal(&spec, &records, &layout, false) {
+        let layout = read_records(spec, json, &mut records, true, |_, _| None)?;
+        if let Some(fail) = node_refusal(spec, &records, &layout, false) {
             return Err(fail);
         }
-        if let Some(fail) = within_refusal(&spec, &records, &layout) {
+        if let Some(fail) = within_refusal(spec, &records, &layout) {
             return Err(fail);
         }
-        self.add_rows(&records, |position| !position)?;
+        Ok(ReadDocument(records))
+    }
+
+    /// Adds what `read_document` read.
+    pub fn add_read(&mut self, ReadDocument(mut records): ReadDocument) -> Done<()> {
+        self.atomically(|store| {
+            records.rebase(|text| store.intern(text), |position| !position)?;
+            store.commit_records(&records)
+        })?;
         Ok(())
+    }
+
+    /// A refusal of adding the document, naming the first record that breaks its rule as read.
+    pub fn named(spec: &Spec, json: &[u8], fail: Fail) -> Fail {
+        let Fail::Record { rule, message } = fail else {
+            return fail;
+        };
+        let mut records = Records::default();
+        let named = read_records(spec, json, &mut records, true, |_, _| None)
+            .ok()
+            .and_then(|layout| {
+                let node = (0..records.size as i32).find(|&node| {
+                    node_breaks(spec, &records, node, Alike::Merge)
+                        .any(|broken| broken.rule == rule)
+                })?;
+                Some(layout.named(spec, node as usize))
+            });
+        let message = match named {
+            Some(named) => format!("{message} ({named})"),
+            None => message,
+        };
+        Fail::Record { rule, message }
     }
 }

@@ -11,6 +11,7 @@ use crate::work::{Done, Fail};
 
 /// A document's node records by position, numbered across the node blocks;
 /// a record a reader refuses is left as no record.
+#[derive(Clone)]
 pub struct Records {
     pub size: usize,
     kinds: Vec<i32>,
@@ -202,7 +203,7 @@ impl Records {
         unbound
     }
 
-    fn shrink_to_fit(&mut self) {
+    pub(crate) fn shrink_to_fit(&mut self) {
         exact(&mut self.kinds);
         exact(&mut self.forms);
         exact(&mut self.list_at);
@@ -211,6 +212,27 @@ impl Records {
         exact(&mut self.string_at);
         exact(&mut self.strings);
         self.interner.shrink_to_fit();
+    }
+
+    /// Empty, with room for as many rows, lists, targets and strings as the first `size` of `from`.
+    pub(crate) fn reserved_like(from: &Records, size: usize) -> Records {
+        let lists = from.list_at[size] as usize;
+        let reserved = |len: usize, first: u32| {
+            let mut column = Vec::with_capacity(len);
+            column.push(first);
+            column
+        };
+        Records {
+            size: 0,
+            kinds: Vec::with_capacity(size),
+            forms: Vec::with_capacity(size),
+            list_at: reserved(size + 1, 0),
+            list_start: reserved(lists + 1, 0),
+            targets: Vec::with_capacity(from.list_start[lists] as usize),
+            string_at: reserved(size + 1, 0),
+            strings: Vec::with_capacity(from.string_at[size] as usize),
+            interner: Interner::default(),
+        }
     }
 
     pub(crate) fn push_none(&mut self) {
@@ -382,6 +404,32 @@ impl Records {
         self.list_at.truncate(size + 1);
         self.string_at.truncate(size + 1);
         self.size = size;
+    }
+
+    /// Names its strings as `intern` gives them, each distinct one once, and
+    /// its targets as `to` does. Its own texts are gone, so nothing resolves here after.
+    pub(crate) fn rebase(
+        &mut self,
+        mut intern: impl FnMut(&str) -> Done<Symbol>,
+        to: impl Fn(i32) -> i32,
+    ) -> Done<()> {
+        let interner = std::mem::take(&mut self.interner);
+        let mut rebased: Vec<Option<Symbol>> = vec![None; interner.count() + 1];
+        for string in self.strings.iter_mut().flatten() {
+            let at = string.first_seen() as usize;
+            *string = match rebased[at] {
+                Some(symbol) => symbol,
+                None => {
+                    let symbol = intern(interner.resolve(*string))?;
+                    rebased[at] = Some(symbol);
+                    symbol
+                }
+            };
+        }
+        for target in &mut self.targets {
+            *target = to(*target);
+        }
+        Ok(())
     }
 
     pub(crate) fn intern(&mut self, text: &str) -> Done<Symbol> {

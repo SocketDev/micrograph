@@ -10,9 +10,9 @@ use serde_json::{Map, Value, json};
 
 use micrograph::encode::Handles;
 use micrograph::{
-    Engine, Fail, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node, OverlayValues, Overlays,
-    ParamValue, Params, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions, Spec,
-    Store, ValueId, compile, core_problems, document_overlays, load_overlays, validate,
+    Engine, Fail, HeapBytes, HostMarks, LIMITS, Limits, LoadOptions, Meter, Node, OverlayValues,
+    Overlays, ParamValue, Params, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions,
+    Spec, Store, ValueId, compile, core_problems, document_overlays, load_overlays, validate,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -197,6 +197,15 @@ fn answer(case: &Value, inputs: &mut Inputs) -> Result<Value, String> {
     let spec_name = text(&case["spec"]);
     let spec = inputs.spec(spec_name);
     let records = inputs.records(&spec, spec_name, text(&case["document"]));
+    answer_over(case, inputs, spec, records)
+}
+
+fn answer_over(
+    case: &Value,
+    inputs: &mut Inputs,
+    spec: Arc<Spec>,
+    records: Arc<Records>,
+) -> Result<Value, String> {
     let host = &case["host"];
     let overlays = inputs.host(host["overlays"].as_str());
     let registered = |name: &str| overlays.kinds.contains_key(name);
@@ -801,6 +810,153 @@ fn store_corpus() {
                 "{}\n  expected {}\n  found    {found}",
                 case.name, case.expected
             ));
+        }
+    }
+    assert!(run > 0, "the corpus has no store cases");
+    assert!(
+        failed.is_empty(),
+        "{} of {run} cases differ:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+// Rows equal as a reader sees them, string ids included.
+fn same_records(spec: &Spec, found: &Records, expected: &Records) -> Result<(), String> {
+    if found.size != expected.size || found.heap_bytes() != expected.heap_bytes() {
+        return Err(format!(
+            "{} rows in {} bytes, not {} in {}",
+            found.size,
+            found.heap_bytes(),
+            expected.size,
+            expected.heap_bytes()
+        ));
+    }
+    let row = |records: &Records, node: i32| {
+        let kind = records.kind_of(node);
+        let form = records.form_of(node);
+        let strings: Vec<_> = records
+            .strings_of(node)
+            .iter()
+            .map(|string| {
+                string.map(|symbol| (symbol.first_seen(), records.resolve(symbol).to_string()))
+            })
+            .collect();
+        let slots = form.map_or(0, |form| spec.slots(kind as usize, form).len());
+        let lists: Vec<Vec<i32>> = (0..slots)
+            .map(|slot| records.list(node, slot).to_vec())
+            .collect();
+        (kind, form, strings, lists)
+    };
+    for node in 0..found.size as i32 {
+        let (found, expected) = (row(found, node), row(expected, node));
+        if found != expected {
+            return Err(format!("row {node} is {found:?}, not {expected:?}"));
+        }
+    }
+    Ok(())
+}
+
+type NumberedAndWritten = (Arc<Records>, Arc<Records>);
+
+// What a store numbers for the engine, and what the engine reads from the document it writes.
+fn numbered_and_written(store: &mut Store) -> Result<NumberedAndWritten, Fail> {
+    let prefix = store.prefix(store.size())?;
+    let numbering = prefix.numbering()?;
+    let numbered = prefix.numbered_records(&numbering)?;
+    let document = store.document()?;
+    let written = Records::parse(store.spec(), document.as_bytes())?;
+    Ok((numbered, Arc::new(written)))
+}
+
+#[test]
+fn query_corpus_from_store() {
+    let mut inputs = Inputs::default();
+    let mut stores: HashMap<(String, String), [NumberedAndWritten; 2]> = HashMap::new();
+    let (mut failed, mut run) = (Vec::new(), 0);
+    for entry in fs::read_dir(corpus().join("queries")).expect("the corpus has queries") {
+        let path = entry.expect("an entry").path();
+        if path
+            .extension()
+            .is_none_or(|extension| extension != "jsonl")
+        {
+            continue;
+        }
+        let lines = fs::read_to_string(&path).expect("a query file");
+        for line in lines.lines().filter(|line| !line.is_empty()) {
+            let case: Value = serde_json::from_str(line).expect("a case is JSON");
+            let name = text(&case["name"]);
+            let spec_name = text(&case["spec"]);
+            let spec = inputs.spec(spec_name);
+            let document = text(&case["document"]);
+            let stores = stores
+                .entry((spec_name.to_string(), document.to_string()))
+                .or_insert_with(|| {
+                    let text = read(&format!("documents/{document}.json"));
+                    let mut loaded = Store::new(spec.clone());
+                    loaded
+                        .load(text.as_bytes())
+                        .expect("a corpus document loads");
+                    let mut added = Store::new(spec.clone());
+                    added
+                        .add_document(text.as_bytes())
+                        .expect("a loaded document adds");
+                    let stores = [&mut loaded, &mut added]
+                        .map(|store| numbered_and_written(store).expect("a store writes"));
+                    for (numbered, written) in &stores {
+                        same_records(&spec, numbered, written).expect("numbered as written");
+                    }
+                    stores
+                })
+                .clone();
+            run += 1;
+            for (numbered, written) in stores {
+                let from_text = answer_over(&case, &mut inputs, spec.clone(), written);
+                let from_store = answer_over(&case, &mut inputs, spec.clone(), numbered);
+                if from_store != from_text {
+                    failed.push(format!(
+                        "{name}\n  store {from_store:?}\n  text  {from_text:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(run > 0, "the corpus has no query cases");
+    assert!(
+        failed.is_empty(),
+        "{} of {run} cases differ:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+#[test]
+fn store_corpus_numbers_as_written() {
+    let mut specs: HashMap<String, Arc<Spec>> = HashMap::new();
+    let (mut failed, mut run) = (Vec::new(), 0);
+    for line in read("format/store.jsonl")
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        let case: StoreCase = serde_json::from_str(line).expect("a case is JSON");
+        let spec = specs.entry(case.spec.clone()).or_insert_with(|| {
+            Arc::new(Spec::compile(&read(&format!("specs/{}.json", case.spec))).expect("a spec"))
+        });
+        let [steps] = case.stores.as_slice() else {
+            continue;
+        };
+        let Ok(mut store) = made(spec, steps) else {
+            continue;
+        };
+        if store.document().is_err() {
+            continue;
+        }
+        run += 1;
+        let checked = numbered_and_written(&mut store)
+            .map_err(unexpected)
+            .and_then(|(numbered, written)| same_records(spec, &numbered, &written));
+        if let Err(problem) = checked {
+            failed.push(format!("{}\n  {problem}", case.name));
         }
     }
     assert!(run > 0, "the corpus has no store cases");

@@ -1,6 +1,8 @@
 use std::fmt::Write;
 
-use super::{Numbering, Store};
+use super::Numbering;
+use super::Store;
+use crate::graph::records::Records;
 use crate::spec::{Arity, Spec};
 use crate::util::js::{compare_code_units, number};
 use crate::work::Done;
@@ -73,8 +75,7 @@ impl RecordWriter {
         RecordWriter { fields }
     }
 
-    pub fn write(&self, store: &Store, numbering: &Numbering, node: i32, out: &mut String) {
-        let rows = store.records();
+    pub fn write(&self, rows: &Records, numbering: &Numbering, node: i32, out: &mut String) {
         let kind = rows.kind_of(node) as usize;
         let form = rows.form_of(node).unwrap_or(0);
         let position = |target: i32, kind: usize| {
@@ -103,7 +104,7 @@ impl RecordWriter {
                 Value::String { column } => {
                     if let Some(symbol) = rows.symbol(node, column) {
                         member(out, &field.quoted);
-                        out.push_str(&quoted(store.resolve(symbol)));
+                        out.push_str(&quoted(rows.resolve(symbol)));
                     }
                 }
                 Value::Targets { slot, arity, kind } => {
@@ -159,7 +160,7 @@ impl Store {
                 if at > 0 {
                     out.push(',');
                 }
-                writer.write(self, &numbering, node, &mut out);
+                writer.write(self.records(), &numbering, node, &mut out);
             }
             out.push(']');
         }

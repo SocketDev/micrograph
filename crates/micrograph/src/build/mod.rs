@@ -30,7 +30,8 @@ pub(crate) struct Row {
 /// Nodes by identity: adding a node alike to a stored one gives the stored one.
 pub struct Builder {
     spec: Arc<Spec>,
-    rows: Records,
+    // Shared with what reads a prefix of it; a write copies it only while one does.
+    rows: Arc<Records>,
     // Only finds alike rows, so no output depends on it; a seed per store keeps
     // a document from choosing its rows' slots.
     seed: RandomState,
@@ -40,6 +41,8 @@ pub struct Builder {
     ends: Vec<usize>,
     /// A store that loaded a document takes no cycles: it holds no record of the ones it read.
     pub(crate) loaded: bool,
+    /// Whether any write reached its rows since it was last cleared.
+    pub(crate) touched: bool,
 }
 
 /// What a builder held, to roll back to.
@@ -54,13 +57,14 @@ impl Builder {
     pub fn new(spec: Arc<Spec>) -> Self {
         Builder {
             spec,
-            rows: Records::default(),
+            rows: Arc::default(),
             seed: RandomState::default(),
             index: HashTable::new(),
             cycles: cycle::Cycles::default(),
             targets: Vec::new(),
             ends: Vec::new(),
             loaded: false,
+            touched: false,
         }
     }
 
@@ -80,8 +84,21 @@ impl Builder {
         &self.rows
     }
 
+    pub(crate) fn rows_mut(&mut self) -> &mut Records {
+        self.touched = true;
+        Arc::make_mut(&mut self.rows)
+    }
+
+    pub(crate) fn shrink_to_fit(&mut self) {
+        Arc::make_mut(&mut self.rows).shrink_to_fit();
+    }
+
+    pub(crate) fn shared_records(&self) -> &Arc<Records> {
+        &self.rows
+    }
+
     pub(crate) fn intern(&mut self, text: &str) -> Done<Symbol> {
-        self.rows.intern(text)
+        self.rows_mut().intern(text)
     }
 
     #[cfg(test)]
@@ -109,7 +126,8 @@ impl Builder {
         let starts = std::iter::once(0).chain(ends.iter().copied());
         let lists = starts.zip(&ends).map(|(start, &end)| &targets[start..end]);
         let (kind, form) = (rows.kind_of(row) as usize, rows.form_of(row).unwrap_or(0));
-        self.rows.push_row(kind, form, rows.strings_of(row), lists);
+        self.rows_mut()
+            .push_row(kind, form, rows.strings_of(row), lists);
         (self.targets, self.ends) = (targets, ends);
         self.intern_last(node)
     }
@@ -136,7 +154,7 @@ impl Builder {
             index,
             ..
         } = self;
-        read_records(spec, json, rows, true, |rows, node| {
+        read_records(spec, json, Arc::make_mut(rows), true, |rows, node| {
             let hash = row_hash(seed, spec, rows, node);
             match index.entry(
                 hash,
@@ -182,13 +200,14 @@ impl Builder {
 
     fn push(&mut self, row: &Row) {
         let lists = row.lists.iter().map(Vec::as_slice);
-        self.rows.push_row(row.kind, row.form, &row.strings, lists);
+        self.rows_mut()
+            .push_row(row.kind, row.form, &row.strings, lists);
     }
 
     fn intern_last(&mut self, node: i32) -> Done<i32> {
         self.canonicalize(node);
         if let Some(fail) = self.builder_break(node) {
-            self.rows.truncate(node as usize);
+            self.rows_mut().truncate(node as usize);
             return Err(fail);
         }
         let Builder {
@@ -207,7 +226,7 @@ impl Builder {
         match entry {
             Entry::Occupied(found) => {
                 let found = *found.get();
-                rows.truncate(node as usize);
+                Arc::make_mut(rows).truncate(node as usize);
                 Ok(found)
             }
             Entry::Vacant(vacant) => {
@@ -245,7 +264,7 @@ impl Builder {
         }
         let mut row = self.row_at(node);
         canonicalize_row(&self.spec, &mut row);
-        self.rows.truncate(node as usize);
+        self.rows_mut().truncate(node as usize);
         self.push(&row);
     }
 

@@ -37,7 +37,7 @@ pub use query::node::{LIMITS, Limits, Node, Plan, compile};
 pub use query::overlays::{OverlayValues, Overlays};
 pub use query::subjects::SubjectSet;
 pub use spec::{Spec, SpecError};
-pub use store::{Numbering, Reached, RecordWriter, Store, StoreMark};
+pub use store::{Numbering, Prefix, Reached, ReadDocument, RecordWriter, Store, StoreMark};
 pub use util::bytes::HeapBytes;
 pub use util::i_json::i_json_string;
 pub use util::js::read_optional_number;

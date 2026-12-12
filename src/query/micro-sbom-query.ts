@@ -19,3 +19,11 @@ export function microSBOMQueryEngine<P, Values>(
     unresolvedOverlays: options.unresolvedOverlays ?? [],
   })
 }
+
+/** A query engine over what the store of `overlays` holds, as `GraphQueryEngine.ofStore` builds it. */
+export function microSBOMStoreQueryEngine<P, Values>(
+  overlays: MicroSBOMOverlays<P, Values>,
+  options: MicroSBOMQueryOptions = {},
+): Promise<GraphQueryEngine> {
+  return GraphQueryEngine.ofStore(overlays.store, { overlays, unresolvedOverlays: options.unresolvedOverlays ?? [] })
+}

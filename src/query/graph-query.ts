@@ -830,6 +830,30 @@ function sortOf(sort: string): GraphQuerySort {
   throw new Error(`The native build answers sort ${sort}`)
 }
 
+/** A store a query engine reads, such as a `GraphBuilder`. */
+export type GraphQueryStore = {
+  readonly spec: GraphSpec
+  nativeEngine(hasOverlays: boolean, unresolvedOverlays: string[], unresolvedKinds: Record<string, string>): Promise<NativeEngine>
+}
+
+// The unresolved overlays a host names, and the subject kinds of those its registry holds.
+function hostKinds(host: GraphQueryHost): { unresolved: string[]; kinds: Record<string, string> } {
+  const unresolved = [...(host.unresolvedOverlays ?? [])]
+  const kinds: Record<string, string> = {}
+  for (const name of unresolved) {
+    const kind = host.overlays?.subjectOf(name)
+    if (kind !== undefined) {
+      kinds[name] = kind
+    }
+  }
+  return { unresolved, kinds }
+}
+
+type Built = { readonly engine: NativeEngine; readonly unresolved: string[]; readonly kinds: Record<string, string> }
+
+// What `ofStore` built, taken by the constructor it calls; set nowhere else.
+let handed: Built | undefined
+
 /** Queries over a document of any spec: its subjects, walks and overlays. */
 export class GraphQueryEngine {
   private readonly engine: NativeEngine
@@ -844,22 +868,35 @@ export class GraphQueryEngine {
     document: Uint8Array,
     readonly host: GraphQueryHost = {},
   ) {
-    const unresolved = [...(host.unresolvedOverlays ?? [])]
-    const kinds: Record<string, string> = {}
-    for (const name of unresolved) {
-      const kind = host.overlays?.subjectOf(name)
-      if (kind !== undefined) {
-        kinds[name] = kind
-        this.kinds.add(name)
+    const built = handed
+    handed = undefined
+    const { unresolved, kinds } = built ?? hostKinds(host)
+    for (const name of Object.keys(kinds)) {
+      this.kinds.add(name)
+    }
+    if (built !== undefined) {
+      this.engine = built.engine
+    } else {
+      try {
+        const native = engine()
+        this.engine = new native.NativeEngine(new native.NativeSpec(spec.source), document, host.overlays !== undefined, unresolved, kinds)
+      } catch (error) {
+        throw rethrown(error)
       }
     }
-    try {
-      const native = engine()
-      this.engine = new native.NativeEngine(new native.NativeSpec(spec.source), document, host.overlays !== undefined, unresolved, kinds)
-    } catch (error) {
-      throw rethrown(error)
-    }
     this.defaultMemoryLimit = this.engine.defaultMemoryLimit()
+  }
+
+  /**
+   * Queries over the nodes a store holds, answered as over the document it
+   * writes, without writing it. Overlay values are sent at the positions the
+   * store gives when they are sent, so a store written since needs a new engine.
+   */
+  static async ofStore(store: GraphQueryStore, host: GraphQueryHost = {}): Promise<GraphQueryEngine> {
+    const { unresolved, kinds } = hostKinds(host)
+    const engine = await rethrowing(store.nativeEngine(host.overlays !== undefined, unresolved, kinds))
+    handed = { engine, unresolved, kinds }
+    return new GraphQueryEngine(store.spec, new Uint8Array(), host)
   }
 
   private learnKinds(names: Iterable<string>): void {

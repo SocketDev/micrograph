@@ -207,7 +207,7 @@ impl Builder {
         }
         let nodes = base..base + rows.len() as i32;
         let broken = nodes.clone().find_map(|at| self.builder_break(at));
-        self.rows.truncate(base as usize);
+        self.rows_mut().truncate(base as usize);
         if let Some(fail) = broken {
             return Err(fail);
         }

@@ -64,8 +64,11 @@ impl Builder {
             }
         }
         self.cycles.roll_back(mark.cycles, dropped);
-        self.rows.truncate(mark.size);
-        self.rows.truncate_strings(mark.strings);
+        if self.rows.size > mark.size || self.rows.string_count() > mark.strings {
+            let rows = self.rows_mut();
+            rows.truncate(mark.size);
+            rows.truncate_strings(mark.strings);
+        }
     }
 
     /// Commits rows whose strings are this builder's symbols; a refused

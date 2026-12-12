@@ -10,7 +10,7 @@ import { IntColumn } from '../util/int-column.js'
 import type { GraphForm, GraphKind, GraphSlot, GraphSpec } from './graph-spec.js'
 import type { GraphWrittenRecord } from './graph-layout.js'
 import type { GraphRecordReader } from './graph-records.js'
-import type { NativeMark, NativeNumbering, NativeReached, NativeSpec, NativeStore } from '../query/graph-query-native.js'
+import type { NativeEngine, NativeMark, NativeNumbering, NativeReached, NativeSpec, NativeStore } from '../query/graph-query-native.js'
 
 // Edges are store nodes or, in a batch, refs it reserved.
 export type GraphBuilderInput = { readonly [member: string]: unknown }
@@ -598,6 +598,11 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   private numberedBy(number: (size: number) => Promise<NativeNumbering>): Promise<GraphBuilderNumbering<Kind>> {
     const size = this.size
     return this.engine(number(size)).then(native => new GraphBuilderNumbering(this.bound, native, size))
+  }
+
+  /** @internal */
+  nativeEngine(hasOverlays: boolean, unresolvedOverlays: string[], unresolvedKinds: Record<string, string>): Promise<NativeEngine> {
+    return this.settled(() => this.native.engine(this.size, hasOverlays, unresolvedOverlays, unresolvedKinds))
   }
 
   /** @internal */

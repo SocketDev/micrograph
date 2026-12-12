@@ -7,10 +7,13 @@ use crate::work::{Done, error};
 
 mod compose;
 mod number;
+mod prefix;
 mod read;
 mod write;
 
 pub use compose::Reached;
+pub use prefix::Prefix;
+pub use read::ReadDocument;
 pub use write::RecordWriter;
 
 /// Where each node falls in the document a store writes: its block's kind's
@@ -84,6 +87,8 @@ pub struct Store {
     numbered: Option<Arc<Numbering>>,
     // The numbering of the document loaded, until the store changes.
     read: Option<Arc<Numbering>>,
+    // The size each roll-back that dropped nodes left.
+    cuts: Vec<usize>,
 }
 
 impl Store {
@@ -92,7 +97,31 @@ impl Store {
             builder: Builder::new(spec),
             numbered: None,
             read: None,
+            cuts: Vec::new(),
         }
+    }
+
+    /// Takes what `loaded` loaded, into an empty store.
+    pub fn take_loaded(&mut self, loaded: Store) -> Done<()> {
+        if self.size() > 0 {
+            return error("Only an empty store loads a written document");
+        }
+        if !Arc::ptr_eq(loaded.shared_spec(), self.shared_spec()) {
+            return error("A store takes what a store of its own spec loaded");
+        }
+        self.builder = loaded.builder;
+        self.numbered = loaded.numbered;
+        self.read = loaded.read;
+        Ok(())
+    }
+
+    /// Whether the first `size` nodes are as they were after `cuts` roll-backs.
+    pub fn intact(&self, cuts: usize, size: usize) -> bool {
+        size <= self.size()
+            && self
+                .cuts
+                .get(cuts..)
+                .is_some_and(|later| later.iter().all(|&cut| cut >= size))
     }
 
     pub fn spec(&self) -> &Spec {
@@ -172,7 +201,8 @@ impl Store {
         let mark = self.mark();
         let written = write(self);
         if written.is_err() {
-            self.roll_back(mark);
+            // No prefix was taken within the write, so the cut drops no numbered node.
+            self.restore(mark);
         }
         written
     }
@@ -185,6 +215,13 @@ impl Store {
     }
 
     pub fn roll_back(&mut self, mark: StoreMark) {
+        if mark.size() != self.size() {
+            self.cuts.push(mark.size());
+        }
+        self.restore(mark);
+    }
+
+    fn restore(&mut self, mark: StoreMark) {
         if mark.size() != self.size() {
             self.numbered = None;
         }
@@ -208,23 +245,9 @@ impl Store {
 
     /// The numbering of the first `size` nodes, as the store held them.
     pub fn numbering(&mut self, size: usize) -> Done<Arc<Numbering>> {
-        self.holds(size)?;
-        if size != self.size() {
-            return Ok(Arc::new(self.number(size)?));
-        }
-        if let Some(numbered) = &self.numbered {
-            return Ok(numbered.clone());
-        }
-        let numbered = Arc::new(self.number(size)?);
-        self.numbered = Some(numbered.clone());
-        Ok(numbered)
-    }
-
-    /// The numbering of the document loaded, until the store changes; else its own.
-    pub fn document_numbering(&mut self, size: usize) -> Done<Arc<Numbering>> {
-        match &self.read {
-            Some(read) if size == self.size() => Ok(read.clone()),
-            _ => self.numbering(size),
-        }
+        let prefix = self.prefix(size)?;
+        let numbering = prefix.numbering()?;
+        self.keep_numbering(&prefix, &numbering);
+        Ok(numbering)
     }
 }
