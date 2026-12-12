@@ -58,8 +58,9 @@ const { parentPort, workerData } = require('node:worker_threads')
 const native = require(workerData.path)
 const engine = new native.NativeEngine(new native.NativeSpec(workerData.spec), new TextEncoder().encode(workerData.document), false, [], {})
 engine.start(workerData.query, [], '{}').then(cursor => cursor.next())
-// Text that takes a while to read, so the worker ends while a thread reads its bytes.
-native.encodingOf(new TextEncoder().encode('[' + '0,'.repeat(1e7) + '0]'))
+// Text that takes a while to read, so the worker ends while threads read its bytes and more calls wait.
+const text = new TextEncoder().encode('[' + '0,'.repeat(1e7) + '0]')
+for (let i = 0; i < 4; i++) native.encodingOf(text).catch(() => {})
 parentPort.postMessage('started')
 \`
 ;(async () => {
@@ -142,7 +143,7 @@ describe('engine threads', () => {
     expect(closed.heldBytes()).toMatchObject({ records: 0, index: 0, overlays: 0 })
   })
 
-  it('let the process exit with idle threads, and a worker end with its calls running', { timeout: 30_000 }, async () => {
+  it('let the process exit with idle threads, and a worker end with its calls running or queued', { timeout: 30_000 }, async () => {
     const engine = new GraphQueryEngine(MICRO_SBOM_SPEC, TEXT)
     const query = JSON.stringify(engine.compile(SLOW).node)
     const document = new TextDecoder().decode(TEXT)
