@@ -328,6 +328,11 @@
     [[0],"\"000f\""],
     [[1],"\"0b0f\""]
   ]},
+  "test.claimed": {"kind": "package", "values": [
+    [[1],"{\"level\":\"high\",\"source\":\"a\"}"],
+    [[2],"{\"level\":\"low\",\"source\":\"a\"}"],
+    [[2],"{\"level\":\"mid\",\"source\":\"b\"}"]
+  ]},
   "test.unknown": {"kind": "package", "values": [
     [[0],"true"]
   ]},

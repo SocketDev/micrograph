@@ -89,6 +89,7 @@
     [[19,18,17,11,5],"\"l0\""]
   ]},
   "test.digest": {"kind": "package", "values": []},
+  "test.claimed": {"kind": "package", "values": []},
   "test.unknown": {"kind": "package", "values": [
     [[0],"true"]
   ]},

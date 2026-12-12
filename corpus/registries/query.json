@@ -40,6 +40,16 @@
         }
       }
     },
-    { "name": "test.digest", "subject": "package", "repeatable": false, "value": { "type": "hex" } }
+    { "name": "test.digest", "subject": "package", "repeatable": false, "value": { "type": "hex" } },
+    {
+      "name": "test.claimed",
+      "subject": "package",
+      "repeatable": false,
+      "value": {
+        "type": "object",
+        "properties": { "level": { "type": "enum", "values": ["high", "low", "mid"] }, "source": { "type": "string" } },
+        "required": ["level", "source"]
+      }
+    }
   ]
 }

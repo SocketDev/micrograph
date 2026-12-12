@@ -111,6 +111,13 @@ export type GraphQueryNode =
   | { readonly op: 'introducedBy'; readonly packages: GraphQueryNode; readonly cross?: GraphCrossingEntry }
   | { readonly op: 'variants'; readonly workspaces?: GraphQueryNode }
   | {
+      readonly op: 'countBy'
+      readonly input: GraphQueryNode
+      readonly overlay: string
+      readonly by?: readonly string[]
+      readonly via?: string
+    }
+  | {
       readonly op: 'dependents' | 'dependencies'
       readonly packages: GraphQueryNode
       readonly depth?: number
@@ -156,6 +163,7 @@ export type GraphQuerySort =
   | 'why'
   | 'dropped'
   | 'variants'
+  | 'countBy'
   | 'explain'
   | `paths:${string}`
   | `subjects:${string}`
@@ -555,6 +563,21 @@ export const Q = {
       'dropped',
     )
   },
+  /**
+   * Per key, the subjects of `input` holding a value of `overlay` with that key, then those holding none: the key is the
+   * value, or with `by` the member it names; with `via`, the values of each subject's lift to that kind.
+   */
+  countBy(
+    input: SubjectsExpr<string>,
+    overlay: string,
+    options: { readonly by?: readonly string[]; readonly via?: string } = {},
+  ): QueryExpr<'countBy'> {
+    const { by, via } = options
+    return new QueryExpr(
+      { op: 'countBy', input: input.node, overlay, ...(by === undefined ? {} : { by }), ...(via === undefined ? {} : { via }) },
+      'countBy',
+    )
+  },
   /** Per workspace subject, the packages named by two or more distinct dependencies it reads; `workspaces` defaults to all. */
   variants(workspaces?: SubjectsExpr<string>): QueryExpr<'variants'> {
     return new QueryExpr({ op: 'variants', ...(workspaces === undefined ? {} : { workspaces: workspaces.node }) }, 'variants')
@@ -740,6 +763,9 @@ export type GraphWhyListing = GraphChained & {
   readonly total?: GraphCount
 }
 
+/** Keys by their canonical JSON in code-unit order, then the subjects with no key; zero counts are left out. */
+export type GraphKeyCount = { readonly key: unknown; readonly count: number } | { readonly none: number }
+
 export type GraphVariant = {
   readonly workspace: readonly number[]
   readonly package: number
@@ -812,6 +838,7 @@ export type GraphQueryValue =
   | { readonly sort: 'why'; readonly listings: readonly GraphWhyListing[] }
   | { readonly sort: 'dropped'; readonly listings: readonly GraphDropped[] }
   | { readonly sort: 'variants'; readonly listings: readonly GraphVariant[] }
+  | { readonly sort: 'countBy'; readonly counts: readonly GraphKeyCount[] }
   | { readonly sort: 'explain'; readonly listings: readonly GraphExplanation[] }
 
 /** The flagged nodes and sources the run read, of which more may exist (`unresolved`) or do (`incomplete`). */
@@ -1314,6 +1341,8 @@ function joined(runs: readonly GraphQueryValue[]): GraphQueryValue {
       return { sort: 'dropped', listings: entries(runs, 'dropped', run => run.listings) }
     case 'variants':
       return { sort: 'variants', listings: entries(runs, 'variants', run => run.listings) }
+    case 'countBy':
+      return { sort: 'countBy', counts: entries(runs, 'countBy', run => run.counts) }
     case 'explain':
       return { sort: 'explain', listings: entries(runs, 'explain', run => run.listings) }
   }

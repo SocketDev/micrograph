@@ -186,6 +186,12 @@
     [[0],"\"000f\""],
     [[2],"\"160f\""]
   ]},
+  "test.claimed": {"kind": "package", "values": [
+    [[0],"{\"level\":\"high\",\"source\":\"a\"}"],
+    [[0],"{\"level\":\"low\",\"source\":\"b\"}"],
+    [[1],"{\"level\":\"low\",\"source\":\"a\"}"],
+    [[1],"{\"level\":\"low\",\"source\":\"b\"}"]
+  ]},
   "test.unknown": {"kind": "package", "values": [
     [[0],"true"]
   ]},
