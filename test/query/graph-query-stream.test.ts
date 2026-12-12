@@ -84,6 +84,8 @@ function itemsOf(value: GraphQueryValue): readonly unknown[] {
       return value.rewrites
     case 'count':
       return value.counts
+    case 'depth':
+      return value.depths
     case 'reaches':
       return value.reaches
     case 'graph':

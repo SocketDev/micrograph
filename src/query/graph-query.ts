@@ -79,6 +79,7 @@ export type GraphQueryNode =
     }
   | { readonly op: 'rewrites'; readonly walk: string; readonly input: GraphQueryNode }
   | { readonly op: 'count'; readonly input: GraphQueryNode }
+  | { readonly op: 'depth'; readonly input: GraphQueryNode; readonly bySource: boolean }
   | { readonly op: 'shortest'; readonly input: GraphQueryNode; readonly k: number }
   | {
       readonly op: 'paths'
@@ -124,6 +125,7 @@ export type GraphQuerySort =
   | 'nodes'
   | 'rewrites'
   | 'count'
+  | 'depth'
   | 'shortest'
   | 'all'
   | 'reaches'
@@ -309,6 +311,10 @@ export class PathsExpr<W extends string> extends QueryExpr<`paths:${W}`> {
   }
   count(): QueryExpr<'count'> {
     return new QueryExpr({ op: 'count', input: this.node }, 'count')
+  }
+  /** Per target, or per source and target with `bySource`, the fewest states of a path to it. */
+  depth(options: { readonly bySource?: boolean } = {}): QueryExpr<'depth'> {
+    return new QueryExpr({ op: 'depth', input: this.node, bySource: options.bySource ?? false }, 'depth')
   }
   /** The first `k` paths per source and target, in path order. */
   shortest(k: number): QueryExpr<'shortest'> {
@@ -604,6 +610,9 @@ export type GraphCount = number | bigint
 
 export type GraphPathCount = { readonly source: number; readonly target: number; readonly count: GraphCount }
 
+/** Without `bySource`, one per target over every source. */
+export type GraphDepth = { readonly source?: number; readonly target: number; readonly depth: number }
+
 /** A state, then the ids of the places a path may take after it, once per edge it takes there. */
 export type GraphPlace = readonly [read: number, node: number, ...next: number[]]
 
@@ -689,6 +698,7 @@ export type GraphQueryValue =
   | { readonly sort: 'occurrences'; readonly occurrences: GraphOccurrences }
   | { readonly sort: 'rewrites'; readonly rewrites: readonly GraphRewriteUse[] }
   | { readonly sort: 'count'; readonly counts: readonly GraphPathCount[] }
+  | { readonly sort: 'depth'; readonly depths: readonly GraphDepth[] }
   | { readonly sort: 'shortest'; readonly listings: readonly GraphShortestListing[] }
   | { readonly sort: 'all'; readonly listings: readonly GraphAllListing[] }
   | { readonly sort: 'reaches'; readonly reaches: readonly GraphReach[] }
@@ -1149,6 +1159,8 @@ function joined(runs: readonly GraphQueryValue[]): GraphQueryValue {
       return { sort: 'rewrites', rewrites: entries(runs, 'rewrites', run => run.rewrites) }
     case 'count':
       return { sort: 'count', counts: entries(runs, 'count', run => run.counts) }
+    case 'depth':
+      return { sort: 'depth', depths: entries(runs, 'depth', run => run.depths) }
     case 'shortest':
       return { sort: 'shortest', listings: entries(runs, 'shortest', run => run.listings) }
     case 'all':

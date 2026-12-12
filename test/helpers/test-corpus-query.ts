@@ -181,6 +181,8 @@ function parsedQuery(value: unknown): GraphQueryNode {
         ...optionalDepth,
         ...optionalCross,
       }
+    case 'depth':
+      return { op, input: input(), bySource: flag(value, 'bySource') }
     case 'why':
       return {
         op,
