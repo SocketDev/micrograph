@@ -1,7 +1,16 @@
 import { canonicalJson } from '../../src/util/canonical-json.js'
 import { dependenciesOf as dependenciesByPackage } from './test-domain.js'
 import { referenceDropped } from './test-dropped-reference.js'
-import { type ReferencePaths, chainedPaths, nearTargets, placedPaths, referenceGraphItems, referencePaths, referenceWhy } from './test-paths-reference.js'
+import {
+  type ReferencePaths,
+  chainedPaths,
+  nearTargets,
+  placedPaths,
+  referenceComponents,
+  referenceGraphItems,
+  referencePaths,
+  referenceWhy,
+} from './test-paths-reference.js'
 import { type SubjectKind, type SubjectPath, isSubjectKind, referenceSubjects } from './test-subjects-reference.js'
 import {
   type ReferenceWalk,
@@ -455,7 +464,8 @@ export function referenceAnswer(
       case 'shortest':
       case 'all':
       case 'reaches':
-      case 'graph': {
+      case 'graph':
+      case 'components': {
         const relation = evaluate(at.input, scope)
         if (relation.sort !== 'paths') {
           throw new Error(`${at.op} takes paths`)
@@ -651,7 +661,7 @@ export function referenceAnswer(
   }
 
   const selected = (
-    op: 'count' | 'shortest' | 'all' | 'reaches' | 'graph',
+    op: 'count' | 'shortest' | 'all' | 'reaches' | 'graph' | 'components',
     k: number,
     paths: ReferencePaths,
     sources: readonly number[],
@@ -697,6 +707,8 @@ export function referenceAnswer(
         }
       case 'graph':
         return { sort: 'graph', graphs: referenceGraphItems(paths, sources) }
+      case 'components':
+        return { sort: 'components', components: referenceComponents(sources.flatMap(source => paths.graph(source) ?? [])) }
     }
   }
 
