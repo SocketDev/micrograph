@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url'
 
-import { loadGraphQueryNative } from '../query/graph-query-native.js'
+import { loadGraphQueryNative } from './engine-load.js'
 
 import type { GraphQueryNative } from '../query/graph-query-native.js'
 

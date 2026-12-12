@@ -3,7 +3,6 @@ import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { engine } from '@socketsecurity/micrograph/engine'
 import { GraphQueryEngine } from '@socketsecurity/micrograph/graph-query'
 import { compileGraphSpec } from '@socketsecurity/micrograph/graph-spec'
 import { validateGraph } from '@socketsecurity/micrograph/graph-validate'
@@ -270,7 +269,7 @@ export async function storm(seed: number): Promise<Storm> {
   }
   const bytes = new TextEncoder().encode(generated.text)
   at = performance.now()
-  const queries = new GraphQueryEngine(engine(), spec, bytes)
+  const queries = new GraphQueryEngine(spec, bytes)
   const buildMs = since(at)
   return {
     sky: generated,

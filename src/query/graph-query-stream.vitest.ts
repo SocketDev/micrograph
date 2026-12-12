@@ -8,7 +8,7 @@ import { FAILUREACCESS, example } from '../testing/test-domain.js'
 import { NATIVE, documentText, listedResult, listedValue, queryEngine } from '../testing/test-query.js'
 import { identity, microSBOMOf, randomModules } from '../testing/test-utils.js'
 
-import type { GraphQueryNative, NativeCursor, NativeEngine, NativeSpec } from './graph-query-native.js'
+import type { NativeCursor, NativeEngine, NativeSpec } from './graph-query-native.js'
 import type {
   GraphQueryChunk,
   GraphQueryEnd,
@@ -110,7 +110,7 @@ async function explaining(): Promise<GraphQueryEngine> {
 const explain = Q.explain(Q.nodes('package', 'id', FAILUREACCESS), ['declarations', 'definedAt'], { cross: 'all' })
 
 function counted(largestBytes?: number): {
-  native: GraphQueryNative
+  engineOf: (document: Uint8Array) => GraphQueryEngine
   started: () => number
   closed: () => number
   asked: () => readonly (number | undefined)[]
@@ -120,6 +120,7 @@ function counted(largestBytes?: number): {
   let closed = 0
   const asked: (number | undefined)[] = []
   const sent: string[] = []
+  const Engine = NATIVE.NativeEngine
   class Counted implements NativeEngine {
     readonly #engine: NativeEngine
     constructor(
@@ -129,7 +130,7 @@ function counted(largestBytes?: number): {
       unresolvedOverlays: string[],
       unresolvedKinds: Record<string, string>,
     ) {
-      this.#engine = new NATIVE.NativeEngine(spec, document, hasOverlays, unresolvedOverlays, unresolvedKinds)
+      this.#engine = new Engine(spec, document, hasOverlays, unresolvedOverlays, unresolvedKinds)
     }
     overlayKinds(kinds: Record<string, string>): void {
       this.#engine.overlayKinds(kinds)
@@ -162,8 +163,15 @@ function counted(largestBytes?: number): {
       }
     }
   }
-  const native: GraphQueryNative = { ...NATIVE, NativeEngine: Counted }
-  return { native, started: () => started, closed: () => closed, asked: () => asked, sent: () => sent }
+  const engineOf = (document: Uint8Array) => {
+    NATIVE.NativeEngine = Counted
+    try {
+      return new GraphQueryEngine(MICRO_SBOM_SPEC, document)
+    } finally {
+      NATIVE.NativeEngine = Engine
+    }
+  }
+  return { engineOf, started: () => started, closed: () => closed, asked: () => asked, sent: () => sent }
 }
 
 describe('stream', () => {
@@ -279,8 +287,8 @@ describe('stream', () => {
   })
 
   it("sends the engine's default memory limit unless the host sets one", async () => {
-    const { native, sent } = counted()
-    const engine = new GraphQueryEngine(native, MICRO_SBOM_SPEC, documentText(microSBOMOf(randomModules(3))))
+    const { engineOf, sent } = counted()
+    const engine = engineOf(documentText(microSBOMOf(randomModules(3))))
     await engine.run(engine.compile(packages))
     await engine.run(engine.compile(packages), { memoryLimit: 1234 })
     expect(sent().map(options => JSON.parse(options))).toMatchObject([
@@ -290,8 +298,8 @@ describe('stream', () => {
   })
 
   it('closes its native cursor as it yields the end', async () => {
-    const { native, closed } = counted()
-    const engine = new GraphQueryEngine(native, MICRO_SBOM_SPEC, documentText(microSBOMOf(randomModules(3))))
+    const { engineOf, closed } = counted()
+    const engine = engineOf(documentText(microSBOMOf(randomModules(3))))
     const chunks = engine.stream(engine.compile(packages), { maxChunkBytes: 0 })
     let next = await chunks.next()
     while (!next.done && next.value.chunk !== 'end') {
@@ -322,8 +330,8 @@ describe('stream', () => {
 
   it('closes its native cursor after its end or an early break, and answers later runs', async () => {
     const doc = randomModules(3, 3)
-    const { native, started, closed } = counted()
-    const engine = new GraphQueryEngine(native, MICRO_SBOM_SPEC, documentText(microSBOMOf(doc)))
+    const { engineOf, started, closed } = counted()
+    const engine = engineOf(documentText(microSBOMOf(doc)))
     const plan = engine.compile(groupPaths.all())
     await streamed(engine, groupPaths.all(), { maxChunkBytes: 0 })
     expect([started(), closed()]).toEqual([1, 1])
@@ -349,8 +357,8 @@ describe('stream', () => {
   })
 
   it.each([Number.NaN, -1])('refuses %d bytes a chunk as it is asked', maxChunkBytes => {
-    const { native, started } = counted()
-    const engine = new GraphQueryEngine(native, MICRO_SBOM_SPEC, documentText(microSBOMOf(randomModules(3))))
+    const { engineOf, started } = counted()
+    const engine = engineOf(documentText(microSBOMOf(randomModules(3))))
     expect(() => engine.stream(engine.compile(packages), { maxChunkBytes })).toThrow(RangeError)
     expect(started()).toBe(0)
   })
@@ -399,8 +407,8 @@ describe('stream', () => {
 
   it("runs in the engine's own chunks, as a stream collects", async () => {
     const doc = randomModules(3, 100)
-    const { native, asked } = counted()
-    const engine = new GraphQueryEngine(native, MICRO_SBOM_SPEC, documentText(microSBOMOf(doc)))
+    const { engineOf, asked } = counted()
+    const engine = engineOf(documentText(microSBOMOf(doc)))
     const result = await engine.run(engine.compile(groupPaths.graph()))
     expect(asked().length).toBeGreaterThan(2)
     expect(asked().every(size => size === undefined)).toBe(true)
@@ -411,8 +419,8 @@ describe('stream', () => {
   })
 
   it('throws when not even its failure fits the largest string the host holds', async () => {
-    const { native, started, closed } = counted(1)
-    const engine = new GraphQueryEngine(native, MICRO_SBOM_SPEC, documentText(microSBOMOf(randomModules(3))))
+    const { engineOf, started, closed } = counted(1)
+    const engine = engineOf(documentText(microSBOMOf(randomModules(3))))
     await expect(engine.run(engine.compile(packages))).rejects.toThrow('The run failed memory, and not even that fits')
     expect([started(), closed()]).toEqual([1, 1])
   })
@@ -420,14 +428,14 @@ describe('stream', () => {
   it('fails memory on an item past the largest string the host holds', async () => {
     const doc = documentText(microSBOMOf(randomModules(3, 6)))
     const explained = Q.explain(packages)
-    const whole = new GraphQueryEngine(NATIVE, MICRO_SBOM_SPEC, doc)
+    const whole = new GraphQueryEngine(MICRO_SBOM_SPEC, doc)
     const { problems, ...result } = await whole.run(whole.compile(explained))
     if (!result.ok || result.value.sort !== 'explain') {
       throw new Error('Expected an explain answer')
     }
     expect(Math.max(...result.value.listings.map(bytesOf))).toBeGreaterThan(500)
     expect(problems.length).toBeGreaterThan(0)
-    const engine = new GraphQueryEngine(counted(500).native, MICRO_SBOM_SPEC, doc)
+    const engine = counted(500).engineOf(doc)
     expect(await engine.run(engine.compile(explained))).toMatchObject({
       ok: false,
       error: { kind: 'memory', message: expect.stringContaining("the host's largest, 500 bytes") },
