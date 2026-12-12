@@ -25,7 +25,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/lossless-banner-light.svg" alt="Lossless" height="110">
   </picture>
   <br>
-  Every stated fact kept, nothing invented<br>
+  Every stated fact kept exactly, nothing dropped or invented<br>
   Each subgraph kept exactly as stated, never blended
 </p>
 
