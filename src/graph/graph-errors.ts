@@ -10,6 +10,15 @@ export class GraphRecordError extends Error {
 /** A document's text that is not I-JSON (RFC 7493). */
 export class GraphTextError extends Error {}
 
+/** `call`, its engine refusal read as `engineError` reads a record or text one. */
+export async function engineCall<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call
+  } catch (error) {
+    throw engineError(error, (rule, message) => new GraphRecordError(rule, message))
+  }
+}
+
 // An engine refusal's first line is `<kind>:<rule>`; `other` reads the
 // kinds other than `record` and `text`.
 export function engineError(

@@ -1,9 +1,10 @@
-import { engine } from '../engine/engine.js'
 import { MICRO_SBOM_SPEC } from '../format/document.js'
+import { graphExtensionProblems } from '../graph/graph-validate.js'
 import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.js'
 import { field, positions, text } from './test-corpus.js'
 
 import type { CorpusFrom } from './test-corpus.js'
+import type { GraphProblem } from '../graph/graph-validate.js'
 import type { LockfileOrder } from '../lockfile/lockfile-encoding.js'
 
 export type LockfileMemberInput = {
@@ -38,19 +39,12 @@ export type LockfileDeclared = {
   readonly paths: readonly (readonly number[])[]
 }
 
-export type LockfileFormProblem = {
-  readonly rule: string
-  readonly block?: string
-  readonly at?: number
-  readonly detail: string
-}
-
 export type LockfileFormCase = {
   readonly name: string
   readonly from: CorpusFrom
   readonly document: unknown
   readonly declared?: LockfileDeclared
-  readonly expected: readonly LockfileFormProblem[]
+  readonly expected: readonly GraphProblem[]
 }
 
 export async function lockfileEncoding(flags: number, members: readonly LockfileMemberInput[]): Promise<LockfileEncodingJson> {
@@ -71,16 +65,9 @@ export async function lockfileEncoding(flags: number, members: readonly Lockfile
   }
 }
 
-export async function lockfileFormProblems(document: unknown, declared: LockfileDeclared | undefined): Promise<LockfileFormProblem[]> {
-  const { NativeSpec, extensionProblemsOf } = engine()
+export async function lockfileFormProblems(document: unknown, declared: LockfileDeclared | undefined): Promise<GraphProblem[]> {
   const overlays = declared ? [{ name: declared.name, subject: declared.subject, paths: Int32Array.from(declared.paths.flat()) }] : []
-  const problems = await extensionProblemsOf(new NativeSpec(MICRO_SBOM_SPEC.source), new TextEncoder().encode(JSON.stringify(document)), overlays)
-  return problems.map(({ rule, block, at, detail }) => ({
-    rule,
-    ...(block === undefined ? {} : { block }),
-    ...(at === undefined ? {} : { at }),
-    detail,
-  }))
+  return graphExtensionProblems(MICRO_SBOM_SPEC, document, overlays)
 }
 
 function lists(value: unknown): number[][] {

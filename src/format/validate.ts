@@ -1,7 +1,6 @@
 import { MICRO_SBOM_SPEC } from './document.js'
-import { engine } from '../engine/engine.js'
 import { graphNodePlace } from '../graph/graph-layout.js'
-import { graphCoreProblems } from '../graph/graph-validate.js'
+import { graphCoreProblems, graphExtensionProblems } from '../graph/graph-validate.js'
 import {
   GraphOverlayError,
   documentSubjectGraph,
@@ -19,22 +18,17 @@ import {
 } from '../overlay/overlay-registry.js'
 import { MICRO_SBOM_BUILT_INS } from './micro-sbom-built-ins.js'
 import { GraphRecordReader, graphItemBudget } from '../overlay/overlay-records.js'
-import { rethrowing } from '../query/graph-query.js'
 
 import type { GraphItemReader } from '../overlay/overlay-items.js'
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
-import type { NativeOverlayPaths, NativeSpec } from '../query/graph-query-native.js'
+import type { NativeOverlayPaths } from '../query/graph-query-native.js'
 
 const SPEC = MICRO_SBOM_SPEC
-
-const EXTENSION_RULES = new Set(SPEC.extensions.map(({ rule }) => rule))
 
 const EXTENSION_OVERLAYS = SPEC.extensions.flatMap(({ params }) => {
   const name = params.get('declarations')
   return typeof name === 'string' ? [name] : []
 })
-
-let engineSpec: NativeSpec | undefined
 
 const MICRO_SBOM_RULES = [
   'W0',
@@ -224,19 +218,8 @@ export async function validateMicroSBOM<Values>(
       overlayPaths.push({ name, subject: spec.subject, paths: flatPaths(values) })
     }
   }
-  const { NativeSpec, extensionProblemsOf } = engine()
-  engineSpec ??= new NativeSpec(SPEC.source)
-  const text = new TextEncoder().encode(JSON.stringify(doc))
-  for (const problem of await rethrowing(extensionProblemsOf(engineSpec, text, overlayPaths))) {
-    if (!EXTENSION_RULES.has(problem.rule)) {
-      throw new Error(`The engine breaks ${problem.rule} on a document whose own rules hold`)
-    }
-    problems.push({
-      rule: rule(problem.rule),
-      ...(problem.block === undefined ? {} : { block: problem.block }),
-      ...(problem.at === undefined ? {} : { at: problem.at }),
-      detail: problem.detail,
-    })
+  for (const problem of await graphExtensionProblems(SPEC, doc, overlayPaths)) {
+    problems.push({ ...problem, rule: rule(problem.rule) })
   }
   return problems
 }

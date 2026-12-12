@@ -62,10 +62,6 @@
       "types": "./dist/graph/graph-errors.d.ts",
       "default": "./dist/graph/graph-errors.js"
     },
-    "./graph-extensions": {
-      "types": "./dist/graph/graph-extensions.d.ts",
-      "default": "./dist/graph/graph-extensions.js"
-    },
     "./graph-layout": {
       "types": "./dist/graph/graph-layout.d.ts",
       "default": "./dist/graph/graph-layout.js"

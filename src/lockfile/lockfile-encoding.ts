@@ -1,5 +1,5 @@
 import { engine } from '../engine/engine.js'
-import { rethrowing } from '../query/graph-query.js'
+import { engineCall } from '../graph/graph-errors.js'
 
 import type { NativeLockfileWorkspace } from '../query/graph-query-native.js'
 
@@ -71,7 +71,7 @@ export class LockfileWorkspace {
     for (const content of graph.contents) {
       this.labels.add(content >> this.order.flagBits)
     }
-    const added = await rethrowing(this.encoder.addMember(
+    const added = await engineCall(this.encoder.addMember(
       graph.contents,
       graph.childStart,
       graph.children,
@@ -93,7 +93,7 @@ export class LockfileWorkspace {
     for (const [at, label] of labels.entries()) {
       rank[label] = at
     }
-    const encoding = await rethrowing(this.encoder.finish(rank))
+    const encoding = await engineCall(this.encoder.finish(rank))
     const replacements = split(encoding.replacementStarts, encoding.replacements)
     return {
       contents: encoding.contents,

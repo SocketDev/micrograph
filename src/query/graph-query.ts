@@ -709,7 +709,7 @@ function rethrown(error: unknown): unknown {
   )
 }
 
-export async function rethrowing<T>(call: Promise<T>): Promise<T> {
+async function rethrowing<T>(call: Promise<T>): Promise<T> {
   try {
     return await call
   } catch (error) {
