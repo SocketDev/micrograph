@@ -552,7 +552,7 @@ impl Space {
             by_last,
             listers,
             ranks,
-            top: _,
+            top,
             lifts,
         } = self;
         vec![
@@ -562,7 +562,7 @@ impl Space {
             ("space.by_last", Box::new(by_last)),
             ("space.listers", Box::new(listers)),
             ("space.ranks", Box::new(ranks)),
-            ("space.shapes", Box::new((shapes, shape_index, lifts))),
+            ("space.shapes", Box::new((shapes, shape_index, lifts, top))),
         ]
     }
 
