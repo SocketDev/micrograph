@@ -275,11 +275,12 @@ async function refresh() {
   }
   if (S.generation === G) return;
   G = S.generation;
+  const keep = O && focused >= 0 ? O.packages[focused].id : decodeURIComponent(location.hash.replace(/^#p=/, ''));
+  for (const kind of ['focus', 'hover', 'search']) ctl[kind]?.abort();
+  focused = hovered = -1;
   O = await (await fetch(`api/overview?g=${G}`)).json();
   TEXT = Object.fromEntries(O.focus.map((f) => [f.query, f.text]));
   BYID = new Map(O.packages.map((p, i) => [p.id, i]));
-  const keep = focused >= 0 ? null : decodeURIComponent(location.hash.replace(/^#p=/, ''));
-  focused = hovered = -1;
   $('#main').replaceChildren($('#views').content.cloneNode(true));
   mount();
   const d = O.document;
@@ -591,6 +592,7 @@ async function focus(p, push = true) {
     buf += chunk.value;
     let nl;
     while ((nl = buf.indexOf('\n')) >= 0) {
+      if (c.signal.aborted) return;
       const line = JSON.parse(buf.slice(0, nl));
       buf = buf.slice(nl + 1);
       if (line.error) {
