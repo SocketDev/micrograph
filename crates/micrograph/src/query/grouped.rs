@@ -96,6 +96,7 @@ pub fn count_by(
     })?;
     let total = count(space, input, work)?;
     let texts = &mut keys.texts;
+    let _order = work.take(texts.len() * size_of::<usize>())?;
     let mut order: Vec<usize> = (0..texts.len())
         .filter(|&key| counts.get(key).is_some_and(|&count| count > 0))
         .collect();
@@ -225,6 +226,8 @@ impl Keys {
             return Ok(known);
         }
         let text = values.texts()[number as usize].as_str();
+        // A member's canonical JSON is no longer than the canonical text holding it.
+        let _key = work.take(text.len())?;
         let key = if by.is_empty() {
             Some(text.to_string())
         } else {
