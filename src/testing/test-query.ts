@@ -1,4 +1,4 @@
-import { native } from '../native/native.js'
+import { engine } from '../engine/engine.js'
 import { GraphQueryEngine, GraphQueryError } from '../query/graph-query.js'
 import { documentOf } from './test-record-list.js'
 import { answered, unwrapped } from './test-utils.js'
@@ -14,7 +14,7 @@ import type {
   QueryExpr,
 } from '../query/graph-query.js'
 
-export const NATIVE = native()
+export const NATIVE = engine()
 
 export function documentText(doc: unknown): Uint8Array {
   return new TextEncoder().encode(JSON.stringify(doc))

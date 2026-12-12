@@ -50,6 +50,10 @@
       "types": "./dist/format/document.d.ts",
       "default": "./dist/format/document.js"
     },
+    "./engine": {
+      "types": "./dist/engine/engine.d.ts",
+      "default": "./dist/engine/engine.js"
+    },
     "./graph-builder": {
       "types": "./dist/graph/graph-builder.d.ts",
       "default": "./dist/graph/graph-builder.js"
@@ -137,10 +141,6 @@
     "./micro-sbom-query": {
       "types": "./dist/query/micro-sbom-query.d.ts",
       "default": "./dist/query/micro-sbom-query.js"
-    },
-    "./native": {
-      "types": "./dist/native/native.d.ts",
-      "default": "./dist/native/native.js"
     },
     "./overlay": {
       "types": "./dist/overlay/overlay.d.ts",
