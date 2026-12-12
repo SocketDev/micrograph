@@ -13,8 +13,8 @@ use crate::{failed, locked, overlay_refused, thrown};
 
 struct Bound {
     held: Held,
-    // The store's roll-backs when the values were first set, and one past
-    // the highest node they name: nodes a later roll-back may not drop.
+    // The store's roll-backs when the first value was set, and one past the
+    // highest node the values name: nodes a later roll-back may not drop.
     cuts: usize,
     named: usize,
     // A panic mid-write leaves the values neither as they were nor written.
@@ -53,13 +53,11 @@ impl NativeHeld {
         let (registry, built_ins) = registries(store.spec(), registry, built_ins)?;
         let held = Held::new(&registry, Registry::clone(&built_ins))
             .map_err(|problem| thrown(Fail::Error(problem)))?;
-        let shared = store.shared();
-        let cuts = locked(&shared).store.cuts();
         Ok(NativeHeld {
-            store: shared,
+            store: store.shared(),
             bound: Arc::new(Mutex::new(Bound {
                 held,
-                cuts,
+                cuts: 0,
                 named: 0,
                 broken: false,
             })),
@@ -72,6 +70,9 @@ impl NativeHeld {
         let store = locked(&self.store);
         unbroken(&store)?;
         let mut bound = locked(&self.bound);
+        if bound.named == 0 {
+            bound.cuts = store.store.cuts();
+        }
         intact(&bound, &store.store)?;
         let bound = &mut *bound;
         match panic::catch_unwind(AssertUnwindSafe(|| {
@@ -117,6 +118,7 @@ impl Task for HeldDocumentTask {
             Ok(written) => written.map_err(overlay_refused),
             Err(cause) => {
                 bound.broken = true;
+                store.broken = true;
                 Err(failed("overlay writer", cause))
             }
         }

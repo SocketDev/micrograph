@@ -157,7 +157,9 @@ impl Held {
             let mut distinct: Vec<Id> = values.values().copied().collect();
             distinct.sort_unstable();
             distinct.dedup();
-            held_values.push((owner.key.clone(), distinct));
+            if !distinct.is_empty() {
+                held_values.push((owner.key.clone(), distinct));
+            }
             positioned.push(Positioned {
                 key: owner.key.clone(),
                 subject: subject.clone(),

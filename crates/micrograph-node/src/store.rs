@@ -15,7 +15,7 @@ use crate::{NativeEngine, NativeSpec, failed, invalid, locked, thrown};
 pub(crate) struct Held {
     pub(crate) store: Store,
     // A panic mid-write leaves the store neither as it was nor written.
-    broken: bool,
+    pub(crate) broken: bool,
 }
 
 pub(crate) type Shared = Arc<Mutex<Held>>;
