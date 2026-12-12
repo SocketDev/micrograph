@@ -1,39 +1,55 @@
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use napi::bindgen_prelude::{AsyncTask, Buffer, Int32Array, Uint32Array};
 use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 
 use micrograph::{
-    Declared, Encoding, FlaggedOrder, LockfileGraph, LockfileWorkspace, Problem, Spec,
-    extension_problems,
+    Declared, Encoding, LockfileGraph, LockfileWorkspace, Problem, Spec, extension_problems,
 };
 
-use crate::{NativeProblem, NativeSpec, failed, thrown};
+use crate::{NativeProblem, NativeSpec, failed, locked, starts_cover, thrown};
 
 fn invalid(message: String) -> Error {
     Error::new(Status::InvalidArg, message)
 }
 
 struct State {
-    workspace: LockfileWorkspace<FlaggedOrder>,
-    labels: usize,
+    workspace: LockfileWorkspace,
     // A panic mid-call leaves the workspace half written.
     broken: bool,
 }
 
-/// `LockfileWorkspace` over contents of a label shifted left by the flag bits.
 #[napi]
 pub struct NativeLockfileWorkspace {
     state: Arc<Mutex<State>>,
     flags: u32,
+    labels: AtomicUsize,
+    running: Arc<AtomicBool>,
 }
 
-fn locked(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+// Tasks take the state in whatever order the threadpool runs them, so a
+// call is refused until the one before it has settled.
+struct Running(Arc<AtomicBool>);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl NativeLockfileWorkspace {
+    fn start(&self) -> napi::Result<Running> {
+        if self.running.swap(true, Ordering::Acquire) {
+            return Err(Error::new(
+                Status::GenericFailure,
+                "The lockfile encoder is still running an earlier call".to_string(),
+            ));
+        }
+        Ok(Running(self.running.clone()))
+    }
 }
 
 fn guarded<T>(state: &Mutex<State>, call: impl FnOnce(&mut State) -> T) -> napi::Result<T> {
@@ -52,18 +68,18 @@ fn guarded<T>(state: &Mutex<State>, call: impl FnOnce(&mut State) -> T) -> napi:
     }
 }
 
-/// Each list's start in `values`, and one past the last.
-fn lists(starts: &[u32], values: &[u32], what: &str) -> napi::Result<Vec<Vec<u32>>> {
-    let ordered = starts.first() == Some(&0)
-        && starts.windows(2).all(|pair| pair[0] <= pair[1])
-        && starts
-            .last()
-            .is_some_and(|&last| last as usize == values.len());
-    if !ordered {
-        return Err(invalid(format!(
+fn covered(starts: &[u32], values: &[u32], what: &str) -> napi::Result<()> {
+    if starts_cover(starts, values.len()) {
+        Ok(())
+    } else {
+        Err(invalid(format!(
             "The {what} starts do not cover their values"
-        )));
+        )))
     }
+}
+
+fn lists(starts: &[u32], values: &[u32], what: &str) -> napi::Result<Vec<Vec<u32>>> {
+    covered(starts, values, what)?;
     Ok(starts
         .windows(2)
         .map(|pair| values[pair[0] as usize..pair[1] as usize].to_vec())
@@ -82,6 +98,7 @@ fn within(positions: &[u32], size: usize, what: &str) -> napi::Result<()> {
 
 pub struct AddMemberTask {
     state: Arc<Mutex<State>>,
+    _running: Running,
     graph: LockfileGraph,
     directs: Vec<Vec<u32>>,
     declarations: Vec<u32>,
@@ -115,21 +132,18 @@ impl Task for AddMemberTask {
             directs,
             declarations,
             asked,
+            ..
         } = self;
         let added = guarded(state, |state| {
             state
                 .workspace
                 .add_member(graph, directs, declarations, asked)
         })?;
-        let mut declaration_starts = vec![0];
-        for ids in &added.declarations {
-            declaration_starts
-                .push(declaration_starts.last().copied().unwrap_or(0) + ids.len() as u32);
-        }
+        let (declaration_starts, declarations) = flat(added.declarations.into_iter());
         Ok(AddedMember {
             groups: added.groups,
             declaration_starts,
-            declarations: added.declarations.concat(),
+            declarations,
             uses: added.uses.concat(),
         })
     }
@@ -146,6 +160,7 @@ impl Task for AddMemberTask {
 
 pub struct FinishTask {
     state: Arc<Mutex<State>>,
+    _running: Running,
     rank: Vec<u32>,
 }
 
@@ -173,28 +188,31 @@ fn flat<T: Copy>(lists: impl Iterator<Item = Vec<T>>) -> (Vec<u32>, Vec<T>) {
     (starts, values)
 }
 
+pub struct FlatEncoding {
+    contents: Vec<i32>,
+    depends_on_starts: Vec<u32>,
+    depends_on: Vec<u32>,
+    dependency_of: Vec<i32>,
+    direct_starts: Vec<u32>,
+    direct: Vec<u32>,
+    replacement_starts: Vec<u32>,
+    replacements: Vec<u32>,
+    unreached: Vec<u32>,
+}
+
 impl Task for FinishTask {
-    type Output = Encoding;
+    type Output = FlatEncoding;
     type JsValue = NativeLockfileEncoding;
 
-    fn compute(&mut self) -> napi::Result<Encoding> {
-        let rank = std::mem::take(&mut self.rank);
-        guarded(&self.state, |state| {
-            state.workspace.order_mut().rank = rank;
-            state.workspace.finish()
-        })
-    }
-
-    fn resolve(&mut self, _: Env, encoding: Encoding) -> napi::Result<NativeLockfileEncoding> {
+    fn compute(&mut self) -> napi::Result<FlatEncoding> {
         let Encoding {
             contents,
             depends_on,
             dependency_of,
             groups,
             unreached,
-        } = encoding;
+        } = guarded(&self.state, |state| state.workspace.finish(&self.rank))?;
         let (depends_on_starts, depends_on) = flat(depends_on.into_iter());
-        let (direct_starts, direct) = flat(groups.iter().map(|group| group.direct.clone()));
         let (replacement_starts, replacements) = flat(groups.iter().map(|group| {
             group
                 .replacements
@@ -202,6 +220,32 @@ impl Task for FinishTask {
                 .flat_map(|&(from, to)| [from, to])
                 .collect()
         }));
+        let (direct_starts, direct) = flat(groups.into_iter().map(|group| group.direct));
+        Ok(FlatEncoding {
+            contents,
+            depends_on_starts,
+            depends_on,
+            dependency_of,
+            direct_starts,
+            direct,
+            replacement_starts,
+            replacements,
+            unreached,
+        })
+    }
+
+    fn resolve(&mut self, _: Env, encoding: FlatEncoding) -> napi::Result<NativeLockfileEncoding> {
+        let FlatEncoding {
+            contents,
+            depends_on_starts,
+            depends_on,
+            dependency_of,
+            direct_starts,
+            direct,
+            replacement_starts,
+            replacements,
+            unreached,
+        } = encoding;
         Ok(NativeLockfileEncoding {
             contents: contents.into(),
             depends_on_starts: depends_on_starts.into(),
@@ -227,21 +271,13 @@ impl NativeLockfileWorkspace {
         }
         Ok(NativeLockfileWorkspace {
             state: Arc::new(Mutex::new(State {
-                workspace: LockfileWorkspace::new(FlaggedOrder {
-                    flags,
-                    rank: Vec::new(),
-                }),
-                labels: 0,
+                workspace: LockfileWorkspace::new(flags),
                 broken: false,
             })),
             flags,
+            labels: AtomicUsize::new(0),
+            running: Arc::new(AtomicBool::new(false)),
         })
-    }
-
-    /// The labels' count: one past the highest label any content added names.
-    #[napi(getter)]
-    pub fn labels(&self) -> u32 {
-        locked(&self.state).labels as u32
     }
 
     /// Reads the member's groups and declarations off the main thread; the
@@ -262,11 +298,11 @@ impl NativeLockfileWorkspace {
         if let Some(content) = contents.iter().find(|&&content| content < 0) {
             return Err(invalid(format!("A content {content} is negative")));
         }
-        let children_lists = lists(&child_starts, &children, "children")?;
-        if children_lists.len() != size {
+        covered(&child_starts, &children, "children")?;
+        if child_starts.len() != size + 1 {
             return Err(invalid(format!(
                 "{} children lists for {size} contents",
-                children_lists.len()
+                child_starts.len().saturating_sub(1)
             )));
         }
         within(&children, size, "a child")?;
@@ -279,28 +315,34 @@ impl NativeLockfileWorkspace {
             .map(|&content| (content >> self.flags) as usize + 1)
             .max()
             .unwrap_or(0);
-        {
-            let mut state = locked(&self.state);
-            state.labels = state.labels.max(labels);
-        }
+        let running = self.start()?;
+        self.labels.fetch_max(labels, Ordering::Relaxed);
         Ok(AsyncTask::new(AddMemberTask {
             state: self.state.clone(),
-            graph: LockfileGraph::new(contents.to_vec(), &children_lists),
+            _running: running,
+            graph: LockfileGraph {
+                contents: contents.to_vec(),
+                child_start: child_starts.to_vec(),
+                children: children.to_vec(),
+            },
             directs,
             declarations: declarations.to_vec(),
             asked: asked.to_vec(),
         }))
     }
 
-    /// Encodes the workspace, labels ordered by `rank`, one per label.
+    /// Encodes the workspace, labels ordered by `rank`, one per label up to
+    /// the highest any content added names.
     #[napi(ts_return_type = "Promise<NativeLockfileEncoding>")]
     pub fn finish(&self, rank: Uint32Array) -> napi::Result<AsyncTask<FinishTask>> {
-        let labels = locked(&self.state).labels;
+        let labels = self.labels.load(Ordering::Relaxed);
         if rank.len() < labels {
             return Err(invalid(format!("{} ranks for {labels} labels", rank.len())));
         }
+        let running = self.start()?;
         Ok(AsyncTask::new(FinishTask {
             state: self.state.clone(),
+            _running: running,
             rank: rank.to_vec(),
         }))
     }
@@ -317,7 +359,7 @@ pub struct NativeOverlayPaths {
 pub struct ExtensionProblemsTask {
     spec: Arc<Spec>,
     document: Buffer,
-    overlays: Vec<(String, String, Vec<i32>)>,
+    overlays: Vec<(String, String, Int32Array)>,
 }
 
 impl Task for ExtensionProblemsTask {
@@ -332,11 +374,7 @@ impl Task for ExtensionProblemsTask {
         } = self;
         let declared = |name: &str| {
             let (_, subject, paths) = overlays.iter().find(|(known, ..)| known == name)?;
-            let subject = spec.subject(subject)?;
-            Some(Declared {
-                levels: subject.levels.iter().map(|level| level.kind()).collect(),
-                paths,
-            })
+            Declared::of(spec, subject, paths)
         };
         match panic::catch_unwind(AssertUnwindSafe(|| {
             extension_problems(spec, document, declared)
@@ -358,13 +396,22 @@ pub fn extension_problems_of(
     spec: &NativeSpec,
     document: Buffer,
     overlays: Vec<NativeOverlayPaths>,
-) -> AsyncTask<ExtensionProblemsTask> {
-    AsyncTask::new(ExtensionProblemsTask {
+) -> napi::Result<AsyncTask<ExtensionProblemsTask>> {
+    if let Some(unknown) = overlays
+        .iter()
+        .find(|overlay| spec.spec.subject(&overlay.subject).is_none())
+    {
+        return Err(invalid(format!(
+            "The spec names no subject {} for {}",
+            unknown.subject, unknown.name
+        )));
+    }
+    Ok(AsyncTask::new(ExtensionProblemsTask {
         spec: spec.spec.clone(),
         document,
         overlays: overlays
             .into_iter()
-            .map(|overlay| (overlay.name, overlay.subject, overlay.paths.to_vec()))
+            .map(|overlay| (overlay.name, overlay.subject, overlay.paths))
             .collect(),
-    })
+    }))
 }

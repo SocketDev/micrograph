@@ -1,40 +1,22 @@
 import { describe, expect, it } from 'vitest'
 
-import { LockfileWorkspace } from './lockfile-encoding.js'
+import { LockfileWorkspace, lockfileGraph } from './lockfile-encoding.js'
+import { lockfileRandom, randomLockfileMember } from '../testing/test-corpus-lockfile.js'
 
 import type {
   LockfileEncoding,
-  LockfileGraph,
   LockfileOrder,
 } from './lockfile-encoding.js'
-
-const VARIANTS = 4
+import type { LockfileMemberInput } from '../testing/test-lockfile.js'
 
 // A content is a package or member and a variant of its facts.
-const ORDER: LockfileOrder = {
-  labelOf: content => Math.floor(content / VARIANTS),
-  compareLabels: (a, b) => a - b,
-  compareContents: (a, b) => a - b,
+const ORDER: LockfileOrder = { flagBits: 2, compareLabels: (a, b) => a - b }
+
+function labelOf(content: number): number {
+  return content >> ORDER.flagBits
 }
 
-type Member = {
-  contents: number[]
-  children: number[][]
-  groups: number[][]
-  declarations?: number[]
-}
-
-function graphOf({ contents, children }: Member): LockfileGraph {
-  const childStart = [0]
-  for (const list of children) {
-    childStart.push((childStart.at(-1) ?? 0) + list.length)
-  }
-  return {
-    contents: Int32Array.from(contents),
-    childStart: Int32Array.from(childStart),
-    children: Int32Array.from(children.flat()),
-  }
-}
+type Member = LockfileMemberInput
 
 async function encode(members: readonly Member[]) {
   const workspace = new LockfileWorkspace(ORDER)
@@ -42,7 +24,7 @@ async function encode(members: readonly Member[]) {
   for (const member of members) {
     added.push(
       await workspace.addMember(
-        graphOf(member),
+        lockfileGraph(member.contents, member.children),
         member.groups,
         member.declarations,
       ),
@@ -58,8 +40,8 @@ function readsAs(
   replacements: readonly [number, number][],
 ): Map<number, Set<number>> | undefined {
   const to = new Map(replacements)
-  const labelOf = (dependency: number) =>
-    ORDER.labelOf(encoding.contents[dependency] ?? -1)
+  const dependencyLabel = (dependency: number) =>
+    labelOf(encoding.contents[dependency] ?? -1)
   const seen = new Set<string>()
   const read = new Map<number, Set<number>>()
   const pending = [...pairs]
@@ -76,17 +58,17 @@ function readsAs(
     const targets = new Map<number, number>()
     for (const target of encoding.dependsOn[dependency] ?? []) {
       const replaced = to.get(target) ?? target
-      if (targets.has(labelOf(replaced))) {
+      if (targets.has(dependencyLabel(replaced))) {
         return undefined
       }
-      targets.set(labelOf(replaced), replaced)
+      targets.set(dependencyLabel(replaced), replaced)
     }
     const children = member.children[position] ?? []
     if (targets.size !== children.length) {
       return undefined
     }
     for (const child of children) {
-      const target = targets.get(ORDER.labelOf(member.contents[child] ?? -1))
+      const target = targets.get(labelOf(member.contents[child] ?? -1))
       if (target === undefined) {
         return undefined
       }
@@ -109,8 +91,8 @@ async function expectFaithful(members: readonly Member[]) {
     for (const [from, to] of group.replacements) {
       expect(from).not.toBe(to)
       expect(froms.has(to)).toBe(false)
-      expect(ORDER.labelOf(encoding.contents[from] ?? -1)).toBe(
-        ORDER.labelOf(encoding.contents[to] ?? -2),
+      expect(labelOf(encoding.contents[from] ?? -1)).toBe(
+        labelOf(encoding.contents[to] ?? -2),
       )
       usedTo.add(to)
     }
@@ -191,47 +173,6 @@ async function expectFaithful(members: readonly Member[]) {
   return encoding
 }
 
-function random(seed: number) {
-  let state = seed >>> 0
-  return (below: number) => {
-    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
-    return state % below
-  }
-}
-
-function randomMember(
-  next: (below: number) => number,
-  cycles: boolean,
-): Member {
-  const size = 2 + next(24)
-  const contents = Array.from(
-    { length: size },
-    () => next(6) * VARIANTS + next(2),
-  )
-  const children = contents.map((_, position) => {
-    const labels = new Set<number>()
-    const list: number[] = []
-    for (let tries = next(4); tries > 0; tries--) {
-      const child =
-        cycles && next(5) === 0 ? next(size) : position + 1 + next(size)
-      if (child >= size) {
-        continue
-      }
-      const label = ORDER.labelOf(contents[child] ?? -1)
-      if (!labels.has(label)) {
-        labels.add(label)
-        list.push(child)
-      }
-    }
-    return list
-  })
-  const groups = Array.from({ length: next(3) }, () =>
-    Array.from({ length: 1 + next(3) }, () => next(size)),
-  )
-  const declarations = Array.from({ length: next(4) }, () => next(size))
-  return { contents, children, groups, declarations }
-}
-
 function described(
   encoding: LockfileEncoding,
   dependency: number,
@@ -264,6 +205,15 @@ async function replacementsByGroup(
 }
 
 describe('LockfileWorkspace', () => {
+  it('refuses a call while an earlier one runs', async () => {
+    const workspace = new LockfileWorkspace(ORDER)
+    const member = { contents: [0, 4], children: [[1], []], groups: [[0]] }
+    const added = workspace.addMember(lockfileGraph(member.contents, member.children), member.groups)
+    await expect(workspace.finish()).rejects.toThrow('still running')
+    await added
+    expect((await workspace.finish()).contents).toHaveLength(2)
+  })
+
   it('records a difference deep in a tree once', async () => {
     const chain = (leaf: number): Member => ({
       contents: [0, 4, 8, 12 + leaf],
@@ -378,7 +328,7 @@ describe('LockfileWorkspace', () => {
     for (const count of [3, 12, 40]) {
       const labels = Array.from({ length: count }, (_, index) => index + 1)
       const fan = (order: readonly number[]): Member => ({
-        contents: [0, ...order.map(label => label * VARIANTS)],
+        contents: [0, ...order.map(label => label << ORDER.flagBits)],
         children: [order.map((_, index) => index + 1), ...order.map(() => [])],
         groups: [[0]],
       })
@@ -396,9 +346,9 @@ describe('LockfileWorkspace', () => {
 
   it('chooses the usual dependencies whatever the member order', async () => {
     for (let seed = 1; seed <= 400; seed++) {
-      const next = random(seed)
+      const next = lockfileRandom(seed)
       const members = Array.from({ length: 2 + next(4) }, () =>
-        randomMember(next, seed % 4 === 0),
+        randomLockfileMember(next, seed % 4 === 0),
       )
       expect(await replacementsByGroup([...members].reverse())).toEqual(
         (await replacementsByGroup(members)).reverse(),
@@ -408,10 +358,10 @@ describe('LockfileWorkspace', () => {
 
   it('reads every group as recorded', async () => {
     for (let seed = 1; seed <= 400; seed++) {
-      const next = random(seed)
+      const next = lockfileRandom(seed)
       await expectFaithful(
         Array.from({ length: 1 + next(4) }, () =>
-          randomMember(next, seed % 4 === 0),
+          randomLockfileMember(next, seed % 4 === 0),
         ),
       )
     }

@@ -4,6 +4,7 @@ use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 
 /// Lists of numbers by id, each distinct list interned once.
+#[derive(Default)]
 pub struct ListIndex {
     pool: Vec<i32>,
     bounds: Vec<(u32, u32)>,
@@ -11,15 +12,9 @@ pub struct ListIndex {
     ids: HashTable<u32>,
 }
 
-impl Default for ListIndex {
-    fn default() -> Self {
-        ListIndex {
-            pool: Vec::new(),
-            bounds: Vec::new(),
-            seed: RandomState::default(),
-            ids: HashTable::new(),
-        }
-    }
+fn slice<'a>(pool: &'a [i32], bounds: &[(u32, u32)], id: u32) -> &'a [i32] {
+    let (start, end) = bounds[id as usize];
+    &pool[start as usize..end as usize]
 }
 
 impl ListIndex {
@@ -28,8 +23,7 @@ impl ListIndex {
     }
 
     pub fn at(&self, id: u32) -> &[i32] {
-        let (start, end) = self.bounds[id as usize];
-        &self.pool[start as usize..end as usize]
+        slice(&self.pool, &self.bounds, id)
     }
 
     pub fn intern(&mut self, list: &[i32]) -> u32 {
@@ -37,11 +31,7 @@ impl ListIndex {
         let ListIndex {
             pool, bounds, ids, ..
         } = self;
-        let at = |id: u32| {
-            let (start, end) = bounds[id as usize];
-            &pool[start as usize..end as usize]
-        };
-        if let Some(&found) = ids.find(hash, |&id| at(id) == list) {
+        if let Some(&found) = ids.find(hash, |&id| slice(pool, bounds, id) == list) {
             return found;
         }
         let added = self.add(list);
@@ -51,10 +41,7 @@ impl ListIndex {
             seed,
             ids,
         } = self;
-        ids.insert_unique(hash, added, |&id| {
-            let (start, end) = bounds[id as usize];
-            seed.hash_one(&pool[start as usize..end as usize])
-        });
+        ids.insert_unique(hash, added, |&id| seed.hash_one(slice(pool, bounds, id)));
         added
     }
 
@@ -65,6 +52,7 @@ impl ListIndex {
         (self.bounds.len() - 1) as u32
     }
 
+    /// Only for an id from `add`, which no lookup finds.
     pub fn replace(&mut self, id: u32, list: &[i32]) {
         self.bounds[id as usize] = self.write(list);
     }

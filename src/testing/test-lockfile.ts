@@ -1,8 +1,6 @@
+import { engine } from '../engine/engine.js'
 import { MICRO_SBOM_SPEC } from '../format/document.js'
-import { bindGraphExtensions } from '../graph/graph-extensions.js'
-import { graphCoreProblems, graphExtensionProblems } from '../graph/graph-validate.js'
-import { LockfileWorkspace } from '../lockfile/lockfile-encoding.js'
-import { LOCKFILE_FORM } from '../lockfile/lockfile-form.js'
+import { LockfileWorkspace, lockfileGraph } from '../lockfile/lockfile-encoding.js'
 import { field, positions, text } from './test-corpus.js'
 
 import type { CorpusFrom } from './test-corpus.js'
@@ -55,28 +53,12 @@ export type LockfileFormCase = {
   readonly expected: readonly LockfileFormProblem[]
 }
 
-function graphOf({ contents, children }: LockfileMemberInput) {
-  const childStart = [0]
-  for (const list of children) {
-    childStart.push((childStart.at(-1) ?? 0) + list.length)
-  }
-  return {
-    contents: Int32Array.from(contents),
-    childStart: Int32Array.from(childStart),
-    children: Int32Array.from(children.flat()),
-  }
-}
-
 export async function lockfileEncoding(flags: number, members: readonly LockfileMemberInput[]): Promise<LockfileEncodingJson> {
-  const order: LockfileOrder = {
-    labelOf: content => content >> flags,
-    compareLabels: (a, b) => a - b,
-    compareContents: (a, b) => a - b,
-  }
+  const order: LockfileOrder = { flagBits: flags, compareLabels: (a, b) => a - b }
   const workspace = new LockfileWorkspace(order)
   const added = []
   for (const member of members) {
-    added.push(await workspace.addMember(graphOf(member), member.groups, member.declarations, member.asked))
+    added.push(await workspace.addMember(lockfileGraph(member.contents, member.children), member.groups, member.declarations, member.asked))
   }
   const encoding = await workspace.finish()
   return {
@@ -89,20 +71,16 @@ export async function lockfileEncoding(flags: number, members: readonly Lockfile
   }
 }
 
-const EXTENSIONS = bindGraphExtensions(MICRO_SBOM_SPEC, [LOCKFILE_FORM])
-
 export async function lockfileFormProblems(document: unknown, declared: LockfileDeclared | undefined): Promise<LockfileFormProblem[]> {
-  const { problems, graph } = await graphCoreProblems(MICRO_SBOM_SPEC, document)
-  if (!graph) {
-    return problems
-  }
-  return graphExtensionProblems(EXTENSIONS, graph, (name: string) => {
-    if (declared?.name !== name) {
-      return undefined
-    }
-    const subject = MICRO_SBOM_SPEC.subjects.get(declared.subject)
-    return subject && { subject, paths: declared.paths }
-  })
+  const { NativeSpec, extensionProblemsOf } = engine()
+  const overlays = declared ? [{ name: declared.name, subject: declared.subject, paths: Int32Array.from(declared.paths.flat()) }] : []
+  const problems = await extensionProblemsOf(new NativeSpec(MICRO_SBOM_SPEC.source), new TextEncoder().encode(JSON.stringify(document)), overlays)
+  return problems.map(({ rule, block, at, detail }) => ({
+    rule,
+    ...(block === undefined ? {} : { block }),
+    ...(at === undefined ? {} : { at }),
+    detail,
+  }))
 }
 
 function lists(value: unknown): number[][] {

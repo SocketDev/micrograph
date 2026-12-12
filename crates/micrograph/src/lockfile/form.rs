@@ -1,10 +1,8 @@
-use std::cmp::Ordering;
-
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::document::NodeProblem;
 use crate::graph::records::Records;
-use crate::lockfile::encoding::{Encoding, Graph, Order, Workspace};
+use crate::lockfile::encoding::{Encoding, Graph, Workspace};
 use crate::spec::{Extension, Param, Spec};
 use crate::util::js::compare_code_units;
 use crate::util::refine::{Rankable, rank_in_order};
@@ -15,6 +13,17 @@ use crate::work::{Done, error};
 pub struct Declared<'a> {
     pub levels: Vec<i32>,
     pub paths: &'a [i32],
+}
+
+impl<'a> Declared<'a> {
+    /// None for a subject the spec does not name.
+    pub fn of(spec: &Spec, subject: &str, paths: &'a [i32]) -> Option<Declared<'a>> {
+        let subject = spec.subject(subject)?;
+        Some(Declared {
+            levels: subject.levels.iter().map(|level| level.kind()).collect(),
+            paths,
+        })
+    }
 }
 
 struct Shape {
@@ -152,15 +161,14 @@ impl LockfileForm {
             walk.from == params.target_of(member, groups),
             "walks from no group its members list",
         )?;
-        params.expect(walk.rewrite.is_some(), "walks with no replacements")?;
+        let Some(rewrite) = walk.rewrite else {
+            return params.fail("walks with no replacements".into());
+        };
         params.expect(
             unreached.from == scope && unreached.node == walk.node && unreached.step == walk.step,
             "reads its unreached otherwise than its groups",
         )?;
         let via = params.slot(walk.node, "via")?;
-        let Some(rewrite) = walk.rewrite else {
-            return params.fail("walks with no replacements".into());
-        };
         let shape = Shape {
             scope,
             members,
@@ -202,22 +210,31 @@ impl LockfileForm {
         declared: Option<&Declared>,
     ) -> Done<Vec<NodeProblem>> {
         let shape = &self.shape;
-        let of_kind = |kind: i32| -> Vec<i32> {
-            (0..records.size as i32)
-                .filter(|&at| records.kind_of(at) == kind)
-                .collect()
-        };
-        let groups_of_kind = of_kind(shape.group);
+        let (mut groups, mut dependencies, mut workspaces) = (Vec::new(), Vec::new(), Vec::new());
+        for at in 0..records.size as i32 {
+            let kind = records.kind_of(at);
+            for (of, list) in [
+                (shape.group, &mut groups),
+                (shape.dependency, &mut dependencies),
+                (shape.scope, &mut workspaces),
+            ] {
+                if kind == of {
+                    list.push(at);
+                }
+            }
+        }
         let doc = Document {
             spec,
             records,
             shape,
-            declared_by: declared.map(|declared| DeclaredBy::new(shape, declared)),
-            groups: &groups_of_kind,
+            declared_by: declared
+                .map(|declared| DeclaredBy::new(spec, shape, declared))
+                .transpose()?,
+            groups: &groups,
         };
-        let labels = Labels::new(&doc, &of_kind(shape.dependency))?;
+        let labels = Labels::new(&doc, &dependencies)?;
         let mut problems = Vec::new();
-        for workspace in of_kind(shape.scope) {
+        for workspace in workspaces {
             if let Some(detail) = doc.lockfile_form_break(&labels, workspace) {
                 problems.push(NodeProblem::at(&self.rule, workspace as usize, detail));
             }
@@ -231,24 +248,35 @@ struct DeclaredBy {
 }
 
 impl DeclaredBy {
-    fn new(shape: &Shape, declared: &Declared) -> DeclaredBy {
-        let level = |kind: i32| declared.levels.iter().position(|&level| level == kind);
-        let mut by_member: FxHashMap<(i32, i32), Vec<i32>> = FxHashMap::default();
+    fn new(spec: &Spec, shape: &Shape, declared: &Declared) -> Done<DeclaredBy> {
+        let level = |kind: i32| match declared.levels.iter().position(|&level| level == kind) {
+            Some(level) => Ok(level),
+            None => error(format!(
+                "The {} paths have no {} level",
+                shape.declarations,
+                spec.kind(kind).map_or("", |kind| kind.name.as_str())
+            )),
+        };
+        let (scope, member, dependency) = (
+            level(shape.scope)?,
+            level(shape.member)?,
+            level(shape.dependency)?,
+        );
         let width = declared.levels.len();
-        if let (Some(scope), Some(member), Some(dependency), true) = (
-            level(shape.scope),
-            level(shape.member),
-            level(shape.dependency),
-            width > 0,
-        ) {
-            for path in declared.paths.chunks_exact(width) {
-                by_member
-                    .entry((path[scope], path[member]))
-                    .or_default()
-                    .push(path[dependency]);
-            }
+        if !declared.paths.len().is_multiple_of(width) {
+            return error(format!(
+                "The {} paths are not whole paths of {width} levels",
+                shape.declarations
+            ));
         }
-        DeclaredBy { by_member }
+        let mut by_member: FxHashMap<(i32, i32), Vec<i32>> = FxHashMap::default();
+        for path in declared.paths.chunks_exact(width) {
+            by_member
+                .entry((path[scope], path[member]))
+                .or_default()
+                .push(path[dependency]);
+        }
+        Ok(DeclaredBy { by_member })
     }
 
     fn of(&self, workspace: i32, member: i32) -> &[i32] {
@@ -273,6 +301,7 @@ struct Document<'a> {
 struct Labels {
     contents: Vec<i32>,
     shift: u32,
+    identity: Vec<u32>,
 }
 
 impl Labels {
@@ -335,7 +364,11 @@ impl Labels {
         for (dependency, order, identity, bits) in texts {
             contents[dependency as usize] = (label_of[&(order, identity)] << shift) | bits;
         }
-        Ok(Labels { contents, shift })
+        Ok(Labels {
+            contents,
+            shift,
+            identity: (0..label_of.len() as u32).collect(),
+        })
     }
 
     fn of(&self, dependency: i32) -> i32 {
@@ -343,20 +376,6 @@ impl Labels {
             .ok()
             .and_then(|at| self.contents.get(at).copied())
             .unwrap_or(-1)
-    }
-}
-
-impl Order for &Labels {
-    fn label_of(&self, content: i32) -> u32 {
-        (content >> self.shift) as u32
-    }
-
-    fn compare_labels(&self, a: u32, b: u32) -> Ordering {
-        a.cmp(&b)
-    }
-
-    fn compare_contents(&self, a: i32, b: i32) -> Ordering {
-        a.cmp(&b)
     }
 }
 
@@ -368,7 +387,7 @@ struct MemberTrees<'a> {
     labels: &'a Labels,
     contents: Vec<i32>,
     children: Vec<Vec<u32>>,
-    positions: Vec<FxHashMap<i32, u32>>,
+    positions: FxHashMap<(usize, i32), u32>,
     pending: Vec<(u32, i32, usize)>,
 }
 
@@ -380,28 +399,23 @@ impl<'a> MemberTrees<'a> {
             labels,
             contents: Vec::new(),
             children: Vec::new(),
-            positions: Vec::new(),
+            positions: FxHashMap::default(),
             pending: Vec::new(),
         }
     }
 
     fn has(&self, context: usize, dependency: i32) -> bool {
-        self.positions
-            .get(context)
-            .is_some_and(|positions| positions.contains_key(&dependency))
+        self.positions.contains_key(&(context, dependency))
     }
 
     fn position(&mut self, context: usize, dependency: i32) -> u32 {
-        if self.positions.len() <= context {
-            self.positions.resize_with(context + 1, FxHashMap::default);
-        }
-        if let Some(&position) = self.positions[context].get(&dependency) {
+        if let Some(&position) = self.positions.get(&(context, dependency)) {
             return position;
         }
         let position = self.contents.len() as u32;
         self.contents.push(self.labels.of(dependency));
         self.children.push(Vec::new());
-        self.positions[context].insert(dependency, position);
+        self.positions.insert((context, dependency), position);
         self.pending.push((position, dependency, context));
         position
     }
@@ -437,7 +451,7 @@ impl Document<'_> {
     }
 
     fn group_named(&self, group: i32) -> String {
-        let index = self.groups.iter().position(|&at| at == group);
+        let index = self.groups.binary_search(&group).ok();
         format!(
             "{} {}",
             self.shape.group_name,
@@ -447,7 +461,7 @@ impl Document<'_> {
 
     fn lockfile_form_break(&self, labels: &Labels, workspace: i32) -> Option<String> {
         let shape = self.shape;
-        let mut encoder = Workspace::new(labels);
+        let mut encoder = Workspace::new(labels.shift);
         let mut context_ids: FxHashMap<Vec<(i32, i32)>, usize> = FxHashMap::default();
         context_ids.insert(Vec::new(), 0);
         let mut contexts: Vec<FxHashMap<i32, i32>> = vec![FxHashMap::default()];
@@ -512,7 +526,12 @@ impl Document<'_> {
             unread.position(0, dependency);
         }
         encoder.add_member(&unread.graph(&contexts), &[], &[], &[]);
-        self.differs(labels, &encoder.finish(), &groups, unreached)
+        self.differs(
+            labels,
+            &encoder.finish(&labels.identity),
+            &groups,
+            unreached,
+        )
     }
 
     fn differs(
@@ -525,12 +544,13 @@ impl Document<'_> {
         let shape = self.shape;
         let mut recorded: Vec<i32> = Vec::new();
         let mut local_of: FxHashMap<i32, u32> = FxHashMap::default();
-        let mut local = |dependency: i32, recorded: &mut Vec<i32>| -> u32 {
-            *local_of.entry(dependency).or_insert_with(|| {
-                recorded.push(dependency);
-                (recorded.len() - 1) as u32
-            })
-        };
+        let local =
+            |local_of: &mut FxHashMap<i32, u32>, dependency: i32, recorded: &mut Vec<i32>| -> u32 {
+                *local_of.entry(dependency).or_insert_with(|| {
+                    recorded.push(dependency);
+                    (recorded.len() - 1) as u32
+                })
+            };
         for Group {
             direct,
             replacements,
@@ -538,21 +558,21 @@ impl Document<'_> {
         } in groups
         {
             for &dependency in direct {
-                local(dependency, &mut recorded);
+                local(&mut local_of, dependency, &mut recorded);
             }
             for &(from, to) in replacements {
-                local(from, &mut recorded);
-                local(to, &mut recorded);
+                local(&mut local_of, from, &mut recorded);
+                local(&mut local_of, to, &mut recorded);
             }
         }
         for &dependency in unreached {
-            local(dependency, &mut recorded);
+            local(&mut local_of, dependency, &mut recorded);
         }
         let mut edges = Rankable::new();
         let mut at = 0;
         while at < recorded.len() {
             for &child in self.targets(recorded[at], shape.depends_on) {
-                edges.target(local(child, &mut recorded) as i32);
+                edges.target(local(&mut local_of, child, &mut recorded) as i32);
             }
             edges.end_list(false);
             edges.end_node();
@@ -576,13 +596,8 @@ impl Document<'_> {
             .chain(encoding.contents.iter().copied())
             .collect();
         let rank = rank_in_order(&edges, |a, b| firsts[a as usize].cmp(&firsts[b as usize]));
-        let local_at: FxHashMap<i32, u32> = recorded
-            .iter()
-            .enumerate()
-            .map(|(at, &dependency)| (dependency, at as u32))
-            .collect();
-        let of_document = |dependency: i32| local_at.get(&dependency).map(|&at| rank[at as usize]);
-        let of_encoding = |dependency: u32| Some(rank[dependency as usize + written]);
+        let of_document = |dependency: i32| rank[local_of[&dependency] as usize];
+        let of_encoding = |dependency: u32| rank[dependency as usize + written];
         let mut sides = vec![0u8; size];
         for at in 0..written {
             sides[rank[at] as usize] |= 1;
@@ -631,7 +646,7 @@ impl Document<'_> {
         self.declared_by.as_ref()?;
         // Which dependencies a member records is not in the document, so only the
         // unreached it lists are checked, not the ones it might leave out.
-        let listable: FxHashSet<Option<u32>> = encoding
+        let listable: FxHashSet<u32> = encoding
             .unreached
             .iter()
             .map(|&dependency| of_encoding(dependency))

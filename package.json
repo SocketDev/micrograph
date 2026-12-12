@@ -122,10 +122,6 @@
       "types": "./dist/lockfile/lockfile-encoding.d.ts",
       "default": "./dist/lockfile/lockfile-encoding.js"
     },
-    "./lockfile-form": {
-      "types": "./dist/lockfile/lockfile-form.d.ts",
-      "default": "./dist/lockfile/lockfile-form.js"
-    },
     "./macrograph": {
       "types": "./dist/format/macrograph.d.ts",
       "default": "./dist/format/macrograph.js"

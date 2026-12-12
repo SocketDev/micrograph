@@ -186,6 +186,12 @@ pub struct NativeEngine {
     engine: Arc<Mutex<Engine>>,
 }
 
+fn starts_cover(starts: &[u32], values: usize) -> bool {
+    starts.first() == Some(&0)
+        && starts.windows(2).all(|pair| pair[0] <= pair[1])
+        && starts.last().copied() == u32::try_from(values).ok()
+}
+
 pub(crate) fn locked<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     value
         .lock()
@@ -249,10 +255,7 @@ impl NativeEngine {
         texts: Vec<String>,
     ) -> napi::Result<()> {
         let starts = starts.to_vec();
-        let ordered = starts.first() == Some(&0)
-            && starts.windows(2).all(|pair| pair[0] <= pair[1])
-            && starts.len() == texts.len() + 1
-            && starts.last().copied() == u32::try_from(paths.len()).ok();
+        let ordered = starts.len() == texts.len() + 1 && starts_cover(&starts, paths.len());
         if !ordered {
             return Err(Error::new(
                 Status::InvalidArg,

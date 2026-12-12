@@ -1,7 +1,9 @@
 use std::cmp::Ordering;
+use std::rc::Rc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::util::id_sets::IdSets;
 use crate::util::list_index::ListIndex;
 use crate::util::lists::{Lists, for_each_strongly_connected};
 use crate::util::refine::{Rankable, rank_in_order};
@@ -37,36 +39,6 @@ impl Graph {
     }
 }
 
-/// How contents name packages or members, and §5's tie order of both.
-pub trait Order {
-    fn label_of(&self, content: i32) -> u32;
-    fn compare_labels(&self, a: u32, b: u32) -> Ordering;
-    fn compare_contents(&self, a: i32, b: i32) -> Ordering;
-}
-
-/// Contents as a label shifted left by `flags` bits, plus a bit per flag;
-/// labels in the order of their `rank`, contents by label then flag bits.
-pub struct FlaggedOrder {
-    pub flags: u32,
-    pub rank: Vec<u32>,
-}
-
-impl Order for FlaggedOrder {
-    fn label_of(&self, content: i32) -> u32 {
-        (content >> self.flags) as u32
-    }
-
-    fn compare_labels(&self, a: u32, b: u32) -> Ordering {
-        self.rank[a as usize].cmp(&self.rank[b as usize])
-    }
-
-    fn compare_contents(&self, a: i32, b: i32) -> Ordering {
-        let mask = (1 << self.flags) - 1;
-        self.compare_labels(self.label_of(a), self.label_of(b))
-            .then_with(|| (a & mask).cmp(&(b & mask)))
-    }
-}
-
 pub struct AddedMember {
     pub groups: Vec<u32>,
     /// Dependency ids, read in `Encoding::dependency_of`.
@@ -94,32 +66,30 @@ pub struct Encoding {
 struct Group {
     direct: Vec<u32>,
     reached: u32,
-    used_labels: u32,
-    used_ids: u32,
+    used: u32,
 }
 
 struct Unreached {
     id: u32,
-    // A declaration's that no group of its member reaches, read only as
-    // unreached; any other is dropped where a group reads it alike.
+    // A declared position whose class no group of its member reaches: listed
+    // unless a group of the member reaches its dependency. Any other entry
+    // is listed unless a group reads it alike.
     listed: bool,
     member: usize,
 }
 
-struct Ranks {
-    label: Vec<u32>,
-    content: Vec<u32>,
-}
-
 /// A workspace's members, encoded in lockfile form (§5) once all are added.
+/// A content is a package or member, its label, shifted left by `flags` bits,
+/// plus a bit per flag.
 // A key is [content, ...refs], refs sorted without repeats. A ref >= 0 is a
 // package or member, read as its usual dependency; !d is the dependency d.
-pub struct Workspace<O: Order> {
-    order: O,
+pub struct Workspace {
+    flags: u32,
     keys: ListIndex,
     groups: Vec<Group>,
-    // Groups that reach alike trees share one copy of each list.
-    lists: ListIndex,
+    // Each group's reached and used ids; groups that reach alike trees share
+    // one copy of each set.
+    sets: IdSets,
     unreached: Vec<Unreached>,
     member_groups: Vec<Vec<u32>>,
     declared: Vec<u32>,
@@ -128,13 +98,13 @@ pub struct Workspace<O: Order> {
     id_marks: Marks,
 }
 
-impl<O: Order> Workspace<O> {
-    pub fn new(order: O) -> Self {
+impl Workspace {
+    pub fn new(flags: u32) -> Self {
         Workspace {
-            order,
+            flags,
             keys: ListIndex::default(),
             groups: Vec::new(),
-            lists: ListIndex::default(),
+            sets: IdSets::default(),
             unreached: Vec::new(),
             member_groups: Vec::new(),
             declared: Vec::new(),
@@ -144,10 +114,6 @@ impl<O: Order> Workspace<O> {
         }
     }
 
-    pub fn order_mut(&mut self) -> &mut O {
-        &mut self.order
-    }
-
     pub fn add_member(
         &mut self,
         graph: &Graph,
@@ -155,7 +121,7 @@ impl<O: Order> Workspace<O> {
         declarations: &[u32],
         asked: &[u32],
     ) -> AddedMember {
-        let mut reading = MemberReading::new(graph, &self.order);
+        let mut reading = MemberReading::new(graph, self.flags);
         let size = graph.contents.len();
         let mut any_group = vec![false; size];
         let mut groups_reached: Vec<(&[u32], Vec<u32>)> = Vec::new();
@@ -171,7 +137,7 @@ impl<O: Order> Workspace<O> {
         let alike = declarations
             .iter()
             .any(|&position| !any_group[position as usize])
-            .then(|| reading.alike().to_vec());
+            .then(|| reading.alike());
         let class_at = |position: u32| {
             alike
                 .as_ref()
@@ -199,7 +165,7 @@ impl<O: Order> Workspace<O> {
                 slot_in[position as usize] = slot as u32;
                 if !seen_ids.has(id as usize) {
                     seen_ids.add(id as usize);
-                    reached_ids.push(id as i32);
+                    reached_ids.push(id);
                 }
                 if !marks.seen(label) {
                     marks.see(label, id as i32);
@@ -228,22 +194,18 @@ impl<O: Order> Workspace<O> {
                     .map(|&position| slot_of(position).map_or(-1, |slot| ids[slot] as i32))
                     .collect(),
             );
-            let mut used_labels = Vec::new();
-            let mut used_ids = Vec::new();
-            for &label in &labels {
-                if !marks.is_twice(label) && marks.is_through(label) {
-                    used_labels.push(label as i32);
-                    used_ids.push(marks.id_of(label));
-                }
-            }
-            let reached_list = self.lists.intern(&reached_ids);
-            let used_labels = self.lists.intern(&used_labels);
-            let used_ids = self.lists.intern(&used_ids);
+            // A used id's label is its content's, so the ids alone are kept.
+            let mut used: Vec<u32> = labels
+                .iter()
+                .filter(|&&label| !marks.is_twice(label) && marks.is_through(label))
+                .map(|&label| marks.id_of(label) as u32)
+                .collect();
+            let reached = self.sets.intern(&mut reached_ids);
+            let used = self.sets.intern(&mut used);
             self.groups.push(Group {
                 direct: distinct(direct.iter().map(|&position| id_at(position))),
-                reached: reached_list,
-                used_labels,
-                used_ids,
+                reached,
+                used,
             });
             group_ids.push((self.groups.len() - 1) as u32);
         }
@@ -275,79 +237,53 @@ impl<O: Order> Workspace<O> {
         }
     }
 
-    pub fn finish(&self) -> Encoding {
-        let ranks = self.ranks();
-        let child_labels = self.child_labels(&ranks.label);
-        let usual = if self.exact {
-            let rank = self.reading_ranks(&ranks, &child_labels);
-            self.choose_usual(&rank, |a, b| rank[a as usize].cmp(&rank[b as usize]))
-        } else {
-            let identity: Vec<u32> = (0..self.keys.len() as u32).collect();
-            self.choose_usual(&identity, |a, b| {
-                self.compare_first(a, b, &ranks, &child_labels)
-            })
+    /// `label_rank` orders the labels as §5's tie order of packages and
+    /// members does, one rank per label.
+    pub fn finish(&self, label_rank: &[u32]) -> Encoding {
+        let (usual, class_of) = {
+            let ranks = self.ranks(label_rank);
+            let child_labels = self.child_labels(&ranks);
+            if self.exact {
+                let rank = self.reading_ranks(&ranks, &child_labels);
+                let usual =
+                    self.choose_usual(&rank, |a, b| rank[a as usize].cmp(&rank[b as usize]));
+                let class_of = self.resolved_classes(&usual);
+                (usual, class_of)
+            } else {
+                let identity: Vec<u32> = (0..self.keys.len() as u32).collect();
+                let usual = self.choose_usual(&identity, |a, b| {
+                    self.compare_first(a, b, &ranks, &child_labels)
+                });
+                (usual, identity)
+            }
         };
-        let class_of = if self.exact {
-            self.resolved_classes(&usual)
-        } else {
-            (0..self.keys.len() as u32).collect()
-        };
-        let targets_of = |id: u32| -> Vec<u32> {
+        let targets_of = |id: u32| {
             self.keys.at(id)[1..]
                 .iter()
                 .map(|&key_ref| target_of(key_ref, &usual))
-                .collect()
         };
-
-        let mut dependency_of_class = vec![-1i32; self.keys.len()];
-        let mut representatives: Vec<(u32, Vec<u32>)> = Vec::new();
-        let mut pending: Vec<u32> = Vec::new();
-        let mut lists_seen = FxHashSet::default();
-        for group in &self.groups {
-            if lists_seen.insert(group.reached) {
-                pending.extend(self.lists.at(group.reached).iter().map(|&id| id as u32));
-            }
-        }
-        pending.extend(self.unreached.iter().map(|entry| entry.id));
-        pending.extend_from_slice(&self.declared);
-        while let Some(id) = pending.pop() {
-            let found = class_of[id as usize] as usize;
-            if dependency_of_class[found] >= 0 {
-                continue;
-            }
-            let targets = targets_of(id);
-            dependency_of_class[found] = representatives.len() as i32;
-            pending.extend_from_slice(&targets);
-            representatives.push((id, targets));
-        }
-        let dependency_of: Vec<i32> = class_of
-            .iter()
-            .map(|&found| dependency_of_class[found as usize])
-            .collect();
+        let (representatives, dependency_of) = self.number_dependencies(&class_of, &targets_of);
         let dependency_at = |id: u32| -> u32 {
             u32::try_from(dependency_of[id as usize])
                 .unwrap_or_else(|_| panic!("Dependency id {id} is not reached"))
         };
         let mut contents = Vec::with_capacity(representatives.len());
         let mut depends_on = Vec::with_capacity(representatives.len());
-        for (id, targets) in &representatives {
-            contents.push(self.keys.at(*id)[0]);
-            depends_on.push(sorted_distinct(
-                targets.iter().map(|&target| dependency_at(target)),
-            ));
+        for &id in &representatives {
+            contents.push(self.keys.at(id)[0]);
+            depends_on.push(sorted_distinct(targets_of(id).map(dependency_at)));
         }
         let encoded: Vec<EncodedGroup> = self
             .groups
             .iter()
             .map(|group| {
-                let used_labels = self.lists.at(group.used_labels);
-                let used_ids = self.lists.at(group.used_ids);
                 let mut replacements = Vec::new();
-                for (&label, &to) in used_labels.iter().zip(used_ids) {
-                    let Some(&from) = usual.get(&(label as u32)) else {
+                for to in self.sets.ids(group.used) {
+                    let label = self.label_of(to);
+                    let Some(&from) = usual.get(&label) else {
                         panic!("No group reaches package or member {label}");
                     };
-                    let pair = (dependency_at(from), dependency_at(to as u32));
+                    let pair = (dependency_at(from), dependency_at(to));
                     if pair.0 != pair.1 {
                         replacements.push(pair);
                     }
@@ -359,45 +295,162 @@ impl<O: Order> Workspace<O> {
                 }
             })
             .collect();
-        let mut read_alike = ReadAlike::new(self, &encoded, &depends_on, &dependency_at);
-        // A listed declaration's dependency may still be one a group of its
-        // member reaches, read with a replacement below it; the document then
-        // reads the declaration through that group (§5).
-        let mut reached_by: FxHashMap<usize, FxHashSet<u32>> = FxHashMap::default();
-        let mut unreached = Vec::new();
-        for &Unreached { id, listed, member } in &self.unreached {
-            let dependency = dependency_at(id);
-            let unread = listed
-                && !reached_by
-                    .entry(member)
-                    .or_insert_with(|| {
-                        let mut reached = FxHashSet::default();
-                        let mut lists = FxHashSet::default();
-                        for &group in &self.member_groups[member] {
-                            let list = self.groups[group as usize].reached;
-                            if lists.insert(list) {
-                                reached.extend(
-                                    self.lists
-                                        .at(list)
-                                        .iter()
-                                        .map(|&id| dependency_at(id as u32)),
-                                );
-                            }
-                        }
-                        reached
-                    })
-                    .contains(&dependency);
-            if unread || !read_alike.reads(dependency) {
-                unreached.push(dependency);
-            }
-        }
+        let unreached = self.unreached_dependencies(&encoded, &depends_on, &dependency_at);
         Encoding {
             contents,
             depends_on,
             dependency_of,
             groups: encoded,
-            unreached: distinct(unreached.into_iter()),
+            unreached,
         }
+    }
+
+    // Each class's dependency, numbered in the order a depth-first walk from
+    // the declarations, unreached and reached sets, each from its last,
+    // first meets it.
+    fn number_dependencies<T: Iterator<Item = u32>>(
+        &self,
+        class_of: &[u32],
+        targets_of: &impl Fn(u32) -> T,
+    ) -> (Vec<u32>, Vec<i32>) {
+        let mut dependency_of_class = vec![-1i32; self.keys.len()];
+        let mut representatives: Vec<u32> = Vec::new();
+        let mut pending: Vec<u32> = Vec::new();
+        let mut walk = |root: u32, pending: &mut Vec<u32>| {
+            pending.push(root);
+            while let Some(id) = pending.pop() {
+                let found = class_of[id as usize] as usize;
+                if dependency_of_class[found] >= 0 {
+                    continue;
+                }
+                dependency_of_class[found] = representatives.len() as i32;
+                pending.extend(targets_of(id));
+                representatives.push(id);
+            }
+        };
+        for &id in self.declared.iter().rev() {
+            walk(id, &mut pending);
+        }
+        for entry in self.unreached.iter().rev() {
+            walk(entry.id, &mut pending);
+        }
+        let mut sets_seen = FxHashSet::default();
+        let sets: Vec<u32> = self
+            .groups
+            .iter()
+            .map(|group| group.reached)
+            .filter(|&set| sets_seen.insert(set))
+            .collect();
+        let mut ids = Vec::new();
+        for &set in sets.iter().rev() {
+            ids.clear();
+            ids.extend(self.sets.ids(set));
+            for &id in ids.iter().rev() {
+                walk(id, &mut pending);
+            }
+        }
+        let dependency_of = class_of
+            .iter()
+            .map(|&found| dependency_of_class[found as usize])
+            .collect();
+        (representatives, dependency_of)
+    }
+
+    fn unreached_dependencies(
+        &self,
+        encoded: &[EncodedGroup],
+        depends_on: &[Vec<u32>],
+        dependency_at: &impl Fn(u32) -> u32,
+    ) -> Vec<u32> {
+        let read = self.read_alike(encoded, depends_on, dependency_at);
+        // A listed declaration's dependency may still be one a group of its
+        // member reaches, read with a replacement below it; the document then
+        // reads the declaration through that group (§5).
+        let mut reached_by: Option<(usize, FxHashSet<u32>)> = None;
+        let mut unreached = Vec::new();
+        for &Unreached { id, listed, member } in &self.unreached {
+            let dependency = dependency_at(id);
+            let unread = listed && {
+                if reached_by.as_ref().is_none_or(|&(of, _)| of != member) {
+                    let mut reached = FxHashSet::default();
+                    let mut sets = FxHashSet::default();
+                    for &group in &self.member_groups[member] {
+                        let set = self.groups[group as usize].reached;
+                        if sets.insert(set) {
+                            reached.extend(self.sets.ids(set).map(dependency_at));
+                        }
+                    }
+                    reached_by = Some((member, reached));
+                }
+                !reached_by
+                    .as_ref()
+                    .is_some_and(|(_, reached)| reached.contains(&dependency))
+            };
+            if unread || !read.contains(&dependency) {
+                unreached.push(dependency);
+            }
+        }
+        distinct(unreached.into_iter())
+    }
+
+    // The unreached dependencies a group reads with no replacement in its
+    // tree: none of its replacements' froms lies below them.
+    fn read_alike(
+        &self,
+        encoded: &[EncodedGroup],
+        depends_on: &[Vec<u32>],
+        dependency_at: &impl Fn(u32) -> u32,
+    ) -> FxHashSet<u32> {
+        let unreached: FxHashSet<u32> = self
+            .unreached
+            .iter()
+            .map(|entry| dependency_at(entry.id))
+            .collect();
+        let mut asked: Vec<(Vec<u32>, Vec<u32>)> = Vec::new();
+        let mut from_ids: FxHashMap<Vec<u32>, usize> = FxHashMap::default();
+        let mut seen = FxHashSet::default();
+        for (group, encoded) in self.groups.iter().zip(encoded) {
+            let froms: Vec<u32> = encoded.replacements.iter().map(|&(from, _)| from).collect();
+            let from = *from_ids.entry(froms).or_insert_with_key(|froms| {
+                asked.push((froms.clone(), Vec::new()));
+                asked.len() - 1
+            });
+            if seen.insert((group.reached, from)) {
+                asked[from].1.extend(
+                    self.sets
+                        .ids(group.reached)
+                        .map(dependency_at)
+                        .filter(|dependency| unreached.contains(dependency)),
+                );
+            }
+        }
+        // A set with no froms reads all it reaches without a walk, so it goes
+        // first, and a walk is only made for dependencies no set has read.
+        asked.sort_by_key(|(froms, _)| !froms.is_empty());
+        let parents = parents_of(depends_on);
+        let mut below = Marks::default();
+        let mut pending = Vec::new();
+        let mut read = FxHashSet::default();
+        for (froms, mut dependencies) in asked {
+            dependencies.retain(|dependency| !read.contains(dependency));
+            if dependencies.is_empty() {
+                continue;
+            }
+            let below = below.next(depends_on.len());
+            pending.extend_from_slice(&froms);
+            while let Some(next) = pending.pop() {
+                if !below.has(next as usize) {
+                    below.add(next as usize);
+                    pending.extend(parents.of(next as i32).iter().map(|&parent| parent as u32));
+                }
+            }
+            read.extend(
+                dependencies
+                    .into_iter()
+                    .filter(|&dependency| !below.has(dependency as usize)),
+            );
+        }
+        read
     }
 
     // Readings that share a class are alike; `compare` breaks ties.
@@ -411,12 +464,12 @@ impl<O: Order> Workspace<O> {
         let mut counted = vec![0usize; size];
         let mut representatives = Vec::new();
         for (index, group) in self.groups.iter().enumerate() {
-            for &id in self.lists.at(group.reached) {
+            for id in self.sets.ids(group.reached) {
                 let found = class_of[id as usize] as usize;
                 if counted[found] != index + 1 {
                     counted[found] = index + 1;
                     if count[found] == 0 {
-                        representatives.push(id as u32);
+                        representatives.push(id);
                     }
                     count[found] += 1;
                 }
@@ -441,12 +494,12 @@ impl<O: Order> Workspace<O> {
     }
 
     // §5's tie order: a ref to a package or member sorts before any exact ref.
-    fn reading_ranks(&self, ranks: &Ranks, child_labels: &Lists) -> Vec<u32> {
+    fn reading_ranks(&self, label_rank: &[u32], child_labels: &Lists) -> Vec<u32> {
         let mut nodes = Rankable::new();
         for id in 0..self.keys.len() as u32 {
             for &key_ref in &self.keys.at(id)[1..] {
                 nodes.target(if key_ref >= 0 {
-                    !(ranks.label[key_ref as usize] as i32)
+                    !(label_rank[key_ref as usize] as i32)
                 } else {
                     !key_ref
                 });
@@ -454,55 +507,42 @@ impl<O: Order> Workspace<O> {
             nodes.end_list(false);
             nodes.end_node();
         }
-        rank_in_order(&nodes, |a, b| self.compare_first(a, b, ranks, child_labels))
+        rank_in_order(&nodes, |a, b| {
+            self.compare_first(a, b, label_rank, child_labels)
+        })
     }
 
-    fn ranks(&self) -> Ranks {
-        let mut contents = Vec::new();
-        let mut contents_seen = FxHashSet::default();
+    // The labels the keys name, ranked apart in the order of `label_rank`.
+    fn ranks(&self, label_rank: &[u32]) -> Vec<u32> {
         let mut labels = Vec::new();
         let mut labels_seen = FxHashSet::default();
         for id in 0..self.keys.len() as u32 {
-            let key = self.keys.at(id);
-            if contents_seen.insert(key[0]) {
-                contents.push(key[0]);
-            }
             let own = self.label_of(id);
             if labels_seen.insert(own) {
                 labels.push(own);
             }
-            for &key_ref in &key[1..] {
+            for &key_ref in &self.keys.at(id)[1..] {
                 let label = self.ref_label(key_ref);
                 if labels_seen.insert(label) {
                     labels.push(label);
                 }
             }
         }
-        labels.sort_by(|&a, &b| self.order.compare_labels(a, b));
-        let mut label = vec![0u32; labels.iter().max().map_or(0, |&most| most as usize + 1)];
-        for (rank, &at) in labels.iter().enumerate() {
-            label[at as usize] = rank as u32;
+        labels.sort_by_key(|&label| label_rank[label as usize]);
+        let mut rank = vec![0u32; labels.iter().max().map_or(0, |&most| most as usize + 1)];
+        for (at, &label) in labels.iter().enumerate() {
+            rank[label as usize] = at as u32;
         }
-        contents.sort_by(|&a, &b| {
-            label[self.order.label_of(a) as usize]
-                .cmp(&label[self.order.label_of(b) as usize])
-                .then_with(|| self.order.compare_contents(a, b))
-        });
-        let mut content = vec![0u32; contents.iter().max().map_or(0, |&most| most as usize + 1)];
-        for (rank, &at) in contents.iter().enumerate() {
-            content[at as usize] = rank as u32;
-        }
-        Ranks { label, content }
+        rank
     }
 
-    fn compare_first(&self, a: u32, b: u32, ranks: &Ranks, child_labels: &Lists) -> Ordering {
-        ranks.label[self.label_of(a) as usize]
-            .cmp(&ranks.label[self.label_of(b) as usize])
+    // Contents of one label differ only in their flag bits, so they compare
+    // as numbers.
+    fn compare_first(&self, a: u32, b: u32, label_rank: &[u32], child_labels: &Lists) -> Ordering {
+        label_rank[self.label_of(a) as usize]
+            .cmp(&label_rank[self.label_of(b) as usize])
             .then_with(|| child_labels.of(a as i32).cmp(child_labels.of(b as i32)))
-            .then_with(|| {
-                ranks.content[self.keys.at(a)[0] as usize]
-                    .cmp(&ranks.content[self.keys.at(b)[0] as usize])
-            })
+            .then_with(|| self.keys.at(a)[0].cmp(&self.keys.at(b)[0]))
     }
 
     fn child_labels(&self, label_rank: &[u32]) -> Lists {
@@ -545,7 +585,7 @@ impl<O: Order> Workspace<O> {
         if self.labels_twice(reached, reading, &plain_ids).is_empty() {
             return plain_ids;
         }
-        let alike = reading.alike().to_vec();
+        let alike = reading.alike();
         let classes: Vec<u32> = reached
             .iter()
             .map(|&position| alike[position as usize])
@@ -592,7 +632,7 @@ impl<O: Order> Workspace<O> {
         &mut self,
         reading: &mut MemberReading,
         starts: &[u32],
-    ) -> impl Fn(u32) -> u32 + use<O> {
+    ) -> impl Fn(u32) -> u32 + use<> {
         let positions = reading.reach(starts);
         let mut local: FxHashMap<u32, u32> = FxHashMap::default();
         for (index, &position) in positions.iter().enumerate() {
@@ -657,7 +697,7 @@ impl<O: Order> Workspace<O> {
     }
 
     fn label_of(&self, id: u32) -> u32 {
-        self.order.label_of(self.keys.at(id)[0])
+        (self.keys.at(id)[0] >> self.flags) as u32
     }
 
     fn ref_label(&self, key_ref: i32) -> u32 {
@@ -688,99 +728,25 @@ impl<O: Order> Workspace<O> {
     }
 }
 
-/// Whether a group reads a dependency with no replacement in its tree.
-struct ReadAlike {
-    any: bool,
-    // Each distinct set of a group's replacements' froms.
-    froms: Vec<Vec<u32>>,
-    readings: FxHashMap<u32, FxHashSet<usize>>,
-    parents: Option<Lists>,
-    ancestors: Vec<Option<Vec<bool>>>,
-    size: usize,
-}
-
-impl ReadAlike {
-    fn new<O: Order>(
-        workspace: &Workspace<O>,
-        encoded: &[EncodedGroup],
-        depends_on: &[Vec<u32>],
-        dependency_at: &impl Fn(u32) -> u32,
-    ) -> ReadAlike {
-        let mut read_alike = ReadAlike {
-            any: !workspace.unreached.is_empty(),
-            froms: Vec::new(),
-            readings: FxHashMap::default(),
-            parents: None,
-            ancestors: Vec::new(),
-            size: depends_on.len(),
-        };
-        if !read_alike.any {
-            return read_alike;
+fn parents_of(depends_on: &[Vec<u32>]) -> Lists {
+    let mut start = vec![0i32; depends_on.len() + 1];
+    for targets in depends_on {
+        for &target in targets {
+            start[target as usize + 1] += 1;
         }
-        let mut from_ids: FxHashMap<Vec<u32>, usize> = FxHashMap::default();
-        for (group, encoded) in workspace.groups.iter().zip(encoded) {
-            let key: Vec<u32> = encoded.replacements.iter().map(|&(from, _)| from).collect();
-            let from = *from_ids.entry(key).or_insert_with_key(|key| {
-                read_alike.froms.push(key.clone());
-                read_alike.froms.len() - 1
-            });
-            for &id in workspace.lists.at(group.reached) {
-                read_alike
-                    .readings
-                    .entry(dependency_at(id as u32))
-                    .or_default()
-                    .insert(from);
-            }
-        }
-        read_alike.ancestors = vec![None; read_alike.froms.len()];
-        let mut parents: Vec<Vec<u32>> = vec![Vec::new(); depends_on.len()];
-        for (node, targets) in depends_on.iter().enumerate() {
-            for &target in targets {
-                parents[target as usize].push(node as u32);
-            }
-        }
-        let mut lists = Lists::default();
-        for list in parents {
-            lists
-                .targets
-                .extend(list.iter().map(|&parent| parent as i32));
-            lists.start.push(lists.targets.len() as i32);
-        }
-        read_alike.parents = Some(lists);
-        read_alike
     }
-
-    fn reads(&mut self, dependency: u32) -> bool {
-        if !self.any {
-            return false;
-        }
-        let Some(froms) = self.readings.get(&dependency) else {
-            return false;
-        };
-        let froms: Vec<usize> = froms.iter().copied().collect();
-        froms.into_iter().any(|from| {
-            self.froms[from].is_empty() || !self.ancestors_of(from)[dependency as usize]
-        })
+    for at in 1..start.len() {
+        start[at] += start[at - 1];
     }
-
-    fn ancestors_of(&mut self, from: usize) -> &[bool] {
-        if self.ancestors[from].is_none() {
-            let parents = self
-                .parents
-                .as_ref()
-                .expect("parents are read with the groups");
-            let mut found = vec![false; self.size];
-            let mut pending: Vec<u32> = self.froms[from].clone();
-            while let Some(next) = pending.pop() {
-                if !found[next as usize] {
-                    found[next as usize] = true;
-                    pending.extend(parents.of(next as i32).iter().map(|&parent| parent as u32));
-                }
-            }
-            self.ancestors[from] = Some(found);
+    let mut next = start.clone();
+    let mut targets = vec![0i32; *start.last().unwrap_or(&0) as usize];
+    for (node, children) in depends_on.iter().enumerate() {
+        for &child in children {
+            targets[next[child as usize] as usize] = node as i32;
+            next[child as usize] += 1;
         }
-        self.ancestors[from].as_deref().unwrap_or(&[])
     }
+    Lists { start, targets }
 }
 
 // Starting a pass clears the last one's marks.
@@ -864,16 +830,16 @@ struct MemberReading<'g> {
     turn: u32,
     labels: Vec<u32>,
     label_count: usize,
-    alike: Option<Vec<u32>>,
+    alike: Option<Rc<[u32]>>,
 }
 
 impl<'g> MemberReading<'g> {
-    fn new(graph: &'g Graph, order: &impl Order) -> Self {
+    fn new(graph: &'g Graph, flags: u32) -> Self {
         let size = graph.contents.len();
         let labels: Vec<u32> = graph
             .contents
             .iter()
-            .map(|&content| order.label_of(content))
+            .map(|&content| (content >> flags) as u32)
             .collect();
         let label_count = labels.iter().max().map_or(0, |&top| top as usize + 1);
         MemberReading {
@@ -901,9 +867,9 @@ impl<'g> MemberReading<'g> {
         self.labels[position as usize]
     }
 
-    fn alike(&mut self) -> &[u32] {
+    fn alike(&mut self) -> Rc<[u32]> {
         let graph = self.graph;
-        self.alike.get_or_insert_with(|| {
+        let alike = self.alike.get_or_insert_with(|| {
             let size = graph.contents.len();
             let nodes = Rankable {
                 size,
@@ -915,7 +881,9 @@ impl<'g> MemberReading<'g> {
             rank_in_order(&nodes, |a, b| {
                 graph.contents[a as usize].cmp(&graph.contents[b as usize])
             })
-        })
+            .into()
+        });
+        alike.clone()
     }
 
     fn reach(&mut self, starts: &[u32]) -> Vec<u32> {

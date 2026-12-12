@@ -112,7 +112,6 @@ export type NativeLockfileEncoding = {
 // Contents are a label shifted left by the flag bits, plus a bit per flag. Lists are each list's
 // start in their values, and one past the last. The arrays are copied before the call returns.
 export type NativeLockfileWorkspace = {
-  readonly labels: number
   addMember(
     contents: Int32Array,
     childStarts: Uint32Array,
@@ -153,7 +152,8 @@ export type GraphQueryNative = {
   coreProblemsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeProblem[]>
   NativeLockfileWorkspace: new (flags: number) => NativeLockfileWorkspace
   // The spec's extensions past its own rules, as `coreProblemsOf` reads the text; a document that
-  // breaks those gets their breaks alone.
+  // breaks those gets their breaks alone. Neither the text nor the overlays' paths may change
+  // until it settles.
   extensionProblemsOf(spec: NativeSpec, document: Uint8Array, overlays: NativeOverlayPaths[]): Promise<NativeProblem[]>
 }
 

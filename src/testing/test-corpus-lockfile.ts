@@ -103,7 +103,7 @@ const HANDMADE: readonly [string, readonly LockfileMemberInput[]][] = [
   ['a fan of 40 in three orders', fans(40)],
 ]
 
-function lcg(seed: number): (below: number) => number {
+export function lockfileRandom(seed: number): (below: number) => number {
   let state = seed >>> 0
   return (under: number) => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0
@@ -111,7 +111,7 @@ function lcg(seed: number): (below: number) => number {
   }
 }
 
-function randomMember(next: (below: number) => number, cycles: boolean): LockfileMemberInput {
+export function randomLockfileMember(next: (below: number) => number, cycles: boolean): LockfileMemberInput {
   const size = 2 + next(24)
   const contents = Array.from({ length: size }, () => variant(next(6), next(2)))
   const children = contents.map((_, position) => {
@@ -148,8 +148,8 @@ async function encoderCases(): Promise<LockfileCase[]> {
     cases.push(await encoderCase(name, 'snapshot', members))
   }
   for (let seed = 1; seed <= RANDOM_SEEDS; seed++) {
-    const next = lcg(seed)
-    const members = Array.from({ length: 1 + next(4) }, () => randomMember(next, seed % 4 === 0))
+    const next = lockfileRandom(seed)
+    const members = Array.from({ length: 1 + next(4) }, () => randomLockfileMember(next, seed % 4 === 0))
     cases.push(await encoderCase(`random-${seed}`, 'snapshot', members))
   }
   return cases
@@ -189,6 +189,8 @@ function sortedWith(list: readonly number[], entry: number): number[] {
 }
 
 // Each edits lists in place, so positions and the declarations' paths hold.
+const UNREACHED_ADDED = 'an unreached dependency added'
+
 const MUTATIONS: readonly ((doc: Doc, next: Random) => string | undefined)[] = [
   (doc, next) => {
     const groups = ofType(doc, 'dependencyGroup')
@@ -212,7 +214,7 @@ const MUTATIONS: readonly ((doc: Doc, next: Random) => string | undefined)[] = [
       return undefined
     }
     workspace['unreached'] = sortedWith(listOf(workspace, 'unreached'), added)
-    return 'an unreached dependency added'
+    return UNREACHED_ADDED
   },
   (doc, next) => {
     const workspaces = ofType(doc, 'workspace')
@@ -261,10 +263,13 @@ async function formCases(): Promise<LockfileFormCase[]> {
   const add = async (name: string, from: CorpusFrom, document: unknown, paths: number[][] | undefined) => {
     const declared = paths && { name: 'declarations', subject: 'memberDependency', paths }
     const core = await graphCoreProblems(MICRO_SBOM_SPEC, document)
-    if (core.problems.length) {
-      return
+    const expected = core.problems.length ? undefined : await lockfileFormProblems(document, declared)
+    if (from === 'construction' && expected?.length !== 0) {
+      throw new Error(`${name} is not in lockfile form, though built through the encoder`)
     }
-    cases.push({ name, from, document, ...(declared && { declared }), expected: await lockfileFormProblems(document, declared) })
+    if (expected) {
+      cases.push({ name, from, document, ...(declared && { declared }), expected })
+    }
   }
   for (const seed of [1, 2, 3]) {
     for (const shared of [false, true]) {
@@ -280,6 +285,9 @@ async function formCases(): Promise<LockfileFormCase[]> {
         const named = mutation?.(mutated, next)
         if (named !== undefined) {
           await add(`${base}, ${named} (${turn})`, 'snapshot', laidOut(MICRO_SBOM_SPEC, mutated), paths)
+        }
+        if (named === UNREACHED_ADDED) {
+          await add(`${base}, ${named} (${turn}), no declarations overlay`, 'snapshot', laidOut(MICRO_SBOM_SPEC, mutated), undefined)
         }
       }
       await add(`${base}, no declarations overlay`, 'construction', laidOut(MICRO_SBOM_SPEC, doc), undefined)

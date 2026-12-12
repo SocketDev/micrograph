@@ -100,7 +100,7 @@ export async function addSingleMemberProducer(
   }
 
   const encoder = new LockfileWorkspace(contents)
-  const { groups } = await encoder.addMember(await lockfileGraph(subjects, children), [direct])
+  const { groups } = await encoder.addMember(lockfileGraph(subjects, children), [direct])
   const encoding = await encoder.finish()
   const member = batch.reserve()
   const lockfile = defineLockfile(batch, contents, encoding, () => member)

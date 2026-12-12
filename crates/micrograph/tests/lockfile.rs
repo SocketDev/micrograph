@@ -5,9 +5,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use micrograph::{
-    Declared, FlaggedOrder, LockfileGraph, LockfileWorkspace, Problem, Spec, extension_problems,
-};
+use micrograph::{Declared, LockfileGraph, LockfileWorkspace, Problem, Spec, extension_problems};
 
 fn corpus() -> PathBuf {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -53,10 +51,7 @@ fn encoded(case: &Value) -> Value {
         .map(|content| (content >> flags) as usize + 1)
         .max()
         .unwrap_or(0);
-    let mut workspace = LockfileWorkspace::new(FlaggedOrder {
-        flags,
-        rank: (0..labels as u32).collect(),
-    });
+    let mut workspace = LockfileWorkspace::new(flags);
     let added: Vec<Value> = members
         .iter()
         .map(|member| {
@@ -71,7 +66,7 @@ fn encoded(case: &Value) -> Value {
             json!({ "groups": added.groups, "declarations": added.declarations, "uses": added.uses })
         })
         .collect();
-    let encoding = workspace.finish();
+    let encoding = workspace.finish(&(0..labels as u32).collect::<Vec<_>>());
     json!({
         "members": added,
         "contents": encoding.contents,
@@ -158,11 +153,7 @@ fn lockfile_form_corpus() {
             if declared.is_null() || declared["name"] != name {
                 return None;
             }
-            let subject = spec.subject(declared["subject"].as_str()?)?;
-            Some(Declared {
-                levels: subject.levels.iter().map(|level| level.kind()).collect(),
-                paths: &paths,
-            })
+            Declared::of(&spec, declared["subject"].as_str()?, &paths)
         })
         .unwrap_or_else(|fail| panic!("{}: {fail:?}", case["name"]));
         let found = Value::Array(found.into_iter().map(problem_json).collect());
@@ -180,5 +171,41 @@ fn lockfile_form_corpus() {
         failed.len(),
         cases.len(),
         failed.join("\n")
+    );
+}
+
+#[test]
+fn lockfile_form_refuses_declarations_it_cannot_read() {
+    let spec =
+        Spec::compile(&fs::read_to_string(corpus().join("specs/micro-sbom.json")).expect("a spec"))
+            .expect("a spec");
+    let line = lines("format/lockfile-form.jsonl")
+        .into_iter()
+        .find(|line| line.contains("\"declared\""))
+        .expect("a case with declarations");
+    let raw: RawCase = serde_json::from_str(&line).expect("a case is JSON");
+    let refusal = |levels: Vec<i32>, paths: &[i32]| match extension_problems(
+        &spec,
+        raw.document.get().as_bytes(),
+        |_| {
+            Some(Declared {
+                levels: levels.clone(),
+                paths,
+            })
+        },
+    ) {
+        Err(micrograph::Fail::Error(message)) => message,
+        _ => panic!("the declarations are read"),
+    };
+    let levels = Declared::of(&spec, "memberDependency", &[])
+        .expect("a subject")
+        .levels;
+    assert_eq!(
+        refusal(levels[..levels.len() - 1].to_vec(), &[]),
+        "The declarations paths have no dependency level"
+    );
+    assert_eq!(
+        refusal(levels, &[0]),
+        "The declarations paths are not whole paths of 4 levels"
     );
 }
