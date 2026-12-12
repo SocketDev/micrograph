@@ -707,8 +707,8 @@ function declaring(
 // Each break of O1 a declaration alone makes, on the example's declarations: 0 the shared
 // `example.advisory`, 1 the overlay `example.affects` using it.
 function declarationCases(valid: Doc): ValidateCase[] {
-  const at = (index: number, edit: Edit) => (records: Record<string, unknown>[]) =>
-    records.map((record, each) => (each === index ? (edit(record) as Record<string, unknown>) : record))
+  const at = (index: number, edit: (record: Record<string, unknown>) => Record<string, unknown>) => (records: Record<string, unknown>[]) =>
+    records.map((record, each) => (each === index ? edit(record) : record))
   const set = (fields: Record<string, unknown>) => (record: Record<string, unknown>) => ({ ...record, ...fields })
   const without = (member: string) => (record: Record<string, unknown>) =>
     Object.fromEntries(Object.entries(record).filter(([name]) => name !== member))

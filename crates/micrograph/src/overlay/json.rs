@@ -74,7 +74,7 @@ impl HeapBytes for Pool {
             + self.members.capacity() * size_of::<(Symbol, Id)>()
             + self.strings.heap_bytes()
             + self.table.allocation_size()
-            + self.absent_in.capacity() * size_of::<Id>()
+            + self.absent_in.heap_bytes()
     }
 }
 
@@ -523,7 +523,8 @@ impl Pool {
         });
     }
 
-    pub fn parse(&mut self, text: &str) -> Done<Id> {
+    /// The value `text` holds, or why it is no JSON.
+    pub fn parse(&mut self, text: &str) -> Done<Result<Id, String>> {
         let mut deserializer = serde_json::Deserializer::from_str(text);
         let mut failed = None;
         let read = ValueSeed {
@@ -536,7 +537,7 @@ impl Pool {
         if let Some(fail) = failed {
             return Err(fail);
         }
-        read.or_else(|problem| error(format!("The text is no JSON: {problem}")))
+        Ok(read.map_err(|problem| problem.to_string()))
     }
 
     /// With `keep`, an object holds those of its own members alone.
@@ -721,14 +722,17 @@ mod tests {
         let mut pool = Pool::default();
         let a = pool
             .parse(r#"{"b":[1,-0,"x"],"a":{"c":null}}"#)
+            .expect("held")
             .expect("JSON");
         let b = pool
             .parse(r#"{"a":{"c":null},"b":[1,0,"x"]}"#)
+            .expect("held")
             .expect("JSON");
         assert_eq!(a, b);
         assert_eq!(pool.canonical(a), r#"{"a":{"c":null},"b":[1,0,"x"]}"#);
         let other = pool
             .parse(r#"{"a":{"c":null},"b":[1,0,"y"]}"#)
+            .expect("held")
             .expect("JSON");
         assert_ne!(a, other);
         assert_eq!(

@@ -9,6 +9,7 @@ import { graphDocumentOverlays, nativeOverlayRegistry } from '../../src/overlay/
 import { MICRO_SBOM_OVERLAYS, graphOverlaySpecs } from '../../src/overlay/overlay-registry.js'
 
 import type { GraphValueType } from '../../src/graph/graph-spec.js'
+import type { MicroSBOMNumbering } from '../../src/store/store.js'
 import type { GraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 
 const DOCUMENT = new TextEncoder().encode(compactDocument(readCorpus('documents/spec-example.json')))
@@ -53,14 +54,18 @@ describe('NativeHeld', () => {
     const native = engine()
     const store = new MicroSBOMStore(identity)
     const before = store.native.mark()
-    const numbering = await store.loadWritten(JSON.parse(new TextDecoder().decode(DOCUMENT)))
-    const nodeOf = (kind: string) => numbering.tableOf(MICRO_SBOM_SPEC.kindIndex.get(kind) ?? -1)[0] ?? -1
     const values = new native.NativeHeld(
       store.native,
       nativeOverlayRegistry(MICRO_SBOM_SPEC, MICRO_SBOM_OVERLAYS, () => graphOverlaySpecs(MICRO_SBOM_OVERLAYS)),
       nativeOverlayRegistry(MICRO_SBOM_SPEC, MICRO_SBOM_BUILT_INS, () => [...MICRO_SBOM_BUILT_INS]),
     )
-    return { store, before, values, workspace: Int32Array.of(nodeOf('producer'), nodeOf('workspace')) }
+    const numbering = await store.loadWritten(JSON.parse(new TextDecoder().decode(DOCUMENT)))
+    return { store, before, values, workspace: lastWorkspace(numbering) }
+  }
+
+  const lastWorkspace = (numbering: MicroSBOMNumbering) => {
+    const last = (kind: string) => Math.max(...numbering.tableOf(MICRO_SBOM_SPEC.kindIndex.get(kind) ?? -1))
+    return Int32Array.of(last('producer'), last('workspace'))
   }
 
   it('writes the values set', async () => {
@@ -73,6 +78,18 @@ describe('NativeHeld', () => {
     const { values, workspace } = await held()
     values.set('environment', workspace, '{"node":"24"}')
     expect(() => values.set('environment', workspace, '{"node":"22"}')).toThrow('has two values for one workspace')
+  })
+
+  it('keeps values a roll-back leaves alone, set before and after it', async () => {
+    const { store, values, workspace } = await held()
+    values.set('environment', workspace, '{"node":"24"}')
+    const other: unknown = JSON.parse(readCorpus('documents/flagged-example.json'))
+    const mark = store.native.mark()
+    await store.addDocument(other)
+    store.native.rollBack(mark)
+    await store.addDocument(other)
+    values.set('environment', lastWorkspace(await store.documentNumbering()), '{"node":"22"}')
+    expect(await values.document()).toContain('"n":"environment"')
   })
 
   it('refuses once the store rolls back nodes a value names', async () => {

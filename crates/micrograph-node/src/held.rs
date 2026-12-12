@@ -13,7 +13,7 @@ use crate::{failed, locked, overlay_refused, thrown};
 
 struct Bound {
     held: Held,
-    // The store's roll-backs when the first value was set, and one past the
+    // The store's roll-backs when the last value was set, and one past the
     // highest node the values name: nodes a later roll-back may not drop.
     cuts: usize,
     named: usize,
@@ -70,10 +70,8 @@ impl NativeHeld {
         let store = locked(&self.store);
         unbroken(&store)?;
         let mut bound = locked(&self.bound);
-        if bound.named == 0 {
-            bound.cuts = store.store.cuts();
-        }
         intact(&bound, &store.store)?;
+        bound.cuts = store.store.cuts();
         let bound = &mut *bound;
         match panic::catch_unwind(AssertUnwindSafe(|| {
             bound.held.set(&store.store, &key, &path, &value)

@@ -84,7 +84,9 @@ impl Held {
         if let Err(problem) = i_json_text(value.as_bytes()) {
             return Err(Fail::Text(format!("Overlay {name} value text: {problem}")).into());
         }
-        let value = self.values.parse(value)?;
+        let value = self.values.parse(value)?.map_err(|problem| {
+            Fail::Text(format!("Overlay {name} value text: is no JSON: {problem}"))
+        })?;
         if self.values.depth(value) > MAX_VALUE_DEPTH as usize - usize::from(*repeatable) {
             return deeper(&name);
         }
@@ -267,13 +269,13 @@ mod tests {
     }
 
     #[test]
-    fn refuses_value_text_i_json_refuses() {
+    fn refuses_value_text_i_json_or_its_parser_refuses() {
         let (store, mut held, [p, w, ..]) = held();
-        for text in [r#"{"A":"1","A":"2"}"#, "{\"A\":\"\u{ffff}\"}"] {
-            assert!(
-                refusal(held.set(&store, "environment", &[p, w], text))
-                    .contains("Overlay environment value text")
-            );
+        for text in [r#"{"A":"1","A":"2"}"#, "{\"A\":\"\u{ffff}\"}", "{", "{} x"] {
+            assert!(matches!(
+                held.set(&store, "environment", &[p, w], text),
+                Err(Refusal::Fail(Fail::Text(message))) if message.starts_with("Overlay environment value text: ")
+            ));
         }
     }
 

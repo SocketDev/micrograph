@@ -39,7 +39,7 @@ export type GraphDocumentOverlays = {
   readonly types: readonly GraphDocumentType[]
 }
 
-const nativeRegistries = new WeakMap<object, { readonly spec: GraphSpec; readonly native: NativeRegistry }>()
+const nativeRegistries = new WeakMap<GraphSpec, WeakMap<object, NativeRegistry>>()
 
 /**
  * The overlays a document's JSON text has records of, read without their
@@ -90,16 +90,21 @@ function isGraphOverlayRule(rule: string): rule is GraphOverlayRule {
 /**
  * `of`, a registry or map of built-ins, as the engine reads it: its entries'
  * declarations and the types they use as one declaration block (§8 Records),
- * compiled the first time it is passed.
+ * compiled the first time it is passed with a spec.
  */
 export function nativeOverlayRegistry(
   spec: GraphSpec,
   of: object,
   entries: () => readonly (readonly [string, GraphOverlayDeclaration<unknown>])[],
 ): NativeRegistry {
-  const known = nativeRegistries.get(of)
-  if (known?.spec === spec) {
-    return known.native
+  let compiled = nativeRegistries.get(spec)
+  if (!compiled) {
+    compiled = new WeakMap()
+    nativeRegistries.set(spec, compiled)
+  }
+  const known = compiled.get(of)
+  if (known) {
+    return known
   }
   const listed = entries()
   const placed = placeGraphDeclarations(
@@ -110,6 +115,6 @@ export function nativeOverlayRegistry(
     !isGraphSharedSpec(declaration) && declaration.written === false ? [name] : [],
   )
   const native = new (engine().NativeRegistry)(nativeGraphSpec(spec), JSON.stringify(placed.records), unwritten)
-  nativeRegistries.set(of, { spec, native })
+  compiled.set(of, native)
   return native
 }
