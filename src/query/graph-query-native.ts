@@ -467,6 +467,7 @@ export type NativeQueryValue =
           | 'why'
           | 'dropped'
           | 'variants'
+          | 'countBy'
           | 'explain'
       }
     >

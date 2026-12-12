@@ -405,6 +405,21 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   cases.reference('where/repeatable/eq', Q.subjects('use').where(Q.overlay('test.tags').eq('b')))
   cases.reference('where/repeatable/not-eq', Q.subjects('use').where(Q.overlay('test.tags').eq('a').not()))
   cases.reference('where/eq/null', Q.subjects('member').where(Q.overlay('test.member').eq(null)))
+  for (const kind of SUBJECT_KINDS) {
+    const overlay = `test.${kind}`
+    cases.reference(`count-by/${kind}`, Q.countBy(Q.subjects(kind), overlay))
+    cases.reference(`count-by/${kind}/at`, Q.countBy(Q.subjects(kind), overlay, { by: ['at'] }))
+  }
+  cases.reference('count-by/repeatable', Q.countBy(Q.subjects('use'), 'test.tags'))
+  cases.reference('count-by/marked', Q.countBy(Q.subjects('use').where(Q.overlay('test.use').exists()), 'test.tags'))
+  cases.reference('count-by/no-member', Q.countBy(Q.subjects('use'), 'test.use', { by: ['nope'] }))
+  cases.reference('count-by/no-object', Q.countBy(Q.subjects('use'), 'test.tags', { by: ['at'] }))
+  cases.reference('count-by/by-nothing', Q.countBy(Q.subjects('use'), 'test.use', { by: [] }))
+  cases.reference('count-by/stray', Q.countBy(Q.subjects('use'), 'test.stray'))
+  cases.reference('count-by/none', Q.countBy(Q.subjects('use').except(Q.subjects('use')), 'test.use'))
+  cases.reference('count-by/via-member', Q.countBy(Q.subjects('use'), 'test.member', { by: ['at'], via: 'member' }))
+  cases.reference('count-by/via-package', Q.countBy(Q.subjects('use'), 'test.package', { via: 'package' }))
+  cases.reference('count-by/via-producer', Q.countBy(Q.subjects('producerPackage'), 'test.producer', { via: 'producer' }))
   for (const [kind, overlay] of [['use', 'test.stray'], ['package', 'test.strayPackage']] as const) {
     cases.reference(`where/stray/${kind}/exists`, Q.subjects(kind).where(Q.overlay(overlay).exists()))
     cases.reference(`where/stray/${kind}/eq`, Q.subjects(kind).where(Q.overlay(overlay).eq('x')))
@@ -487,6 +502,7 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   const memberMarks = { unresolvedOverlays: ['test.unknownMember'] }
   cases.reference('marks/member/reaches', Q.paths('group', groups, dependenciesOf(named(second)), 'all').reaches(), memberMarks)
   cases.reference('marks/member/member-dependencies', Q.subjects('memberDependency'), memberMarks)
+  cases.reference('marks/member/count-by', Q.countBy(Q.subjects('use'), 'test.unknownMember', { via: 'member' }), memberMarks)
 
   cases.reference('params/missing', Q.named('package', 'id', Q.param('ids')))
   cases.reference('params/too-many', Q.named('package', 'id', Q.param('ids')), {
@@ -593,6 +609,8 @@ function exampleCases(cases: Cases): void {
   cases.reference('paths/all', Q.paths('group', members, dependenciesOf(packages), 'matching').all())
   cases.reference('where/environment', Q.subjects('workspace').where(Q.overlay('environment').eq({ maven: '3.9.9', java: '21.0.3' })))
   cases.reference('where/declarations', Q.subjects('memberDependency').where(Q.overlay('declarations').exists()).up('package'))
+  cases.reference('count-by/environment', Q.countBy(Q.subjects('workspace'), 'environment', { by: ['java'] }))
+  cases.reference('count-by/without-values', Q.countBy(Q.subjects('memberDependency'), 'writtenAt'))
 
   const id = (value: string) => Q.nodes('package', 'id', value)
   cases.refused('c1/kind', Q.nodes('nope'), 'spec')
@@ -608,6 +626,7 @@ function exampleCases(cases: Cases): void {
   cases.refused('c1/direct', Q.subjects('memberDependency').direct(), 'spec')
   cases.refused('c1/where-via', Q.subjects('workspace').where(Q.overlay('definedAt').exists().on('member')), 'spec')
   cases.refused('c1/where-via-same-kind', Q.subjects('member').where(Q.overlay('definedAt').exists().on('member')), 'spec')
+  cases.refused('c1/count-by-via', Q.countBy(Q.subjects('workspace'), 'definedAt', { via: 'member' }), 'spec')
   cases.refused('c1/cross', Q.paths('unreached', Q.nodes('workspace'), Q.nodes('dependency'), 'all').count(), 'spec')
   for (const [spec, query] of [
     ['micro-sbom-without-uses', Q.introducedBy('use', packages)],
@@ -639,11 +658,14 @@ function exampleCases(cases: Cases): void {
   cases.refused('c2/dropped-packages', Q.dropped(members), 'sort')
   cases.refused('c2/dropped-sources', Q.dropped(packages, { sources: Q.nodes('dependency') }), 'sort')
   cases.refused('c2/variants', Q.variants(Q.subjects('member')), 'sort')
+  cases.refused('c2/count-by', { op: 'countBy', input: members.node, overlay: 'definedAt' }, 'sort')
   cases.refused('c2/at-level', Q.subjects('member').at(Q.nodes('dependency')), 'sort')
   cases.refused('c2/at-nodes', { op: 'at', input: Q.subjects('use').node, nodes: Q.subjects('use').node }, 'sort')
   cases.refused('c2/ends', { op: 'ends', input: packages.node }, 'sort')
   cases.refused('c3/where-missing', Q.subjects('member').where(Q.overlay('missing').exists()), 'overlay')
   cases.refused('c3/where-kind', Q.subjects('use').where(Q.overlay('definedAt').exists()), 'overlay')
+  cases.refused('c3/count-by-missing', Q.countBy(Q.subjects('member'), 'missing'), 'overlay')
+  cases.refused('c3/count-by-kind', Q.countBy(Q.subjects('use'), 'definedAt'), 'overlay')
   cases.refused('c3/explain-missing', Q.explain(packages, ['missing']), 'overlay')
   cases.refused('c3/explain-twice', Q.explain(packages, ['definedAt', 'declarations', 'definedAt']), 'overlay')
   cases.refused('c3/no-overlays', Q.subjects('member').where(Q.overlay('definedAt').exists()), 'overlay', {

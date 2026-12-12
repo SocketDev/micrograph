@@ -140,6 +140,19 @@ function parsedQuery(value: unknown): GraphQueryNode {
         negate: flag(value, 'negate'),
       }
     }
+    case 'countBy': {
+      const by = isObject(value) ? value['by'] : undefined
+      if (by !== undefined && !(Array.isArray(by) && by.every(name => typeof name === 'string'))) {
+        throw new Error('countBy takes by as names')
+      }
+      return {
+        op,
+        input: input(),
+        overlay: text(value, 'overlay'),
+        ...(by === undefined ? {} : { by }),
+        ...(isObject(value) && 'via' in value ? { via: text(value, 'via') } : {}),
+      }
+    }
     case 'set':
       return {
         op,

@@ -13,6 +13,7 @@ One query language for graphs of any spec. A query is a JSON tree (§2) that `Q`
   - Walk counts are infinite on cycles (ibid. §5, ℕ∞).
   - Counting simple paths is #P-complete (Valiant, SIAM J. Comput. 1979, Thm 1; Arenas, Conca, Pérez, WWW 2012, Thm 6.3).
   - So paths are *condensed* (§4.5): finite, and counted exactly by dynamic programming over the strongly connected components (Tarjan, SIAM J. Comput. 1972).
+- **Grouping:** `countBy` is SPARQL 1.1's `GROUP BY` with `COUNT(DISTINCT …)` over the subjects (§11.2, §18.5.1, §18.5.1.2). SPARQL groups solutions without a key under one error key (§18.5.1); `none` counts only the subjects with no key at all, so every subject is counted at least once.
 - **Domain operators** answer what `npm explain`, `pnpm why`, `cargo tree -i`/`-d`, `mvn dependency:tree`, Gradle `dependencyInsight`, `go mod why`, GUAC and Dependency-Track answer (§5).
 
 ## 1. Model
@@ -81,6 +82,8 @@ Answer   ::= { op: "count" | "all" | "reaches" | "graph", input: Paths }
            | { op: "dropped", packages: Nodes, sources?: Nodes, cross?: Entry,
                bySource: Bool }                                               -- §5
            | { op: "variants", workspaces?: Subjects }                         -- §5
+           | { op: "countBy", input: Subjects, overlay: Name, by?: [Name*],
+               via?: Name }                                                   -- §4.6
            | { op: "explain", packages: Nodes, overlays: [Name*], sources?: Nodes,
                cross?: Entry }                                                -- §5
            | Let<Answer>
@@ -118,7 +121,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
 - **C1 `spec`:** a kind, subject kind, walk, field or slot the spec lacks.
   - `field` on a kind without it, or on `subjects` whose anchor (§11) is of such a kind; a slot on none of the input's kinds.
   - `cross` on a walk without `cross`.
-  - `up`/`under` with no lift between the kinds, or an earlier `where` with `via` (§11) with none from the input's kind to `via`.
+  - `up`/`under` with no lift between the kinds, or an earlier `where` with `via` (§11) or a `countBy` with `via` with none from the input's kind to `via`.
   - `direct` on a kind whose last level is not a walk.
   - A domain operator on a spec without `domain`, or whose `domain` lacks a field it reads: `uses` for `introducedBy`, `unreached` for `dependents` and `dependencies`, `workspace` and `reads` for `variants`.
 - **C2 `sort`:** an operand of the wrong sort.
@@ -129,7 +132,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - `why`, `explain`, `introducedBy`, `dependents`, `dependencies` or `dropped` whose `packages` are not of the domain's `package` kind, or `why`, `explain` or `dropped` whose `sources` kinds are not `from` or `into`.
   - `explain` naming an overlay whose subject kind's last level is not of kind `N`, `from` or `into`.
   - `variants` whose `workspaces` are not of the domain's `workspace` kind.
-- **C3 `overlay`:** `where` or `explain` naming an overlay the registry lacks, `where` naming one whose subject kind is not `K`, or `explain` naming one twice. Also a host with no overlays.
+- **C3 `overlay`:** `where`, `countBy` or `explain` naming an overlay the registry lacks, `where` or `countBy` naming one whose subject kind is not `K` (`via` when given), or `explain` naming one twice. Also a host with no overlays.
 - **C4 `value`:** an `equals` that is not a JSON value, such as a non-finite number.
 - **C5 `ref`:** a `ref` no enclosing `let` binds. An inner `let` shadows an outer one.
 - **C6 `limit`:** a `Pos` that is not a whole number ≥ 1; nesting deeper, or more nodes, than the host's limits.
@@ -209,6 +212,14 @@ A path is **condensed** when, in each strongly connected component of the graph 
 - The first simple path in path order is condensed: swapping in a component's canonical route never makes a path later. So `shortest 1` is GQL's `ANY SHORTEST`, made deterministic.
 - The count from a component depends only on that component, and so does the count into it from a source's root states. Counts are a sum over the acyclic condensation, forward from a source to every target at once or backward from a target to every source at once, and exact at any size.
 - Two paths differ when their edges differ (§1).
+
+### 4.6 Counts by value
+
+- **`countBy(input, overlay, by, via)`:** per key, the subjects of `⟦input⟧` holding a value of `overlay` with that key, then those holding none.
+  - A value's key is its canonical JSON (RS §6), or with `by` that of the member its names reach in turn. A value with no such member, or no object where a name applies, has no key.
+  - A subject counts once per distinct key of its values, so a repeatable overlay's subject may count under several.
+  - With `via`, a subject's values are those of its lift to `via`.
+  - Cost: the overlay's values sorted once, then per subject of `⟦input⟧` a search among them; with `by`, each distinct value parsed once.
 
 ## 5. MicroSBOM
 
@@ -296,6 +307,7 @@ Rule    ::= "param" | "limit"                              -- §9
 | `why` | `{package, source?, chains: [Chain*], paths: [Nat+], total?}` | package, then source; paths in path order |
 | `dropped` | `{source?, nodes: [Nat+], packages: [Nat*], unresolved: [Nat*], incomplete: [Nat*]}` | source; nodes, packages and caveat ascending |
 | `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in RS §8 order, then package |
+| `countBy` | `{count: Pos, key: Json}`, then `{none: Pos}` | key by its canonical JSON in code-unit order; `none` last, left out at 0 |
 | `explain` | `{package, states: [[source, node]+], edges: [[Nat, Nat]*], attributions: [{state: Nat, overlay, subject: path, value}*]}` | package; states in position order; edges as indices into `states`, one per list entry, ascending; attributions by state, then overlay as given, then subject in RS §8 order |
 
 - A value's items are its list entries, but a `subjects` or `occurrences` value, and a `nodes` value given as every node of a kind but some, is one item. A stream's `items` chunks hold them in order; joined, they are the value. Each holds at least one item, but an empty value is one chunk. A stream option bounds the bytes of a chunk's items in the engine's encoding, which one item may exceed; where chunks break is the engine's, only their join is specified.
@@ -326,7 +338,7 @@ Rule    ::= "param" | "limit"                              -- §9
   - `follow` and `steps` read the slot of each node they step from; `listers` reads it on every node of its kind.
   - `subjects` reads, below each path through the levels above a level: a walk level, alone or in a union, from each source it names, a slot level the slot of the node the path ends in, and a reach level each list its reach reads from the node the path ends in. `direct` reads the roots of its input's sources.
   - `under` reads as `subjects` does, below the paths in `⟦input⟧` or lifting into it when its lift starts with an end lift, and below every path otherwise.
-  - `subjects` with `field` and `where` with `via` (§11) read what their rewrites read.
+  - `subjects` with `field` and `where` with `via` (§11) read what their rewrites read; `countBy` reads what `where` with its `via` reads.
   - An operator that asks what reaches a node adds what may hide a way to it: `reverseSteps` every unresolved node of `N`, and `dependents` every unresolved node and source of its walks.
   - `reaches` also gives each source's own caveat, and `dropped` each item's.
   - Hidden steps cut both ways in `dropped`: one from a state of `K` may keep a node it lists, and one below `D` may reach a node it leaves out.
@@ -339,6 +351,7 @@ Rule    ::= "param" | "limit"                              -- §9
   - a row and a bitset word in a set operation;
   - a place or chain built, and a path listed as a chain;
   - an answer item written, and each node, state, edge, place, `c` entry, start, chain and attribution in it;
+  - a value `countBy` keys, and with `by`, one per 8 bytes of its text;
   - a machine word of a count added.
 
   Every loop proportional to subjects, writing answers and expanding sets included, is charged per subject it touches. An engine's work in a run is at most a constant times its steps.
@@ -383,6 +396,7 @@ RS §10's micrograph.
 - `dropped` of guava with `cross: "all"` and `bySource` gives `a` (15) nodes `[5]` and packages `[1]`, and `b` (16) nodes `[5, 9]` and packages `[0, 1]`: under its replacing guava `b` loses 1.0.1, and beyond its crossing `a`'s 1.0.2.
   - Of jimfs, only `b`, with nodes `[9, 10]` and packages `[0]`: guava 10 goes, but guava stays, since `b` still reads `a`'s guava (6) through the crossing. Without `cross`, the packages are `[0, 2]`.
 - `variants()` is `[{"workspace":[19,18],"package":2,"dependencies":[6,10]}]`: guava is read with failureaccess 1.0.2 and with 1.0.1.
+- `countBy(subjects("workspace"), "environment", by: ["java"])` is `[{"count":1,"key":"21.0.3"}]`.
 - `explain` of failureaccess 1.0.2 with overlays `declarations` and `definedAt` and `cross: "all"` gives states `[[12,5],[12,6],[13,8],[14,5],[14,6]]` and edges `[[1,0],[2,1],[2,4],[4,3]]`.
   - `a`'s declaration of guava, `[19,18,15,6]`, is on states 1 and 4, its reads of guava in `main` and `test`.
   - `definedAt` of `a` is on the root states 1 and 4, and of `b` on state 2.
@@ -415,4 +429,4 @@ RS §10's micrograph.
 | `into` | `reaches` over `paths` with `cross` | |
 | `chains` | `why`, or `shortest k` over `paths` with `cross` | packages as targets via `deps` |
 | `GraphAttribution`, `identityCounts` | removed | |
-| — | `graph`, `sources`, `introducedBy`, `dependents`, `dependencies`, `dropped`, `variants`, `explain` | §4.4, §5 |
+| — | `graph`, `sources`, `introducedBy`, `dependents`, `dependencies`, `dropped`, `variants`, `explain`, `countBy` | §4.4, §4.6, §5 |

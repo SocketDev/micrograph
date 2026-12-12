@@ -14,7 +14,7 @@ import {
   unreachedWalk,
 } from './test-walk-reference.js'
 
-import type { GraphCrossingEntry, GraphQueryNode } from '../../src/query/graph-query.js'
+import type { GraphCrossingEntry, GraphKeyCount, GraphQueryNode } from '../../src/query/graph-query.js'
 
 export type ReferenceOverlay = {
   readonly kind: SubjectKind
@@ -58,6 +58,22 @@ export function corpusCount(count: number | bigint): number | { readonly $bigint
 }
 
 class Unanswerable extends Error {}
+
+function parsed(text: string): unknown {
+  return JSON.parse(text)
+}
+
+function keyed(text: string, by: readonly string[]): string[] {
+  let at = parsed(text)
+  for (const name of by) {
+    const member = typeof at === 'object' && at !== null && !Array.isArray(at) ? Object.entries(at).find(([key]) => key === name) : undefined
+    if (!member) {
+      return []
+    }
+    at = member[1]
+  }
+  return [canonicalJson(at)]
+}
 
 function sortedUnique(nodes: Iterable<number>): number[] {
   return [...new Set(nodes)].sort((a, b) => a - b)
@@ -438,6 +454,41 @@ export function referenceAnswer(
           sort: 'subjects',
           kind: input.kind,
           paths: input.paths.filter(path => matching.has(path.join()) !== at.negate),
+        }
+      }
+      case 'countBy': {
+        const input = subjectsOf(evaluate(at.input, scope))
+        const kind = at.via ?? input.kind
+        const overlay = overlays.get(at.overlay)
+        const lift =
+          at.via === undefined ? (path: SubjectPath) => path : isSubjectKind(at.via) ? subjects.lift(input.kind, at.via) : undefined
+        if (!overlay || overlay.kind !== kind || !lift) {
+          throw new Error(`No reference for countBy ${at.overlay}`)
+        }
+        const via = at.via === undefined ? {} : { via: at.via }
+        evaluate({ op: 'where', input: at.input, overlay: at.overlay, test: 'exists', negate: false, ...via }, scope)
+        const held = new Map<string, string[]>()
+        for (const [path, text] of overlay.values) {
+          held.set(path.join(), [...(held.get(path.join()) ?? []), text])
+        }
+        const counts = new Map<string, number>()
+        let none = 0
+        for (const path of input.paths) {
+          const keys = new Set((held.get(lift(path)?.join() ?? '') ?? []).flatMap(text => keyed(text, at.by ?? [])))
+          none += keys.size ? 0 : 1
+          for (const key of keys) {
+            counts.set(key, (counts.get(key) ?? 0) + 1)
+          }
+        }
+        return {
+          sort: 'answer',
+          value: {
+            sort: 'countBy',
+            counts: [
+              ...[...counts.keys()].sort().map((key): GraphKeyCount => ({ key: parsed(key), count: counts.get(key) ?? 0 })),
+              ...(none ? [{ none }] : []),
+            ],
+          },
         }
       }
       case 'paths': {

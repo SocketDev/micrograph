@@ -1218,6 +1218,18 @@ impl Space {
     }
 
     /// The subject paths one lift makes of a subject path.
+    pub fn lifted_through(&self, steps: &[Lift], path: &[i32]) -> Done<Vec<Vec<i32>>> {
+        let mut paths = vec![path.to_vec()];
+        for step in steps {
+            let mut next = Vec::new();
+            for each in &paths {
+                next.extend(self.lifted_paths(step, each)?);
+            }
+            paths = next;
+        }
+        Ok(paths)
+    }
+
     pub fn lifted_paths(&self, lift: &Lift, path: &[i32]) -> Done<Vec<Vec<i32>>> {
         let end = path.last().copied().unwrap_or(-1);
         Ok(match lift.lift {

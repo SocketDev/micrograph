@@ -88,6 +88,9 @@ export function stressOverlayQueries(): StressQuery[] {
     { name: 'overlay.advised.introducedBy.run', expr: Q.introducedBy('use', advised.ends(), 'all').intersect(staged('run')) },
     { name: 'overlay.advised.mirrored.dependents', expr: Q.dependents(advised.intersect(mirrored).ends(), undefined, 'all') },
     { name: 'overlay.advised.mirrored.why', expr: Q.why(advised.intersect(mirrored).ends(), 1, { cross: 'all', total: true }) },
+    { name: 'overlay.stage.counts', expr: Q.countBy(uses, 'example.stage') },
+    { name: 'overlay.advisory.severities', expr: Q.countBy(packages, 'example.advisory', { by: ['severity'] }) },
+    { name: 'overlay.run.severities', expr: Q.countBy(staged('run'), 'example.advisory', { by: ['severity'], via: 'package' }) },
     { name: 'overlay.advised.sources', expr: Q.paths('group', members, advised.ends().listers('subject', 'dependency'), 'all').sources() },
   ]
 }

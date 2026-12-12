@@ -11,6 +11,7 @@ use crate::query::cursor::Cursor;
 use crate::query::encode;
 use crate::query::ends::{Ends, Positions, words_for};
 use crate::query::explain::{Attributing, Explaining};
+use crate::query::grouped::{self, Grouped};
 use crate::query::members::{Crossings, Entry, IdentityHits, Reads, Unresolved};
 use crate::query::model::{Model, Reverses, span_of};
 use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
@@ -150,6 +151,7 @@ pub enum Value {
     Why(Arc<WhyListing>),
     Dropped(Arc<Vec<Dropped>>),
     Variants(Arc<Vec<Variant>>),
+    CountBy(Arc<Vec<Grouped>>),
     Explain(Arc<Explaining>),
 }
 
@@ -176,6 +178,7 @@ impl HeapBytes for Value {
             Value::Why(found) => shared_bytes(found),
             Value::Dropped(found) => shared_bytes(found),
             Value::Variants(found) => shared_bytes(found),
+            Value::CountBy(found) => shared_bytes(found),
             Value::Explain(found) => shared_bytes(found),
         }
     }
@@ -207,6 +210,7 @@ impl Value {
             Value::Why(_) => "why",
             Value::Dropped(_) => "dropped",
             Value::Variants(_) => "variants",
+            Value::CountBy(_) => "countBy",
             Value::Explain(_) => "explain",
             Value::Shortest(_) => "shortest",
             Value::All(_) => "all",
@@ -1472,6 +1476,43 @@ impl Scope<'_> {
                 relation.each_rooted(self.work, |source, node| found.end_at_every(source, node))?;
                 Ok(Value::Subjects(found.done(&mut engine.space, self.work)?))
             }
+            Node::CountBy {
+                input,
+                overlay,
+                by,
+                via,
+            } => {
+                let set = self.set_of(engine, input, scope)?;
+                let held = self.where_(
+                    engine,
+                    &set,
+                    overlay,
+                    &Predicate::Exists,
+                    false,
+                    via.as_deref(),
+                )?;
+                let Some(values) = engine.overlays.values.get(overlay).cloned() else {
+                    return Ok(Value::CountBy(Arc::new(grouped::count_by_none(
+                        &mut engine.space,
+                        &set,
+                        self.work,
+                    )?)));
+                };
+                let steps = match via {
+                    Some(via) => Self::lifts_to(engine, &set.kind, via)?,
+                    None => Vec::new(),
+                };
+                let by = by.as_deref().unwrap_or_default();
+                let found = grouped::count_by(
+                    &mut engine.space,
+                    &values,
+                    (&set, &held),
+                    (overlay, by, &steps),
+                    self.work,
+                )?;
+                let _found = self.work.take(found.heap_bytes())?;
+                Ok(Value::CountBy(Arc::new(found)))
+            }
             Node::Variants { workspaces } => {
                 let spec = engine.spec.clone();
                 let (domain, _) = spec.domain_walk()?;
@@ -2197,7 +2238,7 @@ impl Scope<'_> {
         let steps = [step.clone()];
         let mut positions = EndPositions::new(self.work)?;
         self.filtered(engine, &candidates, &mut |engine, work, path| {
-            for lifted in Self::lifted_paths(engine, &steps, path)? {
+            for lifted in engine.space.lifted_through(&steps, path)? {
                 work.one()?;
                 if Self::holds(engine, work, &set, &lifted, &mut positions)? {
                     return Ok(true);
@@ -3117,18 +3158,6 @@ impl Scope<'_> {
         }
     }
 
-    fn lifted_paths(engine: &Engine, steps: &[Lift], path: &[i32]) -> Done<Vec<Vec<i32>>> {
-        let mut paths = vec![path.to_vec()];
-        for step in steps {
-            let mut next = Vec::new();
-            for each in &paths {
-                next.extend(engine.space.lifted_paths(step, each)?);
-            }
-            paths = next;
-        }
-        Ok(paths)
-    }
-
     fn holds(
         engine: &mut Engine,
         work: &mut Work,
@@ -3201,7 +3230,7 @@ impl Scope<'_> {
         let steps = Self::lifts_to(engine, &input.kind, via)?;
         let mut positions = EndPositions::new(self.work)?;
         self.filtered(engine, input, &mut |engine, work, path| {
-            for lifted in Self::lifted_paths(engine, &steps, path)? {
+            for lifted in engine.space.lifted_through(&steps, path)? {
                 work.one()?;
                 if Self::holds(engine, work, matched, &lifted, &mut positions)? {
                     return Ok(true);

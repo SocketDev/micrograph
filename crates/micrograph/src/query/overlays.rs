@@ -72,6 +72,10 @@ impl OverlayValues {
         }
     }
 
+    pub fn texts(&self) -> &[String] {
+        &self.texts
+    }
+
     pub fn text(&self, at: usize) -> &str {
         &self.texts[self.value(at) as usize]
     }

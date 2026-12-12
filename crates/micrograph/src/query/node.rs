@@ -161,6 +161,12 @@ pub enum Node {
     Variants {
         workspaces: Option<Box<Node>>,
     },
+    CountBy {
+        input: Box<Node>,
+        overlay: String,
+        by: Option<Vec<String>>,
+        via: Option<String>,
+    },
     Dependents {
         packages: Box<Node>,
         #[serde(default, deserialize_with = "read_optional_number")]
@@ -243,6 +249,7 @@ impl Node {
             Node::Dependents { .. } => "dependents",
             Node::Dependencies { .. } => "dependencies",
             Node::Variants { .. } => "variants",
+            Node::CountBy { .. } => "countBy",
             Node::Explain { .. } => "explain",
             Node::Reaches { .. } => "reaches",
             Node::Graph { .. } => "graph",
@@ -272,7 +279,7 @@ impl Node {
     fn parts(&self) -> (&[String], [Option<&Node>; 2]) {
         match self {
             Node::Nodes { .. } | Node::Subjects { .. } | Node::Ref { .. } => (&[], [None, None]),
-            Node::Where { input, overlay, .. } => {
+            Node::Where { input, overlay, .. } | Node::CountBy { input, overlay, .. } => {
                 (std::slice::from_ref(overlay), [Some(input), None])
             }
             Node::Follow { input, .. }
@@ -359,6 +366,7 @@ enum Sort {
     Why,
     Dropped,
     Variants,
+    CountBy,
     Explain,
 }
 
@@ -378,6 +386,7 @@ impl Sort {
             Sort::Why => "why".into(),
             Sort::Dropped => "dropped".into(),
             Sort::Variants => "variants".into(),
+            Sort::CountBy => "countBy".into(),
             Sort::Explain => "explain".into(),
         }
     }
@@ -471,6 +480,29 @@ impl<'a> Compiler<'a> {
             Some(at) => Ok((at as i32, &self.spec.kinds[at])),
             None => query_error(Rule::Spec, format!("The spec has no kind {kind}")),
         }
+    }
+
+    fn tested(&self, overlay: &str, input: &str, via: Option<&str>) -> Done<()> {
+        let Some(kind) = (self.overlay_kind)(overlay) else {
+            return query_error(
+                Rule::Overlay,
+                format!("No overlay {overlay} names subjects"),
+            );
+        };
+        let tested = match via {
+            None => input,
+            Some(via) => {
+                self.lifted(input, via)?;
+                via
+            }
+        };
+        if kind != tested {
+            return query_error(
+                Rule::Overlay,
+                format!("Overlay {overlay} names {kind} subjects, not {tested}"),
+            );
+        }
+        Ok(())
     }
 
     fn lifted(&self, from: &str, to: &str) -> Done<()> {
@@ -756,26 +788,18 @@ impl<'a> Compiler<'a> {
                     return query_error(Rule::Value, "eq takes a JSON value".into());
                 }
                 let input = self.subjects(input, deeper, op)?;
-                let Some(kind) = (self.overlay_kind)(overlay) else {
-                    return query_error(
-                        Rule::Overlay,
-                        format!("No overlay {overlay} names subjects"),
-                    );
-                };
-                let tested = match via {
-                    None => &input,
-                    Some(via) => {
-                        self.lifted(&input, via)?;
-                        via
-                    }
-                };
-                if &kind != tested {
-                    return query_error(
-                        Rule::Overlay,
-                        format!("Overlay {overlay} names {kind} subjects, not {tested}"),
-                    );
-                }
+                self.tested(overlay, &input, via.as_deref())?;
                 Sort::Subjects(input)
+            }
+            Node::CountBy {
+                input,
+                overlay,
+                via,
+                ..
+            } => {
+                let input = self.subjects(input, deeper, op)?;
+                self.tested(overlay, &input, via.as_deref())?;
+                Sort::CountBy
             }
             Node::Set {
                 operation,
