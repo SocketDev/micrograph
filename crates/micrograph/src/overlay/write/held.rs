@@ -759,7 +759,7 @@ impl Held {
         let spec = store.shared_spec().clone();
         let order: Vec<i32> = numbering.order(&spec).collect();
         let graph = Graph::new(&spec, records);
-        let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(f64::INFINITY));
+        let trees = Trees::new(spec.clone(), graph, TreeMeter::new(f64::INFINITY));
         let mut written: Vec<Written> = Vec::new();
         for (at, owner) in self.owners.all().iter().enumerate() {
             let Declaration::Overlay {
@@ -817,6 +817,8 @@ impl Held {
                 firsts.chain(overlay.claimed.iter().copied()).collect()
             },
             |lay| {
+                // Taken by value, so they go with the walk, before chunks are placed.
+                let (mut trees, order) = (trees, order);
                 let mut walked: Vec<Walked> = written
                     .iter()
                     .map(|overlay| Walked {
@@ -854,7 +856,6 @@ impl Held {
                 Ok(())
             },
         )?;
-        drop(trees);
         Ok(Pieces::new(
             spec.clone(),
             numbering,
