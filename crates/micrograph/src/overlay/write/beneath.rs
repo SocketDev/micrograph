@@ -101,11 +101,9 @@ impl<'a, 'b> Loading<'a, 'b> {
         {
             return Ok(None);
         }
-        let Some((&last, scope)) = self.positions.split_last() else {
-            return Ok(None);
-        };
         let mut trees = self.below.trees.borrow_mut();
-        let Some((record, position)) = self.near.place(self.overlay, &mut trees, scope, last)?
+        let Some((record, position)) =
+            self.near.place(self.overlay, &mut trees, &self.positions)?
         else {
             return Ok(None);
         };
@@ -142,9 +140,12 @@ impl Near {
         &mut self,
         overlay: &LoadedOverlay,
         trees: &mut Trees,
-        scope: &[i32],
-        last: i32,
+        path: &[i32],
     ) -> Read<Option<(usize, f64)>> {
+        // A subject of no levels is in no list.
+        let Some((&last, scope)) = path.split_last() else {
+            return overlay.place(trees, path);
+        };
         if !self.known || self.scope != scope {
             self.known = false;
             self.subjects.clear();
@@ -174,7 +175,7 @@ pub(crate) fn shadowed(
     below: &Below,
 ) -> Read<HashSet<(usize, u64)>> {
     let (mut nodes, mut positions, mut paths) = (Vec::new(), Vec::new(), Vec::new());
-    let depth = loaded.depth();
+    let (depth, mut count) = (loaded.depth(), 0);
     for (subject, _) in held.each() {
         held.path(subject, &mut nodes);
         if below
@@ -183,17 +184,16 @@ pub(crate) fn shadowed(
             && positions.len() == depth
         {
             paths.extend_from_slice(&positions);
+            count += 1;
         }
     }
-    let mut order: Vec<usize> = (0..paths.len().checked_div(depth).unwrap_or(0)).collect();
+    let mut order: Vec<usize> = (0..count).collect();
     order.sort_unstable_by_key(|&at| &paths[at * depth..(at + 1) * depth]);
     let (mut shadowed, mut near) = (HashSet::default(), Near::default());
     let mut trees = below.trees.borrow_mut();
     for at in order {
-        let Some((&last, scope)) = paths[at * depth..(at + 1) * depth].split_last() else {
-            continue;
-        };
-        if let Some((record, position)) = near.place(loaded, &mut trees, scope, last)?
+        let path = &paths[at * depth..(at + 1) * depth];
+        if let Some((record, position)) = near.place(loaded, &mut trees, path)?
             && loaded.records[record].reading.index_at(position).is_some()
         {
             shadowed.insert((record, position as u64));
