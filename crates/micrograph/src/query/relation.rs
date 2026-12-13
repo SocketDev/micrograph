@@ -762,7 +762,8 @@ fn sources_reaching(
 }
 
 // The root states listed at once: what a listing finds from them goes before the next ones, so
-// a group's listing holds its paths' chains and no more than these sources' searches.
+// a group's listing holds no more than these sources' searches and chains, and the chains a
+// later item may name.
 const BATCH_ROOTS: usize = 4096;
 
 fn batched<'r>(keys: &[usize], roots: impl Fn(usize) -> &'r [(i32, i32)]) -> usize {
@@ -782,8 +783,12 @@ struct Grouping {
     ends: Lists,
     chains: Chains,
     numbering: Numbering,
-    // Chains built before those `chains` holds.
+    // Chains built and since let go of.
     dropped: usize,
+    // The chains `chains` held when it last let go of those no later item can name.
+    kept: usize,
+    // Apart, the reads a crossing enters or several answer sources start in, once needed.
+    shared: Option<FxSet<i32>>,
     // The open group's keys, the next to list, where its batch ends, and whether no group
     // follows.
     keys: Vec<usize>,
@@ -793,13 +798,14 @@ struct Grouping {
     // The item last handed out, until it is written.
     handed: Ticket,
     keeping: Ticket,
-    _held: Ticket,
+    held: Ticket,
 }
 
 impl Grouping {
     fn new(relation: Arc<Relation>, apart: bool, cap: usize, work: &mut Work) -> Done<Grouping> {
         let mut held = work.ticket();
         Ok(Grouping {
+            shared: None,
             ends: relation.target_states(&mut held, work)?,
             suffixes: Suffixes::new(Lister::new(relation, cap, work)?, work),
             chains: Chains::new(apart, work)?,
@@ -809,13 +815,14 @@ impl Grouping {
                 held: work.ticket(),
             },
             dropped: 0,
+            kept: 0,
             keys: Vec::new(),
             next: 0,
             batch: 0,
             last: false,
             handed: work.ticket(),
             keeping: work.ticket(),
-            _held: held,
+            held,
         })
     }
 
@@ -872,7 +879,9 @@ impl Grouping {
             let mut held = work.ticket();
             held.room(&mut lists, batch.len())?;
             lists.extend(batch.iter().map(|&key| roots(key)));
-            self.suffixes.batch(&lists, work)?;
+            self.suffixes.clear()?;
+            self.forget(work)?;
+            self.suffixes.lister.lists(&lists, work)?;
         }
         let key = self.keys[self.next];
         self.next += 1;
@@ -897,6 +906,7 @@ impl Grouping {
             }
             if self.chains.apart {
                 self.dropped += self.chains.chains.len();
+                self.kept = 0;
                 self.chains.chains = Vec::new();
                 self.numbering.renamed = Vec::new();
             }
@@ -906,6 +916,65 @@ impl Grouping {
             .held
             .resize(self.numbering.renamed.heap_bytes())
     }
+
+    // A path runs in reads its source starts in and reads crossings enter. So once an apart
+    // group's item is listed, no later item can name a chain of an unshared read its source
+    // starts in. Waiting until the chains have doubled keeps this linear in those built.
+    fn forget(&mut self, work: &mut Work) -> Done<()> {
+        if !self.chains.apart || self.chains.chains.len() < (2 * self.kept).max(1) {
+            return Ok(());
+        }
+        let shared = match &mut self.shared {
+            Some(shared) => shared,
+            None => {
+                let relation = self.suffixes.lister.relation();
+                self.shared
+                    .insert(shared_reads(relation, &mut self.held, work)?)
+            }
+        };
+        let renamed = &mut self.numbering.renamed;
+        self.dropped += self
+            .chains
+            .retain(|chain| shared.contains(&chain.read), renamed, work)?;
+        self.kept = self.chains.chains.len();
+        Ok(())
+    }
+}
+
+// Several answer sources start in a read an `into` source enters that another enters too, or
+// that is itself an answer source.
+fn shared_reads(reading: &Reading, held: &mut Ticket, work: &mut Work) -> Done<FxSet<i32>> {
+    let mut shared = FxSet::default();
+    for &entered in &reading.enters {
+        work.tick()?;
+        if entered != -1 {
+            held.room(&mut shared, 1)?;
+            shared.insert(entered);
+        }
+    }
+    let mut scratch = work.ticket();
+    let mut entered = FxSet::default();
+    for (source, roots) in &reading.roots {
+        for run in roots.chunk_by(|a, b| a.0 == b.0) {
+            work.tick()?;
+            let walked = run[0].0;
+            if walked != *source {
+                scratch.room(&mut entered, 1)?;
+                if !entered.insert(walked) {
+                    held.room(&mut shared, 1)?;
+                    shared.insert(walked);
+                }
+            }
+        }
+    }
+    for (source, roots) in &reading.roots {
+        work.tick()?;
+        if !roots.is_empty() && entered.contains(source) {
+            held.room(&mut shared, 1)?;
+            shared.insert(*source);
+        }
+    }
+    Ok(shared)
 }
 
 // The ids listed paths gave chains so far.
@@ -2764,6 +2833,42 @@ impl Chains {
         self.counted().map(|()| id)
     }
 
+    // `keep` must hold every chain a kept one continues with.
+    fn retain(
+        &mut self,
+        keep: impl Fn(&Chain) -> bool,
+        renamed: &mut Vec<u32>,
+        work: &mut Work,
+    ) -> Done<usize> {
+        let Chains { chains, ids, .. } = self;
+        let _moved = work.take(chains.len() * size_of::<u32>())?;
+        let mut moved = Vec::with_capacity(chains.len());
+        let mut kept = 0;
+        for at in 0..chains.len() {
+            work.tick()?;
+            let chain = chains[at];
+            if !keep(&chain) {
+                moved.push(NONE);
+                continue;
+            }
+            moved.push(kept as u32);
+            let next = chain.next().map_or(NONE, |next| moved[next as usize]);
+            chains[kept] = Chain { next, ..chain };
+            renamed[kept] = renamed[at];
+            kept += 1;
+        }
+        let gone = chains.len() - kept;
+        chains.truncate(kept);
+        renamed.truncate(kept);
+        ids.clear();
+        for (id, chain) in chains.iter().enumerate() {
+            work.tick()?;
+            let rehash = |&id: &u32| FxBuildHasher.hash_one(chains[id as usize]);
+            ids.insert_unique(FxBuildHasher.hash_one(chain), id as u32, rehash);
+        }
+        Ok(gone)
+    }
+
     fn path(&mut self, id: u32, copies: usize, work: &mut Work) -> Done<()> {
         work.steps(copies)?;
         self.held.room(&mut self.paths, copies)?;
@@ -3150,12 +3255,6 @@ impl Suffixes {
         }
     }
 
-    // A batch's suffixes go before the next's are searched.
-    fn batch(&mut self, lists: &[&[(i32, i32)]], work: &mut Work) -> Done<()> {
-        self.clear()?;
-        self.lister.lists(lists, work)
-    }
-
     fn clear(&mut self) -> Done<()> {
         self.at = HashTable::new();
         self.suffixes = Vec::new();
@@ -3361,9 +3460,11 @@ mod tests {
     use std::time::Instant;
 
     use super::{
-        Answers, Apart, Bounds, Chain, Reading, Relation, ShortestItems, WhyItems, crossed, read,
+        Answers, Apart, BATCH_ROOTS, Bounds, Chain, Reading, Relation, ShortestItems, WhyItems,
+        crossed, read,
     };
     use crate::graph::records::Records;
+    use crate::query::members::Entry;
     use crate::query::model::Model;
     use crate::query::subjects::Listers;
     use crate::spec::Spec;
@@ -3380,6 +3481,17 @@ mod tests {
     ) -> Done<Relation> {
         let (reading, _held) = Reading::read(model, from, sources, Bounds::default(), work)?;
         Relation::build(Arc::new(reading), targets, &[], work)
+    }
+
+    fn states(chains: &[Chain], id: u32) -> Vec<(i32, i32)> {
+        let mut states = Vec::new();
+        let mut at = Some(id);
+        while let Some(id) = at {
+            let chain = chains[id as usize];
+            states.push((chain.read, chain.node));
+            at = chain.next();
+        }
+        states
     }
 
     #[test]
@@ -3622,24 +3734,11 @@ mod tests {
                 chains.extend_from_slice(&item.chains);
                 items.push((item.package, item.chains.len(), item.paths));
             }
-            let states = |id: u32| {
-                let mut states = Vec::new();
-                let mut at = Some(id);
-                while let Some(id) = at {
-                    let chain: Chain = chains[id as usize];
-                    states.push((chain.read, chain.node));
-                    at = chain.next();
-                }
-                states
-            };
             let items: Vec<_> = items
                 .into_iter()
-                .map(|(package, chains, paths)| {
-                    (
-                        package,
-                        chains,
-                        paths.into_iter().map(states).collect::<Vec<_>>(),
-                    )
+                .map(|(package, count, paths)| {
+                    let paths: Vec<_> = paths.into_iter().map(|id| states(&chains, id)).collect();
+                    (package, count, paths)
                 })
                 .collect();
             assert_eq!(items, expected, "by source: {by_source}");
@@ -3690,5 +3789,119 @@ mod tests {
         let (many, many_bytes) = listed(128);
         assert!(many_bytes > 4 * few_bytes);
         assert!(many - few < (many_bytes - few_bytes) as f64 / 20.0);
+    }
+
+    #[test]
+    fn holds_no_more_chains_than_later_items_can_name() {
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
+        const STOPS: usize = 64;
+        let stops: Vec<String> = (1..=STOPS)
+            .map(|next| match next {
+                STOPS => "{}".to_string(),
+                _ => format!(r#"{{"n":[{next}]}}"#),
+            })
+            .collect();
+        let target = STOPS as i32 - 1;
+        let listed = |routes: usize| {
+            let document = format!(
+                r#"{{"spec":"routes","version":1,"s":[{}],"r":[{}]}}"#,
+                stops.join(","),
+                vec![r#"{"s":[0]}"#; routes].join(",")
+            );
+            let records = Records::parse(&spec, document.as_bytes()).expect("records");
+            let model = Model::testing(&spec, "route", records);
+            let from = spec.walks[model.walk].from;
+            let first = STOPS as i32;
+            let sources: Vec<i32> = (first..first + routes as i32).collect();
+            let mut building = unmetered();
+            let relation =
+                relation(&model, from, &sources, &[target], &mut building).expect("build");
+            let listing =
+                Relation::shortest(Arc::new(relation), 1, &mut building).expect("listing");
+            let mut work = unmetered();
+            let mut items = ShortestItems::new(Arc::new(listing), &mut work).expect("items");
+            let mut bytes = 0;
+            while let Some(item) = items.next(&mut work).expect("an item") {
+                assert_eq!(item.chains.len(), STOPS);
+                bytes += item.chains.heap_bytes() + item.paths.heap_bytes();
+            }
+            (work.stats().held, bytes)
+        };
+        let (few, few_bytes) = listed(2 * BATCH_ROOTS);
+        let (many, many_bytes) = listed(8 * BATCH_ROOTS);
+        assert!(many - few < (many_bytes - few_bytes) as f64 / 20.0);
+    }
+
+    #[test]
+    fn names_each_chain_once_where_reads_are_shared_past_a_batch() {
+        let spec = Arc::new(Spec::compile(LINES).expect("spec"));
+        const PAIRS: usize = 64;
+        let stops = [r#"{"n":[1]}"#, r#"{"n":[2]}"#, "{}", r#"{"n":[1],"v":0}"#];
+        // Between batches of routes read by their own source only, route `crossing` crosses
+        // into route `entered`, and line `i + 1` enters routes `paired + 2i` and the next.
+        let crossing = BATCH_ROOTS;
+        let entered = 2 * BATCH_ROOTS + 1;
+        let paired = entered + 1;
+        let lines: Vec<String> = std::iter::once(format!(r#"{{"r":[{entered}]}}"#))
+            .chain((0..PAIRS).map(|at| {
+                let first = paired + 2 * at;
+                format!(r#"{{"r":[{first},{}]}}"#, first + 1)
+            }))
+            .collect();
+        let routes: Vec<String> = (0..paired + 2 * PAIRS)
+            .map(|at| {
+                let start = if at == crossing { 3 } else { 0 };
+                format!(r#"{{"m":"r{at}","s":[{start}]}}"#)
+            })
+            .collect();
+        let document = format!(
+            r#"{{"spec":"lines","version":1,"s":[{}],"l":[{}],"r":[{}]}}"#,
+            stops.join(","),
+            lines.join(","),
+            routes.join(",")
+        );
+        let records = Records::parse(&spec, document.as_bytes()).expect("records");
+        let model = Model::testing(&spec, "route", records);
+        let from = spec.walks[model.walk].from;
+        let line = |at: usize| (stops.len() + at) as i32;
+        let route = |at: usize| line(lines.len() + at);
+        let sources: Vec<i32> = (line(1)..route(routes.len())).collect();
+        let mut work = unmetered();
+        let bounds = Bounds {
+            entry: Some(Entry::All),
+            ..Bounds::default()
+        };
+        let (reading, _held) =
+            Reading::read(&model, from, &sources, bounds, &mut work).expect("read");
+        let relation = Relation::build(Arc::new(reading), &[2], &[], &mut work).expect("build");
+        let listing = Relation::shortest(Arc::new(relation), 3, &mut work).expect("listing");
+        let mut items = ShortestItems::new(Arc::new(listing), &mut work).expect("items");
+        let mut chains: Vec<Chain> = Vec::new();
+        let mut paths = Vec::new();
+        while let Some(item) = items.next(&mut work).expect("an item") {
+            chains.extend(item.chains);
+            let listed: Vec<_> = item.paths.iter().map(|&id| states(&chains, id)).collect();
+            paths.push((item.source, listed));
+        }
+        let distinct: std::collections::HashSet<Chain> = chains.iter().copied().collect();
+        assert_eq!(distinct.len(), chains.len());
+        let whole = |read: i32| vec![(read, 0), (read, 1), (read, 2)];
+        let expected: Vec<_> = sources
+            .iter()
+            .map(|&source| {
+                let paths = if source < route(0) {
+                    let first = route(paired + 2 * (source - line(1)) as usize);
+                    vec![whole(first), whole(first + 1)]
+                } else if source == route(crossing) {
+                    let mut across = vec![(source, 3)];
+                    across.extend(whole(route(entered)));
+                    vec![vec![(source, 3), (source, 1), (source, 2)], across]
+                } else {
+                    vec![whole(source)]
+                };
+                (source, paths)
+            })
+            .collect();
+        assert_eq!(paths, expected);
     }
 }
