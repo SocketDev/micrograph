@@ -64,15 +64,7 @@ impl Pool {
     // what once ran at the same time.
     fn spawn(&'static self, state: &mut State) -> napi::Result<()> {
         while state.jobs.len() > state.live - state.running && state.live < state.threads {
-            thread::Builder::new()
-                .name("micrograph".into())
-                .stack_size(STACK_BYTES)
-                .spawn(|| self.work())
-                .map_err(|error| {
-                    thrown(Fail::Error(format!(
-                        "No thread for the engine's work: {error}"
-                    )))
-                })?;
+            engine_thread(|| self.work())?;
             state.live += 1;
         }
         Ok(())
@@ -115,6 +107,17 @@ struct Calls {
 
 thread_local! {
     static OWNER: RefCell<Option<(sys::napi_env, Arc<Owner>)>> = const { RefCell::new(None) };
+    static RUNNING: RefCell<Option<Arc<Owner>>> = const { RefCell::new(None) };
+}
+
+/// Whether the JS thread of the task running here is tearing down: a task
+/// that waits on it would keep that teardown waiting.
+pub(crate) fn leaving() -> bool {
+    RUNNING.with_borrow(|owner| {
+        owner
+            .as_ref()
+            .is_some_and(|owner| locked(&owner.calls).gone)
+    })
 }
 
 struct Entered<'a>(&'a Owner);
@@ -177,28 +180,39 @@ impl Owner {
 }
 
 /// A task as `AsyncTask` runs it, on the engine's threads instead of libuv's.
-pub struct Queued<T: Task>(T);
+pub struct Queued<T: Task> {
+    task: T,
+    alone: bool,
+}
 
 impl<T: Task> Queued<T> {
     pub fn new(task: T) -> Self {
-        Queued(task)
+        Queued { task, alone: false }
+    }
+
+    /// On a thread of its own: a task that waits on its JS thread must not
+    /// hold one of the engine's, which that JS thread may be waiting on.
+    pub fn alone(task: T) -> Self {
+        Queued { task, alone: true }
     }
 }
 
 impl<T: Task + 'static> ToNapiValue for Queued<T> {
     unsafe fn to_napi_value(
         raw: sys::napi_env,
-        Queued(mut task): Self,
+        Queued { mut task, alone }: Self,
     ) -> napi::Result<sys::napi_value> {
         let env = Env::from_raw(raw);
         let owner = Owner::of(&env)?;
         let (deferred, promise) = env.create_deferred::<T::JsValue, _>()?;
-        POOL.queue(Box::new(move || {
+        let job: Job = Box::new(move || {
             let Some(entered) = owner.enter() else {
                 return Box::new(|| {});
             };
+            RUNNING.set(Some(owner.clone()));
             let computed = panic::catch_unwind(AssertUnwindSafe(|| task.compute()))
                 .unwrap_or_else(|cause| Err(failed("task", cause)));
+            RUNNING.set(None);
             drop(entered);
             Box::new(move || {
                 deferred.resolve(move |env| {
@@ -210,9 +224,31 @@ impl<T: Task + 'static> ToNapiValue for Queued<T> {
                     settled
                 })
             })
-        }))?;
+        });
+        if alone {
+            engine_thread(move || {
+                if let Ok(settle) = panic::catch_unwind(AssertUnwindSafe(job)) {
+                    let _ = panic::catch_unwind(AssertUnwindSafe(settle));
+                }
+            })?;
+        } else {
+            POOL.queue(job)?;
+        }
         Ok(promise.raw())
     }
+}
+
+fn engine_thread(work: impl FnOnce() + Send + 'static) -> napi::Result<()> {
+    thread::Builder::new()
+        .name("micrograph".into())
+        .stack_size(STACK_BYTES)
+        .spawn(work)
+        .map(drop)
+        .map_err(|error| {
+            thrown(Fail::Error(format!(
+                "No thread for the engine's work: {error}"
+            )))
+        })
 }
 
 /// The engine's threads: how many may run at once, how many run now, and

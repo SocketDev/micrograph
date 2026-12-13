@@ -49,6 +49,20 @@ async function refusal(text: string): Promise<unknown> {
   throw new Error('The macrograph was read')
 }
 
+async function* piecesOf(bytes: Uint8Array, size: number): AsyncGenerator<Uint8Array> {
+  for (let at = 0; at < bytes.length; at += size) {
+    yield bytes.slice(at, at + size)
+  }
+}
+
+async function outcomeOf(text: string | AsyncIterable<Uint8Array>): Promise<string> {
+  try {
+    return await asMicrograph(await importMicroSBOM(text, identity, GENERATED_REGISTRY))
+  } catch (error) {
+    return error instanceof Error ? `${error.constructor.name}: ${error.message}` : String(error)
+  }
+}
+
 function asMicrograph(overlays: Overlays): Promise<string> {
   return exportedText(overlays, { encoding: 'micrograph' })
 }
@@ -514,8 +528,11 @@ describe('importMicroSBOM', () => {
       new Uint8Array([...new TextEncoder().encode('{"encoding":"macrograph","a":"'), 0xff, 0x22, 0x7d]),
       new TextEncoder().encode('{"encoding":"macrograph",'),
     ]) {
-      const reader = engine().macrographReader(MICRO_SBOM_SPEC.native, ...registries, text, false, null)
-      await expect(reader.read()).rejects.toThrow(/^text:\n/)
+      const reader = engine().textReader(MICRO_SBOM_SPEC.native, ...registries, false, null, false)
+      const read = reader.read()
+      await reader.push(text)
+      reader.end()
+      await expect(read).rejects.toThrow(/^text:\n/)
     }
   })
 
@@ -590,6 +607,30 @@ describe('importMicroSBOM', () => {
       expect(error).toBeInstanceOf(MicroSBOMMacrographError)
       expect(error).toHaveProperty('rule', 'encoding')
     }
+  })
+
+  it('reads text given in pieces as it reads it whole', async () => {
+    const [doc = []] = await generatedDocuments(1)
+    const overlays = await withValues(doc, 2)
+    const micrograph = await asMicrograph(overlays)
+    const macrograph = await asMacrograph(overlays)
+    for (const text of [micrograph, macrograph, `{"x":1,"x":2,${macrograph.trimStart().slice(1)}`]) {
+      const bytes = new TextEncoder().encode(text)
+      const whole = await outcomeOf(text)
+      for (const size of [1, 7, 4096]) {
+        expect(await outcomeOf(piecesOf(bytes, size))).toBe(whole)
+      }
+    }
+  })
+
+  it('ends a text whose pieces fail with their failure', async () => {
+    async function* failing(): AsyncGenerator<Uint8Array> {
+      yield new TextEncoder().encode('{"encoding":"macrograph",')
+      throw new Error('The pieces failed')
+    }
+    await expect(importMicroSBOM(failing(), identity, GENERATED_REGISTRY)).rejects.toThrow(
+      'The pieces failed',
+    )
   })
 
   it('reads the registry it is given', async () => {

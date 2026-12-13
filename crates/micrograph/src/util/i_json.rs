@@ -1,5 +1,3 @@
-use std::borrow::Cow;
-
 use foldhash::HashSet;
 
 use crate::work::{Done, Fail};
@@ -31,8 +29,7 @@ pub fn has_lone_surrogate(bytes: &[u8]) -> bool {
 }
 
 fn unit(bytes: &[u8], at: usize) -> Option<u32> {
-    let digits = bytes.get(at..at + 6)?.strip_prefix(b"\\u")?;
-    u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+    unit_digits(bytes.get(at..at + 6)?.strip_prefix(b"\\u")?)
 }
 
 /// The deepest a document nests: each array or object one deeper than what holds it, the
@@ -62,15 +59,6 @@ pub fn nests_too_deep(json: &[u8]) -> bool {
 // Most records are small objects, so they scan their names rather than allocate a set.
 const SCANNED: usize = 16;
 
-// Arrays hold no names, so an object counts those open in it rather than
-// keeping a frame each: memory follows object depth only.
-struct Object<'a> {
-    first: usize,
-    arrays: usize,
-    set: Option<Box<HashSet<Cow<'a, [u8]>>>>,
-    name_next: bool,
-}
-
 /// The text, or the first thing in it that I-JSON (RFC 7493) refuses, in text order:
 /// bytes that are not UTF-8, a lone surrogate or noncharacter (§2.1), a number
 /// past binary64's range (§2.2's SHOULD NOT, required here) or a repeated member
@@ -80,108 +68,412 @@ pub(crate) fn i_json_text(json: &[u8]) -> Result<&str, String> {
     let Ok(text) = std::str::from_utf8(json) else {
         return Err("is not UTF-8".into());
     };
-    let mut objects: Vec<Object> = Vec::new();
-    let mut names: Vec<Cow<[u8]>> = Vec::new();
-    let (mut at, mut depth) = (0, 0);
-    while at < json.len() {
-        let open = objects.last_mut().filter(|object| object.arrays == 0);
-        match json[at] {
-            b'{' | b'[' if depth == GRAPH_MAX_DEPTH => {
-                return Err(format!("nests deeper than {GRAPH_MAX_DEPTH}"));
+    let mut breaks = Breaks::default();
+    breaks.feed(json);
+    breaks.finish().map(|()| text)
+}
+
+/// What `i_json_text` finds past UTF-8, in text given a piece at a time.
+#[derive(Default)]
+pub(crate) struct Breaks {
+    objects: Vec<Open>,
+    // The names of open objects, by where they are in `text`.
+    names: Vec<std::ops::Range<usize>>,
+    text: Vec<u8>,
+    // The number being read.
+    token: Vec<u8>,
+    depth: usize,
+    state: Scanning,
+    // `Some(Ok)` once the text is no JSON, which ends the search.
+    found: Option<Result<(), String>>,
+}
+
+// The bytes outside strings that `Breaks::between` acts on.
+const MARKS: [bool; 256] = {
+    let mut marks = [false; 256];
+    let mut at = 0;
+    while at < 256 {
+        marks[at] = matches!(
+            at as u8,
+            b'{' | b'}' | b'[' | b']' | b',' | b':' | b'"' | b'-' | b'0'..=b'9'
+        );
+        at += 1;
+    }
+    marks
+};
+
+// Arrays hold no names, so an object counts those open in it rather than
+// keeping a frame each: memory follows object depth only.
+struct Open {
+    first: usize,
+    arrays: usize,
+    set: Option<Box<HashSet<Vec<u8>>>>,
+    name_next: bool,
+}
+
+#[derive(Default)]
+enum Scanning {
+    #[default]
+    Between,
+    String {
+        // Where a member name starts in `Breaks::text`, which collects it.
+        name: Option<usize>,
+        escaped: bool,
+        at: Escape,
+    },
+    Number,
+}
+
+enum Escape {
+    No,
+    Backslash,
+    Unit(Vec<u8>),
+    Low {
+        high: u32,
+        unit: Vec<u8>,
+    },
+    Char {
+        bytes: [u8; 4],
+        len: usize,
+        need: usize,
+    },
+}
+
+impl Breaks {
+    pub(crate) fn feed(&mut self, bytes: &[u8]) {
+        let mut at = 0;
+        while at < bytes.len() && self.found.is_none() {
+            at = match self.state {
+                Scanning::Between => {
+                    match bytes[at..].iter().position(|&byte| MARKS[byte as usize]) {
+                        Some(skipped) => self.between(bytes[at + skipped], at + skipped),
+                        None => bytes.len(),
+                    }
+                }
+                Scanning::Number => self.number(bytes, at),
+                Scanning::String { .. } => self.string(bytes, at),
+            };
+        }
+    }
+
+    /// The first break, of the text given whole.
+    pub(crate) fn finish(mut self) -> Result<(), String> {
+        if self.found.is_none() {
+            match std::mem::take(&mut self.state) {
+                Scanning::Number => self.number_end(),
+                Scanning::String {
+                    at: Escape::Low { .. },
+                    ..
+                } => self.found = Some(Err("has a lone surrogate".into())),
+                _ => {}
+            }
+        }
+        self.found.unwrap_or(Ok(()))
+    }
+
+    fn between(&mut self, byte: u8, at: usize) -> usize {
+        let open = self.objects.last_mut().filter(|object| object.arrays == 0);
+        match byte {
+            b'{' | b'[' if self.depth == GRAPH_MAX_DEPTH => {
+                self.found = Some(Err(format!("nests deeper than {GRAPH_MAX_DEPTH}")));
             }
             b'{' => {
-                depth += 1;
-                objects.push(Object {
-                    first: names.len(),
+                self.depth += 1;
+                self.objects.push(Open {
+                    first: self.names.len(),
                     arrays: 0,
                     set: None,
                     name_next: true,
                 });
             }
             b'}' => {
-                depth = depth.saturating_sub(1);
-                if let Some(object) = objects.pop() {
-                    names.truncate(object.first);
+                self.depth = self.depth.saturating_sub(1);
+                if let Some(object) = self.objects.pop() {
+                    if let Some(first) = self.names.get(object.first) {
+                        self.text.truncate(first.start);
+                    }
+                    self.names.truncate(object.first);
                 }
             }
             b'[' => {
-                depth += 1;
-                if let Some(object) = objects.last_mut() {
+                self.depth += 1;
+                if let Some(object) = self.objects.last_mut() {
                     object.arrays += 1;
                 }
             }
             b']' => {
-                depth = depth.saturating_sub(1);
-                if let Some(object) = objects.last_mut() {
+                self.depth = self.depth.saturating_sub(1);
+                if let Some(object) = self.objects.last_mut() {
                     object.arrays = object.arrays.saturating_sub(1);
                 }
             }
-            byte @ (b',' | b':') => {
+            b',' | b':' => {
                 if let Some(object) = open {
                     object.name_next = byte == b',';
                 }
             }
             b'"' => {
-                let (end, escaped) = match string_end(json, text, at + 1) {
-                    Ok(Some(found)) => found,
-                    Ok(None) => return Ok(text),
-                    Err(problem) => return Err(problem),
+                let name = open.is_some_and(|object| object.name_next);
+                self.state = Scanning::String {
+                    name: name.then_some(self.text.len()),
+                    escaped: false,
+                    at: Escape::No,
                 };
-                if let Some(object) = open.filter(|object| object.name_next) {
-                    let raw = &json[at + 1..end];
-                    let name = if escaped {
-                        let Some(name) = unescaped(raw) else {
-                            return Ok(text);
-                        };
-                        Cow::Owned(name)
-                    } else {
-                        Cow::Borrowed(raw)
-                    };
-                    let members = &names[object.first..];
-                    let repeated = match &mut object.set {
-                        Some(set) => !set.insert(name.clone()),
-                        None if members.len() < SCANNED => members.contains(&name),
-                        None => {
-                            let mut set: HashSet<_> = members.iter().cloned().collect();
-                            let repeated = !set.insert(name.clone());
-                            object.set = Some(Box::new(set));
-                            repeated
-                        }
-                    };
-                    if repeated {
-                        let name = String::from_utf8_lossy(&name);
-                        let Ok(name) = serde_json::to_string(&name) else {
-                            return Ok(text);
-                        };
-                        return Err(format!("duplicate member {name}"));
-                    }
-                    if object.set.is_none() {
-                        names.push(name);
-                    }
-                }
-                at = end;
             }
             b'-' | b'0'..=b'9' => {
-                let end = json[at..]
-                    .iter()
-                    .position(|byte| {
-                        !matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
-                    })
-                    .map_or(json.len(), |length| at + length);
-                let token = &text[at..end];
-                // Without an exponent, only more than 308 digits reach past binary64.
-                if (token.len() > 308 || token.contains(['e', 'E']))
-                    && token.parse::<f64>().is_ok_and(f64::is_infinite)
-                {
-                    return Err("has a number beyond binary64's range".into());
-                }
-                at = end - 1;
+                self.token.clear();
+                self.token.push(byte);
+                self.state = Scanning::Number;
             }
             _ => {}
         }
-        at += 1;
+        at + 1
     }
-    Ok(text)
+
+    fn number(&mut self, bytes: &[u8], at: usize) -> usize {
+        let Some(length) = bytes[at..]
+            .iter()
+            .position(|byte| !matches!(byte, b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E'))
+        else {
+            self.token.extend_from_slice(&bytes[at..]);
+            return bytes.len();
+        };
+        self.token.extend_from_slice(&bytes[at..at + length]);
+        self.state = Scanning::Between;
+        self.number_end();
+        at + length
+    }
+
+    fn number_end(&mut self) {
+        let Ok(token) = std::str::from_utf8(&self.token) else {
+            return;
+        };
+        // Without an exponent, only more than 308 digits reach past binary64.
+        if (token.len() > 308 || token.contains(['e', 'E']))
+            && token.parse::<f64>().is_ok_and(f64::is_infinite)
+        {
+            self.found = Some(Err("has a number beyond binary64's range".into()));
+        }
+    }
+
+    fn string(&mut self, bytes: &[u8], at: usize) -> usize {
+        let Scanning::String {
+            name,
+            escaped,
+            at: escape,
+        } = &mut self.state
+        else {
+            return at;
+        };
+        let byte = bytes[at];
+        if matches!(escape, Escape::No) {
+            let plain = bytes[at..]
+                .iter()
+                .position(|&byte| byte == b'"' || byte == b'\\' || byte >= 0x80)
+                .unwrap_or(bytes.len() - at);
+            if plain > 0 {
+                if name.is_some() {
+                    self.text.extend_from_slice(&bytes[at..at + plain]);
+                }
+                return at + plain;
+            }
+        }
+        if name.is_some() && (byte != b'"' || !matches!(escape, Escape::No)) {
+            self.text.push(byte);
+        }
+        let next = match escape {
+            Escape::No => match byte {
+                b'"' => {
+                    let (name, escaped) = (name.take(), *escaped);
+                    self.state = Scanning::Between;
+                    if let Some(name) = name {
+                        self.name(name, escaped);
+                    }
+                    return at + 1;
+                }
+                b'\\' => {
+                    *escaped = true;
+                    Escape::Backslash
+                }
+                0xC0..=0xDF => Escape::Char {
+                    bytes: [byte, 0, 0, 0],
+                    len: 1,
+                    need: 2,
+                },
+                0xE0..=0xEF => Escape::Char {
+                    bytes: [byte, 0, 0, 0],
+                    len: 1,
+                    need: 3,
+                },
+                0xF0..=0xF7 => Escape::Char {
+                    bytes: [byte, 0, 0, 0],
+                    len: 1,
+                    need: 4,
+                },
+                0x80.. => return self.no_json(at),
+                _ => Escape::No,
+            },
+            Escape::Backslash => match byte {
+                b'u' => Escape::Unit(Vec::with_capacity(4)),
+                0x80.. => return self.no_json(at),
+                _ => Escape::No,
+            },
+            Escape::Char { bytes, len, need } => {
+                bytes[*len] = byte;
+                *len += 1;
+                if *len < *need {
+                    return at + 1;
+                }
+                let Some(char) = std::str::from_utf8(&bytes[..*need])
+                    .ok()
+                    .and_then(|text| text.chars().next())
+                else {
+                    return self.no_json(at);
+                };
+                if let Err(problem) = noncharacter(char.into()) {
+                    self.found = Some(Err(problem));
+                }
+                Escape::No
+            }
+            Escape::Unit(digits) => {
+                digits.push(byte);
+                if digits.len() < 4 {
+                    return at + 1;
+                }
+                match unit_digits(digits) {
+                    Some(high @ 0xD800..=0xDBFF) => Escape::Low {
+                        high,
+                        unit: Vec::with_capacity(6),
+                    },
+                    Some(0xDC00..=0xDFFF) => {
+                        self.found = Some(Err("has a lone surrogate".into()));
+                        Escape::No
+                    }
+                    Some(point) => {
+                        if let Err(problem) = noncharacter(point) {
+                            self.found = Some(Err(problem));
+                        }
+                        Escape::No
+                    }
+                    None => return self.no_json(at),
+                }
+            }
+            Escape::Low { high, unit } => {
+                unit.push(byte);
+                if unit.len() < 6 {
+                    return at + 1;
+                }
+                match self::unit(unit, 0) {
+                    Some(low @ 0xDC00..=0xDFFF) => {
+                        let point = 0x10000 + ((*high - 0xD800) << 10) + (low - 0xDC00);
+                        if let Err(problem) = noncharacter(point) {
+                            self.found = Some(Err(problem));
+                        }
+                    }
+                    _ => self.found = Some(Err("has a lone surrogate".into())),
+                }
+                Escape::No
+            }
+        };
+        *escape = next;
+        at + 1
+    }
+
+    fn no_json(&mut self, at: usize) -> usize {
+        self.found = Some(Ok(()));
+        at + 1
+    }
+
+    fn name(&mut self, from: usize, escaped: bool) {
+        if escaped {
+            let Some(name) = unescaped(&self.text[from..]) else {
+                self.found = Some(Ok(()));
+                return;
+            };
+            self.text.truncate(from);
+            self.text.extend(name);
+        }
+        let Some(object) = self.objects.last_mut() else {
+            return;
+        };
+        let text = &self.text;
+        let name = &text[from..];
+        let members = &self.names[object.first..];
+        let repeated = match &mut object.set {
+            Some(set) => !set.insert(name.to_vec()),
+            None if members.len() < SCANNED => {
+                members.iter().any(|member| &text[member.clone()] == name)
+            }
+            None => {
+                let mut set: HashSet<Vec<u8>> = members
+                    .iter()
+                    .map(|member| text[member.clone()].to_vec())
+                    .collect();
+                let repeated = !set.insert(name.to_vec());
+                object.set = Some(Box::new(set));
+                repeated
+            }
+        };
+        if repeated {
+            let name = String::from_utf8_lossy(name);
+            self.found = Some(match serde_json::to_string(&name) {
+                Ok(name) => Err(format!("duplicate member {name}")),
+                Err(_) => Ok(()),
+            });
+            return;
+        }
+        if object.set.is_none() {
+            self.names.push(from..self.text.len());
+        } else {
+            self.text.truncate(from);
+        }
+    }
+}
+
+/// Whether bytes given a piece at a time are UTF-8.
+#[derive(Default)]
+pub(crate) struct Utf8 {
+    broken: bool,
+    // A character's first bytes, ending the last piece.
+    carry: Vec<u8>,
+}
+
+impl Utf8 {
+    pub(crate) fn feed(&mut self, mut bytes: &[u8]) {
+        if self.broken {
+            return;
+        }
+        while !self.carry.is_empty() {
+            let Some((&byte, rest)) = bytes.split_first() else {
+                return;
+            };
+            self.carry.push(byte);
+            bytes = rest;
+            match std::str::from_utf8(&self.carry) {
+                Ok(_) => self.carry.clear(),
+                Err(problem) if problem.error_len().is_none() => {}
+                Err(_) => {
+                    self.broken = true;
+                    return;
+                }
+            }
+        }
+        if let Err(problem) = std::str::from_utf8(bytes) {
+            match problem.error_len() {
+                Some(_) => self.broken = true,
+                None => self.carry = bytes[problem.valid_up_to()..].to_vec(),
+            }
+        }
+    }
+
+    pub(crate) fn finish(&self) -> bool {
+        !self.broken && self.carry.is_empty()
+    }
+}
+
+fn unit_digits(digits: &[u8]) -> Option<u32> {
+    let digits: &[u8; 4] = digits.try_into().ok()?;
+    u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
 
 /// The text, unless I-JSON refuses it.
@@ -204,49 +496,6 @@ pub(crate) fn whole<'de, T>(
     read(&mut deserializer)
         .and_then(|value| deserializer.end().map(|()| value))
         .map_err(|problem| text_refused(format!("is no JSON: {problem}")))
-}
-
-// Where a string's closing quote is, and whether it has escapes; `None` for text
-// that is no JSON.
-fn string_end(json: &[u8], text: &str, mut at: usize) -> Result<Option<(usize, bool)>, String> {
-    let mut escaped = false;
-    loop {
-        let Some(&byte) = json.get(at) else {
-            return Ok(None);
-        };
-        match byte {
-            b'"' => return Ok(Some((at, escaped))),
-            b'\\' => {
-                escaped = true;
-                if json.get(at + 1) != Some(&b'u') {
-                    at += 2;
-                    continue;
-                }
-                let point = match unit(json, at) {
-                    Some(high @ 0xD800..=0xDBFF) => match unit(json, at + 6) {
-                        Some(low @ 0xDC00..=0xDFFF) => {
-                            at += 6;
-                            0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
-                        }
-                        _ => return Err("has a lone surrogate".into()),
-                    },
-                    Some(0xDC00..=0xDFFF) => return Err("has a lone surrogate".into()),
-                    Some(point) => point,
-                    None => return Ok(None),
-                };
-                noncharacter(point)?;
-                at += 6;
-            }
-            byte if byte < 0x80 => at += 1,
-            _ => {
-                let Some(char) = text.get(at..).and_then(|rest| rest.chars().next()) else {
-                    return Ok(None);
-                };
-                noncharacter(char.into())?;
-                at += char.len_utf8();
-            }
-        }
-    }
 }
 
 /// A string's UTF-16, decoded into `into` unless I-JSON refuses it (§2.1).
@@ -284,10 +533,75 @@ fn unescaped(raw: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GRAPH_MAX_DEPTH, i_json_text};
+    use super::{Breaks, GRAPH_MAX_DEPTH, Utf8, i_json_text};
 
     fn i_json_break(json: &[u8]) -> Option<String> {
         i_json_text(json).err()
+    }
+
+    fn streamed(json: &[u8], pieces: impl Iterator<Item = usize>) -> Option<String> {
+        let (mut breaks, mut utf8) = (Breaks::default(), Utf8::default());
+        let mut from = 0;
+        for cut in pieces.chain([json.len()]) {
+            breaks.feed(&json[from..cut]);
+            utf8.feed(&json[from..cut]);
+            from = cut;
+        }
+        if !utf8.finish() {
+            return Some("is not UTF-8".into());
+        }
+        breaks.finish().err()
+    }
+
+    #[test]
+    fn finds_the_same_breaks_in_text_given_in_pieces() {
+        let many = (0..20)
+            .map(|at| format!(r#""m{at}": [1, {{"m{at}": 2}}]"#))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let texts: Vec<Vec<u8>> = [
+            r#"{"a": 1, "\u0061": 2}"#,
+            r#"{"a\"b": "x\\", "c": ["\ud83d\ude00", -1.5e3, 1e400]}"#,
+            r#"["a\ud800", "\udc00", "\ud800\u0041", "\uZZZZ"]"#,
+            "[\"\u{fdd0}\", \"\u{10ffff}\", \"é😀\"]",
+            r#"{"é": 1, "\u00e9": 2}"#,
+            r#"[{"a": [[1], {"a": 1}], "a": 2}, 123456789012345678901234567890]"#,
+            r#"{"a": "\é", "b": 1, "b": 2}"#,
+            r#"{"x": "\u+0a1", "y": 1}"#,
+            r#"{"\ud800": 1}"#,
+            r#"{"a\udc00b": 1}"#,
+            r#"{"\ud83d\ude00": 1, "😀": 2}"#,
+            r#"{"x\"": 1, "x\u0022": 2}"#,
+            r#"[1.7976931348623157e308, -0, 0.5E-3, "\udbff\udfff"]"#,
+            &format!("{{{many}, \"m7\": 0}}"),
+            &format!(
+                "{}1{}",
+                "[".repeat(GRAPH_MAX_DEPTH + 1),
+                "]".repeat(GRAPH_MAX_DEPTH + 1)
+            ),
+        ]
+        .iter()
+        .map(|text| text.as_bytes().to_vec())
+        .chain([
+            b"[\"\xed\xa0\x80\", {\"a\": 1, \"a\": 2}]".to_vec(),
+            b"[\"a\xe2\x82\"]".to_vec(),
+            b"{\"a\": 1, \"a\": \xff}".to_vec(),
+        ])
+        .collect();
+        for text in &texts {
+            for end in 0..=text.len() {
+                let text = &text[..end];
+                let whole = i_json_break(text);
+                assert_eq!(streamed(text, 1..text.len()), whole, "{text:?} by bytes");
+                for cut in 0..=text.len() {
+                    assert_eq!(
+                        streamed(text, [cut].into_iter()),
+                        whole,
+                        "{text:?} cut at {cut}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

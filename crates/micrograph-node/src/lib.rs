@@ -26,11 +26,10 @@ use crate::pool::Queued;
 mod store;
 
 use micrograph::{
-    Chunk, Cursor, DocumentEncoding, Done, Engine, Fail, HeapBytes, HostMarks, LIMITS, Ledger,
-    Limits, Meter, Node, Numbering, OverlayValues, Overlays, ParamValue, Plan, Problem,
-    RUN_CHUNK_BYTES, Records, Refusal, Registry, Rule, RunOptions, Spec, SubjectSet, Universe,
-    Unknown, UnknownParts, ValuesBuilder, compile, core_problems, document_encoding, js_number,
-    read_optional_number, shared_bytes,
+    Chunk, Cursor, Done, Engine, Fail, HeapBytes, HostMarks, LIMITS, Ledger, Limits, Meter, Node,
+    Numbering, OverlayValues, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records,
+    Refusal, Registry, Rule, RunOptions, Spec, SubjectSet, Universe, Unknown, UnknownParts,
+    ValuesBuilder, compile, core_problems, js_number, read_optional_number, shared_bytes,
 };
 
 // V8's String::kMaxLength on 64-bit hosts, in UTF-16 code units; a string has
@@ -271,39 +270,6 @@ impl Task for DocumentRecordsTask {
             texts,
         })
     }
-}
-
-pub struct EncodingTask {
-    document: Buffer,
-}
-
-impl Task for EncodingTask {
-    type Output = Option<DocumentEncoding>;
-    type JsValue = Option<String>;
-
-    fn compute(&mut self) -> napi::Result<Self::Output> {
-        match panic::catch_unwind(AssertUnwindSafe(|| document_encoding(&self.document))) {
-            Ok(done) => done.map_err(thrown),
-            Err(cause) => Err(failed("reader", cause)),
-        }
-    }
-
-    fn resolve(&mut self, _: Env, output: Self::Output) -> napi::Result<Option<String>> {
-        Ok(output.map(|encoding| {
-            match encoding {
-                DocumentEncoding::Micrograph => "micrograph",
-                DocumentEncoding::Macrograph => "macrograph",
-            }
-            .into()
-        }))
-    }
-}
-
-/// Which encoding a document's text is, read on the engine's threads, as
-/// `document_encoding` tells.
-#[napi(ts_return_type = "Promise<'micrograph' | 'macrograph' | null>")]
-pub fn encoding_of(document: Buffer) -> Queued<EncodingTask> {
-    Queued::new(EncodingTask { document })
 }
 
 /// A document's node records, read on the engine's threads; refuses the
