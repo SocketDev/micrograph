@@ -18,7 +18,7 @@ export type GraphProblem = {
  * The spec's rules on a document's JSON text; overlays are the host's.
  * Breaks of a record's members or targets are reported alone, as later rules
  * read edges. Throws a `GraphTextError` for text that is not I-JSON or nests
- * past `GRAPH_MAX_DEPTH`. The bytes must not change until it settles.
+ * past `GRAPH_MAX_DEPTH`.
  */
 export async function graphCoreProblems(spec: GraphSpec, bytes: Uint8Array): Promise<GraphProblem[]> {
   return engineCall(() => engine().coreProblemsOf(spec.native, bytes))

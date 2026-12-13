@@ -42,7 +42,7 @@ const nativeRegistries = new WeakMap<GraphSpec, WeakMap<object, NativeRegistry>>
 
 /**
  * The overlays a document's JSON text has records of, read without their
- * values. The bytes must not change until it settles.
+ * values.
  */
 export async function graphDocumentOverlays<Values>(
   spec: GraphSpec,
