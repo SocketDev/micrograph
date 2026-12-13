@@ -2,7 +2,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use napi::bindgen_prelude::{Int32Array, Uint32Array, Utf16String};
+use napi::bindgen_prelude::{Int32Array, Uint32Array, Uint32ArraySlice, Utf16String};
 use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 
@@ -123,6 +123,10 @@ pub struct AddMemberTask {
 }
 
 #[napi(object, object_from_js = false)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "handed to the host, never read from it"
+)]
 pub struct NativeLockfileMember {
     pub groups: Uint32Array,
     pub declaration_starts: Uint32Array,
@@ -194,6 +198,10 @@ pub struct FinishTask {
 }
 
 #[napi(object, object_from_js = false)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "handed to the host, never read from it"
+)]
 pub struct NativeLockfileEncoding {
     pub contents: Int32Array,
     pub depends_on_starts: Uint32Array,
@@ -312,13 +320,13 @@ impl NativeLockfileWorkspace {
     #[allow(clippy::too_many_arguments)]
     pub fn add_member(
         &self,
-        contents: Int32Array,
-        child_starts: Uint32Array,
-        children: Uint32Array,
-        direct_starts: Uint32Array,
-        direct: Uint32Array,
-        declarations: Uint32Array,
-        asked: Uint32Array,
+        contents: Copied<i32>,
+        child_starts: Copied<u32>,
+        children: Copied<u32>,
+        direct_starts: Uint32ArraySlice<'_>,
+        direct: Uint32ArraySlice<'_>,
+        declarations: Copied<u32>,
+        asked: Copied<u32>,
     ) -> napi::Result<Queued<AddMemberTask>> {
         let size = contents.len();
         if let Some(content) = contents.iter().find(|&&content| content < 0) {
@@ -347,20 +355,20 @@ impl NativeLockfileWorkspace {
             state: self.state.clone(),
             _running: running,
             graph: LockfileGraph {
-                contents: contents.to_vec(),
-                child_start: child_starts.to_vec(),
-                children: children.to_vec(),
+                contents: contents.into_vec(),
+                child_start: child_starts.into_vec(),
+                children: children.into_vec(),
             },
             directs,
-            declarations: declarations.to_vec(),
-            asked: asked.to_vec(),
+            declarations: declarations.into_vec(),
+            asked: asked.into_vec(),
         }))
     }
 
     /// Encodes the workspace, labels ordered by `rank`, one per label up to
     /// the highest any content added names.
     #[napi(ts_return_type = "Promise<NativeLockfileEncoding>")]
-    pub fn finish(&self, rank: Uint32Array) -> napi::Result<Queued<FinishTask>> {
+    pub fn finish(&self, rank: Copied<u32>) -> napi::Result<Queued<FinishTask>> {
         let labels = self.labels.load(Ordering::Relaxed);
         if rank.len() < labels {
             return Err(invalid(format!("{} ranks for {labels} labels", rank.len())));
@@ -369,7 +377,7 @@ impl NativeLockfileWorkspace {
         Ok(Queued::new(FinishTask {
             state: self.state.clone(),
             _running: running,
-            rank: rank.to_vec(),
+            rank: rank.into_vec(),
         }))
     }
 }
@@ -451,16 +459,16 @@ pub struct NativeLockfileMemberInput {
     pub key: Utf16String,
     pub package: Option<i32>,
     pub group_names: Vec<Utf16String>,
-    pub group_flags: Uint32Array,
-    pub direct_starts: Uint32Array,
-    pub direct: Uint32Array,
-    pub subjects: Int32Array,
+    pub group_flags: Copied<u32>,
+    pub direct_starts: Copied<u32>,
+    pub direct: Copied<u32>,
+    pub subjects: Copied<i32>,
     pub keys: Vec<Utf16String>,
-    pub flags: Uint32Array,
-    pub child_starts: Uint32Array,
-    pub children: Uint32Array,
-    pub declarations: Uint32Array,
-    pub asked: Uint32Array,
+    pub flags: Copied<u32>,
+    pub child_starts: Copied<u32>,
+    pub children: Copied<u32>,
+    pub declarations: Copied<u32>,
+    pub asked: Copied<u32>,
 }
 
 /// A workspace's members, encoded and written to a store as one batch.
@@ -558,6 +566,10 @@ fn unbound(fail: Fail) -> Error {
 
 /// The nodes a workspace was written as.
 #[napi(object, object_from_js = false)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "handed to the host, never read from it"
+)]
 pub struct NativeLockfileWritten {
     pub workspace: i32,
     pub members: Int32Array,
@@ -652,14 +664,14 @@ impl NativeLockfileWriter {
                 key: member.key.to_vec(),
                 package: member.package,
                 groups,
-                subjects: member.subjects.to_vec(),
+                subjects: member.subjects.into_vec(),
                 keys: member.keys.iter().map(|key| key.to_vec()).collect(),
-                flags: member.flags.to_vec(),
-                child_start: member.child_starts.to_vec(),
-                children: member.children.to_vec(),
+                flags: member.flags.into_vec(),
+                child_start: member.child_starts.into_vec(),
+                children: member.children.into_vec(),
             }),
-            declarations: member.declarations.to_vec(),
-            asked: member.asked.to_vec(),
+            declarations: member.declarations.into_vec(),
+            asked: member.asked.into_vec(),
         })
     }
 
@@ -701,6 +713,10 @@ impl NativeLockfileWriter {
 
 /// A producer's one workspace of one member as a package graph, or why it is not one.
 #[napi(object, object_from_js = false)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "handed to the host, never read from it"
+)]
 pub struct NativeSingleMember {
     pub unwritable: Option<String>,
     pub packages: Int32Array,

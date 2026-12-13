@@ -1,3 +1,17 @@
+# Outputs take `#[expect(clippy::disallowed_types)]`; methods of a #[napi] impl
+# take `#[allow]`, as napi copies their attributes onto a wrapper the lint
+# never reaches.
 disallowed-types = [
   { path = "napi::bindgen_prelude::Buffer", reason = "a task would read memory the host may change or free: take `Copied<u8>`" },
+  { path = "napi::bindgen_prelude::Int8Array", reason = "a task would read memory the host may change or free: take a slice, or `Copied` into a task" },
+  { path = "napi::bindgen_prelude::Uint8Array", reason = "a task would read memory the host may change or free: take a slice, or `Copied` into a task" },
+  { path = "napi::bindgen_prelude::Uint8ClampedArray", reason = "a task would read memory the host may change or free: take a slice, or `Copied` into a task" },
+  { path = "napi::bindgen_prelude::Int16Array", reason = "a task would read memory the host may change or free: take a slice, or `Copied` into a task" },
+  { path = "napi::bindgen_prelude::Uint16Array", reason = "a task would read memory the host may change or free: take a slice, or `Copied` into a task" },
+  { path = "napi::bindgen_prelude::Int32Array", reason = "a task would read memory the host may change or free: take a slice, or `Copied` into a task" },
+  { path = "napi::bindgen_prelude::Uint32Array", reason = "a task would read memory the host may change or free: take a slice, or `Copied` into a task" },
+  { path = "napi::bindgen_prelude::Float32Array", reason = "a task would read memory the host may change or free: take a slice, or `Copied` into a task" },
+  { path = "napi::bindgen_prelude::Float64Array", reason = "a task would read memory the host may change or free: take a slice, or `Copied` into a task" },
+  { path = "napi::bindgen_prelude::BigInt64Array", reason = "a task would read memory the host may change or free: take a slice, or `Copied` into a task" },
+  { path = "napi::bindgen_prelude::BigUint64Array", reason = "a task would read memory the host may change or free: take a slice, or `Copied` into a task" },
 ]

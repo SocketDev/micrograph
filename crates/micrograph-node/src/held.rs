@@ -183,6 +183,10 @@ impl HeldValues {
 
 /// An overlay's values, each with its subject's positions in a numbering.
 #[napi(object, object_from_js = false)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "handed to the host, never read from it"
+)]
 pub struct NativeHeldTexts {
     pub positions: Int32Array,
     pub texts: Vec<String>,
@@ -286,7 +290,7 @@ impl NativeHeld {
     /// Values as `set` takes them, many in one call: per value its overlay,
     /// its path's length, its path, and the index of its JSON text in `texts`.
     #[napi(catch_unwind)]
-    pub fn set_many(&self, rows: Int32Array, texts: Vec<String>) -> napi::Result<()> {
+    pub fn set_many(&self, rows: Int32ArraySlice<'_>, texts: Vec<String>) -> napi::Result<()> {
         changing(self, |held, store| held.set_many(store, &rows, &texts))
     }
 
@@ -362,13 +366,13 @@ impl NativeHeld {
     pub fn under(&self, overlay: u32, prefix: Int32ArraySlice<'_>) -> napi::Result<NativeUnder> {
         reading(self, |held| {
             let found = held.under(overlay as usize, &prefix);
-            let nodes = found.iter().map(|(node, _)| *node).collect();
+            let nodes: Vec<i32> = found.iter().map(|(node, _)| *node).collect();
             let values = listed_all(
                 held.pool(),
                 found.iter().map(|(_, values)| values.as_slice()),
             );
             NativeUnder {
-                nodes: Int32Array::new(nodes),
+                nodes: nodes.into(),
                 values,
             }
         })
@@ -376,6 +380,10 @@ impl NativeHeld {
 
     /// Each subject's path of nodes, by scope, one after another.
     #[napi(catch_unwind)]
+    #[allow(
+        clippy::disallowed_types,
+        reason = "handed to the host, never read from it"
+    )]
     pub fn paths(&self, overlay: u32) -> napi::Result<Int32Array> {
         reading(self, |held| Int32Array::new(held.paths(overlay as usize)))
     }
@@ -392,7 +400,7 @@ impl NativeHeld {
         reading(self, |held| {
             let (positions, texts) = held.texts(overlay as usize, &numbering);
             NativeHeldTexts {
-                positions: Int32Array::new(positions),
+                positions: positions.into(),
                 texts,
             }
         })
@@ -436,7 +444,7 @@ impl NativeHeld {
         from: &NativeHeld,
         overlay: u32,
         into: u32,
-        nodes: Int32Array,
+        nodes: Int32ArraySlice<'_>,
     ) -> napi::Result<()> {
         if Arc::ptr_eq(&self.bound, &from.bound) {
             return Err(invalid("Values copy into other values".into()));
@@ -534,7 +542,7 @@ impl NativeHeld {
         loaded_overlay: u32,
         from_overlay: Option<u32>,
         into: u32,
-        nodes: Int32Array,
+        nodes: Int32ArraySlice<'_>,
     ) -> napi::Result<()> {
         if Arc::ptr_eq(&self.bound, &from.bound) {
             return Err(invalid("Values copy into other values".into()));

@@ -149,6 +149,10 @@ pub struct NativeDeclarationMembers {
 /// Subjects of an overlay under a scope: each one's last node, and its
 /// values, a JSON array of each one's list of values.
 #[napi(object, object_from_js = false)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "handed to the host, never read from it"
+)]
 pub struct NativeUnder {
     pub nodes: Int32Array,
     pub values: String,
@@ -294,7 +298,7 @@ impl NativeLoaded {
                 found.iter().map(|(_, held)| held.as_slice()),
             );
             Ok(NativeUnder {
-                nodes: Int32Array::new(nodes),
+                nodes: nodes.into(),
                 values,
             })
         })
@@ -474,7 +478,7 @@ impl NativeOverlayValues {
     #[napi]
     pub fn texts(&self) -> NativeHeldTexts {
         NativeHeldTexts {
-            positions: Int32Array::new(self.values.positions()),
+            positions: self.values.positions().into(),
             texts: self.values.listed_texts(),
         }
     }

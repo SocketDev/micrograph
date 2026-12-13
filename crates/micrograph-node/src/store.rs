@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, Weak};
 
-use napi::bindgen_prelude::{Int32Array, ToNapiValue, TypeName, Uint32Array, Utf16String};
+use napi::bindgen_prelude::{
+    Int32Array, Int32ArraySlice, ToNapiValue, TypeName, Uint32Array, Utf16String,
+};
 use napi::{Env, Task};
 use napi_derive::napi;
 
@@ -134,12 +136,20 @@ impl NativeNumbering {
 #[napi]
 impl NativeNumbering {
     #[napi(getter)]
+    #[allow(
+        clippy::disallowed_types,
+        reason = "handed to the host, never read from it"
+    )]
     pub fn order(&self) -> Int32Array {
         Int32Array::new(self.order.clone())
     }
 
     /// By kind index.
     #[napi(getter)]
+    #[allow(
+        clippy::disallowed_types,
+        reason = "handed to the host, never read from it"
+    )]
     pub fn counts(&self) -> Uint32Array {
         Uint32Array::new(
             self.numbering
@@ -176,6 +186,10 @@ impl NativeMark {
 /// Rows added since a size: kinds, forms, each row's kind's string columns as
 /// string ids (0 for none), and each of its form's lists by length and targets.
 #[napi(object, object_from_js = false)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "handed to the host, never read from it"
+)]
 pub struct NativeRows {
     pub kinds: Int32Array,
     pub forms: Int32Array,
@@ -223,10 +237,10 @@ pub struct Rows {
 impl From<Rows> for NativeRows {
     fn from(rows: Rows) -> Self {
         NativeRows {
-            kinds: Int32Array::new(rows.kinds),
-            forms: Int32Array::new(rows.forms),
-            strings: Int32Array::new(rows.strings),
-            lists: Int32Array::new(rows.lists),
+            kinds: rows.kinds.into(),
+            forms: rows.forms.into(),
+            strings: rows.strings.into(),
+            lists: rows.lists.into(),
         }
     }
 }
@@ -241,6 +255,10 @@ pub struct NativeReached {
 impl NativeReached {
     /// Each row's node in the store it was read from.
     #[napi(getter)]
+    #[allow(
+        clippy::disallowed_types,
+        reason = "handed to the host, never read from it"
+    )]
     pub fn nodes(&self) -> Int32Array {
         Int32Array::new(self.reached.nodes.clone())
     }
@@ -309,15 +327,14 @@ impl NativeStore {
 
     /// One input as `commit` takes it, naming only stored nodes.
     #[napi(catch_unwind)]
-    pub fn add(&self, input: Int32Array, text: Utf16String) -> napi::Result<i32> {
+    pub fn add(&self, input: Int32ArraySlice<'_>, text: Utf16String) -> napi::Result<i32> {
         writing(&self.held, |store| store.add(&input, &text))
     }
 
     /// Inputs as `Builder::commit` takes them, `~at` for input `at`. Gives each
     /// input's node; a refused batch leaves the store as it was.
     #[napi(ts_return_type = "Promise<Int32Array>")]
-    pub fn commit(&self, inputs: Int32Array, text: Utf16String) -> Queued<StoreTask<Vec<i32>>> {
-        let inputs = inputs.to_vec();
+    pub fn commit(&self, inputs: Copied<i32>, text: Utf16String) -> Queued<StoreTask<Vec<i32>>> {
         self.write_task(move |store| store.commit(&inputs, &text))
     }
 
@@ -513,6 +530,10 @@ impl Settled for () {
     fn settled(self) {}
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "handed to the host, never read from it"
+)]
 impl Settled for Vec<i32> {
     type Js = Int32Array;
     fn settled(self) -> Int32Array {
