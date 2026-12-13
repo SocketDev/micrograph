@@ -97,6 +97,7 @@ struct Keys {
     keys: Vec<u64>,
     key_at: Vec<usize>,
     sorted: Vec<usize>,
+    seen: FxHashSet<u64>,
 }
 
 struct State<'a> {
@@ -117,12 +118,18 @@ struct State<'a> {
 /// Each node's rank, the position of its class: nodes alike by `compare_first`
 /// and by their lists' ranks share one.
 pub fn rank_in_order(nodes: &Rankable, compare_first: impl Fn(u32, u32) -> Ordering) -> Vec<u32> {
-    let mut members: Vec<u32> = (0..nodes.size as u32).collect();
-    members.sort_by(|&a, &b| compare_first(a, b).then(a.cmp(&b)));
-    let starts = (0..members.len())
-        .map(|at| at == 0 || compare_first(members[at - 1], members[at]).is_ne())
-        .collect();
+    let (members, starts) = sorted_by(nodes.size, compare_first);
     refine(nodes, members, starts)
+}
+
+// Takes the comparator, so keys it owns are freed before refinement.
+fn sorted_by(size: usize, compare: impl Fn(u32, u32) -> Ordering) -> (Vec<u32>, Vec<bool>) {
+    let mut members: Vec<u32> = (0..size as u32).collect();
+    members.sort_unstable_by(|&a, &b| compare(a, b).then(a.cmp(&b)));
+    let starts = (0..members.len())
+        .map(|at| at == 0 || compare(members[at - 1], members[at]).is_ne())
+        .collect();
+    (members, starts)
 }
 
 /// `rank_in_order` comparing nodes by `firsts`, one per node.
@@ -261,6 +268,7 @@ impl State<'_> {
             keys,
             key_at,
             sorted,
+            seen,
         } = keys;
         keys.clear();
         key_at.clear();
@@ -273,7 +281,7 @@ impl State<'_> {
                     [nodes.targets_at[list] as usize..nodes.targets_at[list + 1] as usize];
                 keys.extend(targets.iter().map(|&target| self.value_of(target)));
                 if nodes.ordered[list] {
-                    distinct_in_order(keys, start);
+                    distinct_in_order(keys, start, seen);
                 } else {
                     distinct_sorted(keys, start);
                 }
@@ -369,18 +377,32 @@ impl State<'_> {
     }
 }
 
-// Alike targets end as one node, so a list keeps each value once.
-fn distinct_in_order(keys: &mut Vec<u64>, from: usize) {
-    let mut seen = FxHashSet::default();
+// Alike targets end as one node, so a list keeps each value once. A short
+// list scans what it kept, sparing the set.
+fn distinct_in_order(keys: &mut Vec<u64>, from: usize, seen: &mut FxHashSet<u64>) {
+    const SHORT: usize = 16;
+    let long = keys.len() - from > SHORT;
+    if long {
+        seen.clear();
+    }
     let mut write = from;
     for at in from..keys.len() {
         let value = keys[at];
-        if seen.insert(value) {
+        let first = if long {
+            seen.insert(value)
+        } else {
+            !keys[from..write].contains(&value)
+        };
+        if first {
             keys[write] = value;
             write += 1;
         }
     }
     keys.truncate(write);
+    // A set one long list grew is not held for the rest of the round.
+    if long && seen.capacity() > 1 << 12 {
+        *seen = FxHashSet::default();
+    }
 }
 
 fn distinct_sorted(keys: &mut Vec<u64>, from: usize) {
@@ -443,6 +465,16 @@ mod tests {
         let ranks = rank_in_order(&nodes, |a, b| labels[a as usize].cmp(&labels[b as usize]));
         assert_eq!(rank_by_first(&nodes, labels.iter().copied()), ranks);
         ranks
+    }
+
+    #[test]
+    fn keeps_each_value_of_a_long_list_once() {
+        let long: Vec<i32> = (0..40).map(|at| 2 + at % 2).collect();
+        let ranks = ranks(
+            &[0, 0, 1, 2],
+            &[&[(true, &long)], &[(true, &[2, 3])], &[], &[]],
+        );
+        assert_eq!(ranks[0], ranks[1]);
     }
 
     #[test]

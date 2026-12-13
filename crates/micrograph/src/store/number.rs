@@ -50,6 +50,107 @@ fn text_ranks(rows: &Records) -> Vec<u32> {
     rank
 }
 
+// Nodes by kind and identity fields, as §6's first round sorts them.
+fn identity_order<'a>(
+    spec: &'a Spec,
+    rows: &'a Records,
+    text_rank: &'a [u32],
+) -> impl Fn(i32, i32) -> Ordering + 'a {
+    let compare_text = |x: Option<Symbol>, y: Option<Symbol>| match (x, y) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (Some(x), Some(y)) => {
+            text_rank[x.first_seen() as usize].cmp(&text_rank[y.first_seen() as usize])
+        }
+    };
+    move |left, right| {
+        let kind = rows.kind_of(left);
+        let kinds = kind.cmp(&rows.kind_of(right));
+        if kinds != Ordering::Equal {
+            return kinds;
+        }
+        let (left_form, right_form) = (rows.form_of(left), rows.form_of(right));
+        let flag = |form: Option<usize>, flag: usize| spec.form_has(kind, form.unwrap_or(0), flag);
+        for field in &spec.kinds[kind as usize].identity {
+            let order = match *field {
+                IdentityField::Flag(at) => flag(left_form, at).cmp(&flag(right_form, at)),
+                IdentityField::String(column) => {
+                    compare_text(rows.symbol(left, column), rows.symbol(right, column))
+                }
+            };
+            if order != Ordering::Equal {
+                return order;
+            }
+        }
+        // Members the spec does not know are one identity field, after its own (§6).
+        let known = spec.kinds[kind as usize].strings.len();
+        let unknown = |node: i32| rows.strings_of(node).get(known).copied().flatten();
+        compare_text(unknown(left), unknown(right))
+    }
+}
+
+// Each node's kind and identity fields, as §6's first round compares them,
+// packed as far as they fit; the lowest bit is set where they do not all fit.
+fn prefixes(spec: &Spec, rows: &Records, reached: &[i32], text_rank: &[u32]) -> Vec<u64> {
+    let string = u64::BITS - (text_rank.len() as u64).leading_zeros();
+    let below_kind = (spec.kinds.len() as u64).leading_zeros();
+    reached
+        .iter()
+        .map(|&node| {
+            let kind = rows.kind_of(node);
+            let declared = &spec.kinds[kind as usize];
+            let form = rows.form_of(node).unwrap_or(0);
+            let mut prefix = (kind as u64) << below_kind;
+            let mut free = below_kind;
+            let mut whole = rows.strings_of(node).len() <= declared.strings.len();
+            for field in &declared.identity {
+                let (bits, value) = match *field {
+                    IdentityField::Flag(at) => (1, u64::from(spec.form_has(kind, form, at))),
+                    IdentityField::String(column) => (
+                        string,
+                        rows.symbol(node, column).map_or(0, |symbol| {
+                            u64::from(text_rank[symbol.first_seen() as usize]) + 1
+                        }),
+                    ),
+                };
+                if bits >= free {
+                    whole = false;
+                    break;
+                }
+                free -= bits;
+                prefix |= value << free;
+            }
+            prefix | u64::from(!whole)
+        })
+        .collect()
+}
+
+fn by_prefix(x: u64, y: u64, compare_rest: impl FnOnce() -> Ordering) -> Ordering {
+    match (x >> 1).cmp(&(y >> 1)) {
+        Ordering::Equal if (x | y) & 1 == 0 => Ordering::Equal,
+        Ordering::Equal => compare_rest(),
+        order => order,
+    }
+}
+
+// Positions by rank, those of one rank in position order.
+fn by_rank(ranks: &[u32]) -> Vec<u32> {
+    let mut start = vec![0u32; ranks.len() + 1];
+    for &rank in ranks {
+        start[rank as usize + 1] += 1;
+    }
+    for at in 0..ranks.len() {
+        start[at + 1] += start[at];
+    }
+    let mut order = vec![0u32; ranks.len()];
+    for (at, &rank) in ranks.iter().enumerate() {
+        order[start[rank as usize] as usize] = at as u32;
+        start[rank as usize] += 1;
+    }
+    order
+}
+
 impl Prefix {
     /// Numbers what the first `size` nodes' roots reach, which no later node joins.
     pub(super) fn number(&self) -> Done<Numbering> {
@@ -69,46 +170,19 @@ impl Prefix {
             edges.end_node();
         }
         let text_rank = text_ranks(rows);
-        let compare_text = |x: Option<Symbol>, y: Option<Symbol>| match (x, y) {
-            (None, None) => Ordering::Equal,
-            (None, Some(_)) => Ordering::Less,
-            (Some(_), None) => Ordering::Greater,
-            (Some(x), Some(y)) => {
-                text_rank[x.first_seen() as usize].cmp(&text_rank[y.first_seen() as usize])
-            }
-        };
-        let rank = rank_in_order(&edges, |x, y| {
-            let (left, right) = (reached[x as usize], reached[y as usize]);
-            let kind = rows.kind_of(left);
-            let kinds = kind.cmp(&rows.kind_of(right));
-            if kinds != Ordering::Equal {
-                return kinds;
-            }
-            let (left_form, right_form) = (rows.form_of(left), rows.form_of(right));
-            let flag =
-                |form: Option<usize>, flag: usize| spec.form_has(kind, form.unwrap_or(0), flag);
-            for field in &spec.kinds[kind as usize].identity {
-                let order = match *field {
-                    IdentityField::Flag(at) => flag(left_form, at).cmp(&flag(right_form, at)),
-                    IdentityField::String(column) => {
-                        compare_text(rows.symbol(left, column), rows.symbol(right, column))
-                    }
-                };
-                if order != Ordering::Equal {
-                    return order;
-                }
-            }
-            // Members the spec does not know are one identity field, after its own (§6).
-            let known = spec.kinds[kind as usize].strings.len();
-            let unknown = |node: i32| rows.strings_of(node).get(known).copied().flatten();
-            compare_text(unknown(left), unknown(right))
+        let prefix = prefixes(spec, rows, &reached, &text_rank);
+        let order = identity_order(spec, rows, &text_rank);
+        let nodes = &reached;
+        let rank = rank_in_order(&edges, move |x, y| {
+            by_prefix(prefix[x as usize], prefix[y as usize], || {
+                order(nodes[x as usize], nodes[y as usize])
+            })
         });
-        let mut by_rank: Vec<usize> = (0..reached.len()).collect();
-        by_rank.sort_by_key(|&at| rank[at]);
+        let by_rank = by_rank(&rank);
         let numbering = spec.numbering.as_ref();
         let mut tables: Vec<Vec<i32>> = vec![Vec::new(); spec.kinds.len()];
         for &at in &by_rank {
-            let node = reached[at];
+            let node = reached[at as usize];
             tables[rows.kind_of(node) as usize].push(node);
         }
         if let Some(numbering) = numbering {
@@ -207,6 +281,49 @@ fn visit(
             }
             if !trie.below.is_empty() {
                 visit(spec, rows, target, &trie.below, in_rank, visited, roots);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{by_prefix, identity_order, prefixes, text_ranks};
+    use crate::spec::Spec;
+    use crate::store::Store;
+
+    #[test]
+    fn packed_identities_order_nodes_as_their_fields_do() {
+        let corpus = concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/");
+        let read = |path: &str| std::fs::read_to_string(format!("{corpus}{path}")).expect(path);
+        let spec = Arc::new(Spec::compile(&read("specs/micro-sbom.json")).expect("a spec"));
+        let document = read("documents/spec-example.json");
+        // The first package again, told apart only by a member the spec does not know.
+        let key = document.find(r#""k""#).expect("a package block");
+        let open = key + document[key..].find('{').expect("a package");
+        let first = &document[open..open + document[open..].find('}').expect("its end")];
+        let end = open + document[open..].find(']').expect("the block's end");
+        let extended = format!(
+            "{},{first},\"z\":1}}{}",
+            document[..end].trim_end(),
+            &document[end..]
+        );
+        for text in [document, extended] {
+            let mut store = Store::new(spec.clone());
+            store.load(text.as_bytes()).expect("loads");
+            let prefix = store.prefix(store.size()).expect("a prefix");
+            let rows = prefix.records();
+            let nodes: Vec<i32> = (0..rows.size as i32).collect();
+            let text_rank = text_ranks(rows);
+            let packed = prefixes(&spec, rows, &nodes, &text_rank);
+            let order = identity_order(&spec, rows, &text_rank);
+            for &x in &nodes {
+                for &y in &nodes {
+                    let (px, py) = (packed[x as usize], packed[y as usize]);
+                    assert_eq!(by_prefix(px, py, || order(x, y)), order(x, y), "{x} {y}");
+                }
             }
         }
     }
