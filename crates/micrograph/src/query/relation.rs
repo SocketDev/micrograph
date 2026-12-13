@@ -9,7 +9,7 @@ mod within;
 
 use std::sync::Arc;
 
-use counting::PairCount;
+use counting::{Order, PairCount, Sink, keeping};
 pub use cyclic::Cyclic;
 pub use depth::Depth;
 pub use dominators::Dominated;
@@ -1403,15 +1403,20 @@ impl Relation {
     }
 
     pub fn counts(&self, work: &mut Work) -> Done<Vec<(i32, i32, Count)>> {
-        Ok(self
-            .tally(work)?
-            .0
-            .into_iter()
-            .map(|pair| {
-                let (source, target) = self.ids(&pair);
-                (source, target, pair.count)
-            })
-            .collect())
+        let mut held = work.ticket();
+        let mut found = Vec::new();
+        let sorted = self.each_pair(work, &mut |pair, bytes, _| {
+            held.room(&mut found, 1)?;
+            held.join(bytes);
+            let (source, target) = self.ids(&pair);
+            found.push((source, target, pair.count));
+            Ok(())
+        })?;
+        if !sorted {
+            charge_sort(found.len(), work)?;
+            found.sort_unstable_by_key(|&(source, target, _)| (source, target));
+        }
+        Ok(found)
     }
 
     fn ids(&self, pair: &PairCount) -> (i32, i32) {
@@ -1424,6 +1429,18 @@ impl Relation {
     // Per source and target with a path, by source and target, the count of its paths and the
     // most states one has.
     fn tally(&self, work: &mut Work) -> Done<(Vec<PairCount>, Ticket)> {
+        let mut held = work.ticket();
+        let mut found = Vec::new();
+        let sorted = self.each_pair(work, &mut keeping(&mut found, &mut held))?;
+        if !sorted {
+            charge_sort(found.len(), work)?;
+            found.sort_unstable_by_key(|pair| (pair.partition, pair.group));
+        }
+        Ok((found, held))
+    }
+
+    // Each source and target with a path, by source and target when it returns true.
+    fn each_pair(&self, work: &mut Work, sink: &mut Sink) -> Done<bool> {
         let _lists = work.take(
             self.roots.len() * size_of::<&[(i32, i32)]>()
                 + self.targets.len() * size_of::<&[i32]>(),
@@ -1434,10 +1451,10 @@ impl Relation {
             .map(|(_, roots)| roots.as_slice())
             .collect();
         let groups: Vec<&[i32]> = self.targets.chunks(1).collect();
-        let (mut found, held) = self.tallied(&partitions, &groups, work)?;
-        charge_sort(found.len(), work)?;
-        found.sort_unstable_by_key(|pair| (pair.partition, pair.group));
-        Ok((found, held))
+        let tallying = self.tallied(&partitions, &groups, work)?;
+        let sorted = tallying.sorted(Order::Partitions);
+        self.summed(tallying, &partitions, sink, work)?;
+        Ok(sorted)
     }
 
     /// Visits each walked source and node of a root state that starts a path.
@@ -2283,25 +2300,43 @@ impl Relation {
         let groups: Vec<&[i32]> = (0..listing.packages.len() as u32)
             .map(|package| listing.dependencies(package))
             .collect();
-        let (mut found, mut held) = listing.relation.tallied(&partitions, &groups, work)?;
-        drop((partitions, groups, lists));
-        charge_sort(found.len(), work)?;
-        found.sort_unstable_by_key(|pair| (pair.group, pair.partition));
-        let mut partitions: Held<(u32, u32)> = Held::new(work);
+        let tallying = listing.relation.tallied(&partitions, &groups, work)?;
+        let mut pairs: Held<(u32, u32)> = Held::new(work);
         let mut totals = Counted::new(Counts::default(), work)?;
         let mut bound = Bound::new(cap);
-        for pair in found {
+        let mut take = |pair: PairCount, bytes: Ticket, work: &mut Work| -> Done<()> {
             bound.add(&pair.count, pair.longest);
-            partitions.push((pair.group, pair.partition))?;
-            held.release(pair.count.heap_bytes());
+            pairs.push((pair.group, pair.partition))?;
+            drop(bytes);
             if total {
                 totals.grow(work, |totals, held, _| totals.push(pair.count, held))?;
             }
+            Ok(())
+        };
+        if tallying.sorted(Order::Groups) {
+            listing
+                .relation
+                .summed(tallying, &partitions, &mut take, work)?;
+        } else {
+            let mut held = work.ticket();
+            let mut found = Vec::new();
+            listing.relation.summed(
+                tallying,
+                &partitions,
+                &mut keeping(&mut found, &mut held),
+                work,
+            )?;
+            charge_sort(found.len(), work)?;
+            found.sort_unstable_by_key(|pair| (pair.group, pair.partition));
+            for pair in found {
+                held.release(pair.count.heap_bytes());
+                take(pair, work.ticket(), work)?;
+            }
         }
-        drop(held);
+        drop((partitions, groups, lists));
         bound.afforded(work)?;
-        listing.apart = targets_disjoint(&listing, &partitions, work)?;
-        listing.partitions = partitions.into_vec();
+        listing.apart = targets_disjoint(&listing, &pairs, work)?;
+        listing.partitions = pairs.into_vec();
         listing.totals = total.then(|| totals.into_inner());
         drop(scratch);
         Ok(listing)
