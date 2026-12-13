@@ -125,6 +125,21 @@ impl Owners {
         self.by_key.get(key).map(|&at| &self.owners[at])
     }
 
+    /// The declaration `owner` is read under (§8 Records). Not `declaration_of`
+    /// its spec, which names shared types by keys two readers number apart.
+    pub fn declaration(&self, owner: &Owner) -> Arc<Declared> {
+        match &owner.declared {
+            Some(declared) => declared.clone(),
+            None => {
+                let built_in = self
+                    .built_ins
+                    .get(&owner.name)
+                    .expect("an undeclared overlay is a built-in");
+                declaration_of(&owner.name, built_in)
+            }
+        }
+    }
+
     /// The index in `all` of the owner `key` names.
     pub fn index(&self, key: &str) -> Option<usize> {
         self.by_key.get(key).copied()
