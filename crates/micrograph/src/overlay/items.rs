@@ -12,6 +12,7 @@ use crate::overlay::forms::{FormRecord, Reading, is_position, read_form};
 use crate::overlay::json::{Ascending, Id, Pool, json_string};
 use crate::overlay::registry::Declaration;
 use crate::overlay::types::{Type, ValueType, object_type, property_at};
+use crate::util::interner::Symbol;
 use crate::util::js::{self, compare_code_units};
 use crate::util::stack::deeper;
 
@@ -297,14 +298,13 @@ enum ColumnAt {
 // An object's items have a column per member; any other item one column.
 enum Columns {
     Whole(ColumnAt),
-    Members(Vec<(String, ColumnAt)>),
+    Members(Vec<(Symbol, ColumnAt)>),
 }
 
 struct ReadSpace {
     space: Space,
     count: Option<f64>,
     // By an item number's bits: a document may name any number, and only those it names are kept.
-    items: HashMap<u64, ReadValue>,
     held: HashSet<u64>,
     refused: HashSet<u64>,
     most: Option<f64>,
@@ -528,7 +528,6 @@ impl ItemReader {
         self.spaces.push(ReadSpace {
             space,
             count: None,
-            items: HashMap::default(),
             held: HashSet::default(),
             refused: HashSet::default(),
             most: None,
@@ -571,11 +570,9 @@ impl ItemReader {
     ) -> Read<ReadValue> {
         let key = number.to_bits();
         let read = &mut self.spaces[space];
-        read.held.insert(key);
+        // An item read before assembles alike, so only its first read is charged and checked.
+        let first = read.held.insert(key) || read.refused.contains(&key);
         read.most = Some(read.most.map_or(number, |most| most.max(number)));
-        if let Some(&known) = read.items.get(&key) {
-            return Ok(known);
-        }
         let columns = self.columns_of(reader, space)?;
         if let Some(count) = self.spaces[space].count
             && number >= count
@@ -591,16 +588,14 @@ impl ItemReader {
                 ),
             );
         }
-        match self.assemble(reader, space, &columns, number) {
-            Ok(read) => {
-                self.spaces[space].items.insert(key, read);
-                Ok(read)
-            }
-            Err(refusal) => {
-                self.spaces[space].refused.insert(key);
-                Err(refusal)
-            }
-        }
+        let read = self.assemble(reader, space, &columns, number);
+        let read = match first {
+            true => read.and_then(|read| self.admit(reader, space, number, read)),
+            false => read,
+        };
+        read.inspect_err(|_| {
+            self.spaces[space].refused.insert(key);
+        })
     }
 
     fn assemble(
@@ -623,11 +618,11 @@ impl ItemReader {
                 }
             },
             Columns::Members(columns) => {
-                let mut members = Vec::new();
+                let mut members = Vec::with_capacity(columns.len());
                 let mut counted = NOTHING;
                 for (member, at) in columns {
                     if let Some(each) = self.column_value(reader, at, number)? {
-                        members.push((reader.pool().symbol(member)?, each.value));
+                        members.push((*member, each.value));
                         counted = beside(counted, each.counted);
                     }
                 }
@@ -637,12 +632,22 @@ impl ItemReader {
                 }
             }
         };
-        reader.charge_items(&id, read.counted)?;
+        Ok(read)
+    }
+
+    fn admit(
+        &self,
+        reader: &mut RecordReader<'_>,
+        space: usize,
+        number: f64,
+        read: ReadValue,
+    ) -> Read<ReadValue> {
         let held = &self.spaces[space].space;
+        reader.charge_items(&held.id, read.counted)?;
         if held.shared && !held.type_.accepts(reader.pool_ref(), read.value) {
             return refused(
                 "O3",
-                &*id,
+                &*held.id,
                 format!("has an item {} its type refuses", js::number(number)),
             );
         }
@@ -660,7 +665,7 @@ impl ItemReader {
                 let mut columns = Vec::with_capacity(properties.len());
                 for (member, below) in properties {
                     let at = self.column(reader, space, &chunk_spot(&id, member), below)?;
-                    columns.push((member.clone(), at));
+                    columns.push((reader.pool().symbol(member)?, at));
                 }
                 Columns::Members(columns)
             }

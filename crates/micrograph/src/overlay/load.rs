@@ -718,35 +718,31 @@ pub fn load(
     let graph = Graph::new(&spec, records);
     let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(options.tree_budget));
     let read = read_overlays(&spec, &owners, &overlay, &mut pool, &mut trees, budget);
-    let read = read.map_err(|refusal| match refusal {
+    let mut read = read.map_err(|refusal| match refusal {
         Refusal::Overlay(error) => Refusal::Overlay(owners.written_error(&error)),
         other => other,
     })?;
-    let mut values = Pool::default();
-    let mut copied: HashMap<Id, Id> = HashMap::default();
-    let placeholder = values.null()?;
+    let placeholder = pool.null()?;
+    for LoadedRecord { reading, .. } in read.iter_mut().flat_map(|(.., loaded)| loaded) {
+        let mut used = vec![false; reading.listed.len()];
+        for k in reading.used() {
+            used[k] = true;
+        }
+        for (value, used) in reading.listed.iter_mut().zip(used) {
+            if !used {
+                *value = placeholder;
+            }
+        }
+    }
+    let records = read.iter().flat_map(|(.., loaded)| loaded);
+    let retained = pool.retain(records.flat_map(|record| record.reading.listed.iter().copied()));
     let mut overlays = Vec::with_capacity(read.len());
     for (key, kind, repeatable, mut loaded) in read {
         let mut valued = 0;
         let depth = trees.depth(&kind)?;
         for LoadedRecord { reading, .. } in &mut loaded {
-            let mut used = vec![false; reading.listed.len()];
-            for k in reading.used() {
-                used[k] = true;
-            }
-            for (k, value) in reading.listed.iter_mut().enumerate() {
-                *value = if used[k] {
-                    match copied.get(value) {
-                        Some(&known) => known,
-                        None => {
-                            let into = values.copy(&pool, *value)?;
-                            copied.insert(*value, into);
-                            into
-                        }
-                    }
-                } else {
-                    placeholder
-                };
+            for value in &mut reading.listed {
+                *value = retained.id(*value).expect("a listed value is kept");
             }
             reading.shrink_to_fit();
             valued += reading.valued;
@@ -757,13 +753,11 @@ pub fn load(
             valued,
         )?);
     }
-    drop(pool);
-    values.drop_index();
-    values.shrink_to_fit();
+    drop(retained);
     trees.settle();
     Ok(Loaded {
         owners,
-        values,
+        values: pool,
         overlays,
         trees,
         declarations: std::mem::take(&mut overlay.members),
