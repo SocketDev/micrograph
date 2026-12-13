@@ -25,7 +25,7 @@ use crate::util::bytes::{HeapBytes, grown_table, table_bytes, table_bytes_for};
 use crate::util::hybrid::HybridSet;
 use crate::util::interner::Symbol;
 use crate::util::js::number;
-use crate::work::{Counted, Done, Fail, Held, Ticket, Work, fit};
+use crate::work::{Counted, Done, Fail, Held, Room, Ticket, Work, fit};
 use hashbrown::HashTable;
 use hashbrown::hash_table::Entry as Slot;
 use lister::{Lister, Shared};
@@ -49,16 +49,16 @@ pub enum Answers {
 // For paths no class shares states on a cycle through a crossing, so each of §1's is one here.
 pub struct Reading {
     nodes: Vec<i32>,
-    // Per state, the source of its class when the class is one source's own, or -1.
+    // Per state, the source of its class when the class is one source's own, or -1; for paths.
     own: Vec<i32>,
     edges: Lists,
-    // Per edge entry, the source a crossing enters, or -1.
+    // Per edge entry, the source a crossing enters, or -1; for paths.
     enters: Vec<i32>,
     // Per answer source, ascending, its distinct root states with the source each starts.
     roots: Vec<(i32, Vec<(i32, i32)>)>,
     // Each component after every component it reaches.
     components: Components,
-    // Per component, the component of each edge entry leaving it.
+    // Per component, the component of each edge entry leaving it; for paths.
     leaving: Lists,
     // The same, each component once, ascending.
     below: Lists,
@@ -455,7 +455,6 @@ impl HeapBytes for Graph {
         let Graph {
             states,
             edges,
-            enters,
             roots,
             classes,
             crossings,
@@ -464,7 +463,6 @@ impl HeapBytes for Graph {
         } = self;
         states.heap_bytes()
             + edges.heap_bytes()
-            + enters.heap_bytes()
             + roots.heap_bytes()
             + classes.heap_bytes()
             + crossings.heap_bytes()
@@ -758,14 +756,13 @@ enum Class {
 }
 
 struct Graph {
-    states: Vec<(usize, i32)>,
+    states: Vec<(u32, i32)>,
     edges: Lists,
-    enters: Vec<i32>,
     roots: Vec<(i32, Vec<(i32, i32)>)>,
     // Per class, a source whose reading it shares, and its key.
     classes: Vec<(i32, Class)>,
-    // Each crossing edge, as its state and its index in `edges`.
-    crossings: Vec<(i32, usize)>,
+    // Each crossing edge, as its state, its index in `edges` and the source it enters.
+    crossings: Vec<(i32, usize, i32)>,
     flagged: Vec<Vec<i32>>,
     entered: Vec<(i32, i32)>,
 }
@@ -780,8 +777,8 @@ struct Reader<'a> {
     ids: FxMap<Class, usize>,
     classes: Vec<(i32, Class)>,
     leaving: Vec<Option<Leaving>>,
-    states: Vec<(usize, i32)>,
-    at: FxMap<(usize, i32), i32>,
+    states: Vec<(u32, i32)>,
+    at: HashTable<u32>,
     held: Ticket,
 }
 
@@ -791,6 +788,30 @@ struct Leaving {
     name: Option<Symbol>,
     shadow: Option<Shadow>,
     free: Option<usize>,
+}
+
+// The states' indices, hashed by the state each names.
+struct Indexed<'s>(&'s mut HashTable<u32>, &'s [(u32, i32)]);
+
+impl Room for Indexed<'_> {
+    fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+
+    fn grown(&self, more: usize) -> Option<usize> {
+        grown_table(self.0.len(), self.0.capacity(), more)
+    }
+
+    fn bytes_at(&self, capacity: usize) -> usize {
+        table_bytes::<u32>(capacity)
+    }
+
+    fn grow_to(&mut self, capacity: usize) {
+        let states = self.1;
+        let more = capacity - self.0.len();
+        self.0
+            .reserve(more, |&id| FxBuildHasher.hash_one(states[id as usize]));
+    }
 }
 
 enum Shadow {
@@ -855,15 +876,24 @@ impl<'a> Reader<'a> {
         } else {
             self.free(class)?
         };
+        let Ok(class) = u32::try_from(class) else {
+            return crate::work::error("More classes than an index can name");
+        };
         let state = (class, node);
-        if let Some(&id) = self.at.get(&state) {
-            return Ok(id);
+        let hash = FxBuildHasher.hash_one(state);
+        let states = &self.states;
+        if let Some(&id) = self.at.find(hash, |&id| states[id as usize] == state) {
+            return Ok(id as i32);
         }
-        self.held.room(&mut self.at, 1)?;
+        let Ok(id) = i32::try_from(self.states.len()) else {
+            return crate::work::error("More states than an index can name");
+        };
         self.held.room(&mut self.states, 1)?;
-        let id = self.states.len() as i32;
-        self.at.insert(state, id);
         self.states.push(state);
+        let states = &self.states;
+        self.held.room(&mut Indexed(&mut self.at, states), 1)?;
+        let rehash = |&id: &u32| FxBuildHasher.hash_one(states[id as usize]);
+        self.at.insert_unique(hash, id as u32, rehash);
         Ok(id)
     }
 
@@ -955,12 +985,12 @@ impl<'a> Reader<'a> {
         self.held.room(&mut start, 1)?;
         start.push(0);
         let mut targets = Vec::new();
-        let mut enters = Vec::new();
         let mut crossings = Vec::new();
         let mut entered_flagged = Vec::new();
         let mut next = 0;
         while next < self.states.len() {
             let (class, node) = self.states[next];
+            let class = class as usize;
             let source = self.classes[class].0;
             work.one()?;
             if !passes(self.through, node) {
@@ -979,9 +1009,7 @@ impl<'a> Reader<'a> {
                 }
                 let id = self.id(class, child, work)?;
                 self.held.room(&mut targets, 1)?;
-                self.held.room(&mut enters, 1)?;
                 targets.push(id);
-                enters.push(-1);
             }
             if let Some(entry) = self.entry
                 && model.crossing(node)
@@ -1004,10 +1032,8 @@ impl<'a> Reader<'a> {
                         let id = self.id(class, root, work)?;
                         self.held.room(&mut crossings, 1)?;
                         self.held.room(&mut targets, 1)?;
-                        self.held.room(&mut enters, 1)?;
-                        crossings.push((next as i32, targets.len()));
+                        crossings.push((next as i32, targets.len(), entered));
                         targets.push(id);
-                        enters.push(entered);
                     }
                 }
             }
@@ -1018,7 +1044,6 @@ impl<'a> Reader<'a> {
         let graph = Graph {
             states: self.states,
             edges: Lists { start, targets },
-            enters,
             roots,
             classes: self.classes,
             crossings,
@@ -1055,7 +1080,7 @@ fn read(
         ids: FxMap::default(),
         classes: Vec::new(),
         states: Vec::new(),
-        at: FxMap::default(),
+        at: HashTable::new(),
         leaving: Vec::new(),
         held: work.ticket(),
     };
@@ -1082,12 +1107,11 @@ fn crossed(
 ) -> Done<(Vec<i32>, FxSet<Option<Symbol>>)> {
     work.steps(graph.crossings.len())?;
     let (mut reads, mut cycles) = (Vec::new(), Vec::new());
-    for &(state, at) in &graph.crossings {
+    for &(state, at, entered) in &graph.crossings {
         let component = components.of[state as usize];
         if components.of[graph.edges.targets[at] as usize] == component {
             held.room(&mut cycles, 1)?;
             cycles.push(component);
-            let entered = graph.enters[at];
             if !apart.reads.contains(&entered) {
                 held.room(&mut reads, 1)?;
                 reads.push(entered);
@@ -1100,7 +1124,8 @@ fn crossed(
         let members = components.members.of(component);
         work.steps(members.len())?;
         for &member in members {
-            if let (_, Class::Alike(None, name)) = graph.classes[graph.states[member as usize].0]
+            let class = graph.states[member as usize].0 as usize;
+            if let (_, Class::Alike(None, name)) = graph.classes[class]
                 && !apart.free.contains(&name)
             {
                 held.room(&mut names, 1)?;
@@ -1151,14 +1176,28 @@ impl Reading {
         let Graph {
             states,
             mut edges,
-            mut enters,
             roots,
             classes,
+            crossings,
             flagged,
             entered: entering,
-            ..
         } = graph;
+        let paths = bounds.answers == Answers::Paths;
         let int = size_of::<i32>();
+        let total = edges.targets.len();
+        let mut enters = Vec::new();
+        if paths {
+            work.steps(total + crossings.len())?;
+            reading.add(total * int)?;
+            enters.reserve_exact(total);
+            enters.resize(total, -1);
+            for &(_, at, source) in &crossings {
+                enters[at] = source;
+            }
+        }
+        let crossings_bytes = crossings.heap_bytes();
+        drop(crossings);
+        reading.release(crossings_bytes);
         work.steps(3 * states.len() + entering.len())?;
         reading.add((states.len() + 1 + entering.len()) * int)?;
         let mut start = Vec::with_capacity(states.len() + 1);
@@ -1181,33 +1220,42 @@ impl Reading {
         drop(entering);
         reading.release(entering_bytes);
         let mut entered = Lists { start, targets };
-        reading.add(2 * states.len() * int)?;
-        let mut own = Vec::with_capacity(states.len());
+        reading.add(if paths { 2 } else { 1 } * states.len() * int)?;
+        let mut own = Vec::new();
+        if paths {
+            own.reserve_exact(states.len());
+            own.extend(
+                states
+                    .iter()
+                    .map(|&(class, _)| match classes[class as usize].1 {
+                        Class::Own(source) => source,
+                        Class::Alike(..) => -1,
+                    }),
+            );
+        }
         let mut nodes: Vec<i32> = Vec::with_capacity(states.len());
-        for &(class, node) in &states {
+        for &(_, node) in &states {
             work.tick()?;
-            own.push(match classes[class].1 {
-                Class::Own(source) => source,
-                Class::Alike(..) => -1,
-            });
             nodes.push(node);
         }
         let dropped = states.heap_bytes() + classes.heap_bytes();
         drop((states, classes));
         reading.release(dropped);
         let count = components.members.count();
-        let total = edges.targets.len();
         work.steps(count + nodes.len() + total)?;
-        let mut lists = work.take(2 * (count + 1 + total) * int)?;
+        let kinds = if paths { 2 } else { 1 };
+        let mut lists = work.take(kinds * (count + 1 + total) * int)?;
         let mut leaving = Lists::default();
         let mut below = Lists::default();
-        leaving.start.reserve_exact(count);
+        if paths {
+            leaving.start.reserve_exact(count);
+            leaving.targets.reserve_exact(total);
+        }
         below.start.reserve_exact(count);
-        leaving.targets.reserve_exact(total);
         below.targets.reserve_exact(total);
         for component in 0..count as i32 {
             work.tick()?;
-            let from = leaving.targets.len();
+            let at = below.targets.len();
             let out = components
                 .members
                 .of(component)
@@ -1215,14 +1263,14 @@ impl Reading {
                 .flat_map(|&member| edges.of(member))
                 .map(|&to| components.of[to as usize])
                 .filter(|&to| to != component);
-            leaving.targets.extend(out);
-            let out = &leaving.targets[from..];
-            charge_sort(out.len(), work)?;
-            let at = below.targets.len();
-            below.targets.extend_from_slice(out);
+            below.targets.extend(out);
+            if paths {
+                leaving.targets.extend_from_slice(&below.targets[at..]);
+                leaving.start.push(leaving.targets.len() as i32);
+            }
+            charge_sort(below.targets.len() - at, work)?;
             let distinct = sort_dedup(&mut below.targets[at..]);
             below.targets.truncate(at + distinct);
-            leaving.start.push(leaving.targets.len() as i32);
             below.start.push(below.targets.len() as i32);
         }
         fit(&mut leaving.targets, &mut lists)?;
@@ -3089,12 +3137,13 @@ mod tests {
     use std::sync::Arc;
     use std::time::Instant;
 
-    use super::{Apart, Bounds, Chain, Reading, Relation, WhyItems, crossed, read};
+    use super::{Answers, Apart, Bounds, Chain, Reading, Relation, WhyItems, crossed, read};
     use crate::graph::records::Records;
     use crate::query::model::Model;
     use crate::query::subjects::Listers;
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
+    use crate::util::bytes::HeapBytes;
     use crate::work::{Done, Meter, Work, unmetered};
 
     fn relation(
@@ -3138,6 +3187,32 @@ mod tests {
             asked: Instant::now(),
         };
         assert!(build(&mut Work::new("test", &meter)).is_err());
+    }
+
+    #[test]
+    fn keeps_for_reach_only_what_reach_reads() {
+        let spec = Arc::new(Spec::compile(ROUTES).expect("spec"));
+        let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
+        let model = Model::testing(&spec, "route", records);
+        let from = spec.walks[model.walk].from;
+        let read = |answers| {
+            let bounds = Bounds {
+                answers,
+                ..Bounds::default()
+            };
+            let (reading, _held) =
+                Reading::read(&model, from, &[6, 7], bounds, &mut unmetered()).expect("read");
+            reading
+        };
+        let (reach, paths) = (read(Answers::Reach), read(Answers::Paths));
+        assert_eq!(reach.nodes, paths.nodes);
+        assert_eq!(reach.below.targets, paths.below.targets);
+        assert!(
+            reach.own.is_empty() && reach.enters.is_empty() && reach.leaving.targets.is_empty()
+        );
+        assert_eq!(paths.own.len(), paths.nodes.len());
+        assert_eq!(paths.enters.len(), paths.edges.targets.len());
+        assert!(reach.heap_bytes() < paths.heap_bytes());
     }
 
     #[test]

@@ -831,12 +831,13 @@ impl Engine {
         (sources, through): (&[i32], Through),
         work: &mut Work,
     ) -> Done<Arc<Reading>> {
+        let answers = answers_of(entry, answers);
         work.steps(sources.len() + through.map_or(0, |through| through.len()))?;
         let keyed = work.take(size_of_val(sources))?;
         let key = ReadingKey {
             walk: model.walk,
             entry,
-            answers: answers_of(entry, answers),
+            answers,
             sources: sources.to_vec(),
             narrowed: None,
             through: through.cloned(),
@@ -870,12 +871,13 @@ impl Engine {
         (span, sources, targets): (Span, &[i32], &[i32]),
         work: &mut Work,
     ) -> Done<Arc<Reading>> {
+        let answers = answers_of(entry, answers);
         work.steps(sources.len() + targets.len())?;
         let keyed = work.take(size_of_val(sources) + size_of_val(targets))?;
         let key = ReadingKey {
             walk: model.walk,
             entry,
-            answers: answers_of(entry, answers),
+            answers,
             sources: sources.to_vec(),
             narrowed: Some((span, targets.to_vec())),
             through: None,

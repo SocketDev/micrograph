@@ -28,6 +28,17 @@ describe('introducedBy', () => {
     ])
   })
 
+  it('leaves the paths answers of the same packages as on a fresh engine', async () => {
+    const doc = JSON.parse(example('micro-sbom.md'))
+    const packages = Q.nodes('package', 'id', FAILUREACCESS)
+    const paths = Q.paths('group', Q.nodes('dependencyGroup'), packages.listers('subject', 'dependency'))
+    const warm = queryEngine(MICRO_SBOM_SPEC, doc)
+    await valueOf(warm, Q.introducedBy('use', packages), 'subjects')
+    const fresh = queryEngine(MICRO_SBOM_SPEC, doc)
+    expect((await valueOf(warm, paths.count(), 'count')).value).toEqual((await valueOf(fresh, paths.count(), 'count')).value)
+    expect((await valueOf(warm, paths.graph(), 'graph')).value).toEqual((await valueOf(fresh, paths.graph(), 'graph')).value)
+  })
+
   it('refuses a spec with no domain and packages of another kind', async () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, JSON.parse(example('micro-sbom.md')))
     expect(refusal(() => engine.compile(Q.introducedBy('use', Q.nodes('package'))))).toBeUndefined()
