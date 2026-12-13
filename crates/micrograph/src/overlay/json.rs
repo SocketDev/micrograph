@@ -109,6 +109,80 @@ impl HeapBytes for Pool {
     }
 }
 
+/// Values read and added to as a pool holds them: one space of ids and of
+/// symbols, equal values under one id, an object's members sorted by name
+/// in code-unit order, and canonical JSON (§6).
+pub trait Values {
+    fn view(&self, id: Id) -> View<'_>;
+    fn is_absent(&self, id: Id) -> bool;
+    fn name(&self, symbol: Symbol) -> &str;
+    fn known_symbol(&self, name: &str) -> Option<Symbol>;
+    fn write(&self, id: Id, out: &mut String);
+    fn symbol(&mut self, name: &str) -> Done<Symbol>;
+    fn number(&mut self, value: f64) -> Done<Id>;
+    fn text(&mut self, value: &str) -> Done<Id>;
+    fn array(&mut self, elements: &[Id]) -> Done<Id>;
+    fn object(&mut self, members: Vec<(Symbol, Id)>) -> Done<Id>;
+
+    fn canonical(&self, id: Id) -> String {
+        let mut out = String::new();
+        self.write(id, &mut out);
+        out
+    }
+
+    fn member(&self, id: Id, name: Symbol) -> Option<Id> {
+        match self.view(id) {
+            View::Object(members) => members
+                .iter()
+                .find(|(each, _)| *each == name)
+                .map(|&(_, member)| member),
+            _ => None,
+        }
+    }
+}
+
+impl Values for Pool {
+    fn view(&self, id: Id) -> View<'_> {
+        Pool::view(self, id)
+    }
+
+    fn is_absent(&self, id: Id) -> bool {
+        Pool::is_absent(self, id)
+    }
+
+    fn name(&self, symbol: Symbol) -> &str {
+        Pool::name(self, symbol)
+    }
+
+    fn known_symbol(&self, name: &str) -> Option<Symbol> {
+        Pool::known_symbol(self, name)
+    }
+
+    fn write(&self, id: Id, out: &mut String) {
+        Pool::write(self, id, out)
+    }
+
+    fn symbol(&mut self, name: &str) -> Done<Symbol> {
+        Pool::symbol(self, name)
+    }
+
+    fn number(&mut self, value: f64) -> Done<Id> {
+        Pool::number(self, value)
+    }
+
+    fn text(&mut self, value: &str) -> Done<Id> {
+        Pool::text(self, value)
+    }
+
+    fn array(&mut self, elements: &[Id]) -> Done<Id> {
+        Pool::array(self, elements)
+    }
+
+    fn object(&mut self, members: Vec<(Symbol, Id)>) -> Done<Id> {
+        Pool::object(self, members)
+    }
+}
+
 enum Candidate<'a> {
     Scalar(Node),
     Array(&'a [Id]),
@@ -483,9 +557,7 @@ impl Pool {
 
     /// Its canonical JSON (§6).
     pub fn canonical(&self, id: Id) -> String {
-        let mut out = String::new();
-        self.write(id, &mut out);
-        out
+        Values::canonical(self, id)
     }
 
     pub fn write(&self, id: Id, out: &mut String) {
@@ -557,13 +629,7 @@ impl Pool {
     }
 
     pub fn member(&self, id: Id, name: Symbol) -> Option<Id> {
-        match self.view(id) {
-            View::Object(members) => members
-                .iter()
-                .find(|(each, _)| *each == name)
-                .map(|&(_, member)| member),
-            _ => None,
-        }
+        Values::member(self, id, name)
     }
 
     pub fn as_text(&self, id: Id) -> Option<&str> {

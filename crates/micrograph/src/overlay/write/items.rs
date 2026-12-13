@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use crate::overlay::chunks::chunk_spot;
 use crate::overlay::items::{BASE64, Space, element_space, held_space};
-use crate::overlay::json::{Id, Pool, View};
+use crate::overlay::json::{Id, Values, View};
 use crate::overlay::types::{Type, ValueType};
 use crate::overlay::write::texts;
 use crate::util::seeded::{HashMap, HashSet};
@@ -67,7 +67,7 @@ pub struct ItemColumn {
 }
 
 // A map is the list of its entries, `{key, value}` in key order.
-fn entries(pool: &mut Pool, value: Id) -> Done<Vec<Id>> {
+fn entries(pool: &mut impl Values, value: Id) -> Done<Vec<Id>> {
     let View::Object(members) = pool.view(value) else {
         return error("A map type holds no object");
     };
@@ -83,7 +83,7 @@ fn entries(pool: &mut Pool, value: Id) -> Done<Vec<Id>> {
         .collect()
 }
 
-fn elements(pool: &mut Pool, type_: &ValueType, value: Id) -> Done<Vec<Id>> {
+fn elements(pool: &mut impl Values, type_: &ValueType, value: Id) -> Done<Vec<Id>> {
     match (type_, pool.view(value)) {
         (ValueType::Map { .. }, _) => entries(pool, value),
         (_, View::Array(elements)) => Ok(elements.to_vec()),
@@ -91,7 +91,7 @@ fn elements(pool: &mut Pool, type_: &ValueType, value: Id) -> Done<Vec<Id>> {
     }
 }
 
-fn member_of(pool: &Pool, value: Id, member: &str) -> Option<Id> {
+fn member_of(pool: &impl Values, value: Id, member: &str) -> Option<Id> {
     pool.known_symbol(member)
         .and_then(|symbol| pool.member(value, symbol))
 }
@@ -100,7 +100,7 @@ impl ItemWriter {
     /// Collects an overlay's own value: a union there is an item of the overlay's space.
     pub fn collect_own(
         &mut self,
-        pool: &mut Pool,
+        pool: &mut impl Values,
         spot: &str,
         type_: &Type,
         value: Id,
@@ -112,7 +112,13 @@ impl ItemWriter {
         }
     }
 
-    pub fn collect(&mut self, pool: &mut Pool, spot: &str, type_: &Type, value: Id) -> Done<()> {
+    pub fn collect(
+        &mut self,
+        pool: &mut impl Values,
+        spot: &str,
+        type_: &Type,
+        value: Id,
+    ) -> Done<()> {
         let at = type_.resolved();
         match &**at {
             ValueType::Union(alternatives) => {
@@ -136,7 +142,7 @@ impl ItemWriter {
         }
     }
 
-    fn item(&mut self, pool: &mut Pool, space: Space, value: Id) -> Done<()> {
+    fn item(&mut self, pool: &mut impl Values, space: Space, value: Id) -> Done<()> {
         let at = match self.space_at.get(&space.id) {
             Some(&at) => at,
             None => {
@@ -167,7 +173,7 @@ impl ItemWriter {
         }
     }
 
-    pub fn number(&mut self, pool: &Pool) {
+    pub fn number(&mut self, pool: &impl Values) {
         for held in &mut self.spaces {
             texts::sort(pool, &mut held.collected);
             held.numbers = held
@@ -197,7 +203,7 @@ impl ItemWriter {
     /// A value at `spot` of `type_` as written, `space` as `space_of` gives it.
     pub fn written(
         &self,
-        pool: &mut Pool,
+        pool: &mut impl Values,
         spot: &str,
         space: Option<usize>,
         type_: &Type,
@@ -231,7 +237,7 @@ impl ItemWriter {
         })
     }
 
-    pub fn columns(&self, pool: &Pool) -> Vec<ItemColumn> {
+    pub fn columns(&self, pool: &impl Values) -> Vec<ItemColumn> {
         let mut columns = Vec::new();
         for held in &self.spaces {
             let type_ = held.space.type_.resolved();
@@ -263,7 +269,7 @@ impl ItemWriter {
 
     fn alternatives(
         &self,
-        pool: &Pool,
+        pool: &impl Values,
         spot: String,
         type_: &Type,
         values: Vec<Option<Id>>,
