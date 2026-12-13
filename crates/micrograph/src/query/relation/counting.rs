@@ -505,7 +505,7 @@ impl Relation {
 
     fn entering(&self, held: &mut Ticket, work: &mut Work) -> Done<Lists> {
         let components = self.component_count();
-        work.steps(2 * (components + self.edges.targets.len()))?;
+        work.steps(2 * (self.nodes.len() + self.edges.targets.len() + components))?;
         held.add(2 * (components + 1) * INT)?;
         let mut start = vec![0i32; components + 1];
         for component in 0..components as i32 {
