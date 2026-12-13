@@ -83,7 +83,7 @@
     "key": "o",
     "keys": { "name": "n", "scope": "s", "subjects": "u", "values": "v", "column": "c", "lengths": "l", "at": "a", "entries": "e", "declaration": "d" }
   },
-  "roots": "metro",
+  "roots": ["metro"],
   "nodeRules": [
     { "rule": "R10", "check": "functionalPairs", "kind": "rider", "slot": "detours", "from": "from", "to": "to", "detail": "two detours of the rider share a from, or a to is a from" }
   ],

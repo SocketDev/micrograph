@@ -11,9 +11,11 @@ import { microSBOMNodeInputOf } from '../../src/format/micro-sbom.generated.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from '../helpers/test-atlas.generated.js'
 import { laidOut } from '../helpers/test-record-list.js'
+import { ATLAS_PLACES } from '../helpers/test-atlas-docs.js'
 
 import type { MicroSBOMKind } from '../../src/format/document.js'
 import type { GraphBuilderInput, GraphBuilderSpec } from '../../src/graph/graph-builder.js'
+import type { GraphSpec } from '../../src/graph/graph-spec.js'
 import type { MicroSBOMNodeInput } from '../../src/format/micro-sbom.generated.js'
 import type { AtlasKind, AtlasNodeInput } from '../helpers/test-atlas.generated.js'
 
@@ -37,8 +39,8 @@ function started(): Promise<void> {
   return Promise.resolve()
 }
 
-function builder(): AtlasBuilder {
-  return new GraphBuilder(ATLAS_BUILDER, node => node)
+function builder(spec: GraphSpec = ATLAS): AtlasBuilder {
+  return new GraphBuilder({ ...ATLAS_BUILDER, spec }, node => node)
 }
 
 type Doc = { [member: string]: unknown }
@@ -125,6 +127,52 @@ describe('a builder over another spec', () => {
     await doubled.addStore(left)
     await doubled.addStore(left)
     expect(await doubled.text()).toEqual(await left.text())
+  })
+
+  it('keeps what each root kind reaches, writing and composing', async () => {
+    const codes = async (store: AtlasBuilder) => (await documentOf(store))['p']
+    for (const [store, kept] of [
+      [builder(), [{ c: 'A' }, { c: 'B' }]],
+      [builder(ATLAS_PLACES), [{ c: 'A' }, { c: 'B' }, { c: 'Z' }]],
+    ] as const) {
+      await addMap(store, 't', ['A', 'B'])
+      store.add({ of: 'place', code: 'Z' })
+      expect(await codes(store)).toEqual(kept)
+    }
+    const lone = builder(ATLAS_PLACES)
+    lone.add({ of: 'place', code: 'Z' })
+    const composed = builder(ATLAS_PLACES)
+    await composed.addStore(lone)
+    expect(await codes(composed)).toEqual([{ c: 'Z' }])
+    expect(await validateGraph(ATLAS_PLACES, await composed.text())).toEqual([])
+  })
+
+  it('numbers children first from the paths of each root kind', async () => {
+    const numbered = (roots: string[], paths: string[][]) => {
+      const spec = compileGraphSpec({
+        ...atlasJson,
+        roots,
+        numbering: { rule: 'A13', kind: 'stop', step: 'next', roots: paths },
+      })
+      const store = builder(spec)
+      const [a, b] = [store.add({ of: 'place', code: 'A' }), store.add({ of: 'place', code: 'B' })]
+      const last = store.add({ of: 'stop', place: b })
+      store.add({ of: 'route', label: 'lone', starts: [store.add({ of: 'stop', place: a, next: [last] })] })
+      return { spec, store }
+    }
+    const cases: [string[], string[][]][] = [
+      [['route', 'map'], [['starts'], ['regions', 'routes', 'starts']]],
+      [['stop', 'route'], []],
+    ]
+    for (const [roots, paths] of cases) {
+      const { spec, store } = numbered(roots, paths)
+      const written = await store.text()
+      expect(JSON.parse(written)['s']).toEqual([{ p: 1 }, { n: [0], p: 0 }])
+      expect(await validateGraph(spec, written)).toEqual([])
+    }
+    await expect(numbered(['route', 'map'], [['regions', 'routes', 'starts']]).store.text()).rejects.toThrow(
+      "is reached from none of the numbering's roots",
+    )
   })
 
   it("refuses by the spec's own rule names", async () => {

@@ -33,6 +33,8 @@ export const ATLAS_HOPS = compiledSpec({
   ...atlasJson,
   subjects: { ...atlasJson.subjects, hop: [{ block: 'stop' }, { slot: 'next' }] },
 })
+/** The atlas whose places are roots too, so a place no stop is at is kept. */
+export const ATLAS_PLACES = compiledSpec({ ...atlasJson, roots: ['place', 'map'] })
 export const ATLAS_OVERLAYS = defineGraphOverlayRegistry(ATLAS_OVERLAY_DECLARATIONS)
 export const ATLAS_BUILT_INS: ReadonlyMap<string, GraphOverlayDeclaration<unknown>> = new Map()
 

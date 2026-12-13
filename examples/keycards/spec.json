@@ -95,7 +95,7 @@
     "key": "o",
     "keys": { "name": "n", "scope": "s", "subjects": "u", "values": "v", "column": "c", "lengths": "l", "at": "a", "entries": "e", "declaration": "d" }
   },
-  "roots": "site",
+  "roots": ["site"],
   "nodeRules": [
     { "rule": "K10", "check": "distinctBy", "kind": "holder", "slot": "grants", "field": "scope", "detail": "two grants of the holder have one scope" },
     { "rule": "K11", "check": "functionalPairs", "kind": "grant", "slot": "replacements", "from": "from", "to": "to", "detail": "two replacements of the grant share a from, or a to is a from" },

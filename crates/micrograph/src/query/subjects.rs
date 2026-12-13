@@ -1656,7 +1656,7 @@ mod tests {
             "name": "item", "keys": { "next": "n" }, "identity": [],
             "slots": [{ "role": "next", "arity": "set", "target": "item" }]
         }],
-        "roots": "item",
+        "roots": ["item"],
         "nodeRules": [],
         "cycles": { "rule": "R9", "through": [] },
         "references": { "rule": "R9", "forward": [] },

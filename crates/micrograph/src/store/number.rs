@@ -29,10 +29,10 @@ pub(super) fn reachable(spec: &Spec, rows: &Records, starts: &[i32]) -> (Vec<i32
     (reached, local)
 }
 
-/// Each node of the roots' kind among the first `size`, in the order they were added.
+/// Each node of a root kind among the first `size`, in the order they were added.
 pub(super) fn roots(spec: &Spec, rows: &Records, size: usize) -> Vec<i32> {
     (0..size as i32)
-        .filter(|&node| rows.kind_of(node) == spec.roots)
+        .filter(|&node| spec.roots.contains(&rows.kind_of(node)))
         .collect()
 }
 
@@ -108,10 +108,7 @@ impl Prefix {
         let mut tables: Vec<Vec<i32>> = vec![Vec::new(); spec.kinds.len()];
         for &at in &by_rank {
             let node = reached[at];
-            let kind = rows.kind_of(node);
-            if Some(kind) != numbering.map(|numbering| numbering.kind) {
-                tables[kind as usize].push(node);
-            }
+            tables[rows.kind_of(node) as usize].push(node);
         }
         if let Some(numbering) = numbering {
             let rank_of = |node: i32| rank[local[node as usize] as usize];
@@ -150,8 +147,13 @@ impl Prefix {
             return Vec::new();
         };
         let mut roots = Vec::new();
-        for &root in &tables[spec.roots as usize] {
-            visit(spec, rows, root, &numbering.roots, in_rank, &mut roots);
+        for (&kind, paths) in spec.roots.iter().zip(&numbering.roots) {
+            for &root in &tables[kind as usize] {
+                if kind == numbering.kind {
+                    roots.push(root);
+                }
+                visit(spec, rows, root, paths, in_rank, &mut roots);
+            }
         }
         let step_is_set = spec.kinds[numbering.kind as usize].arities[numbering.step] == Arity::Set;
         // Vertex 0 points at the roots; vertex v > 0 is node stepped[v - 1].

@@ -59,7 +59,7 @@
     "key": "o",
     "keys": { "name": "n", "scope": "s", "subjects": "u", "values": "v", "column": "c", "lengths": "l", "at": "a", "entries": "e", "declaration": "d" }
   },
-  "roots": "chronicle",
+  "roots": ["chronicle"],
   "nodeRules": [
     { "rule": "P10", "check": "nonEmpty", "kind": "chronicle", "slot": "heirs", "detail": "the chronicle names no heir" }
   ],

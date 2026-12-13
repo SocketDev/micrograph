@@ -247,10 +247,60 @@ pub fn compile_reached_within(scope: &Scope, value: &Json) -> Compiled<ReachedWi
     })
 }
 
-pub fn compile_numbering(scope: &Scope, roots: i32, value: &Json) -> Compiled<Numbering> {
+pub fn compile_numbering(scope: &Scope, roots: &[i32], value: &Json) -> Compiled<Numbering> {
     let kinds = scope.kinds;
     let numbered = object(Some(value), "numbering")?;
     let kind = scope.kind_named(member(numbered, "kind"), "numbering.kind")?;
+    let at = "numbering.roots";
+    let all = paths(member(numbered, "roots"), at)?;
+    if all.is_empty() && !roots.contains(&kind) {
+        return fail(at, "is empty");
+    }
+    let has_first =
+        |root: i32, first: &str| kind_at(kinds, root).and_then(|of| of.role(first)).is_some();
+    let mut taken: Vec<Vec<Vec<String>>> = vec![Vec::new(); roots.len()];
+    for path in &all {
+        let Some(first) = path.first() else {
+            return fail(at, "has an empty path");
+        };
+        let mut took = false;
+        let mut refused = None;
+        for (index, &root) in roots.iter().enumerate() {
+            if !has_first(root, first) {
+                continue;
+            }
+            match rooted(kinds, root, std::slice::from_ref(path), at, Some(kind)) {
+                Ok(_) => {
+                    took = true;
+                    taken[index].push(path.clone());
+                }
+                Err(refusal) => {
+                    refused.get_or_insert(refusal);
+                }
+            }
+        }
+        if !took {
+            if let Some(refusal) = refused {
+                return Err(refusal);
+            }
+            let names: Vec<&str> = roots.iter().map(|&root| kind_name(kinds, root)).collect();
+            return fail(
+                at,
+                format!("names no slot {first} of {}", names.join(" or ")),
+            );
+        }
+    }
+    let from_roots = roots
+        .iter()
+        .zip(&taken)
+        .map(|(&root, own)| {
+            if own.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Ok(rooted(kinds, root, own, at, Some(kind))?.0)
+            }
+        })
+        .collect::<Compiled<Vec<_>>>()?;
     Ok(Numbering {
         rule: text(member(numbered, "rule"), "numbering.rule")?.to_string(),
         kind,
@@ -261,14 +311,7 @@ pub fn compile_numbering(scope: &Scope, roots: i32, value: &Json) -> Compiled<Nu
             kind,
             "numbering.step",
         )?,
-        roots: rooted(
-            kinds,
-            roots,
-            &paths(member(numbered, "roots"), "numbering.roots")?,
-            "numbering.roots",
-            Some(kind),
-        )?
-        .0,
+        roots: from_roots,
     })
 }
 

@@ -196,7 +196,11 @@ pub fn core_graph(spec: &Spec, json: &[u8]) -> Done<Core> {
     drop((component, cycle_edges));
 
     let mut reached = vec![false; size];
-    let mut pending = of_kind(spec.roots);
+    let mut pending: Vec<i32> = present
+        .iter()
+        .copied()
+        .filter(|&at| spec.roots.contains(&records.kind_of(at)))
+        .collect();
     while let Some(at) = pending.pop() {
         if reached[at as usize] {
             continue;
@@ -208,15 +212,21 @@ pub fn core_graph(spec: &Spec, json: &[u8]) -> Done<Core> {
             }
         }
     }
-    let root = spec
-        .kind(spec.roots)
-        .map_or("undefined", |kind| kind.name.as_str());
+    let roots = spec
+        .roots
+        .iter()
+        .map(|&root| {
+            spec.kind(root)
+                .map_or("undefined", |kind| kind.name.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join(" or a ");
     for &at in &present {
         if !reached[at as usize] {
             problems.push(NodeProblem::at(
                 &rules.reachable,
                 at as usize,
-                format!("not reachable from a {root}"),
+                format!("not reachable from a {roots}"),
             ));
         }
     }

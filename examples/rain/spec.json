@@ -52,7 +52,7 @@
     "key": "o",
     "keys": { "name": "n", "scope": "s", "subjects": "u", "values": "v", "column": "c", "lengths": "l", "at": "a", "entries": "e", "declaration": "d" }
   },
-  "roots": "cell",
+  "roots": ["cell"],
   "nodeRules": [],
   "cycles": { "rule": "R10", "through": [] },
   "references": { "rule": "R11", "forward": [] },

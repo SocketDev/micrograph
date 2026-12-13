@@ -85,7 +85,7 @@
       "declaration": "d"
     }
   },
-  "roots": "layout",
+  "roots": ["layout"],
   "nodeRules": [
     {
       "rule": "T10",

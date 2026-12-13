@@ -24,6 +24,8 @@ One query language for graphs of any spec. A query is a JSON tree (§2) that `Q`
 
 A spec declares node kinds with identity fields and slots, subject kinds (RS §8), and walks. A node is its record's position: its place among the records of the node blocks its spec knows (RS §3, §9), in block order, from 0.
 
+- **Roots:** `roots` lists one or more kinds. Every node is reachable from a node of one of them (RS W7), and a graph written or composed keeps only what they reach.
+
 - **Walk** `W`: `from` (source kind), `roots` (a slot of `from`), `step` (a slot of the node kind `N`, the target kind of `roots`), and optionally:
   - `rewrite {slot, from, to}`;
   - `cross {via, into, enter, match}`;

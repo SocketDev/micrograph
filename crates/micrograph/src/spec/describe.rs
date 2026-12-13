@@ -106,7 +106,10 @@ impl Spec {
                 "rule": numbering.rule,
                 "kind": numbering.kind,
                 "step": numbering.step,
-                "roots": tries(&numbering.roots),
+                "roots": self.roots.iter().zip(&numbering.roots).map(|(kind, paths)| json!({
+                    "kind": kind,
+                    "paths": tries(paths),
+                })).collect::<Vec<_>>(),
             })),
             "walks": self.walks.iter().map(|walk| json!({
                 "name": walk.name,

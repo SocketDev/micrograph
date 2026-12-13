@@ -82,7 +82,7 @@
     "key": "o",
     "keys": { "name": "n", "scope": "s", "subjects": "u", "values": "v", "column": "c", "lengths": "l", "at": "a", "entries": "e", "declaration": "d" }
   },
-  "roots": "grid",
+  "roots": ["grid"],
   "nodeRules": [
     { "rule": "B10", "check": "nonEmpty", "kind": "plant", "slot": "out", "detail": "the plant feeds nothing" },
     { "rule": "B11", "check": "functionalPairs", "kind": "plant", "slot": "ties", "from": "from", "to": "to", "detail": "two ties of the plant share a from, or a to is a from" }

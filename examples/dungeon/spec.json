@@ -201,7 +201,7 @@
       "declaration": "d"
     }
   },
-  "roots": "dungeon",
+  "roots": ["dungeon"],
   "nodeRules": [
     {
       "rule": "D10",
