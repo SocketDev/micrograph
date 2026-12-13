@@ -11,7 +11,7 @@ use crate::overlay::chunks::chunk_spot;
 use crate::overlay::error::Read;
 use crate::overlay::forms::column_width;
 use crate::overlay::items::written_apart;
-use crate::overlay::json::{Id, Pool, json_string};
+use crate::overlay::json::{Id, Values, json_string};
 use crate::overlay::owners::Owners;
 use crate::overlay::types::Type;
 use crate::spec::{RecordBlock, Spec};
@@ -60,28 +60,28 @@ struct Scoped {
     members: Vec<(&'static str, Member)>,
 }
 
-struct Writer<'a> {
+struct Writer<'a, V: Values> {
     owners: &'a Owners,
     placed: Placed,
-    pool: &'a mut Pool,
+    pool: &'a mut V,
     items: ItemWriter,
     chunks: ChunkPool,
     scoped: Vec<Scoped>,
 }
 
-impl Writer<'_> {
-    fn written_as(owners: &Owners, placed: &Placed, spot: &str) -> (String, Option<usize>) {
-        let owner = owners
-            .owner_of_spot(spot)
-            .expect("a writer's spots are its owners'");
-        let name = format!("{}{}", owner.name, &spot[owner.key.len()..]);
-        let declaration = owner
-            .declared
-            .as_ref()
-            .map(|declared| placed.position(declared));
-        (name, declaration)
-    }
+fn written_as(owners: &Owners, placed: &Placed, spot: &str) -> (String, Option<usize>) {
+    let owner = owners
+        .owner_of_spot(spot)
+        .expect("a writer's spots are its owners'");
+    let name = format!("{}{}", owner.name, &spot[owner.key.len()..]);
+    let declaration = owner
+        .declared
+        .as_ref()
+        .map(|declared| placed.position(declared));
+    (name, declaration)
+}
 
+impl<V: Values> Writer<'_, V> {
     fn element(
         &mut self,
         name: &str,
@@ -190,7 +190,7 @@ impl Writer<'_> {
                 vec![("at", at), ("values", values), ("column", column)]
             }
         };
-        let (written, declaration) = Writer::written_as(self.owners, &self.placed, name);
+        let (written, declaration) = written_as(self.owners, &self.placed, name);
         self.scoped.push(Scoped {
             name: written,
             declaration,
@@ -255,8 +255,8 @@ pub trait Lay {
     fn lay(&mut self, layout: Layout<'_>) -> Read<()>;
 }
 
-struct Laying<'w, 'a> {
-    writer: &'w mut Writer<'a>,
+struct Laying<'w, 'a, V: Values> {
+    writer: &'w mut Writer<'a, V>,
     types: &'w HashMap<String, Type>,
 }
 
@@ -264,7 +264,7 @@ fn type_of<'t>(types: &'t HashMap<String, Type>, key: &str) -> &'t Type {
     types.get(key).expect("a walk lays out the overlays held")
 }
 
-impl Lay for Laying<'_, '_> {
+impl<V: Values> Lay for Laying<'_, '_, V> {
     fn size(&mut self, key: &str, value: Id) -> Read<u64> {
         Ok(self.writer.size(key, type_of(self.types, key), value)?)
     }
@@ -294,7 +294,7 @@ impl Lay for Laying<'_, '_> {
 pub fn write_overlays(
     spec: &Spec,
     owners: &Owners,
-    pool: &mut Pool,
+    pool: &mut impl Values,
     keys: Vec<String>,
     mut apart: impl FnMut(usize) -> Vec<Id>,
     walk: impl FnOnce(&mut dyn Lay) -> Read<()>,
@@ -348,9 +348,9 @@ pub fn write_overlays(
             .then_with(|| compare_code_units(&x.name, &y.name))
     });
     let (owners, placed) = (writer.owners, &writer.placed);
-    let chunks = writer.chunks.place(writer.pool, &|spot| {
-        Writer::written_as(owners, placed, spot)
-    });
+    let chunks = writer
+        .chunks
+        .place(writer.pool, &|spot| written_as(owners, placed, spot));
     let chunks = chunks
         .into_iter()
         .map(|chunk| {

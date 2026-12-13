@@ -4,7 +4,7 @@ use crate::overlay::chunks::{
     CHUNK_MAX, Digest32, INLINE_BYTES, cuts, hex, in_place_sized, leaf_cuts, leaf_ends, sha256,
     symbol_bytes,
 };
-use crate::overlay::json::{Id, Pool, json_string};
+use crate::overlay::json::{Id, Values, json_string};
 use crate::util::js::compare_code_units;
 use crate::util::seeded::HashMap;
 
@@ -86,7 +86,7 @@ impl ChunkPool {
         at
     }
 
-    fn measured(&self, pool: &Pool, element: Element) -> Measured {
+    fn measured(&self, pool: &impl Values, element: Element) -> Measured {
         match element {
             Element::Value(id) => Measured {
                 text: pool.canonical(id),
@@ -109,7 +109,7 @@ impl ChunkPool {
     /// `elements` in place, or in chunks named for `spot` where Chunks says.
     pub fn list(
         &mut self,
-        pool: &Pool,
+        pool: &impl Values,
         spot: &str,
         elements: Vec<Element>,
     ) -> Placed<Vec<Element>> {
@@ -211,7 +211,7 @@ impl ChunkPool {
     }
 
     /// A list's canonical JSON as written, each root as its index.
-    pub fn list_text(&self, pool: &Pool, elements: &[Element]) -> String {
+    pub fn list_text(&self, pool: &impl Values, elements: &[Element]) -> String {
         let mut out = String::from("[");
         for (at, element) in elements.iter().enumerate() {
             if at > 0 {
@@ -236,7 +236,7 @@ impl ChunkPool {
     /// `written_as` gives a chunk's name and declaration from its spot.
     pub fn place(
         &mut self,
-        pool: &Pool,
+        pool: &impl Values,
         written_as: &dyn Fn(&str) -> (String, Option<usize>),
     ) -> Vec<WrittenChunk> {
         let mut by_level: Vec<Vec<usize>> = Vec::new();

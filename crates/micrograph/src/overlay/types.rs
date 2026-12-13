@@ -1,6 +1,6 @@
 use std::sync::{Arc, LazyLock};
 
-use crate::overlay::json::{Id, Pool, View};
+use crate::overlay::json::{Id, Values, View};
 use crate::overlay::ordered::Json;
 use crate::util::js::compare_code_units;
 use crate::util::stack::deeper;
@@ -329,7 +329,7 @@ impl ValueType {
         at
     }
 
-    pub fn accepts(&self, pool: &Pool, value: Id) -> bool {
+    pub fn accepts(&self, pool: &impl Values, value: Id) -> bool {
         match self.named() {
             ValueType::Named { .. } => unreachable!("named types are followed"),
             ValueType::String => matches!(pool.view(value), View::Text(_)),
@@ -391,7 +391,7 @@ impl ValueType {
     }
 
     /// The first of a union's alternatives that accepts `value` (§8 Items).
-    pub fn alternative_of(&self, pool: &Pool, value: Id) -> Option<usize> {
+    pub fn alternative_of(&self, pool: &impl Values, value: Id) -> Option<usize> {
         match self.named() {
             ValueType::Union(alternatives) => alternatives
                 .iter()

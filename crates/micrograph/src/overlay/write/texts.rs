@@ -1,8 +1,8 @@
-use crate::overlay::json::{Id, Pool};
+use crate::overlay::json::{Id, Values};
 use crate::util::js::compare_code_units;
 
 /// Sorts `ids` by their canonical JSON (§6), written for this sort only.
-pub fn sort(pool: &Pool, ids: &mut [Id]) {
+pub fn sort(pool: &impl Values, ids: &mut [Id]) {
     if ids.len() < 2 {
         return;
     }
