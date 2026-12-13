@@ -134,9 +134,10 @@ pub fn edge_set(
     Ok(EdgeSet { rule, edges })
 }
 
-/// A builder writing blocks in rank order cannot keep a form's edges alone
-/// within cycles, and overlapping entries would give one edge two rules. An
-/// edge to another kind's block needs no entry, as W10 orders none (§4).
+/// A numbering numbers a cycle through its step in every form, so it cannot
+/// keep a form's edges alone within cycles, and overlapping entries would
+/// give one edge two rules. An edge to another kind's block needs no entry,
+/// as W10 orders none (§4).
 pub fn forward_edges(kinds: &[Kind], set: EdgeSet) -> Compiled<EdgeSet> {
     for (at, edge) in set.edges.iter().enumerate() {
         let here = format!("references.forward[{at}]");

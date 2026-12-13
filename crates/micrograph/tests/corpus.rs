@@ -1221,6 +1221,22 @@ fn store_corpus() {
             Arc::new(Spec::compile(&source).expect("a spec"))
         });
         let found = store_answer(spec, &case.stores);
+        if let Some(text) = found["text"].as_str() {
+            match core_problems(spec, text) {
+                Ok(mut problems) => {
+                    // The store leaves the reachedWithin rule to its host (§4, W3b).
+                    problems.retain(|problem| {
+                        spec.reached_within
+                            .as_ref()
+                            .is_none_or(|within| within.rule != problem.rule)
+                    });
+                    if !problems.is_empty() {
+                        failed.push(format!("{} writes {problems:?}", case.name));
+                    }
+                }
+                Err(fail) => failed.push(format!("{} writes no document: {fail:?}", case.name)),
+            }
+        }
         if found != case.expected {
             failed.push(format!(
                 "{}\n  expected {}\n  found    {found}",

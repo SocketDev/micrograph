@@ -133,6 +133,15 @@ impl Prefix {
             }
             tables[numbering.kind as usize] = children;
         }
+        for (kind, table) in tables.iter_mut().enumerate() {
+            if numbering.is_some_and(|numbering| numbering.kind as usize == kind) {
+                continue;
+            }
+            let Some(back) = back_references(spec, kind as i32) else {
+                continue;
+            };
+            *table = referenced_first(rows, &back, table);
+        }
         Numbering::new(spec, tables, size)
     }
 
@@ -195,6 +204,75 @@ impl Prefix {
         });
         numbered
     }
+}
+
+// Per form and slot, `Spec::back_reference`; none where no slot of `kind`
+// must point back, so rank order keeps W10 (§4).
+fn back_references(spec: &Spec, kind: i32) -> Option<Vec<Vec<Option<bool>>>> {
+    let forms = &spec.kinds[kind as usize].forms;
+    let back: Vec<Vec<Option<bool>>> = forms
+        .iter()
+        .map(|form| {
+            (0..form.slots.len())
+                .map(|slot| spec.back_reference(kind, form.index, slot))
+                .collect()
+        })
+        .collect();
+    back.iter().flatten().any(Option::is_some).then_some(back)
+}
+
+/// `table`, in rank order, reordered children first, so its references keep
+/// W10's order (§4).
+fn referenced_first(rows: &Records, back: &[Vec<Option<bool>>], table: &[i32]) -> Vec<i32> {
+    let mut position = vec![0i32; rows.size];
+    for (at, &node) in table.iter().enumerate() {
+        position[node as usize] = at as i32;
+    }
+    let edges = |component: Option<&[i32]>| {
+        let mut lists = Lists::default();
+        for (at, &node) in table.iter().enumerate() {
+            let from = lists.targets.len();
+            if let Some(form) = rows.form_of(node) {
+                for (slot, &within_cycle) in back[form].iter().enumerate() {
+                    let Some(within_cycle) = within_cycle else {
+                        continue;
+                    };
+                    for &to in rows.list(node, slot) {
+                        let to = position[to as usize];
+                        let kept = match component {
+                            None => within_cycle,
+                            Some(component) => {
+                                !(within_cycle && component[at] == component[to as usize])
+                            }
+                        };
+                        if kept {
+                            lists.targets.push(to);
+                        }
+                    }
+                }
+            }
+            lists.targets[from..].sort_unstable();
+            lists.start.push(lists.targets.len() as i32);
+        }
+        lists
+    };
+    let mut component = vec![0i32; table.len()];
+    if back.iter().flatten().any(|&slot| slot == Some(true)) {
+        let mut components = 0;
+        for_each_strongly_connected(&edges(None), &mut |members| {
+            for &member in members.iter() {
+                component[member as usize] = components;
+            }
+            components += 1;
+        });
+    }
+    let ordered = edges(Some(&component));
+    drop((component, position));
+    let mut numbered = Vec::with_capacity(table.len());
+    for_each_strongly_connected(&ordered, &mut |members| {
+        numbered.extend(members.iter().map(|&member| table[member as usize]));
+    });
+    numbered
 }
 
 // Recurses only as deep as the spec's paths.

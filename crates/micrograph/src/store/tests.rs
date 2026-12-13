@@ -106,7 +106,11 @@ fn document(store: &mut Store) -> String {
 }
 
 fn committed(batches: &[&Batch]) -> Store {
-    let mut store = Store::new(spec());
+    committed_under(spec(), batches)
+}
+
+fn committed_under(spec: Arc<Spec>, batches: &[&Batch]) -> Store {
+    let mut store = Store::new(spec);
     for batch in batches {
         batch.commit(&mut store);
     }
@@ -130,11 +134,7 @@ fn writes_one_document_whatever_the_order_inputs_with_cycles_arrive_in() {
         let parts = [a, b, c].map(|batch| committed(&[&batch]));
         let expected = composed(&[&parts[0], &parts[1], &parts[2]]);
         let problems = core_problems(&spec(), &expected).expect("read");
-        let shared = &spec().rules.shared;
-        assert!(
-            !problems.iter().any(|problem| &problem.rule == shared),
-            "seed {seed}"
-        );
+        assert!(problems.is_empty(), "seed {seed}: {problems:?}");
         let mut parts = parts;
         let texts: Vec<String> = parts.iter_mut().map(document).collect();
         let orders = [
@@ -185,4 +185,51 @@ fn takes_a_cycle_alike_to_a_loaded_one_as_that_one() {
     loaded.add_document(text.as_bytes(), false).expect("added");
     assert_eq!(loaded.size(), size);
     assert_eq!(document(&mut loaded), text);
+}
+
+// The atlas whose stops' `next` must always point back.
+fn backward_atlas() -> Arc<Spec> {
+    let mut json: serde_json::Value = serde_json::from_str(ATLAS).expect("json");
+    json["references"]["forward"] = serde_json::json!([]);
+    Arc::new(Spec::compile(&json.to_string()).expect("a spec"))
+}
+
+// Places A and B, a stop at each, the second stop at A leading to the
+// first at B, so rank order alone puts it first, and the map above them.
+fn two_stops() -> Batch {
+    let mut batch = Batch::default();
+    for code in ["A", "B"] {
+        batch.inputs.push(PLACE);
+        batch.string(code);
+    }
+    for (place, next) in [(1, &[][..]), (0, &[!2][..])] {
+        batch.inputs.extend([STOP, Builder::ABSENT]);
+        batch.list(&[!place]);
+        batch.list(next);
+        batch.list(&[]);
+    }
+    batch.inputs.push(ROUTE);
+    batch.string("L");
+    batch.list(&[!3]);
+    batch.list(&[]);
+    batch.inputs.push(REGION);
+    batch.string("R");
+    batch.list(&[!4]);
+    batch.inputs.push(MAP);
+    batch.string("M");
+    batch.list(&[!5]);
+    batch
+}
+
+#[test]
+fn writes_references_within_a_block_back_whatever_their_rank() {
+    for spec in [spec(), backward_atlas()] {
+        let text = document(&mut committed_under(spec.clone(), &[&two_stops()]));
+        let written: serde_json::Value = serde_json::from_str(&text).expect("json");
+        assert_eq!(
+            written["s"],
+            serde_json::json!([{ "p": 1 }, { "n": [0], "p": 0 }])
+        );
+        assert_eq!(core_problems(&spec, &text).expect("read"), []);
+    }
 }
