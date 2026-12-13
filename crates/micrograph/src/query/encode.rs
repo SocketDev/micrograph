@@ -742,11 +742,14 @@ impl Items {
         Ok(Items::Listed { at: 0, len })
     }
 
-    /// Builds the next item of a value built as it is written, once the last is written.
+    /// Builds the next item of a value built as it is written, or releases the last listed,
+    /// once the last is written.
     fn advance(&mut self, space: &mut Space, work: &mut Work) {
         match self {
             Items::Explain(explained) => explained.advance(space, work),
             Items::Introduced(introduced) => introduced.advance(work),
+            Items::Why(listed) => listed.written(),
+            Items::Shortest(listed) => listed.written(),
             _ => {}
         }
     }
