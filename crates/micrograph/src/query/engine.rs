@@ -586,9 +586,9 @@ impl Engine {
         self.listers_by_slot.evict(victims);
         self.readings.evict(victims);
         self.unresolved
-            .evict_within(victims, |walks| walks.evict(victims));
+            .evict_nested(victims, |walks| walks.evict(victims));
         self.unresolved_hits
-            .evict_within(victims, |walks| walks.evict(victims));
+            .evict_nested(victims, |walks| walks.evict(victims));
         self.overlay_index.evict(victims);
     }
 
@@ -3962,11 +3962,10 @@ mod tests {
         assert_eq!(engine.ledger.bytes(), 0);
     }
 
-    #[test]
-    fn keeps_the_latest_and_each_running_runs_revision_at_settle() {
-        let overlays = Overlays {
+    fn tagged(revision: f64) -> Overlays {
+        Overlays {
             present: true,
-            revision: 1.0,
+            revision,
             declared: [(
                 "tag".to_string(),
                 ("route".to_string(), Arc::new(ValueType::Json)),
@@ -3984,11 +3983,12 @@ mod tests {
             )]
             .into_iter()
             .collect(),
-        };
-        let revised = Overlays {
-            revision: 2.0,
-            ..overlays.clone()
-        };
+        }
+    }
+
+    #[test]
+    fn keeps_the_latest_and_each_running_runs_revision_at_settle() {
+        let (overlays, revised) = (tagged(1.0), tagged(2.0));
         let engine = engine();
         for predicate in [
             Predicate::Exists,
@@ -4032,27 +4032,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_a_revisions_entries_while_a_stream_reads_it() {
-        let tagged = |revision: f64| Overlays {
-            present: true,
-            revision,
-            declared: [(
-                "tag".to_string(),
-                ("route".to_string(), Arc::new(ValueType::Json)),
-            )]
-            .into_iter()
-            .collect(),
-            values: [(
-                "tag".to_string(),
-                Arc::new({
-                    let mut values = ValuesBuilder::default();
-                    values.push_text(&[7], "1");
-                    values.done()
-                }),
-            )]
-            .into_iter()
-            .collect(),
-        };
+    fn keeps_a_revisions_entries_while_a_stream_on_it_is_open() {
         let (first, second) = (tagged(1.0), tagged(2.0));
         let engine = engine();
         let node = Node::parse(
@@ -4096,6 +4076,11 @@ mod tests {
         assert_eq!((indexed(&first), indexed(&second)), (None, Some(1)));
         assert_eq!(built(&mut start(&second)), 0.0);
         assert!(built(&mut start(&first)) > 0.0);
+        assert_eq!((indexed(&first), indexed(&second)), (None, Some(1)));
+        let left_open = start(&first);
+        assert_eq!(indexed(&first), Some(1));
+        drop(left_open);
+        engine.settle();
         assert_eq!((indexed(&first), indexed(&second)), (None, Some(1)));
     }
 

@@ -48,7 +48,7 @@ impl Graph {
 
     pub fn evict(&self, victims: &FxHashSet<u64>) {
         self.rewrites
-            .evict_within(victims, |memo| memo.evict(victims));
+            .evict_nested(victims, |memo| memo.evict(victims));
     }
 
     pub fn forget_rewrites(&self) {

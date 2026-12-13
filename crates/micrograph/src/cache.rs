@@ -2,6 +2,7 @@ use std::borrow::Borrow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -288,7 +289,28 @@ struct Table<K, V> {
 }
 
 /// A cache kept as an entry of another, under one of its keys.
-pub type Nested<K, V> = Arc<Cache<K, V>>;
+pub struct Nested<K, V>(Arc<Cache<K, V>>);
+
+impl<K, V> Clone for Nested<K, V> {
+    fn clone(&self) -> Self {
+        Nested(self.0.clone())
+    }
+}
+
+impl<K, V> Deref for Nested<K, V> {
+    type Target = Cache<K, V>;
+
+    fn deref(&self) -> &Cache<K, V> {
+        &self.0
+    }
+}
+
+// Its entries go one by one, and it with the last.
+impl<K: Eq + Hash, V> Shared for Nested<K, V> {
+    fn shared(&self) -> bool {
+        self.0.shared() || !self.is_empty()
+    }
+}
 
 /// One kind of entry an engine keeps, under its keys (B6), shared by its
 /// runs: its lock is held to find or put a slot, never while an entry is built.
@@ -406,30 +428,21 @@ impl<K: Eq + Hash, V> Cache<K, V> {
     where
         V: Shared,
     {
-        self.retain(victims, |_| {}, V::shared);
+        self.evict_nested(victims, |_| {});
     }
 
     /// Drops the victims nothing else holds, after `inner` drops those
     /// within each value.
-    pub fn evict_nested(&self, victims: &FxHashSet<u64>, inner: impl FnMut(&V))
+    pub fn evict_nested(&self, victims: &FxHashSet<u64>, mut inner: impl FnMut(&V))
     where
         V: Shared,
     {
-        self.retain(victims, inner, V::shared);
-    }
-
-    fn retain(
-        &self,
-        victims: &FxHashSet<u64>,
-        mut inner: impl FnMut(&V),
-        held: impl Fn(&V) -> bool,
-    ) {
         let mut table = self.table();
         let Table { slots, ledger, .. } = &mut *table;
         let before = slots.len();
         slots.retain(|_, slot| {
             inner(&slot.value);
-            if !victims.contains(&slot.id) || held(&slot.value) {
+            if !victims.contains(&slot.id) || slot.value.shared() {
                 return true;
             }
             if let Some(ledger) = ledger {
@@ -490,11 +503,7 @@ impl<K: HeapBytes + Eq + Hash, V> Cache<K, V> {
     /// Keeps what `frame` built, and the run holds `bytes` for it besides
     /// what the value's own tickets count; the entry's id.
     pub fn keep(&self, work: &mut Work, frame: Frame, key: K, value: V, bytes: usize) -> Done<u64> {
-        let closed = work.close(frame, key.heap_bytes() + bytes)?;
-        Ok(self.put(work, closed, key, value))
-    }
-
-    fn put(&self, work: &mut Work, (id, cost): (u64, Arc<Cost>), key: K, value: V) -> u64 {
+        let (id, cost) = work.close(frame, key.heap_bytes() + bytes)?;
         let mut table = self.table();
         let Table {
             slots,
@@ -514,7 +523,7 @@ impl<K: HeapBytes + Eq + Hash, V> Cache<K, V> {
             ledger.forget([old.id]);
         }
         drop(table);
-        id
+        Ok(id)
     }
 }
 
@@ -566,22 +575,11 @@ where
             Lookup::Hit(inner) => return Ok(inner),
             Lookup::Build(frame) => frame,
         };
-        let key = outer.to_owned();
-        let (id, cost) = work.close(frame, key.heap_bytes() + arc_bytes::<Cache<J, V>>())?;
-        let inner = Arc::new(Cache::default());
+        let inner = Nested(Arc::new(Cache::default()));
+        let bytes = arc_bytes::<Cache<J, V>>();
+        let id = self.keep(work, frame, outer.to_owned(), inner.clone(), bytes)?;
         inner.held_by(id);
-        self.put(work, (id, cost), key, inner.clone());
         Ok(inner)
-    }
-
-    /// Drops the victims nothing else holds and that hold none of their own,
-    /// after `inner` drops those within each.
-    pub fn evict_within(&self, victims: &FxHashSet<u64>, mut inner: impl FnMut(&Cache<J, V>)) {
-        self.retain(
-            victims,
-            |nested| inner(nested),
-            |nested| nested.shared() || !nested.is_empty(),
-        );
     }
 }
 

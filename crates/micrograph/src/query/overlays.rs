@@ -395,8 +395,8 @@ pub struct OverlayIndex {
 
 impl OverlayIndex {
     pub fn evict(&self, victims: &FxHashSet<u64>) {
-        self.sets.evict_within(victims, |names| {
-            names.evict_within(victims, |sets| sets.evict(victims))
+        self.sets.evict_nested(victims, |names| {
+            names.evict_nested(victims, |sets| sets.evict(victims))
         });
     }
 

@@ -143,8 +143,8 @@ impl SubjectIndex {
     }
 
     pub fn evict(&self, victims: &HashSet<u64>) {
-        self.lists.evict_within(victims, |memo| memo.evict(victims));
-        self.walks.evict_within(victims, |memo| memo.evict(victims));
+        self.lists.evict_nested(victims, |memo| memo.evict(victims));
+        self.walks.evict_nested(victims, |memo| memo.evict(victims));
         self.unions.evict(victims);
     }
 
