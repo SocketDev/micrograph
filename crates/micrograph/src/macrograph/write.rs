@@ -675,6 +675,13 @@ impl Writing<'_> {
             Part::Value(values[0])
         };
         let into = if claims { claimed } else { found };
+        // A plan keeps keys that repeat side by side, and a later one's value replaces the earlier's.
+        if let Some((Name::Shared(last), held)) = into.last_mut()
+            && *last == keyed.name
+        {
+            *held = part;
+            return;
+        }
         into.push((Name::Shared(keyed.name.clone()), part));
     }
 }
