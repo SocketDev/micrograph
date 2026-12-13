@@ -14,10 +14,11 @@ use serde_json::{Map, Value, json};
 use micrograph::encode::Handles;
 use micrograph::{
     Beneath, Builder, Declaration, DocumentText, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS,
-    Limits, LoadOptions, MacrographRefused, Meter, Node, OverlayTreeMeter, Overlays, ParamValue,
-    Params, Pieces, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions, Spec, Store,
-    Unknown, UnknownParts, ValidateOptions, ValueCopies, ValueId, ValuesBuilder, compile,
-    core_problems, document_overlays, load_overlays, read_document, validate, write_loaded,
+    Limits, LoadOptions, Loaded, MacrographRefused, Meter, Node, Numbering, OverlayTreeMeter,
+    Overlays, ParamValue, Params, Pieces, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry,
+    RunOptions, Spec, Store, Unknown, UnknownParts, ValidateOptions, ValueCopies, ValueId,
+    ValuesBuilder, compile, core_problems, document_overlays, load_overlays, read_document,
+    validate, write_loaded,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -522,45 +523,25 @@ fn load_answer(
     json!({ "overlays": overlays })
 }
 
-// The micrograph a document's loaded overlays write again, with the nodes they were loaded for.
-fn rewritten_answer(
-    spec: &Arc<Spec>,
-    document: &str,
-    registry: &Registry,
-    built_ins: &Registry,
-) -> Result<String, String> {
-    let mut store = Store::new(spec.clone());
-    store.load(document.as_bytes()).map_err(unexpected)?;
-    store.refuse_unknown().map_err(|fail| match fail {
-        Fail::Record { message, .. } => message,
-        other => unexpected(other),
-    })?;
-    let numbering = store.numbering(store.size()).map_err(unexpected)?;
-    let records = Records::parse(spec, document.as_bytes()).map_err(unexpected)?;
-    let mut loaded = load_overlays(
-        spec.clone(),
-        document.as_bytes(),
-        Arc::new(records),
-        registry,
-        built_ins.clone(),
-        LoadOptions::default(),
-    )
-    .map_err(refusal)?;
-    let blocks = write_loaded(&mut loaded).map_err(refusal)?.blocks(spec);
-    Ok(Pieces::new(spec.clone(), numbering, blocks).text(store.records()))
+// A document loaded with its overlays beneath a held set, each loaded overlay paired with a held one.
+struct Holding {
+    store: Store,
+    held: Held,
+    loaded: Loaded,
+    numbering: Arc<Numbering>,
+    pairs: Vec<(usize, usize)>,
 }
 
-// The macrograph a document's loaded overlays write, held as a host holds them.
-fn macrograph_answer(
+// A document loaded into a store, with the numbering it was read at, and its overlays.
+fn loaded_store(
     spec: &Arc<Spec>,
     document: &str,
     registry: &Registry,
-) -> Result<String, String> {
+) -> Result<(Store, Arc<Numbering>, Loaded), String> {
     let mut store = Store::new(spec.clone());
-    store.load(document.as_bytes()).map_err(unexpected)?;
-    let numbering = store.numbering(store.size()).map_err(unexpected)?;
+    let numbering = store.load(document.as_bytes()).map_err(unexpected)?;
     let records = Records::parse(spec, document.as_bytes()).map_err(unexpected)?;
-    let mut loaded = load_overlays(
+    let loaded = load_overlays(
         spec.clone(),
         document.as_bytes(),
         Arc::new(records),
@@ -569,6 +550,11 @@ fn macrograph_answer(
         LoadOptions::default(),
     )
     .map_err(refusal)?;
+    Ok((store, numbering, loaded))
+}
+
+fn holding(spec: &Arc<Spec>, document: &str, registry: &Registry) -> Result<Holding, String> {
+    let (store, numbering, loaded) = loaded_store(spec, document, registry)?;
     let mut held = Held::new(registry, built_ins())?;
     // Its declaration block by members' names, as declared overlays are owned.
     let named = |record: &Value| -> Value {
@@ -621,6 +607,75 @@ fn macrograph_answer(
         };
         pairs.push((overlay, at));
     }
+    Ok(Holding {
+        store,
+        held,
+        loaded,
+        numbering,
+        pairs,
+    })
+}
+
+// The micrograph a document in §6's order writes again with its loaded overlays.
+fn rewritten_answer(
+    spec: &Arc<Spec>,
+    document: &str,
+    registry: &Registry,
+) -> Result<String, String> {
+    let (mut store, read, mut loaded) = loaded_store(spec, document, registry)?;
+    store.refuse_unknown().map_err(|fail| match fail {
+        Fail::Record { message, .. } => message,
+        other => unexpected(other),
+    })?;
+    let numbering = store
+        .canonical_numbering(store.size())
+        .map_err(unexpected)?;
+    if !Arc::ptr_eq(&numbering, &read) {
+        return Err("the document is not in §6's order".into());
+    }
+    let blocks = write_loaded(&mut loaded).map_err(refusal)?.blocks(spec);
+    Ok(Pieces::new(spec.clone(), numbering, blocks).text(store.records()))
+}
+
+// The micrograph a document's loaded overlays write beneath a held set, as a host writes them.
+fn held_rewritten_answer(
+    spec: &Arc<Spec>,
+    document: &str,
+    registry: &Registry,
+) -> Result<String, String> {
+    let Holding {
+        mut store,
+        mut held,
+        mut loaded,
+        numbering,
+        pairs,
+    } = holding(spec, document, registry)?;
+    let mut pieces = held
+        .write(
+            &mut store,
+            Some(Beneath {
+                loaded: &mut loaded,
+                numbering: &numbering,
+                overlays: &pairs,
+            }),
+        )
+        .map_err(refusal)?;
+    Ok(pieces.text(store.records()))
+}
+
+// The macrograph a document's loaded overlays write, held as a host holds them.
+fn macrograph_answer(
+    spec: &Arc<Spec>,
+    document: &str,
+    registry: &Registry,
+) -> Result<String, String> {
+    let Holding {
+        mut store,
+        mut held,
+        mut loaded,
+        numbering,
+        pairs,
+    } = holding(spec, document, registry)?;
     let (mut text, _) = held
         .macrograph(
             &mut store,
@@ -630,6 +685,7 @@ fn macrograph_answer(
                 numbering: &numbering,
                 overlays: &pairs,
             }),
+            None,
         )
         .map_err(refusal)?;
     let beneath = text.text(&mut held, Some(&mut loaded)).map_err(refusal)?;
@@ -650,7 +706,7 @@ fn macrograph_answer(
             .map_err(refusal)?;
     }
     let (mut text, _) = held
-        .macrograph(&mut store, OverlayTreeMeter::new(f64::INFINITY), None)
+        .macrograph(&mut store, OverlayTreeMeter::new(f64::INFINITY), None, None)
         .map_err(refusal)?;
     let written = text.text(&mut held, None).map_err(refusal)?;
     assert_eq!(
@@ -826,7 +882,7 @@ fn overlay_corpus() {
             (None, None) => None,
         };
         if let Some(rewritten) = expected {
-            let found = rewritten_answer(&spec, &document, &registry, &built_ins);
+            let found = rewritten_answer(&spec, &document, &registry);
             if found.as_deref().map_err(String::as_str) != rewritten {
                 failed.push(format!(
                     "{} rewritten\n  expected {rewritten:?}\n  found    {found:?}",
@@ -896,7 +952,7 @@ fn extension_answer(
             .map(|problem| placed(problem, true))
             .collect()
     };
-    let rewrite = match rewritten_answer(spec, document, registry, built_ins) {
+    let rewrite = match rewritten_answer(spec, document, registry) {
         Ok(text) => json!({ "text": text }),
         Err(refused) => json!({ "refused": refused }),
     };
@@ -1291,10 +1347,10 @@ fn same_records(spec: &Spec, found: &Records, expected: &Records) -> Result<(), 
 
 type NumberedAndWritten = (Arc<Records>, Arc<Records>);
 
-// What a store numbers for the engine, and what the engine reads from the document it writes.
+// What a store numbers as it writes, and what the engine reads from the document it writes.
 fn numbered_and_written(store: &mut Store) -> Result<NumberedAndWritten, Fail> {
     let prefix = store.prefix(store.size())?;
-    let numbering = prefix.numbering()?;
+    let numbering = prefix.canonical_numbering()?;
     let numbered = prefix.numbered_records(&numbering)?;
     let document = store.document()?;
     let written = Records::parse(store.spec(), document.as_bytes())?;
@@ -1333,8 +1389,16 @@ fn query_corpus_from_store() {
                     added
                         .add_document(text.as_bytes(), false)
                         .expect("a loaded document adds");
-                    let stores = [&mut loaded, &mut added]
-                        .map(|store| numbered_and_written(store).expect("a store writes"));
+                    let prefix = loaded.prefix(loaded.size()).expect("a prefix");
+                    let numbering = prefix.numbering().expect("a numbering");
+                    let as_loaded = (
+                        prefix.numbered_records(&numbering).expect("records"),
+                        inputs.records(&spec, spec_name, document),
+                    );
+                    let stores = [
+                        as_loaded,
+                        numbered_and_written(&mut added).expect("a store writes"),
+                    ];
                     for (numbered, written) in &stores {
                         same_records(&spec, numbered, written).expect("numbered as written");
                     }
@@ -1414,7 +1478,6 @@ fn compact(text: &str) -> String {
 #[test]
 fn roundtrip_corpus() {
     let spec = Arc::new(Spec::compile(&read("specs/micro-sbom.json")).expect("a spec"));
-    let built_ins = built_ins();
     let mut failed = Vec::new();
     let mut run = 0;
     for line in read("format/roundtrip.jsonl")
@@ -1423,15 +1486,19 @@ fn roundtrip_corpus() {
     {
         let case: Value = serde_json::from_str(line).expect("a case is JSON");
         run += 1;
-        let micrograph = compact(&read(&format!(
-            "format/micrographs/{}.json",
-            text(&case["micrograph"])
-        )));
+        let micrograph_of = |field: &str| {
+            compact(&read(&format!(
+                "format/micrographs/{}.json",
+                text(&case[field])
+            )))
+        };
+        let micrograph = micrograph_of("micrograph");
+        let canonical = micrograph_of("macrograph");
         let registry = corpus_registry(text(&case["registry"]));
-        match rewritten_answer(&spec, &micrograph, &registry, &built_ins) {
-            Ok(document) if document == micrograph => {}
+        match held_rewritten_answer(&spec, &micrograph, &registry) {
+            Ok(document) if document == canonical => {}
             Ok(document) => failed.push(format!(
-                "{}\n  expected {micrograph}\n  found    {document}",
+                "{}\n  expected {canonical}\n  found    {document}",
                 text(&case["name"])
             )),
             Err(stopped) => failed.push(format!("{}: {stopped}", text(&case["name"]))),
@@ -1454,9 +1521,9 @@ fn roundtrip_corpus() {
         ] {
             for drop_unknown in [false, true] {
                 match imported_answer(&spec, &given, &registry, drop_unknown) {
-                    Ok(document) if document == micrograph => {}
+                    Ok(document) if document == canonical => {}
                     Ok(document) => failed.push(format!(
-                        "{} imported{how}\n  expected {micrograph}\n  found    {document}",
+                        "{} imported{how}\n  expected {canonical}\n  found    {document}",
                         text(&case["name"])
                     )),
                     Err(stopped) => {

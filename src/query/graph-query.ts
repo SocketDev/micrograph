@@ -1050,8 +1050,9 @@ export class GraphQueryEngine {
 
   /**
    * Queries over the nodes a store holds, answered as over the document it
-   * writes, without writing it. Overlay values are sent at the positions the
-   * store gives when they are sent, so a store written since needs a new engine.
+   * loaded, unchanged, or else the one it writes, without writing it. Overlay
+   * values are sent at the positions the store gives when they are sent, so a
+   * store written since needs a new engine.
    */
   static ofStore(store: GraphQueryStore, host: GraphQueryHost = {}): Promise<GraphQueryEngine> {
     return GraphQueryEngine.built(store.spec, host, (unresolved, kinds) =>

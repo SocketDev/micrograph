@@ -6,8 +6,9 @@ use crate::graph::records::Records;
 use crate::spec::{Arity, IdentityField, PathTrie, Spec};
 use crate::util::interner::Symbol;
 use crate::util::js::compare_code_units;
-use crate::util::lists::{Lists, for_each_strongly_connected};
+use crate::util::lists::{has_bit, post_order, set_bit};
 use crate::util::refine::{Rankable, rank_in_order};
+use crate::util::seeded::HashMap;
 use crate::work::{Done, Fail};
 
 /// The nodes `starts` reach, in the order a walk first meets them, and each
@@ -117,11 +118,7 @@ impl Prefix {
                 sorted.sort_by_key(|&node| rank_of(node));
                 sorted
             };
-            let children = self.children_first(&tables, &in_rank);
-            let mut numbered = vec![false; rows.size];
-            for &node in &children {
-                numbered[node as usize] = true;
-            }
+            let (children, numbered) = self.children_first(&tables, &rank_of, &in_rank);
             for &node in &reached {
                 if rows.kind_of(node) == numbering.kind && !numbered[node as usize] {
                     let name = &spec.kinds[numbering.kind as usize].name;
@@ -133,157 +130,69 @@ impl Prefix {
             }
             tables[numbering.kind as usize] = children;
         }
-        for (kind, table) in tables.iter_mut().enumerate() {
-            if numbering.is_some_and(|numbering| numbering.kind as usize == kind) {
-                continue;
-            }
-            let Some(back) = back_references(spec, kind as i32) else {
-                continue;
-            };
-            *table = referenced_first(rows, &back, table);
-        }
         Numbering::new(spec, tables, size)
     }
 
     fn children_first(
         &self,
         tables: &[Vec<i32>],
+        rank_of: &dyn Fn(i32) -> u32,
         in_rank: &dyn Fn(&[i32]) -> Vec<i32>,
-    ) -> Vec<i32> {
+    ) -> (Vec<i32>, Vec<bool>) {
         let spec = self.spec();
         let rows = self.records();
         let Some(numbering) = &spec.numbering else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let mut roots = Vec::new();
+        let mut visited = Visited::default();
         for (&kind, paths) in spec.roots.iter().zip(&numbering.roots) {
             for &root in &tables[kind as usize] {
                 if kind == numbering.kind {
                     roots.push(root);
                 }
-                visit(spec, rows, root, paths, in_rank, &mut roots);
+                visit(spec, rows, root, paths, in_rank, &mut visited, &mut roots);
             }
         }
         let step_is_set = spec.kinds[numbering.kind as usize].arities[numbering.step] == Arity::Set;
-        // Vertex 0 points at the roots; vertex v > 0 is node stepped[v - 1].
-        let mut stepped: Vec<i32> = Vec::new();
-        let mut vertex_of = vec![-1i32; rows.size];
-        let mut edges = Lists::default();
-        let mut point = |nodes: &[i32], stepped: &mut Vec<i32>, edges: &mut Lists| {
-            for &node in nodes {
-                let mut vertex = vertex_of[node as usize];
-                if vertex < 0 {
-                    stepped.push(node);
-                    vertex = stepped.len() as i32;
-                    vertex_of[node as usize] = vertex;
+        let (order, entered) = post_order(
+            rows.size,
+            roots.into_iter().map(|root| root as usize),
+            |node, targets| {
+                let start = targets.len();
+                let listed = rows.list(node as i32, numbering.step);
+                targets.extend(listed.iter().map(|&target| target as usize));
+                if step_is_set {
+                    targets[start..].sort_by_key(|&target| rank_of(target as i32));
                 }
-                edges.targets.push(vertex);
-            }
-            edges.start.push(edges.targets.len() as i32);
-        };
-        point(&roots, &mut stepped, &mut edges);
-        let mut at = 0;
-        while at < stepped.len() {
-            let listed = rows.list(stepped[at], numbering.step);
-            let targets = if step_is_set {
-                in_rank(listed)
-            } else {
-                listed.to_vec()
-            };
-            point(&targets, &mut stepped, &mut edges);
-            at += 1;
-        }
-        let mut numbered = Vec::new();
-        for_each_strongly_connected(&edges, &mut |members| {
-            let nodes: Vec<i32> = members
-                .iter()
-                .filter(|&&member| member != 0)
-                .map(|&member| stepped[member as usize - 1])
-                .collect();
-            numbered.extend(in_rank(&nodes));
-        });
-        numbered
+            },
+        );
+        (order.into_iter().map(|node| node as i32).collect(), entered)
     }
 }
 
-// Per form and slot, `Spec::back_reference`; none where no slot of `kind`
-// must point back, so rank order keeps W10 (§4).
-fn back_references(spec: &Spec, kind: i32) -> Option<Vec<Vec<Option<bool>>>> {
-    let forms = &spec.kinds[kind as usize].forms;
-    let back: Vec<Vec<Option<bool>>> = forms
-        .iter()
-        .map(|form| {
-            (0..form.slots.len())
-                .map(|slot| spec.back_reference(kind, form.index, slot))
-                .collect()
-        })
-        .collect();
-    back.iter().flatten().any(Option::is_some).then_some(back)
-}
+#[derive(Default)]
+struct Visited(HashMap<*const PathTrie, Vec<u64>>);
 
-/// `table`, in rank order, reordered children first, so its references keep
-/// W10's order (§4).
-fn referenced_first(rows: &Records, back: &[Vec<Option<bool>>], table: &[i32]) -> Vec<i32> {
-    let mut position = vec![0i32; rows.size];
-    for (at, &node) in table.iter().enumerate() {
-        position[node as usize] = at as i32;
-    }
-    let edges = |component: Option<&[i32]>| {
-        let mut lists = Lists::default();
-        for (at, &node) in table.iter().enumerate() {
-            let from = lists.targets.len();
-            if let Some(form) = rows.form_of(node) {
-                for (slot, &within_cycle) in back[form].iter().enumerate() {
-                    let Some(within_cycle) = within_cycle else {
-                        continue;
-                    };
-                    for &to in rows.list(node, slot) {
-                        let to = position[to as usize];
-                        let kept = match component {
-                            None => within_cycle,
-                            Some(component) => {
-                                !(within_cycle && component[at] == component[to as usize])
-                            }
-                        };
-                        if kept {
-                            lists.targets.push(to);
-                        }
-                    }
-                }
-            }
-            lists.targets[from..].sort_unstable();
-            lists.start.push(lists.targets.len() as i32);
-        }
-        lists
-    };
-    let mut component = vec![0i32; table.len()];
-    if back.iter().flatten().any(|&slot| slot == Some(true)) {
-        let mut components = 0;
-        for_each_strongly_connected(&edges(None), &mut |members| {
-            for &member in members.iter() {
-                component[member as usize] = components;
-            }
-            components += 1;
-        });
-    }
-    let ordered = edges(Some(&component));
-    drop((component, position));
-    let mut numbered = Vec::with_capacity(table.len());
-    for_each_strongly_connected(&ordered, &mut |members| {
-        numbered.extend(members.iter().map(|&member| table[member as usize]));
-    });
-    numbered
-}
-
-// Recurses only as deep as the spec's paths.
+// Recurses only as deep as the spec's paths. Each node is visited once per
+// level: again, it would push only roots already pushed.
 fn visit(
     spec: &Spec,
     rows: &Records,
     node: i32,
     tries: &[PathTrie],
     in_rank: &dyn Fn(&[i32]) -> Vec<i32>,
+    visited: &mut Visited,
     roots: &mut Vec<i32>,
 ) {
+    let bits = visited
+        .0
+        .entry(tries.as_ptr())
+        .or_insert_with(|| vec![0; rows.size.div_ceil(64)]);
+    if has_bit(bits, node as usize) {
+        return;
+    }
+    set_bit(bits, node as usize);
     let kind = &spec.kinds[rows.kind_of(node) as usize];
     for trie in tries {
         let listed = rows.list(node, trie.slot);
@@ -297,7 +206,7 @@ fn visit(
                 roots.push(target);
             }
             if !trie.below.is_empty() {
-                visit(spec, rows, target, &trie.below, in_rank, roots);
+                visit(spec, rows, target, &trie.below, in_rank, visited, roots);
             }
         }
     }

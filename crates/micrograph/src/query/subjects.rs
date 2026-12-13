@@ -1628,8 +1628,6 @@ mod tests {
         }],
         "roots": ["item"],
         "nodeRules": [],
-        "cycles": { "rule": "R9", "through": [] },
-        "references": { "rule": "R9", "forward": [] },
         "walks": { "onward": { "from": "item", "roots": "next", "step": "next" } },
         "subjects": {
             "item": [{ "block": "item" }],

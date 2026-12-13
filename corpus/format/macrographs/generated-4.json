@@ -131,7 +131,7 @@
                 },
                 {
                   "name": "test",
-                  "direct": [5, 9],
+                  "direct": [5, 10],
                   "overlays": { "test": { "group": { "id": "n1" } } },
                   "uses": [
                     {
@@ -143,7 +143,7 @@
                       "overlays": { "test": { "use": [{ "id": "n2" }] } }
                     },
                     {
-                      "dependency": 10,
+                      "dependency": 9,
                       "overlays": { "test": { "use": [{ "id": "n1" }] } }
                     }
                   ]
@@ -246,6 +246,10 @@
                 },
                 {
                   "dependency": 17,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 18,
                   "overlays": {
                     "test": {
                       "memberDependency": {
@@ -258,10 +262,6 @@
                       }
                     }
                   }
-                },
-                {
-                  "dependency": 18,
-                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
                 },
                 {
                   "dependency": 19,
@@ -376,8 +376,8 @@
             { "package": { "id": "p2@1" }, "dependsOn": [0] },
             { "package": { "id": "p0@1" }, "dependsOn": [5, 6] },
             { "member": "m0", "dependsOn": [7] },
-            { "package": { "id": "p2@1" }, "dependsOn": [8, 10] },
-            { "package": { "id": "p2@1" }, "dependsOn": [9] },
+            { "package": { "id": "p2@1" }, "dependsOn": [10] },
+            { "package": { "id": "p2@1" }, "dependsOn": [8, 9] },
             { "package": { "id": "p2@1" }, "unresolved": true },
             { "package": { "id": "p1@1" }, "dependsOn": [11] },
             { "package": { "id": "p2@1" }, "dependsOn": [0, 5] },
@@ -388,12 +388,12 @@
             },
             { "package": { "id": "p0@1" }, "dependsOn": [13, 14] },
             { "package": { "id": "p0@1" }, "dependsOn": [0, 11] },
-            { "package": { "id": "p0@1" }, "dependsOn": [2, 18] },
-            { "package": { "id": "p2@1" }, "dependsOn": [0, 17] },
+            { "package": { "id": "p2@1" }, "dependsOn": [0, 18] },
+            { "package": { "id": "p0@1" }, "dependsOn": [2, 17] },
             {
               "package": { "id": "p1@1" },
               "unresolved": true,
-              "dependsOn": [0, 17]
+              "dependsOn": [0, 18]
             },
             { "package": { "id": "p0@1" }, "dependsOn": [0, 20] }
           ],
@@ -475,7 +475,7 @@
                 {
                   "name": "main",
                   "direct": [0, 6, 11],
-                  "replacements": [{ "from": 8, "to": 11 }],
+                  "replacements": [{ "from": 9, "to": 11 }],
                   "overlays": {
                     "test": {
                       "group": {
@@ -535,7 +535,7 @@
                       }
                     },
                     {
-                      "dependency": 9,
+                      "dependency": 8,
                       "overlays": { "test": { "use": [{ "id": "n2" }] } }
                     }
                   ]
@@ -593,14 +593,14 @@
             { "package": { "id": "p2@1" }, "unresolved": true },
             { "package": { "id": "p1@1" }, "dependsOn": [5] },
             { "package": { "id": "p0@1" }, "dependsOn": [0, 5] },
-            { "package": { "id": "p0@1" }, "dependsOn": [2, 9] },
-            { "package": { "id": "p2@1" }, "dependsOn": [0, 8] },
+            { "package": { "id": "p2@1" }, "dependsOn": [0, 9] },
+            { "package": { "id": "p0@1" }, "dependsOn": [2, 8] },
             {
               "package": { "id": "p1@1" },
               "unresolved": true,
-              "dependsOn": [0, 8]
+              "dependsOn": [0, 9]
             },
-            { "package": { "id": "p0@1" }, "dependsOn": [9, 10] }
+            { "package": { "id": "p0@1" }, "dependsOn": [8, 10] }
           ]
         }
       ],
@@ -709,7 +709,7 @@
                 },
                 {
                   "name": "test",
-                  "direct": [5, 9],
+                  "direct": [5, 10],
                   "overlays": {
                     "test": {
                       "group": {
@@ -848,7 +848,7 @@
                   "overlays": { "test": { "memberDependency": { "id": "n1" } } }
                 },
                 {
-                  "dependency": 17,
+                  "dependency": 18,
                   "overlays": { "test": { "memberDependency": { "id": "n0" } } }
                 },
                 {
@@ -2140,8 +2140,8 @@
             { "package": { "id": "p2@1" }, "dependsOn": [0] },
             { "package": { "id": "p0@1" }, "dependsOn": [5, 6] },
             { "member": "m0", "dependsOn": [7] },
-            { "package": { "id": "p2@1" }, "dependsOn": [8, 10] },
-            { "package": { "id": "p2@1" }, "dependsOn": [9] },
+            { "package": { "id": "p2@1" }, "dependsOn": [10] },
+            { "package": { "id": "p2@1" }, "dependsOn": [8, 9] },
             { "package": { "id": "p2@1" }, "unresolved": true },
             { "package": { "id": "p1@1" }, "dependsOn": [11] },
             { "package": { "id": "p2@1" }, "dependsOn": [0, 5] },
@@ -2152,12 +2152,12 @@
             },
             { "package": { "id": "p0@1" }, "dependsOn": [13, 14] },
             { "package": { "id": "p0@1" }, "dependsOn": [0, 11] },
-            { "package": { "id": "p0@1" }, "dependsOn": [2, 18] },
-            { "package": { "id": "p2@1" }, "dependsOn": [0, 17] },
+            { "package": { "id": "p2@1" }, "dependsOn": [0, 18] },
+            { "package": { "id": "p0@1" }, "dependsOn": [2, 17] },
             {
               "package": { "id": "p1@1" },
               "unresolved": true,
-              "dependsOn": [0, 17]
+              "dependsOn": [0, 18]
             },
             { "package": { "id": "p0@1" }, "dependsOn": [0, 20] }
           ],

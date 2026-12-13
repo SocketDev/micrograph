@@ -145,7 +145,7 @@ impl Store {
     /// The micrograph's text (§3): its header, then each block's records in turn.
     /// Refuses where it holds what its spec does not know (E8).
     pub fn document(&mut self) -> Done<String> {
-        let numbering = self.numbering(self.size())?;
+        let numbering = self.canonical_numbering(self.size())?;
         Ok(self.pieces(numbering)?.text(self.records()))
     }
 

@@ -331,7 +331,6 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     )
   })
 
-  // A reader may rely on W10 without checking it; composing renumbers.
   it('composes a document whose references point forward', async ({
     expect,
   }) => {
@@ -339,7 +338,7 @@ describe.concurrent('references', { timeout: 60_000 }, () => {
     doc[2] = { type: 'dependency', package: 0, dependsOn: [3] }
     doc[3] = { type: 'dependency', package: 1 }
     doc[4] = { type: 'dependencyGroup', name: 'main', direct: [2] }
-    expect(await run('validate', doc)).toMatchObject(rules('W10'))
+    expect(await run('validate', doc)).toMatchObject(rules())
     expect(await run('compose', doc)).toMatchObject(
       returned({ rules: [], text: written(base()) }),
     )
@@ -966,6 +965,14 @@ describe('graphs that blow up', { timeout: 120_000 }, () => {
   // Composing holds two loaded copies, the composed one and what it writes.
   it('reads a chain far deeper than the call stack', async ({ expect }) => {
     const input = { shape: 'chain', n: 100_000 }
+    expect(await run('validate', input, limits)).toMatchObject(rules())
+    expect(
+      await run('compose', input, { ...limits, heapMb: 1024 }),
+    ).toMatchObject(returned({ rules: [] }))
+  })
+
+  it('reads a chain of forward references far deeper than the call stack', async ({ expect }) => {
+    const input = { shape: 'forwardChain', n: 100_000 }
     expect(await run('validate', input, limits)).toMatchObject(rules())
     expect(
       await run('compose', input, { ...limits, heapMb: 1024 }),

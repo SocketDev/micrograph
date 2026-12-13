@@ -87,8 +87,6 @@
   "nodeRules": [
     { "rule": "R10", "check": "functionalPairs", "kind": "rider", "slot": "detours", "from": "from", "to": "to", "detail": "two detours of the rider share a from, or a to is a from" }
   ],
-  "cycles": { "rule": "R11", "through": [{ "kind": "stop", "slot": "next" }] },
-  "references": { "rule": "R12", "forward": [{ "kind": "stop", "slot": "next", "within": "cycle" }] },
   "walks": {
     "ride": { "from": "rider", "roots": "home", "step": "next", "rewrite": { "slot": "detours", "from": "from", "to": "to" } }
   },

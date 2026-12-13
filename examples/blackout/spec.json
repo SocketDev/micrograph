@@ -87,8 +87,6 @@
     { "rule": "B10", "check": "nonEmpty", "kind": "plant", "slot": "out", "detail": "the plant feeds nothing" },
     { "rule": "B11", "check": "functionalPairs", "kind": "plant", "slot": "ties", "from": "from", "to": "to", "detail": "two ties of the plant share a from, or a to is a from" }
   ],
-  "cycles": { "rule": "B12", "through": [] },
-  "references": { "rule": "B13", "forward": [] },
   "walks": {
     "power": { "from": "plant", "roots": "out", "step": "feeds", "rewrite": { "slot": "ties", "from": "from", "to": "to" } }
   },

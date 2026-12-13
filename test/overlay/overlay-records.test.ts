@@ -376,10 +376,14 @@ describe('Refusing lists not chunked as §8 says', () => {
       ).toEqual(['O4'])
     })
 
-    it('refuses a chunk after the record holding it', async () => {
+    it('accepts a chunk after the record holding it', async () => {
       expect(
         await read(2, [chunks(1, 2), spaceLeaf(run(0)), spaceLeaf(run(1))], 0),
-      ).toContain('O4')
+      ).toEqual([])
+    })
+
+    it('refuses a chunk that holds itself', async () => {
+      expect(await read(2, [spaceLeaf(run(0)), chunks(0, 1)], 1)).toEqual(['O4'])
     })
   })
 

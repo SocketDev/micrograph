@@ -691,6 +691,7 @@ impl<'de> Kind<'de> for ProducerOf<'_, '_, 'de> {
         const NAMES: &[&str] = &["tool", "source", "run", "workspaces", "overlays", "claims"];
         let im = self.im;
         let (from, late) = (im.waiting.subjects.len(), im.late.len());
+        im.dependencies_read.clear();
         let mut strings: [Field<String>; 3] = Default::default();
         let (mut workspaces, mut nodes, mut listed) = (Listed::default(), Vec::new(), false);
         let mut values = ValuesOf::default();
@@ -750,8 +751,12 @@ impl<'de> Kind<'de> for ProducerOf<'_, '_, 'de> {
             (&mut im.waiting, from),
             &mut im.late[late..],
         );
-        if im.check(ended).is_none() {
+        let Some(producer) = im.check(ended) else {
             return Ok(None);
+        };
+        im.order.producers.push(producer);
+        for (workspace, listed) in std::mem::take(&mut im.dependencies_read) {
+            im.order.dependencies.insert((producer, workspace), listed);
         }
         let mut hashed = Hashed::default();
         hashed.values(texts);
@@ -868,6 +873,10 @@ impl<'de> Kind<'de> for WorkspaceOf<'_, '_, 'de> {
         };
         settle(&mut im.waiting, &mut im.late, &im.workspace, &nodes);
         let node = nodes[!im.workspace.at as usize];
+        let start = im.order.listed.len() as u32;
+        im.order.listed.extend(im.workspace.listed(&nodes));
+        im.dependencies_read
+            .push((node, start..im.order.listed.len() as u32));
         let mut hashed = Hashed::default();
         hashed.values(texts);
         if let Some(dependencies) = dependencies.finish() {

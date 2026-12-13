@@ -61,8 +61,6 @@ describe('validateMicroSBOM', () => {
     expect(await check(reactorRecords())).toEqual([])
   })
 
-  // §1's edge kinds leave no cycle W6 forbids: every other edge leads to a
-  // kind nearer package and file.
   it('accepts cycles through member edges', async () => {
     expect(await check(mutualRecords('a/pom.xml'))).toEqual([])
   })
@@ -356,7 +354,7 @@ describe('validateMicroSBOM', () => {
     expect(await validateMicroSBOM(JSON.stringify({ ...doc, x: [] }), MICRO_SBOM_OVERLAYS)).toEqual([])
   })
 
-  it('reports a reference to a later record of its own kind as W10, but for the edges that may', async () => {
+  it('accepts a reference to a later record of its own kind', async () => {
     expect(await check(mutualRecords('.'))).toEqual([])
     const doc: unknown[] = [
       { type: 'package', id: 'pkg:npm/a' },
@@ -368,7 +366,7 @@ describe('validateMicroSBOM', () => {
       { type: 'workspace', root: 5, members: [5] },
       { type: 'producer', tool: 'npm', workspaces: [6] },
     ]
-    expect(await check(doc)).toMatchObject([{ rule: 'W10', block: 'dependency', at: 0 }])
+    expect(await check(doc)).toEqual([])
   })
 })
 

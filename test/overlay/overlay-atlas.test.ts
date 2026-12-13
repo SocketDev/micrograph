@@ -12,9 +12,9 @@ function atlas(): { [member: string]: unknown } {
   return laidOut(ATLAS, [
     { type: 'place', code: 'A' },
     { type: 'place', code: 'B' },
+    { type: 'stop', place: 0, next: [3] },
     { type: 'stop', place: 1 },
-    { type: 'stop', place: 0, next: [2] },
-    { type: 'route', label: 'main', starts: [3] },
+    { type: 'route', label: 'main', starts: [2] },
     { type: 'region', name: 'north', routes: [4] },
     { type: 'region', name: 'south', routes: [4] },
     { type: 'map', title: 't', regions: [5, 6] },
@@ -46,7 +46,7 @@ describe('overlays on a document of another format', () => {
   it('writes and reads back values of every subject kind', async () => {
     const overlays = await overlaysOf(atlas())
     overlays.set('atlas.scenic', [7, 5, 4], true)
-    overlays.set('atlas.toll', [7, 6, 4, 2], 2)
+    overlays.set('atlas.toll', [7, 6, 4, 3], 2)
     overlays.set('atlas.open', [7, 5], 'winter')
     overlays.set('atlas.open', [7, 5], 'summer')
     overlays.set('atlas.closed', [1], true)
@@ -57,7 +57,7 @@ describe('overlays on a document of another format', () => {
     const read = await overlaysOf(await overlays.document())
     expect(read.get('atlas.scenic', [7, 5, 4])).toBe(true)
     expect(read.get('atlas.scenic', [7, 6, 4])).toBeUndefined()
-    expect(read.get('atlas.toll', [7, 6, 4, 2])).toBe(2)
+    expect(read.get('atlas.toll', [7, 6, 4, 3])).toBe(2)
     expect(read.all('atlas.open', [7, 5])).toEqual(['summer', 'winter'])
     expect(read.get('atlas.closed', [1])).toBe(true)
     expect(await encodedOverlays(read)).toEqual(await encodedOverlays(overlays))
@@ -65,16 +65,16 @@ describe('overlays on a document of another format', () => {
 
   it('holds what it reads, by position', async () => {
     const overlays = await overlaysOf(atlas())
-    overlays.set('atlas.toll', [7, 5, 4, 3], 1)
-    overlays.set('atlas.toll', [7, 6, 4, 3], 3)
+    overlays.set('atlas.toll', [7, 5, 4, 2], 1)
+    overlays.set('atlas.toll', [7, 6, 4, 2], 3)
     const read = await overlaysOf(await overlays.document())
     const found: [number[], string][] = []
     await read.forEachText('atlas.toll', (positions, text) => {
       found.push([[...positions], text])
     })
     expect(found).toEqual([
-      [[7, 5, 4, 3], '1'],
-      [[7, 6, 4, 3], '3'],
+      [[7, 5, 4, 2], '1'],
+      [[7, 6, 4, 2], '3'],
     ])
     expect(read.subjectOf('atlas.toll')).toBe('leg')
     expect(read.subjectOf('atlas.fare')).toBeUndefined()
@@ -90,7 +90,7 @@ describe('overlays on a document of another format', () => {
 
   it('refuses a value its declaration refuses', async () => {
     const overlays = await overlaysOf(atlas())
-    overlays.set('atlas.toll', [7, 5, 4, 3], 1)
+    overlays.set('atlas.toll', [7, 5, 4, 2], 1)
     const doc = await written(overlays)
     const notes: unknown[] = Array.isArray(doc['n']) ? doc['n'] : []
     doc['n'] = notes.map(record =>

@@ -137,7 +137,7 @@ function atlasCasesOf(
     {
       name: 'atlas/later-stop',
       document: changedAtlas(4, { type: 'stop', place: 1, next: [6] }),
-      expected: [{ rule: 'A13', block: 'stop', at: 1, detail: 'next names the later stop 3' }, ...unreachable(['stop', 0])],
+      expected: unreachable(['stop', 0]),
     },
     {
       name: 'atlas/detour-takes-its-skip',
@@ -175,11 +175,7 @@ function microSBOMCases(): Omit<CoreCase, 'spec' | 'from'>[] {
     { name: 'micro-sbom/empty-block', document: { ...doc, k: [] }, expected: layout('block k is empty') },
     { name: 'micro-sbom/member-of-no-block', document: { spec, version, x: [{ i: 'a' }], k, ...rest, y: 1 }, expected: [] },
     { name: 'micro-sbom/earlier-dependency', document: ranked([{ p: 1 }, { p: 0, d: [0] }], 1), expected: [] },
-    {
-      name: 'micro-sbom/later-dependency',
-      document: ranked([{ p: 0, d: [1] }, { p: 1 }], 0),
-      expected: [{ rule: 'W10', block: 'dependency', at: 0, detail: 'dependsOn names the later dependency 1' }],
-    },
+    { name: 'micro-sbom/later-dependency', document: ranked([{ p: 0, d: [1] }, { p: 1 }], 0), expected: [] },
   ]
 }
 
@@ -201,15 +197,6 @@ export function coreCases(): CoreCase[] {
     ...of('atlas', atlasCases('atlas', ['map'])),
     ...of('atlas-places', atlasCases('atlas-places', ['place', 'map'])),
     ...of('micro-sbom', [...microSBOMCases(), { name: 'micro-sbom/self-dependency', document: SELF_DEPENDENT, expected: [] }]),
-    ...of('micro-sbom-acyclic', [
-      {
-        name: 'micro-sbom-acyclic/self-dependency',
-        document: SELF_DEPENDENT,
-        expected: [
-          { rule: 'W6', block: 'dependency', at: 0, detail: 'a cycle of 1 records passes through none of the edges a cycle may pass through' },
-        ],
-      },
-    ]),
   ]
 }
 

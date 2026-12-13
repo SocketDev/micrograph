@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 use crate::util::js::MAX_SAFE_INTEGER;
 
 use super::{
-    EdgeSet, IdentityField, Level, LiftForm, Match, NodeCheck, Param, ParseStep, PathTrie,
-    RecordBlock, Spec, UnionPart, WalkFlag,
+    IdentityField, Level, LiftForm, Match, NodeCheck, Param, ParseStep, PathTrie, RecordBlock,
+    Spec, UnionPart, WalkFlag,
 };
 
 impl Spec {
@@ -89,8 +89,6 @@ impl Spec {
                 "builder": rule.builder,
                 "test": node_check(rule.check),
             })).collect::<Vec<_>>()).collect::<Vec<_>>(),
-            "cycles": edge_set(&self.cycles),
-            "references": edge_set(&self.references),
             "reachedWithin": self.reached_within.as_ref().map(|within| json!({
                 "rule": within.rule,
                 "scope": within.scope,
@@ -201,18 +199,6 @@ fn node_check(check: NodeCheck) -> Value {
             json!({ "check": "twoOfOne", "from": from, "to": to, "via": via })
         }
     }
-}
-
-fn edge_set(set: &EdgeSet) -> Value {
-    json!({
-        "rule": set.rule,
-        "edges": set.edges.iter().map(|edge| json!({
-            "kind": edge.kind,
-            "slot": edge.slot,
-            "form": edge.form,
-            "withinCycle": edge.within_cycle,
-        })).collect::<Vec<_>>(),
-    })
 }
 
 /// Flat in preorder, so a long path nests no description.

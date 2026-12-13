@@ -19,7 +19,7 @@ Then open http://127.0.0.1:4990/. `--size` picks the terrain (`small` to `vast`)
 | `site` | — | one per cell, named by its grid index; the domain's package, so `dropped` can name any cell |
 | `cell` | `site`, `up` (set of cells) | the cells that drain into it, and `cloud` where rain falls |
 
-- Cells run from the `cloud`, through land highest first, to the `sea`, which lists the cells that drain into it. Every reference points to an earlier cell.
+- Cells run from the `cloud`, through land highest first, to the `sea`, which lists the cells that drain into it.
 - The walk `rain` starts at a cell's `up` and steps along `up`.
 - Painting rain, a dam or a landslide writes the document again, validates it and builds a new engine. The page shows that rebuild time beside the query times.
 

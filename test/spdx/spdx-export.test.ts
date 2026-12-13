@@ -104,7 +104,7 @@ async function readBack(doc: SPDXJsonObject): Promise<Map<string, ReadBack>> {
 
 async function checked(doc: unknown): Promise<SPDXJsonObject[]> {
   const overlays = await MicroSBOMOverlays.load(JSON.stringify(microSBOMOf(JSON.parse(JSON.stringify(doc)))), identity, REGISTRY)
-  const numbering = await overlays.store.documentNumbering()
+  const numbering = await overlays.store.numbering()
   const subjects = workspaceSubjects(doc)
   const docs: SPDXJsonObject[] = []
   for (const producer of new Set(subjects.map(([at]) => at))) {

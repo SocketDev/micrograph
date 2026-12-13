@@ -76,8 +76,6 @@
   "nodeRules": [
     { "rule": "G10", "check": "functionalPairs", "kind": "fleet", "slot": "rules", "from": "from", "to": "to", "detail": "two rules of the fleet share a from, or a to is a from" }
   ],
-  "cycles": { "rule": "G11", "through": [] },
-  "references": { "rule": "G12", "forward": [] },
   "walks": {
     "flight": { "from": "fleet", "roots": "port", "step": "lanes", "rewrite": { "slot": "rules", "from": "from", "to": "to" } }
   },

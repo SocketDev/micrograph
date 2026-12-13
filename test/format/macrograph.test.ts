@@ -209,11 +209,11 @@ describe('microSBOMMacrograph', () => {
     await batch.commit()
     const [written] = (await macrographOf(store)).producers[0]?.workspaces ?? []
     expect(written?.dependencies).toEqual([
-      { package: { id: 'x' }, dependsOn: [1] },
-      { package: { id: 'y' }, dependsOn: [0] },
+      { package: { id: 'y' }, dependsOn: [1] },
+      { package: { id: 'x' }, dependsOn: [0] },
     ])
     expect(written?.members[0]?.dependencyGroups).toEqual([
-      { name: 'main', direct: [0] },
+      { name: 'main', direct: [1] },
     ])
   })
 

@@ -88,6 +88,21 @@ const SHAPES = {
     oneMember(doc, [doc.length - 1], n)
     return doc
   },
+  // Each dependency brings in the one after it.
+  forwardChain(n: number): unknown[] {
+    const doc: unknown[] = []
+    const first = packages(doc, n)
+    const start = doc.length
+    for (let at = 0; at < n; at++) {
+      doc.push(
+        at < n - 1
+          ? { type: 'dependency', package: first + at, dependsOn: [start + at + 1] }
+          : { type: 'dependency', package: first + at },
+      )
+    }
+    oneMember(doc, [start], n)
+    return doc
+  },
   // One dependsOn cycle over two packages, which shares down to two nodes.
   ring(n: number): unknown[] {
     const doc: unknown[] = []

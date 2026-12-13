@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use crate::util::seeded::HashMap;
+use crate::util::seeded::{HashMap, HashSet};
 use sha2::{Digest, Sha256};
 
 use crate::overlay::error::{Budget, Read, Refusal, refused};
@@ -210,9 +210,6 @@ pub struct RecordReader<'a> {
 type Leaves<'f, 'a> =
     dyn FnMut(&mut RecordReader<'a>, Option<Id>, usize) -> Read<Vec<Decoded>> + 'f;
 
-/// Before every chunk: a scoped record, as chunks precede it (W11).
-pub const BEFORE_ALL: u64 = u64::MAX;
-
 impl<'a> RecordReader<'a> {
     pub fn new(
         pool: &'a mut Pool,
@@ -268,13 +265,13 @@ impl<'a> RecordReader<'a> {
     }
 
     /// A record member's list of numbers, as written.
-    pub fn list(&mut self, spot: &str, written: Id, before: u64) -> Read<Vec<Id>> {
+    pub fn list(&mut self, spot: &str, written: Id) -> Read<Vec<Id>> {
         let spot: Rc<str> = spot.into();
         self.charge(&spot, |reader, uncounted| {
-            reader.list_items(&spot, written, before, uncounted, &Leaf::Scalar)
+            reader.list_items(&spot, written, uncounted, &Leaf::Scalar)
         })?;
         Ok(self
-            .listed(&spot, written, before, &mut |_, element, _| {
+            .listed(&spot, written, &mut |_, element| {
                 Ok(Decoded::plain(element))
             })?
             .0
@@ -282,14 +279,7 @@ impl<'a> RecordReader<'a> {
     }
 
     /// A record member's list of `owner`'s values as written, each of `type_` (§8 Items).
-    pub fn values(
-        &mut self,
-        spot: &str,
-        written: Id,
-        before: u64,
-        owner: &str,
-        type_: &Type,
-    ) -> Read<Vec<Id>> {
+    pub fn values(&mut self, spot: &str, written: Id, owner: &str, type_: &Type) -> Read<Vec<Id>> {
         let spot: Rc<str> = spot.into();
         let owner: Rc<str> = owner.into();
         let leaf = Leaf::Values {
@@ -297,11 +287,11 @@ impl<'a> RecordReader<'a> {
             type_: type_.clone(),
         };
         self.charge(&owner, |reader, uncounted| {
-            reader.list_items(&spot, written, before, uncounted, &leaf)
+            reader.list_items(&spot, written, uncounted, &leaf)
         })?;
         Ok(self
-            .listed(&spot, written, before, &mut |reader, element, from| {
-                reader.decode(&owner, element, type_, from)
+            .listed(&spot, written, &mut |reader, element| {
+                reader.decode(&owner, element, type_)
             })?
             .0
             .to_vec())
@@ -333,12 +323,13 @@ impl<'a> RecordReader<'a> {
             if uncounted.is_empty() {
                 return self.charge_items(owner, counted);
             }
-            self.count_all(uncounted);
+            self.count_all(uncounted)?;
         }
     }
 
-    // Each record names only earlier ones, so this ends, however deep the trees.
-    fn count_all(&mut self, mut pending: Vec<Uncounted>) {
+    // A record met again before what it holds is counted holds itself.
+    fn count_all(&mut self, mut pending: Vec<Uncounted>) -> Read<()> {
+        let mut open: HashSet<usize> = HashSet::default();
         while let Some(next) = pending.last() {
             let of = self.cache_of(&next.leaf);
             if self.cache(of).counted.contains_key(&next.position) {
@@ -351,11 +342,15 @@ impl<'a> RecordReader<'a> {
             let items = self.chunk_items(&spot, value, position, &leaf, &mut uncounted);
             if uncounted.is_empty() {
                 self.cache(of).counted.insert(position, items);
+                open.remove(&position);
                 pending.pop();
-            } else {
+            } else if open.insert(position) {
                 pending.extend(uncounted);
+            } else {
+                return holds_itself(&spot, position);
             }
         }
+        Ok(())
     }
 
     fn cache_of(&self, leaf: &Leaf) -> CacheOf {
@@ -369,7 +364,6 @@ impl<'a> RecordReader<'a> {
         &mut self,
         leaf: &Leaf,
         value: Option<Id>,
-        position: u64,
         uncounted: &mut Vec<Uncounted>,
     ) -> Counted {
         let Some(value) = value else {
@@ -390,10 +384,9 @@ impl<'a> RecordReader<'a> {
                 let mut count = NOTHING;
                 for element in elements {
                     let each = match leaf {
-                        Leaf::Values { owner, type_ } => beside(
-                            SCALAR,
-                            self.items(owner, element, type_, position, uncounted),
-                        ),
+                        Leaf::Values { owner, type_ } => {
+                            beside(SCALAR, self.items(owner, element, type_, uncounted))
+                        }
                         _ => SCALAR,
                     };
                     count = beside(count, each);
@@ -409,14 +402,12 @@ impl<'a> RecordReader<'a> {
         owner: &str,
         written: Id,
         type_: &Type,
-        before: u64,
         uncounted: &mut Vec<Uncounted>,
     ) -> Counted {
         match &**type_.resolved() {
             ValueType::List { .. } => holding(self.list_items(
                 &chunk_spot(owner, "value"),
                 written,
-                before,
                 uncounted,
                 &Leaf::Scalar,
             )),
@@ -429,13 +420,12 @@ impl<'a> RecordReader<'a> {
         &mut self,
         spot: &str,
         written: Id,
-        before: u64,
         uncounted: &mut Vec<Uncounted>,
         leaf: &Leaf,
     ) -> Counted {
         match self.pool.as_position(written) {
-            Some(position) => self.root_items(spot, position, before, leaf, uncounted),
-            None => self.leaf_items(leaf, Some(written), before, uncounted),
+            Some(position) => self.root_items(spot, position, leaf, uncounted),
+            None => self.leaf_items(leaf, Some(written), uncounted),
         }
     }
 
@@ -443,16 +433,10 @@ impl<'a> RecordReader<'a> {
         &mut self,
         spot: &str,
         position: u64,
-        before: u64,
         leaf: &Leaf,
         uncounted: &mut Vec<Uncounted>,
     ) -> Counted {
-        let name = if position < before {
-            self.name_at(position)
-        } else {
-            None
-        };
-        if !is_chunk_of(spot, name) {
+        if !is_chunk_of(spot, self.name_at(position)) {
             return NOTHING;
         }
         let at = position as usize;
@@ -479,7 +463,7 @@ impl<'a> RecordReader<'a> {
         uncounted: &mut Vec<Uncounted>,
     ) -> Counted {
         if self.name_at(position as u64) == Some(&format!("{spot}/chunk")) {
-            return self.leaf_items(leaf, value, position as u64, uncounted);
+            return self.leaf_items(leaf, value, uncounted);
         }
         let Some(children) =
             value.and_then(|value| self.pool.as_array(value).map(Elements::to_vec))
@@ -489,10 +473,7 @@ impl<'a> RecordReader<'a> {
         let mut count = NOTHING;
         for child in children {
             if let Some(child) = self.pool.as_position(child) {
-                count = beside(
-                    count,
-                    self.root_items(spot, child, position as u64, leaf, uncounted),
-                );
+                count = beside(count, self.root_items(spot, child, leaf, uncounted));
             }
         }
         count
@@ -503,8 +484,7 @@ impl<'a> RecordReader<'a> {
         &mut self,
         spot: &str,
         written: Id,
-        before: u64,
-        item: &mut dyn FnMut(&mut Self, Id, u64) -> Read<Decoded>,
+        item: &mut dyn FnMut(&mut Self, Id) -> Read<Decoded>,
     ) -> Read<(Rc<Vec<Id>>, Written)> {
         if let Some(elements) = self.pool.as_array(written).map(Elements::to_vec) {
             // Each element's text has a byte at least.
@@ -517,7 +497,7 @@ impl<'a> RecordReader<'a> {
             }
             let mut items = Vec::with_capacity(elements.len());
             for &element in &elements {
-                items.push(item(self, element, before)?);
+                items.push(item(self, element)?);
             }
             let mut sized: Option<usize> = None;
             let mut bytes = || {
@@ -560,18 +540,18 @@ impl<'a> RecordReader<'a> {
                 };
                 elements
                     .into_iter()
-                    .map(|element| item(reader, element, position as u64))
+                    .map(|element| item(reader, element))
                     .collect()
             };
-        let (items, reference) = self.chunked(spot, written, before, &mut leaf, CacheOf::Lists)?;
+        let (items, reference) = self.chunked(spot, written, &mut leaf, CacheOf::Lists)?;
         Ok((items, Written::Ref(reference)))
     }
 
     /// A column member, its symbols of `width` UTF-16 code units.
-    pub fn column(&mut self, spot: &str, written: Id, before: u64, width: usize) -> Read<String> {
+    pub fn column(&mut self, spot: &str, written: Id, width: usize) -> Read<String> {
         let leaf = Leaf::Symbols { width };
         self.charge(spot, |reader, uncounted| {
-            reader.list_items(spot, written, before, uncounted, &leaf)
+            reader.list_items(spot, written, uncounted, &leaf)
         })?;
         if let Some(text) = self.pool.as_text(written) {
             let count = text.encode_utf16().count() as f64 / width as f64;
@@ -603,7 +583,7 @@ impl<'a> RecordReader<'a> {
                 ),
             }
         };
-        let (items, _) = self.chunked(spot, written, before, &mut leaf, CacheOf::Column(width))?;
+        let (items, _) = self.chunked(spot, written, &mut leaf, CacheOf::Column(width))?;
         let mut joined = String::new();
         for &each in items.iter() {
             joined.push_str(self.pool.as_text(each).unwrap_or(""));
@@ -616,11 +596,10 @@ impl<'a> RecordReader<'a> {
         &mut self,
         spot: &str,
         root: Id,
-        before: u64,
         leaf: &mut Leaves<'_, 'a>,
         of: CacheOf,
     ) -> Read<(Rc<Vec<Id>>, Rc<ChunkRef>)> {
-        let at = self.chunk(spot, root, before, leaf, of)?;
+        let at = self.chunk(spot, root, leaf, of)?;
         let chunk = &self.cache(of).chunks[&at];
         let (reference, count, bytes, height, right) = (
             chunk.reference.clone(),
@@ -691,32 +670,27 @@ impl<'a> RecordReader<'a> {
     }
 
     // Children first, without recursion: a tree's depth is the document's to
-    // choose until its root is checked.
+    // choose until its root is checked. Its caller charges the tree first, so
+    // it meets no chunk that holds itself.
     fn chunk(
         &mut self,
         spot: &str,
         root: Id,
-        before: u64,
         leaf: &mut Leaves<'_, 'a>,
         of: CacheOf,
     ) -> Read<usize> {
         let symbols = matches!(of, CacheOf::Column(_));
         let leaf_name = format!("{spot}/chunk");
         let index_name = format!("{spot}/chunks");
-        let mut pending = vec![(root, before)];
-        while let Some(&(position_id, next_before)) = pending.last() {
-            let position = self.pool.as_position(position_id);
-            let record = position.filter(|&at| at < next_before).and_then(|at| {
+        let mut pending = vec![root];
+        while let Some(&position_id) = pending.last() {
+            let record = self.pool.as_position(position_id).and_then(|at| {
                 self.records
                     .get(&(at as usize))
                     .map(|record| (at as usize, record))
             });
             let Some((at, record)) = record else {
-                return refused(
-                    "O4",
-                    spot,
-                    format!("names {}, no earlier chunk", shown(self.pool, position_id)),
-                );
+                return no_chunk(spot, self.pool, position_id);
             };
             if self.known(spot, position_id, of).is_some() {
                 pending.pop();
@@ -776,18 +750,12 @@ impl<'a> RecordReader<'a> {
             let mut children = Vec::with_capacity(below.len());
             let mut complete = true;
             for &child in &below {
-                let known = self
-                    .pool
-                    .as_position(child)
-                    .filter(|&child| child < at as u64)
-                    .and_then(|_| self.known(spot, child, of));
-                match known {
-                    Some(child) => children.push(child),
-                    None => {
-                        complete = false;
-                        pending.push((child, at as u64));
-                    }
+                if let Some(known) = self.known(spot, child, of) {
+                    children.push(known);
+                    continue;
                 }
+                complete = false;
+                pending.push(child);
             }
             if !complete {
                 continue;
@@ -839,15 +807,11 @@ impl<'a> RecordReader<'a> {
         }
         match self.known(spot, root, of) {
             Some(at) => Ok(at),
-            None => refused(
-                "O4",
-                spot,
-                format!("names {}, no earlier chunk", shown(self.pool, root)),
-            ),
+            None => no_chunk(spot, self.pool, root),
         }
     }
 
-    fn decode(&mut self, owner: &str, written: Id, type_: &Type, before: u64) -> Read<Decoded> {
+    fn decode(&mut self, owner: &str, written: Id, type_: &Type) -> Read<Decoded> {
         let plain = Decoded::plain(written);
         if !matches!(&**type_.resolved(), ValueType::List { .. }) {
             return Ok(plain);
@@ -876,7 +840,7 @@ impl<'a> RecordReader<'a> {
             }
             return Ok(plain);
         }
-        let (items, list) = self.listed(&spot, written, before, &mut |_, element, _| {
+        let (items, list) = self.listed(&spot, written, &mut |_, element| {
             Ok(Decoded::plain(element))
         })?;
         if matches!(list, Written::Plain(id) if id == written) {
@@ -895,6 +859,18 @@ pub fn deeper<T>(owner: &str) -> Read<T> {
         owner,
         format!("has a value nesting deeper than {MAX_VALUE_DEPTH}"),
     )
+}
+
+fn no_chunk<T>(spot: &str, pool: &Pool, value: Id) -> Read<T> {
+    refused(
+        "O4",
+        spot,
+        format!("names {}, no chunk", shown(pool, value)),
+    )
+}
+
+fn holds_itself<T>(spot: &str, at: usize) -> Read<T> {
+    refused("O4", spot, format!("names {at}, a chunk that holds itself"))
 }
 
 fn shown(pool: &Pool, value: Id) -> String {

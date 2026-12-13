@@ -203,9 +203,10 @@ impl StoreMark {
 /// Nodes by identity, numbered and written as a micrograph (§3, §6).
 pub struct Store {
     builder: Builder,
-    numbered: Option<Arc<Numbering>>,
     // The numbering of the document loaded, until the store changes.
     read: Option<Arc<Numbering>>,
+    // §6's numbering, once found: `read` when the document loaded is in that order.
+    canonical: Option<Arc<Numbering>>,
     // The size each roll-back that dropped nodes left.
     cuts: Vec<usize>,
     unknown: UnknownParts,
@@ -215,8 +216,8 @@ impl Store {
     pub fn new(spec: Arc<Spec>) -> Self {
         Store {
             builder: Builder::new(spec),
-            numbered: None,
             read: None,
+            canonical: None,
             cuts: Vec::new(),
             unknown: UnknownParts::default(),
         }
@@ -244,8 +245,8 @@ impl Store {
             return error("A store takes what a store of its own spec loaded");
         }
         self.builder = loaded.builder;
-        self.numbered = loaded.numbered;
         self.read = loaded.read;
+        self.canonical = loaded.canonical;
         self.unknown = loaded.unknown;
         Ok(())
     }
@@ -265,12 +266,11 @@ impl Store {
 
     /// The bytes its nodes, their index and the numberings it keeps hold.
     pub fn held_bytes(&self) -> usize {
-        let numbered = self.numbered.as_ref().map_or(0, shared_bytes);
-        let read = match (&self.read, &self.numbered) {
-            (Some(read), Some(numbered)) if Arc::ptr_eq(read, numbered) => 0,
-            (read, _) => read.as_ref().map_or(0, shared_bytes),
+        let canonical = match (&self.read, &self.canonical) {
+            (Some(read), Some(canonical)) if Arc::ptr_eq(read, canonical) => 0,
+            (_, canonical) => canonical.as_ref().map_or(0, shared_bytes),
         };
-        self.builder.heap_bytes() + numbered + read
+        self.builder.heap_bytes() + self.read.as_ref().map_or(0, shared_bytes) + canonical
     }
 
     /// How many roll-backs dropped nodes.
@@ -369,7 +369,7 @@ impl Store {
 
     fn restore(&mut self, mark: StoreMark) {
         if mark.size() != self.size() {
-            self.numbered = None;
+            self.canonical = None;
         }
         self.builder.roll_back(mark.builder);
         self.read = mark.read;
@@ -378,8 +378,8 @@ impl Store {
 
     pub(super) fn changed_since(&mut self, size: usize) {
         if self.size() != size {
-            self.numbered = None;
             self.read = None;
+            self.canonical = None;
         }
     }
 

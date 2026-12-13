@@ -170,7 +170,7 @@ export function readGraphDeclarations(
   const read = new Map<number, GraphDeclared>()
   const skipped = new Map<number, GraphSkippedDeclaration>()
   const types = new Map<GraphDeclared, GraphValueType>()
-  for (const [at, { known, unknown }] of records) {
+  for (const [at, { known, unknown }] of usesFirst(records)) {
     const name = known['name']
     if (typeof name !== 'string') {
       throw refused('', `has a declaration, ${at}, with no name`)
@@ -206,7 +206,8 @@ export function readGraphDeclarations(
         const skippedUse = index === undefined ? undefined : skipped.get(index)
         const useName = use?.name ?? skippedUse?.name
         if (index === undefined || useName === undefined) {
-          throw refused(name, `is declared using ${JSON.stringify(position)}, no earlier declaration in order`)
+          const detail = index === undefined ? 'no declaration in ascending order' : records.has(index) ? 'a type holding it' : 'no declaration'
+          throw refused(name, `is declared using ${JSON.stringify(position)}, ${detail}`)
         }
         if (use ? use.subject !== undefined : skippedUse?.subject === true) {
           throw refused(name, `is declared using ${useName}, an overlay`)
@@ -252,7 +253,39 @@ export function readGraphDeclarations(
     types.set(declaration, type)
     read.set(at, declaration)
   }
-  return { read, skipped }
+  const byPosition = <T>(map: Map<number, T>) => new Map([...map].sort(([x], [y]) => x - y))
+  return { read: byPosition(read), skipped: byPosition(skipped) }
+}
+
+// Each record after those its `uses` name, where they hold it not in turn.
+function usesFirst(records: ReadonlyMap<number, GraphDeclarationMembers>): [number, GraphDeclarationMembers][] {
+  type Entered = { at: number; members: GraphDeclarationMembers; uses: number[]; next: number }
+  const entered = new Set<number>()
+  const enter = (at: number, members: GraphDeclarationMembers): Entered => {
+    entered.add(at)
+    const uses = members.known['uses']
+    return { at, members, uses: Array.isArray(uses) ? uses.filter(isPosition) : [], next: 0 }
+  }
+  const order: [number, GraphDeclarationMembers][] = []
+  for (const [start, members] of records) {
+    if (entered.has(start)) {
+      continue
+    }
+    const path = [enter(start, members)]
+    for (let top = path.at(-1); top; top = path.at(-1)) {
+      if (top.next === top.uses.length) {
+        order.push([top.at, top.members])
+        path.pop()
+        continue
+      }
+      const next = top.uses[top.next++]
+      const below = next === undefined || entered.has(next) ? undefined : records.get(next)
+      if (next !== undefined && below) {
+        path.push(enter(next, below))
+      }
+    }
+  }
+  return order
 }
 
 export type GraphDeclarationRecord = {

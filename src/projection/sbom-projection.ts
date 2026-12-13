@@ -34,7 +34,7 @@ async function walksOf<P, Values>(
   overlays: MicroSBOMOverlays<P, Values>,
   { meter, treeBudget }: MicroSBOMLoadOptions,
 ): Promise<Walks> {
-  const numbering = await overlays.store.documentNumbering()
+  const numbering = await overlays.store.numbering()
   const used = meter ?? new GraphTreeMeter(treeBudget)
   return { meter: used, numbering, index: new MicroSBOMSubjectIndex(storeSubjectGraph(overlays.store, numbering), used) }
 }

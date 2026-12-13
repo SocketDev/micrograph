@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::marker::PhantomData;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ use crate::macrograph::values::{Given, Kept, Late, Names, Outcome, property, rea
 use crate::overlay::error::{OverlayError, Refusal};
 use crate::overlay::write::held::Held;
 use crate::spec::Spec;
-use crate::store::Store;
+use crate::store::{Numbering, Store};
 use crate::util::js::compare_code_units;
 use crate::util::js::number;
 use crate::util::seeded::{HashMap, HashSet};
@@ -99,6 +100,45 @@ pub struct ReadMacrograph {
     /// Whether it has members of objects its reader skipped, which its graph cannot write.
     pub merged: bool,
     pub digest: Option<Hash>,
+    pub order: ReadOrder,
+}
+
+/// The order a macrograph lists its producers, its packages with values and
+/// each workspace's dependencies in, by node: §3a takes them in any order.
+#[derive(Default)]
+pub struct ReadOrder {
+    pub producers: Vec<i32>,
+    pub packages: Vec<i32>,
+    /// Each workspace's dependencies, by producer and workspace, in `listed`.
+    pub dependencies: HashMap<(i32, i32), Range<u32>>,
+    pub listed: Vec<i32>,
+}
+
+impl ReadOrder {
+    /// The same orders by position in `numbering`, unless it leaves a node out.
+    pub fn positioned(mut self, numbering: &Numbering) -> Option<ReadOrder> {
+        let mut positions = Vec::new();
+        for nodes in [&mut self.producers, &mut self.packages, &mut self.listed] {
+            if !numbering.positions_of(nodes.iter().copied(), &mut positions) {
+                return None;
+            }
+            std::mem::swap(nodes, &mut positions);
+        }
+        let position = |node: i32| numbering.position(node).map(|at| at as i32);
+        self.dependencies = self
+            .dependencies
+            .into_iter()
+            .map(|((producer, workspace), listed)| {
+                Some(((position(producer)?, position(workspace)?), listed))
+            })
+            .collect::<Option<_>>()?;
+        Some(self)
+    }
+
+    pub fn dependencies(&self, producer: i32, workspace: i32) -> Option<&[i32]> {
+        let listed = self.dependencies.get(&(producer, workspace))?;
+        self.listed.get(listed.start as usize..listed.end as usize)
+    }
 }
 
 /// The macrograph's `encoding` as given: missing, no string, or a string.
@@ -131,6 +171,9 @@ pub struct Importer<'s> {
     pub(super) sites: u64,
     pub(super) workspace: Workspace,
     pub(super) packages: Vec<(Box<str>, Vec<Kept>)>,
+    pub(super) order: ReadOrder,
+    // Of the producer being read: each workspace's dependencies as listed.
+    pub(super) dependencies_read: Vec<(i32, Range<u32>)>,
 }
 
 impl<'s> Importer<'s> {
@@ -159,6 +202,8 @@ impl<'s> Importer<'s> {
             sites: 0,
             workspace: Workspace::default(),
             packages: Vec::new(),
+            order: ReadOrder::default(),
+            dependencies_read: Vec::new(),
         })
     }
 
@@ -189,6 +234,7 @@ impl<'s> Importer<'s> {
             skipped,
             merged: self.merged,
             digest,
+            order: self.order,
         })
     }
 
@@ -548,6 +594,7 @@ impl<'s> Importer<'s> {
                 });
                 return None;
             };
+            self.order.packages.push(node);
             paths.push((Path::of(&[node]), kept));
         }
         for (path, mut kept) in paths {

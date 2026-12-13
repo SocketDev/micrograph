@@ -1,12 +1,12 @@
 use super::compile::Scope;
 use super::error::{Compiled, fail};
 use super::json::{Json, member};
-use super::paths::{form_leads, form_named, kind_at, kind_name, role, rooted, slot_to, target_of};
+use super::paths::{form_leads, kind_at, kind_name, role, rooted, slot_to, target_of};
 use super::read::{flag, list, members, object, paths, text, texts};
 use super::walks;
 use super::{
-    Edge, EdgeSet, Extension, Kind, Level, Match, NodeCheck, NodeRule, Numbering, Param,
-    ReachedWithin, Rebinding, Subject, UnionPart, Walk,
+    Extension, Level, Match, NodeCheck, NodeRule, Numbering, Param, ReachedWithin, Rebinding,
+    Subject, UnionPart, Walk,
 };
 
 pub fn compile_node_rules(scope: &Scope, value: Option<&Json>) -> Compiled<Vec<Vec<NodeRule>>> {
@@ -89,86 +89,6 @@ pub fn compile_node_rules(scope: &Scope, value: Option<&Json>) -> Compiled<Vec<V
         });
     }
     Ok(rules)
-}
-
-pub fn edge_set(
-    scope: &Scope,
-    value: Option<&Json>,
-    list_name: &str,
-    at: &str,
-) -> Compiled<EdgeSet> {
-    let kinds = scope.kinds;
-    let set = object(value, at)?;
-    let rule = text(member(set, "rule"), &format!("{at}.rule"))?.to_string();
-    let edges = list(member(set, list_name), &format!("{at}.{list_name}"))?
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| {
-            let here = format!("{at}.{list_name}[{index}]");
-            let edge = object(Some(entry), &here)?;
-            let kind_at_ = format!("{here}.kind");
-            let kind = match scope.kind_index.get(text(member(edge, "kind"), &kind_at_)?) {
-                Some(&kind) => kind as i32,
-                None => return fail(kind_at_, "names no kind"),
-            };
-            let within_cycle = match member(edge, "within") {
-                None => false,
-                Some(Json::String(within)) if within == "cycle" => true,
-                Some(_) => return fail(format!("{here}.within"), "is no cycle"),
-            };
-            Ok(Edge {
-                kind,
-                slot: role(
-                    kinds,
-                    kind,
-                    text(member(edge, "slot"), &format!("{here}.slot"))?,
-                    &here,
-                )?,
-                form: member(edge, "form")
-                    .map(|form| form_named(kinds, kind, Some(form), &format!("{here}.form")))
-                    .transpose()?,
-                within_cycle,
-            })
-        })
-        .collect::<Compiled<Vec<_>>>()?;
-    Ok(EdgeSet { rule, edges })
-}
-
-/// A numbering numbers a cycle through its step in every form, so it cannot
-/// keep a form's edges alone within cycles, and overlapping entries would
-/// give one edge two rules. An edge to another kind's block needs no entry,
-/// as W10 orders none (§4).
-pub fn forward_edges(kinds: &[Kind], set: EdgeSet) -> Compiled<EdgeSet> {
-    for (at, edge) in set.edges.iter().enumerate() {
-        let here = format!("references.forward[{at}]");
-        let across = kind_at(kinds, edge.kind).is_some_and(|kind| {
-            kind.forms.iter().any(|form| {
-                edge.form.is_none_or(|only| only == form.index)
-                    && form
-                        .slots
-                        .get(edge.slot)
-                        .is_none_or(|slot| slot.target_kind != edge.kind)
-            })
-        });
-        if across {
-            return fail(here, "is an edge to another kind");
-        }
-        if edge.within_cycle && edge.form.is_some() {
-            return fail(
-                format!("{here}.form"),
-                "limits an edge within a cycle to one form",
-            );
-        }
-        let overlapped = set.edges[..at].iter().position(|other| {
-            other.kind == edge.kind
-                && other.slot == edge.slot
-                && (other.form.is_none() || edge.form.is_none() || other.form == edge.form)
-        });
-        if let Some(overlapped) = overlapped {
-            return fail(here, format!("overlaps references.forward[{overlapped}]"));
-        }
-    }
-    Ok(set)
 }
 
 pub fn compile_reached_within(scope: &Scope, value: &Json) -> Compiled<ReachedWithin> {

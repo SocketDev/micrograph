@@ -100,7 +100,7 @@ describe('NativeHeld', () => {
     await store.addDocument(other)
     store.native.rollBack(mark)
     await store.addDocument(other)
-    setIn(values, 'environment', lastWorkspace(await store.documentNumbering()), '{"node":"22"}')
+    setIn(values, 'environment', lastWorkspace(await store.numbering()), '{"node":"22"}')
     const entries = /\{"e":\[([^\]]*)\],"n":"environment\/\/value"/.exec(await documentOf(values))?.[1]
     expect(entries?.split(',')).toEqual(['"22"', '"24"'])
   })

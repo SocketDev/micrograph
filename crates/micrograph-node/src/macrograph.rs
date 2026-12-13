@@ -307,7 +307,7 @@ fn begin(
         numbering: &read.numbering,
         overlays,
     });
-    let (mut text, reads) = held.macrograph(store, meter, beneath)?;
+    let (mut text, reads) = held.macrograph(store, meter, beneath, None)?;
     let members = text
         .members()
         .into_iter()

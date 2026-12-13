@@ -81,8 +81,8 @@ impl Registry {
     }
 
     /// A registry as a declaration block (§8 Records), its records by their
-    /// members' names: each overlay and shared type declared, each named type
-    /// it uses before it; `unwritten`, the overlays writers leave out.
+    /// members' names: each overlay and shared type declared, and the named
+    /// types it uses; `unwritten`, the overlays writers leave out.
     pub fn declared(
         records: &str,
         subjects: &[String],

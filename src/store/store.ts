@@ -38,7 +38,6 @@ const RECORD_RULES = [
   'W4',
   'W5',
   'W8',
-  'W10',
   'W11',
   'W12',
   'W14',

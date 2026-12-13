@@ -13,11 +13,8 @@ const STOP: usize = 0;
 const DETOUR: usize = 1;
 const ROUTE: usize = 2;
 
-// ROUTES allows no cycle, and these tests build cycles of stops.
 fn builder() -> Builder {
-    let through = r#""through": [{ "kind": "stop", "slot": "next" }]"#;
-    let routes = ROUTES.replace(r#""through": []"#, through);
-    Builder::new(Arc::new(Spec::compile(&routes).expect("a spec")))
+    Builder::new(Arc::new(Spec::compile(ROUTES).expect("a spec")))
 }
 
 fn atlas_builder() -> Builder {

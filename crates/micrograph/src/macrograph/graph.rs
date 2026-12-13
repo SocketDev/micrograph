@@ -260,6 +260,11 @@ impl Workspace {
         self.dependencies.len()
     }
 
+    /// Its dependencies in the order listed, given its nodes by ref.
+    pub fn listed(&self, nodes: &[i32]) -> impl Iterator<Item = i32> {
+        self.dependencies.iter().map(|&at| nodes[!at as usize])
+    }
+
     /// The ref of dependency `index` where the workspace may still list it;
     /// `site` numbers the place that names it, which `at` names.
     pub fn dependency(

@@ -9,6 +9,7 @@ use crate::overlay::registry::{Declaration, Registry, name_break};
 use crate::overlay::types::{Type, VALUE_TYPES, ValueType, value_type};
 use crate::util::bytes::HeapBytes;
 use crate::util::js::compare_code_units;
+use crate::util::lists::post_order;
 
 /// A declaration (§8): an overlay's, with a subject, else a named type's.
 #[derive(Debug)]
@@ -252,7 +253,8 @@ pub fn read_declarations(
     let mut skipped_at: HashMap<u64, usize> = HashMap::default();
     let mut read_at: HashMap<u64, usize> = HashMap::default();
     let mut types: HashMap<String, Type> = HashMap::default();
-    for (at, members) in records {
+    for index in uses_first(records) {
+        let (at, members) = &records[index];
         let Some(Json::String(name)) = members.get("name") else {
             return Err(refused(
                 "",
@@ -328,12 +330,14 @@ pub fn read_declarations(
                         })
                 });
                 let (Some(index), Some((use_name, overlay, use_))) = (index, found) else {
+                    let detail = match index.map(|index| in_block(records, index).is_some()) {
+                        Some(true) => "a type holding it",
+                        Some(false) => "no declaration",
+                        None => "no declaration in ascending order",
+                    };
                     return Err(refused(
                         name,
-                        format!(
-                            "is declared using {}, no earlier declaration in order",
-                            position.text()
-                        ),
+                        format!("is declared using {}, {detail}", position.text()),
                     ));
                 };
                 if overlay {
@@ -414,5 +418,33 @@ pub fn read_declarations(
         types.insert(declaration.digest.clone(), type_.clone());
         read.push((*at, declaration, type_));
     }
+    read.sort_unstable_by_key(|(at, _, _)| *at);
+    skipped.sort_unstable_by_key(|skipped| skipped.at);
     Ok(ReadDeclarations { read, skipped })
+}
+
+fn in_block(records: &[(usize, DeclarationMembers)], at: u64) -> Option<usize> {
+    records
+        .binary_search_by_key(&at, |(record, _)| *record as u64)
+        .ok()
+}
+
+/// The records in an order that puts each after those its `uses` name,
+/// where they hold it not in turn.
+fn uses_first(records: &[(usize, DeclarationMembers)]) -> Vec<usize> {
+    debug_assert!(records.is_sorted_by_key(|(at, _)| *at));
+    post_order(records.len(), 0..records.len(), |index, targets| {
+        if let Some(Json::Array(positions)) = records[index].1.get("uses") {
+            targets.extend(
+                positions
+                    .iter()
+                    .filter_map(|position| match position {
+                        Json::Number(number) => crate::overlay::json::position(*number),
+                        _ => None,
+                    })
+                    .filter_map(|at| in_block(records, at)),
+            );
+        }
+    })
+    .0
 }
