@@ -60,6 +60,60 @@ pub const ROUTES: &str = r#"{
     "extensions": []
 }"#;
 
+// `ROUTES` whose stops may cross into a line, entering its routes.
+pub const LINES: &str = r#"{
+    "name": "lines", "version": 1,
+    "inputTypeMember": "kind",
+    "rules": {
+        "header": "R0", "version": "R0", "record": "R1", "form": "R2", "member": "R3", "target": "R4",
+        "emptyList": "R5", "lists": "R5", "blocks": "R6", "shared": "R7", "reachable": "R8", "unknown": "R9"
+    },
+    "blocks": [{ "kind": "stop", "key": "s" }, { "kind": "line", "key": "l" }, { "kind": "route", "key": "r" }],
+    "declarations": {
+        "name": "declaration", "key": "e",
+        "keys": { "name": "n", "subject": "s", "repeatable": "r", "shared": "h", "value": "v", "uses": "u" }
+    },
+    "chunks": { "name": "chunk", "key": "c", "keys": { "name": "n", "declaration": "d", "value": "v" } },
+    "overlays": {
+        "name": "overlay", "key": "o",
+        "keys": {
+            "name": "n", "declaration": "d", "scope": "s", "subjects": "u", "values": "v",
+            "column": "c", "lengths": "l", "at": "a", "entries": "e"
+        }
+    },
+    "kinds": [
+        {
+            "name": "stop", "keys": { "next": "n", "via": "v" }, "identity": [],
+            "slots": [
+                { "role": "next", "arity": "set", "target": "stop" },
+                { "role": "via", "arity": "optional", "target": "line" }
+            ]
+        },
+        {
+            "name": "line", "keys": { "routes": "r" }, "identity": [],
+            "slots": [{ "role": "routes", "arity": "set", "target": "route" }]
+        },
+        {
+            "name": "route", "keys": { "name": "m", "starts": "s" },
+            "identity": [{ "name": "name", "type": "string" }],
+            "slots": [{ "role": "starts", "arity": "ordered", "target": "stop" }]
+        }
+    ],
+    "roots": "route",
+    "nodeRules": [],
+    "cycles": { "rule": "R9", "through": [] },
+    "references": { "rule": "R9", "forward": [] },
+    "walks": {
+        "route": {
+            "from": "route", "roots": "starts", "step": "next",
+            "cross": { "via": "via", "into": "line", "enter": "routes", "match": "name" }
+        }
+    },
+    "subjects": { "route": [{ "block": "route" }] },
+    "lifts": [],
+    "extensions": []
+}"#;
+
 pub struct Random(pub u64);
 
 impl Random {
