@@ -489,14 +489,14 @@ impl Model {
     // `span` holds every node of the key's kind.
     fn reversed(&self, key: (i32, usize), span: Range<i32>, work: &mut Work) -> Done<Arc<Keyed>> {
         let (kind, slot) = key;
-        self.reverses.0.get(work, key, |held, work| {
+        self.reverses.0.get(work, &key, |held, work| {
             reverse(span, self.size, |at| self.slot(kind, at, slot), held, work)
         })
     }
 
     /// Per source, the owners that stand for it.
     pub fn owned_by(&self, work: &mut Work) -> Done<Arc<Keyed>> {
-        self.owned_by.get(work, (), |held, work| {
+        self.owned_by.get(work, &(), |held, work| {
             reverse(
                 self.owners.clone(),
                 self.size,
@@ -509,12 +509,12 @@ impl Model {
 
     pub fn contexts(&self, work: &mut Work) -> Done<Arc<Contexts>> {
         self.contexts
-            .get(work, (), |held, work| self.index_contexts(held, work))
+            .get(work, &(), |held, work| self.index_contexts(held, work))
     }
 
     pub fn identities(&self, work: &mut Work) -> Done<Arc<Identities>> {
         let contexts = self.contexts(work)?;
-        self.identities.get(work, (), |held, work| {
+        self.identities.get(work, &(), |held, work| {
             self.index_identities(&contexts, held, work)
         })
     }
@@ -767,9 +767,12 @@ impl Model {
             add_parents(node, &mut found)?;
             at += 1;
         }
-        let mut chunks = locked(&self.shadows.chunks);
-        let found = HybridSet::built(found, self.size as u32, &mut chunks, work)?;
-        drop(chunks);
+        let found = HybridSet::built(
+            found,
+            self.size as u32,
+            &mut locked(&self.shadows.chunks),
+            work,
+        )?;
         drop(marked);
         drop(scratch);
         let bytes = found.heap_bytes() + found.chunks() * arc_bytes::<Chunk>();

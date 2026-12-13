@@ -550,7 +550,7 @@ pub struct Space {
     prefixes: Cache<(usize, i32), Arc<Prefixes>>,
     by_last: Cache<(usize, i32), Arc<ByLast>>,
     listers: Cache<(i32, usize), Arc<Listers>>,
-    ranks: Cache<(i32, usize, i32), Arc<Ranks>>,
+    ranks: Cache<(i32, usize, i32), Ranks>,
     top: [Arc<Prefixes>; 2],
     pub lifts: Vec<Lift>,
 }
@@ -644,7 +644,7 @@ impl Space {
         }
     }
 
-    fn levels(&self, kind: &str) -> Done<&[Level]> {
+    pub(crate) fn levels(&self, kind: &str) -> Done<&[Level]> {
         let subject = self.shape(kind)?.subject;
         Ok(&self.spec.subjects[subject].levels)
     }
@@ -723,8 +723,9 @@ impl Space {
         work: &mut Work,
     ) -> Done<i32> {
         let key = (parent_kind, slot, parent);
-        let frame = match self.ranks.find(work, &key)? {
-            Lookup::Hit(ranks) => return Ok(ranks.get(&child).copied().unwrap_or(-1)),
+        let rank_of = |ranks: &Ranks| ranks.get(&child).copied().unwrap_or(-1);
+        let frame = match self.ranks.find_with(work, &key, rank_of)? {
+            Lookup::Hit(rank) => return Ok(rank),
             Lookup::Build(frame) => frame,
         };
         let targets = self.graph.targets(parent, slot)?;
@@ -734,10 +735,10 @@ impl Space {
         for (at, &target) in targets.iter().enumerate().rev() {
             ranks.insert(target, at as i32);
         }
-        let rank = ranks.get(&child).copied().unwrap_or(-1);
-        let ranks = Arc::new(ranks);
+        let rank = rank_of(&ranks);
+        let bytes = ranks.heap_bytes();
         drop(building);
-        self.ranks.keep_arc(work, frame, key, ranks)?;
+        self.ranks.keep(work, frame, key, ranks, bytes)?;
         Ok(rank)
     }
 
@@ -761,8 +762,7 @@ impl Space {
             Lookup::Hit(known) => return Ok(known),
             Lookup::Build(frame) => frame,
         };
-        let spec = &self.spec;
-        let levels = &spec.subjects[subject].levels;
+        let levels = &self.spec.subjects[subject].levels;
         let mut building = work.ticket();
         let mut rows = self.rows_above(levels, at, a, work, &mut building)?;
         work.steps((rows.len() + 1) * (at + 1))?;
@@ -829,8 +829,7 @@ impl Space {
     }
 
     pub fn has_path(&self, kind: &str, level: usize, node: i32, work: &mut Work) -> Done<bool> {
-        let spec = &self.spec;
-        let levels = &spec.subjects[self.shape(kind)?.subject].levels;
+        let levels = self.levels(kind)?;
         if levels.get(level).map(Level::kind) != Some(self.graph.kind_of(node)) {
             return Ok(false);
         }
@@ -1133,7 +1132,7 @@ impl Space {
         let (anchor, _) = self.cell_kinds(&set.kind)?;
         let rows = set.rows.clone();
         let mut own = rows.iter().peekable();
-        for a in self.graph.block(anchor).to_vec() {
+        for &a in self.graph.block(anchor) {
             work.one()?;
             for p in 0..self.total_by(shape, a, work)? as u32 {
                 work.one()?;
@@ -1472,7 +1471,7 @@ fn lift_complement(
     }
     let mut covered = SetBuilder::new(space, &lift.to, work)?;
     let (anchor, _) = space.cell_kinds(&lift.to)?;
-    for a in space.graph.block(anchor).to_vec() {
+    for &a in space.graph.block(anchor) {
         work.one()?;
         for p in 0..space.total_by(to, a, work)? as u32 {
             work.one()?;

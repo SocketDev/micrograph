@@ -827,7 +827,7 @@ impl Engine {
         let shape = space.shape_at(kind)?;
         let fixed = space.shape_by(shape).fixed_ends;
         let (anchor, _) = space.cell_kinds(kind)?;
-        for a in space.graph.block(anchor).to_vec() {
+        for &a in space.graph.block(anchor) {
             work.one()?;
             let prefixes = space.total_by(shape, a, work)?;
             let rounds = if fixed { prefixes.min(1) } else { prefixes };
@@ -2234,15 +2234,14 @@ impl Scope<'_> {
         slot: &str,
         held: &mut Ticket,
     ) -> Done<Vec<i32>> {
-        let index = match engine.listers_by_slot.find(self.work, slot)? {
-            Lookup::Hit(index) => index,
-            Lookup::Build(frame) => {
+        let index = engine
+            .listers_by_slot
+            .get(self.work, slot, |building, work| {
                 let graph = &engine.space.graph;
-                self.work.steps(graph.size())?;
-                let mut building = self.work.ticket();
+                work.steps(graph.size())?;
                 let mut index: FxMap<i32, Vec<i32>> = FxMap::default();
                 for at in 0..graph.size() as i32 {
-                    self.work.tick()?;
+                    work.tick()?;
                     let kind = graph.kind_of(at);
                     let Some(role) = (kind >= 0)
                         .then(|| Self::role_of(engine, kind, slot))
@@ -2259,17 +2258,8 @@ impl Scope<'_> {
                         listers.push(at);
                     }
                 }
-                let index = Arc::new(index);
-                drop(building);
-                engine.listers_by_slot.keep_arc(
-                    self.work,
-                    frame,
-                    slot.to_string(),
-                    index.clone(),
-                )?;
-                index
-            }
-        };
+                Ok(index)
+            })?;
         let listers = index.get(&node).map_or(&[][..], Vec::as_slice);
         held.add(size_of_val(listers))?;
         Ok(listers.to_vec())
@@ -3353,15 +3343,10 @@ impl Scope<'_> {
     }
 
     fn reaches_below(engine: &Engine, kind: &str) -> Done<bool> {
-        let (spec, subject) = Self::subject_of(engine, kind)?;
         Ok(matches!(
-            spec.subjects[subject].levels.last(),
+            engine.space.levels(kind)?.last(),
             Some(Level::Reach { .. })
         ))
-    }
-
-    fn subject_of<'e>(engine: &'e Engine, kind: &str) -> Done<(&'e Spec, usize)> {
-        Ok((&engine.spec, engine.space.shape(kind)?.subject))
     }
 
     fn listing_walks(
@@ -3483,8 +3468,7 @@ impl Scope<'_> {
     }
 
     fn passed_slots(&mut self, engine: &Engine, kind: &str) -> Done<()> {
-        let (spec, subject) = Self::subject_of(engine, kind)?;
-        let levels = &spec.subjects[subject].levels;
+        let levels = engine.space.levels(kind)?;
         for (level, pair) in levels.windows(2).enumerate() {
             let [above, Level::Slot { slot, .. }] = pair else {
                 continue;
@@ -3505,9 +3489,8 @@ impl Scope<'_> {
         };
         let mut reads = Vec::with_capacity(path.len());
         for step in &path {
-            let (spec, subject) = Self::subject_of(engine, &step.from)?;
-            let levels = &spec.subjects[subject].levels;
-            reads.push(match &levels[..] {
+            let levels = engine.space.levels(&step.from)?;
+            reads.push(match levels {
                 [.., above, Level::Slot { slot, .. }]
                     if Self::listing_walks(engine, above.kind(), *slot)
                         .next()
@@ -3549,14 +3532,13 @@ impl Scope<'_> {
     }
 
     fn passed_reach(&mut self, engine: &Engine, kind: &str, anchors: &[i32]) -> Done<()> {
-        let (spec, subject) = Self::subject_of(engine, kind)?;
         let Some(Level::Reach {
             roots,
             step,
             collect,
             reached,
             ..
-        }) = spec.subjects[subject].levels.last()
+        }) = engine.space.levels(kind)?.last()
         else {
             return Ok(());
         };
@@ -3564,7 +3546,7 @@ impl Scope<'_> {
         trie_slots(roots, &mut slots);
         trie_slots(collect, &mut slots);
         let mut pairs = Vec::new();
-        for walk in &spec.walks {
+        for walk in &engine.spec.walks {
             for pair in [(walk.from, walk.roots), (walk.node, walk.step)] {
                 if slots.contains(&pair.1) && !pairs.contains(&pair) {
                     pairs.push(pair);

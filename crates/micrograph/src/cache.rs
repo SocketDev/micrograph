@@ -151,7 +151,7 @@ impl Ledger {
         }
     }
 
-    fn forget(&self, ids: impl Iterator<Item = u64>) {
+    fn forget(&self, ids: impl IntoIterator<Item = u64>) {
         let mut book = self.book();
         for id in ids {
             if let Some(kept) = book.kept.remove(&id) {
@@ -269,6 +269,12 @@ impl<T: ?Sized> Shared for Arc<T> {
     }
 }
 
+impl<K, V, S> Shared for HashMap<K, V, S> {
+    fn shared(&self) -> bool {
+        false
+    }
+}
+
 struct Slot<V> {
     id: u64,
     cost: Arc<Cost>,
@@ -358,7 +364,6 @@ impl<K: Eq + Hash, V> Cache<K, V> {
     pub fn into_values(mut self) -> impl Iterator<Item = V> {
         let table = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
         table.forget_all();
-        table.ledger = None;
         std::mem::take(&mut table.slots)
             .into_values()
             .map(|slot| slot.value)
@@ -428,7 +433,7 @@ impl<K: Eq + Hash, V> Cache<K, V> {
                 return true;
             }
             if let Some(ledger) = ledger {
-                ledger.forget([slot.id].into_iter());
+                ledger.forget([slot.id]);
             }
             false
         });
@@ -454,15 +459,28 @@ impl<K: Eq + Hash, V: Clone> Cache<K, V> {
     where
         K: Borrow<Q>,
     {
-        let known = self
-            .table()
-            .slots
-            .get(key)
-            .map(|slot| (slot.id, slot.cost.clone(), slot.value.clone()));
-        if let Some((id, cost, value)) = known
-            && work.found(id, &cost)?
+        self.find_with(work, key, V::clone)
+    }
+}
+
+impl<K: Eq + Hash, V> Cache<K, V> {
+    /// As [`Cache::find`], reading the entry in place.
+    pub fn find_with<Q: Eq + Hash + ?Sized, R>(
+        &self,
+        work: &mut Work,
+        key: &Q,
+        read: impl FnOnce(&V) -> R,
+    ) -> Done<Lookup<R>>
+    where
+        K: Borrow<Q>,
+    {
         {
-            return Ok(Lookup::Hit(value));
+            let table = self.table();
+            if let Some(slot) = table.slots.get(key)
+                && work.found(slot.id, &slot.cost)?
+            {
+                return Ok(Lookup::Hit(read(&slot.value)));
+            }
         }
         Ok(Lookup::Build(work.open()))
     }
@@ -493,7 +511,7 @@ impl<K: HeapBytes + Eq + Hash, V> Cache<K, V> {
         work.keep(kept);
         let replaced = slots.insert(key, Slot { id, cost, value });
         if let Some(old) = &replaced {
-            ledger.forget([old.id].into_iter());
+            ledger.forget([old.id]);
         }
         drop(table);
         id
@@ -509,20 +527,23 @@ impl<K: HeapBytes + Eq + Hash, T: HeapBytes> Cache<K, Arc<T>> {
 
     /// The value under `key`, built and kept the first time, what `build`
     /// holds while it builds counted to the run.
-    pub fn get(
+    pub fn get<Q: ToOwned<Owned = K> + Eq + Hash + ?Sized>(
         &self,
         work: &mut Work,
-        key: K,
+        key: &Q,
         build: impl FnOnce(&mut Ticket, &mut Work) -> Done<T>,
-    ) -> Done<Arc<T>> {
-        let frame = match self.find(work, &key)? {
+    ) -> Done<Arc<T>>
+    where
+        K: Borrow<Q>,
+    {
+        let frame = match self.find(work, key)? {
             Lookup::Hit(known) => return Ok(known),
             Lookup::Build(frame) => frame,
         };
         let mut held = work.ticket();
         let built = Arc::new(build(&mut held, work)?);
         drop(held);
-        self.keep_arc(work, frame, key, built.clone())?;
+        self.keep_arc(work, frame, key.to_owned(), built.clone())?;
         Ok(built)
     }
 }
@@ -548,7 +569,7 @@ where
         let key = outer.to_owned();
         let (id, cost) = work.close(frame, key.heap_bytes() + arc_bytes::<Cache<J, V>>())?;
         let inner = Arc::new(Cache::default());
-        inner.table().within = Some(id);
+        inner.held_by(id);
         self.put(work, (id, cost), key, inner.clone());
         Ok(inner)
     }
@@ -587,7 +608,7 @@ mod tests {
     }
 
     fn value(cache: &Cache<u32, Arc<u32>>, work: &mut Work, key: u32) -> Done<Arc<u32>> {
-        cache.get(work, key, |_, work| {
+        cache.get(work, &key, |_, work| {
             work.steps(1)?;
             Ok(key * 2)
         })
