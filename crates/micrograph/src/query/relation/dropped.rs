@@ -57,9 +57,7 @@ impl Room for Capped<'_> {
     }
 
     fn grown(&self, more: usize) -> Option<usize> {
-        let need = self.0.len() + more;
-        let doubled = need.max(2 * self.0.capacity()).max(4);
-        (need > self.0.capacity()).then(|| doubled.min(self.1.max(need)))
+        Room::grown(&*self.0, more).map(|grown| grown.min(self.1.max(self.0.len() + more)))
     }
 
     fn bytes_at(&self, capacity: usize) -> usize {
