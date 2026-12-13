@@ -440,40 +440,6 @@
       "builder": false
     }
   ],
-  "cycles": {
-    "rule": "W6",
-    "through": [
-      {
-        "kind": "dependency",
-        "slot": "dependsOn"
-      },
-      {
-        "kind": "dependency",
-        "slot": "subject",
-        "form": "module"
-      },
-      {
-        "kind": "dependency",
-        "slot": "subject",
-        "form": "unresolvedModule"
-      },
-      {
-        "kind": "dependency",
-        "slot": "subject",
-        "form": "incompleteModule"
-      }
-    ]
-  },
-  "references": {
-    "rule": "W10",
-    "forward": [
-      {
-        "kind": "dependency",
-        "slot": "dependsOn",
-        "within": "cycle"
-      }
-    ]
-  },
   "reachedWithin": {
     "rule": "W3b",
     "scope": "workspace",

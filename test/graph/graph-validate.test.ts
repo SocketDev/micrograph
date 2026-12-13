@@ -5,7 +5,7 @@ import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import microSBOMJson from '../../src/format/micro-sbom-spec.json' with { type: 'json' }
 import atlasJson from '../helpers/test-atlas-spec.json' with { type: 'json' }
 import { corpusFiles, corpusLines, corpusSpec, field, readCorpus, text, texts } from '../helpers/test-corpus.js'
-import { example, microSBOMSpecAcyclic } from '../helpers/test-domain.js'
+import { example } from '../helpers/test-domain.js'
 import { type Random, below, random } from '../helpers/test-scenarios.js'
 import { RecordList, laidOut } from '../helpers/test-record-list.js'
 import { valueCoreProblems } from '../helpers/test-corpus-core.js'
@@ -48,33 +48,20 @@ describe('validating a document against a spec of its own', () => {
   })
 })
 
-describe('later records within a cycle', () => {
-  it('may be named over every edge the spec lets a cycle name', async () => {
-    const near = { kind: 'region', slot: 'near', within: 'cycle' }
-    const withNear = (forward: readonly unknown[]) =>
-      compileGraphSpec({
-        ...atlasJson,
-        kinds: atlasJson.kinds.map(kind =>
-          kind.name === 'region'
-            ? {
-                ...kind,
-                slots: [
-                  ...kind.slots,
-                  { role: 'near', arity: 'set', target: 'region' },
-                ],
-                keys: { ...kind.keys, near: 'e' },
-              }
-            : kind,
-        ),
-        cycles: {
-          ...atlasJson.cycles,
-          through: [
-            ...atlasJson.cycles.through,
-            { kind: 'region', slot: 'near' },
-          ],
-        },
-        references: { ...atlasJson.references, forward },
-      })
+describe('records naming later ones', () => {
+  it('are valid over any edge, within a loop or not', async () => {
+    const spec = compileGraphSpec({
+      ...atlasJson,
+      kinds: atlasJson.kinds.map(kind =>
+        kind.name === 'region'
+          ? {
+              ...kind,
+              slots: [...kind.slots, { role: 'near', arity: 'set', target: 'region' }],
+              keys: { ...kind.keys, near: 'e' },
+            }
+          : kind,
+      ),
+    })
     const list = [
       { type: 'place', code: 'A' },
       { type: 'stop', place: 0 },
@@ -84,31 +71,16 @@ describe('later records within a cycle', () => {
       { type: 'region', name: 'south', routes: [3], near: [4] },
       { type: 'map', title: 't', regions: [4, 5] },
     ]
-    const spec = withNear([near])
-    const doc = JSON.stringify(laidOut(spec, list))
-    const forward = atlasJson.references.forward
-    expect(await validateGraph(withNear([...forward, near]), doc)).toEqual([])
-    expect(await validateGraph(withNear([near, ...forward]), doc)).toEqual([])
-    const oneWay = JSON.stringify(
-      laidOut(
-        spec,
-        list.map((record, at) => (at === 5 ? { type: 'region', name: 'south', routes: [3] } : record)),
-      ),
-    )
-    expect(await validateGraph(withNear([near, ...forward]), oneWay)).toEqual([
-      { rule: 'A13', block: 'region', at: 0, detail: 'near names the later region 1' },
-    ])
+    const oneWay = list.map((record, at) => (at === 5 ? { type: 'region', name: 'south', routes: [3] } : record))
+    for (const records of [list, oneWay]) {
+      expect(await validateGraph(spec, JSON.stringify(laidOut(spec, records)))).toEqual([])
+    }
   })
 })
 
-const ACYCLIC_MICRO_SBOM = microSBOMSpecAcyclic()
-
 const SPECS_NAMED: Readonly<Record<string, readonly (readonly [string, GraphSpec])[]>> = {
   atlas: [['', ATLAS]],
-  'micro-sbom': [
-    ['', MICRO_SBOM_SPEC],
-    [' with no cycles', ACYCLIC_MICRO_SBOM],
-  ],
+  'micro-sbom': [['', MICRO_SBOM_SPEC]],
 }
 
 const CORE_DOCUMENTS = corpusFiles('documents', '.json').flatMap(name => {
@@ -197,11 +169,11 @@ function mutate(doc: Doc, next: Random): void {
 
 // The rules the random edits break, so that a generator breaking fewer fails.
 const REACHED: readonly string[] = [
-  'A0', 'A1', 'A10', 'A11', 'A13', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'E3', 'E5', 'W0', 'W1', 'W10', 'W11', 'W12', 'W14', 'W2', 'W3', 'W3b', 'W3c', 'W3d', 'W4', 'W5', 'W6', 'W7', 'W8',
+  'A0', 'A1', 'A10', 'A11', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'E3', 'E5', 'W0', 'W1', 'W11', 'W12', 'W14', 'W2', 'W3', 'W3b', 'W3c', 'W3d', 'W4', 'W5', 'W7', 'W8',
 ]
 
 describe('the core rules', () => {
-  it.each(CORE_DOCUMENTS.filter(each => each.spec !== ACYCLIC_MICRO_SBOM).map(each => [each.name, each] as const))(
+  it.each(CORE_DOCUMENTS.map(each => [each.name, each] as const))(
     'find %s valid',
     async (_, { spec, doc }) => {
       expect(await valueCoreProblems(spec, doc)).toEqual([])

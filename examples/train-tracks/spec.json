@@ -111,20 +111,6 @@
       "detail": "two replacements of the train share a from, or a to is a from"
     }
   ],
-  "cycles": {
-    "rule": "T13",
-    "through": [
-      { "kind": "piece", "slot": "next" },
-      { "kind": "piece", "slot": "branch" }
-    ]
-  },
-  "references": {
-    "rule": "T14",
-    "forward": [
-      { "kind": "piece", "slot": "next", "within": "cycle" },
-      { "kind": "piece", "slot": "branch", "within": "cycle" }
-    ]
-  },
   "walks": {
     "ride": {
       "from": "train",

@@ -937,7 +937,7 @@ impl Held {
         copies: Option<&ValueCopies>,
         below: Option<Below>,
     ) -> Read<Pieces> {
-        let numbering = store.numbering(store.size())?;
+        let numbering = store.canonical_numbering(store.size())?;
         let records = store.prefix(store.size())?.numbered_records(&numbering)?;
         let spec = store.shared_spec().clone();
         let order: Vec<i32> = numbering.order(&spec).collect();
@@ -1510,7 +1510,9 @@ mod tests {
     fn macrograph(store: &mut Store, held: &mut Held, below: Below) -> String {
         let meter = || TreeMeter::new(f64::INFINITY);
         let Some((loaded, numbering, overlays)) = below else {
-            let (mut text, _) = held.macrograph(store, meter(), None).expect("a macrograph");
+            let (mut text, _) = held
+                .macrograph(store, meter(), None, None)
+                .expect("a macrograph");
             return text.text(held, None).expect("a macrograph");
         };
         let beneath = Beneath {
@@ -1519,7 +1521,7 @@ mod tests {
             overlays,
         };
         let (mut text, _) = held
-            .macrograph(store, meter(), Some(beneath))
+            .macrograph(store, meter(), Some(beneath), None)
             .expect("a macrograph");
         text.text(held, Some(loaded)).expect("a macrograph")
     }
@@ -1938,7 +1940,7 @@ mod tests {
         };
         let meter = TreeMeter::new(f64::INFINITY);
         let (mut text, _) = held
-            .macrograph(&mut store, meter, Some(beneath))
+            .macrograph(&mut store, meter, Some(beneath), None)
             .expect("a macrograph");
         let next = text.next(&mut held, None, 16).map(|_| ());
         assert!(refusal(next).contains("which are not given"));

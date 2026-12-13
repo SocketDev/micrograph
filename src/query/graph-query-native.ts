@@ -132,8 +132,8 @@ export type NativeStore = {
   readonly unknown: NativeUnknown[]
   addStore(reached: NativeReached): Promise<Int32Array>
   numbering(size: number): Promise<NativeNumbering>
-  documentNumbering(size: number): Promise<NativeNumbering>
-  // A query engine over the first `size` nodes, as over the document they write.
+  writtenNumbering(size: number): Promise<NativeNumbering>
+  // A query engine over the first `size` nodes, as over the document loaded, unchanged, or else the one they write.
   engine(size: number, hasOverlays: boolean, unresolvedOverlays: string[], unresolvedKinds: Record<string, string>): Promise<NativeEngine>
   text(numbering: NativeNumbering): NativeText
   rows(from: number): NativeRows

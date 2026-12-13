@@ -2,6 +2,6 @@
 
 Project `.` uses alpha, and alpha and beta depend on each other.
 
-- alpha (dependency 0) points forward at beta (1): edges between the dependencies of one cycle are the exception to references within a block pointing back. A cycle's dependencies are numbered together.
+- The walk numbering dependencies (§6) enters alpha, then beta, and numbers beta first (0), as it is still following alpha (1). So beta points forward at alpha.
 - The builder records a cycle through a batch: it reserves each node before defining it.
-- The macrograph numbers dependencies for this reason: a cycle cannot be written in place, but alpha (0) and beta (1) can name each other by index.
+- The macrograph numbers dependencies for this reason: a cycle cannot be written in place, but alpha (1) and beta (0) can name each other by index.

@@ -28,11 +28,6 @@ export function microSBOMSpecWithout(field: 'uses' | 'unreached' | 'workspace' |
   return compiledSpec(json)
 }
 
-/** MicroSBOM with no edge a cycle may pass through, so that W6 has cycles to report. */
-export function microSBOMSpecAcyclic(): GraphSpec {
-  return compiledSpec({ ...specJson, cycles: { ...specJson.cycles, through: [] } })
-}
-
 export function microSBOMSpecReadingDirect(): GraphSpec {
   return compiledSpec({
     ...specJson,

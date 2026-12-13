@@ -269,30 +269,6 @@
       "detail": "two detours of the route share a skip, or a take is a skip"
     }
   ],
-  "cycles": {
-    "rule": "A12",
-    "through": [
-      {
-        "kind": "stop",
-        "slot": "next"
-      },
-      {
-        "kind": "stop",
-        "slot": "at",
-        "form": "transfer"
-      }
-    ]
-  },
-  "references": {
-    "rule": "A13",
-    "forward": [
-      {
-        "kind": "stop",
-        "slot": "next",
-        "within": "cycle"
-      }
-    ]
-  },
   "walks": {
     "route": {
       "from": "route",

@@ -13,8 +13,8 @@ pub struct Prefix {
     pub(super) spec: Arc<Spec>,
     pub(super) rows: Arc<Records>,
     pub(super) size: usize,
-    pub(super) numbered: Option<Arc<Numbering>>,
     pub(super) read: Option<Arc<Numbering>>,
+    pub(super) canonical: Option<Arc<Numbering>>,
     pub(super) cuts: usize,
     // Whether its records are just those of the document the store loaded.
     pub(super) as_read: bool,
@@ -51,13 +51,30 @@ impl Prefix {
 
     /// Whether it carries the store's own numbering.
     pub fn is_numbered(&self) -> bool {
-        self.numbered.is_some()
+        self.read.is_some() || self.canonical.is_some()
     }
 
+    /// The loaded document's numbering while the store is unchanged, else §6's.
     pub fn numbering(&self) -> Done<Arc<Numbering>> {
-        match &self.numbered {
+        match self.read.as_ref().or(self.canonical.as_ref()) {
             Some(numbered) => Ok(numbered.clone()),
             None => Ok(Arc::new(self.number()?)),
+        }
+    }
+
+    /// The numbering §6 gives: the loaded document's own when the document is
+    /// in that order, which loading does not check.
+    pub fn canonical_numbering(&self) -> Done<Arc<Numbering>> {
+        match (&self.canonical, &self.read) {
+            (Some(canonical), _) => Ok(canonical.clone()),
+            (None, Some(read)) => {
+                let canonical = self.number()?;
+                Ok(match canonical.tables == read.tables {
+                    true => read.clone(),
+                    false => Arc::new(canonical),
+                })
+            }
+            (None, None) => Ok(Arc::new(self.number()?)),
         }
     }
 
@@ -150,21 +167,38 @@ impl Store {
             spec: self.shared_spec().clone(),
             rows: self.builder.shared_records().clone(),
             size,
-            numbered: self.numbered.clone().filter(|_| current),
             read: self.read.clone().filter(|_| current),
+            canonical: self.canonical.clone().filter(|_| current),
             cuts: self.cuts.len(),
             as_read: current && self.read.is_some() && !self.builder.touched,
             unknown: self.unknown.clone(),
         })
     }
 
+    /// The numbering §6 gives the first `size` nodes, kept as `numbering` keeps it.
+    pub fn canonical_numbering(&mut self, size: usize) -> Done<Arc<Numbering>> {
+        let prefix = self.prefix(size)?;
+        let numbering = prefix.canonical_numbering()?;
+        self.keep_canonical(&prefix, &numbering);
+        Ok(numbering)
+    }
+
     /// Keeps a prefix's numbering, unless the store changed since.
     pub fn keep_numbering(&mut self, prefix: &Prefix, numbering: &Arc<Numbering>) {
-        let unchanged =
-            prefix.size == self.size() && Arc::ptr_eq(&prefix.rows, self.builder.shared_records());
-        if unchanged && self.numbered.is_none() {
-            self.numbered = Some(numbering.clone());
+        if self.read.is_none() {
+            self.keep_canonical(prefix, numbering);
         }
+    }
+
+    /// Keeps a prefix's §6 numbering, unless the store changed since.
+    pub fn keep_canonical(&mut self, prefix: &Prefix, numbering: &Arc<Numbering>) {
+        if self.unchanged_since(prefix) && self.canonical.is_none() {
+            self.canonical = Some(numbering.clone());
+        }
+    }
+
+    fn unchanged_since(&self, prefix: &Prefix) -> bool {
+        prefix.size == self.size() && Arc::ptr_eq(&prefix.rows, self.builder.shared_records())
     }
 }
 
@@ -216,6 +250,47 @@ mod tests {
         assert_eq!(runs(3), Table::Nodes(vec![1, 2, 3]));
         assert_ne!(runs(2), Table::Nodes(vec![1, 2, 3]));
         assert_ne!(runs(3), Table::Nodes(vec![1, 3, 2]));
+    }
+
+    #[test]
+    fn a_loaded_document_keeps_its_numbering_only_in_canonical_order_and_finds_it_once() {
+        let corpus = concat!(env!("CARGO_MANIFEST_DIR"), "/../../corpus/");
+        let read = |path: &str| std::fs::read_to_string(format!("{corpus}{path}")).expect(path);
+        let spec = Arc::new(Spec::compile(&read("specs/micro-sbom.json")).expect("a spec"));
+        for (name, own) in [
+            ("generated-1", true),
+            ("reordered-modules", false),
+            ("reordered-producers", false),
+        ] {
+            let mut store = Store::new(spec.clone());
+            let loaded = store
+                .load(read(&format!("format/micrographs/{name}.json")).as_bytes())
+                .expect("loads");
+            let canonical = store.canonical_numbering(store.size()).expect("numbered");
+            assert_eq!(Arc::ptr_eq(&canonical, &loaded), own, "{name}");
+            let again = store.canonical_numbering(store.size()).expect("numbered");
+            assert!(Arc::ptr_eq(&again, &canonical), "{name}");
+            let mark = store.mark();
+            store
+                .add_document(
+                    read("format/micrographs/generated-2.json").as_bytes(),
+                    false,
+                )
+                .expect("adds");
+            assert!(store.size() > mark.size(), "{name}");
+            store.roll_back(mark);
+            let numbering = store.numbering(store.size()).expect("numbered");
+            assert!(Arc::ptr_eq(&numbering, &loaded), "{name}");
+            let rolled = store.canonical_numbering(store.size()).expect("numbered");
+            assert_eq!(rolled.tables, canonical.tables, "{name}");
+            assert_eq!(Arc::ptr_eq(&rolled, &loaded), own, "{name}");
+            let prefix = store.prefix(store.size()).expect("a prefix");
+            assert_eq!(
+                canonical.tables,
+                prefix.number().expect("numbered").tables,
+                "{name}"
+            );
+        }
     }
 
     #[test]

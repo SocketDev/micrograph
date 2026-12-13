@@ -886,17 +886,17 @@ function domainOnAtlas(cases: Cases): void {
   cases.refused('c2/at-two-levels', Q.subjects('hop').at(Q.nodes('stop')), 'sort', { spec: 'atlas-with-hops' })
   cases.refused('c2/subjects-field-two-levels', Q.subjects('hop', 'unmapped', '*'), 'sort', { spec: 'atlas-with-hops' })
   cases.refused('c1/direct-no-walk', Q.subjects('hop').direct(), 'spec', { spec: 'atlas-with-hops' })
-  const unmapped = [{ kind: 'unresolved', nodes: [4] }]
+  const unmapped = [{ kind: 'unresolved', nodes: [8] }]
   const stops = Q.nodes('stop')
   cases.add('caveat/slot-level', 'docs', Q.subjects('hop'), {
     ok: true,
-    value: { sort: 'subjects', kind: 'hop', subjects: [[6, 5], [7, 6], [8, 5]] },
+    value: { sort: 'subjects', kind: 'hop', subjects: [[4, 5], [5, 6], [7, 6]] },
     problems: unmapped,
   }, { spec: 'atlas-with-hops' })
   cases.add('caveat/follow', 'docs', stops.follow('next'), { ok: true, value: { sort: 'nodes', nodes: [5, 6] }, problems: unmapped })
   cases.add('caveat/listers', 'docs', stops.listers('next', 'stop'), {
     ok: true,
-    value: { sort: 'nodes', nodes: [6, 7, 8] },
+    value: { sort: 'nodes', nodes: [4, 5, 7] },
     problems: unmapped,
   })
 }

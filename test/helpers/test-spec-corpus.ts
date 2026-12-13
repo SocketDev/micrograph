@@ -128,7 +128,6 @@ const atlasReaching = (step: string): SpecEdit[] => [
 
 const microSBOMLifting = (from: string, to: string, form: string): SpecEdit[] => [set('lifts', [{ from, to, form }])]
 
-const DEPENDS_ON = { kind: 'dependency', slot: 'dependsOn' }
 
 const ACCEPTED: readonly Authored[] = [
   ['micro-sbom', MICRO_SBOM, []],
@@ -158,9 +157,6 @@ const ACCEPTED: readonly Authored[] = [
     ]),
     set('lifts', [{ from: 'reachedRoute', to: 'reachedRegion', form: 'end' }]),
   ]],
-  ['one forward edge per form', MICRO_SBOM, [
-    set('references.forward', [{ ...DEPENDS_ON, form: 'module' }, { ...DEPENDS_ON, form: 'package' }]),
-  ]],
   ['a distinctBy rule over a host-given name', ATLAS, [
     set('kinds.1.identity.-', { name: 'name', type: 'string', optional: true, host: true }),
     set('kinds.1.keys.name', 'a'),
@@ -168,11 +164,9 @@ const ACCEPTED: readonly Authored[] = [
       rule: 'A14', check: 'distinctBy', kind: 'stop', slot: 'next', field: 'name', detail: 'two next stops share a name',
     }),
   ]],
-  ['an edge within a cycle of kinds', ATLAS, [
+  ['an edge to its own kind', ATLAS, [
     set('kinds.4.slots.-', { role: 'near', arity: 'set', target: 'region' }),
     set('kinds.4.keys.near', 'a'),
-    set('cycles.through.-', { kind: 'region', slot: 'near' }),
-    set('references.forward.-', { kind: 'region', slot: 'near', within: 'cycle' }),
   ]],
   ['a group label', MICRO_SBOM, [
     set('kinds.3.identity.-', { name: 'label', type: 'string', optional: true }),
@@ -455,18 +449,6 @@ const REFUSED: readonly Authored[] = [
   ['no rules', MICRO_SBOM, [drop('rules')], 'Spec rules: is no object'],
   ['a rule of no name', MICRO_SBOM, [drop('rules.reachable')], 'Spec rules.reachable: is no string'],
 
-  ['no cycles', MICRO_SBOM, [drop('cycles')], 'Spec cycles: is no object'],
-  ['cycles of no rule', MICRO_SBOM, [drop('cycles.rule')], 'Spec cycles.rule: is no string'],
-  ['cycles through no list', MICRO_SBOM, [drop('cycles.through')], 'Spec cycles.through: is no list'],
-  ['an edge of no object', MICRO_SBOM, [set('cycles.through.0', 'dependsOn')], 'Spec cycles.through[0]: is no object'],
-  ['an edge of no kind', MICRO_SBOM, [set('cycles.through.0.kind', 'dependencies')], 'Spec cycles.through[0].kind: names no kind'],
-  ['an edge of no slot', MICRO_SBOM, [set('cycles.through.0.slot', 'dependents')], 'Spec cycles.through[0]: names no slot dependents of dependency'],
-  ["an edge's form", MICRO_SBOM, [set('cycles.through.1', { kind: 'dependency', slot: 'subject', form: 'modul' })], 'Spec cycles.through[1].form: names no form modul'],
-  ['a within', MICRO_SBOM, [set('references.forward.0.within', 'cylce')], 'Spec references.forward[0].within: is no cycle'],
-  ['an edge within a cycle of one form', MICRO_SBOM, [set('references.forward', [{ ...DEPENDS_ON, form: 'package', within: 'cycle' }])], 'Spec references.forward[0].form: limits an edge within a cycle to one form'],
-  ['an edge listed twice', MICRO_SBOM, [set('references.forward', [{ ...DEPENDS_ON, within: 'cycle' }, DEPENDS_ON])], 'Spec references.forward[1]: overlaps references.forward[0]'],
-  ['a forward edge to another kind', MICRO_SBOM, [set('references.forward.-', { kind: 'dependencyGroup', slot: 'direct' })], 'Spec references.forward[1]: is an edge to another kind'],
-  ["an edge of every form after one of a form's", MICRO_SBOM, [set('references.forward', [{ ...DEPENDS_ON, form: 'module' }, DEPENDS_ON])], 'Spec references.forward[1]: overlaps references.forward[0]'],
 ]
 
 /** Each case of `corpus/format/spec.jsonl`, checked against `compileGraphSpec`. */

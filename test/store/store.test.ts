@@ -388,7 +388,7 @@ describe('MicroSBOMStore', () => {
     expect(
       nodesOf(doc).flatMap(record => (record['type'] === 'member' ? [record['key']] : [])),
     ).toEqual(['org.example:a', 'org.example:b', 'org.example:parent'])
-    // W10: a dependency's dependsOn point at earlier dependencies.
+    // §6 numbers dependencies children first.
     expect(
       nodesOf(doc).every(
         (record, at) =>

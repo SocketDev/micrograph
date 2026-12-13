@@ -1365,8 +1365,8 @@ describe('rebindMicroSBOMOverlays', () => {
       'member app main q -> a, a: member app main q -> a, a',
       'member app main a -> : member app main a -> ',
       'member app main a -> c, b: member app main a -> c, b',
-      'member app main c -> : member app main c -> ',
       'member app main b -> a: member app main b -> a',
+      'member app main c -> : member app main c -> ',
     ])
   })
 

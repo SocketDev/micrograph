@@ -12,3 +12,6 @@
 {"name":"generated-4","from":"snapshot","registry":"test","micrograph":"generated-4","macrograph":"generated-4"}
 {"name":"generated-claims","from":"snapshot","registry":"test","micrograph":"generated-claims","macrograph":"generated-claims"}
 {"name":"location-text","from":"snapshot","registry":"micro-sbom","micrograph":"location-text","macrograph":"location-text"}
+{"name":"reordered-packages","from":"construction","registry":"test","micrograph":"reordered-packages","macrograph":"generated-1"}
+{"name":"reordered-modules","from":"construction","registry":"test","micrograph":"reordered-modules","macrograph":"generated-1"}
+{"name":"reordered-producers","from":"construction","registry":"micro-sbom","micrograph":"reordered-producers","macrograph":"example-composition"}

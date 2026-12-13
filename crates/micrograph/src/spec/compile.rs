@@ -7,14 +7,13 @@ use super::paths::kind_at;
 use super::read::{flag, list, members, named, object, text, texts};
 use super::rules::{
     compile_extensions, compile_node_rules, compile_numbering, compile_reached_within,
-    compile_rebinding, edge_set, forward_edges,
+    compile_rebinding,
 };
 use super::walks::{compile_subjects, compile_walks};
 use super::{
-    Arity, CHUNK_MEMBERS, DECLARATION_MEMBERS, EdgeSet, Form, HEADER_MEMBERS, IdentityField, Kind,
+    Arity, CHUNK_MEMBERS, DECLARATION_MEMBERS, Form, HEADER_MEMBERS, IdentityField, Kind,
     OVERLAY_MEMBERS, ParseStep, RecordBlock, Rules, Slot, Spec, StringField,
 };
-use crate::util::lists::{Lists, for_each_strongly_connected};
 
 pub struct Scope<'a> {
     pub kinds: &'a [Kind],
@@ -183,12 +182,6 @@ pub(super) fn compile(json: &Json) -> Compiled<Spec> {
         .map(|kind| kind.strings.len())
         .max()
         .unwrap_or(0);
-    let cycles = edge_set(&scope, member(spec, "cycles"), "through", "cycles")?;
-    let forbidden_cycle_edges = forbidden_cycle_edges(&kinds, &cycles);
-    let references = forward_edges(
-        &kinds,
-        edge_set(&scope, member(spec, "references"), "forward", "references")?,
-    )?;
     let walk_index = index_of(walks.iter().map(|walk| &walk.name));
     let subject_index = index_of(subjects.iter().map(|subject| &subject.name));
     Ok(Spec {
@@ -204,9 +197,6 @@ pub(super) fn compile(json: &Json) -> Compiled<Spec> {
         roots,
         string_columns,
         node_rules,
-        cycles,
-        forbidden_cycle_edges,
-        references,
         reached_within,
         numbering,
         walks,
@@ -673,58 +663,6 @@ fn compile_kinds(
         kind.cyclic = cyclic;
     }
     Ok((kinds, kind_index))
-}
-
-// A cycle of nodes through no `cycles` edge follows a cycle of kinds through
-// none, so only those edges need checking, and a spec without them skips it.
-fn forbidden_cycle_edges(kinds: &[Kind], cycles: &EdgeSet) -> Option<Vec<Vec<Vec<bool>>>> {
-    let free_target = |kind: &Kind, form: &Form, slot: usize| {
-        let free = cycles.edge(kind.index as i32, form.index, slot).is_none();
-        usize::try_from(form.slots[slot].target_kind)
-            .ok()
-            .filter(|_| free)
-    };
-    let mut edges = Lists::default();
-    for kind in kinds {
-        for form in &kind.forms {
-            for slot in 0..form.slots.len() {
-                if let Some(target) = free_target(kind, form, slot) {
-                    edges.targets.push(target as i32);
-                }
-            }
-        }
-        edges.start.push(edges.targets.len() as i32);
-    }
-    let mut component = vec![0; kinds.len()];
-    let mut components = 0;
-    for_each_strongly_connected(&edges, &mut |members| {
-        for &member in members.iter() {
-            component[member as usize] = components;
-        }
-        components += 1;
-    });
-    let edges: Vec<Vec<Vec<bool>>> = kinds
-        .iter()
-        .map(|kind| {
-            kind.forms
-                .iter()
-                .map(|form| {
-                    (0..form.slots.len())
-                        .map(|slot| {
-                            free_target(kind, form, slot)
-                                .is_some_and(|target| component[kind.index] == component[target])
-                        })
-                        .collect()
-                })
-                .collect()
-        })
-        .collect();
-    edges
-        .iter()
-        .flatten()
-        .flatten()
-        .any(|&edge| edge)
-        .then_some(edges)
 }
 
 fn targets(kinds: &[Kind], kind: i32) -> Vec<i32> {

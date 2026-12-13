@@ -93,7 +93,8 @@ pub fn read_document(
     }
     if !read.merged {
         let given = read.digest.expect("a macrograph read whole has a digest");
-        let (mut written, reads) = held.macrograph(store, TreeMeter::new(tree_limit), None)?;
+        let (mut written, reads) =
+            held.macrograph(store, TreeMeter::new(tree_limit), None, Some(read.order))?;
         *tree_reads = reads;
         if written.digest(held, None)? != given {
             return Err(Refused::Macrograph {

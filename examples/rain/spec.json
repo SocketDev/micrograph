@@ -54,8 +54,6 @@
   },
   "roots": ["cell"],
   "nodeRules": [],
-  "cycles": { "rule": "R10", "through": [] },
-  "references": { "rule": "R11", "forward": [] },
   "walks": {
     "rain": { "from": "cell", "roots": "up", "step": "up" }
   },

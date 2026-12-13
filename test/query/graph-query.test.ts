@@ -106,7 +106,7 @@ async function engineOf(
   closed: readonly number[] = [],
 ): Promise<GraphQueryEngine> {
   const { written, overlays } = await atlasOverlaid(doc, set => {
-    set.set('atlas.scenic', [15, 13, 11], true)
+    set.set('atlas.scenic', [15, 13, 10], true)
     for (const place of closed) {
       set.set('atlas.closed', [place], true)
     }
@@ -131,15 +131,15 @@ describe('queries over a spec of another format', () => {
       )
     const engine = await engineOf(atlas())
     expect(await reaches(engine, AT_D)).toEqual([
-      [13, true, [4]],
+      [13, true, [8]],
       [14, true, []],
     ])
     const atC = Q.nodes('place', 'code', 'C').listers('at', 'stop')
     expect((await reaches(engine, atC)).map(([, reaches]) => reaches)).toEqual([true, false])
     const closed = await engineOf(atlas(), [3])
     expect(await reaches(closed, AT_D)).toEqual([
-      [13, true, [4, 5]],
-      [14, true, [5]],
+      [13, true, [6, 8]],
+      [14, true, [6]],
     ])
   })
 
@@ -301,7 +301,7 @@ describe('the query language over a spec of another format', () => {
     const engine = await engineOf(atlas())
     const { value } = await answer(engine, Q.subjects('route', 'label', 'main'))
     expect(await subjectPaths(value)).toEqual([
-      [15, 13, 10],
+      [15, 13, 11],
       [15, 14, 12],
     ])
   })
@@ -311,10 +311,10 @@ describe('the query language over a spec of another format', () => {
     const reaching = Q.occurrences('leg', AT_D).reaching()
     const { value, caveat } = await answer(engine, reaching)
     expect(await subjectPaths(value)).toEqual([
-      [15, 13, 10, 5],
-      [15, 14, 12, 5],
+      [15, 13, 11, 6],
+      [15, 14, 12, 6],
     ])
-    expect(caveat).toEqual([4])
+    expect(caveat).toEqual([8])
     const regions = await answer(engine, reaching.up('region'))
     expect(await subjectPaths(regions.value)).toEqual([
       [15, 13],
@@ -328,7 +328,7 @@ describe('the query language over a spec of another format', () => {
       engine,
       Q.occurrences('leg', AT_D).reaching(),
     )
-    expect(caveat).toEqual([4, 6])
+    expect(caveat).toEqual([5, 8])
   })
 
   it('filters by an overlay on the subjects above', async () => {
@@ -336,8 +336,8 @@ describe('the query language over a spec of another format', () => {
     const scenic = Q.overlay('atlas.scenic').exists().on('route')
     const legs = await answer(engine, Q.subjects('leg').where(scenic))
     expect(await subjectPaths(legs.value)).toEqual([
-      [15, 13, 11, 7],
-      [15, 13, 11, 4],
+      [15, 13, 10, 4],
+      [15, 13, 10, 8],
     ])
     const others = await answer(engine, Q.subjects('leg').where(scenic.not()))
     expect(others.value.sort === 'subjects' && others.value.set.complemented)
@@ -359,7 +359,7 @@ describe('the query language over a spec of another format', () => {
       Q.nodes('place').except(onlyAlt),
     )
     expect(value).toMatchObject({ sort: 'nodes', nodes: [2] })
-    expect(caveat).toEqual([4])
+    expect(caveat).toEqual([8])
   })
 
   it('answers alike after runs that ran out of budget', async () => {
@@ -393,15 +393,15 @@ describe('the query language over a spec of another format', () => {
     expect((await answer(engine, relation.count())).value).toEqual({
       sort: 'count',
       counts: [
-        { source: 10, target: 5, count: 1 },
-        { source: 12, target: 5, count: 1 },
+        { source: 11, target: 6, count: 1 },
+        { source: 12, target: 6, count: 1 },
       ],
     })
     expect((await answer(engine, relation.shortest(5))).value).toEqual({
       sort: 'shortest',
       listings: [
-        { source: 10, target: 5, chains: [[10, 5], [10, 6, 0], [10, 7, 1]], paths: [2] },
-        { source: 12, target: 5, chains: [[12, 5], [12, 8, 3]], paths: [4] },
+        { source: 11, target: 6, chains: [[11, 6], [11, 5, 0], [11, 4, 1]], paths: [2] },
+        { source: 12, target: 6, chains: [[12, 6], [12, 7, 3]], paths: [4] },
       ],
     })
     const regions = (await answer(engine, Q.paths('route', Q.nodes('region'), AT_D).reaches())).value
@@ -417,7 +417,7 @@ describe('the query language over a spec of another format', () => {
       alt.under('leg').up('route').intersect(alt),
     )
     expect(await subjectPaths((await answer(engine, query)).value)).toEqual([
-      [15, 13, 11],
+      [15, 13, 10],
     ])
   })
 
@@ -441,7 +441,7 @@ describe('the query language over a spec of another format', () => {
   })
 
   it('builds an engine off the JS thread as the constructor does', async () => {
-    const { written, overlays } = await atlasOverlaid(atlas(), set => set.set('atlas.scenic', [15, 13, 11], true))
+    const { written, overlays } = await atlasOverlaid(atlas(), set => set.set('atlas.scenic', [15, 13, 10], true))
     const host = { overlays, unresolvedOverlays: ['atlas.closed'] }
     const text = documentText(documentOf(ATLAS, written))
     const built = await GraphQueryEngine.ofDocument(ATLAS, text, host)
@@ -918,9 +918,9 @@ describe('node operators', () => {
   it('pass every unresolved node to what reaches a node, and those reached to what a node reaches', async () => {
     const engine = queryEngine(ATLAS, atlas())
     const atA = Q.nodes('place', 'code', 'A').listers('at', 'stop')
-    expect((await answer(engine, Q.reverseSteps('route', atA))).caveat).toEqual([4])
+    expect((await answer(engine, Q.reverseSteps('route', atA))).caveat).toEqual([8])
     expect((await answer(engine, Q.steps('route', atA))).caveat).toEqual([])
-    expect((await answer(engine, Q.steps('route', Q.nodes('stop')))).caveat).toEqual([4])
+    expect((await answer(engine, Q.steps('route', Q.nodes('stop')))).caveat).toEqual([8])
   })
 })
 

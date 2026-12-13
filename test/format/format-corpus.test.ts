@@ -246,13 +246,14 @@ describe('the format corpus: micrograph and macrograph', () => {
   const cases = corpusLines('format/roundtrip.jsonl')
   it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
     const registry = registryOf(each)
-    const micrograph = compactDocument(readCorpus(`format/micrographs/${text(each, 'micrograph')}.json`))
+    const micrographOf = (field: string) => compactDocument(readCorpus(`format/micrographs/${text(each, field)}.json`))
+    const canonical = micrographOf('macrograph')
     const macrograph = readCorpus(`format/macrographs/${text(each, 'macrograph')}.json`)
-    const loaded = await MicroSBOMOverlays.load(micrograph, identity, registry)
-    expect(await exportedText(loaded, { encoding: 'micrograph' })).toBe(micrograph)
+    const loaded = await MicroSBOMOverlays.load(micrographOf('micrograph'), identity, registry)
+    expect(await exportedText(loaded, { encoding: 'micrograph' })).toBe(canonical)
     expect(await exportedText(loaded, { encoding: 'macrograph' })).toBe(macrograph)
     const imported = await importMicroSBOM(macrograph, identity, registry)
-    expect(await exportedText(imported, { encoding: 'micrograph' })).toBe(micrograph)
+    expect(await exportedText(imported, { encoding: 'micrograph' })).toBe(canonical)
   })
 })
 

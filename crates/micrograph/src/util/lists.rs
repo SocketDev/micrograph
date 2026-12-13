@@ -197,10 +197,93 @@ pub fn try_for_each_strongly_connected<P: Pacer, E: Adjacent + ?Sized>(
     Ok(())
 }
 
+/// The nodes below `size` that `roots` reach, each after the nodes it
+/// reaches first, following each node's targets in the order `targets_of`
+/// appends them; and which nodes it entered.
+pub fn post_order(
+    size: usize,
+    roots: impl IntoIterator<Item = usize>,
+    mut targets_of: impl FnMut(usize, &mut Vec<usize>),
+) -> (Vec<usize>, Vec<bool>) {
+    let mut entered = vec![false; size];
+    let mut order = Vec::new();
+    let mut targets = Vec::new();
+    // Each node the walk is following: its first target in `targets`, and its next.
+    let mut path: Vec<(usize, usize, usize)> = Vec::new();
+    for root in roots {
+        let mut next = Some(root);
+        loop {
+            if let Some(node) = next.take().filter(|&node| !entered[node]) {
+                entered[node] = true;
+                let start = targets.len();
+                targets_of(node, &mut targets);
+                path.push((node, start, start));
+            }
+            let Some(top) = path.last_mut() else {
+                break;
+            };
+            if top.2 < targets.len() {
+                next = Some(targets[top.2]);
+                top.2 += 1;
+            } else {
+                order.push(top.0);
+                targets.truncate(top.1);
+                path.pop();
+            }
+        }
+    }
+    (order, entered)
+}
+
 pub fn has_bit(bits: &[u64], at: usize) -> bool {
     bits[at / 64] & 1 << (at % 64) != 0
 }
 
 pub fn set_bit(bits: &mut [u64], at: usize) {
     bits[at / 64] |= 1 << (at % 64);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::post_order;
+
+    fn walk(size: usize, roots: &[usize], edges: &[&[usize]]) -> Vec<usize> {
+        post_order(size, roots.iter().copied(), |node, targets| {
+            targets.extend_from_slice(edges[node])
+        })
+        .0
+    }
+
+    #[test]
+    fn numbers_each_node_after_those_it_reaches_first() {
+        assert_eq!(walk(3, &[0], &[&[1], &[2], &[]]), [2, 1, 0]);
+        assert_eq!(walk(4, &[0], &[&[1, 2], &[3], &[3], &[]]), [3, 1, 2, 0]);
+    }
+
+    #[test]
+    fn puts_a_node_still_followed_after_one_leading_back_to_it() {
+        assert_eq!(walk(2, &[0], &[&[1], &[0]]), [1, 0]);
+        assert_eq!(walk(1, &[0], &[&[0]]), [0]);
+    }
+
+    #[test]
+    fn skips_roots_entered_and_nodes_no_root_reaches() {
+        let (order, entered) = post_order(3, [1, 0, 1], |node, targets| {
+            targets.extend_from_slice([&[1][..], &[], &[]][node])
+        });
+        assert_eq!(order, [1, 0]);
+        assert_eq!(entered, [true, true, false]);
+    }
+
+    #[test]
+    fn follows_a_chain_deeper_than_the_stack() {
+        let size = 1_000_000;
+        let (order, _) = post_order(size, [0], |node, targets| {
+            if node + 1 < size {
+                targets.push(node + 1);
+            }
+        });
+        assert_eq!(order.first(), Some(&(size - 1)));
+        assert_eq!(order.last(), Some(&0));
+    }
 }

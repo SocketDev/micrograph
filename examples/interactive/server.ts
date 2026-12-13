@@ -624,7 +624,7 @@ export async function explorer({ document, source, ran = () => undefined }: Expl
   const bytes = document.length
   const index = await indexDocument(document)
   const overlays = await MicroSBOMOverlays.load(document, (id: string) => id, REGISTRY)
-  const numbering = await overlays.store.documentNumbering()
+  const numbering = await overlays.store.numbering()
   const names = new Set<string>(overlays.names)
   const has = new Set<Needs>()
   if (names.has(DEVELOPMENT)) {

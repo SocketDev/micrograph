@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::graph::records::Records;
 use crate::macrograph::digest::{Hash, macrograph_digest};
 use crate::macrograph::layout::{JsonPart, Layout, Shape, Tree, compact};
+use crate::macrograph::read::ReadOrder;
 use crate::overlay::declarations::{Declared, known_members};
 use crate::overlay::error::Read;
 use crate::overlay::json::{Id, Pool, View, write_string};
@@ -196,26 +197,81 @@ impl Kinds {
     }
 }
 
-// A workspace's members and the dependencies it reaches, ascending, each
-// dependency's index in the macrograph its index among them.
+// A producer's workspace's members and the dependencies it reaches, ascending
+// unless read in another order, each dependency's index in the macrograph its
+// index among them.
 struct Prepared {
+    producer: i32,
     at: i32,
     members: Arc<[i32]>,
     keys: HashMap<i32, Symbol>,
     root: Symbol,
     order: Arc<[i32]>,
+    // Where read in another order: each dependency with its index, by dependency.
+    read: Option<Box<[(i32, u32)]>>,
 }
 
 impl Prepared {
     fn local(&self, dependency: i32) -> Done<u32> {
-        match self.order.binary_search(&dependency) {
-            Ok(at) => Ok(at as u32),
-            Err(_) => error(format!(
+        let at = match &self.read {
+            Some(read) => read
+                .binary_search_by_key(&dependency, |&(dependency, _)| dependency)
+                .ok()
+                .map(|at| read[at].1),
+            None => self
+                .order
+                .binary_search(&dependency)
+                .ok()
+                .map(|at| at as u32),
+        };
+        match at {
+            Some(at) => Ok(at),
+            None => error(format!(
                 "Dependency {dependency} is not in workspace {}",
                 self.at
             )),
         }
     }
+
+    fn locals<T: FromIterator<u32>>(&self, dependencies: &[i32]) -> Done<T> {
+        dependencies
+            .iter()
+            .map(|&dependency| self.local(dependency))
+            .collect()
+    }
+
+    fn ascending(&self, dependencies: &[i32]) -> Done<Arc<[u32]>> {
+        if self.read.is_none() {
+            return self.locals(dependencies);
+        }
+        let mut locals: Vec<u32> = self.locals(dependencies)?;
+        locals.sort_unstable();
+        Ok(locals.into())
+    }
+
+    fn by_index(&self, dependencies: Arc<[i32]>) -> Done<Arc<[i32]>> {
+        if self.read.is_none() {
+            return Ok(dependencies);
+        }
+        let mut keyed = dependencies
+            .iter()
+            .map(|&dependency| Ok((self.local(dependency)?, dependency)))
+            .collect::<Done<Vec<(u32, i32)>>>()?;
+        keyed.sort_unstable();
+        Ok(keyed
+            .into_iter()
+            .map(|(_, dependency)| dependency)
+            .collect())
+    }
+}
+
+fn same_positions(written: &[i32], read: &[i32]) -> bool {
+    written.len() == read.len()
+        && (written == read || {
+            let mut sorted = read.to_vec();
+            sorted.sort_unstable();
+            sorted == written
+        })
 }
 
 // Where a producer's package values go: on its first object of the package,
@@ -239,6 +295,8 @@ struct State {
     reached_in: Vec<u32>,
     turn: u32,
     prepared: Option<Arc<Prepared>>,
+    // The orders a macrograph read listed its records in, by position.
+    read: ReadOrder,
     placement: Option<Arc<Placement>>,
     nodes: Vec<i32>,
     // The numbering the overlays loaded beneath the values held were read in.
@@ -294,12 +352,15 @@ impl Held {
     /// where none held stand for them (§3a), written as it is read. Refuses
     /// values of subjects the document has no path for, as a micrograph's
     /// writer does, and a registry naming an overlay as another's namespace.
-    /// Charges the trees it reads to find the subjects to `meter`.
+    /// Charges the trees it reads to find the subjects to `meter`. Lists
+    /// producers, packages and a workspace's dependencies as `read` lists the
+    /// same ones.
     pub fn macrograph(
         &mut self,
         store: &mut Store,
         meter: TreeMeter,
         beneath: Option<Beneath>,
+        read: Option<ReadOrder>,
     ) -> Read<(MacrographText, f64)> {
         self.writable(store)?;
         let mut beneath = beneath.filter(|beneath| !beneath.overlays.is_empty());
@@ -313,7 +374,7 @@ impl Held {
             pairs: beneath.overlays,
         });
         let paired = |at: usize| below.as_ref().and_then(|below| below.paired(at));
-        let numbering = store.numbering(store.size())?;
+        let numbering = store.canonical_numbering(store.size())?;
         let records = store.prefix(store.size())?.numbered_records(&numbering)?;
         let spec = store.shared_spec().clone();
         let order: Vec<i32> = numbering.order(&spec).collect();
@@ -466,9 +527,16 @@ impl Held {
                 keyed[at] = overlays;
             }
         }
-        let producers: Arc<[i32]> = (0..records.size as i32)
+        let mut producers: Arc<[i32]> = (0..records.size as i32)
             .filter(|&at| records.kind_of(at) == kinds.producer)
             .collect();
+        // A node not numbered is not in the graph written, so no order of it is.
+        let read = read.and_then(|read| read.positioned(&numbering));
+        if let Some(read) = &read
+            && same_positions(&producers, &read.producers)
+        {
+            producers = read.producers.as_slice().into();
+        }
         let size = records.size;
         let mut state = State {
             spec,
@@ -483,6 +551,7 @@ impl Held {
             reached_in: vec![0; size],
             turn: 0,
             prepared: None,
+            read: read.unwrap_or_default(),
             placement: None,
             nodes,
             beneath: beneath.as_ref().map(|beneath| beneath.numbering.clone()),
@@ -663,7 +732,11 @@ impl Writing<'_> {
             members.push(("declarations", Part::Declarations));
         }
         members.push(("producers", Part::Producers));
-        let packages = self.subjects(Kind::Package, &[])?;
+        let mut packages = self.subjects(Kind::Package, &[])?;
+        let read = std::mem::take(&mut self.state.read.packages);
+        if same_positions(&packages, &read) {
+            packages = read.into();
+        }
         // Not kept through the text: the packages, written last, read them again.
         self.state.near[Kind::Package as usize] = Near::default();
         if !packages.is_empty() {
@@ -1002,9 +1075,12 @@ impl Writing<'_> {
         Ok(reached)
     }
 
-    fn prepare(&mut self, workspace: i32) -> Done<Arc<Prepared>> {
+    fn prepare(&mut self, producer: i32, workspace: i32) -> Done<Arc<Prepared>> {
         if let Some(prepared) = &self.state.prepared
             && prepared.at == workspace
+            && (prepared.producer == producer
+                || self.state.read.dependencies(prepared.producer, workspace)
+                    == self.state.read.dependencies(producer, workspace))
         {
             return Ok(prepared.clone());
         }
@@ -1021,13 +1097,34 @@ impl Writing<'_> {
                 "W3: workspace {workspace}'s root is not its member"
             ));
         };
-        let order = self.reached(workspace, &members)?;
+        let mut order = self.reached(workspace, &members)?;
+        let mut read = None;
+        if let Some(listed) = self.state.read.dependencies(producer, workspace)
+            && listed != order
+        {
+            let mut by_dependency: Box<[(i32, u32)]> = listed
+                .iter()
+                .enumerate()
+                .map(|(at, &dependency)| (dependency, at as u32))
+                .collect();
+            by_dependency.sort_unstable();
+            if by_dependency
+                .iter()
+                .map(|&(dependency, _)| dependency)
+                .eq(order.iter().copied())
+            {
+                order = listed.to_vec();
+                read = Some(by_dependency);
+            }
+        }
         let prepared = Arc::new(Prepared {
+            producer,
             at: workspace,
             members,
             keys,
             root,
             order: order.into(),
+            read,
         });
         self.state.prepared = Some(prepared.clone());
         Ok(prepared)
@@ -1052,7 +1149,7 @@ impl Writing<'_> {
             let writing = self.state.prepared.clone();
             let mut seen: HashSet<i32> = HashSet::default();
             for &workspace in self.listed(producer, self.state.kinds.workspaces).iter() {
-                let prepared = self.prepare(workspace)?;
+                let prepared = self.prepare(producer, workspace)?;
                 let held = prepared
                     .members
                     .iter()
@@ -1121,12 +1218,8 @@ impl Writing<'_> {
 
     fn workspace(&mut self, producer: i32, at: i32) -> Read<Part> {
         let path: Arc<[i32]> = [producer, at].into();
-        let prepared = self.prepare(at)?;
-        let unreached = self
-            .listed(at, self.state.kinds.unreached)
-            .iter()
-            .map(|&dependency| prepared.local(dependency))
-            .collect::<Done<Arc<[u32]>>>()?;
+        let prepared = self.prepare(producer, at)?;
+        let unreached = prepared.ascending(&self.listed(at, self.state.kinds.unreached))?;
         let mut members = vec![
             (Name::Static("root"), Part::String(prepared.root)),
             (
@@ -1174,6 +1267,7 @@ impl Writing<'_> {
         }
         self.values(Kind::Member, &path, &mut members)?;
         let lasts = self.subjects(Kind::MemberDependency, &path)?;
+        let lasts = self.prepare(path[0], path[1])?.by_index(lasts)?;
         if !lasts.is_empty() {
             members.push((
                 Name::Static("dependencies"),
@@ -1189,17 +1283,13 @@ impl Writing<'_> {
 
     fn group(&mut self, path: &[i32], at: i32) -> Read<Part> {
         let path: Arc<[i32]> = [path, &[at]].concat().into();
-        let prepared = self.prepare(path[1])?;
+        let prepared = self.prepare(path[0], path[1])?;
         let mut members = vec![(
             Name::Static("name"),
             Part::String(self.required(at, self.state.kinds.name, "name")?),
         )];
         self.list_flags(at, &mut members);
-        let direct = self
-            .listed(at, self.state.kinds.direct)
-            .iter()
-            .map(|&dependency| prepared.local(dependency))
-            .collect::<Done<Arc<[u32]>>>()?;
+        let direct: Arc<[u32]> = prepared.locals(&self.listed(at, self.state.kinds.direct))?;
         if !direct.is_empty() {
             members.push((Name::Static("direct"), Part::Ints(direct)));
         }
@@ -1216,7 +1306,7 @@ impl Writing<'_> {
             ));
         }
         self.values(Kind::Group, &path, &mut members)?;
-        let lasts = self.subjects(Kind::Use, &path)?;
+        let lasts = prepared.by_index(self.subjects(Kind::Use, &path)?)?;
         if !lasts.is_empty() {
             members.push((
                 Name::Static("uses"),
@@ -1232,12 +1322,8 @@ impl Writing<'_> {
 
     fn dependency(&mut self, path: &[i32], at: i32) -> Read<Part> {
         let workspace = path[1];
-        let prepared = self.prepare(workspace)?;
-        let depends_on = self
-            .listed(at, self.state.kinds.depends_on)
-            .iter()
-            .map(|&dependency| prepared.local(dependency))
-            .collect::<Done<Arc<[u32]>>>()?;
+        let prepared = self.prepare(path[0], workspace)?;
+        let depends_on = prepared.ascending(&self.listed(at, self.state.kinds.depends_on))?;
         let mut members = Vec::new();
         match self.dependency_package(at) {
             Some(package) => {
@@ -1262,7 +1348,7 @@ impl Writing<'_> {
 
     // `{ dependency, overlays?, claims? }`: a use's or member dependency's values.
     fn dependency_values(&mut self, kind: Kind, path: &[i32], last: i32) -> Read<Part> {
-        let prepared = self.prepare(path[1])?;
+        let prepared = self.prepare(path[0], path[1])?;
         let mut members = vec![(
             Name::Static("dependency"),
             Part::Int(u64::from(prepared.local(last)?)),

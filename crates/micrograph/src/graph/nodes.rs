@@ -147,28 +147,3 @@ pub fn list_break(spec: &Spec, records: &Records, node: i32) -> Option<String> {
         }
     })
 }
-
-/// The first edge to a later record of its block, but a forward edge or one
-/// within its cycle; W10 orders no edge to another block.
-pub fn forward_break(
-    spec: &Spec,
-    records: &Records,
-    node: i32,
-    in_one_cycle: impl Fn(i32, i32) -> bool,
-    named: impl Fn(i32) -> String,
-) -> Option<String> {
-    let kind = records.kind_of(node);
-    let form_index = records.form_of(node)?;
-    let form = &spec.kind(kind)?.forms[form_index];
-    for (slot, declared) in form.slots.iter().enumerate() {
-        let Some(within_cycle) = spec.back_reference(kind, form_index, slot) else {
-            continue;
-        };
-        for &to in records.list(node, slot) {
-            if to >= node && !(within_cycle && in_one_cycle(node, to)) {
-                return Some(format!("{} names the later {}", declared.name, named(to)));
-            }
-        }
-    }
-    None
-}

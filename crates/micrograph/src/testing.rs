@@ -47,8 +47,6 @@ pub const ROUTES: &str = r#"{
     ],
     "roots": ["route"],
     "nodeRules": [],
-    "cycles": { "rule": "R9", "through": [] },
-    "references": { "rule": "R9", "forward": [] },
     "walks": {
         "route": {
             "from": "route", "roots": "starts", "step": "next",
@@ -101,8 +99,6 @@ pub const LINES: &str = r#"{
     ],
     "roots": ["route"],
     "nodeRules": [],
-    "cycles": { "rule": "R9", "through": [] },
-    "references": { "rule": "R9", "forward": [] },
     "walks": {
         "route": {
             "from": "route", "roots": "starts", "step": "next",

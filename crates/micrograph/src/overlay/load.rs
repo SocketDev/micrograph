@@ -10,7 +10,7 @@ use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::graph::records::Records;
 use crate::graph::unknown::UnknownParts;
-use crate::overlay::chunks::{BEFORE_ALL, ITEM_FLOOR, ITEMS_PER_VALUE, RecordReader, chunk_spot};
+use crate::overlay::chunks::{ITEM_FLOOR, ITEMS_PER_VALUE, RecordReader, chunk_spot};
 use crate::overlay::declarations::DeclarationMembers;
 use crate::overlay::error::{OverlayError, Read, Refusal, refused};
 use crate::overlay::forms::{
@@ -129,9 +129,9 @@ pub fn read_members(
         }
         let spot = chunk_spot(name, of);
         Ok(Member::List(if of == "values" || of == "entries" {
-            reader.values(&spot, written, BEFORE_ALL, name, type_)?
+            reader.values(&spot, written, name, type_)?
         } else {
-            reader.list(&spot, written, BEFORE_ALL)?
+            reader.list(&spot, written)?
         }))
     };
     let at = read(reader, "at")?;
@@ -148,7 +148,6 @@ pub fn read_members(
                 Member::List(listed) if text.is_some() || rooted => Column::Text(reader.column(
                     &chunk_spot(name, "column"),
                     written,
-                    BEFORE_ALL,
                     column_width(listed.len(), member(record, "at").is_some()),
                 )?),
                 _ => text.map_or(Column::Other, Column::Text),

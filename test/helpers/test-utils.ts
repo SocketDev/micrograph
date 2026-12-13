@@ -561,7 +561,7 @@ export async function subjectPositions<Values>(
   overlays: GraphOverlays<GraphOverlayStore, Values>,
   key: string,
 ): Promise<[path: number[], positions: number[]][]> {
-  const numbering = await overlays.store.documentNumbering()
+  const numbering = await overlays.store.numbering()
   const found: [number[], number[]][] = []
   for await (const path of overlays.subjects(key)) {
     const positions: number[] = []

@@ -22,7 +22,7 @@ Then open http://127.0.0.1:4950/; `--port` picks another. Node runs `server.ts` 
 - **Walk `ride`:** from `train`, roots `start`, step `next`, rewritten through the train's `replacements`. A train reads each `next` naming a replacement's `from` as its `to`; its start is not rewritten.
 - **Switches:** `branch` is a switch's diverging exit. No walk steps it: it is the track a replacement turns onto, and what the page's switch helper reads.
 - **A replacement replaces a piece wherever the layout names it**, so a switch's straight exit is entered from that switch alone.
-- **Rules:** T10 a layout has track, T11 a train starts somewhere, T12 no two of a train's replacements share a `from` and no `to` is a `from` (as in MicroSBOM's W12), T13 every cycle passes through `next` or `branch`, T14 forward references only within a cycle.
+- **Rules:** T10 a layout has track, T11 a train starts somewhere, T12 no two of a train's replacements share a `from` and no `to` is a `from` (as in MicroSBOM's W12).
 - **Subjects:** `ride` is `[layout, train, piece]`, in walk order: depth first from the start, each piece the first time it is reached.
 
 ## What it asks

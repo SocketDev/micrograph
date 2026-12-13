@@ -63,8 +63,6 @@
   "nodeRules": [
     { "rule": "P10", "check": "nonEmpty", "kind": "chronicle", "slot": "heirs", "detail": "the chronicle names no heir" }
   ],
-  "cycles": { "rule": "P11", "through": [] },
-  "references": { "rule": "P12", "forward": [{ "kind": "person", "slot": "parents" }] },
   "walks": {
     "descent": { "from": "person", "roots": "parents", "step": "parents", "unresolved": "unresolved", "incomplete": "incomplete" }
   },

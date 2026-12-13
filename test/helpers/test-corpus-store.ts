@@ -1,5 +1,5 @@
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
-import { GraphBuilder, graphBuilderSpec, graphInputKind, graphKindAt } from '../../src/graph/graph-builder.js'
+import { GraphBuilder, graphBuilderSpec, graphInputKind } from '../../src/graph/graph-builder.js'
 import { GraphRecordError, GraphTextError } from '../../src/graph/graph-errors.js'
 import { compactDocument, corpusFiles, corpusSpec, field, readCorpus, text } from './test-corpus.js'
 import { laidOut } from './test-record-list.js'
@@ -270,7 +270,6 @@ const ALIKE_GROUPS = [
   { type: 'producer', tool: 'npm', workspaces: [5] },
 ]
 
-// A dependency that depends on itself: a cycle W6 allows, and the acyclic spec does not.
 const SELF_DEPENDENCY = microSBOMText([
   { type: 'package', id: 'pkg:npm/a@1' },
   { type: 'dependency', package: 0, dependsOn: [1] },
@@ -279,8 +278,6 @@ const SELF_DEPENDENCY = microSBOMText([
   { type: 'workspace', root: 3, members: [3] },
   { type: 'producer', tool: 'npm', workspaces: [4] },
 ])
-
-const SELF_DEPENDENT_BATCH: Input[] = [{ kind: 'package', id: 'pkg:npm/x@1' }, { kind: 'dependency', package: 0, dependsOn: [1] }]
 
 function refusedLoads(): { name: string; text: string }[] {
   const records = reactorRecords()
@@ -314,7 +311,7 @@ function refusedLoads(): { name: string; text: string }[] {
   ]
 }
 
-function refusedBatches(): { name: string; spec: string; batches: Input[][]; rule?: string }[] {
+function refusedBatches(): { name: string; spec: string; batches: Input[][] }[] {
   return [
     {
       name: 'atlas-root-refused',
@@ -356,43 +353,13 @@ function refusedBatches(): { name: string; spec: string; batches: Input[][]; rul
       ],
     },
     { name: 'unnumbered-dependency', spec: 'micro-sbom', batches: [listBatch(MICRO_SBOM_SPEC, UNNUMBERED)] },
-    {
-      name: 'acyclic-self-dependency-refused',
-      spec: 'micro-sbom-acyclic',
-      rule: 'W6',
-      batches: [SELF_DEPENDENT_BATCH],
-    },
-    {
-      name: 'acyclic-dependency-cycle-refused',
-      spec: 'micro-sbom-acyclic',
-      rule: 'W6',
-      batches: [
-        [{ kind: 'package', id: 'pkg:npm/x@1' }],
-        [
-          { kind: 'dependency', package: 0, dependsOn: [2] },
-          { kind: 'dependency', package: 0, dependsOn: [1] },
-        ],
-      ],
-    },
   ]
 }
 
 const refused = (answer: StoreAnswer) => 'refused' in answer
-const refusedBy = (rule: string) => (answer: StoreAnswer) =>
-  'refused' in answer && answer.refused.kind === 'record' && answer.refused.rule === rule
 const answers = (expected: StoreAnswer) => (answer: StoreAnswer) => 'text' in answer && JSON.stringify(answer) === JSON.stringify(expected)
-// A store writes a document's node blocks back as they were, and drops the rest.
-function writes(spec: string, doc: string): (answer: StoreAnswer) => boolean {
-  const compiled = corpusSpec(spec)
-  const blocks = new Set(compiled.blocks.map(kind => graphKindAt(compiled, kind).blockKey))
-  const parsed: unknown = JSON.parse(doc)
-  const nodes = Object.entries(isObject(parsed) ? parsed : {}).filter(
-    ([key, value]) => key === 'spec' || key === 'version' || (blocks.has(key) && Array.isArray(value) && value.length > 0),
-  )
-  const written = compactDocument(JSON.stringify(Object.fromEntries(nodes)))
-  return answer => 'text' in answer && answer.text === written
-}
-
+// A store answers a document loaded as one it was added to.
+const addedAnswer = async (spec: string, doc: string) => answers(await storeAnswer(spec, [{ documents: [doc] }]))
 /**
  * The store cases, each answered by the builder; one whose answer the input
  * settles is checked against it.
@@ -430,7 +397,7 @@ export async function storeCases(): Promise<StoreCase[]> {
     return { name: file.replace(/\.json$/, ''), spec: text(JSON.parse(doc), 'spec'), doc }
   })
   for (const [at, { name, spec, doc }] of documents.entries()) {
-    await add(`${name}-loaded`, spec, [{ load: doc }], writes(spec, doc))
+    await add(`${name}-loaded`, spec, [{ load: doc }], await addedAnswer(spec, doc))
     await add(`${name}-added`, spec, [{ documents: [doc, doc] }])
     await add(`${name}-composed`, spec, [{ load: doc }, { documents: [doc] }])
     const next = documents[at + 1]
@@ -443,16 +410,10 @@ export async function storeCases(): Promise<StoreCase[]> {
     await add(`load-${name}`, 'micro-sbom', [{ load: doc }], refused)
     await add(`add-${name}`, 'micro-sbom', [{ documents: [doc] }])
   }
-  await add('self-dependency-loaded', 'micro-sbom', [{ load: SELF_DEPENDENCY }], writes('micro-sbom', SELF_DEPENDENCY))
-  await add('acyclic-load-self-dependency', 'micro-sbom-acyclic', [{ load: SELF_DEPENDENCY }], refusedBy('W6'))
-  await add('acyclic-add-self-dependency', 'micro-sbom-acyclic', [{ documents: [SELF_DEPENDENCY] }], refusedBy('W6'))
-  await add(
-    'acyclic-loaded-refuses-a-cycle',
-    'micro-sbom-acyclic',
-    [{ load: REACTOR, batches: [SELF_DEPENDENT_BATCH] }],
-    refusedBy('W6'),
-  )
+  await add('self-dependency-loaded', 'micro-sbom', [{ load: SELF_DEPENDENCY }], await addedAnswer('micro-sbom', SELF_DEPENDENCY))
+  await add('loaded-unnumbered-dependency', 'micro-sbom', [{ load: microSBOMText(UNNUMBERED) }], refused)
   await add('added-alike-groups', 'micro-sbom', [{ documents: [microSBOMText(ALIKE_GROUPS)] }])
+  const reactor = await addedAnswer('micro-sbom', REACTOR)
   await add(
     'loaded-takes-a-cycle',
     'micro-sbom',
@@ -468,16 +429,16 @@ export async function storeCases(): Promise<StoreCase[]> {
         ],
       },
     ],
-    answers(await storeAnswer('micro-sbom', [{ documents: [REACTOR] }])),
+    reactor,
   )
   await add(
     'loaded-merges-added',
     'micro-sbom',
     [{ load: REACTOR, batches: [listBatch(MICRO_SBOM_SPEC, reactorRecords())] }],
-    writes('micro-sbom', REACTOR),
+    reactor,
   )
-  for (const { name, spec, batches, rule } of refusedBatches()) {
-    await add(name, spec, [{ batches }], rule === undefined ? refused : refusedBy(rule))
+  for (const { name, spec, batches } of refusedBatches()) {
+    await add(name, spec, [{ batches }], refused)
   }
   await add('module-of-another-workspace-built', 'micro-sbom', [{ batches: [listBatch(MICRO_SBOM_SPEC, OTHER_WORKSPACE)] }])
   await add('micro-sbom-reactor-batch', 'micro-sbom', [{ batches: [listBatch(MICRO_SBOM_SPEC, reactorRecords())] }])

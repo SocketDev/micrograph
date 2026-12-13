@@ -213,14 +213,6 @@
       "detail": "two replacements of the hero share a from, or a to is a from"
     }
   ],
-  "cycles": {
-    "rule": "D11",
-    "through": []
-  },
-  "references": {
-    "rule": "D12",
-    "forward": []
-  },
   "walks": {
     "explore": {
       "from": "hero",

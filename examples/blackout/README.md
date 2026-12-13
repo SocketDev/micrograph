@@ -22,7 +22,7 @@ Then open http://127.0.0.1:4952/. `--seed` changes the city, `--size` the street
 
 - **Walk `power`:** from a plant through `out`, stepping `feeds`, rewritten through the plant's `ties`.
 - **Domain:** walk `power`, package kind `station`, dependencies `{point, station}`, so `dropped` takes substations.
-- **Shape:** plants feed transmission stations, which feed distribution stations, which feed a tree of street junctions, which feed homes. Downtown is meshed across districts; the edge is radial. Feeds point back in block order, so the grid has no cycle.
+- **Shape:** plants feed transmission stations, which feed distribution stations, which feed a tree of street junctions, which feed homes. Downtown is meshed across districts; the edge is radial. The grid has no cycle.
 
 ## What it asks
 

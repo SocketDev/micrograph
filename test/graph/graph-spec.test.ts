@@ -144,69 +144,7 @@ describe('a spec naming what it does not have', () => {
       },
       'kind stop.visit.members: names no slot stop',
     ],
-    [
-      "an edge's form",
-      microSBOMWith(json => {
-        json.cycles.through[1] = {
-          kind: 'dependency',
-          slot: 'subject',
-          form: 'modul',
-        }
-      }),
-      'cycles.through[1].form: names no form modul',
-    ],
-    [
-      'a within',
-      microSBOMWith(json => {
-        json.references.forward[1] = {
-          kind: 'dependency',
-          slot: 'dependsOn',
-          within: 'cylce',
-        }
-      }),
-      'references.forward[1].within: is no cycle',
-    ],
   ])
-})
-
-describe('a spec letting records name later ones', () => {
-  const dependsOn = { kind: 'dependency', slot: 'dependsOn' }
-  const fromModule = { ...dependsOn, form: 'module' }
-  const module = { kind: 'dependency', slot: 'subject', form: 'module' }
-  const forward = (edges: unknown[]) => ({
-    ...microSBOMJson,
-    references: { rule: 'W10', forward: edges },
-  })
-  refuses([
-    [
-      'an edge within a cycle of one form',
-      forward([{ ...fromModule, within: 'cycle' }]),
-      'references.forward[0].form: limits an edge within a cycle to one form',
-    ],
-    [
-      'an edge listed twice',
-      forward([{ ...dependsOn, within: 'cycle' }, dependsOn]),
-      'references.forward[1]: overlaps references.forward[0]',
-    ],
-    [
-      "an edge of every form after one of a form's",
-      forward([fromModule, dependsOn]),
-      'references.forward[1]: overlaps references.forward[0]',
-    ],
-    [
-      'an edge to another kind',
-      forward([module]),
-      'references.forward[0]: is an edge to another kind',
-    ],
-  ])
-
-  it('accepts one edge per form', () => {
-    expect(() =>
-      compileGraphSpec(
-        forward([fromModule, { ...dependsOn, form: 'package' }]),
-      ),
-    ).not.toThrow()
-  })
 })
 
 describe('a spec whose paths meet the wrong kinds', () => {

@@ -124,26 +124,6 @@ pub struct NodeRule {
     pub check: NodeCheck,
 }
 
-pub struct Edge {
-    pub kind: i32,
-    pub slot: usize,
-    pub form: Option<usize>,
-    pub within_cycle: bool,
-}
-
-pub struct EdgeSet {
-    pub rule: String,
-    pub edges: Vec<Edge>,
-}
-
-impl EdgeSet {
-    pub fn edge(&self, kind: i32, form: usize, slot: usize) -> Option<&Edge> {
-        self.edges.iter().find(|edge| {
-            edge.kind == kind && edge.slot == slot && edge.form.is_none_or(|only| only == form)
-        })
-    }
-}
-
 pub struct ReachedWithin {
     pub rule: String,
     pub scope: i32,
@@ -464,11 +444,6 @@ pub struct Spec {
     pub roots: Vec<i32>,
     pub string_columns: usize,
     pub node_rules: Vec<Vec<NodeRule>>,
-    pub cycles: EdgeSet,
-    /// Per kind, form and slot: whether a cycle of kinds that passes through
-    /// no `cycles` edge passes through it. None when no such cycle exists.
-    pub forbidden_cycle_edges: Option<Vec<Vec<Vec<bool>>>>,
-    pub references: EdgeSet,
     pub reached_within: Option<ReachedWithin>,
     pub numbering: Option<Numbering>,
     pub walks: Vec<Walk>,
@@ -525,26 +500,8 @@ impl Spec {
         self.subject_index.get(name).map(|&at| &self.subjects[at])
     }
 
-    pub fn forbidden_cycle_edge(&self, kind: usize, form: usize, slot: usize) -> bool {
-        self.forbidden_cycle_edges
-            .as_ref()
-            .is_some_and(|edges| edges[kind][form][slot])
-    }
-
     pub fn slots(&self, kind: usize, form: usize) -> &[Slot] {
         &self.kinds[kind].forms[form].slots
-    }
-
-    /// None where a slot's references may point forward or leave their block;
-    /// else whether one within its cycle may still point forward (W10, §4).
-    pub fn back_reference(&self, kind: i32, form: usize, slot: usize) -> Option<bool> {
-        if self.slots(kind as usize, form)[slot].target_kind != kind {
-            return None;
-        }
-        match self.references.edge(kind, form, slot) {
-            None => Some(false),
-            Some(edge) => edge.within_cycle.then_some(true),
-        }
     }
 
     pub fn kind(&self, index: i32) -> Option<&Kind> {

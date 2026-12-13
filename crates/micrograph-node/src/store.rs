@@ -442,22 +442,22 @@ impl NativeStore {
         })
     }
 
-    /// The numbering of the document loaded, until the store changes; else its own.
+    /// The numbering the first `size` nodes are written in: §6's, which a
+    /// loaded document's own is only when the document is in that order.
     #[napi(ts_return_type = "Promise<NativeNumbering>")]
-    pub fn document_numbering(&self, size: u32) -> Queued<StoreTask<NativeNumbering>> {
+    pub fn written_numbering(&self, size: u32) -> Queued<StoreTask<NativeNumbering>> {
         let token = self.token();
         StoreTask::new(self, move |held| {
             let prefix = prefix(held, size)?;
-            let numbering = match prefix.read() {
-                Some(read) => read.clone(),
-                None => numbered(held, &prefix)?,
-            };
+            let numbering = unwinding(|| prefix.canonical_numbering())?;
+            locked(held).store.keep_canonical(&prefix, &numbering);
             Ok(NativeNumbering::of(token, &prefix, numbering))
         })
     }
 
-    /// A query engine over the first `size` nodes, as over the document they
-    /// write: its records shared with the store where they are its own.
+    /// A query engine over the first `size` nodes, as over the document
+    /// loaded, unchanged, or else the one they write: its records shared with
+    /// the store where they are its own.
     #[napi(ts_return_type = "Promise<NativeEngine>")]
     pub fn engine(
         &self,

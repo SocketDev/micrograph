@@ -102,7 +102,7 @@ async function readBack(bom: CycloneDXJsonObject): Promise<Map<string, ReadBack>
 
 async function checked(doc: unknown): Promise<CycloneDXJsonObject[]> {
   const overlays = await loaded(doc)
-  const numbering = await overlays.store.documentNumbering()
+  const numbering = await overlays.store.numbering()
   const boms: CycloneDXJsonObject[] = []
   const producers = [...new Set(workspaceSubjects(doc).map(([producer]) => producer))]
   for (const producer of producers) {

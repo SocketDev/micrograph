@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use super::{Numbering, Store};
-use crate::graph::cycles::{first_forbidden_cycle, forbidden_cycle_detail};
 use crate::graph::layout::Layout;
 use crate::graph::nodes::{Alike, copy_rows, list_break, node_breaks};
 use crate::graph::records::{Records, read_records};
@@ -106,15 +105,6 @@ pub(super) fn within_refusal(spec: &Spec, records: &Records, layout: &Layout) ->
     ))
 }
 
-/// The first record of a cycle that passes through no edge a cycle may pass through.
-fn cycle_refusal(spec: &Spec, records: &Records, layout: &Layout) -> Option<Fail> {
-    let all = |target: i32| Some(target as usize);
-    let (first, count) = first_forbidden_cycle(spec, records, 0..records.size as i32, all)?;
-    let detail = forbidden_cycle_detail(count);
-    let rule = &spec.cycles.rule;
-    Some(node_refused(spec, layout, first as i32, rule, &detail))
-}
-
 /// A document's records that passed the checks `add_document` makes, and,
 /// by each node rule a record breaks, the first such record, named.
 pub struct ReadDocument {
@@ -145,16 +135,13 @@ impl Store {
         if let Some(fail) = within_refusal(&spec, records, &layout) {
             return Err(fail);
         }
-        if let Some(fail) = cycle_refusal(&spec, records, &layout) {
-            return Err(fail);
-        }
         let numbering = Arc::new(Numbering::in_blocks(&spec, &layout.counts));
         self.builder.scan_cycles_later();
         self.unknown = layout.unknown;
         self.builder.shrink_to_fit();
         self.builder.touched = false;
-        self.numbered = Some(numbering.clone());
         self.read = Some(numbering.clone());
+        self.canonical = None;
         Ok(numbering)
     }
 
@@ -179,9 +166,6 @@ impl Store {
         let layout = read_records(spec, json, &mut records, true, |_, _| None)?;
         let breaking = merge_refusal(spec, &records, &layout)?;
         if let Some(fail) = within_refusal(spec, &records, &layout) {
-            return Err(fail);
-        }
-        if let Some(fail) = cycle_refusal(spec, &records, &layout) {
             return Err(fail);
         }
         let dropped = layout.unknown;

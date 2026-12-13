@@ -77,8 +77,6 @@
   "nodeRules": [
     { "rule": "L10", "check": "functionalPairs", "kind": "bolt", "slot": "replacements", "from": "from", "to": "to", "detail": "two replacements of the bolt share a from, or a to is a from" }
   ],
-  "cycles": { "rule": "L11", "through": [] },
-  "references": { "rule": "L12", "forward": [] },
   "walks": {
     "strike": { "from": "bolt", "roots": "start", "step": "down", "rewrite": { "slot": "replacements", "from": "from", "to": "to" } }
   },

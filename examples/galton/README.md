@@ -11,7 +11,7 @@ Then open http://127.0.0.1:4962/; `--port` picks another.
 ## The board
 
 - Rows 12 to 240; the bins are the last row.
-- Cells are listed bins first, then each row above, as the spec's L12 allows no forward references.
+- Cells are listed bins first, then each row above.
 - One `bolt`, the ball, starts at the top peg.
 - **A bent peg** is a replacement from the peg to its left or right neighbour: every path into it goes on from the neighbour. A bend whose neighbour is bent, or is a bend's target, breaks L10 and is refused.
 

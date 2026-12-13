@@ -163,6 +163,73 @@ function packageObjects(producer: unknown): Record<string, unknown>[] {
   return found
 }
 
+function listOf(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : []
+}
+
+function objectsOf(value: unknown): Record<string, unknown>[] {
+  return listOf(value).filter(isObject)
+}
+
+// Lists producers, packages and each workspace's dependencies last to first.
+function reversed(macrograph: Record<string, unknown>): Record<string, unknown> {
+  const producers = objectsOf(macrograph['producers']).reverse()
+  producers.forEach(reverseDependencies)
+  const packages = objectsOf(macrograph['packages']).reverse()
+  return { ...macrograph, producers, ...(packages.length ? { packages } : {}) }
+}
+
+// Lists each of a producer's workspace's dependencies last to first,
+// renumbering what names a dependency and moving producer package values to
+// the first object of their package.
+function reverseDependencies(producer: Record<string, unknown>): void {
+  for (const workspace of objectsOf(producer['workspaces'])) {
+    const dependencies = objectsOf(workspace['dependencies']).reverse()
+    const at = (index: unknown) => (typeof index === 'number' ? dependencies.length - 1 - index : index)
+    const ascending = (values: unknown) => listOf(values).map(at).sort((x, y) => Number(x) - Number(y))
+    const byDependency = (values: unknown) =>
+      objectsOf(values)
+        .map(value => ({ ...value, dependency: at(value['dependency']) }))
+        .sort((x, y) => Number(x['dependency']) - Number(y['dependency']))
+    const renumbered = (object: Record<string, unknown>, name: string, by: (values: unknown) => unknown[]) => {
+      if (name in object) {
+        object[name] = by(object[name])
+      }
+    }
+    workspace['dependencies'] = dependencies
+    renumbered(workspace, 'unreached', ascending)
+    for (const dependency of dependencies) {
+      renumbered(dependency, 'dependsOn', ascending)
+    }
+    for (const member of objectsOf(workspace['members'])) {
+      renumbered(member, 'dependencies', byDependency)
+      for (const group of objectsOf(member['dependencyGroups'])) {
+        renumbered(group, 'direct', values => listOf(values).map(at))
+        renumbered(group, 'uses', byDependency)
+        renumbered(group, 'replacements', values =>
+          objectsOf(values)
+            .map(pair => ({ from: at(pair['from']), to: at(pair['to']) }))
+            .sort((x, y) => Number(x.from) - Number(y.from)),
+        )
+      }
+    }
+  }
+  const first = new Map<unknown, Record<string, unknown>>()
+  for (const pkg of packageObjects(producer)) {
+    const earlier = first.get(pkg['id'])
+    if (!earlier) {
+      first.set(pkg['id'], pkg)
+      continue
+    }
+    for (const name of ['overlays', 'claims']) {
+      if (name in pkg) {
+        earlier[name] = pkg[name]
+        delete pkg[name]
+      }
+    }
+  }
+}
+
 function movesToSecond(macrograph: Record<string, unknown>): boolean {
   const producers = macrograph['producers']
   for (const producer of Array.isArray(producers) ? producers : []) {
@@ -249,6 +316,55 @@ describe('importMicroSBOM', () => {
     for (const text of [JSON.stringify(parsed), JSON.stringify(reordered(parsed), null, 3)]) {
       const back = await imported(text)
       expect(await asMicrograph(back)).toBe(micrograph)
+    }
+  })
+
+  it('takes producers, packages and a workspace\'s dependencies in any order', async () => {
+    const reversedLists = new Set<string>()
+    const docs = await generatedDocuments(10)
+    for (const [at, doc] of docs.entries()) {
+      for (const overlays of [await withValues(doc, at + 1), await twoProducers(doc, at + 1)]) {
+        const micrograph = await asMicrograph(overlays)
+        const macrograph = await asMacrograph(overlays)
+        const parsed: unknown = JSON.parse(macrograph)
+        if (!isObject(parsed)) {
+          throw new Error('A macrograph is an object')
+        }
+        const producers = objectsOf(parsed['producers'])
+        const workspaces = producers.flatMap(producer => objectsOf(producer['workspaces']))
+        for (const [name, lists] of [
+          ['producers', [producers]],
+          ['packages', [listOf(parsed['packages'])]],
+          ['dependencies', workspaces.map(workspace => listOf(workspace['dependencies']))],
+        ] as const) {
+          if (lists.some(list => list.length > 1)) {
+            reversedLists.add(name)
+          }
+        }
+        const read = await imported(JSON.stringify(reversed(structuredClone(parsed))))
+        expect(await asMicrograph(read)).toBe(micrograph)
+        expect(await asMacrograph(read)).toBe(macrograph)
+      }
+    }
+    expect([...reversedLists].sort()).toEqual(['dependencies', 'packages', 'producers'])
+  })
+
+  it('takes one producer\'s dependencies in another order than another\'s', async () => {
+    for (const [at, doc] of (await generatedDocuments(5)).entries()) {
+      const overlays = await twoProducers(doc, at + 1)
+      const micrograph = await asMicrograph(overlays)
+      const macrograph = await asMacrograph(overlays)
+      const parsed: unknown = JSON.parse(macrograph)
+      if (!isObject(parsed)) {
+        throw new Error('A macrograph is an object')
+      }
+      const [first] = objectsOf(parsed['producers'])
+      if (first) {
+        reverseDependencies(first)
+      }
+      const read = await imported(JSON.stringify(parsed))
+      expect(await asMicrograph(read)).toBe(micrograph)
+      expect(await asMacrograph(read)).toBe(macrograph)
     }
   })
 
@@ -456,22 +572,6 @@ describe('importMicroSBOM', () => {
       withWorkspace(macrograph, workspace => ({
         ...workspace,
         dependencies: [...(workspace.dependencies ?? []), { package: { id: 'gamma@1' } }],
-      })),
-      withWorkspace(macrograph, workspace => ({
-        ...workspace,
-        members: [
-          { key: 'app', dependencyGroups: [{ name: 'main', direct: [0, 2] }] },
-          {
-            key: 'lib',
-            package: { id: 'lib@0.1.0' },
-            dependencyGroups: [{ name: 'main', direct: [1] }],
-          },
-        ],
-        dependencies: [
-          { member: 'lib' },
-          { package: { id: 'alpha@1.0.0' } },
-          { package: { id: 'beta@2.0.0' } },
-        ],
       })),
       withWorkspace(macrograph, workspace => ({
         ...workspace,

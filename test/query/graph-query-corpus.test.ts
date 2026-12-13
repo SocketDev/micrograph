@@ -53,16 +53,18 @@ describe.each(corpusFiles('queries', '.jsonl'))('the query corpus %s', file => {
   })
 })
 
-// A store loaded from the document, and one it was added to, which numbers it afresh.
+// A store loaded from the document, answering as over it, and one it was added to, answering as
+// over the document it writes.
 const stores = memoized(key => {
   const [spec, document] = key.split('\n')
   const load = async (add: boolean) => {
     const compiled = corpusSpec(spec ?? '')
     const bytes = documentBytes(document ?? '')
-    const store = add ? corpusStore(compiled) : await loadedCorpusStore(compiled, bytes)
-    if (add) {
-      await store.addDocument(bytes)
+    if (!add) {
+      return { store: await loadedCorpusStore(compiled, bytes), written: bytes }
     }
+    const store = corpusStore(compiled)
+    await store.addDocument(bytes)
     return { store, written: new TextEncoder().encode(await documentText(store)) }
   }
   return Promise.all([load(false), load(true)])
@@ -70,7 +72,7 @@ const stores = memoized(key => {
 
 describe.each(corpusFiles('queries', '.jsonl'))('the query corpus %s from a store', file => {
   const cases = corpusLines(`queries/${file}`)
-  it.each(cases.map(each => [text(each, 'name'), each] as const))('%s answers as the document it writes', async (_, each) => {
+  it.each(cases.map(each => [text(each, 'name'), each] as const))('%s answers as the document it loaded or writes', async (_, each) => {
     const spec = corpusSpec(text(each, 'spec'))
     const host = field(each, 'host')
     const overlays = field(host, 'overlays')

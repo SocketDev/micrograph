@@ -77,9 +77,8 @@ export type GraphOverlayStore = {
   kindOf(node: number): string
   kindIndexOf(node: number): number
   targetsOf(node: number, slot: number): ArrayLike<number>
+  /** The numbering of the document read until the store changes, else §6's. */
   numbering(): Promise<GraphOverlayNumbering>
-  /** The numbering of the document read, until the store changes. */
-  documentNumbering(): Promise<GraphOverlayNumbering>
   refuse(rule: string, message: string): never
   /** The node blocks and members it loaded that its spec does not know (E3). */
   readonly unknown: GraphUnknownPart[]
@@ -546,7 +545,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       if (overlay === undefined) {
         return
       }
-      const numbering = await this.store.documentNumbering()
+      const numbering = await this.store.numbering()
       read = this.native.texts(overlay, numbering.native)
     }
     const positions: number[] = Array(width).fill(0)
@@ -565,7 +564,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     if (this.subjectOf(name) === undefined || (!read && held === undefined)) {
       return undefined
     }
-    const numbering = await this.store.documentNumbering()
+    const numbering = await this.store.numbering()
     if (read) {
       return this.loadedTask(() => read.native.overlayValues(read.at, numbering.native, this.native, held ?? null))
     }
@@ -1115,7 +1114,7 @@ export async function rebindMicroSBOMOverlays<P, Q, Values>(
   cut: MicroSBOMCut,
   options: GraphOverlayLoadOptions & GraphRewriteOptions = {},
 ): Promise<MicroSBOMRebinding> {
-  const numbering = await from.store.documentNumbering()
+  const numbering = await from.store.numbering()
   const positionOf = (kind: 'workspace' | 'dependency', at: number) => {
     const index = SPEC.kindIndex.get(kind) ?? -1
     if (!Number.isInteger(at) || at < 0 || at >= numbering.tableOf(index).length) {

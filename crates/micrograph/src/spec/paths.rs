@@ -3,7 +3,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use super::deeper;
 use super::error::{Compiled, fail};
 use super::json::Json;
-use super::read::{named, text};
+use super::read::text;
 use super::{Form, Kind, PathTrie};
 
 pub fn kind_at(kinds: &[Kind], kind: i32) -> Option<&Kind> {
@@ -127,13 +127,6 @@ pub fn slot_to(
     } else {
         fail(at, format!("leads to no {}", kind_name(kinds, target)))
     }
-}
-
-pub fn form_named(kinds: &[Kind], kind: i32, name: Option<&Json>, at: &str) -> Compiled<usize> {
-    let names: Vec<String> = kind_at(kinds, kind)
-        .map(|of| of.forms.iter().map(|form| form.name.clone()).collect())
-        .unwrap_or_default();
-    named(&names, text(name, at)?, "form", at)
 }
 
 /// A slot whose target differs between forms leads to `target` in some.

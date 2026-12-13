@@ -1,13 +1,11 @@
-use crate::graph::cycles::{forbidden_cycle_detail, forbidden_cycles};
 use crate::graph::document::{Document, NodeProblem, Problem, Read, read_document};
 use crate::graph::layout::Layout;
-use crate::graph::nodes::{Alike, forward_break, list_break, node_breaks};
+use crate::graph::nodes::{Alike, list_break, node_breaks};
 use crate::graph::records::Records;
 use crate::graph::unknown::UnknownParts;
 use crate::graph::within::reached_within_breaks;
 use crate::spec::{Arity, Spec};
 use crate::util::interner::Symbol;
-use crate::util::lists::{Lists, for_each_strongly_connected};
 use crate::util::refine::{Rankable, rank_in_order};
 use crate::work::Done;
 
@@ -142,50 +140,6 @@ fn core_of(spec: &Spec, read: Read) -> Done<Core> {
             ));
         }
     }
-
-    let mut cycle_edges = Lists::default();
-    for at in 0..size as i32 {
-        if records.has(at) {
-            let kind = records.kind_of(at);
-            let form = records.form_of(at).unwrap_or(0);
-            for slot in 0..form_of(at).slots.len() {
-                let in_cycle = spec
-                    .references
-                    .edge(kind, form, slot)
-                    .is_some_and(|edge| edge.within_cycle);
-                if in_cycle {
-                    cycle_edges
-                        .targets
-                        .extend_from_slice(records.list(at, slot));
-                }
-            }
-        }
-        cycle_edges.start.push(cycle_edges.targets.len() as i32);
-    }
-    let all = |target: i32| Some(target as usize);
-    forbidden_cycles(spec, &records, 0..size as i32, all, &mut |members| {
-        problems.push(NodeProblem::at(
-            &spec.cycles.rule,
-            members[0] as usize,
-            forbidden_cycle_detail(members.len()),
-        ));
-    });
-
-    let mut component = vec![-1i32; size];
-    let mut components = 0;
-    for_each_strongly_connected(&cycle_edges, &mut |members| {
-        for &member in members.iter() {
-            component[member as usize] = components;
-        }
-        components += 1;
-    });
-    for &at in &present {
-        let one_cycle = |from: i32, to: i32| component[from as usize] == component[to as usize];
-        if let Some(detail) = forward_break(spec, &records, at, one_cycle, named) {
-            problems.push(NodeProblem::at(&spec.references.rule, at as usize, detail));
-        }
-    }
-    drop((component, cycle_edges));
 
     let mut reached = vec![false; size];
     let mut pending: Vec<i32> = present
@@ -480,27 +434,11 @@ mod tests {
     }
 
     #[test]
-    fn reports_cycles_and_equal_records() {
+    fn reports_equal_records_whose_edges_lead_back_to_them() {
         let read = doc(r#""s": [{ "n": [0] }, { "n": [1] }], "r": [{ "s": [0, 1] }]"#);
         assert_eq!(
             problems(&read),
-            [
-                found(
-                    "R9",
-                    "stop",
-                    0,
-                    "a cycle of 1 records passes through none of the edges a cycle may pass through"
-                ),
-                found(
-                    "R9",
-                    "stop",
-                    1,
-                    "a cycle of 1 records passes through none of the edges a cycle may pass through"
-                ),
-                found("R9", "stop", 0, "next names the later stop 0"),
-                found("R9", "stop", 1, "next names the later stop 1"),
-                found("R7", "stop", 1, "equal to stop 0"),
-            ]
+            [found("R7", "stop", 1, "equal to stop 0"),]
         );
     }
 }

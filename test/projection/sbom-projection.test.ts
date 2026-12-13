@@ -39,7 +39,7 @@ describe('projectSBOMs', () => {
     for (const build of [composition, replacement, workspaceModules]) {
       const doc = await (await build()).document()
       const overlays = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, MICRO_SBOM_OVERLAYS)
-      const numbering = await overlays.store.documentNumbering()
+      const numbering = await overlays.store.numbering()
       const subjects = workspaceSubjects(doc)
       const projections: SBOMProjection[] = []
       for (const producer of new Set(subjects.map(([at]) => at))) {
