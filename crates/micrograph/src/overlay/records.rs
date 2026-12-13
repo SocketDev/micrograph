@@ -14,6 +14,7 @@ use crate::overlay::ordered::Json;
 use crate::overlay::owners::Owners;
 use crate::spec::{RecordBlock, Spec};
 use crate::util::i_json::whole;
+use crate::util::interner::Symbol;
 use crate::work::{Done, Fail};
 
 /// The declaration, chunk and overlay blocks of a document as written: each
@@ -177,6 +178,8 @@ pub type Members = Vec<(String, Id)>;
 pub struct ChunkRecord {
     pub name: String,
     pub value: Option<Id>,
+    /// The members a reader does not know, by name: one more identity field (W8).
+    pub unknown: Vec<(Symbol, Id)>,
 }
 
 fn unknown_members<'k>(
@@ -193,6 +196,14 @@ fn unknown_members<'k>(
             });
         }
     }
+}
+
+fn known_symbols(pool: &Pool, block: &RecordBlock) -> Vec<Symbol> {
+    block
+        .keys
+        .iter()
+        .filter_map(|(_, key)| pool.known_symbol(key))
+        .collect()
 }
 
 /// Whether a record's `name` is `declared`'s, or under it (O1).
@@ -274,11 +285,7 @@ pub fn overlay_records(
         (&spec.chunks, &written.chunks),
         (&spec.overlays, &written.overlays),
     ] {
-        let known: Vec<_> = block
-            .keys
-            .iter()
-            .filter_map(|(_, key)| pool.known_symbol(key))
-            .collect();
+        let known = known_symbols(pool, block);
         let fields = records
             .iter()
             .flatten()
@@ -379,6 +386,7 @@ pub fn overlay_records(
         Ok(Some(format!("{key}{}", &name[declared.name.len()..])))
     };
     let mut chunks = HashMap::default();
+    let known = known_symbols(pool, &spec.chunks);
     for (at, record) in written.chunks.iter().enumerate() {
         let Some(record) = *record else { continue };
         let named = named(pool, &spec.chunks, record);
@@ -392,6 +400,14 @@ pub fn overlay_records(
                 ChunkRecord {
                     name: key,
                     value: member(&named, "value"),
+                    unknown: match pool.view(record) {
+                        View::Object(fields) => fields
+                            .iter()
+                            .filter(|(symbol, _)| !known.contains(symbol))
+                            .copied()
+                            .collect(),
+                        _ => Vec::new(),
+                    },
                 },
             );
         }
