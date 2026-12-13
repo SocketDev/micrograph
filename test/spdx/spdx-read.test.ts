@@ -44,7 +44,7 @@ async function read(json: unknown, source?: string) {
   return { overlays, producer }
 }
 
-// Each dependency by its package's SPDXID, `?` when unresolved, or `member:` its SPDXID.
+// Each dependency by its package's SPDXID or `member:` its SPDXID, then `?` when unresolved.
 // `?`: more may exist; `+`: more do.
 function suffix(listed: MicroSBOMListFlags): string {
   return listed.incomplete ? '+' : listed.unresolved ? '?' : ''
@@ -59,7 +59,7 @@ function graphOf(workspace: MicroSBOMMacrographWorkspace | undefined) {
       throw new Error(`No dependency ${index}`)
     }
     return 'member' in dependency
-      ? `member:${local(dependency.member)}`
+      ? `member:${local(dependency.member)}${suffix(dependency)}`
       : `${local(dependency.package.id)}${suffix(dependency)}`
   }
   return {
@@ -105,7 +105,7 @@ describe('addSPDX', () => {
         'SPDXRef-zeta': [],
         'SPDXRef-eps?': [],
         'SPDXRef-iota': ['member:SPDXRef-app'],
-        'member:SPDXRef-app': [],
+        'member:SPDXRef-app': ['SPDXRef-alpha', 'SPDXRef-beta', 'SPDXRef-iota'],
         'SPDXRef-eta': ['SPDXRef-theta'],
         'SPDXRef-theta': [],
         'SPDXRef-kappa': [],

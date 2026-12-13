@@ -57,11 +57,29 @@ export type MicroSBOMIncompleteDependency = {
   m?: never
 }
 
+export type MicroSBOMUnresolvedModuleDependency = {
+  m: number
+  d?: number[]
+  u: true
+  i?: never
+  p?: never
+}
+
+export type MicroSBOMIncompleteModuleDependency = {
+  m: number
+  d?: number[]
+  u: true
+  i: true
+  p?: never
+}
+
 export type MicroSBOMDependency =
   | MicroSBOMModuleDependency
   | MicroSBOMPackageDependency
   | MicroSBOMUnresolvedDependency
   | MicroSBOMIncompleteDependency
+  | MicroSBOMUnresolvedModuleDependency
+  | MicroSBOMIncompleteModuleDependency
 
 export type MicroSBOMReplacement = {
   f: number
@@ -178,6 +196,8 @@ export type MicroSBOMNodeInput<P> =
   | { kind: 'dependency'; package: number; dependsOn?: number[]; unresolved?: never; incomplete?: never; member?: never }
   | { kind: 'dependency'; package: number; dependsOn?: number[]; unresolved: true; incomplete?: never; member?: never }
   | { kind: 'dependency'; package: number; dependsOn?: number[]; unresolved: true; incomplete: true; member?: never }
+  | { kind: 'dependency'; member: number; dependsOn?: number[]; unresolved: true; incomplete?: never; package?: never }
+  | { kind: 'dependency'; member: number; dependsOn?: number[]; unresolved: true; incomplete: true; package?: never }
   | { kind: 'replacement'; from: number; to: number }
   | { kind: 'package'; id: P }
 
@@ -313,6 +333,23 @@ export function microSBOMNodeInputOf(
           return {
             kind: 'dependency',
             package: read.one(0),
+            dependsOn: read.list(1),
+            unresolved: true,
+            incomplete: true,
+          }
+        }
+        case 'unresolvedModule': {
+          return {
+            kind: 'dependency',
+            member: read.one(0),
+            dependsOn: read.list(1),
+            unresolved: true,
+          }
+        }
+        case 'incompleteModule': {
+          return {
+            kind: 'dependency',
+            member: read.one(0),
             dependsOn: read.list(1),
             unresolved: true,
             incomplete: true,

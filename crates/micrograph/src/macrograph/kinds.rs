@@ -6,7 +6,7 @@ use serde_json::value::RawValue;
 
 use crate::graph::unknown::{Unknown, UnknownParts};
 use crate::macrograph::digest::Hash;
-use crate::macrograph::graph::{Input, PRODUCER, Path, Workspace, end_producer, settle};
+use crate::macrograph::graph::{Input, ListFlags, PRODUCER, Path, Workspace, end_producer, settle};
 use crate::macrograph::pending::{Entries, Flat, Hashed, Listed, Node, Slot};
 use crate::macrograph::read::{
     Encoding, Field, Flag, Importer, Reading, Step, ValuesOf, empty, past, record, render, shape_at,
@@ -209,8 +209,8 @@ fn field<'de, K: Kind<'de>, A: MapAccess<'de>>(
     object.next_value_seed(Seed(kind))
 }
 
-/// Whether a list is unresolved, refusing flags W2 refuses.
-fn list_flags(unresolved: Flag, incomplete: Flag, at: &dyn Fn() -> String) -> Reading<bool> {
+/// A list's flags, refusing those W2 refuses.
+fn list_flags(unresolved: Flag, incomplete: Flag, at: &dyn Fn() -> String) -> Reading<ListFlags> {
     let flag = |flag: Flag, name: &str| match flag {
         Flag::Other => Err(record(
             "W2",
@@ -229,7 +229,10 @@ fn list_flags(unresolved: Flag, incomplete: Flag, at: &dyn Fn() -> String) -> Re
             ),
         ));
     }
-    Ok(unresolved)
+    Ok(ListFlags {
+        unresolved,
+        incomplete,
+    })
 }
 
 // A list's elements, each read by `each` at its index; `None` where it is no list.
@@ -956,7 +959,7 @@ impl<'de> Kind<'de> for DependencyOf<'_, '_, 'de> {
             return Ok(None);
         }
         let flags = list_flags(unresolved, incomplete, &|| im.at());
-        let Some(unresolved) = im.check(flags) else {
+        let Some(listed) = im.check(flags) else {
             return Ok(None);
         };
         let named = matches!(member, Field::Given(_));
@@ -973,16 +976,15 @@ impl<'de> Kind<'de> for DependencyOf<'_, '_, 'de> {
         }
         let mut members = Vec::with_capacity(4);
         let depends: &[i32] = depends_on.as_ref().map_or(&[], |(refs, _)| refs);
+        if listed.unresolved {
+            members.push(("unresolved", Flat::Text("true".into())));
+        }
+        if listed.incomplete {
+            members.push(("incomplete", Flat::Text("true".into())));
+        }
         match (member, package) {
             (Field::Given(member), _) => {
-                if unresolved {
-                    im.fail(record(
-                        "W2",
-                        format!("W2: macrograph{} is an unresolved module", im.at()),
-                    ));
-                    return Ok(None);
-                }
-                im.workspace.module(at, &member, depends.to_vec());
+                im.workspace.module(at, &member, depends.to_vec(), listed);
                 members.push(("member", Flat::Text(json(&member))));
             }
             (_, Some(Some((package, given)))) => {
@@ -991,15 +993,7 @@ impl<'de> Kind<'de> for DependencyOf<'_, '_, 'de> {
                 if !depends.is_empty() {
                     inputs.push(("dependsOn", Input::Refs(depends)));
                 }
-                let incomplete = unresolved && incomplete == Flag::True;
-                if unresolved {
-                    inputs.push(("unresolved", Input::True));
-                    members.push(("unresolved", Flat::Text("true".into())));
-                }
-                if incomplete {
-                    inputs.push(("incomplete", Input::True));
-                    members.push(("incomplete", Flat::Text("true".into())));
-                }
+                listed.add_to(&mut inputs);
                 let kind = &im.spec.kinds[im.kinds.dependency];
                 im.workspace.batch.define(at, kind, &[], &inputs);
                 members.push(("package", given));
@@ -1310,17 +1304,11 @@ impl<'de> Kind<'de> for GroupOf<'_, '_, 'de> {
             return Ok(None);
         };
         let flags = list_flags(unresolved, incomplete, &|| im.at());
-        let Some(unresolved) = im.check(flags) else {
+        let Some(flags) = im.check(flags) else {
             return Ok(None);
         };
-        let incomplete = unresolved && incomplete == Flag::True;
         let mut inputs = Vec::new();
-        if unresolved {
-            inputs.push(("unresolved", Input::True));
-        }
-        if incomplete {
-            inputs.push(("incomplete", Input::True));
-        }
+        flags.add_to(&mut inputs);
         if let Some((refs, _)) = &direct {
             inputs.push(("direct", Input::Refs(refs)));
         }
@@ -1337,7 +1325,7 @@ impl<'de> Kind<'de> for GroupOf<'_, '_, 'de> {
         if let Some((_, text)) = &direct {
             hashed.text("direct", text);
         }
-        if incomplete {
+        if flags.incomplete {
             hashed.text("incomplete", "true");
         }
         hashed.text("name", &json(&name));
@@ -1345,7 +1333,7 @@ impl<'de> Kind<'de> for GroupOf<'_, '_, 'de> {
             replaced.push(']');
             hashed.text("replacements", &replaced);
         }
-        if unresolved {
+        if flags.unresolved {
             hashed.text("unresolved", "true");
         }
         if let Some(uses) = uses.finish() {

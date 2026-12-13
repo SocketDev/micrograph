@@ -152,8 +152,16 @@ pub struct ReachedWithin {
     pub own: Vec<PathTrie>,
     pub step: usize,
     pub kind: i32,
-    pub form: usize,
+    pub leads: Vec<bool>,
+    pub member: i32,
     pub target: usize,
+}
+
+impl ReachedWithin {
+    pub fn leads(&self, form: Option<usize>) -> bool {
+        form.and_then(|form| self.leads.get(form).copied())
+            .unwrap_or(false)
+    }
 }
 
 pub struct Numbering {

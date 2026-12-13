@@ -220,6 +220,21 @@ describe('importMicroSBOM', () => {
     }
   })
 
+  it('reads back a module dependency whose list may not be all', async () => {
+    const text = JSON.stringify({
+      spec: 'micro-sbom',
+      version: 1,
+      d: [{ m: 0 }, { m: 0, u: true }, { i: true, m: 0, u: true }],
+      m: [{ k: 'app' }],
+      w: [{ m: [0], r: 0, u: [0, 1, 2] }],
+      p: [{ t: 'npm', w: [0] }],
+    })
+    const micrograph = await expectRoundTrip(await MicroSBOMOverlays.load(text, identity, GENERATED_REGISTRY))
+    expect(micrograph).toBe(text)
+    const macrograph = await asMacrograph(await imported(text))
+    expect(macrograph).toContain('{ "member": "app", "unresolved": true, "incomplete": true }')
+  })
+
   it('reads back two producers sharing a workspace', async () => {
     for (const [at, doc] of (await generatedDocuments(5)).entries()) {
       await expectRoundTrip(await twoProducers(doc, at + 1))
@@ -333,7 +348,7 @@ describe('importMicroSBOM', () => {
       [
         withWorkspace(macrograph, workspace => ({
           ...workspace,
-          dependencies: [{ member: 'lib', unresolved: true }],
+          dependencies: [{ member: 'lib', incomplete: true }],
         })),
         MicroSBOMRecordError, 'W2',
       ],

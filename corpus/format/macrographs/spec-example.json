@@ -63,7 +63,7 @@
               },
               "dependsOn": [1]
             },
-            { "member": "org.example:a" },
+            { "member": "org.example:a", "dependsOn": [1] },
             {
               "package": {
                 "id": "pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar"

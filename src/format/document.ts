@@ -4,11 +4,13 @@ import specJson from './micro-sbom-spec.json' with { type: 'json' }
 
 import type { GraphRebinding, GraphSpec } from '../graph/graph-spec.js'
 import type {
+  MicroSBOMIncompleteModuleDependency,
   MicroSBOMKind,
   MicroSBOMModuleDependency,
   MicroSBOMNodeInput,
   MicroSBOMRoles,
   MicroSBOMSlotNames,
+  MicroSBOMUnresolvedModuleDependency,
 } from './micro-sbom.generated.js'
 
 export type {
@@ -19,6 +21,7 @@ export type {
   MicroSBOMDependencyGroup,
   MicroSBOMIncompleteDependency,
   MicroSBOMIncompleteDependencyGroup,
+  MicroSBOMIncompleteModuleDependency,
   MicroSBOMKind,
   MicroSBOMMember,
   MicroSBOMModuleDependency,
@@ -33,10 +36,14 @@ export type {
   MicroSBOMSlotNames,
   MicroSBOMUnresolvedDependency,
   MicroSBOMUnresolvedDependencyGroup,
+  MicroSBOMUnresolvedModuleDependency,
   MicroSBOMWorkspace,
 } from './micro-sbom.generated.js'
 
-export type MicroSBOMMemberDependency = MicroSBOMModuleDependency
+export type MicroSBOMMemberDependency =
+  | MicroSBOMModuleDependency
+  | MicroSBOMUnresolvedModuleDependency
+  | MicroSBOMIncompleteModuleDependency
 
 type GroupInput = Extract<MicroSBOMNodeInput<string>, { kind: 'dependencyGroup' }>
 

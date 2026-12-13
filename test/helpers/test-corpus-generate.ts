@@ -671,7 +671,7 @@ function exampleCases(cases: Cases): void {
     value: {
       sort: 'introducedBy',
       listings: [
-        { package: 0, uses: [[19, 18, 16, 13, 7]] },
+        { package: 0, uses: [[19, 18, 16, 13, 7], [19, 18, 16, 13, 8]] },
         { package: 1, uses: [[19, 18, 15, 12, 6], [19, 18, 15, 14, 6], [19, 18, 16, 13, 8]] },
         { package: 2, uses: [[19, 18, 15, 12, 6], [19, 18, 15, 14, 6], [19, 18, 16, 13, 7], [19, 18, 16, 13, 8]] },
         { package: 3, uses: [[19, 18, 16, 13, 7]] },
@@ -717,8 +717,8 @@ function exampleCases(cases: Cases): void {
   })
   for (const [name, query, listings] of [
     ['guava', Q.dropped(guava, { cross: 'all', bySource: true }), [droppedItem(15, [5], [1]), droppedItem(16, [5, 9], [0, 1])]],
-    ['jimfs', Q.dropped(jimfs, { cross: 'all', bySource: true }), [droppedItem(16, [9, 10], [0])]],
-    ['jimfs-uncrossed', Q.dropped(jimfs, { bySource: true }), [droppedItem(16, [9, 10], [0, 2])]],
+    ['jimfs', Q.dropped(jimfs, { cross: 'all', bySource: true }), []],
+    ['jimfs-uncrossed', Q.dropped(jimfs, { bySource: true }), []],
     ['guava-together', Q.dropped(guava, { cross: 'all' }), [droppedItem(undefined, [5, 9], [0, 1])]],
   ] as const) {
     cases.add(`docs/dropped-${name}`, 'docs', query, { ok: true, value: { sort: 'dropped', listings }, problems: [] })

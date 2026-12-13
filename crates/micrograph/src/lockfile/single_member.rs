@@ -11,7 +11,6 @@ pub struct SingleMember {
     pub packages: Vec<i32>,
     /// Flag bits in the order `lockfileForm` lists them: the group's for the root.
     pub flags: Vec<u32>,
-    /// Packages, the root's for a dependency on the root member.
     pub depends_on: Vec<Vec<i32>>,
 }
 
@@ -139,6 +138,7 @@ pub fn single_member_graph(
         }
     };
     let direct = reader.list(first, shape.direct);
+    let group = sorted(direct);
 
     let mut graph = SingleMember {
         packages: vec![package],
@@ -162,8 +162,15 @@ pub fn single_member_graph(
         let subject = reader.subject(dependency);
         let depends_on = reader.list(dependency, shape.depends_on);
         if reader.is(subject, shape.member) {
-            if subject != root || !depends_on.is_empty() {
-                return Err("A module dependency names the root member, and nothing else".into());
+            if subject != root {
+                return Err("A module dependency names a member other than the root".into());
+            }
+            if roles.bits_of(spec, records, dependency) != graph.flags[0]
+                || sorted(depends_on) != group
+            {
+                return Err(format!(
+                    "A module dependency on {root_id} lists or flags other than its group"
+                ));
             }
             continue;
         }
@@ -182,4 +189,10 @@ pub fn single_member_graph(
         pending.extend_from_slice(depends_on);
     }
     Ok(graph)
+}
+
+fn sorted(nodes: &[i32]) -> Vec<i32> {
+    let mut nodes = nodes.to_vec();
+    nodes.sort_unstable();
+    nodes
 }

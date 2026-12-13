@@ -67,6 +67,15 @@ describe('validateMicroSBOM', () => {
     expect(await check(mutualRecords('a/pom.xml'))).toEqual([])
   })
 
+  it('accepts cycles through member edges of module dependencies whose lists may not be all', async () => {
+    const doc = withRecord(
+      withRecord(mutualRecords('a/pom.xml'), 0, { type: 'dependency', member: 5, unresolved: true }),
+      1,
+      { type: 'dependency', member: 4, unresolved: true, incomplete: true },
+    )
+    expect(await check(doc)).toEqual([])
+  })
+
   it('accepts cycles through dependsOn', async () => {
     const doc = withRecord(
       withRecord(reactorRecords(), 3, {
@@ -228,6 +237,26 @@ describe('validateMicroSBOM', () => {
         { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [15, 16] },
       ],
     },
+    {
+      rule: 'W3b',
+      title: 'an unresolved module dependency on a member of another workspace',
+      broken: doc => [
+        ...doc.slice(0, 5),
+        { type: 'dependency', member: 11 },
+        { type: 'dependency', member: 11, unresolved: true },
+        { type: 'dependencyGroup', name: 'main', direct: [4] },
+        { type: 'dependencyGroup', name: 'test', direct: [4] },
+        { type: 'dependencyGroup', name: 'main', direct: [4, 5] },
+        { type: 'dependencyGroup', name: 'main', direct: [6] },
+        { type: 'member', key: 'org.example:parent' },
+        { type: 'member', key: 'org.example:a', package: 2, dependencyGroups: [7, 8] },
+        { type: 'member', key: 'org.example:b', dependencyGroups: [9] },
+        { type: 'member', key: 'org.example:d', dependencyGroups: [10] },
+        { type: 'workspace', root: 11, members: [11, 12, 13] },
+        { type: 'workspace', root: 14, members: [14] },
+        { type: 'producer', tool: 'maven', source: 'pom.xml', workspaces: [15, 16] },
+      ],
+    },
   ])('reports $title as $rule', async ({ rule, broken }) => {
     expect(await rulesBroken(broken(reactorRecords()))).toContain(rule)
   })
@@ -238,7 +267,7 @@ describe('validateMicroSBOM', () => {
     expect((await check(broken)).map(({ rule }) => rule)).toContain('W2')
   })
 
-  it('reports incomplete without unresolved, a flag other than true, or a flagged module dependency as W2', async () => {
+  it('reports incomplete without unresolved or a flag other than true as W2, on module dependencies too', async () => {
     const records = (dependency: object, group: object): unknown[] => [
       { type: 'package', id: 'a' },
       { type: 'dependency', package: 0, ...dependency },
@@ -254,9 +283,9 @@ describe('validateMicroSBOM', () => {
       'W2: dependencyGroup 0 has unresolved other than true',
     ])
     expect(await w2(records({ unresolved: true, incomplete: true, dependsOn: [] }, { unresolved: true, incomplete: true }))).toEqual([])
-    const flaggedModule = records({}, {})
-    flaggedModule[1] = { type: 'dependency', member: 3, unresolved: true }
-    expect(await w2(flaggedModule)).toEqual(['W2: dependency 0 is unresolved only as a package dependency'])
+    const module = (flags: object) => records({}, {}).map((record, at) => (at === 1 ? { type: 'dependency', member: 3, ...flags } : record))
+    expect(await w2(module({ unresolved: true, incomplete: true }))).toEqual([])
+    expect(await w2(module({ incomplete: true }))).toEqual(['W2: dependency 0 is incomplete only when unresolved too'])
   })
 
   it('refuses text with a lone surrogate, which UTF-8 cannot hold', async () => {

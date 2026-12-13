@@ -435,11 +435,7 @@ describe('A MicroSBOM opened natively', () => {
     [{ type: 'dependency', package: 0, incomplete: true }, 'is incomplete only when unresolved too'],
     [{ type: 'dependency', package: 0, unresolved: false }, 'has unresolved other than true'],
     [{ type: 'dependency', package: 0, unresolved: true, incomplete: 'yes' }, 'has incomplete other than true'],
-    [{ type: 'dependency', member: 3, unresolved: true }, 'is unresolved only as a package dependency'],
-    [
-      { type: 'dependency', member: 3, unresolved: true, incomplete: true },
-      'is unresolved and incomplete only as a package dependency',
-    ],
+    [{ type: 'dependency', member: 3, incomplete: true }, 'is incomplete only when unresolved too'],
     [{ type: 'dependencyGroup', name: 'main', incomplete: true }, 'is incomplete only when unresolved too'],
     [{ type: 'dependencyGroup', name: 'main', unresolved: false }, 'has unresolved other than true'],
   ])('refuses a record of none of its forms, %j', (record, failure) => {

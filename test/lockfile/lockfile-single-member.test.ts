@@ -110,6 +110,20 @@ describe('single-member graphs', () => {
     expect(packages[0]).toEqual(['pkg:toor', ['pkg:ab', 'pkg:ba']])
   })
 
+  it('reads back a dependency on the root, flagged as the root is', async () => {
+    const dependencies = {
+      root: { dependsOn: ['a'], unresolved: true },
+      a: { dependsOn: ['root'] },
+    } satisfies Record<string, SingleMemberDependencies>
+    expect(await roundTrip(documentOf(dependencies))).toEqual({
+      root: 'pkg:root',
+      packages: [
+        ['pkg:root', { dependsOn: ['pkg:a'], unresolved: true }],
+        ['pkg:a', ['pkg:root']],
+      ],
+    })
+  })
+
   it('keeps a root whose dependencies are unknown', async () => {
     expect(await roundTrip(documentOf({ root: undefined, a: [] }))).toEqual({
       root: 'pkg:root',
@@ -184,17 +198,30 @@ describe('single-member graphs', () => {
       'The root member has one group, deps, with no replacements',
     ],
     [
-      'a module dependency with dependencies',
+      "a module dependency listing other than the root's group",
       (store, root, a) =>
         producerOf(store, [
           {
             key: 'pkg:root',
             package: root,
-            groups: [{ name: 'deps', direct: [0] }],
-            graph: lockfileGraph([{ member: 'pkg:root' }, { package: a }], [[1], []]),
+            groups: [{ name: 'deps', direct: [1] }],
+            graph: lockfileGraph([{ member: 'pkg:root' }, { package: a }], [[], [0]]),
           },
         ]),
-      'A module dependency names the root member, and nothing else',
+      'A module dependency on pkg:root lists or flags other than its group',
+    ],
+    [
+      "a module dependency flagged otherwise than the root's group",
+      (store, root, a) =>
+        producerOf(store, [
+          {
+            key: 'pkg:root',
+            package: root,
+            groups: [{ name: 'deps', direct: [1] }],
+            graph: lockfileGraph([{ member: 'pkg:root', unresolved: true }, { package: a }], [[1], [0]]),
+          },
+        ]),
+      'A module dependency on pkg:root lists or flags other than its group',
     ],
     [
       'a dependency on its own package',

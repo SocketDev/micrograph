@@ -1242,7 +1242,6 @@ impl Writing<'_> {
         match self.dependency_package(at) {
             Some(package) => {
                 members.push((Name::Static("package"), self.package(path, at, package)?));
-                self.list_flags(at, &mut members);
             }
             None => {
                 let member = self.target(at, self.state.kinds.subject)?;
@@ -1254,6 +1253,7 @@ impl Writing<'_> {
                 members.push((Name::Static("member"), Part::String(*key)));
             }
         }
+        self.list_flags(at, &mut members);
         if !depends_on.is_empty() {
             members.push((Name::Static("dependsOn"), Part::Ints(depends_on)));
         }

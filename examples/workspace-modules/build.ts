@@ -20,7 +20,7 @@ export async function build() {
     package: libPackage,
     dependencyGroups: [libMain],
   })
-  const usesLib = store.add({ kind: 'dependency', member: lib })
+  const usesLib = store.add({ kind: 'dependency', member: lib, dependsOn: [usesAlpha] })
   const appMain = store.add({
     kind: 'dependencyGroup',
     name: 'main',

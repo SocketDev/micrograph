@@ -37,12 +37,9 @@ export type MicroSBOMMacrographDependencyValues = {
 
 export type MicroSBOMMacrographReplacement = { from: number; to: number }
 
-export type MicroSBOMMacrographDependency =
-  | { member: string; dependsOn?: number[] }
-  | ({
-      package: MicroSBOMMacrographPackage
-      dependsOn?: number[]
-    } & MicroSBOMListFlags)
+export type MicroSBOMMacrographDependency = ({ member: string } | { package: MicroSBOMMacrographPackage }) & {
+  dependsOn?: number[]
+} & MicroSBOMListFlags
 
 export type MicroSBOMMacrographDependencyGroup = {
   name: string

@@ -4,7 +4,7 @@ use super::deeper;
 use super::error::{Compiled, fail};
 use super::json::Json;
 use super::read::{named, text};
-use super::{Kind, PathTrie};
+use super::{Form, Kind, PathTrie};
 
 pub fn kind_at(kinds: &[Kind], kind: i32) -> Option<&Kind> {
     usize::try_from(kind).ok().and_then(|at| kinds.get(at))
@@ -146,11 +146,11 @@ pub fn leads_to(kinds: &[Kind], kind: i32, slot: usize, target: i32, at: &str) -
 }
 
 pub fn can_lead(kind: Option<&Kind>, slot: usize, target: i32) -> bool {
-    kind.is_some_and(|kind| {
-        kind.forms.iter().any(|form| {
-            form.slots
-                .get(slot)
-                .is_some_and(|slot| slot.target_kind == target)
-        })
-    })
+    kind.is_some_and(|kind| kind.forms.iter().any(|form| form_leads(form, slot, target)))
+}
+
+pub fn form_leads(form: &Form, slot: usize, target: i32) -> bool {
+    form.slots
+        .get(slot)
+        .is_some_and(|slot| slot.target_kind == target)
 }
