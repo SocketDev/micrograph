@@ -303,22 +303,6 @@ function setResolver(
 /** The value types `valueType` reads (§8). */
 export const GRAPH_VALUE_TYPES: ReadonlySet<string> = new Set(['string', 'hex', 'natural', 'true', 'null', 'boolean', 'json', 'enum', 'list', 'map', 'object', 'union'])
 
-const VALUE_TYPE_MEMBERS: Readonly<Record<string, readonly string[]>> = {
-  union: ['type', 'alternatives'],
-  hex: ['type', 'bytes'],
-  enum: ['type', 'values'],
-  map: ['type', 'values', 'minItems'],
-  list: ['type', 'items', 'minItems'],
-  object: ['type', 'properties', 'required'],
-}
-
-function refuseMembers(spec: Json, known: readonly string[], where: string): void {
-  const unknown = Object.keys(spec).find(member => !known.includes(member))
-  if (unknown !== undefined) {
-    fail(where, `has a member ${unknown} it does not know`)
-  }
-}
-
 function valueType(
   value: unknown,
   named: NamedResolver,
@@ -328,12 +312,7 @@ function valueType(
   const spec = object(value, where)
   const ref = spec['ref']
   if (ref !== undefined) {
-    refuseMembers(spec, ['ref'], where)
     return named(text(ref, `${where}.ref`), where)
-  }
-  const kind = spec['type']
-  if (typeof kind === 'string' && GRAPH_VALUE_TYPES.has(kind)) {
-    refuseMembers(spec, VALUE_TYPE_MEMBERS[kind] ?? ['type'], where)
   }
   const below = (member: unknown, at: string) =>
     valueType(member, named, at, canonical)
@@ -606,23 +585,9 @@ export function compileOverlaySet(
   subjects: readonly string[],
 ): GraphOverlaySet {
   const set = object(json, 'overlay set')
-  refuseMembers(set, ['types', 'shared', 'overlays'], 'overlay set')
-  const described = new Map(
-    (set['types'] === undefined ? [] : entries(set['types'], 'types')).map(
-      ([name, value]): [string, { description: string | undefined; type: Json }] => {
-        const where = `type ${name}`
-        const { description, ...type } = object(value, where)
-        return [
-          name,
-          {
-            description: description === undefined ? undefined : text(description, `${where}.description`),
-            type,
-          },
-        ]
-      },
-    ),
+  const typed = new Map(
+    set['types'] === undefined ? [] : entries(set['types'], 'types'),
   )
-  const typed = new Map(Array.from(described, ([name, { type }]) => [name, type]))
   const shared =
     set['shared'] === undefined ? [] : texts(set['shared'], 'shared')
   for (const name of shared) {
@@ -632,18 +597,24 @@ export function compileOverlaySet(
     refuseSlash(name, `shared ${name}`)
   }
   const declared: DeclaredTypes = { types: typed, shared: new Set(shared) }
-  const types = Array.from(described, ([name, { description, type }]): GraphNamedType => ({
-    name,
-    description,
-    value: valueType(type, setResolver(declared, new Set([name])), `type ${name}`),
-  }))
+  const types = [...typed].map(([name, value]): GraphNamedType => {
+    const where = `type ${name}`
+    const description = object(value, where)['description']
+    return {
+      name,
+      description:
+        description === undefined
+          ? undefined
+          : text(description, `${where}.description`),
+      value: valueType(value, setResolver(declared, new Set([name])), where),
+    }
+  })
   const names = new Set<string>()
   const overlays = list(set['overlays'], 'overlays').map(
     (entry): GraphDeclaredOverlay => {
       const spec = object(entry, 'overlay')
       const name = text(spec['name'], 'overlay.name')
       const where = `overlay ${name}`
-      refuseMembers(spec, ['name', 'subject', 'repeatable', 'value', 'written'], where)
       if (names.has(name)) {
         fail(where, 'is named twice')
       }
