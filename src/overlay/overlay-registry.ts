@@ -1,7 +1,6 @@
 import { MICRO_SBOM_OVERLAY_DECLARATIONS } from './micro-sbom-overlays.generated.js'
 import {
   graphValueCheck,
-  isGraphUnion,
   sameGraphValueType,
 } from '../graph/graph-spec.js'
 import { compareCodeUnits, refuseNonIJsonString } from '../util/canonical-json.js'
@@ -294,18 +293,15 @@ function compileType(type: GraphTypeDeclaration, where: string): GraphValueType 
 
 /**
  * Refuses a registry with a `/` or `#` in a name, a name that is not I-JSON,
- * a single-valued overlay whose value is a union, a union whose alternatives
- * are not in code-unit order, a shared type it does not register as that
- * type, or a value type giving one type name two types.
+ * a union whose alternatives are not in code-unit order, a shared type it
+ * does not register as that type, or a value type giving one type name two
+ * types.
  */
 export function checkGraphOverlayRegistry<Values>(registry: GraphOverlayRegistry<Values>): void {
   for (const name of graphOverlayNames(registry)) {
     refuseDeclaredName(name, 'Overlay')
     refuseNonIJsonString(name)
     const spec = registry[name]
-    if (!isGraphSharedSpec(spec) && !spec.repeatable && isGraphUnion(spec.value)) {
-      throw new Error(`Overlay ${name} has a union for its value, which no record of its own holds`)
-    }
     const named = namedTypes(spec.value, true, `Overlay ${name}`)
     for (const type of named.keys()) {
       refuseDeclaredName(type, `Overlay ${name} names type`)

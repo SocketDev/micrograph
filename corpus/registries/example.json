@@ -26,6 +26,12 @@
         },
         "required": ["alg", "content"]
       }
+    },
+    {
+      "name": "example.size",
+      "subject": "package",
+      "repeatable": false,
+      "value": { "type": "union", "alternatives": { "bytes": { "type": "natural" }, "text": { "type": "string" } } }
     }
   ]
 }
