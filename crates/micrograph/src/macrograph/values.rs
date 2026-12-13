@@ -146,7 +146,6 @@ pub struct Kept {
     pub order: [u32; 5],
     pub owner: u32,
     pub value: u32,
-    pub claims: bool,
 }
 
 /// What one member of a subject's overlays or claims gives: values kept,
@@ -395,7 +394,6 @@ fn keep(
                     order,
                     owner: owner as u32,
                     value: element.index() as u32,
-                    claims,
                 }))
             }
             _ => {
@@ -412,7 +410,6 @@ fn keep(
             order,
             owner: owner as u32,
             value,
-            claims,
         });
     }
     let type_ = held.owners().all()[owner].spec.value();

@@ -269,21 +269,7 @@ impl NativeHeld {
     #[napi(catch_unwind)]
     pub fn set(&self, overlay: u32, path: Int32ArraySlice<'_>, value: String) -> napi::Result<()> {
         changing(self, |held, store| {
-            held.set_at(store, overlay as usize, &path, &value, false)
-        })
-    }
-
-    /// Like `set`, but a subject of a single-valued overlay keeps the values
-    /// it holds beside this one, as its claims.
-    #[napi(catch_unwind)]
-    pub fn claim(
-        &self,
-        overlay: u32,
-        path: Int32ArraySlice<'_>,
-        value: String,
-    ) -> napi::Result<()> {
-        changing(self, |held, store| {
-            held.set_at(store, overlay as usize, &path, &value, true)
+            held.set_at(store, overlay as usize, &path, &value)
         })
     }
 

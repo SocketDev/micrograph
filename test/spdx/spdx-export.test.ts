@@ -249,7 +249,7 @@ describe('exportSPDX', () => {
     const { store, producer } = reactor(newStore())
     const overlays = new MicroSBOMOverlays(store, REGISTRY)
     overlays.state('producer', [producer], { name: 'example-tool', version: '2.0.0' })
-    overlays.claimOf('producer', [producer], { name: 'example-tool', version: '1.0.0' })
+    overlays.state('producer', [producer], { name: 'example-tool', version: '1.0.0' })
     const [exported] = await exportSPDX(overlays, producer, elements())
     expect(spdx23Errors(exported)).toEqual([])
     expect(exported?.['creationInfo']).toEqual({
@@ -258,7 +258,7 @@ describe('exportSPDX', () => {
     })
     const read = new MicroSBOMOverlays(new MicroSBOMStore(identity), REGISTRY)
     const from = await addSPDX(read, SPDX_FULL)
-    read.claimOf('spdx.document', [from], {})
+    read.state('spdx.document', [from], {})
     await expect(exportSPDX(read, from, elements())).rejects.toMatchObject({
       rule: 'unwritable',
       message: expect.stringContaining(`Producer ${from}'s spdx.document has 2 claims`),

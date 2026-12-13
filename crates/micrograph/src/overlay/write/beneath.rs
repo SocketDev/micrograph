@@ -12,7 +12,8 @@ use crate::store::Numbering;
 use crate::util::seeded::HashSet;
 
 /// A document's overlays as loaded, which a write reads beneath the values
-/// held: where a subject holds values of an overlay, they stand for its loaded ones.
+/// held: where a subject holds values of an overlay, they stand for its loaded
+/// ones, which a host holds first (`Held::pull`).
 pub struct Beneath<'a> {
     pub loaded: &'a mut Loaded,
     /// The numbering the document was read in.

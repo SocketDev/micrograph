@@ -340,23 +340,14 @@ impl Held {
         let Some(overlay) = self.overlay(key) else {
             return Ok(error(format!("No overlay {key}"))?);
         };
-        self.set_at(store, overlay, path, value, false)
+        self.set_at(store, overlay, path, value)
     }
 
     /// A value, as JSON text, of `overlay` for the subject `path` names.
     /// Refuses one its type refuses or nesting too deep, and any once the
     /// store has rolled back nodes values name. A single-valued overlay's
-    /// subject holding a value refuses another (§8 Claims: a writer states
-    /// one), unless `claims`: then it keeps both, as a rewrite keeps what it
-    /// is given.
-    pub fn set_at(
-        &mut self,
-        store: &Store,
-        overlay: usize,
-        path: &[i32],
-        value: &str,
-        claims: bool,
-    ) -> Read<()> {
+    /// subject keeps each distinct value it is given, each a claim (§8 Claims).
+    pub fn set_at(&mut self, store: &Store, overlay: usize, path: &[i32], value: &str) -> Read<()> {
         self.subject_of(store, overlay, path)?;
         let Held { owners, values, .. } = self;
         let key = &owners.all()[overlay].key;
@@ -365,7 +356,7 @@ impl Held {
             || format!("Overlay {} value", owners.written(key)),
             value,
         )?;
-        self.hold_all(overlay, path, &[value], claims)
+        self.hold(overlay, path, value)
     }
 
     /// The pool's value of `text`, held for `set_value`, so a text set on
@@ -387,21 +378,6 @@ impl Held {
             return Ok(error(format!("No value {value}"))?);
         };
         self.hold(overlay, path, value)
-    }
-
-    /// Like `set_at` with `claims`, for a value `value` numbered.
-    pub fn set_claim(
-        &mut self,
-        store: &Store,
-        overlay: usize,
-        path: &[i32],
-        value: u32,
-    ) -> Read<()> {
-        self.subject_of(store, overlay, path)?;
-        let Some(value) = self.values.id(value) else {
-            return Ok(error(format!("No value {value}"))?);
-        };
-        self.hold_all(overlay, path, &[value], true)
     }
 
     /// Values as `set_at` takes them, many in one call: each row is the
@@ -470,7 +446,7 @@ impl Held {
     ) -> Read<()> {
         self.subject_of(store, overlay, path)?;
         let copied = self.copied_all(from, values, copies)?;
-        self.hold_all(overlay, path, &copied, true)
+        self.hold_all(overlay, path, &copied)
     }
 
     /// Like `adopt`, unless it holds the subject `path` names already; whether it did not.
@@ -488,7 +464,7 @@ impl Held {
         }
         self.subject_of(store, overlay, path)?;
         let copied = self.copied_all(from, values, copies)?;
-        self.hold_found(overlay, path, &copied, true, None)?;
+        self.hold_found(overlay, path, &copied, None)?;
         Ok(true)
     }
 
@@ -572,15 +548,14 @@ impl Held {
     }
 
     fn hold(&mut self, overlay: usize, path: &[i32], value: Id) -> Read<()> {
-        self.hold_all(overlay, path, &[value], false)
+        self.hold_all(overlay, path, &[value])
     }
 
     // Holds distinct values of the pool, each checked against its overlay's
-    // type before any is held, so a refusal holds none. `claims`: values a
-    // single-valued overlay's subject holds already or is given besides are
-    // its claims (§8 Claims), as composing keeps them, not a second value.
-    fn hold_all(&mut self, overlay: usize, path: &[i32], values: &[Id], claims: bool) -> Read<()> {
-        self.hold_found(overlay, path, values, claims, self.found(overlay, path))
+    // type before any is held, so a refusal holds none. A single-valued
+    // overlay's values of one subject are its claims (§8 Claims).
+    fn hold_all(&mut self, overlay: usize, path: &[i32], values: &[Id]) -> Read<()> {
+        self.hold_found(overlay, path, values, self.found(overlay, path))
     }
 
     // `hold_all`, given what `found` finds of the subject.
@@ -589,12 +564,10 @@ impl Held {
         overlay: usize,
         path: &[i32],
         values: &[Id],
-        claims: bool,
         found: Option<(Subject, Id)>,
     ) -> Read<()> {
         let owner = &self.owners.all()[overlay];
         let Declaration::Overlay {
-            subject,
             repeatable,
             value: type_,
             ..
@@ -619,11 +592,6 @@ impl Held {
         let Some(&first) = values.first() else {
             return Ok(());
         };
-        let several = *repeatable || claims;
-        let two = || refused("O3", name(), format!("has two values for one {subject}"));
-        if !several && values.len() > 1 {
-            return two();
-        }
         if self.overlays.len() <= overlay {
             self.overlays.resize_with(overlay + 1, Overlay::default);
         }
@@ -656,9 +624,6 @@ impl Held {
         };
         if fresh.is_empty() {
             return Ok(());
-        }
-        if !several {
-            return two();
         }
         if let Some(batch) = &mut self.batch
             && subject.scope < batch.scopes.get(overlay).copied().unwrap_or(0)
@@ -870,7 +835,7 @@ impl Held {
                 for value in held.values(subject, first) {
                     values.push(this.copied(&from.values, value, &mut copies)?);
                 }
-                this.hold_all(into, &path, &values, true)?;
+                this.hold_all(into, &path, &values)?;
             }
             Ok(())
         })
@@ -1297,8 +1262,7 @@ mod tests {
         let mut held = Held::new(&registry(&spec), registry(&spec)).expect("overlays");
         held.set(&store, "producer", &[p], r#"{"name":"a"}"#)
             .expect("a value");
-        let producer = held.overlay("producer").expect("an overlay");
-        held.set_at(&store, producer, &[p], r#"{"name":"b"}"#, true)
+        held.set(&store, "producer", &[p], r#"{"name":"b"}"#)
             .expect("a claim");
         held.set(&store, "environment", &[p, w], r#"{"A":"1"}"#)
             .expect("a value");
@@ -1326,16 +1290,16 @@ mod tests {
         Registry::compile(sources, &subjects).expect("a registry")
     }
 
-    // An overlay of each subject kind, and whether it holds one value.
-    const EVERYWHERE: [(&str, bool); 8] = [
-        ("producer", true),
-        ("environment", true),
-        ("definedAt", false),
-        ("declarations", false),
-        ("t.group", true),
-        ("t.use", false),
-        ("t.package", false),
-        ("t.notes", true),
+    // An overlay of each subject kind.
+    const EVERYWHERE: [&str; 8] = [
+        "producer",
+        "environment",
+        "definedAt",
+        "declarations",
+        "t.group",
+        "t.use",
+        "t.package",
+        "t.notes",
     ];
 
     fn text_of(key: &str, at: usize) -> String {
@@ -1388,7 +1352,7 @@ mod tests {
             .add_document(other.as_bytes(), false)
             .expect("a document");
         let mut held = Held::new(&registry(&spec), registry(&spec)).expect("overlays");
-        for (key, single) in EVERYWHERE {
+        for key in EVERYWHERE {
             let overlay = held.overlay(key).expect("an overlay");
             let paths = subjects_of(&mut store, &kind_of(&held, overlay));
             assert!(paths.len() > 1, "{key} has subjects");
@@ -1396,7 +1360,7 @@ mod tests {
                 held.set(&store, key, path, &text_of(key, at))
                     .expect("a value");
             }
-            held.set_at(&store, overlay, &paths[0], &text_of(key, 1), single)
+            held.set(&store, key, &paths[0], &text_of(key, 1))
                 .expect("a value");
         }
         (spec, held.document(&mut store).expect("a document"))
@@ -1412,7 +1376,7 @@ mod tests {
         numbering: &Numbering,
         pairs: &[(usize, usize)],
     ) {
-        for (key, single) in EVERYWHERE {
+        for key in EVERYWHERE {
             let overlay = held.overlay(key).expect("an overlay");
             let &pair = pairs
                 .iter()
@@ -1420,7 +1384,7 @@ mod tests {
                 .expect("a loaded overlay");
             let paths = subjects_of(store, &kind_of(held, overlay));
             pull(store, held, loaded, numbering, pair, &paths[0]);
-            held.set_at(store, overlay, &paths[0], &text_of(key, 7), single)
+            held.set(store, key, &paths[0], &text_of(key, 7))
                 .expect("a value");
             held.set(store, key, &paths[1], &text_of(key, 8))
                 .expect("a value");
@@ -1663,7 +1627,7 @@ mod tests {
                 .expect("a value");
         }
         pull(store, held, loaded, numbering, producer, &[p]);
-        held.set_at(store, producer.0, &[p], r#"{"name":"c"}"#, true)
+        held.set_at(store, producer.0, &[p], r#"{"name":"c"}"#)
             .expect("a claim");
         pull(store, held, loaded, numbering, environment, &[p, w0]);
         held.set(store, "environment", &[p, w0], r#"{"B":"2"}"#)
@@ -1899,7 +1863,7 @@ mod tests {
             .find(|&&(at, _)| at == overlay)
             .expect("a loaded overlay");
         pull(store, held, loaded, numbering, pair, &[p, w1, first]);
-        held.set_at(store, overlay, &[p, w1, first], r#"["n9"]"#, true)
+        held.set_at(store, overlay, &[p, w1, first], r#"["n9"]"#)
             .expect("a claim");
     }
 
@@ -2011,15 +1975,21 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_second_value_of_a_single_valued_overlay() {
-        let (store, mut held, [p, w, ..]) = held();
-        held.set(&store, "environment", &[p, w], r#"{"A":"1"}"#)
-            .expect("a value");
-        held.set(&store, "environment", &[p, w], r#"{"A":"1"}"#)
-            .expect("an equal value");
+    fn keeps_each_value_of_a_single_valued_overlay_as_a_claim() {
+        let (mut store, mut held, [p, w, ..]) = held();
+        let environment = held.overlay("environment").expect("an overlay");
+        for value in [r#"{"A":"2"}"#, r#"{"A":"1"}"#, r#"{"A":"2"}"#] {
+            held.set(&store, "environment", &[p, w], value)
+                .expect("a value");
+        }
         assert_eq!(
-            refusal(held.set(&store, "environment", &[p, w], r#"{"A":"2"}"#)),
-            "O3: overlay environment has two values for one workspace"
+            texts(&held, held.values(environment, &[p, w])),
+            [r#"{"A":"1"}"#, r#"{"A":"2"}"#]
+        );
+        let document = held.document(&mut store).expect("a document");
+        assert!(
+            document.contains(r#"{"a":[0,0],"e":[[0],[1]],"n":"environment","s":[],"u":1}"#),
+            "{document}"
         );
     }
 
@@ -2028,7 +1998,7 @@ mod tests {
         let (store, mut held, [p, w, m, n]) = held();
         let defined = held.overlay("definedAt").expect("an overlay") as i32;
         let environment = held.overlay("environment").expect("an overlay") as i32;
-        let texts = [r#"{"file":"a"}"#, r#"{"A":"1"}"#, r#"{"A":"2"}"#].map(String::from);
+        let texts = [r#"{"file":"a"}"#, r#"{"A":"1"}"#, r#"{"A":2}"#].map(String::from);
         let rows = [
             [defined, 3, p, w, m, 0].as_slice(),
             &[defined, 3, p, w, n, 0],
@@ -2036,14 +2006,38 @@ mod tests {
             &[environment, 2, p, w, 2],
         ]
         .concat();
-        assert_eq!(
-            refusal(held.set_many(&store, &rows, &texts)),
-            "O3: overlay environment has two values for one workspace"
+        assert!(
+            refusal(held.set_many(&store, &rows, &texts))
+                .starts_with("O3: overlay environment refuses")
         );
         assert_eq!(held.size(defined as usize), 0);
         assert_eq!(held.size(environment as usize), 0);
         held.set_many(&store, &rows[..17], &texts).expect("values");
         assert_eq!(held.size(defined as usize), 2);
+    }
+
+    #[test]
+    fn keeps_or_rolls_back_the_claims_of_a_set_many() {
+        let (store, mut held, [p, w, ..]) = held();
+        let environment = held.overlay("environment").expect("an overlay");
+        let given = [r#"{"A":"2"}"#, r#"{"A":"1"}"#, r#"{"A":3}"#].map(String::from);
+        let at = environment as i32;
+        let rows = [[at, 2, p, w, 0], [at, 2, p, w, 1], [at, 2, p, w, 0]].concat();
+        held.begin().expect("a batch");
+        held.set_many(&store, &rows, &given).expect("values");
+        held.roll_back().expect("a batch to roll back");
+        assert!(held.values(environment, &[p, w]).is_none());
+        held.set_many(&store, &rows, &given).expect("values");
+        assert_eq!(
+            texts(&held, held.values(environment, &[p, w])),
+            [r#"{"A":"1"}"#, r#"{"A":"2"}"#]
+        );
+        let refused = [rows.as_slice(), &[at, 2, p, w, 2]].concat();
+        assert!(refusal(held.set_many(&store, &refused, &given)).starts_with("O3"));
+        assert_eq!(
+            texts(&held, held.values(environment, &[p, w])),
+            [r#"{"A":"1"}"#, r#"{"A":"2"}"#]
+        );
     }
 
     #[test]
@@ -2152,8 +2146,10 @@ mod tests {
             .expect("another subject");
         held.set(&store, "environment", &[p, w], "{}")
             .expect("another overlay");
+        held.set(&store, "environment", &[p, w], r#"{"A":"1"}"#)
+            .expect("a claim");
         assert!(
-            held.set(&store, "environment", &[p, w], r#"{"A":"1"}"#)
+            held.set(&store, "environment", &[p, w], r#"{"A":1}"#)
                 .is_err()
         );
         held.roll_back().expect("a batch to roll back");
@@ -2348,14 +2344,16 @@ mod tests {
             [r#"{"name":"a"}"#, r#"{"name":"b"}"#]
         );
         assert_eq!(into.size(producer), 1);
-        assert!(
-            refusal(into.set(&store, "producer", &[p], r#"{"name":"c"}"#))
-                .contains("has two values for one producer")
-        );
         let document = into.document(&mut store).expect("a document");
         assert!(
             document.contains(r#"{"a":[0,0],"e":[0,1],"n":"producer","s":[],"u":1}"#),
             "{document}"
+        );
+        into.set(&store, "producer", &[p], r#"{"name":"c"}"#)
+            .expect("a claim set");
+        assert_eq!(
+            texts(&into, into.values(producer, &[p])),
+            [r#"{"name":"a"}"#, r#"{"name":"b"}"#, r#"{"name":"c"}"#]
         );
     }
 

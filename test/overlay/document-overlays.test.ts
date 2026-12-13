@@ -84,10 +84,12 @@ describe('NativeHeld', () => {
     expect(await documentOf(values)).toContain('{"e":[[0]],"n":"environment","s":[],"u":1},{"e":["node"],"n":"environment//key","s":[],"u":1}')
   })
 
-  it('refuses a second value of a single-valued overlay', async () => {
+  it('keeps each value of a single-valued overlay as a claim', async () => {
     const { values, workspace } = await held()
-    setIn(values, 'environment', workspace, '{"node":"24"}')
-    expect(() => setIn(values, 'environment', workspace, '{"node":"22"}')).toThrow('has two values for one workspace')
+    for (const value of ['{"node":"24"}', '{"node":"22"}', '{"node":"24"}']) {
+      setIn(values, 'environment', workspace, value)
+    }
+    expect(values.values(values.overlay('environment') ?? -1, workspace)).toBe('[{"node":"22"},{"node":"24"}]')
   })
 
   it('keeps values a roll-back leaves alone, set before and after it', async () => {

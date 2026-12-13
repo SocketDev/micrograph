@@ -365,7 +365,7 @@ describe('microSBOMMacrograph', () => {
     }
     const change = (into: typeof overlays, nodeOf: (node: number) => number) => {
       into.set('example.paths', [producer, workspace, app, appMain, usesA].map(nodeOf), 'p3')
-      into.claimOf('example.notes', [producer, a].map(nodeOf), 'n2')
+      into.set('example.notes', [producer, a].map(nodeOf), 'n2')
       into.set('example.dev', [producer, workspace, lib, libMain].map(nodeOf), false)
       into.set('example.affects', [a].map(nodeOf), { id: 'EX-2' })
     }

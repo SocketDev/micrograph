@@ -334,7 +334,7 @@ describe('exportCycloneDX', () => {
     const { store, producer } = reactor(newStore())
     const overlays = new MicroSBOMOverlays(store, REGISTRY)
     overlays.state('producer', [producer], { name: 'example-tool', version: '2.0.0' })
-    overlays.claimOf('producer', [producer], { name: 'example-tool', version: '1.0.0' })
+    overlays.state('producer', [producer], { name: 'example-tool', version: '1.0.0' })
     const [bom] = await exportCycloneDX(overlays, producer, FIELDS)
     expect(cycloneDX16Errors(bom)).toEqual([])
     expect(parseCycloneDX(bom).rest['metadata']).toEqual({
@@ -349,11 +349,11 @@ describe('exportCycloneDX', () => {
     const from = await addCycloneDX(read, CYCLONEDX_FULL)
     const version = cycloneDXComponentOverlay('version')
     const [pkg = -1] = (await read.under(version, [from])).keys()
-    read.claimOf(version, [from, pkg], '0.0.0')
+    read.stateOf(version, [from, pkg], '0.0.0')
     await expect(writeCycloneDX(read, from)).rejects.toEqual(
       new CycloneDXError('unwritable', `Package ${pkg}'s cyclonedx.version has 2 claims`),
     )
-    read.claimOf('cyclonedx.bom', [from], {})
+    read.state('cyclonedx.bom', [from], {})
     await expect(exportCycloneDX(read, from, FIELDS)).rejects.toEqual(
       new CycloneDXError('unwritable', `Producer ${from}'s cyclonedx.bom has 2 claims`),
     )
