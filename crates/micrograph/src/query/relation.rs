@@ -621,6 +621,10 @@ impl WhyItems {
         self.grouping.handed.add(item.total.heap_bytes())?;
         Ok(Some(item))
     }
+
+    pub fn written(&mut self) {
+        self.grouping.handed.shrink(0);
+    }
 }
 
 /// §6's `shortest` value: per target with a path, ascending, and per source with a path to it,
@@ -701,6 +705,10 @@ impl ShortestItems {
             chains,
             paths,
         }))
+    }
+
+    pub fn written(&mut self) {
+        self.grouping.handed.shrink(0);
     }
 }
 
@@ -790,7 +798,7 @@ struct Grouping {
     next: usize,
     batch: usize,
     last: bool,
-    // The item last handed out, until the next is asked for.
+    // The item last handed out, until it is written.
     handed: Ticket,
     keeping: Ticket,
     _held: Ticket,
