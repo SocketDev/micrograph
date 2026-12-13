@@ -10,6 +10,11 @@ use crate::util::interner::{Interner, Symbol};
 use crate::util::js::{compare_code_units, number};
 use crate::work::{Done, error};
 
+pub mod layered;
+
+/// Values of one pool by their id there, as copied into another.
+pub type ValueCopies = crate::util::seeded::HashMap<Id, Id>;
+
 /// A JSON value's id in one pool: equal ids are equal values, as their
 /// canonical JSON (§6) is; a value holding an absent one, which no type
 /// accepts, is apart from every JSON value.
@@ -82,6 +87,13 @@ pub struct Pool {
     // The table holds every node, or none until the next add or find.
     indexed: bool,
     absent: Option<Id>,
+    // Fresh on creation and on every truncation, so one edition of one size holds one set of values.
+    edition: u64,
+}
+
+fn edition() -> u64 {
+    static EDITIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    EDITIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Default for Pool {
@@ -95,6 +107,7 @@ impl Default for Pool {
             table: HashTable::new(),
             indexed: true,
             absent: None,
+            edition: edition(),
         }
     }
 }
@@ -117,7 +130,6 @@ pub trait Values {
     fn is_absent(&self, id: Id) -> bool;
     fn name(&self, symbol: Symbol) -> &str;
     fn known_symbol(&self, name: &str) -> Option<Symbol>;
-    fn write(&self, id: Id, out: &mut String);
     fn symbol(&mut self, name: &str) -> Done<Symbol>;
     fn number(&mut self, value: f64) -> Done<Id>;
     fn text(&mut self, value: &str) -> Done<Id>;
@@ -128,6 +140,40 @@ pub trait Values {
         let mut out = String::new();
         self.write(id, &mut out);
         out
+    }
+
+    fn write(&self, id: Id, out: &mut String) {
+        match self.view(id) {
+            View::Null | View::Absent => out.push_str("null"),
+            View::Bool(flag) => out.push_str(if flag { "true" } else { "false" }),
+            View::Number(value) => out.push_str(&number(value)),
+            View::Text(text) => write_string(text, out),
+            View::Array(elements) => {
+                out.push('[');
+                for (at, &element) in elements.iter().enumerate() {
+                    if at > 0 {
+                        out.push(',');
+                    }
+                    self.write(element, out);
+                }
+                out.push(']');
+            }
+            View::Object(members) => {
+                out.push('{');
+                let present = members
+                    .iter()
+                    .filter(|&&(_, member)| !self.is_absent(member));
+                for (at, &(name, member)) in present.enumerate() {
+                    if at > 0 {
+                        out.push(',');
+                    }
+                    write_string(self.name(name), out);
+                    out.push(':');
+                    self.write(member, out);
+                }
+                out.push('}');
+            }
+        }
     }
 
     fn member(&self, id: Id, name: Symbol) -> Option<Id> {
@@ -156,10 +202,6 @@ impl Values for Pool {
 
     fn known_symbol(&self, name: &str) -> Option<Symbol> {
         Pool::known_symbol(self, name)
-    }
-
-    fn write(&self, id: Id, out: &mut String) {
-        Pool::write(self, id, out)
     }
 
     fn symbol(&mut self, name: &str) -> Done<Symbol> {
@@ -401,11 +443,7 @@ impl Pool {
     }
 
     pub fn number(&mut self, value: f64) -> Done<Id> {
-        if !value.is_finite() {
-            return error("A number beyond binary64's range is not I-JSON");
-        }
-        let value = if value == 0.0 { 0.0 } else { value };
-        self.intern(Candidate::Scalar(Node::Number(value.to_bits())))
+        self.intern(Candidate::Scalar(number_node(value)?))
     }
 
     pub fn text(&mut self, value: &str) -> Done<Id> {
@@ -431,15 +469,18 @@ impl Pool {
         self.found(value)
     }
 
+    // Needs the index.
+    fn found_candidate(&self, candidate: &Candidate) -> Option<Id> {
+        self.table
+            .find(self.hash_of(candidate), |&known| {
+                self.same(known, candidate)
+            })
+            .copied()
+    }
+
     fn found(&self, value: &serde_json::Value) -> Option<Id> {
         use serde_json::Value;
-        let candidate_id = |candidate: Candidate| {
-            self.table
-                .find(self.hash_of(&candidate), |&known| {
-                    self.same(known, &candidate)
-                })
-                .copied()
-        };
+        let candidate_id = |candidate: Candidate| self.found_candidate(&candidate);
         match value {
             Value::Null => candidate_id(Candidate::Scalar(Node::Null)),
             Value::Bool(flag) => candidate_id(Candidate::Scalar(if *flag {
@@ -561,34 +602,7 @@ impl Pool {
     }
 
     pub fn write(&self, id: Id, out: &mut String) {
-        match self.view(id) {
-            View::Null | View::Absent => out.push_str("null"),
-            View::Bool(flag) => out.push_str(if flag { "true" } else { "false" }),
-            View::Number(value) => out.push_str(&number(value)),
-            View::Text(text) => write_string(text, out),
-            View::Array(elements) => {
-                out.push('[');
-                for (at, &element) in elements.iter().enumerate() {
-                    if at > 0 {
-                        out.push(',');
-                    }
-                    self.write(element, out);
-                }
-                out.push(']');
-            }
-            View::Object(members) => {
-                out.push('{');
-                for (at, &(name, member)) in self.present(members).enumerate() {
-                    if at > 0 {
-                        out.push(',');
-                    }
-                    write_string(self.name(name), out);
-                    out.push(':');
-                    self.write(member, out);
-                }
-                out.push('}');
-            }
-        }
+        Values::write(self, id, out)
     }
 
     /// How deep a value nests (§3's depth, a scalar at 0).
@@ -689,6 +703,7 @@ impl Pool {
         elements.truncate(mark.elements);
         members.truncate(mark.members);
         self.strings.truncate(mark.strings);
+        self.edition = edition();
         if self
             .absent
             .is_some_and(|absent| absent.index() >= mark.nodes)
@@ -744,6 +759,15 @@ impl Pool {
             keep,
         }
     }
+}
+
+fn number_node(value: f64) -> Done<Node> {
+    if !value.is_finite() {
+        return error("A number beyond binary64's range is not I-JSON");
+    }
+    Ok(Node::Number(
+        if value == 0.0 { 0.0 } else { value }.to_bits(),
+    ))
 }
 
 fn offset(len: usize) -> Done<u32> {

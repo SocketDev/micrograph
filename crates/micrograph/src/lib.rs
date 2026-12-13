@@ -31,14 +31,15 @@ pub use lockfile::write::{Encoded, GroupInput, LockfileWriter, MemberInput, Subj
 pub use macrograph::layout::lay_out as lay_out_macrograph;
 pub use macrograph::write::MacrographText;
 pub use overlay::error::{Budget as OverlayBudget, OverlayError, Refusal};
-pub use overlay::json::{Id as ValueId, Pool as ValuePool};
+pub use overlay::json::layered::{Layered as LayeredValues, Top as TopValues};
+pub use overlay::json::{Id as ValueId, Pool as ValuePool, ValueCopies};
 pub use overlay::listing::{DocumentOverlay, DocumentOverlays, DocumentType, document_overlays};
 pub use overlay::load::{LoadOptions, Loaded, load as load_overlays};
 pub use overlay::owners::Owner;
 pub use overlay::registry::{Declaration, Registry};
 pub use overlay::trees::TreeMeter as OverlayTreeMeter;
 pub use overlay::validate::{ValidateOptions, validate};
-pub use overlay::write::held::{Held, ValueCopies};
+pub use overlay::write::held::Held;
 pub use overlay::write::{WrittenOverlays, write_loaded};
 pub use query::cursor::{Chunk, Cursor};
 pub use query::encode;
