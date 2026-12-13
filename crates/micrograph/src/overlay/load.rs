@@ -19,7 +19,7 @@ use crate::overlay::forms::{
 use crate::overlay::items::{
     ItemReader, ItemSpot, SpaceRecord, item_spot, written_apart, written_type,
 };
-use crate::overlay::json::{Ascending, Id, Pool};
+use crate::overlay::json::{Ascending, Elements, Id, Pool};
 use crate::overlay::owners::Owners;
 use crate::overlay::records::{Kept, OverlayRecords, member, overlay_records, read_written};
 use crate::overlay::registry::{Declaration, Registry};
@@ -336,7 +336,7 @@ pub fn scopes_of(
             .and_then(|scope| {
                 scope
                     .iter()
-                    .map(|&step| pool.as_number(step).filter(|&step| is_position(step)))
+                    .map(|step| pool.as_number(step).filter(|&step| is_position(step)))
                     .collect()
             });
         let Some(indices) = scope else {
@@ -452,27 +452,23 @@ impl<'a> ValueCheck<'a> {
     }
 
     fn checked_now(&self, pool: &Pool, raw: Id) -> Result<(), Refused> {
-        let one = [raw];
-        let elements: &[Id] = if self.repeatable {
+        let elements = if self.repeatable {
             match pool.as_array(raw) {
                 Some(listed) if !listed.is_empty() => listed,
                 _ => return Err(Refused::NoList),
             }
         } else {
-            &one
+            Elements::One(raw)
         };
         if !elements
             .iter()
-            .all(|&element| self.value.accepts(pool, element))
+            .all(|element| self.value.accepts(pool, element))
         {
             return Err(Refused::Value);
         }
         if self.repeatable {
             let mut ascending = Ascending::default();
-            if !elements
-                .iter()
-                .all(|&element| ascending.next(pool, element))
-            {
+            if !elements.iter().all(|element| ascending.next(pool, element)) {
                 return Err(Refused::Order);
             }
         }
@@ -675,7 +671,8 @@ impl LoadedOverlay {
 
     // The values of the subject at `position`: a repeatable overlay's each,
     // or a single-valued one's claims, in canonical order (§8 Claims); none
-    // where it has no value. Gathered into `into` only for several claims.
+    // where it has no value. Gathered into `into` unless one claim or one
+    // list of several holds them.
     fn values_at<'a>(
         &self,
         pool: &'a Pool,
@@ -685,13 +682,14 @@ impl LoadedOverlay {
     ) -> Option<&'a [Id]> {
         let mut ks = reading.indices_at(position);
         let first = held(self.repeatable, pool, &reading.listed[ks.next()?]);
-        let Some(second) = ks.next() else {
+        let second = ks.next();
+        if let (Elements::Many(first), None) = (first, second) {
             return Some(first);
-        };
+        }
         into.clear();
-        into.extend_from_slice(first);
-        for k in std::iter::once(second).chain(ks) {
-            into.extend_from_slice(held(self.repeatable, pool, &reading.listed[k]));
+        into.extend(first);
+        for k in second.into_iter().chain(ks) {
+            into.extend(held(self.repeatable, pool, &reading.listed[k]));
         }
         Some(into)
     }
@@ -710,10 +708,10 @@ fn overlay_at(overlays: &[LoadedOverlay], at: usize) -> Read<&LoadedOverlay> {
 
 // The values a subject's `value` holds: a repeatable overlay's each, in
 // canonical order.
-fn held<'a>(repeatable: bool, pool: &'a Pool, value: &'a Id) -> &'a [Id] {
+fn held<'a>(repeatable: bool, pool: &'a Pool, value: &'a Id) -> Elements<'a> {
     match repeatable {
-        true => pool.as_array(*value).unwrap_or(&[]),
-        false => std::slice::from_ref(value),
+        true => pool.as_array(*value).unwrap_or(Elements::Many(&[])),
+        false => Elements::Many(std::slice::from_ref(value)),
     }
 }
 

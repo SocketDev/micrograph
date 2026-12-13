@@ -1,4 +1,4 @@
-use super::{Candidate, Id, Node, Pool, ValueCopies, Values, View, number_node};
+use super::{Candidate, Elements, Id, Members, Node, Pool, ValueCopies, Values, View, number_node};
 use crate::util::interner::Symbol;
 use crate::util::js::compare_code_units;
 use crate::work::{Done, error};
@@ -74,10 +74,10 @@ impl<'a> Layered<'a> {
     }
 
     fn in_base(&self, candidate: &Candidate) -> Option<Id> {
-        let base_id = |id: &Id| id.0 < self.top.ids;
-        let base_symbol = |symbol: &Symbol| symbol.first_seen() <= self.top.symbols;
+        let base_id = |id: Id| id.0 < self.top.ids;
+        let base_symbol = |symbol: Symbol| symbol.first_seen() <= self.top.symbols;
         let based = match candidate {
-            Candidate::Scalar(Node::Text(symbol)) => base_symbol(symbol),
+            Candidate::Scalar(Node::Text(symbol)) => base_symbol(*symbol),
             Candidate::Scalar(_) => true,
             Candidate::Array(elements) => elements.iter().all(base_id),
             Candidate::Object(members) => members
@@ -127,13 +127,13 @@ impl<'a> Layered<'a> {
             View::Array(elements) => {
                 let ids = elements
                     .iter()
-                    .map(|&element| self.adopt(from, element, adopted))
+                    .map(|element| self.adopt(from, element, adopted))
                     .collect::<Done<Vec<_>>>()?;
                 self.array(&ids)?
             }
             View::Object(members) => {
                 let mut ids = Vec::with_capacity(members.len());
-                for &(name, member) in members {
+                for (name, member) in members.iter() {
                     ids.push((
                         self.symbol(from.name(name))?,
                         self.adopt(from, member, adopted)?,
@@ -203,12 +203,12 @@ impl Values for Layered<'_> {
     }
 
     fn array(&mut self, elements: &[Id]) -> Done<Id> {
-        self.intern(Candidate::Array(elements))
+        self.intern(Candidate::Array(Elements::Many(elements)))
     }
 
     fn object(&mut self, mut members: Vec<(Symbol, Id)>) -> Done<Id> {
         members.sort_by(|(x, _), (y, _)| compare_code_units(self.name(*x), self.name(*y)));
-        self.intern(Candidate::Object(&members))
+        self.intern(Candidate::Object(Members::pairs(&members)))
     }
 }
 

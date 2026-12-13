@@ -9,7 +9,7 @@ use crate::overlay::chunks::{
 };
 use crate::overlay::error::{Read, refused};
 use crate::overlay::forms::{FormRecord, Reading, is_position, read_form};
-use crate::overlay::json::{Ascending, Id, Pool, json_string};
+use crate::overlay::json::{Ascending, Elements, Id, Pool, json_string};
 use crate::overlay::registry::Declaration;
 use crate::overlay::types::{Type, ValueType, object_type, property_at};
 use crate::util::interner::Symbol;
@@ -363,7 +363,7 @@ impl ItemReader {
         }
         let pool = reader.pool_ref();
         let scoped = scope.and_then(|scope| pool.as_array(scope));
-        if records > 1 || !scoped.is_some_and(<[Id]>::is_empty) {
+        if records > 1 || !scoped.is_some_and(Elements::is_empty) {
             return refused(
                 "O1",
                 spot,
@@ -411,7 +411,8 @@ impl ItemReader {
                 self.item(reader, space, written, spot)
             }
             list @ (ValueType::List { min_items, .. } | ValueType::Map { min_items, .. }) => {
-                let Some(numbers) = reader.pool_ref().as_array(written).map(<[Id]>::to_vec) else {
+                let Some(numbers) = reader.pool_ref().as_array(written).map(Elements::to_vec)
+                else {
                     return refused("O3", spot, "holds no list of item numbers");
                 };
                 if (numbers.len() as f64) < *min_items {

@@ -1346,9 +1346,15 @@ impl Tree for Writing<'_> {
             Part::Value(layer, id) => {
                 let pool = self.pool(*layer);
                 return Ok(match pool.view(*id) {
-                    View::Array(elements) => (None, Part::Value(*layer, elements[at])),
+                    View::Array(elements) => (
+                        None,
+                        Part::Value(
+                            *layer,
+                            elements.get(at).expect("an element is asked by its index"),
+                        ),
+                    ),
                     View::Object(members) => {
-                        let &(name, member) = pool
+                        let (name, member) = pool
                             .present_at(members, at)
                             .expect("a member is asked by its index");
                         (Some(Name::Value(*layer, name)), Part::Value(*layer, member))

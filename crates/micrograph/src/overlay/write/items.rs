@@ -71,7 +71,7 @@ fn entries(pool: &mut impl Values, value: Id) -> Done<Vec<Id>> {
     let View::Object(members) = pool.view(value) else {
         return error("A map type holds no object");
     };
-    let members = members.to_vec();
+    let members: Vec<_> = members.iter().collect();
     let (key, value) = (pool.symbol("key")?, pool.symbol("value")?);
     members
         .into_iter()

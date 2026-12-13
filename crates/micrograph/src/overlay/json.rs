@@ -1,5 +1,7 @@
 use std::fmt;
 use std::hash::{BuildHasher, Hash, Hasher};
+use std::iter::{Chain, Copied, Zip};
+use std::{option, slice};
 
 use foldhash::fast::RandomState;
 use hashbrown::HashTable;
@@ -42,6 +44,9 @@ enum Node {
     Number(u64),
     Text(Symbol),
     Array(u32, u32),
+    // A list of one, holding its element where others hold their start.
+    One(u32),
+    // An object's start and its shape, which fixes how many members it holds.
     Object(u32, u32),
     // A map entry's missing value (§8 Spots, Item spaces as records): no type accepts it.
     Absent,
@@ -116,6 +121,7 @@ impl Nodes {
             SHORT_NUMBER => Node::Number(payload << 3),
             NUMBER => Node::Number(self.numbers[payload as usize]),
             TEXT => Node::Text(Symbol::from_first_seen(payload as u32)),
+            ARRAY if count == 1 => Node::One(start),
             ARRAY | LONG_ARRAY => Node::Array(start, count),
             _ => Node::Object(start, count),
         }
@@ -136,7 +142,8 @@ impl Nodes {
             Node::Number(bits) => NUMBER << TAG | beside(&mut self.numbers, &mut at.numbers, bits),
             Node::Text(symbol) => TEXT << TAG | symbol.first_seen() as u64,
             Node::Array(start, count) => span(ARRAY, LONG_ARRAY, start, count),
-            Node::Object(start, count) => span(OBJECT, LONG_OBJECT, start, count),
+            Node::One(element) => span(ARRAY, LONG_ARRAY, element, 1),
+            Node::Object(start, shape) => span(OBJECT, LONG_OBJECT, start, shape),
         }
     }
 
@@ -187,9 +194,176 @@ pub enum View<'a> {
     Bool(bool),
     Number(f64),
     Text(&'a str),
-    Array(&'a [Id]),
-    Object(&'a [(Symbol, Id)]),
+    Array(Elements<'a>),
+    Object(Members<'a>),
     Absent,
+}
+
+/// An array's elements; a list of one is held in its node.
+#[derive(Clone, Copy, Debug)]
+pub enum Elements<'a> {
+    Many(&'a [Id]),
+    One(Id),
+}
+
+impl<'a> Elements<'a> {
+    pub fn len(self) -> usize {
+        match self {
+            Elements::Many(elements) => elements.len(),
+            Elements::One(_) => 1,
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(self, at: usize) -> Option<Id> {
+        match self {
+            Elements::Many(elements) => elements.get(at).copied(),
+            Elements::One(element) => (at == 0).then_some(element),
+        }
+    }
+
+    pub fn iter(self) -> ElementIds<'a> {
+        let (one, many): (Option<Id>, &[Id]) = match self {
+            Elements::Many(elements) => (None, elements),
+            Elements::One(element) => (Some(element), &[]),
+        };
+        one.into_iter().chain(many.iter().copied())
+    }
+
+    pub fn to_vec(self) -> Vec<Id> {
+        self.iter().collect()
+    }
+}
+
+impl<'a> IntoIterator for Elements<'a> {
+    type Item = Id;
+    type IntoIter = ElementIds<'a>;
+
+    fn into_iter(self) -> ElementIds<'a> {
+        self.iter()
+    }
+}
+
+impl PartialEq for Elements<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+impl Hash for Elements<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.len().hash(state);
+        for element in self.iter() {
+            element.hash(state);
+        }
+    }
+}
+
+pub type ElementIds<'a> = Chain<option::IntoIter<Id>, Copied<slice::Iter<'a, Id>>>;
+
+/// An object's members, sorted by name in code-unit order: as a pool holds
+/// them, its shape's names beside their values, or as pairs to be held.
+#[derive(Clone, Copy, Debug)]
+pub struct Members<'a>(Form<'a>);
+
+#[derive(Clone, Copy, Debug)]
+enum Form<'a> {
+    Columns { names: &'a [Symbol], ids: &'a [Id] },
+    Pairs(&'a [(Symbol, Id)]),
+}
+
+impl<'a> Members<'a> {
+    fn pairs(pairs: &'a [(Symbol, Id)]) -> Members<'a> {
+        Members(Form::Pairs(pairs))
+    }
+
+    pub fn len(self) -> usize {
+        match self.0 {
+            Form::Columns { ids, .. } => ids.len(),
+            Form::Pairs(pairs) => pairs.len(),
+        }
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(self, at: usize) -> Option<(Symbol, Id)> {
+        match self.0 {
+            Form::Columns { names, ids } => Some((*names.get(at)?, *ids.get(at)?)),
+            Form::Pairs(pairs) => pairs.get(at).copied(),
+        }
+    }
+
+    pub fn iter(self) -> MemberIds<'a> {
+        match self.0 {
+            Form::Columns { names, ids } => MemberIds::Columns(names.iter().zip(ids)),
+            Form::Pairs(pairs) => MemberIds::Pairs(pairs.iter()),
+        }
+    }
+
+    pub fn named(self, name: Symbol) -> Option<Id> {
+        match self.0 {
+            Form::Columns { names, ids } => names
+                .iter()
+                .position(|&each| each == name)
+                .map(|at| ids[at]),
+            Form::Pairs(pairs) => pairs
+                .iter()
+                .find(|&&(each, _)| each == name)
+                .map(|&(_, member)| member),
+        }
+    }
+}
+
+impl<'a> IntoIterator for Members<'a> {
+    type Item = (Symbol, Id);
+    type IntoIter = MemberIds<'a>;
+
+    fn into_iter(self) -> MemberIds<'a> {
+        self.iter()
+    }
+}
+
+impl PartialEq for Members<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.iter().eq(other.iter())
+    }
+}
+
+impl Hash for Members<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.len().hash(state);
+        for member in self.iter() {
+            member.hash(state);
+        }
+    }
+}
+
+pub enum MemberIds<'a> {
+    Columns(Zip<slice::Iter<'a, Symbol>, slice::Iter<'a, Id>>),
+    Pairs(slice::Iter<'a, (Symbol, Id)>),
+}
+
+impl Iterator for MemberIds<'_> {
+    type Item = (Symbol, Id);
+
+    fn next(&mut self) -> Option<(Symbol, Id)> {
+        match self {
+            MemberIds::Columns(columns) => columns.next().map(|(&name, &id)| (name, id)),
+            MemberIds::Pairs(pairs) => pairs.next().copied(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            MemberIds::Columns(columns) => columns.size_hint(),
+            MemberIds::Pairs(pairs) => pairs.size_hint(),
+        }
+    }
 }
 
 // A pool's growth per byte of text it parses, lists at capacity, with half
@@ -214,7 +388,84 @@ pub struct PoolMark {
     nodes: NodesMark,
     elements: usize,
     members: usize,
+    shapes: usize,
     strings: usize,
+}
+
+// Each distinct list of an object's names, seeded as the pool's values are.
+#[derive(Default)]
+struct Shapes {
+    names: Vec<Symbol>,
+    spans: Vec<(u32, u32)>,
+    seed: RandomState,
+    table: HashTable<u32>,
+    asked: Vec<Symbol>,
+}
+
+impl Shapes {
+    fn get(&self, shape: u32) -> &[Symbol] {
+        let (start, len) = self.spans[shape as usize];
+        &self.names[start as usize..(start + len) as usize]
+    }
+
+    fn len(&self) -> usize {
+        self.spans.len()
+    }
+
+    fn intern(&mut self, names: impl IntoIterator<Item = Symbol>) -> Done<u32> {
+        self.asked.clear();
+        self.asked.extend(names);
+        let hash = self.seed.hash_one(self.asked.as_slice());
+        if let Some(&known) = self
+            .table
+            .find(hash, |&known| self.get(known) == self.asked)
+        {
+            return Ok(known);
+        }
+        let shape = offset(self.spans.len())?;
+        let start = offset(self.names.len())?;
+        offset(self.names.len() + self.asked.len())?;
+        self.names.extend_from_slice(&self.asked);
+        self.spans.push((start, self.asked.len() as u32));
+        let Shapes {
+            names,
+            spans,
+            seed,
+            table,
+            ..
+        } = self;
+        let rehash = |&known: &u32| {
+            let (start, len) = spans[known as usize];
+            seed.hash_one(&names[start as usize..(start + len) as usize])
+        };
+        table.insert_unique(hash, shape, rehash);
+        Ok(shape)
+    }
+
+    fn truncate(&mut self, len: usize) {
+        for shape in (len..self.spans.len()).rev() {
+            let hash = self.seed.hash_one(self.get(shape as u32));
+            if let Ok(entry) = self
+                .table
+                .find_entry(hash, |&known| known as usize == shape)
+            {
+                entry.remove();
+            }
+        }
+        if let Some(&(start, _)) = self.spans.get(len) {
+            self.names.truncate(start as usize);
+            self.spans.truncate(len);
+        }
+    }
+}
+
+impl HeapBytes for Shapes {
+    fn heap_bytes(&self) -> usize {
+        self.names.heap_bytes()
+            + self.spans.heap_bytes()
+            + self.table.allocation_size()
+            + self.asked.heap_bytes()
+    }
 }
 
 /// Each distinct JSON value once, its lists and objects as ids of their
@@ -222,7 +473,9 @@ pub struct PoolMark {
 pub struct Pool {
     nodes: Nodes,
     elements: Vec<Id>,
-    members: Vec<(Symbol, Id)>,
+    // An object's member values; its names are its shape's.
+    members: Vec<Id>,
+    shapes: Shapes,
     strings: Interner,
     // A seed per pool keeps a document from choosing colliding values.
     seed: RandomState,
@@ -245,6 +498,7 @@ impl Default for Pool {
             nodes: Nodes::default(),
             elements: Vec::new(),
             members: Vec::new(),
+            shapes: Shapes::default(),
             strings: Interner::default(),
             seed: RandomState::default(),
             table: HashTable::new(),
@@ -259,7 +513,8 @@ impl HeapBytes for Pool {
     fn heap_bytes(&self) -> usize {
         self.nodes.heap_bytes()
             + self.elements.heap_bytes()
-            + self.members.capacity() * size_of::<(Symbol, Id)>()
+            + self.members.heap_bytes()
+            + self.shapes.heap_bytes()
             + self.strings.heap_bytes()
             + self.table.allocation_size()
     }
@@ -293,7 +548,7 @@ pub trait Values {
             View::Text(text) => write_string(text, out),
             View::Array(elements) => {
                 out.push('[');
-                for (at, &element) in elements.iter().enumerate() {
+                for (at, element) in elements.iter().enumerate() {
                     if at > 0 {
                         out.push(',');
                     }
@@ -305,8 +560,8 @@ pub trait Values {
                 out.push('{');
                 let present = members
                     .iter()
-                    .filter(|&&(_, member)| !self.is_absent(member));
-                for (at, &(name, member)) in present.enumerate() {
+                    .filter(|&(_, member)| !self.is_absent(member));
+                for (at, (name, member)) in present.enumerate() {
                     if at > 0 {
                         out.push(',');
                     }
@@ -321,10 +576,7 @@ pub trait Values {
 
     fn member(&self, id: Id, name: Symbol) -> Option<Id> {
         match self.view(id) {
-            View::Object(members) => members
-                .iter()
-                .find(|(each, _)| *each == name)
-                .map(|&(_, member)| member),
+            View::Object(members) => members.named(name),
             _ => None,
         }
     }
@@ -370,8 +622,8 @@ impl Values for Pool {
 
 enum Candidate<'a> {
     Scalar(Node),
-    Array(&'a [Id]),
-    Object(&'a [(Symbol, Id)]),
+    Array(Elements<'a>),
+    Object(Members<'a>),
 }
 
 impl Pool {
@@ -382,11 +634,12 @@ impl Pool {
             Node::True => View::Bool(true),
             Node::Number(bits) => View::Number(f64::from_bits(bits)),
             Node::Text(symbol) => View::Text(self.strings.resolve(symbol)),
-            Node::Array(start, count) => {
-                View::Array(&self.elements[start as usize..(start + count) as usize])
-            }
-            Node::Object(start, count) => {
-                View::Object(&self.members[start as usize..(start + count) as usize])
+            node @ (Node::Array(..) | Node::One(_) | Node::Object(..)) => {
+                match Pool::held(node, &self.elements, &self.members, &self.shapes) {
+                    Candidate::Array(elements) => View::Array(elements),
+                    Candidate::Object(members) => View::Object(members),
+                    Candidate::Scalar(_) => unreachable!("a list or object"),
+                }
             }
             Node::Absent => View::Absent,
         }
@@ -397,7 +650,7 @@ impl Pool {
     }
 
     /// How many of an object's `members` are present.
-    pub fn present_count(&self, members: &[(Symbol, Id)]) -> usize {
+    pub fn present_count(&self, members: Members) -> usize {
         match self.absent {
             None => members.len(),
             Some(_) => self.present(members).count(),
@@ -405,22 +658,18 @@ impl Pool {
     }
 
     /// An object's present member `at`.
-    pub fn present_at<'a>(
-        &self,
-        members: &'a [(Symbol, Id)],
-        at: usize,
-    ) -> Option<&'a (Symbol, Id)> {
+    pub fn present_at(&self, members: Members, at: usize) -> Option<(Symbol, Id)> {
         match self.absent {
             None => members.get(at),
             Some(_) => self.present(members).nth(at),
         }
     }
 
-    fn present<'a>(&self, members: &'a [(Symbol, Id)]) -> impl Iterator<Item = &'a (Symbol, Id)> {
+    fn present<'a>(&self, members: Members<'a>) -> impl Iterator<Item = (Symbol, Id)> + 'a {
         let absent = self.absent;
         members
             .iter()
-            .filter(move |&&(_, member)| Some(member) != absent)
+            .filter(move |&(_, member)| Some(member) != absent)
     }
 
     pub fn absent(&mut self) -> Done<Id> {
@@ -460,14 +709,19 @@ impl Pool {
     }
 
     fn same(&self, known: Id, candidate: &Candidate) -> bool {
-        match (self.nodes.get(known.index()), candidate) {
-            (node, Candidate::Scalar(other)) => node == *other,
-            (Node::Array(start, count), Candidate::Array(elements)) => {
-                self.elements[start as usize..(start + count) as usize] == **elements
-            }
-            (Node::Object(start, count), Candidate::Object(members)) => {
-                self.members[start as usize..(start + count) as usize] == **members
-            }
+        match (
+            Pool::shape(
+                &self.nodes,
+                &self.elements,
+                &self.members,
+                &self.shapes,
+                known,
+            ),
+            candidate,
+        ) {
+            (Candidate::Scalar(node), Candidate::Scalar(other)) => node == *other,
+            (Candidate::Array(elements), Candidate::Array(other)) => elements == *other,
+            (Candidate::Object(members), Candidate::Object(other)) => members == *other,
             _ => false,
         }
     }
@@ -487,11 +741,13 @@ impl Pool {
             nodes,
             elements,
             members,
+            shapes,
             seed,
             ..
         } = self;
-        let hash =
-            |&known: &Id| Pool::hash_with(seed, &Pool::shape(nodes, elements, members, known));
+        let hash = |&known: &Id| {
+            Pool::hash_with(seed, &Pool::shape(nodes, elements, members, shapes, known))
+        };
         table.reserve(nodes.len(), hash);
         for at in 0..nodes.len() {
             let id = Id(at as u32);
@@ -511,15 +767,20 @@ impl Pool {
         };
         let node = match candidate {
             Candidate::Scalar(node) => node,
+            Candidate::Array(Elements::One(element) | Elements::Many(&[element])) => {
+                Node::One(element.0)
+            }
             Candidate::Array(elements) => {
                 let start = offset(self.elements.len())?;
-                self.elements.extend_from_slice(elements);
+                self.elements.extend(elements.iter());
                 Node::Array(start, elements.len() as u32)
             }
             Candidate::Object(members) => {
+                let shape = self.shapes.intern(members.iter().map(|(name, _)| name))?;
                 let start = offset(self.members.len())?;
-                self.members.extend_from_slice(members);
-                Node::Object(start, members.len() as u32)
+                self.members
+                    .extend(members.iter().map(|(_, member)| member));
+                Node::Object(start, shape)
             }
         };
         self.nodes.push(node);
@@ -529,11 +790,12 @@ impl Pool {
             nodes,
             elements,
             members,
+            shapes,
             seed,
             ..
         } = self;
         let rehash = |&known: &Id| {
-            let shape = Pool::shape(nodes, elements, members, known);
+            let shape = Pool::shape(nodes, elements, members, shapes, known);
             Pool::hash_with(seed, &shape)
         };
         table.insert_unique(hash, id, rehash);
@@ -543,15 +805,30 @@ impl Pool {
     fn shape<'a>(
         nodes: &Nodes,
         elements: &'a [Id],
-        members: &'a [(Symbol, Id)],
+        members: &'a [Id],
+        shapes: &'a Shapes,
         known: Id,
     ) -> Candidate<'a> {
-        match nodes.get(known.index()) {
-            Node::Array(start, count) => {
-                Candidate::Array(&elements[start as usize..(start + count) as usize])
-            }
-            Node::Object(start, count) => {
-                Candidate::Object(&members[start as usize..(start + count) as usize])
+        Pool::held(nodes.get(known.index()), elements, members, shapes)
+    }
+
+    fn held<'a>(
+        node: Node,
+        elements: &'a [Id],
+        members: &'a [Id],
+        shapes: &'a Shapes,
+    ) -> Candidate<'a> {
+        match node {
+            Node::One(element) => Candidate::Array(Elements::One(Id(element))),
+            Node::Array(start, count) => Candidate::Array(Elements::Many(
+                &elements[start as usize..(start + count) as usize],
+            )),
+            Node::Object(start, shape) => {
+                let names = shapes.get(shape);
+                Candidate::Object(Members(Form::Columns {
+                    names,
+                    ids: &members[start as usize..start as usize + names.len()],
+                }))
             }
             node => Candidate::Scalar(node),
         }
@@ -595,7 +872,7 @@ impl Pool {
     }
 
     pub fn array(&mut self, elements: &[Id]) -> Done<Id> {
-        self.intern(Candidate::Array(elements))
+        self.intern(Candidate::Array(Elements::Many(elements)))
     }
 
     /// Members with distinct names, in any order.
@@ -603,7 +880,7 @@ impl Pool {
         let strings = &self.strings;
         members
             .sort_by(|(x, _), (y, _)| compare_code_units(strings.resolve(*x), strings.resolve(*y)));
-        self.intern(Candidate::Object(&members))
+        self.intern(Candidate::Object(Members::pairs(&members)))
     }
 
     /// The id of a value held, without holding it.
@@ -644,7 +921,7 @@ impl Pool {
                     .iter()
                     .map(|element| self.found(element))
                     .collect::<Option<Vec<_>>>()?;
-                candidate_id(Candidate::Array(&ids))
+                candidate_id(Candidate::Array(Elements::Many(&ids)))
             }
             Value::Object(members) => {
                 let mut ids = members
@@ -654,7 +931,7 @@ impl Pool {
                 ids.sort_by(|(x, _), (y, _)| {
                     compare_code_units(self.strings.resolve(*x), self.strings.resolve(*y))
                 });
-                candidate_id(Candidate::Object(&ids))
+                candidate_id(Candidate::Object(Members::pairs(&ids)))
             }
         }
     }
@@ -698,13 +975,13 @@ impl Pool {
             View::Array(elements) => {
                 let ids = elements
                     .iter()
-                    .map(|&element| self.copy(from, element))
+                    .map(|element| self.copy(from, element))
                     .collect::<Done<Vec<_>>>()?;
                 self.array(&ids)
             }
             View::Object(members) => {
                 let mut ids = Vec::with_capacity(members.len());
-                for &(name, member) in members {
+                for (name, member) in members.iter() {
                     let name = self.strings.intern(from.name(name))?;
                     ids.push((name, self.copy(from, member)?));
                 }
@@ -729,11 +1006,11 @@ impl Pool {
             }
             View::Text(text) => Value::String(text.to_string()),
             View::Array(elements) => {
-                Value::Array(elements.iter().map(|&element| self.json(element)).collect())
+                Value::Array(elements.iter().map(|element| self.json(element)).collect())
             }
             View::Object(members) => Value::Object(
                 self.present(members)
-                    .map(|&(name, member)| (self.name(name).to_string(), self.json(member)))
+                    .map(|(name, member)| (self.name(name).to_string(), self.json(member)))
                     .collect(),
             ),
         }
@@ -754,14 +1031,14 @@ impl Pool {
             View::Array(elements) => {
                 1 + elements
                     .iter()
-                    .map(|&each| self.depth(each))
+                    .map(|each| self.depth(each))
                     .max()
                     .unwrap_or(0)
             }
             View::Object(members) => {
                 1 + members
                     .iter()
-                    .map(|&(_, each)| self.depth(each))
+                    .map(|(_, each)| self.depth(each))
                     .max()
                     .unwrap_or(0)
             }
@@ -773,12 +1050,12 @@ impl Pool {
     pub fn counted(&self, id: Id) -> u64 {
         match self.view(id) {
             View::Array(elements) => {
-                1 + elements.iter().map(|&each| self.counted(each)).sum::<u64>()
+                1 + elements.iter().map(|each| self.counted(each)).sum::<u64>()
             }
             View::Object(members) => {
                 1 + members
                     .iter()
-                    .map(|&(_, each)| self.counted(each))
+                    .map(|(_, each)| self.counted(each))
                     .sum::<u64>()
             }
             _ => 1,
@@ -803,9 +1080,12 @@ impl Pool {
         }
     }
 
-    pub fn as_array(&self, id: Id) -> Option<&[Id]> {
-        match self.view(id) {
-            View::Array(elements) => Some(elements),
+    pub fn as_array(&self, id: Id) -> Option<Elements<'_>> {
+        match self.nodes.get(id.index()) {
+            Node::One(element) => Some(Elements::One(Id(element))),
+            Node::Array(start, count) => Some(Elements::Many(
+                &self.elements[start as usize..(start + count) as usize],
+            )),
             _ => None,
         }
     }
@@ -819,6 +1099,7 @@ impl Pool {
             nodes: self.nodes.mark(),
             elements: self.elements.len(),
             members: self.members.len(),
+            shapes: self.shapes.len(),
             strings: self.strings.count(),
         }
     }
@@ -830,13 +1111,15 @@ impl Pool {
             nodes,
             elements,
             members,
+            shapes,
             seed,
             indexed,
             ..
         } = self;
         if *indexed {
             for id in (mark.nodes.packed..nodes.len()).map(|at| Id(at as u32)) {
-                let hash = Pool::hash_with(seed, &Pool::shape(nodes, elements, members, id));
+                let shape = Pool::shape(nodes, elements, members, shapes, id);
+                let hash = Pool::hash_with(seed, &shape);
                 if let Ok(entry) = table.find_entry(hash, |&known| known == id) {
                     entry.remove();
                 }
@@ -845,6 +1128,7 @@ impl Pool {
         nodes.truncate(mark.nodes);
         elements.truncate(mark.elements);
         members.truncate(mark.members);
+        shapes.truncate(mark.shapes);
         self.strings.truncate(mark.strings);
         self.edition = edition();
         if self
@@ -871,14 +1155,18 @@ impl Pool {
             }
             match self.nodes.get(at) {
                 Node::Text(symbol) => names[symbol.first_seen() as usize] = true,
+                Node::One(element) => kept[element as usize] = true,
                 Node::Array(start, count) => {
                     for element in &self.elements[start as usize..(start + count) as usize] {
                         kept[element.index()] = true;
                     }
                 }
-                Node::Object(start, count) => {
-                    for (name, member) in &self.members[start as usize..(start + count) as usize] {
+                Node::Object(start, shape) => {
+                    let shape = self.shapes.get(shape);
+                    for name in shape {
                         names[name.first_seen() as usize] = true;
+                    }
+                    for member in &self.members[start as usize..start as usize + shape.len()] {
                         kept[member.index()] = true;
                     }
                 }
@@ -891,11 +1179,15 @@ impl Pool {
         };
         let mut ids = vec![0; self.nodes.len()];
         let (mut elements, mut members) = (0, 0);
-        let (all_elements, all_members) = (&mut self.elements, &mut self.members);
+        let old_shapes = std::mem::take(&mut self.shapes);
+        let mut shaped: Vec<Option<u32>> = vec![None; old_shapes.len()];
+        let (all_elements, all_members, shapes) =
+            (&mut self.elements, &mut self.members, &mut self.shapes);
         self.nodes.retain(&kept, |at, new, node| {
             ids[at] = new as u32;
             match node {
                 Node::Text(symbol) => Node::Text(name(symbol)),
+                Node::One(element) => Node::One(ids[element as usize]),
                 Node::Array(start, count) => {
                     let from = start as usize;
                     for k in 0..count as usize {
@@ -904,14 +1196,20 @@ impl Pool {
                     elements += count as usize;
                     Node::Array((elements - count as usize) as u32, count)
                 }
-                Node::Object(start, count) => {
+                Node::Object(start, shape) => {
+                    let names = old_shapes.get(shape);
                     let from = start as usize;
-                    for k in 0..count as usize {
-                        let (symbol, member) = all_members[from + k];
-                        all_members[members + k] = (name(symbol), Id(ids[member.index()]));
+                    for k in 0..names.len() {
+                        all_members[members + k] = Id(ids[all_members[from + k].index()]);
                     }
-                    members += count as usize;
-                    Node::Object((members - count as usize) as u32, count)
+                    members += names.len();
+                    let kept_shape = *shaped[shape as usize].get_or_insert_with(|| {
+                        let renamed: Vec<Symbol> = names.iter().map(|&each| name(each)).collect();
+                        shapes
+                            .intern(renamed)
+                            .expect("as many shapes as were held fit")
+                    });
+                    Node::Object((members - names.len()) as u32, kept_shape)
                 }
                 node => node,
             }
@@ -1149,6 +1447,7 @@ mod tests {
             .chain([
                 Node::Text(Symbol::from_first_seen(u32::MAX)),
                 Node::Array(u32::MAX, long - 1),
+                Node::One(u32::MAX),
                 Node::Object(7, 0),
                 Node::Array(3, long),
                 Node::Object(u32::MAX, u32::MAX),
@@ -1195,6 +1494,41 @@ mod tests {
         assert_eq!(pool.find(&serde_json::json!(2.5)), None);
         assert_eq!(pool.number(2.5).expect("held"), dropped);
         assert_eq!(pool.as_number(dropped), Some(2.5));
+    }
+
+    #[test]
+    fn holds_lists_of_one_and_objects_of_one_shape_as_any_other() {
+        let mut pool = Pool::default();
+        let parse = |pool: &mut Pool, text: &str| pool.parse(text).expect("held").expect("JSON");
+        let all = parse(
+            &mut pool,
+            r#"[[{"file":"a","start":1}],[{"start":2,"file":"b"}],[[1]],{},[{"file":"a","start":1}]]"#,
+        );
+        assert_eq!(
+            pool.canonical(all),
+            r#"[[{"file":"a","start":1}],[{"file":"b","start":2}],[[1]],{},[{"file":"a","start":1}]]"#
+        );
+        let listed = pool.as_array(all).expect("a list").to_vec();
+        assert_eq!(listed[0], listed[4]);
+        assert_eq!(
+            pool.find(&serde_json::json!([{"file": "b", "start": 2}])),
+            Some(listed[1])
+        );
+        assert_eq!(pool.as_array(listed[2]).map(Elements::len), Some(1));
+        assert_eq!(pool.shapes.len(), 2);
+        let mark = pool.mark();
+        parse(&mut pool, r#"{"z":[3]}"#);
+        pool.truncate(mark);
+        assert_eq!(pool.find(&serde_json::json!({"z": [3]})), None);
+        assert_eq!(pool.shapes.len(), 2);
+        let retained = pool.retain([listed[1]]);
+        let kept = retained.id(listed[1]).expect("kept");
+        assert_eq!(pool.canonical(kept), r#"[{"file":"b","start":2}]"#);
+        assert_eq!(pool.shapes.len(), 1);
+        assert_eq!(
+            pool.find(&serde_json::json!([{"file": "b", "start": 2}])),
+            Some(kept)
+        );
     }
 
     #[test]
