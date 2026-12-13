@@ -232,21 +232,25 @@ impl Pass {
     fn close(
         &mut self,
         pair: impl Fn(u32) -> (u32, u32),
-        out: &mut Vec<PairCount>,
-        held: &mut Ticket,
+        (sorting, sink): (bool, &mut Sink),
         work: &mut Work,
     ) -> Done<()> {
-        held.room(out, self.touched.len())?;
+        if sorting {
+            charge_sort(self.touched.len(), work)?;
+            self.touched.sort_unstable();
+        }
         for &other in &self.touched {
             let at = other as usize;
-            held.add(self.found.bytes(at))?;
+            let mut bytes = work.ticket();
+            bytes.add(self.found.bytes(at))?;
             let (partition, group) = pair(other);
-            out.push(PairCount {
+            let pair = PairCount {
                 partition,
                 group,
                 count: self.found.take(at, work)?,
                 longest: std::mem::take(&mut self.most[at]) as usize,
-            });
+            };
+            sink(pair, bytes, work)?;
         }
         self.touched.clear();
         self.found.cleared();
@@ -262,18 +266,61 @@ impl Pass {
     }
 }
 
+/// Takes each pair a tally finds, with a ticket for its count's limbs.
+pub(super) type Sink<'s> = dyn FnMut(PairCount, Ticket, &mut Work) -> Done<()> + 's;
+
+pub(super) fn keeping<'s>(
+    found: &'s mut Vec<PairCount>,
+    held: &'s mut Ticket,
+) -> impl FnMut(PairCount, Ticket, &mut Work) -> Done<()> + 's {
+    |pair, bytes, _| {
+        held.room(found, 1)?;
+        held.join(bytes);
+        found.push(pair);
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Order {
+    Partitions,
+    Groups,
+}
+
+pub(super) struct Tallying {
+    sum: Sum,
+    _held: Ticket,
+}
+
+enum Sum {
+    Empty,
+    Single(Ends, u32),
+    Backward(Lists),
+    Forward(Ends, usize),
+}
+
+impl Tallying {
+    // Each pass gives its pairs ascending when sorting.
+    pub(super) fn sorted(&self, order: Order) -> bool {
+        !matches!(
+            (&self.sum, order),
+            (Sum::Backward(_), Order::Partitions) | (Sum::Forward(..), Order::Groups)
+        )
+    }
+}
+
 impl Relation {
     /// Per partition of root states and group of target nodes with a path, the paths from the
     /// first to a state of the second (§4.4): their count, as a sum over the acyclic
     /// condensation (§4.5), and the most states one has. The sum runs forward from each
     /// partition, or backward from each group, whichever with a path are fewer. Groups' nodes are
-    /// targets: forward walks only states with a path. Unordered.
+    /// targets: forward walks only states with a path. `summed` hands the pairs on.
     pub(super) fn tallied(
         &self,
         partitions: &[&[(i32, i32)]],
         groups: &[&[i32]],
         work: &mut Work,
-    ) -> Done<(Vec<PairCount>, Ticket)> {
+    ) -> Done<Tallying> {
         let mut scratch = work.ticket();
         let ends = self.ends(groups, &mut scratch, work)?;
         let mut counted = work.ticket();
@@ -288,23 +335,49 @@ impl Relation {
             .iter()
             .filter(|roots| roots.iter().any(|&(_, root)| self.on_path(root)))
             .count();
-        let mut held = work.ticket();
-        let mut out = Vec::new();
         let Some(group) = first.filter(|_| live_partitions > 0) else {
-            return Ok((out, held));
+            return Ok(Tallying {
+                sum: Sum::Empty,
+                _held: work.ticket(),
+            });
         };
         if live_groups == 1 && live_partitions > 1 {
             drop((start, counted));
-            self.single(partitions, &ends, group as u32, &mut out, &mut held, work)?;
+            Ok(Tallying {
+                sum: Sum::Single(ends, group as u32),
+                _held: scratch,
+            })
         } else if live_partitions > live_groups {
             let seeds = self.seeds(&ends, start, &mut counted, work)?;
             drop((ends, scratch));
-            self.backward(partitions, &seeds, &mut out, &mut held, work)?;
+            Ok(Tallying {
+                sum: Sum::Backward(seeds),
+                _held: counted,
+            })
         } else {
             drop((start, counted));
-            self.forward(partitions, &ends, groups.len(), &mut out, &mut held, work)?;
+            Ok(Tallying {
+                sum: Sum::Forward(ends, groups.len()),
+                _held: scratch,
+            })
         }
-        Ok((out, held))
+    }
+
+    /// Pairs leave sorted by `order` when `tallying.sorted(order)`.
+    pub(super) fn summed(
+        &self,
+        tallying: Tallying,
+        (partitions, order): (&[&[(i32, i32)]], Order),
+        sink: &mut Sink,
+        work: &mut Work,
+    ) -> Done<()> {
+        let sorting = (tallying.sorted(order), sink);
+        match &tallying.sum {
+            Sum::Empty => Ok(()),
+            Sum::Single(ends, group) => self.single(partitions, ends, *group, sorting.1, work),
+            Sum::Backward(seeds) => self.backward(partitions, seeds, sorting, work),
+            Sum::Forward(ends, groups) => self.forward(partitions, ends, *groups, sorting, work),
+        }
     }
 
     fn ends(&self, groups: &[&[i32]], held: &mut Ticket, work: &mut Work) -> Done<Ends> {
@@ -371,8 +444,7 @@ impl Relation {
         partitions: &[&[(i32, i32)]],
         ends: &Ends,
         groups: usize,
-        out: &mut Vec<PairCount>,
-        held: &mut Ticket,
+        sorting: (bool, &mut Sink),
         work: &mut Work,
     ) -> Done<()> {
         let mut scratch = work.ticket();
@@ -407,7 +479,11 @@ impl Relation {
                     }
                 }
             }
-            pass.close(|group| (partition as u32, group), out, held, work)?;
+            pass.close(
+                |group| (partition as u32, group),
+                (sorting.0, &mut *sorting.1),
+                work,
+            )?;
         }
         Ok(())
     }
@@ -435,8 +511,7 @@ impl Relation {
         &self,
         partitions: &[&[(i32, i32)]],
         seeds: &Lists,
-        out: &mut Vec<PairCount>,
-        held: &mut Ticket,
+        sorting: (bool, &mut Sink),
         work: &mut Work,
     ) -> Done<()> {
         let components = self.leaving.count();
@@ -471,7 +546,11 @@ impl Relation {
                     pass.longest[from] = pass.longest[from].max(pass.longest[component]);
                 }
             }
-            pass.close(|partition| (partition, group as u32), out, held, work)?;
+            pass.close(
+                |partition| (partition, group as u32),
+                (sorting.0, &mut *sorting.1),
+                work,
+            )?;
         }
         Ok(())
     }
@@ -483,8 +562,7 @@ impl Relation {
         partitions: &[&[(i32, i32)]],
         ends: &Ends,
         group: u32,
-        out: &mut Vec<PairCount>,
-        held: &mut Ticket,
+        sink: &mut Sink,
         work: &mut Work,
     ) -> Done<()> {
         let components = self.leaving.count();
@@ -531,15 +609,16 @@ impl Relation {
                 }
             }
             if !found.is_zero(0) {
-                held.room(out, 1)?;
-                held.add(found.bytes(0))?;
-                out.push(PairCount {
+                let mut bytes = work.ticket();
+                bytes.add(found.bytes(0))?;
+                let pair = PairCount {
                     partition: partition as u32,
                     group,
                     count: found.take(0, work)?,
                     longest: most as usize,
-                });
+                };
                 found.cleared();
+                sink(pair, bytes, work)?;
             }
         }
         Ok(())
@@ -628,14 +707,14 @@ mod tests {
 
     use num_bigint::BigUint;
 
-    use super::{PairCount, Relation, Tallies};
+    use super::{Order, PairCount, Relation, Tallies};
     use crate::graph::records::Records;
     use crate::query::counts::{Count, MAX_SAFE_INTEGER};
     use crate::query::model::Model;
     use crate::query::relation::{Bounds, Reading};
     use crate::spec::Spec;
     use crate::testing::{ROUTES, Random};
-    use crate::work::unmetered;
+    use crate::work::{Work, unmetered};
 
     struct Routes {
         next: Vec<Vec<usize>>,
@@ -864,7 +943,6 @@ mod tests {
         groups: &[&[i32]],
     ) -> BTreeMap<(u32, u32), (BigUint, usize)> {
         let mut work = unmetered();
-        let mut held = work.ticket();
         let mut scratch = work.ticket();
         let ends = relation
             .ends(groups, &mut scratch, &mut work)
@@ -875,8 +953,10 @@ mod tests {
                 partitions,
                 &ends,
                 groups.len(),
-                &mut forward,
-                &mut held,
+                (true, &mut |pair, _, _| {
+                    forward.push(pair);
+                    Ok(())
+                }),
                 &mut work,
             )
             .expect("forward");
@@ -888,13 +968,56 @@ mod tests {
             .expect("seeds");
         let mut backward = Vec::new();
         relation
-            .backward(partitions, &seeds, &mut backward, &mut held, &mut work)
+            .backward(
+                partitions,
+                &seeds,
+                (true, &mut |pair, _, _| {
+                    backward.push(pair);
+                    Ok(())
+                }),
+                &mut work,
+            )
             .expect("backward");
         let mut single = Vec::new();
         for group in 0..groups.len() as u32 {
             relation
-                .single(partitions, &ends, group, &mut single, &mut held, &mut work)
+                .single(
+                    partitions,
+                    &ends,
+                    group,
+                    &mut |pair, _, _| {
+                        single.push(pair);
+                        Ok(())
+                    },
+                    &mut work,
+                )
                 .expect("single");
+        }
+        let keys = |found: &[PairCount], key: fn(&PairCount) -> (u32, u32)| {
+            found.windows(2).all(|pair| key(&pair[0]) < key(&pair[1]))
+        };
+        assert!(keys(&forward, |pair| (pair.partition, pair.group)));
+        assert!(keys(&backward, |pair| (pair.group, pair.partition)));
+        assert!(keys(&single, |pair| (pair.group, pair.partition)));
+        for order in [Order::Partitions, Order::Groups] {
+            let tallying = relation
+                .tallied(partitions, groups, &mut work)
+                .expect("tallied");
+            let sorted = tallying.sorted(order);
+            let mut summed = Vec::new();
+            let sink = &mut |pair, _, _: &mut Work| {
+                summed.push(pair);
+                Ok(())
+            };
+            relation
+                .summed(tallying, (partitions, order), sink, &mut work)
+                .expect("summed");
+            let key = match order {
+                Order::Partitions => |pair: &PairCount| (pair.partition, pair.group),
+                Order::Groups => |pair: &PairCount| (pair.group, pair.partition),
+            };
+            assert!(!sorted || keys(&summed, key));
+            assert_eq!(by_pair(&summed), by_pair(&forward));
         }
         let forward = by_pair(&forward);
         assert_eq!(forward, by_pair(&backward), "forward and backward agree");
