@@ -155,9 +155,12 @@ pub fn import(
         }
         .root(&given.root, &spec)?;
         let given_digest = digest.finish();
-        let (mut written, reads) = reader.held.macrograph(store, TreeMeter::new(tree_limit))?;
+        let (mut written, reads) =
+            reader
+                .held
+                .macrograph(store, TreeMeter::new(tree_limit), None)?;
         *tree_reads = reads;
-        if written.digest(reader.held)? != given_digest {
+        if written.digest(reader.held, None)? != given_digest {
             return Err(Refused::Macrograph {
                 rule: "notCanonical",
                 message: "The macrograph is not the one its graph writes".into(),

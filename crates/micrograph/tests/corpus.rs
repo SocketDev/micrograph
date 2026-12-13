@@ -10,11 +10,12 @@ use serde_json::{Map, Value, json};
 
 use micrograph::encode::Handles;
 use micrograph::{
-    Builder, Declaration, DocumentText, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits,
-    LoadOptions, MacrographRefused, Meter, Node, OverlayTreeMeter, Overlays, ParamValue, Params,
-    Pieces, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions, Spec, Store, Unknown,
-    UnknownParts, ValidateOptions, ValueCopies, ValueId, ValuesBuilder, compile, core_problems,
-    document_overlays, document_text, import_macrograph, load_overlays, validate, write_loaded,
+    Beneath, Builder, Declaration, DocumentText, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS,
+    Limits, LoadOptions, MacrographRefused, Meter, Node, OverlayTreeMeter, Overlays, ParamValue,
+    Params, Pieces, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions, Spec, Store,
+    Unknown, UnknownParts, ValidateOptions, ValueCopies, ValueId, ValuesBuilder, compile,
+    core_problems, document_overlays, document_text, import_macrograph, load_overlays, validate,
+    write_loaded,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -594,6 +595,7 @@ fn macrograph_answer(
         .iter()
         .map(|overlay| overlay.key.clone())
         .collect();
+    let mut pairs = Vec::new();
     for (at, key) in keys.iter().enumerate() {
         let owner = loaded
             .owners
@@ -615,6 +617,21 @@ fn macrograph_answer(
                 .map_err(unexpected)?
             }
         };
+        pairs.push((overlay, at));
+    }
+    let (mut text, _) = held
+        .macrograph(
+            &mut store,
+            OverlayTreeMeter::new(f64::INFINITY),
+            Some(Beneath {
+                loaded: &mut loaded,
+                numbering: &numbering,
+                overlays: &pairs,
+            }),
+        )
+        .map_err(refusal)?;
+    let beneath = text.text(&mut held, Some(&mut loaded)).map_err(refusal)?;
+    for &(overlay, at) in &pairs {
         let mut copies = ValueCopies::default();
         loaded
             .each_at(at, &mut |pool, path, values| {
@@ -631,9 +648,14 @@ fn macrograph_answer(
             .map_err(refusal)?;
     }
     let (mut text, _) = held
-        .macrograph(&mut store, OverlayTreeMeter::new(f64::INFINITY))
+        .macrograph(&mut store, OverlayTreeMeter::new(f64::INFINITY), None)
         .map_err(refusal)?;
-    text.text(&mut held).map_err(refusal)
+    let written = text.text(&mut held, None).map_err(refusal)?;
+    assert_eq!(
+        beneath, written,
+        "loaded values beneath none held write as held ones"
+    );
+    Ok(written)
 }
 
 // Text read a few bytes at a time, as a stream may give it.

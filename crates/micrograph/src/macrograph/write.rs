@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::graph::records::Records;
@@ -5,11 +6,13 @@ use crate::macrograph::digest::{Digest, canonical};
 use crate::macrograph::layout::{JsonPart, Layout, Shape, Tree, compact};
 use crate::overlay::declarations::{Declared, known_members};
 use crate::overlay::error::Read;
-use crate::overlay::json::{Id, View, write_string};
+use crate::overlay::json::{Id, Pool, View, write_string};
+use crate::overlay::load::Loaded;
 use crate::overlay::ordered::Json;
 use crate::overlay::registry::Declaration;
 use crate::overlay::subject_graph::Graph;
 use crate::overlay::trees::{TreeMeter, Trees};
+use crate::overlay::write::beneath::{Below, Beneath, Loading};
 use crate::overlay::write::declarations::place;
 use crate::overlay::write::held::Held;
 use crate::spec::{Arity, Rewrite, Spec};
@@ -20,12 +23,20 @@ use crate::util::pieces::Cutter;
 use crate::util::seeded::{HashMap, HashSet};
 use crate::work::{Done, error};
 
+/// The values a value is among: those held, or those of the document's
+/// overlays loaded beneath them.
+#[derive(Clone, Copy)]
+pub enum Layer {
+    Held,
+    Loaded,
+}
+
 #[derive(Clone)]
 pub enum Name {
     Static(&'static str),
     Shared(Arc<str>),
-    /// Its symbol in the held values' pool.
-    Value(Symbol),
+    /// Its symbol in the layer's pool.
+    Value(Layer, Symbol),
 }
 
 /// A part of the macrograph (§3a), each list a part read an element at a time.
@@ -36,10 +47,10 @@ pub enum Part {
     Text(Arc<str>),
     /// A record's string, by its symbol in the records.
     String(Symbol),
-    Value(Id),
+    Value(Layer, Id),
     Json(JsonPart),
     Object(Arc<[(Name, Part)]>),
-    Values(Arc<[Id]>),
+    Values(Layer, Arc<[Id]>),
     Ints(Arc<[u32]>),
     Declarations,
     Producers,
@@ -97,6 +108,8 @@ const KIND_NAMES: [&str; 8] = [
 // An overlay as a subject's values hold it: under its key, or a namespace's member.
 struct Keyed {
     overlay: usize,
+    // Its index among the loaded overlays, where it has values beneath those held.
+    loaded: Option<usize>,
     repeatable: bool,
     namespace: Option<Arc<str>>,
     name: Arc<str>,
@@ -228,6 +241,20 @@ struct State {
     prepared: Option<Arc<Prepared>>,
     placement: Option<Arc<Placement>>,
     nodes: Vec<i32>,
+    // The numbering the overlays loaded beneath the values held were read in.
+    beneath: Option<Arc<Numbering>>,
+    near: Vec<Near>,
+}
+
+// The loaded values of one kind's subjects under the scope last asked: each
+// keyed overlay's subjects by last node, ascending, with the range of their values.
+#[derive(Default)]
+struct Near {
+    known: bool,
+    scope: Vec<i32>,
+    positions: Vec<i32>,
+    lasts: Vec<Vec<(i32, u32, u32)>>,
+    values: Vec<Id>,
 }
 
 /// A macrograph's text (§3a), written a line at a time from a store and
@@ -263,17 +290,29 @@ fn declaration_record(declared: &Declared, position: impl Fn(&Declared) -> usize
 }
 
 impl Held {
-    /// The macrograph of the store and the values held (§3a), written as it
-    /// is read. Refuses values of subjects the document has no path for,
-    /// as a micrograph's writer does, and a registry naming an overlay as
-    /// another's namespace. Charges the trees it reads to find the subjects
-    /// to `meter`.
+    /// The macrograph of the store and the values held, and those `beneath`
+    /// where none held stand for them (§3a), written as it is read. Refuses
+    /// values of subjects the document has no path for, as a micrograph's
+    /// writer does, and a registry naming an overlay as another's namespace.
+    /// Charges the trees it reads to find the subjects to `meter`.
     pub fn macrograph(
         &mut self,
         store: &mut Store,
         meter: TreeMeter,
+        beneath: Option<Beneath>,
     ) -> Read<(MacrographText, f64)> {
         self.writable(store)?;
+        let mut beneath = beneath.filter(|beneath| !beneath.overlays.is_empty());
+        if let Some(beneath) = &beneath {
+            self.refuse_unpaired(beneath.loaded, beneath.overlays)?;
+        }
+        let below = beneath.as_mut().map(|beneath| Below {
+            overlays: &beneath.loaded.overlays,
+            trees: RefCell::new(&mut beneath.loaded.trees),
+            numbering: beneath.numbering,
+            pairs: beneath.overlays,
+        });
+        let paired = |at: usize| below.as_ref().and_then(|below| below.paired(at));
         let numbering = store.numbering(store.size())?;
         let records = store.prefix(store.size())?.numbered_records(&numbering)?;
         let spec = store.shared_spec().clone();
@@ -286,7 +325,7 @@ impl Held {
             .enumerate()
             .filter(|&(at, owner)| {
                 matches!(owner.spec, Declaration::Overlay { written: true, .. })
-                    && self.size(at) > 0
+                    && (self.size(at) > 0 || paired(at).is_some())
             })
             .map(|(at, _)| at)
             .collect();
@@ -356,6 +395,7 @@ impl Held {
             };
             let keyed = Keyed {
                 overlay: at,
+                loaded: paired(at).map(|(loaded, _)| loaded),
                 repeatable: *repeatable,
                 namespace,
                 name,
@@ -367,27 +407,53 @@ impl Held {
         }
         let graph = Graph::new(&spec, records.clone());
         let mut trees = Trees::new(spec.clone(), graph, meter);
-        let mut nodes = Vec::new();
+        let in_step = below
+            .as_ref()
+            .is_some_and(|below| below.in_step(&numbering));
+        let (mut nodes, mut claims) = (Vec::new(), Vec::new());
         for (kind, overlays) in &by_kind {
             let mut written = vec![0usize; overlays.len()];
+            let mut loading = Vec::with_capacity(overlays.len());
+            for keyed in overlays {
+                loading.push(match (&below, keyed.loaded) {
+                    (Some(below), Some(at)) => {
+                        let overlay = &below.overlays[at];
+                        let shadowed = self.shadowed(keyed.overlay, overlay, below)?;
+                        Some(Loading::new(overlay, below, &order, in_step, shadowed))
+                    }
+                    _ => None,
+                });
+            }
             trees.for_each(kind, &mut |path| {
                 nodes.clear();
                 nodes.extend(path.iter().map(|&position| order[position as usize]));
-                for (keyed, count) in overlays.iter().zip(written.iter_mut()) {
-                    if self.holds(keyed.overlay, &nodes) {
-                        *count += 1;
+                let each = overlays.iter().zip(written.iter_mut()).zip(&mut loading);
+                for ((keyed, count), loading) in each {
+                    match loading {
+                        _ if self.holds(keyed.overlay, &nodes) => {
+                            *count += 1;
+                            if let Some(loading) = loading {
+                                loading.stand_for(path);
+                            }
+                        }
+                        Some(loading) => {
+                            claims.clear();
+                            loading.value(path, &mut claims)?;
+                        }
+                        None => {}
                     }
                 }
                 Ok(())
             })?;
-            for (keyed, count) in overlays.iter().zip(&written) {
-                let size = self.size(keyed.overlay);
-                if *count != size {
+            let each = overlays.iter().zip(&written).zip(&loading);
+            for ((keyed, count), loading) in each {
+                let unmatched = self.size(keyed.overlay) - count
+                    + loading.as_ref().map_or(0, Loading::unmatched);
+                if unmatched > 0 {
                     let owners = self.owners();
                     return Ok(error(format!(
-                        "Overlay {} has {} values for subjects the document has no {kind} for",
+                        "Overlay {} has {unmatched} values for subjects the document has no {kind} for",
                         owners.written(&owners.all()[keyed.overlay].key),
-                        size - count
                     ))?);
                 }
             }
@@ -419,10 +485,13 @@ impl Held {
             prepared: None,
             placement: None,
             nodes,
+            beneath: beneath.as_ref().map(|beneath| beneath.numbering.clone()),
+            near: KIND_NAMES.iter().map(|_| Near::default()).collect(),
         };
         let root = Writing {
             state: &mut state,
             held: self,
+            loaded: beneath.map(|beneath| beneath.loaded),
         }
         .root()?;
         let object = root
@@ -444,14 +513,19 @@ impl Held {
 impl MacrographText {
     /// The next piece: `size` UTF-16 code units, one fewer where a surrogate
     /// pair would straddle its end, or what is left at the end; none past it.
-    pub fn next(&mut self, held: &mut Held, size: usize) -> Read<Option<String>> {
+    pub fn next(
+        &mut self,
+        held: &mut Held,
+        loaded: Option<&mut Loaded>,
+        size: usize,
+    ) -> Read<Option<String>> {
         let MacrographText {
             state,
             layout,
             cutter,
             ..
         } = self;
-        let mut tree = Writing { state, held };
+        let mut tree = Writing::new(state, held, loaded)?;
         cutter.next(size, |out| layout.advance(&mut tree, out))
     }
 
@@ -468,14 +542,16 @@ impl MacrographText {
     }
 
     /// How many elements the macrograph's member `name` lists; none for no list.
-    pub fn length(&mut self, held: &mut Held, name: &str) -> Read<Option<usize>> {
+    pub fn length(
+        &mut self,
+        held: &mut Held,
+        loaded: Option<&mut Loaded>,
+        name: &str,
+    ) -> Read<Option<usize>> {
         let Some(part) = self.root_member(name).cloned() else {
             return Ok(None);
         };
-        let mut tree = Writing {
-            state: &mut self.state,
-            held,
-        };
+        let mut tree = Writing::new(&mut self.state, held, loaded)?;
         Ok(match tree.shape(&part, false)? {
             Shape::List(len) => Some(len),
             Shape::Object(_) | Shape::Scalar => None,
@@ -484,14 +560,17 @@ impl MacrographText {
 
     /// The macrograph's member `name`, or its element `at` where given, as
     /// `JSON.stringify` writes it; none where it has no such member or element.
-    pub fn json(&mut self, held: &mut Held, name: &str, at: Option<usize>) -> Read<Option<String>> {
+    pub fn json(
+        &mut self,
+        held: &mut Held,
+        loaded: Option<&mut Loaded>,
+        name: &str,
+        at: Option<usize>,
+    ) -> Read<Option<String>> {
         let Some(part) = self.root_member(name).cloned() else {
             return Ok(None);
         };
-        let mut tree = Writing {
-            state: &mut self.state,
-            held,
-        };
+        let mut tree = Writing::new(&mut self.state, held, loaded)?;
         let part = match at {
             None => part,
             Some(at) => match tree.shape(&part, false)? {
@@ -505,30 +584,27 @@ impl MacrographText {
     }
 
     /// The SHA-256 of the macrograph's canonical JSON (§6).
-    pub fn digest(&mut self, held: &mut Held) -> Read<[u8; 32]> {
+    pub fn digest(&mut self, held: &mut Held, loaded: Option<&mut Loaded>) -> Read<[u8; 32]> {
         let object = self
             .root
             .iter()
             .map(|(name, part)| (Name::Static(name), part.clone()))
             .collect();
-        let mut tree = Writing {
-            state: &mut self.state,
-            held,
-        };
+        let mut tree = Writing::new(&mut self.state, held, loaded)?;
         let mut digest = Digest::default();
         canonical(&mut tree, &Part::Object(object), &mut digest)?;
         Ok(digest.finish())
     }
 
     /// The whole text left.
-    pub fn text(&mut self, held: &mut Held) -> Read<String> {
+    pub fn text(&mut self, held: &mut Held, loaded: Option<&mut Loaded>) -> Read<String> {
         let MacrographText {
             state,
             layout,
             cutter,
             ..
         } = self;
-        let mut tree = Writing { state, held };
+        let mut tree = Writing::new(state, held, loaded)?;
         cutter.rest(|out| layout.advance(&mut tree, out))
     }
 }
@@ -536,6 +612,41 @@ impl MacrographText {
 struct Writing<'a> {
     state: &'a mut State,
     held: &'a mut Held,
+    // The overlays loaded beneath the values held, given where the text began with them.
+    loaded: Option<&'a mut Loaded>,
+}
+
+impl<'a> Writing<'a> {
+    fn new(
+        state: &'a mut State,
+        held: &'a mut Held,
+        loaded: Option<&'a mut Loaded>,
+    ) -> Read<Writing<'a>> {
+        let loaded = match (&state.beneath, loaded) {
+            (None, _) => None,
+            (Some(_), Some(loaded)) => Some(loaded),
+            (Some(_), None) => {
+                return Ok(error(
+                    "The text writes overlays loaded beneath the values held, which are not given",
+                )?);
+            }
+        };
+        Ok(Writing {
+            state,
+            held,
+            loaded,
+        })
+    }
+
+    fn pool(&self, layer: Layer) -> &Pool {
+        match (layer, &self.loaded) {
+            (Layer::Loaded, Some(loaded)) => &loaded.values,
+            (Layer::Loaded, None) => {
+                unreachable!("loaded values are read only with their overlays")
+            }
+            (Layer::Held, _) => self.held.pool(),
+        }
+    }
 }
 
 fn object(members: Vec<(Name, Part)>) -> Part {
@@ -555,6 +666,8 @@ impl Writing<'_> {
         }
         members.push(("producers", Part::Producers));
         let packages = self.subjects(Kind::Package, &[])?;
+        // Not kept through the text: the packages, written last, read them again.
+        self.state.near[Kind::Package as usize] = Near::default();
         if !packages.is_empty() {
             members.push(("packages", Part::Packages(packages)));
         }
@@ -630,6 +743,10 @@ impl Writing<'_> {
         for keyed in &self.state.keyed[kind as usize] {
             lasts.extend(self.held.lasts_under(keyed.overlay, &self.state.nodes));
         }
+        self.near(kind, path.len())?;
+        for loaded in &self.state.near[kind as usize].lasts {
+            lasts.extend(loaded.iter().map(|&(last, ..)| last));
+        }
         let mut positions = lasts
             .into_iter()
             .map(|node| self.position(node))
@@ -646,18 +763,72 @@ impl Writing<'_> {
         }
     }
 
+    // The loaded values of `kind`'s subjects under the first `length` nodes asked, kept in `near`.
+    fn near(&mut self, kind: Kind, length: usize) -> Read<()> {
+        let State {
+            nodes,
+            keyed,
+            beneath,
+            near,
+            ..
+        } = &mut *self.state;
+        let (Some(numbering), Some(loaded)) = (beneath, self.loaded.as_deref_mut()) else {
+            return Ok(());
+        };
+        let (keyed, near, scope) = (
+            &keyed[kind as usize],
+            &mut near[kind as usize],
+            &nodes[..length],
+        );
+        if (near.known && near.scope == scope) || keyed.iter().all(|keyed| keyed.loaded.is_none()) {
+            return Ok(());
+        }
+        near.known = false;
+        near.values.clear();
+        near.lasts.resize_with(keyed.len(), Vec::new);
+        near.lasts.iter_mut().for_each(Vec::clear);
+        let positions = &mut near.positions;
+        if numbering.positions_of(scope.iter().copied(), positions) {
+            let spec = loaded.trees.spec().clone();
+            for (keyed, lasts) in keyed.iter().zip(&mut near.lasts) {
+                let Some(at) = keyed.loaded else {
+                    continue;
+                };
+                let (values, mut unnumbered) = (&mut near.values, None);
+                loaded.each_under(at, positions, &mut |last, found| match numbering
+                    .node(&spec, last as usize)
+                {
+                    Some(node) => {
+                        let start = values.len() as u32;
+                        values.extend_from_slice(found);
+                        lasts.push((node, start, values.len() as u32));
+                    }
+                    None => unnumbered = Some(last),
+                })?;
+                if let Some(last) = unnumbered {
+                    return Ok(error(format!("No node at position {last}"))?);
+                }
+                lasts.sort_unstable_by_key(|&(node, ..)| node);
+            }
+        }
+        near.scope.clear();
+        near.scope.extend_from_slice(scope);
+        near.known = true;
+        Ok(())
+    }
+
     // A subject's values: `overlays` and `claims`, each where it has members.
-    fn values(&mut self, kind: Kind, path: &[i32], members: &mut Vec<(Name, Part)>) {
+    fn values(&mut self, kind: Kind, path: &[i32], members: &mut Vec<(Name, Part)>) -> Read<()> {
         self.nodes(path);
-        let keyed = &self.state.keyed[kind as usize];
+        self.near(kind, path.len() - 1)?;
         let (mut found, mut claimed) = (Vec::new(), Vec::new());
         for planned in &self.state.plans[kind as usize] {
             match planned {
-                Planned::Value(at) => self.value_of(&keyed[*at], &mut found, &mut claimed),
+                Planned::Value(at) => self.value_of(kind, *at, &mut found, &mut claimed),
                 Planned::Space(name, space) => {
                     let (mut found_in, mut claimed_in) = (Vec::new(), Vec::new());
                     for &at in space {
-                        self.value_of(&keyed[at], &mut found_in, &mut claimed_in);
+                        self.value_of(kind, at, &mut found_in, &mut claimed_in);
                     }
                     if !found_in.is_empty() {
                         found.push((Name::Shared(name.clone()), object(found_in)));
@@ -674,22 +845,39 @@ impl Writing<'_> {
         if !claimed.is_empty() {
             members.push((Name::Static("claims"), object(claimed)));
         }
+        Ok(())
     }
 
+    // The subject's values of `kind`'s keyed overlay `at`: those held, else those loaded.
     fn value_of(
         &self,
-        keyed: &Keyed,
+        kind: Kind,
+        at: usize,
         found: &mut Vec<(Name, Part)>,
         claimed: &mut Vec<(Name, Part)>,
     ) {
-        let Some(values) = self.held.values(keyed.overlay, &self.state.nodes) else {
-            return;
+        let keyed = &self.state.keyed[kind as usize][at];
+        let nodes = &self.state.nodes;
+        let held = self.held.values(keyed.overlay, nodes);
+        let (layer, values) = match &held {
+            Some(values) => (Layer::Held, values.as_slice()),
+            None => {
+                let near = &self.state.near[kind as usize];
+                let (Some(last), Some(lasts)) = (nodes.last(), near.lasts.get(at)) else {
+                    return;
+                };
+                let Ok(found) = lasts.binary_search_by_key(last, |&(node, ..)| node) else {
+                    return;
+                };
+                let (_, start, end) = lasts[found];
+                (Layer::Loaded, &near.values[start as usize..end as usize])
+            }
         };
         let claims = !keyed.repeatable && values.len() > 1;
         let part = if keyed.repeatable || claims {
-            Part::Values(values.into())
+            Part::Values(layer, values.into())
         } else {
-            Part::Value(values[0])
+            Part::Value(layer, values[0])
         };
         define(if claims { claimed } else { found }, &keyed.name, part);
     }
@@ -903,7 +1091,7 @@ impl Writing<'_> {
             return Ok(error("A package object is under a workspace")?);
         };
         if let Some(&placed) = self.placement(producer)?.placed.get(&(workspace, node)) {
-            self.values(Kind::ProducerPackage, &[producer, placed], &mut members);
+            self.values(Kind::ProducerPackage, &[producer, placed], &mut members)?;
         }
         Ok(object(members))
     }
@@ -929,7 +1117,7 @@ impl Writing<'_> {
                 workspaces,
             },
         ));
-        self.values(Kind::Producer, &[at], &mut members);
+        self.values(Kind::Producer, &[at], &mut members)?;
         Ok(object(members))
     }
 
@@ -963,7 +1151,7 @@ impl Writing<'_> {
         if !unreached.is_empty() {
             members.push((Name::Static("unreached"), Part::Ints(unreached)));
         }
-        self.values(Kind::Workspace, &path, &mut members);
+        self.values(Kind::Workspace, &path, &mut members)?;
         Ok(object(members))
     }
 
@@ -986,7 +1174,7 @@ impl Writing<'_> {
                 },
             ));
         }
-        self.values(Kind::Member, &path, &mut members);
+        self.values(Kind::Member, &path, &mut members)?;
         let lasts = self.subjects(Kind::MemberDependency, &path)?;
         if !lasts.is_empty() {
             members.push((
@@ -1029,7 +1217,7 @@ impl Writing<'_> {
                 Part::Replacements(replacements.into()),
             ));
         }
-        self.values(Kind::Group, &path, &mut members);
+        self.values(Kind::Group, &path, &mut members)?;
         let lasts = self.subjects(Kind::Use, &path)?;
         if !lasts.is_empty() {
             members.push((
@@ -1081,7 +1269,7 @@ impl Writing<'_> {
             Name::Static("dependency"),
             Part::Int(u64::from(prepared.local(last)?)),
         )];
-        self.values(kind, &[path, &[last]].concat(), &mut members);
+        self.values(kind, &[path, &[last]].concat(), &mut members)?;
         Ok(object(members))
     }
 
@@ -1091,7 +1279,7 @@ impl Writing<'_> {
             Name::Static("package"),
             object(vec![(Name::Static("id"), Part::String(id))]),
         )];
-        self.values(Kind::Package, &[package], &mut members);
+        self.values(Kind::Package, &[package], &mut members)?;
         Ok(object(members))
     }
 }
@@ -1104,29 +1292,32 @@ impl Tree for Writing<'_> {
         match name {
             Name::Static(name) => name,
             Name::Shared(name) => name,
-            Name::Value(symbol) => self.held.pool().name(*symbol),
+            Name::Value(layer, symbol) => self.pool(*layer).name(*symbol),
         }
     }
 
     fn canonical(&mut self, part: &Part, out: &mut String) -> bool {
-        let Part::Value(id) = part else {
+        let Part::Value(layer, id) = part else {
             return false;
         };
-        self.held.pool().write(*id, out);
+        self.pool(*layer).write(*id, out);
         true
     }
 
     fn shape(&mut self, part: &Part, _: bool) -> Read<Shape> {
         Ok(match part {
             Part::Int(_) | Part::True | Part::Text(_) | Part::String(_) => Shape::Scalar,
-            Part::Value(id) => match self.held.pool().view(*id) {
-                View::Array(elements) => Shape::List(elements.len()),
-                View::Object(members) => Shape::Object(self.held.pool().present_count(members)),
-                _ => Shape::Scalar,
-            },
+            Part::Value(layer, id) => {
+                let pool = self.pool(*layer);
+                match pool.view(*id) {
+                    View::Array(elements) => Shape::List(elements.len()),
+                    View::Object(members) => Shape::Object(pool.present_count(members)),
+                    _ => Shape::Scalar,
+                }
+            }
             Part::Json(json) => json.shape(),
             Part::Object(members) => Shape::Object(members.len()),
-            Part::Values(values) => Shape::List(values.len()),
+            Part::Values(_, values) => Shape::List(values.len()),
             Part::Ints(values) => Shape::List(values.len()),
             Part::Declarations => Shape::List(self.state.declarations.len()),
             Part::Producers => Shape::List(self.state.producers.len()),
@@ -1146,7 +1337,7 @@ impl Tree for Writing<'_> {
             Part::True => out.push_str("true"),
             Part::Text(text) => write_string(text, out),
             Part::String(symbol) => write_string(self.state.records.resolve(*symbol), out),
-            Part::Value(id) => self.held.pool().write(*id, out),
+            Part::Value(layer, id) => self.pool(*layer).write(*id, out),
             Part::Json(json) => json.scalar(out),
             _ => unreachable!("only a scalar is written whole"),
         }
@@ -1154,15 +1345,15 @@ impl Tree for Writing<'_> {
 
     fn member(&mut self, part: &Part, sorted: bool, at: usize) -> Read<(Option<Name>, Part)> {
         let element = match part {
-            Part::Value(id) => {
-                return Ok(match self.held.pool().view(*id) {
-                    View::Array(elements) => (None, Part::Value(elements[at])),
+            Part::Value(layer, id) => {
+                let pool = self.pool(*layer);
+                return Ok(match pool.view(*id) {
+                    View::Array(elements) => (None, Part::Value(*layer, elements[at])),
                     View::Object(members) => {
-                        let pool = self.held.pool();
                         let &(name, member) = pool
                             .present_at(members, at)
                             .expect("a member is asked by its index");
-                        (Some(Name::Value(name)), Part::Value(member))
+                        (Some(Name::Value(*layer, name)), Part::Value(*layer, member))
                     }
                     _ => unreachable!("a scalar has no members"),
                 });
@@ -1175,7 +1366,7 @@ impl Tree for Writing<'_> {
                 let (name, member) = &members[at];
                 return Ok((Some(name.clone()), member.clone()));
             }
-            Part::Values(values) => Part::Value(values[at]),
+            Part::Values(layer, values) => Part::Value(*layer, values[at]),
             Part::Ints(values) => Part::Int(u64::from(values[at])),
             Part::Declarations => Part::Json(self.state.declarations[at].clone()),
             Part::Producers => self.producer(self.state.producers[at])?,
@@ -1212,6 +1403,7 @@ mod tests {
     fn keyed(overlay: usize, namespace: Option<&str>, name: &str) -> Keyed {
         Keyed {
             overlay,
+            loaded: None,
             repeatable: false,
             namespace: namespace.map(Into::into),
             name: name.into(),

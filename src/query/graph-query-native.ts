@@ -481,10 +481,16 @@ export type GraphQueryNative = {
     builtIns: NativeRegistry,
     options: NativeLoadOptions,
   ): Promise<NativeLoaded>
-  // The macrograph of the values held and their store (§3a), reading at most `treeLimit`
-  // dependencies to find subjects. Refuses as `NativeHeld.write` does, with `budget:treeBudget`
-  // and the limit past it, and with `error:` for an overlay named as another's namespace.
-  macrographOf(held: NativeHeld, treeLimit: number | null): Promise<NativeMacrograph>
+  // The macrograph of the values held and their store (§3a), with `loaded`'s values where none
+  // held stand for them, reading at most `treeLimit` dependencies to find subjects. `overlays`
+  // pairs as `NativeHeld.write` takes them. Refuses as that does, with `budget:treeBudget` and
+  // the limit past it, and with `error:` for an overlay named as another's namespace.
+  macrographOf(
+    held: NativeHeld,
+    loaded: NativeLoaded | null,
+    overlays: number[],
+    treeLimit: number | null,
+  ): Promise<NativeMacrograph>
   // A document's text, refused with `text:` unless I-JSON or, for a micrograph, JSON. A
   // micrograph's is kept if `keep`; a macrograph is read into a graph and its values, reading at
   // most `treeLimit` dependencies to compare it with the macrograph they write. Refuses with
