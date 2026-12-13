@@ -1,6 +1,7 @@
 use std::fmt;
 
 use super::{Builder, Mark, Row, cycle, row_hash, row_of, slots_of};
+use crate::graph::cycles::{first_forbidden_cycle, forbidden_cycle_detail};
 use crate::graph::records::Records;
 use crate::spec::{Arity, Form, Slot};
 use crate::util::i_json::i_json_utf16;
@@ -291,6 +292,20 @@ fn intern_component(
         target if target < 0 => members.binary_search(&!target).ok(),
         _ => None,
     };
+    let spec = builder.spec();
+    if let Some((at, count)) = first_forbidden_cycle(spec, rows, members.iter().copied(), inside) {
+        let first = members[at];
+        let rule = &spec.cycles.rule;
+        let input = Subject {
+            kind: &spec.kinds[rows.kind_of(first) as usize].name,
+            input: Some(first as usize),
+        };
+        let detail = forbidden_cycle_detail(count);
+        return Err(Fail::Record {
+            rule: rule.clone(),
+            message: format!("{rule}: {detail} ({input})"),
+        });
+    }
     let component: Vec<Row> = members
         .iter()
         .map(|&member| row_of(builder.spec(), rows, member))

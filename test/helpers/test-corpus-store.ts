@@ -270,6 +270,18 @@ const ALIKE_GROUPS = [
   { type: 'producer', tool: 'npm', workspaces: [5] },
 ]
 
+// A dependency that depends on itself: a cycle W6 allows, and the acyclic spec does not.
+const SELF_DEPENDENCY = microSBOMText([
+  { type: 'package', id: 'pkg:npm/a@1' },
+  { type: 'dependency', package: 0, dependsOn: [1] },
+  { type: 'dependencyGroup', name: 'main', direct: [1] },
+  { type: 'member', key: 'app', dependencyGroups: [2] },
+  { type: 'workspace', root: 3, members: [3] },
+  { type: 'producer', tool: 'npm', workspaces: [4] },
+])
+
+const SELF_DEPENDENT_BATCH: Input[] = [{ kind: 'package', id: 'pkg:npm/x@1' }, { kind: 'dependency', package: 0, dependsOn: [1] }]
+
 function refusedLoads(): { name: string; text: string }[] {
   const records = reactorRecords()
   const laid = laidOut(MICRO_SBOM_SPEC, records)
@@ -302,7 +314,7 @@ function refusedLoads(): { name: string; text: string }[] {
   ]
 }
 
-function refusedBatches(): { name: string; spec: string; batches: Input[][] }[] {
+function refusedBatches(): { name: string; spec: string; batches: Input[][]; rule?: string }[] {
   return [
     {
       name: 'atlas-root-refused',
@@ -344,10 +356,30 @@ function refusedBatches(): { name: string; spec: string; batches: Input[][] }[] 
       ],
     },
     { name: 'unnumbered-dependency', spec: 'micro-sbom', batches: [listBatch(MICRO_SBOM_SPEC, UNNUMBERED)] },
+    {
+      name: 'acyclic-self-dependency-refused',
+      spec: 'micro-sbom-acyclic',
+      rule: 'W6',
+      batches: [SELF_DEPENDENT_BATCH],
+    },
+    {
+      name: 'acyclic-dependency-cycle-refused',
+      spec: 'micro-sbom-acyclic',
+      rule: 'W6',
+      batches: [
+        [{ kind: 'package', id: 'pkg:npm/x@1' }],
+        [
+          { kind: 'dependency', package: 0, dependsOn: [2] },
+          { kind: 'dependency', package: 0, dependsOn: [1] },
+        ],
+      ],
+    },
   ]
 }
 
 const refused = (answer: StoreAnswer) => 'refused' in answer
+const refusedBy = (rule: string) => (answer: StoreAnswer) =>
+  'refused' in answer && answer.refused.kind === 'record' && answer.refused.rule === rule
 const answers = (expected: StoreAnswer) => (answer: StoreAnswer) => 'text' in answer && JSON.stringify(answer) === JSON.stringify(expected)
 // A store writes a document's node blocks back as they were, and drops the rest.
 function writes(spec: string, doc: string): (answer: StoreAnswer) => boolean {
@@ -411,6 +443,15 @@ export async function storeCases(): Promise<StoreCase[]> {
     await add(`load-${name}`, 'micro-sbom', [{ load: doc }], refused)
     await add(`add-${name}`, 'micro-sbom', [{ documents: [doc] }])
   }
+  await add('self-dependency-loaded', 'micro-sbom', [{ load: SELF_DEPENDENCY }], writes('micro-sbom', SELF_DEPENDENCY))
+  await add('acyclic-load-self-dependency', 'micro-sbom-acyclic', [{ load: SELF_DEPENDENCY }], refusedBy('W6'))
+  await add('acyclic-add-self-dependency', 'micro-sbom-acyclic', [{ documents: [SELF_DEPENDENCY] }], refusedBy('W6'))
+  await add(
+    'acyclic-loaded-refuses-a-cycle',
+    'micro-sbom-acyclic',
+    [{ load: REACTOR, batches: [SELF_DEPENDENT_BATCH] }],
+    refusedBy('W6'),
+  )
   await add('added-alike-groups', 'micro-sbom', [{ documents: [microSBOMText(ALIKE_GROUPS)] }])
   await add(
     'loaded-takes-a-cycle',
@@ -435,8 +476,8 @@ export async function storeCases(): Promise<StoreCase[]> {
     [{ load: REACTOR, batches: [listBatch(MICRO_SBOM_SPEC, reactorRecords())] }],
     writes('micro-sbom', REACTOR),
   )
-  for (const { name, spec, batches } of refusedBatches()) {
-    await add(name, spec, [{ batches }], refused)
+  for (const { name, spec, batches, rule } of refusedBatches()) {
+    await add(name, spec, [{ batches }], rule === undefined ? refused : refusedBy(rule))
   }
   await add('module-of-another-workspace-built', 'micro-sbom', [{ batches: [listBatch(MICRO_SBOM_SPEC, OTHER_WORKSPACE)] }])
   await add('micro-sbom-reactor-batch', 'micro-sbom', [{ batches: [listBatch(MICRO_SBOM_SPEC, reactorRecords())] }])
