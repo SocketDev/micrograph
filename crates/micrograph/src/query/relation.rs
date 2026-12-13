@@ -1453,7 +1453,7 @@ impl Relation {
         let groups: Vec<&[i32]> = self.targets.chunks(1).collect();
         let tallying = self.tallied(&partitions, &groups, work)?;
         let sorted = tallying.sorted(Order::Partitions);
-        self.summed(tallying, &partitions, sink, work)?;
+        self.summed(tallying, (&partitions, Order::Partitions), sink, work)?;
         Ok(sorted)
     }
 
@@ -2313,19 +2313,17 @@ impl Relation {
             }
             Ok(())
         };
+        let order = (partitions.as_slice(), Order::Groups);
         if tallying.sorted(Order::Groups) {
-            listing
-                .relation
-                .summed(tallying, &partitions, &mut take, work)?;
+            listing.relation.summed(tallying, order, &mut take, work)?;
+            drop((partitions, groups, lists));
         } else {
             let mut held = work.ticket();
             let mut found = Vec::new();
-            listing.relation.summed(
-                tallying,
-                &partitions,
-                &mut keeping(&mut found, &mut held),
-                work,
-            )?;
+            listing
+                .relation
+                .summed(tallying, order, &mut keeping(&mut found, &mut held), work)?;
+            drop((partitions, groups, lists));
             charge_sort(found.len(), work)?;
             found.sort_unstable_by_key(|pair| (pair.group, pair.partition));
             for pair in found {
@@ -2333,7 +2331,6 @@ impl Relation {
                 take(pair, work.ticket(), work)?;
             }
         }
-        drop((partitions, groups, lists));
         bound.afforded(work)?;
         listing.apart = targets_disjoint(&listing, &pairs, work)?;
         listing.partitions = pairs.into_vec();

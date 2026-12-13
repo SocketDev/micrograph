@@ -232,11 +232,13 @@ impl Pass {
     fn close(
         &mut self,
         pair: impl Fn(u32) -> (u32, u32),
-        sink: &mut Sink,
+        (sorting, sink): (bool, &mut Sink),
         work: &mut Work,
     ) -> Done<()> {
-        charge_sort(self.touched.len(), work)?;
-        self.touched.sort_unstable();
+        if sorting {
+            charge_sort(self.touched.len(), work)?;
+            self.touched.sort_unstable();
+        }
         for &other in &self.touched {
             let at = other as usize;
             let mut bytes = work.ticket();
@@ -267,7 +269,6 @@ impl Pass {
 /// Takes each pair a tally finds, with a ticket for its count's limbs.
 pub(super) type Sink<'s> = dyn FnMut(PairCount, Ticket, &mut Work) -> Done<()> + 's;
 
-/// A sink that keeps each pair, its count's limbs on `held`.
 pub(super) fn keeping<'s>(
     found: &'s mut Vec<PairCount>,
     held: &'s mut Ticket,
@@ -280,14 +281,12 @@ pub(super) fn keeping<'s>(
     }
 }
 
-/// A key pairs can leave a tally sorted by: partition then group, or group then partition.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Order {
     Partitions,
     Groups,
 }
 
-/// A tally with its direction chosen, before it sums.
 pub(super) struct Tallying {
     sum: Sum,
     _held: Ticket,
@@ -301,7 +300,7 @@ enum Sum {
 }
 
 impl Tallying {
-    /// Whether pairs leave sorted by `order`'s key; each pass gives its pairs ascending.
+    // Each pass gives its pairs ascending when sorting.
     pub(super) fn sorted(&self, order: Order) -> bool {
         !matches!(
             (&self.sum, order),
@@ -364,19 +363,20 @@ impl Relation {
         }
     }
 
-    /// Hands each pair of `tallying` to `sink`, as `Tallying::sorted` says.
+    /// Pairs leave sorted by `order` when `tallying.sorted(order)`.
     pub(super) fn summed(
         &self,
         tallying: Tallying,
-        partitions: &[&[(i32, i32)]],
+        (partitions, order): (&[&[(i32, i32)]], Order),
         sink: &mut Sink,
         work: &mut Work,
     ) -> Done<()> {
+        let sorting = (tallying.sorted(order), sink);
         match &tallying.sum {
             Sum::Empty => Ok(()),
-            Sum::Single(ends, group) => self.single(partitions, ends, *group, sink, work),
-            Sum::Backward(seeds) => self.backward(partitions, seeds, sink, work),
-            Sum::Forward(ends, groups) => self.forward(partitions, ends, *groups, sink, work),
+            Sum::Single(ends, group) => self.single(partitions, ends, *group, sorting.1, work),
+            Sum::Backward(seeds) => self.backward(partitions, seeds, sorting, work),
+            Sum::Forward(ends, groups) => self.forward(partitions, ends, *groups, sorting, work),
         }
     }
 
@@ -444,7 +444,7 @@ impl Relation {
         partitions: &[&[(i32, i32)]],
         ends: &Ends,
         groups: usize,
-        sink: &mut Sink,
+        sorting: (bool, &mut Sink),
         work: &mut Work,
     ) -> Done<()> {
         let mut scratch = work.ticket();
@@ -479,7 +479,11 @@ impl Relation {
                     }
                 }
             }
-            pass.close(|group| (partition as u32, group), sink, work)?;
+            pass.close(
+                |group| (partition as u32, group),
+                (sorting.0, &mut *sorting.1),
+                work,
+            )?;
         }
         Ok(())
     }
@@ -507,7 +511,7 @@ impl Relation {
         &self,
         partitions: &[&[(i32, i32)]],
         seeds: &Lists,
-        sink: &mut Sink,
+        sorting: (bool, &mut Sink),
         work: &mut Work,
     ) -> Done<()> {
         let components = self.leaving.count();
@@ -542,7 +546,11 @@ impl Relation {
                     pass.longest[from] = pass.longest[from].max(pass.longest[component]);
                 }
             }
-            pass.close(|partition| (partition, group as u32), sink, work)?;
+            pass.close(
+                |partition| (partition, group as u32),
+                (sorting.0, &mut *sorting.1),
+                work,
+            )?;
         }
         Ok(())
     }
@@ -699,14 +707,14 @@ mod tests {
 
     use num_bigint::BigUint;
 
-    use super::{PairCount, Relation, Tallies};
+    use super::{Order, PairCount, Relation, Tallies};
     use crate::graph::records::Records;
     use crate::query::counts::{Count, MAX_SAFE_INTEGER};
     use crate::query::model::Model;
     use crate::query::relation::{Bounds, Reading};
     use crate::spec::Spec;
     use crate::testing::{ROUTES, Random};
-    use crate::work::unmetered;
+    use crate::work::{Work, unmetered};
 
     struct Routes {
         next: Vec<Vec<usize>>,
@@ -945,10 +953,10 @@ mod tests {
                 partitions,
                 &ends,
                 groups.len(),
-                &mut |pair, _, _| {
+                (true, &mut |pair, _, _| {
                     forward.push(pair);
                     Ok(())
-                },
+                }),
                 &mut work,
             )
             .expect("forward");
@@ -963,10 +971,10 @@ mod tests {
             .backward(
                 partitions,
                 &seeds,
-                &mut |pair, _, _| {
+                (true, &mut |pair, _, _| {
                     backward.push(pair);
                     Ok(())
-                },
+                }),
                 &mut work,
             )
             .expect("backward");
@@ -990,6 +998,27 @@ mod tests {
         };
         assert!(keys(&forward, |pair| (pair.partition, pair.group)));
         assert!(keys(&backward, |pair| (pair.group, pair.partition)));
+        assert!(keys(&single, |pair| (pair.group, pair.partition)));
+        for order in [Order::Partitions, Order::Groups] {
+            let tallying = relation
+                .tallied(partitions, groups, &mut work)
+                .expect("tallied");
+            let sorted = tallying.sorted(order);
+            let mut summed = Vec::new();
+            let sink = &mut |pair, _, _: &mut Work| {
+                summed.push(pair);
+                Ok(())
+            };
+            relation
+                .summed(tallying, (partitions, order), sink, &mut work)
+                .expect("summed");
+            let key = match order {
+                Order::Partitions => |pair: &PairCount| (pair.partition, pair.group),
+                Order::Groups => |pair: &PairCount| (pair.group, pair.partition),
+            };
+            assert!(!sorted || keys(&summed, key));
+            assert_eq!(by_pair(&summed), by_pair(&forward));
+        }
         let forward = by_pair(&forward);
         assert_eq!(forward, by_pair(&backward), "forward and backward agree");
         assert_eq!(forward, by_pair(&single), "forward and single agree");
