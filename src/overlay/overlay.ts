@@ -157,7 +157,13 @@ type LoadedOverlays = {
 type LoadedOverlay = { readonly native: NativeLoaded; readonly at: number; readonly loaded: LoadedOverlays }
 
 // Values an atomic write states, sent to the engine together: rows as `setMany` takes them.
-type PendingValues = { readonly rows: IntColumn; readonly texts: string[]; readonly textAt: Map<string, number> }
+// A string value's text is found by the string, so it is not written and hashed again.
+type PendingValues = {
+  readonly rows: IntColumn
+  readonly texts: string[]
+  readonly textAt: Map<string, number>
+  readonly stringAt: Map<string, number>
+}
 
 const PENDING_ROWS = 1 << 18
 
@@ -737,7 +743,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     const unpulled = this.loaded && [...this.loaded.unpulled]
     this.nativeCall(() => this.native.begin())
     // Values read from a document are pulled into the engine one subject at a time, before any set on it.
-    this.pending = this.loaded ? undefined : { rows: new IntColumn(), texts: [], textAt: new Map() }
+    this.pending = this.loaded ? undefined : { rows: new IntColumn(), texts: [], textAt: new Map(), stringAt: new Map() }
     this.atomic = {}
     try {
       write()
@@ -766,7 +772,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     if (!pending?.rows.length) {
       return
     }
-    const { rows, texts, textAt } = pending
+    const { rows, texts, textAt, stringAt } = pending
     try {
       this.setInEngine(() => this.native.setMany(rows.view(0, rows.length), texts))
     } catch (error) {
@@ -775,6 +781,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
       rows.truncate(0)
       texts.length = 0
       textAt.clear()
+      stringAt.clear()
     }
   }
 
@@ -815,20 +822,15 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   private stated(name: string, path: readonly number[], value: unknown, claims: boolean): void {
     const overlay = this.overlayOf(name)
     const nodes = this.held(name, overlay, path)
-    const text = graphOverlayValueText(value)
     const pending = this.pending
-    const size = this.store.size
     // A node the store does not hold yet is refused at the set that names it.
-    if (!pending || claims || nodes.some(node => node >= size)) {
+    if (!pending || claims || !this.holdsAll(nodes)) {
+      const text = graphOverlayValueText(value)
       this.flush()
       this.setInEngine(() => (claims ? this.native.claim(overlay, nodes, text) : this.native.set(overlay, nodes, text)))
       return
     }
-    let at = pending.textAt.get(text)
-    if (at === undefined) {
-      at = pending.texts.push(text) - 1
-      pending.textAt.set(text, at)
-    }
+    const at = typeof value === 'string' ? stringAt(pending, value) : textAt(pending, graphOverlayValueText(value))
     const { rows } = pending
     rows.push(overlay)
     rows.push(nodes.length)
@@ -839,6 +841,16 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     if (rows.length >= PENDING_ROWS) {
       this.flush()
     }
+  }
+
+  private holdsAll(nodes: Int32Array): boolean {
+    const size = this.store.size
+    for (const node of nodes) {
+      if (node >= size) {
+        return false
+      }
+    }
+    return true
   }
 
   // The subject's nodes, once the engine holds its loaded values too.
@@ -883,6 +895,24 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   private refused(error: unknown): unknown {
     return graphOverlayEngineError(error, (rule, message) => this.store.refuse(rule, message))
   }
+}
+
+function textAt(pending: PendingValues, text: string): number {
+  let at = pending.textAt.get(text)
+  if (at === undefined) {
+    at = pending.texts.push(text) - 1
+    pending.textAt.set(text, at)
+  }
+  return at
+}
+
+function stringAt(pending: PendingValues, value: string): number {
+  let at = pending.stringAt.get(value)
+  if (at === undefined) {
+    at = textAt(pending, JSON.stringify(value))
+    pending.stringAt.set(value, at)
+  }
+  return at
 }
 
 function valueList(text: string): unknown[] {

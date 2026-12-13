@@ -122,6 +122,13 @@
     [[2],"\"160f\""],
     [[4],"\"2c0f\""]
   ]},
+  "test.claimed": {"kind": "package", "values": [
+    [[1],"{\"level\":\"mid\",\"source\":\"a\"}"],
+    [[2],"{\"level\":\"high\",\"source\":\"a\"}"],
+    [[2],"{\"level\":\"low\",\"source\":\"b\"}"],
+    [[3],"{\"level\":\"low\",\"source\":\"a\"}"],
+    [[3],"{\"level\":\"low\",\"source\":\"b\"}"]
+  ]},
   "test.unknown": {"kind": "package", "values": [
     [[0],"true"]
   ]},

@@ -140,4 +140,28 @@ describe('LockfileWorkspace', () => {
     expect(store.readStored(unreached)).toMatchObject({ package: p, unresolved: true })
     expect(() => written.dependency(99)).toThrow('No dependency stands for id 99')
   })
+
+  it('adds a member too large to add on the calling thread as it adds a small one', async () => {
+    const written: number[][] = []
+    for (const size of [3, 5000]) {
+      const store = newStore()
+      const packages = Array.from({ length: size }, (_, at) => store.add(pkg(`pkg:npm/p${at}@1`)))
+      const workspace = new LockfileWorkspace(store)
+      const { uses } = await workspace.addMember(
+        { key: 'app', groups: [{ name: 'main', direct: [0] }] },
+        lockfileGraph(
+          packages.map(node => ({ package: node })),
+          packages.map((_, at) => (at + 1 < size ? [at + 1] : [])),
+        ),
+        [],
+        [0, size - 1],
+      )
+      const { dependency } = await workspace.commit('app')
+      written.push((uses[0] ?? []).map(id => store.readStored(dependency(id))).map(read => ('package' in read ? read.package : -1)))
+    }
+    expect(written).toEqual([
+      [0, 2],
+      [0, 4999],
+    ])
+  })
 })

@@ -198,6 +198,8 @@ export type NativeLockfileWritten = {
 // keyed `root` as one batch, refused as `NativeStore.commit` refuses one.
 export type NativeLockfileWriter = {
   addMember(member: NativeLockfileMemberInput): Promise<NativeLockfileMember>
+  // `addMember` on this thread.
+  addMemberNow(member: NativeLockfileMemberInput): NativeLockfileMember
   commit(store: NativeStore, root: string): Promise<NativeLockfileWritten>
 }
 
@@ -492,6 +494,7 @@ export type NativeQueryValue =
           | 'why'
           | 'dropped'
           | 'variants'
+          | 'countBy'
           | 'explain'
       }
     >

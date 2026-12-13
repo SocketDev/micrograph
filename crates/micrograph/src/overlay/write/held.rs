@@ -470,8 +470,13 @@ impl Held {
     /// Values as `set_at` takes them, many in one call: each row is the
     /// overlay, the path's length, the path, and the index in `texts` of the
     /// value's JSON text, which is read once however many rows give it.
-    /// Refuses as `set_at` does, at the first row refused.
+    /// Refuses as `set_at` does, at the first row refused. Outside a batch
+    /// it is a batch of its own, so a refusal keeps none of the rows.
     pub fn set_many(&mut self, store: &Store, rows: &[i32], texts: &[String]) -> Read<()> {
+        self.atomically(|held| held.set_rows(store, rows, texts))
+    }
+
+    fn set_rows(&mut self, store: &Store, rows: &[i32], texts: &[String]) -> Read<()> {
         let mut read: Vec<Option<Id>> = vec![None; texts.len()];
         let mut checked: HashSet<(usize, Id)> = HashSet::default();
         let mut rest = rows;
@@ -1167,6 +1172,29 @@ mod tests {
             refusal(held.set(&store, "environment", &[p, w], r#"{"A":"2"}"#)),
             "O3: overlay environment has two values for one workspace"
         );
+    }
+
+    #[test]
+    fn keeps_no_row_of_a_refused_set_many() {
+        let (store, mut held, [p, w, m, n]) = held();
+        let defined = held.overlay("definedAt").expect("an overlay") as i32;
+        let environment = held.overlay("environment").expect("an overlay") as i32;
+        let texts = [r#"{"file":"a"}"#, r#"{"A":"1"}"#, r#"{"A":"2"}"#].map(String::from);
+        let rows = [
+            [defined, 3, p, w, m, 0].as_slice(),
+            &[defined, 3, p, w, n, 0],
+            &[environment, 2, p, w, 1],
+            &[environment, 2, p, w, 2],
+        ]
+        .concat();
+        assert_eq!(
+            refusal(held.set_many(&store, &rows, &texts)),
+            "O3: overlay environment has two values for one workspace"
+        );
+        assert_eq!(held.size(defined as usize), 0);
+        assert_eq!(held.size(environment as usize), 0);
+        held.set_many(&store, &rows[..17], &texts).expect("values");
+        assert_eq!(held.size(defined as usize), 2);
     }
 
     #[test]

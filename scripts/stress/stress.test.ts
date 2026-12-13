@@ -36,6 +36,7 @@ const SMOKE_QUERIES = [
   'graph.many',
   'introducedBy.many',
   'overlay.advised.mirrored.run',
+  'overlay.run.severities',
   'overlay.advised.testOnly.members',
   'overlay.advised.mirrored.only',
   'overlay.severe.dependents',

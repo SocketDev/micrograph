@@ -6,6 +6,7 @@ use serde::Serialize;
 use crate::query::counts::Count;
 use crate::query::engine::{Failure, Nodes, Occurrences, Universe, Value};
 use crate::query::explain::{ExplainItems, Explanation};
+use crate::query::grouped::Grouped;
 use crate::query::relation::{
     Chain, Chained, Cyclic, Depth, Dominated, Dropped, GraphItem, GraphItems, Placed, WhyItem,
     WhyItems,
@@ -630,6 +631,20 @@ impl<'a> Writer<'a> {
                 self.numbers(&variant.workspace)?;
                 self.raw("}");
             }
+            Value::CountBy(found) => match &found[at] {
+                Grouped::Key(key, count) => {
+                    self.raw(r#"{"count":"#);
+                    self.number(*count);
+                    self.raw(r#","key":"#);
+                    self.raw(key);
+                    self.raw("}");
+                }
+                Grouped::None(count) => {
+                    self.raw(r#"{"none":"#);
+                    self.number(*count);
+                    self.raw("}");
+                }
+            },
             Value::Explain(_) => unreachable!("explanations are written from their items"),
         }
         Ok(())
@@ -672,6 +687,7 @@ impl Items {
             Value::All(found) => found.len(),
             Value::Dropped(found) => found.len(),
             Value::Variants(found) => found.len(),
+            Value::CountBy(found) => found.len(),
             Value::Nodes(_) | Value::Subjects(_) | Value::Occurrences(_) => 1,
             Value::Relation(_) => unreachable!("compile refuses a relation as an answer"),
         };
@@ -705,7 +721,7 @@ fn listed(value: &Value) -> Option<&'static str> {
         Value::Nodes(_) | Value::Subjects(_) | Value::Occurrences(_) => return None,
         Value::Relation(_) => unreachable!("compile refuses a relation as an answer"),
         Value::Rewrites(_) => "rewrites",
-        Value::PathCounts(_) => "counts",
+        Value::PathCounts(_) | Value::CountBy(_) => "counts",
         Value::Depths(_) => "depths",
         Value::Components(_) => "components",
         Value::Reaches(_) => "reaches",
@@ -903,6 +919,7 @@ mod tests {
         use crate::query::counts::Count;
         use crate::query::engine::{Nodes, Occurrences, Value, Variant};
         use crate::query::explain::Explanation;
+        use crate::query::grouped::Grouped;
         use crate::query::relation::{
             Chained, Cyclic, Dominated, Dropped, GraphItem, Placed, WhyItem,
         };
@@ -1122,6 +1139,13 @@ mod tests {
                 Value::Why(_) => unreachable!("why's items are written from their items"),
                 Value::Dropped(found) => dropped(&found[at]),
                 Value::Variants(found) => variant(&found[at]),
+                Value::CountBy(found) => match &found[at] {
+                    Grouped::Key(key, count) => json!({
+                        "count": count,
+                        "key": serde_json::from_str::<Json>(key).expect("a key is JSON"),
+                    }),
+                    Grouped::None(none) => json!({ "none": none }),
+                },
                 Value::Explain(_) => unreachable!("explanations are written from their items"),
             };
             serde_json::value::to_raw_value(&written).expect("an item is JSON")

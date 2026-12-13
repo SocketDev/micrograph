@@ -33,6 +33,8 @@ export type LockfileGraph = {
   readonly children: Uint32Array
 }
 
+const NOW_ITEMS = 1 << 13
+
 type Flags = { readonly unresolved?: boolean; readonly incomplete?: boolean }
 
 type LockfileFlag = 'unresolved' | 'incomplete'
@@ -129,23 +131,26 @@ export class LockfileWorkspace<Kind extends string, Input, Stored extends GraphB
         refuseNonIJsonString(name)
       }
       const directs = member.groups.map(({ direct }) => direct)
-      const added = await this.store.engine(
-        this.writer.addMember({
-          key: member.key,
-          ...(member.package === undefined ? {} : { package: storedNode(member.package, 'Package') }),
-          groupNames: member.groups.map(({ name }) => name),
-          groupFlags: Uint32Array.from(member.groups, bitsOf),
-          directStarts: listStarts(directs),
-          direct: flatLists(directs),
-          subjects: graph.subjects,
-          keys: graph.keys,
-          flags: graph.flags,
-          childStarts: graph.childStart,
-          children: graph.children,
-          declarations: Uint32Array.from(declarations),
-          asked: Uint32Array.from(asked),
-        }),
-      )
+      const input = {
+        key: member.key,
+        ...(member.package === undefined ? {} : { package: storedNode(member.package, 'Package') }),
+        groupNames: member.groups.map(({ name }) => name),
+        groupFlags: Uint32Array.from(member.groups, bitsOf),
+        directStarts: listStarts(directs),
+        direct: flatLists(directs),
+        subjects: graph.subjects,
+        keys: graph.keys,
+        flags: graph.flags,
+        childStarts: graph.childStart,
+        children: graph.children,
+        declarations: Uint32Array.from(declarations),
+        asked: Uint32Array.from(asked),
+      }
+      // A small member is added sooner here than through a trip to the threadpool.
+      const added =
+        graph.subjects.length + graph.children.length <= NOW_ITEMS
+          ? this.store.engineNow(() => this.writer.addMemberNow(input))
+          : await this.store.engine(this.writer.addMember(input))
       return {
         declarations: splitLists(added.declarationStarts, added.declarations),
         uses: directs.map((_, group) => Array.from(added.uses.subarray(group * asked.length, (group + 1) * asked.length))),
