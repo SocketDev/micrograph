@@ -79,7 +79,7 @@ beforeAll(async () => {
 
 describe('the stress generator', () => {
   it('writes the same document for the same seed', () => {
-    expect(createHash('sha256').update(text).digest('hex')).toBe('a389b53db827a2518df9422450cdd0ee76c67b55334267644e8b6ab80690eae6')
+    expect(createHash('sha256').update(text).digest('hex')).toBe('4ca786841be22e664be9713197633fda437fdbfac9d6d97a14ee0c0accd458ea')
   })
 
   it('writes a document the spec accepts, lockfile form included', async () => {

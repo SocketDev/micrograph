@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 
 import { canonicalJson, isJsonObject } from '../../src/util/canonical-json.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../../src/overlay/overlay-records.js'
@@ -494,8 +494,8 @@ describe('MicroSBOMOverlays', () => {
       overlays: [
         { n: 'producer', s: [], u: 1, e: [0] },
         { n: 'producer/name', s: [], u: 1, e: ['example-tool'] },
-        { n: 'test.dev', d: 0, s: at([producer, workspace, a]), u: 2, a: [1], e: [true] },
-        { n: 'test.notes', d: 1, s: at([producer]), u: 3, a: [0, 1], e: ['C0', 'C1'] },
+        { n: 'test.dev', d: 0, s: [], u: 3, a: [1], e: [true] },
+        { n: 'test.notes', d: 1, s: [], u: 3, a: [0, 1], e: ['C0', 'C1'] },
       ],
     })
     const doc: MicroSBOM = JSON.parse(JSON.stringify(await overlays.document()))
@@ -541,21 +541,21 @@ describe('MicroSBOMOverlays', () => {
     expect(
       encoded.map(({ n, s, u }) => [n, s, u]),
     ).toEqual([
-      ['definedAt', at([producer, workspace]), 2],
+      ['definedAt', [], 2],
       ['definedAt//file', [], 1],
-      ['environment', at([producer]), 1],
+      ['environment', [], 1],
       ['environment//key', [], 1],
       ['environment//value', [], 1],
       ['producer', [], 1],
       ['producer/name', [], 1],
-      ['writtenAt', at([producer, workspace, lib]), 3],
+      ['writtenAt', [], 6],
       ['writtenAt//file', [], 1],
       ['writtenAt//start', [], 1],
       ['test.dev', at([producer, workspace, lib]), 1],
       ['test.labels', [], 4],
       ['test.labels/', [], 1],
-      ['test.notes', at([producer]), 4],
-      ['test.paths', at([producer, workspace, lib, libMain]), 3],
+      ['test.notes', [], 4],
+      ['test.paths', [], 6],
       ['test.paths/', [], 1],
     ])
     const scopes = encoded.flatMap(({ s }) => (Array.isArray(s) ? s : []))
@@ -2392,6 +2392,40 @@ describe('Lists of items', () => {
 })
 
 describe('defineGraphOverlayRegistry', () => {
+  it('checks minItems, hex bytes and null, and types a list of minItems 1 or more non-empty', async () => {
+    const registry = defineGraphOverlayRegistry({
+      ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+      'example.tags': { subject: 'package', repeatable: false, value: { type: 'list', items: { type: 'string' }, minItems: 2 } },
+      'example.limits': { subject: 'package', repeatable: false, value: { type: 'map', values: { type: 'natural' }, minItems: 1 } },
+      'example.digest': { subject: 'package', repeatable: false, value: { type: 'hex', bytes: 2 } },
+      'example.withdrawn': { subject: 'package', repeatable: false, value: { type: 'null' } },
+    })
+    type Values = GraphOverlayValues<typeof registry>
+    expectTypeOf<Values['example.tags']>().toEqualTypeOf<readonly [string, ...string[]]>()
+    expectTypeOf<Values['example.withdrawn']>().toEqualTypeOf<null>()
+    const { store, guava } = reactor(newStore())
+    const overlays = new MicroSBOMOverlays(store, registry)
+    for (const [name, value] of [['example.tags', ['a']], ['example.limits', {}], ['example.digest', 'ab'], ['example.withdrawn', false]] as const) {
+      expect(() => overlays.state(name, [guava], value)).toThrow(/refuses/)
+    }
+    overlays.set('example.tags', [guava], ['a', 'b'])
+    overlays.set('example.limits', [guava], { cpu: 2 })
+    overlays.set('example.digest', [guava], 'abcd')
+    overlays.set('example.withdrawn', [guava], null)
+    const doc = await overlays.document()
+    expect(await validateMicroSBOM(JSON.stringify(doc), registry)).toEqual([])
+    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, registry)
+    const subject = [await packageIn(read.store, GUAVA)]
+    expect(read.get('example.withdrawn', subject)).toBeNull()
+    expect(read.get('example.digest', subject)).toBe('abcd')
+    expect(await read.document()).toEqual(doc)
+    for (const value of [{ type: 'list', items: { type: 'string' }, minItems: 0 }, { type: 'hex', bytes: 1.5 }] as const) {
+      expect(() => defineGraphOverlayRegistry({ 'example.t': { subject: 'package', repeatable: false, value } })).toThrow(
+        /no whole number of 1 or more/,
+      )
+    }
+  })
+
   it.each([
     [false, ['example.either', 'example.either/count', 'example.either/text']],
     [true, ['example.either', 'example.either//count', 'example.either//text']],

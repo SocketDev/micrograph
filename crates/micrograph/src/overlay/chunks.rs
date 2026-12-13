@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::rc::Rc;
 
 use crate::util::seeded::HashMap;
@@ -183,8 +184,12 @@ pub fn chunk_spot(owner: &str, member: &str) -> String {
 }
 
 /// A member name escaped as in JSON Pointer (RFC 6901, section 3).
-pub fn pointer_token(name: &str) -> String {
-    name.replace('~', "~0").replace('/', "~1")
+pub fn pointer_token(name: &str) -> Cow<'_, str> {
+    if name.contains(['~', '/']) {
+        Cow::Owned(name.replace('~', "~0").replace('/', "~1"))
+    } else {
+        Cow::Borrowed(name)
+    }
 }
 
 /// Reads the lists of scoped records out of their chunks, checking each
@@ -412,7 +417,7 @@ impl<'a> RecordReader<'a> {
         uncounted: &mut Vec<Uncounted>,
     ) -> Counted {
         match &**type_.resolved() {
-            ValueType::List(_) => holding(self.list_items(
+            ValueType::List { .. } => holding(self.list_items(
                 &chunk_spot(owner, "value"),
                 written,
                 before,
@@ -847,7 +852,7 @@ impl<'a> RecordReader<'a> {
 
     fn decode(&mut self, owner: &str, written: Id, type_: &Type, before: u64) -> Read<Decoded> {
         let plain = Decoded::plain(written);
-        if !matches!(&**type_.resolved(), ValueType::List(_)) {
+        if !matches!(&**type_.resolved(), ValueType::List { .. }) {
             return Ok(plain);
         }
         let array = self.pool.as_array(written).map(<[Id]>::to_vec);

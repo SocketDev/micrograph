@@ -429,10 +429,12 @@ function declarationSource(type: GraphValueType, constantOf: (name: string) => s
       return `{ type: ${quoted(type.type)}, name: ${quoted(type.name)}, value: ${constantOf(type.name)} }`
     case 'enum':
       return `{ type: 'enum', values: [${type.values.map(quoted).join(', ')}] }`
+    case 'hex':
+      return type.bytes === undefined ? `{ type: 'hex' }` : `{ type: 'hex', bytes: ${type.bytes} }`
     case 'map':
-      return `{ type: 'map', values: ${declarationSource(type.values, constantOf, indent)} }`
+      return `{ type: 'map', values: ${declarationSource(type.values, constantOf, indent)}${type.minItems === undefined ? '' : `, minItems: ${type.minItems}`} }`
     case 'list':
-      return `{ type: 'list', items: ${declarationSource(type.items, constantOf, indent)} }`
+      return `{ type: 'list', items: ${declarationSource(type.items, constantOf, indent)}${type.minItems === undefined ? '' : `, minItems: ${type.minItems}`} }`
     case 'union':
       return `{\n${inner}type: 'union',\n${inner}alternatives: ${members(type.alternatives)},\n${indent}}`
     case 'object':

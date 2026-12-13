@@ -125,6 +125,16 @@ impl Runs {
         None
     }
 
+    fn last_at(&self, mut position: usize) -> Option<i32> {
+        for run in self.runs() {
+            if let Some(&last) = run.lasts.get(position) {
+                return Some(last);
+            }
+            position -= run.len();
+        }
+        None
+    }
+
     // A run absorbs the next while that is over a quarter its size, so a set
     // moves few subjects and each subject is merged a few times per fourfold growth.
     fn insert(&mut self, last: i32, value: usize) {
@@ -193,6 +203,13 @@ impl Scope {
                 Some((at, few[at].1 as usize))
             }
             Scope::Runs(runs) => runs.find(last),
+        }
+    }
+
+    fn last_at(&self, position: usize) -> Option<i32> {
+        match self {
+            Scope::Few(few) => few.get(position).map(|&(last, _)| last),
+            Scope::Runs(runs) => runs.last_at(position),
         }
     }
 
@@ -323,6 +340,12 @@ impl Overlay {
         let scope = self.scope(seed, prefix)?;
         let (position, value) = self.scopes[scope as usize].find(last)?;
         Some((Subject { scope, last }, position, self.first(value)))
+    }
+
+    pub fn names(&self, scope: u32, position: usize, path: &[i32]) -> bool {
+        let (prefix, last) = split(path);
+        self.scopes[scope as usize].last_at(position) == Some(last)
+            && self.scope_path(scope) == prefix
     }
 
     pub fn find(&self, seed: &RandomState, path: &[i32]) -> Option<(Subject, Id)> {

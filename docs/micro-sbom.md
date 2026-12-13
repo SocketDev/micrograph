@@ -64,6 +64,7 @@ This is a context-free grammar in EBNF, over JSON values instead of characters.
 | `[T*]`, `[T+]` | a JSON array of zero or more, or one or more, `T` |
 | `k?: [T+]` | absent, or one or more `T`: an empty list is written by leaving the member out (W5) |
 | `Nat` | a JSON integer ≥ 0, written without fraction or exponent |
+| `Pos` | a `Nat` ≥ 1 |
 | `String`, `Json` | any JSON string; any JSON value |
 | `-- …` | a comment |
 
@@ -318,6 +319,12 @@ An assembler reads the graph from its producers and owns its format's joins and 
 
 An overlay is one kind of statement about a MicroSBOM: what one producer, or a host, says beside the structure. A reader asks for the overlays it needs by name. Each overlay depends only on the core, so a writer adds one without touching another.
 
+### Node or overlay
+
+- A fact is a node or an edge only where §1 names it: a kind's identity fields, or an edge of its table. Any other fact is an overlay value.
+- A value is on the subject it is about: a package wherever it occurs on `package`, as one producer resolved it on `producerPackage`, and where it occurs on `use` or `memberDependency`; a group's on `group`, not on each of its uses.
+- Equal values cost little: a record lists each distinct value once (Forms), at the scopes that cost least (Writing).
+
 ### Subjects and their order
 
 An overlay's spec names one subject kind. A subject is an occurrence, not a node: workspaces, members and groups are shared when alike (§5), so a group two members list is two subjects. The core alone fixes each kind's order. A subject is written as its **path**, the indices of the records that lead to it, each in its kind's block:
@@ -344,9 +351,11 @@ An overlay's spec names one subject kind. A subject is an occurrence, not a node
 Declaration ::= { name: String,
                   (subject: String, repeatable?: true | shared: true)?,
                   value: Type, uses?: [DeclarationAt+] }
-Type        ::= { type: "string" | "hex" | "natural" | "true" | "boolean" | "json" }
+Type        ::= { type: "string" | "natural" | "true" | "null" | "boolean" | "json" }
+              | { type: "hex", bytes?: Pos }
               | { type: "enum", values: [String*] }
-              | { type: "list", items: Type } | { type: "map", values: Type }
+              | { type: "list", items: Type, minItems?: Pos }
+              | { type: "map", values: Type, minItems?: Pos }
               | { type: "object", properties: { (String: Type)* }, required?: [String+] }
               | { type: "union", alternatives: { (String: Type)+ } }
               | { ref: String }         -- the type of `uses` of that name
@@ -399,7 +408,11 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
   - Cut values, digests and sizes follow content, so renumbering moves no boundary, and equal lists give equal trees whoever writes them.
   - A cut value only chooses where chunks end. No identity rests on it: chunks are equal (W8) by name and canonical JSON, records refer to indices, never to cut values, and elements whose cut values collide stay distinct.
   - **Spot:** the name of the record holding the list, `/`, and the member holding it: `at`, `entries`, `values`, `lengths` or `column`, or `value` for a value's own list. A package's long list of `example.affects` advisories is chunked into `example.affects/value/chunk` records, the record's long `entries` into `example.affects/entries/chunk`, and the long `aliases` of an advisory into `example.advisory/aliases/value/chunk`.
-- **Writing.** The builder writes one record per subject's parent scope (its path without the last index) that has a value, and one per item space's spot that has a value: records by declaration, those with none first, then by name, each name's in the order the walk first reaches their scopes. Another writer starts from the parent scope too, and has a reason for any other. It writes the declarations its records name, and those they use.
+- **Writing.** The builder writes one record per item space's spot that has a value, and for each overlay the records of the scopes that cost least: records by declaration, those with none first, then by name, each name's in the order the walk first reaches their scopes. It writes the declarations its records name, and those they use.
+  - **Scopes:** a subject's parent scope is its path without the last index. A scope's best cost is 0 where none of its subjects has a value; a parent scope's is its record's cost; a scope above one's is the lesser of its record's cost and the sum of the best costs of the scopes one level below it, a tie going to its record. The overlay's records are those the best cost of `[]` counts.
+  - **Cost:** a record's is 64, plus, for a Column or a Sparse with `values`, its estimate (Choosing a form) and each of its `values`' size plus 1; for a Sparse with `entries`, each entry's size plus 1, and *s*·(*d*(*n*/*s*) + 1) for `at` where it has one.
+  - **Size:** a value's is the number of UTF-8 bytes of its canonical JSON as written (Written values), a list in place.
+  - So the same values written, item numbers included, give the same records. Another writer may choose other scopes, and has a reason for them.
 
 ### Forms
 
@@ -431,7 +444,7 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
 
 ### Registry
 
-The registry is open: a host registers each overlay it writes or reads, with its name, subject kind, whether it is repeatable and its value type; no other check of its values is registered. A host registers each shared type by its name, marked `shared`, with its value type and no subject. A registry is built with `defineGraphOverlayRegistry` from its declarations, an object's `properties` and a union's `alternatives` as objects by name. It types each overlay's values as exactly those its value type accepts, takes a union's alternatives in code-unit order, and refuses one with a `/` or `#` in a name, a union of fewer than two alternatives, an object requiring a member it does not have, a value type giving one type name two types, or a value type sharing a type it does not register as that shared type. Builders and readers take the registry as a parameter.
+The registry is open: a host registers each overlay it writes or reads, with its name, subject kind, whether it is repeatable and its value type; no other check of its values is registered. A host registers each shared type by its name, marked `shared`, with its value type and no subject. A registry is built with `defineGraphOverlayRegistry` from its declarations, an object's `properties` and a union's `alternatives` as objects by name. It types each overlay's values as those its value type accepts, a list with a `minItems` as non-empty, takes a union's alternatives in code-unit order, and refuses one with a `/` or `#` in a name, a union of fewer than two alternatives, a `bytes` or `minItems` that is no `Pos`, an object requiring a member it does not have, a value type giving one type name two types, or a value type sharing a type it does not register as that shared type. Builders and readers take the registry as a parameter.
 
 The built-ins are the CycloneDX and SPDX overlays (`CYCLONEDX_OVERLAYS`, `SPDX_OVERLAYS`) and these (`MICRO_SBOM_OVERLAYS`, `src/overlay/overlay-registry.ts`): every reader has them, and documents do not declare them. Any other registry entry is declared (Records): Socket's, a host's, and one with a built-in's name and another spec.
 
@@ -443,7 +456,7 @@ The built-ins are the CycloneDX and SPDX overlays (`CYCLONEDX_OVERLAYS`, `SPDX_O
 | `declarations` | memberDependency | yes | `Location`: where the member declares, or constrains, the dependency |
 | `writtenAt` | memberDependency | yes | `Location`: where the package manager writes the dependency for the member, such as a lockfile entry |
 
-- **Value types:** `string`, `hex` (lowercase hex digits, two to a byte, at least one byte), `natural`, `true`, `boolean`, an `enum` of strings, `json` (any JSON, written in place), a `list`, a `map` from strings, an `object` of named members, a `union` of two or more named alternatives, or a named type by `ref`. An overlay set declares named types under `types` and lists under `shared` those whose values form one item space across the document; a union lists its alternatives in code-unit order. A named type does not hold itself. A reader refuses an overlay set, overlay or type with a member it does not know; a named type may also have a `description`.
+- **Value types:** `string`, `hex` (lowercase hex digits, two to a byte, at least one byte, and `bytes` bytes where given), `natural`, `true`, `null`, `boolean`, an `enum` of strings, `json` (any JSON, written in place), a `list`, a `map` from strings, each with at least `minItems` elements or entries where given, an `object` of named members, a `union` of two or more named alternatives, or a named type by `ref`. An overlay set declares named types under `types` and lists under `shared` those whose values form one item space across the document; a union lists its alternatives in code-unit order. A named type does not hold itself. A reader refuses an overlay set, overlay or type with a member it does not know; a named type may also have a `description`.
 - **`Location`** is `{ file: Path, start?: Nat, end?: Nat }`: the whole file, or the region from `start` to `end`, in a unit the producer states.
 - **Host overlays** take a namespaced name (`example.source`). Two hosts' overlays of one name are two declarations, so they compose apart (Records).
 - **Positions that become one subject.** Several dependencies a producer records can become one node (§5), so one subject. A repeatable overlay's subject then lists every value they had. A single-valued overlay's must agree (Claims).
@@ -619,13 +632,13 @@ A Maven reactor: modules `a` and `b` share a parent. `a` uses guava, which uses 
     {"s":"pom.xml","t":"maven","w":[0]}
   ],
   "o": [
-    {"a":[0],"e":[[0]],"n":"declarations","s":[0,0,0],"u":2},
+    {"a":[0],"e":[[0]],"n":"declarations","s":[],"u":6},
     {"e":[961],"n":"declarations//end","s":[],"u":1},
     {"e":["a/pom.xml"],"n":"declarations//file","s":[],"u":1},
     {"e":[812],"n":"declarations//start","s":[],"u":1},
-    {"e":[[2],[0],[1]],"n":"definedAt","s":[0,0],"u":3},
+    {"e":[[2],[0],[1]],"n":"definedAt","s":[],"u":3},
     {"e":["a/pom.xml","b/pom.xml","pom.xml"],"n":"definedAt//file","s":[],"u":3},
-    {"e":[[0,1]],"n":"environment","s":[0],"u":1},
+    {"e":[[0,1]],"n":"environment","s":[],"u":1},
     {"e":["java","maven"],"n":"environment//key","s":[],"u":2},
     {"e":["21.0.3","3.9.9"],"n":"environment//value","s":[],"u":2},
     {"e":[0],"n":"producer","s":[],"u":1},
@@ -641,10 +654,10 @@ A Maven reactor: modules `a` and `b` share a parent. `a` uses guava, which uses 
 - guava is direct in `a`'s groups, and a group's `direct` points at the dependency it uses, so those need no replacement.
 - Packages sort by `id` in code-unit order; members sort by key, so the root is member 2.
 - `a`'s two groups are one `main` and one `test` node: nothing in the core says `test` is for development. A host that needs that registers an overlay on groups.
-- Each overlay has one record, at its subjects' parent scope, and each item space one per spot, all with few mostly distinct values (3*k* > *s*), so each is a Sparse with `entries`.
-- A `Location` is an item: `definedAt`'s are sorted by content, so `a/pom.xml` is item 0. The member subjects of workspace `[0, 0]` are the parent, `a` and `b`, in the workspace's order, so `definedAt` lists item 2, `pom.xml`, first.
+- Each overlay has one record, at scope `[]`, which costs no more than its subjects' parent scope (Writing), and each item space one per spot, all with few mostly distinct values (3*k* > *s*), so each is a Sparse with `entries`.
+- A `Location` is an item: `definedAt`'s are sorted by content, so `a/pom.xml` is item 0. The member subjects are the parent, `a` and `b`, in the workspace's order, so `definedAt` lists item 2, `pom.xml`, first.
 - `environment`'s map is the list of its entries, items of `environment/`, whose keys and values have records of their own.
-- `a`'s member dependencies, under scope `[0, 0, 0]`, are guava (dependency 1) then failureaccess 1.0.2 (dependency 0); guava, the first, is declared in a region of `a/pom.xml`.
+- The member dependencies are the parent's, none, then `a`'s, guava (dependency 1) and failureaccess 1.0.2 (dependency 0), then `b`'s four; guava, the first, is declared in a region of `a/pom.xml`.
 
 The same document as a macrograph (§3a):
 

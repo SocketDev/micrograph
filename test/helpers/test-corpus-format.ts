@@ -195,14 +195,13 @@ function formCases(): WriteCase[] {
     const repeatable = label === 'repeatable'
     const overlay = repeatable ? 'test.use' : 'test.producerPackage'
     const perSubject = Array.from({ length: count }, (_, at) => valueAt(at))
-    const scope = (repeatable ? core.subjects['group'] : core.subjects['producer']) ?? []
     cases.push({
       name: `forms/${label}`,
       from: 'reference',
       registry: 'test',
       nodes: core.nodes,
       values: repeatable ? useValues(core, overlay, perSubject) : producerPackageValues(core, overlay, perSubject),
-      expected: writtenDocument('test', core.nodes, [referenceOverlayRecord(overlay, scope, perSubject, repeatable)]),
+      expected: writtenDocument('test', core.nodes, [referenceOverlayRecord(overlay, [], perSubject, repeatable)]),
     })
   }
   const wide = flatCore(200)
@@ -213,7 +212,7 @@ function formCases(): WriteCase[] {
     registry: 'test',
     nodes: wide.nodes,
     values: producerPackageValues(wide, 'test.producerPackage', values),
-    expected: writtenDocument('test', wide.nodes, [referenceOverlayRecord('test.producerPackage', wide.subjects['producer'] ?? [], values, false)]),
+    expected: writtenDocument('test', wide.nodes, [referenceOverlayRecord('test.producerPackage', [], values, false)]),
   })
   return cases
 }
@@ -231,8 +230,6 @@ function words(prefix: string, length: number): string[] {
 function chunkCases(): WriteCase[] {
   const count = 12
   const core = flatCore(count)
-  const producer = core.subjects['producer'] ?? []
-  const group = core.subjects['group'] ?? []
   const note = (at: number) => (at % 3 ? { id: `n${at % 4}` } : { text: 'x'.repeat(at), '10': at, '9': [{ b: 1, a: [] }] })
   const lists = Array.from({ length: count }, (_, at) =>
     at % 4 === 3
@@ -255,7 +252,7 @@ function chunkCases(): WriteCase[] {
       registry: 'test',
       nodes: core.nodes,
       values: producerPackageValues(core, 'test.lists', lists),
-      expected: writtenDocument('test', core.nodes, [referenceOverlayRecord('test.lists', producer, lists, false)]),
+      expected: writtenDocument('test', core.nodes, [referenceOverlayRecord('test.lists', [], lists, false)]),
     },
     {
       name: 'chunks/spots',
@@ -264,8 +261,8 @@ function chunkCases(): WriteCase[] {
       nodes: core.nodes,
       values: [...useValues(core, 'chunks.items', items), ...producerPackageValues(core, 'chunks.tags', tags)],
       expected: writtenDocument('chunks', core.nodes, [
-        referenceOverlayRecord('chunks.items', group, items, true),
-        referenceOverlayRecord('chunks.tags', producer, tags, false),
+        referenceOverlayRecord('chunks.items', [], items, true),
+        referenceOverlayRecord('chunks.tags', [], tags, false),
       ]),
     },
   ]
@@ -593,6 +590,13 @@ function exampleWith(affects: readonly unknown[], hashes: readonly unknown[] = [
   )
 }
 
+// RS §10 with, for each overlay `values` names, its values on the packages, as the reference writes them.
+function exampleOf(values: Readonly<Record<string, readonly unknown[]>>): Doc {
+  const { graph, scoped } = exampleParts()
+  const records = Object.entries(values).map(([name, perPackage]) => referenceOverlayRecord(name, [], perPackage, false))
+  return JSON.parse(writtenDocument('example', graph, records, scoped))
+}
+
 type Edit = (record: Record<string, unknown>) => unknown
 
 function named(block: GraphRecordBlock, record: unknown): Record<string, unknown> {
@@ -724,6 +728,17 @@ function declarationCases(valid: Doc): ValidateCase[] {
     Object.fromEntries(Object.entries(record).filter(([name]) => name !== member))
   const adding = (...added: Record<string, unknown>[]) => (records: Record<string, unknown>[]) => [...records, ...added]
   const affectsRecord = (declaration: number) => ({ at: [0], declaration, entries: ['x'], name: 'example.t', scope: [], subjects: 5 })
+  const aliasesOf = (aliases: Record<string, unknown>) =>
+    at(
+      0,
+      set({
+        value: {
+          properties: { aliases, id: { type: 'string' }, summary: { type: 'string' } },
+          required: ['id', 'summary'],
+          type: 'object',
+        },
+      }),
+    )
   const cases: [string, Doc][] = [
     ['no-name', declaring(valid, at(1, without('name')))],
     ['slash-name', declaring(valid, at(1, set({ name: 'example/affects' })))],
@@ -753,6 +768,10 @@ function declarationCases(valid: Doc): ValidateCase[] {
     ['uses-descending', declaring(valid, adding({ name: 'T', value: { type: 'natural' } }, { name: 'U', uses: [2, 0], value: { ref: 'T' } }))],
     ['type-uncompiled', declaring(valid, at(1, set({ value: { type: 'list' } })))],
     ['use-unnamed', declaring(valid, at(1, set({ value: { type: 'string' } })))],
+    ['min-items-zero', declaring(valid, aliasesOf({ items: { type: 'string' }, minItems: 0, type: 'list' }))],
+    ['min-items-fraction', declaring(valid, aliasesOf({ items: { type: 'string' }, minItems: 1.5, type: 'list' }))],
+    ['hex-bytes-zero', declaring(valid, aliasesOf({ items: { bytes: 0, type: 'hex' }, type: 'list' }))],
+    ['enum-min-items', declaring(valid, aliasesOf({ items: { minItems: 1, type: 'enum', values: ['a'] }, type: 'list' }))],
     [
       'other-spelling',
       declaring(
@@ -858,6 +877,17 @@ function overlayCases(): ValidateCase[] {
   const sha256 = { alg: 'SHA-256', content: 'cd02' }
   const claimed = exampleWith([], [undefined, new ReferenceClaims([sha256, sha1]), sha1, undefined, undefined])
   const claimedEach = exampleWith([], [0, 1, 2, 3, 4].map(() => new ReferenceClaims([sha1, sha256])))
+  const grammar = exampleOf({
+    'example.digest': at(1, 'ab01'),
+    'example.tags': at(2, ['a', 'b']),
+    'example.limits': at(3, { cpu: 2 }),
+    'example.fixed': [{ in: null }, { in: '1.0.0' }, undefined, undefined, undefined],
+    'example.withdrawn': at(4, null),
+  })
+  const tagsChunked = exampleOf({ 'example.tags': at(2, words('tag-', 400)) })
+  if (chunkCount(tagsChunked) === 0) {
+    throw new Error('The chunked minItems case needs tags the reference writes in chunks')
+  }
   const sizes = exampleWith([], [], [undefined, 7, 'large', 12, undefined])
   const sizesClaimed = exampleWith([], [], [undefined, new ReferenceClaims([7, 'large']), 7, undefined, undefined])
   const { declarations, chunks } = MICRO_SBOM_SPEC
@@ -921,6 +951,13 @@ function overlayCases(): ValidateCase[] {
     { name: 'O3/unheld-item', document: editedOverlays(valid, { 'example.advisory/aliases/': set({ entries: ['a', 'b', 'c'], subjects: 3 }) }), expected: ['O3'] },
     { name: 'O3/union-both', document: editedOverlays(hashes, { 'example.hash/content/text': set({ at: undefined, entries: ['Text', 'Not hex'] }) }), expected: ['O3'] },
     { name: 'O3/union-later', document: editedOverlays(hashes, { 'example.hash/content/text': set({ entries: ['cafe'] }) }), expected: ['O3'] },
+    { name: 'O/valid-grammar', document: grammar, expected: [] },
+    { name: 'O/valid-min-items-chunked', document: tagsChunked, expected: [] },
+    { name: 'O3/hex-bytes', document: editedOverlays(grammar, { 'example.digest': set({ entries: ['qw=='] }) }), expected: ['O3'] },
+    { name: 'O3/list-min-items', document: editedOverlays(grammar, { 'example.tags': set({ entries: [[0]] }) }), expected: ['O3'] },
+    { name: 'O3/map-min-items', document: editedOverlays(grammar, { 'example.limits': set({ entries: [[]] }) }), expected: ['O3'] },
+    { name: 'O3/null-other', document: editedOverlays(grammar, { 'example.withdrawn': set({ entries: [false] }) }), expected: ['O3'] },
+    { name: 'O3/null-union-later', document: editedOverlays(grammar, { 'example.fixed/in/version': set({ entries: [null] }) }), expected: ['O3'] },
     { name: 'O/valid-own-union', document: sizes, expected: [] },
     { name: 'O/valid-own-union-claims', document: sizesClaimed, expected: [] },
     { name: 'O1/own-union-scope', document: editedOverlays(sizes, { 'example.size/text': set({ scope: [0] }) }), expected: ['O1'] },

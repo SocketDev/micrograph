@@ -412,8 +412,14 @@ fn retyped(at: &Type, keys: &HashMap<String, String>) -> Type {
                 value: retyped(value, keys),
             })
         }
-        ValueType::List(items) => Arc::new(ValueType::List(retyped(items, keys))),
-        ValueType::Map(values) => Arc::new(ValueType::Map(retyped(values, keys))),
+        ValueType::List { items, min_items } => Arc::new(ValueType::List {
+            items: retyped(items, keys),
+            min_items: *min_items,
+        }),
+        ValueType::Map { values, min_items } => Arc::new(ValueType::Map {
+            values: retyped(values, keys),
+            min_items: *min_items,
+        }),
         ValueType::Union(alternatives) => Arc::new(ValueType::Union(
             alternatives
                 .iter()
