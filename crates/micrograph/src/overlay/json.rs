@@ -87,6 +87,13 @@ pub struct Pool {
     // The table holds every node, or none until the next add or find.
     indexed: bool,
     absent: Option<Id>,
+    // Fresh on creation and on every truncation, so one edition of one size holds one set of values.
+    edition: u64,
+}
+
+fn edition() -> u64 {
+    static EDITIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    EDITIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Default for Pool {
@@ -100,6 +107,7 @@ impl Default for Pool {
             table: HashTable::new(),
             indexed: true,
             absent: None,
+            edition: edition(),
         }
     }
 }
@@ -695,6 +703,7 @@ impl Pool {
         elements.truncate(mark.elements);
         members.truncate(mark.members);
         self.strings.truncate(mark.strings);
+        self.edition = edition();
         if self
             .absent
             .is_some_and(|absent| absent.index() >= mark.nodes)

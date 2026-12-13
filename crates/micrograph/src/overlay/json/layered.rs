@@ -8,7 +8,8 @@ use crate::work::{Done, error};
 pub struct Top {
     // Its nodes hold ids and symbols of both layers, so only `Layered` reads it.
     values: Pool,
-    // The base's ids and symbols, which it numbers after.
+    // The base's edition, ids and symbols, which it numbers after.
+    edition: u64,
     ids: u32,
     symbols: u32,
 }
@@ -21,6 +22,7 @@ impl Top {
     pub fn over(base: &Pool) -> Done<Top> {
         Ok(Top {
             values: Pool::default(),
+            edition: base.edition,
             ids: numbered(base.len())?,
             symbols: numbered(base.strings.count())?,
         })
@@ -38,7 +40,12 @@ pub struct Layered<'a> {
 impl<'a> Layered<'a> {
     /// Indexes `base` to find its values; the index stays until `base.drop_index()`.
     pub fn new(base: &'a mut Pool, top: &'a mut Top) -> Done<Layered<'a>> {
-        if (numbered(base.len())?, numbered(base.strings.count())?) != (top.ids, top.symbols) {
+        let begun = (
+            base.edition,
+            numbered(base.len())?,
+            numbered(base.strings.count())?,
+        );
+        if begun != (top.edition, top.ids, top.symbols) {
             return error("Values are laid over another pool than they were begun over");
         }
         base.index();
@@ -270,8 +277,13 @@ mod tests {
     fn refuses_a_base_other_than_its_top_was_begun_over() {
         let (mut base, _) = base();
         let mut top = Top::over(&base).expect("a top");
+        let mark = base.mark();
         parsed(&mut base, "2");
         assert!(Layered::new(&mut base, &mut top).is_err());
+        base.truncate(mark);
+        assert!(Layered::new(&mut base, &mut top).is_err());
+        let (mut alike, _) = self::base();
+        assert!(Layered::new(&mut alike, &mut top).is_err());
     }
 
     #[test]
