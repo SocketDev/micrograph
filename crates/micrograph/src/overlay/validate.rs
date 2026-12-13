@@ -24,6 +24,7 @@ use crate::overlay::subject_graph::Graph;
 use crate::overlay::trees::{TreeMeter, Trees};
 use crate::spec::Spec;
 use crate::util::i_json::text_refused;
+use crate::util::interner::Symbol;
 
 /// What validating an overlay's values found: the breaks of its values in
 /// walk order, and its subjects' paths, flat, where they are kept.
@@ -59,6 +60,8 @@ pub struct OverlayProblems {
     /// The declarations and undeclared records skipped (E3).
     pub unknown: UnknownParts,
 }
+
+type ChunkIdentity<'a> = (&'a str, Id, &'a [(Symbol, Id)]);
 
 /// The overlay rules (O1 to O4, and W8 of declarations and chunks) on a
 /// document whose core breaks none; a host limit on reading stops it.
@@ -107,7 +110,7 @@ pub fn overlay_problems(
         None => item_budget(text)?,
     };
     let chunks = &spec.chunks.name;
-    let mut chunk_at: HashMap<(&str, Id), usize> = HashMap::default();
+    let mut chunk_at: HashMap<ChunkIdentity, usize> = HashMap::default();
     let mut ordered: Vec<_> = overlay.chunks.iter().collect();
     ordered.sort_by_key(|(at, _)| **at);
     for (&at, record) in ordered {
@@ -123,7 +126,7 @@ pub fn overlay_problems(
             ));
             continue;
         };
-        if let Some(first) = chunk_at.insert((&record.name, value), at) {
+        if let Some(first) = chunk_at.insert((&record.name, value, &record.unknown), at) {
             problems.push(Problem::in_block(
                 "W8",
                 chunks,

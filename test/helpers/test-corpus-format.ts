@@ -603,6 +603,13 @@ function named(block: GraphRecordBlock, record: unknown): Record<string, unknown
   return isObject(record) ? Object.fromEntries(Object.entries(record).map(([key, value]) => [names.get(key) ?? key, value])) : {}
 }
 
+function lastChunkWith(doc: Doc, members: Readonly<Record<string, unknown>>): Doc {
+  const { chunks } = MICRO_SBOM_SPEC
+  const records = blockOf(doc, chunks)
+  const last = records.at(-1)
+  return { ...doc, [chunks.key]: [...records.slice(0, -1), isObject(last) ? { ...last, ...members } : last] }
+}
+
 function blockOf(doc: Doc, block: GraphRecordBlock): unknown[] {
   const found = doc[block.key]
   return Array.isArray(found) ? found : []
@@ -997,6 +1004,7 @@ function overlayCases(): ValidateCase[] {
     { name: 'O4/no-chunk', document: editedOverlays(chunked, { 'example.advisory/aliases': ninePlaced(chunkCount(chunked)) }), expected: ['O4'] },
     { name: 'W8/declaration-twice', document: { ...valid, [declarations.key]: [...blockOf(valid, declarations), blockOf(valid, declarations)[0]] }, expected: ['W8'] },
     { name: 'W8/chunk-twice', document: editedOverlays(chunked, {}, { chunks: [named(chunks, blockOf(chunked, chunks)[0])] }), expected: ['W8'] },
+    { name: 'W8/chunk-new-member-tells-apart', document: lastChunkWith(editedOverlays(chunked, {}, { chunks: [named(chunks, blockOf(chunked, chunks)[0])] }), { later: 1 }), expected: [] },
     { name: 'O3/chunk-no-value', document: editedOverlays(chunked, {}, { chunks: [{ name: 'example.advisory/aliases/value/chunk' }] }), expected: ['O3'] },
     { name: 'O1/chunk-of-no-list', document: editedOverlays(valid, {}, { chunks: [{ name: 'example.advisory/id', value: ['x'] }] }), expected: ['O1'] },
     { name: 'O1/no-scope', document: editedOverlays(valid, { 'example.affects': set({ scope: undefined }) }), expected: ['O1'] },
