@@ -4,6 +4,7 @@ use super::Relation;
 use crate::query::hits::Lists;
 use crate::query::subjects::{charge_sort, sorted_unique};
 use crate::util::bytes::HeapBytes;
+use crate::util::lists::{has_bit, set_bit};
 use crate::work::{Done, Held, Ticket, Work};
 
 /// One item of `dropped` (query language §5).
@@ -30,9 +31,9 @@ type Item = (Vec<i32>, Vec<i32>, Ticket);
 struct Search<'a> {
     edges: &'a Lists,
     nodes: &'a [i32],
-    removed: Vec<bool>,
+    removed: Vec<u64>,
     // States with a path to a removed state or to a watched node's state.
-    relevant: Vec<bool>,
+    relevant: Vec<u64>,
     node_of: Vec<u32>,
     // Nodes below a removed state, or naming a package one or a removed node names.
     watched: Vec<bool>,
@@ -44,7 +45,7 @@ struct Search<'a> {
     epoch: u32,
     queue: Vec<i32>,
     seeds: Vec<i32>,
-    _held: Ticket,
+    held: Ticket,
 }
 
 impl HeapBytes for Search<'_> {
@@ -218,16 +219,18 @@ impl Relation {
             work,
         )?;
         let count = distinct.len();
-        let words = 2 * size + 4 * size * size_of::<u32>() + 2 * count * size_of::<u32>();
+        let bits = size.div_ceil(64);
+        let words = 2 * bits * size_of::<u64>() + 2 * (size + count) * size_of::<u32>();
         held.add(words)?;
-        let relevant: Vec<bool> = (0..size as i32)
-            .map(|state| hit[self.component(state)])
-            .collect();
-        let removed: Vec<bool> = self
-            .nodes
-            .iter()
-            .map(|node| targets.contains(node))
-            .collect();
+        let (mut relevant, mut removed) = (vec![0u64; bits], vec![0u64; bits]);
+        for (state, node) in self.nodes.iter().enumerate() {
+            if hit[self.component(state as i32)] {
+                set_bit(&mut relevant, state);
+            }
+            if targets.contains(node) {
+                set_bit(&mut removed, state);
+            }
+        }
         drop((
             ids, distinct, below, targets, asked_set, dropping, hit, scratch,
         ));
@@ -244,9 +247,9 @@ impl Relation {
             kept_node: vec![0; count],
             listed_node: vec![0; count],
             epoch: 0,
-            queue: Vec::with_capacity(size),
-            seeds: Vec::with_capacity(size),
-            _held: held,
+            queue: Vec::new(),
+            seeds: Vec::new(),
+            held,
         }))
     }
 }
@@ -261,7 +264,7 @@ impl Search<'_> {
         self.seeds.clear();
         work.steps(roots.len())?;
         for &root in roots {
-            self.reach(root, epoch);
+            self.reach(root, epoch)?;
         }
         let mut held = work.ticket();
         let mut kept = Vec::new();
@@ -277,7 +280,7 @@ impl Search<'_> {
             let next = self.edges.of(state);
             work.steps(next.len() + 1)?;
             for &to in next {
-                self.reach(to, epoch);
+                self.reach(to, epoch)?;
             }
         }
         let mut nodes = Vec::new();
@@ -286,7 +289,7 @@ impl Search<'_> {
         while let Some(&state) = self.seeds.get(head) {
             head += 1;
             let id = self.node_of[state as usize] as usize;
-            let removed = self.removed[state as usize];
+            let removed = has_bit(&self.removed, state as usize);
             if self.listed_node[id] != epoch && (removed || self.kept_node[id] != epoch) {
                 self.listed_node[id] = epoch;
                 if !removed {
@@ -304,6 +307,7 @@ impl Search<'_> {
                 let to = to as usize;
                 if self.kept[to] != epoch && self.seen[to] != epoch {
                     self.seen[to] = epoch;
+                    self.held.room(&mut self.seeds, 1)?;
                     self.seeds.push(to as i32);
                 }
             }
@@ -329,17 +333,20 @@ impl Search<'_> {
         Ok(Some((nodes, sorted, held)))
     }
 
-    fn reach(&mut self, state: i32, epoch: u32) {
+    fn reach(&mut self, state: i32, epoch: u32) -> Done<()> {
         let at = state as usize;
-        if self.removed[at] {
+        if has_bit(&self.removed, at) {
             if self.seen[at] != epoch {
                 self.seen[at] = epoch;
+                self.held.room(&mut self.seeds, 1)?;
                 self.seeds.push(state);
             }
-        } else if self.relevant[at] && self.kept[at] != epoch {
+        } else if has_bit(&self.relevant, at) && self.kept[at] != epoch {
             self.kept[at] = epoch;
+            self.held.room(&mut self.queue, 1)?;
             self.queue.push(state);
         }
+        Ok(())
     }
 }
 
