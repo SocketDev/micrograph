@@ -206,8 +206,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
    * holds since: the registry's overlays by their names, every other
    * declared one by its declaration. Skips undeclared records of names no
    * built-in has, and throws for the first record the overlay checks refuse.
-   * Keeps each record in its form, so its cost follows the document and its
-   * distinct trees, not its subjects.
+   * Keeps each record in its form.
    */
   static async read<S extends GraphOverlayStore, Values>(
     store: S,

@@ -3,6 +3,8 @@ use std::hash::BuildHasher;
 use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 
+use crate::util::bytes::HeapBytes;
+
 /// Lists of numbers by id, each distinct list interned once.
 #[derive(Default)]
 pub struct ListIndex {
@@ -61,6 +63,12 @@ impl ListIndex {
         let start = self.pool.len() as u32;
         self.pool.extend_from_slice(list);
         (start, self.pool.len() as u32)
+    }
+}
+
+impl HeapBytes for ListIndex {
+    fn heap_bytes(&self) -> usize {
+        self.pool.heap_bytes() + self.bounds.heap_bytes() + self.ids.allocation_size()
     }
 }
 

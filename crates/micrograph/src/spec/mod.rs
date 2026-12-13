@@ -488,6 +488,14 @@ impl Spec {
         self.walk_index.get(name).map(|&at| &self.walks[at])
     }
 
+    pub fn walk_at(&self, name: &str) -> Option<usize> {
+        self.walk_index.get(name).copied()
+    }
+
+    pub fn subject_at(&self, name: &str) -> Option<usize> {
+        self.subject_index.get(name).copied()
+    }
+
     pub fn domain_walk(&self) -> Done<(&Domain, &Walk)> {
         match &self.domain {
             Some(domain) => Ok((domain, self.walk_named(&domain.walk)?)),

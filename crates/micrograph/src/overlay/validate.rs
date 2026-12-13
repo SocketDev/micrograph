@@ -356,8 +356,8 @@ pub struct ValidateOptions {
     /// untrusted document can make far larger than itself.
     pub lockfile_form: bool,
     pub item_budget: Option<f64>,
-    /// Bounds the subject trees listed and the subjects the overlay walk
-    /// visits, each charged once.
+    /// Bounds the dependencies read to list subject trees and the subjects
+    /// the overlay walk visits.
     pub tree_budget: f64,
 }
 
