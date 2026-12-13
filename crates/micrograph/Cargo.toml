@@ -15,7 +15,7 @@ num-bigint = "0.4"
 rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "raw_value"] }
 stacker = "0.1"
 
 [dev-dependencies]

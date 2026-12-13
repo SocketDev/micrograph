@@ -489,10 +489,6 @@ export class GraphOverlayOwners {
     return this.builtIns.has(name)
   }
 
-  get builtInNames(): Iterable<string> {
-    return this.builtIns.keys()
-  }
-
   builtInOf(name: string): GraphOverlayOwner | undefined {
     const found = this.byBuiltIn.get(name)
     if (found) {

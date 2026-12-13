@@ -29,6 +29,15 @@ pub fn number(value: f64) -> String {
     }
 }
 
+/// The array index a property name is (ECMA-262), if any.
+pub fn array_index(name: &str) -> Option<u32> {
+    let canonical = name == "0" || (!name.is_empty() && !name.starts_with('0'));
+    if !canonical || !name.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    name.parse::<u32>().ok().filter(|&index| index != u32::MAX)
+}
+
 /// Orders strings by UTF-16 code units, as JavaScript compares them.
 pub fn compare_code_units(a: &str, b: &str) -> std::cmp::Ordering {
     let (x, y) = (a.as_bytes(), b.as_bytes());

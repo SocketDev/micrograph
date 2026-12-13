@@ -55,8 +55,8 @@ pub fn query_rules() -> Vec<&'static str> {
 }
 
 // The wrapper reads only Status::GenericFailure errors, by the kind on their first
-// line: `query:<rule>`, `record:<rule>`, `overlay:<rule>`, `budget:<budget>`, `spec:`,
-// `text:` or `error:`.
+// line: `query:<rule>`, `record:<rule>`, `overlay:<rule>`, `macrograph:<rule>`,
+// `budget:<budget>`, `spec:`, `text:` or `error:`.
 pub(crate) fn thrown(fail: Fail) -> Error {
     match fail {
         Fail::Query { rule, message } => Error::new(

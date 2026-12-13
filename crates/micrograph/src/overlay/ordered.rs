@@ -5,7 +5,7 @@ use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use crate::overlay::json::write_string;
 use crate::util::bytes::HeapBytes;
-use crate::util::js::{compare_code_units, number};
+use crate::util::js::{array_index, compare_code_units, number};
 
 /// A JSON value with its objects' members in the order `JSON.parse` gives
 /// them, as a registry's and a declaration's types are read.
@@ -178,11 +178,6 @@ fn in_property_order(members: Vec<(String, Json)>) -> Vec<(String, Json)> {
     indices.sort_by_key(|(name, _)| array_index(name));
     indices.extend(names);
     indices
-}
-
-fn array_index(name: &str) -> Option<u32> {
-    let index: u32 = name.parse().ok()?;
-    (index != u32::MAX && index.to_string() == name).then_some(index)
 }
 
 #[cfg(test)]

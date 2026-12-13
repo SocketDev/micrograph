@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest'
 
-import { isObject } from '../../src/format/document.js'
+import { engine } from '../../src/engine/engine.js'
+import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
+import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import { microSBOMMacrograph } from '../../src/format/macrograph.js'
 import { MicroSBOMMacrographError, importMicroSBOM } from '../../src/format/micro-sbom-import.js'
 import { GraphTextError } from '../../src/graph/graph-errors.js'
+import { nativeOverlayRegistries } from '../../src/overlay/document-overlays.js'
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { GraphOverlayError } from '../../src/overlay/overlay-forms.js'
 import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
-import { MicroSBOMBudgetError } from '../../src/overlay/subject-index.js'
+import { GraphTreeMeter, MicroSBOMBudgetError } from '../../src/overlay/subject-index.js'
 import { MicroSBOMRecordError } from '../../src/store/store.js'
 import { build as workspaceModules } from '../../examples/workspace-modules/build.js'
 import {
@@ -470,6 +473,50 @@ describe('importMicroSBOM', () => {
       moved++
     }
     expect(moved).toBeGreaterThan(0)
+  })
+
+  it('charges the walks of a macrograph it refuses', async () => {
+    const meter = new GraphTreeMeter()
+    for (const [at, doc] of (await generatedDocuments(10)).entries()) {
+      const parsed: unknown = JSON.parse(await asMacrograph(await withValues(doc, at + 1)))
+      if (isObject(parsed) && movesToSecond(parsed)) {
+        await expect(
+          importMicroSBOM(JSON.stringify(parsed), identity, GENERATED_REGISTRY, { meter }),
+        ).rejects.toHaveProperty('rule', 'notCanonical')
+        break
+      }
+    }
+    expect(meter.used).toBeGreaterThan(0)
+  })
+
+  it('refuses an overlay or claim a macrograph names twice', async () => {
+    const [doc = []] = await generatedDocuments(1)
+    const macrograph = await asMacrograph(await withValues(doc, 4))
+    for (const twice of [
+      '"test.workspace":{"id":"n0"},"test.workspace":{"id":"n1"},',
+      '"test.workspace":{"id":"n0"},"test.\\u0077orkspace":{"id":"n1"},',
+    ].map(members => macrograph.replace(/"overlays": ?\{/, `"overlays":{${members}`)).concat(
+      macrograph.replace(
+        /"overlays": ?\{/,
+        '"claims":{"test.workspace":[{"id":"n0"}],"test.workspace":[{"id":"n1"}]},"overlays":{',
+      ),
+    )) {
+      expect(twice).not.toBe(macrograph)
+      const error = await refusal(twice)
+      expect(error).toBeInstanceOf(GraphTextError)
+      expect(error).toHaveProperty('message', expect.stringContaining('duplicate member'))
+    }
+  })
+
+  it('refuses macrograph text that is not UTF-8 or no JSON as text', async () => {
+    const registries = nativeOverlayRegistries(MICRO_SBOM_SPEC, GENERATED_REGISTRY, MICRO_SBOM_BUILT_INS)
+    for (const text of [
+      new Uint8Array([...new TextEncoder().encode('{"encoding":"macrograph","a":"'), 0xff, 0x22, 0x7d]),
+      new TextEncoder().encode('{"encoding":"macrograph",'),
+    ]) {
+      const reader = engine().macrographReader(MICRO_SBOM_SPEC.native, ...registries, text, false, null)
+      await expect(reader.read()).rejects.toThrow(/^text:\n/)
+    }
   })
 
   it('charges its walks to the budget it is given', async () => {

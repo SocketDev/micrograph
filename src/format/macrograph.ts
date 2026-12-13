@@ -1,13 +1,11 @@
-import { canonicalJson, refuseNonIJsonString } from '../util/canonical-json.js'
-import { MICRO_SBOM_NAME, MICRO_SBOM_VERSION, isObject } from './document.js'
+import { refuseNonIJsonString } from '../util/canonical-json.js'
+import { MICRO_SBOM_NAME, MICRO_SBOM_VERSION } from './document.js'
 import { engine } from '../engine/engine.js'
 import { graphOverlayEngineError } from '../overlay/document-overlays.js'
 
 import type { MicroSBOMListFlags } from './document.js'
 import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 import type { GraphDeclarationRecord } from '../overlay/overlay-declarations.js'
-import type { GraphTreeMeter } from '../overlay/subject-index.js'
-import type { NativeMacrograph } from '../query/graph-query-native.js'
 
 export type MicroSBOMMacrographOverlays = { [name: string]: unknown }
 
@@ -28,17 +26,6 @@ export type MicroSBOMMacrographPackage = {
 export type MicroSBOMMacrographSomeValues =
   | { overlays: MicroSBOMMacrographOverlays; claims?: MicroSBOMMacrographOverlays }
   | { overlays?: MicroSBOMMacrographOverlays; claims: MicroSBOMMacrographOverlays }
-
-/** `overlays` and `claims` as given, none where neither has members. */
-export function macrographSomeValues(
-  overlays: MicroSBOMMacrographOverlays | undefined,
-  claims: MicroSBOMMacrographOverlays | undefined,
-): MicroSBOMMacrographSomeValues | undefined {
-  if (overlays) {
-    return claims ? { overlays, claims } : { overlays }
-  }
-  return claims ? { claims } : undefined
-}
 
 export type MicroSBOMMacrographPackageValues = {
   package: { id: string }
@@ -105,133 +92,6 @@ export async function microSBOMMacrograph<P, Values>(
   }
   const macrograph: MicroSBOMMacrograph = JSON.parse(pieces.join(''))
   return macrograph
-}
-
-/** Where `macrograph` differs from the one `overlays` writes, if anywhere. */
-export async function macrographDifference<P, Values>(
-  overlays: MicroSBOMOverlays<P, Values>,
-  macrograph: MicroSBOMMacrograph,
-  meter: GraphTreeMeter,
-): Promise<string | undefined> {
-  const written = await overlays.writtenMacrograph(meter)
-  try {
-    return await rootDifference(written, macrograph)
-  } catch (error) {
-    throw graphOverlayEngineError(error)
-  } finally {
-    written.close()
-  }
-}
-
-// As `difference`, reading a written list an element at a time.
-async function rootDifference(written: NativeMacrograph, given: unknown): Promise<string | undefined> {
-  if (!isObject(given)) {
-    return ''
-  }
-  const parsed = (text: string | null): unknown => (text === null ? undefined : JSON.parse(text))
-  for (const name of new Set([...written.members(), ...Object.keys(given)])) {
-    const at = `.${name}`
-    const value = given[name]
-    const length = written.length(name)
-    if (length === null) {
-      const found = difference(parsed(await written.json(name, null)), value, at)
-      if (found !== undefined) {
-        return found
-      }
-      continue
-    }
-    if (!Array.isArray(value)) {
-      return at
-    }
-    const elements: unknown[] = value
-    for (let index = 0; index < length; index++) {
-      const found = difference(parsed(await written.json(name, index)), elements[index], `${at}[${index}]`)
-      if (found !== undefined) {
-        return found
-      }
-    }
-    if (length !== elements.length) {
-      return `${at}[${length}]`
-    }
-  }
-  return undefined
-}
-
-function difference(
-  written: unknown,
-  given: unknown,
-  at: string,
-): string | undefined {
-  if (typeof written !== 'object' || written === null) {
-    return written === given ? undefined : at
-  }
-  if (Array.isArray(written)) {
-    if (!Array.isArray(given)) {
-      return at
-    }
-    const elements: unknown[] = given
-    const listed: unknown[] = written
-    for (const [index, element] of listed.entries()) {
-      const found = difference(element, elements[index], `${at}[${index}]`)
-      if (found !== undefined) {
-        return found
-      }
-    }
-    return listed.length === elements.length ? undefined : `${at}[${listed.length}]`
-  }
-  if (!isObject(written) || !isObject(given)) {
-    return at
-  }
-  const names = new Set([...Object.keys(written), ...Object.keys(given)])
-  for (const name of names) {
-    const path = `${at}.${name}`
-    const found =
-      name === 'overlays' || name === 'claims'
-        ? sameJson(written[name], given[name], path)
-        : difference(written[name], given[name], path)
-    if (found !== undefined) {
-      return found
-    }
-  }
-  return undefined
-}
-
-function sameJson(
-  written: unknown,
-  given: unknown,
-  at: string,
-): string | undefined {
-  const same =
-    written !== undefined &&
-    given !== undefined &&
-    (identical(written, given) ||
-      canonicalJson(written) === canonicalJson(given))
-  return same ? undefined : at
-}
-
-function identical(written: unknown, given: unknown, grouped = true): boolean {
-  if (!isObject(written) || !isObject(given)) {
-    return false
-  }
-  const names = Object.keys(written)
-  return (
-    names.length === Object.keys(given).length &&
-    names.every(name => {
-      const value = written[name]
-      const other = given[name]
-      if (Array.isArray(value) && Array.isArray(other)) {
-        const elements: unknown[] = other
-        return (
-          value.length === elements.length &&
-          value.every((element, index) => element === elements[index])
-        )
-      }
-      return (
-        Object.hasOwn(given, name) &&
-        (value === other || (grouped && identical(value, other, false)))
-      )
-    })
-  )
 }
 
 /**

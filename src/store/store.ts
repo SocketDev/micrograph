@@ -55,7 +55,7 @@ export class MicroSBOMRecordError extends Error {
   }
 }
 
-function refusal(rule: string, message: string): MicroSBOMRecordError {
+export function microSBOMRecordError(rule: string, message: string): MicroSBOMRecordError {
   const known = RECORD_RULES.find(name => name === rule)
   if (known === undefined) {
     throw new Error(`The spec names a rule ${rule} the types do not`)
@@ -67,7 +67,7 @@ const MICRO_SBOM_BUILDER: GraphBuilderSpec<MicroSBOMKind, StoredInput> = {
   spec: SPEC,
   kinds: MICRO_SBOM_KINDS,
   inputOf: microSBOMNodeInputOf,
-  refuse: refusal,
+  refuse: microSBOMRecordError,
 }
 
 export type MicroSBOMNumbering = GraphBuilderNumbering<MicroSBOMKind>
@@ -123,5 +123,5 @@ export async function composeMicroSBOMs<P>(
 
 /** A document's nodes in order, reading only the members §3 names. */
 export async function microSBOMNodesOf(doc: Uint8Array | string): Promise<StoredInput[]> {
-  return graphDocumentRecords(SPEC, doc, refusal, record => microSBOMNodeInputOf(graphRecordReader(record)))
+  return graphDocumentRecords(SPEC, doc, microSBOMRecordError, record => microSBOMNodeInputOf(graphRecordReader(record)))
 }

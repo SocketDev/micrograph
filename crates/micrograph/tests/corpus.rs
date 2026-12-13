@@ -11,10 +11,10 @@ use serde_json::{Map, Value, json};
 use micrograph::encode::Handles;
 use micrograph::{
     Builder, Declaration, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits, LoadOptions,
-    Meter, Node, OverlayTreeMeter, Overlays, ParamValue, Params, Pieces, Problem, RUN_CHUNK_BYTES,
-    Records, Refusal, Registry, RunOptions, Spec, Store, Unknown, UnknownParts, ValidateOptions,
-    ValueCopies, ValueId, ValuesBuilder, compile, core_problems, document_overlays, load_overlays,
-    validate, write_loaded,
+    MacrographRefused, Meter, Node, OverlayTreeMeter, Overlays, ParamValue, Params, Pieces,
+    Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions, Spec, Store, Unknown,
+    UnknownParts, ValidateOptions, ValueCopies, ValueId, ValuesBuilder, compile, core_problems,
+    document_overlays, import_macrograph, load_overlays, validate, write_loaded,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -634,6 +634,28 @@ fn macrograph_answer(
         .macrograph(&mut store, OverlayTreeMeter::new(f64::INFINITY))
         .map_err(refusal)?;
     text.text(&mut held).map_err(refusal)
+}
+
+// The micrograph a macrograph's graph and values write, read as a host reads it.
+fn imported_answer(
+    spec: &Arc<Spec>,
+    macrograph: &str,
+    registry: &Registry,
+) -> Result<String, String> {
+    let mut store = Store::new(spec.clone());
+    let mut held = Held::new(registry, built_ins())?;
+    match import_macrograph(
+        macrograph,
+        &mut store,
+        &mut held,
+        false,
+        f64::INFINITY,
+        &mut 0.0,
+    ) {
+        Ok(imported) => Ok(imported.document),
+        Err(MacrographRefused::Macrograph { rule, message }) => Err(format!("{rule}: {message}")),
+        Err(MacrographRefused::Read(read)) => Err(refusal(read)),
+    }
 }
 
 #[test]
@@ -1285,6 +1307,14 @@ fn roundtrip_corpus() {
             )),
             Err(stopped) => failed.push(format!("{}: {stopped}", text(&case["name"]))),
         }
+        match imported_answer(&spec, &macrograph, &registry) {
+            Ok(document) if document == micrograph => {}
+            Ok(document) => failed.push(format!(
+                "{} imported\n  expected {micrograph}\n  found    {document}",
+                text(&case["name"])
+            )),
+            Err(stopped) => failed.push(format!("{} imported: {stopped}", text(&case["name"]))),
+        }
     }
     assert!(run > 0, "the corpus has no round trips");
     assert!(
@@ -1359,4 +1389,24 @@ fn write_corpus() {
         failed.len(),
         failed.join("\n")
     );
+}
+
+#[test]
+fn refuses_a_macrograph_that_is_no_json_as_text() {
+    let spec = Arc::new(Spec::compile(&read("specs/micro-sbom.json")).expect("a spec"));
+    let mut store = Store::new(spec);
+    let mut held = Held::new(&built_ins(), built_ins()).expect("held");
+    let read = import_macrograph(
+        r#"{"encoding":"macrograph","#,
+        &mut store,
+        &mut held,
+        false,
+        f64::INFINITY,
+        &mut 0.0,
+    );
+    assert!(matches!(
+        read,
+        Err(MacrographRefused::Read(Refusal::Fail(Fail::Text(message))))
+            if message.starts_with("Document text: is no JSON")
+    ));
 }

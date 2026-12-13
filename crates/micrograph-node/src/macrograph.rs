@@ -1,16 +1,142 @@
 use std::panic::{self, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use napi::{Env, Task};
+use napi::bindgen_prelude::Buffer;
+use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 
-use micrograph::{Fail, MacrographText, OverlayTreeMeter, Refusal, lay_out_macrograph};
+use micrograph::{
+    Fail, Held, Imported, MacrographRefused, MacrographText, OverlayTreeMeter, Refusal, Registry,
+    Spec, Store, lay_out_macrograph,
+};
 
 use crate::held::{Bound, NativeHeld, unbroken_values};
+use crate::overlay::{NativeRegistry, registries};
 use crate::pool::Queued;
 use crate::store::{Shared, unbroken};
-use crate::{closed as closed_error, failed, locked, overlay_refused, thrown};
+use crate::{
+    NativeSpec, NativeUnknown, closed as closed_error, failed, locked, native_unknown,
+    overlay_refused, thrown,
+};
+
+/// The micrograph a macrograph's graph and values write, and the parts its
+/// reader skipped.
+#[napi(object, object_from_js = false)]
+pub struct NativeImported {
+    pub document: Buffer,
+    pub unknown: Vec<NativeUnknown>,
+}
+
+/// `document`, a macrograph's I-JSON text, to read once; `treeLimit`, the
+/// most dependencies it may read to find subjects.
+#[napi]
+pub struct NativeMacrographReader {
+    task: Mutex<Option<ImportTask>>,
+    tree_reads: Arc<AtomicU64>,
+}
+
+#[napi]
+pub fn macrograph_reader(
+    spec: &NativeSpec,
+    registry: &NativeRegistry,
+    built_ins: &NativeRegistry,
+    document: Buffer,
+    drop_unknown: bool,
+    tree_limit: Option<f64>,
+) -> napi::Result<NativeMacrographReader> {
+    let (registry, built_ins) = registries(&spec.spec, registry, built_ins)?;
+    let tree_reads = Arc::new(AtomicU64::new(0.0f64.to_bits()));
+    Ok(NativeMacrographReader {
+        task: Mutex::new(Some(ImportTask {
+            spec: spec.spec.clone(),
+            registry,
+            built_ins,
+            document,
+            drop_unknown,
+            tree_limit: tree_limit.unwrap_or(f64::INFINITY),
+            tree_reads: tree_reads.clone(),
+        })),
+        tree_reads,
+    })
+}
+
+#[napi]
+impl NativeMacrographReader {
+    /// Reads the macrograph on the engine's threads; once only.
+    #[napi(ts_return_type = "Promise<NativeImported>")]
+    pub fn read(&self) -> napi::Result<Queued<ImportTask>> {
+        let task = locked(&self.task)
+            .take()
+            .ok_or_else(|| thrown(Fail::Error("The macrograph is read already".into())))?;
+        Ok(Queued::new(task))
+    }
+
+    /// The dependencies read to compare the macrograph with the one its graph
+    /// writes, once read, whether or not it was refused.
+    #[napi]
+    pub fn tree_reads(&self) -> f64 {
+        f64::from_bits(self.tree_reads.load(Ordering::Acquire))
+    }
+}
+
+pub struct ImportTask {
+    spec: Arc<Spec>,
+    registry: Arc<Registry>,
+    built_ins: Arc<Registry>,
+    document: Buffer,
+    drop_unknown: bool,
+    tree_limit: f64,
+    tree_reads: Arc<AtomicU64>,
+}
+
+impl ImportTask {
+    fn import(&self) -> napi::Result<Imported> {
+        let Ok(text) = std::str::from_utf8(&self.document) else {
+            return Err(thrown(Fail::Text("Document text: is not UTF-8".into())));
+        };
+        let mut store = Store::new(self.spec.clone());
+        let mut held = Held::new(&self.registry, self.built_ins.clone())
+            .map_err(|problem| thrown(Fail::Error(problem)))?;
+        let mut tree_reads = 0.0;
+        let imported = micrograph::import_macrograph(
+            text,
+            &mut store,
+            &mut held,
+            self.drop_unknown,
+            self.tree_limit,
+            &mut tree_reads,
+        );
+        self.tree_reads
+            .store(tree_reads.to_bits(), Ordering::Release);
+        imported.map_err(|refused| match refused {
+            MacrographRefused::Macrograph { rule, message } => Error::new(
+                Status::GenericFailure,
+                format!("macrograph:{rule}\n{message}"),
+            ),
+            MacrographRefused::Read(refusal) => overlay_refused(refusal),
+        })
+    }
+}
+
+impl Task for ImportTask {
+    type Output = Imported;
+    type JsValue = NativeImported;
+
+    fn compute(&mut self) -> napi::Result<Imported> {
+        match panic::catch_unwind(AssertUnwindSafe(|| self.import())) {
+            Ok(imported) => imported,
+            Err(cause) => Err(failed("macrograph reader", cause)),
+        }
+    }
+
+    fn resolve(&mut self, _: Env, imported: Imported) -> napi::Result<NativeImported> {
+        Ok(NativeImported {
+            unknown: native_unknown(&imported.skipped),
+            document: imported.document.into_bytes().into(),
+        })
+    }
+}
 
 /// The macrograph of a store and the values held on it, as text to read in
 /// pieces; `treeLimit`, the most dependencies it may read to find subjects.
