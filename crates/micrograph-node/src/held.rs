@@ -322,7 +322,7 @@ impl NativeHeld {
         })
     }
 
-    /// The subjects of `overlay` under the scope `prefix`, in the order they were first set.
+    /// The subjects of `overlay` under the scope `prefix`, by their last node.
     #[napi(catch_unwind)]
     pub fn under(&self, overlay: u32, prefix: Int32ArraySlice<'_>) -> napi::Result<NativeUnder> {
         reading(self, |held| {
@@ -339,7 +339,7 @@ impl NativeHeld {
         })
     }
 
-    /// Each subject's path of nodes, in the order they were first set, one after another.
+    /// Each subject's path of nodes, by scope, one after another.
     #[napi(catch_unwind)]
     pub fn paths(&self, overlay: u32) -> napi::Result<Int32Array> {
         reading(self, |held| Int32Array::new(held.paths(overlay as usize)))

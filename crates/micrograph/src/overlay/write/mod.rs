@@ -4,6 +4,7 @@ pub mod held;
 pub mod items;
 pub mod laid_out;
 pub mod pool;
+pub mod scopes;
 pub mod texts;
 
 use crate::overlay::chunks::chunk_spot;

@@ -1,10 +1,7 @@
-use std::cell::Cell;
-use std::hash::BuildHasher;
 use std::ops::Range;
 use std::sync::Arc;
 
 use foldhash::fast::RandomState;
-use hashbrown::HashTable;
 
 use crate::overlay::chunks::{MAX_VALUE_DEPTH, deeper};
 use crate::overlay::declarations::{ReadDeclarations, read_declarations};
@@ -15,6 +12,7 @@ use crate::overlay::registry::{Declaration, Registry, declaration_block};
 use crate::overlay::subject_graph::Graph;
 use crate::overlay::trees::{TreeMeter, Trees};
 use crate::overlay::write::laid_out::{ByKind, Subjects, add_by_kind, layouts_of};
+use crate::overlay::write::scopes::{Overlay, Subject};
 use crate::overlay::write::texts::Texts;
 use crate::overlay::write::write_overlays;
 use crate::query::overlays::{OverlayValues, ValuesBuilder};
@@ -35,186 +33,13 @@ fn parse(values: &mut Pool, what: impl Fn() -> String, text: &str) -> Read<Id> {
         .map_err(|problem| Fail::Text(format!("{} text: is no JSON: {problem}", what())))?)
 }
 
-// One overlay's subjects, numbered in the order they were first given a
-// value: each one's scope, its path without the last node, and its last
-// node; its first value and its other distinct values, a repeatable
-// overlay's or a single-valued one's claims (§8 Claims). Subjects of one
-// scope share its path, held once.
-#[derive(Default)]
-struct Overlay {
-    width: usize,
-    scope_paths: Vec<i32>,
-    scopes: u32,
-    scope_ids: HashTable<u32>,
-    // The scope last found, which a host's next value most often names too.
-    last_scope: Cell<Option<u32>>,
-    // Each subject's scope; empty until a subject's is not scope 0.
-    scope_of: Vec<u32>,
-    lasts: Vec<i32>,
-    first: Vec<Id>,
-    more: HashMap<u32, Vec<Id>>,
-    ids: HashTable<u32>,
-    // Subjects by their scope, built for `under` until a subject is added or dropped.
-    by_scope: Option<HashMap<u32, Vec<u32>>>,
-}
-
-fn subject_hash(seed: &RandomState, scope: u32, last: i32) -> u64 {
-    seed.hash_one((scope, last))
-}
-
-// The last node of a subject of no levels: no node is negative.
-const NO_LAST: i32 = -1;
-
-fn split(path: &[i32]) -> (&[i32], i32) {
-    match path.split_last() {
-        Some((&last, prefix)) => (prefix, last),
-        None => (path, NO_LAST),
-    }
-}
-
-impl Overlay {
-    fn len(&self) -> usize {
-        self.first.len()
-    }
-
-    fn scope_path(&self, scope: u32) -> &[i32] {
-        let width = self.width.saturating_sub(1);
-        let start = scope as usize * width;
-        &self.scope_paths[start..start + width]
-    }
-
-    fn scope_at(&self, id: u32) -> u32 {
-        self.scope_of.get(id as usize).copied().unwrap_or(0)
-    }
-
-    fn scope(&self, seed: &RandomState, prefix: &[i32]) -> Option<u32> {
-        if let Some(scope) = self.last_scope.get()
-            && self.scope_path(scope) == prefix
-        {
-            return Some(scope);
-        }
-        let scope = *self.scope_ids.find(seed.hash_one(prefix), |&scope| {
-            self.scope_path(scope) == prefix
-        })?;
-        self.last_scope.set(Some(scope));
-        Some(scope)
-    }
-
-    fn path(&self, id: u32, path: &mut Vec<i32>) {
-        path.clear();
-        path.extend_from_slice(self.scope_path(self.scope_at(id)));
-        if self.width > 0 {
-            path.push(self.lasts[id as usize]);
-        }
-    }
-
-    fn last(&self, id: u32) -> i32 {
-        self.lasts[id as usize]
-    }
-
-    fn names(&self, id: u32, path: &[i32]) -> bool {
-        let (prefix, last) = split(path);
-        self.lasts.get(id as usize) == Some(&last) && self.scope_path(self.scope_at(id)) == prefix
-    }
-
-    fn find(&self, seed: &RandomState, path: &[i32]) -> Option<u32> {
-        let (prefix, last) = split(path);
-        let scope = self.scope(seed, prefix)?;
-        self.ids
-            .find(subject_hash(seed, scope, last), |&id| {
-                self.lasts[id as usize] == last && self.scope_at(id) == scope
-            })
-            .copied()
-    }
-
-    fn intern_scope(&mut self, seed: &RandomState, prefix: &[i32]) -> u32 {
-        if let Some(scope) = self.scope(seed, prefix) {
-            return scope;
-        }
-        let scope = self.scopes;
-        self.scopes += 1;
-        self.scope_paths.extend_from_slice(prefix);
-        let Overlay {
-            scope_paths,
-            scope_ids,
-            width,
-            ..
-        } = self;
-        let width = width.saturating_sub(1);
-        scope_ids.insert_unique(seed.hash_one(prefix), scope, |&known| {
-            let start = known as usize * width;
-            seed.hash_one(&scope_paths[start..start + width])
-        });
-        self.last_scope.set(Some(scope));
-        scope
-    }
-
-    fn add(&mut self, seed: &RandomState, path: &[i32], value: Id) -> u32 {
-        let (prefix, last) = split(path);
-        let scope = self.intern_scope(seed, prefix);
-        let id = self.first.len() as u32;
-        if scope != 0 && self.scope_of.is_empty() {
-            self.scope_of.resize(id as usize, 0);
-        }
-        if !self.scope_of.is_empty() {
-            self.scope_of.push(scope);
-        }
-        self.lasts.push(last);
-        self.first.push(value);
-        let Overlay {
-            scope_of,
-            lasts,
-            ids,
-            ..
-        } = self;
-        ids.insert_unique(subject_hash(seed, scope, last), id, |&known| {
-            let scope = scope_of.get(known as usize).copied().unwrap_or(0);
-            subject_hash(seed, scope, lasts[known as usize])
-        });
-        self.by_scope = None;
-        id
-    }
-
-    fn values(&self, id: u32) -> impl Iterator<Item = Id> + '_ {
-        std::iter::once(self.first[id as usize])
-            .chain(self.more.get(&id).into_iter().flatten().copied())
-    }
-
-    fn truncate(&mut self, seed: &RandomState, len: usize, scopes: u32) {
-        for id in (len..self.len()).map(|id| id as u32) {
-            let hash = subject_hash(seed, self.scope_at(id), self.last(id));
-            if let Ok(entry) = self.ids.find_entry(hash, |&known| known == id) {
-                entry.remove();
-            }
-            self.more.remove(&id);
-        }
-        if len < self.len() {
-            self.by_scope = None;
-        }
-        self.scope_of.truncate(len);
-        self.lasts.truncate(len);
-        self.first.truncate(len);
-        for scope in scopes..self.scopes {
-            let hash = seed.hash_one(self.scope_path(scope));
-            if let Ok(entry) = self.scope_ids.find_entry(hash, |&known| known == scope) {
-                entry.remove();
-            }
-        }
-        if scopes < self.scopes {
-            self.scope_paths
-                .truncate(scopes as usize * self.width.saturating_sub(1));
-            self.scopes = scopes;
-            self.last_scope.set(None);
-        }
-    }
-}
-
 // What an atomic batch found, to restore on its refusal.
 struct Batch {
-    lens: Vec<usize>,
     scopes: Vec<u32>,
-    // Each value added to a subject held before the batch, by overlay and subject.
-    more: Vec<(usize, u32)>,
+    // The subjects added to scopes held before, by overlay, and the subject
+    // of each value added to a subject of such a scope.
+    added: Vec<(usize, Subject)>,
+    more: Vec<(usize, Subject)>,
     cuts: usize,
     named: usize,
 }
@@ -257,10 +82,12 @@ struct Walked<'a> {
     order: &'a [i32],
     values: &'a [Id],
     claims: &'a HashMap<u32, Range<usize>>,
+    // Each scope's first subject's index in `values`.
+    starts: Vec<usize>,
     nodes: Vec<i32>,
     matched: usize,
-    // The subject after the last one found, which a host setting values in walk order asks next.
-    next: u32,
+    // The scope and position of the subject last found: a walk most often asks the one after it next.
+    last: Option<(u32, usize)>,
 }
 
 impl Subjects for &mut Walked<'_> {
@@ -269,12 +96,17 @@ impl Subjects for &mut Walked<'_> {
         self.nodes
             .extend(path.iter().map(|&position| self.order[position as usize]));
         let overlay = self.overlay;
-        let id = if overlay.names(self.next, &self.nodes) {
-            self.next
-        } else {
-            overlay.find(self.seed, &self.nodes)?
+        let (scope, position) = match self.last {
+            Some((scope, position)) if overlay.names(scope, position + 1, &self.nodes) => {
+                (scope, position + 1)
+            }
+            _ => {
+                let (subject, position, _) = overlay.place(self.seed, &self.nodes)?;
+                (subject.scope, position)
+            }
         };
-        self.next = id + 1;
+        self.last = Some((scope, position));
+        let id = (self.starts[scope as usize] + position) as u32;
         self.matched += 1;
         if let Some(later) = self.claims.get(&id) {
             claims.extend_from_slice(&self.values[later.clone()]);
@@ -284,8 +116,13 @@ impl Subjects for &mut Walked<'_> {
 }
 
 // A subject's values, in the order of their canonical JSON (§6).
-fn sorted(pool: &Pool, held: &Overlay, id: u32, texts: &mut Texts) -> Vec<Id> {
-    let mut values: Vec<Id> = held.values(id).collect();
+fn sorted(
+    pool: &Pool,
+    held: &Overlay,
+    (subject, first): (Subject, Id),
+    texts: &mut Texts,
+) -> Vec<Id> {
+    let mut values: Vec<Id> = held.values(subject, first).collect();
     if values.len() > 1 {
         texts.sort(pool, &mut values);
     }
@@ -647,19 +484,24 @@ impl Held {
         }
         let held = &mut self.overlays[overlay];
         held.width = path.len();
-        let Some(id) = held.find(&self.seed, path) else {
-            let id = held.add(&self.seed, path, first);
+        let Some((subject, first)) = held.find(&self.seed, path) else {
+            let subject = held.add(&self.seed, path, first);
             if values.len() > 1 {
-                held.more.insert(id, values[1..].to_vec());
+                held.more.insert(subject, values[1..].to_vec());
+            }
+            if let Some(batch) = &mut self.batch
+                && subject.scope < batch.scopes.get(overlay).copied().unwrap_or(0)
+            {
+                batch.added.push((overlay, subject));
             }
             self.name(path);
             return Ok(());
         };
         let fresh: Vec<Id> = if let [value] = values {
-            let known = held.values(id).any(|known| known == *value);
+            let known = held.values(subject, first).any(|known| known == *value);
             if known { Vec::new() } else { vec![*value] }
         } else {
-            let mut known: Vec<Id> = held.values(id).collect();
+            let mut known: Vec<Id> = held.values(subject, first).collect();
             known.sort_unstable();
             values
                 .iter()
@@ -674,13 +516,13 @@ impl Held {
             return two();
         }
         if let Some(batch) = &mut self.batch
-            && (id as usize) < batch.lens.get(overlay).copied().unwrap_or(0)
+            && subject.scope < batch.scopes.get(overlay).copied().unwrap_or(0)
         {
             batch
                 .more
-                .extend(std::iter::repeat_n((overlay, id), fresh.len()));
+                .extend(std::iter::repeat_n((overlay, subject), fresh.len()));
         }
-        held.more.entry(id).or_default().extend(fresh);
+        held.more.entry(subject).or_default().extend(fresh);
         self.name(path);
         Ok(())
     }
@@ -697,8 +539,8 @@ impl Held {
             return error("An atomic write takes no other");
         }
         self.batch = Some(Batch {
-            lens: self.overlays.iter().map(Overlay::len).collect(),
-            scopes: self.overlays.iter().map(|held| held.scopes).collect(),
+            scopes: self.overlays.iter().map(Overlay::scopes).collect(),
+            added: Vec::new(),
             more: Vec::new(),
             cuts: self.cuts,
             named: self.named,
@@ -715,24 +557,33 @@ impl Held {
 
     /// Drops every value the open batch set, leaving the values as they were.
     pub fn roll_back(&mut self) -> Done<()> {
-        let Some(batch) = self.batch.take() else {
+        let Some(mut batch) = self.batch.take() else {
             return error("No atomic write is open");
         };
-        for (overlay, held) in self.overlays.iter_mut().enumerate() {
-            held.truncate(
-                &self.seed,
-                batch.lens.get(overlay).copied().unwrap_or(0),
-                batch.scopes.get(overlay).copied().unwrap_or(0),
-            );
-        }
-        for &(overlay, id) in batch.more.iter().rev() {
+        for &(overlay, subject) in batch.more.iter().rev() {
             let held = &mut self.overlays[overlay];
-            if let Some(more) = held.more.get_mut(&id) {
+            if let Some(more) = held.more.get_mut(&subject) {
                 more.pop();
                 if more.is_empty() {
-                    held.more.remove(&id);
+                    held.more.remove(&subject);
                 }
             }
+        }
+        batch
+            .added
+            .sort_unstable_by_key(|&(overlay, subject)| (overlay, subject.scope, subject.last));
+        let mut gone = Vec::new();
+        for added in batch
+            .added
+            .chunk_by(|(a, x), (b, y)| (a, x.scope) == (b, y.scope))
+        {
+            let (overlay, subject) = added[0];
+            gone.clear();
+            gone.extend(added.iter().map(|(_, subject)| subject.last));
+            self.overlays[overlay].remove(subject.scope, &gone);
+        }
+        for (overlay, held) in self.overlays.iter_mut().enumerate() {
+            held.truncate(&self.seed, batch.scopes.get(overlay).copied().unwrap_or(0));
         }
         self.cuts = batch.cuts;
         self.named = batch.named;
@@ -757,66 +608,58 @@ impl Held {
     /// The values of `overlay` the subject `path` holds, if any.
     pub fn values(&self, overlay: usize, path: &[i32]) -> Option<Vec<Id>> {
         let held = self.overlays.get(overlay)?;
-        let id = held.find(&self.seed, path)?;
-        Some(sorted(&self.values, held, id, &mut Texts::default()))
+        let subject = held.find(&self.seed, path)?;
+        Some(sorted(&self.values, held, subject, &mut Texts::default()))
     }
 
-    /// Each subject of `overlay` and its values, in the order they were first set.
+    /// Each subject of `overlay` and its values, by scope.
     pub fn subjects(&self, overlay: usize) -> impl Iterator<Item = HeldValues<'_>> + '_ {
-        let held = self.overlays.get(overlay);
         let mut texts = Texts::default();
-        (0..held.map_or(0, Overlay::len) as u32).filter_map(move |id| {
-            let held = held?;
-            Some(HeldValues {
-                scope: held.scope_path(held.scope_at(id)),
-                last: (held.width > 0).then(|| held.last(id)),
-                values: sorted(&self.values, held, id, &mut texts),
+        self.overlays
+            .get(overlay)
+            .into_iter()
+            .flat_map(|held| held.each().map(move |each| (held, each)))
+            .map(move |(held, (subject, first))| HeldValues {
+                scope: held.scope_path(subject.scope),
+                last: (held.width > 0).then_some(subject.last),
+                values: sorted(&self.values, held, (subject, first), &mut texts),
             })
-        })
     }
 
-    /// Each subject's path of nodes, in the order they were first set, one after another.
+    /// Each subject's path of nodes, by scope, one after another.
     pub fn paths(&self, overlay: usize) -> Vec<i32> {
         let Some(held) = self.overlays.get(overlay) else {
             return Vec::new();
         };
         let mut paths = Vec::with_capacity(held.len() * held.width);
         let mut path = Vec::with_capacity(held.width);
-        for id in 0..held.len() as u32 {
-            held.path(id, &mut path);
+        for (subject, _) in held.each() {
+            held.path(subject, &mut path);
             paths.extend_from_slice(&path);
         }
         paths
     }
 
     /// The subjects of `overlay` under the scope `prefix`, by their last node.
-    pub fn under(&mut self, overlay: usize, prefix: &[i32]) -> Vec<(i32, Vec<Id>)> {
-        let Some(held) = self.overlays.get_mut(overlay) else {
+    pub fn under(&self, overlay: usize, prefix: &[i32]) -> Vec<(i32, Vec<Id>)> {
+        let Some(held) = self.overlays.get(overlay) else {
             return Vec::new();
         };
         if held.width != prefix.len() + 1 {
             return Vec::new();
         }
-        if held.by_scope.is_none() {
-            let mut by_scope: HashMap<u32, Vec<u32>> = HashMap::default();
-            for id in 0..held.len() as u32 {
-                by_scope.entry(held.scope_at(id)).or_default().push(id);
-            }
-            held.by_scope = Some(by_scope);
-        }
-        let held = &self.overlays[overlay];
-        let ids = held
-            .scope(&self.seed, prefix)
-            .and_then(|scope| held.by_scope.as_ref()?.get(&scope))
-            .map_or(&[][..], Vec::as_slice);
-        ids.iter()
-            .map(|&id| {
-                (
-                    held.last(id),
-                    sorted(&self.values, held, id, &mut Texts::default()),
-                )
+        let Some(scope) = held.scope(&self.seed, prefix) else {
+            return Vec::new();
+        };
+        let mut under: Vec<(i32, Vec<Id>)> = held
+            .under(scope)
+            .map(|subject| {
+                let values = sorted(&self.values, held, subject, &mut Texts::default());
+                (subject.0.last, values)
             })
-            .collect()
+            .collect();
+        under.sort_unstable_by_key(|&(last, _)| last);
+        under
     }
 
     /// The values of `from`'s overlay `overlay`, set on `from_store`, held
@@ -841,9 +684,9 @@ impl Held {
             let mut values = Vec::new();
             let mut path = Vec::with_capacity(held.width);
             let mut from_path = Vec::with_capacity(held.width);
-            for id in 0..held.len() as u32 {
+            for (subject, first) in held.each() {
                 path.clear();
-                held.path(id, &mut from_path);
+                held.path(subject, &mut from_path);
                 for &node in &from_path {
                     match nodes.get(node as usize) {
                         Some(&mapped) if mapped >= 0 => path.push(mapped),
@@ -852,7 +695,7 @@ impl Held {
                 }
                 this.subject_of(store, into, &path)?;
                 values.clear();
-                for value in held.values(id) {
+                for value in held.values(subject, first) {
                     values.push(this.copied(&from.values, value, &mut copies)?);
                 }
                 this.hold_all(into, &path, &values, true)?;
@@ -878,6 +721,7 @@ impl Held {
     }
 
     fn laid_out(&mut self, store: &mut Store) -> Read<Pieces> {
+        self.overlays.iter_mut().for_each(Overlay::settle);
         let numbering = store.numbering(store.size())?;
         let records = store.prefix(store.size())?.numbered_records(&numbering)?;
         let spec = store.shared_spec().clone();
@@ -904,11 +748,12 @@ impl Held {
             // Each subject's value, then each subject's later claims.
             let mut later = Vec::new();
             let mut claims: HashMap<u32, Range<usize>> = HashMap::default();
-            let mut values = (0..held.len() as u32)
-                .map(|id| match held.more.get(&id) {
-                    None if !repeatable => Ok(held.first[id as usize]),
+            let mut values = (0..)
+                .zip(held.each())
+                .map(|(id, (subject, first))| match held.more.get(&subject) {
+                    None if !repeatable => Ok(first),
                     _ => {
-                        let values = sorted(&self.values, held, id, &mut texts);
+                        let values = sorted(&self.values, held, (subject, first), &mut texts);
                         if *repeatable {
                             return self.values.array(&values);
                         }
@@ -943,9 +788,10 @@ impl Held {
                         order: &order,
                         values,
                         claims,
+                        starts: overlays[at].starts(),
                         nodes: Vec::new(),
                         matched: 0,
-                        next: 0,
+                        last: None,
                     })
                     .collect();
                 let mut kinds = ByKind::new();
@@ -1334,21 +1180,17 @@ mod tests {
             .expect("a value");
         held.set(&store, "definedAt", &[p, w, m], r#"{"file":"a"}"#)
             .expect("a value");
-        let under: Vec<(i32, Vec<String>)> = held
-            .under(defined, &[p, w])
-            .into_iter()
-            .map(|(node, values)| (node, texts(&held, Some(values))))
-            .collect();
-        assert_eq!(
-            under,
-            [
-                (b, vec![r#"{"file":"b"}"#.to_string()]),
-                (m, vec![r#"{"file":"a"}"#.to_string()])
-            ]
-        );
+        let under = |held: &Held| -> HashMap<i32, Vec<String>> {
+            held.under(defined, &[p, w])
+                .into_iter()
+                .map(|(node, values)| (node, texts(held, Some(values))))
+                .collect()
+        };
+        assert_eq!(under(&held)[&b], [r#"{"file":"b"}"#]);
+        assert_eq!(under(&held)[&m], [r#"{"file":"a"}"#]);
         held.set(&store, "definedAt", &[p, w, m], r#"{"file":"c"}"#)
             .expect("a value");
-        assert_eq!(held.under(defined, &[p, w])[1].1.len(), 2);
+        assert_eq!(under(&held)[&m].len(), 2);
         assert!(held.under(defined, &[p]).is_empty());
     }
 
@@ -1357,10 +1199,10 @@ mod tests {
         let seed = RandomState::default();
         let value = parse(&mut Pool::default(), String::new, "1").expect("a value");
         let mut overlay = Overlay::default();
-        assert_eq!(overlay.add(&seed, &[], value), 0);
-        assert_eq!(overlay.find(&seed, &[]), Some(0));
+        let subject = overlay.add(&seed, &[], value);
+        assert!(overlay.find(&seed, &[]) == Some((subject, value)));
         let mut path = vec![7];
-        overlay.path(0, &mut path);
+        overlay.path(subject, &mut path);
         assert!(path.is_empty());
     }
 
@@ -1392,7 +1234,7 @@ mod tests {
         held.set(&store, "definedAt", &[p, v, b], a)
             .expect("a value");
         held.roll_back().expect("a batch to roll back");
-        assert_eq!(held.overlays[defined].scopes, 1);
+        assert_eq!(held.overlays[defined].scopes(), 1);
         assert!(held.under(defined, &[p, v]).is_empty());
         assert_eq!(held.paths(defined), [p, w, m]);
         held.set(&store, "definedAt", &[p, v, b], a)

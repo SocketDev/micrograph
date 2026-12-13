@@ -2,6 +2,7 @@ use crate::overlay::error::{Read, refused};
 use crate::overlay::json::{Ascending, Id, Pool, View, position};
 use crate::util::bytes::HeapBytes;
 use crate::util::js::number;
+use crate::util::narrow::Narrow;
 
 const BASE: usize = 62;
 
@@ -89,68 +90,6 @@ pub struct FormRecord {
     pub values: Member,
     pub entries: Member,
     pub column: Column,
-}
-
-pub enum Symbols {
-    Narrow(Vec<u8>),
-    Middle(Vec<u16>),
-    Wide(Vec<u32>),
-}
-
-impl Symbols {
-    fn of(count: usize, symbols: usize) -> Symbols {
-        if symbols <= 1 << 8 {
-            Symbols::Narrow(vec![0; count])
-        } else if symbols <= 1 << 16 {
-            Symbols::Middle(vec![0; count])
-        } else {
-            Symbols::Wide(vec![0; count])
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        match self {
-            Symbols::Narrow(read) => read.len(),
-            Symbols::Middle(read) => read.len(),
-            Symbols::Wide(read) => read.len(),
-        }
-    }
-
-    pub fn get(&self, at: usize) -> usize {
-        match self {
-            Symbols::Narrow(read) => usize::from(read[at]),
-            Symbols::Middle(read) => usize::from(read[at]),
-            Symbols::Wide(read) => read[at] as usize,
-        }
-    }
-
-    // `symbol` is below the count the store was sized for.
-    #[allow(clippy::cast_possible_truncation)]
-    fn set(&mut self, at: usize, symbol: usize) {
-        match self {
-            Symbols::Narrow(read) => read[at] = symbol as u8,
-            Symbols::Middle(read) => read[at] = symbol as u16,
-            Symbols::Wide(read) => read[at] = symbol as u32,
-        }
-    }
-
-    fn shrink_to_fit(&mut self) {
-        match self {
-            Symbols::Narrow(read) => read.shrink_to_fit(),
-            Symbols::Middle(read) => read.shrink_to_fit(),
-            Symbols::Wide(read) => read.shrink_to_fit(),
-        }
-    }
-}
-
-impl HeapBytes for Symbols {
-    fn heap_bytes(&self) -> usize {
-        match self {
-            Symbols::Narrow(read) => read.heap_bytes(),
-            Symbols::Middle(read) => read.heap_bytes(),
-            Symbols::Wide(read) => read.heap_bytes(),
-        }
-    }
 }
 
 /// Ascending positions, each at most the bound they were sized for, in the
@@ -246,14 +185,14 @@ enum Layout {
     /// one at several has a claim at each (§8 Claims).
     Sparse {
         positions: Positions,
-        symbols: Option<Symbols>,
+        symbols: Option<Narrow>,
     },
     Entries,
     Column {
-        symbols: Symbols,
+        symbols: Narrow,
     },
     Runs {
-        symbols: Symbols,
+        symbols: Narrow,
         starts: Positions,
     },
 }
@@ -268,7 +207,7 @@ pub struct Reading {
 
 /// The indices into `listed` of one subject's values.
 pub struct Indices<'a> {
-    symbols: Option<&'a Symbols>,
+    symbols: Option<&'a Narrow>,
     ks: std::ops::Range<usize>,
 }
 
@@ -419,7 +358,7 @@ fn read_values(name: &str, pool: &Pool, values: &Member, in_order: bool) -> Read
     Ok(listed.to_vec())
 }
 
-fn read_symbols(name: &str, column: &Column, count: f64, symbols: usize) -> Read<Symbols> {
+fn read_symbols(name: &str, column: &Column, count: f64, symbols: usize) -> Read<Narrow> {
     let width = width_of(symbols);
     let units: Option<Vec<u16>> = match column {
         Column::Text(text) => Some(text.encode_utf16().collect()),
@@ -436,7 +375,7 @@ fn read_symbols(name: &str, column: &Column, count: f64, symbols: usize) -> Read
         );
     };
     let count = count as usize;
-    let mut read = Symbols::of(count, symbols);
+    let mut read = Narrow::zeroed(count, symbols.saturating_sub(1));
     for (at, symbol) in units.chunks_exact(width).enumerate() {
         let mut index = 0usize;
         for &unit in symbol {
@@ -491,7 +430,7 @@ fn read_positions(
     Ok((positions, repeats))
 }
 
-fn first_uses(symbols: &Symbols, none: usize) -> impl Iterator<Item = usize> + '_ {
+fn first_uses(symbols: &Narrow, none: usize) -> impl Iterator<Item = usize> + '_ {
     let mut seen = vec![false; none];
     (0..symbols.len())
         .map(|at| symbols.get(at))
