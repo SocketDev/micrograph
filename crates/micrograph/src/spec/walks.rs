@@ -303,6 +303,9 @@ pub fn compile_subjects(
                 return fail(here, "is no level");
             }
         }
+        if levels.is_empty() {
+            return fail(at, "has no levels");
+        }
         subjects.push(Subject {
             name: name.to_string(),
             kinds: levels

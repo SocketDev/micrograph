@@ -183,7 +183,6 @@ const ACCEPTED: readonly Authored[] = [
     set('subjects.2', [{ block: 'map' }]),
     set('walks.0', { from: 'route', roots: 'starts', step: 'next' }),
   ]],
-  ['a subject kind of no levels', ATLAS, [set('subjects.nowhere', [])]],
   ['a required flag on a slot of one', ATLAS, [set('kinds.1.slots.0.required', 'yes')]],
   ['a parse naming a slot twice', ATLAS, [set('kinds.1.forms.0.parse', ['next', 'at', 'next'])]],
   ['flags and absent slots named twice', MICRO_SBOM, [
@@ -318,6 +317,7 @@ const REFUSED: readonly Authored[] = [
 
   ['no subjects', MICRO_SBOM, [drop('subjects')], 'Spec subjects: is no object'],
   ['a subject kind of no list', MICRO_SBOM, [set('subjects.producer', { block: 'producer' })], 'Spec subjects.producer: is no list'],
+  ['a subject kind of no levels', ATLAS, [set('subjects.nowhere', [])], 'Spec subjects.nowhere: has no levels'],
   ['a level of no object', MICRO_SBOM, [set('subjects.producer.0', 'producer')], 'Spec subjects.producer[0]: is no object'],
   ['a level of nothing', MICRO_SBOM, [set('subjects.producer.0', {})], 'Spec subjects.producer[0]: is no level'],
   ['a subject block of no kind', MICRO_SBOM, [set('subjects.producer.0.block', 'producers')], 'Spec subjects.producer[0]: names no kind producers'],

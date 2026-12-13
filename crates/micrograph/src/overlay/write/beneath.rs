@@ -7,6 +7,7 @@ use crate::overlay::load::{Loaded, LoadedOverlay};
 use crate::overlay::trees::Trees;
 use crate::overlay::write::laid_out::Cursor;
 use crate::overlay::write::scopes::Overlay;
+use crate::spec::split_subject;
 use crate::store::Numbering;
 use crate::util::seeded::HashSet;
 
@@ -142,10 +143,7 @@ impl Near {
         trees: &mut Trees,
         path: &[i32],
     ) -> Read<Option<(usize, f64)>> {
-        // A subject of no levels is in no list.
-        let Some((&last, scope)) = path.split_last() else {
-            return overlay.place(trees, path);
-        };
+        let (scope, last) = split_subject(path);
         if !self.known || self.scope != scope {
             self.known = false;
             self.subjects.clear();

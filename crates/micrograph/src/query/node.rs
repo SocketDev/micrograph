@@ -9,7 +9,7 @@ use crate::query::predicate::{Pred, check};
 use crate::query::subjects::sorted_unique;
 use crate::spec::{Kind, Level, Spec, Subject, Walk};
 use crate::util::js::{compare_code_units, number, read_number, read_optional_number};
-use crate::work::{Done, Fail, Rule, error, query_error};
+use crate::work::{Done, Fail, Rule, query_error};
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(tag = "arg", rename_all = "lowercase")]
@@ -840,10 +840,7 @@ impl<'a> Compiler<'a> {
             }
             Node::Ends { input } => {
                 let kind = self.subjects(input, deeper, op)?;
-                let Some(last) = self.subject(&kind)?.levels.last() else {
-                    return error(format!("Subject kind {kind} has no levels"));
-                };
-                Sort::Nodes(vec![last.kind()])
+                Sort::Nodes(vec![self.subject(&kind)?.last().kind()])
             }
             Node::Where {
                 input,
@@ -1112,9 +1109,7 @@ impl<'a> Compiler<'a> {
                             format!("No overlay {overlay} names subjects"),
                         );
                     };
-                    let Some(last) = self.subject(&kind)?.levels.last() else {
-                        return error(format!("Subject kind {kind} has no levels"));
-                    };
+                    let last = self.subject(&kind)?.last();
                     if last.kind() != walk.node && !allowed.contains(&last.kind()) {
                         return query_error(
                             Rule::Sort,
