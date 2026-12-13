@@ -51,6 +51,7 @@ pub(crate) struct Loading<'a, 'b> {
     in_step: bool,
     cursor: Cursor<'a>,
     positions: Vec<i32>,
+    near: Near,
     stood_for: Vec<Id>,
     unheld: usize,
     matched: usize,
@@ -73,6 +74,7 @@ impl<'a, 'b> Loading<'a, 'b> {
             in_step,
             cursor: Cursor::new(overlay),
             positions: Vec::new(),
+            near: Near::default(),
             stood_for: Vec::new(),
             unheld: overlay.valued - shadowed,
             matched: 0,
@@ -99,8 +101,12 @@ impl<'a, 'b> Loading<'a, 'b> {
         {
             return Ok(None);
         }
+        let Some((&last, scope)) = self.positions.split_last() else {
+            return Ok(None);
+        };
         let mut trees = self.below.trees.borrow_mut();
-        let Some((record, position)) = self.overlay.place(&mut trees, &self.positions)? else {
+        let Some((record, position)) = self.near.place(self.overlay, &mut trees, scope, last)?
+        else {
             return Ok(None);
         };
         Ok(self.overlay.records[record]
@@ -122,24 +128,72 @@ impl<'a, 'b> Loading<'a, 'b> {
     }
 }
 
+// Read a scope at a time, as indexing each list of subjects a walk passes
+// would keep an index as large as the lists.
+#[derive(Default)]
+struct Near {
+    known: bool,
+    scope: Vec<i32>,
+    subjects: Vec<(i32, usize, f64)>,
+}
+
+impl Near {
+    fn place(
+        &mut self,
+        overlay: &LoadedOverlay,
+        trees: &mut Trees,
+        scope: &[i32],
+        last: i32,
+    ) -> Read<Option<(usize, f64)>> {
+        if !self.known || self.scope != scope {
+            self.known = false;
+            self.subjects.clear();
+            let subjects = &mut self.subjects;
+            overlay.each_placed_under(trees, scope, &mut |last, record, position| {
+                subjects.push((last, record, position));
+            })?;
+            subjects.sort_unstable_by_key(|&(last, ..)| last);
+            self.scope.clear();
+            self.scope.extend_from_slice(scope);
+            self.known = true;
+        }
+        let found = self
+            .subjects
+            .binary_search_by_key(&last, |&(last, ..)| last);
+        Ok(found.ok().map(|at| {
+            let (_, record, position) = self.subjects[at];
+            (record, position)
+        }))
+    }
+}
+
 /// The record and position of each subject of `loaded` whose values `held` stand for.
 pub(crate) fn shadowed(
     held: &Overlay,
     loaded: &LoadedOverlay,
     below: &Below,
 ) -> Read<HashSet<(usize, u64)>> {
-    let mut shadowed = HashSet::default();
-    let (mut nodes, mut positions) = (Vec::new(), Vec::new());
+    let (mut nodes, mut positions, mut paths) = (Vec::new(), Vec::new(), Vec::new());
+    let depth = loaded.depth();
     for (subject, _) in held.each() {
         held.path(subject, &mut nodes);
-        if !below
+        if below
             .numbering
             .positions_of(nodes.iter().copied(), &mut positions)
+            && positions.len() == depth
         {
-            continue;
+            paths.extend_from_slice(&positions);
         }
-        let mut trees = below.trees.borrow_mut();
-        if let Some((record, position)) = loaded.place(&mut trees, &positions)?
+    }
+    let mut order: Vec<usize> = (0..paths.len().checked_div(depth).unwrap_or(0)).collect();
+    order.sort_unstable_by_key(|&at| &paths[at * depth..(at + 1) * depth]);
+    let (mut shadowed, mut near) = (HashSet::default(), Near::default());
+    let mut trees = below.trees.borrow_mut();
+    for at in order {
+        let Some((&last, scope)) = paths[at * depth..(at + 1) * depth].split_last() else {
+            continue;
+        };
+        if let Some((record, position)) = near.place(loaded, &mut trees, scope, last)?
             && loaded.records[record].reading.index_at(position).is_some()
         {
             shadowed.insert((record, position as u64));
