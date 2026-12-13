@@ -1753,6 +1753,84 @@ mod tests {
         assert!(text.next(&mut held, Some(&mut loaded), 16).is_ok());
     }
 
+    // What a micrograph and a macrograph write of `held` refuse, `beneath` it.
+    fn refusals(store: &mut Store, held: &mut Held, mut beneath: Below) -> [String; 2] {
+        let micro = {
+            let beneath = beneath
+                .as_mut()
+                .map(|(loaded, numbering, overlays)| Beneath {
+                    loaded,
+                    numbering,
+                    overlays,
+                });
+            held.write(store, beneath).map(|_| ())
+        };
+        let macro_ = {
+            let meter = TreeMeter::new(f64::INFINITY);
+            let (begun, loaded) = match beneath {
+                Some((loaded, numbering, overlays)) => {
+                    let beneath = Beneath {
+                        loaded: &mut *loaded,
+                        numbering,
+                        overlays,
+                    };
+                    (held.macrograph(store, meter, Some(beneath)), Some(loaded))
+                }
+                None => (held.macrograph(store, meter, None), None),
+            };
+            begun.and_then(|(mut text, _)| text.text(held, loaded).map(|_| ()))
+        };
+        [refusal(micro), refusal(macro_)]
+    }
+
+    #[test]
+    fn refuses_a_held_value_of_no_levels_as_once_its_loaded_one_is_held() {
+        const NOWHERE: &str = r#"{"overlays":[{"name":"t.nowhere","subject":"nowhere","repeatable":false,"value":{"type":"string"},"written":true}]}"#;
+        let text = SPEC.replacen(r#""subjects": {"#, r#""subjects": {"nowhere": [],"#, 1);
+        let spec = Arc::new(Spec::compile(&text).expect("a spec"));
+        let subjects: Vec<String> = spec.subjects.iter().map(|s| s.name.clone()).collect();
+        let registry = Registry::compile(&[OVERLAYS, NOWHERE], &subjects).expect("a registry");
+        let record = r#","o":[{"n":"t.nowhere","s":[],"u":1,"e":["x"]}]}"#;
+        let document = format!("{}{record}", &DOCUMENT[..DOCUMENT.len() - 1]);
+        for grown in [false, true] {
+            let mut written = Vec::new();
+            for pulled in [false, true] {
+                let mut store = Store::new(spec.clone());
+                let numbering = store.load(document.as_bytes()).expect("a document");
+                let records = store
+                    .prefix(store.size())
+                    .and_then(|prefix| prefix.numbered_records(&numbering))
+                    .expect("records");
+                let mut loaded = crate::overlay::load::load(
+                    spec.clone(),
+                    document.as_bytes(),
+                    records,
+                    &registry,
+                    registry.clone(),
+                    crate::overlay::load::LoadOptions::default(),
+                )
+                .unwrap_or_else(|_| panic!("overlays"));
+                if grown {
+                    let other = DOCUMENT.replace(r#""t":"example""#, r#""t":"other""#);
+                    store
+                        .add_document(other.as_bytes(), false)
+                        .expect("a document");
+                }
+                let mut held = Held::new(&registry, registry.clone()).expect("overlays");
+                let overlay = held.overlay("t.nowhere").expect("an overlay");
+                let pairs = [(overlay, 0)];
+                if pulled {
+                    pull(&store, &mut held, &mut loaded, &numbering, pairs[0], &[]);
+                }
+                held.set_at(&store, overlay, &[], r#""y""#, true)
+                    .expect("a claim");
+                let below = (!pulled).then_some((&mut loaded, &numbering, &pairs[..]));
+                written.push(refusals(&mut store, &mut held, below));
+            }
+            assert_eq!(written[0], written[1], "grown: {grown}");
+        }
+    }
+
     #[test]
     fn writes_a_record_per_scope_where_that_costs_less() {
         let scopes = |document: &str| -> Vec<String> {
