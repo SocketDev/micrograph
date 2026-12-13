@@ -108,6 +108,11 @@ export function stressOverlayQueries(): StressQuery[] {
     { name: 'overlay.stage.counts', expr: Q.countBy(uses, 'example.stage') },
     { name: 'overlay.advisory.severities', expr: Q.countBy(packages, 'example.advisory', { by: ['severity'] }) },
     { name: 'overlay.run.severities', expr: Q.countBy(staged('run'), 'example.advisory', { by: ['severity'], via: 'package' }) },
+    { name: 'overlay.stage.subjects', expr: Q.countBy(uses, 'example.stage', { subjects: true }) },
+    {
+      name: 'overlay.run.severities.subjects',
+      expr: Q.countBy(staged('run'), 'example.advisory', { by: ['severity'], via: 'package', subjects: true }),
+    },
     { name: 'overlay.advised.sources', expr: Q.paths('group', members, advised.ends().listers('subject', 'dependency'), 'all').sources() },
     {
       name: 'overlay.advised.primary.sources',

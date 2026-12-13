@@ -201,6 +201,7 @@ function parsedQuery(value: unknown): GraphQueryNode {
         overlay: text(value, 'overlay'),
         ...(by === undefined ? {} : { by }),
         ...(isObject(value) && 'via' in value ? { via: text(value, 'via') } : {}),
+        ...(field(value, 'subjects') === undefined ? {} : { subjects: flag(value, 'subjects') }),
       }
     }
     case 'set':

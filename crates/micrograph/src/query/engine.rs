@@ -11,7 +11,7 @@ use crate::query::cursor::Cursor;
 use crate::query::encode;
 use crate::query::ends::{Ends, Positions, words_for};
 use crate::query::explain::{Attributing, Explaining};
-use crate::query::grouped::{self, Grouped};
+use crate::query::grouped::{self, CountedBy};
 use crate::query::introduced::Introductions;
 use crate::query::members::{Crossings, Entry, IdentityHits, Reads, Unresolved};
 use crate::query::model::{Model, Reverses, span_of};
@@ -157,7 +157,7 @@ pub enum Value {
     Why(Arc<WhyListing>),
     Dropped(Arc<Vec<Dropped>>),
     Variants(Arc<Vec<Variant>>),
-    CountBy(Arc<Vec<Grouped>>),
+    CountBy(Arc<CountedBy>),
     Introduced(Arc<Introductions>),
     Explain(Arc<Explaining>),
 }
@@ -1565,6 +1565,7 @@ impl Scope<'_> {
                 overlay,
                 by,
                 via,
+                subjects,
             } => {
                 let set = self.set_of(engine, input, scope)?;
                 let held = self.where_(
@@ -1575,25 +1576,23 @@ impl Scope<'_> {
                     false,
                     via.as_deref(),
                 )?;
-                let Some(values) = engine.overlays.values.get(overlay).cloned() else {
-                    return Ok(Value::CountBy(Arc::new(grouped::count_by_none(
-                        &mut engine.space,
-                        &set,
-                        self.work,
-                    )?)));
-                };
-                let steps = match via {
-                    Some(via) => Self::lifts_to(engine, &set.kind, via)?,
-                    None => Vec::new(),
+                let values = engine.overlays.values.get(overlay).cloned();
+                let steps = match (via, &values) {
+                    (Some(via), Some(_)) => Self::lifts_to(engine, &set.kind, via)?,
+                    _ => Vec::new(),
                 };
                 let by = by.as_deref().unwrap_or_default();
-                let found = grouped::count_by(
-                    &mut engine.space,
-                    &values,
-                    (&set, &held),
-                    (overlay, by, &steps),
-                    self.work,
-                )?;
+                let asked = (overlay.as_str(), by, steps.as_slice());
+                let space = &mut engine.space;
+                let found = match (*subjects, values) {
+                    (true, values) => {
+                        grouped::count_by_listed(space, values.as_deref(), &set, asked, self.work)?
+                    }
+                    (false, Some(values)) => {
+                        grouped::count_by(space, &values, (&set, &held), asked, self.work)?
+                    }
+                    (false, None) => grouped::count_by_none(space, &set, self.work)?,
+                };
                 let _found = self.work.take(found.heap_bytes())?;
                 Ok(Value::CountBy(Arc::new(found)))
             }
