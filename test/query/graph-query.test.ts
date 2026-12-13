@@ -6,7 +6,17 @@ import { GRAPH_QUERY_LIMITS, GraphQueryEngine, GraphQueryError, Q, V, type Graph
 import { ATLAS, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../helpers/test-atlas-docs.js'
 import { documentText, listedNodes, queryEngine, refusal, subjectPaths, universeNodes, valueOf } from '../helpers/test-query.js'
 import { documentOf } from '../helpers/test-record-list.js'
-import { chainedPaths, expandedPaths, expandedPlaces, placedPaths, rebuiltGraph, referenceGraphItems, referencePaths } from '../helpers/test-paths-reference.js'
+import {
+  chainedPaths,
+  expandedPaths,
+  expandedPlaces,
+  placedPaths,
+  rebuiltGraph,
+  referenceComponents,
+  referenceDominators,
+  referenceGraphItems,
+  referencePaths,
+} from '../helpers/test-paths-reference.js'
 import {
   answered,
   dependencyLayers,
@@ -677,6 +687,49 @@ describe('the paths relation', () => {
     for (const [at, steps] of more.entries()) {
       expect(steps - (fewer[at] ?? 0)).toBeLessThan(15 * chain)
     }
+  })
+
+  it('gives its own states only to a read that a cycle through a crossing enters', async () => {
+    // Every group reads c, which crosses into h, whose root is c again; c reaches x through a chain.
+    const read = async (chain: number, groups: number) => {
+      const doc: unknown[] = [{ type: 'package', id: 'p@1' }, { type: 'package', id: 'x@1' }]
+      const target = push(doc, { type: 'dependency', package: 1 })
+      const first = doc.length
+      for (let at = 0; at < chain; at++) {
+        doc.push({ type: 'dependency', package: 0, dependsOn: [at + 1 < chain ? first + at + 1 : target] })
+      }
+      const crossing = doc.length
+      const host = crossing + 2 + 2 * groups
+      doc.push({ type: 'dependency', member: host, dependsOn: [first] })
+      const own = push(doc, { type: 'dependencyGroup', name: 'h', direct: [crossing] })
+      const sources = Array.from({ length: groups }, (_, at) => push(doc, { type: 'dependencyGroup', name: `g${at}`, direct: [crossing] }))
+      const members = sources.map((group, at) => push(doc, { type: 'member', key: `m${at}`, dependencyGroups: [group] }))
+      expect(push(doc, { type: 'member', key: 'h', dependencyGroups: [own] })).toBe(host)
+      const workspace = push(doc, { type: 'workspace', root: host, members: [host, ...members] })
+      doc.push({ type: 'producer', tool: 't', workspaces: [workspace] })
+      const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+      const targets = Q.nodes('package', 'id', 'x@1').listers('subject', 'dependency')
+      const relation = Q.paths('group', Q.nodes('dependencyGroup'), targets, 'all')
+      const counted = await valueOf(engine, relation.count(), 'count')
+      return { doc, engine, relation, groups: [own, ...sources], target, counts: counted.value.counts, steps: counted.steps }
+    }
+    const small = await read(3, 2)
+    const { engine, relation, groups, target } = small
+    const expected = referencePaths(groupWalk(small.doc), groups, [target], 'all', () => false)
+    expect(small.counts).toEqual(groups.map(source => ({ source, target, count: Number(expected.counts(source, 10_000)?.get(target)) })))
+    expect((await valueOf(engine, relation.all(), 'all')).value.listings).toEqual(
+      placedPaths(groups.map(source => ({ source, target, paths: expected.listed(source, 10_000)?.get(target) ?? [] }))),
+    )
+    expect((await valueOf(engine, relation.graph(), 'graph')).value.graphs).toEqual(referenceGraphItems(expected, groups))
+    expect((await valueOf(engine, relation.components(), 'components')).value.components).toEqual(
+      referenceComponents(groups.flatMap(source => expected.graph(source) ?? [])),
+    )
+    expect((await valueOf(engine, relation.dominators(), 'dominators')).value.listings).toEqual(
+      referenceDominators(expected, groups, [target], false),
+    )
+    const chain = 200
+    const [fewer, more] = await Promise.all([read(chain, 10), read(chain, 20)])
+    expect(more.steps - fewer.steps).toBeLessThan(15 * chain)
   })
 
   it('lists paths through parallel entries side by side', async () => {

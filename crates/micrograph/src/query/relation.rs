@@ -776,7 +776,7 @@ struct Reader<'a> {
     entry: Option<Entry>,
     within: Option<&'a Within>,
     through: Option<&'a HybridSet>,
-    split: &'a FxSet<Class>,
+    apart: &'a Apart,
     ids: FxMap<Class, usize>,
     classes: Vec<(i32, Class)>,
     leaving: Vec<Option<Leaving>>,
@@ -807,17 +807,14 @@ impl<'a> Reader<'a> {
     }
 
     fn class(&mut self, source: i32) -> Done<usize> {
+        if self.apart.reads.contains(&source) {
+            return self.intern(source, Class::Own(source));
+        }
         let context = self
             .model
             .context_of(self.contexts, source)
             .filter(|&context| !self.contexts.contexts[context].to_keys.is_empty());
-        let alike = Class::Alike(context, self.name(source));
-        let class = if self.split.contains(&alike) {
-            Class::Own(source)
-        } else {
-            alike
-        };
-        self.intern(source, class)
+        self.intern(source, Class::Alike(context, self.name(source)))
     }
 
     fn intern(&mut self, source: i32, class: Class) -> Done<usize> {
@@ -843,7 +840,8 @@ impl<'a> Reader<'a> {
                 self.name(source),
             ),
         };
-        (!self.split.contains(&Class::Alike(None, name))).then_some(Leaving {
+        let kept = matches!(class, Class::Own(_)) && self.apart.free.contains(&name);
+        (!kept).then_some(Leaving {
             context,
             name,
             shadow: None,
@@ -1043,7 +1041,7 @@ fn read(
     from: i32,
     sources: &[i32],
     bounds: Bounds,
-    split: &FxSet<Class>,
+    apart: &Apart,
     work: &mut Work,
 ) -> Done<(Graph, Components, Ticket)> {
     let contexts = model.contexts(work)?;
@@ -1053,7 +1051,7 @@ fn read(
         entry: bounds.entry,
         within: bounds.within,
         through: bounds.through,
-        split,
+        apart,
         ids: FxMap::default(),
         classes: Vec::new(),
         states: Vec::new(),
@@ -1066,25 +1064,51 @@ fn read(
     Ok((graph, components, held))
 }
 
-// Sharing on a cycle through a crossing would join states of different sources into one
-// component, so such a class is split into its sources.
-fn crossed_cycles(graph: &Graph, components: &Components, work: &mut Work) -> Done<FxSet<Class>> {
-    charge_sort(graph.crossings.len(), work)?;
-    let crossed = sorted_unique(graph.crossings.iter().filter_map(|&(state, at)| {
+// Reads that read their own states, and the context-free classes those states never join.
+#[derive(Default)]
+struct Apart {
+    reads: FxSet<i32>,
+    free: FxSet<Option<Symbol>>,
+}
+
+// Two states of one shared class on a path lie on a cycle through a crossing: the reads such a
+// crossing enters, and the free classes on such a cycle, read apart until none is left.
+fn crossed(
+    graph: &Graph,
+    components: &Components,
+    apart: &Apart,
+    held: &mut Ticket,
+    work: &mut Work,
+) -> Done<(Vec<i32>, FxSet<Option<Symbol>>)> {
+    work.steps(graph.crossings.len())?;
+    let (mut reads, mut cycles) = (Vec::new(), Vec::new());
+    for &(state, at) in &graph.crossings {
         let component = components.of[state as usize];
-        (components.of[graph.edges.targets[at] as usize] == component).then_some(component)
-    }));
-    let mut found = FxSet::default();
-    for component in crossed {
-        let members = components.members.of(component);
-        work.steps(members.len())?;
-        for &member in members {
-            if let (_, alike @ Class::Alike(..)) = graph.classes[graph.states[member as usize].0] {
-                found.insert(alike);
+        if components.of[graph.edges.targets[at] as usize] == component {
+            held.room(&mut cycles, 1)?;
+            cycles.push(component);
+            let entered = graph.enters[at];
+            if !apart.reads.contains(&entered) {
+                held.room(&mut reads, 1)?;
+                reads.push(entered);
             }
         }
     }
-    Ok(found)
+    charge_sort(reads.len() + cycles.len(), work)?;
+    let mut names = FxSet::default();
+    for component in sorted_unique(cycles) {
+        let members = components.members.of(component);
+        work.steps(members.len())?;
+        for &member in members {
+            if let (_, Class::Alike(None, name)) = graph.classes[graph.states[member as usize].0]
+                && !apart.free.contains(&name)
+            {
+                held.room(&mut names, 1)?;
+                names.insert(name);
+            }
+        }
+    }
+    Ok((sorted_unique(reads), names))
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1106,20 +1130,24 @@ impl Reading {
         bounds: Bounds,
         work: &mut Work,
     ) -> Done<(Reading, Ticket)> {
-        let mut split = FxSet::default();
-        // Splitting a context-free class keeps its contexts below their shadows, which may
-        // put them on a crossing cycle in turn.
+        let mut apart = Apart::default();
+        let mut parting = work.ticket();
         let (graph, mut components, mut reading) = loop {
-            let (graph, components, reading) = read(model, from, sources, bounds, &split, work)?;
+            let (graph, components, reading) = read(model, from, sources, bounds, &apart, work)?;
             if bounds.answers == Answers::Reach {
                 break (graph, components, reading);
             }
-            let found = crossed_cycles(&graph, &components, work)?;
-            if found.is_empty() {
+            let mut finding = work.ticket();
+            let (reads, names) = crossed(&graph, &components, &apart, &mut finding, work)?;
+            if reads.is_empty() && names.is_empty() {
                 break (graph, components, reading);
             }
-            split.extend(found);
+            parting.room(&mut apart.reads, reads.len())?;
+            parting.room(&mut apart.free, names.len())?;
+            apart.reads.extend(reads);
+            apart.free.extend(names);
         };
+        drop((apart, parting));
         let Graph {
             states,
             mut edges,
@@ -3061,9 +3089,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Instant;
 
-    use rustc_hash::FxHashSet as FxSet;
-
-    use super::{Bounds, Chain, Reading, Relation, WhyItems, crossed_cycles, read};
+    use super::{Apart, Bounds, Chain, Reading, Relation, WhyItems, crossed, read};
     use crate::graph::records::Records;
     use crate::query::model::Model;
     use crate::query::subjects::Listers;
@@ -3090,16 +3116,17 @@ mod tests {
         let from = spec.walks[model.walk].from;
         let sources = [6, 7];
         let mut reading = unmetered();
-        let (graph, components, _scratch) = read(
+        let apart = Apart::default();
+        let (graph, components, mut scratch) = read(
             &model,
             from,
             &sources,
             Bounds::default(),
-            &FxSet::default(),
+            &apart,
             &mut reading,
         )
         .expect("read");
-        crossed_cycles(&graph, &components, &mut reading).expect("cycles");
+        crossed(&graph, &components, &apart, &mut scratch, &mut reading).expect("cycles");
         let build = |work: &mut Work| relation(&model, from, &sources, &[2], work);
         let mut free = unmetered();
         let relation = build(&mut free).expect("build");
