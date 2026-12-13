@@ -97,12 +97,8 @@ export async function listedValue(value: GraphQueryValue): Promise<unknown> {
     case 'subjects':
       return { sort: 'subjects', kind: value.set.kind, paths: await subjectPaths(value) }
     case 'occurrences': {
-      const { reached, crossed, ...rest } = value.occurrences
-      return {
-        ...rest,
-        reached: await subjectPaths({ sort: 'subjects', set: reached }),
-        crossed: await subjectPaths({ sort: 'subjects', set: crossed }),
-      }
+      const { reached, ...rest } = value.occurrences
+      return { ...rest, reached: await subjectPaths({ sort: 'subjects', set: reached }) }
     }
     default:
       return value

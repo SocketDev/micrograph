@@ -22,7 +22,6 @@ import { child, engineDescription } from './test-spec-corpus.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
 
 import type {
-  GraphCrossingEntry,
   GraphQueryLimits,
   GraphQueryNode,
   NodesExpr,
@@ -62,14 +61,8 @@ type Document = {
 
 const LIMITS: GraphQueryLimits = { maxDepth: 64, maxNodes: 4096, maxParamValues: 100_000 }
 
-const CROSSINGS = [undefined, 'all', 'matching'] as const
-
 function nodeOf(query: Query): GraphQueryNode {
   return 'node' in query ? query.node : query
-}
-
-function crossName(cross: GraphCrossingEntry | undefined): string {
-  return cross ?? 'uncrossed'
 }
 
 function hostFile(overlays: ReadonlyMap<string, ReferenceOverlay>): string {
@@ -213,8 +206,9 @@ function flaggedExample(): unknown[] {
   return doc.map((record, at) => (flags.has(at) ? { ...fieldsAt(doc, at), ...flags.get(at) } : record))
 }
 
-// Targets on paths to other targets, a cycle, and members crossing into each other's groups.
-function crossedCycles(): unknown[] {
+// Targets on paths to other targets, a cycle, and module dependencies of two members on each other,
+// one listing less than its member's group.
+function moduleCycles(): unknown[] {
   return [
     { type: 'package', id: 't@1' },
     { type: 'package', id: 'u@1' },
@@ -226,8 +220,8 @@ function crossedCycles(): unknown[] {
     { type: 'dependency', package: 2, dependsOn: [8, 5] },
     { type: 'dependency', package: 3, dependsOn: [7, 6] },
     { type: 'dependency', package: 4, dependsOn: [6, 7] },
-    { type: 'dependency', member: 15 },
-    { type: 'dependency', member: 14 },
+    { type: 'dependency', member: 15, dependsOn: [7, 11] },
+    { type: 'dependency', member: 14, dependsOn: [9, 10] },
     { type: 'dependencyGroup', name: 'main', direct: [9, 10] },
     { type: 'dependencyGroup', name: 'main', direct: [7, 9, 11] },
     { type: 'member', key: 'a', dependencyGroups: [12] },
@@ -527,9 +521,12 @@ function operatorCases(cases: Cases, first: string, second = first): void {
       .union(Q.subjects('use').where(Q.overlay('test.tags').eq('b'))),
   )
 
-  for (const cross of CROSSINGS) {
-    const relation = Q.paths('group', cross ? groups.union(members) : groups, dependenciesOf(named(first)), cross)
-    const label = crossName(cross)
+  const avoiding = Q.nodes('dependency').except(dependenciesOf(named(second)))
+  for (const [label, sources] of [
+    ['groups', groups],
+    ['owners', groups.union(members)],
+  ] as const) {
+    const relation = Q.paths('group', sources, dependenciesOf(named(first)))
     cases.reference(`paths/${label}/count`, relation.count())
     cases.reference(`paths/${label}/depth`, relation.depth())
     cases.reference(`paths/${label}/depth-by-source`, relation.depth({ bySource: true }))
@@ -542,26 +539,15 @@ function operatorCases(cases: Cases, first: string, second = first): void {
     cases.reference(`paths/${label}/graph`, relation.graph())
     cases.reference(`paths/${label}/components`, relation.components())
     cases.reference(`paths/${label}/sources`, relation.sources())
-    const other = Q.paths('group', groups, dependenciesOf(named(second)), cross)
-    cases.reference(`paths/${label}/count-other`, other.count())
-    cases.reference(`paths/${label}/through-targets`, Q.paths('group', groups, Q.nodes('dependency'), cross).count())
-    const everySource = cross ? groups.union(members) : groups
-    cases.reference(`paths/${label}/every-source-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).count())
-    cases.reference(`paths/${label}/all-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).all())
-    cases.reference(`paths/${label}/depth-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).depth())
-    cases.reference(
-      `paths/${label}/depth-every-target-by-source`,
-      Q.paths('group', everySource, Q.nodes('dependency'), cross).depth({ bySource: true }),
-    )
-    cases.reference(`paths/${label}/components-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).components())
-    cases.reference(`paths/${label}/dominators-every-target`, Q.paths('group', everySource, Q.nodes('dependency'), cross).dominators())
-    cases.reference(
-      `paths/${label}/dominators-every-target-by-source`,
-      Q.paths('group', everySource, Q.nodes('dependency'), cross).dominators({ bySource: true }),
-    )
-    cases.reference(`paths/${label}/no-targets`, Q.paths('group', groups, dependenciesOf(named('nothing')), cross).count())
-    const avoiding = Q.nodes('dependency').except(dependenciesOf(named(second)))
-    const within = Q.paths('group', everySource, dependenciesOf(named(first)), cross, avoiding)
+    const every = Q.paths('group', sources, Q.nodes('dependency'))
+    cases.reference(`paths/${label}/every-target`, every.count())
+    cases.reference(`paths/${label}/all-every-target`, every.all())
+    cases.reference(`paths/${label}/depth-every-target`, every.depth())
+    cases.reference(`paths/${label}/depth-every-target-by-source`, every.depth({ bySource: true }))
+    cases.reference(`paths/${label}/components-every-target`, every.components())
+    cases.reference(`paths/${label}/dominators-every-target`, every.dominators())
+    cases.reference(`paths/${label}/dominators-every-target-by-source`, every.dominators({ bySource: true }))
+    const within = Q.paths('group', sources, dependenciesOf(named(first)), avoiding)
     for (const [name, selected] of [
       ['count', within.count()],
       ['shortest-2', within.shortest(2)],
@@ -572,46 +558,37 @@ function operatorCases(cases: Cases, first: string, second = first): void {
     ] as const) {
       cases.reference(`within/${label}/${name}`, selected)
     }
-    cases.reference(`within/${label}/every`, Q.paths('group', everySource, Q.nodes('dependency'), cross, Q.nodes('dependency')).count())
-    cases.reference(`within/${label}/none`, Q.paths('group', everySource, Q.nodes('dependency'), cross, dependenciesOf(named('nothing'))).count())
-    cases.reference(`within/${label}/why`, Q.why(packages, 2, { ...(cross ? { cross } : {}), within: avoiding, total: true, bySource: true }))
-    cases.reference(`within/${label}/dependents`, Q.dependents(named(first), undefined, cross, avoiding))
-    cases.reference(`within/${label}/dependencies`, Q.dependencies(packages, undefined, cross, avoiding))
-    cases.reference(
-      `within/${label}/only-through`,
-      Q.dependencies(packages, undefined, cross).except(Q.dependencies(packages, undefined, cross, avoiding)),
-    )
-
-    cases.reference(`why/${label}/k1`, Q.why(packages, 1, { ...(cross ? { cross } : {}), total: true }))
-    cases.reference(`why/${label}/by-source`, Q.why(packages, 3, { ...(cross ? { cross } : {}), total: true, bySource: true }))
-    cases.reference(`why/${label}/groups`, Q.why(named(first), 2, { ...(cross ? { cross } : {}), sources: groups, bySource: true }))
-    cases.reference(`introduced-by/${label}`, Q.introducedBy('use', named(first), cross))
-    cases.reference(`introduced-by/${label}/all`, Q.introducedBy('use', packages, cross))
-    cases.reference(`introduced-by/${label}/by-package`, Q.introducedByPackage(packages, cross))
-    cases.reference(`dependents/${label}`, Q.dependents(named(first), undefined, cross))
-    cases.reference(`dependents/${label}/depth-1`, Q.dependents(named(second), 1, cross))
-    cases.reference(`dependencies/${label}`, Q.dependencies(named(first), undefined, cross))
-    cases.reference(`dependencies/${label}/depth-1`, Q.dependencies(named(second), 1, cross))
-    cases.reference(`dependencies/${label}/all`, Q.dependencies(packages, undefined, cross))
-    const crossing = cross ? { cross } : {}
-    cases.reference(`dropped/${label}`, Q.dropped(named(first), crossing))
-    cases.reference(`dropped/${label}/by-source`, Q.dropped(named(second), { ...crossing, bySource: true }))
-    cases.reference(`dropped/${label}/groups`, Q.dropped(named(first), { ...crossing, sources: groups, bySource: true }))
-    cases.reference(`dropped/${label}/all`, Q.dropped(packages, { ...crossing, bySource: true }))
-    cases.reference(
-      `explain/${label}`,
-      Q.explain(packages, ['test.use', 'test.memberDependency', 'test.member', 'test.group'], cross ? { cross } : {}),
-    )
-    cases.reference(
-      `explain/${label}/groups`,
-      Q.explain(named(first), ['test.group', 'test.use'], { ...(cross ? { cross } : {}), sources: groups }),
-    )
+    cases.reference(`within/${label}/every`, Q.paths('group', sources, Q.nodes('dependency'), Q.nodes('dependency')).count())
+    cases.reference(`within/${label}/none`, Q.paths('group', sources, Q.nodes('dependency'), dependenciesOf(named('nothing'))).count())
   }
+  cases.reference('paths/count-other', Q.paths('group', groups, dependenciesOf(named(second))).count())
+  cases.reference('paths/no-targets', Q.paths('group', groups, dependenciesOf(named('nothing'))).count())
+  cases.reference('within/why', Q.why(packages, 2, { within: avoiding, total: true, bySource: true }))
+  cases.reference('within/dependents', Q.dependents(named(first), undefined, avoiding))
+  cases.reference('within/dependencies', Q.dependencies(packages, undefined, avoiding))
+  cases.reference('within/only-through', Q.dependencies(packages).except(Q.dependencies(packages, undefined, avoiding)))
+  cases.reference('why/k1', Q.why(packages, 1, { total: true }))
+  cases.reference('why/by-source', Q.why(packages, 3, { total: true, bySource: true }))
+  cases.reference('why/groups', Q.why(named(first), 2, { sources: groups, bySource: true }))
+  cases.reference('introduced-by', Q.introducedBy('use', named(first)))
+  cases.reference('introduced-by/all', Q.introducedBy('use', packages))
+  cases.reference('introduced-by/by-package', Q.introducedByPackage(packages))
+  cases.reference('dependents', Q.dependents(named(first)))
+  cases.reference('dependents/depth-1', Q.dependents(named(second), 1))
+  cases.reference('dependencies', Q.dependencies(named(first)))
+  cases.reference('dependencies/depth-1', Q.dependencies(named(second), 1))
+  cases.reference('dependencies/all', Q.dependencies(packages))
+  cases.reference('dropped', Q.dropped(named(first)))
+  cases.reference('dropped/by-source', Q.dropped(named(second), { bySource: true }))
+  cases.reference('dropped/groups', Q.dropped(named(first), { sources: groups, bySource: true }))
+  cases.reference('dropped/all', Q.dropped(packages, { bySource: true }))
+  cases.reference('explain', Q.explain(packages, ['test.use', 'test.memberDependency', 'test.member', 'test.group']))
+  cases.reference('explain/groups', Q.explain(named(first), ['test.group', 'test.use'], { sources: groups }))
   cases.reference('why/members-and-groups', Q.why(named(second), 1000, { sources: Q.nodes('member', 'key', 'm0').union(Q.nodes('dependencyGroup', 'name', 'test')), total: true }))
   cases.reference('dependents/depth-2', Q.dependents(packages, 2))
   cases.reference('dependencies/depth-2', Q.dependencies(packages, 2))
   cases.reference('dependents/without-unreached', Q.dependents(packages), { spec: 'micro-sbom-without-unreached' })
-  cases.reference('dependencies/without-unreached', Q.dependencies(packages, undefined, 'all'), {
+  cases.reference('dependencies/without-unreached', Q.dependencies(packages), {
     spec: 'micro-sbom-without-unreached',
   })
   cases.reference('variants/all', Q.variants())
@@ -623,22 +600,22 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   cases.reference('explain/none', Q.explain(named('nothing')))
 
   const marks = { unresolvedOverlays: ['test.unknown'] }
-  cases.reference('marks/reaches', Q.paths('group', groups, dependenciesOf(named(second)), 'all').reaches(), marks)
+  cases.reference('marks/reaches', Q.paths('group', groups, dependenciesOf(named(second))).reaches(), marks)
   cases.reference('marks/why', Q.why(named(second), 1, { total: true }), marks)
   cases.reference('marks/dependents', Q.dependents(named(first)), marks)
-  cases.reference('marks/dependencies', Q.dependencies(named(first), undefined, 'all'), marks)
+  cases.reference('marks/dependencies', Q.dependencies(named(first)), marks)
   const resolved = Q.nodes('dependency').except(dependenciesOf(Q.subjects('package').where(Q.overlay('test.unknown').exists()).ends()))
-  cases.reference('marks/within/reaches', Q.paths('group', groups, Q.nodes('dependency'), 'all', resolved).reaches(), marks)
-  cases.reference('marks/within/dependencies', Q.dependencies(packages, undefined, 'all', resolved), marks)
-  cases.reference('marks/dropped', Q.dropped(named(first), { cross: 'all', bySource: true }), marks)
+  cases.reference('marks/within/reaches', Q.paths('group', groups, Q.nodes('dependency'), resolved).reaches(), marks)
+  cases.reference('marks/within/dependencies', Q.dependencies(packages, undefined, resolved), marks)
+  cases.reference('marks/dropped', Q.dropped(named(first), { bySource: true }), marks)
   cases.reference('marks/reverse-steps', Q.reverseSteps('group', dependenciesOf(named(first))), marks)
-  cases.reference('marks/introduced-by', Q.introducedBy('use', named(first), 'all'), marks)
-  cases.reference('marks/introduced-by/by-package', Q.introducedByPackage(packages, 'all'), marks)
+  cases.reference('marks/introduced-by', Q.introducedBy('use', named(first)), marks)
+  cases.reference('marks/introduced-by/by-package', Q.introducedByPackage(packages), marks)
   cases.reference('marks/subjects-use', Q.subjects('use'), marks)
   cases.reference('marks/member-dependencies', Q.subjects('memberDependency'), marks)
   cases.reference('marks/variants', Q.variants(), marks)
   const memberMarks = { unresolvedOverlays: ['test.unknownMember'] }
-  cases.reference('marks/member/reaches', Q.paths('group', groups, dependenciesOf(named(second)), 'all').reaches(), memberMarks)
+  cases.reference('marks/member/reaches', Q.paths('group', groups, dependenciesOf(named(second))).reaches(), memberMarks)
   cases.reference('marks/member/member-dependencies', Q.subjects('memberDependency'), memberMarks)
   cases.reference('marks/member/count-by', Q.countBy(Q.subjects('use'), 'test.unknownMember', { via: 'member' }), memberMarks)
 
@@ -653,7 +630,7 @@ function operatorCases(cases: Cases, first: string, second = first): void {
 function exampleCases(cases: Cases): void {
   const failureaccess = named(FAILUREACCESS)
   const older = named('pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar')
-  cases.add('docs/why', 'docs', Q.why(failureaccess, 3, { cross: 'all', total: true, bySource: true }), {
+  cases.add('docs/why', 'docs', Q.why(failureaccess, 3, { total: true, bySource: true }), {
     ok: true,
     value: {
       sort: 'why',
@@ -661,18 +638,18 @@ function exampleCases(cases: Cases): void {
     },
     problems: [],
   })
-  cases.add('docs/introduced-by', 'docs', Q.introducedBy('use', failureaccess, 'all'), {
+  cases.add('docs/introduced-by', 'docs', Q.introducedBy('use', failureaccess), {
     ok: true,
-    value: { sort: 'subjects', kind: 'use', subjects: [[19, 18, 15, 12, 6], [19, 18, 15, 14, 6], [19, 18, 16, 13, 8]] },
+    value: { sort: 'subjects', kind: 'use', subjects: [[19, 18, 15, 12, 6], [19, 18, 15, 14, 6]] },
     problems: [],
   })
-  cases.add('docs/introduced-by/by-package', 'docs', Q.introducedByPackage(Q.nodes('package'), 'all'), {
+  cases.add('docs/introduced-by/by-package', 'docs', Q.introducedByPackage(Q.nodes('package')), {
     ok: true,
     value: {
       sort: 'introducedBy',
       listings: [
         { package: 0, uses: [[19, 18, 16, 13, 7], [19, 18, 16, 13, 8]] },
-        { package: 1, uses: [[19, 18, 15, 12, 6], [19, 18, 15, 14, 6], [19, 18, 16, 13, 8]] },
+        { package: 1, uses: [[19, 18, 15, 12, 6], [19, 18, 15, 14, 6]] },
         { package: 2, uses: [[19, 18, 15, 12, 6], [19, 18, 15, 14, 6], [19, 18, 16, 13, 7], [19, 18, 16, 13, 8]] },
         { package: 3, uses: [[19, 18, 16, 13, 7]] },
       ],
@@ -703,7 +680,7 @@ function exampleCases(cases: Cases): void {
     value: { sort: 'nodes', nodes: [1, 2] },
     problems: [],
   })
-  cases.add('docs/dependencies-guava', 'docs', Q.dependencies(guava, undefined, 'all'), {
+  cases.add('docs/dependencies-guava', 'docs', Q.dependencies(guava), {
     ok: true,
     value: { sort: 'nodes', nodes: [0, 1] },
     problems: [],
@@ -716,22 +693,18 @@ function exampleCases(cases: Cases): void {
     incomplete: [],
   })
   for (const [name, query, listings] of [
-    ['guava', Q.dropped(guava, { cross: 'all', bySource: true }), [droppedItem(15, [5], [1]), droppedItem(16, [5, 9], [0, 1])]],
-    ['jimfs', Q.dropped(jimfs, { cross: 'all', bySource: true }), []],
-    ['jimfs-uncrossed', Q.dropped(jimfs, { bySource: true }), []],
-    ['guava-together', Q.dropped(guava, { cross: 'all' }), [droppedItem(undefined, [5, 9], [0, 1])]],
+    ['guava', Q.dropped(guava, { bySource: true }), [droppedItem(15, [5], [1]), droppedItem(16, [9], [0])]],
+    ['jimfs', Q.dropped(jimfs, { bySource: true }), []],
+    ['guava-together', Q.dropped(guava), [droppedItem(undefined, [5, 9], [0, 1])]],
   ] as const) {
     cases.add(`docs/dropped-${name}`, 'docs', query, { ok: true, value: { sort: 'dropped', listings }, problems: [] })
   }
-  const reaching = Q.paths('group', members, dependenciesOf(failureaccess), 'all')
+  const reaching = Q.paths('group', members, dependenciesOf(failureaccess))
   cases.add('docs/depth-by-source', 'docs', reaching.depth({ bySource: true }), {
     ok: true,
     value: {
       sort: 'depth',
-      depths: [
-        { source: 15, target: 5, depth: 2 },
-        { source: 16, target: 5, depth: 3 },
-      ],
+      depths: [{ source: 15, target: 5, depth: 2 }],
     },
     problems: [],
   })
@@ -740,10 +713,7 @@ function exampleCases(cases: Cases): void {
     ok: true,
     value: {
       sort: 'dominators',
-      listings: [
-        { chains: [], source: 15, target: 5 },
-        { chains: [[13, 8]], dominators: 0, source: 16, target: 5 },
-      ],
+      listings: [{ chains: [], source: 15, target: 5 }],
     },
     problems: [],
   })
@@ -754,36 +724,30 @@ function exampleCases(cases: Cases): void {
     problems: [],
   })
   const declared = { overlay: 'declarations', subject: [19, 18, 15, 6], value: { end: 961, file: 'a/pom.xml', start: 812 } }
-  const definedAt = (member: number, file: string) => ({ overlay: 'definedAt', subject: [19, 18, member], value: { file } })
+  const definedAt = { overlay: 'definedAt', subject: [19, 18, 15], value: { file: 'a/pom.xml' } }
   const attributions = [
     { state: 1, ...declared },
-    { state: 1, ...definedAt(15, 'a/pom.xml') },
-    { state: 2, ...definedAt(16, 'b/pom.xml') },
-    { state: 4, ...declared },
-    { state: 4, ...definedAt(15, 'a/pom.xml') },
+    { state: 1, ...definedAt },
+    { state: 3, ...declared },
+    { state: 3, ...definedAt },
   ]
-  const states = [[12, 5], [12, 6], [13, 8], [14, 5], [14, 6]]
-  for (const [cross, edges] of [
-    ['all', [[1, 0], [2, 1], [2, 4], [4, 3]]],
-    ['matching', [[1, 0], [2, 1], [4, 3]]],
-  ] as const) {
-    cases.add(`docs/explain-${cross}`, 'docs', Q.explain(failureaccess, ['declarations', 'definedAt'], { cross }), {
-      ok: true,
-      value: { sort: 'explain', listings: [{ package: 1, states, edges, attributions }] },
-      problems: [],
-    })
-  }
-  cases.reference('why-matching', Q.why(failureaccess, 3, { cross: 'matching', total: true, bySource: true }))
+  const states = [[12, 5], [12, 6], [14, 5], [14, 6]]
+  const edges = [[1, 0], [3, 2]]
+  cases.add('docs/explain', 'docs', Q.explain(failureaccess, ['declarations', 'definedAt']), {
+    ok: true,
+    value: { sort: 'explain', listings: [{ package: 1, states, edges, attributions }] },
+    problems: [],
+  })
   cases.reference('member-dependencies', Q.subjects('memberDependency'))
   cases.reference('dependencies/jimfs', Q.dependencies(jimfs))
-  cases.reference('dependencies/matching', Q.dependencies(packages, undefined, 'matching'))
-  cases.reference('dropped/guava', Q.dropped(guava, { cross: 'all', bySource: true }))
-  cases.reference('dropped/jimfs-matching', Q.dropped(jimfs, { cross: 'matching' }))
+  cases.reference('dependencies/all', Q.dependencies(packages))
+  cases.reference('dropped/guava', Q.dropped(guava, { bySource: true }))
+  cases.reference('dropped/jimfs', Q.dropped(jimfs))
   cases.reference('explain/no-overlays', Q.explain(failureaccess))
-  cases.reference('explain/written-at', Q.explain(packages, ['definedAt', 'declarations', 'writtenAt'], { cross: 'all' }))
-  cases.reference('paths/count', Q.paths('group', members, dependenciesOf(failureaccess), 'all').count())
-  cases.reference('paths/depth', Q.paths('group', members, dependenciesOf(packages), 'matching').depth({ bySource: true }))
-  cases.reference('paths/all', Q.paths('group', members, dependenciesOf(packages), 'matching').all())
+  cases.reference('explain/written-at', Q.explain(packages, ['definedAt', 'declarations', 'writtenAt']))
+  cases.reference('paths/count', Q.paths('group', members, dependenciesOf(failureaccess)).count())
+  cases.reference('paths/depth', Q.paths('group', members, dependenciesOf(packages)).depth({ bySource: true }))
+  cases.reference('paths/all', Q.paths('group', members, dependenciesOf(packages)).all())
   cases.reference('where/environment', Q.subjects('workspace').where(Q.overlay('environment').eq({ maven: '3.9.9', java: '21.0.3' })))
   cases.reference('match/environment', Q.subjects('workspace').where(Q.overlay('environment').match(V.field('java', V.glob('21.*')))))
   cases.reference('match/declarations', Q.subjects('memberDependency').where(Q.overlay('declarations').match(V.field('start', V.cmp('>', 800)))))
@@ -808,7 +772,6 @@ function exampleCases(cases: Cases): void {
   cases.refused('c1/where-via', Q.subjects('workspace').where(Q.overlay('definedAt').exists().on('member')), 'spec')
   cases.refused('c1/where-via-same-kind', Q.subjects('member').where(Q.overlay('definedAt').exists().on('member')), 'spec')
   cases.refused('c1/count-by-via', Q.countBy(Q.subjects('workspace'), 'definedAt', { via: 'member' }), 'spec')
-  cases.refused('c1/cross', Q.paths('unreached', Q.nodes('workspace'), Q.nodes('dependency'), 'all').count(), 'spec')
   for (const [spec, query] of [
     ['micro-sbom-without-uses', Q.introducedBy('use', packages)],
     ['micro-sbom-without-workspace', Q.variants()],
@@ -824,11 +787,11 @@ function exampleCases(cases: Cases): void {
   cases.refused('c2/set-sorts', { op: 'set', operation: 'union', left: packages.node, right: Q.subjects('package').node }, 'sort')
   cases.refused('c2/set-kinds', { op: 'set', operation: 'union', left: Q.subjects('use').node, right: Q.subjects('member').node }, 'sort')
   cases.refused('c2/paths-sources', Q.paths('group', packages, Q.nodes('dependency')).count(), 'sort')
-  cases.refused('c2/paths-into-uncrossed', Q.paths('group', members, Q.nodes('dependency')).count(), 'sort')
+  cases.refused('c2/paths-no-owner', Q.paths('unreached', members, Q.nodes('dependency')).count(), 'sort')
   cases.refused('c2/paths-targets', Q.paths('group', groups, packages).count(), 'sort')
-  cases.refused('c2/paths-within', Q.paths('group', groups, Q.nodes('dependency'), undefined, packages).count(), 'sort')
+  cases.refused('c2/paths-within', Q.paths('group', groups, Q.nodes('dependency'), packages).count(), 'sort')
   cases.refused('c2/why-within', Q.why(packages, 1, { within: members }), 'sort')
-  cases.refused('c2/dependents-within', Q.dependents(packages, undefined, undefined, packages), 'sort')
+  cases.refused('c2/dependents-within', Q.dependents(packages, undefined, packages), 'sort')
   cases.refused('c2/why-packages', Q.why(members, 1), 'sort')
   cases.refused('c2/why-sources', Q.why(packages, 1, { sources: Q.nodes('dependency') }), 'sort')
   cases.refused('c2/explain-sources', Q.explain(packages, [], { sources: Q.nodes('dependency') }), 'sort')
@@ -978,7 +941,7 @@ function layerCases(cases: Cases, doc: readonly unknown[], layers: number): void
     problems: [],
   })
   const member = at(fields => fields['type'] === 'member')
-  cases.add('count-every-source', 'construction', Q.paths('group', groups.union(members), dependenciesOf(x), 'all').count(), {
+  cases.add('count-every-source', 'construction', Q.paths('group', groups.union(members), dependenciesOf(x)).count(), {
     ok: true,
     value: { sort: 'count', counts: [group, member].sort((a, b) => a - b).map(source => ({ source, target, count })) },
     problems: [],
@@ -1014,7 +977,7 @@ function layerCases(cases: Cases, doc: readonly unknown[], layers: number): void
 }
 
 // Stops 6 and 7 form a cycle; route 11's detour joins its start's two next stops, so it reaches
-// stop 7 by two edges; stop 5 crosses into the region, which enters route 11 again.
+// stop 7 by two edges; stop 5 names the region, a slot no walk follows.
 function parallelAtlas(): unknown[] {
   return [
     { type: 'place', code: 'A' },
@@ -1044,10 +1007,12 @@ function atlasCountCases(cases: Cases): void {
   const routes = of(fields => fields['type'] === 'route')
   const regions = of(fields => fields['type'] === 'region')
   const atB = of(fields => fields['type'] === 'stop' && fields['place'] === 1)
-  for (const cross of CROSSINGS) {
-    const label = crossName(cross)
+  for (const [label, sources, from] of [
+    ['routes', Q.nodes('route'), routes],
+    ['owners', Q.nodes('route').union(Q.nodes('region')), [...routes, ...regions]],
+  ] as const) {
     const counted = (name: string, sources: NodesExpr, from: readonly number[], targets: NodesExpr, to: readonly number[]) => {
-      const paths = referencePaths(routeWalk(doc), from, to, cross, () => false)
+      const paths = referencePaths(routeWalk(doc), from, to, () => false)
       const counts = from.flatMap(source => {
         const found = paths.counts(source, 200_000)
         if (!found) {
@@ -1055,7 +1020,7 @@ function atlasCountCases(cases: Cases): void {
         }
         return [...found].sort(([a], [b]) => a - b).map(([target, count]) => ({ source, target, count: corpusCount(count) }))
       })
-      cases.add(`count/${label}/${name}`, 'reference', Q.paths('route', sources, targets, cross).count(), {
+      cases.add(`count/${label}/${name}`, 'reference', Q.paths('route', sources, targets).count(), {
         ok: true,
         value: { sort: 'count', counts },
         problems: [],
@@ -1069,28 +1034,26 @@ function atlasCountCases(cases: Cases): void {
           .sort(([a], [b]) => a - b)
           .map(([target, listed]) => ({ source, target, depth: listed.reduce((least, path) => Math.min(least, path.states.length), Infinity) }))
       })
-      cases.add(`depth/${label}/${name}`, 'reference', Q.paths('route', sources, targets, cross).depth({ bySource: true }), {
+      cases.add(`depth/${label}/${name}`, 'reference', Q.paths('route', sources, targets).depth({ bySource: true }), {
         ok: true,
         value: { sort: 'depth', depths },
         problems: [],
       })
       const components = referenceComponents(from.flatMap(source => paths.graph(source) ?? []))
-      cases.add(`components/${label}/${name}`, 'reference', Q.paths('route', sources, targets, cross).components(), {
+      cases.add(`components/${label}/${name}`, 'reference', Q.paths('route', sources, targets).components(), {
         ok: true,
         value: { sort: 'components', components },
         problems: [],
       })
       for (const bySource of [false, true]) {
         const listings = referenceDominators(paths, from, to, bySource)
-        cases.add(`dominators/${label}/${name}${bySource ? '-by-source' : ''}`, 'reference', Q.paths('route', sources, targets, cross).dominators({ bySource }), {
+        cases.add(`dominators/${label}/${name}${bySource ? '-by-source' : ''}`, 'reference', Q.paths('route', sources, targets).dominators({ bySource }), {
           ok: true,
           value: { sort: 'dominators', listings },
           problems: [],
         })
       }
     }
-    const sources = cross ? Q.nodes('route').union(Q.nodes('region')) : Q.nodes('route')
-    const from = cross ? [...routes, ...regions] : routes
     counted('every-source-every-target', sources, from, Q.nodes('stop'), stops)
     counted('one-source-every-target', Q.nodes('route', 'label', 'alt'), routes.filter(at => fieldsAt(doc, at)['label'] === 'alt'), Q.nodes('stop'), stops)
     counted('every-source-one-place', sources, from, Q.nodes('place', 'code', 'B').listers('at', 'stop'), atB)
@@ -1192,7 +1155,7 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   suite('shapes', shape('empty-unresolved-group', { doc: await rebuilt(emptyGroupDoc()) }, 0, 'p@1', 'q@1'))
   suite('shapes', shape('member-layers', { doc: await rebuilt(memberLayers(3)) }, 0, 'x@1', undefined, true))
   suite('shapes', shape('short-beside-long', { doc: await rebuilt(shortBesideLong(3, 4)) }, 0, 't0@1', 'c0@1'))
-  suite('shapes', shape('crossed-cycles', { doc: await rebuilt(crossedCycles()) }, 0, 't@1', 'u@1'))
+  suite('shapes', shape('module-cycles', { doc: await rebuilt(moduleCycles()) }, 0, 't@1', 'u@1'))
   const bigDoc = await rebuilt(dependencyLayers(70))
   const big = new Cases(document('layers-70', bigDoc))
   layerCases(big, bigDoc, 70)

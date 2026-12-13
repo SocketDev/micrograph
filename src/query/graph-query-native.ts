@@ -522,9 +522,8 @@ export type NativeQueryValue =
   | { readonly sort: 'subjects'; readonly set: NativeSubjectSet }
   | {
       readonly sort: 'occurrences'
-      readonly occurrences: Omit<GraphOccurrences, 'reached' | 'crossed'> & {
+      readonly occurrences: Omit<GraphOccurrences, 'reached'> & {
         readonly reached: NativeSubjectSet
-        readonly crossed: NativeSubjectSet
       }
     }
   | Extract<

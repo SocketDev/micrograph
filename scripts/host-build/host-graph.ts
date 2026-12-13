@@ -430,17 +430,36 @@ class WorkspaceGenerator {
     return { packages: this.packages, members, lockfile: shape.lockfile && `${dir}${shape.lockfile}`, environment }
   }
 
+  private picked(j: number, k: number, salt: number): number {
+    const { universe, id } = this
+    const { seed } = universe
+    const level = Math.floor(-Math.log(1 - unit(seed, SALT.direct, id, j, salt, k, 1)) / Math.log(3))
+    return universe.popular(level, unit(seed, SALT.direct, id, j, salt, k, 2))
+  }
+
+  private mainGroup(j: number): { names: number[]; modules: number[] } {
+    const { universe, id } = this
+    const { shape, seed } = universe
+    const count = Math.min(shape.fanOutMax, Math.floor(pareto(unit(seed, SALT.direct, id, j, 0), 3, 1.4)))
+    const names = Array.from({ length: count }, (_, k) => this.picked(j, k, 0))
+    const modules: number[] = []
+    for (let k = 0; j > 0 && k < hash(seed, SALT.module, id, j) % 3; k++) {
+      const other = hash(seed, SALT.module, id, j, k) % j
+      if (other > 0) {
+        modules.push(other)
+      }
+    }
+    return { names, modules }
+  }
+
   private member(j: number, keys: readonly string[]): ScannedMember {
     const { universe, id, dir } = this
     const { shape, seed } = universe
     const key = keys[j] ?? ''
     const nodes: ScannedNode[] = []
     const positions = new Map<number, number>()
-    const memberPositions = new Map<string, number>()
-    const pick = (k: number, salt: number) => {
-      const level = Math.floor(-Math.log(1 - unit(seed, SALT.direct, id, j, salt, k, 1)) / Math.log(3))
-      return universe.popular(level, unit(seed, SALT.direct, id, j, salt, k, 2))
-    }
+    const memberPositions = new Map<number, number>()
+    const pick = (k: number, salt: number) => this.picked(j, k, salt)
     const pinned = new Map<number, number>()
     if (unit(seed, SALT.pin, id, j) < shape.memberPins) {
       for (let k = 0; k <= hash(seed, SALT.pin, id, j) % 3; k++) {
@@ -482,11 +501,18 @@ class WorkspaceGenerator {
       }
       return first
     }
-    const memberPosition = (other: string) => {
+    const memberPosition = (other: number, versionOf: VersionOf): number => {
       let at = memberPositions.get(other)
       if (at === undefined) {
-        at = nodes.push({ member: other, dependsOn: [] }) - 1
+        const dependsOn: number[] = []
+        at = nodes.push({ member: keys[other] ?? '', dependsOn }) - 1
         memberPositions.set(other, at)
+        const { names, modules } = this.mainGroup(other)
+        const listed = new Set(names.map(name => place(name, versionOf(name), 0, versionOf)))
+        for (const module of modules) {
+          listed.add(memberPosition(module, versionOf))
+        }
+        dependsOn.push(...listed)
       }
       return at
     }
@@ -496,7 +522,8 @@ class WorkspaceGenerator {
       if (g > 0 && unit(seed, SALT.group, id, j, g) >= group.share) {
         continue
       }
-      const count = Math.min(shape.fanOutMax, Math.floor(pareto(unit(seed, SALT.direct, id, j, g), g === 0 ? 3 : 2, 1.4)))
+      const main = g === 0 ? this.mainGroup(j) : undefined
+      const names = main?.names ?? Array.from({ length: Math.min(shape.fanOutMax, Math.floor(pareto(unit(seed, SALT.direct, id, j, g), 2, 1.4))) }, (_, k) => pick(k, g))
       const context = g > 0 && unit(seed, SALT.pin, id, j, g) < shape.groupPins ? g : 0
       const groupPinned = new Map<number, number>()
       if (context) {
@@ -505,21 +532,15 @@ class WorkspaceGenerator {
       }
       const groupVersion: VersionOf = name => groupPinned.get(name) ?? memberVersion(name)
       const direct = new Set<number>()
-      for (let k = 0; k < count; k++) {
-        const name = pick(k, g)
+      for (const name of names) {
         const at = place(name, groupVersion(name), context, groupVersion)
         direct.add(at)
         if (!declared.has(at)) {
           declared.set(at, 4 + declared.size)
         }
       }
-      if (g === 0 && j > 0) {
-        for (let k = 0; k < hash(seed, SALT.module, id, j) % 3; k++) {
-          const other = hash(seed, SALT.module, id, j, k) % j
-          if (other > 0) {
-            direct.add(memberPosition(keys[other] ?? ''))
-          }
-        }
+      for (const other of main?.modules ?? []) {
+        direct.add(memberPosition(other, groupVersion))
       }
       const flag = unit(seed, SALT.flag, id, j, g, -1)
       if (direct.size > 0) {
@@ -563,12 +584,9 @@ export function walkGroup(member: ScannedMember, group: ScannedGroup, seen: Uint
     }
     seen[node] = stamp
     visit(node)
-    const found = member.nodes[node]
-    if (found && 'package' in found) {
-      const { dependsOn } = found
-      for (let at = dependsOn.length - 1; at >= 0; at--) {
-        stack.push(dependsOn[at] ?? 0)
-      }
+    const dependsOn = member.nodes[node]?.dependsOn ?? []
+    for (let at = dependsOn.length - 1; at >= 0; at--) {
+      stack.push(dependsOn[at] ?? 0)
     }
   }
 }

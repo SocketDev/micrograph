@@ -8,7 +8,6 @@ use crate::query::subjects::charge_sort;
 use crate::spec::{Spec, Walk};
 use crate::util::bytes::{HeapBytes, arc_bytes, table_bytes_for};
 use crate::util::hybrid::{Chunk, Chunks, HybridSet};
-use crate::util::interner::Symbol;
 use crate::util::lists::{Adjacent, Lists, try_for_each_strongly_connected};
 use crate::work::{Done, Paced, Ticket, Work, error};
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
@@ -251,12 +250,6 @@ impl Identities {
     }
 }
 
-/// The sources each crossed-into node enters, and the nodes crossing into each.
-pub struct Entering {
-    pub owners: Keyed,
-    pub by_into: Keyed,
-}
-
 // Parts of a model, each built when a run first needs it and kept as its own entry (B6).
 struct Part<K, T>(Mutex<Cache<K, Arc<T>>>);
 
@@ -322,13 +315,13 @@ pub struct Model {
     records: Arc<Records>,
     nodes: Range<i32>,
     sources: Range<i32>,
-    intos: Range<i32>,
+    owners: Range<i32>,
     pair_kind: i32,
     // Per form of `N`, and of `from`, whether it carries the walk's `unresolved` or
     // `incomplete` flag.
     flagged: [Vec<bool>; 2],
     reverses: Arc<Reverses>,
-    entering: Part<(), Entering>,
+    owned_by: Part<(), Keyed>,
     contexts: Part<(), Contexts>,
     identities: Part<(), Identities>,
     shadows: Mutex<Shadows>,
@@ -342,7 +335,7 @@ pub fn span_of(block: &[i32]) -> Range<i32> {
 }
 
 impl Model {
-    /// The model of a walk, its kinds' nodes in `spans` (of `N`, `from` and `into`).
+    /// The model of a walk, its kinds' nodes in `spans` (of `N`, `from` and its owner's).
     pub fn load(
         spec: &Arc<Spec>,
         walk_name: &str,
@@ -379,11 +372,11 @@ impl Model {
             records: records.clone(),
             nodes: spans(walk.node),
             sources: spans(walk.from),
-            intos: walk.cross.map_or(0..0, |cross| spans(cross.into)),
+            owners: walk.owner.map_or(0..0, |owner| spans(owner.kind)),
             pair_kind,
             flagged,
             reverses: reverses.clone(),
-            entering: Part::default(),
+            owned_by: Part::default(),
             contexts: Part::default(),
             identities: Part::default(),
             shadows: Mutex::default(),
@@ -399,34 +392,30 @@ impl Model {
             records: _,
             nodes: _,
             sources: _,
-            intos: _,
+            owners: _,
             pair_kind: _,
             flagged,
             reverses: _,
-            entering,
+            owned_by,
             contexts,
             identities,
             shadows,
         } = self;
         vec![
             ("model.flagged", Box::new(flagged)),
-            ("model.entering", Box::new(entering)),
+            ("model.owned_by", Box::new(owned_by)),
             ("model.identities", Box::new(identities)),
             ("model.shadows", Box::new(shadows)),
             ("model.contexts", Box::new(contexts)),
         ]
     }
 
-    fn walk_of(&self) -> &Walk {
+    pub fn walk_of(&self) -> &Walk {
         &self.spec.walks[self.walk]
     }
 
     pub fn nodes(&self) -> Range<i32> {
         self.nodes.clone()
-    }
-
-    pub fn crosses(&self) -> bool {
-        self.walk_of().cross.is_some()
     }
 
     pub fn kind(&self, at: i32) -> i32 {
@@ -475,19 +464,6 @@ impl Model {
         )
     }
 
-    pub fn subject_of(&self, at: i32) -> i32 {
-        let walk = self.walk_of();
-        walk.cross
-            .and_then(|cross| self.slot(walk.node, at, cross.via).first().copied())
-            .unwrap_or(-1)
-    }
-
-    pub fn crossing(&self, at: i32) -> bool {
-        self.walk_of()
-            .cross
-            .is_some_and(|cross| self.kind(self.subject_of(at)) == cross.into && cross.into >= 0)
-    }
-
     pub fn unresolved(&self, at: i32) -> bool {
         let walk = self.walk_of();
         let kind = self.kind(at);
@@ -528,19 +504,12 @@ impl Model {
         Ok(found)
     }
 
-    pub fn enter(&self, into: i32) -> &[i32] {
-        match self.walk_of().cross {
-            Some(cross) => self.slot(cross.into, into, cross.enter),
+    /// The sources an owner stands for, from its own slot.
+    pub fn owned(&self, owner: i32) -> &[i32] {
+        match self.walk_of().owner {
+            Some(of) => self.slot(of.kind, owner, of.sources),
             None => &[],
         }
-    }
-
-    pub fn name(&self, at: i32) -> Option<Symbol> {
-        let walk = self.walk_of();
-        let cross = walk.cross?;
-        (self.is_source(at))
-            .then(|| self.records.symbol(at, cross.match_))
-            .flatten()
     }
 
     pub fn reverse(&self, work: &mut Work) -> Done<Arc<Keyed>> {
@@ -561,33 +530,16 @@ impl Model {
         })
     }
 
-    pub fn entering(&self, work: &mut Work) -> Done<Arc<Entering>> {
-        self.entering.get(work, (), |held, work| {
-            let owners = reverse(
-                self.intos.clone(),
+    /// Per source, the owners that stand for it.
+    pub fn owned_by(&self, work: &mut Work) -> Done<Arc<Keyed>> {
+        self.owned_by.get(work, (), |held, work| {
+            reverse(
+                self.owners.clone(),
                 self.size,
-                |at| self.enter(at),
+                |at| self.owned(at),
                 held,
                 work,
-            )?;
-            let walk = self.walk_of();
-            let by_into = match walk.cross {
-                Some(cross) => reverse(
-                    self.nodes.clone(),
-                    self.size,
-                    |at| {
-                        let via = self.slot(walk.node, at, cross.via);
-                        match via.first() {
-                            Some(&subject) if self.kind(subject) == cross.into => &via[..1],
-                            _ => &[],
-                        }
-                    },
-                    held,
-                    work,
-                )?,
-                None => Keyed::default(),
-            };
-            Ok(Entering { owners, by_into })
+            )
         })
     }
 
@@ -861,7 +813,7 @@ impl Model {
     }
 
     pub fn held_by(&self, owner: u64) {
-        self.entering.held_by(owner);
+        self.owned_by.held_by(owner);
         self.identities.held_by(owner);
         self.contexts.held_by(owner);
         let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
@@ -869,7 +821,7 @@ impl Model {
     }
 
     pub fn evict(&self, victims: &FxSet<u64>) {
-        self.entering.evict(victims);
+        self.owned_by.evict(victims);
         self.identities.evict(victims);
         self.contexts.evict(victims);
         let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
@@ -944,12 +896,6 @@ impl HeapBytes for Identities {
             + self.identity_context.heap_bytes()
             + self.identity_sources.heap_bytes()
             + self.replacing_to.heap_bytes()
-    }
-}
-
-impl HeapBytes for Entering {
-    fn heap_bytes(&self) -> usize {
-        self.owners.heap_bytes() + self.by_into.heap_bytes()
     }
 }
 

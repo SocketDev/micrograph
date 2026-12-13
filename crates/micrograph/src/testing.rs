@@ -60,7 +60,7 @@ pub const ROUTES: &str = r#"{
     "extensions": []
 }"#;
 
-// `ROUTES` whose stops may cross into a line, entering its routes.
+// `ROUTES` with lines, each standing for its routes.
 pub const LINES: &str = r#"{
     "name": "lines", "version": 1,
     "inputTypeMember": "kind",
@@ -106,7 +106,7 @@ pub const LINES: &str = r#"{
     "walks": {
         "route": {
             "from": "route", "roots": "starts", "step": "next",
-            "cross": { "via": "via", "into": "line", "enter": "routes", "match": "name" }
+            "owner": { "kind": "line", "sources": "routes" }
         }
     },
     "subjects": { "route": [{ "block": "route" }] },

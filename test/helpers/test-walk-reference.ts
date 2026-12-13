@@ -18,9 +18,7 @@ export type ReferenceWalk = {
   readonly sources: readonly number[]
   roots(source: number): readonly number[]
   steps(source: number, node: number): readonly number[]
-  crossesInto(node: number): number | undefined
-  enter(into: number): readonly number[]
-  name(source: number): string | undefined
+  owned(owner: number): readonly number[]
 }
 
 type WalkFields = {
@@ -29,7 +27,7 @@ type WalkFields = {
   readonly roots: string
   readonly step: string
   readonly rewrite?: { readonly slot: string; readonly from: string; readonly to: string }
-  readonly cross?: { readonly into: string; readonly via: string; readonly enter: string; readonly match: string }
+  readonly owner?: { readonly kind: string; readonly sources: string }
 }
 
 function referenceWalk(doc: readonly unknown[], fields: WalkFields): ReferenceWalk {
@@ -51,7 +49,9 @@ function referenceWalk(doc: readonly unknown[], fields: WalkFields): ReferenceWa
     }
     rewrites.set(source, to)
   }
-  const walk = {
+  const owner = fields.owner
+  const owners = new Set(owner ? of(owner.kind) : [])
+  return {
     size: doc.length,
     sources,
     roots: (source: number) => numbers(records[source]?.[fields.roots]),
@@ -59,23 +59,7 @@ function referenceWalk(doc: readonly unknown[], fields: WalkFields): ReferenceWa
       const to = rewrites.get(source)
       return numbers(records[node]?.[fields.step]).map(child => to?.get(child) ?? child)
     },
-  }
-  const cross = fields.cross
-  if (!cross) {
-    return { ...walk, crossesInto: () => undefined, enter: () => [], name: () => undefined }
-  }
-  const intos = new Set(of(cross.into))
-  return {
-    ...walk,
-    crossesInto: node => {
-      const into = numberOf(records[node]?.[cross.via])
-      return into !== undefined && intos.has(into) ? into : undefined
-    },
-    enter: into => numbers(records[into]?.[cross.enter]),
-    name: source => {
-      const name = records[source]?.[cross.match]
-      return typeof name === 'string' ? name : undefined
-    },
+    owned: at => (owner && owners.has(at) ? numbers(records[at]?.[owner.sources]) : []),
   }
 }
 
@@ -86,7 +70,7 @@ export function groupWalk(doc: readonly unknown[]): ReferenceWalk {
     roots: 'direct',
     step: 'dependsOn',
     rewrite: { slot: 'replacements', from: 'from', to: 'to' },
-    cross: { into: 'member', via: 'member', enter: 'dependencyGroups', match: 'name' },
+    owner: { kind: 'member', sources: 'dependencyGroups' },
   })
 }
 
@@ -106,7 +90,7 @@ export function routeWalk(doc: readonly unknown[]): ReferenceWalk {
     roots: 'starts',
     step: 'next',
     rewrite: { slot: 'detours', from: 'skip', to: 'take' },
-    cross: { into: 'region', via: 'region', enter: 'routes', match: 'label' },
+    owner: { kind: 'region', sources: 'routes' },
   })
 }
 

@@ -235,7 +235,7 @@ function withRecord(list: readonly unknown[], index: number, record: unknown): u
 const REACTOR = microSBOMText(reactorRecords())
 
 // App's group brings in a module dependency on lib, a member of another workspace.
-const CROSSED = [
+const OTHER_WORKSPACE = [
   { type: 'dependency', member: 3 },
   { type: 'dependencyGroup', name: 'main', direct: [0] },
   { type: 'member', key: 'app', dependencyGroups: [1] },
@@ -297,7 +297,7 @@ function refusedLoads(): { name: string; text: string }[] {
     { name: 'record-no-object', text: JSON.stringify({ ...laid, k: [...(Array.isArray(k) ? k : []), 7] }) },
     { name: 'lone-surrogate', text: REACTOR.replace('com.google.guava', 'com.google.\\ud800') },
     { name: 'noncharacter', text: REACTOR.replace('com.google.guava', 'com.google.\\uffff') },
-    { name: 'crossed-workspaces', text: microSBOMText(CROSSED) },
+    { name: 'module-of-another-workspace', text: microSBOMText(OTHER_WORKSPACE) },
     { name: 'no-json', text: REACTOR.slice(0, REACTOR.lastIndexOf('}')) },
   ]
 }
@@ -438,7 +438,7 @@ export async function storeCases(): Promise<StoreCase[]> {
   for (const { name, spec, batches } of refusedBatches()) {
     await add(name, spec, [{ batches }], refused)
   }
-  await add('crossed-workspaces-built', 'micro-sbom', [{ batches: [listBatch(MICRO_SBOM_SPEC, CROSSED)] }])
+  await add('module-of-another-workspace-built', 'micro-sbom', [{ batches: [listBatch(MICRO_SBOM_SPEC, OTHER_WORKSPACE)] }])
   await add('micro-sbom-reactor-batch', 'micro-sbom', [{ batches: [listBatch(MICRO_SBOM_SPEC, reactorRecords())] }])
   return cases
 }

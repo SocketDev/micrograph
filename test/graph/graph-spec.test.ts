@@ -282,11 +282,11 @@ describe('a spec whose paths meet the wrong kinds', () => {
       'reachedWithin.target: leads to no member',
     ],
     [
-      'a crossing through no member',
+      'an owner listing no walk source',
       microSBOMWith(json => {
-        json.walks.group.cross.via = 'dependsOn'
+        json.walks.group.owner.sources = 'package'
       }),
-      'walks.group.cross.via: leads to no member',
+      'walks.group.owner.sources: leads to no dependencyGroup',
     ],
     [
       'a subject stepping to two kinds',

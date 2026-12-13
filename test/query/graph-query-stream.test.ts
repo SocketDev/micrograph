@@ -22,7 +22,7 @@ import type {
 const dependencies = Q.nodes('dependency')
 const packages = Q.nodes('package')
 const groupPaths = Q.paths('group', Q.nodes('dependencyGroup'), dependencies)
-const crossed = Q.paths('group', Q.nodes('member'), dependencies, 'matching')
+const owned = Q.paths('group', Q.nodes('member'), dependencies)
 const uses = Q.subjects('group').under('use')
 
 const queries: QueryExpr<GraphQuerySort>[] = [
@@ -36,8 +36,8 @@ const queries: QueryExpr<GraphQuerySort>[] = [
   groupPaths.shortest(3),
   groupPaths.all(),
   groupPaths.graph(),
-  crossed.reaches(),
-  crossed.sources(),
+  owned.reaches(),
+  owned.sources(),
   Q.why(packages, 2, { total: true, bySource: true }),
   Q.variants(),
   Q.introducedBy('use', packages),
@@ -117,7 +117,7 @@ async function explaining(): Promise<GraphQueryEngine> {
 
 const LAYERS = 200
 
-const explain = Q.explain(Q.nodes('package', 'id', FAILUREACCESS), ['declarations', 'definedAt'], { cross: 'all' })
+const explain = Q.explain(Q.nodes('package', 'id', FAILUREACCESS), ['declarations', 'definedAt'])
 
 function counted(largestBytes?: number): {
   engineOf: (document: Uint8Array) => GraphQueryEngine

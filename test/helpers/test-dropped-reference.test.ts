@@ -32,14 +32,12 @@ describe('dominated states', () => {
     const groups = groupWalk(doc)
     const members = doc.flatMap((record, at) => (typeof record === 'object' && record !== null && 'dependencyGroups' in record ? [at] : []))
     const removable = [...dependenciesOf(doc).values()]
-    for (const cross of [undefined, 'all', 'matching'] as const) {
-      for (const removed of [...removable, removable.flat()]) {
-        const isRemoved = (node: number) => removed.includes(node)
-        const paths = referencePaths(groups, [...groups.sources, ...members], removed, cross, () => false)
-        for (const sources of [...groups.sources.map(group => [group]), ...members.map(member => [member]), members]) {
-          const reading = paths.reading(sources)
-          expect(dominatedStates(reading, isRemoved), `${cross} ${removed} ${sources}`).toEqual(unreachedWithout(reading, isRemoved))
-        }
+    for (const removed of [...removable, removable.flat()]) {
+      const isRemoved = (node: number) => removed.includes(node)
+      const paths = referencePaths(groups, [...groups.sources, ...members], removed, () => false)
+      for (const sources of [...groups.sources.map(group => [group]), ...members.map(member => [member]), members]) {
+        const reading = paths.reading(sources)
+        expect(dominatedStates(reading, isRemoved), `${removed} ${sources}`).toEqual(unreachedWithout(reading, isRemoved))
       }
     }
   })

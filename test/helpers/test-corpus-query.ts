@@ -10,7 +10,6 @@ import { unwrapped } from './test-utils.js'
 import type { GraphSpec } from '../../src/graph/graph-spec.js'
 import type { GraphOverlaySpec } from '../../src/overlay/overlay-registry.js'
 import type {
-  GraphCrossingEntry,
   GraphOverlayView,
   GraphQueryArg,
   GraphQueryHost,
@@ -47,14 +46,6 @@ function flag(value: unknown, name: string): boolean {
     throw new Error(`No boolean ${name} in ${JSON.stringify(value)}`)
   }
   return found
-}
-
-function entry(value: unknown, name: string): GraphCrossingEntry | undefined {
-  const found = field(value, name)
-  if (found === undefined || found === 'all' || found === 'matching') {
-    return found
-  }
-  throw new Error(`No entry rule ${JSON.stringify(found)}`)
 }
 
 function arg(value: unknown): GraphQueryArg {
@@ -131,9 +122,7 @@ function parsedQuery(value: unknown): GraphQueryNode {
   const op = text(value, 'op')
   const kindField = optionalText(value, 'field')
   const depth = optionalCount(value, 'depth')
-  const cross = entry(value, 'cross')
   const optionalDepth = depth === undefined ? {} : { depth }
-  const optionalCross = cross === undefined ? {} : { cross }
   const child = (name: string): GraphQueryNode | undefined =>
     field(value, name) === undefined ? undefined : parsedQuery(field(value, name))
   const sources = child('sources')
@@ -231,7 +220,6 @@ function parsedQuery(value: unknown): GraphQueryNode {
       return {
         op,
         walk: text(value, 'walk'),
-        ...optionalCross,
         sources: parsedQuery(field(value, 'sources')),
         targets: parsedQuery(field(value, 'targets')),
         ...optionalWithin,
@@ -240,7 +228,6 @@ function parsedQuery(value: unknown): GraphQueryNode {
       return {
         op,
         packages: parsedQuery(field(value, 'packages')),
-        ...optionalCross,
         ...(field(value, 'byPackage') === undefined ? {} : { byPackage: flag(value, 'byPackage') }),
       }
     case 'variants':
@@ -251,7 +238,6 @@ function parsedQuery(value: unknown): GraphQueryNode {
         op,
         packages: parsedQuery(field(value, 'packages')),
         ...optionalDepth,
-        ...optionalCross,
         ...optionalWithin,
       }
     case 'depth':
@@ -262,7 +248,6 @@ function parsedQuery(value: unknown): GraphQueryNode {
         packages: parsedQuery(field(value, 'packages')),
         k: count(value, 'k'),
         ...optionalSources,
-        ...optionalCross,
         ...optionalWithin,
         total: flag(value, 'total'),
         bySource: flag(value, 'bySource'),
@@ -272,7 +257,6 @@ function parsedQuery(value: unknown): GraphQueryNode {
         op,
         packages: parsedQuery(field(value, 'packages')),
         ...optionalSources,
-        ...optionalCross,
         bySource: flag(value, 'bySource'),
       }
     case 'explain':
@@ -281,7 +265,6 @@ function parsedQuery(value: unknown): GraphQueryNode {
         packages: parsedQuery(field(value, 'packages')),
         overlays: texts(field(value, 'overlays')),
         ...optionalSources,
-        ...optionalCross,
       }
     default:
       throw new Error(`The corpus has no op ${op}`)

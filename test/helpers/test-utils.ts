@@ -363,8 +363,9 @@ export function push(doc: unknown[], record: unknown): number {
 }
 
 // g1 reads a unrewritten; g2 and g3 rewrite key, below top, differently, and read a and c
-// outside their shadows; c crosses into m2, whose test group also reads b.
-export function rewrittenCrossedCycle(): unknown[] {
+// outside their shadows; c is a module dependency on m2 listing its main group, so a, c and b
+// form a cycle.
+export function rewrittenCycle(): unknown[] {
   const doc: unknown[] = []
   const [p, q, r] = ['p@1', 'q@1', 'r@1'].map(id => push(doc, { type: 'package', id }))
   const target = push(doc, { type: 'dependency', package: q })
@@ -384,7 +385,7 @@ export function rewrittenCrossedCycle(): unknown[] {
   const m1 = push(doc, { type: 'member', key: 'm1', dependencyGroups: [g1] })
   const m2 = push(doc, { type: 'member', key: 'm2', dependencyGroups: [g2, test] })
   const m3 = push(doc, { type: 'member', key: 'm3', dependencyGroups: [g3] })
-  doc[c] = { type: 'dependency', member: m2, dependsOn: [target] }
+  doc[c] = { type: 'dependency', member: m2, dependsOn: [b, top] }
   const workspace = push(doc, { type: 'workspace', root: m1, members: [m1, m2, m3] })
   push(doc, { type: 'producer', tool: 't', workspaces: [workspace] })
   return doc
@@ -442,15 +443,15 @@ export function memberLayers(layers: number): unknown[] {
   const members = 2 * layers
   const firstGroup = firstModule + members
   const firstMember = firstGroup + members
-  for (let at = 0; at < members; at++) {
-    doc.push({ type: 'dependency', member: firstMember + at })
+  const below = (at: number) => {
+    const layer = Math.floor(at / 2)
+    return layer ? [firstModule + 2 * (layer - 1), firstModule + 2 * (layer - 1) + 1] : [1]
   }
   for (let at = 0; at < members; at++) {
-    const layer = Math.floor(at / 2)
-    const below = layer
-      ? [firstModule + 2 * (layer - 1), firstModule + 2 * (layer - 1) + 1]
-      : [1]
-    doc.push({ type: 'dependencyGroup', name: `g${at}`, direct: below })
+    doc.push({ type: 'dependency', member: firstMember + at, dependsOn: below(at) })
+  }
+  for (let at = 0; at < members; at++) {
+    doc.push({ type: 'dependencyGroup', name: `g${at}`, direct: below(at) })
   }
   for (let at = 0; at < members; at++) {
     doc.push({

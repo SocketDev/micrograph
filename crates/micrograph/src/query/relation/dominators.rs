@@ -18,37 +18,13 @@ struct Flow {
     _held: Ticket,
 }
 
-struct Reads {
-    slot: FxMap<i32, u32>,
-    read: Vec<i32>,
-    roots: Vec<(u32, u32)>,
-    states: Vec<i32>,
-    entry: Vec<u32>,
-    held: Ticket,
-}
-
-struct Entries {
-    of: Vec<(i32, i32)>,
-    edges: Vec<(u32, u32)>,
-    kept: FxMap<(i32, i32), u32>,
-    held: Ticket,
-}
-
 struct Local {
     id: Vec<u32>,
     states: Vec<i32>,
     parent: Vec<u32>,
     edges: Vec<(u32, u32)>,
     walk: Vec<(u32, usize)>,
-    exits: Vec<(u32, i32, i32)>,
     held: Ticket,
-}
-
-struct Graph {
-    reads: Reads,
-    entries: Entries,
-    targeted: Vec<usize>,
-    _held: Ticket,
 }
 
 struct Anchored {
@@ -58,16 +34,12 @@ struct Anchored {
     held: Ticket,
 }
 
+// A reached target's nearest common dominator in the one read that holds it, and those above
+// it, nearest first; none when several reads hold it.
 #[derive(Clone, Copy)]
 enum Anchor {
     Unreached,
-    At(u32),
-    // Only one read holds the target: its states up to a kept vertex, nearest first.
-    Below {
-        read: i32,
-        path: (u32, u32),
-        at: u32,
-    },
+    Below { read: i32, path: (u32, u32) },
 }
 
 impl Relation {
@@ -132,24 +104,6 @@ impl Relation {
         listing: &mut Listing<Dominated>,
         work: &mut Work,
     ) -> Done<()> {
-        let graph = self.entered(roots, target_of, local, work)?;
-        let (above, _tree) = tree(graph.entries.of.len(), &graph.entries.edges, work)?;
-        let ancestry = Ancestry::new(&above, work)?;
-        self.anchored(&graph, &ancestry, target_of, (local, &mut *anchored), work)?;
-        drop(ancestry);
-        let entries = (graph.entries.of.as_slice(), above.as_slice());
-        self.listed((source, listing), anchored, entries, target_of, work)
-    }
-
-    fn entered(
-        &self,
-        roots: &[(i32, i32)],
-        target_of: &[u32],
-        local: &mut Local,
-        work: &mut Work,
-    ) -> Done<Graph> {
-        let mut reads = Reads::new(work);
-        let mut entries = Entries::new(work)?;
         let mut sourced = Vec::new();
         let mut holding = work.ticket();
         work.steps(roots.len())?;
@@ -167,44 +121,27 @@ impl Relation {
             holding.room(&mut states, group.len())?;
             states.clear();
             states.extend(group.iter().map(|&(_, state)| state));
-            let entry = reads.enter(group[0].0, &states, &mut entries, work)?;
-            entries.edge(0, entry)?;
+            self.anchor(group[0].0, &states, target_of, (local, anchored), work)?;
         }
         drop((sourced, states, holding));
-        let mut targeted = Vec::new();
-        let mut marking = work.ticket();
-        let mut slot = 0;
-        while slot < reads.read.len() {
-            let read = reads.read[slot];
-            let idom = local.read(self, reads.roots_of(slot), work)?;
-            let entry = reads.entry[slot];
-            entries.keep((read, entry), local, &idom, &mut reads, work)?;
-            work.steps(local.states.len())?;
-            let mut states = local.states.iter().skip(1);
-            if states.any(|&state| target_of[state as usize] != NONE) {
-                marking.room(&mut targeted, 1)?;
-                targeted.push(slot);
-            }
-            slot += 1;
-        }
-        Ok(Graph {
-            reads,
-            entries,
-            targeted,
-            _held: marking,
-        })
+        self.listed((source, listing), anchored, target_of, work)
     }
 
-    // Per target, the nearest common dominator of its states: a kept vertex, or below one the
-    // states of the only read that holds the target.
-    fn anchored(
+    fn anchor(
         &self,
-        graph: &Graph,
-        ancestry: &Ancestry,
+        read: i32,
+        roots: &[i32],
         target_of: &[u32],
         (local, anchored): (&mut Local, &mut Anchored),
         work: &mut Work,
     ) -> Done<()> {
+        local.reached(self, roots, work)?;
+        work.steps(local.states.len())?;
+        let mut states = local.states.iter().skip(1);
+        if !states.any(|&state| target_of[state as usize] != NONE) {
+            return Ok(());
+        }
+        let (idom, _idom) = local.idoms(work)?;
         let Anchored {
             anchors,
             reached,
@@ -213,77 +150,50 @@ impl Relation {
         } = anchored;
         let mut found: FxMap<u32, u32> = FxMap::default();
         let mut finding = work.ticket();
-        for &slot in &graph.targeted {
-            let read = graph.reads.read[slot];
-            let (idom, _idom) = local.read(self, graph.reads.roots_of(slot), work)?;
-            let size = idom.len();
-            work.steps(size)?;
-            let _lifts = work.take(size * INT)?;
-            let mut lift = vec![graph.reads.entry[slot]; size];
-            for vertex in 1..size {
-                let up = idom[vertex] as usize;
-                let state = local.states[vertex];
-                lift[vertex] = match graph.entries.kept.get(&(read, state)) {
-                    Some(&kept) => kept,
-                    None => lift[up],
-                };
+        let mut within: Option<Ancestry> = None;
+        for vertex in 1..idom.len() {
+            let target = target_of[local.states[vertex] as usize];
+            if target == NONE {
+                continue;
             }
-            let mut within: Option<Ancestry> = None;
-            for vertex in 1..size {
-                let target = target_of[local.states[vertex] as usize];
-                if target == NONE {
-                    continue;
-                }
-                let anchor = &mut anchors[target as usize];
-                if let Anchor::At(was) | Anchor::Below { at: was, .. } = *anchor {
-                    *anchor = Anchor::At(ancestry.common(was, lift[vertex], work)?);
-                    continue;
-                }
-                let nearest = match found.get(&target) {
-                    Some(&at) => {
-                        let within = match &mut within {
-                            Some(within) => within,
-                            None => within.insert(Ancestry::new(&idom, work)?),
-                        };
-                        within.common(at, vertex as u32, work)?
-                    }
-                    None => vertex as u32,
-                };
-                finding.room(&mut found, 1)?;
-                found.insert(target, nearest);
+            let anchor = &mut anchors[target as usize];
+            if let Anchor::Below { read, .. } = *anchor {
+                *anchor = Anchor::Below { read, path: (0, 0) };
+                continue;
             }
-            charge_sort(found.len(), work)?;
-            let _nearest = work.take(found.len() * size_of::<(u32, u32)>())?;
-            let mut nearest: Vec<(u32, u32)> = found.drain().collect();
-            nearest.sort_unstable();
-            for (target, mut at) in nearest {
-                let kept = lift[at as usize];
-                let start = path.len() as u32;
-                while at != 0 {
-                    work.one()?;
-                    let state = local.states[at as usize];
-                    if graph.entries.kept.contains_key(&(read, state)) {
-                        break;
-                    }
-                    held.room(path, 1)?;
-                    path.push(state);
-                    at = idom[at as usize];
+            let nearest = match found.get(&target) {
+                Some(&at) => {
+                    let within = match &mut within {
+                        Some(within) => within,
+                        None => within.insert(Ancestry::new(&idom, work)?),
+                    };
+                    within.common(at, vertex as u32, work)?
                 }
-                let end = path.len() as u32;
-                held.room(reached, 1)?;
-                reached.push(target);
-                anchors[target as usize] = if start == end {
-                    Anchor::At(kept)
-                } else {
-                    Anchor::Below {
-                        read,
-                        path: (start, end),
-                        at: kept,
-                    }
-                };
-            }
+                None => vertex as u32,
+            };
+            finding.room(&mut found, 1)?;
+            found.insert(target, nearest);
         }
-        drop((found, finding));
+        charge_sort(found.len(), work)?;
+        let _nearest = work.take(found.len() * size_of::<(u32, u32)>())?;
+        let mut nearest: Vec<(u32, u32)> = found.drain().collect();
+        nearest.sort_unstable();
+        for (target, mut at) in nearest {
+            let start = path.len() as u32;
+            while at != 0 {
+                work.one()?;
+                let state = local.states[at as usize];
+                held.room(path, 1)?;
+                path.push(state);
+                at = idom[at as usize];
+            }
+            held.room(reached, 1)?;
+            reached.push(target);
+            anchors[target as usize] = Anchor::Below {
+                read,
+                path: (start, path.len() as u32),
+            };
+        }
         Ok(())
     }
 
@@ -291,119 +201,58 @@ impl Relation {
         &self,
         (source, listing): (Option<i32>, &mut Listing<Dominated>),
         anchored: &mut Anchored,
-        (of, above): (&[(i32, i32)], &[u32]),
         target_of: &[u32],
         work: &mut Work,
     ) -> Done<()> {
-        let mut held = work.take(of.len() * INT)?;
-        let mut chain_of = vec![NONE; of.len()];
+        let mut held = work.ticket();
         let mut chained: FxMap<(i32, i32), u32> = FxMap::default();
-        let mut climb: Vec<Vertex> = Vec::new();
+        let mut climb: Vec<i32> = Vec::new();
         charge_sort(anchored.reached.len(), work)?;
         anchored.reached.sort_unstable();
         for &target in &anchored.reached {
             let target = target as usize;
             work.one()?;
-            let mut up = match anchored.anchors[target] {
-                Anchor::Unreached => continue,
-                Anchor::At(at) => Up::new(of, above, &[], 0, at),
-                Anchor::Below {
-                    read,
-                    path: (start, end),
-                    at,
-                } => Up::new(
-                    of,
-                    above,
-                    &anchored.path[start as usize..end as usize],
-                    read,
-                    at,
-                ),
+            let Anchor::Below {
+                read,
+                path: (start, end),
+            } = anchored.anchors[target]
+            else {
+                continue;
             };
+            let mut up = anchored.path[start as usize..end as usize].iter().copied();
             let mut nearest = up.next();
-            if let Some((_, state, _)) = nearest
+            if let Some(state) = nearest
                 && target_of[state as usize] == target as u32
             {
                 nearest = up.next();
             }
             if let Some(nearest) = nearest {
+                let known = |chained: &FxMap<(i32, i32), u32>, state: i32| {
+                    chained.get(&(read, state)).copied().unwrap_or(NONE)
+                };
                 let mut at = Some(nearest);
-                while let Some(vertex) = at
-                    && known(&chain_of, &chained, vertex) == NONE
+                while let Some(state) = at
+                    && known(&chained, state) == NONE
                 {
                     work.one()?;
                     held.room(&mut climb, 1)?;
-                    climb.push(vertex);
+                    climb.push(state);
                     at = up.next();
                 }
-                let mut next = at.map(|vertex| known(&chain_of, &chained, vertex));
-                while let Some((read, state, vertex)) = climb.pop() {
+                let mut next = at.map(|state| known(&chained, state));
+                while let Some(state) = climb.pop() {
                     let chain = Chain::new(read, self.nodes[state as usize], next);
                     let id = listing.chains.id(chain, work)?;
-                    match vertex {
-                        Some(vertex) => chain_of[vertex as usize] = id,
-                        None => {
-                            held.room(&mut chained, 1)?;
-                            chained.insert((read, state), id);
-                        }
-                    }
+                    held.room(&mut chained, 1)?;
+                    chained.insert((read, state), id);
                     next = Some(id);
                 }
-                listing
-                    .chains
-                    .path(known(&chain_of, &chained, nearest), 1, work)?;
+                listing.chains.path(known(&chained, nearest), 1, work)?;
             }
             listing.close((source, self.targets[target]))?;
         }
         anchored.clear();
         Ok(())
-    }
-}
-
-fn known(chain_of: &[u32], chained: &FxMap<(i32, i32), u32>, vertex: Vertex) -> u32 {
-    match vertex {
-        (_, _, Some(vertex)) => chain_of[vertex as usize],
-        (read, state, None) => chained.get(&(read, state)).copied().unwrap_or(NONE),
-    }
-}
-
-type Vertex = (i32, i32, Option<u32>);
-
-struct Up<'a> {
-    of: &'a [(i32, i32)],
-    above: &'a [u32],
-    path: std::slice::Iter<'a, i32>,
-    read: i32,
-    at: u32,
-}
-
-impl<'a> Up<'a> {
-    fn new(of: &'a [(i32, i32)], above: &'a [u32], path: &'a [i32], read: i32, at: u32) -> Self {
-        Up {
-            of,
-            above,
-            path: path.iter(),
-            read,
-            at,
-        }
-    }
-}
-
-impl Iterator for Up<'_> {
-    type Item = Vertex;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if let Some(&state) = self.path.next() {
-            return Some((self.read, state, None));
-        }
-        while self.at != 0 {
-            let vertex = self.at;
-            let (read, state) = self.of[vertex as usize];
-            self.at = self.above[vertex as usize];
-            if state != -1 {
-                return Some((read, state, Some(vertex)));
-            }
-        }
-        None
     }
 }
 
@@ -503,130 +352,6 @@ impl Anchored {
     }
 }
 
-impl Reads {
-    fn new(work: &mut Work) -> Reads {
-        Reads {
-            slot: FxMap::default(),
-            read: Vec::new(),
-            roots: Vec::new(),
-            states: Vec::new(),
-            entry: Vec::new(),
-            held: work.ticket(),
-        }
-    }
-
-    fn roots_of(&self, slot: usize) -> &[i32] {
-        let (start, len) = self.roots[slot];
-        &self.states[start as usize..(start + len) as usize]
-    }
-
-    fn enter(
-        &mut self,
-        read: i32,
-        states: &[i32],
-        entries: &mut Entries,
-        work: &mut Work,
-    ) -> Done<u32> {
-        work.steps(states.len())?;
-        if let Some(&slot) = self.slot.get(&read) {
-            if self.roots_of(slot as usize) != states {
-                return crate::work::error("A read is entered at different states");
-            }
-            return Ok(self.entry[slot as usize]);
-        }
-        let entry = entries.vertex((read, -1))?;
-        let slot = self.read.len() as u32;
-        self.held.room(&mut self.slot, 1)?;
-        self.slot.insert(read, slot);
-        self.held.room(&mut self.read, 1)?;
-        self.read.push(read);
-        self.held.room(&mut self.roots, 1)?;
-        self.roots
-            .push((self.states.len() as u32, states.len() as u32));
-        self.held.room(&mut self.states, states.len())?;
-        self.states.extend_from_slice(states);
-        self.held.room(&mut self.entry, 1)?;
-        self.entry.push(entry);
-        Ok(entry)
-    }
-}
-
-impl Entries {
-    fn new(work: &mut Work) -> Done<Entries> {
-        let mut entries = Entries {
-            of: Vec::new(),
-            edges: Vec::new(),
-            kept: FxMap::default(),
-            held: work.ticket(),
-        };
-        entries.vertex((-1, -1))?;
-        Ok(entries)
-    }
-
-    fn vertex(&mut self, of: (i32, i32)) -> Done<u32> {
-        let id = self.of.len() as u32;
-        if id == NONE {
-            return crate::work::error("More states than an index can name");
-        }
-        self.held.room(&mut self.of, 1)?;
-        self.of.push(of);
-        Ok(id)
-    }
-
-    fn edge(&mut self, from: u32, to: u32) -> Done<()> {
-        self.held.room(&mut self.edges, 1)?;
-        self.edges.push((from, to));
-        Ok(())
-    }
-
-    fn keep(
-        &mut self,
-        (read, entry): (i32, u32),
-        local: &mut Local,
-        (idom, _idom): &(Vec<u32>, Ticket),
-        reads: &mut Reads,
-        work: &mut Work,
-    ) -> Done<()> {
-        let size = idom.len();
-        work.steps(size + local.exits.len())?;
-        let _marks = work.take(size * INT)?;
-        let mut vertex_of = vec![NONE; size];
-        vertex_of[0] = entry;
-        for &(from, _, _) in &local.exits {
-            let mut at = from;
-            while at != 0 && vertex_of[at as usize] == NONE {
-                work.one()?;
-                vertex_of[at as usize] = 0;
-                at = idom[at as usize];
-            }
-        }
-        for at in 1..size {
-            if vertex_of[at] == 0 {
-                let state = local.states[at];
-                let vertex = self.vertex((read, state))?;
-                self.held.room(&mut self.kept, 1)?;
-                self.kept.insert((read, state), vertex);
-                vertex_of[at] = vertex;
-                self.edge(vertex_of[idom[at] as usize], vertex)?;
-            }
-        }
-        charge_sort(local.exits.len(), work)?;
-        local.exits.sort_unstable();
-        local.exits.dedup();
-        let mut states = Vec::new();
-        let mut holding = work.ticket();
-        for group in local.exits.chunk_by(|a, b| (a.0, a.1) == (b.0, b.1)) {
-            let (from, entered, _) = group[0];
-            holding.room(&mut states, group.len())?;
-            states.clear();
-            states.extend(group.iter().map(|&(_, _, to)| to));
-            let to = reads.enter(entered, &states, self, work)?;
-            self.edge(vertex_of[from as usize], to)?;
-        }
-        Ok(())
-    }
-}
-
 impl Local {
     fn new(size: usize, work: &mut Work) -> Done<Local> {
         let held = work.take(size * INT)?;
@@ -636,26 +361,24 @@ impl Local {
             parent: Vec::new(),
             edges: Vec::new(),
             walk: Vec::new(),
-            exits: Vec::new(),
             held,
         })
     }
 
+    fn idoms(&self, work: &mut Work) -> Done<(Vec<u32>, Ticket)> {
+        let flow = flow(&self.parent, &self.edges, work)?;
+        idoms(&flow, work)
+    }
+
     // Lengauer and Tarjan's step 1 from a read's entry, which leads to `roots`, the search's stack
-    // in place of their recursion; crossings end it, kept in `exits`.
-    fn read(
-        &mut self,
-        relation: &Relation,
-        roots: &[i32],
-        work: &mut Work,
-    ) -> Done<(Vec<u32>, Ticket)> {
+    // in place of their recursion.
+    fn reached(&mut self, relation: &Relation, roots: &[i32], work: &mut Work) -> Done<()> {
         for &state in self.states.iter().skip(1) {
             self.id[state as usize] = NONE;
         }
         self.states.clear();
         self.parent.clear();
         self.edges.clear();
-        self.exits.clear();
         self.number(NONE, -1)?;
         for &root in roots {
             work.one()?;
@@ -670,21 +393,12 @@ impl Local {
                 };
                 top.1 += 1;
                 work.one()?;
-                if !relation.on_path(to) {
-                    continue;
-                }
-                let edge = relation.edges.start[state as usize] as usize + at;
-                match relation.enters[edge] {
-                    -1 => self.reach(vertex, to)?,
-                    entered => {
-                        self.held.room(&mut self.exits, 1)?;
-                        self.exits.push((vertex, entered, to));
-                    }
+                if relation.on_path(to) {
+                    self.reach(vertex, to)?;
                 }
             }
         }
-        let flow = flow(&self.parent, &self.edges, work)?;
-        idoms(&flow, work)
+        Ok(())
     }
 
     fn reach(&mut self, from: u32, state: i32) -> Done<()> {
@@ -726,56 +440,6 @@ fn flow(parent: &[u32], edges: &[(u32, u32)], work: &mut Work) -> Done<Flow> {
         before,
         _held: held,
     })
-}
-
-// Per vertex, its immediate dominator from vertex 0, which reaches every vertex.
-fn tree(size: usize, edges: &[(u32, u32)], work: &mut Work) -> Done<(Vec<u32>, Ticket)> {
-    let mut held = work.take(3 * size * INT)?;
-    let by_source = || edges.iter().map(|&(from, to)| (from as usize, to as i32));
-    let next = grouped((size, edges.len()), by_source, &mut held, work)?;
-    let mut number = vec![NONE; size];
-    let mut order: Vec<u32> = Vec::with_capacity(size);
-    let mut parent: Vec<u32> = Vec::with_capacity(size);
-    let mut walk: Vec<(u32, usize)> = Vec::new();
-    number[0] = 0;
-    order.push(0);
-    parent.push(NONE);
-    walk.push((0, 0));
-    let mut numbered: Vec<(u32, u32)> = Vec::new();
-    while let Some(top) = walk.last_mut() {
-        let (vertex, at) = *top;
-        let Some(&to) = next.of(vertex as i32).get(at) else {
-            walk.pop();
-            continue;
-        };
-        top.1 += 1;
-        work.one()?;
-        let from = number[vertex as usize];
-        if number[to as usize] == NONE {
-            number[to as usize] = order.len() as u32;
-            parent.push(from);
-            order.push(to as u32);
-            held.room(&mut walk, 1)?;
-            walk.push((to as u32, 0));
-        }
-        held.room(&mut numbered, 1)?;
-        numbered.push((from, number[to as usize]));
-    }
-    drop((next, walk));
-    if order.len() != size {
-        return crate::work::error("An entry no source reaches");
-    }
-    let flow = flow(&parent, &numbered, work)?;
-    drop((parent, numbered));
-    let (idom, _idom) = idoms(&flow, work)?;
-    drop(flow);
-    let mut above = vec![0u32; size];
-    for (at, &vertex) in order.iter().enumerate().skip(1) {
-        above[vertex as usize] = order[idom[at] as usize];
-    }
-    drop((order, number, idom));
-    held.resize(above.heap_bytes())?;
-    Ok((above, held))
 }
 
 // Lengauer and Tarjan's steps 2 to 4 with §4's simple LINK and EVAL: per vertex, its immediate
@@ -860,7 +524,6 @@ mod tests {
 
     use super::{Chain, Relation};
     use crate::graph::records::Records;
-    use crate::query::members::Entry;
     use crate::query::model::Model;
     use crate::query::relation::{Bounds, Reading};
     use crate::spec::Spec;
@@ -880,11 +543,7 @@ mod tests {
         let mut walk: Vec<State> = roots.to_vec();
         while let Some(state) = walk.pop() {
             if Some(state) != avoided && seen.insert(state) {
-                walk.extend(
-                    relation
-                        .next(state.0, state.1)
-                        .map(|(_, to, read)| (read, to)),
-                );
+                walk.extend(relation.edges.of(state.1).iter().map(|&to| (state.0, to)));
             }
         }
         seen
@@ -1014,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn finds_what_every_path_passes_across_crossings() {
+    fn finds_what_every_path_passes_from_owners_alike() {
         let spec = Arc::new(Spec::compile(LINES).expect("spec"));
         let mut random = Random(0x2545_f491_4f6c_dd1d);
         for _ in 0..400 {
@@ -1034,7 +693,7 @@ mod tests {
                     format!("{{{}}}", fields.join(","))
                 })
                 .collect();
-            let entered: Vec<String> = (0..lines)
+            let owned: Vec<String> = (0..lines)
                 .map(|_| {
                     let mut routes: Vec<usize> = (0..1 + random.index(3))
                         .map(|_| random.index(routes))
@@ -1058,23 +717,19 @@ mod tests {
             let document = format!(
                 r#"{{"spec":"lines","version":1,"s":[{}],"l":[{}],"r":[{}]}}"#,
                 next.join(","),
-                entered.join(","),
+                owned.join(","),
                 starts.join(",")
             );
             let records = Records::parse(&spec, document.as_bytes()).expect("records");
             let model = Model::testing(&spec, "route", records);
             let from = spec.walks[model.walk].from;
-            let first = (stops + lines) as i32;
-            let sources: Vec<i32> = (0..routes as i32).map(|at| first + at).collect();
+            let sources: Vec<i32> = (stops as i32..(stops + lines + routes) as i32)
+                .filter(|_| random.index(2) == 0)
+                .collect();
             let targets: Vec<i32> = (0..stops as i32).filter(|_| random.index(3) != 0).collect();
-            let entry = [Entry::All, Entry::Matching][random.index(2)];
-            let bounds = Bounds {
-                entry: Some(entry),
-                ..Bounds::default()
-            };
             let mut work = unmetered();
             let (reading, _held) =
-                Reading::read(&model, from, &sources, bounds, &mut work).expect("read");
+                Reading::read(&model, from, &sources, Bounds::default(), &mut work).expect("read");
             let relation =
                 Relation::build(Arc::new(reading), &targets, &[], &mut work).expect("build");
             same(&relation, &targets, &document);

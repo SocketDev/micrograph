@@ -6,7 +6,7 @@ One query language for graphs of any spec. A query is a JSON tree (§2) that `Q`
 
 - **Sets:** relational algebra under set semantics (Codd, CACM 1970, §2.1; Abiteboul, Hull, Vianu, *Foundations of Databases*, 1995, ch. 4–5). `at`, `under` and `where` are semi-joins (ibid. §6.4).
 - **Reachability:** regular path queries with non-counting `*`/`+`, as in SPARQL 1.1 property paths (W3C Recommendation 2013, §9.4, §18.4). Polynomial by the product construction (Mendelzon, Wood, SIAM J. Comput. 1995, Lemma 1).
-- **Fixpoints:** crossings, `reaches`, `dependents`, `dependencies` and `introducedBy` are least fixpoints of positive Datalog (AHV Thm 12.3.4). Negation (`except`, `where … not`, and `dropped`'s difference of two searches) applies only to finished operands, so every query is stratified (AHV §15.2).
+- **Fixpoints:** `reaches`, `dependents`, `dependencies` and `introducedBy` are least fixpoints of positive Datalog (AHV Thm 12.3.4). Negation (`except`, `where … not`, and `dropped`'s difference of two searches) applies only to finished operands, so every query is stratified (AHV §15.2).
 - **Removal:** the states a set dominates are those every path from the root states to them passes through it (Lengauer, Tarjan, ACM TOPLAS 1979, §1). The General Step they recount there finds them, the set contracted to one vertex: a search from the roots that avoids the set misses exactly them.
 - **Depths:** breadth-first search reaches states in order of their distance from its start (Cormen, Leiserson, Rivest, Stein, *Introduction to Algorithms*, 3rd ed., 2009, §22.2). Several starts are one, a start before them all.
 - **Dominators:** the immediate dominators form a tree in which a state's dominators are its proper ancestors (ibid. §1, Thm 1). Their §3 algorithm with §4's simple LINK and EVAL builds it in O(m log n) for n states and m edges.
@@ -28,18 +28,14 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
 
 - **Walk** `W`: `from` (source kind), `roots` (a slot of `from`), `step` (a slot of the node kind `N`, the target kind of `roots`), and optionally:
   - `rewrite {slot, from, to}`;
-  - `cross {via, into, enter, match}`;
+  - `owner {kind, sources}`: a kind other than `from` and `N` whose `sources` slot lists sources of kind `from`;
+  - `marks`: a slot of `N` through which a host marks nodes of `N` (§7);
   - `unresolved` and `incomplete`, each a flag of `N`, of `from`, or of both.
 - **Reading** of a source `s` (RS §5): start at `roots(s)`, in order and not rewritten. A node `n` has an edge to `ρₛ(m)` for each `m` in `step(n)`, where `ρₛ` maps the `from` of each of `s`'s rewrite pairs to its `to`.
   - Edges are counted per list entry, so two entries that `ρₛ` maps to one node are two edges.
-- **Crossing:** a node `n` of `N` whose `via` slot names a node `c` of kind `into` crosses into `c`. Under an entry rule it enters these sources:
-  - `all`: every source in `enter(c)`;
-  - `matching`: those whose `match` field equals the crossing source's.
-- **Crossed reading graph** of `W` under entry rule `e`:
-  - Its states are pairs `(s, n)` with `n` in `s`'s reading.
-  - Edges are `s`'s reading edges, plus `(s, n) → (s′, r)` for each source `s′` that `n` enters and each `r` in `roots(s′)`.
-  - A crossing node's own steps are still followed.
-  - Without `e`, crossing nodes are ordinary nodes and states are `(s, n)` of one source.
+  - A reading follows `roots`, `step` and the rewrite only. A node's other slots, such as `marks`'s or one naming a node of the `owner` kind, are never followed, so a source's reading is its own.
+- **Owners:** a node `c` of the `owner` kind stands for the sources its own `sources` slot lists, `sources(c)`.
+- **Reading graph** of `W`: its states are pairs `(s, n)` with `n` in `s`'s reading, and its edges are `s`'s reading edges.
 - **Subjects:** a subject of kind `K` is a path of positions, one per level of `K` (RS §8, which writes each as an index in its block). Subjects of `K` are ordered as RS §8 orders them. Refused (`spec`) where a subject kind has no levels.
 - **Lifts** take a subject to one subject of another kind, or to none. A spec declares each lift in `lifts` as `{from, to, form}`, and is refused (`spec`) where a lift's kinds do not fit its form:
   - **end:** drop the last position; `to`'s levels are `from`'s without the last.
@@ -49,7 +45,7 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
   - The lift from `K` to `K′` is the shortest chain of declared lifts, a chain of end lifts alone first. A spec in which two distinct shortest chains join one pair of kinds is refused (`spec`).
 - **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}, uses?, unreached?, workspace?, reads?}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`; `uses` is a subject kind whose last level is `walk`; `unreached` is a further walk over `kind` whose readings `dependents` and `dependencies` also search, where it is bound; `reads` is a subject kind ending in `kind` that `variants` groups by its `workspace` subjects.
   - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, some form of `kind` holds a node of `package` in `slot`, `uses`, if given, ends in `walk`, `unreached`, if given, is a walk over `kind`, and `reads`, if given, ends in `kind` and, with `workspace`, lifts to it by end lifts.
-  - `why`'s and `explain`'s sources default to every node of the walk's `into`, or of `from` when it does not cross.
+  - `why`'s and `explain`'s sources default to every node of the walk's `owner` kind, or of `from` when it has none.
   - A node of `kind` reached on the walk counts its package as reached. A node the walk reaches without entering the package, such as a gate it may not pass, leaves `slot` unset.
 - **Unresolved nodes** of `W` (§7): nodes of `N` and `from` with `W`'s `unresolved` or `incomplete` flag, and nodes of `N` a host marks.
   - Refused (`spec`) where `unresolved` or `incomplete` is a flag of neither `N` nor `from`.
@@ -67,7 +63,7 @@ Nodes    ::= { op: "nodes", kind: Name, field?: Name, match?: Arg, exact?: true 
            | { op: "ends", input: Subjects }
            | { op: "sources", input: Paths }
            | { op: "dependents" | "dependencies", packages: Nodes, depth?: Pos,
-               cross?: Entry, within?: Nodes }                                -- §5
+               within?: Nodes }                                               -- §5
            | Set<Nodes> | Let<Nodes> | Ref
 Subjects ::= { op: "subjects", kind: Name, field?: Name, match?: Arg }      -- field: §11
            | { op: "at", input: Subjects, nodes: Nodes }
@@ -79,27 +75,23 @@ Subjects ::= { op: "subjects", kind: Name, field?: Name, match?: Arg }      -- f
                negate: Bool, via?: Name }                                     -- via: §11
            | { op: "where", input: Subjects, overlay: Name, test: "match", match: Pred,
                negate: Bool, via?: Name }
-           | { op: "introducedBy", packages: Nodes, cross?: Entry,
-               byPackage?: false }                                            -- §5
+           | { op: "introducedBy", packages: Nodes, byPackage?: false }      -- §5
            | Set<Subjects> | Let<Subjects> | Ref
-Paths    ::= { op: "paths", walk: Name, cross?: Entry, sources: Nodes, targets: Nodes,
-               within?: Nodes }
+Paths    ::= { op: "paths", walk: Name, sources: Nodes, targets: Nodes, within?: Nodes }
            | Let<Paths> | Ref
 Answer   ::= { op: "count" | "all" | "reaches" | "graph" | "components", input: Paths }
            | { op: "depth", input: Paths, bySource: Bool }
            | { op: "shortest", input: Paths, k: Pos }
            | { op: "dominators", input: Paths, bySource: Bool }
-           | { op: "why", packages: Nodes, k: Pos, sources?: Nodes, cross?: Entry,
-               within?: Nodes, total: Bool, bySource: Bool }                  -- §5
-           | { op: "dropped", packages: Nodes, sources?: Nodes, cross?: Entry,
-               bySource: Bool }                                               -- §5
+           | { op: "why", packages: Nodes, k: Pos, sources?: Nodes, within?: Nodes,
+               total: Bool, bySource: Bool }                                  -- §5
+           | { op: "dropped", packages: Nodes, sources?: Nodes, bySource: Bool } -- §5
            | { op: "variants", workspaces?: Subjects }                         -- §5
            | { op: "countBy", input: Subjects, overlay: Name, by?: [Name*],
                via?: Name, subjects?: Bool }                                  -- §4.6
-           | { op: "introducedBy", packages: Nodes, cross?: Entry,
-               byPackage: true }                                              -- §5
-           | { op: "explain", packages: Nodes, overlays: [Name*], sources?: Nodes,
-               cross?: Entry }                                                -- §5
+           | { op: "introducedBy", packages: Nodes, byPackage: true }       -- §5
+           | { op: "explain", packages: Nodes, overlays: [Name*],
+               sources?: Nodes }                                              -- §5
            | Let<Answer>
 Set<S>   ::= { op: "set", operation: "union" | "intersect" | "except", left: S, right: S }
 Let<S>   ::= { op: "let", name: Name, value: Nodes | Subjects | Paths, body: S }
@@ -111,7 +103,6 @@ Pred     ::= { pred: "eq", value: Json } | { pred: "in", values: [Json+] }
            | { pred: "and" | "or", tests: [Pred+] } | { pred: "not", test: Pred }
            | { pred: "exists" }
 Arg      ::= { arg: "literal", value: String } | { arg: "param", name: Name }
-Entry    ::= "all" | "matching"
 Pos      ::= Nat   -- ≥ 1
 Name     ::= String
 Bool     ::= true | false
@@ -140,7 +131,6 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
 
 - **C1 `spec`:** a kind, subject kind, walk, field or slot the spec lacks.
   - `field` on a kind without it, or on `subjects` whose anchor (§11) is of such a kind; a slot on none of the input's kinds.
-  - `cross` on a walk without `cross`.
   - `up`/`under` with no lift between the kinds, or an earlier `where` with `via` (§11) or a `countBy` with `via` with none from the input's kind to `via`.
   - `direct` on a kind whose last level is not a walk.
   - A domain operator on a spec without `domain`, or whose `domain` lacks a field it reads: `uses` for `introducedBy`, `workspace` and `reads` for `variants`.
@@ -148,10 +138,10 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - `nodes` or `subjects` with only one of `field` and `match`; `where` with `equals` and a test other than `eq`, or `match` and one other than `match`.
   - A set operation over two sorts, or over subjects of two kinds.
   - `at` whose nodes' kinds are not each at exactly one level of `K`, or `subjects` with `field` whose anchor's kind is not.
-  - `paths` whose `sources` kinds are not `from` (or `into`, with `cross`) or whose `targets` or `within` kinds are not `N`.
-  - `why`, `explain`, `introducedBy`, `dependents`, `dependencies` or `dropped` whose `packages` are not of the domain's `package` kind, or `why`, `explain` or `dropped` whose `sources` kinds are not `from` or `into`.
+  - `paths` whose `sources` kinds are not `from` or the walk's `owner` kind, or whose `targets` or `within` kinds are not `N`.
+  - `why`, `explain`, `introducedBy`, `dependents`, `dependencies` or `dropped` whose `packages` are not of the domain's `package` kind, or `why`, `explain` or `dropped` whose `sources` kinds are not `from` or `owner`.
   - `why`, `dependents` or `dependencies` whose `within` kinds are not the domain walk's `N`.
-  - `explain` naming an overlay whose subject kind's last level is not of kind `N`, `from` or `into`.
+  - `explain` naming an overlay whose subject kind's last level is not of kind `N`, `from` or `owner`.
   - `variants` whose `workspaces` are not of the domain's `workspace` kind.
 - **C3 `overlay`:** `where`, `countBy` or `explain` naming an overlay the registry lacks, `where` or `countBy` naming one whose subject kind is not `K` (`via` when given), or `explain` naming one twice. Also a host with no overlays.
 - **C4 `value`:** an `equals`, `eq` or `in` value that is not a JSON value, such as a non-finite number; a `cmp` number that is not finite; the test `eq` without `equals`, or `match` without `match`.
@@ -213,21 +203,21 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
 
 ### 4.4 Paths
 
-`paths` denotes the relation `P = {(s, t, p)}` over the crossed reading graph under `cross`, or the reading graph without it:
+`paths` denotes the relation `P = {(s, t, p)}` over the reading graph (§1):
 
 - `s ∈ ⟦sources⟧`;
 - `t ∈ ⟦targets⟧`;
 - `p` is a condensed path (§4.5) from a root state of `s` to a state `(·, t)`.
 
-Targets are walk nodes; package targets go through `deps(x)` (§5). `cross` names the entry rule; without it, nothing is crossed.
+Targets are walk nodes; package targets go through `deps(x)` (§5).
 
 **Within** `W`: the graph keeps only the edges out of states whose node is in `⟦W⟧`, so every state of a path but its last has its node in `⟦W⟧` (§0). Every selector reads this graph. Cost: linear in it, plus `⟦W⟧`.
 
-Root states of a source `s` of kind `from` are `(s, r)` for `r ∈ roots(s)`. A source `c` of kind `into` stands for every source in `enter(c)`. A path may pass through other targets.
+Root states of a source `s` of kind `from` are `(s, r)` for `r ∈ roots(s)`. A source `c` of the `owner` kind stands for every source in `sources(c)`. A path may pass through other targets.
 
 `all` writes its paths as places, and `shortest` and `why` write theirs as chains (§6).
 
-The **graph** of `s` is the states and edges on some walk from a root state of `s` to a target. Its states fall into **reads**, the sources of kind `from` they belong to. The **block** of a read `r` is the states of `r` reached from its root states that reach a target, both over the crossed graph, with the edges between them. A block depends only on its read, so sources that share a read share its block.
+The **graph** of `s` is the states and edges on some walk from a root state of `s` to a target. Its states fall into **reads**, the sources of kind `from` they belong to. The **block** of a read `r` is the states of `r` reached from its root states that reach a target, with the edges between them. A block depends only on its read, so sources that share a read share its block.
 
 **Selectors**, per partition:
 
@@ -273,7 +263,7 @@ A path is **condensed** when, in each strongly connected component of the graph 
 
 In MicroSBOM:
 
-- **Walks:** `group` runs from `dependencyGroup` through `direct`, steps `dependsOn`, and rewrites through `replacements`. It crosses via a dependency's `subject` into `member`, entering `dependencyGroups` matched by `name`, and has `unresolved` and `incomplete` flags on both. `unreached` runs from `workspace` through `unreached`, with the same flags on `dependency`.
+- **Walks:** `group` runs from `dependencyGroup` through `direct`, steps `dependsOn`, and rewrites through `replacements`. Its owner is `member`, which stands for its own `dependencyGroups`; no walk follows a dependency's `member` edge (RS §5). A host marks a dependency through what its `subject` names. It has `unresolved` and `incomplete` flags on `dependency` and `dependencyGroup`. `unreached` runs from `workspace` through `unreached`, with the same flags on `dependency`.
 - **Lifts:**
   - end: `use`→`group`→`member`→`workspace`→`producer`, `memberDependency`→`member` and `producerPackage`→`producer`;
   - level: `use`→`memberDependency`;
@@ -283,51 +273,50 @@ In MicroSBOM:
 
 **Direct operators.** These are not compositions of the core: each defines its answer, cost and budget behaviour, and its definition is the test oracle.
 
-- **`why(packages, k, sources, cross, within, total, bySource)`:** why each package is present.
+- **`why(packages, k, sources, within, total, bySource)`:** why each package is present.
   - Per package `x` and source `s`, it gives the first `k` paths, in path order, of `⋃ₜ P(s, t)` for `t ∈ deps(x)`, and with `total`, their exact count.
   - `sources` are members or groups; the default is every member.
   - Without `bySource`, one partition per `x`.
   - Ordered by `x`, then `s`. Partitions with no path are left out.
   - With `within`, its paths are read as in §4.4.
   - Cost: as `count` and `shortest k`.
-- **`introducedBy(packages, cross, byPackage)`:** the direct dependencies that bring a package in.
+- **`introducedBy(packages, byPackage)`:** the direct dependencies that bring a package in.
   - It gives the `use` subjects `(…, g, r)` with `r ∈ direct(g)` such that some path of `P(g, ·, ⋃ deps(x))` starts at `r`. The case `r ∈ deps(x)` counts.
   - Composing it from `all` would count and place every path. It is answered by one backward reachability per reading graph, read only at nodes with a path to `deps(x)` in some reading, at linear cost.
-  - With `byPackage`, an answer: per package `x` of `packages`, the uses `introducedBy({x}, cross)` gives. Packages with none are left out. Its items' uses united are `introducedBy(packages, cross)`.
+  - With `byPackage`, an answer: per package `x` of `packages`, the uses `introducedBy({x})` gives. Packages with none are left out. Its items' uses united are `introducedBy(packages)`.
   - Cost with `byPackage`: as without, with its uses listed once, then per package one backward search from the states of `deps(x)`, linear in the states with a path to them and their edges, plus sorting its uses.
-- **`dependents(packages, depth, cross, within)`:** packages that bring a package in.
-  - It gives the packages named by a node `a` in some source's reading, or in a reading of the domain's `unreached` walk where it is bound, with a path of 1 to `depth` edges (∞ without `depth`) from `a` to `deps(x)` in that reading, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
+- **`dependents(packages, depth, within)`:** packages that bring a package in.
+  - It gives the packages named by a node `a` in some source's reading, or in a reading of the domain's `unreached` walk where it is bound, with a path of 1 to `depth` edges (∞ without `depth`) from `a` to `deps(x)` in that reading.
   - Reachability is per reading, because two dependencies of one package differ below (RS §5). So it is not `reverseSteps` lifted to packages.
   - With `within`, every node of the path from `a` but its last is in `⟦W⟧`; the readings are as without.
   - Cost: linear in the reading graphs, read only at nodes with a path to `deps(x)` in some reading.
-- **`dependencies(packages, depth, cross, within)`:** packages a package brings in.
-  - It gives the packages named by a node `b` with a path of 1 to `depth` edges (∞ without `depth`) from a node of `deps(x)` to `b` in some source's reading, or in a reading of the domain's `unreached` walk where it is bound, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
+- **`dependencies(packages, depth, within)`:** packages a package brings in.
+  - It gives the packages named by a node `b` with a path of 1 to `depth` edges (∞ without `depth`) from a node of `deps(x)` to `b` in some source's reading, or in a reading of the domain's `unreached` walk where it is bound.
   - The mirror of `dependents`. Reachability is per reading, so each source's replacements apply: it is not `steps` lifted to packages, whose steps are not rewritten and need lie in no reading.
   - `within` as in `dependents`.
   - Cost: linear in the reading graphs, read only at nodes with a path to or from `deps(x)` in some reading.
-- **`dropped(packages, sources, cross, bySource)`:** what taking packages out would take with them.
-  - Per source `s`: `R` is the states of its graph (§1, crossed under `cross`) reached from its root states, `D` those of `R` whose node is in `deps(x)` for an `x` in `packages`, and `K` those reached from root states outside `D` along edges between states outside `D`. The states of `R − D − K` are those `D` dominates (§0).
+- **`dropped(packages, sources, bySource)`:** what taking packages out would take with them.
+  - Per source `s`: `R` is the states of its graph (§1) reached from its root states, `D` those of `R` whose node is in `deps(x)` for an `x` in `packages`, and `K` those reached from root states outside `D` along edges between states outside `D`. The states of `R − D − K` are those `D` dominates (§0).
   - It gives the nodes in no `deps(x)` with a state in `R` and none in `K`, and the packages, not in `packages`, named by a node with a state in `R` and by none with a state in `K`, each with `s`'s caveat (§7).
   - With `bySource`, one item per source, ordered by source; without, one item for all sources, read as one source whose root states are theirs. Items with no node are left out.
-  - `sources` are as in `why`. A crossing node is never in `D`, but it can be dominated, and what it enters with it. Nothing is resolved again: removal is from the micrograph as stated.
+  - `sources` are as in `why`. Nothing is resolved again: removal is from the micrograph as stated.
   - Composing it would need, as a set, the nodes a reading reaches along states outside `D`, which no operator gives.
   - Cost: linear in the graph once, then per item in the states of `R` with a path to a state of `D`, or to a node below `D` or one naming a package such a node names.
 - **`variants(workspaces)`:** packages that one workspace reads in several ways.
   - Per workspace subject (default: all), it lists each package named by two or more distinct dependencies that the workspace's `reads` subjects end in, with those dependencies.
   - These are the packages the workspace reads in two ways (RS §5, "twice"). Package ids are opaque (RS §3), so versions of one name are not compared.
   - Cost: linear in the lists and walks the `reads` subjects read.
-- **`explain(packages, overlays, sources, cross)`:** why each package is present, as one graph with what overlays say of it.
-  - Per package `x`, the graphs (§4.4) of `paths(W, cross, sources, deps(x))`, united over sources. Packages with no path are left out. `sources` are as in `why`.
-  - A state `(g, n)` carries the values of each overlay on its subjects of the overlay's kind `K`: those ending in `n` when `K` ends in `N`, and at a root state (`n ∈ roots(g)`) those ending in `g` or in a member entering `g`.
-  - A subject is the state's when each of its levels of kind `from` holds `g` and each of kind `into` holds a member entering `g`.
-  - Members enter `g` by the routes that reach it on a path: a member source entering `g`, the member a crossing into `g` names, and, for `g` as a source, every member whose `enter` lists `g`. Attributions belong to a state, not to a route.
+- **`explain(packages, overlays, sources)`:** why each package is present, as one graph with what overlays say of it.
+  - Per package `x`, the graphs (§4.4) of `paths(W, sources, deps(x))`, united over sources. Packages with no path are left out. `sources` are as in `why`.
+  - A state `(g, n)` carries the values of each overlay on its subjects of the overlay's kind `K`: those ending in `n` when `K` ends in `N`, and at a root state (`n ∈ roots(g)`) those ending in `g` or in a member owning `g`.
+  - A subject is the state's when each of its levels of kind `from` holds `g` and each of kind `owner` holds a member owning `g`.
+  - Members own `g` by the sources a path starts from: a member source whose `sources` list `g`, and, for `g` as a source, every member whose `sources` list `g`. Attributions belong to a state, not to a source.
   - Cost: linear in the reading graphs per package, plus per state, edge, subject and value.
 
 **Compositions.** These need no direct operator:
 
-- Members affected by `x`: `at(subjects("member"), sources(paths("group", e, nodes("member"), deps(x))))`.
+- Members affected by `x`: `at(subjects("member"), sources(paths("group", nodes("member"), deps(x))))`.
 - Packages `U` uses only through `S` (dev or test only, `S` from a host overlay): `ends(up(U ∩ S, "package")) − ends(up(U − S, "package"))`.
-- Uses reaching `D` through crossings: `at(subjects("use"), D ∪ listers(sources(paths("group", "all", nodes("member"), D)), "dependency", "subject"))`.
 - Direct dependents: `dependents(…, depth: 1)`; direct dependencies as read: `dependencies(…, depth: 1)`.
 - Packages `x` brings in only through packages `M`: `dependencies(x) − dependencies(x, within: nodes("dependency") − deps(M))`.
 
@@ -358,8 +347,8 @@ Rule    ::= "param" | "limit"                              -- §9
 | `shortest` | `{source, target, chains: [Chain*], paths: [Nat+]}` | target, then source; paths in path order |
 | `all` | `{source, target, count, places: [Place*], starts: [Nat+]}` | source, target; places as numbered; starts ascending |
 | `reaches` | `{source, reaches, unresolved: [Nat*], incomplete: [Nat*]}`, every source | source |
-| `components` | `{reads: [Nat+], nodes: [Nat+]}` or `{states: [[Nat, Nat]+]}` | more states first, then the lesser first state; reads, nodes and states ascending |
-| `graph` | `{read, nodes: [Nat+], edges: [[Nat, Nat]*], crossings: [[Nat, Nat, Nat]*]}` or `{source, reads: [Nat+]}` | by source: the blocks of its reads not listed before, by read, then the source; nodes ascending; edges and crossings ascending |
+| `components` | `{reads: [Nat+], nodes: [Nat+]}` | more states first, then the lesser first state; reads and nodes ascending |
+| `graph` | `{read, nodes: [Nat+], edges: [[Nat, Nat]*]}` or `{source, reads: [Nat+]}` | by source: the blocks of its reads not listed before, by read, then the source; nodes and edges ascending |
 | `why` | `{package, source?, chains: [Chain*], paths: [Nat+], total?}` | package, then source; paths in path order |
 | `dominators` | `{source?, target, chains: [Chain*], dominators?: Nat}` | source, then target |
 | `dropped` | `{source?, nodes: [Nat+], packages: [Nat*], unresolved: [Nat*], incomplete: [Nat*]}` | source; nodes, packages and caveat ascending |
@@ -369,10 +358,10 @@ Rule    ::= "param" | "limit"                              -- §9
 | `explain` | `{package, states: [[source, node]+], edges: [[Nat, Nat]*], attributions: [{state: Nat, overlay, subject: path, value}*]}` | package; states in position order; edges as indices into `states`, one per list entry, ascending; attributions by state, then overlay as given, then subject in RS §8 order |
 
 - A value's items are its list entries, but a `subjects` or `occurrences` value, and a `nodes` value given as every node of a kind but some, is one item. A stream's `items` chunks hold them in order; joined, they are the value. Each holds at least one item, but an empty value is one chunk. A stream option bounds the bytes of a chunk's items in the engine's encoding, which one item may exceed; where chunks break is the engine's, only their join is specified.
-- A `graph` block of read `r` lists its states `(r, n)` as `nodes`, by `n`. `edges` are `[i, j]` per edge between them, as indices into `nodes`; a crossing from `r` into `r` is one of them. `crossings` are `[i, r′, j]` per edge into another read `r′`, `j` indexing `r′`'s `nodes`. Both are one per edge of the crossed graph (§1).
-- A source's `reads` are its graph's reads, ascending; every `r′` their blocks' crossings name is among them. Its graph is rebuilt from their blocks:
+- A `graph` block of read `r` lists its states `(r, n)` as `nodes`, by `n`. `edges` are `[i, j]` per edge between them, as indices into `nodes`, one per edge of the reading graph (§1).
+- A source's `reads` are its graph's reads, ascending. Its graph is rebuilt from their blocks:
   - states: `(r, n)` for each `r` in `reads` in order, then each `n` in `r`'s `nodes`;
-  - edges, ascending: `[o(r) + i, o(r) + j]` per `[i, j]` in `r`'s `edges`, and `[o(r) + i, o(r′) + j]` per `[i, r′, j]` in its `crossings`, where `o(r)` counts the states before `r`'s.
+  - edges, ascending: `[o(r) + i, o(r) + j]` per `[i, j]` in `r`'s `edges`, where `o(r)` counts the states before `r`'s.
 - `shortest` and `why` write paths as **chains**, one per distinct suffix of a listed path by its states: `[r, n]` for a last state `(r, n)`, and `[r, n, c]` for a state `(r, n)` followed by chain `c`'s states.
   - Chains are numbered from 0 across the value's items in order: chain `i` is entry `i` of the items' `chains` joined, so an item may name an earlier item's chains.
   - An item's `chains` are the suffixes of its paths no earlier item lists: per path in order, from its last state back to its first, each suffix not yet listed takes the next number. So `c` precedes its chain.
@@ -386,16 +375,16 @@ Rule    ::= "param" | "limit"                              -- §9
   - Places are numbered from 0 across the value's items in order: place `i` is entry `i` of the items' `places` joined. An item's `places` are those reached from its `starts` that no earlier item lists: depth first from each start in order, along `c` in order, each place takes the next number after its `c`. So `c` precedes its place.
 - Walk answers are keyed by node, not subject: a reading depends only on its source node (RS §5). `at(subjects(K), …)` maps nodes to subjects.
 - Counts are natural numbers of any size.
-- A `components` item `{reads, nodes}` stands for a component `{(r, n) | n ∈ nodes}` in each `r` of `reads`, those of one read with the same nodes as one item; its first state is `(reads[0], nodes[0])`. A component of several reads, joined by crossings, is `{states}`.
+- A `components` item `{reads, nodes}` stands for a component `{(r, n) | n ∈ nodes}` in each `r` of `reads`, those of one read with the same nodes as one item; its first state is `(reads[0], nodes[0])`.
 - `count`, `depth`, `shortest`, `all` and `dominators` leave out pairs with no path; only `reaches` lists every source.
 
 ## 7. Unresolved nodes and the caveat
 
-- **Host marks.** A host names overlays whose subjects it could not resolve. A mark is the node's, whatever walk reads it: a node of `N` is marked when such a subject ends in it, or when the `via` slot of a walk over its kind names a node one ends in.
+- **Host marks.** A host names overlays whose subjects it could not resolve. A mark is the node's, whatever walk reads it: a node of `N` is marked when such a subject ends in it, or when the `marks` slot of a walk over its kind names a node one ends in.
   - Every name must be in the host's registry; a misspelt name is refused when the engine is built (`overlay`).
 - **What a node hides.** An unresolved node of `N` may have steps beyond those it lists, and an unresolved source roots beyond those it lists. An incomplete one has them. An answer is exact for the micrograph as stated, and the caveat lists every unresolved node that could change it.
-- **Caveat.** An operator adds each unresolved node whose list it reads, through a walk or a slot: a source's roots or a node's steps. Reading a walk from a source reads its roots, whether or not it lists any, and the steps of each node it reaches, through crossings when it crosses. `paths` and `why` under `within` (§4.4) read only the steps of nodes in `⟦W⟧`.
-  - A walk read from an `into` source reads from each source it stands for, and a crossing reads from the source it enters. `introducedBy` reads from every source, and `dependencies` from every source of its walks.
+- **Caveat.** An operator adds each unresolved node whose list it reads, through a walk or a slot: a source's roots or a node's steps. Reading a walk from a source reads its roots, whether or not it lists any, and the steps of each node it reaches. `paths` and `why` under `within` (§4.4) read only the steps of nodes in `⟦W⟧`.
+  - A walk read from an `owner` source reads from each source it stands for. `introducedBy` reads from every source, and `dependencies` from every source of its walks.
   - `follow` and `steps` read the slot of each node they step from; `listers` reads it on every node of its kind.
   - `subjects` reads, below each path through the levels above a level: a walk level, alone or in a union, from each source it names, a slot level the slot of the node the path ends in, and a reach level each list its reach reads from the node the path ends in. `direct` reads the roots of its input's sources.
   - `under` reads as `subjects` does, below the paths in `⟦input⟧` or lifting into it when its lift starts with an end lift, and below every path otherwise.
@@ -443,29 +432,27 @@ No well-sorted query is refused for its shape. An engine that cannot answer a sh
 RS §10's micrograph.
 
 - `at(subjects("use"), nodes("dependencyGroup", "name", "test"))` is `[[19,18,15,14,6], [19,18,15,14,5]]`: `a`'s `test` group reads guava, then failureaccess 1.0.2.
-- `why(named("package", "id", "pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar"), k: 3, cross: "all", total: true, bySource: true)` gives:
+- `why(named("package", "id", "pkg:maven/com.google.guava/failureaccess@1.0.2?type=jar"), k: 3, total: true, bySource: true)` gives:
 
   ```json
-  [{"package":1,"source":15,"chains":[[12,5],[12,6,0],[14,5],[14,6,2]],"paths":[1,3],"total":2},
-   {"package":1,"source":16,"chains":[[13,8,1],[13,8,3]],"paths":[4,5],"total":2}]
+  [{"package":1,"source":15,"chains":[[12,5],[12,6,0],[14,5],[14,6,2]],"paths":[1,3],"total":2}]
   ```
 
-  - `a` reads 1.0.2 through guava (6) in `main` (12) and `test` (14). `b` reaches it only by crossing from its dependency on `a` (8) into both, so its paths continue `a`'s chains 1 and 3. Its own reading rewrites guava (6) to 10, below jimfs and its dependency on `a` alike, which brings in 1.0.1.
-  - With `cross: "matching"`, `b`'s `main` enters only `a`'s `main` (12), and `b`'s total is 1.
-- `depth` of `paths("group", "all", nodes("member"), deps(failureaccess 1.0.2))` with `bySource` is `[{"source":15,"target":5,"depth":2}, {"source":16,"target":5,"depth":3}]`, the lengths of `why`'s first paths; without, `[{"target":5,"depth":2}]`.
-- `introducedBy` of the same package with `cross: "all"` is `[[19,18,15,12,6], [19,18,15,14,6], [19,18,16,13,8]]`.
-  - With `byPackage`, over every package, it gives failureaccess 1.0.1 (0) `[[19,18,16,13,7], [19,18,16,13,8]]`, through jimfs and module `a`, failureaccess 1.0.2 (1) the three above, guava (2) those and `b`'s jimfs, `[19,18,16,13,7]`, and jimfs (3) `[[19,18,16,13,7]]`.
+  - `a` reads 1.0.2 through guava (6) in `main` (12) and `test` (14).
+  - `b` does not reach it: its dependency on `a` (8) lists guava (6), which `b`'s reading rewrites to 10, below jimfs and that dependency alike, and 10 brings in 1.0.1.
+- `depth` of `paths("group", nodes("member"), deps(failureaccess 1.0.2))` with `bySource` is `[{"source":15,"target":5,"depth":2}]`, the length of `why`'s first path; without, `[{"target":5,"depth":2}]`.
+- `introducedBy` of the same package is `[[19,18,15,12,6], [19,18,15,14,6]]`.
+  - With `byPackage`, over every package, it gives failureaccess 1.0.1 (0) `[[19,18,16,13,7], [19,18,16,13,8]]`, through jimfs and module `a`, failureaccess 1.0.2 (1) the two above, guava (2) all four, and jimfs (3) `[[19,18,16,13,7]]`.
 - `dependents` of failureaccess 1.0.1 is `[2, 3]`: in `b`'s reading, jimfs steps to the replacing guava (10), which brings in 1.0.1. With `depth: 1` it is `[2]`.
 - `dependencies` of jimfs is `[0, 2]`, by the same reading. With `depth: 1` it is `[2]`. `follow(steps("group", deps(jimfs)), "subject")`, unrewritten, is `[1, 2]`.
-- `dropped` of guava with `cross: "all"` and `bySource` gives `a` (15) nodes `[5]` and packages `[1]`, and `b` (16) nodes `[5, 9]` and packages `[0, 1]`: under its replacing guava `b` loses 1.0.1, and beyond its crossing `a`'s 1.0.2.
+- `dropped` of guava with `bySource` gives `a` (15) nodes `[5]` and packages `[1]`, and `b` (16) nodes `[9]` and packages `[0]`: under its replacing guava `b` loses 1.0.1.
   - Of jimfs, nothing: `b` still reads guava 10 and failureaccess 1.0.1 through its dependency on module `a`.
-- `dominators` of failureaccess 1.0.2 with `cross: "all"` and `bySource` gives `a` (15) none, since its `main` and `test` reach it apart, and `b` (16) chains `[[13, 8]]`: every path from `b` crosses at its dependency on `a`.
+- `dominators` of failureaccess 1.0.2 with `bySource` gives `a` (15) none, since its `main` and `test` reach it apart.
 - `variants()` is `[{"workspace":[19,18],"package":2,"dependencies":[6,10]}]`: guava is read with failureaccess 1.0.2 and with 1.0.1.
 - `countBy(subjects("workspace"), "environment", by: ["java"])` is `[{"count":1,"key":"21.0.3"}]`.
-- `explain` of failureaccess 1.0.2 with overlays `declarations` and `definedAt` and `cross: "all"` gives states `[[12,5],[12,6],[13,8],[14,5],[14,6]]` and edges `[[1,0],[2,1],[2,4],[4,3]]`.
-  - `a`'s declaration of guava, `[19,18,15,6]`, is on states 1 and 4, its reads of guava in `main` and `test`.
-  - `definedAt` of `a` is on the root states 1 and 4, and of `b` on state 2.
-  - With `cross: "matching"`, the edge `[2,4]` goes. State 4 keeps `a`'s values, since `a` is a source itself.
+- `explain` of failureaccess 1.0.2 with overlays `declarations` and `definedAt` gives states `[[12,5],[12,6],[14,5],[14,6]]` and edges `[[1,0],[3,2]]`.
+  - `a`'s declaration of guava, `[19,18,15,6]`, is on states 1 and 3, its reads of guava in `main` and `test`.
+  - `definedAt` of `a` is on the root states 1 and 3.
 
 ## 11. Earlier operators
 
@@ -483,7 +470,7 @@ RS §10's micrograph.
 | `ends` | kept | |
 | `occurrences(kind, D)` | `at(subjects(kind), D)` | a semi-join on the last level |
 | `.direct()` | `direct` | |
-| `.reaching()` | composition (§5) | |
+| `.reaching()` | `at(subjects(kind), D)` | a module dependency lists what it brings in |
 | `steps`, `reverseSteps` | kept | seeds reached from seeds included; `depth` checked |
 | `rewrites` | `listers(D, "replacement", "from")` | redundant |
 | `subgraph` | `paths` | a path relation with selectors |
@@ -491,7 +478,7 @@ RS §10's micrograph.
 | `shortest` | `shortest 1` | path order |
 | `paths(limit)` | `shortest k` | deterministic order |
 | `allPaths` | `all` | as places |
-| `into` | `reaches` over `paths` with `cross` | |
-| `chains` | `why`, or `shortest k` over `paths` with `cross` | packages as targets via `deps` |
+| `into` | `reaches` over `paths` | |
+| `chains` | `why`, or `shortest k` over `paths` | packages as targets via `deps` |
 | `GraphAttribution`, `identityCounts` | removed | |
 | — | `graph`, `sources`, `depth`, `components`, `dominators`, `introducedBy`, `dependents`, `dependencies`, `dropped`, `variants`, `explain`, `countBy` | §4.4, §4.6, §5 |

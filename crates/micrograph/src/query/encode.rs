@@ -268,21 +268,6 @@ impl<'a> Writer<'a> {
         })
     }
 
-    fn triples<A: Integer + Copy, B: Integer + Copy, C: Integer + Copy>(
-        &mut self,
-        list: &[(A, B, C)],
-    ) -> Done<()> {
-        self.list(list, |writer, (a, b, c)| {
-            writer.raw("[");
-            writer.number(a);
-            writer.raw(",");
-            writer.number(b);
-            writer.raw(",");
-            writer.number(c);
-            writer.raw("]");
-        })
-    }
-
     fn set(&mut self, set: &SubjectSet, handle: usize) {
         self.raw(r#"{"complemented":"#);
         self.bool(set.complemented);
@@ -321,12 +306,7 @@ impl<'a> Writer<'a> {
 
     fn occurrences(&mut self, value: &Occurrences, handles: &mut Handles) -> Done<()> {
         let reached = handles.set(&value.reached);
-        let crossed = handles.set(&value.crossed);
-        self.raw(r#"{"occurrences":{"crossed":"#);
-        self.set(&value.crossed, crossed);
-        self.raw(r#","into":"#);
-        self.numbers(&value.into)?;
-        self.raw(r#","kind":"#);
+        self.raw(r#"{"occurrences":{"kind":"#);
         self.json(&value.kind);
         self.raw(r#","reached":"#);
         self.set(&value.reached, reached);
@@ -351,9 +331,7 @@ impl<'a> Writer<'a> {
     fn graph_item(&mut self, item: &GraphItem) -> Done<()> {
         match item {
             GraphItem::Block(block) => {
-                self.raw(r#"{"crossings":"#);
-                self.triples(&block.crossings)?;
-                self.raw(r#","edges":"#);
+                self.raw(r#"{"edges":"#);
                 self.pairs(&block.edges)?;
                 self.raw(r#","nodes":"#);
                 self.numbers(&block.nodes)?;
@@ -479,24 +457,10 @@ impl<'a> Writer<'a> {
     }
 
     fn cyclic(&mut self, item: &Cyclic) -> Done<()> {
-        match item {
-            Cyclic::Within { reads, nodes } => {
-                self.raw(r#"{"nodes":"#);
-                self.numbers(nodes)?;
-                self.raw(r#","reads":"#);
-                self.numbers(reads)?;
-            }
-            Cyclic::Across { states } => {
-                self.raw(r#"{"states":"#);
-                self.list(states, |writer, (read, node)| {
-                    writer.raw("[");
-                    writer.number(read);
-                    writer.raw(",");
-                    writer.number(node);
-                    writer.raw("]");
-                })?;
-            }
-        }
+        self.raw(r#"{"nodes":"#);
+        self.numbers(&item.nodes)?;
+        self.raw(r#","reads":"#);
+        self.numbers(&item.reads)?;
         self.raw("}");
         Ok(())
     }
@@ -1028,8 +992,6 @@ mod tests {
                 "kind": value.kind,
                 "targets": value.targets.as_slice(),
                 "reached": set(handles, &value.reached),
-                "crossed": set(handles, &value.crossed),
-                "into": value.into.as_slice(),
             })
         }
 
@@ -1163,7 +1125,7 @@ mod tests {
         pub fn graph_item(item: &GraphItem) -> Box<RawValue> {
             let written = match item {
                 GraphItem::Block(block) => {
-                    json!({ "read": block.read, "nodes": block.nodes, "edges": block.edges, "crossings": block.crossings })
+                    json!({ "read": block.read, "nodes": block.nodes, "edges": block.edges })
                 }
                 GraphItem::Source { source, reads } => json!({ "source": source, "reads": reads }),
             };
@@ -1197,10 +1159,10 @@ mod tests {
                     }
                     written
                 }
-                Value::Components(found) => match &found[at] {
-                    Cyclic::Within { reads, nodes } => json!({ "reads": reads, "nodes": nodes }),
-                    Cyclic::Across { states } => json!({ "states": states }),
-                },
+                Value::Components(found) => {
+                    let Cyclic { reads, nodes } = &found[at];
+                    json!({ "reads": reads, "nodes": nodes })
+                }
                 Value::Reaches(reaches) => {
                     let each = &reaches[at];
                     json!({ "source": each.source, "reaches": each.reaches, "unresolved": each.unresolved, "incomplete": each.incomplete })
@@ -1400,10 +1362,11 @@ mod tests {
                 },
             ])),
             Value::Components(Arc::new(vec![
-                Cyclic::Across {
-                    states: vec![(1, 2), (1, 5), (3, 2)],
+                Cyclic {
+                    reads: vec![1, 3],
+                    nodes: vec![2, 5],
                 },
-                Cyclic::Within {
+                Cyclic {
                     reads: vec![4, 7],
                     nodes: vec![7],
                 },

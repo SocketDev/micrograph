@@ -306,12 +306,11 @@
         "from": "skip",
         "to": "take"
       },
-      "cross": {
-        "via": "at",
-        "into": "region",
-        "enter": "routes",
-        "match": "label"
+      "owner": {
+        "kind": "region",
+        "sources": "routes"
       },
+      "marks": "at",
       "unresolved": "unmapped"
     }
   },

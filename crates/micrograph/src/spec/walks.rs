@@ -3,7 +3,7 @@ use super::error::{Compiled, fail};
 use super::json::{Json, member};
 use super::paths::{kind_at, kind_name, leads_to, role, rooted, slot_to, target_of};
 use super::read::{list, members, object, paths, text};
-use super::{Crossing, Level, Rewrite, Subject, UnionPart, Walk, WalkFlag};
+use super::{Level, Owner, Rewrite, Subject, UnionPart, Walk, WalkFlag};
 
 pub fn walk<'a>(walks: &'a [Walk], name: &str) -> Option<&'a Walk> {
     walks.iter().find(|walk| walk.name == name)
@@ -44,28 +44,32 @@ pub fn compile_walks(scope: &Scope, value: Option<&Json>) -> Compiled<Vec<Walk>>
                 Some((rewrite, slot, target_of(kinds, from, slot, &at)?))
             }
         };
-        let cross = match member(walk, "cross") {
+        let owner = match member(walk, "owner") {
             None => None,
-            Some(cross) => Some(object(Some(cross), &format!("{at}.cross"))?),
-        };
-        let entered = match cross {
-            None => None,
-            Some(cross) => {
-                let into = scope.kind_named(member(cross, "into"), &format!("{at}.cross.into"))?;
-                let enter = role(
-                    kinds,
-                    into,
-                    text(member(cross, "enter"), &format!("{at}.cross.enter"))?,
-                    &at,
-                )?;
-                if target_of(kinds, into, enter, &at)? != from {
-                    return fail(
-                        format!("{at}.cross.enter"),
-                        format!("lists no {}", kind_name(kinds, from)),
-                    );
+            Some(owner) => {
+                let owner = object(Some(owner), &format!("{at}.owner"))?;
+                let kind = scope.kind_named(member(owner, "kind"), &format!("{at}.owner.kind"))?;
+                if kind == from || kind == node {
+                    return fail(format!("{at}.owner.kind"), "names a kind the walk reads");
                 }
-                Some((cross, into, enter))
+                let sources = slot_to(
+                    kinds,
+                    kind,
+                    member(owner, "sources"),
+                    from,
+                    &format!("{at}.owner.sources"),
+                )?;
+                Some(Owner { kind, sources })
             }
+        };
+        let marks = match member(walk, "marks") {
+            None => None,
+            Some(slot) => Some(role(
+                kinds,
+                node,
+                text(Some(slot), &format!("{at}.marks"))?,
+                &at,
+            )?),
         };
         let walk_flag = |field: &str| -> Compiled<Option<WalkFlag>> {
             let Some(value) = member(walk, field) else {
@@ -121,24 +125,6 @@ pub fn compile_walks(scope: &Scope, value: Option<&Json>) -> Compiled<Vec<Walk>>
                 )?,
             }),
         };
-        let cross = match entered {
-            None => None,
-            Some((cross, into, enter)) => {
-                let via_at = format!("{at}.cross.via");
-                let via = role(kinds, node, text(member(cross, "via"), &via_at)?, &at)?;
-                let match_at = format!("{at}.cross.match");
-                Some(Crossing {
-                    via: leads_to(kinds, node, via, into, &via_at)?,
-                    into,
-                    enter,
-                    match_: scope.column(
-                        from,
-                        text(member(cross, "match"), &match_at)?,
-                        &match_at,
-                    )?,
-                })
-            }
-        };
         walks.push(Walk {
             name: name.to_string(),
             from,
@@ -146,7 +132,8 @@ pub fn compile_walks(scope: &Scope, value: Option<&Json>) -> Compiled<Vec<Walk>>
             step,
             node,
             rewrite,
-            cross,
+            owner,
+            marks,
             unresolved,
             incomplete,
         });
