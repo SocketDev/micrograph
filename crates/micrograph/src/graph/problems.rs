@@ -12,8 +12,8 @@ use crate::work::Done;
 
 /// The spec's rules on a document's graph records; overlays are the host's.
 /// Breaks of a record's members or targets are reported alone, as later rules
-/// read edges.
-pub fn core_problems(spec: &Spec, json: &[u8]) -> Done<Vec<Problem>> {
+/// read edges. Text given by value is freed once its records are read.
+pub fn core_problems(spec: &Spec, json: impl AsRef<[u8]>) -> Done<Vec<Problem>> {
     Ok(core_graph(spec, json)?.problems)
 }
 
@@ -34,14 +34,20 @@ pub struct Validation {
     pub unchecked: Vec<Problem>,
 }
 
-pub fn core_graph(spec: &Spec, json: &[u8]) -> Done<Core> {
+pub fn core_graph(spec: &Spec, json: impl AsRef<[u8]>) -> Done<Core> {
+    let read = read_document(spec, json.as_ref())?;
+    drop(json);
+    core_of(spec, read)
+}
+
+fn core_of(spec: &Spec, read: Read) -> Done<Core> {
     let Document {
         mut layout,
         records,
         mut empty,
         mut problems,
         unscoped,
-    } = match read_document(spec, json)? {
+    } = match read {
         Read::Layout(problem) => {
             return Ok(Core {
                 problems: vec![problem],

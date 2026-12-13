@@ -45,17 +45,19 @@ pub struct DocumentOverlays {
 }
 
 /// The overlays a document has records of, read from its declarations and
-/// the names and declarations of its records alone.
+/// the names and declarations of its records alone. Text given by value is
+/// freed once its records are read.
 pub fn document_overlays(
     spec: &Spec,
-    json: &[u8],
+    json: impl AsRef<[u8]>,
     registry: &Registry,
     built_ins: impl Into<Arc<Registry>>,
 ) -> Read<DocumentOverlays> {
-    let text = laid_out(spec, json)?;
+    let text = laid_out(spec, json.as_ref())?;
     let Document {
         owners, records, ..
     } = read_document(spec, text, registry, built_ins, Kept::Names)?.map_err(Refusal::Overlay)?;
+    drop(json);
     let mut listed: Vec<(&Owner, &String, bool)> = Vec::new();
     for (key, _) in &records.scoped {
         space_spot(&owners, key).map_err(|refusal| match refusal {

@@ -29,6 +29,21 @@ function padded(): { readonly bytes: Uint8Array; readonly buffer: ArrayBuffer } 
   return { bytes, buffer }
 }
 
+// One engine thread, busy with a long call, keeps the read queued until the host has overwritten its arrays.
+async function queuedBehindLongCall<T>(read: () => Promise<T>, overwrite: () => void): Promise<T> {
+  const threads = native.engineThreads().threads
+  native.setEngineThreads(1)
+  try {
+    const blocking = native.coreProblemsOf(spec, padded().bytes)
+    const reading = read()
+    overwrite()
+    const [, done] = await Promise.all([blocking, reading])
+    return done
+  } finally {
+    native.setEngineThreads(threads)
+  }
+}
+
 let store: MicroSBOMStore<string>
 beforeAll(async () => {
   store = newStore()
@@ -82,18 +97,13 @@ describe('a host buffer', () => {
     read.overlayDeclarations(declarations)
     const starts = Uint32Array.from([0, 1, 2])
     const paths = Int32Array.from([0, 1])
-    const threads = native.engineThreads().threads
-    // One engine thread, busy with a long call, keeps the read queued until the host has overwritten its arrays.
-    native.setEngineThreads(1)
-    try {
-      const blocking = native.coreProblemsOf(spec, padded().bytes)
-      const reading = read.overlayValues('x', starts, paths, ['1', '2'])
-      new Uint8Array(starts.buffer.transfer()).fill(0xff)
-      new Uint8Array(paths.buffer.transfer()).fill(0xff)
-      await Promise.all([blocking, reading])
-    } finally {
-      native.setEngineThreads(threads)
-    }
+    await queuedBehindLongCall(
+      () => read.overlayValues('x', starts, paths, ['1', '2']),
+      () => {
+        new Uint8Array(starts.buffer.transfer()).fill(0xff)
+        new Uint8Array(paths.buffer.transfer()).fill(0xff)
+      },
+    )
     read.compile(counts, null)
     const cursor = await read.start(counts, [], '{}')
     const chunks: unknown[] = []
@@ -117,11 +127,11 @@ describe('a host buffer', () => {
     const flat = declared.paths.flat()
     const problems = (paths: Int32Array) =>
       native.extensionProblemsOf(spec, document, [{ name: declared.name, subject: declared.subject, paths }])
-    const buffer = new ArrayBuffer(flat.length * Int32Array.BYTES_PER_ELEMENT)
-    const paths = new Int32Array(buffer)
-    paths.set(flat)
-    const reading = problems(paths)
-    new Uint8Array(buffer.transfer()).fill(0)
-    expect(await reading).toEqual(await problems(Int32Array.from(flat)))
+    const paths = Int32Array.from(flat)
+    const read = await queuedBehindLongCall(
+      () => problems(paths),
+      () => new Uint8Array(paths.buffer.transfer()).fill(0),
+    )
+    expect(read).toEqual(await problems(Int32Array.from(flat)))
   })
 })

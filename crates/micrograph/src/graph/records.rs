@@ -146,10 +146,12 @@ impl Records {
     }
 
     /// Reads the node records in record order, each target its position,
-    /// refusing the first record a reader refuses.
-    pub fn parse(spec: &Spec, json: &[u8]) -> Done<Records> {
+    /// refusing the first record a reader refuses. Text given by value is
+    /// freed once its records are read.
+    pub fn parse(spec: &Spec, json: impl AsRef<[u8]>) -> Done<Records> {
         let mut records = Records::default();
-        read_records(spec, json, &mut records, false, |_, _| None)?;
+        read_records(spec, json.as_ref(), &mut records, false, |_, _| None)?;
+        drop(json);
         records.shrink_to_fit();
         Ok(records)
     }

@@ -204,7 +204,7 @@ impl From<Problem> for NativeProblem {
 
 pub struct CoreProblemsTask {
     spec: Arc<Spec>,
-    document: Copied<u8>,
+    document: Vec<u8>,
 }
 
 impl Task for CoreProblemsTask {
@@ -213,7 +213,7 @@ impl Task for CoreProblemsTask {
 
     fn compute(&mut self) -> napi::Result<Vec<Problem>> {
         match panic::catch_unwind(AssertUnwindSafe(|| {
-            core_problems(&self.spec, &self.document)
+            core_problems(&self.spec, std::mem::take(&mut self.document))
         })) {
             Ok(done) => done.map_err(thrown),
             Err(cause) => Err(failed("validator", cause)),
@@ -230,7 +230,7 @@ impl Task for CoreProblemsTask {
 pub fn core_problems_of(spec: &NativeSpec, document: Copied<u8>) -> Queued<CoreProblemsTask> {
     Queued::new(CoreProblemsTask {
         spec: spec.spec.clone(),
-        document,
+        document: document.into_vec(),
     })
 }
 
@@ -244,7 +244,7 @@ pub struct NativeDocumentRecords {
 
 pub struct DocumentRecordsTask {
     spec: Arc<Spec>,
-    document: Copied<u8>,
+    document: Vec<u8>,
 }
 
 impl Task for DocumentRecordsTask {
@@ -253,7 +253,7 @@ impl Task for DocumentRecordsTask {
 
     fn compute(&mut self) -> napi::Result<Self::Output> {
         let records = match panic::catch_unwind(AssertUnwindSafe(|| {
-            Records::parse(&self.spec, &self.document)
+            Records::parse(&self.spec, std::mem::take(&mut self.document))
         })) {
             Ok(done) => done.map_err(thrown)?,
             Err(cause) => return Err(failed("reader", cause)),
@@ -280,7 +280,7 @@ impl Task for DocumentRecordsTask {
 pub fn records_of(spec: &NativeSpec, document: Copied<u8>) -> Queued<DocumentRecordsTask> {
     Queued::new(DocumentRecordsTask {
         spec: spec.spec.clone(),
-        document,
+        document: document.into_vec(),
     })
 }
 
@@ -432,7 +432,7 @@ impl NativeEngine {
 
     fn read(
         spec: Arc<Spec>,
-        document: &[u8],
+        document: impl AsRef<[u8]>,
         has_overlays: bool,
         unresolved_overlays: Vec<String>,
         unresolved_kinds: HashMap<String, String>,
@@ -719,7 +719,7 @@ impl Task for OverlayValuesTask {
 
 pub struct EngineTask {
     spec: Arc<Spec>,
-    document: Copied<u8>,
+    document: Vec<u8>,
     has_overlays: bool,
     unresolved_overlays: Vec<String>,
     unresolved_kinds: HashMap<String, String>,
@@ -732,7 +732,7 @@ impl Task for EngineTask {
     fn compute(&mut self) -> napi::Result<NativeEngine> {
         NativeEngine::read(
             self.spec.clone(),
-            &self.document,
+            std::mem::take(&mut self.document),
             self.has_overlays,
             std::mem::take(&mut self.unresolved_overlays),
             std::mem::take(&mut self.unresolved_kinds),
@@ -756,7 +756,7 @@ pub fn engine_of(
 ) -> Queued<EngineTask> {
     Queued::new(EngineTask {
         spec: spec.spec.clone(),
-        document,
+        document: document.into_vec(),
         has_overlays,
         unresolved_overlays,
         unresolved_kinds,
