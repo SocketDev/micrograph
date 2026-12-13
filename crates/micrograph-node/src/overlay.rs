@@ -1,7 +1,6 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
-use napi::bindgen_prelude::Buffer;
 use napi::{Env, Task};
 use napi_derive::napi;
 
@@ -10,6 +9,7 @@ use micrograph::{
     validate,
 };
 
+use crate::copied::Copied;
 use crate::pool::Queued;
 use crate::{
     NativeProblem, NativeSpec, NativeUnknown, failed, native_unknown, overlay_refused, thrown,
@@ -153,7 +153,7 @@ impl From<DocumentOverlays> for NativeDocumentOverlays {
 
 pub struct DocumentOverlaysTask {
     spec: Arc<Spec>,
-    document: Buffer,
+    document: Copied<u8>,
     registry: Arc<Registry>,
     built_ins: Arc<Registry>,
 }
@@ -191,7 +191,7 @@ impl Task for DocumentOverlaysTask {
 #[napi(ts_return_type = "Promise<NativeDocumentOverlays>")]
 pub fn document_overlays_of(
     spec: &NativeSpec,
-    document: Buffer,
+    document: Copied<u8>,
     registry: &NativeRegistry,
     built_ins: &NativeRegistry,
 ) -> napi::Result<Queued<DocumentOverlaysTask>> {
@@ -223,7 +223,7 @@ impl From<NativeValidateOptions> for ValidateOptions {
 
 pub struct ValidateTask {
     spec: Arc<Spec>,
-    document: Buffer,
+    document: Copied<u8>,
     registry: Arc<Registry>,
     built_ins: Arc<Registry>,
     options: ValidateOptions,
@@ -259,7 +259,7 @@ impl Task for ValidateTask {
 #[napi(ts_return_type = "Promise<NativeValidation>")]
 pub fn validate_of(
     spec: &NativeSpec,
-    document: Buffer,
+    document: Copied<u8>,
     registry: &NativeRegistry,
     built_ins: &NativeRegistry,
     options: NativeValidateOptions,

@@ -14,6 +14,7 @@ use micrograph::{
     OverlayTreeMeter, Refusal, Registry, Spec, Store, lay_out_macrograph,
 };
 
+use crate::copied::Copied;
 use crate::held::{Bound, NativeHeld, unbroken_values};
 use crate::loaded::{self, NativeLoaded};
 use crate::overlay::{NativeRegistry, registries};
@@ -27,6 +28,10 @@ use crate::{
 /// What a document's text read: a macrograph's micrograph and the parts its
 /// reader skipped; or, for a micrograph, no document and its text if kept.
 #[napi(object, object_from_js = false)]
+#[expect(
+    clippy::disallowed_types,
+    reason = "handed to the host, never read from it"
+)]
 pub struct NativeImported {
     pub document: Option<Buffer>,
     pub micrograph: Option<Buffer>,
@@ -90,9 +95,9 @@ impl NativeTextReader {
 
     /// Gives the next piece of the text; settles once the reader takes it.
     #[napi(ts_return_type = "Promise<void>")]
-    pub fn push(&self, piece: Buffer) -> Pushed {
+    pub fn push(&self, piece: Copied<u8>) -> Pushed {
         Pushed {
-            piece: piece.to_vec(),
+            piece: piece.into_vec(),
             pieces: locked(&self.pieces).clone(),
         }
     }
@@ -234,6 +239,10 @@ impl Task for ImportTask {
         }
     }
 
+    #[expect(
+        clippy::disallowed_types,
+        reason = "handed to the host, never read from it"
+    )]
     fn resolve(&mut self, _: Env, imported: Text) -> napi::Result<NativeImported> {
         Ok(match imported {
             Text::Micrograph(kept) => NativeImported {

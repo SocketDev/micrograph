@@ -2,7 +2,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use napi::bindgen_prelude::{Buffer, Int32Array, Uint32Array, Utf16String};
+use napi::bindgen_prelude::{Int32Array, Uint32Array, Utf16String};
 use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 
@@ -12,6 +12,7 @@ use micrograph::{
     bind_extensions, extension_problems, i_json_string, single_member_graph, starts_cover,
 };
 
+use crate::copied::Copied;
 use crate::overlay::NativeValidation;
 use crate::pool::Queued;
 use crate::store::{NativeStore, Settled, StoreTask, StoreToken};
@@ -373,18 +374,18 @@ impl NativeLockfileWorkspace {
     }
 }
 
-#[napi(object)]
+#[napi(object, object_to_js = false)]
 pub struct NativeOverlayPaths {
     pub name: String,
     pub subject: String,
     /// Each path's node positions, a level after another.
-    pub paths: Int32Array,
+    pub paths: Copied<i32>,
 }
 
 pub struct ExtensionProblemsTask {
     spec: Arc<Spec>,
-    document: Buffer,
-    overlays: Vec<(String, String, Int32Array)>,
+    document: Copied<u8>,
+    overlays: Vec<(String, String, Copied<i32>)>,
 }
 
 impl Task for ExtensionProblemsTask {
@@ -419,7 +420,7 @@ impl Task for ExtensionProblemsTask {
 #[napi(ts_return_type = "Promise<NativeValidation>", catch_unwind)]
 pub fn extension_problems_of(
     spec: &NativeSpec,
-    document: Buffer,
+    document: Copied<u8>,
     overlays: Vec<NativeOverlayPaths>,
 ) -> napi::Result<Queued<ExtensionProblemsTask>> {
     if let Some(unknown) = overlays

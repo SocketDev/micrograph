@@ -1,0 +1,3 @@
+disallowed-types = [
+  { path = "napi::bindgen_prelude::Buffer", reason = "a task would read memory the host may change or free: take `Copied<u8>`" },
+]
