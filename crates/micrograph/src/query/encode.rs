@@ -7,6 +7,7 @@ use crate::query::counts::Count;
 use crate::query::engine::{Failure, Nodes, Occurrences, Universe, Value};
 use crate::query::explain::{ExplainItems, Explanation};
 use crate::query::grouped::Grouped;
+use crate::query::introduced::{Introduced, IntroducedItems};
 use crate::query::relation::{
     Chain, Chained, Cyclic, Depth, Dominated, Dropped, GraphItem, GraphItems, Placed, WhyItem,
     WhyItems,
@@ -543,6 +544,20 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    fn introduced(&mut self, introduced: &mut IntroducedItems) -> Done<()> {
+        let Introduced { package, uses } = introduced.take()?;
+        self.raw(r#"{"package":"#);
+        self.number(package);
+        self.raw(r#","uses":["#);
+        for (at, &rank) in uses.iter().enumerate() {
+            self.element()?;
+            self.comma(at);
+            self.numbers(introduced.path(rank))?;
+        }
+        self.raw("]}");
+        Ok(())
+    }
+
     fn item(&mut self, value: &Value, items: &mut Items, handles: &mut Handles) -> Done<()> {
         self.element()?;
         match items {
@@ -553,6 +568,7 @@ impl<'a> Writer<'a> {
                 self.graph_item(&item)?;
             }
             Items::Explain(explained) => self.explanation(&explained.take()?)?,
+            Items::Introduced(introduced) => self.introduced(introduced)?,
             Items::Why(listed) => {
                 let Some(item) = listed.next(self.work)? else {
                     unreachable!("why's items are written until done");
@@ -645,6 +661,7 @@ impl<'a> Writer<'a> {
                     self.raw("}");
                 }
             },
+            Value::Introduced(_) => unreachable!("introductions are written from their items"),
             Value::Explain(_) => unreachable!("explanations are written from their items"),
         }
         Ok(())
@@ -657,6 +674,7 @@ pub enum Items {
     Listed { at: usize, len: usize },
     Graphs(GraphItems),
     Explain(ExplainItems),
+    Introduced(IntroducedItems),
     Why(WhyItems),
 }
 
@@ -672,6 +690,13 @@ impl Items {
             Value::Explain(explaining) => {
                 return Ok(Items::Explain(ExplainItems::new(
                     explaining.clone(),
+                    space,
+                    work,
+                )?));
+            }
+            Value::Introduced(introductions) => {
+                return Ok(Items::Introduced(IntroducedItems::new(
+                    introductions.clone(),
                     space,
                     work,
                 )?));
@@ -696,8 +721,10 @@ impl Items {
 
     /// Builds the next item of a value built as it is written, once the last is written.
     fn advance(&mut self, space: &mut Space, work: &mut Work) {
-        if let Items::Explain(explained) = self {
-            explained.advance(space, work);
+        match self {
+            Items::Explain(explained) => explained.advance(space, work),
+            Items::Introduced(introduced) => introduced.advance(work),
+            _ => {}
         }
     }
 
@@ -706,6 +733,7 @@ impl Items {
             Items::Listed { at, len } => at >= len,
             Items::Graphs(graphs) => graphs.done(),
             Items::Explain(explained) => explained.done(),
+            Items::Introduced(introduced) => introduced.done(),
             Items::Why(listed) => listed.done(),
         }
     }
@@ -732,6 +760,7 @@ fn listed(value: &Value) -> Option<&'static str> {
         | Value::Why(_)
         | Value::Dropped(_)
         | Value::Variants(_)
+        | Value::Introduced(_)
         | Value::Explain(_) => "listings",
     })
 }
@@ -1146,6 +1175,9 @@ mod tests {
                     }),
                     Grouped::None(none) => json!({ "none": none }),
                 },
+                Value::Introduced(_) => {
+                    unreachable!("introductions are written from their items")
+                }
                 Value::Explain(_) => unreachable!("explanations are written from their items"),
             };
             serde_json::value::to_raw_value(&written).expect("an item is JSON")
@@ -1269,7 +1301,7 @@ mod tests {
                     .map(|item| tree::raw(&tree::why(&item)))
                     .collect()
             }
-            Items::Explain(_) => unreachable!("written values are listed"),
+            Items::Explain(_) | Items::Introduced(_) => unreachable!("written values are listed"),
             Items::Listed { len, .. } => (0..len)
                 .map(|at| tree::item(value, at, &mut handles))
                 .collect(),

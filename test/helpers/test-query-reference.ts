@@ -664,21 +664,28 @@ export function referenceAnswer(
       }
       case 'introducedBy': {
         const packages = nodesOf(evaluate(at.packages, scope))
-        const targets = sortedUnique([...dependenciesOf(packages).values()].flat())
-        const paths = pathsOf(groups, groups.sources, targets, at.cross)
-        add(paths.caveat(groups.sources))
-        const graphs = new Map(groups.sources.map(group => [group, paths.graph(group)?.states ?? []]))
-        return {
-          sort: 'subjects',
-          kind: 'use',
-          paths: subjects.of('use').filter(path => {
+        const named = dependenciesOf(packages)
+        const usesTo = (targets: readonly number[]): SubjectPath[] => {
+          const paths = pathsOf(groups, groups.sources, sortedUnique(targets), at.cross)
+          add(paths.caveat(groups.sources))
+          const graphs = new Map(groups.sources.map(group => [group, paths.graph(group)?.states ?? []]))
+          return subjects.of('use').filter(path => {
             const [group = -1, node = -1] = path.slice(-2)
             return (
               groups.roots(group).includes(node) &&
               (graphs.get(group) ?? []).some(([source, state]) => source === group && state === node)
             )
-          }),
+          })
         }
+        const all = usesTo([...named.values()].flat())
+        if (at.byPackage === true) {
+          const listings = packages.flatMap(pkg => {
+            const uses = usesTo(named.get(pkg) ?? [])
+            return uses.length === 0 ? [] : [{ package: pkg, uses }]
+          })
+          return { sort: 'answer', value: { sort: 'introducedBy', listings } }
+        }
+        return { sort: 'subjects', kind: 'use', paths: all }
       }
       case 'dependents':
       case 'dependencies': {

@@ -52,6 +52,8 @@ export function stressQueries(explained: readonly string[]): StressQuery[] {
     { name: 'graph.many', expr: paths(many).graph() },
     { name: 'introducedBy.hot', expr: Q.introducedBy('use', hot, 'all') },
     { name: 'introducedBy.many', expr: Q.introducedBy('use', many, 'all') },
+    { name: 'introducedBy.byPackage.hot', expr: Q.introducedByPackage(hot, 'all') },
+    { name: 'introducedBy.byPackage.many', expr: Q.introducedByPackage(many, 'all') },
     { name: 'variants', expr: Q.variants() },
   ]
 }

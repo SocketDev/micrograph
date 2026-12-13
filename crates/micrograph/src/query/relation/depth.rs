@@ -25,7 +25,7 @@ const INT: usize = size_of::<u32>();
 const NONE: u32 = u32::MAX;
 
 // Epochs mark what each search reached, so no search clears what the last left.
-struct Search {
+pub(super) struct Search {
     seen: Vec<u32>,
     depth: Vec<u32>,
     queue: Vec<i32>,
@@ -34,7 +34,7 @@ struct Search {
 }
 
 impl Search {
-    fn new(states: usize, others: usize, work: &mut Work) -> Done<Search> {
+    pub(super) fn new(states: usize, others: usize, work: &mut Work) -> Done<Search> {
         let held = work.take((3 * states + others) * INT)?;
         Ok(Search {
             seen: vec![0; states],
@@ -45,7 +45,7 @@ impl Search {
         })
     }
 
-    fn seed(&mut self, state: i32, epoch: u32) {
+    pub(super) fn seed(&mut self, state: i32, epoch: u32) {
         let at = state as usize;
         if self.seen[at] != epoch {
             self.seen[at] = epoch;
@@ -55,7 +55,7 @@ impl Search {
     }
 
     // Breadth first, so `take` sees each state at its least distance.
-    fn run<'a>(
+    pub(super) fn run<'a>(
         &mut self,
         epoch: u32,
         next: impl Fn(i32) -> &'a [i32],
@@ -285,7 +285,7 @@ impl Relation {
     }
 }
 
-fn grouped<I: Iterator<Item = (usize, i32)>>(
+pub(super) fn grouped<I: Iterator<Item = (usize, i32)>>(
     (keys, total): (usize, usize),
     pairs: impl Fn() -> I,
     held: &mut Ticket,

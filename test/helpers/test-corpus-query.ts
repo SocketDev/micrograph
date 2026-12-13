@@ -236,7 +236,12 @@ function parsedQuery(value: unknown): GraphQueryNode {
         ...optionalWithin,
       }
     case 'introducedBy':
-      return { op, packages: parsedQuery(field(value, 'packages')), ...optionalCross }
+      return {
+        op,
+        packages: parsedQuery(field(value, 'packages')),
+        ...optionalCross,
+        ...(field(value, 'byPackage') === undefined ? {} : { byPackage: flag(value, 'byPackage') }),
+      }
     case 'variants':
       return { op, ...(workspaces === undefined ? {} : { workspaces }) }
     case 'dependents':
