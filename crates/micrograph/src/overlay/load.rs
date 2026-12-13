@@ -532,6 +532,8 @@ pub struct LoadedOverlay {
     pub key: String,
     pub kind: String,
     pub repeatable: bool,
+    // Its values are never lists, so a subject's list of one value is held as that value.
+    bare: bool,
     pub records: Vec<LoadedRecord>,
     pub valued: usize,
     depth: usize,
@@ -546,7 +548,7 @@ pub struct LoadedOverlay {
 
 impl LoadedOverlay {
     fn new(
-        (key, kind, repeatable, records): ReadOverlay,
+        (key, kind, repeatable, bare, records): ReadOverlay,
         depth: usize,
         valued: usize,
     ) -> Read<LoadedOverlay> {
@@ -580,6 +582,7 @@ impl LoadedOverlay {
             key,
             kind,
             repeatable,
+            bare,
             records,
             valued,
             depth,
@@ -681,7 +684,7 @@ impl LoadedOverlay {
         into: &'a mut Vec<Id>,
     ) -> Option<&'a [Id]> {
         let mut ks = reading.indices_at(position);
-        let first = held(self.repeatable, pool, &reading.listed[ks.next()?]);
+        let first = self.held(pool, &reading.listed[ks.next()?]);
         let second = ks.next();
         if let (Elements::Many(first), None) = (first, second) {
             return Some(first);
@@ -689,9 +692,23 @@ impl LoadedOverlay {
         into.clear();
         into.extend(first);
         for k in second.into_iter().chain(ks) {
-            into.extend(held(self.repeatable, pool, &reading.listed[k]));
+            into.extend(self.held(pool, &reading.listed[k]));
         }
         Some(into)
+    }
+
+    // The values a subject's `value` holds: a repeatable overlay's each, in
+    // canonical order, a bare one's value standing for a list of one.
+    fn held<'a>(&self, pool: &'a Pool, value: &'a Id) -> Elements<'a> {
+        let one = Elements::Many(std::slice::from_ref(value));
+        if !self.repeatable {
+            return one;
+        }
+        match pool.as_array(*value) {
+            Some(elements) => elements,
+            None if self.bare => one,
+            None => Elements::Many(&[]),
+        }
     }
 
     fn values_of(&self, pool: &Pool, reading: &Reading, position: f64) -> Option<Vec<Id>> {
@@ -700,19 +717,18 @@ impl LoadedOverlay {
     }
 }
 
+// A list of one's element, which a bare overlay holds in its place.
+fn unlisted(pool: &Pool, value: Id) -> Id {
+    match pool.as_array(value) {
+        Some(Elements::One(element)) => element,
+        _ => value,
+    }
+}
+
 fn overlay_at(overlays: &[LoadedOverlay], at: usize) -> Read<&LoadedOverlay> {
     overlays
         .get(at)
         .ok_or_else(|| Fail::Error(format!("No overlay at {at}")).into())
-}
-
-// The values a subject's `value` holds: a repeatable overlay's each, in
-// canonical order.
-fn held<'a>(repeatable: bool, pool: &'a Pool, value: &'a Id) -> Elements<'a> {
-    match repeatable {
-        true => pool.as_array(*value).unwrap_or(Elements::Many(&[])),
-        false => Elements::Many(std::slice::from_ref(value)),
-    }
 }
 
 /// A document's overlays as read: each record in its form over the values
@@ -761,21 +777,25 @@ pub fn load(
         other => other,
     })?;
     let placeholder = pool.null()?;
-    for LoadedRecord { reading, .. } in read.iter_mut().flat_map(|(.., loaded)| loaded) {
-        let mut used = vec![false; reading.listed.len()];
-        for k in reading.used() {
-            used[k] = true;
-        }
-        for (value, used) in reading.listed.iter_mut().zip(used) {
-            if !used {
-                *value = placeholder;
+    for (.., bare, loaded) in &mut read {
+        for LoadedRecord { reading, .. } in loaded {
+            let mut used = vec![false; reading.listed.len()];
+            for k in reading.used() {
+                used[k] = true;
+            }
+            for (value, used) in reading.listed.iter_mut().zip(used) {
+                if !used {
+                    *value = placeholder;
+                } else if *bare {
+                    *value = unlisted(&pool, *value);
+                }
             }
         }
     }
     let records = read.iter().flat_map(|(.., loaded)| loaded);
     let retained = pool.retain(records.flat_map(|record| record.reading.listed.iter().copied()));
     let mut overlays = Vec::with_capacity(read.len());
-    for (key, kind, repeatable, mut loaded) in read {
+    for (key, kind, repeatable, bare, mut loaded) in read {
         let mut valued = 0;
         let depth = trees.depth(&kind)?;
         for LoadedRecord { reading, .. } in &mut loaded {
@@ -786,7 +806,7 @@ pub fn load(
             valued += reading.valued;
         }
         overlays.push(LoadedOverlay::new(
-            (key, kind, repeatable, loaded),
+            (key, kind, repeatable, bare, loaded),
             depth,
             valued,
         )?);
@@ -803,7 +823,7 @@ pub fn load(
     })
 }
 
-type ReadOverlay = (String, String, bool, Vec<LoadedRecord>);
+type ReadOverlay = (String, String, bool, bool, Vec<LoadedRecord>);
 
 fn read_overlays(
     spec: &Spec,
@@ -862,6 +882,7 @@ fn read_overlays(
             name.to_string(),
             subject.clone(),
             overlay.repeatable,
+            overlay.repeatable && !overlay.value.may_list(),
             records,
         ));
     }
@@ -902,6 +923,53 @@ impl Loaded {
             Some(at) => self.each_at(at, &mut |_, path, values| visit(path, values)),
             None => Ok(()),
         }
+    }
+
+    /// Runs `write` with each bare value of the overlays at `read` as the
+    /// list of one it stands for, which it writes; drops what it added to
+    /// the pool after.
+    pub(crate) fn with_lists<T>(
+        &mut self,
+        read: impl IntoIterator<Item = usize>,
+        write: impl FnOnce(&mut Loaded) -> Read<T>,
+    ) -> Read<T> {
+        let bare: Vec<usize> = read
+            .into_iter()
+            .filter(|&at| self.overlays.get(at).is_some_and(|overlay| overlay.bare))
+            .collect();
+        let (mark, size) = (self.values.mark(), self.values.len());
+        let written = self
+            .each_bare(&bare, |pool, value| match pool.as_array(value) {
+                Some(_) => Ok(value),
+                None => pool.array(&[value]),
+            })
+            .map_err(Into::into)
+            .and_then(|()| write(self));
+        self.each_bare(&bare, |pool, value| Ok(unlisted(pool, value)))
+            .expect("unlisting interns nothing");
+        self.values.drop_index();
+        if self.values.len() > size {
+            self.values.truncate(mark);
+            self.values.shrink_to_fit();
+        }
+        written
+    }
+
+    fn each_bare(
+        &mut self,
+        bare: &[usize],
+        mut to: impl FnMut(&mut Pool, Id) -> Done<Id>,
+    ) -> Done<()> {
+        for &at in bare {
+            let records = &mut self.overlays[at].records;
+            for value in records
+                .iter_mut()
+                .flat_map(|record| &mut record.reading.listed)
+            {
+                *value = to(&mut self.values, *value)?;
+            }
+        }
+        Ok(())
     }
 
     /// Like `each`, for the overlay at `at`, with the pool its values are in.

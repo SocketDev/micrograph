@@ -336,6 +336,10 @@ fn used(overlay: &LoadedOverlay) -> impl Iterator<Item = Id> + '_ {
 }
 
 pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
+    loaded.with_lists(0..loaded.overlays.len(), write_listed)
+}
+
+fn write_listed(loaded: &mut Loaded) -> Read<WrittenOverlays> {
     let Loaded {
         owners,
         overlays,
