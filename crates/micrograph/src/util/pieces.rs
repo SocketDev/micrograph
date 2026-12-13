@@ -73,3 +73,35 @@ impl Cutter {
         Ok(std::mem::take(&mut self.pending))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use super::Cutter;
+
+    fn pieces(lines: &[&str], size: usize) -> Vec<String> {
+        let mut cutter = Cutter::default();
+        let mut lines = lines.iter();
+        let mut pieces = Vec::new();
+        while let Some(piece) = cutter
+            .next::<Infallible>(size, |out| {
+                Ok(lines.next().map(|line| out.push_str(line)).is_some())
+            })
+            .unwrap()
+        {
+            pieces.push(piece);
+        }
+        pieces
+    }
+
+    #[test]
+    fn cuts_utf16_units_without_splitting_a_pair() {
+        assert_eq!(pieces(&["ab\u{1F600}cd"], 3), ["ab", "\u{1F600}c", "d"]);
+        assert_eq!(
+            pieces(&["é", "\u{1F600}x", "yz"], 2),
+            ["é", "\u{1F600}", "xy", "z"]
+        );
+        assert_eq!(pieces(&["abcde", "f"], 2), ["ab", "cd", "ef"]);
+    }
+}
