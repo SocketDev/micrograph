@@ -617,6 +617,7 @@ impl Engine {
         let model = Arc::new(model);
         self.models
             .keep_arc(work, frame, walk.to_string(), model.clone())?;
+        model.held_by(self.models.id_of(walk).expect("kept"));
         Ok(model)
     }
 
@@ -4046,6 +4047,22 @@ mod tests {
             })
         };
         assert_eq!((kept(&[3]), kept(&[4]), kept(&[5])), (true, false, true));
+    }
+
+    #[test]
+    fn drops_an_entry_before_the_entries_it_was_built_from() {
+        let (mut engine, _) = three_routes();
+        let mut work = run_of(&engine, f64::INFINITY, f64::INFINITY);
+        let model = engine.model("route", &mut work).expect("model");
+        engine
+            .reading(&model, (None, Answers::Paths), (&[3], None), &mut work)
+            .expect("reading");
+        work.unpin();
+        drop((work, model));
+        engine.ledger.set_limit((engine.ledger.bytes() - 1) as f64);
+        engine.settle();
+        assert!(engine.readings.is_empty());
+        assert!(engine.models.contains_key("route"));
     }
 
     #[test]
