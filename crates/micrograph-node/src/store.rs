@@ -352,15 +352,16 @@ impl NativeStore {
         })
     }
 
-    /// Into an empty store, a document's JSON text, numbered as it is. The
-    /// bytes must not change until it settles.
+    /// Into an empty store, a document's JSON text, numbered as it is.
     #[napi(ts_return_type = "Promise<NativeNumbering>")]
     pub fn load(&self, document: Buffer) -> Queued<StoreTask<NativeNumbering>> {
+        // The host may change or detach its buffer while the task reads it.
+        let document = document.to_vec();
         let spec = self.spec.clone();
         let token = self.token();
         StoreTask::new(self, move |held| {
             let mut loaded = Store::new(spec.clone());
-            let numbering = unwinding(|| loaded.load(&document))?;
+            let numbering = unwinding(|| loaded.load(document))?;
             let order = numbering.order(&spec).collect();
             writing(held, |store| {
                 store.take_loaded(loaded)?;
@@ -372,14 +373,14 @@ impl NativeStore {
 
     /// A document's JSON text, merged with what the store holds; refused
     /// where it holds node blocks or members the spec does not know, unless
-    /// `drop_unknown`, which gives what it dropped. The bytes must not change
-    /// until it settles.
+    /// `drop_unknown`, which gives what it dropped.
     #[napi(ts_return_type = "Promise<NativeUnknown[]>")]
     pub fn add_document(
         &self,
         document: Buffer,
         drop_unknown: bool,
     ) -> Queued<StoreTask<UnknownParts>> {
+        let document = document.to_vec();
         let spec = self.spec.clone();
         StoreTask::new(self, move |held| {
             let (records, dropped) =
