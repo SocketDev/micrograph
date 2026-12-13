@@ -44,7 +44,7 @@ pub fn js_string(pool: &Pool, value: Id) -> String {
         View::Text(text) => text.to_string(),
         View::Array(elements) => elements
             .iter()
-            .map(|&element| match pool.view(element) {
+            .map(|element| match pool.view(element) {
                 View::Null | View::Absent => String::new(),
                 _ => js_string(pool, element),
             })

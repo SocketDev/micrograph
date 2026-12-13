@@ -289,14 +289,15 @@ pub fn overlay_records(
         let fields = records
             .iter()
             .flatten()
-            .flat_map(|&id| match pool.view(id) {
-                View::Object(fields) => fields,
-                _ => &[],
+            .filter_map(|&id| match pool.view(id) {
+                View::Object(fields) => Some(fields),
+                _ => None,
             })
+            .flatten()
             .filter(|(symbol, _)| !known.contains(symbol));
         unknown_members(
             block,
-            fields.map(|&(symbol, _)| pool.name(symbol)),
+            fields.map(|(symbol, _)| pool.name(symbol)),
             &mut unknown,
         );
     }
@@ -404,7 +405,6 @@ pub fn overlay_records(
                         View::Object(fields) => fields
                             .iter()
                             .filter(|(symbol, _)| !known.contains(symbol))
-                            .copied()
                             .collect(),
                         _ => Vec::new(),
                     },

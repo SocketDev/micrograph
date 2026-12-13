@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use crate::overlay::error::{Budget, Read, Refusal, refused};
 use crate::overlay::forms::is_position;
-use crate::overlay::json::{Id, Pool, View, json_string};
+use crate::overlay::json::{Elements, Id, Pool, View, json_string};
 use crate::overlay::records::ChunkRecord;
 use crate::overlay::types::{Type, ValueType};
 use crate::util::js::number;
@@ -384,7 +384,7 @@ impl<'a> RecordReader<'a> {
                 depth: 0,
             },
             Leaf::Scalar | Leaf::Values { .. } => {
-                let Some(elements) = self.pool.as_array(value).map(<[Id]>::to_vec) else {
+                let Some(elements) = self.pool.as_array(value).map(Elements::to_vec) else {
                     return NOTHING;
                 };
                 let mut count = NOTHING;
@@ -481,7 +481,8 @@ impl<'a> RecordReader<'a> {
         if self.name_at(position as u64) == Some(&format!("{spot}/chunk")) {
             return self.leaf_items(leaf, value, position as u64, uncounted);
         }
-        let Some(children) = value.and_then(|value| self.pool.as_array(value).map(<[Id]>::to_vec))
+        let Some(children) =
+            value.and_then(|value| self.pool.as_array(value).map(Elements::to_vec))
         else {
             return NOTHING;
         };
@@ -505,7 +506,7 @@ impl<'a> RecordReader<'a> {
         before: u64,
         item: &mut dyn FnMut(&mut Self, Id, u64) -> Read<Decoded>,
     ) -> Read<(Rc<Vec<Id>>, Written)> {
-        if let Some(elements) = self.pool.as_array(written).map(<[Id]>::to_vec) {
+        if let Some(elements) = self.pool.as_array(written).map(Elements::to_vec) {
             // Each element's text has a byte at least.
             if elements.len() > INLINE_BYTES {
                 return refused(
@@ -549,7 +550,7 @@ impl<'a> RecordReader<'a> {
         let mut leaf =
             |reader: &mut Self, value: Option<Id>, position: usize| -> Read<Vec<Decoded>> {
                 let Some(elements) =
-                    value.and_then(|value| reader.pool.as_array(value).map(<[Id]>::to_vec))
+                    value.and_then(|value| reader.pool.as_array(value).map(Elements::to_vec))
                 else {
                     return refused(
                         "O4",
@@ -631,7 +632,7 @@ impl<'a> RecordReader<'a> {
         let children = self
             .value_at(at)
             .and_then(|value| self.pool.as_array(value))
-            .map_or(0, <[Id]>::len);
+            .map_or(0, Elements::len);
         if !right || in_place_sized(count as f64, || bytes) || (height > 0 && children < 2) {
             return refused("O4", spot, "is not chunked as §8 says");
         }
@@ -851,7 +852,7 @@ impl<'a> RecordReader<'a> {
         if !matches!(&**type_.resolved(), ValueType::List { .. }) {
             return Ok(plain);
         }
-        let array = self.pool.as_array(written).map(<[Id]>::to_vec);
+        let array = self.pool.as_array(written).map(Elements::to_vec);
         if array.is_none() && self.pool.as_position(written).is_none() {
             return refused("O3", owner, "holds no list where its type has one");
         }

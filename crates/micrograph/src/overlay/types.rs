@@ -350,14 +350,14 @@ impl ValueType {
                     members.len() as f64 >= *min_items
                         && members
                             .iter()
-                            .all(|&(_, member)| values.accepts(pool, member))
+                            .all(|(_, member)| values.accepts(pool, member))
                 }
                 _ => false,
             },
             ValueType::List { items, min_items } => match pool.view(value) {
                 View::Array(elements) => {
                     elements.len() as f64 >= *min_items
-                        && elements.iter().all(|&element| items.accepts(pool, element))
+                        && elements.iter().all(|element| items.accepts(pool, element))
                 }
                 _ => false,
             },
@@ -374,7 +374,7 @@ impl ValueType {
             } => match pool.view(value) {
                 View::Object(members) => {
                     let mut present = 0;
-                    for &(name, member) in members {
+                    for (name, member) in members {
                         let Some(at) = property_at(properties, pool.name(name)) else {
                             return false;
                         };

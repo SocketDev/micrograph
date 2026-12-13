@@ -410,7 +410,7 @@ impl Test {
             Test::Any(test) => match pool.view(value) {
                 View::Array(elements) => {
                     let mut found = false;
-                    for &element in elements {
+                    for element in elements {
                         if test.holds(pool, element, work)? {
                             found = true;
                             break;
@@ -499,6 +499,8 @@ mod tests {
             items(&|at| format!("[{at}]")),
             items(&|at| format!("\"{at}\"")),
             items(&|at| format!("{{\"a\":{at}}}")),
+            items(&|at| format!("{{\"{at}\":0}}")),
+            items(&|at| format!("{{\"{at}\":0,\"a\":0}}")),
             items(&|at| at.to_string()),
             format!("{}{}", "[".repeat(120), "]".repeat(120)),
         ] {
