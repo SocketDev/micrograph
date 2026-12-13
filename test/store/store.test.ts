@@ -664,20 +664,15 @@ describe('MicroSBOMStore', () => {
 
   it('refuses a write in flight as it closes, holding nothing', async () => {
     const document = await text(reactor)
-    for (const write of [
-      (store: MicroSBOMStore<string>) => store.addDocument(document),
-      (store: MicroSBOMStore<string>) => store.loadWritten(document),
-    ]) {
-      const store = newStore()
-      const writing = write(store)
-      await Promise.resolve()
-      // Blocks this thread, not the engine's, so the write ends natively before close.
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
-      store.close()
-      await expect(writing).rejects.toThrow(/closed/)
-      expect(store.size).toBe(0)
-      await expect(store.numbering()).rejects.toThrow(/closed/)
-    }
+    const store = newStore()
+    const writing = store.addDocument(document)
+    await Promise.resolve()
+    // Blocks this thread, not the engine's, so the write ends natively before close.
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+    store.close()
+    await expect(writing).rejects.toThrow(/closed/)
+    expect(store.size).toBe(0)
+    await expect(store.numbering()).rejects.toThrow(/closed/)
   })
 
   it('composes only what its producers reach', async () => {
@@ -891,11 +886,20 @@ describe('MicroSBOMStore', () => {
     )
   })
 
-  it('refuses a cycle added to a loaded store', async () => {
-    const { store } = await MicroSBOMStore.load(await text(pair), identity)
-    await expect(store.addDocument(await text(pair))).rejects.toThrow(
-      /takes no cycles/,
-    )
+  it('merges cycles into a loaded store as composing does, in any order', async () => {
+    const fixtures: Fixture[] = [pair, selfLoop, loopOnLoop, mutualA, mutualBackwards]
+    for (const first of fixtures) {
+      for (const second of fixtures) {
+        const expected = await text(first, second)
+        const { store } = await MicroSBOMStore.load(await text(first), identity)
+        await store.addDocument(await text(second))
+        expect(await textOf(store)).toBe(expected)
+        const { store: other } = await MicroSBOMStore.load(await text(second), identity)
+        await other.addStore(await storeOf(first))
+        expect(await textOf(other)).toBe(expected)
+        expect(await textOf(await composeMicroSBOMs(identity, [other, store]))).toBe(expected)
+      }
+    }
   })
 
   it('refuses to load a document that states one node twice', async () => {

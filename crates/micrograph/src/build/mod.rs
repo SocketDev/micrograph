@@ -43,8 +43,6 @@ pub struct Builder {
     cycles: cycle::Cycles,
     targets: Vec<i32>,
     ends: Vec<usize>,
-    /// A store that loaded a document takes no cycles: it holds no record of the ones it read.
-    pub(crate) loaded: bool,
     /// Whether any write reached its rows since it was last cleared.
     pub(crate) touched: bool,
 }
@@ -84,7 +82,6 @@ impl Builder {
             cycles: cycle::Cycles::default(),
             targets: Vec::new(),
             ends: Vec::new(),
-            loaded: false,
             touched: false,
         }
     }

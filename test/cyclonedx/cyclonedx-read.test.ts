@@ -328,11 +328,9 @@ describe('addCycloneDX', () => {
     )
   })
 
-  it('leaves the store and overlays as they were when a loaded store refuses a cycle', async () => {
+  it('reads a cycle into a loaded store as into the one it was written from', async () => {
     const { overlays: first } = await read(CYCLONEDX_1_7)
     const overlays = await MicroSBOMOverlays.load(JSON.stringify(await first.document()), (id: string) => id, REGISTRY)
-    const before = JSON.stringify(await overlays.document())
-    const size = overlays.store.size
     const cyclic = {
       ...CYCLONEDX_1_5,
       dependencies: [
@@ -341,8 +339,8 @@ describe('addCycloneDX', () => {
         { ref: 'two', dependsOn: ['one'] },
       ],
     }
-    await expect(addCycloneDX(overlays, cyclic)).rejects.toThrow('A loaded store takes no cycles')
-    expect(overlays.store.size).toBe(size)
-    expect(JSON.stringify(await overlays.document())).toBe(before)
+    await addCycloneDX(overlays, cyclic)
+    await addCycloneDX(first, cyclic)
+    expect(JSON.stringify(await overlays.document())).toBe(JSON.stringify(await first.document()))
   })
 })

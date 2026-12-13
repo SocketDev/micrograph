@@ -11,6 +11,8 @@ mod compose;
 mod number;
 mod prefix;
 mod read;
+#[cfg(test)]
+mod tests;
 mod write;
 
 pub use compose::Reached;

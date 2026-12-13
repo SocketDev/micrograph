@@ -9,7 +9,7 @@ import { GraphQueryEngine, Q } from '../../src/query/graph-query.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
 import { listedResult } from '../helpers/test-query.js'
 import { CORPUS_REGISTRIES, compactDocument, corpusFiles, readCorpus } from '../helpers/test-corpus.js'
-import { collected, identity, newStore } from '../helpers/test-utils.js'
+import { LoadingStore, collected, identity } from '../helpers/test-utils.js'
 import { isObject } from '../../src/format/document.js'
 
 import type { GraphOverlayView } from '../../src/query/graph-query.js'
@@ -41,8 +41,7 @@ function textOf(name: string): string {
 }
 
 async function storeOf(text: string): Promise<MicroSBOMStore<string>> {
-  const store = newStore()
-  await store.loadWritten(text)
+  const { store } = await MicroSBOMStore.load(text, identity)
   return store
 }
 
@@ -143,9 +142,9 @@ describe('NativeLoaded', () => {
 
   it('refuses once the store drops the nodes it read for, but keeps what names none', async () => {
     const text = textOf('spec-example')
-    const store = newStore()
+    const store = new LoadingStore()
     const empty = store.native.mark()
-    await store.loadWritten(text)
+    await store.loadNow(text)
     const loaded = await loadedOn(store, text)
     const overlays = loaded.overlays()
     store.native.rollBack(empty)

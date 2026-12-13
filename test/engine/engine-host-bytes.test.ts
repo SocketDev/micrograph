@@ -8,9 +8,9 @@ import { Q } from '../../src/query/graph-query.js'
 import { CORPUS_REGISTRIES, compactDocument, corpusLines, field, readCorpus } from '../helpers/test-corpus.js'
 import { lockfileDeclaredOf } from '../helpers/test-lockfile.js'
 import { documentText } from '../helpers/test-query.js'
-import { newStore } from '../helpers/test-utils.js'
+import { identity } from '../helpers/test-utils.js'
 
-import type { MicroSBOMStore } from '../../src/store/store.js'
+import { MicroSBOMStore } from '../../src/store/store.js'
 
 const native = engine()
 const spec = MICRO_SBOM_SPEC.native
@@ -46,8 +46,7 @@ async function queuedBehindLongCall<T>(read: () => Promise<T>, overwrite: () => 
 
 let store: MicroSBOMStore<string>
 beforeAll(async () => {
-  store = newStore()
-  await store.loadWritten(padded().bytes)
+  ;({ store } = await MicroSBOMStore.load(padded().bytes, identity))
 })
 
 const reads: [string, (bytes: Uint8Array) => Promise<unknown>][] = [

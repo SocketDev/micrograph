@@ -840,16 +840,14 @@ describe('Reading a document with members of no block', () => {
 
   it('reads a document at the positions a builder loaded it at', async () => {
     const later = await definedAtLater()
-    const store = newStore()
-    await store.loadWritten(JSON.stringify(later))
+    const { store } = await MicroSBOMStore.load(JSON.stringify(later), identity)
     const read = await GraphOverlays.read(store, JSON.stringify(later), HOST, MICRO_SBOM_BUILT_INS)
     expect(await listedIn(read, 'definedAt', later)).toEqual(DEFINED_AT)
   })
 
   it('refuses a document that is not I-JSON, whatever its store loaded', async () => {
     const later = await definedAtLater()
-    const store = newStore()
-    await store.loadWritten(JSON.stringify(later))
+    const { store } = await MicroSBOMStore.load(JSON.stringify(later), identity)
     const broken = { ...later, o: [...(later.o ?? []), { n: 'x\ud800', s: [], u: 1, e: [1] }] }
     const error = await GraphOverlays.read(store, JSON.stringify(broken), HOST, MICRO_SBOM_BUILT_INS).then(
       () => undefined,

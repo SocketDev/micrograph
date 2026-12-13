@@ -589,14 +589,22 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   }
 
   /**
-   * Into an empty store, takes a document's JSON text. The numbering is the
-   * document's own (§3). The bytes must not change until it settles.
+   * A store holding a document's JSON text, numbered as the document is (§3).
+   * The bytes must not change until it settles.
    */
-  loadWritten(doc: Uint8Array | string): Promise<GraphBuilderNumbering<Kind>> {
+  static async loaded<Kind extends string, Input, Stored extends GraphBuilderInput>(
+    bound: GraphBuilderSpec<Kind, Stored>,
+    toStored: (node: Input) => Stored,
+    doc: Uint8Array | string,
+  ): Promise<{ store: GraphBuilder<Kind, Input, Stored>; numbering: GraphBuilderNumbering<Kind> }> {
+    const store = new GraphBuilder(bound, toStored)
+    const numbering = await store.loadWritten(doc)
+    return { store, numbering }
+  }
+
+  /** Into a store just made, takes a document's JSON text, numbered as `loaded` numbers it. */
+  protected loadWritten(doc: Uint8Array | string): Promise<GraphBuilderNumbering<Kind>> {
     return this.exclusively('loading a document', async () => {
-      if (this.size) {
-        throw new Error('Only an empty store loads a written document')
-      }
       const native = await this.engine(this.native.load(graphTextBytes(doc)))
       this.held = this.native.size
       const numbering = new GraphBuilderNumbering(this.bound, native, this.held)
@@ -607,10 +615,10 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   }
 
   /**
-   * Unlike `loadWritten`, takes each block's records in any order. Refuses a
-   * document holding node blocks or members its spec does not know (E8),
-   * unless `dropUnknown`; gives what it dropped. The bytes must not change
-   * until it settles.
+   * Unlike `loaded`, merges with what the store holds, taking each block's
+   * records in any order. Refuses a document holding node blocks or members
+   * its spec does not know (E8), unless `dropUnknown`; gives what it
+   * dropped. The bytes must not change until it settles.
    */
   async addDocument(doc: Uint8Array | string, { dropUnknown = false }: GraphRewriteOptions = {}): Promise<GraphUnknownPart[]> {
     const bytes = graphTextBytes(doc)

@@ -112,6 +112,19 @@ impl Records {
         &self.targets[start..end]
     }
 
+    /// Every target a record lists, slot by slot.
+    pub fn targets_of(&self, at: i32) -> &[i32] {
+        let Ok(at) = usize::try_from(at) else {
+            return &[];
+        };
+        if at >= self.size {
+            return &[];
+        }
+        let start = self.list_start[self.list_at[at] as usize] as usize;
+        let end = self.list_start[self.list_at[at + 1] as usize] as usize;
+        &self.targets[start..end]
+    }
+
     pub fn symbol(&self, at: i32, column: usize) -> Option<Symbol> {
         let at = usize::try_from(at).ok().filter(|&at| at < self.size)?;
         let first = self.string_at[at] as usize;

@@ -5,7 +5,7 @@ import { documentOf } from './test-record-list.js'
 import type { MicroSBOM } from '../../src/format/document.js'
 import type { GraphOverlayStore, GraphOverlays } from '../../src/overlay/overlay.js'
 import type { GraphQueryFailure, GraphQueryResult, GraphQueryValue } from '../../src/query/graph-query.js'
-import type { MicroSBOMBatch, MicroSBOMNodeInput } from '../../src/store/store.js'
+import type { MicroSBOMBatch, MicroSBOMNodeInput, MicroSBOMNumbering } from '../../src/store/store.js'
 
 type Node = MicroSBOMNodeInput<string>
 
@@ -52,6 +52,17 @@ export function nameOf(id: string): string {
 
 export function newStore(): MicroSBOMStore<string> {
   return new MicroSBOMStore(identity)
+}
+
+/** A store that loads a document once a test has its marks, as `MicroSBOMStore.load` loads one it just made. */
+export class LoadingStore extends MicroSBOMStore<string> {
+  constructor() {
+    super(identity)
+  }
+
+  loadNow(doc: Uint8Array | string): Promise<MicroSBOMNumbering> {
+    return this.loadWritten(doc)
+  }
 }
 
 export function pkg(id: string): Node {

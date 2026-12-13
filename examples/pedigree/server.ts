@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util'
 import { GraphQueryEngine, Q } from '@socketsecurity/micrograph/graph-query'
 import { GraphOverlays } from '@socketsecurity/micrograph/overlay'
 
-import { PEDIGREE, PEDIGREE_BUILT_INS, PEDIGREE_OVERLAYS, extract, pedigreeStore } from './extract.ts'
+import { PEDIGREE, PEDIGREE_BUILT_INS, PEDIGREE_OVERLAYS, extract, loadedPedigree } from './extract.ts'
 import { ERAS, HOUSES, lineage } from './realm.ts'
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -51,8 +51,7 @@ function since(start: number): number {
 export async function pedigree(text: string, report: ExtractReport): Promise<Pedigree> {
   let started = performance.now()
   const bytes = new TextEncoder().encode(text)
-  const store = pedigreeStore()
-  const numbering = await store.loadWritten(bytes)
+  const { store, numbering } = await loadedPedigree(bytes)
   const overlays = await GraphOverlays.read(store, bytes, PEDIGREE_OVERLAYS, PEDIGREE_BUILT_INS)
   const kind = PEDIGREE.kindIndex.get('person')
   if (kind === undefined) {

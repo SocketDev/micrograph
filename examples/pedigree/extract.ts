@@ -33,6 +33,10 @@ export function pedigreeStore(): GraphBuilder<string, GraphBuilderInput, GraphBu
   return new GraphBuilder(graphBuilderSpec(PEDIGREE), (node: GraphBuilderInput) => node)
 }
 
+export function loadedPedigree(doc: Uint8Array) {
+  return GraphBuilder.loaded(graphBuilderSpec(PEDIGREE), (node: GraphBuilderInput) => node, doc)
+}
+
 export type ExtractReport = {
   readonly seed: number
   readonly root: string

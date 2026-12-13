@@ -137,7 +137,7 @@ impl Store {
             return Err(fail);
         }
         let numbering = Arc::new(Numbering::in_blocks(&spec, &layout.counts));
-        self.builder.loaded = records.size > 0;
+        self.builder.scan_cycles_later();
         self.unknown = layout.unknown;
         self.builder.shrink_to_fit();
         self.builder.touched = false;

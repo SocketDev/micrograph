@@ -1,5 +1,3 @@
-use rustc_hash::FxHashMap;
-
 use std::fmt;
 
 use super::{Builder, Mark, Row, cycle, row_hash, row_of, slots_of};
@@ -60,18 +58,18 @@ impl Builder {
             seed,
             index,
             unindexed,
+            cycles,
             ..
         } = self;
         let indexed = mark.size.max(*unindexed);
         *unindexed = (*unindexed).min(mark.size);
-        let dropped = mark.size as i32..rows.size as i32;
         for node in indexed as i32..rows.size as i32 {
             let hash = row_hash(seed, spec, rows, node);
             if let Ok(entry) = index.find_entry(hash, |&found| found == node) {
                 entry.remove();
             }
         }
-        self.cycles.roll_back(mark.cycles, dropped);
+        cycles.roll_back(mark.cycles, spec, rows, seed);
         if self.rows.size > mark.size || self.rows.string_count() > mark.strings {
             let rows = self.rows_mut();
             rows.truncate(mark.size);
@@ -289,17 +287,16 @@ fn intern_component(
         resolved[first as usize] = builder.intern_from(rows, first, resolve)?;
         return Ok(());
     }
-    let inside: FxHashMap<i32, usize> = members
-        .iter()
-        .enumerate()
-        .map(|(at, &member)| (!member, at))
-        .collect();
+    let inside = |target: i32| match target {
+        target if target < 0 => members.binary_search(&!target).ok(),
+        _ => None,
+    };
     let component: Vec<Row> = members
         .iter()
         .map(|&member| row_of(builder.spec(), rows, member))
         .collect();
-    let quotient = cycle::quotient(builder.spec(), &component, &inside, resolve)?;
-    let nodes = builder.intern_cycle(&quotient.text, &quotient.rows)?;
+    let quotient = cycle::quotient(builder.spec(), &component, inside, resolve)?;
+    let nodes = builder.intern_cycle(&quotient.rows)?;
     for (at, &member) in members.iter().enumerate() {
         resolved[member as usize] = nodes[quotient.classes[at]];
     }
