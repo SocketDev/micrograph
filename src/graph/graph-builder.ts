@@ -378,6 +378,7 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   private closed = false
   private numbered: Promise<GraphBuilderNumbering<Kind>> | undefined
   private documentNumbered: Promise<GraphBuilderNumbering<Kind>> | undefined
+  private written: Promise<NativeNumbering> | undefined
   /** What adding documents and stores with `dropUnknown` dropped. */
   readonly dropped: GraphUnknownPart[] = []
 
@@ -511,8 +512,7 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     } else if (added >= this.held) {
       // One input adds at most its own node, at the end.
       this.held = added + 1
-      this.numbered = undefined
-      this.documentNumbered = undefined
+      this.unnumbered()
     }
     return added
   }
@@ -559,8 +559,7 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
           // Refused only once a failed write broke the store; `error` says why.
         } finally {
           this.view.truncate(mark)
-          this.numbered = undefined
-          this.documentNumbered = undefined
+          this.unnumbered()
           this.held = this.native.size
         }
         throw error
@@ -575,8 +574,7 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     const size = this.native.size
     if (size !== this.held) {
       this.held = size
-      this.numbered = undefined
-      this.documentNumbered = undefined
+      this.unnumbered()
     }
   }
 
@@ -659,6 +657,7 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
     return this.writing ? this.queue.then(() => this.settled(read)) : read()
   }
 
+  /** A loaded document's own numbering until the store changes, else §6's; its text is always in §6's order. */
   numbering(): Promise<GraphBuilderNumbering<Kind>> {
     return this.settled(() => {
       this.numbered ??= this.numberedBy(size => this.native.numbering(size))
@@ -709,10 +708,13 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
 
   // Each read is a round trip holding the store, so reads are large but bounded.
   private async *reads(): AsyncGenerator<string> {
-    const numbering = await this.numbering()
+    const numbering = await this.settled(() => {
+      this.written ??= this.engine(this.native.writtenNumbering(this.size))
+      return this.written
+    })
     let text: NativeText
     try {
-      text = this.native.text(numbering.native)
+      text = this.native.text(numbering)
     } catch (error) {
       throw this.refused(error)
     }
@@ -739,8 +741,13 @@ export class GraphBuilder<Kind extends string, Input, Stored extends GraphBuilde
   private forget(): void {
     this.view = new StoredView(this.spec)
     this.held = 0
+    this.unnumbered()
+  }
+
+  private unnumbered(): void {
     this.numbered = undefined
     this.documentNumbered = undefined
+    this.written = undefined
   }
 
   [Symbol.dispose](): void {

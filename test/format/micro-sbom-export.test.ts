@@ -18,6 +18,7 @@ import {
   twoProducers,
   withValues,
 } from '../helpers/test-generated-values.js'
+import { compactDocument, readCorpus } from '../helpers/test-corpus.js'
 import { GUAVA, identity, reactor } from '../helpers/test-utils.js'
 
 import type { MicroSBOMExportOptions } from '../../src/format/micro-sbom-export.js'
@@ -109,6 +110,31 @@ describe('exportMicroSBOM', () => {
       (await microSBOMMacrograph(composed)).producers.length,
     ).toBeGreaterThan(1)
     await expectWhole(composed)
+  })
+
+  it('writes a micrograph loaded out of §6’s order in §6’s order, with values added or not', async () => {
+    const load = (name: string) =>
+      MicroSBOMOverlays.load(compactDocument(readCorpus(`format/micrographs/${name}.json`)), identity, GENERATED_REGISTRY)
+    // The first use in walk order is one subject in both: walk order follows content, not numbering.
+    const added = async (overlays: MicroSBOMOverlays<string, GeneratedValues>) => {
+      let path: number[] = []
+      for await (const first of overlays.subjects('test.use')) {
+        path = first
+        break
+      }
+      const numbering = await overlays.store.documentNumbering()
+      overlays.set('test.use', path.map(position => numbering.node(position)), { added: true })
+      return overlays
+    }
+    const canonical = await load('generated-1')
+    const expected = await exportedText(canonical, { encoding: 'micrograph' })
+    const expectedAdded = await exportedText(await added(canonical), { encoding: 'micrograph' })
+    expect(expectedAdded).not.toBe(expected)
+    for (const name of ['reordered-packages', 'reordered-modules']) {
+      const reordered = await load(name)
+      expect(await exportedText(reordered, { encoding: 'micrograph' }), name).toBe(expected)
+      expect(await exportedText(await added(reordered), { encoding: 'micrograph' }), name).toBe(expectedAdded)
+    }
   })
 
   it('refuses a chunk that cannot hold a surrogate pair', async () => {

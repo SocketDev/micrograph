@@ -1,5 +1,5 @@
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
-import { GraphBuilder, graphBuilderSpec, graphInputKind, graphKindAt } from '../../src/graph/graph-builder.js'
+import { GraphBuilder, graphBuilderSpec, graphInputKind } from '../../src/graph/graph-builder.js'
 import { GraphRecordError, GraphTextError } from '../../src/graph/graph-errors.js'
 import { compactDocument, corpusFiles, corpusSpec, field, readCorpus, text } from './test-corpus.js'
 import { laidOut } from './test-record-list.js'
@@ -349,18 +349,6 @@ function refusedBatches(): { name: string; spec: string; batches: Input[][] }[] 
 
 const refused = (answer: StoreAnswer) => 'refused' in answer
 const answers = (expected: StoreAnswer) => (answer: StoreAnswer) => 'text' in answer && JSON.stringify(answer) === JSON.stringify(expected)
-// A store writes a document's node blocks back as they were, and drops the rest.
-function writes(spec: string, doc: string): (answer: StoreAnswer) => boolean {
-  const compiled = corpusSpec(spec)
-  const blocks = new Set(compiled.blocks.map(kind => graphKindAt(compiled, kind).blockKey))
-  const parsed: unknown = JSON.parse(doc)
-  const nodes = Object.entries(isObject(parsed) ? parsed : {}).filter(
-    ([key, value]) => key === 'spec' || key === 'version' || (blocks.has(key) && Array.isArray(value) && value.length > 0),
-  )
-  const written = compactDocument(JSON.stringify(Object.fromEntries(nodes)))
-  return answer => 'text' in answer && answer.text === written
-}
-
 /**
  * The store cases, each answered by the builder; one whose answer the input
  * settles is checked against it.
@@ -398,7 +386,8 @@ export async function storeCases(): Promise<StoreCase[]> {
     return { name: file.replace(/\.json$/, ''), spec: text(JSON.parse(doc), 'spec'), doc }
   })
   for (const [at, { name, spec, doc }] of documents.entries()) {
-    await add(`${name}-loaded`, spec, [{ load: doc }], writes(spec, doc))
+    const added = await storeAnswer(spec, [{ documents: [doc] }])
+    await add(`${name}-loaded`, spec, [{ load: doc }], answers(added))
     await add(`${name}-added`, spec, [{ documents: [doc, doc] }])
     await add(`${name}-composed`, spec, [{ load: doc }, { documents: [doc] }])
     const next = documents[at + 1]
@@ -433,7 +422,7 @@ export async function storeCases(): Promise<StoreCase[]> {
     'loaded-merges-added',
     'micro-sbom',
     [{ load: REACTOR, batches: [listBatch(MICRO_SBOM_SPEC, reactorRecords())] }],
-    writes('micro-sbom', REACTOR),
+    answers(await storeAnswer('micro-sbom', [{ documents: [REACTOR] }])),
   )
   for (const { name, spec, batches } of refusedBatches()) {
     await add(name, spec, [{ batches }], refused)

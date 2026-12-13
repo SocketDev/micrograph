@@ -313,7 +313,7 @@ impl Held {
             pairs: beneath.overlays,
         });
         let paired = |at: usize| below.as_ref().and_then(|below| below.paired(at));
-        let numbering = store.numbering(store.size())?;
+        let numbering = store.canonical_numbering(store.size())?;
         let records = store.prefix(store.size())?.numbered_records(&numbering)?;
         let spec = store.shared_spec().clone();
         let order: Vec<i32> = numbering.order(&spec).collect();

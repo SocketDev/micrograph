@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
+import { graphKindNamed } from '../../src/graph/graph-builder.js'
 import { graphLayout } from '../../src/graph/graph-layout.js'
 import { validateMicroSBOM } from '../../src/format/validate.js'
 import { graphKeyedRecord, readGraphDeclarations } from '../../src/overlay/overlay-declarations.js'
@@ -18,7 +19,7 @@ import { example, exampleDoc } from './test-domain.js'
 import { GENERATED_REGISTRY, exportedText, withValues } from './test-generated-values.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { RecordList, laidOut } from './test-record-list.js'
-import { fieldsAt } from './test-walk-reference.js'
+import { fieldsAt, numbers } from './test-walk-reference.js'
 import { ReferenceClaims, ReferenceWriter, referenceOverlayRecord } from './test-chunks-reference.js'
 import { CORPUS_REGISTRIES } from './test-corpus.js'
 import { referenceDeclarations } from './test-declarations-reference.js'
@@ -30,7 +31,7 @@ import { GraphTextError } from '../../src/graph/graph-errors.js'
 import { graphCoreProblems } from '../../src/graph/graph-validate.js'
 
 import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
-import type { GraphRecordBlock } from '../../src/graph/graph-spec.js'
+import type { GraphArity, GraphRecordBlock } from '../../src/graph/graph-spec.js'
 import type { ReferenceRecord } from './test-chunks-reference.js'
 import type { GraphDocumentOverlays } from '../../src/overlay/document-overlays.js'
 import type { MicroSBOMOverlayValues } from '../../src/overlay/micro-sbom-overlays.generated.js'
@@ -612,9 +613,13 @@ function lastChunkWith(doc: Doc, members: Readonly<Record<string, unknown>>): Do
   return { ...doc, [chunks.key]: [...records.slice(0, -1), isObject(last) ? { ...last, ...members } : last] }
 }
 
-function blockOf(doc: Doc, block: GraphRecordBlock): unknown[] {
-  const found = doc[block.key]
+function recordsOf(doc: Doc, key: string): unknown[] {
+  const found = doc[key]
   return Array.isArray(found) ? found : []
+}
+
+function blockOf(doc: Doc, block: GraphRecordBlock): unknown[] {
+  return recordsOf(doc, block.key)
 }
 
 // `doc` with each overlay record `edits` names changed, or dropped where its edit gives undefined;
@@ -1169,6 +1174,60 @@ type RoundTrip = {
   readonly registry: CorpusRegistryName
 }
 
+// `doc` with dependencies `at` and `at + 1` swapped and every edge to them renumbered: still
+// children first (W10), but not in §6's order.
+function dependenciesSwapped(doc: Doc, at: number): Doc {
+  const { overlays } = MICRO_SBOM_SPEC
+  if (blockOf(doc, overlays).some(record => numbers(named(overlays, record)['scope']).length > 3)) {
+    throw new Error('An overlay record scopes a dependency')
+  }
+  const moved = (index: number) => (index === at ? at + 1 : index === at + 1 ? at : index)
+  const dependency = graphKindNamed(MICRO_SBOM_SPEC, 'dependency')
+  const renumberedValue = (value: unknown, arity: GraphArity) => {
+    const single = arity === 'one' || arity === 'optional'
+    const list = numbers(single ? [value] : value).map(moved)
+    return single ? list[0] : arity === 'set' ? list.sort((x, y) => x - y) : list
+  }
+  const renumbered: Doc = { ...doc }
+  for (const kind of MICRO_SBOM_SPEC.kinds) {
+    const slots = new Map(
+      kind.forms.flatMap(form => form.slots).filter(slot => slot.targetKind === dependency.index).map(slot => [slot.key, slot.arity] as const),
+    )
+    if (slots.size > 0) {
+      renumbered[kind.blockKey] = recordsOf(doc, kind.blockKey).map(record =>
+        isObject(record)
+          ? Object.fromEntries(Object.entries(record).map(([key, value]) => {
+            const arity = slots.get(key)
+            return [key, arity === undefined ? value : renumberedValue(value, arity)]
+          }))
+          : record,
+      )
+    }
+  }
+  const records = [...recordsOf(renumbered, dependency.blockKey)]
+  ;[records[at], records[at + 1]] = [records[at + 1], records[at]]
+  return { ...renumbered, [dependency.blockKey]: records }
+}
+
+// `doc`'s two producers swapped, where only the `producer` overlay's entries are on them: out of
+// W10's rank order, which readers do not check.
+function producersSwapped(doc: Doc): Doc {
+  const producers = graphKindNamed(MICRO_SBOM_SPEC, 'producer')
+  const [first, second, ...more] = recordsOf(doc, producers.blockKey)
+  const { overlays } = MICRO_SBOM_SPEC
+  const records = blockOf(doc, overlays).map(record => named(overlays, record))
+  const entriesOnly = (record: Record<string, unknown>) =>
+    record['name'] === 'producer' ? Array.isArray(record['entries']) && record['at'] === undefined : String(record['name']).startsWith('producer/')
+  if (more.length > 0 || !records.every(entriesOnly)) {
+    throw new Error('The document is not two producers only the `producer` entries are on')
+  }
+  const swapped = records.map(record => {
+    const entries = record['entries']
+    return Array.isArray(entries) && record['name'] === 'producer' ? { ...record, entries: [...entries].reverse() } : record
+  })
+  return { ...doc, [producers.blockKey]: [second, first], [overlays.key]: swapped.map(record => graphKeyedRecord(overlays, record)) }
+}
+
 function examplesMacrograph(): string {
   const section = readFileSync(new URL('../../docs/micro-sbom.md', import.meta.url), 'utf8')
   const block = matched(/The same document as a macrograph.*?```json\n(.*?)```/s, section)
@@ -1180,14 +1239,16 @@ const EXAMPLES = ['single-project', 'workspace-modules', 'dependency-groups', 'r
 async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }> {
   const files: Generated[] = []
   const cases: RoundTrip[] = []
-  const add = async (name: string, from: CorpusFrom, registry: CorpusRegistryName, micrograph: string, macrograph: string) => {
+  const add = async (name: string, from: CorpusFrom, registry: CorpusRegistryName, micrograph: string, macrograph: string | { of: string }) => {
     const problems = await validateMicroSBOM(compactDocument(micrograph), CORPUS_REGISTRIES[registry])
     if (problems.length) {
       throw new Error(`Round trip ${name} breaks ${problems.map(problem => problem.rule).join(', ')}`)
     }
     files.push({ path: `format/micrographs/${name}.json`, text: micrograph })
-    files.push({ path: `format/macrographs/${name}.json`, text: macrograph })
-    cases.push({ name, from, registry, micrograph: name, macrograph: name })
+    if (typeof macrograph === 'string') {
+      files.push({ path: `format/macrographs/${name}.json`, text: macrograph })
+    }
+    cases.push({ name, from, registry, micrograph: name, macrograph: typeof macrograph === 'string' ? name : macrograph.of })
   }
   await add('spec-example', 'docs', 'micro-sbom', documentLines(JSON.parse(example('micro-sbom.md'))), examplesMacrograph())
   for (const name of EXAMPLES) {
@@ -1207,6 +1268,22 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
   await add('generated-claims', 'snapshot', 'test', documentLines(JSON.parse(micrograph)), await exportedText(composed, { encoding: 'macrograph' }))
   const located = await locationTexts()
   await add('location-text', 'snapshot', 'micro-sbom', documentLines(JSON.parse(await exportedText(located, { encoding: 'micrograph' }))), await exportedText(located, { encoding: 'macrograph' }))
+  // Out of §6's order: written as their canonical documents are, and imported as them.
+  const reordered = async (name: string, of: string, reorder: (doc: Doc) => Doc) => {
+    const trip = cases.find(each => each.name === of)
+    const file = files.find(({ path }) => path === `format/micrographs/${of}.json`)
+    if (!trip || !file) {
+      throw new Error(`No round trip ${of}`)
+    }
+    const parsed: unknown = JSON.parse(file.text)
+    if (!isObject(parsed)) {
+      throw new TypeError(`Round trip ${of} is no object`)
+    }
+    await add(name, 'construction', trip.registry, documentLines(reorder(parsed)), { of })
+  }
+  await reordered('reordered-packages', 'generated-1', doc => dependenciesSwapped(doc, 2))
+  await reordered('reordered-modules', 'generated-1', doc => dependenciesSwapped(doc, 1))
+  await reordered('reordered-producers', 'example-composition', producersSwapped)
   return { cases, files }
 }
 

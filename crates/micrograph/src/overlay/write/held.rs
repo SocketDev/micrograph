@@ -971,7 +971,7 @@ impl Held {
         copies: Option<&ValueCopies>,
         below: Option<Below>,
     ) -> Read<Pieces> {
-        let numbering = store.numbering(store.size())?;
+        let numbering = store.canonical_numbering(store.size())?;
         let records = store.prefix(store.size())?.numbered_records(&numbering)?;
         let spec = store.shared_spec().clone();
         let order: Vec<i32> = numbering.order(&spec).collect();

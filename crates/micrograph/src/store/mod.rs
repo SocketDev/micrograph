@@ -206,6 +206,8 @@ pub struct Store {
     numbered: Option<Arc<Numbering>>,
     // The numbering of the document loaded, until the store changes.
     read: Option<Arc<Numbering>>,
+    // §6's numbering of the document loaded, once found: `read` when the document is in that order.
+    written: Option<Arc<Numbering>>,
     // The size each roll-back that dropped nodes left.
     cuts: Vec<usize>,
     unknown: UnknownParts,
@@ -217,6 +219,7 @@ impl Store {
             builder: Builder::new(spec),
             numbered: None,
             read: None,
+            written: None,
             cuts: Vec::new(),
             unknown: UnknownParts::default(),
         }
@@ -246,6 +249,7 @@ impl Store {
         self.builder = loaded.builder;
         self.numbered = loaded.numbered;
         self.read = loaded.read;
+        self.written = loaded.written;
         self.unknown = loaded.unknown;
         Ok(())
     }
@@ -265,12 +269,16 @@ impl Store {
 
     /// The bytes its nodes, their index and the numberings it keeps hold.
     pub fn held_bytes(&self) -> usize {
-        let numbered = self.numbered.as_ref().map_or(0, shared_bytes);
-        let read = match (&self.read, &self.numbered) {
-            (Some(read), Some(numbered)) if Arc::ptr_eq(read, numbered) => 0,
-            (read, _) => read.as_ref().map_or(0, shared_bytes),
-        };
-        self.builder.heap_bytes() + numbered + read
+        let mut kept: Vec<&Arc<Numbering>> = Vec::with_capacity(3);
+        for numbering in [&self.numbered, &self.read, &self.written]
+            .into_iter()
+            .flatten()
+        {
+            if !kept.iter().any(|seen| Arc::ptr_eq(seen, numbering)) {
+                kept.push(numbering);
+            }
+        }
+        self.builder.heap_bytes() + kept.into_iter().map(shared_bytes).sum::<usize>()
     }
 
     /// How many roll-backs dropped nodes.
@@ -369,7 +377,8 @@ impl Store {
 
     fn restore(&mut self, mark: StoreMark) {
         if mark.size() != self.size() {
-            self.numbered = None;
+            self.numbered = mark.read.clone();
+            self.written = None;
         }
         self.builder.roll_back(mark.builder);
         self.read = mark.read;
@@ -380,6 +389,7 @@ impl Store {
         if self.size() != size {
             self.numbered = None;
             self.read = None;
+            self.written = None;
         }
     }
 

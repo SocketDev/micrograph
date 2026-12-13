@@ -142,6 +142,7 @@ impl Store {
         self.builder.touched = false;
         self.numbered = Some(numbering.clone());
         self.read = Some(numbering.clone());
+        self.written = None;
         Ok(numbering)
     }
 
