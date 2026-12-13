@@ -19,10 +19,16 @@ Every spec, format and engine change keeps these. A change to what a document st
 - Every dependency is on a dependency node, never on a package or member directly, so views differ without restating packages and without conflation.
 - A dependency's `dependsOn` alone states what it brings in; a module dependency's `member` edge only names the member.
 
+## Additive and immutable
+
+- Nothing stated is removed or changed: a graph only gains nodes, an overlay set only gains values.
+- Removing means producing a new document without those records.
+
 ## Composable
 
 - One graph per part, unioned into the whole: commutative, associative, idempotent.
-- Composition refuses nothing its inputs state; disagreeing values are kept as claims.
+- Composing any two graphs of one spec keeps every fact both state; disagreeing values are kept as claims.
+- Adding valid input to a store never refuses, whatever the store holds or the order inputs arrive in. Only invalid input, or input of another spec, is refused.
 
 ## Extensible
 
