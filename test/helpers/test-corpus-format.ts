@@ -7,7 +7,7 @@ import { validateMicroSBOM } from '../../src/format/validate.js'
 import { graphKeyedRecord, readGraphDeclarations } from '../../src/overlay/overlay-declarations.js'
 import { GraphOverlayError, MicroSBOMOverlays, composeMicroSBOMOverlays } from '../../src/overlay/overlay.js'
 import { graphDocumentOverlays } from '../../src/overlay/document-overlays.js'
-import { graphScopedSpec, graphSubjectValueType } from '../../src/overlay/overlay-registry.js'
+import { MICRO_SBOM_OVERLAYS, graphScopedSpec, graphSubjectValueType } from '../../src/overlay/overlay-registry.js'
 import { GraphBudgetError, GraphRecordError } from '../../src/graph/graph-errors.js'
 import { identity, rejection, subjectPositions } from './test-utils.js'
 import { canonicalJson, compareCodeUnits } from '../../src/util/canonical-json.js'
@@ -33,6 +33,7 @@ import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
 import type { GraphRecordBlock } from '../../src/graph/graph-spec.js'
 import type { ReferenceRecord } from './test-chunks-reference.js'
 import type { GraphDocumentOverlays } from '../../src/overlay/document-overlays.js'
+import type { MicroSBOMOverlayValues } from '../../src/overlay/micro-sbom-overlays.generated.js'
 import type { GraphDeclarationMembers, GraphDeclared, GraphOverlayOwners } from '../../src/overlay/overlay-declarations.js'
 
 export type Generated = { readonly path: string; readonly text: string }
@@ -1203,7 +1204,30 @@ async function roundTrips(): Promise<{ cases: RoundTrip[]; files: Generated[] }>
   const composed = await composeMicroSBOMOverlays(GENERATED_REGISTRY, identity, [await withValues(written, 1), await withValues(written, 5)])
   const micrograph = await exportedText(composed, { encoding: 'micrograph' })
   await add('generated-claims', 'snapshot', 'test', documentLines(JSON.parse(micrograph)), await exportedText(composed, { encoding: 'macrograph' }))
+  const located = await locationTexts()
+  await add('location-text', 'snapshot', 'micro-sbom', documentLines(JSON.parse(await exportedText(located, { encoding: 'micrograph' }))), await exportedText(located, { encoding: 'macrograph' }))
   return { cases, files }
+}
+
+async function locationTexts(): Promise<MicroSBOMOverlays<string, MicroSBOMOverlayValues>> {
+  const doc = compactDocument(example('micro-sbom.md'))
+  const parts = await Promise.all(
+    [
+      ['1.0', '31.0.0-jre'],
+      ['2.0', '32.0.0-jre'],
+    ].map(async ([project, guava]) => {
+      const part = await MicroSBOMOverlays.load(doc, identity, MICRO_SBOM_OVERLAYS)
+      part.set('definedAt', [19, 18, 15], { file: 'a/pom.xml', text: `<project>\n  <version>${project}</version>\n</project>\n` })
+      part.set('declarations', [19, 18, 15, 6], {
+        end: 961,
+        file: 'a/pom.xml',
+        start: 812,
+        text: `<dependency>\n  <artifactId>guava</artifactId>\n  <version>${guava}</version>\n</dependency>`,
+      })
+      return part
+    }),
+  )
+  return composeMicroSBOMOverlays(MICRO_SBOM_OVERLAYS, identity, parts)
 }
 
 // App reads alpha, which brings in beta; lib reads the same alpha with a beta that brings in gamma,

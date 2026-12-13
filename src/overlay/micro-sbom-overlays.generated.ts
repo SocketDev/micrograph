@@ -21,6 +21,7 @@ const MICRO_SBOM_LOCATION = graphTypeDeclaration({
     file: { type: 'string' },
     start: { type: 'natural' },
     end: { type: 'natural' },
+    text: { type: 'string' },
   },
   required: ['file'],
 })

@@ -18,7 +18,7 @@ MicroSBOM is a spec: one directed graph whose nodes have kinds. Producers each r
 | `workspace` | a root member and the members resolved with it; a single-package repository is a workspace of one |
 | `declarations` | the overlay of where a member declares a dependency |
 | `replacement` | in one dependency group, the dependency used where `dependsOn` names another of the same package or member |
-| location | an overlay value: a file, and a place in it, the whole file or a region |
+| location | an overlay value: a file, and a place in it, the whole file or a region, with its text where given |
 | `producer` | one tool run on one input, which recorded the graph |
 | `overlay` | one kind of statement about a MicroSBOM's subjects, which it addresses by their position in an order the core fixes |
 
@@ -457,7 +457,7 @@ The built-ins are the CycloneDX and SPDX overlays (`CYCLONEDX_OVERLAYS`, `SPDX_O
 | `writtenAt` | memberDependency | yes | `Location`: where the package manager writes the dependency for the member, such as a lockfile entry |
 
 - **Value types:** `string`, `hex` (lowercase hex digits, two to a byte, at least one byte, and `bytes` bytes where given), `natural`, `true`, `null`, `boolean`, an `enum` of strings, `json` (any JSON, written in place), a `list`, a `map` from strings, each with at least `minItems` elements or entries where given, an `object` of named members, a `union` of two or more named alternatives, or a named type by `ref`. An overlay set declares named types under `types` and lists under `shared` those whose values form one item space across the document; a union lists its alternatives in code-unit order. A named type does not hold itself. A reader refuses an overlay set, overlay or type with a member it does not know; a named type may also have a `description`.
-- **`Location`** is `{ file: Path, start?: Nat, end?: Nat }`: the whole file, or the region from `start` to `end`, in a unit the producer states.
+- **`Location`** is `{ file: Path, start?: Nat, end?: Nat, text?: String }`: the whole file, or the region from `start` to `end`, in a unit the producer states. `text` is that file's or region's text, exactly as the producer read it.
 - **Host overlays** take a namespaced name (`example.source`). Two hosts' overlays of one name are two declarations, so they compose apart (Records).
 - **Positions that become one subject.** Several dependencies a producer records can become one node (§5), so one subject. A repeatable overlay's subject then lists every value they had. A single-valued overlay's must agree (Claims).
 - **Claims.** A writer states at most one value of a single-valued overlay for a subject; the builder refuses another. A rewrite (composition and cutting, §6, and reading a macrograph, §3a) keeps every value its inputs give: a subject given different values holds each as a claim, none chosen, none merged. A claim is attributed as any value is, by its subject: a producer's, but on `package` subjects, a host's. Readers give a subject's claims as a repeatable overlay's values.
@@ -523,7 +523,7 @@ What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYC
 | `producer` | `metadata.tools.components`, one per claim, `type` `application` | "The tool(s) used in the creation, enrichment, and validation of the BOM"; "classify as application if no more specific appropriate classification is available or cannot be determined" |
 | a record's files (§7) | the component's `evidence.occurrences`, `location` | "The location or path to where the component was found." |
 
-- **Lost:** groups and their names; replacements and exact edges; non-root members' membership; a member's key where it has a package; producer `tool`, `source` and `run`; `environment`; `declarations`, which say where a dependency is declared or constrained, not where the component is; a `Location`'s region, in a unit only the producer states; host overlays, but through the host's functions.
+- **Lost:** groups and their names; replacements and exact edges; non-root members' membership; a member's key where it has a package; producer `tool`, `source` and `run`; `environment`; `declarations`, which say where a dependency is declared or constrained, not where the component is; a `Location`'s region, in a unit only the producer states, and its `text`; host overlays, but through the host's functions.
 - **Scope** is written only by the host's functions. Without one, "'required' scope SHOULD be assumed by the consumer".
 - **Refused,** by a `CycloneDXError`: `invalidRef`, an id or key that is empty or starts with `urn:cdx:` (a bom-ref has "minLength": 1 and "SHOULD not start with the BOM-Link intro 'urn:cdx:'"); `duplicateBomRef`, a member's key that is a package's `id` in its workspace.
 - **Read back.** `addCycloneDX` reads the BOM as its root member, one package per component, and a dependency per component with its entry's `dependsOn` and the completeness its composition states.
