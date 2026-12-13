@@ -79,6 +79,7 @@ const READ: readonly SPDXJsonObject[] = [
   withRelationships({ spdxElementId: 'SPDXRef-DOCUMENT', relationshipType: 'DEV_DEPENDENCY_OF', relatedSpdxElement: 'SPDXRef-one' }),
   withRelationships(dependsOn('SPDXRef-one', 'NONE'), dependsOn('SPDXRef-one', 'SPDXRef-two')),
   withRelationships(dependsOn('SPDXRef-one', 'NOASSERTION'), dependsOn('SPDXRef-one', 'NONE')),
+  withRelationships({ spdxElementId: 'SPDXRef-one', relationshipType: 'DESCRIBES', relatedSpdxElement: 'SPDXRef-elsewhere' }),
 ]
 
 describe('parseSPDX', () => {
