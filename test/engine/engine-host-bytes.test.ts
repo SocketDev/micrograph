@@ -3,6 +3,8 @@ import { engine } from '../../src/engine/engine.js'
 import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
 import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
 import { nativeOverlayRegistries } from '../../src/overlay/document-overlays.js'
+import { graphDeclarationRecords } from '../../src/overlay/overlay-declarations.js'
+import { Q } from '../../src/query/graph-query.js'
 import { CORPUS_REGISTRIES, compactDocument, corpusLines, field, readCorpus } from '../helpers/test-corpus.js'
 import { lockfileDeclaredOf } from '../helpers/test-lockfile.js'
 import { documentText } from '../helpers/test-query.js'
@@ -72,13 +74,37 @@ describe('a host buffer', () => {
   })
 
   it('is read by overlayValues as given, though the host detaches and overwrites it', async () => {
-    const read = await native.engineOf(spec, padded().bytes, true, [], {})
-    const buffer = new ArrayBuffer(3 * Uint32Array.BYTES_PER_ELEMENT)
-    const starts = new Uint32Array(buffer)
-    starts.set([0, 1, 2])
-    const reading = read.overlayValues('x', starts, Int32Array.from([0, 0]), ['1', '2'])
-    new Uint8Array(buffer.transfer()).fill(0xff)
-    await expect(reading).resolves.toBeUndefined()
+    const declarations = graphDeclarationRecords(MICRO_SBOM_SPEC, [
+      ['x', { subject: 'package', repeatable: false, value: { type: 'natural' } }],
+    ])
+    const counts = JSON.stringify(Q.countBy(Q.subjects('package'), 'x').node)
+    const read = await native.engineOf(spec, new TextEncoder().encode(text), true, [], {})
+    read.overlayDeclarations(declarations)
+    const starts = Uint32Array.from([0, 1, 2])
+    const paths = Int32Array.from([0, 1])
+    const threads = native.engineThreads().threads
+    // One engine thread, busy with a long call, keeps the read queued until the host has overwritten its arrays.
+    native.setEngineThreads(1)
+    try {
+      const blocking = native.coreProblemsOf(spec, padded().bytes)
+      const reading = read.overlayValues('x', starts, paths, ['1', '2'])
+      new Uint8Array(starts.buffer.transfer()).fill(0xff)
+      new Uint8Array(paths.buffer.transfer()).fill(0xff)
+      await Promise.all([blocking, reading])
+    } finally {
+      native.setEngineThreads(threads)
+    }
+    read.compile(counts, null)
+    const cursor = await read.start(counts, [], '{}')
+    const chunks: unknown[] = []
+    let chunk: { readonly chunk: string } = JSON.parse((await cursor.next()).json)
+    while (chunk.chunk !== 'end') {
+      chunks.push(chunk)
+      chunk = JSON.parse((await cursor.next()).json)
+    }
+    expect(chunks).toEqual([
+      { chunk: 'items', value: { sort: 'countBy', counts: [{ count: 1, key: 1 }, { count: 1, key: 2 }, { none: 3 }] } },
+    ])
   })
 
   it('is read by extensionProblemsOf as overlay paths, though the host detaches and overwrites it', async () => {
