@@ -216,7 +216,12 @@ describe('writeCycloneDX', () => {
     }
   })
 
-  it('refuses compositions that name what the BOM lacks', async () => {
+  it.each([
+    ['compositions', { compositions: [{ aggregate: 'complete', dependencies: ['nowhere'] }] }],
+    ['a service entry', { services: [{ 'bom-ref': 'svc', name: 'svc' }], dependencies: [{ ref: 'svc', dependsOn: ['nowhere'] }] }],
+    ['an entry of no service', { dependencies: [{ ref: 'app', dependsOn: [] }] }],
+    ['entries that are no list', { dependencies: {} }],
+  ])('refuses %s that the BOM would not read back', async (_, held) => {
     const overlays = emptyOverlays()
     const { store } = overlays
     const group = store.add({ kind: 'dependencyGroup', name: 'dependencies' })
@@ -231,12 +236,12 @@ describe('writeCycloneDX', () => {
     overlays.set('cyclonedx.bom', [producer], {
       bomFormat: 'CycloneDX',
       specVersion: '1.6',
-      compositions: [{ aggregate: 'complete', dependencies: ['nowhere'] }],
+      ...held,
     })
     await expect(writeCycloneDX(overlays, producer)).rejects.toHaveProperty('rule', 'unwritable')
   })
 
-  it('refuses a component whose purl is its bom-ref and another', async () => {
+  it('writes the first of a purl that is its bom-ref and another', async () => {
     const overlays = emptyOverlays()
     const { store } = overlays
     const group = store.add({ kind: 'dependencyGroup', name: 'dependencies' })
@@ -247,6 +252,7 @@ describe('writeCycloneDX', () => {
     overlays.set('cyclonedx.bom', [producer], { bomFormat: 'CycloneDX', specVersion: '1.6' })
     overlays.set('cyclonedx.purl', [producer, pkg], 'pkg:generic/app@1')
     overlays.set('cyclonedx.purlIsRef', [producer, pkg], true)
-    await expect(writeCycloneDX(overlays, producer)).rejects.toThrow(/another cyclonedx.purl/)
+    const written = await writeCycloneDX(overlays, producer)
+    expect(written['metadata']).toEqual({ component: { 'bom-ref': 'app', purl: 'app' } })
   })
 })

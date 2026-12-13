@@ -5,6 +5,7 @@ import { graphScopedSpec, isGraphDeclaredValue } from '../overlay/overlay-regist
 import { EVERY_LIST_UNORDERED, rankUnordered } from '../util/unordered-json.js'
 import { SPDX_OVERLAYS, SPDX_PACKAGE_MEMBERS, SPDX_PACKAGE_VALUE_MEMBERS, spdxPackageOverlay } from './spdx-overlays.js'
 
+import type { SingleMemberDependencies } from '../lockfile/lockfile.js'
 import type { JsonValue } from '../util/canonical-json.js'
 import type { SPDXOverlayValues } from './spdx-overlays.generated.js'
 
@@ -20,12 +21,7 @@ export type SPDXRule =
   | 'malformed'
   | 'unknownMember'
   | 'duplicateSpdxId'
-  | 'noDescribedPackage'
-  | 'severalDescribed'
-  | 'describedNotPackage'
-  | 'externalReference'
-  | 'nonPackageDependency'
-  | 'noneWithDependencies'
+  | 'unknownElement'
   | 'notRead'
   | 'unwritable'
 
@@ -46,18 +42,18 @@ export type SPDXPackage = {
   readonly members: SPDXJsonObject
 }
 
+// A package's relationships stating its dependencies, and the packages of the document they name.
 export type SPDXDependencies = {
   readonly statements: readonly SPDXJsonObject[]
   readonly dependsOn: readonly string[]
-  // Stated as NOASSERTION: there may be more than `dependsOn`.
-  readonly unresolved: boolean
 }
 
 // `relationships` are those stating no package's dependencies.
 export type SPDXDocument = {
   readonly rest: SPDXJsonObject
   readonly namespace: string
-  readonly root: string
+  // The packages the document describes, ascending.
+  readonly roots: readonly string[]
   readonly packages: readonly SPDXPackage[]
   readonly dependencies: ReadonlyMap<string, SPDXDependencies>
   readonly relationships: readonly SPDXJsonObject[]
@@ -237,8 +233,6 @@ function checkMembers(input: JsonValue): asserts input is SPDXJsonObject {
 type Stated = {
   readonly statements: SPDXJsonObject[]
   readonly dependsOn: Set<string>
-  unresolved: boolean
-  none: boolean
 }
 
 function structureOf(json: SPDXJsonObject): SPDXDocument {
@@ -268,23 +262,21 @@ function structureOf(json: SPDXJsonObject): SPDXDocument {
     const spdxId = stringOf(SPDXID, 'A package SPDXID')
     element(spdxId)
     packages.push({ spdxId, members })
-    stated.set(spdxId, { statements: [], dependsOn: new Set(), unresolved: false, none: false })
+    stated.set(spdxId, { statements: [], dependsOn: new Set() })
   }
   for (const list of ['files', 'snippets']) {
     for (const value of listOf(rest[list], list)) {
       element(stringOf(objectOf(value, `An element of ${list}`)['SPDXID'], `An SPDXID in ${list}`))
     }
   }
-
-  const packageAt = (id: string) => {
-    if (stated.has(id)) {
-      return id
+  // An element of this document or another (6.6), or a keyword 11.1 allows on the right.
+  const known = (id: string, where: () => string) => {
+    if (!ids.has(id) && !id.startsWith('DocumentRef-') && id !== SPDX_NONE && id !== SPDX_NOASSERTION) {
+      throw new SPDXError('unknownElement', `${where()} names ${id}, which no element of the document has`)
     }
-    if (id.startsWith('DocumentRef-')) {
-      throw new SPDXError('externalReference', `A dependency names ${id}, an element of another document`)
-    }
-    throw new SPDXError('nonPackageDependency', `A package depends on ${id}, which is not a package of the document`)
+    return id
   }
+
   const relationships: SPDXJsonObject[] = []
   const described = new Set<string>()
   for (const value of listOf(relationshipList, 'relationships')) {
@@ -299,51 +291,36 @@ function structureOf(json: SPDXJsonObject): SPDXDocument {
       return malformed(`A relationship's spdxElementId is ${a}, which only its relatedSpdxElement may be`)
     }
     const [from, to] = type === 'DEPENDS_ON' ? [a, b] : DEPENDENCY_OF_TYPES.has(type) ? [b, a] : []
-    const of = from === undefined ? undefined : stated.get(from)
-    if (of !== undefined && to !== undefined) {
-      of.statements.push(relationship)
-      if (to === SPDX_NOASSERTION) {
-        of.unresolved = true
-      } else if (to === SPDX_NONE) {
-        of.none = true
-      } else {
-        of.dependsOn.add(packageAt(to))
+    if (from !== undefined && to !== undefined) {
+      const of = stated.get(from)
+      const onPackage = stated.has(to)
+      if (!onPackage) {
+        known(to, () => `A dependency of ${from}`)
       }
-    } else {
-      if (type === 'DESCRIBES' && a === SPDX_DOCUMENT_ID) {
-        described.add(b)
-      } else if (type === 'DESCRIBED_BY' && b === SPDX_DOCUMENT_ID) {
-        described.add(a)
+      if (of !== undefined) {
+        of.statements.push(relationship)
+        if (onPackage) {
+          of.dependsOn.add(to)
+        }
+        continue
       }
-      relationships.push(relationship)
+      known(from, () => `A dependency on ${to}`)
+    } else if (type === 'DESCRIBES' && a === SPDX_DOCUMENT_ID) {
+      described.add(known(b, () => 'A DESCRIBES relationship'))
+    } else if (type === 'DESCRIBED_BY' && b === SPDX_DOCUMENT_ID) {
+      described.add(known(a, () => 'A DESCRIBED_BY relationship'))
     }
+    relationships.push(relationship)
   }
 
   for (const value of listOf(rest['documentDescribes'], 'documentDescribes')) {
-    described.add(stringOf(value, 'A documentDescribes entry'))
+    described.add(known(stringOf(value, 'A documentDescribes entry'), () => 'documentDescribes'))
   }
-  for (const id of described) {
-    if (id.startsWith('DocumentRef-')) {
-      throw new SPDXError('externalReference', `The document describes ${id}, an element of another document`)
-    }
-    if (!stated.has(id)) {
-      throw new SPDXError('describedNotPackage', `The document describes ${id}, which is not a package`)
-    }
-  }
-  const [root, ...more] = [...described]
-  if (root === undefined) {
-    throw new SPDXError('noDescribedPackage', 'The document describes no package')
-  }
-  if (more.length) {
-    throw new SPDXError('severalDescribed', `The document describes ${described.size} packages`)
-  }
+  const roots = [...described].filter(id => stated.has(id)).sort(compareCodeUnits)
 
   const dependencies = new Map<string, SPDXDependencies>()
-  for (const [spdxId, { statements, dependsOn, unresolved, none }] of stated) {
-    if (none && (dependsOn.size || unresolved)) {
-      throw new SPDXError('noneWithDependencies', `Package ${spdxId} depends on NONE and on more`)
-    }
-    dependencies.set(spdxId, { statements, dependsOn: [...dependsOn], unresolved })
+  for (const [spdxId, { statements, dependsOn }] of stated) {
+    dependencies.set(spdxId, { statements, dependsOn: [...dependsOn] })
   }
   const tooDeep = (name: keyof SPDXOverlayValues & string, value: JsonValue, what: string) => {
     if (graphDeepValueError(name, graphScopedSpec(SPDX_OVERLAYS, name), value)) {
@@ -363,26 +340,62 @@ function structureOf(json: SPDXJsonObject): SPDXDocument {
   for (const [spdxId, { statements }] of dependencies) {
     tooDeep('spdx.dependencies', statements, `The dependency relationships of ${spdxId} nest`)
   }
-  return { rest, namespace, root, packages, dependencies, relationships }
+  return { rest, namespace, roots, packages, dependencies, relationships }
+}
+
+/**
+ * A package's readings: what its relationships list, unresolved beside
+ * `NOASSERTION`, and none where it `DEPENDS_ON NONE` beside others.
+ */
+export function spdxReadings({ statements, dependsOn }: SPDXDependencies): SingleMemberDependencies[] {
+  let none = false
+  let unresolved = false
+  for (const { relatedSpdxElement } of statements) {
+    none ||= relatedSpdxElement === SPDX_NONE
+    unresolved ||= relatedSpdxElement === SPDX_NOASSERTION
+  }
+  const stated: SingleMemberDependencies = unresolved ? { dependsOn, unresolved: true } : { dependsOn }
+  return none && (unresolved || dependsOn.length) ? [stated, { dependsOn: [] }] : [stated]
+}
+
+/** The package the root member is: the one the document describes, if it describes one package alone. */
+export function spdxRoot({ roots }: SPDXDocument): string | undefined {
+  return roots.length === 1 ? roots[0] : undefined
 }
 
 export function spdxDependsOn(spdxId: string, related: string): SPDXJsonObject {
   return { spdxElementId: spdxId, relationshipType: 'DEPENDS_ON', relatedSpdxElement: related }
 }
 
-export function spdxGraphStatements(
-  spdxId: string,
-  { dependsOn, unresolved }: Omit<SPDXDependencies, 'statements'>,
-): SPDXJsonObject[] {
-  const statements = [...new Set(dependsOn)].map(target => spdxDependsOn(spdxId, target))
-  return unresolved ? [...statements, spdxDependsOn(spdxId, SPDX_NOASSERTION)] : statements
+// NONE only beside other readings: alone, an empty complete reading is no relationship at all.
+export function spdxGraphStatements(spdxId: string, readings: readonly SingleMemberDependencies[]): SPDXJsonObject[] {
+  const targets = new Set<string>()
+  let none = false
+  let noAssertion = false
+  for (const { dependsOn, unresolved } of readings) {
+    none ||= !unresolved && !dependsOn.length
+    dependsOn.forEach(target => targets.add(target))
+    noAssertion ||= unresolved === true
+  }
+  const statements = [...targets].map(target => spdxDependsOn(spdxId, target))
+  if (noAssertion) {
+    statements.push(spdxDependsOn(spdxId, SPDX_NOASSERTION))
+  }
+  if (none && readings.length > 1) {
+    statements.push(spdxDependsOn(spdxId, SPDX_NONE))
+  }
+  return statements
 }
 
+/** Whether a package's relationships are exactly those `spdxGraphStatements` writes for its readings. */
 export function spdxStatesOnlyTheGraph(spdxId: string, dependencies: SPDXDependencies): boolean {
-  const plain = new Map(spdxGraphStatements(spdxId, dependencies).map(statement => [statement['relatedSpdxElement'], statement]))
+  const plain = new Map(spdxGraphStatements(spdxId, spdxReadings(dependencies)).map(statement => [statement['relatedSpdxElement'], statement]))
+  if (plain.size !== dependencies.statements.length) {
+    return false
+  }
   for (const statement of dependencies.statements) {
     const target = statement['relatedSpdxElement']
-    const expected = plain.get(target)
+    const expected = typeof target === 'string' ? plain.get(target) : undefined
     const keys = expected ? Object.keys(expected) : []
     if (!expected || Object.keys(statement).length !== keys.length || keys.some(key => statement[key] !== expected[key])) {
       return false

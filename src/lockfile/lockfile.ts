@@ -2,7 +2,7 @@ import { engine } from '../engine/engine.js'
 import { microSBOMListFlags } from '../format/document.js'
 import { GraphRecordError, engineError } from '../graph/graph-errors.js'
 import { flatLists, listStarts, splitLists } from '../util/arrays.js'
-import { compareCodeUnits, refuseNonIJsonString } from '../util/canonical-json.js'
+import { canonicalJson, compareCodeUnits, inCanonicalOrder, refuseNonIJsonString } from '../util/canonical-json.js'
 
 import type { MicroSBOMListFlags } from '../format/document.js'
 import type { GraphBuilder, GraphBuilderInput } from '../graph/graph-builder.js'
@@ -184,24 +184,46 @@ export class LockfileWorkspace<Kind extends string, Input, Stored extends GraphB
   }
 }
 
+/** One reading of a document's element: what it lists, and whether more may exist or do. */
 export type SingleMemberDependencies = {
   readonly dependsOn: readonly string[]
 } & MicroSBOMListFlags
+
+/** The document itself as the root member: its key, and the readings of its groups. */
+export type SingleMemberDocumentRoot = { readonly key: string; readonly readings: readonly SingleMemberDependencies[] }
+
+/** The root member: a package of the document, or the document itself. */
+export type SingleMemberRoot = { readonly ref: string } | SingleMemberDocumentRoot
 
 export type SingleMemberDocument = {
   readonly tool: string
   readonly source: string | undefined
   readonly run: string
   readonly group: string
-  readonly root: string
+  readonly root: SingleMemberRoot
   readonly refs: readonly string[]
   readonly idOf: (ref: string) => string
-  readonly dependencies: (ref: string) => SingleMemberDependencies
+  // Distinct.
+  readonly readings: (ref: string) => readonly SingleMemberDependencies[]
 }
 
 export type SingleMemberOverlays = {
   readonly store: MicroSBOMStore<string>
   atomically(write: () => undefined): void
+}
+
+function singleMemberGroupName(group: string, at: number): string {
+  return at === 0 ? group : `${group}.${at + 1}`
+}
+
+function compareIds(x: readonly string[], y: readonly string[]): number {
+  for (let at = 0; at < x.length && at < y.length; at++) {
+    const order = compareCodeUnits(x[at] ?? '', y[at] ?? '')
+    if (order) {
+      return order
+    }
+  }
+  return x.length - y.length
 }
 
 /**
@@ -233,45 +255,10 @@ export function addSingleMemberProducer(
       }
       return pkg
     }
-    const rootKey = doc.idOf(doc.root)
-    const rootDependencies = doc.dependencies(doc.root)
-    const positions = new Map<string, number>()
-    const subjects: LockfileSubject[] = []
-    const position = (ref: string) => {
-      let at = positions.get(ref)
-      if (at === undefined) {
-        at = subjects.length
-        positions.set(ref, at)
-        const subject = ref === doc.root ? { member: rootKey } : { package: packageAt(ref) }
-        subjects.push({ ...subject, ...microSBOMListFlags(doc.dependencies(ref)) })
-      }
-      return at
-    }
-    for (const ref of doc.refs) {
-      if (ref !== doc.root) {
-        position(ref)
-      }
-    }
-    // A format's dependencies have no order; a group's `direct` has one.
-    const direct = rootDependencies.dependsOn
-      .map(ref => ({ ref, id: doc.idOf(ref) }))
-      .sort((x, y) => compareCodeUnits(x.id, y.id))
-      .map(({ ref }) => position(ref))
-    const children: number[][] = []
-    // Visits the root's position too when a dependency adds it.
-    for (const [ref, at] of positions) {
-      children[at] = doc.dependencies(ref).dependsOn.map(position)
-    }
     const workspace = new LockfileWorkspace(store)
-    await workspace.addMember(
-      {
-        key: rootKey,
-        package: packageAt(doc.root),
-        groups: [{ name: doc.group, ...microSBOMListFlags(rootDependencies), direct }],
-      },
-      lockfileGraph(subjects, children),
-    )
-    const written = await workspace.write(rootKey)
+    const { member, graph } = workspaceOf(doc, packageAt)
+    await workspace.addMember(member, graph)
+    const written = await workspace.write(member.key)
     const producer = store.addWithin({
       kind: 'producer',
       tool: doc.tool,
@@ -286,9 +273,112 @@ export function addSingleMemberProducer(
   })
 }
 
+function workspaceOf(
+  doc: SingleMemberDocument,
+  packageAt: (ref: string) => number,
+): { member: LockfileMemberInput; graph: LockfileGraph } {
+  // A format's dependencies have no order; a group's `direct` has one, so readings and what they list are put in one.
+  const byId = (refs: readonly string[]) =>
+    refs
+      .map(ref => ({ ref, id: doc.idOf(ref) }))
+      .sort((x, y) => compareCodeUnits(x.id, y.id))
+      .map(({ ref }) => ref)
+  const inOrder = (readings: readonly SingleMemberDependencies[]) =>
+    readings.length < 2
+      ? readings
+      : readings
+          .map(reading => ({ reading, ids: reading.dependsOn.map(doc.idOf).sort(compareCodeUnits) }))
+          .sort((x, y) => bitsOf(x.reading) - bitsOf(y.reading) || compareIds(x.ids, y.ids))
+          .map(({ reading }) => reading)
+  const { root } = doc
+  const [rootRef, rootKey, rootReadings] =
+    'ref' in root ? [root.ref, doc.idOf(root.ref), inOrder(doc.readings(root.ref))] : [undefined, root.key, inOrder(root.readings)]
+  if (!rootReadings.length) {
+    throw new Error(`The root ${rootKey} has no reading`)
+  }
+  const starts = new Map<string, number>()
+  // A ref of several readings takes as many positions from its start on.
+  const several = new Map<number, number>()
+  const subjects: LockfileSubject[] = []
+  // Each position's reading's list, held until its children are known.
+  const listed: (readonly string[])[] = []
+  const startOf = (ref: string) => {
+    let at = starts.get(ref)
+    if (at === undefined) {
+      at = subjects.length
+      starts.set(ref, at)
+      const subject = ref === rootRef ? { member: rootKey } : { package: packageAt(ref) }
+      const stated = ref === rootRef ? rootReadings : inOrder(doc.readings(ref))
+      if (stated.length !== 1) {
+        if (!stated.length) {
+          throw new Error(`${ref} has no reading`)
+        }
+        several.set(at, stated.length)
+      }
+      for (const reading of stated) {
+        subjects.push({ ...subject, ...microSBOMListFlags(reading) })
+        listed.push(reading.dependsOn)
+      }
+    }
+    return at
+  }
+  for (const ref of doc.refs) {
+    if (ref !== rootRef) {
+      startOf(ref)
+    }
+  }
+  // Mapped, not pushed: the graph holds every list until written, so each is exactly sized.
+  const positionsOf = (dependsOn: readonly string[]) => {
+    const firsts = dependsOn.map(startOf)
+    if (!several.size) {
+      return firsts
+    }
+    let length = 0
+    for (const at of firsts) {
+      length += several.get(at) ?? 1
+    }
+    if (length === firsts.length) {
+      return firsts
+    }
+    const positions = new Array<number>(length)
+    let next = 0
+    for (const at of firsts) {
+      for (let offset = 0, count = several.get(at) ?? 1; offset < count; offset++) {
+        positions[next++] = at + offset
+      }
+    }
+    return positions
+  }
+  const groups = rootReadings.map((reading, at) => ({
+    name: singleMemberGroupName(doc.group, at),
+    ...microSBOMListFlags(reading),
+    direct: positionsOf(byId(reading.dependsOn)),
+  }))
+  const children: number[][] = []
+  // Visits the root's positions too when a dependency adds them.
+  for (let at = 0; at < listed.length; at++) {
+    children[at] = positionsOf(listed[at] ?? [])
+  }
+  return {
+    member: {
+      key: rootKey,
+      ...(rootRef === undefined ? {} : { package: packageAt(rootRef) }),
+      groups,
+    },
+    graph: lockfileGraph(subjects, children),
+  }
+}
+
 export type SingleMemberPackage = {
   readonly node: number
-  readonly dependencies: SingleMemberDependencies
+  readonly readings: readonly SingleMemberDependencies[]
+}
+
+export type SingleMemberGraph = {
+  // The root member's package's id, unless it is the document.
+  readonly root: string | undefined
+  // Each reading's `dependsOn` by id.
+  readonly packages: ReadonlyMap<string, SingleMemberPackage>
 }
 
 export function packageIdOf<P>(store: MicroSBOMStore<P>, node: number, unwritable: (message: string) => never): string {
@@ -296,18 +386,36 @@ export function packageIdOf<P>(store: MicroSBOMStore<P>, node: number, unwritabl
   return id ?? unwritable(`Node ${node} is not a package`)
 }
 
-/** The value of `values`, as a document holding one writes it; refuses several claims (§8 Claims). */
-export function singleClaim<T>(values: readonly T[], what: string, refuse: (message: string) => never): T | undefined {
-  return values.length > 1 ? refuse(`${what} has ${values.length} claims`) : values[0]
+/** Of a subject's claims (§8 Claims), the one a document holding one value writes: the first by canonical JSON. */
+export function firstClaim<T>(claims: readonly T[]): T | undefined {
+  if (claims.length < 2) {
+    return claims[0]
+  }
+  return inCanonicalOrder(claims)[0]
 }
 
-/** By package id: the root member's package first, then walk order. */
+function readingText({ dependsOn, unresolved, incomplete }: SingleMemberDependencies): string {
+  return canonicalJson([[...dependsOn].sort(compareCodeUnits), unresolved === true, incomplete === true])
+}
+
+/** Whether `x` and `y` hold the same readings, in any order. */
+export function sameReadings(x: readonly SingleMemberDependencies[], y: readonly SingleMemberDependencies[]): boolean {
+  const xs = new Set(x.map(readingText))
+  const ys = new Set(y.map(readingText))
+  return xs.size === ys.size && [...xs].every(text => ys.has(text))
+}
+
+/**
+ * Reads the workspace `addSingleMemberProducer` writes, its root a package or
+ * `document`, refusing any other shape.
+ */
 export async function singleMemberGraph<P>(
   store: MicroSBOMStore<P>,
   producer: number,
   group: string,
+  document: SingleMemberDocumentRoot,
   unwritable: (message: string) => never,
-): Promise<{ root: string; packages: ReadonlyMap<string, SingleMemberPackage> }> {
+): Promise<SingleMemberGraph> {
   if (!Number.isInteger(producer) || store.kindOf(producer) !== 'producer') {
     return unwritable(`Node ${producer} is not a producer`)
   }
@@ -318,19 +426,42 @@ export async function singleMemberGraph<P>(
   if (read.unwritable !== undefined) {
     return unwritable(read.unwritable)
   }
-  const ids = new Map(Array.from(read.packages, node => [node, packageIdOf(store, node, unwritable)]))
-  const idOf = (node: number) => ids.get(node) ?? unwritable(`Node ${node} is not a package of the graph`)
-  const packages = new Map<string, SingleMemberPackage>()
+  const stored = store.readStored(producer)
+  const [workspace] = stored.kind === 'producer' ? stored.workspaces : []
+  const held = workspace === undefined ? undefined : store.readStored(workspace)
+  const member = held?.kind === 'workspace' ? store.readStored(held.root) : undefined
+  if (member?.kind !== 'member') {
+    return unwritable(`Producer ${producer} has no root member`)
+  }
+  const root = member.package === undefined ? undefined : packageIdOf(store, member.package, unwritable)
+  const ids = new Map<number, string>()
+  const idOf = (node: number) => {
+    let id = ids.get(node)
+    if (id === undefined) {
+      id = packageIdOf(store, node, unwritable)
+      ids.set(node, id)
+    }
+    return id
+  }
+  const packages = new Map<string, { node: number; readings: SingleMemberDependencies[] }>()
+  const documentReadings: SingleMemberDependencies[] = []
   for (const [at, node] of read.packages.entries()) {
     const dependsOn = read.dependsOn.subarray(read.dependsOnStarts[at], read.dependsOnStarts[at + 1])
-    packages.set(idOf(node), {
-      node,
-      dependencies: {
-        ...flagsOf(read.flags[at] ?? 0),
-        dependsOn: Array.from(dependsOn, idOf),
-      },
-    })
+    const reading = { ...flagsOf(read.flags[at] ?? 0), dependsOn: Array.from(dependsOn, idOf).sort(compareCodeUnits) }
+    if (node < 0) {
+      documentReadings.push(reading)
+      continue
+    }
+    const id = idOf(node)
+    const known = packages.get(id)
+    if (known) {
+      known.readings.push(reading)
+    } else {
+      packages.set(id, { node, readings: [reading] })
+    }
   }
-  const [root] = packages.keys()
-  return root === undefined ? unwritable(`Producer ${producer} has no root package`) : { root, packages }
+  if (root === undefined && (member.key !== document.key || !sameReadings(documentReadings, document.readings))) {
+    return unwritable(`The root member ${member.key} is neither a package nor the document`)
+  }
+  return { root, packages }
 }

@@ -332,17 +332,17 @@ export const CYCLONEDX_OVERLAY_DECLARATIONS = graphRegistryDeclaration({
     written: true,
     value: { type: 'string' },
   },
-  'cyclonedx.provides': {
+  'cyclonedx.dependencies': {
     subject: 'producerPackage',
     repeatable: false,
     written: true,
-    value: { type: 'list', items: { type: 'string' } },
-  },
-  'cyclonedx.entry': {
-    subject: 'producerPackage',
-    repeatable: false,
-    written: true,
-    value: { type: 'true' },
+    value: { type: 'list', items: {
+      type: 'object',
+      properties: {
+        dependsOn: { type: 'list', items: { type: 'string' }, minItems: 1 },
+        provides: { type: 'list', items: { type: 'string' } },
+      },
+    }, minItems: 1 },
   },
 })
 

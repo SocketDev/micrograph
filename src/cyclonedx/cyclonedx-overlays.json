@@ -590,23 +590,30 @@
       "written": true
     },
     {
-      "name": "cyclonedx.provides",
+      "name": "cyclonedx.dependencies",
       "subject": "producerPackage",
       "repeatable": false,
       "value": {
         "type": "list",
+        "minItems": 1,
         "items": {
-          "type": "string"
+          "type": "object",
+          "properties": {
+            "dependsOn": {
+              "type": "list",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            },
+            "provides": {
+              "type": "list",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
         }
-      },
-      "written": true
-    },
-    {
-      "name": "cyclonedx.entry",
-      "subject": "producerPackage",
-      "repeatable": false,
-      "value": {
-        "type": "true"
       },
       "written": true
     }

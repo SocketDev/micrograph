@@ -245,7 +245,7 @@ describe('exportSPDX', () => {
     expect(exported?.['creationInfo']).toEqual({ created: '2000-01-01T00:00:00Z', creators: ['Tool: example-tool-1.0.0'] })
   })
 
-  it('names each claim of the generating tool as a creator, and refuses a read document of claims', async () => {
+  it('names each claim of the generating tool as a creator, and writes the first claim of a read document', async () => {
     const { store, producer } = reactor(newStore())
     const overlays = new MicroSBOMOverlays(store, REGISTRY)
     overlays.state('producer', [producer], { name: 'example-tool', version: '2.0.0' })
@@ -258,11 +258,14 @@ describe('exportSPDX', () => {
     })
     const read = new MicroSBOMOverlays(new MicroSBOMStore(identity), REGISTRY)
     const from = await addSPDX(read, SPDX_FULL)
-    read.state('spdx.document', [from], {})
-    await expect(exportSPDX(read, from, elements())).rejects.toMatchObject({
-      rule: 'unwritable',
-      message: expect.stringContaining(`Producer ${from}'s spdx.document has 2 claims`),
-    })
+    const [pkg = -1] = (await read.under('spdx.versionInfo', [from])).keys()
+    read.state('spdx.versionInfo', [from, pkg], '0.0.0')
+    const rest = read.get('spdx.document', [from]) ?? {}
+    read.state('spdx.document', [from], { ...rest, comment: '0' })
+    const [written] = await exportSPDX(read, from, elements())
+    expect(written?.['comment']).toBe('0')
+    const spdxId = read.store.identity(pkg, 'id')?.split('#')[1]
+    expect(objects(written?.['packages']).find(found => found['SPDXID'] === spdxId)?.['versionInfo']).toBe('0.0.0')
   })
 
   it('writes a document read from SPDX back as read', async () => {

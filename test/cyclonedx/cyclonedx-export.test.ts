@@ -10,7 +10,7 @@ import {
 import { GraphBudgetError } from '../../src/graph/graph-errors.js'
 import { GraphTreeMeter } from '../../src/overlay/subject-index.js'
 import { MicroSBOMStore } from '../../src/store/store.js'
-import { CYCLONEDX_FULL } from '../helpers/test-cyclonedx.js'
+import { CYCLONEDX_FULL, CYCLONEDX_NO_ROOT } from '../helpers/test-cyclonedx.js'
 import { cycloneDX16Errors } from '../helpers/test-cyclonedx-schema.js'
 import {
   EXPORT_EXAMPLES,
@@ -67,6 +67,9 @@ const COMPLETENESS: ReadonlyMap<JsonValue | undefined, ReferenceComponent['compl
 
 function statedBy(bom: CycloneDXJsonObject): ReferenceProjection {
   const { root, components, dependencies, rest } = parseCycloneDX(bom)
+  if (root === undefined) {
+    throw new Error('The BOM has no metadata.component')
+  }
   const stated = new Map<string, ReferenceComponent['completeness']>()
   const compositions = rest['compositions']
   for (const composition of Array.isArray(compositions) ? compositions : []) {
@@ -83,7 +86,10 @@ function statedBy(bom: CycloneDXJsonObject): ReferenceProjection {
     root,
     components: new Map(
       components.map(({ bomRef }) => {
-        const entry = dependencies.get(bomRef)
+        const [entry, ...more] = dependencies.get(bomRef) ?? []
+        if (more.length) {
+          throw new Error(`${bomRef} has several entries`)
+        }
         const completeness = stated.get(bomRef)
         if (completeness === undefined) {
           throw new Error(`No composition states the dependencies of ${bomRef}`)
@@ -330,7 +336,7 @@ describe('exportCycloneDX', () => {
     expect(await exportCycloneDX(overlays, producer, FIELDS)).toEqual([await writeCycloneDX(overlays, producer)])
   })
 
-  it('writes each claim of the generating program as a tool, and refuses a read BOM of claims', async () => {
+  it('writes each claim of the generating program as a tool, and the first claim of a read BOM member', async () => {
     const { store, producer } = reactor(newStore())
     const overlays = new MicroSBOMOverlays(store, REGISTRY)
     overlays.state('producer', [producer], { name: 'example-tool', version: '2.0.0' })
@@ -350,13 +356,11 @@ describe('exportCycloneDX', () => {
     const version = cycloneDXComponentOverlay('version')
     const [pkg = -1] = (await read.under(version, [from])).keys()
     read.stateOf(version, [from, pkg], '0.0.0')
-    await expect(writeCycloneDX(read, from)).rejects.toEqual(
-      new CycloneDXError('unwritable', `Package ${pkg}'s cyclonedx.version has 2 claims`),
-    )
-    read.state('cyclonedx.bom', [from], {})
-    await expect(exportCycloneDX(read, from, FIELDS)).rejects.toEqual(
-      new CycloneDXError('unwritable', `Producer ${from}'s cyclonedx.bom has 2 claims`),
-    )
+    const component = (bom: CycloneDXJsonObject) => parseCycloneDX(bom).components.find(({ bomRef }) => bomRef === read.store.identity(pkg, 'id'))
+    expect(component(await writeCycloneDX(read, from))?.members.get('version')).toBe('0.0.0')
+    read.state('cyclonedx.bom', [from], { ...parseCycloneDX(CYCLONEDX_FULL).rest, serialNumber: 'urn:uuid:00000000-0000-4000-8000-000000000000' })
+    const [written] = await exportCycloneDX(read, from, FIELDS)
+    expect(written?.['serialNumber']).toBe('urn:uuid:00000000-0000-4000-8000-000000000000')
   })
 
   it('refuses an id or key that cannot be a bom-ref', async () => {
@@ -432,6 +436,20 @@ describe('exportCycloneDX', () => {
     await expect(exportCycloneDX(reloaded, reloadedProducer, { ...FIELDS, meter: shared })).rejects.toBeInstanceOf(
       GraphBudgetError,
     )
+  })
+
+  it('projects a BOM read without metadata.component without one', async () => {
+    const overlays = new MicroSBOMOverlays(new MicroSBOMStore(identity), REGISTRY)
+    const producer = await addCycloneDX(overlays, CYCLONEDX_NO_ROOT)
+    const stored = overlays.store.readStored(producer)
+    const [workspace] = stored.kind === 'producer' ? stored.workspaces : []
+    if (workspace === undefined) {
+      throw new Error('No workspace')
+    }
+    const bom = await projectCycloneDX(overlays, producer, workspace, FIELDS)
+    expect(cycloneDX16Errors(bom)).toEqual([])
+    expect(bom['metadata']).toEqual({})
+    expect(parseCycloneDX(bom).components.map(({ bomRef }) => bomRef)).toEqual(['one', 'two'])
   })
 
   it('projects with a registry of the format’s overlays alone', async () => {

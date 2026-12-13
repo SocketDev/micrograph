@@ -8,7 +8,6 @@ import {
   SPDX_NONE,
   SPDX_VERSION,
   spdxDependsOn,
-  spdxGraphStatements,
   spdxJson,
 } from './spdx-document.js'
 import { SPDX_PACKAGE_MEMBERS } from './spdx-overlays.js'
@@ -143,12 +142,13 @@ function spdxOf<P, Values extends MicroSBOMOverlayValues>(
   for (const { node, dependsOn, completeness } of records) {
     const spdxId = idOf(node)
     const targets = Array.from(dependsOn ?? [], idOf).sort(compareCodeUnits)
-    const unknown = completeness !== 'complete'
-    const statements = spdxGraphStatements(spdxId, { dependsOn: targets, unresolved: unknown })
-    if (!unknown && dependsOn?.size === 0) {
+    const statements = targets.map(target => spdxDependsOn(spdxId, target))
+    if (completeness !== 'complete') {
+      statements.push(spdxDependsOn(spdxId, SPDX_NOASSERTION))
+    } else if (!targets.length) {
       statements.push(spdxDependsOn(spdxId, SPDX_NONE))
     }
-    dependencies.set(spdxId, { statements, dependsOn: targets, unresolved: unknown })
+    dependencies.set(spdxId, { statements, dependsOn: targets })
   }
   const [root] = packages
   if (!root) {
@@ -169,7 +169,7 @@ function spdxOf<P, Values extends MicroSBOMOverlayValues>(
       ...(comment === undefined ? {} : { comment }),
     },
     namespace: documentNamespace,
-    root: root.spdxId,
+    roots: [root.spdxId],
     packages,
     dependencies,
     relationships: [{ spdxElementId: SPDX_DOCUMENT_ID, relationshipType: 'DESCRIBES', relatedSpdxElement: root.spdxId }],

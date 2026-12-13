@@ -14,8 +14,10 @@ import {
   CYCLONEDX_COMPOSITIONS,
   CYCLONEDX_DOCUMENTS,
   CYCLONEDX_FULL,
+  CYCLONEDX_NO_ROOT,
   CYCLONEDX_ROOT_ONLY,
   CYCLONEDX_ROOT_UNSTATED,
+  CYCLONEDX_STATED_TWICE,
   reorderedCycloneDX,
 } from '../helpers/test-cyclonedx.js'
 import { parseCycloneDX } from '../../src/cyclonedx/cyclonedx-bom.js'
@@ -153,16 +155,12 @@ describe('addCycloneDX', () => {
       },
       unreached: ['open+'],
     })
-    const entries = await overlays.under('cyclonedx.entry', [producer])
-    expect([...entries.keys()]).toEqual([packageNode(overlays, 'empty')])
+    const entries = await overlays.under('cyclonedx.dependencies', [producer])
+    expect([...entries]).toEqual([[packageNode(overlays, 'empty'), [[{}]]]])
   })
 
-  it('refuses compositions that state one component two ways, or name what the BOM lacks, and skips what the core does not read', async () => {
+  it('refuses compositions that name what the BOM lacks, and skips what the core does not read', async () => {
     const bom = (compositions: JsonValue) => ({ ...CYCLONEDX_ROOT_ONLY, compositions })
-    await expect(read(bom([
-      { aggregate: 'complete', dependencies: ['app'] },
-      { aggregate: 'unknown', dependencies: ['app'] },
-    ]))).rejects.toMatchObject({ rule: 'conflictingCompositions' })
     await expect(read(bom([{ aggregate: 'partial', dependencies: ['app'] }]))).rejects.toMatchObject({ rule: 'malformed' })
     await expect(read(bom([{ aggregate: 'unknown', dependencies: ['nowhere'] }]))).rejects.toMatchObject({ rule: 'unknownRef' })
     await expect(read(bom([
@@ -179,6 +177,69 @@ describe('addCycloneDX', () => {
       services: [{ 'bom-ref': 'api', name: 'api' }],
       compositions: [{ aggregate: 'complete', dependencies: ['scanner', 'api', 'urn:cdx:other/1#app'] }],
     })).resolves.toBeDefined()
+  })
+
+  it('keeps every entry and composition as stated: a reading for each, and entries the graph does not state', async () => {
+    const { overlays, producer } = await read(CYCLONEDX_STATED_TWICE)
+    const { producers } = await microSBOMMacrograph(overlays)
+    const workspace = producers[0]?.workspaces[0]
+    const { groups, unreached } = graphOf(workspace)
+    expect({ groups, unreached }).toEqual({
+      groups: [
+        {
+          key: 'app',
+          groups: [
+            { group: 'dependencies', direct: ['one', 'one', 'one+', 'one+'], replacements: undefined, more: '?' },
+            { group: 'dependencies.2', direct: ['one', 'one', 'one+', 'one+'], replacements: undefined, more: '+' },
+          ],
+        },
+      ],
+      unreached: [],
+    })
+    const listed = workspace?.dependencies ?? []
+    const named = (index: number) => {
+      const dependency = listed[index]
+      return dependency && 'package' in dependency ? `${dependency.package.id}${suffix(dependency)}` : `${index}`
+    }
+    expect(listed.map((_, index) => `${named(index)} → ${(listed[index]?.dependsOn ?? []).map(named).join(' ')}`).sort()).toEqual([
+      'one → three?',
+      'one → two',
+      'one+ → three?',
+      'one+ → two',
+      'three? → ',
+      'two → ',
+    ])
+    const entries = await overlays.under('cyclonedx.dependencies', [producer])
+    expect(Object.fromEntries([...entries].map(([pkg, value]) => [overlays.store.identity(pkg, 'id'), value]))).toEqual({
+      app: [[{ dependsOn: ['api', 'one'] }]],
+      one: [[{ dependsOn: ['three'], provides: ['api'] }, { dependsOn: ['two'] }]],
+      two: [[{}, {}]],
+    })
+    expect(overlays.get('cyclonedx.bom', [producer])?.['dependencies']).toEqual([{ ref: 'api', dependsOn: ['one', 'two'] }])
+  })
+
+  it('reads a BOM that describes no component as a member keyed by no bom-ref, of unknown dependencies', async () => {
+    const { overlays } = await read(CYCLONEDX_NO_ROOT)
+    const { producers } = await microSBOMMacrograph(overlays)
+    expect(graphOf(producers[0]?.workspaces[0])).toEqual({
+      groups: [{ key: '', groups: [{ group: 'dependencies', direct: [], replacements: undefined, more: '?' }] }],
+      dependsOn: { one: ['two?'], 'two?': [] },
+      unreached: ['one', 'two?'],
+    })
+    expect(producers[0]?.workspaces[0]?.members[0]?.package).toBeUndefined()
+  })
+
+  it('writes a dependency on metadata.component as a native graph writes one on a workspace member', async () => {
+    const { overlays } = await read(CYCLONEDX_ROOT_UNSTATED)
+    const { o: _, ...imported } = await overlays.store.document()
+    const store = new MicroSBOMStore((id: string) => id)
+    const group = store.add({ kind: 'dependencyGroup', name: 'dependencies', unresolved: true })
+    const member = store.add({ kind: 'member', key: 'app', package: store.add({ kind: 'package', id: 'app' }), dependencyGroups: [group] })
+    const module = store.add({ kind: 'dependency', member, unresolved: true })
+    const one = store.add({ kind: 'dependency', package: store.add({ kind: 'package', id: 'one' }), dependsOn: [module] })
+    const workspace = store.add({ kind: 'workspace', root: member, members: [member], unreached: [one, module] })
+    store.add({ kind: 'producer', tool: 'cyclonedx', run: cycloneDXRun(CYCLONEDX_ROOT_UNSTATED), workspaces: [workspace] })
+    expect(imported).toEqual(await store.document())
   })
 
   it('gives a root with no dependencies entry an unresolved group', async () => {
@@ -210,9 +271,11 @@ describe('addCycloneDX', () => {
     expect(overlays.get('cyclonedx.parent', at('app-module'))).toBe('app')
     expect(overlays.get('cyclonedx.parent', at('delta.txt'))).toBe('pkg:npm/gamma@3.0.0')
     expect(overlays.get('cyclonedx.parent', at('pkg:npm/beta@2.0.0'))).toBeUndefined()
-    expect(overlays.get('cyclonedx.provides', at('pkg:npm/beta@2.0.0'))).toEqual(['kappa', 'svc'])
-    expect(overlays.get('cyclonedx.provides', at('kappa'))).toEqual([])
-    expect(overlays.get('cyclonedx.provides', at('theta'))).toBeUndefined()
+    expect(overlays.get('cyclonedx.dependencies', at('pkg:npm/beta@2.0.0'))).toEqual([
+      { dependsOn: ['pkg:npm/alpha@1.0.0', 'pkg:npm/gamma@3.0.0'], provides: ['kappa', 'svc'] },
+    ])
+    expect(overlays.get('cyclonedx.dependencies', at('kappa'))).toEqual([{ provides: [] }])
+    expect(overlays.get('cyclonedx.dependencies', at('theta'))).toBeUndefined()
     expect(overlays.get('cyclonedx.purlIsRef', at('pkg:npm/alpha@1.0.0'))).toBe(true)
     expect(overlays.get('cyclonedx.purl', at('pkg:npm/alpha@1.0.0'))).toBeUndefined()
     expect(overlays.get('cyclonedx.purl', at('eta'))).toBe('pkg:generic/eta@1')

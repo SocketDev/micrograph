@@ -184,11 +184,51 @@ export const SPDX_NOASSERTION_BESIDE: SPDXJsonObject = {
   ],
 }
 
+/**
+ * Statements kept as stated: the document describes one, two and the file f;
+ * one depends on NONE and on three; two on NONE and NOASSERTION; three on f
+ * and on an element of another document.
+ */
+export const SPDX_STATED_TWICE: SPDXJsonObject = {
+  ...SPDX_ROOT_ONLY,
+  documentNamespace: 'https://example.com/spdxdocs/one-00000000-0000-4000-8000-000000000006',
+  externalDocumentRefs: [
+    {
+      externalDocumentId: 'DocumentRef-other',
+      spdxDocument: 'https://example.com/spdxdocs/other-00000000-0000-4000-8000-000000000002',
+      checksum: { algorithm: 'SHA1', checksumValue: '0000000000000000000000000000000000000001' },
+    },
+  ],
+  packages: [pkg('one', '1.0.0'), pkg('two', '1.0.0'), pkg('three', '1.0.0')],
+  files: [{ SPDXID: 'SPDXRef-f', fileName: './f', checksums: [{ algorithm: 'SHA1', checksumValue: '0000000000000000000000000000000000000002' }] }],
+  documentDescribes: ['SPDXRef-two'],
+  relationships: [
+    relationship('SPDXRef-DOCUMENT', 'DESCRIBES', 'one'),
+    relationship('SPDXRef-DOCUMENT', 'DESCRIBES', 'f'),
+    relationship('one', 'DEPENDS_ON', 'NONE'),
+    relationship('one', 'DEPENDS_ON', 'three'),
+    relationship('two', 'DEPENDS_ON', 'NONE'),
+    relationship('two', 'DEPENDS_ON', 'NOASSERTION'),
+    relationship('three', 'DEPENDS_ON', 'f'),
+    relationship('three', 'DEPENDS_ON', 'DocumentRef-other:SPDXRef-x'),
+  ],
+}
+
+/** No package is described: one → two. */
+export const SPDX_NONE_DESCRIBED: SPDXJsonObject = {
+  ...SPDX_ROOT_ONLY,
+  documentNamespace: 'https://example.com/spdxdocs/one-00000000-0000-4000-8000-000000000007',
+  packages: [pkg('one', '1.0.0'), pkg('two', '1.0.0')],
+  relationships: [relationship('one', 'DEPENDS_ON', 'two')],
+}
+
 export const SPDX_DOCUMENTS: readonly (readonly [string, SPDXJsonObject])[] = [
   ['NOASSERTION beside dependencies', SPDX_NOASSERTION_BESIDE],
   ['full', SPDX_FULL],
   ['root only', SPDX_ROOT_ONLY],
   ['root unknown', SPDX_ROOT_UNKNOWN],
+  ['stated twice', SPDX_STATED_TWICE],
+  ['none described', SPDX_NONE_DESCRIBED],
 ]
 
 /** `json` with every list reversed, each empty one absent and absent `annotations` empty. */

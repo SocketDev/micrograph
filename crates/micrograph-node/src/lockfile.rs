@@ -733,14 +733,7 @@ impl Settled for SingleMemberRead {
         let flags = self.1;
         let (unwritable, graph) = match self.0 {
             Ok(graph) => (None, graph),
-            Err(why) => (
-                Some(why),
-                SingleMember {
-                    packages: vec![],
-                    flags: vec![],
-                    depends_on: vec![],
-                },
-            ),
+            Err(why) => (Some(why), SingleMember::default()),
         };
         let (depends_on_starts, depends_on) = flat(graph.depends_on.into_iter());
         NativeSingleMember {
@@ -758,8 +751,8 @@ impl Settled for SingleMemberRead {
     }
 }
 
-/// Reads, on the engine's threads, the producer's workspace with one group named
-/// `group`, its flag bits in `flags`' order.
+/// Reads, on the engine's threads, the producer's workspace whose member's groups are
+/// named `group`, `group.2`, …, its flag bits in `flags`' order.
 #[napi(ts_return_type = "Promise<NativeSingleMember>", catch_unwind)]
 pub fn single_member_graph_of(
     store: &NativeStore,
