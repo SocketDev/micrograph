@@ -13,9 +13,9 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/minimal-banner-light.svg" alt="Minimal" height="110">
   </picture>
   <br>
-  Type-safe nodes and edges, with customizable specs<br>
-  Zero runtime dependencies<br>
-  Plain JSON, readable by any JSON parser
+  Additive: nothing stated is ever removed<br>
+  Immutable: nothing stated ever changes<br>
+  Plain JSON, zero runtime dependencies
 </p>
 
 <p align="center">
@@ -36,7 +36,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/composable-banner-light.svg" alt="Composable" height="110">
   </picture>
   <br>
-  One graph per part, unioned into the whole<br>
+  Compose any two graphs of one spec: every fact both state is kept<br>
   Commutative, associative, idempotent
 </p>
 
@@ -47,6 +47,7 @@ A spec language and engine for graphs. A spec declares node kinds, edges, walks 
     <img src="docs/mascot/extensible-banner-light.svg" alt="Extensible" height="110">
   </picture>
   <br>
+  Type-safe nodes and edges, with customizable specs<br>
   New node kinds, edges and overlays without a version bump<br>
   Readers read what they know and skip the rest
 </p>
