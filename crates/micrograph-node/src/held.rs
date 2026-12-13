@@ -16,21 +16,33 @@ use crate::pool::Queued;
 use crate::store::{NativeNumbering, NativeStore, Shared, StoreTask, unbroken};
 use crate::{closed, failed, invalid, locked, overlay_refused, thrown};
 
-struct Bound {
-    held: Held,
+pub(crate) struct Bound {
+    pub(crate) held: Held,
     // A panic mid-write leaves the values neither as they were nor written.
     broken: bool,
     closed: bool,
+    // Bumped by every change kept, so a text written over several reads refuses values changed meanwhile.
+    pub(crate) revision: u64,
+    // A refused change in an open batch keeps what it did until the batch rolls back.
+    batching: bool,
+}
+
+impl Bound {
+    fn changed<T, E>(&mut self, change: &Result<T, E>) {
+        if change.is_ok() || self.batching {
+            self.revision += 1;
+        }
+    }
 }
 
 /// Overlay values set on the subjects of one store's nodes.
 #[napi]
 pub struct NativeHeld {
-    store: Shared,
-    bound: Arc<Mutex<Bound>>,
+    pub(crate) store: Shared,
+    pub(crate) bound: Arc<Mutex<Bound>>,
 }
 
-fn unbroken_values(bound: &Bound) -> napi::Result<()> {
+pub(crate) fn unbroken_values(bound: &Bound) -> napi::Result<()> {
     if bound.closed {
         return Err(closed("overlay values"));
     }
@@ -62,7 +74,10 @@ fn change_bound<T>(
     unbroken_values(&bound)?;
     let bound = &mut *bound;
     match panic::catch_unwind(AssertUnwindSafe(|| change(&mut bound.held, store))) {
-        Ok(changed) => changed.map_err(overlay_refused),
+        Ok(changed) => {
+            bound.changed(&changed);
+            changed.map_err(overlay_refused)
+        }
         Err(cause) => {
             bound.broken = true;
             Err(failed("overlay values", cause))
@@ -122,6 +137,7 @@ fn changing_loaded<T>(
         }
     });
     bound.broken |= held_broken;
+    bound.changed(&changed);
     changed
 }
 
@@ -188,6 +204,8 @@ impl NativeHeld {
                 held,
                 broken: false,
                 closed: false,
+                revision: 0,
+                batching: false,
             })),
         })
     }
@@ -284,17 +302,23 @@ impl NativeHeld {
     /// Starts an atomic batch, which `commit` keeps and `rollBack` drops.
     #[napi(catch_unwind)]
     pub fn begin(&self) -> napi::Result<()> {
-        changing(self, |held, _| Ok(held.begin()?))
+        changing(self, |held, _| Ok(held.begin()?))?;
+        locked(&self.bound).batching = true;
+        Ok(())
     }
 
     #[napi(catch_unwind)]
     pub fn commit(&self) -> napi::Result<()> {
-        changing(self, |held, _| Ok(held.commit()?))
+        changing(self, |held, _| Ok(held.commit()?))?;
+        locked(&self.bound).batching = false;
+        Ok(())
     }
 
     #[napi(catch_unwind)]
     pub fn roll_back(&self) -> napi::Result<()> {
-        changing(self, |held, _| Ok(held.roll_back()?))
+        changing(self, |held, _| Ok(held.roll_back()?))?;
+        locked(&self.bound).batching = false;
+        Ok(())
     }
 
     /// How many subjects hold a value of `overlay`.

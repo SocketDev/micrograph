@@ -642,13 +642,7 @@ impl Held {
 
     /// The subjects of `overlay` under the scope `prefix`, by their last node.
     pub fn under(&self, overlay: usize, prefix: &[i32]) -> Vec<(i32, Vec<Id>)> {
-        let Some(held) = self.overlays.get(overlay) else {
-            return Vec::new();
-        };
-        if held.width != prefix.len() + 1 {
-            return Vec::new();
-        }
-        let Some(scope) = held.scope(&self.seed, prefix) else {
+        let Some((held, scope)) = self.scope_under(overlay, prefix) else {
             return Vec::new();
         };
         let mut under: Vec<(i32, Vec<Id>)> = held
@@ -660,6 +654,38 @@ impl Held {
             .collect();
         under.sort_unstable_by_key(|&(last, _)| last);
         under
+    }
+
+    /// The last node of each subject of `overlay` under the scope `prefix`.
+    pub fn lasts_under(&self, overlay: usize, prefix: &[i32]) -> Vec<i32> {
+        let Some((held, scope)) = self.scope_under(overlay, prefix) else {
+            return Vec::new();
+        };
+        held.under(scope).map(|subject| subject.0.last).collect()
+    }
+
+    fn scope_under(&self, overlay: usize, prefix: &[i32]) -> Option<(&Overlay, u32)> {
+        let held = self.overlays.get(overlay)?;
+        if held.width != prefix.len() + 1 {
+            return None;
+        }
+        Some((held, held.scope(&self.seed, prefix)?))
+    }
+
+    pub fn owners(&self) -> &Owners {
+        &self.owners
+    }
+
+    /// Refuses a write while an atomic batch is open, once the store has
+    /// rolled back nodes values name, or of a store holding what its spec
+    /// does not know.
+    pub fn writable(&self, store: &Store) -> Read<()> {
+        if self.batch.is_some() {
+            return Ok(error("An atomic write is open")?);
+        }
+        self.intact(store)?;
+        store.refuse_unknown()?;
+        Ok(())
     }
 
     /// The values of `from`'s overlay `overlay`, set on `from_store`, held
@@ -708,11 +734,7 @@ impl Held {
     /// values of subjects the document has no path for, while an atomic
     /// batch is open, or once the store has rolled back nodes values name.
     pub fn write(&mut self, store: &mut Store) -> Read<Pieces> {
-        if self.batch.is_some() {
-            return Ok(error("An atomic write is open")?);
-        }
-        self.intact(store)?;
-        store.refuse_unknown()?;
+        self.writable(store)?;
         // What the writer interns is its own: no value held names it.
         let mark = self.values.mark();
         let pieces = self.laid_out(store);

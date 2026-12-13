@@ -5,6 +5,7 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 mod held;
 pub mod loaded;
 pub mod lockfile;
+pub mod macrograph;
 pub mod overlay;
 pub mod pool;
 

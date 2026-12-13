@@ -11,10 +11,10 @@ use serde_json::{Map, Value, json};
 use micrograph::encode::Handles;
 use micrograph::{
     Builder, Declaration, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits, LoadOptions,
-    Meter, Node, Overlays, ParamValue, Params, Pieces, Problem, RUN_CHUNK_BYTES, Records, Refusal,
-    Registry, RunOptions, Spec, Store, Unknown, UnknownParts, ValidateOptions, ValueId,
-    ValuesBuilder, compile, core_problems, document_overlays, load_overlays, validate,
-    write_loaded,
+    Meter, Node, OverlayTreeMeter, Overlays, ParamValue, Params, Pieces, Problem, RUN_CHUNK_BYTES,
+    Records, Refusal, Registry, RunOptions, Spec, Store, Unknown, UnknownParts, ValidateOptions,
+    ValueCopies, ValueId, ValuesBuilder, compile, core_problems, document_overlays, load_overlays,
+    validate, write_loaded,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -545,6 +545,95 @@ fn rewritten_answer(
     .map_err(refusal)?;
     let blocks = write_loaded(&mut loaded).map_err(refusal)?.blocks(spec);
     Ok(Pieces::new(spec.clone(), numbering, blocks).text(store.records()))
+}
+
+// The macrograph a document's loaded overlays write, held as a host holds them.
+fn macrograph_answer(
+    spec: &Arc<Spec>,
+    document: &str,
+    registry: &Registry,
+) -> Result<String, String> {
+    let mut store = Store::new(spec.clone());
+    store.load(document.as_bytes()).map_err(unexpected)?;
+    let numbering = store.numbering(store.size()).map_err(unexpected)?;
+    let records = Records::parse(spec, document.as_bytes()).map_err(unexpected)?;
+    let mut loaded = load_overlays(
+        spec.clone(),
+        document.as_bytes(),
+        Arc::new(records),
+        registry,
+        built_ins(),
+        LoadOptions::default(),
+    )
+    .map_err(refusal)?;
+    let mut held = Held::new(registry, built_ins())?;
+    // Its declaration block by members' names, as declared overlays are owned.
+    let named = |record: &Value| -> Value {
+        let record = record.as_object().expect("a declaration is an object");
+        let names = &spec.declarations.keys;
+        Value::Object(
+            record
+                .iter()
+                .map(|(key, value)| {
+                    let (name, _) = names
+                        .iter()
+                        .find(|(_, of)| of == key)
+                        .expect("a declaration member the spec keys");
+                    (name.clone(), value.clone())
+                })
+                .collect(),
+        )
+    };
+    let document_json: Value = serde_json::from_str(document).expect("a document is JSON");
+    let block = match &document_json[&spec.declarations.key] {
+        Value::Array(records) => Value::Array(records.iter().map(named).collect()).to_string(),
+        _ => "[]".to_string(),
+    };
+    let keys: Vec<String> = loaded
+        .overlays
+        .iter()
+        .map(|overlay| overlay.key.clone())
+        .collect();
+    for (at, key) in keys.iter().enumerate() {
+        let owner = loaded
+            .owners
+            .owner(key)
+            .expect("a loaded overlay has an owner");
+        let overlay = match owner.registered {
+            true => held.overlay(key).expect("a registered overlay"),
+            false => {
+                let declaration = owner
+                    .declared
+                    .as_ref()
+                    .and_then(|declared| loaded.owners.declaration_index(declared));
+                held.own(
+                    key,
+                    &owner.name.clone(),
+                    declaration.map(|at| (block.as_str(), at)),
+                    &store,
+                )
+                .map_err(unexpected)?
+            }
+        };
+        let mut copies = ValueCopies::default();
+        loaded
+            .each_at(at, &mut |pool, path, values| {
+                let nodes: Vec<i32> = path
+                    .iter()
+                    .map(|&position| {
+                        numbering
+                            .node(spec, position as usize)
+                            .expect("a position the store numbers")
+                    })
+                    .collect();
+                held.adopt(&store, overlay, &nodes, pool, values, &mut copies)
+            })
+            .map_err(refusal)?;
+    }
+    let (mut text, _) = held
+        .macrograph(&mut store, OverlayTreeMeter::new(f64::INFINITY))
+        .map_err(refusal)?;
+    text.text(&mut held).map_err(refusal)
 }
 
 #[test]
@@ -1180,6 +1269,18 @@ fn roundtrip_corpus() {
             Ok(document) if document == micrograph => {}
             Ok(document) => failed.push(format!(
                 "{}\n  expected {micrograph}\n  found    {document}",
+                text(&case["name"])
+            )),
+            Err(stopped) => failed.push(format!("{}: {stopped}", text(&case["name"]))),
+        }
+        let macrograph = read(&format!(
+            "format/macrographs/{}.json",
+            text(&case["macrograph"])
+        ));
+        match macrograph_answer(&spec, &micrograph, &registry) {
+            Ok(written) if written == macrograph => {}
+            Ok(written) => failed.push(format!(
+                "{}\n  expected {macrograph}\n  found    {written}",
                 text(&case["name"])
             )),
             Err(stopped) => failed.push(format!("{}: {stopped}", text(&case["name"]))),

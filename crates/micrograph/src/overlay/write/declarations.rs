@@ -10,6 +10,8 @@ use crate::util::seeded::HashMap;
 pub struct Placed {
     /// Each record's canonical JSON under its block's keys, in block order.
     pub records: Vec<String>,
+    /// Each record's declaration, in block order.
+    pub declared: Vec<Arc<Declared>>,
     positions: HashMap<String, usize>,
 }
 
@@ -39,6 +41,7 @@ pub fn place(roots: impl Iterator<Item = Arc<Declared>>, block: &RecordBlock) ->
     }
     let mut placed = Placed {
         records: Vec::new(),
+        declared: Vec::new(),
         positions: HashMap::default(),
     };
     for level in by_level {
@@ -55,6 +58,7 @@ pub fn place(roots: impl Iterator<Item = Arc<Declared>>, block: &RecordBlock) ->
                 .positions
                 .insert(declared.digest.clone(), placed.records.len());
             placed.records.push(text);
+            placed.declared.push(declared);
         }
     }
     placed

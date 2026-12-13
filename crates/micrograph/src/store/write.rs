@@ -1,3 +1,4 @@
+use std::convert::Infallible;
 use std::fmt::Write;
 use std::sync::Arc;
 
@@ -6,6 +7,7 @@ use super::Store;
 use crate::graph::records::Records;
 use crate::spec::{Arity, Spec};
 use crate::util::js::{compare_code_units, number};
+use crate::util::pieces::Cutter;
 use crate::work::Done;
 
 enum Value {
@@ -175,19 +177,7 @@ pub struct Pieces {
     writer: RecordWriter,
     after: Vec<(String, Vec<String>)>,
     place: Place,
-    pending: String,
-    // Byte offset of what `pending` has not yet handed out.
-    start: usize,
-    // `pending[start..]`'s length in UTF-16 code units.
-    units: usize,
-}
-
-fn units(text: &str) -> usize {
-    if text.is_ascii() {
-        text.len()
-    } else {
-        text.encode_utf16().count()
-    }
+    cutter: Cutter,
 }
 
 impl Pieces {
@@ -205,69 +195,35 @@ impl Pieces {
                 .filter(|(_, records)| !records.is_empty())
                 .collect(),
             place: Place::Header,
-            pending: String::new(),
-            start: 0,
-            units: 0,
+            cutter: Cutter::default(),
         }
     }
 
     /// The next piece: `size` UTF-16 code units, one fewer where a surrogate
     /// pair would straddle its end, or what is left at the end; none past it.
     pub fn next(&mut self, rows: &Records, size: usize) -> Option<String> {
-        let size = size.max(2);
-        while self.units <= size {
-            self.pending.drain(..self.start);
-            self.start = 0;
-            let before = self.pending.len();
-            if !self.advance(rows) {
-                if self.pending.is_empty() {
-                    return None;
-                }
-                self.units = 0;
-                return Some(std::mem::take(&mut self.pending));
-            }
-            self.units += units(&self.pending[before..]);
-        }
-        let left = &self.pending[self.start..];
-        let (cut, taken) = if left.len() == self.units {
-            (size, size)
-        } else {
-            let mut taken = 0;
-            let cut = left
-                .char_indices()
-                .find(|&(_, c)| {
-                    if taken + c.len_utf16() > size {
-                        return true;
-                    }
-                    taken += c.len_utf16();
-                    false
-                })
-                .map_or(left.len(), |(at, _)| at);
-            (cut, taken)
-        };
-        let piece = left[..cut].to_owned();
-        self.start += cut;
-        self.units -= taken;
-        Some(piece)
+        let mut cutter = std::mem::take(&mut self.cutter);
+        let piece = cutter.next(size, |out| Ok::<_, Infallible>(self.advance(rows, out)));
+        self.cutter = cutter;
+        piece.unwrap_or_else(|never| match never {})
     }
 
     /// The whole text left.
     pub fn text(&mut self, rows: &Records) -> String {
-        while self.advance(rows) {}
-        self.units = 0;
-        self.pending.drain(..std::mem::take(&mut self.start));
-        std::mem::take(&mut self.pending)
+        let mut cutter = std::mem::take(&mut self.cutter);
+        let text = cutter.rest(|out| Ok::<_, Infallible>(self.advance(rows, out)));
+        self.cutter = cutter;
+        text.unwrap_or_else(|never| match never {})
     }
 
-    // Writes the next record, or the header or end, into `pending`; false once closed.
-    fn advance(&mut self, rows: &Records) -> bool {
+    // Writes the next record, or the header or end, into `out`; false once closed.
+    fn advance(&mut self, rows: &Records, out: &mut String) -> bool {
         let Pieces {
             spec,
             numbering,
             writer,
             after,
             place,
-            pending: out,
             ..
         } = self;
         match *place {

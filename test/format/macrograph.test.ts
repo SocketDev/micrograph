@@ -451,6 +451,23 @@ describe('macrographText', () => {
     )
   })
 
+  it('reads on past a refused change to its values, but not past a kept one', async () => {
+    const { store, producer, workspace } = replaced(newStore())
+    const other = store.add({ kind: 'producer', tool: 'other', workspaces: [workspace] })
+    const overlays = new MicroSBOMOverlays(store, ANY)
+    overlays.set('example.any', [producer], 'x')
+    const text = await overlays.writtenMacrograph()
+    try {
+      expect(await text.next(16)).not.toBeNull()
+      expect(() => overlays.set('example.any', [workspace], 'y')).toThrow()
+      expect(await text.next(16)).not.toBeNull()
+      overlays.set('example.any', [other], 'y')
+      await expect(text.next(16)).rejects.toThrow(/changed since the text began/)
+    } finally {
+      text.close()
+    }
+  })
+
   it('writes a value as deep as values nest, and refuses a deeper one', async () => {
     const { store, producer } = replaced(newStore())
     const overlays = new MicroSBOMOverlays(store, ANY)
@@ -489,6 +506,24 @@ describe('macrographText', () => {
     expect(() => macrographText(nested(GRAPH_MAX_DEPTH + 1))).toThrow(
       new TypeError(`A macrograph nests deeper than ${GRAPH_MAX_DEPTH}`),
     )
+  })
+
+  it('refuses a macrograph that is not I-JSON, or not JSON', () => {
+    const macrograph = (tool: string): MicroSBOMMacrograph => ({
+      spec: 'micro-sbom',
+      encoding: 'macrograph',
+      version: 1,
+      producers: [{ tool, workspaces: [] }],
+    })
+    expect(() => macrographText(macrograph('\ud800'))).toThrow(new TypeError('A string that has a lone surrogate is not I-JSON'))
+    expect(() => macrographText(macrograph('\ufffe'))).toThrow(new TypeError('A string that has noncharacter U+FFFE is not I-JSON'))
+    const valued = (value: JsonValue): MicroSBOMMacrograph => ({
+      spec: 'micro-sbom',
+      encoding: 'macrograph',
+      version: 1,
+      producers: [{ tool: 'example', workspaces: [], overlays: { value } }],
+    })
+    expect(() => macrographText(valued(Number.NaN))).toThrow(new TypeError('NaN is not a JSON number'))
   })
 
   it('writes an empty list or object as one, however deep', async () => {
