@@ -6,7 +6,7 @@ use foldhash::fast::RandomState;
 use crate::overlay::chunks::{MAX_VALUE_DEPTH, deeper};
 use crate::overlay::declarations::{ReadDeclarations, read_declarations};
 use crate::overlay::error::{Read, refused};
-use crate::overlay::json::{Id, Pool};
+use crate::overlay::json::{Id, Pool, ValueCopies};
 use crate::overlay::owners::Owners;
 use crate::overlay::registry::{Declaration, Registry, declaration_block};
 use crate::overlay::subject_graph::Graph;
@@ -20,8 +20,6 @@ use crate::store::{Numbering, Pieces, Store};
 use crate::util::i_json::i_json_text;
 use crate::util::seeded::{HashMap, HashSet};
 use crate::work::{Done, Fail, error};
-
-pub type ValueCopies = HashMap<Id, Id>;
 
 // `text` as a value of `values`; `what` names it in a refusal.
 fn parse(values: &mut Pool, what: impl Fn() -> String, text: &str) -> Read<Id> {
