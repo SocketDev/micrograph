@@ -451,6 +451,23 @@ describe('macrographText', () => {
     )
   })
 
+  it('reads on past a refused change to its values, but not past a kept one', async () => {
+    const { store, producer, workspace } = replaced(newStore())
+    const other = store.add({ kind: 'producer', tool: 'other', workspaces: [workspace] })
+    const overlays = new MicroSBOMOverlays(store, ANY)
+    overlays.set('example.any', [producer], 'x')
+    const text = await overlays.writtenMacrograph()
+    try {
+      expect(await text.next(16)).not.toBeNull()
+      expect(() => overlays.set('example.any', [workspace], 'y')).toThrow()
+      expect(await text.next(16)).not.toBeNull()
+      overlays.set('example.any', [other], 'y')
+      await expect(text.next(16)).rejects.toThrow(/changed since the text began/)
+    } finally {
+      text.close()
+    }
+  })
+
   it('writes a value as deep as values nest, and refuses a deeper one', async () => {
     const { store, producer } = replaced(newStore())
     const overlays = new MicroSBOMOverlays(store, ANY)
