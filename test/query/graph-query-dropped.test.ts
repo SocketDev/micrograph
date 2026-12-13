@@ -27,8 +27,8 @@ describe('dropped', () => {
     const of = async (id: string, options: Parameters<typeof Q.dropped>[1]) =>
       (await valueOf(engine, Q.dropped(Q.nodes('package', 'id', id), options), 'dropped')).value.listings
     expect(await of(GUAVA, { cross: 'all', bySource: true })).toEqual([item(15, [5], [1]), item(16, [5, 9], [0, 1])])
-    expect(await of(JIMFS, { cross: 'all', bySource: true })).toEqual([item(16, [9, 10], [0])])
-    expect(await of(JIMFS, { bySource: true })).toEqual([item(16, [9, 10], [0, 2])])
+    expect(await of(JIMFS, { cross: 'all', bySource: true })).toEqual([])
+    expect(await of(JIMFS, { bySource: true })).toEqual([])
     expect(await of(GUAVA, { cross: 'all' })).toEqual([item(undefined, [5, 9], [0, 1])])
   })
 

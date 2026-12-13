@@ -41,8 +41,10 @@ MicroSBOM is a spec: one directed graph whose nodes have kinds. Producers each r
 | `dependency` | `unresolved`, `incomplete` (a package dependency's) | either `package` → package (one) or `member` → member (one); `dependsOn` → dependency (set) |
 | `package` | `id` | — |
 
-- **dependency:** a package (a `package` edge) or a module (a `member` edge, which brings that member in), with what it brings in. Its subtree is read through a dependency group: each `dependsOn` edge points at the usual dependency of its package or member, and a group whose resolution uses another says so with a replacement (§5).
-- **Lists that may not be all.** A package dependency's `dependsOn` and a group's `direct` are all it brings in, unless it is marked:
+- **dependency:** a package (a `package` edge) or a module (a `member` edge), and what it brings in, its `dependsOn`. A group's `direct` and a dependency's `dependsOn` point at dependencies, never at a package or member directly, so dependents that see one package or member differently each have a dependency on it of their own, without restating it.
+  - A module dependency's `member` edge says only which member it is. What the module brings in is its `dependsOn`, as its dependent sees it; the member's own groups are not read through it.
+  - Its subtree is read through a dependency group: each `dependsOn` edge points at the usual dependency of its package or member, and a group whose resolution uses another says so with a replacement (§5).
+- **Lists that may not be all.** A dependency's `dependsOn` and a group's `direct` are all it brings in, unless it is marked:
   - `unresolved`: more may exist. The producer does not know all it brings in, as when a dependency names the package and could not resolve it, or its input does not state all it brings in. What it lists, it knows.
   - `unresolved` and `incomplete`: more exist.
 - **replacement:** two dependencies of one package or member. Reading a group that lists it, every `dependsOn` edge to `from` goes to `to`, in one step.
@@ -262,7 +264,7 @@ A node or batch may list a target more than once. Before it checks a rule, the b
 - **This rule is part of MicroSBOM's meaning.** Changing it is a new version (§9).
 
 **Lockfile form.** How a workspace's dependency groups' trees are recorded, so that a difference deep in one group's tree is stated once, not by a copy of every dependency above it.
-- **Reading a tree.** A group's tree starts at its `direct` dependencies and follows `dependsOn`, where an edge to one of the group's replacements' `from` goes to its `to`. A module dependency's `member` edge leads to that member, whose own groups are read with their own replacements. A workspace's `unreached` are read with no replacements. A dependency a member declares (`declarations`, §8) is read through each of its member's groups that reach it, whatever they read below it, or as unreached when none does.
+- **Reading a tree.** A group's tree starts at its `direct` dependencies and follows `dependsOn`, where an edge to one of the group's replacements' `from` goes to its `to`. A module dependency is read as a package dependency is: through its `dependsOn`, never its `member` edge. A workspace's `unreached` are read with no replacements. A dependency a member declares (`declarations`, §8) is read through each of its member's groups that reach it, whatever they read below it, or as unreached when none does.
 - **Exact edges.** A group's tree reaches a package or member *twice* when it reaches it with two different trees, each written out in full. In that group the edges to it are exact. Every edge of a workspace's `unreached` dependencies, which no group reads, is exact. Both follow from the trees alone.
 - **Readings.** A group reads each dependency its tree reaches as a reading: its package or member, whether it is unresolved or incomplete, and for each edge the package or member it leads to, or, for an exact edge, the reading it leads to. Alike readings are one reading, by §5's one rule.
 - **The usual dependency.** Of the readings of one package or member that a workspace's groups have, the usual one is the one most of those groups have. Two readings that stand for one dependency still count apart. A tie goes to the reading that sorts first: by its children's packages and members (packages before members, a package by its `id` in code-unit order, a member by its key), a resolved reading before an unresolved one, and that before an incomplete one, then by its edges as §6 ranks nodes, an edge to a package or member before any exact edge, and an exact edge by the rank of its reading. No choice depends on another, so all are made at once.
@@ -591,7 +593,7 @@ The reader's edges are some of the extended spec's, so W6 and W10's order of ref
 
 ## 10. Example
 
-A Maven reactor: modules `a` and `b` share a parent. `a` uses guava, which uses failureaccess 1.0.2, and declares guava in `a/pom.xml`. `b` depends on module `a` and on jimfs, which uses guava, and `b` manages failureaccess to 1.0.1.
+A Maven reactor: modules `a` and `b` share a parent. `a` uses guava at compile scope, which uses failureaccess 1.0.2, and declares guava in `a/pom.xml`. `b` depends on module `a` and on jimfs, which uses guava, and `b` manages failureaccess to 1.0.1.
 
 ```json
 {
@@ -608,7 +610,7 @@ A Maven reactor: modules `a` and `b` share a parent. `a` uses guava, which uses 
     {"p":1},
     {"d":[0],"p":2},
     {"d":[1],"p":3},
-    {"m":0},
+    {"d":[1],"m":0},
     {"p":0},
     {"d":[4],"p":2}
   ],
@@ -650,7 +652,8 @@ A Maven reactor: modules `a` and `b` share a parent. `a` uses guava, which uses 
 
 - Each reference within a block points back; module `a`'s dependency 3 names member 0, in a later block.
 - The same guava dependency 1 serves both of `a`'s dependency groups.
-- jimfs's `dependsOn` points at guava's usual dependency 1: two groups use it, one uses the other. `b`'s group replaces it with guava on failureaccess 1.0.1 (dependency 5), so a difference below guava is stated once, not by a copy of jimfs.
+- `b`'s dependency on module `a` lists what `a` brings into `b` as Maven resolves `b` ([Introduction to the Dependency Mechanism](https://maven.apache.org/guides/introduction/introduction-to-dependency-mechanism.html)): `a`'s compile-scope guava, and below it failureaccess, which `b`'s dependency management sets to 1.0.1, as it "takes precedence over dependency mediation for transitive dependencies" (Dependency Management). Test scope "is not transitive" (Dependency Scope), so what only `a`'s `test` group used would not be brought in.
+- jimfs's and module `a`'s `dependsOn` point at guava's usual dependency 1: two groups use it, one uses the other. `b`'s group replaces it with guava on failureaccess 1.0.1 (dependency 5), so a difference below guava is stated once, not by a copy of jimfs or of module `a`.
 - guava is direct in `a`'s groups, and a group's `direct` points at the dependency it uses, so those need no replacement.
 - Packages sort by `id` in code-unit order; members sort by key, so the root is member 2.
 - `a`'s two groups are one `main` and one `test` node: nothing in the core says `test` is for development. A host that needs that registers an overlay on groups.
@@ -727,7 +730,7 @@ The same document as a macrograph (§3a):
               },
               "dependsOn": [1]
             },
-            { "member": "org.example:a" },
+            { "member": "org.example:a", "dependsOn": [1] },
             {
               "package": {
                 "id": "pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar"
@@ -749,6 +752,6 @@ The same document as a macrograph (§3a):
 }
 ```
 
-- The workspace numbers its own dependencies: guava is 1, and `b`'s replacement goes from 1 to guava on failureaccess 1.0.1 (5).
+- The workspace numbers its own dependencies: guava is 1, and `b`'s replacement goes from 1 to guava on failureaccess 1.0.1 (5), for jimfs and module `a` alike.
 - Module `a`'s dependency (3) names its member by key.
 - Each overlay value sits on its subject: `definedAt` on each member, `environment` on the workspace, `producer` on the producer, and `a`'s declaration of guava in `a`'s `dependencies`, by guava's index.

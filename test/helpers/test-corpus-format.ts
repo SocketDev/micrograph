@@ -285,7 +285,7 @@ function exampleInput(): { nodes: BuilderNode[]; values: BuilderValue[] } {
   const test = add({ type: 'dependencyGroup', name: 'test', direct: [usesGuava] })
   const memberA = add({ type: 'member', key: 'org.example:a', package: a, dependencyGroups: [main, test] })
   const usesJimfs = add({ type: 'dependency', package: jimfs, dependsOn: [usesGuava] })
-  const usesA = add({ type: 'dependency', member: memberA })
+  const usesA = add({ type: 'dependency', member: memberA, dependsOn: [usesGuava] })
   const usesOlder = add({ type: 'dependency', package: older })
   const usesGuavaOlder = add({ type: 'dependency', package: guava, dependsOn: [usesOlder] })
   const replaced = add({ type: 'replacement', from: usesGuava, to: usesGuavaOlder })

@@ -450,15 +450,15 @@ RS §10's micrograph.
    {"package":1,"source":16,"chains":[[13,8,1],[13,8,3]],"paths":[4,5],"total":2}]
   ```
 
-  - `a` reads 1.0.2 through guava (6) in `main` (12) and `test` (14). `b` reaches it only by crossing from its dependency on `a` (8) into both, so its paths continue `a`'s chains 1 and 3. Its own reading rewrites jimfs's guava (6) to 10, which brings in 1.0.1.
+  - `a` reads 1.0.2 through guava (6) in `main` (12) and `test` (14). `b` reaches it only by crossing from its dependency on `a` (8) into both, so its paths continue `a`'s chains 1 and 3. Its own reading rewrites guava (6) to 10, below jimfs and its dependency on `a` alike, which brings in 1.0.1.
   - With `cross: "matching"`, `b`'s `main` enters only `a`'s `main` (12), and `b`'s total is 1.
 - `depth` of `paths("group", "all", nodes("member"), deps(failureaccess 1.0.2))` with `bySource` is `[{"source":15,"target":5,"depth":2}, {"source":16,"target":5,"depth":3}]`, the lengths of `why`'s first paths; without, `[{"target":5,"depth":2}]`.
 - `introducedBy` of the same package with `cross: "all"` is `[[19,18,15,12,6], [19,18,15,14,6], [19,18,16,13,8]]`.
-  - With `byPackage`, over every package, it gives failureaccess 1.0.1 (0) `[[19,18,16,13,7]]`, failureaccess 1.0.2 (1) the three above, guava (2) those and `b`'s jimfs, `[19,18,16,13,7]`, and jimfs (3) `[[19,18,16,13,7]]`.
+  - With `byPackage`, over every package, it gives failureaccess 1.0.1 (0) `[[19,18,16,13,7], [19,18,16,13,8]]`, through jimfs and module `a`, failureaccess 1.0.2 (1) the three above, guava (2) those and `b`'s jimfs, `[19,18,16,13,7]`, and jimfs (3) `[[19,18,16,13,7]]`.
 - `dependents` of failureaccess 1.0.1 is `[2, 3]`: in `b`'s reading, jimfs steps to the replacing guava (10), which brings in 1.0.1. With `depth: 1` it is `[2]`.
 - `dependencies` of jimfs is `[0, 2]`, by the same reading. With `depth: 1` it is `[2]`. `follow(steps("group", deps(jimfs)), "subject")`, unrewritten, is `[1, 2]`.
 - `dropped` of guava with `cross: "all"` and `bySource` gives `a` (15) nodes `[5]` and packages `[1]`, and `b` (16) nodes `[5, 9]` and packages `[0, 1]`: under its replacing guava `b` loses 1.0.1, and beyond its crossing `a`'s 1.0.2.
-  - Of jimfs, only `b`, with nodes `[9, 10]` and packages `[0]`: guava 10 goes, but guava stays, since `b` still reads `a`'s guava (6) through the crossing. Without `cross`, the packages are `[0, 2]`.
+  - Of jimfs, nothing: `b` still reads guava 10 and failureaccess 1.0.1 through its dependency on module `a`.
 - `dominators` of failureaccess 1.0.2 with `cross: "all"` and `bySource` gives `a` (15) none, since its `main` and `test` reach it apart, and `b` (16) chains `[[13, 8]]`: every path from `b` crosses at its dependency on `a`.
 - `variants()` is `[{"workspace":[19,18],"package":2,"dependencies":[6,10]}]`: guava is read with failureaccess 1.0.2 and with 1.0.1.
 - `countBy(subjects("workspace"), "environment", by: ["java"])` is `[{"count":1,"key":"21.0.3"}]`.
