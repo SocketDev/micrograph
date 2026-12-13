@@ -68,7 +68,7 @@ type ChunkIdentity<'a> = (&'a str, Id, &'a [(Symbol, Id)]);
 #[allow(clippy::too_many_arguments)]
 pub fn overlay_problems(
     spec: Arc<Spec>,
-    text: &str,
+    json: impl AsRef<[u8]>,
     layout: &Layout,
     records: Arc<Records>,
     registry: &Registry,
@@ -77,6 +77,8 @@ pub fn overlay_problems(
     tree_budget: f64,
     kept: &[&str],
 ) -> Read<OverlayProblems> {
+    // A document whose core breaks none is I-JSON already.
+    let text = std::str::from_utf8(json.as_ref()).map_err(text_refused)?;
     let Document {
         owners,
         mut pool,
@@ -109,6 +111,7 @@ pub fn overlay_problems(
         Some(budget) => budget,
         None => item_budget(text)?,
     };
+    drop(json);
     let chunks = &spec.chunks.name;
     let mut chunk_at: HashMap<ChunkIdentity, usize> = HashMap::default();
     let mut ordered: Vec<_> = overlay.chunks.iter().collect();
@@ -363,12 +366,12 @@ pub struct ValidateOptions {
 /// they name.
 pub fn validate(
     spec: &Arc<Spec>,
-    json: &[u8],
+    json: impl AsRef<[u8]>,
     registry: &Registry,
     built_ins: impl Into<Arc<Registry>>,
     options: ValidateOptions,
 ) -> Read<Validation> {
-    let core = core_graph(spec, json)?;
+    let core = core_graph(spec, json.as_ref())?;
     let mut found = Validation {
         unknown: core.unknown,
         ..Validation::default()
@@ -382,8 +385,6 @@ pub fn validate(
     } else {
         Vec::new()
     };
-    // The core rules read the text as I-JSON already.
-    let text = std::str::from_utf8(json).map_err(text_refused)?;
     let records = Arc::new(records);
     let declared: Vec<(&str, &str)> = extensions
         .iter()
@@ -402,7 +403,7 @@ pub fn validate(
         unknown,
     } = overlay_problems(
         spec.clone(),
-        text,
+        json,
         &layout,
         records.clone(),
         registry,

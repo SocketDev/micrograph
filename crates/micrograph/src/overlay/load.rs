@@ -736,13 +736,13 @@ pub struct Loaded {
 /// checks refuse.
 pub fn load(
     spec: Arc<Spec>,
-    json: &[u8],
+    json: impl AsRef<[u8]>,
     records: Arc<Records>,
     registry: &Registry,
     built_ins: impl Into<Arc<Registry>>,
     options: LoadOptions,
 ) -> Read<Loaded> {
-    let text = text_break(json)?;
+    let text = text_break(json.as_ref())?;
     let Document {
         owners,
         mut pool,
@@ -752,6 +752,7 @@ pub fn load(
         Some(budget) => budget,
         None => item_budget(text)?,
     };
+    drop(json);
     let graph = Graph::new(&spec, records);
     let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(options.tree_budget));
     let read = read_overlays(&spec, &owners, &overlay, &mut pool, &mut trees, budget);

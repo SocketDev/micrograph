@@ -495,7 +495,7 @@ pub struct LoadTask {
     store: Shared,
     spec: Arc<Spec>,
     size: u32,
-    document: Copied<u8>,
+    document: Vec<u8>,
     registry: Arc<Registry>,
     built_ins: Arc<Registry>,
     options: LoadOptions,
@@ -580,7 +580,7 @@ impl Task for LoadTask {
         let loaded = caught(|| {
             load_overlays(
                 self.spec.clone(),
-                &self.document,
+                std::mem::take(&mut self.document),
                 records,
                 &self.registry,
                 self.built_ins.clone(),
@@ -630,7 +630,7 @@ pub fn load_overlays_of(
         store: store.shared(),
         spec: store.spec().clone(),
         size,
-        document,
+        document: document.into_vec(),
         registry,
         built_ins,
         options: LoadOptions {
