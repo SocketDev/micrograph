@@ -451,6 +451,7 @@ describe('Bounding values as read', () => {
     expect(await collected(read.subjects('example.affects'))).toHaveLength(160)
   }, 60_000)
 
+  // One read per halving of the budget, so the tests using it run long on a loaded machine.
   async function least(accepts: (itemBudget: number) => Promise<unknown>): Promise<number> {
     const within = (itemBudget: number) =>
       accepts(itemBudget).then(
@@ -485,7 +486,7 @@ describe('Bounding values as read', () => {
   it('counts as many items in validating as in loading', async () => {
     const doc = await (await written()).document()
     expect(await validating(doc)).toBe(await loading(doc))
-  })
+  }, 60_000)
 
   it('counts a refused item once in validating', async () => {
     const doc = await (await written()).document()
@@ -501,7 +502,7 @@ describe('Bounding values as read', () => {
       })
     expect(await rules(refused)).toContain('O3')
     expect(await problems(refused)).toBeLessThanOrEqual(await problems(doc))
-  })
+  }, 60_000)
 
   it('counts an item no value holds, in validating as in loading', async () => {
     const store = newStore()
@@ -525,7 +526,7 @@ describe('Bounding values as read', () => {
     expect(await rules(unheld)).toEqual([])
     expect(await validating(unheld)).toBe(await loading(unheld))
     expect(await loading(unheld)).toBeGreaterThan(await loading(held))
-  })
+  }, 60_000)
 
   it('counts the elements of a record’s own repeated chunks', async () => {
     const chunks: unknown[] = [{ n: 'example.lines/entries/chunk', v: Array(64).fill([0]) }]

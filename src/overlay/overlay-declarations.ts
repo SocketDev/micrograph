@@ -7,7 +7,6 @@ import {
   GraphSpecError,
   compileGraphDeclaredType,
   graphTypeJson,
-  isGraphUnion,
 } from '../graph/graph-spec.js'
 import { GraphOverlayError } from './overlay-forms.js'
 import {
@@ -243,9 +242,6 @@ export function readGraphDeclarations(
     if (unasked) {
       throw refused(name, `is declared using ${unasked.name}, which its type names not`)
     }
-    if (subject !== undefined && repeatable !== true && isGraphUnion(type)) {
-      throw refused(name, 'is declared single-valued with a union for its value')
-    }
     if (canonicalJson(graphTypeJson(type).json) !== canonicalJson(value)) {
       throw refused(name, 'is declared with a type not in its one spelling')
     }
@@ -389,11 +385,11 @@ function retyped(type: GraphValueType, keyOf: (shared: string) => string): Graph
     }
     case 'list': {
       const items = retyped(type.items, keyOf)
-      return items === type.items ? type : { type: 'list', items }
+      return items === type.items ? type : { ...type, items }
     }
     case 'map': {
       const values = retyped(type.values, keyOf)
-      return values === type.values ? type : { type: 'map', values }
+      return values === type.values ? type : { ...type, values }
     }
     case 'union': {
       const alternatives = new Map([...type.alternatives].map(([name, below]) => [name, retyped(below, keyOf)]))

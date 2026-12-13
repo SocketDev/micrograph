@@ -176,6 +176,8 @@ pub enum Node {
     IntroducedBy {
         packages: Box<Node>,
         cross: Option<Entry>,
+        #[serde(default, rename = "byPackage")]
+        by_package: bool,
     },
     Variants {
         workspaces: Option<Box<Node>>,
@@ -410,6 +412,7 @@ enum Sort {
     Dropped,
     Variants,
     CountBy,
+    Introduced,
     Explain,
 }
 
@@ -433,6 +436,7 @@ impl Sort {
             Sort::Dropped => "dropped".into(),
             Sort::Variants => "variants".into(),
             Sort::CountBy => "countBy".into(),
+            Sort::Introduced => "introducedBy".into(),
             Sort::Explain => "explain".into(),
         }
     }
@@ -1005,12 +1009,20 @@ impl<'a> Compiler<'a> {
                     sources,
                 }
             }
-            Node::IntroducedBy { packages, cross } => {
+            Node::IntroducedBy {
+                packages,
+                cross,
+                by_package,
+            } => {
                 let (domain, walk) = self.spec.domain_walk()?;
                 let uses = self.subject(domain.uses()?)?.name.clone();
                 crossed_into(walk, cross.is_some())?;
                 self.kinds_within(packages, &[domain.package], op, "packages", deeper)?;
-                Sort::Subjects(uses)
+                if *by_package {
+                    Sort::Introduced
+                } else {
+                    Sort::Subjects(uses)
+                }
             }
             Node::Variants { workspaces } => {
                 let (domain, _) = self.spec.domain_walk()?;

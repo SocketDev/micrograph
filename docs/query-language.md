@@ -77,7 +77,8 @@ Subjects ::= { op: "subjects", kind: Name, field?: Name, match?: Arg }      -- f
                negate: Bool, via?: Name }                                     -- via: §11
            | { op: "where", input: Subjects, overlay: Name, test: "match", match: Pred,
                negate: Bool, via?: Name }
-           | { op: "introducedBy", packages: Nodes, cross?: Entry }            -- §5
+           | { op: "introducedBy", packages: Nodes, cross?: Entry,
+               byPackage?: false }                                            -- §5
            | Set<Subjects> | Let<Subjects> | Ref
 Paths    ::= { op: "paths", walk: Name, cross?: Entry, sources: Nodes, targets: Nodes,
                within?: Nodes }
@@ -93,6 +94,8 @@ Answer   ::= { op: "count" | "all" | "reaches" | "graph" | "components", input: 
            | { op: "variants", workspaces?: Subjects }                         -- §5
            | { op: "countBy", input: Subjects, overlay: Name, by?: [Name*],
                via?: Name }                                                   -- §4.6
+           | { op: "introducedBy", packages: Nodes, cross?: Entry,
+               byPackage: true }                                              -- §5
            | { op: "explain", packages: Nodes, overlays: [Name*], sources?: Nodes,
                cross?: Entry }                                                -- §5
            | Let<Answer>
@@ -284,9 +287,11 @@ In MicroSBOM:
   - Ordered by `x`, then `s`. Partitions with no path are left out.
   - With `within`, its paths are read as in §4.4.
   - Cost: as `count` and `shortest k`.
-- **`introducedBy(packages, cross)`:** the direct dependencies that bring a package in.
+- **`introducedBy(packages, cross, byPackage)`:** the direct dependencies that bring a package in.
   - It gives the `use` subjects `(…, g, r)` with `r ∈ direct(g)` such that some path of `P(g, ·, ⋃ deps(x))` starts at `r`. The case `r ∈ deps(x)` counts.
   - Composing it from `all` would count and place every path. It is answered by one backward reachability per reading graph, read only at nodes with a path to `deps(x)` in some reading, at linear cost.
+  - With `byPackage`, an answer: per package `x` of `packages`, the uses `introducedBy({x}, cross)` gives. Packages with none are left out. Its items' uses united are `introducedBy(packages, cross)`.
+  - Cost with `byPackage`: as without, with its uses listed once, then per package one backward search from the states of `deps(x)`, linear in the states with a path to them and their edges, plus sorting its uses.
 - **`dependents(packages, depth, cross, within)`:** packages that bring a package in.
   - It gives the packages named by a node `a` in some source's reading, or in a workspace's `unreached` walk, with a path of 1 to `depth` edges (∞ without `depth`) from `a` to `deps(x)` in that reading, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
   - Reachability is per reading, because two dependencies of one package differ below (RS §5). So it is not `reverseSteps` lifted to packages.
@@ -357,6 +362,7 @@ Rule    ::= "param" | "limit"                              -- §9
 | `dropped` | `{source?, nodes: [Nat+], packages: [Nat*], unresolved: [Nat*], incomplete: [Nat*]}` | source; nodes, packages and caveat ascending |
 | `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in RS §8 order, then package |
 | `countBy` | `{count: Pos, key: Json}`, then `{none: Pos}` | key by its canonical JSON in code-unit order; `none` last, left out at 0 |
+| `introducedBy` by package | `{package, uses: [path+]}` | package; uses in RS §8 order |
 | `explain` | `{package, states: [[source, node]+], edges: [[Nat, Nat]*], attributions: [{state: Nat, overlay, subject: path, value}*]}` | package; states in position order; edges as indices into `states`, one per list entry, ascending; attributions by state, then overlay as given, then subject in RS §8 order |
 
 - A value's items are its list entries, but a `subjects` or `occurrences` value, and a `nodes` value given as every node of a kind but some, is one item. A stream's `items` chunks hold them in order; joined, they are the value. Each holds at least one item, but an empty value is one chunk. A stream option bounds the bytes of a chunk's items in the engine's encoding, which one item may exceed; where chunks break is the engine's, only their join is specified.
@@ -444,6 +450,7 @@ RS §10's micrograph.
   - With `cross: "matching"`, `b`'s `main` enters only `a`'s `main` (12), and `b`'s total is 1.
 - `depth` of `paths("group", "all", nodes("member"), deps(failureaccess 1.0.2))` with `bySource` is `[{"source":15,"target":5,"depth":2}, {"source":16,"target":5,"depth":3}]`, the lengths of `why`'s first paths; without, `[{"target":5,"depth":2}]`.
 - `introducedBy` of the same package with `cross: "all"` is `[[19,18,15,12,6], [19,18,15,14,6], [19,18,16,13,8]]`.
+  - With `byPackage`, over every package, it gives failureaccess 1.0.1 (0) `[[19,18,16,13,7]]`, failureaccess 1.0.2 (1) the three above, guava (2) those and `b`'s jimfs, `[19,18,16,13,7]`, and jimfs (3) `[[19,18,16,13,7]]`.
 - `dependents` of failureaccess 1.0.1 is `[2, 3]`: in `b`'s reading, jimfs steps to the replacing guava (10), which brings in 1.0.1. With `depth: 1` it is `[2]`.
 - `dependencies` of jimfs is `[0, 2]`, by the same reading. With `depth: 1` it is `[2]`. `follow(steps("group", deps(jimfs)), "subject")`, unrewritten, is `[1, 2]`.
 - `dropped` of guava with `cross: "all"` and `bySource` gives `a` (15) nodes `[5]` and packages `[1]`, and `b` (16) nodes `[5, 9]` and packages `[0, 1]`: under its replacing guava `b` loses 1.0.1, and beyond its crossing `a`'s 1.0.2.

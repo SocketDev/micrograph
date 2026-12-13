@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, expectTypeOf, it } from 'vitest'
 
 import { canonicalJson, isJsonObject } from '../../src/util/canonical-json.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../../src/overlay/overlay-records.js'
@@ -2392,38 +2392,69 @@ describe('Lists of items', () => {
 })
 
 describe('defineGraphOverlayRegistry', () => {
-  it('refuses a single-valued overlay whose value is a union, and writes a repeatable one', async () => {
+  it('checks minItems, hex bytes and null, and types a list of minItems 1 or more non-empty', async () => {
+    const registry = defineGraphOverlayRegistry({
+      ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+      'example.tags': { subject: 'package', repeatable: false, value: { type: 'list', items: { type: 'string' }, minItems: 2 } },
+      'example.limits': { subject: 'package', repeatable: false, value: { type: 'map', values: { type: 'natural' }, minItems: 1 } },
+      'example.digest': { subject: 'package', repeatable: false, value: { type: 'hex', bytes: 2 } },
+      'example.withdrawn': { subject: 'package', repeatable: false, value: { type: 'null' } },
+    })
+    type Values = GraphOverlayValues<typeof registry>
+    expectTypeOf<Values['example.tags']>().toEqualTypeOf<readonly [string, ...string[]]>()
+    expectTypeOf<Values['example.withdrawn']>().toEqualTypeOf<null>()
+    const { store, guava } = reactor(newStore())
+    const overlays = new MicroSBOMOverlays(store, registry)
+    for (const [name, value] of [['example.tags', ['a']], ['example.limits', {}], ['example.digest', 'ab'], ['example.withdrawn', false]] as const) {
+      expect(() => overlays.state(name, [guava], value)).toThrow(/refuses/)
+    }
+    overlays.set('example.tags', [guava], ['a', 'b'])
+    overlays.set('example.limits', [guava], { cpu: 2 })
+    overlays.set('example.digest', [guava], 'abcd')
+    overlays.set('example.withdrawn', [guava], null)
+    const doc = await overlays.document()
+    expect(await validateMicroSBOM(JSON.stringify(doc), registry)).toEqual([])
+    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, registry)
+    const subject = [await packageIn(read.store, GUAVA)]
+    expect(read.get('example.withdrawn', subject)).toBeNull()
+    expect(read.get('example.digest', subject)).toBe('abcd')
+    expect(await read.document()).toEqual(doc)
+    for (const value of [{ type: 'list', items: { type: 'string' }, minItems: 0 }, { type: 'hex', bytes: 1.5 }] as const) {
+      expect(() => defineGraphOverlayRegistry({ 'example.t': { subject: 'package', repeatable: false, value } })).toThrow(
+        /no whole number of 1 or more/,
+      )
+    }
+  })
+
+  it.each([
+    [false, ['example.either', 'example.either/count', 'example.either/text']],
+    [true, ['example.either', 'example.either//count', 'example.either//text']],
+  ])('writes a union overlay, repeatable %s, as items of its own space', async (repeatable, names) => {
     const either = graphTypeDeclaration({
       type: 'union',
       alternatives: { text: { type: 'string' }, count: { type: 'natural' } },
     })
-    expect(() =>
-      defineGraphOverlayRegistry({ 'example.either': { subject: 'package', repeatable: false, value: either } }),
-    ).toThrow(
-      'Overlay example.either has a union for its value, which no record of its own holds',
-    )
-    const repeatable = defineGraphOverlayRegistry({
+    const registry = defineGraphOverlayRegistry({
       ...MICRO_SBOM_OVERLAY_DECLARATIONS,
-      'example.either': { subject: 'package', repeatable: true, value: either },
+      'example.either': { subject: 'package', repeatable, value: either },
     })
-    const { store, guava } = reactor(newStore())
-    const overlays = new MicroSBOMOverlays(store, repeatable)
-    for (const value of [7, 'seven']) {
-      overlays.set('example.either', [guava], value)
-    }
+    const { store, guava, failureaccess } = reactor(newStore())
+    const overlays = new MicroSBOMOverlays(store, registry)
+    overlays.set('example.either', [guava], 7)
+    overlays.claimOf('example.either', [guava], 'seven')
+    overlays.set('example.either', [failureaccess], 'seven')
     const doc = await overlays.document()
-    expect(
-      (doc.o ?? []).map(record => record.n),
-    ).toEqual(['example.either', 'example.either//count', 'example.either//text'])
-    expect(await validateMicroSBOM(JSON.stringify(doc), repeatable)).toEqual([])
-    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, repeatable)
+    expect((doc.o ?? []).map(record => record.n)).toEqual(names)
+    expect(await validateMicroSBOM(JSON.stringify(doc), registry)).toEqual([])
+    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, registry)
     expect(read.all('example.either', [await packageIn(read.store, GUAVA)])).toEqual(['seven', 7])
     expect(await read.document()).toEqual(doc)
+    const count = names[1]
     const misplaced = {
       ...doc,
-      o: (doc.o ?? []).map(record => (record.n === 'example.either//count' ? { ...record, e: ['six'] } : record)),
+      o: (doc.o ?? []).map(record => (record.n === count ? { ...record, e: ['six'] } : record)),
     }
-    expect(await validateMicroSBOM(JSON.stringify(misplaced), repeatable)).toMatchObject([
+    expect(await validateMicroSBOM(JSON.stringify(misplaced), registry)).toMatchObject([
       { rule: 'O3', detail: expect.stringContaining('in an alternative not the first that accepts it') },
     ])
   })

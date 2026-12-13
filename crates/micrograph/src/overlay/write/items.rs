@@ -85,7 +85,7 @@ fn entries(pool: &mut Pool, value: Id) -> Done<Vec<Id>> {
 
 fn elements(pool: &mut Pool, type_: &ValueType, value: Id) -> Done<Vec<Id>> {
     match (type_, pool.view(value)) {
-        (ValueType::Map(_), _) => entries(pool, value),
+        (ValueType::Map { .. }, _) => entries(pool, value),
         (_, View::Array(elements)) => Ok(elements.to_vec()),
         _ => error("A list type holds no list"),
     }
@@ -97,6 +97,21 @@ fn member_of(pool: &Pool, value: Id, member: &str) -> Option<Id> {
 }
 
 impl ItemWriter {
+    /// Collects an overlay's own value: a union there is an item of the overlay's space.
+    pub fn collect_own(
+        &mut self,
+        pool: &mut Pool,
+        spot: &str,
+        type_: &Type,
+        value: Id,
+    ) -> Done<()> {
+        let at = type_.resolved();
+        match &**at {
+            ValueType::Union(_) => self.item(pool, held_space(spot, at), value),
+            _ => self.collect(pool, spot, type_, value),
+        }
+    }
+
     pub fn collect(&mut self, pool: &mut Pool, spot: &str, type_: &Type, value: Id) -> Done<()> {
         let at = type_.resolved();
         match &**at {
@@ -110,7 +125,7 @@ impl ItemWriter {
             ValueType::Object { .. } | ValueType::Named { shared: true, .. } => {
                 self.item(pool, held_space(spot, at), value)
             }
-            ValueType::List(_) | ValueType::Map(_) => {
+            ValueType::List { .. } | ValueType::Map { .. } => {
                 let space = element_space(spot, at);
                 for element in elements(pool, at, value)? {
                     self.item(pool, space.clone(), element)?;
@@ -170,10 +185,10 @@ impl ItemWriter {
     pub fn space_of(&self, spot: &str, type_: &Type) -> Option<usize> {
         let at = type_.resolved();
         let id = match &**at {
-            ValueType::Object { .. } | ValueType::Named { shared: true, .. } => {
-                held_space(spot, at).id
-            }
-            ValueType::List(_) | ValueType::Map(_) => element_space(spot, at).id,
+            ValueType::Object { .. }
+            | ValueType::Named { shared: true, .. }
+            | ValueType::Union(_) => held_space(spot, at).id,
+            ValueType::List { .. } | ValueType::Map { .. } => element_space(spot, at).id,
             _ => return None,
         };
         self.space_at.get(&id).copied()
@@ -196,16 +211,16 @@ impl ItemWriter {
                 .map_or_else(|| error(format!("{spot} holds no such item")), Ok)
         };
         Ok(match &**at {
-            ValueType::Object { .. } | ValueType::Named { shared: true, .. } => {
-                Written::Number(number_of(value)?)
-            }
-            ValueType::List(_) | ValueType::Map(_) => Written::Numbers(
+            ValueType::Object { .. }
+            | ValueType::Named { shared: true, .. }
+            | ValueType::Union(_) => Written::Number(number_of(value)?),
+            ValueType::List { .. } | ValueType::Map { .. } => Written::Numbers(
                 elements(pool, at, value)?
                     .into_iter()
                     .map(number_of)
                     .collect::<Done<Vec<u64>>>()?,
             ),
-            ValueType::Hex => match pool.view(value) {
+            ValueType::Hex { .. } => match pool.view(value) {
                 View::Text(hex) => {
                     let base64 = hex_base64(hex);
                     Written::Value(pool.text(&base64)?)

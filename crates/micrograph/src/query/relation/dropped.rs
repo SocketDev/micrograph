@@ -350,7 +350,7 @@ mod tests {
     use super::Relation;
     use crate::graph::records::Records;
     use crate::query::model::Model;
-    use crate::query::relation::{Bounds, Reading};
+    use crate::query::relation::{Answers, Bounds, Reading};
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
     use crate::util::bytes::HeapBytes;
@@ -362,9 +362,12 @@ mod tests {
         let records = Records::parse(&spec, ROUTE_DOCUMENT).expect("records");
         let model = Model::testing(&spec, "route", records);
         let from = spec.walks[model.walk].from;
+        let reach = Bounds {
+            answers: Answers::Reach,
+            ..Bounds::default()
+        };
         let (reading, _held) =
-            Reading::read(&model, from, &[6, 7], Bounds::default(), &mut unmetered())
-                .expect("read");
+            Reading::read(&model, from, &[6, 7], reach, &mut unmetered()).expect("read");
         let relation =
             Relation::build(Arc::new(reading), &[0], &[0, 2, 3], &mut unmetered()).expect("build");
         let held = |keep: bool| {

@@ -231,6 +231,15 @@ impl SubjectSet {
         })
     }
 
+    /// Every path of its subjects, in the spec's subject order.
+    pub fn ordered_paths(&self, space: &mut Space, work: &mut Work) -> Done<Held<Vec<i32>>> {
+        let mut paths = Held::new(work);
+        self.each_path(space, work, &mut |_, path| {
+            paths.push_with(size_of_val(path), || path.to_vec())
+        })?;
+        space.in_subject_order(&self.kind, paths, work)
+    }
+
     pub fn each_row(
         &self,
         space: &mut Space,

@@ -6,6 +6,7 @@ pub mod engine;
 pub mod explain;
 pub mod grouped;
 pub mod hits;
+pub mod introduced;
 pub mod members;
 pub mod model;
 pub mod node;

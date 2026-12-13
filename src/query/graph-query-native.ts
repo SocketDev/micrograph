@@ -495,6 +495,7 @@ export type NativeQueryValue =
           | 'dropped'
           | 'variants'
           | 'countBy'
+          | 'introducedBy'
           | 'explain'
       }
     >

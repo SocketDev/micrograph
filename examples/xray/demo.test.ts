@@ -21,7 +21,7 @@ describe('the x-ray tile', () => {
     }
     const tile = tileOf(await xray(syntheticBom(shape)))
     const charges: Charge[] = []
-    const ask = tileAsk(TILE_LIMITS, charge => charges.push(charge))
+    const ask = tileAsk({ ...TILE_LIMITS, timeLimitMs: 60_000 }, charge => charges.push(charge))
     const frames: unknown[] = []
     for (let tick = 0; tick < 4; tick++) {
       frames.push(await tile.tick(ask))

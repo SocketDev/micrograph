@@ -417,7 +417,7 @@ impl<'a> RecordReader<'a> {
         uncounted: &mut Vec<Uncounted>,
     ) -> Counted {
         match &**type_.resolved() {
-            ValueType::List(_) => holding(self.list_items(
+            ValueType::List { .. } => holding(self.list_items(
                 &chunk_spot(owner, "value"),
                 written,
                 before,
@@ -852,7 +852,7 @@ impl<'a> RecordReader<'a> {
 
     fn decode(&mut self, owner: &str, written: Id, type_: &Type, before: u64) -> Read<Decoded> {
         let plain = Decoded::plain(written);
-        if !matches!(&**type_.resolved(), ValueType::List(_)) {
+        if !matches!(&**type_.resolved(), ValueType::List { .. }) {
             return Ok(plain);
         }
         let array = self.pool.as_array(written).map(<[Id]>::to_vec);

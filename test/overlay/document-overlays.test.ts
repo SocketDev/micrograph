@@ -37,14 +37,13 @@ describe('graphDocumentOverlays', () => {
     expect(listed.overlays.map(({ name }) => name)).toEqual(['declarations', 'definedAt', 'environment', 'producer'])
   })
 
-  it('refuses a registry whose single-valued overlay holds a union', async () => {
+  it('reads a registry whose single-valued overlay holds a union', async () => {
     const registry = registryOf(
       { type: 'union', alternatives: new Map<string, GraphValueType>([['a', { type: 'string' }], ['b', { type: 'natural' }]]) },
       false,
     )
-    await expect(graphDocumentOverlays(MICRO_SBOM_SPEC, DOCUMENT, registry, MICRO_SBOM_BUILT_INS)).rejects.toThrow(
-      'example.label is declared single-valued with a union for its value',
-    )
+    const listed = await graphDocumentOverlays(MICRO_SBOM_SPEC, DOCUMENT, registry, MICRO_SBOM_BUILT_INS)
+    expect(listed.overlays.map(({ name }) => name)).toEqual(['declarations', 'definedAt', 'environment', 'producer'])
   })
 })
 

@@ -209,7 +209,7 @@ fn typed(pred: &Pred, types: &[&ValueType], spot: &str) -> Done<()> {
             if !has(|type_| {
                 matches!(
                     type_,
-                    ValueType::String | ValueType::Hex | ValueType::Enum(_)
+                    ValueType::String | ValueType::Hex { .. } | ValueType::Enum(_)
                 )
             }) {
                 return none("a string");
@@ -220,7 +220,7 @@ fn typed(pred: &Pred, types: &[&ValueType], spot: &str) -> Done<()> {
             for type_ in types {
                 match type_ {
                     ValueType::Json => below.push(&ANY),
-                    ValueType::Map(values) => spread(values, &mut below),
+                    ValueType::Map { values, .. } => spread(values, &mut below),
                     ValueType::Object { properties, .. } => {
                         if let Some(at) = property_at(properties, name) {
                             spread(&properties[at].1, &mut below);
@@ -239,7 +239,7 @@ fn typed(pred: &Pred, types: &[&ValueType], spot: &str) -> Done<()> {
             for type_ in types {
                 match type_ {
                     ValueType::Json => below.push(&ANY),
-                    ValueType::List(items) => spread(items, &mut below),
+                    ValueType::List { items, .. } => spread(items, &mut below),
                     _ => {}
                 }
             }

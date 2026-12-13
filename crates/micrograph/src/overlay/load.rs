@@ -268,7 +268,10 @@ impl Registered<'_> {
     /// A subject's value: a repeatable overlay's is the list of its values.
     pub fn subject_type(&self) -> Type {
         match self.repeatable {
-            true => Arc::new(ValueType::List(self.value.clone())),
+            true => Arc::new(ValueType::List {
+                items: self.value.clone(),
+                min_items: 0.0,
+            }),
             false => self.value.clone(),
         }
     }

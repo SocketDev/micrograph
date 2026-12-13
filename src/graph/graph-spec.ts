@@ -127,14 +127,15 @@ export type GraphValueType =
       readonly value: GraphValueType
     }
   | { readonly type: 'string' }
-  // Lowercase hex digits, a byte's two at a time; written base64 (§8).
-  | { readonly type: 'hex' }
+  // Lowercase hex digits, a byte's two at a time, of `bytes` bytes where given; written base64 (§8).
+  | { readonly type: 'hex'; readonly bytes?: number }
   | { readonly type: 'natural' }
   | { readonly type: 'true' }
+  | { readonly type: 'null' }
   | { readonly type: 'boolean' }
   | { readonly type: 'enum'; readonly values: readonly string[] }
-  | { readonly type: 'map'; readonly values: GraphValueType }
-  | { readonly type: 'list'; readonly items: GraphValueType }
+  | { readonly type: 'map'; readonly values: GraphValueType; readonly minItems?: number }
+  | { readonly type: 'list'; readonly items: GraphValueType; readonly minItems?: number }
   | { readonly type: 'json' }
   | {
       // A value is written as the first alternative that accepts it.
@@ -244,6 +245,17 @@ function text(value: unknown, where: string): string {
   return typeof value === 'string' ? value : fail(where, 'is no string')
 }
 
+export function isGraphPos(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1
+}
+
+function positive(value: unknown, where: string): number | undefined {
+  if (value === undefined || isGraphPos(value)) {
+    return value
+  }
+  return fail(where, 'is no whole number of 1 or more')
+}
+
 function texts(value: unknown, where: string): string[] {
   return list(value, where).map((entry, at) => text(entry, `${where}[${at}]`))
 }
@@ -289,13 +301,14 @@ function setResolver(
 }
 
 /** The value types `valueType` reads (§8). */
-export const GRAPH_VALUE_TYPES: ReadonlySet<string> = new Set(['string', 'hex', 'natural', 'true', 'boolean', 'json', 'enum', 'list', 'map', 'object', 'union'])
+export const GRAPH_VALUE_TYPES: ReadonlySet<string> = new Set(['string', 'hex', 'natural', 'true', 'null', 'boolean', 'json', 'enum', 'list', 'map', 'object', 'union'])
 
 const VALUE_TYPE_MEMBERS: Readonly<Record<string, readonly string[]>> = {
   union: ['type', 'alternatives'],
+  hex: ['type', 'bytes'],
   enum: ['type', 'values'],
-  map: ['type', 'values'],
-  list: ['type', 'items'],
+  map: ['type', 'values', 'minItems'],
+  list: ['type', 'items', 'minItems'],
   object: ['type', 'properties', 'required'],
 }
 
@@ -324,14 +337,22 @@ function valueType(
   }
   const below = (member: unknown, at: string) =>
     valueType(member, named, at, canonical)
+  const minItems = () => {
+    const min = positive(spec['minItems'], `${where}.minItems`)
+    return min === undefined ? {} : { minItems: min }
+  }
   switch (spec['type']) {
     case 'string':
-    case 'hex':
     case 'natural':
     case 'true':
+    case 'null':
     case 'boolean':
     case 'json':
       return { type: spec['type'] }
+    case 'hex': {
+      const bytes = positive(spec['bytes'], `${where}.bytes`)
+      return bytes === undefined ? { type: 'hex' } : { type: 'hex', bytes }
+    }
     case 'union': {
       // A document's canonical JSON keeps no other order, and a JS object
       // lists integer-like names first.
@@ -355,9 +376,9 @@ function valueType(
     case 'enum':
       return { type: 'enum', values: texts(spec['values'], `${where}.values`) }
     case 'map':
-      return { type: 'map', values: below(spec['values'], `${where}.values`) }
+      return { type: 'map', values: below(spec['values'], `${where}.values`), ...minItems() }
     case 'list':
-      return { type: 'list', items: below(spec['items'], `${where}.items`) }
+      return { type: 'list', items: below(spec['items'], `${where}.items`), ...minItems() }
     case 'object': {
       const properties = new Map(
         entries(spec['properties'], `${where}.properties`).map(
@@ -641,9 +662,6 @@ export function compileOverlaySet(
         `${where}.value`,
       )
       const repeatable = flag(spec['repeatable'], `${where}.repeatable`, false)
-      if (!repeatable && isGraphUnion(value)) {
-        fail(`${where}.value`, 'is a union, which no record of its own holds')
-      }
       return {
         name,
         subject,
@@ -677,10 +695,12 @@ export function graphTypeJson(type: GraphValueType): GraphTypeJson {
       }
       case 'enum':
         return { type: at.type, values: [...at.values] }
+      case 'hex':
+        return at.bytes === undefined ? { type: at.type } : { type: at.type, bytes: at.bytes }
       case 'map':
-        return { type: at.type, values: json(at.values) }
+        return { type: at.type, values: json(at.values), ...(at.minItems === undefined ? {} : { minItems: at.minItems }) }
       case 'list':
-        return { type: at.type, items: json(at.items) }
+        return { type: at.type, items: json(at.items), ...(at.minItems === undefined ? {} : { minItems: at.minItems }) }
       case 'union':
         return {
           type: at.type,
@@ -717,10 +737,6 @@ export function compileGraphDeclaredType(
   )
 }
 
-export function isGraphUnion(type: GraphValueType): boolean {
-  return type.type === 'union' || (type.type === 'ref' && isGraphUnion(type.value))
-}
-
 // Chunk names (§8) start with their owner's name and a `/`.
 function refuseSlash(name: string, where: string): void {
   if (name.includes('/')) {
@@ -749,10 +765,12 @@ export function sameGraphValueType(
         y.values.length === x.values.length &&
         x.values.every((value, at) => y.values[at] === value)
       )
+    case 'hex':
+      return y.type === 'hex' && y.bytes === x.bytes
     case 'map':
-      return y.type === 'map' && sameGraphValueType(x.values, y.values)
+      return y.type === 'map' && y.minItems === x.minItems && sameGraphValueType(x.values, y.values)
     case 'list':
-      return y.type === 'list' && sameGraphValueType(x.items, y.items)
+      return y.type === 'list' && y.minItems === x.minItems && sameGraphValueType(x.items, y.items)
     case 'union':
       return (
         y.type === 'union' &&
@@ -787,6 +805,7 @@ function checkCost(type: GraphValueType): number {
     case 'string':
     case 'natural':
     case 'true':
+    case 'null':
     case 'boolean':
     case 'enum':
       return 0
@@ -806,8 +825,10 @@ export function graphValueCheck(
       return graphValueCheck(type.value)
     case 'string':
       return value => typeof value === 'string'
-    case 'hex':
-      return isGraphHex
+    case 'hex': {
+      const { bytes } = type
+      return bytes === undefined ? isGraphHex : value => isGraphHex(value) && value.length === 2 * bytes
+    }
     case 'union': {
       // Any alternative accepting will do, so the cheapest are tried first.
       const checks = [...type.alternatives.values()]
@@ -820,6 +841,8 @@ export function graphValueCheck(
         typeof value === 'number' && Number.isInteger(value) && value >= 0
     case 'true':
       return value => value === true
+    case 'null':
+      return value => value === null
     case 'boolean':
       return value => typeof value === 'boolean'
     case 'enum': {
@@ -828,12 +851,20 @@ export function graphValueCheck(
     }
     case 'map': {
       const check = graphValueCheck(type.values)
-      return value => isJson(value) && Object.values(value).every(check)
+      const min = type.minItems ?? 0
+      return value => {
+        if (!isJson(value)) {
+          return false
+        }
+        const values = Object.values(value)
+        return values.length >= min && values.every(check)
+      }
     }
     case 'list': {
       const check = graphValueCheck(type.items)
+      const min = type.minItems ?? 0
       return value => {
-        if (!Array.isArray(value)) {
+        if (!Array.isArray(value) || value.length < min) {
           return false
         }
         for (let at = 0; at < value.length; at++) {

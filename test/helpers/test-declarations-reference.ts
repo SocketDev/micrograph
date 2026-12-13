@@ -35,10 +35,12 @@ function spelled(
         return { ref: at.name }
       case 'enum':
         return { type: at.type, values: at.values }
+      case 'hex':
+        return { type: at.type, ...(at.bytes === undefined ? {} : { bytes: at.bytes }) }
       case 'map':
-        return { type: at.type, values: json(at.values) }
+        return { type: at.type, values: json(at.values), ...(at.minItems === undefined ? {} : { minItems: at.minItems }) }
       case 'list':
-        return { type: at.type, items: json(at.items) }
+        return { type: at.type, items: json(at.items), ...(at.minItems === undefined ? {} : { minItems: at.minItems }) }
       case 'union':
         return { type: at.type, alternatives: Object.fromEntries([...at.alternatives].map(([key, each]) => [key, json(each)])) }
       case 'object': {

@@ -18,13 +18,14 @@ use crate::util::stack::deeper;
 /// The type of a spot's own records' values (§8 Items): an item number, a list of them, or the value.
 pub fn written_type(type_: &Type) -> Type {
     match &**type_.resolved() {
-        ValueType::Object { .. } | ValueType::Named { shared: true, .. } => {
+        ValueType::Object { .. } | ValueType::Named { shared: true, .. } | ValueType::Union(_) => {
             Arc::new(ValueType::Natural)
         }
-        ValueType::List(_) | ValueType::Map(_) => {
-            Arc::new(ValueType::List(Arc::new(ValueType::Natural)))
-        }
-        ValueType::Hex => Arc::new(ValueType::String),
+        ValueType::List { .. } | ValueType::Map { .. } => Arc::new(ValueType::List {
+            items: Arc::new(ValueType::Natural),
+            min_items: 0.0,
+        }),
+        ValueType::Hex { .. } => Arc::new(ValueType::String),
         _ => type_.resolved().clone(),
     }
 }
@@ -35,9 +36,9 @@ pub fn written_apart(type_: &Type) -> bool {
         &**type_.resolved(),
         ValueType::Object { .. }
             | ValueType::Named { shared: true, .. }
-            | ValueType::List(_)
-            | ValueType::Map(_)
-            | ValueType::Hex
+            | ValueType::List { .. }
+            | ValueType::Map { .. }
+            | ValueType::Hex { .. }
             | ValueType::Union(_)
     )
 }
@@ -86,8 +87,8 @@ fn entry_type(values: &Type) -> Type {
 pub(crate) fn element_space(spot: &str, list: &ValueType) -> Space {
     let below = chunk_spot(spot, "");
     match list {
-        ValueType::List(items) => held_space(&below, items),
-        ValueType::Map(values) => Space {
+        ValueType::List { items, .. } => held_space(&below, items),
+        ValueType::Map { values, .. } => Space {
             id: below.into(),
             type_: entry_type(values),
             shared: false,
@@ -133,13 +134,16 @@ pub fn item_spot(owner: &str, spec: &Declaration, spot: &str) -> Option<ItemSpot
                 let (_, alternative) = alternatives
                     .iter()
                     .find(|(name, _)| pointer_token(name) == step)?;
+                // Only a single-valued overlay's own union has no space around it.
+                let space = over.unwrap_or_else(|| held_space(&at, &resolved));
                 if steps.is_empty() {
-                    return over.map(|space| ItemSpot {
+                    return (!alternative.is_union()).then(|| ItemSpot {
                         type_: alternative.clone(),
                         space,
                     });
                 }
                 type_ = alternative.clone();
+                over = Some(space);
             }
             ValueType::Object { properties, .. } => {
                 let space = match over {
@@ -160,7 +164,7 @@ pub fn item_spot(owner: &str, spec: &Declaration, spot: &str) -> Option<ItemSpot
                 type_ = below.clone();
                 over = Some(space);
             }
-            list @ (ValueType::List(_) | ValueType::Map(_)) if step.is_empty() => {
+            list @ (ValueType::List { .. } | ValueType::Map { .. }) if step.is_empty() => {
                 let space = element_space(&at, list);
                 if space.shared {
                     return None;
@@ -390,7 +394,7 @@ impl ItemReader {
         Ok(())
     }
 
-    /// A value at `spot`, of a type other than a union, as read from its value as written.
+    /// A value at `spot` as read from its value as written; a union is an overlay's own value.
     pub fn read(
         &mut self,
         reader: &mut RecordReader<'_>,
@@ -400,20 +404,38 @@ impl ItemReader {
     ) -> Read<ReadValue> {
         let at = type_.resolved();
         match &**at {
-            ValueType::Object { .. } | ValueType::Named { shared: true, .. } => {
+            ValueType::Object { .. }
+            | ValueType::Named { shared: true, .. }
+            | ValueType::Union(_) => {
                 let space = self.space_of(spot, || held_space(spot, at));
                 self.item(reader, space, written, spot)
             }
-            list @ (ValueType::List(_) | ValueType::Map(_)) => {
+            list @ (ValueType::List { min_items, .. } | ValueType::Map { min_items, .. }) => {
                 let Some(numbers) = reader.pool_ref().as_array(written).map(<[Id]>::to_vec) else {
                     return refused("O3", spot, "holds no list of item numbers");
                 };
+                if (numbers.len() as f64) < *min_items {
+                    return refused(
+                        "O3",
+                        spot,
+                        format!(
+                            "holds a {} of length {}, below its minItems {}",
+                            if matches!(list, ValueType::Map { .. }) {
+                                "map"
+                            } else {
+                                "list"
+                            },
+                            numbers.len(),
+                            js::number(*min_items)
+                        ),
+                    );
+                }
                 let elements = self.space_of(spot, || element_space(spot, list));
                 let mut read = Vec::with_capacity(numbers.len());
                 for number in numbers {
                     read.push(self.item(reader, elements, number, spot)?);
                 }
-                if matches!(list, ValueType::Map(_)) {
+                if matches!(list, ValueType::Map { .. }) {
                     return self.map(reader.pool(), spot, &read);
                 }
                 let values: Vec<Id> = read.iter().map(|each| each.value).collect();
@@ -425,15 +447,27 @@ impl ItemReader {
                     counted: holding(counted),
                 })
             }
-            ValueType::Hex => {
+            ValueType::Hex { bytes } => {
                 let hex = base64_hex(spot, reader.pool_ref(), written)?;
+                if let Some(bytes) = bytes
+                    && hex.len() as f64 != 2.0 * bytes
+                {
+                    return refused(
+                        "O3",
+                        spot,
+                        format!(
+                            "holds {}, not of {} bytes",
+                            json_string(&hex),
+                            js::number(*bytes)
+                        ),
+                    );
+                }
                 Ok(scalar(reader.pool().text(&hex)?))
             }
             ValueType::Json => Ok(ReadValue {
                 value: written,
                 counted: json_counted(reader.pool_ref(), written),
             }),
-            ValueType::Union(_) => refused("O3", spot, "holds a union in one record"),
             _ => Ok(scalar(written)),
         }
     }
@@ -649,7 +683,7 @@ impl ItemReader {
         if let ValueType::Union(alternatives) = &**at {
             let first_hex = alternatives
                 .first()
-                .is_some_and(|(_, first)| matches!(&**first.resolved(), ValueType::Hex));
+                .is_some_and(|(_, first)| matches!(&**first.resolved(), ValueType::Hex { .. }));
             let mut columns = Vec::with_capacity(alternatives.len());
             for (name, alternative) in alternatives {
                 columns.push(deeper(|| {
@@ -704,16 +738,20 @@ impl ItemReader {
                             format!("has two alternatives for item {}", js::number(number)),
                         );
                     }
-                    if !(index == 0 && *first_hex)
-                        && union.alternative_of(reader.pool_ref(), each.value) != Some(index)
-                    {
+                    let wrong = if index == 0 && *first_hex {
+                        None
+                    } else {
+                        match union.alternative_of(reader.pool_ref(), each.value) {
+                            Some(first) if first == index => None,
+                            Some(_) => Some(" in an alternative not the first that accepts it"),
+                            None => Some(", which no alternative accepts"),
+                        }
+                    };
+                    if let Some(wrong) = wrong {
                         return refused(
                             "O3",
                             &**spot,
-                            format!(
-                                "holds item {} in an alternative not the first that accepts it",
-                                js::number(number)
-                            ),
+                            format!("holds item {}{wrong}", js::number(number)),
                         );
                     }
                     found = Some(each);
