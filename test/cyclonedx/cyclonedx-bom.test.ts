@@ -30,8 +30,6 @@ const REFUSED: readonly (readonly [CycloneDXRule, JsonValue])[] = [
   ['notCycloneDX', bom({ bomFormat: 'SPDX' })],
   ['specVersion', bom({ specVersion: '1.4' })],
   ['specVersion', bom({ specVersion: 1.6 })],
-  ['noRootComponent', { bomFormat: 'CycloneDX', specVersion: '1.6' }],
-  ['noRootComponent', bom({ metadata: { tools: [] } })],
   ['malformed', bom({ metadata: [] })],
   ['malformed', bom({ components: {} })],
   ['malformed', bom({ components: [ONE, 'two'] })],
@@ -59,16 +57,6 @@ const REFUSED: readonly (readonly [CycloneDXRule, JsonValue])[] = [
   ['duplicateBomRef', bom({ components: [{ ...ONE, components: [ONE] }] })],
   ['unknownRef', bom({ dependencies: [{ ref: 'app', dependsOn: ['nothing'] }] })],
   ['unknownRef', bom({ dependencies: [{ ref: 'nothing' }] })],
-  ['serviceDependency', bom({ dependencies: [{ ref: 'svc', dependsOn: ['one'] }] })],
-  ['serviceDependency', bom({ dependencies: [{ ref: 'app', dependsOn: ['svc'] }] })],
-  [
-    'serviceDependency',
-    bom({
-      services: [{ name: 'outer', services: [{ 'bom-ref': 'inner', name: 'inner' }] }],
-      dependencies: [{ ref: 'app', dependsOn: ['inner'] }],
-    }),
-  ],
-  ['duplicateDependency', bom({ dependencies: [{ ref: 'one' }, { ref: 'one', dependsOn: [] }] })],
   ['signedOrder', bom({ signature: { algorithm: 'ES256', value: 'c2ln' } })],
   [
     'signedOrder',
@@ -120,6 +108,29 @@ describe('parseCycloneDX', () => {
     const signed = bom({ components: [{ ...ONE, signature: SIGNATURE }] })
     expect(parseCycloneDX(signed).components.map(({ bomRef }) => bomRef)).toEqual(['app', 'one'])
     expect(cycloneDXDifference(signed, cycloneDXJson(parseCycloneDX(signed)))).toBeUndefined()
+  })
+
+  it('reads a BOM with no metadata.component, entries of services and several entries of one component', () => {
+    for (const json of [
+      { bomFormat: 'CycloneDX', specVersion: '1.6' },
+      bom({ metadata: { tools: [] }, dependencies: [{ ref: 'one' }] }),
+      bom({
+        services: [{ name: 'outer', services: [{ 'bom-ref': 'inner', name: 'inner' }] }, { 'bom-ref': 'svc', name: 'svc' }],
+        dependencies: [
+          { ref: 'svc', dependsOn: ['one', 'inner'] },
+          { ref: 'inner' },
+          { ref: 'app', dependsOn: ['inner', 'one'] },
+          { ref: 'one' },
+          { ref: 'one', dependsOn: [] },
+          { ref: 'one', dependsOn: ['app'], provides: ['svc'] },
+        ],
+      }),
+    ]) {
+      expect(cycloneDXDifference(json, cycloneDXJson(parseCycloneDX(json)))).toBeUndefined()
+    }
+    const read = parseCycloneDX(bom({ dependencies: [{ ref: 'svc', dependsOn: ['one'] }, { ref: 'one' }, { ref: 'one', dependsOn: ['svc'] }] }))
+    expect(read.rest['dependencies']).toEqual([{ ref: 'svc', dependsOn: ['one'] }])
+    expect(read.dependencies.get('one')).toEqual([{ dependsOn: [] }, { dependsOn: ['svc'] }])
   })
 
   it('keeps a member named __proto__ as a member', () => {

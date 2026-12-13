@@ -145,16 +145,18 @@ describe('writeSPDX', () => {
         { spdxElementId: 'SPDXRef-two', relationshipType: 'DEPENDS_ON', relatedSpdxElement: 'NOASSERTION' },
       ])
     })
-    const CASES: readonly (readonly [string, Graph])[] = [
-      ['a dependency of more than it lists, which SPDX 2.3 cannot state', (overlays, producerOf) => {
+    it('and writes a dependency of more than it lists as one of more that may exist, as SPDX 2.3 states no more', async () => {
+      const document = await written((overlays, producerOf) => {
         const two = overlays.store.add({ kind: 'package', id: id('two') })
         const dependency = overlays.store.add({ kind: 'dependency', package: two, unresolved: true, incomplete: true })
         const producer = producerOf(rooted(overlays.store, [], [dependency]))
         named(overlays, [producer, two])
-        overlays.set('spdx.dependencies', [producer, two], [
-          { spdxElementId: 'SPDXRef-two', relationshipType: 'DEPENDS_ON', relatedSpdxElement: 'NOASSERTION' },
-        ])
-      }],
+      })
+      expect(document['relationships']).toContainEqual(
+        { spdxElementId: 'SPDXRef-two', relationshipType: 'DEPENDS_ON', relatedSpdxElement: 'NOASSERTION' },
+      )
+    })
+    const CASES: readonly (readonly [string, Graph])[] = [
       ['a package of another namespace', (overlays, producerOf) => {
         const two = overlays.store.add({ kind: 'package', id: 'https://example.com/other#SPDXRef-two' })
         const dependency = overlays.store.add({ kind: 'dependency', package: two })

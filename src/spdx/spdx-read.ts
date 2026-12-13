@@ -1,8 +1,9 @@
 import { addSingleMemberProducer } from '../lockfile/lockfile.js'
-import { parseSPDX, spdxStatesOnlyTheGraph } from './spdx-document.js'
+import { SPDX_DOCUMENT_ID, parseSPDX, spdxReadings, spdxRoot, spdxStatesOnlyTheGraph } from './spdx-document.js'
 import { spdxRun } from './spdx-equivalence.js'
 import { SPDX_PACKAGE_VALUE_MEMBERS, spdxPackageOverlay } from './spdx-overlays.js'
 
+import type { SingleMemberDocumentRoot } from '../lockfile/lockfile.js'
 import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 import type { SPDXDocument } from './spdx-document.js'
 import type { SPDXOverlayValues } from './spdx-overlays.js'
@@ -18,6 +19,11 @@ export type SPDXReadOptions = {
 /** The package id of an element: SPDX 2.3, section 6.5, joins them with `#`. */
 export function spdxPackageId(namespace: string, spdxId: string): string {
   return `${namespace}#${spdxId}`
+}
+
+/** The document as the root member, where it describes no one package: keyed by its URI, stating no dependencies. */
+export function spdxDocumentRoot(namespace: string): SingleMemberDocumentRoot {
+  return { key: spdxPackageId(namespace, SPDX_DOCUMENT_ID), readings: [{ dependsOn: [] }] }
 }
 
 export async function addSPDX<Values extends SPDXOverlayValues>(
@@ -42,6 +48,7 @@ async function read<Values extends SPDXOverlayValues>(
     }
     return found
   }
+  const described = spdxRoot(doc)
   return addSingleMemberProducer(
     overlays,
     {
@@ -49,13 +56,10 @@ async function read<Values extends SPDXOverlayValues>(
       source: options.source,
       run,
       group: SPDX_GROUP,
-      root: doc.root,
+      root: described === undefined ? spdxDocumentRoot(doc.namespace) : { ref: described },
       refs: doc.packages.map(({ spdxId }) => spdxId),
       idOf: spdxId => spdxPackageId(doc.namespace, spdxId),
-      dependencies: spdxId => {
-        const { unresolved, dependsOn } = dependenciesOf(spdxId)
-        return unresolved ? { dependsOn, unresolved } : { dependsOn }
-      },
+      readings: spdxId => spdxReadings(dependenciesOf(spdxId)),
     },
     (producer, packageAt) => {
       overlays.state('spdx.document', [producer], doc.rest)

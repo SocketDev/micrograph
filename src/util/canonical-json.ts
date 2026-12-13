@@ -84,6 +84,14 @@ function jsonString(text: string): string {
   return JSON.stringify(text)
 }
 
+/** `values` sorted by their canonical JSON, in code-unit order. */
+export function inCanonicalOrder<T>(values: readonly T[]): T[] {
+  return values
+    .map(value => ({ value, text: canonicalJson(value) }))
+    .sort((x, y) => compareCodeUnits(x.text, y.text))
+    .map(({ value }) => value)
+}
+
 export function compareCodeUnits(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0
 }

@@ -15,6 +15,8 @@ import {
   SPDX_ROOT_ONLY,
   SPDX_NOASSERTION_BESIDE,
   SPDX_ROOT_UNKNOWN,
+  SPDX_NONE_DESCRIBED,
+  SPDX_STATED_TWICE,
   reorderedSPDX,
 } from '../helpers/test-spdx.js'
 import { SPDX_OVERLAY_DECLARATIONS } from '../../src/spdx/spdx-overlays.js'
@@ -133,6 +135,27 @@ describe('addSPDX', () => {
       dependsOn: { 'SPDXRef-two?': ['SPDXRef-three?'], 'SPDXRef-three?': ['SPDXRef-four'], 'SPDXRef-four': [] },
       unreached: [],
     })
+  })
+
+  it('reads a document that describes several packages as rooted at the document, and keeps both readings where NONE is beside others', async () => {
+    const { producers } = await microSBOMMacrograph((await read(SPDX_STATED_TWICE)).overlays)
+    expect(producers[0]?.workspaces.map(graphOf)).toEqual([
+      {
+        groups: [{ key: 'SPDXRef-DOCUMENT', groups: [{ group: 'dependencies', direct: [], more: '' }] }],
+        dependsOn: { 'SPDXRef-one': ['SPDXRef-three'], 'SPDXRef-three': [], 'SPDXRef-two': [], 'SPDXRef-two?': [] },
+        unreached: ['SPDXRef-one', 'SPDXRef-one', 'SPDXRef-three', 'SPDXRef-two', 'SPDXRef-two?'],
+      },
+    ])
+  })
+
+  it('reads a document that describes no package as a root of no package', async () => {
+    const { producers } = await microSBOMMacrograph((await read(SPDX_NONE_DESCRIBED)).overlays)
+    const [workspace] = producers[0]?.workspaces ?? []
+    expect(workspace?.members[0]).toEqual({
+      key: `${SPDX_NONE_DESCRIBED['documentNamespace']}#SPDXRef-DOCUMENT`,
+      dependencyGroups: [{ name: 'dependencies' }],
+    })
+    expect(graphOf(workspace)).toMatchObject({ unreached: ['SPDXRef-one', 'SPDXRef-two'] })
   })
 
   it('keeps the document, each package member, and the dependencies the graph does not state, in overlays', async () => {

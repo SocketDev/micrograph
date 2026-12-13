@@ -1,6 +1,6 @@
 import { projectSBOM, projectSBOMs } from '../projection/sbom-projection.js'
 import { compareCodeUnits } from '../util/canonical-json.js'
-import { CYCLONEDX_BOM_LINK, CycloneDXError, cycloneDXJson } from './cyclonedx-bom.js'
+import { COMPLETENESS_ORDER, CYCLONEDX_BOM_LINK, CycloneDXError, cycloneDXJson } from './cyclonedx-bom.js'
 import { CYCLONEDX_COMPONENT_MEMBERS } from './cyclonedx-overlays.js'
 import { writeCycloneDX } from './cyclonedx-write.js'
 
@@ -8,7 +8,7 @@ import type { MicroSBOMLoadOptions, MicroSBOMOverlays } from '../overlay/overlay
 import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { SBOMCompleteness, SBOMProjection } from '../projection/sbom-projection.js'
 import type { JsonValue } from '../util/canonical-json.js'
-import type { CycloneDXComponent, CycloneDXDependency, CycloneDXJsonObject } from './cyclonedx-bom.js'
+import type { CycloneDXComponent, CycloneDXEntries, CycloneDXJsonObject } from './cyclonedx-bom.js'
 import type {
   CycloneDXComponentMember,
   CycloneDXComponentType,
@@ -16,8 +16,6 @@ import type {
 } from './cyclonedx-overlays.js'
 
 export const CYCLONEDX_EXPORT_VERSION = '1.6'
-
-const COMPOSITION_ORDER: readonly SBOMCompleteness[] = ['complete', 'unknown', 'incomplete']
 
 type FieldMember = Exclude<CycloneDXComponentMember, 'evidence'>
 
@@ -79,9 +77,20 @@ function cycloneDXOf<P, Values extends MicroSBOMOverlayValues>(
   options: CycloneDXComponentsOf,
 ): CycloneDXJsonObject {
   const { store } = overlays
+  const [first] = records
+  const rootStored = first && store.readStored(first.node)
+  const bomRoot =
+    first !== undefined &&
+    rootStored?.kind === 'member' &&
+    rootStored.key === '' &&
+    rootStored.package === undefined &&
+    first.completeness === 'unknown' &&
+    !first.dependsOn?.size &&
+    !records.some(({ dependsOn }) => dependsOn?.has(first.node))
+  const described = bomRoot ? records.slice(1) : records
   const refs = new Map<number, string>()
   const named = new Set<string>()
-  for (const { node } of records) {
+  for (const { node } of described) {
     const stored = store.readStored(node)
     const ref = stored.kind === 'package' ? stored.id : stored.kind === 'member' ? stored.key : undefined
     if (ref === undefined) {
@@ -105,9 +114,9 @@ function cycloneDXOf<P, Values extends MicroSBOMOverlayValues>(
   }
 
   const components: CycloneDXComponent[] = []
-  const dependencies = new Map<string, CycloneDXDependency>()
+  const dependencies = new Map<string, CycloneDXEntries>()
   const stated: Record<SBOMCompleteness, string[]> = { complete: [], unknown: [], incomplete: [] }
-  for (const { node, dependsOn, completeness, files } of records) {
+  for (const { node, dependsOn, completeness, files } of described) {
     const ref = refOf(node)
     const fields =
       store.kindOf(node) === 'package'
@@ -115,15 +124,14 @@ function cycloneDXOf<P, Values extends MicroSBOMOverlayValues>(
         : options.member({ key: ref, node, producer, workspace })
     components.push({ bomRef: ref, members: membersOf(fields, files), parent: undefined })
     if (dependsOn) {
-      dependencies.set(ref, { dependsOn: Array.from(dependsOn, refOf), provides: undefined })
+      dependencies.set(ref, { dependsOn: Array.from(dependsOn, refOf) })
     }
     stated[completeness].push(ref)
   }
-  const [root] = components
-  if (!root) {
+  if (!first) {
     throw new Error(`Workspace ${workspace} has no root`)
   }
-  const compositions = COMPOSITION_ORDER.filter(aggregate => stated[aggregate].length).map(aggregate => ({
+  const compositions = COMPLETENESS_ORDER.filter(aggregate => stated[aggregate].length).map(aggregate => ({
     aggregate,
     dependencies: stated[aggregate].sort(compareCodeUnits),
   }))
@@ -140,7 +148,7 @@ function cycloneDXOf<P, Values extends MicroSBOMOverlayValues>(
       metadata: tools.length ? { tools: { components: tools } } : {},
       ...(compositions.length ? { compositions } : {}),
     },
-    root: root.bomRef,
+    root: bomRoot ? undefined : components[0]?.bomRef,
     components,
     dependencies,
   })

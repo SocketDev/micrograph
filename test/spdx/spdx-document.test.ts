@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { SPDX_FULL, SPDX_ROOT_ONLY } from '../helpers/test-spdx.js'
-import { SPDXError, parseSPDX, spdxJson, spdxStatesOnlyTheGraph } from '../../src/spdx/spdx-document.js'
+import { SPDXError, parseSPDX, spdxJson, spdxReadings, spdxStatesOnlyTheGraph } from '../../src/spdx/spdx-document.js'
 import { spdxDifference } from '../../src/spdx/spdx-equivalence.js'
 import { GRAPH_MAX_DEPTH } from '../../src/util/i-json.js'
 import { GRAPH_MAX_VALUE_DEPTH } from '../../src/overlay/overlay-records.js'
@@ -45,26 +45,14 @@ const REFUSED: readonly (readonly [SPDXRule, unknown])[] = [
   ['unknownMember', { ...BASE, extra: [] }],
   ['unknownMember', { ...BASE, packages: [{ SPDXID: 'SPDXRef-one', name: 'one', downloadLocation: 'x', extra: [] }] }],
   ['duplicateSpdxId', { ...withRelationships(), files: [{ SPDXID: 'SPDXRef-two', fileName: './f', checksums: [] }] }],
-  ['noDescribedPackage', { ...BASE, relationships: [] }],
+  ['unknownElement', withRelationships(dependsOn('SPDXRef-one', 'SPDXRef-missing'))],
+  ['unknownElement', withRelationships(dependsOn('SPDXRef-missing', 'SPDXRef-one'))],
+  ['unknownElement', withRelationships(dependsOn('SPDXRef-file', 'SPDXRef-missing'))],
   [
-    'severalDescribed',
-    withRelationships({ spdxElementId: 'SPDXRef-two', relationshipType: 'DESCRIBED_BY', relatedSpdxElement: 'SPDXRef-DOCUMENT' }),
+    'unknownElement',
+    withRelationships({ spdxElementId: 'SPDXRef-one', relationshipType: 'DEPENDENCY_OF', relatedSpdxElement: 'SPDXRef-missing' }),
   ],
-  [
-    'describedNotPackage',
-    withRelationships({ spdxElementId: 'SPDXRef-DOCUMENT', relationshipType: 'DESCRIBES', relatedSpdxElement: 'SPDXRef-file' }),
-  ],
-  ['severalDescribed', { ...withRelationships(), documentDescribes: ['SPDXRef-two'] }],
-  ['describedNotPackage', { ...withRelationships(), documentDescribes: ['SPDXRef-file'] }],
-  ['externalReference', withRelationships(dependsOn('SPDXRef-one', 'DocumentRef-other:SPDXRef-x'))],
-  ['nonPackageDependency', withRelationships(dependsOn('SPDXRef-one', 'SPDXRef-file'))],
-  ['nonPackageDependency', withRelationships(dependsOn('SPDXRef-one', 'SPDXRef-missing'))],
-  [
-    'nonPackageDependency',
-    withRelationships({ spdxElementId: 'SPDXRef-DOCUMENT', relationshipType: 'DEV_DEPENDENCY_OF', relatedSpdxElement: 'SPDXRef-one' }),
-  ],
-  ['noneWithDependencies', withRelationships(dependsOn('SPDXRef-one', 'NONE'), dependsOn('SPDXRef-one', 'SPDXRef-two'))],
-  ['noneWithDependencies', withRelationships(dependsOn('SPDXRef-one', 'NOASSERTION'), dependsOn('SPDXRef-one', 'NONE'))],
+  ['unknownElement', { ...withRelationships(), documentDescribes: ['SPDXRef-missing'] }],
   [
     'malformed',
     withRelationships({ spdxElementId: 'NOASSERTION', relationshipType: 'DEPENDENCY_OF', relatedSpdxElement: 'SPDXRef-one' }),
@@ -80,7 +68,40 @@ const REFUSED: readonly (readonly [SPDXRule, unknown])[] = [
   ['malformed', { ...BASE, packages: [{ ...ONE, attributionTexts: [1] }] }],
 ]
 
+// Each states what SPDX 2.3 allows, so none is refused.
+const READ: readonly SPDXJsonObject[] = [
+  { ...BASE, relationships: [] },
+  withRelationships({ spdxElementId: 'SPDXRef-two', relationshipType: 'DESCRIBED_BY', relatedSpdxElement: 'SPDXRef-DOCUMENT' }),
+  withRelationships({ spdxElementId: 'SPDXRef-DOCUMENT', relationshipType: 'DESCRIBES', relatedSpdxElement: 'SPDXRef-file' }),
+  { ...withRelationships(), documentDescribes: ['SPDXRef-two', 'SPDXRef-file'] },
+  withRelationships(dependsOn('SPDXRef-one', 'DocumentRef-other:SPDXRef-x')),
+  withRelationships(dependsOn('SPDXRef-one', 'SPDXRef-file')),
+  withRelationships({ spdxElementId: 'SPDXRef-DOCUMENT', relationshipType: 'DEV_DEPENDENCY_OF', relatedSpdxElement: 'SPDXRef-one' }),
+  withRelationships(dependsOn('SPDXRef-one', 'NONE'), dependsOn('SPDXRef-one', 'SPDXRef-two')),
+  withRelationships(dependsOn('SPDXRef-one', 'NOASSERTION'), dependsOn('SPDXRef-one', 'NONE')),
+  withRelationships({ spdxElementId: 'SPDXRef-one', relationshipType: 'DESCRIBES', relatedSpdxElement: 'SPDXRef-elsewhere' }),
+]
+
 describe('parseSPDX', () => {
+  it.each(READ.map((json, at) => [at, json] as const))('reads case %i as it is written', (_, json) => {
+    expect(spdxDifference(json, spdxJson(parseSPDX(json)))).toBeUndefined()
+  })
+
+  it('reads several described packages, or none, as the roots', () => {
+    expect(parseSPDX(READ[0]).roots).toEqual([])
+    expect(parseSPDX(READ[1]).roots).toEqual(['SPDXRef-one', 'SPDXRef-two'])
+    expect(parseSPDX(READ[2]).roots).toEqual(['SPDXRef-one'])
+    expect(parseSPDX(READ[3]).roots).toEqual(['SPDXRef-one', 'SPDXRef-two'])
+  })
+
+  it('reads a package that depends on NONE and on more as both readings', () => {
+    const readings = (json: unknown) => spdxReadings(parseSPDX(json).dependencies.get('SPDXRef-one') ?? { statements: [], dependsOn: [] })
+    expect(readings(READ[7])).toEqual([{ dependsOn: ['SPDXRef-two'] }, { dependsOn: [] }])
+    expect(readings(READ[8])).toEqual([{ dependsOn: [], unresolved: true }, { dependsOn: [] }])
+    expect(readings(READ[5])).toEqual([{ dependsOn: [] }])
+    expect(readings(withRelationships(dependsOn('SPDXRef-one', 'NONE')))).toEqual([{ dependsOn: [] }])
+  })
+
   it.each(REFUSED.map(([rule, json], at) => [at, rule, json] as const))('refuses case %i: %s', (_, rule, json) => {
     expect(() => parseSPDX(json)).toThrow(expect.objectContaining({ name: 'SPDXError', rule }))
   })
@@ -88,16 +109,16 @@ describe('parseSPDX', () => {
   it('reads each relationship that states a dependency as an edge of the dependent', () => {
     const doc = parseSPDX(SPDX_FULL)
     const of = (name: string) => doc.dependencies.get(`SPDXRef-${name}`)
-    expect(doc.root).toBe('SPDXRef-app')
+    expect(doc.roots).toEqual(['SPDXRef-app'])
     expect([...(of('app')?.dependsOn ?? [])].sort()).toEqual(['SPDXRef-alpha', 'SPDXRef-beta', 'SPDXRef-iota'])
-    expect(of('beta')?.unresolved).toBe(false)
+    expect(spdxReadings(of('beta') ?? { statements: [], dependsOn: [] })).toEqual([{ dependsOn: of('beta')?.dependsOn }])
     expect([...(of('beta')?.dependsOn ?? [])].sort()).toEqual(['SPDXRef-alpha', 'SPDXRef-gamma'])
     expect(of('beta')?.statements).toHaveLength(3)
     expect(of('gamma')?.dependsOn).toEqual(['SPDXRef-delta'])
     expect(of('gamma')?.statements).toHaveLength(2)
-    expect(of('eps')).toMatchObject({ dependsOn: [], unresolved: true })
-    expect(of('zeta')).toMatchObject({ dependsOn: [], unresolved: false })
-    expect(of('kappa')).toMatchObject({ dependsOn: [], unresolved: false, statements: [] })
+    expect(spdxReadings(of('eps') ?? { statements: [], dependsOn: [] })).toEqual([{ dependsOn: [], unresolved: true }])
+    expect(spdxReadings(of('zeta') ?? { statements: [], dependsOn: [] })).toEqual([{ dependsOn: [] }])
+    expect(of('kappa')).toMatchObject({ dependsOn: [], statements: [] })
     expect(doc.relationships.map(({ relationshipType }) => relationshipType).sort()).toEqual([
       'CONTAINS',
       'DEPENDENCY_OF',
@@ -117,7 +138,9 @@ describe('parseSPDX', () => {
         relatedSpdxElement: 'SPDXRef-two',
       }),
     )
-    expect(doc.dependencies.get('SPDXRef-two')).toMatchObject({ dependsOn: ['SPDXRef-one'], unresolved: true })
+    const two = doc.dependencies.get('SPDXRef-two')
+    expect(two).toMatchObject({ dependsOn: ['SPDXRef-one'] })
+    expect(spdxReadings(two ?? { statements: [], dependsOn: [] })).toEqual([{ dependsOn: ['SPDXRef-one'], unresolved: true }])
   })
 
   it('tells the statements the graph alone states from those it does not', () => {
@@ -127,7 +150,7 @@ describe('parseSPDX', () => {
       .map(([spdxId]) => spdxId)
       .sort()
     expect(only).toEqual(['SPDXRef-alpha', 'SPDXRef-eps', 'SPDXRef-iota', 'SPDXRef-kappa', 'SPDXRef-theta'])
-    const plain = { dependsOn: ['SPDXRef-two'], unresolved: false }
+    const plain = { dependsOn: ['SPDXRef-two'] }
     expect(spdxStatesOnlyTheGraph('SPDXRef-one', { ...plain, statements: [dependsOn('SPDXRef-one', 'SPDXRef-two')] })).toBe(true)
     expect(
       spdxStatesOnlyTheGraph('SPDXRef-one', {
@@ -141,13 +164,17 @@ describe('parseSPDX', () => {
         statements: [dependsOn('SPDXRef-one', 'SPDXRef-two'), dependsOn('SPDXRef-one', 'SPDXRef-two')],
       }),
     ).toBe(false)
-    expect(spdxStatesOnlyTheGraph('SPDXRef-one', { dependsOn: [], unresolved: false, statements: [dependsOn('SPDXRef-one', 'NONE')] })).toBe(false)
+    expect(spdxStatesOnlyTheGraph('SPDXRef-one', { dependsOn: [], statements: [dependsOn('SPDXRef-one', 'NONE')] })).toBe(false)
+    expect(spdxStatesOnlyTheGraph('SPDXRef-one', { dependsOn: [], statements: [dependsOn('SPDXRef-one', 'NOASSERTION')] })).toBe(true)
+    expect(
+      spdxStatesOnlyTheGraph('SPDXRef-one', { ...plain, statements: [dependsOn('SPDXRef-one', 'SPDXRef-two'), dependsOn('SPDXRef-one', 'NONE')] }),
+    ).toBe(true)
   })
 
   it('takes the described package from documentDescribes alone', () => {
     const { relationships, ...json } = withRelationships()
     expect(relationships).toHaveLength(1)
-    expect(parseSPDX({ ...json, documentDescribes: ['SPDXRef-two'] }).root).toBe('SPDXRef-two')
+    expect(parseSPDX({ ...json, documentDescribes: ['SPDXRef-two'] }).roots).toEqual(['SPDXRef-two'])
   })
 
   it('keeps a dependency whose dependent is no package as a relationship', () => {

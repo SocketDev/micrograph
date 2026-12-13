@@ -273,6 +273,41 @@ export const CYCLONEDX_COMPOSITIONS: CycloneDXJsonObject = {
   ],
 }
 
+/**
+ * Statements kept as stated: one has two entries, and compositions stating
+ * its dependencies complete and incomplete; app's, incomplete and unknown;
+ * two's two entries are alike; app depends on the service api, whose entry
+ * lists one and two.
+ */
+export const CYCLONEDX_STATED_TWICE: CycloneDXJsonObject = {
+  bomFormat: 'CycloneDX',
+  specVersion: '1.6',
+  metadata: { component: { type: 'application', 'bom-ref': 'app', name: 'app' } },
+  components: ['one', 'two', 'three'].map(library),
+  services: [{ 'bom-ref': 'api', name: 'api' }],
+  dependencies: [
+    { ref: 'app', dependsOn: ['one', 'api'] },
+    { ref: 'one', dependsOn: ['two'] },
+    { ref: 'one', dependsOn: ['three'], provides: ['api'] },
+    { ref: 'two' },
+    { ref: 'two', dependsOn: [] },
+    { ref: 'api', dependsOn: ['two', 'one'] },
+  ],
+  compositions: [
+    { aggregate: 'complete', dependencies: ['one'] },
+    { aggregate: 'incomplete', dependencies: ['one', 'app'] },
+    { aggregate: 'unknown', dependencies: ['app'] },
+  ],
+}
+
+/** No metadata.component: the BOM describes no component. */
+export const CYCLONEDX_NO_ROOT: CycloneDXJsonObject = {
+  bomFormat: 'CycloneDX',
+  specVersion: '1.6',
+  components: ['one', 'two'].map(library),
+  dependencies: [{ ref: 'one', dependsOn: ['two'] }],
+}
+
 export const CYCLONEDX_DOCUMENTS: readonly (readonly [string, CycloneDXJsonObject])[] = [
   ['full', CYCLONEDX_FULL],
   ['compositions', CYCLONEDX_COMPOSITIONS],
@@ -280,6 +315,8 @@ export const CYCLONEDX_DOCUMENTS: readonly (readonly [string, CycloneDXJsonObjec
   ['1.7', CYCLONEDX_1_7],
   ['root unstated', CYCLONEDX_ROOT_UNSTATED],
   ['root only', CYCLONEDX_ROOT_ONLY],
+  ['stated twice', CYCLONEDX_STATED_TWICE],
+  ['no root', CYCLONEDX_NO_ROOT],
 ]
 
 /**

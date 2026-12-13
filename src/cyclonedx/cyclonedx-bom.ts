@@ -1,4 +1,4 @@
-import { compareCodeUnits, isJsonObject, isJsonValue } from '../util/canonical-json.js'
+import { compareCodeUnits, inCanonicalOrder, isJsonObject, isJsonValue } from '../util/canonical-json.js'
 import { GRAPH_MAX_DEPTH, iJsonBreakNow, nestsDeeperThan } from '../util/i-json.js'
 import { GRAPH_MAX_VALUE_DEPTH, graphDeepValueError } from '../overlay/overlay-records.js'
 import { graphScopedSpec, isGraphDeclaredValue } from '../overlay/overlay-registry.js'
@@ -21,14 +21,10 @@ export type CycloneDXRule =
   | 'specVersion'
   | 'malformed'
   | 'unknownMember'
-  | 'noRootComponent'
   | 'noBomRef'
   | 'duplicateBomRef'
   | 'invalidRef'
   | 'unknownRef'
-  | 'serviceDependency'
-  | 'duplicateDependency'
-  | 'conflictingCompositions'
   | 'signedOrder'
   | 'notRead'
   | 'unwritable'
@@ -55,22 +51,32 @@ export type CycloneDXComponent = {
   readonly parent: string | undefined
 }
 
+// A dependencies entry but its `ref`; `dependsOn` may name services.
 export type CycloneDXDependency = {
   readonly dependsOn: readonly string[]
-  readonly provides: readonly string[] | undefined
+  readonly provides?: readonly string[]
+}
+
+// A ref's entry, or its entries.
+export type CycloneDXEntries = CycloneDXDependency | readonly CycloneDXDependency[]
+
+export function cycloneDXEntryList(entries: CycloneDXEntries): readonly CycloneDXDependency[] {
+  return 'dependsOn' in entries ? [entries] : entries
 }
 
 /**
  * The parts of a BOM the core holds, and `rest`: every other member, with
- * `metadata` but its `component`.
+ * `metadata` but its `component`, and `dependencies` but the components'
+ * entries.
  */
 export type CycloneDXBom = {
   readonly rest: CycloneDXJsonObject
-  readonly root: string
-  // The root first.
+  // `metadata.component`'s bom-ref, where the BOM has one.
+  readonly root: string | undefined
+  // The root first, where the BOM has one.
   readonly components: readonly CycloneDXComponent[]
   // By ref; a component with no entry has dependencies the BOM does not state.
-  readonly dependencies: ReadonlyMap<string, CycloneDXDependency>
+  readonly dependencies: ReadonlyMap<string, CycloneDXEntries>
 }
 
 const BOM_ORDER = [
@@ -181,18 +187,16 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
     )
   }
   const { component: rootJson, ...metadata } = objectOf(rest['metadata'] ?? {}, 'metadata')
-  if (rootJson === undefined) {
-    return refuse('noRootComponent', 'The BOM has no metadata.component')
-  }
 
   const kinds = new Map<string, 'component' | 'service'>()
-  const root = parseComponent(rootJson, 'metadata.component', undefined)
-  const components: CycloneDXComponent[] = [root.component]
-  kinds.set(root.component.bomRef, 'component')
-  const pending = [
-    ...pendingOf(arrayOf(topLevel, 'components'), 'components', undefined),
-    ...pendingOf(root.nested, 'metadata.component.components', root.component.bomRef),
-  ]
+  const components: CycloneDXComponent[] = []
+  const pending = pendingOf(arrayOf(topLevel, 'components'), 'components', undefined)
+  const root = rootJson === undefined ? undefined : parseComponent(rootJson, 'metadata.component', undefined)
+  if (root) {
+    components.push(root.component)
+    kinds.set(root.component.bomRef, 'component')
+    pending.push(...pendingOf(root.nested, 'metadata.component.components', root.component.bomRef))
+  }
   for (let next = pending.pop(); next; next = pending.pop()) {
     const { component, nested } = parseComponent(next.json, next.where, next.parent)
     kinds.set(component.bomRef, 'component')
@@ -201,7 +205,9 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
       pending.push(child)
     }
   }
-  addServices(rest['services'], kinds)
+  for (const ref of cycloneDXServices(rest['services'])) {
+    kinds.set(ref, 'service')
+  }
   const holders = bomRefHolders(json)
   for (const [ref, kind] of kinds) {
     if ((holders.get(ref) ?? 0) > 1) {
@@ -209,16 +215,14 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
     }
   }
 
-  const dependencies = new Map<string, CycloneDXDependency>()
-  const inGraph = (ref: string, where: string) => {
+  const dependencies = new Map<string, CycloneDXDependency | CycloneDXDependency[]>()
+  const serviceEntries: CycloneDXJsonObject[] = []
+  const kindOf = (ref: string, where: string) => {
     const kind = kinds.get(ref)
-    if (kind === 'service') {
-      refuse('serviceDependency', `${where} names service ${ref}`)
-    }
     if (kind === undefined) {
-      refuse('unknownRef', `${where} names ${ref}, which no component of the BOM has`)
+      refuse('unknownRef', `${where} names ${ref}, which no component or service of the BOM has`)
     }
-    return ref
+    return kind
   }
   for (const [at, entry] of arrayOf(entries, 'dependencies').entries()) {
     const where = `dependencies[${at}]`
@@ -228,20 +232,35 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
         refuse('unknownMember', `${where} has member ${name}`)
       }
     }
-    const ref = inGraph(refOf(object['ref'], `${where}.ref`), `${where}.ref`)
-    if (dependencies.has(ref)) {
-      refuse('duplicateDependency', `${where} repeats the entry of ${ref}`)
-    }
-    const dependsOn = refsOf(object['dependsOn'], `${where}.dependsOn`).map(
-      (target, index) => inGraph(target, `${where}.dependsOn[${index}]`),
-    )
+    const ref = refOf(object['ref'], `${where}.ref`)
+    const kind = kindOf(ref, `${where}.ref`)
+    const dependsOn = refsOf(object['dependsOn'], `${where}.dependsOn`)
+    dependsOn.forEach((target, index) => kindOf(target, `${where}.dependsOn[${index}]`))
     const provides = object['provides']
-    if (provides !== undefined && !isGraphDeclaredValue(CYCLONEDX_OVERLAYS['cyclonedx.provides'], provides)) {
+    if (provides !== undefined && !isProvides(provides)) {
       refuse('malformed', `${where}.provides is not a list of strings`)
     }
-    dependencies.set(ref, { dependsOn, provides })
+    const read: CycloneDXDependency = provides === undefined ? { dependsOn } : { dependsOn, provides }
+    if (kind === 'service') {
+      serviceEntries.push(entryJson(ref, { ...read, dependsOn: dependsOn.sort(compareCodeUnits) }))
+      continue
+    }
+    const listed = dependencies.get(ref)
+    if (listed === undefined) {
+      dependencies.set(ref, read)
+    } else if ('dependsOn' in listed) {
+      dependencies.set(ref, [listed, read])
+    } else {
+      listed.push(read)
+    }
   }
-  const bom = { ...rest, metadata }
+  // Equivalent BOMs keep equal values, so the services' entries are kept in one order.
+  const kept = inCanonicalOrder(serviceEntries)
+  const bom = {
+    ...rest,
+    ...(rest['metadata'] === undefined ? {} : { metadata }),
+    ...(kept.length ? { dependencies: kept } : {}),
+  }
   if (stateTooDeep('cyclonedx.bom', bom)) {
     refuse('malformed', `The BOM's members nest deeper than ${GRAPH_MAX_VALUE_DEPTH}`)
   }
@@ -254,9 +273,22 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
   }
   return {
     rest: bom,
-    root: root.component.bomRef,
+    root: root?.component.bomRef,
     components,
     dependencies,
+  }
+}
+
+function isProvides(value: JsonValue): value is readonly string[] {
+  return isJsonArray(value) && value.every(ref => typeof ref === 'string')
+}
+
+/** A dependencies entry of `ref`, with no empty `dependsOn`. */
+function entryJson(ref: string, { dependsOn, provides }: CycloneDXDependency): CycloneDXJsonObject {
+  return {
+    ref,
+    ...(dependsOn.length ? { dependsOn } : {}),
+    ...(provides === undefined ? {} : { provides }),
   }
 }
 
@@ -275,12 +307,19 @@ const AGGREGATES: ReadonlyMap<string, SBOMCompleteness | undefined> = new Map([
 
 export const CYCLONEDX_BOM_LINK = 'urn:cdx:'
 
+export const COMPLETENESS_ORDER: readonly SBOMCompleteness[] = ['complete', 'unknown', 'incomplete']
+// Each set of aggregates, by bit mask in COMPLETENESS_ORDER, shared by every component stated so.
+const STATED: readonly (readonly SBOMCompleteness[])[] = Array.from({ length: 1 << COMPLETENESS_ORDER.length }, (_, bits) =>
+  COMPLETENESS_ORDER.filter((_, at) => bits & (1 << at)),
+)
+
+/** By component, the aggregates compositions state of its dependencies, in `complete`, `unknown`, `incomplete` order. */
 export function cycloneDXCompleteness(
   rest: CycloneDXJsonObject,
   components: ReadonlySet<string>,
-): Map<string, SBOMCompleteness> {
+): Map<string, readonly SBOMCompleteness[]> {
   const held = bomRefHolders(rest)
-  const stated = new Map<string, SBOMCompleteness>()
+  const stated = new Map<string, number>()
   for (const [at, json] of arrayOf(rest['compositions'], 'compositions').entries()) {
     const where = `compositions[${at}]`
     const composition = objectOf(json, where)
@@ -289,6 +328,7 @@ export function cycloneDXCompleteness(
       return refuse('malformed', `${where}.aggregate is no aggregate CycloneDX defines`)
     }
     const completeness = AGGREGATES.get(aggregate)
+    const bit = completeness === undefined ? 0 : 1 << COMPLETENESS_ORDER.indexOf(completeness)
     for (const ref of refsOf(composition['dependencies'], `${where}.dependencies`)) {
       if (!components.has(ref)) {
         if (!held.has(ref) && !ref.startsWith(CYCLONEDX_BOM_LINK)) {
@@ -296,17 +336,12 @@ export function cycloneDXCompleteness(
         }
         continue
       }
-      if (completeness === undefined) {
-        continue
+      if (bit) {
+        stated.set(ref, (stated.get(ref) ?? 0) | bit)
       }
-      const before = stated.get(ref)
-      if (before !== undefined && before !== completeness) {
-        refuse('conflictingCompositions', `Compositions state the dependencies of ${ref} both ${before} and ${completeness}`)
-      }
-      stated.set(ref, completeness)
     }
   }
-  return stated
+  return new Map(Array.from(stated, ([ref, bits]) => [ref, STATED[bits] ?? []]))
 }
 
 // How many objects of the BOM have each bom-ref, wherever they are.
@@ -364,19 +399,40 @@ function parseComponent(
   }
 }
 
-function addServices(
-  json: JsonValue | undefined,
-  kinds: Map<string, 'component' | 'service'>,
-): void {
+/** The bom-refs of the services `json`, a BOM's `services`, lists, nested ones included. */
+export function cycloneDXServices(json: JsonValue | undefined): Set<string> {
+  const refs = new Set<string>()
   const pending = pendingOf(arrayOf(json, 'services'), 'services', undefined)
   for (let next = pending.pop(); next; next = pending.pop()) {
     const object = objectOf(next.json, next.where)
     const bomRef = object['bom-ref']
     if (bomRef !== undefined) {
-      kinds.set(refOf(bomRef, `${next.where}.bom-ref`), 'service')
+      refs.add(refOf(bomRef, `${next.where}.bom-ref`))
     }
     for (const nested of pendingOf(arrayOf(object['services'], `${next.where}.services`), `${next.where}.services`, undefined)) {
       pending.push(nested)
+    }
+  }
+  return refs
+}
+
+/** Refuses kept service entries, `json`, unless each is a service's, listing components and services of the BOM. */
+export function checkCycloneDXServiceEntries(
+  json: JsonValue | undefined,
+  services: ReadonlySet<string>,
+  components: { has(ref: string): boolean },
+): void {
+  for (const [at, entry] of arrayOf(json, 'dependencies').entries()) {
+    const where = `dependencies[${at}]`
+    const object = objectOf(entry, where)
+    const ref = refOf(object['ref'], `${where}.ref`)
+    if (!services.has(ref) || components.has(ref)) {
+      refuse('unknownRef', `${where} names ${ref}, which is no service of the BOM`)
+    }
+    for (const target of refsOf(object['dependsOn'], `${where}.dependsOn`)) {
+      if (!services.has(target) && !components.has(target)) {
+        refuse('unknownRef', `${where}.dependsOn names ${target}, which no component or service of the BOM has`)
+      }
     }
   }
 }
@@ -418,25 +474,26 @@ export function cycloneDXJson(bom: CycloneDXBom): CycloneDXJsonObject {
       }),
     )
   }
-  const metadata = bom.rest['metadata'] ?? {}
-  if (!isJsonObject(metadata)) {
+  const metadata = bom.rest['metadata'] ?? (bom.root === undefined ? undefined : {})
+  if (metadata !== undefined && !isJsonObject(metadata)) {
     return refuse('unwritable', 'The BOM keeps metadata that is not an object')
   }
   const topLevel = (children.get(undefined) ?? [])
     .filter(({ bomRef }) => bomRef !== bom.root)
     .map(({ bomRef }) => writtenAt(bomRef))
-  const dependencies = [...bom.dependencies]
-    .sort(([a], [b]) => compareCodeUnits(a, b))
-    .map(([ref, { dependsOn, provides }]) =>
-      inOrder(new Map(), {
-        ref,
-        dependsOn: dependsOn.length ? [...dependsOn].sort(compareCodeUnits) : undefined,
-        provides,
-      }),
-    )
+  const dependencies = [
+    ...[...bom.dependencies]
+      .sort(([a], [b]) => compareCodeUnits(a, b))
+      .flatMap(([ref, entries]) =>
+        cycloneDXEntryList(entries).map(entry =>
+          inOrder(new Map(), entryJson(ref, { ...entry, dependsOn: [...entry.dependsOn].sort(compareCodeUnits) })),
+        ),
+      ),
+    ...arrayOf(bom.rest['dependencies'], 'dependencies'),
+  ]
   const json = inOrder(BOM_RANKS, {
     ...bom.rest,
-    metadata: { ...metadata, component: writtenAt(bom.root) },
+    metadata: metadata && bom.root !== undefined ? { ...metadata, component: writtenAt(bom.root) } : metadata,
     components: topLevel.length ? topLevel : undefined,
     dependencies: dependencies.length ? dependencies : undefined,
   })
@@ -450,8 +507,7 @@ function nestedFirst(
   bom: CycloneDXBom,
   children: ReadonlyMap<string | undefined, readonly CycloneDXComponent[]>,
 ): CycloneDXComponent[] {
-  const root = children.get(undefined)?.find(({ bomRef }) => bomRef === bom.root)
-  if (!root) {
+  if (bom.root !== undefined && !children.get(undefined)?.some(({ bomRef }) => bomRef === bom.root)) {
     return refuse('unwritable', `Root component ${bom.root} is missing or listed under another`)
   }
   const order: CycloneDXComponent[] = []

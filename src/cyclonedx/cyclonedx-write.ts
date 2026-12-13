@@ -1,10 +1,10 @@
-import { singleClaim, singleMemberGraph } from '../lockfile/lockfile.js'
-import { CycloneDXError, cycloneDXCompleteness, cycloneDXJson } from './cyclonedx-bom.js'
+import { firstClaim, sameReadings, singleMemberGraph } from '../lockfile/lockfile.js'
+import { CycloneDXError, checkCycloneDXServiceEntries, cycloneDXCompleteness, cycloneDXJson, cycloneDXServices } from './cyclonedx-bom.js'
 import {
   CYCLONEDX_COMPONENT_MEMBERS,
   cycloneDXComponentOverlay,
 } from './cyclonedx-overlays.js'
-import { CYCLONEDX_GROUP, cycloneDXDependencies } from './cyclonedx-read.js'
+import { CYCLONEDX_BOM_ROOT, CYCLONEDX_GROUP, cycloneDXEntries, cycloneDXEntriesOf, cycloneDXReadings } from './cyclonedx-read.js'
 
 import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 import type { SBOMCompleteness } from '../projection/sbom-projection.js'
@@ -12,7 +12,7 @@ import type { JsonValue } from '../util/canonical-json.js'
 import type {
   CycloneDXBom,
   CycloneDXComponent,
-  CycloneDXDependency,
+  CycloneDXEntries,
   CycloneDXJsonObject,
 } from './cyclonedx-bom.js'
 import type {
@@ -39,43 +39,47 @@ export async function cycloneDXBomOf<P, Values extends CycloneDXOverlayValues>(
   if (overlays.store.kindOf(producer) !== 'producer') {
     return unwritable(`Node ${producer} is not a producer`)
   }
-  const rest = singleClaim(overlays.all('cyclonedx.bom', [producer]), `Producer ${producer}'s cyclonedx.bom`, unwritable)
+  const rest = firstClaim(overlays.all('cyclonedx.bom', [producer]))
   if (rest === undefined) {
     throw new CycloneDXError('notRead', `Producer ${producer} was not read from a CycloneDX BOM`)
   }
-  const { root, packages } = await singleMemberGraph(overlays.store, producer, CYCLONEDX_GROUP, unwritable)
+  const { root, packages } = await singleMemberGraph(overlays.store, producer, CYCLONEDX_GROUP, CYCLONEDX_BOM_ROOT, unwritable)
   const values = await componentValues(overlays, producer)
-  let completeness: ReadonlyMap<string, SBOMCompleteness>
+  let completeness: ReadonlyMap<string, readonly SBOMCompleteness[]>
+  let services: ReadonlySet<string>
   try {
     completeness = cycloneDXCompleteness(rest, new Set(packages.keys()))
+    services = cycloneDXServices(rest['services'])
+    checkCycloneDXServiceEntries(rest['dependencies'], services, packages)
   } catch (error) {
-    return unwritable(`The BOM's compositions would not read back: ${error instanceof Error ? error.message : String(error)}`)
+    return unwritable(`The BOM's compositions and services would not read back: ${error instanceof Error ? error.message : String(error)}`)
   }
-  const dependencies = new Map<string, CycloneDXDependency>()
+  const dependencies = new Map<string, CycloneDXEntries>()
   const components: CycloneDXComponent[] = []
-  for (const [ref, { node, dependencies: stated }] of packages) {
-    const { dependsOn } = stated
-    if (
-      dependsOn.length ||
-      values.entry.has(node) ||
-      (!completeness.has(ref) && !stated.unresolved)
-    ) {
-      dependencies.set(ref, { dependsOn, provides: values.provides.get(node) })
-    } else if (values.provides.has(node)) {
-      return unwritable(`Component ${ref} provides components but has no dependencies entry`)
+  for (const [ref, { node, readings }] of packages) {
+    const stated = completeness.get(ref)
+    const held = values.dependencies.get(node)
+    const entries = held === undefined ? cycloneDXEntries(readings, stated) : cycloneDXEntriesOf(held)
+    for (const { dependsOn } of entries) {
+      if (new Set(dependsOn).size !== dependsOn.length) {
+        return unwritable(`An entry of ${ref} lists a ref twice`)
+      }
+      const unknown = dependsOn.find(target => !packages.has(target) && !services.has(target))
+      if (unknown !== undefined) {
+        return unwritable(`Component ${ref} would depend on ${unknown}, which the BOM does not have`)
+      }
     }
-    // Entries come from the graph and compositions from `cyclonedx.bom`.
-    const read = cycloneDXDependencies(dependencies, completeness, ref)
-    if (read.unresolved !== stated.unresolved || read.incomplete !== stated.incomplete) {
+    if (!sameReadings(cycloneDXReadings(entries, stated, services), readings)) {
       return unwritable(`The BOM's entries and compositions do not state the dependencies of ${ref}`)
     }
+    if (entries.length) {
+      dependencies.set(ref, entries)
+    }
     const members = values.members.get(node) ?? new Map<CycloneDXComponentMember, JsonValue>()
-    if (values.purlIsRef.has(node)) {
-      const purl = members.get('purl')
-      if (purl !== undefined && purl !== ref) {
-        return unwritable(`Component ${ref} states cyclonedx.purlIsRef and another cyclonedx.purl`)
-      }
-      members.set('purl', ref)
+    const purls = [...(values.purlIsRef.has(node) ? [ref] : []), ...(values.purls.get(node) ?? [])]
+    const purl = firstClaim(purls)
+    if (purl !== undefined) {
+      members.set('purl', purl)
     }
     components.push({ bomRef: ref, members, parent: values.parent.get(node) })
   }
@@ -87,15 +91,15 @@ async function componentValues<P, Values extends CycloneDXOverlayValues>(
   producer: number,
 ): Promise<{
   members: Map<number, Map<CycloneDXComponentMember, JsonValue>>
+  purls: Map<number, readonly string[]>
   parent: Map<number, string>
-  provides: Map<number, readonly string[]>
-  entry: Map<number, true>
+  dependencies: Map<number, Values['cyclonedx.dependencies']>
   purlIsRef: Map<number, true>
 }> {
-  const one = <T>(found: Map<number, T[]>, name: string) => {
+  const first = <T>(found: Map<number, T[]>) => {
     const values = new Map<number, T>()
     for (const [pkg, claims] of found) {
-      const value = singleClaim(claims, `Package ${pkg}'s ${name}`, unwritable)
+      const value = firstClaim(claims)
       if (value !== undefined) {
         values.set(pkg, value)
       }
@@ -104,9 +108,12 @@ async function componentValues<P, Values extends CycloneDXOverlayValues>(
   }
   const members = new Map<number, Map<CycloneDXComponentMember, JsonValue>>()
   for (const member of CYCLONEDX_COMPONENT_MEMBERS) {
+    if (member === 'purl') {
+      continue
+    }
     const name = cycloneDXComponentOverlay(member)
     const found: Map<number, JsonValue[]> = await overlays.under(name, [producer])
-    for (const [pkg, value] of one(found, name)) {
+    for (const [pkg, value] of first(found)) {
       const held = members.get(pkg)
       if (held) {
         held.set(member, value)
@@ -117,9 +124,9 @@ async function componentValues<P, Values extends CycloneDXOverlayValues>(
   }
   return {
     members,
-    parent: one(await overlays.under('cyclonedx.parent', [producer]), 'cyclonedx.parent'),
-    provides: one(await overlays.under('cyclonedx.provides', [producer]), 'cyclonedx.provides'),
-    entry: one(await overlays.under('cyclonedx.entry', [producer]), 'cyclonedx.entry'),
-    purlIsRef: one(await overlays.under('cyclonedx.purlIsRef', [producer]), 'cyclonedx.purlIsRef'),
+    purls: await overlays.under('cyclonedx.purl', [producer]),
+    parent: first(await overlays.under('cyclonedx.parent', [producer])),
+    dependencies: first(await overlays.under('cyclonedx.dependencies', [producer])),
+    purlIsRef: first(await overlays.under('cyclonedx.purlIsRef', [producer])),
   }
 }

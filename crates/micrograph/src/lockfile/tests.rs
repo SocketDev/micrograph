@@ -181,11 +181,99 @@ fn writes_a_workspace_that_reads_back_as_its_package_graph() {
         .expect("one member");
     assert_eq!(graph.packages, vec![root, a, b]);
     assert_eq!(graph.flags, vec![0, 0, 1]);
-    assert_eq!(graph.depends_on, vec![vec![a], vec![b, root], vec![]]);
+    assert_eq!(graph.depends_on, vec![vec![a], vec![root, b], vec![]]);
     assert_eq!(
         single_member_graph(store.spec(), store.records(), roles, producer, "other").err(),
-        Some("The root member has one group, other, with no replacements".into())
+        Some(
+            "The root member's groups are not other, other.2, … in order, with no replacements"
+                .into()
+        )
     );
+}
+
+#[test]
+fn reads_each_reading_of_a_package_once() {
+    let mut store = store();
+    let (root, a) = (
+        package(&mut store, "pkg:root"),
+        package(&mut store, "pkg:a"),
+    );
+    let mut writer = writer(store.spec()).expect("bound");
+    let member = MemberInput {
+        key: "pkg:root".into(),
+        package: Some(root),
+        groups: vec![group("deps", 0, vec![0, 1]), group("deps.2", 1, vec![])],
+    };
+    let positions = subjects(vec![a, a], &["pkg:root"], vec![0, 1], &[vec![], vec![]]);
+    writer
+        .add_member(member, positions, &[], &[])
+        .expect("added");
+    let written = writer.write(&mut store, "pkg:root").expect("written");
+    let producer = producer(&mut store, written.workspace);
+    let graph = single_member_graph(
+        store.spec(),
+        store.records(),
+        writer.roles(),
+        producer,
+        "deps",
+    )
+    .expect("one member");
+    assert_eq!(graph.packages, vec![root, root, a, a]);
+    assert_eq!(graph.flags, vec![0, 1, 1, 0]);
+    assert_eq!(graph.depends_on, vec![vec![a], vec![], vec![], vec![]]);
+}
+
+#[test]
+fn reads_dependencies_that_list_one_package_alike_as_one_reading() {
+    let mut store = store();
+    let (root, a, b) = (
+        package(&mut store, "pkg:root"),
+        package(&mut store, "pkg:a"),
+        package(&mut store, "pkg:b"),
+    );
+    let mut writer = writer(store.spec()).expect("bound");
+    let member = MemberInput {
+        key: "pkg:root".into(),
+        package: Some(root),
+        groups: vec![group("deps", 0, vec![0, 1])],
+    };
+    let positions = subjects(
+        vec![a, a, b, b],
+        &["pkg:root"],
+        vec![0, 0, 0, 1],
+        &[vec![2], vec![3], vec![], vec![]],
+    );
+    writer
+        .add_member(member, positions, &[], &[])
+        .expect("added");
+    let written = writer.write(&mut store, "pkg:root").expect("written");
+    let producer = producer(&mut store, written.workspace);
+    let graph = single_member_graph(
+        store.spec(),
+        store.records(),
+        writer.roles(),
+        producer,
+        "deps",
+    )
+    .expect("one member");
+    let mut readings: Vec<_> = (0..graph.packages.len())
+        .map(|at| {
+            (
+                graph.packages[at],
+                graph.flags[at],
+                graph.depends_on[at].clone(),
+            )
+        })
+        .collect();
+    readings.sort();
+    let mut expected = vec![
+        (root, 0, vec![a]),
+        (a, 0, vec![b]),
+        (b, 0, vec![]),
+        (b, 1, vec![]),
+    ];
+    expected.sort();
+    assert_eq!(readings, expected);
 }
 
 // A member that depends on itself is a cycle.
@@ -325,6 +413,6 @@ fn refuses_a_root_that_is_not_the_one_member() {
         .expect("a producer");
     assert_eq!(
         single_member_graph(store.spec(), store.records(), &roles, producer, "deps").err(),
-        Some("The workspace is not one member with a package".into())
+        Some("The workspace is not one member".into())
     );
 }
