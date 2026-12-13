@@ -5,7 +5,7 @@ use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use crate::util::bytes::{HeapBytes, exact};
+use crate::util::bytes::HeapBytes;
 use crate::util::interner::{Interner, Symbol};
 use crate::util::js::{compare_code_units, number};
 use crate::work::{Done, error};
@@ -64,6 +64,18 @@ pub enum View<'a> {
 // A pool's growth per byte of text it parses, lists at capacity, with half
 // again for the old block while one grows.
 pub const PARSED_BYTES: usize = 32;
+
+/// The ids `Pool::retain` gives the values it kept, by their old ids.
+pub struct Retained {
+    kept: Vec<bool>,
+    ids: Vec<u32>,
+}
+
+impl Retained {
+    pub fn id(&self, old: Id) -> Option<Id> {
+        self.kept[old.index()].then(|| Id(self.ids[old.index()]))
+    }
+}
 
 /// How much of a pool `Pool::truncate` keeps.
 #[derive(Clone, Copy)]
@@ -712,22 +724,82 @@ impl Pool {
         }
     }
 
-    pub fn shrink_to_fit(&mut self) {
-        exact(&mut self.nodes);
-        exact(&mut self.elements);
-        exact(&mut self.members);
-        self.strings.shrink_to_fit();
-        let Pool {
-            table,
-            nodes,
-            elements,
-            members,
-            seed,
-            ..
-        } = self;
-        table.shrink_to_fit(|&known| {
-            Pool::hash_with(seed, &Pool::shape(nodes, elements, members, known))
-        });
+    /// Keeps the values `roots` hold and drops the rest, in place, its index
+    /// with them.
+    pub fn retain(&mut self, roots: impl IntoIterator<Item = Id>) -> Retained {
+        self.drop_index();
+        let mut kept = vec![false; self.nodes.len()];
+        for root in roots {
+            kept[root.index()] = true;
+        }
+        let mut names = vec![false; self.strings.count() + 1];
+        // A value holds only values interned before it.
+        for at in (0..self.nodes.len()).rev() {
+            if !kept[at] {
+                continue;
+            }
+            match self.nodes[at] {
+                Node::Text(symbol) => names[symbol.first_seen() as usize] = true,
+                Node::Array(start, count) => {
+                    for element in &self.elements[start as usize..(start + count) as usize] {
+                        kept[element.index()] = true;
+                    }
+                }
+                Node::Object(start, count) => {
+                    for (name, member) in &self.members[start as usize..(start + count) as usize] {
+                        names[name.first_seen() as usize] = true;
+                        kept[member.index()] = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let names = self.strings.retain(&names);
+        let name = |symbol: Symbol| {
+            names[symbol.first_seen() as usize].expect("a kept value's names are kept")
+        };
+        let mut ids = vec![0; self.nodes.len()];
+        let (mut nodes, mut elements, mut members) = (0, 0, 0);
+        for at in 0..self.nodes.len() {
+            if !kept[at] {
+                continue;
+            }
+            let node = match self.nodes[at] {
+                Node::Text(symbol) => Node::Text(name(symbol)),
+                Node::Array(start, count) => {
+                    let from = start as usize;
+                    for k in 0..count as usize {
+                        self.elements[elements + k] = Id(ids[self.elements[from + k].index()]);
+                    }
+                    elements += count as usize;
+                    Node::Array((elements - count as usize) as u32, count)
+                }
+                Node::Object(start, count) => {
+                    let from = start as usize;
+                    for k in 0..count as usize {
+                        let (symbol, member) = self.members[from + k];
+                        self.members[members + k] = (name(symbol), Id(ids[member.index()]));
+                    }
+                    members += count as usize;
+                    Node::Object((members - count as usize) as u32, count)
+                }
+                node => node,
+            };
+            self.nodes[nodes] = node;
+            ids[at] = nodes as u32;
+            nodes += 1;
+        }
+        self.nodes.truncate(nodes);
+        self.elements.truncate(elements);
+        self.members.truncate(members);
+        self.nodes.shrink_to_fit();
+        self.elements.shrink_to_fit();
+        self.members.shrink_to_fit();
+        self.absent = self
+            .absent
+            .filter(|absent| kept[absent.index()])
+            .map(|absent| Id(ids[absent.index()]));
+        Retained { kept, ids }
     }
 
     /// The value `text` holds, or why it is no JSON.
@@ -932,6 +1004,37 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_only_the_values_it_is_given_and_what_they_hold() {
+        let mut pool = Pool::default();
+        let parse = |pool: &mut Pool, text: &str| pool.parse(text).expect("held").expect("JSON");
+        let dropped = parse(&mut pool, r#"{"gone":["y",[2]],"a":7}"#);
+        let kept = parse(&mut pool, r#"{"a":[1,"x"],"b":{"a":[1,"x"]}}"#);
+        let late = parse(&mut pool, r#"["z",1]"#);
+        let absent = pool.absent().expect("an absent value");
+        let before = (pool.len(), pool.strings.count());
+        let retained = pool.retain([late, kept, late]);
+        assert_eq!(retained.id(dropped), None);
+        assert_eq!(retained.id(absent), None);
+        assert!(!pool.is_absent(retained.id(late).expect("kept")));
+        assert!(pool.len() < before.0 && pool.strings.count() < before.1);
+        let (kept, late) = (
+            retained.id(kept).expect("kept"),
+            retained.id(late).expect("kept"),
+        );
+        assert_eq!(pool.canonical(kept), r#"{"a":[1,"x"],"b":{"a":[1,"x"]}}"#);
+        assert_eq!(pool.canonical(late), r#"["z",1]"#);
+        assert_eq!(
+            pool.find(&serde_json::json!({"gone":["y",[2]],"a":7})),
+            None
+        );
+        assert_eq!(pool.find(&serde_json::json!("y")), None);
+        assert_eq!(pool.find(&serde_json::json!(["z", 1])), Some(late));
+        assert_eq!(parse(&mut pool, r#"{"b":{"a":[1,"x"]},"a":[1,"x"]}"#), kept);
+        let again = parse(&mut pool, r#"{"gone":["y",[2]],"a":7}"#);
+        assert_eq!(pool.canonical(again), r#"{"a":7,"gone":["y",[2]]}"#);
+    }
 
     #[test]
     fn drops_what_it_interned_since_a_mark() {

@@ -128,6 +128,44 @@ impl Interner {
         self.bounds.truncate(count + 1);
     }
 
+    /// Keeps the empty string and those whose symbols `kept` holds, in the
+    /// order first seen; gives each kept symbol's new one, by its old id.
+    pub fn retain(&mut self, kept: &[bool]) -> Vec<Option<Symbol>> {
+        self.ids = HashTable::new();
+        let mut renumbered = vec![None; self.bounds.len()];
+        let mut text = std::mem::take(&mut self.text).into_bytes();
+        let (mut end, mut count) = (0, 1);
+        for id in 1..self.bounds.len() {
+            if id != Symbol::EMPTY.first_seen() as usize && !kept[id] {
+                continue;
+            }
+            let (from, to) = (self.bounds[id - 1] as usize, self.bounds[id] as usize);
+            text.copy_within(from..to, end);
+            end += to - from;
+            self.bounds[count] = end as u32;
+            renumbered[id] = Some(Symbol::from_first_seen(count as u32));
+            count += 1;
+        }
+        text.truncate(end);
+        text.shrink_to_fit();
+        self.bounds.truncate(count);
+        self.bounds.shrink_to_fit();
+        self.text = String::from_utf8(text).expect("whole strings moved keep UTF-8");
+        let Interner {
+            text,
+            bounds,
+            seed,
+            ids,
+        } = self;
+        *ids = HashTable::with_capacity(count - 1);
+        for id in 1..count as u32 {
+            let symbol = Symbol::from_first_seen(id);
+            let hash = |&known: &Symbol| seed.hash_one(text_of(text, bounds, known));
+            ids.insert_unique(hash(&symbol), symbol, hash);
+        }
+        renumbered
+    }
+
     pub fn resolve(&self, symbol: Symbol) -> &str {
         text_of(&self.text, &self.bounds, symbol)
     }
@@ -172,6 +210,34 @@ mod tests {
         let c = interner.intern("c").expect("interned");
         assert_eq!(c.first_seen(), a.first_seen() + 1);
         assert_eq!(interner.resolve(c), "c");
+    }
+
+    #[test]
+    fn keeps_the_strings_marked_in_the_order_first_seen() {
+        let mut interner = Interner::default();
+        let symbols: Vec<Symbol> = ["a", "bb", "c", "dd"]
+            .iter()
+            .map(|text| interner.intern(text).expect("interned"))
+            .collect();
+        let mut kept = vec![false; interner.count() + 1];
+        kept[symbols[1].first_seen() as usize] = true;
+        kept[symbols[3].first_seen() as usize] = true;
+        let renumbered = interner.retain(&kept);
+        assert_eq!(interner.count(), 3);
+        assert_eq!(renumbered[symbols[0].first_seen() as usize], None);
+        let (bb, dd) = (
+            renumbered[symbols[1].first_seen() as usize].expect("kept"),
+            renumbered[symbols[3].first_seen() as usize].expect("kept"),
+        );
+        assert_eq!((interner.resolve(bb), interner.resolve(dd)), ("bb", "dd"));
+        assert!(bb.first_seen() < dd.first_seen());
+        assert_eq!(interner.get("a"), None);
+        assert_eq!(interner.get("dd"), Some(dd));
+        assert_eq!(interner.get(""), Some(Symbol::EMPTY));
+        assert_eq!(
+            interner.intern("a").expect("interned").first_seen(),
+            dd.first_seen() + 1
+        );
     }
 
     #[test]
