@@ -50,7 +50,7 @@ function twoWorkspaces(seed: number): unknown[] {
   return [...modules.slice(0, workspace + 1), second, listing, other]
 }
 
-// RS §8: a reading, uncrossed, from a source's roots.
+// RS §8: a reading from a source's roots.
 function reading(walk: ReferenceWalk, source: number): Set<number> {
   const seen = new Set<number>()
   const stack = [...walk.roots(source)]
@@ -84,7 +84,7 @@ describe('variants, against brute force', () => {
     const [p, w] = all[0] ?? []
     expect(p).toBeDefined()
     const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
-    const caveat = referencePaths(groups, groups.sources, [], undefined, isUnresolved).caveat([
+    const caveat = referencePaths(groups, groups.sources, [], isUnresolved).caveat([
       ...new Set(all.flatMap(([, each]) => groupsOf(each))),
     ])
     const found = await valueOf(engine, Q.variants(), 'variants')

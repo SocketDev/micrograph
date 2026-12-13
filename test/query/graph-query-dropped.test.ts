@@ -26,15 +26,14 @@ describe('dropped', () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
     const of = async (id: string, options: Parameters<typeof Q.dropped>[1]) =>
       (await valueOf(engine, Q.dropped(Q.nodes('package', 'id', id), options), 'dropped')).value.listings
-    expect(await of(GUAVA, { cross: 'all', bySource: true })).toEqual([item(15, [5], [1]), item(16, [5, 9], [0, 1])])
-    expect(await of(JIMFS, { cross: 'all', bySource: true })).toEqual([])
+    expect(await of(GUAVA, { bySource: true })).toEqual([item(15, [5], [1]), item(16, [9], [0])])
     expect(await of(JIMFS, { bySource: true })).toEqual([])
-    expect(await of(GUAVA, { cross: 'all' })).toEqual([item(undefined, [5, 9], [0, 1])])
+    expect(await of(GUAVA, {})).toEqual([item(undefined, [5, 9], [0, 1])])
   })
 
   it('refuses a spec with no domain, packages of another kind and sources of another kind', () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
-    expect(refusal(() => engine.compile(Q.dropped(Q.nodes('package'), { cross: 'matching', bySource: true })))).toBeUndefined()
+    expect(refusal(() => engine.compile(Q.dropped(Q.nodes('package'), { bySource: true })))).toBeUndefined()
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.dropped(Q.nodes('place'))))).toBe('spec')
     expect(refusal(() => engine.compile(Q.dropped(Q.nodes('member'))))).toBe('sort')
     expect(refusal(() => engine.compile(Q.dropped(Q.nodes('package'), { sources: Q.nodes('dependency') })))).toBe('sort')
@@ -60,40 +59,38 @@ describe('dropped, against brute force', () => {
     for (const chosen of choices) {
       const removed = new Set(chosen.flatMap(pkg => byPackage.get(pkg) ?? []))
       const ids = chosen.map(pkg => String(fieldsAt(doc, pkg)['id']))
-      for (const cross of [undefined, 'all', 'matching'] as const) {
-        const paths = referencePaths(groups, members, [...removed], cross, isUnresolved)
-        for (const bySource of [false, true]) {
-          const expected = (bySource ? members.map(member => [member]) : [members]).flatMap(sources => {
-            const found = referenceDropped(paths.reading(sources), node => removed.has(node), packagesOf, chosen)
-            const caveat = paths.caveat(sources)
-            return found
-              ? [
-                  {
-                    ...(bySource ? { source: sources[0] } : {}),
-                    ...found,
-                    unresolved: caveat.filter(node => !isIncomplete(node)),
-                    incomplete: caveat.filter(isIncomplete),
-                  },
-                ]
-              : []
-          })
-          const query = Q.dropped(Q.named('package', 'id', Q.param('ids')), { ...(cross ? { cross } : {}), bySource })
-          const found = await valueOf(engine, query, 'dropped', { params: { ids } })
-          expect(found.value.listings, `${chosen} ${cross} ${bySource}`).toEqual(expected)
-          expect(found.caveat).toEqual(paths.caveat(members))
-        }
-        const dependencies = await valueOf(
-          engine,
-          Q.dependencies(Q.named('package', 'id', Q.param('ids')), undefined, cross),
-          'nodes',
-          { params: { ids } },
-        )
-        const together = await valueOf(engine, Q.dropped(Q.named('package', 'id', Q.param('ids')), cross ? { cross } : {}), 'dropped', {
-          params: { ids },
+      const paths = referencePaths(groups, members, [...removed], isUnresolved)
+      for (const bySource of [false, true]) {
+        const expected = (bySource ? members.map(member => [member]) : [members]).flatMap(sources => {
+          const found = referenceDropped(paths.reading(sources), node => removed.has(node), packagesOf, chosen)
+          const caveat = paths.caveat(sources)
+          return found
+            ? [
+                {
+                  ...(bySource ? { source: sources[0] } : {}),
+                  ...found,
+                  unresolved: caveat.filter(node => !isIncomplete(node)),
+                  incomplete: caveat.filter(isIncomplete),
+                },
+              ]
+            : []
         })
-        for (const { packages } of together.value.listings) {
-          expect(packages.every(pkg => dependencies.value.nodes.includes(pkg))).toBe(true)
-        }
+        const query = Q.dropped(Q.named('package', 'id', Q.param('ids')), { bySource })
+        const found = await valueOf(engine, query, 'dropped', { params: { ids } })
+        expect(found.value.listings, `${chosen} ${bySource}`).toEqual(expected)
+        expect(found.caveat).toEqual(paths.caveat(members))
+      }
+      const dependencies = await valueOf(
+        engine,
+        Q.dependencies(Q.named('package', 'id', Q.param('ids'))),
+        'nodes',
+        { params: { ids } },
+      )
+      const together = await valueOf(engine, Q.dropped(Q.named('package', 'id', Q.param('ids'))), 'dropped', {
+        params: { ids },
+      })
+      for (const { packages } of together.value.listings) {
+        expect(packages.every(pkg => dependencies.value.nodes.includes(pkg))).toBe(true)
       }
     }
   })

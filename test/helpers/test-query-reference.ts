@@ -24,7 +24,7 @@ import {
   unreachedWalk,
 } from './test-walk-reference.js'
 
-import type { GraphCrossingEntry, GraphKeyCount, GraphQueryArg, GraphQueryNode, GraphValuePredicate } from '../../src/query/graph-query.js'
+import type { GraphKeyCount, GraphQueryArg, GraphQueryNode, GraphValuePredicate } from '../../src/query/graph-query.js'
 
 export type ReferenceOverlay = {
   readonly kind: SubjectKind
@@ -51,7 +51,6 @@ type Value =
   | { readonly sort: 'subjects'; readonly kind: SubjectKind; readonly paths: readonly SubjectPath[] }
   | {
       readonly sort: 'paths'
-      readonly cross: GraphCrossingEntry | undefined
       readonly sources: readonly number[]
       readonly targets: readonly number[]
       readonly within: ReadonlySet<number> | undefined
@@ -185,19 +184,15 @@ export function referenceAnswer(
   const of = (kind: string) => doc.flatMap((_, at) => (type(at) === kind ? [at] : []))
   const slotFields = (node: number, slot: string) =>
     type(node) !== 'dependency' ? [slot] : slot === 'subject' ? ['package', 'member'] : slot === 'dependsOn' ? [slot] : []
-  const subjectOf = (dependency: number): number | undefined => {
-    const fields = fieldsAt(doc, dependency)
-    const named = fields['package'] ?? fields['member']
-    return typeof named === 'number' ? named : undefined
-  }
   const overlays = host.overlays ?? new Map<string, ReferenceOverlay>()
   const marked = new Set<number>()
   const ends = new Set(
     (host.unresolvedOverlays ?? []).flatMap(name => (overlays.get(name)?.values ?? []).map(([path]) => path.at(-1) ?? -1)),
   )
   for (const dependency of of('dependency')) {
-    const named = subjectOf(dependency)
-    if (ends.has(dependency) || (named !== undefined && ends.has(named))) {
+    const fields = fieldsAt(doc, dependency)
+    const named = fields['package'] ?? fields['member']
+    if (ends.has(dependency) || (typeof named === 'number' && ends.has(named))) {
       marked.add(dependency)
     }
   }
@@ -238,9 +233,8 @@ export function referenceAnswer(
     walk: ReferenceWalk,
     sources: readonly number[],
     targets: readonly number[],
-    cross: GraphCrossingEntry | undefined,
     within?: ReadonlySet<number>,
-  ): ReferencePaths => referencePaths(walk, sources, targets, cross, isUnresolved, within)
+  ): ReferencePaths => referencePaths(walk, sources, targets, isUnresolved, within)
   // §7: a list of roots or steps an unresolved node holds may not be all.
   const hides = (node: number, slot: string) =>
     ((type(node) === 'dependencyGroup' && slot === 'direct') || (type(node) === 'dependency' && slot === 'dependsOn')) &&
@@ -379,7 +373,7 @@ export function referenceAnswer(
         if (relation.sort !== 'paths') {
           throw new Error('sources takes paths')
         }
-        const paths = pathsOf(groups, relation.sources, relation.targets, relation.cross, relation.within)
+        const paths = pathsOf(groups, relation.sources, relation.targets, relation.within)
         add(paths.caveat(relation.sources))
         return { sort: 'nodes', nodes: relation.sources.filter(source => paths.reaches(source)) }
       }
@@ -564,7 +558,6 @@ export function referenceAnswer(
         }
         return {
           sort: 'paths',
-          cross: at.cross,
           sources: nodesOf(evaluate(at.sources, scope)),
           targets: nodesOf(evaluate(at.targets, scope)),
           within: withinOf(at.within, scope),
@@ -575,8 +568,8 @@ export function referenceAnswer(
         if (relation.sort !== 'paths') {
           throw new Error(`${at.op} takes paths`)
         }
-        const { sources, targets, cross } = relation
-        const paths = pathsOf(groups, sources, targets, cross)
+        const { sources, targets } = relation
+        const paths = pathsOf(groups, sources, targets)
         add(paths.caveat(sources))
         return { sort: 'answer', value: { sort: 'dominators', listings: referenceDominators(paths, sources, targets, at.bySource) } }
       }
@@ -590,8 +583,8 @@ export function referenceAnswer(
         if (relation.sort !== 'paths') {
           throw new Error(`${at.op} takes paths`)
         }
-        const { sources, targets, cross, within } = relation
-        const paths = pathsOf(groups, sources, targets, cross, within)
+        const { sources, targets, within } = relation
+        const paths = pathsOf(groups, sources, targets, within)
         add(paths.caveat(sources))
         return { sort: 'answer', value: selected(at.op, at.op === 'shortest' ? at.k : Infinity, paths, sources) }
       }
@@ -600,8 +593,8 @@ export function referenceAnswer(
         if (relation.sort !== 'paths') {
           throw new Error('depth takes paths')
         }
-        const { sources, targets, cross } = relation
-        const paths = pathsOf(groups, sources, targets, cross)
+        const { sources, targets } = relation
+        const paths = pathsOf(groups, sources, targets)
         add(paths.caveat(sources))
         const fewest = (source: number) => {
           const found = paths.listed(source, MOST)
@@ -627,7 +620,7 @@ export function referenceAnswer(
         const sources = at.sources ? nodesOf(evaluate(at.sources, scope)) : of('member')
         const dependencies = dependenciesOf(packages)
         const targets = sortedUnique([...dependencies.values()].flat())
-        const paths = pathsOf(groups, sources, targets, at.cross, withinOf(at.within, scope))
+        const paths = pathsOf(groups, sources, targets, withinOf(at.within, scope))
         add(paths.caveat(sources))
         const found = referenceWhy(paths, sources, dependencies, MOST)
         if (!found) {
@@ -653,7 +646,7 @@ export function referenceAnswer(
         const packages = nodesOf(evaluate(at.packages, scope))
         const sources = at.sources ? nodesOf(evaluate(at.sources, scope)) : of('member')
         const removed = new Set([...dependenciesOf(packages).values()].flat())
-        const paths = pathsOf(groups, sources, [...removed], at.cross)
+        const paths = pathsOf(groups, sources, [...removed])
         add(paths.caveat(sources))
         const items = (at.bySource ? sources.map(source => [source]) : [sources]).flatMap(read => {
           const found = referenceDropped(paths.reading(read), node => removed.has(node), node => slotOf(node, 'package'), packages)
@@ -676,7 +669,7 @@ export function referenceAnswer(
         const packages = nodesOf(evaluate(at.packages, scope))
         const named = dependenciesOf(packages)
         const usesTo = (targets: readonly number[]): SubjectPath[] => {
-          const paths = pathsOf(groups, groups.sources, sortedUnique(targets), at.cross)
+          const paths = pathsOf(groups, groups.sources, sortedUnique(targets))
           add(paths.caveat(groups.sources))
           const graphs = new Map(groups.sources.map(group => [group, paths.graph(group)?.states ?? []]))
           return subjects.of('use').filter(path => {
@@ -707,8 +700,8 @@ export function referenceAnswer(
         }
         const found = new Set<number>()
         const within = withinOf(at.within, scope)
-        const readFrom = (walk: ReferenceWalk, cross: GraphCrossingEntry | undefined): void => {
-          const paths = pathsOf(walk, walk.sources, [...targets], cross)
+        const readFrom = (walk: ReferenceWalk): void => {
+          const paths = pathsOf(walk, walk.sources, [...targets])
           if (direction === 'from') {
             add(paths.caveat(walk.sources))
           }
@@ -722,9 +715,9 @@ export function referenceAnswer(
             }
           }
         }
-        readFrom(groups, at.cross)
+        readFrom(groups)
         if (unreachedBound) {
-          readFrom(unreached, undefined)
+          readFrom(unreached)
         }
         return { sort: 'nodes', nodes: sortedUnique(found) }
       }
@@ -737,8 +730,8 @@ export function referenceAnswer(
             numbers(fieldsAt(doc, workspace)['members']).flatMap(member => numbers(fieldsAt(doc, member)['dependencyGroups']))
           const chosenGroups = sortedUnique(chosen.flatMap(([, workspace = -1]) => groupsOf(workspace)))
           const chosenWorkspaces = sortedUnique(chosen.map(([, workspace = -1]) => workspace))
-          add(pathsOf(groups, chosenGroups, [], undefined).caveat(chosenGroups))
-          add(pathsOf(unreached, chosenWorkspaces, [], undefined).caveat(chosenWorkspaces))
+          add(pathsOf(groups, chosenGroups, []).caveat(chosenGroups))
+          add(pathsOf(unreached, chosenWorkspaces, []).caveat(chosenWorkspaces))
         } else if (reads === 'directDependency') {
           const read = subjects.of('group').filter(([q, v]) => chosen.some(([p, w]) => q === p && v === w))
           readPaths = read.flatMap(path => numbers(fieldsAt(doc, path.at(-1) ?? -1)['direct']).map(d => [...path, d]))
@@ -773,13 +766,13 @@ export function referenceAnswer(
         const sources = at.sources ? nodesOf(evaluate(at.sources, scope)) : of('member')
         const dependencies = dependenciesOf(packages)
         const all = sortedUnique([...dependencies.values()].flat())
-        add(pathsOf(groups, sources, all, at.cross).caveat(sources))
+        add(pathsOf(groups, sources, all).caveat(sources))
         return {
           sort: 'answer',
           value: {
             sort: 'explain',
             listings: [...dependencies].flatMap(([pkg, targets]) => {
-              const found = explained(sources, targets, at.cross, at.overlays)
+              const found = explained(sources, targets, at.overlays)
               return found ? [{ package: pkg, ...found }] : []
             }),
           },
@@ -847,30 +840,26 @@ export function referenceAnswer(
   const explained = (
     sources: readonly number[],
     targets: readonly number[],
-    cross: GraphCrossingEntry | undefined,
     names: readonly string[],
   ) => {
-    const { states, edges, crossings } = onPath(groups, sources, targets, cross)
+    const { states, edges } = onPath(groups, sources, targets)
     if (!states.length) {
       return undefined
     }
-    const entering = new Map<number, Set<number>>()
-    const enter = (group: number, member: number) => entering.set(group, (entering.get(group) ?? new Set()).add(member))
+    const owning = new Map<number, Set<number>>()
+    const own = (group: number, member: number) => owning.set(group, (owning.get(group) ?? new Set()).add(member))
     const onGroups = new Set(states.map(([group]) => group))
     for (const source of sources) {
       if (type(source) === 'dependencyGroup' && onGroups.has(source)) {
-        for (const member of of('member').filter(member => groups.enter(member).includes(source))) {
-          enter(source, member)
+        for (const member of of('member').filter(member => groups.owned(member).includes(source))) {
+          own(source, member)
         }
       }
-      for (const group of type(source) === 'member' ? groups.enter(source) : []) {
+      for (const group of groups.owned(source)) {
         if (onGroups.has(group)) {
-          enter(group, source)
+          own(group, source)
         }
       }
-    }
-    for (const [group, member] of crossings) {
-      enter(group, member)
     }
     const attributions: { state: number; overlay: string; subject: SubjectPath; value: unknown }[] = []
     const named = names.map(name => {
@@ -881,7 +870,7 @@ export function referenceAnswer(
       return { name, overlay, rank: new Map(subjects.of(overlay.kind).map((path, at) => [path.join(), at])) }
     })
     for (const [state, [group, node]] of states.entries()) {
-      const members = entering.get(group) ?? new Set()
+      const members = owning.get(group) ?? new Set()
       const root = groups.roots(group).includes(node)
       for (const { name, overlay, rank } of named) {
         const agreeing = overlay.values.filter(([path]) => {
@@ -932,26 +921,10 @@ function key(state: State): string {
   return state.join()
 }
 
-// §1's crossed reading graph: the states reachable from a source's roots that reach a target, the edges
-// between them, and each crossing edge's entered group and member.
-function onPath(
-  walk: ReferenceWalk,
-  sources: readonly number[],
-  targets: readonly number[],
-  cross: GraphCrossingEntry | undefined,
-): { states: State[]; edges: [number, number][]; crossings: [number, number][] } {
-  const next = (source: number, node: number): (readonly [State, number | undefined])[] => {
-    const out: (readonly [State, number | undefined])[] = walk
-      .steps(source, node)
-      .map(child => [[source, child], undefined] as const)
-    const into = cross === undefined ? undefined : walk.crossesInto(node)
-    for (const entered of into === undefined ? [] : walk.enter(into)) {
-      if (cross === 'all' || walk.name(entered) === walk.name(source)) {
-        out.push(...walk.roots(entered).map(root => [[entered, root], into] as const))
-      }
-    }
-    return out
-  }
+// §1's reading graph: the states reachable from a source's roots that reach a target, and the edges
+// between them.
+function onPath(walk: ReferenceWalk, sources: readonly number[], targets: readonly number[]): { states: State[]; edges: [number, number][] } {
+  const next = (source: number, node: number): State[] => walk.steps(source, node).map((child): State => [source, child])
   const isSource = new Set(walk.sources)
   const forward = new Map<string, State>()
   const walking: State[] = []
@@ -962,13 +935,13 @@ function onPath(
     }
   }
   for (const source of sources) {
-    for (const group of isSource.has(source) ? [source] : walk.enter(source)) {
+    for (const group of isSource.has(source) ? [source] : walk.owned(source)) {
       walk.roots(group).forEach(root => visit([group, root]))
     }
   }
   const back = new Map<string, State[]>()
   for (let state = walking.pop(); state; state = walking.pop()) {
-    for (const [to] of next(...state)) {
+    for (const to of next(...state)) {
       back.set(key(to), [...(back.get(key(to)) ?? []), state])
       visit(to)
     }
@@ -987,18 +960,14 @@ function onPath(
   const states = [...kept.values()].sort((a, b) => a[0] - b[0] || a[1] - b[1])
   const index = new Map(states.map((state, at) => [key(state), at]))
   const edges: [number, number][] = []
-  const crossings: [number, number][] = []
   for (const [from, state] of states.entries()) {
-    for (const [to, member] of next(...state)) {
+    for (const to of next(...state)) {
       const at = index.get(key(to))
       if (at !== undefined) {
         edges.push([from, at])
-        if (member !== undefined) {
-          crossings.push([to[0], member])
-        }
       }
     }
   }
   edges.sort((a, b) => a[0] - b[0] || a[1] - b[1])
-  return { states, edges, crossings }
+  return { states, edges }
 }

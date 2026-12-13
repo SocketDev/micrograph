@@ -123,12 +123,11 @@ impl Spec {
                     "from": rewrite.from,
                     "to": rewrite.to,
                 })),
-                "cross": walk.cross.map(|cross| json!({
-                    "via": cross.via,
-                    "into": cross.into,
-                    "enter": cross.enter,
-                    "match": cross.match_,
+                "owner": walk.owner.map(|owner| json!({
+                    "kind": owner.kind,
+                    "sources": owner.sources,
                 })),
+                "marks": walk.marks,
                 "unresolved": walk.unresolved.map(walk_flag),
                 "incomplete": walk.incomplete.map(walk_flag),
             })).collect::<Vec<_>>(),

@@ -177,6 +177,16 @@ describe('the caveat of a lowering', () => {
   })
 })
 
+describe('a host mark on a member', () => {
+  it('marks the module dependencies naming it', async () => {
+    const overlays = await MicroSBOMOverlays.load(JSON.stringify(microSBOMOf(DOC)), identity, REGISTRY)
+    const numbering = await overlays.store.numbering()
+    overlays.set('definedAt', [13, 12, 11].map(position => numbering.nodeAt(position) ?? -1), { file: 'd/pom.xml' })
+    const found = microSBOMQueryEngine(documentText(microSBOMOf(DOC)), overlays, { unresolvedOverlays: ['definedAt'] })
+    expect((await found.run(found.compile(USES))).problems).toEqual([{ kind: 'unresolved', nodes: [4] }])
+  })
+})
+
 const PARTS = [1, 2, 3, 4, 5].flatMap(at => [`workspaces-${at}`, `modules-${at}`])
 const PART_REGISTRY = CORPUS_REGISTRIES['micro-sbom']
 
@@ -192,7 +202,7 @@ async function written(overlays: PartOverlays): Promise<string> {
 
 const COMPOSED_QUERIES: readonly (QueryExpr<GraphQuerySort> | GraphQueryNode)[] = [
   Q.variants(),
-  Q.dependencies(Q.nodes('package'), undefined, 'all'),
+  Q.dependencies(Q.nodes('package')),
   Q.subjects('memberDependency').where(Q.overlay('declarations').exists()).ends(),
   Q.why(Q.nodes('package'), 2, { total: true }),
   Q.explain(Q.nodes('package'), ['declarations']),

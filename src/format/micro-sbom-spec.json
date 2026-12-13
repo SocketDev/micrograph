@@ -530,12 +530,11 @@
         "from": "from",
         "to": "to"
       },
-      "cross": {
-        "via": "subject",
-        "into": "member",
-        "enter": "dependencyGroups",
-        "match": "name"
+      "owner": {
+        "kind": "member",
+        "sources": "dependencyGroups"
       },
+      "marks": "subject",
       "unresolved": "unresolved",
       "incomplete": "incomplete"
     },

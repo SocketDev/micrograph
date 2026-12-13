@@ -79,7 +79,7 @@ beforeAll(async () => {
 
 describe('the stress generator', () => {
   it('writes the same document for the same seed', () => {
-    expect(createHash('sha256').update(text).digest('hex')).toBe('4ca786841be22e664be9713197633fda437fdbfac9d6d97a14ee0c0accd458ea')
+    expect(createHash('sha256').update(text).digest('hex')).toBe('0194f44c8cd2bb8a4d75c431db87a3d078ca8482a2a78196964a1be6269411d0')
   })
 
   it('writes a document the spec accepts, lockfile form included', async () => {
@@ -97,7 +97,7 @@ describe('the stress generator', () => {
     const overlays = new Set(records(doc, 'o').map(({ n }) => String(n).split('/')[0]))
     expect({
       cycles: dependencies.some((dependency, at) => list(dependency, 'd').some(target => typeof target === 'number' && target >= at)),
-      modules: dependencies.some(dependency => dependency['m'] !== undefined),
+      modules: dependencies.some(dependency => dependency['m'] !== undefined && list(dependency, 'd').length > 0),
       replacements: records(doc, 'r').length > 0,
       unresolved: dependencies.some(dependency => dependency['u'] === true),
       incomplete: dependencies.some(dependency => dependency['i'] === true),

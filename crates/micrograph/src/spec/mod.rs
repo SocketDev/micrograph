@@ -179,14 +179,11 @@ pub struct Rewrite {
     pub to: usize,
 }
 
-/// A node whose `via` names an `into` continues the walk from every walk
-/// source the `into` lists in `enter`, or from those `match` names alike.
+/// A node of `kind` stands for the walk sources its own `sources` slot lists.
 #[derive(Clone, Copy)]
-pub struct Crossing {
-    pub via: usize,
-    pub into: i32,
-    pub enter: usize,
-    pub match_: usize,
+pub struct Owner {
+    pub kind: i32,
+    pub sources: usize,
 }
 
 pub struct Walk {
@@ -196,7 +193,10 @@ pub struct Walk {
     pub step: usize,
     pub node: i32,
     pub rewrite: Option<Rewrite>,
-    pub cross: Option<Crossing>,
+    pub owner: Option<Owner>,
+    /// A slot of `N` through which a host marks its nodes: a node naming a marked node is
+    /// marked.
+    pub marks: Option<usize>,
     /// Flags of a node or source whose list may not be all, and is not.
     pub unresolved: Option<WalkFlag>,
     pub incomplete: Option<WalkFlag>,

@@ -23,12 +23,11 @@ const JIMFS = 'pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar'
 describe('dependents', () => {
   it('gives §10 the packages that bring a package in, per reading', async () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
-    const of = async (id: string, depth?: number, cross?: 'all') =>
-      (await valueOf(engine, Q.dependents(Q.nodes('package', 'id', id), depth, cross), 'nodes')).value.nodes
+    const of = async (id: string, depth?: number) =>
+      (await valueOf(engine, Q.dependents(Q.nodes('package', 'id', id), depth), 'nodes')).value.nodes
     expect(await of(FAILUREACCESS_1)).toEqual([2, 3])
     expect(await of(FAILUREACCESS_1, 1)).toEqual([2])
     expect(await of(FAILUREACCESS)).toEqual([2])
-    expect(await of(FAILUREACCESS, undefined, 'all')).toEqual([2])
   })
 
   it('searches the readings of what a workspace leaves unreached', async () => {
@@ -41,7 +40,7 @@ describe('dependents', () => {
 
   it('refuses a spec with no domain, packages of another kind and a depth below 1', async () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
-    expect(refusal(() => engine.compile(Q.dependents(Q.nodes('package'), 2, 'matching')))).toBeUndefined()
+    expect(refusal(() => engine.compile(Q.dependents(Q.nodes('package'), 2)))).toBeUndefined()
     expect(refusal(() => queryEngine(ATLAS, atlas()).compile(Q.dependents(Q.nodes('place'))))).toBe('spec')
     expect(refusal(() => engine.compile(Q.dependents(Q.nodes('member'))))).toBe('sort')
     expect(refusal(() => engine.compile(Q.dependents(Q.nodes('package'), 0)))).toBe('limit')
@@ -57,7 +56,7 @@ describe('dependents', () => {
   })
 
   it('leaves introducedBy as it is where the domain binds no unreached walk', async () => {
-    const query = Q.introducedBy('use', Q.nodes('package', 'id', FAILUREACCESS), 'all')
+    const query = Q.introducedBy('use', Q.nodes('package', 'id', FAILUREACCESS))
     const uses = async (spec: GraphSpec) =>
       subjectPaths((await valueOf(queryEngine(spec, exampleDoc()), query, 'subjects')).value)
     const found = await uses(microSBOMSpecWithout('unreached'))
@@ -84,33 +83,31 @@ describe('dependents, against brute force', () => {
     for (const [pkg, dependencies] of dependenciesOf(doc)) {
       const targets = new Set(dependencies)
       const id = String(fieldsAt(doc, pkg)['id'])
-      const unread = referencePaths(workspaces, workspaces.sources, dependencies, undefined, isUnresolved)
-      for (const cross of [undefined, 'all', 'matching'] as const) {
-        const readings = [
-          [groups, referencePaths(groups, groups.sources, dependencies, cross, isUnresolved)],
-          [workspaces, unread],
-        ] as const
-        for (const depth of [1, 2, undefined]) {
-          const expected = new Set<number>()
-          for (const [walk, paths] of readings) {
-            for (const source of walk.sources) {
-              const graph = paths.graph(source)
-              if (!graph) {
-                continue
-              }
-              for (const state of nearTargets(graph, targets, depth ?? Infinity, 'to')) {
-                const subject = fieldsAt(doc, graph.states[state]?.[1] ?? -1)['package']
-                if (typeof subject === 'number') {
-                  expected.add(subject)
-                }
+      const unread = referencePaths(workspaces, workspaces.sources, dependencies, isUnresolved)
+      const readings = [
+        [groups, referencePaths(groups, groups.sources, dependencies, isUnresolved)],
+        [workspaces, unread],
+      ] as const
+      for (const depth of [1, 2, undefined]) {
+        const expected = new Set<number>()
+        for (const [walk, paths] of readings) {
+          for (const source of walk.sources) {
+            const graph = paths.graph(source)
+            if (!graph) {
+              continue
+            }
+            for (const state of nearTargets(graph, targets, depth ?? Infinity, 'to')) {
+              const subject = fieldsAt(doc, graph.states[state]?.[1] ?? -1)['package']
+              if (typeof subject === 'number') {
+                expected.add(subject)
               }
             }
           }
-          const found = await valueOf(engine, Q.dependents(Q.nodes('package', 'id', id), depth, cross), 'nodes')
-          expect(found.value.nodes, `${pkg} ${cross} ${depth}`).toEqual([...expected].sort((a, b) => a - b))
-          expect(found.caveat).toEqual(caveat)
-          expect(found.incomplete).toEqual(caveat.filter(node => fieldsAt(doc, node)['incomplete'] === true))
         }
+        const found = await valueOf(engine, Q.dependents(Q.nodes('package', 'id', id), depth), 'nodes')
+        expect(found.value.nodes, `${pkg} ${depth}`).toEqual([...expected].sort((a, b) => a - b))
+        expect(found.caveat).toEqual(caveat)
+        expect(found.incomplete).toEqual(caveat.filter(node => fieldsAt(doc, node)['incomplete'] === true))
       }
     }
   })
@@ -119,11 +116,11 @@ describe('dependents, against brute force', () => {
 describe('dependencies', () => {
   it('gives §10 the packages a package brings in, per reading', async () => {
     const engine = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
-    const of = async (id: string, depth?: number, cross?: 'all') =>
-      (await valueOf(engine, Q.dependencies(Q.nodes('package', 'id', id), depth, cross), 'nodes')).value.nodes
+    const of = async (id: string, depth?: number) =>
+      (await valueOf(engine, Q.dependencies(Q.nodes('package', 'id', id), depth), 'nodes')).value.nodes
     expect(await of(JIMFS)).toEqual([0, 2])
     expect(await of(JIMFS, 1)).toEqual([2])
-    expect(await of(GUAVA, undefined, 'all')).toEqual([0, 1])
+    expect(await of(GUAVA)).toEqual([0, 1])
     expect(await of(FAILUREACCESS)).toEqual([])
   })
 
@@ -153,29 +150,27 @@ describe('dependencies, against brute force', () => {
     for (const [pkg, dependencies] of dependenciesOf(doc)) {
       const targets = new Set(dependencies)
       const id = String(fieldsAt(doc, pkg)['id'])
-      const unread = referencePaths(workspaces, workspaces.sources, dependencies, undefined, isUnresolved)
-      for (const cross of [undefined, 'all', 'matching'] as const) {
-        const read = [
-          { walk: groups, paths: referencePaths(groups, groups.sources, dependencies, cross, isUnresolved) },
-          { walk: workspaces, paths: unread },
-        ]
-        const caveat = [...new Set(read.flatMap(({ walk, paths }) => paths.caveat(walk.sources)))].sort((a, b) => a - b)
-        const graphs = read.flatMap(({ walk, paths }) => walk.sources.map(source => paths.reading([source])))
-        for (const depth of [1, 2, undefined]) {
-          const expected = new Set<number>()
-          for (const graph of graphs) {
-            for (const state of nearTargets(graph, targets, depth ?? Infinity, 'from')) {
-              const subject = fieldsAt(doc, graph.states[state]?.[1] ?? -1)['package']
-              if (typeof subject === 'number') {
-                expected.add(subject)
-              }
+      const unread = referencePaths(workspaces, workspaces.sources, dependencies, isUnresolved)
+      const read = [
+        { walk: groups, paths: referencePaths(groups, groups.sources, dependencies, isUnresolved) },
+        { walk: workspaces, paths: unread },
+      ]
+      const caveat = [...new Set(read.flatMap(({ walk, paths }) => paths.caveat(walk.sources)))].sort((a, b) => a - b)
+      const graphs = read.flatMap(({ walk, paths }) => walk.sources.map(source => paths.reading([source])))
+      for (const depth of [1, 2, undefined]) {
+        const expected = new Set<number>()
+        for (const graph of graphs) {
+          for (const state of nearTargets(graph, targets, depth ?? Infinity, 'from')) {
+            const subject = fieldsAt(doc, graph.states[state]?.[1] ?? -1)['package']
+            if (typeof subject === 'number') {
+              expected.add(subject)
             }
           }
-          const found = await valueOf(engine, Q.dependencies(Q.nodes('package', 'id', id), depth, cross), 'nodes')
-          expect(found.value.nodes, `${pkg} ${cross} ${depth}`).toEqual([...expected].sort((a, b) => a - b))
-          expect(found.caveat).toEqual(caveat)
-          expect(found.incomplete).toEqual(caveat.filter(node => fieldsAt(doc, node)['incomplete'] === true))
         }
+        const found = await valueOf(engine, Q.dependencies(Q.nodes('package', 'id', id), depth), 'nodes')
+        expect(found.value.nodes, `${pkg} ${depth}`).toEqual([...expected].sort((a, b) => a - b))
+        expect(found.caveat).toEqual(caveat)
+        expect(found.incomplete).toEqual(caveat.filter(node => fieldsAt(doc, node)['incomplete'] === true))
       }
     }
   })

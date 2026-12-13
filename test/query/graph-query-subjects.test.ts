@@ -16,7 +16,7 @@ import type { GraphSpec } from '../../src/graph/graph-spec.js'
 
 
 // Route 10 runs A, B, D; route 11 detours at B to C. Regions north and east
-// both list route 10; south's route 12 transfers into north, then reaches D.
+// both list route 10; south's route 12 has a stop naming north, then reaches D.
 function atlas(): unknown[] {
   return [
     { type: 'place', code: 'A' },
@@ -64,7 +64,6 @@ describe('subject sets over a spec of another format', () => {
     const engine = queryEngine(ATLAS, atlas())
     expect(await queryPaths(engine, LEGS_AT_D)).toEqual([
       [16, 13, 10, 5],
-      [16, 14, 12, 8],
       [16, 14, 12, 5],
       [16, 15, 10, 5],
     ])
@@ -88,6 +87,7 @@ describe('subject sets over a spec of another format', () => {
     expect(await queryPaths(engine, Q.subjects('leg').except(LEGS_AT_D).up('route'))).toEqual([
       [16, 13, 10],
       [16, 13, 11],
+      [16, 14, 12],
       [16, 15, 10],
     ])
   })

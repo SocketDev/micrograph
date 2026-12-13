@@ -333,7 +333,7 @@ mod tests {
         let document = |name: &str| read(&format!("documents/{name}.json"));
         let cases: [(Option<&str>, &[&str]); 2] = [
             (Some("spec-example"), &[]),
-            (None, &["crossed-cycles", "workspaces-1", "modules-2"]),
+            (None, &["module-cycles", "workspaces-1", "modules-2"]),
         ];
         for (loaded, added) in cases {
             let loaded = loaded.map(document);

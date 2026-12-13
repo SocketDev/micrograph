@@ -32,13 +32,13 @@ const states = (listings: readonly GraphWhyListing[]) => {
 
 type Sources = ReturnType<typeof Q.nodes> | undefined
 
-async function matchesReference(doc: unknown[], cross: 'all' | 'matching' | undefined, sources: Sources, ks: readonly number[]) {
+async function matchesReference(doc: unknown[], sources: Sources, ks: readonly number[]) {
   const engine = queryEngine(MICRO_SBOM_SPEC, doc)
   const from = (await valueOf(engine, sources ?? Q.nodes('member'), 'nodes')).value.nodes
   const dependencies = dependenciesOf(doc)
   const targets = [...dependencies.values()].flat().sort((a, b) => a - b)
   const isUnresolved = (node: number) => fieldsAt(doc, node)['unresolved'] === true
-  const paths = referencePaths(groupWalk(doc), from, targets, cross, isUnresolved)
+  const paths = referencePaths(groupWalk(doc), from, targets, isUnresolved)
   const caveat = paths.caveat(from)
   const reference = referenceWhy(paths, from, dependencies, 200_000)
   if (!reference) {
@@ -47,7 +47,7 @@ async function matchesReference(doc: unknown[], cross: 'all' | 'matching' | unde
   for (const bySource of [false, true]) {
     const expected = bySource ? reference.bySource : reference.together
     for (const k of ks) {
-      const options = { ...(sources ? { sources } : {}), ...(cross ? { cross } : {}), total: true, bySource }
+      const options = { ...(sources ? { sources } : {}), total: true, bySource }
       const why = await valueOf(engine, Q.why(Q.nodes('package'), k, options), 'why')
       expect(states(why.value.listings)).toEqual(
         expected.map(listing => ({ ...listing, paths: listing.paths.slice(0, k), total: listing.paths.length })),
@@ -67,24 +67,16 @@ describe('why', () => {
     const doc: unknown[] = JSON.parse(example('micro-sbom.md'))
     const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const packages = Q.nodes('package', 'id', FAILUREACCESS)
-    const all = await valueOf(engine, Q.why(packages, 3, { cross: 'all', total: true, bySource: true }), 'why')
-    expect(all.value.listings).toEqual(JSON.parse(example('query-language.md')))
-    const matching = await valueOf(engine, Q.why(packages, 3, { cross: 'matching', total: true, bySource: true }), 'why')
-    expect(matching.value.listings.map(({ source, total }) => [source, total])).toEqual([
-      [15, 2],
-      [16, 1],
-    ])
+    const why = await valueOf(engine, Q.why(packages, 3, { total: true, bySource: true }), 'why')
+    expect(why.value.listings).toEqual(JSON.parse(example('query-language.md')))
   })
 
   it('reports the flagged groups it reads, apart by whether more exist', async () => {
     const engine = flaggedExample()
-    const problems = async (cross: 'all' | 'matching') =>
-      (await engine.run(engine.compile(Q.why(Q.nodes('package', 'id', FAILUREACCESS), 1, { sources: Q.nodes('member', 'key', 'org.example:b'), cross })))).problems
-    expect(await problems('all')).toEqual([
-      { kind: 'unresolved', nodes: [13] },
-      { kind: 'incomplete', nodes: [14] },
-    ])
-    expect(await problems('matching')).toEqual([{ kind: 'unresolved', nodes: [13] }])
+    const problems = async (key: string) =>
+      (await engine.run(engine.compile(Q.why(Q.nodes('package', 'id', FAILUREACCESS), 1, { sources: Q.nodes('member', 'key', key) })))).problems
+    expect(await problems('org.example:a')).toEqual([{ kind: 'incomplete', nodes: [14] }])
+    expect(await problems('org.example:b')).toEqual([{ kind: 'unresolved', nodes: [13] }])
   })
 
   it('reports flagged groups for the uses it reads, and not for steps, which read no roots', async () => {
@@ -103,8 +95,8 @@ describe('why', () => {
     const doc: unknown[] = JSON.parse(example('micro-sbom.md'))
     const engine = queryEngine(MICRO_SBOM_SPEC, doc)
     const packages = Q.nodes('package')
-    const members = await valueOf(engine, Q.why(packages, 5, { sources: Q.nodes('member'), cross: 'all' }), 'why')
-    const unnamed = await valueOf(engine, Q.why(packages, 5, { cross: 'all' }), 'why')
+    const members = await valueOf(engine, Q.why(packages, 5, { sources: Q.nodes('member') }), 'why')
+    const unnamed = await valueOf(engine, Q.why(packages, 5), 'why')
     expect(unnamed.value).toEqual(members.value)
     expect(unnamed.value.listings.length).toBeGreaterThan(0)
     expect(unnamed.value.listings.every(listing => !('total' in listing) && !('source' in listing))).toBe(true)
@@ -142,7 +134,7 @@ describe('why', () => {
     const why = await valueOf(queryEngine(MICRO_SBOM_SPEC, doc), Q.why(Q.nodes('package', 'id', 't@1'), 3), 'why')
     const [c, d] = [[7, 5, 3, 2], [7, 5, 4, 2]].map(nodes => nodes.map(node => [9, node]))
     expect(expandedPaths(why.value.listings)).toEqual([[c, c, d]])
-    expect(await matchesReference(doc, undefined, undefined, [1, 2, 3, 4])).toBe(true)
+    expect(await matchesReference(doc, undefined, [1, 2, 3, 4])).toBe(true)
   })
 
   it('bounds its listing before listing', async () => {
@@ -162,19 +154,16 @@ describe('why', () => {
 describe('why, against brute force', () => {
   const cases = Array.from({ length: 20 }, (_, at) => at + 1).flatMap(seed => {
     const doc = withUnresolved(randomModules(seed))
-    return ([undefined, 'all', 'matching'] as const).flatMap(cross =>
-      [undefined, Q.nodes('dependencyGroup')].map(sources => ({
-        label: `modules ${seed}, ${cross ?? 'uncrossed'}, from ${sources ? 'groups' : 'members'}`,
-        doc,
-        cross,
-        sources,
-      })),
-    )
+    return [undefined, Q.nodes('dependencyGroup')].map(sources => ({
+      label: `modules ${seed}, from ${sources ? 'groups' : 'members'}`,
+      doc,
+      sources,
+    }))
   })
   let searched = 0
 
-  it.each(cases)('lists each package’s first paths, $label', async ({ doc, cross, sources }) => {
-    if (await matchesReference(doc, cross, sources, [1, 3, 1000])) {
+  it.each(cases)('lists each package’s first paths, $label', async ({ doc, sources }) => {
+    if (await matchesReference(doc, sources, [1, 3, 1000])) {
       searched++
     }
   })

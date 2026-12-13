@@ -19,8 +19,6 @@ import type {
 
 export type GraphSetOperation = 'union' | 'intersect' | 'except'
 
-export type GraphCrossingEntry = 'all' | 'matching'
-
 export type GraphQueryArg =
   | { readonly arg: 'literal'; readonly value: string }
   | { readonly arg: 'param'; readonly name: string }
@@ -102,7 +100,6 @@ export type GraphQueryNode =
   | {
       readonly op: 'paths'
       readonly walk: string
-      readonly cross?: GraphCrossingEntry
       readonly sources: GraphQueryNode
       readonly targets: GraphQueryNode
       readonly within?: GraphQueryNode
@@ -111,7 +108,6 @@ export type GraphQueryNode =
   | {
       readonly op: 'introducedBy'
       readonly packages: GraphQueryNode
-      readonly cross?: GraphCrossingEntry
       readonly byPackage?: boolean
     }
   | { readonly op: 'variants'; readonly workspaces?: GraphQueryNode }
@@ -127,7 +123,6 @@ export type GraphQueryNode =
       readonly op: 'dependents' | 'dependencies'
       readonly packages: GraphQueryNode
       readonly depth?: number
-      readonly cross?: GraphCrossingEntry
       readonly within?: GraphQueryNode
     }
   | {
@@ -135,7 +130,6 @@ export type GraphQueryNode =
       readonly packages: GraphQueryNode
       readonly k: number
       readonly sources?: GraphQueryNode
-      readonly cross?: GraphCrossingEntry
       readonly within?: GraphQueryNode
       readonly total: boolean
       readonly bySource: boolean
@@ -144,7 +138,6 @@ export type GraphQueryNode =
       readonly op: 'dropped'
       readonly packages: GraphQueryNode
       readonly sources?: GraphQueryNode
-      readonly cross?: GraphCrossingEntry
       readonly bySource: boolean
     }
   | {
@@ -152,7 +145,6 @@ export type GraphQueryNode =
       readonly packages: GraphQueryNode
       readonly overlays: readonly string[]
       readonly sources?: GraphQueryNode
-      readonly cross?: GraphCrossingEntry
     }
 
 export type GraphQuerySort =
@@ -333,7 +325,7 @@ export class OccurrencesExpr<K extends string> extends QueryExpr<`occurrences:${
   direct(): OccurrencesExpr<K> {
     return new OccurrencesExpr({ op: 'direct', input: this.node }, this.kind)
   }
-  /** The subjects that reach the nodes, through crossings as well. */
+  /** The subjects that reach the nodes. */
   reaching(): SubjectsExpr<K> {
     return new SubjectsExpr({ op: 'reaching', input: this.node }, this.kind)
   }
@@ -476,19 +468,12 @@ export const Q = {
   rewrites(walk: string, nodes: NodesExpr): QueryExpr<'rewrites'> {
     return new QueryExpr({ op: 'rewrites', walk, input: nodes.node }, 'rewrites')
   },
-  /** Without `cross`, nothing is crossed; with `within`, every state of a path but its last is at one of its nodes. */
-  paths<W extends string>(
-    walk: W,
-    sources: NodesExpr,
-    targets: NodesExpr,
-    cross?: GraphCrossingEntry,
-    within?: NodesExpr,
-  ): PathsExpr<W> {
+  /** With `within`, every state of a path but its last is at one of its nodes. */
+  paths<W extends string>(walk: W, sources: NodesExpr, targets: NodesExpr, within?: NodesExpr): PathsExpr<W> {
     return new PathsExpr(
       {
         op: 'paths',
         walk,
-        ...(cross === undefined ? {} : { cross }),
         sources: sources.node,
         targets: targets.node,
         ...(within === undefined ? {} : { within: within.node }),
@@ -497,59 +482,49 @@ export const Q = {
     )
   },
   /** The `uses` subjects whose direct dependency brings in one of the packages; `uses` is the spec domain's. */
-  introducedBy<K extends string>(uses: K, packages: NodesExpr, cross?: GraphCrossingEntry): SubjectsExpr<K> {
-    return new SubjectsExpr(
-      { op: 'introducedBy', packages: packages.node, ...(cross === undefined ? {} : { cross }) },
-      uses,
-    )
+  introducedBy<K extends string>(uses: K, packages: NodesExpr): SubjectsExpr<K> {
+    return new SubjectsExpr({ op: 'introducedBy', packages: packages.node }, uses)
   },
   /** Per package with one, the `uses` subjects `introducedBy` gives for that package alone. */
-  introducedByPackage(packages: NodesExpr, cross?: GraphCrossingEntry): QueryExpr<'introducedBy'> {
-    return new QueryExpr(
-      { op: 'introducedBy', packages: packages.node, ...(cross === undefined ? {} : { cross }), byPackage: true },
-      'introducedBy',
-    )
+  introducedByPackage(packages: NodesExpr): QueryExpr<'introducedBy'> {
+    return new QueryExpr({ op: 'introducedBy', packages: packages.node, byPackage: true }, 'introducedBy')
   },
   /** Packages named by a node with a path of 1 to `depth` edges, in one reading, to a dependency naming one of `packages`. */
-  dependents(packages: NodesExpr, depth?: number, cross?: GraphCrossingEntry, within?: NodesExpr): NodesExpr {
+  dependents(packages: NodesExpr, depth?: number, within?: NodesExpr): NodesExpr {
     return new NodesExpr({
       op: 'dependents',
       packages: packages.node,
       ...(depth === undefined ? {} : { depth }),
-      ...(cross === undefined ? {} : { cross }),
       ...(within === undefined ? {} : { within: within.node }),
     })
   },
   /** Packages named by a node with a path of 1 to `depth` edges, in one reading, from a dependency naming one of `packages`. */
-  dependencies(packages: NodesExpr, depth?: number, cross?: GraphCrossingEntry, within?: NodesExpr): NodesExpr {
+  dependencies(packages: NodesExpr, depth?: number, within?: NodesExpr): NodesExpr {
     return new NodesExpr({
       op: 'dependencies',
       packages: packages.node,
       ...(depth === undefined ? {} : { depth }),
-      ...(cross === undefined ? {} : { cross }),
       ...(within === undefined ? {} : { within: within.node }),
     })
   },
-  /** Per package, the first `k` paths to a dependency naming it; `sources` defaults to the domain walk's `into`, or `from`. */
+  /** Per package, the first `k` paths to a dependency naming it; `sources` defaults to the domain walk's `owner` kind, or `from`. */
   why(
     packages: NodesExpr,
     k: number,
     options: {
       readonly sources?: NodesExpr
-      readonly cross?: GraphCrossingEntry
       readonly within?: NodesExpr
       readonly total?: boolean
       readonly bySource?: boolean
     } = {},
   ): QueryExpr<'why'> {
-    const { sources, cross, within, total = false, bySource = false } = options
+    const { sources, within, total = false, bySource = false } = options
     return new QueryExpr(
       {
         op: 'why',
         packages: packages.node,
         k,
         ...(sources === undefined ? {} : { sources: sources.node }),
-        ...(cross === undefined ? {} : { cross }),
         ...(within === undefined ? {} : { within: within.node }),
         total,
         bySource,
@@ -563,15 +538,14 @@ export const Q = {
    */
   dropped(
     packages: NodesExpr,
-    options: { readonly sources?: NodesExpr; readonly cross?: GraphCrossingEntry; readonly bySource?: boolean } = {},
+    options: { readonly sources?: NodesExpr; readonly bySource?: boolean } = {},
   ): QueryExpr<'dropped'> {
-    const { sources, cross, bySource = false } = options
+    const { sources, bySource = false } = options
     return new QueryExpr(
       {
         op: 'dropped',
         packages: packages.node,
         ...(sources === undefined ? {} : { sources: sources.node }),
-        ...(cross === undefined ? {} : { cross }),
         bySource,
       },
       'dropped',
@@ -608,16 +582,15 @@ export const Q = {
   explain(
     packages: NodesExpr,
     overlays: readonly string[] = [],
-    options: { readonly sources?: NodesExpr; readonly cross?: GraphCrossingEntry } = {},
+    options: { readonly sources?: NodesExpr } = {},
   ): QueryExpr<'explain'> {
-    const { sources, cross } = options
+    const { sources } = options
     return new QueryExpr(
       {
         op: 'explain',
         packages: packages.node,
         overlays,
         ...(sources === undefined ? {} : { sources: sources.node }),
-        ...(cross === undefined ? {} : { cross }),
       },
       'explain',
     )
@@ -721,8 +694,6 @@ export type GraphOccurrences = {
   readonly kind: string
   readonly targets: readonly number[]
   readonly reached: GraphSubjectSet
-  readonly crossed: GraphSubjectSet
-  readonly into: readonly number[]
 }
 
 export type GraphNodes = {
@@ -837,12 +808,11 @@ export type GraphReach = {
   readonly incomplete: readonly number[]
 }
 
-/** A read's block: its nodes ascending; edges index them, one per list entry; crossings index another read's block. */
+/** A read's block: its nodes ascending; edges index them, one per list entry. */
 export type GraphBlock = {
   readonly read: number
   readonly nodes: readonly number[]
   readonly edges: readonly (readonly [from: number, to: number])[]
-  readonly crossings: readonly (readonly [from: number, into: number, to: number])[]
 }
 
 /** A source's graph as its reads, ascending, each listed as a block before it. */
@@ -850,10 +820,8 @@ export type GraphSourceReads = { readonly source: number; readonly reads: readon
 
 export type GraphItem = GraphBlock | GraphSourceReads
 
-/** A strongly connected component with a cycle: in each of `reads`, the states of `nodes`; or states of several reads, joined by crossings. Ascending. */
-export type GraphComponent =
-  | { readonly reads: readonly number[]; readonly nodes: readonly number[] }
-  | { readonly states: readonly (readonly [read: number, node: number])[] }
+/** A strongly connected component with a cycle: in each of `reads`, the states of `nodes`. Ascending. */
+export type GraphComponent = { readonly reads: readonly number[]; readonly nodes: readonly number[] }
 
 export type GraphQueryValue =
   | GraphNodes
@@ -1281,7 +1249,6 @@ export class GraphQueryEngine {
           occurrences: {
             ...occurrences,
             reached: this.subjectSet(occurrences.reached, chunk),
-            crossed: this.subjectSet(occurrences.crossed, chunk),
           },
         }
       }

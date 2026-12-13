@@ -44,7 +44,7 @@ const ends = uses.except(tests).ends()
 const packages = (subjects: typeof uses) => subjects.ends().follow('subject')
 const dependencies = Q.nodes('dependency')
 const groupPaths = Q.paths('group', Q.nodes('dependencyGroup'), dependencies)
-const crossed = Q.paths('group', Q.nodes('member'), dependencies, 'matching')
+const owned = Q.paths('group', Q.nodes('member'), dependencies)
 
 const queries: QueryExpr<GraphQuerySort>[] = [
   ends,
@@ -76,11 +76,11 @@ const queries: QueryExpr<GraphQuerySort>[] = [
   groupPaths.shortest(5),
   groupPaths.all(),
   groupPaths.graph(),
-  crossed.reaches(),
-  crossed.sources(),
-  crossed.shortest(3),
+  owned.reaches(),
+  owned.sources(),
+  owned.shortest(3),
   Q.dropped(Q.nodes('package').except(packages(tests))),
-  Q.dropped(Q.nodes('package').except(packages(tests)), { cross: 'all', bySource: true }),
+  Q.dropped(Q.nodes('package').except(packages(tests)), { bySource: true }),
   Q.let('all', Q.subjects('use'), all => all.except(all.except(tests)).ends()),
 ]
 
@@ -222,8 +222,8 @@ const atlasQueries: { query: QueryExpr<GraphQuerySort>; params: GraphQueryParams
   { query: Q.occurrences('leg', atP0).reaching(), params: {} },
   { query: Q.occurrences('leg', atD).reaching().up('region'), params: {} },
   { query: Q.occurrences('leg', atP0).direct(), params: {} },
-  { query: Q.paths('route', Q.nodes('region'), atP0, 'all').reaches(), params: {} },
-  { query: Q.paths('route', Q.nodes('region'), atD, 'matching').shortest(2), params: {} },
+  { query: Q.paths('route', Q.nodes('region'), atP0).reaches(), params: {} },
+  { query: Q.paths('route', Q.nodes('region'), atD).shortest(2), params: {} },
   { query: Q.paths('route', Q.nodes('route'), atP0).count(), params: {} },
   { query: Q.paths('route', Q.nodes('route'), atD).all(), params: {} },
   { query: Q.countBy(Q.subjects('leg'), 'atlas.toll', { subjects: true }), params: {} },

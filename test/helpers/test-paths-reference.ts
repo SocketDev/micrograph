@@ -4,7 +4,6 @@ import type {
   GraphChain,
   GraphChained,
   GraphComponent,
-  GraphCrossingEntry,
   GraphDominators,
   GraphItem,
   GraphPlace,
@@ -17,9 +16,7 @@ export type ReferenceGraph = { readonly states: readonly State[]; readonly edges
 
 export type ReferenceReading = ReferenceGraph & { readonly roots: readonly number[] }
 
-type ReferenceBlock = Pick<GraphBlock, 'nodes' | 'edges'> & {
-  readonly crossings: readonly (readonly [from: number, into: number, node: number])[]
-}
+type ReferenceBlock = Pick<GraphBlock, 'nodes' | 'edges'>
 
 export type ReferencePaths = {
   /** Per target, the number of condensed paths from `source`; undefined past `most` steps of search. */
@@ -35,7 +32,7 @@ export type ReferencePaths = {
   graph(source: number): ReferenceGraph | undefined
   /** Every state `sources` reach from their root states, in state order, with an edge per list entry, and the indices of the root states. */
   reading(sources: readonly number[]): ReferenceReading
-  /** `read`'s states on a path from its own roots, by node, with the edges from them; crossings name the entered state's node. */
+  /** `read`'s states on a path from its own roots, by node, with the edges between them. */
   block(read: number): ReferenceBlock
 }
 
@@ -56,9 +53,8 @@ export function referenceGraphItems(paths: ReferencePaths, sources: readonly num
     }
     const reads = [...new Set(graph.states.map(([read]) => read))].sort((a, b) => a - b)
     for (const read of reads.filter(read => !listed.has(read))) {
-      const { nodes, edges, crossings } = blockOf(read)
-      const ranked = crossings.map(([from, into, node]): [number, number, number] => [from, into, rankIn(blockOf(into), into, node)])
-      items.push({ read, nodes, edges, crossings: ranked.sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) })
+      const { nodes, edges } = blockOf(read)
+      items.push({ read, nodes, edges })
       listed.add(read)
     }
     items.push({ source, reads })
@@ -77,38 +73,18 @@ export function rebuiltGraph(items: readonly GraphItem[], source: number): Refer
     if ('read' in item) {
       blocks.set(item.read, item)
     } else if (item.source === source) {
-      const offsets = new Map<number, number>()
       const states: State[] = []
+      const edges: [number, number][] = []
       for (const read of item.reads) {
-        offsets.set(read, states.length)
-        states.push(...blockAt(blocks, read).nodes.map((node): State => [read, node]))
-      }
-      const offset = (read: number) => {
-        const at = offsets.get(read)
-        if (at === undefined) {
-          throw new Error(`Read ${read} is crossed into but not among source ${source}'s reads`)
-        }
-        return at
-      }
-      const edges = item.reads.flatMap(read => {
         const block = blockAt(blocks, read)
-        return [
-          ...block.edges.map(([from, to]): [number, number] => [offset(read) + from, offset(read) + to]),
-          ...block.crossings.map(([from, into, to]): [number, number] => [offset(read) + from, offset(into) + to]),
-        ]
-      })
+        const offset = states.length
+        states.push(...block.nodes.map((node): State => [read, node]))
+        edges.push(...block.edges.map(([from, to]): [number, number] => [offset + from, offset + to]))
+      }
       return { states, edges: edges.sort(compareStates) }
     }
   }
   return undefined
-}
-
-function rankIn(block: ReferenceBlock, read: number, node: number): number {
-  const at = block.nodes.indexOf(node)
-  if (at < 0) {
-    throw new Error(`Node ${node} is entered but not in read ${read}'s block`)
-  }
-  return at
 }
 
 function blockAt(blocks: ReadonlyMap<number, GraphBlock>, read: number): GraphBlock {
@@ -314,12 +290,11 @@ export function nearTargets(
   return stepsReference(edges, at, depth, graph.states.length)
 }
 
-/** §1's reading graph of `sources`, crossed under `cross`, and §4.4–4.5's paths over it, by search. */
+/** §1's reading graph of `sources` and §4.4–4.5's paths over it, by search. */
 export function referencePaths(
   walk: ReferenceWalk,
   sources: readonly number[],
   targets: readonly number[],
-  cross: GraphCrossingEntry | undefined,
   isUnresolved: (node: number) => boolean,
   within?: ReadonlySet<number>,
 ): ReferencePaths {
@@ -340,33 +315,15 @@ export function referencePaths(
   const rootsOf = new Map<number, number[]>()
   const flaggedOf = new Map<number, readonly number[]>()
   for (const source of sources) {
-    const walked = fromSources.has(source) ? [source] : walk.enter(source)
+    const walked = fromSources.has(source) ? [source] : walk.owned(source)
     flaggedOf.set(source, walked.filter(isUnresolved))
     const roots = new Set(walked.flatMap(each => walk.roots(each).map(root => id(each, root))))
     rootsOf.set(source, [...roots].sort((a, b) => a - b))
   }
   const out: number[][] = []
-  const enteredOf: number[][] = []
   for (let at = 0; at < states.length; at++) {
     const [source, node] = stateAt(states, at)
-    if (!passes(node)) {
-      out.push([])
-      enteredOf.push([])
-      continue
-    }
-    const next = walk.steps(source, node).map(child => id(source, child))
-    const read: number[] = []
-    const into = cross === undefined ? undefined : walk.crossesInto(node)
-    if (into !== undefined) {
-      for (const entered of walk.enter(into)) {
-        if (cross === 'all' || walk.name(entered) === walk.name(source)) {
-          next.push(...walk.roots(entered).map(root => id(entered, root)))
-          read.push(entered)
-        }
-      }
-    }
-    out.push(next)
-    enteredOf.push(read)
+    out.push(passes(node) ? walk.steps(source, node).map(child => id(source, child)) : [])
   }
   const edgesOf = (at: number): readonly number[] => out[at] ?? []
   const reach = (from: readonly number[]): Set<number> => {
@@ -502,7 +459,6 @@ export function referencePaths(
           return [
             ...reached.map(state => stateAt(states, state)[1]).filter(passes),
             ...(flaggedOf.get(source) ?? []),
-            ...reached.flatMap(state => enteredOf[state] ?? []),
           ].filter(isUnresolved)
         }),
       ),
@@ -571,20 +527,16 @@ export function referencePaths(
       on.sort((a, b) => compareStates(stateAt(states, a), stateAt(states, b)))
       const index = new Map(on.map((state, at) => [state, at]))
       const edges: [number, number][] = []
-      const crossings: [number, number, number][] = []
       on.forEach((state, from) => {
         for (const next of edgesOf(state)) {
-          const [into, node] = stateAt(states, next)
           const to = index.get(next)
           if (to !== undefined) {
             edges.push([from, to])
-          } else if (into !== read && leads[next]) {
-            crossings.push([from, into, node])
           }
         }
       })
       edges.sort(compareStates)
-      return { nodes: on.map(state => stateAt(states, state)[1]), edges, crossings }
+      return { nodes: on.map(state => stateAt(states, state)[1]), edges }
     },
   }
 }
@@ -680,7 +632,6 @@ export function referenceComponents(graphs: readonly ReferenceGraph[]): GraphCom
   }
   const reach = new Map([...keyed.keys()].map(key => [key, reachedFrom(key)]))
   const placed = new Set<string>()
-  const across: State[][] = []
   const within = new Map<string, { nodes: number[]; reads: number[] }>()
   for (const key of keyed.keys()) {
     if (placed.has(key) || !reach.get(key)?.has(key)) {
@@ -698,21 +649,17 @@ export function referenceComponents(graphs: readonly ReferenceGraph[]): GraphCom
     const reads = new Set(states.map(([read]) => read))
     const [read] = reads
     if (reads.size > 1 || read === undefined) {
-      across.push(states)
-      continue
+      throw new Error('A component joins the states of several reads')
     }
     const nodes = states.map(([, node]) => node)
     const group = within.get(String(nodes)) ?? { nodes, reads: [] }
     group.reads.push(read)
     within.set(String(nodes), group)
   }
-  const sized: [size: number, first: State, item: GraphComponent][] = [
-    ...across.map((states): [number, State, GraphComponent] => [states.length, first(states), { states }]),
-    ...[...within.values()].map(({ nodes, reads }): [number, State, GraphComponent] => {
-      const sorted = reads.sort((a, b) => a - b)
-      return [nodes.length, [first(sorted), first(nodes)], { reads: sorted, nodes }]
-    }),
-  ]
+  const sized = [...within.values()].map(({ nodes, reads }): [size: number, first: State, item: GraphComponent] => {
+    const sorted = reads.sort((a, b) => a - b)
+    return [nodes.length, [first(sorted), first(nodes)], { reads: sorted, nodes }]
+  })
   return sized.sort((a, b) => b[0] - a[0] || compareStates(a[1], b[1])).map(([, , item]) => item)
 }
 

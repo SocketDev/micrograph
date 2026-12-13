@@ -278,7 +278,7 @@ function nameOf(json: unknown): string {
   return typeof version === 'string' ? `${name} ${version}` : name
 }
 
-const WHY = Q.why(Q.named('package', 'id', Q.param('id')), WHY_K, { total: true, cross: 'all' })
+const WHY = Q.why(Q.named('package', 'id', Q.param('id')), WHY_K, { total: true })
 
 export async function xray(json: unknown): Promise<Xray> {
   let started = performance.now()

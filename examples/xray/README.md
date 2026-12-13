@@ -19,7 +19,7 @@ Then open http://127.0.0.1:4971/. `--input` picks the BOM (0 Go modules, 1 npm p
 One plan, compiled once, runs per package with its id as a param:
 
 ```
-why(named(package, id = $id), k: 6, total: true, cross: all)
+why(named(package, id = $id), k: 6, total: true)
 ```
 
 - **Micrograph bytes read:** the record of each state on a listed path, and the package records they name.

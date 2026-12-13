@@ -20,13 +20,6 @@ pub enum Arg {
 
 #[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
-pub enum Entry {
-    All,
-    Matching,
-}
-
-#[derive(Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
-#[serde(rename_all = "lowercase")]
 pub enum SetOperation {
     Union,
     Intersect,
@@ -168,14 +161,12 @@ pub enum Node {
     },
     Paths {
         walk: String,
-        cross: Option<Entry>,
         sources: Box<Node>,
         targets: Box<Node>,
         within: Option<Box<Node>>,
     },
     IntroducedBy {
         packages: Box<Node>,
-        cross: Option<Entry>,
         #[serde(default, rename = "byPackage")]
         by_package: bool,
     },
@@ -194,14 +185,12 @@ pub enum Node {
         packages: Box<Node>,
         #[serde(default, deserialize_with = "read_optional_number")]
         depth: Option<f64>,
-        cross: Option<Entry>,
         within: Option<Box<Node>>,
     },
     Dependencies {
         packages: Box<Node>,
         #[serde(default, deserialize_with = "read_optional_number")]
         depth: Option<f64>,
-        cross: Option<Entry>,
         within: Option<Box<Node>>,
     },
     Why {
@@ -209,7 +198,6 @@ pub enum Node {
         #[serde(deserialize_with = "read_number")]
         k: f64,
         sources: Option<Box<Node>>,
-        cross: Option<Entry>,
         within: Option<Box<Node>>,
         total: bool,
         #[serde(rename = "bySource")]
@@ -218,7 +206,6 @@ pub enum Node {
     Dropped {
         packages: Box<Node>,
         sources: Option<Box<Node>>,
-        cross: Option<Entry>,
         #[serde(rename = "bySource")]
         by_source: bool,
     },
@@ -226,7 +213,6 @@ pub enum Node {
         packages: Box<Node>,
         overlays: Vec<String>,
         sources: Option<Box<Node>>,
-        cross: Option<Entry>,
     },
     Reaches {
         input: Box<Node>,
@@ -454,15 +440,10 @@ fn positive(value: f64, what: &str, op: &str) -> Done<()> {
     Ok(())
 }
 
-fn crossed_into(walk: &Walk, crosses: bool) -> Done<Option<i32>> {
-    match (crosses, walk.cross) {
-        (true, None) => query_error(
-            Rule::Spec,
-            format!("Walk {} crosses into nothing", walk.name),
-        ),
-        (true, Some(crossing)) => Ok(Some(crossing.into)),
-        (false, _) => Ok(None),
-    }
+fn source_kinds(walk: &Walk) -> Vec<i32> {
+    std::iter::once(walk.from)
+        .chain(walk.owner.map(|owner| owner.kind))
+        .collect()
 }
 
 fn takes<T>(op: &str, wanted: &str, found: &Sort) -> Done<T> {
@@ -606,15 +587,11 @@ impl<'a> Compiler<'a> {
         &mut self,
         packages: &Node,
         sources: Option<&Node>,
-        crosses: bool,
         op: &str,
         depth: f64,
     ) -> Done<(&'a Walk, Vec<i32>)> {
         let (domain, walk) = self.spec.domain_walk()?;
-        crossed_into(walk, crosses)?;
-        let allowed: Vec<i32> = std::iter::once(walk.from)
-            .chain(walk.cross.map(|crossing| crossing.into))
-            .collect();
+        let allowed = source_kinds(walk);
         self.kinds_within(packages, &[domain.package], op, "packages", depth)?;
         if let Some(sources) = sources {
             self.kinds_within(sources, &allowed, op, "sources", depth)?;
@@ -989,15 +966,13 @@ impl<'a> Compiler<'a> {
             }
             Node::Paths {
                 walk,
-                cross,
                 sources,
                 targets,
                 within,
             } => {
                 let spec_walk = self.walk_of(walk)?;
-                let (from, node) = (spec_walk.from, spec_walk.node);
-                let into = crossed_into(spec_walk, cross.is_some())?;
-                let allowed: Vec<i32> = std::iter::once(from).chain(into).collect();
+                let node = spec_walk.node;
+                let allowed = source_kinds(spec_walk);
                 let about = format!("paths over {walk}");
                 let sources = self.kinds_within(sources, &allowed, &about, "sources", deeper)?;
                 self.kinds_within(targets, &[node], &about, "targets", deeper)?;
@@ -1011,12 +986,10 @@ impl<'a> Compiler<'a> {
             }
             Node::IntroducedBy {
                 packages,
-                cross,
                 by_package,
             } => {
-                let (domain, walk) = self.spec.domain_walk()?;
+                let (domain, _) = self.spec.domain_walk()?;
                 let uses = self.subject(domain.uses()?)?.name.clone();
-                crossed_into(walk, cross.is_some())?;
                 self.kinds_within(packages, &[domain.package], op, "packages", deeper)?;
                 if *by_package {
                     Sort::Introduced
@@ -1042,17 +1015,14 @@ impl<'a> Compiler<'a> {
             Node::Dependents {
                 packages,
                 depth,
-                cross,
                 within,
             }
             | Node::Dependencies {
                 packages,
                 depth,
-                cross,
                 within,
             } => {
                 let (domain, walk) = self.spec.domain_walk()?;
-                crossed_into(walk, cross.is_some())?;
                 if let Some(depth) = depth {
                     positive(*depth, "depth", op)?;
                 }
@@ -1066,12 +1036,10 @@ impl<'a> Compiler<'a> {
                 packages,
                 k,
                 sources,
-                cross,
                 within,
                 ..
             } => {
-                let (walk, _) =
-                    self.domain_sources(packages, sources.as_deref(), cross.is_some(), op, deeper)?;
+                let (walk, _) = self.domain_sources(packages, sources.as_deref(), op, deeper)?;
                 if let Some(within) = within {
                     self.kinds_within(within, &[walk.node], op, "within", deeper)?;
                 }
@@ -1079,22 +1047,18 @@ impl<'a> Compiler<'a> {
                 Sort::Why
             }
             Node::Dropped {
-                packages,
-                sources,
-                cross,
-                ..
+                packages, sources, ..
             } => {
-                self.domain_sources(packages, sources.as_deref(), cross.is_some(), op, deeper)?;
+                self.domain_sources(packages, sources.as_deref(), op, deeper)?;
                 Sort::Dropped
             }
             Node::Explain {
                 packages,
                 overlays,
                 sources,
-                cross,
             } => {
                 let (walk, allowed) =
-                    self.domain_sources(packages, sources.as_deref(), cross.is_some(), op, deeper)?;
+                    self.domain_sources(packages, sources.as_deref(), op, deeper)?;
                 let mut named = HashSet::default();
                 for overlay in overlays {
                     if !named.insert(overlay) {

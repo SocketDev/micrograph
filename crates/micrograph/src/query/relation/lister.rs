@@ -515,7 +515,7 @@ impl Lister {
             if self.tree_lengths(kid as usize).binary_search(&left).is_ok() {
                 let edge = trees.edge[kid as usize];
                 found.push(Step {
-                    source: relation.read_across(edge as usize, source),
+                    source,
                     node: relation.nodes[trees.order[kid as usize] as usize],
                     edge,
                     place: (states + kid as usize) as u32,
@@ -526,7 +526,7 @@ impl Lister {
         for (edge, to) in exits(relation, &self.shared.nearest, trees.order[at], work)? {
             if self.entry_lengths(to).binary_search(&left).is_ok() {
                 found.push(Step {
-                    source: relation.read_across(edge, source),
+                    source,
                     node: relation.nodes[to as usize],
                     edge: edge as u32,
                     place: to as u32,
@@ -535,9 +535,9 @@ impl Lister {
             }
         }
         charge_sort(found.len(), work)?;
-        found.sort_unstable_by_key(|step| (step.source, step.node, step.edge));
+        found.sort_unstable_by_key(|step| (step.node, step.edge));
         found.dedup_by(|step, kept| {
-            let parallel = (step.source, step.node) == (kept.source, kept.node);
+            let parallel = step.node == kept.node;
             if parallel {
                 kept.count = kept.count.saturating_add(step.count);
             }

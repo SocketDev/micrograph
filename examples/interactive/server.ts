@@ -354,14 +354,14 @@ type Needs = 'development' | 'declarations'
 type Query = { readonly query: QueryExpr<GraphQuerySort>; readonly text: string; readonly needs?: Needs }
 
 const QUERIES = {
-  dependents: { query: Q.dependents(pkg, undefined, 'all'), text: 'dependents(pkg, cross: all)' },
-  bringsIn: { query: Q.dependencies(pkg, undefined, 'all'), text: 'dependencies(pkg, cross: all)' },
-  dropped: { query: Q.dropped(pkg, { cross: 'all' }), text: 'dropped(pkg, cross: all)' },
-  why: { query: Q.why(pkg, 6, { cross: 'all', total: true }), text: 'why(pkg, k: 6, cross: all, total)' },
-  members: { query: Q.paths('group', Q.nodes('member'), deps, 'all').count(), text: 'count(paths(group, all, nodes(member), deps(pkg)))' },
-  directDependents: { query: Q.dependents(pkg, 1, 'all'), text: 'dependents(pkg, depth: 1, cross: all)' },
-  introducedBy: { query: Q.introducedBy('use', pkg, 'all'), text: 'introducedBy(pkg, cross: all)' },
-  explain: { query: Q.explain(pkg, [], { cross: 'all' }), text: 'explain(pkg, [], cross: all)' },
+  dependents: { query: Q.dependents(pkg), text: 'dependents(pkg)' },
+  bringsIn: { query: Q.dependencies(pkg), text: 'dependencies(pkg)' },
+  dropped: { query: Q.dropped(pkg), text: 'dropped(pkg)' },
+  why: { query: Q.why(pkg, 6, { total: true }), text: 'why(pkg, k: 6, total)' },
+  members: { query: Q.paths('group', Q.nodes('member'), deps).count(), text: 'count(paths(group, nodes(member), deps(pkg)))' },
+  directDependents: { query: Q.dependents(pkg, 1), text: 'dependents(pkg, depth: 1)' },
+  introducedBy: { query: Q.introducedBy('use', pkg), text: 'introducedBy(pkg)' },
+  explain: { query: Q.explain(pkg, []), text: 'explain(pkg, [])' },
   declared: {
     query: Q.subjects('memberDependency').at(deps).where(Q.overlay('declarations').exists()),
     text: 'where(at(subjects(memberDependency), deps(pkg)), declarations)',

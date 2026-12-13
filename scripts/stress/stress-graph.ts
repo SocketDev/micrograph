@@ -289,20 +289,51 @@ function packageKey(name: number, at: number): number {
   return name * (1 << VERSION_BITS) + at
 }
 
+function mainGroup(universe: Universe, workspace: number, j: number, members: number): { names: number[]; modules: number[] } {
+  const { seed } = universe
+  const count = Math.min(80, Math.floor(pareto(unit(seed, SALT.direct, workspace, j, 0, 1), 3, 1.6)))
+  const names = Array.from({ length: count }, (_, k) => picked(universe, workspace, j, k, 0))
+  const modules: number[] = []
+  if (j > 0) {
+    for (let k = 0; k < hash(seed, SALT.module, workspace, j) % 3; k++) {
+      const other = hash(seed, SALT.module, workspace, j, k) % j
+      if (other > 0) {
+        modules.push(other)
+      }
+    }
+    // Pairs of members that bring each other in, a cycle through their module dependencies.
+    if (j + 1 < members && unit(seed, SALT.module, workspace, j, 9) < 0.02) {
+      modules.push(j + 1)
+    }
+    if (j > 1 && unit(seed, SALT.module, workspace, j - 1, 9) < 0.02) {
+      modules.push(j - 1)
+    }
+  }
+  return { names, modules }
+}
+
+function picked(universe: Universe, workspace: number, j: number, k: number, salt: number): number {
+  const { seed } = universe
+  const level = Math.floor(-Math.log(1 - unit(seed, SALT.direct, workspace, j, salt, k, 1)) / Math.log(3))
+  return universe.popular(level, unit(seed, SALT.pick, workspace, j, salt, k))
+}
+
 class MemberBuilder {
   readonly subjects: MemberGraph['subjects'] = []
   readonly children: number[][] = []
   private readonly positions = new Map<number, number>()
-  private readonly memberPositions = new Map<string, number>()
+  private readonly memberPositions = new Map<number, number>()
   private readonly universe: Universe
   private readonly eco: Ecosystem
   private readonly workspace: number
+  private readonly keys: readonly string[]
   private readonly depends: Map<number, number[]>
 
-  constructor(universe: Universe, eco: Ecosystem, workspace: number, depends: Map<number, number[]>) {
+  constructor(universe: Universe, eco: Ecosystem, workspace: number, keys: readonly string[], depends: Map<number, number[]>) {
     this.universe = universe
     this.eco = eco
     this.workspace = workspace
+    this.keys = keys
     this.depends = depends
   }
 
@@ -316,14 +347,21 @@ class MemberBuilder {
     return found
   }
 
-  memberPosition(key: string): number {
-    let at = this.memberPositions.get(key)
-    if (at === undefined) {
-      at = this.subjects.push({ member: key }) - 1
+  memberPosition(j: number, resolve: Resolution): number {
+    let found = this.memberPositions.get(j)
+    if (found === undefined) {
+      const placed = this.subjects.push({ member: at(this.keys, j) }) - 1
       this.children.push([])
-      this.memberPositions.set(key, at)
+      this.memberPositions.set(j, placed)
+      const { names, modules } = mainGroup(this.universe, this.workspace, j, this.keys.length)
+      const listed = new Set(names.map(name => this.position(name, resolve(name), 0, resolve)))
+      for (const other of modules) {
+        listed.add(this.memberPosition(other, resolve))
+      }
+      this.children[placed] = [...listed]
+      found = placed
     }
-    return at
+    return found
   }
 
   position(name: number, at: number, ctx: number, resolve: Resolution): number {
@@ -680,12 +718,9 @@ function memberGraph(
 ): MemberGraph {
   const { seed } = universe
   const key = at(keys, j)
-  const builder = new MemberBuilder(universe, ecosystem, workspace, depends)
+  const builder = new MemberBuilder(universe, ecosystem, workspace, keys, depends)
   const pinned = new Map<number, number>()
-  const pick = (k: number, salt: number) => {
-    const level = Math.floor(-Math.log(1 - unit(seed, SALT.direct, workspace, j, salt, k, 1)) / Math.log(3))
-    return universe.popular(level, unit(seed, SALT.pick, workspace, j, salt, k))
-  }
+  const pick = (k: number, salt: number) => picked(universe, workspace, j, k, salt)
   if (unit(seed, SALT.pin, workspace, j) < 0.25) {
     for (let k = 0; k <= hash(seed, SALT.pin, workspace, j) % 3; k++) {
       const name = pick(k, 99)
@@ -700,7 +735,8 @@ function memberGraph(
     if (g > 0 && u < (g === 1 ? 0.3 : 0.85)) {
       continue
     }
-    const count = Math.min(80, Math.floor(pareto(unit(seed, SALT.direct, workspace, j, g, 1), g === 0 ? 3 : 2, 1.6)))
+    const main = g === 0 ? mainGroup(universe, workspace, j, keys.length) : undefined
+    const names = main?.names ?? Array.from({ length: Math.min(80, Math.floor(pareto(unit(seed, SALT.direct, workspace, j, g, 1), 2, 1.6))) }, (_, k) => pick(k, g))
     const groupPins = g > 0 && unit(seed, SALT.pin, workspace, j, g) < 0.3
     const ctx = groupPins ? g : 0
     const groupPinned = new Map<number, number>()
@@ -710,26 +746,13 @@ function memberGraph(
     }
     const resolve: Resolution = name => groupPinned.get(name) ?? memberResolve(name)
     const direct = new Set<number>()
-    for (let k = 0; k < count; k++) {
-      const pkg = pick(k, g)
+    for (const pkg of names) {
       const at = builder.position(pkg, resolve(pkg), ctx, resolve)
       direct.add(at)
       declared.add(at)
     }
-    if (g === 0 && j > 0) {
-      for (let k = 0; k < hash(seed, SALT.module, workspace, j) % 3; k++) {
-        const other = hash(seed, SALT.module, workspace, j, k) % j
-        if (other > 0) {
-          direct.add(builder.memberPosition(at(keys, other)))
-        }
-      }
-      // Pairs of members that bring each other in, a cycle through their module dependencies.
-      if (j + 1 < keys.length && unit(seed, SALT.module, workspace, j, 9) < 0.02) {
-        direct.add(builder.memberPosition(at(keys, j + 1)))
-      }
-      if (j > 1 && unit(seed, SALT.module, workspace, j - 1, 9) < 0.02) {
-        direct.add(builder.memberPosition(at(keys, j - 1)))
-      }
+    for (const other of main?.modules ?? []) {
+      direct.add(builder.memberPosition(other, resolve))
     }
     const flag = unit(seed, SALT.groupFlag, workspace, j, g)
     if (direct.size > 0) {

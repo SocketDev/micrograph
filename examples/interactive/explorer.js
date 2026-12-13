@@ -244,20 +244,20 @@ function dag(why) {
   if (!why.chains.length) return '<p class="note">No group reaches it: it is listed only as unreached, or as a member\'s own package.</p>';
   const ch = why.chains, sink = `p${focused}`, nodes = new Map(), edges = new Map();
   const node = (key, label, pkg, group) => (nodes.get(key) ?? nodes.set(key, { key, label, pkg, group, next: new Set() }).get(key)).key;
-  const link = (a, b, read, cross) => {
+  const link = (a, b, read) => {
     if (a === b) return;
     nodes.get(a).next.add(b);
     const id = `${a}>${b}`;
-    const e = edges.get(id) ?? edges.set(id, { a, b, reads: new Set(), cross: false, paths: 0 }).get(id);
-    e.reads.add(read); e.cross ||= cross; e.paths++;
+    const e = edges.get(id) ?? edges.set(id, { a, b, reads: new Set(), paths: 0 }).get(id);
+    e.reads.add(read); e.paths++;
   };
   const groupText = (gr) => `${gr.users.map((u) => `${u.project} › ${u.member}`).join(', ')} · ${gr.group}`;
   for (const p of why.paths) {
-    let prev = node(`g${ch[p].read}`, ch[p].group, -1, true), read = ch[p].read;
+    let prev = node(`g${ch[p].read}`, ch[p].group, -1, true);
     for (let c = p; c >= 0; c = ch[c].next) {
       const s = ch[c], k = node(s.pkg >= 0 ? `p${s.pkg}` : `m${s.label}`, s.label, s.pkg, false);
-      link(prev, k, groupText(s.group), s.read !== read);
-      prev = k; read = s.read;
+      link(prev, k, groupText(s.group));
+      prev = k;
     }
   }
   const layer = new Map([[sink, 0]]), visiting = new Set();
@@ -296,7 +296,7 @@ function dag(why) {
     const x1 = X(e.a), y1 = Y(e.a), x2 = X(e.b), y2 = Y(e.b), reads = [...e.reads].join('; ');
     const back = layer.get(e.a) <= layer.get(e.b);
     if (back) backs++;
-    svg += `<path class="${back ? 'back' : e.cross ? 'cross' : ''}" style="stroke-width:${1.2 + Math.log2(e.paths)}" d="M${x1} ${y1} C${x1 + colW / 2} ${y1} ${x2 - colW / 2} ${y2} ${x2} ${y2}"><title>${e.paths} of the drawn paths, ${e.cross ? 'crossing into' : 'in'} ${esc(reads)}</title></path>`;
+    svg += `<path class="${back ? 'back' : ''}" style="stroke-width:${1.2 + Math.log2(e.paths)}" d="M${x1} ${y1} C${x1 + colW / 2} ${y1} ${x2 - colW / 2} ${y2} ${x2} ${y2}"><title>${e.paths} of the drawn paths, in ${esc(reads)}</title></path>`;
   }
   for (const n of nodes.values()) {
     const x = X(n.key), yy = Y(n.key), lab = n.group ? '' : n.pkg >= 0 ? short(n.label) : n.label;
@@ -334,7 +334,7 @@ const CARDS = {
   declared: ['Where is it declared?', 'Members that declare it, and the files that do', (v) => (v.length
     ? byProject(v, (rs) => rs.flatMap((r) => r.files).map((f) => `<span class="path">${esc(f)}</span>`).join(' '))
     : '<p class="note">No member declares it: it comes in only through other packages.</p>')],
-  why: ['Why is it here?', 'The shortest paths from groups to it, drawn as one graph', (v) => `<div class="num">${big(v.total)} <span class="note">paths in all, counted exactly; the ${v.paths.length} shortest drawn</span></div>${dag(v)}<p class="note">Squares: the groups the paths start in (project › member · group). Thicker: shared by more drawn paths. Dashed: crosses a module dependency into another member's group.</p>`],
+  why: ['Why is it here?', 'The shortest paths from groups to it, drawn as one graph', (v) => `<div class="num">${big(v.total)} <span class="note">paths in all, counted exactly; the ${v.paths.length} shortest drawn</span></div>${dag(v)}<p class="note">Squares: the groups the paths start in (project › member · group). Thicker: shared by more drawn paths.</p>`],
   dropped: ['What drops out without it?', 'Packages no group reaches but through it', (v, a) => {
     const all = a.bringsIn?.length;
     return `<div class="num" style="color:var(--drop)">${num(v.length)}${all == null ? '' : ` <span class="note">of the ${num(all)} it brings in</span>`}</div>`
@@ -342,7 +342,7 @@ const CARDS = {
       + `<div class="chips">${v.length ? head(v, 60, pkBtn) : `<span class="note">${all === 0 ? 'It brings in nothing.' : 'Everything it brings in is also reached another way.'}</span>`}</div>`;
   }],
   bringsIn: ['What does it bring in?', 'Every package reachable from it', (v) => `<div class="num">${num(v.length)}</div><div class="chips">${head(v, 40, pkBtn)}</div>`],
-  members: ['How many paths reach it, per member', 'Exact path counts from each member, crossing module dependencies', (v) => (v.length
+  members: ['How many paths reach it, per member', 'Exact path counts from each member\'s groups', (v) => (v.length
     ? `<ul class="list">${v.map((m) => `<li><span class="n">${big(m.total)}</span><span><b>${esc(m.member)}</b> <span class="path">${esc(m.projects.join(', '))}${m.targets > 1 ? ` · to ${m.targets} of its dependency records` : ''}</span></span></li>`).join('')}</ul>`
     : '<p class="note">No member reaches it.</p>')],
   directDependents: ['Who depends on it directly?', 'Packages with an edge to it', (v) => `<div class="num">${num(v.length)}</div><div class="chips">${head(v, 60, pkBtn)}</div>`],

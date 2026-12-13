@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap as FxMap, FxHashSet as FxSet};
 
-use crate::query::model::{Contexts, Entering, Keyed, Model};
+use crate::query::model::{Contexts, Keyed, Model};
 use crate::query::subjects::{charge_sort, sorted_unique};
 use crate::util::bytes::{HeapBytes, table_bytes, table_bytes_for};
 use crate::work::{Done, Ticket, Work};
@@ -63,15 +63,14 @@ struct Parts {
     reverse: Arc<Keyed>,
     contexts: Arc<Contexts>,
     listers: Arc<Keyed>,
-    entering: Arc<Entering>,
+    owned_by: Arc<Keyed>,
 }
 
-// Each edge some reading of the walk may have into or out of a node: a step, a step a
-// context rewrites, and, when `crossing`, a crossing into each root of each source it enters.
+// Each edge some reading of the walk may have into or out of a node: a step, and a step a
+// context rewrites.
 struct Edges<'a> {
     model: &'a Model,
     parts: &'a Parts,
-    crossing: bool,
 }
 
 impl Edges<'_> {
@@ -85,16 +84,6 @@ impl Edges<'_> {
         from(node, work)?;
         for rewritten in parts.contexts.rewritten_into(node) {
             from(rewritten, work)?;
-        }
-        if !self.crossing {
-            return Ok(());
-        }
-        for &source in parts.listers.of(node) {
-            for &member in parts.entering.owners.of(source) {
-                let crossings = parts.entering.by_into.of(member);
-                work.steps(crossings.len() + 1)?;
-                crossings.iter().try_for_each(|&crossing| add(crossing))?;
-            }
         }
         Ok(())
     }
@@ -110,32 +99,19 @@ impl Edges<'_> {
                 add(to)?;
             }
         }
-        if !self.crossing || !model.crossing(node) {
-            return Ok(());
-        }
-        for &source in model.enter(model.subject_of(node)) {
-            let roots = model.roots(source);
-            work.steps(roots.len() + 1)?;
-            roots.iter().try_for_each(|&root| add(root))?;
-        }
         Ok(())
     }
 }
 
 impl Within {
-    /// The nodes with a path to a target in some reading of the walk, crossed when `crossing`,
-    /// and when `onward` every node a target reaches likewise.
-    pub fn new(
-        model: &Model,
-        targets: &[i32],
-        (crossing, onward): (bool, bool),
-        work: &mut Work,
-    ) -> Done<Within> {
+    /// The nodes with a path to a target in some reading of the walk, and when `onward` every
+    /// node a target reaches likewise.
+    pub fn new(model: &Model, targets: &[i32], onward: bool, work: &mut Work) -> Done<Within> {
         let parts = Parts {
             reverse: model.reverse(work)?,
             contexts: model.contexts(work)?,
             listers: model.listers(work)?,
-            entering: model.entering(work)?,
+            owned_by: model.owned_by(work)?,
         };
         let mut within = Within {
             parts,
@@ -147,7 +123,6 @@ impl Within {
         let edges = Edges {
             model,
             parts: &within.parts,
-            crossing,
         };
         let mut held = within.held.borrow_mut();
         let mut found = closure(targets, &mut held, work, |node, work, add| {
@@ -208,7 +183,7 @@ impl Within {
     }
 
     /// The sources among `sources`, ascending, that walk a root kept here: a source of the
-    /// walk's `from` its own, one of its `into` those it enters.
+    /// walk's `from` its own, an owner those it stands for.
     pub fn sources(&self, sources: &[i32], work: &mut Work) -> Done<Vec<i32>> {
         let listed = |source: &i32| sources.binary_search(source).is_ok();
         let mut found = Vec::new();
@@ -221,11 +196,11 @@ impl Within {
                     held.room(&mut found, 1)?;
                     found.push(source);
                 }
-                let entering = self.parts.entering.owners.of(source);
-                work.steps(entering.len())?;
-                for member in entering.iter().filter(|member| listed(member)) {
+                let owners = self.parts.owned_by.of(source);
+                work.steps(owners.len())?;
+                for owner in owners.iter().filter(|owner| listed(owner)) {
                     held.room(&mut found, 1)?;
-                    found.push(*member);
+                    found.push(*owner);
                 }
             }
         }

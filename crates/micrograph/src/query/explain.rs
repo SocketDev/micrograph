@@ -5,7 +5,7 @@ use serde_json::Value as Json;
 
 use crate::query::model::Model;
 use crate::query::overlays::{OverlayValues, Overlays};
-use crate::query::relation::{Explained, Relation, Route};
+use crate::query::relation::{Explained, Relation};
 use crate::query::subjects::{Listers, Space, charge_sort};
 use crate::spec::{Level, Spec, Walk};
 use crate::util::bytes::HeapBytes;
@@ -167,7 +167,7 @@ impl Attributing {
             }
             let mut path = Vec::new();
             for (state, &(group, node)) in states.iter().enumerate() {
-                let members = admitted.get(&group).map_or(&[][..], Vec::as_slice);
+                let owners = admitted.get(&group).map_or(&[][..], Vec::as_slice);
                 let root = roots.contains(&(group, node));
                 for (index, overlay) in self.overlays.iter().enumerate() {
                     work.one()?;
@@ -179,7 +179,7 @@ impl Attributing {
                     } else if last == Some(walk.from) {
                         std::slice::from_ref(&group)
                     } else {
-                        members
+                        owners
                     };
                     work.steps(anchors.len())?;
                     let side = if overlay.grouped { group } else { -1 };
@@ -187,7 +187,7 @@ impl Attributing {
                         for &at in overlay.anchors.get(&(anchor, side)).into_iter().flatten() {
                             overlay.values.path_into(at, &mut path);
                             work.steps(path.len())?;
-                            if !agrees(&path, &overlay.levels, walk, group, members) {
+                            if !agrees(&path, &overlay.levels, walk, group, owners) {
                                 continue;
                             }
                             let text = overlay.values.text(at);
@@ -472,39 +472,36 @@ fn sliced<'a>(flat: &'a [i32], ends: &[usize]) -> Vec<&'a [i32]> {
         .collect()
 }
 
-// Per source, ascending, the members whose routes enter it: a member source, the member
-// a crossing names, and for a query source every member whose `enter` lists it.
-fn admitted(model: &Model, routes: &[(i32, Route)], work: &mut Work) -> Done<Groups<i32, i32>> {
+// Per read source, ascending, the owners whose values it takes: an owner source it is read
+// for, and, when it is a source itself, every owner standing for it.
+fn admitted(model: &Model, routes: &[(i32, i32)], work: &mut Work) -> Done<Groups<i32, i32>> {
     let mut admitted = Groups::new(work);
-    if !model.crosses() {
+    if model.walk_of().owner.is_none() {
         return Ok(admitted);
     }
-    let entering = model.entering(work)?;
-    let owners = &entering.owners;
-    for &(group, route) in routes {
+    let owned_by = model.owned_by(work)?;
+    for &(read, source) in routes {
         work.one()?;
-        match route {
-            Route::Source(source) if source == group => {
-                let owners = owners.of(group);
-                work.steps(owners.len())?;
-                admitted.extend(group, owners.iter().copied())?;
-            }
-            Route::Source(member) => admitted.push(group, member)?,
-            Route::Crossing(node) => admitted.push(group, model.subject_of(node))?,
+        if source == read {
+            let owners = owned_by.of(read);
+            work.steps(owners.len())?;
+            admitted.extend(read, owners.iter().copied())?;
+        } else {
+            admitted.push(read, source)?;
         }
     }
-    for members in admitted.values() {
-        charge_sort(members.len(), work)?;
+    for owners in admitted.values() {
+        charge_sort(owners.len(), work)?;
     }
     admitted.sort_dedup();
     Ok(admitted)
 }
 
-fn agrees(path: &[i32], levels: &[i32], walk: &Walk, group: i32, members: &[i32]) -> bool {
-    let into = walk.cross.map(|crossing| crossing.into);
+fn agrees(path: &[i32], levels: &[i32], walk: &Walk, group: i32, owners: &[i32]) -> bool {
+    let owner = walk.owner.map(|owner| owner.kind);
     path.len() == levels.len()
         && path.iter().zip(levels).all(|(&at, &level)| {
             (level != walk.from || at == group)
-                && (Some(level) != into || members.binary_search(&at).is_ok())
+                && (Some(level) != owner || owners.binary_search(&at).is_ok())
         })
 }
