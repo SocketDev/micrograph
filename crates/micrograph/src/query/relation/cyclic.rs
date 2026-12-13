@@ -54,7 +54,6 @@ struct Entering {
     reads: Lists,
 }
 
-// The states in a set, numbered in order: a bit per state and the count before each word.
 struct Region {
     bits: Vec<u64>,
     before: Vec<u32>,
@@ -113,8 +112,16 @@ impl Relation {
                 _ => true,
             };
             if looped {
+                let own = |state: i32| self.own[state as usize];
+                let first = own(members[0]);
+                let alike = members.iter().all(|&state| own(state) == first);
+                if !alike && members.iter().any(|&state| own(state) == -1) {
+                    return crate::work::error(
+                        "A component joins shared states with a source's own",
+                    );
+                }
                 set_bit(&mut cyclic, component);
-                shared |= self.own[members[0] as usize] == -1;
+                shared |= first == -1;
             }
         }
         let mut search = if shared {

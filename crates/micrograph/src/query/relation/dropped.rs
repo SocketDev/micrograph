@@ -5,7 +5,7 @@ use crate::query::hits::Lists;
 use crate::query::subjects::{charge_sort, sorted_unique};
 use crate::util::bytes::HeapBytes;
 use crate::util::lists::{has_bit, set_bit};
-use crate::work::{Done, Held, Ticket, Work};
+use crate::work::{Done, Held, Room, Ticket, Work};
 
 /// One item of `dropped` (query language §5).
 pub struct Dropped {
@@ -46,6 +46,29 @@ struct Search<'a> {
     queue: Vec<i32>,
     seeds: Vec<i32>,
     held: Ticket,
+}
+
+// Each state enters a list at most once per item, so neither outgrows the relation.
+struct Capped<'a>(&'a mut Vec<i32>, usize);
+
+impl Room for Capped<'_> {
+    fn capacity(&self) -> usize {
+        self.0.capacity()
+    }
+
+    fn grown(&self, more: usize) -> Option<usize> {
+        let need = self.0.len() + more;
+        let doubled = need.max(2 * self.0.capacity()).max(4);
+        (need > self.0.capacity()).then(|| doubled.min(self.1.max(need)))
+    }
+
+    fn bytes_at(&self, capacity: usize) -> usize {
+        capacity * size_of::<i32>()
+    }
+
+    fn grow_to(&mut self, capacity: usize) {
+        self.0.reserve_exact(capacity - self.0.len());
+    }
 }
 
 impl HeapBytes for Search<'_> {
@@ -305,7 +328,8 @@ impl Search<'_> {
                 let to = to as usize;
                 if self.kept[to] != epoch && self.seen[to] != epoch {
                     self.seen[to] = epoch;
-                    self.held.room(&mut self.seeds, 1)?;
+                    self.held
+                        .room(&mut Capped(&mut self.seeds, self.nodes.len()), 1)?;
                     self.seeds.push(to as i32);
                 }
             }
@@ -336,12 +360,14 @@ impl Search<'_> {
         if has_bit(&self.removed, at) {
             if self.seen[at] != epoch {
                 self.seen[at] = epoch;
-                self.held.room(&mut self.seeds, 1)?;
+                self.held
+                    .room(&mut Capped(&mut self.seeds, self.nodes.len()), 1)?;
                 self.seeds.push(state);
             }
         } else if has_bit(&self.relevant, at) && self.kept[at] != epoch {
             self.kept[at] = epoch;
-            self.held.room(&mut self.queue, 1)?;
+            self.held
+                .room(&mut Capped(&mut self.queue, self.nodes.len()), 1)?;
             self.queue.push(state);
         }
         Ok(())
