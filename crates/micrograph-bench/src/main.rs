@@ -151,7 +151,7 @@ const USAGE: &str = "usage: micrograph-bench <dir> list
        micrograph-bench <dir> <query> stream
        micrograph-bench <dir> <query> bound
        micrograph-bench <dir> session <rounds> [revised]
-       micrograph-bench <dir> concurrent one|many <clients> <rounds>
+       micrograph-bench <dir> concurrent one|free|many <clients> <rounds>
 
 <dir> holds spec.json, doc.json, queries.json ({params, queries: [{name, node}]})
 and optionally overlays.json ([{name, starts, paths, texts}]) with declarations.json,
@@ -168,10 +168,13 @@ first came, the whole run's time and the most it allocated.
 what the runs built and what the cache keeps; `revised` sends each run the overlays
 under a new revision, as a host whose overlays change between runs does.
 `concurrent` runs every query in turn from each of a number of clients at once, for
-each count in the comma-separated `clients`, after a warm round: on one engine, or on
-an engine of its own per client. It reports throughput and latency of the runs that
-end ok, those that fail, the most the runs allocated together and what the cache
-keeps. Runs take the engine's default memory limit unless MEMORY_LIMIT_MB sets one.
+each count in the comma-separated `clients`, after a warm round: on one engine
+locked per call as a host does, on one engine running them at once, or on an engine
+of its own per client. It reports throughput and latency of the runs that end ok,
+those that fail, the most the runs allocated together and what the cache keeps.
+`free` runs its cold round from every client at once too, and reports how often
+runs waited on another's build of an entry and how many of those used it.
+Runs take the engine's default memory limit unless MEMORY_LIMIT_MB sets one.
 UNCOUNTED turns off counting allocations, so clients allocating at once do not contend
 on the counters; it then reports no bytes.";
 

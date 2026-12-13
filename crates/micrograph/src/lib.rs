@@ -13,7 +13,7 @@ mod util;
 mod work;
 
 pub use build::Builder;
-pub use cache::Ledger;
+pub use cache::{Ledger, Waits};
 pub use graph::document::Problem;
 pub use graph::problems::Validation;
 pub use graph::problems::core_problems;

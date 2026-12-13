@@ -2,7 +2,7 @@ use rustc_hash::FxHashMap as HashMap;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use crate::cache::{Cache, Lookup};
+use crate::cache::Cache;
 use crate::overlay::subject_graph::Graph;
 use crate::overlay::subject_index::SubjectIndex;
 use crate::query::ends::{Ends, Positions, words_for};
@@ -686,31 +686,25 @@ impl Space {
         let Level::Slot { slot, .. } = *level else {
             return unanswerable("Only slots list a cell anchor");
         };
-        let key = (above.kind(), slot);
-        let frame = match self.listers.find(work, &key)? {
-            Lookup::Hit(found) => return Ok(found),
-            Lookup::Build(frame) => frame,
-        };
-        let mut building = work.ticket();
-        let mut found: FxMap<i32, Vec<i32>> = FxMap::default();
-        for &parent in self.graph.block(above.kind()) {
-            let targets = self.graph.targets(parent, slot)?;
-            work.steps(1 + targets.len())?;
-            for &child in targets {
-                if !found.contains_key(&child) {
-                    building.room(&mut found, 1)?;
+        self.listers
+            .get(work, &(above.kind(), slot), |building, work| {
+                let mut found: FxMap<i32, Vec<i32>> = FxMap::default();
+                for &parent in self.graph.block(above.kind()) {
+                    let targets = self.graph.targets(parent, slot)?;
+                    work.steps(1 + targets.len())?;
+                    for &child in targets {
+                        if !found.contains_key(&child) {
+                            building.room(&mut found, 1)?;
+                        }
+                        let parents = found.entry(child).or_default();
+                        if parents.last() != Some(&parent) {
+                            building.room(parents, 1)?;
+                            parents.push(parent);
+                        }
+                    }
                 }
-                let parents = found.entry(child).or_default();
-                if parents.last() != Some(&parent) {
-                    building.room(parents, 1)?;
-                    parents.push(parent);
-                }
-            }
-        }
-        let found = Arc::new(found);
-        drop(building);
-        self.listers.keep_arc(work, frame, key, found.clone())?;
-        Ok(found)
+                Ok(found)
+            })
     }
 
     /// Where `child` falls in what `parent` lists in the slot.
@@ -722,24 +716,20 @@ impl Space {
         child: i32,
         work: &mut Work,
     ) -> Done<i32> {
-        let key = (parent_kind, slot, parent);
         let rank_of = |ranks: &Ranks| ranks.get(&child).copied().unwrap_or(-1);
-        let frame = match self.ranks.find_with(work, &key, rank_of)? {
-            Lookup::Hit(rank) => return Ok(rank),
-            Lookup::Build(frame) => frame,
-        };
-        let targets = self.graph.targets(parent, slot)?;
-        work.steps(targets.len())?;
-        let building = work.take(table_bytes_for::<(i32, i32)>(targets.len()))?;
-        let mut ranks = FxMap::with_capacity_and_hasher(targets.len(), Default::default());
-        for (at, &target) in targets.iter().enumerate().rev() {
-            ranks.insert(target, at as i32);
-        }
-        let rank = rank_of(&ranks);
-        let bytes = ranks.heap_bytes();
-        drop(building);
-        self.ranks.keep(work, frame, key, ranks, bytes)?;
-        Ok(rank)
+        let key = (parent_kind, slot, parent);
+        self.ranks.get_with(work, &key, rank_of, |building, work| {
+            let targets = self.graph.targets(parent, slot)?;
+            work.steps(targets.len())?;
+            building.add(table_bytes_for::<(i32, i32)>(targets.len()))?;
+            let mut ranks: Ranks =
+                FxMap::with_capacity_and_hasher(targets.len(), Default::default());
+            for (at, &target) in targets.iter().enumerate().rev() {
+                ranks.insert(target, at as i32);
+            }
+            let bytes = ranks.heap_bytes();
+            Ok((ranks, bytes))
+        })
     }
 
     // Subject order: the first block's nodes, then each one's lists in order.
@@ -758,30 +748,22 @@ impl Space {
             let at_top = Some(self.graph.kind_of(a)) == first;
             return Ok(self.top[usize::from(at_top)].clone());
         }
-        let frame = match self.prefixes.find(work, &(anchor, a))? {
-            Lookup::Hit(known) => return Ok(known),
-            Lookup::Build(frame) => frame,
-        };
-        let levels = &self.spec.subjects[subject].levels;
-        let mut building = work.ticket();
-        let mut rows = self.rows_above(levels, at, a, work, &mut building)?;
-        work.steps((rows.len() + 1) * (at + 1))?;
-        rows.sort_unstable_by(|x, y| x.1.cmp(&y.1));
-        building.add(rows.len() * at * size_of::<i32>())?;
-        let mut flat = Vec::with_capacity(rows.len() * at);
-        for (nodes, _) in &rows {
-            flat.extend_from_slice(nodes);
-        }
-        let found = Arc::new(Prefixes {
-            flat,
-            width: at,
-            count: rows.len(),
-        });
-        drop(rows);
-        drop(building);
-        self.prefixes
-            .keep_arc(work, frame, (anchor, a), found.clone())?;
-        Ok(found)
+        self.prefixes.get(work, &(anchor, a), |building, work| {
+            let levels = &self.spec.subjects[subject].levels;
+            let mut rows = self.rows_above(levels, at, a, work, building)?;
+            work.steps((rows.len() + 1) * (at + 1))?;
+            rows.sort_unstable_by(|x, y| x.1.cmp(&y.1));
+            building.add(rows.len() * at * size_of::<i32>())?;
+            let mut flat = Vec::with_capacity(rows.len() * at);
+            for (nodes, _) in &rows {
+                flat.extend_from_slice(nodes);
+            }
+            Ok(Prefixes {
+                flat,
+                width: at,
+                count: rows.len(),
+            })
+        })
     }
 
     fn rows_above(
@@ -1064,28 +1046,21 @@ impl Space {
         prefixes: &Prefixes,
         work: &mut Work,
     ) -> Done<Arc<ByLast>> {
-        let frame = match self.by_last.find(work, &(anchor, a))? {
-            Lookup::Hit(known) => return Ok(known),
-            Lookup::Build(frame) => frame,
-        };
-        let Prefixes { flat, width, count } = prefixes;
-        work.steps(*count)?;
-        let mut building = work.ticket();
-        let mut by_last: ByLast = FxMap::default();
-        for index in 0..*count {
-            let last = flat[index * width + width - 1];
-            if !by_last.contains_key(&last) {
-                building.room(&mut by_last, 1)?;
+        self.by_last.get(work, &(anchor, a), |building, work| {
+            let Prefixes { flat, width, count } = prefixes;
+            work.steps(*count)?;
+            let mut by_last: ByLast = FxMap::default();
+            for index in 0..*count {
+                let last = flat[index * width + width - 1];
+                if !by_last.contains_key(&last) {
+                    building.room(&mut by_last, 1)?;
+                }
+                let listed = by_last.entry(last).or_default();
+                building.room(listed, 1)?;
+                listed.push(index);
             }
-            let listed = by_last.entry(last).or_default();
-            building.room(listed, 1)?;
-            listed.push(index);
-        }
-        let by_last = Arc::new(by_last);
-        drop(building);
-        self.by_last
-            .keep_arc(work, frame, (anchor, a), by_last.clone())?;
-        Ok(by_last)
+            Ok(by_last)
+        })
     }
 
     /// Which of `a`'s prefixes `prefix` is, if any.

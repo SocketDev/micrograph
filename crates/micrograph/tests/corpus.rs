@@ -223,16 +223,21 @@ fn answer_over(
         Ok(marks) => marks,
         Err(fail) => return Ok(json!({ "refusedAtBuild": rule(fail)? })),
     };
-    let engine = Engine::new(spec.clone(), records, marks).map_err(unexpected)?;
-    let node = Node::parse(&case["query"].to_string()).expect("a query");
+    let engine = Engine::new(spec, records, marks).map_err(unexpected)?;
+    answer_on(case, &engine, overlays)
+}
+
+fn answer_on(case: &Value, engine: &Engine, overlays: Overlays) -> Result<Value, String> {
+    let spec = &engine.spec;
     let options = &case["options"];
+    let node = Node::parse(&case["query"].to_string()).expect("a query");
     let limits: Limits = if options["limits"].is_null() {
         LIMITS
     } else {
         serde_json::from_value(options["limits"].clone()).expect("limits")
     };
     let declared = |name: &str| overlays.declared.get(name).cloned();
-    let plan = match compile(&spec, &node, &declared, limits) {
+    let plan = match compile(spec, &node, &declared, limits) {
         Ok(plan) => plan,
         Err(fail) => return Ok(json!({ "refused": rule(fail)? })),
     };
@@ -267,7 +272,7 @@ fn answer_over(
     let (mut joined, mut handles) = (None, Handles::default());
     let mut end = loop {
         let chunk = cursor
-            .next(&engine, max_bytes, usize::MAX)
+            .next(engine, max_bytes, usize::MAX)
             .map_err(unexpected)?;
         let mut written: Value = serde_json::from_str(&chunk.json).expect("a chunk is JSON");
         if chunk.end {
@@ -281,7 +286,7 @@ fn answer_over(
     };
     let problems = end["problems"].take();
     if end["status"] == "ok" {
-        let value = corpus_value(joined.expect("an items chunk"), &handles, &engine)?;
+        let value = corpus_value(joined.expect("an items chunk"), &handles, engine)?;
         return Ok(json!({ "ok": true, "value": value, "problems": problems }));
     }
     let error = &end["error"];
@@ -293,8 +298,7 @@ fn answer_over(
     Ok(json!({ "ok": false, "error": failed, "problems": problems }))
 }
 
-#[test]
-fn query_corpus() {
+fn query_cases() -> Vec<Value> {
     let mut files: Vec<PathBuf> = fs::read_dir(corpus().join("queries"))
         .expect("the corpus has queries")
         .map(|entry| entry.expect("an entry").path())
@@ -304,38 +308,112 @@ fn query_corpus() {
         })
         .collect();
     files.sort();
-    let mut failed = Vec::new();
-    let mut run = 0;
-    let mut inputs = Inputs::default();
+    let mut cases = Vec::new();
     for file in files {
         let lines = fs::read_to_string(&file).expect("a query file");
         for line in lines.lines().filter(|line| !line.is_empty()) {
-            let case: Value = serde_json::from_str(line).expect("a case is JSON");
-            let expected = &case["expected"];
-            run += 1;
-            let mut found = match answer(&case, &mut inputs) {
-                Ok(found) => found,
-                Err(problem) => {
-                    failed.push(format!("{}\n  {problem}", text(&case["name"])));
-                    continue;
-                }
-            };
-            if expected.get("ok").is_some() && expected.get("problems").is_none() {
-                found.as_object_mut().map(|found| found.remove("problems"));
-            }
-            if &found != expected {
-                failed.push(format!(
-                    "{}\n  expected {expected}\n  found    {found}",
-                    text(&case["name"])
-                ));
-            }
+            cases.push(serde_json::from_str(line).expect("a case is JSON"));
         }
     }
+    cases
+}
+
+fn differs(case: &Value, found: Result<Value, String>) -> Option<String> {
+    let expected = &case["expected"];
+    let mut found = match found {
+        Ok(found) => found,
+        Err(problem) => return Some(format!("{}\n  {problem}", text(&case["name"]))),
+    };
+    if expected.get("ok").is_some() && expected.get("problems").is_none() {
+        found.as_object_mut().map(|found| found.remove("problems"));
+    }
+    (&found != expected).then(|| {
+        format!(
+            "{}\n  expected {expected}\n  found    {found}",
+            text(&case["name"])
+        )
+    })
+}
+
+#[test]
+fn query_corpus() {
+    let cases = query_cases();
+    let run = cases.len();
+    let mut inputs = Inputs::default();
+    let failed: Vec<String> = cases
+        .iter()
+        .filter_map(|case| differs(case, answer(case, &mut inputs)))
+        .collect();
     assert!(run > 0, "the corpus has no query cases");
     assert!(
         failed.is_empty(),
         "{} of {run} cases differ:\n{}",
         failed.len(),
+        failed.join("\n")
+    );
+}
+
+// B6 keeps each answer, failures included, independent of what a shared
+// engine's cache holds while other threads run other cases on it.
+#[test]
+fn query_corpus_on_shared_engines_from_threads_at_once() {
+    let cases = query_cases();
+    let mut inputs = Inputs::default();
+    let mut engines: HashMap<String, Arc<Engine>> = HashMap::new();
+    let mut shared = Vec::new();
+    for case in &cases {
+        let host = &case["host"];
+        let overlays = inputs.host(host["overlays"].as_str());
+        let registered = |name: &str| overlays.declared.contains_key(name);
+        let registry: Option<&dyn Fn(&str) -> bool> = overlays.present.then_some(&registered);
+        let Ok(marks) = HostMarks::new(texts(&host["unresolvedOverlays"]), registry) else {
+            continue;
+        };
+        let key = format!("{} {} {host}", case["spec"], case["document"]);
+        let engine = match engines.get(&key) {
+            Some(engine) => engine.clone(),
+            None => {
+                let spec_name = text(&case["spec"]);
+                let spec = inputs.spec(spec_name);
+                let records = inputs.records(&spec, spec_name, text(&case["document"]));
+                let engine = Arc::new(Engine::new(spec, records, marks).expect("an engine"));
+                engines.insert(key, engine.clone());
+                engine
+            }
+        };
+        shared.push((case, engine, overlays));
+    }
+    let threads = 4;
+    let failed: Vec<String> = std::thread::scope(|scope| {
+        let running: Vec<_> = (0..threads)
+            .map(|at| {
+                let shared = &shared;
+                scope.spawn(move || {
+                    let first = at * shared.len() / threads;
+                    (0..shared.len())
+                        .map(|offset| &shared[(first + offset) % shared.len()])
+                        .filter_map(|(case, engine, overlays)| {
+                            differs(case, answer_on(case, engine, overlays.clone()))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|running| running.join().expect("a thread"))
+            .collect()
+    });
+    assert!(!shared.is_empty(), "the corpus has no query cases");
+    for engine in engines.values() {
+        let waits = engine.ledger().waits();
+        assert!(waits.deduplicated <= waits.waited);
+    }
+    assert!(
+        failed.is_empty(),
+        "{} of {} runs differ:\n{}",
+        failed.len(),
+        shared.len() * threads,
         failed.join("\n")
     );
 }

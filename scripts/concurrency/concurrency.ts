@@ -78,9 +78,9 @@ function parseSize(text: string): number {
 }
 
 const FLAGS = new Set(['size', 'seed', 'out', 'clients', 'rounds', 'stages', 'memory-mb'])
-const STAGES = new Set(['prepare', 'one', 'many'])
+const STAGES = new Set(['prepare', 'one', 'free', 'many'])
 const USAGE =
-  'Usage: concurrency.ts [--size 30MB] [--seed 1] [--out dir] [--clients 1,2,4,8] [--rounds 3] [--stages prepare,one,many] [--memory-mb mb]'
+  'Usage: concurrency.ts [--size 30MB] [--seed 1] [--out dir] [--clients 1,2,4,8] [--rounds 3] [--stages prepare,one,free,many] [--memory-mb mb]'
 
 async function main(argv: readonly string[]): Promise<void> {
   const given = argv.filter(arg => arg !== '--')
@@ -100,7 +100,7 @@ async function main(argv: readonly string[]): Promise<void> {
     throw new Error(`--seed takes an integer from 0 to 2^32 - 1, not ${args.get('seed')}`)
   }
   const dir = args.get('out') ?? join(tmpdir(), 'micrograph-concurrency')
-  const stages = (args.get('stages') ?? 'prepare,one,many').split(',')
+  const stages = (args.get('stages') ?? 'prepare,one,free,many').split(',')
   if (!stages.every(stage => STAGES.has(stage))) {
     throw new Error(USAGE)
   }
@@ -116,7 +116,7 @@ async function main(argv: readonly string[]): Promise<void> {
     HOST_MARKS: SOCKET_UNRESOLVED_OVERLAYS.join(','),
     MEMORY_LIMIT_MB: args.get('memory-mb') ?? process.env['MEMORY_LIMIT_MB'] ?? 'default',
   }
-  for (const mode of ['one', 'many'].filter(mode => stages.includes(mode))) {
+  for (const mode of ['one', 'free', 'many'].filter(mode => stages.includes(mode))) {
     const bench = spawnSync(
       'cargo',
       ['run', '--release', '--quiet', '-p', 'micrograph-bench', '--', dir, 'concurrent', mode, args.get('clients') ?? '1,2,4,8', args.get('rounds') ?? '3'],

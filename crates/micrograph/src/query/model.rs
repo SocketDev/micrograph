@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 
-use crate::cache::{Cache, Lookup, locked};
+use crate::cache::{Cache, locked};
 use crate::graph::records::Records;
 use crate::query::hits::{Components, Replace};
 use crate::query::subjects::charge_sort;
@@ -736,50 +736,45 @@ impl Model {
             return error(format!("The walk has no context {context}"));
         };
         let reverse = self.reverse(work)?;
-        let key = of.shadow;
-        let frame = match self.shadows.sets.find(work, &key)? {
-            Lookup::Hit(known) => return Ok(known),
-            Lookup::Build(frame) => frame,
-        };
-        let mut scratch = work.take(self.size * size_of::<bool>())?;
-        let mut marked = vec![false; self.size];
-        let mut found: Vec<u32> = Vec::new();
-        let mut add_parents = |node: i32, found: &mut Vec<u32>| -> Done<()> {
-            for &parent in reverse.of(node) {
-                if let Some(mark) = marked.get_mut(parent as usize)
-                    && !*mark
-                {
-                    *mark = true;
-                    scratch.room(found, 1)?;
-                    found.push(parent as u32);
+        let build = |scratch: &mut Ticket, work: &mut Work| {
+            scratch.add(self.size * size_of::<bool>())?;
+            let mut marked = vec![false; self.size];
+            let mut found: Vec<u32> = Vec::new();
+            let mut add_parents = |node: i32, found: &mut Vec<u32>| -> Done<()> {
+                for &parent in reverse.of(node) {
+                    if let Some(mark) = marked.get_mut(parent as usize)
+                        && !*mark
+                    {
+                        *mark = true;
+                        scratch.room(found, 1)?;
+                        found.push(parent as u32);
+                    }
                 }
+                Ok(())
+            };
+            for &from in &of.to_keys {
+                work.steps(reverse.of(from).len())?;
+                add_parents(from, &mut found)?;
             }
-            Ok(())
+            let mut at = 0;
+            while at < found.len() {
+                let node = found[at] as i32;
+                work.steps(reverse.of(node).len() + 1)?;
+                add_parents(node, &mut found)?;
+                at += 1;
+            }
+            let found = HybridSet::built(
+                found,
+                self.size as u32,
+                &mut locked(&self.shadows.chunks),
+                work,
+            )?;
+            let bytes = found.heap_bytes() + found.chunks() * arc_bytes::<Chunk>();
+            Ok((found, bytes))
         };
-        for &from in &of.to_keys {
-            work.steps(reverse.of(from).len())?;
-            add_parents(from, &mut found)?;
-        }
-        let mut at = 0;
-        while at < found.len() {
-            let node = found[at] as i32;
-            work.steps(reverse.of(node).len() + 1)?;
-            add_parents(node, &mut found)?;
-            at += 1;
-        }
-        let found = HybridSet::built(
-            found,
-            self.size as u32,
-            &mut locked(&self.shadows.chunks),
-            work,
-        )?;
-        drop(marked);
-        drop(scratch);
-        let bytes = found.heap_bytes() + found.chunks() * arc_bytes::<Chunk>();
         self.shadows
             .sets
-            .keep(work, frame, key, found.clone(), bytes)?;
-        Ok(found)
+            .get_with(work, &of.shadow, HybridSet::clone, build)
     }
 
     pub fn held_by(&self, owner: u64) {

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::cache::{Cache, Lookup, Nested};
+use crate::cache::{Cache, Nested};
 use crate::overlay::json::{Id, Pool};
 use crate::overlay::registry::{Declaration, Registry};
 use crate::overlay::types::Type;
@@ -441,73 +441,69 @@ impl OverlayIndex {
             .sets
             .within(work, &overlays.revision_key())?
             .within(work, name)?;
-        let frame = match sets.find(work, &text)? {
-            Lookup::Hit(known) => return Ok(known),
-            Lookup::Build(frame) => frame,
-        };
-        let mut out = SetBuilder::new(space, kind, work)?;
-        let (depth, paired) = {
-            let shape = space.shape_by(out.shape);
-            (shape.at + usize::from(shape.paired), shape.paired)
-        };
-        let values = overlays.values.get(name);
-        let mut counted = None;
-        let wanted = match (predicate, values) {
-            (_, None) => None,
-            (Predicate::Exists, Some(_)) => Some(Wanted::Every),
-            (Predicate::Eq(_), Some(values)) => {
-                work.steps(1 + text.len() / 8)?;
-                values.numbered(&text).map(Wanted::One)
-            }
-            (Predicate::Match(test), Some(values)) => {
-                let (used, _counted) = values.used(depth, work)?;
-                let (bits, ticket) = test.holding(name, &values.texts, &used, work)?;
-                counted = Some(ticket);
-                bits.iter()
-                    .any(|&word| word != 0)
-                    .then_some(Wanted::Some(bits))
-            }
-        };
-        if let (Some(values), Some(wanted)) = (values, wanted) {
-            work.steps(values.len())?;
-            let shape = out.shape;
-            let mut path = Vec::new();
-            for (prefix, range, numbers) in values.runs() {
-                if prefix.len() != depth {
-                    continue;
+        sets.get_with(work, &text, SubjectSet::clone, |_, work| {
+            let mut out = SetBuilder::new(space, kind, work)?;
+            let (depth, paired) = {
+                let shape = space.shape_by(out.shape);
+                (shape.at + usize::from(shape.paired), shape.paired)
+            };
+            let values = overlays.values.get(name);
+            let mut counted = None;
+            let wanted = match (predicate, values) {
+                (_, None) => None,
+                (Predicate::Exists, Some(_)) => Some(Wanted::Every),
+                (Predicate::Eq(_), Some(values)) => {
+                    work.steps(1 + text.len() / 8)?;
+                    values.numbered(&text).map(Wanted::One)
                 }
-                if let Numbers::All(shared) = numbers
-                    && !wanted.holds(shared)
-                {
-                    continue;
+                (Predicate::Match(test), Some(values)) => {
+                    let (used, _counted) = values.used(depth, work)?;
+                    let (bits, ticket) = test.holding(name, &values.texts, &used, work)?;
+                    counted = Some(ticket);
+                    bits.iter()
+                        .any(|&word| word != 0)
+                        .then_some(Wanted::Some(bits))
                 }
-                let first = range.start;
-                // A paired kind's anchor is in the prefix, so the run shares one row.
-                let mut row = None;
-                for index in range {
-                    if !wanted.holds(numbers.at(index - first)) {
+            };
+            if let (Some(values), Some(wanted)) = (values, wanted) {
+                work.steps(values.len())?;
+                let shape = out.shape;
+                let mut path = Vec::new();
+                for (prefix, range, numbers) in values.runs() {
+                    if prefix.len() != depth {
                         continue;
                     }
-                    work.steps(prefix.len() + 1)?;
-                    let last = values.last(index);
-                    if row.is_none() || !paired {
-                        path.clear();
-                        path.extend_from_slice(prefix);
-                        path.push(last);
-                        row = Some(space.subject_at(shape, &path, work)?);
+                    if let Numbers::All(shared) = numbers
+                        && !wanted.holds(shared)
+                    {
+                        continue;
                     }
-                    match row.flatten() {
-                        Some((a, p, Some(_))) => out.end(a, p, last)?,
-                        Some((a, p, None)) => out.row(a, p, Ends::Every)?,
-                        None => {}
+                    let first = range.start;
+                    // A paired kind's anchor is in the prefix, so the run shares one row.
+                    let mut row = None;
+                    for index in range {
+                        if !wanted.holds(numbers.at(index - first)) {
+                            continue;
+                        }
+                        work.steps(prefix.len() + 1)?;
+                        let last = values.last(index);
+                        if row.is_none() || !paired {
+                            path.clear();
+                            path.extend_from_slice(prefix);
+                            path.push(last);
+                            row = Some(space.subject_at(shape, &path, work)?);
+                        }
+                        match row.flatten() {
+                            Some((a, p, Some(_))) => out.end(a, p, last)?,
+                            Some((a, p, None)) => out.row(a, p, Ends::Every)?,
+                            None => {}
+                        }
                     }
                 }
             }
-        }
-        drop(counted);
-        let set = out.done(space, work)?;
-        sets.keep(work, frame, text, set.clone(), 0)?;
-        Ok(set)
+            drop(counted);
+            Ok((out.done(space, work)?, 0))
+        })
     }
 }
 
