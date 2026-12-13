@@ -286,24 +286,22 @@ impl Lay for Laying<'_, '_> {
     }
 }
 
-/// The records §8 writes for overlays of `held` keys, each with the values
-/// its subjects hold: declarations, chunks, each at its index in its block,
-/// then the scoped records `walk` lays out, in walk order, and those of
-/// their item spaces.
+/// The records §8 writes for the overlays of `keys`, each with a subject:
+/// declarations, chunks, each at its index in its block, then the scoped
+/// records `walk` lays out, in walk order, and those of their item spaces.
+/// `apart` gives an overlay's values, by its index in `keys`, where its type
+/// writes them apart.
 pub fn write_overlays(
     spec: &Spec,
     owners: &Owners,
     pool: &mut Pool,
-    held: &[(String, Vec<Id>)],
+    keys: Vec<String>,
+    mut apart: impl FnMut(usize) -> Vec<Id>,
     walk: impl FnOnce(&mut dyn Lay) -> Read<()>,
 ) -> Read<WrittenOverlays> {
     let mut types: HashMap<String, Type> = HashMap::default();
     let mut declared = Vec::new();
-    let held: Vec<&(String, Vec<Id>)> = held
-        .iter()
-        .filter(|(_, values)| !values.is_empty())
-        .collect();
-    for (key, _) in &held {
+    for key in &keys {
         let Some(owner) = owners.owner(key) else {
             return Ok(error(format!("No overlay {key}"))?);
         };
@@ -319,10 +317,10 @@ pub fn write_overlays(
         chunks: ChunkPool::default(),
         scoped: Vec::new(),
     };
-    for (key, values) in held {
+    for (index, key) in keys.iter().enumerate() {
         let type_ = &types[key];
         if written_apart(type_) {
-            let mut values = values.clone();
+            let mut values = apart(index);
             values.sort_unstable();
             values.dedup();
             for value in values {
