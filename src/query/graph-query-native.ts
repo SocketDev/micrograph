@@ -414,7 +414,7 @@ export type GraphQueryNative = {
     unresolvedOverlays: string[],
     unresolvedKinds: Record<string, string>,
   ) => NativeEngine
-  // As `NativeEngine`'s constructor, read off the JS thread: the bytes must not change until it settles.
+  // As `NativeEngine`'s constructor, read off the JS thread.
   engineOf(
     spec: NativeSpec,
     document: Uint8Array,
@@ -427,9 +427,8 @@ export type GraphQueryNative = {
   // `InvalidArg` for a number that is not a whole number from 1.
   setEngineThreads(threads: number): void
   engineThreads(): NativeEngineThreads
-  // `graphCoreProblems` on a document's JSON text, read off the main thread: the bytes must not
-  // change until it settles. Throws `text:` for text that is no JSON, has an I-JSON break or
-  // nests past `GRAPH_MAX_DEPTH`.
+  // `graphCoreProblems` on a document's JSON text, read off the main thread. Throws `text:` for
+  // text that is no JSON, has an I-JSON break or nests past `GRAPH_MAX_DEPTH`.
   coreProblemsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeProblem[]>
   // A document's node records as read, each target its position; refuses the first record a
   // reader refuses.
@@ -440,8 +439,7 @@ export type GraphQueryNative = {
   // A producer's one workspace of one member whose package it is, with one group named `group`.
   singleMemberGraphOf(store: NativeStore, producer: number, group: string, flags: string[]): Promise<NativeSingleMember>
   // The spec's extensions past its own rules, as `coreProblemsOf` reads the text; a document that
-  // breaks those gets their breaks alone. Neither the text nor the overlays' paths may change
-  // until it settles.
+  // breaks those gets their breaks alone.
   extensionProblemsOf(spec: NativeSpec, document: Uint8Array, overlays: NativeOverlayPaths[]): Promise<NativeValidation>
   // A registry as a declaration block's JSON text (§8 Records), its records by their members'
   // names, and the overlays writers leave out. Throws `error:` for one the spec refuses.
@@ -450,9 +448,8 @@ export type GraphQueryNative = {
   // where its shared type is built in, or the reverse.
   NativeHeld: new (store: NativeStore, registry: NativeRegistry, builtIns: NativeRegistry) => NativeHeld
   // Every rule's breaks in a document's JSON text, as `coreProblemsOf` reads it: the spec's own
-  // alone where they break, else its overlays' and, with `lockfileForm`, its extensions'. The
-  // text must not change until it settles. Throws `budget:<budget>` with the limit past a host
-  // budget, and refuses as `documentOverlaysOf` does.
+  // alone where they break, else its overlays' and, with `lockfileForm`, its extensions'. Throws
+  // `budget:<budget>` with the limit past a host budget, and refuses as `documentOverlaysOf` does.
   validateOf(
     spec: NativeSpec,
     document: Uint8Array,
@@ -460,10 +457,9 @@ export type GraphQueryNative = {
     builtIns: NativeRegistry,
     options: NativeValidateOptions,
   ): Promise<NativeValidation>
-  // The overlays a document's JSON text has records of. The text must not change until it
-  // settles. Throws `text:` for text I-JSON refuses, `record:<rule>` for a broken header or
-  // layout, `overlay:<rule>` with the overlay's name and detail as a JSON pair, and, at once,
-  // `error:` for registries of another spec.
+  // The overlays a document's JSON text has records of. Throws `text:` for text I-JSON refuses,
+  // `record:<rule>` for a broken header or layout, `overlay:<rule>` with the overlay's name and
+  // detail as a JSON pair, and, at once, `error:` for registries of another spec.
   documentOverlaysOf(
     spec: NativeSpec,
     document: Uint8Array,
@@ -471,8 +467,8 @@ export type GraphQueryNative = {
     builtIns: NativeRegistry,
   ): Promise<NativeDocumentOverlays>
   // For the first `size` nodes of `store`, which loaded them from the document and has not
-  // changed since. The text must not change until it settles. Refuses as `documentOverlaysOf`
-  // does, and with `budget:<budget>` and the limit past a host budget.
+  // changed since. Refuses as `documentOverlaysOf` does, and with `budget:<budget>` and the
+  // limit past a host budget.
   loadOverlaysOf(
     store: NativeStore,
     size: number,

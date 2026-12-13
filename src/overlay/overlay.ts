@@ -207,7 +207,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
    * declared one by its declaration. Skips undeclared records of names no
    * built-in has, and throws for the first record the overlay checks refuse.
    * Keeps each record in its form, so its cost follows the document and its
-   * distinct trees, not its subjects. The bytes must not change until it settles.
+   * distinct trees, not its subjects.
    */
   static async read<S extends GraphOverlayStore, Values>(
     store: S,

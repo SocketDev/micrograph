@@ -1090,7 +1090,7 @@ export class GraphQueryEngine {
     )
   }
 
-  /** As the constructor builds it, reading `document` off the JS thread; it must not change until this settles. */
+  /** As the constructor builds it, reading `document` off the JS thread. */
   static ofDocument(spec: GraphSpec, document: Uint8Array, host: GraphQueryHost = {}): Promise<GraphQueryEngine> {
     return GraphQueryEngine.built(spec, host, (unresolved, kinds) =>
       engine().engineOf(spec.native, document, host.overlays !== undefined, unresolved, kinds),

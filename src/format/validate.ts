@@ -69,7 +69,7 @@ export type MicroSBOMValidateOptions = {
  * reported alone, as later rules read edges; overlays and the lockfile form
  * are checked once the core breaks none. Throws a `GraphTextError` for text
  * that is not I-JSON, and a `GraphBudgetError` past `itemBudget` or
- * `treeBudget`. The bytes must not change until it settles.
+ * `treeBudget`.
  */
 export async function validateMicroSBOM<Values>(
   document: Uint8Array | string,
