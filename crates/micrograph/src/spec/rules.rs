@@ -1,7 +1,7 @@
 use super::compile::Scope;
 use super::error::{Compiled, fail};
 use super::json::{Json, member};
-use super::paths::{form_named, kind_at, kind_name, role, rooted, slot_to, target_of};
+use super::paths::{form_leads, form_named, kind_at, kind_name, role, rooted, slot_to, target_of};
 use super::read::{flag, list, members, object, paths, text, texts};
 use super::walks;
 use super::{
@@ -181,8 +181,7 @@ pub fn compile_reached_within(scope: &Scope, value: &Json) -> Compiled<ReachedWi
         "reachedWithin",
     )?;
     let within_roots = paths(member(within, "roots"), "reachedWithin.roots")?;
-    let node = object(member(within, "node"), "reachedWithin.node")?;
-    let within_kind = scope.kind_named(member(node, "kind"), "reachedWithin.node.kind")?;
+    let within_kind = scope.kind_named(member(within, "kind"), "reachedWithin.kind")?;
     let slot_name = kind_at(kinds, scope_kind).and_then(|kind| kind.roles.get(within_slot));
     let leads_through = |path: &Vec<String>| path.first() == slot_name;
     let listed_paths: Vec<Vec<String>> = within_roots
@@ -206,23 +205,21 @@ pub fn compile_reached_within(scope: &Scope, value: &Json) -> Compiled<ReachedWi
             Ok(rooted(kinds, from, of, "reachedWithin.roots", Some(within_kind))?.0)
         }
     };
-    let form = form_named(
-        kinds,
-        within_kind,
-        member(node, "form"),
-        "reachedWithin.node.form",
-    )?;
     let target = role(
         kinds,
         within_kind,
         text(member(within, "target"), "reachedWithin.target")?,
         "reachedWithin",
     )?;
-    let leads = kind_at(kinds, within_kind)
-        .and_then(|kind| kind.forms.get(form))
-        .and_then(|form| form.slots.get(target))
-        .is_some_and(|slot| slot.target_kind == member_kind);
-    if !leads {
+    let leads: Vec<bool> = kind_at(kinds, within_kind)
+        .map(|kind| {
+            kind.forms
+                .iter()
+                .map(|form| form_leads(form, target, member_kind))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !leads.contains(&true) {
         return fail(
             "reachedWithin.target",
             format!("leads to no {}", kind_name(kinds, member_kind)),
@@ -242,7 +239,8 @@ pub fn compile_reached_within(scope: &Scope, value: &Json) -> Compiled<ReachedWi
             "reachedWithin.step",
         )?,
         kind: within_kind,
-        form,
+        leads,
+        member: member_kind,
         target,
     })
 }

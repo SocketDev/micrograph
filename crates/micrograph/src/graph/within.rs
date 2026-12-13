@@ -19,8 +19,7 @@ pub fn reached_within_breaks(
 ) -> Vec<(i32, i32)> {
     let size = records.size;
     let is_module = |dependency: i32| {
-        records.kind_of(dependency) == within.kind
-            && records.form_of(dependency) == Some(within.form)
+        records.kind_of(dependency) == within.kind && within.leads(records.form_of(dependency))
     };
     if !dependencies.iter().any(|&dependency| is_module(dependency)) {
         return Vec::new();

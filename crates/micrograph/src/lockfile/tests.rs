@@ -169,7 +169,7 @@ fn writes_a_workspace_that_reads_back_as_its_package_graph() {
         vec![a, b, !0],
         &["pkg:root"],
         vec![0, 1, 0],
-        &[vec![1, 2], vec![], vec![]],
+        &[vec![1, 2], vec![], vec![0]],
     );
     writer
         .add_member(member, positions, &[], &[])
@@ -304,8 +304,8 @@ fn refuses_flags_no_form_has() {
         groups: vec![],
     };
     assert!(matches!(
-        writer.add_member(member, subjects(vec![!0], &["lib"], vec![1], &[vec![]]), &[], &[]),
-        Err(Fail::Error(message)) if message == "No dependency form has a member subject and flags 1"
+        writer.add_member(member, subjects(vec![!0], &["lib"], vec![2], &[vec![]]), &[], &[]),
+        Err(Fail::Error(message)) if message == "No dependency form has a member subject and flags 2"
     ));
 }
 

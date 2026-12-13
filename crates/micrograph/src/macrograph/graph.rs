@@ -19,6 +19,24 @@ pub enum Input<'i> {
     Refs(&'i [i32]),
 }
 
+/// A dependency's or group's flags, `incomplete` only where `unresolved` (W2).
+#[derive(Clone, Copy)]
+pub struct ListFlags {
+    pub unresolved: bool,
+    pub incomplete: bool,
+}
+
+impl ListFlags {
+    pub fn add_to(self, inputs: &mut Vec<(&str, Input<'_>)>) {
+        if self.unresolved {
+            inputs.push(("unresolved", Input::True));
+        }
+        if self.incomplete {
+            inputs.push(("incomplete", Input::True));
+        }
+    }
+}
+
 // Builder inputs by ref, `!at` for reserved input `at`, each defined once in any order.
 #[derive(Default)]
 pub struct Batch {
@@ -221,8 +239,8 @@ pub struct Workspace {
     pub at: i32,
     pub members: Vec<i32>,
     keys: HashMap<Box<str>, i32>,
-    // Module dependencies, defined once every member is known: ref, key, dependsOn.
-    modules: Vec<(i32, Box<str>, Vec<i32>)>,
+    // Module dependencies, defined once every member is known: ref, key, dependsOn, flags.
+    modules: Vec<(i32, Box<str>, Vec<i32>, ListFlags)>,
     dependencies: Vec<i32>,
     forward: HashMap<u64, (i32, u64, Box<str>)>,
     pub ended: bool,
@@ -314,8 +332,8 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn module(&mut self, at: i32, key: &str, depends_on: Vec<i32>) {
-        self.modules.push((at, key.into(), depends_on));
+    pub fn module(&mut self, at: i32, key: &str, depends_on: Vec<i32>, flags: ListFlags) {
+        self.modules.push((at, key.into(), depends_on, flags));
     }
 
     /// Defines what waits for every member's key, then the workspace; its
@@ -332,12 +350,13 @@ impl Workspace {
                 .copied()
                 .ok_or_else(|| record(rule, format!("{rule}: a workspace has no member {key}")))
         };
-        for (at, key, depends_on) in std::mem::take(&mut self.modules) {
+        for (at, key, depends_on, flags) in std::mem::take(&mut self.modules) {
             let target = [keyed(&self.keys, &key, "W3b")?];
             let mut members = vec![("member", Input::Refs(&target))];
             if !depends_on.is_empty() {
                 members.push(("dependsOn", Input::Refs(&depends_on)));
             }
+            flags.add_to(&mut members);
             self.batch
                 .define(at, &spec.kinds[kinds.dependency], &[], &members);
         }

@@ -17,21 +17,22 @@ type MemberPlan = {
   readonly declarations: readonly number[]
 }
 
-type LockfileSubjectPlan = { readonly package: number; readonly unresolved?: true; readonly incomplete?: true } | { readonly member: number }
+type ListFlagsPlan = { readonly unresolved?: true; readonly incomplete?: true }
 
-// Members whose dependencies form random cyclic graphs that cross into other members, each with
-// up to three groups; `scale` multiplies members and dependencies.
+type LockfileSubjectPlan = ({ readonly package: number } | { readonly member: number }) & ListFlagsPlan
+
+// Members whose dependencies form random cyclic graphs through module dependencies on other
+// members, each with up to three groups; `scale` multiplies members and dependencies.
 function memberPlans(seed: number, scale: number): MemberPlan[] {
   const next = random(seed)
   const pick = (n: number) => below(next, n)
   const members = (3 + pick(3)) * scale
   return Array.from({ length: members }, () => {
     const size = (4 + pick(8)) * scale
+    const flags = (roll: number): ListFlagsPlan => (roll === 0 ? { unresolved: true } : roll === 1 ? { unresolved: true, incomplete: true } : {})
     const subjects = Array.from({ length: size }, (): LockfileSubjectPlan => {
       const roll = pick(10)
-      return roll < 2
-        ? { member: pick(members) }
-        : { package: pick(3), ...(roll === 2 ? { unresolved: true } : roll === 3 ? { unresolved: true, incomplete: true } : {}) }
+      return roll < 2 ? { member: pick(members), ...flags(pick(5)) } : { package: pick(3), ...flags(roll - 2) }
     })
     return {
       subjects,
@@ -80,8 +81,8 @@ export async function lockfileDocument(
       const plan = plans[member]
       const subjects = (plan?.subjects ?? []).map((subject): LockfileSubject =>
         'member' in subject
-          ? { member: `m${subject.member}` }
-          : { ...subject, package: packageNode(refs[subject.package] ?? 0) },
+          ? { member: `m${subject.member}`, ...microSBOMListFlags(subject) }
+          : { package: packageNode(refs[subject.package] ?? 0), ...microSBOMListFlags(subject) },
       )
       const groups = (plan?.groups ?? []).map((direct, index) => {
         const roll = below(next, 8)

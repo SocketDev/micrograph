@@ -9,8 +9,8 @@ import type { GraphBuilder, GraphBuilderInput } from '../graph/graph-builder.js'
 import type { NativeLockfileWriter } from '../query/graph-query-native.js'
 import type { MicroSBOMStore } from '../store/store.js'
 
-/** A position's package, a stored node, with its flags; or a member of the workspace, by key. */
-export type LockfileSubject = ({ readonly package: number } & MicroSBOMListFlags) | { readonly member: string }
+/** A position's package, a stored node, or a member of the workspace, by key; with its flags. */
+export type LockfileSubject = ({ readonly package: number } | { readonly member: string }) & MicroSBOMListFlags
 
 export type LockfileGroup = {
   readonly name: string
@@ -64,9 +64,9 @@ export function lockfileGraph(subjects: readonly LockfileSubject[], children: re
   const flags = new Uint32Array(subjects.length)
   const nodes = new Int32Array(subjects.length)
   for (const [at, subject] of subjects.entries()) {
+    flags[at] = bitsOf(subject)
     if ('package' in subject) {
       nodes[at] = storedNode(subject.package, 'Package')
-      flags[at] = bitsOf(subject)
       continue
     }
     refuseNonIJsonString(subject.member)
@@ -234,6 +234,7 @@ export function addSingleMemberProducer(
       return pkg
     }
     const rootKey = doc.idOf(doc.root)
+    const rootDependencies = doc.dependencies(doc.root)
     const positions = new Map<string, number>()
     const subjects: LockfileSubject[] = []
     const position = (ref: string) => {
@@ -241,11 +242,8 @@ export function addSingleMemberProducer(
       if (at === undefined) {
         at = subjects.length
         positions.set(ref, at)
-        subjects.push(
-          ref === doc.root
-            ? { member: rootKey }
-            : { package: packageAt(ref), ...microSBOMListFlags(doc.dependencies(ref)) },
-        )
+        const subject = ref === doc.root ? { member: rootKey } : { package: packageAt(ref) }
+        subjects.push({ ...subject, ...microSBOMListFlags(doc.dependencies(ref)) })
       }
       return at
     }
@@ -254,7 +252,6 @@ export function addSingleMemberProducer(
         position(ref)
       }
     }
-    const rootDependencies = doc.dependencies(doc.root)
     // A format's dependencies have no order; a group's `direct` has one.
     const direct = rootDependencies.dependsOn
       .map(ref => ({ ref, id: doc.idOf(ref) }))
@@ -263,7 +260,7 @@ export function addSingleMemberProducer(
     const children: number[][] = []
     // Visits the root's position too when a dependency adds it.
     for (const [ref, at] of positions) {
-      children[at] = ref === doc.root ? [] : doc.dependencies(ref).dependsOn.map(position)
+      children[at] = doc.dependencies(ref).dependsOn.map(position)
     }
     const workspace = new LockfileWorkspace(store)
     await workspace.addMember(

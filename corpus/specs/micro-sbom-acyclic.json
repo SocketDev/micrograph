@@ -247,6 +247,39 @@
             "dependsOn",
             "subject"
           ]
+        },
+        {
+          "name": "unresolvedModule",
+          "members": {
+            "subject": {
+              "name": "member",
+              "target": "member"
+            }
+          },
+          "flags": [
+            "unresolved"
+          ],
+          "parse": [
+            "dependsOn",
+            "subject"
+          ]
+        },
+        {
+          "name": "incompleteModule",
+          "members": {
+            "subject": {
+              "name": "member",
+              "target": "member"
+            }
+          },
+          "flags": [
+            "unresolved",
+            "incomplete"
+          ],
+          "parse": [
+            "dependsOn",
+            "subject"
+          ]
         }
       ],
       "defaultForm": "package"
@@ -442,10 +475,7 @@
       ]
     ],
     "step": "dependsOn",
-    "node": {
-      "kind": "dependency",
-      "form": "module"
-    },
+    "kind": "dependency",
     "target": "subject"
   },
   "numbering": {

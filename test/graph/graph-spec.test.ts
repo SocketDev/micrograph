@@ -166,13 +166,6 @@ describe('a spec naming what it does not have', () => {
       }),
       'references.forward[1].within: is no cycle',
     ],
-    [
-      "a reached node's form",
-      microSBOMWith(json => {
-        json.reachedWithin.node.form = 'modul'
-      }),
-      'reachedWithin.node.form: names no form modul',
-    ],
   ])
 })
 

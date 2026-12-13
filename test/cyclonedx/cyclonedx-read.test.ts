@@ -54,7 +54,7 @@ function packageNode(overlays: MicroSBOMOverlays<string, Values>, id: string): n
   throw new Error(`No package ${id}`)
 }
 
-// Each dependency by its package's id, `?` when unresolved, or `member:` its key.
+// Each dependency by its package's id or `member:` its key, then `?` when unresolved.
 // `?`: more may exist; `+`: more do.
 function suffix(listed: MicroSBOMListFlags): string {
   return listed.incomplete ? '+' : listed.unresolved ? '?' : ''
@@ -68,7 +68,7 @@ function graphOf(workspace: MicroSBOMMacrographWorkspace | undefined) {
       throw new Error(`No dependency ${index}`)
     }
     return 'member' in dependency
-      ? `member:${dependency.member}`
+      ? `member:${dependency.member}${suffix(dependency)}`
       : `${dependency.package.id}${suffix(dependency)}`
   }
   return {
@@ -117,8 +117,8 @@ describe('addCycloneDX', () => {
       ],
       dependsOn: {
         'app-module': ['iota'],
-        iota: ['member:app'],
-        'member:app': [],
+        iota: ['member:app+'],
+        'member:app+': ['app-module', 'pkg:npm/alpha@1.0.0', 'pkg:npm/beta@2.0.0'],
         'pkg:npm/alpha@1.0.0': ['pkg:npm/beta@2.0.0', 'pkg:npm/epsilon@1.0.0?'],
         'pkg:npm/beta@2.0.0': ['pkg:npm/alpha@1.0.0', 'pkg:npm/gamma@3.0.0'],
         'pkg:npm/epsilon@1.0.0?': [],
@@ -186,8 +186,8 @@ describe('addCycloneDX', () => {
     const { producers } = await microSBOMMacrograph(overlays)
     expect(graphOf(producers[0]?.workspaces[0])).toEqual({
       groups: [{ key: 'app', groups: [{ group: 'dependencies', direct: [], replacements: undefined, more: '?' }] }],
-      dependsOn: { one: ['member:app'], 'member:app': [] },
-      unreached: ['member:app', 'one'],
+      dependsOn: { one: ['member:app?'], 'member:app?': [] },
+      unreached: ['member:app?', 'one'],
     })
   })
 

@@ -1004,7 +1004,22 @@ describe('MicroSBOMStore', () => {
     expect(await textOf(loaded)).toBe(text)
   })
 
-  it('refuses unresolved on a module dependency, or incomplete without unresolved, as W2', async () => {
+  it('keeps a module dependency whose list may not be all apart from one whose list is', async () => {
+    const store = newStore()
+    const app = store.add({ kind: 'member', key: 'app' })
+    const listed = store.add({ kind: 'dependency', member: app, unresolved: true, incomplete: true })
+    const all = store.add({ kind: 'dependency', member: app })
+    expect(listed).not.toBe(all)
+    const workspace = store.add({ kind: 'workspace', root: app, members: [app], unreached: [listed, all] })
+    store.add({ kind: 'producer', tool: 'npm', workspaces: [workspace] })
+    const text = await textOf(store)
+    expect(text).toContain('"d":[{"m":0},{"i":true,"m":0,"u":true}]')
+    expect(await validateMicroSBOM(text, MICRO_SBOM_OVERLAYS)).toEqual([])
+    const { store: loaded } = await MicroSBOMStore.load(text, identity)
+    expect(await textOf(loaded)).toBe(text)
+  })
+
+  it('refuses incomplete without unresolved, or a flag other than true, as W2', async () => {
     const records = (dependency: unknown): unknown => microSBOMOf([
       { type: 'package', id: 'pkg:npm/k@1' },
       { type: 'dependency', package: 0 },
@@ -1015,8 +1030,7 @@ describe('MicroSBOMStore', () => {
     ])
     for (const dependency of [
       { type: 'dependency', package: 0, incomplete: true, dependsOn: [1] },
-      { type: 'dependency', member: 3, unresolved: true },
-      { type: 'dependency', member: 3, unresolved: true, incomplete: true },
+      { type: 'dependency', member: 3, incomplete: true },
       { type: 'dependency', package: 0, unresolved: false },
     ]) {
       const doc = records(dependency)

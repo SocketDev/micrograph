@@ -99,7 +99,8 @@ impl Spec {
                 "own": tries(&within.own),
                 "step": within.step,
                 "kind": within.kind,
-                "form": within.form,
+                "leads": within.leads,
+                "member": within.member,
                 "target": within.target,
             })),
             "numbering": self.numbering.as_ref().map(|numbering| json!({

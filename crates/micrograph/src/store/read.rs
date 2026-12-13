@@ -78,7 +78,7 @@ pub(super) fn within_refusal(spec: &Spec, records: &Records, layout: &Layout) ->
     let dependencies = of_kind(within.kind);
     if !dependencies
         .iter()
-        .any(|&node| records.form_of(node) == Some(within.form))
+        .any(|&node| within.leads(records.form_of(node)))
     {
         return None;
     }
@@ -92,13 +92,12 @@ pub(super) fn within_refusal(spec: &Spec, records: &Records, layout: &Layout) ->
     let &(workspace, member) = breaks.first()?;
     let scope = &spec.kinds[within.scope as usize];
     let node = &spec.kinds[within.kind as usize];
-    let form = &node.forms[within.form].name;
     let listed = &scope.forms[scope.default_form].slots[within.within].name;
     let rule = &within.rule;
     Some(refusal(
         rule,
         format!(
-            "{rule}: {} reaches a {form} {} on {}, which is none of its {listed}",
+            "{rule}: {} reaches a {} on {}, which is none of its {listed}",
             layout.named(spec, workspace as usize),
             node.name,
             layout.named(spec, member as usize)

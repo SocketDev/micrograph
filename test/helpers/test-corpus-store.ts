@@ -289,7 +289,7 @@ function refusedLoads(): { name: string; text: string }[] {
     { name: 'no-form', text: microSBOMText(withRecord(records, 3, { type: 'dependency', package: 0, member: 10 })) },
     { name: 'no-member', text: microSBOMText(withRecord(records, 9, { type: 'member' })) },
     { name: 'member-no-string', text: microSBOMText(withRecord(records, 9, { type: 'member', key: 7 })) },
-    { name: 'unresolved-module', text: microSBOMText(withRecord(records, 5, { type: 'dependency', member: 10, unresolved: true })) },
+    { name: 'incomplete-module', text: microSBOMText(withRecord(records, 5, { type: 'dependency', member: 10, incomplete: true })) },
     { name: 'other-spec', text: header({ spec: 'atlas' }) },
     { name: 'other-version', text: header({ version: 2 }) },
     { name: 'version-text', text: header({ version: '1' }) },

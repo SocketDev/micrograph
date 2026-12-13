@@ -121,8 +121,7 @@ fn core_of(spec: &Spec, read: Read) -> Done<Core> {
     };
     if let Some(within) = &spec.reached_within {
         let kind = &spec.kinds[within.kind as usize];
-        let form = &kind.forms[within.form];
-        let target = &form.slots[within.target].target;
+        let target = &spec.kinds[within.member as usize].name;
         let breaks = reached_within_breaks(
             within,
             &records,
@@ -135,8 +134,7 @@ fn core_of(spec: &Spec, read: Read) -> Done<Core> {
                 &within.rule,
                 workspace as usize,
                 format!(
-                    "a {} {} names {} of no {target} here",
-                    form.name,
+                    "a {} names {} of no {target} here",
                     kind.name,
                     named(member)
                 ),

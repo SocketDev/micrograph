@@ -74,7 +74,7 @@
                     }
                   ]
                 },
-                { "name": "test", "direct": [3, 0] }
+                { "name": "test", "direct": [3, 4] }
               ],
               "dependencies": [
                 {
@@ -83,9 +83,12 @@
                     "declarations": [{ "file": "m0" }],
                     "test": {
                       "memberDependency": {
-                        "10": 0,
-                        "9": ["xxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
-                        "text": "xxxxxxxxxxxxxxxxxx"
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                       }
                     }
                   }
@@ -93,59 +96,6 @@
                 {
                   "dependency": 3,
                   "overlays": { "test": { "memberDependency": { "id": "n2" } } }
-                },
-                {
-                  "dependency": 4,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
-                        "10": 2,
-                        "9": [
-                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                          { "a": [], "b": 1 }
-                        ],
-                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                      }
-                    }
-                  }
-                },
-                {
-                  "dependency": 8,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
-                        "10": 2,
-                        "9": [
-                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                          { "a": [], "b": 1 }
-                        ],
-                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                      }
-                    }
-                  }
-                },
-                {
-                  "dependency": 12,
-                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
-                },
-                {
-                  "dependency": 13,
-                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
-                },
-                {
-                  "dependency": 16,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
-                        "10": 0,
-                        "9": [
-                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                          { "a": [], "b": 1 }
-                        ],
-                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                      }
-                    }
-                  }
                 }
               ]
             },
@@ -154,10 +104,14 @@
               "dependencyGroups": [
                 {
                   "name": "main",
-                  "direct": [4, 2],
+                  "direct": [5, 7],
                   "uses": [
                     {
-                      "dependency": 2,
+                      "dependency": 6,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    },
+                    {
+                      "dependency": 7,
                       "overlays": {
                         "test": {
                           "use": [
@@ -177,62 +131,44 @@
                 },
                 {
                   "name": "test",
-                  "direct": [4],
+                  "direct": [5, 9],
                   "overlays": { "test": { "group": { "id": "n1" } } },
                   "uses": [
                     {
-                      "dependency": 4,
-                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
-                    }
-                  ]
-                },
-                {
-                  "name": "build",
-                  "direct": [5, 4, 2],
-                  "uses": [
+                      "dependency": 5,
+                      "overlays": { "test": { "use": [{ "id": "n1" }] } }
+                    },
                     {
-                      "dependency": 2,
+                      "dependency": 8,
+                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                    },
+                    {
+                      "dependency": 10,
                       "overlays": { "test": { "use": [{ "id": "n1" }] } }
                     }
                   ]
-                }
+                },
+                { "name": "build", "direct": [6] }
               ],
               "dependencies": [
                 {
-                  "dependency": 4,
-                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                  "dependency": 5,
+                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
                 },
                 {
                   "dependency": 7,
                   "overlays": {
                     "test": {
                       "memberDependency": {
-                        "10": 0,
-                        "9": ["xxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
-                        "text": "xxxxxxxxxxxxxxxxxxxxx"
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                       }
                     }
                   }
-                },
-                {
-                  "dependency": 8,
-                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
-                },
-                {
-                  "dependency": 12,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
-                        "10": 1,
-                        "9": ["xxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
-                        "text": "xxxxxxxxxxxxxxxxxxx"
-                      }
-                    }
-                  }
-                },
-                {
-                  "dependency": 15,
-                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
                 }
               ]
             },
@@ -241,16 +177,38 @@
               "dependencyGroups": [
                 {
                   "name": "main",
-                  "direct": [2],
-                  "overlays": { "test": { "group": { "id": "n2" } } },
+                  "direct": [0, 12, 15],
+                  "replacements": [{ "from": 5, "to": 15 }],
+                  "overlays": { "test": { "group": { "id": "n2" } } }
+                },
+                {
+                  "name": "test",
+                  "direct": [16, 19],
+                  "replacements": [{ "from": 2, "to": 19 }],
                   "uses": [
                     {
-                      "dependency": 2,
-                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                      "dependency": 11,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    },
+                    {
+                      "dependency": 19,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 0,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
                     }
                   ]
-                },
-                { "name": "test", "direct": [4] }
+                }
               ],
               "overlays": {
                 "test": {
@@ -268,476 +226,14 @@
               },
               "dependencies": [
                 {
-                  "dependency": 4,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
-                        "10": 0,
-                        "9": ["xxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
-                        "text": "xxxxxxxxxxxxxxx"
-                      }
-                    }
-                  }
-                },
-                {
-                  "dependency": 6,
-                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
-                },
-                {
-                  "dependency": 8,
+                  "dependency": 0,
                   "overlays": { "test": { "memberDependency": { "id": "n0" } } }
-                },
-                {
-                  "dependency": 9,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
-                        "10": 2,
-                        "9": ["xxxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
-                        "text": "xxxxxxxxxxxxxxxxxxxxxx"
-                      }
-                    }
-                  }
                 },
                 {
                   "dependency": 14,
                   "overlays": {
                     "test": {
                       "memberDependency": {
-                        "10": 2,
-                        "9": [
-                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                          { "a": [], "b": 1 }
-                        ],
-                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                      }
-                    }
-                  }
-                },
-                {
-                  "dependency": 15,
-                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
-                }
-              ]
-            }
-          ],
-          "dependencies": [
-            {
-              "package": {
-                "id": "p2@1",
-                "overlays": { "test": { "producerPackage": { "id": "n1" } } }
-              },
-              "unresolved": true,
-              "incomplete": true
-            },
-            {
-              "package": {
-                "id": "p1@1",
-                "overlays": {
-                  "test": {
-                    "lists": {
-                      "lines": [
-                        993614872917,
-                        663623132510,
-                        131123548373,
-                        475966450059,
-                        878803350497,
-                        817899540998,
-                        702822454273,
-                        982159947045,
-                        102858199272,
-                        396223057759,
-                        422011597314,
-                        240275995340,
-                        201227859361,
-                        607771811541,
-                        559718583244,
-                        557842414593,
-                        523349144030,
-                        666207590373,
-                        230914922663,
-                        35738482838,
-                        281561601674,
-                        409435650566,
-                        450684835202,
-                        307360233971,
-                        852627101819,
-                        243694066070,
-                        291944575030,
-                        22514678305,
-                        857356773456,
-                        173381151165,
-                        134937556227,
-                        36799477878,
-                        567064349306,
-                        328831283142,
-                        238709991564,
-                        476232947781,
-                        579663048731,
-                        694521992700,
-                        795209589414,
-                        556907524587,
-                        517000511288,
-                        870039111236,
-                        866362557979,
-                        898784904973,
-                        928560082102,
-                        924093811539,
-                        962697812356,
-                        152922283625,
-                        837534248596,
-                        609673799015,
-                        222155212657,
-                        382751862751,
-                        765915936091,
-                        375917561585,
-                        419776185648,
-                        20288861589,
-                        53250546567,
-                        798176303971,
-                        808508361689,
-                        753470094641,
-                        108525730203,
-                        212043725652,
-                        51337573910,
-                        942697471473,
-                        204256437951,
-                        376006745267,
-                        745104395784,
-                        163621011422,
-                        201416577212,
-                        394769099075,
-                        437289227265,
-                        418077473994,
-                        436299626715,
-                        904007210629,
-                        729408191516,
-                        347710332134,
-                        146474051522,
-                        171695626806,
-                        159465383039,
-                        504211192484,
-                        174700296949,
-                        238149950979,
-                        852047756779,
-                        333069784799,
-                        261169068515,
-                        504318562103,
-                        840204270789,
-                        264964120928,
-                        431378253735,
-                        261362780118,
-                        647562211379,
-                        269880446139,
-                        694246949860,
-                        436361187137,
-                        270481340587,
-                        144572101766,
-                        396363494452,
-                        530684401514,
-                        601628867210,
-                        204907290637,
-                        81481666304,
-                        120155599201,
-                        530714614083,
-                        279947072733,
-                        575683921342,
-                        914951300248,
-                        81608234904,
-                        106606766814,
-                        451180765405,
-                        271744905505,
-                        617221995489,
-                        112865177681,
-                        979641493875,
-                        723309172550,
-                        929181810235,
-                        885852306615,
-                        504735479597,
-                        48165996326,
-                        472292738966,
-                        833800221793,
-                        747947473777,
-                        557034576777,
-                        133509468287,
-                        402209778549,
-                        743267881451,
-                        593938392587,
-                        438491231063,
-                        746090551838,
-                        692044839728,
-                        781895013991,
-                        577941724797,
-                        401276263408,
-                        853892704704,
-                        274139311164,
-                        771786846453,
-                        278106987942,
-                        960367182968,
-                        390048696659,
-                        699348755646,
-                        836884167976,
-                        974132078699,
-                        137704877182,
-                        870006575947,
-                        67736588418,
-                        389922297792,
-                        928924075327,
-                        210900703212,
-                        383050163043,
-                        612592175835,
-                        5495063029,
-                        315922511043,
-                        459942833986,
-                        349589600460,
-                        440722219878,
-                        626207826193,
-                        822409655433,
-                        422318200580,
-                        376789933070,
-                        997855343623,
-                        710145723074,
-                        996260029496,
-                        829080166993,
-                        894053102470,
-                        772125740535,
-                        65331132151,
-                        112462308257,
-                        620293919462,
-                        380337232258,
-                        927918312605,
-                        915733698522,
-                        59160260716,
-                        806166197173,
-                        745319044683,
-                        165294465841,
-                        515842456836,
-                        798842210322,
-                        938875106396,
-                        754029296105,
-                        638453132938,
-                        314300650497,
-                        598137945402,
-                        57913226308,
-                        135665973415,
-                        65090417629,
-                        195568387396,
-                        488164539681,
-                        560508962487,
-                        871337029850,
-                        27315322309,
-                        566711999010,
-                        81542025553,
-                        693825557827,
-                        401872052578,
-                        753613540902,
-                        15479433350,
-                        393524053273,
-                        706581418635,
-                        423014735104,
-                        458886714885,
-                        559994640992,
-                        132699865847,
-                        454626942286,
-                        47928183805,
-                        194228316424,
-                        817462425911,
-                        507181251421
-                      ],
-                      "notes": [
-                        { "id": "n1" },
-                        {
-                          "10": 0,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        {
-                          "10": 0,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        { "id": "n2" },
-                        { "id": "n0" },
-                        {
-                          "10": 2,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        { "id": "n0" },
-                        { "id": "n2" },
-                        {
-                          "10": 1,
-                          "9": ["xxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
-                          "text": "xxxxxxxxxxxxxxxxx"
-                        },
-                        {
-                          "10": 0,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        {
-                          "10": 2,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        { "id": "n0" },
-                        { "id": "n2" },
-                        { "id": "n1" },
-                        { "id": "n2" },
-                        { "id": "n1" },
-                        { "id": "n1" },
-                        {
-                          "10": 0,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        }
-                      ]
-                    },
-                    "producerPackage": {
-                      "10": 0,
-                      "9": ["xxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
-                      "text": "xxxxxxxxxxxxxxxxxxxxx"
-                    }
-                  }
-                }
-              },
-              "dependsOn": [0]
-            },
-            { "package": { "id": "p1@1" } },
-            {
-              "package": { "id": "p2@1" },
-              "unresolved": true,
-              "incomplete": true,
-              "dependsOn": [2]
-            },
-            { "package": { "id": "p0@1" } },
-            { "package": { "id": "p2@1" }, "dependsOn": [2] },
-            { "member": "m0" },
-            {
-              "package": { "id": "p1@1" },
-              "unresolved": true,
-              "dependsOn": [5]
-            },
-            { "package": { "id": "p2@1" }, "dependsOn": [4, 7] },
-            { "package": { "id": "p0@1" }, "dependsOn": [8] },
-            { "package": { "id": "p1@1" }, "dependsOn": [5, 7] },
-            { "package": { "id": "p2@1" } },
-            {
-              "package": { "id": "p2@1" },
-              "unresolved": true,
-              "incomplete": true,
-              "dependsOn": [5, 12]
-            },
-            { "package": { "id": "p2@1" }, "dependsOn": [12] },
-            { "package": { "id": "p2@1" }, "dependsOn": [13] },
-            { "package": { "id": "p2@1" }, "dependsOn": [6, 14] },
-            {
-              "package": { "id": "p2@1" },
-              "unresolved": true,
-              "dependsOn": [7, 10]
-            },
-            {
-              "package": { "id": "p1@1" },
-              "unresolved": true,
-              "dependsOn": [16]
-            }
-          ],
-          "unreached": [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
-        },
-        {
-          "root": "m0",
-          "members": [
-            {
-              "key": "m0",
-              "dependencyGroups": [
-                {
-                  "name": "main",
-                  "direct": [1, 2],
-                  "replacements": [{ "from": 0, "to": 3 }],
-                  "uses": [
-                    {
-                      "dependency": 2,
-                      "overlays": { "test": { "use": [{ "id": "n1" }] } }
-                    }
-                  ]
-                },
-                { "name": "test", "direct": [3, 0] }
-              ],
-              "dependencies": [
-                {
-                  "dependency": 0,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
-                        "10": 2,
-                        "9": [
-                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                          { "a": [], "b": 1 }
-                        ],
-                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                      }
-                    }
-                  }
-                },
-                {
-                  "dependency": 1,
-                  "overlays": { "declarations": [{ "file": "m0" }] }
-                },
-                {
-                  "dependency": 2,
-                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
-                },
-                {
-                  "dependency": 10,
-                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
-                }
-              ]
-            },
-            {
-              "key": "m2",
-              "dependencyGroups": [
-                {
-                  "name": "main",
-                  "direct": [2],
-                  "overlays": {
-                    "test": {
-                      "group": {
-                        "10": 1,
-                        "9": [
-                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                          { "a": [], "b": 1 }
-                        ],
-                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                      }
-                    }
-                  }
-                },
-                { "name": "test", "direct": [4] }
-              ],
-              "dependencies": [
-                {
-                  "dependency": 5,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
                         "10": 0,
                         "9": [
                           "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
@@ -749,11 +245,7 @@
                   }
                 },
                 {
-                  "dependency": 7,
-                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
-                },
-                {
-                  "dependency": 8,
+                  "dependency": 17,
                   "overlays": {
                     "test": {
                       "memberDependency": {
@@ -768,18 +260,18 @@
                   }
                 },
                 {
-                  "dependency": 9,
+                  "dependency": 18,
                   "overlays": { "test": { "memberDependency": { "id": "n2" } } }
+                },
+                {
+                  "dependency": 19,
+                  "overlays": { "test": { "memberDependency": { "id": "n1" } } }
                 }
               ]
             }
           ],
           "dependencies": [
-            {
-              "package": { "id": "p2@1" },
-              "unresolved": true,
-              "incomplete": true
-            },
+            { "package": { "id": "p2@1" } },
             { "package": { "id": "p1@1" }, "dependsOn": [0] },
             { "package": { "id": "p1@1" } },
             {
@@ -788,29 +280,328 @@
               "incomplete": true,
               "dependsOn": [2]
             },
-            { "package": { "id": "p0@1" } },
-            { "package": { "id": "p2@1" }, "dependsOn": [2] },
-            {
-              "package": { "id": "p1@1" },
-              "unresolved": true,
-              "dependsOn": [5]
-            },
-            { "package": { "id": "p2@1" }, "dependsOn": [4, 6] },
-            { "package": { "id": "p0@1" }, "dependsOn": [7] },
-            { "package": { "id": "p1@1" }, "dependsOn": [5, 6] },
-            { "package": { "id": "p2@1" } },
             {
               "package": { "id": "p2@1" },
               "unresolved": true,
-              "dependsOn": [6, 9]
+              "incomplete": true
             },
+            {
+              "package": {
+                "id": "p0@1",
+                "overlays": {
+                  "test": {
+                    "lists": {
+                      "lines": [
+                        448016072157,
+                        722488363273,
+                        768859370378,
+                        995080920169,
+                        894038963830,
+                        482619817368,
+                        463628658093,
+                        827773294877,
+                        491850286489,
+                        397994722239,
+                        419489103136,
+                        993459049146,
+                        41644191136,
+                        749561107251,
+                        837677292991,
+                        293701005401,
+                        147123892093,
+                        35086099058,
+                        903136647306,
+                        648063178174,
+                        157235995167,
+                        291455456288,
+                        812430409947,
+                        622864776058,
+                        689082426717,
+                        597161184763,
+                        290299348998,
+                        102083184756,
+                        386731784557,
+                        449063667329,
+                        804982519941,
+                        190252210246,
+                        829312917077,
+                        504059271886,
+                        990471875527,
+                        984533173730,
+                        250490861246,
+                        923524159239
+                      ],
+                      "notes": [
+                        {
+                          "10": 2,
+                          "9": ["xxxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        {
+                          "10": 0,
+                          "9": ["xxxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxxx"
+                        },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 0,
+                          "9": ["x", { "a": [], "b": 1 }],
+                          "text": "x"
+                        },
+                        {
+                          "10": 2,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        { "id": "n0" },
+                        { "id": "n1" }
+                      ]
+                    }
+                  }
+                }
+              }
+            },
+            { "package": { "id": "p2@1" }, "dependsOn": [0] },
+            { "package": { "id": "p0@1" }, "dependsOn": [5, 6] },
+            { "member": "m0", "dependsOn": [7] },
+            { "package": { "id": "p2@1" }, "dependsOn": [8, 10] },
+            { "package": { "id": "p2@1" }, "dependsOn": [9] },
+            { "package": { "id": "p2@1" }, "unresolved": true },
+            { "package": { "id": "p1@1" }, "dependsOn": [11] },
+            { "package": { "id": "p2@1" }, "dependsOn": [0, 5] },
             {
               "package": { "id": "p1@1" },
               "unresolved": true,
-              "dependsOn": [11]
+              "dependsOn": [0, 5]
+            },
+            { "package": { "id": "p0@1" }, "dependsOn": [13, 14] },
+            { "package": { "id": "p0@1" }, "dependsOn": [0, 11] },
+            { "package": { "id": "p0@1" }, "dependsOn": [2, 18] },
+            { "package": { "id": "p2@1" }, "dependsOn": [0, 17] },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "dependsOn": [0, 17]
+            },
+            { "package": { "id": "p0@1" }, "dependsOn": [0, 20] }
+          ],
+          "unreached": [20]
+        },
+        {
+          "root": "m0",
+          "members": [
+            {
+              "key": "m0",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [1, 2],
+                  "replacements": [{ "from": 0, "to": 3 }],
+                  "uses": [
+                    {
+                      "dependency": 1,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 2,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "dependency": 2,
+                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [3, 4],
+                  "uses": [
+                    {
+                      "dependency": 3,
+                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                    },
+                    {
+                      "dependency": 4,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 0,
+                              "9": ["xxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                              "text": "xxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 1,
+                  "overlays": { "declarations": [{ "file": "m0" }] }
+                },
+                {
+                  "dependency": 2,
+                  "overlays": { "test": { "memberDependency": { "id": "n0" } } }
+                }
+              ]
+            },
+            {
+              "key": "m2",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [0, 6, 11],
+                  "replacements": [{ "from": 8, "to": 11 }],
+                  "overlays": {
+                    "test": {
+                      "group": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  },
+                  "uses": [
+                    {
+                      "dependency": 0,
+                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                    }
+                  ]
+                },
+                {
+                  "name": "test",
+                  "direct": [7, 10],
+                  "replacements": [{ "from": 2, "to": 10 }],
+                  "uses": [
+                    {
+                      "dependency": 0,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 2,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "dependency": 7,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 2,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "dependency": 9,
+                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                    }
+                  ]
+                }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 6,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 2,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                },
+                {
+                  "dependency": 10,
+                  "overlays": {
+                    "test": {
+                      "memberDependency": {
+                        "10": 1,
+                        "9": [
+                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                          { "a": [], "b": 1 }
+                        ],
+                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      }
+                    }
+                  }
+                }
+              ]
             }
           ],
-          "unreached": [5, 6, 7, 8, 9, 10, 11, 12]
+          "dependencies": [
+            { "package": { "id": "p2@1" } },
+            { "package": { "id": "p1@1" }, "dependsOn": [0] },
+            { "package": { "id": "p1@1" } },
+            {
+              "package": { "id": "p2@1" },
+              "unresolved": true,
+              "incomplete": true,
+              "dependsOn": [2]
+            },
+            {
+              "package": { "id": "p2@1" },
+              "unresolved": true,
+              "incomplete": true
+            },
+            { "package": { "id": "p2@1" }, "unresolved": true },
+            { "package": { "id": "p1@1" }, "dependsOn": [5] },
+            { "package": { "id": "p0@1" }, "dependsOn": [0, 5] },
+            { "package": { "id": "p0@1" }, "dependsOn": [2, 9] },
+            { "package": { "id": "p2@1" }, "dependsOn": [0, 8] },
+            {
+              "package": { "id": "p1@1" },
+              "unresolved": true,
+              "dependsOn": [0, 8]
+            },
+            { "package": { "id": "p0@1" }, "dependsOn": [9, 10] }
+          ]
         }
       ],
       "overlays": { "test": { "producer": { "id": "n2" } } }
@@ -828,14 +619,37 @@
                   "name": "main",
                   "unresolved": true,
                   "direct": [1, 2],
-                  "replacements": [{ "from": 0, "to": 3 }]
+                  "replacements": [{ "from": 0, "to": 3 }],
+                  "uses": [
+                    {
+                      "dependency": 1,
+                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
+                    }
+                  ]
                 },
                 {
                   "name": "test",
-                  "direct": [3, 0],
+                  "direct": [3, 4],
                   "uses": [
                     {
-                      "dependency": 0,
+                      "dependency": 3,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 0,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "dependency": 4,
                       "overlays": { "test": { "use": [{ "id": "n0" }] } }
                     }
                   ]
@@ -843,48 +657,15 @@
               ],
               "dependencies": [
                 {
-                  "dependency": 0,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
-                        "10": 2,
-                        "9": [
-                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                          { "a": [], "b": 1 }
-                        ],
-                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                      }
-                    }
-                  }
-                },
-                {
                   "dependency": 1,
-                  "overlays": {
-                    "declarations": [{ "file": "m0" }],
-                    "test": { "memberDependency": { "id": "n0" } }
-                  }
+                  "overlays": { "declarations": [{ "file": "m0" }] }
                 },
                 {
-                  "dependency": 8,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
-                        "10": 1,
-                        "9": [
-                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                          { "a": [], "b": 1 }
-                        ],
-                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                      }
-                    }
-                  }
-                },
-                {
-                  "dependency": 11,
+                  "dependency": 3,
                   "overlays": { "test": { "memberDependency": { "id": "n1" } } }
                 },
                 {
-                  "dependency": 13,
+                  "dependency": 4,
                   "overlays": {
                     "test": {
                       "memberDependency": {
@@ -905,20 +686,20 @@
               "dependencyGroups": [
                 {
                   "name": "main",
-                  "direct": [4, 2],
+                  "direct": [5, 7],
                   "uses": [
                     {
-                      "dependency": 4,
+                      "dependency": 0,
                       "overlays": {
                         "test": {
                           "use": [
                             {
                               "10": 0,
                               "9": [
-                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                                "xxxxxxxxxxxxxxxxxxxxx",
                                 { "a": [], "b": 1 }
                               ],
-                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                              "text": "xxxxxxxxxxxxxxxxxxxxx"
                             }
                           ]
                         }
@@ -928,7 +709,7 @@
                 },
                 {
                   "name": "test",
-                  "direct": [4],
+                  "direct": [5, 9],
                   "overlays": {
                     "test": {
                       "group": {
@@ -937,43 +718,46 @@
                         "text": "xxxxxxxxxxxx"
                       }
                     }
-                  }
-                },
-                {
-                  "name": "build",
-                  "direct": [5, 4, 2],
+                  },
                   "uses": [
                     {
-                      "dependency": 4,
+                      "dependency": 5,
                       "overlays": { "test": { "use": [{ "id": "n2" }] } }
                     },
                     {
-                      "dependency": 5,
+                      "dependency": 6,
                       "overlays": {
                         "test": {
                           "use": [
                             {
-                              "10": 2,
-                              "9": [
-                                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                                { "a": [], "b": 1 }
-                              ],
-                              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                              "10": 1,
+                              "9": ["xxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                              "text": "xxxxxxxxxxxxxxxxxxx"
                             }
                           ]
                         }
                       }
                     }
                   ]
+                },
+                {
+                  "name": "build",
+                  "direct": [6],
+                  "uses": [
+                    {
+                      "dependency": 6,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    }
+                  ]
                 }
               ],
               "dependencies": [
                 {
-                  "dependency": 2,
+                  "dependency": 0,
                   "overlays": { "test": { "memberDependency": { "id": "n1" } } }
                 },
                 {
-                  "dependency": 6,
+                  "dependency": 8,
                   "overlays": {
                     "test": {
                       "memberDependency": {
@@ -983,9 +767,69 @@
                       }
                     }
                   }
+                }
+              ]
+            },
+            {
+              "key": "m2",
+              "dependencyGroups": [
+                {
+                  "name": "main",
+                  "direct": [0, 12, 15],
+                  "replacements": [{ "from": 5, "to": 15 }],
+                  "uses": [
+                    {
+                      "dependency": 11,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 0,
+                              "9": ["xxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                              "text": "xxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "dependency": 15,
+                      "overlays": { "test": { "use": [{ "id": "n1" }] } }
+                    }
+                  ]
                 },
                 {
-                  "dependency": 9,
+                  "name": "test",
+                  "direct": [16, 19],
+                  "replacements": [{ "from": 2, "to": 19 }],
+                  "uses": [
+                    {
+                      "dependency": 0,
+                      "overlays": {
+                        "test": {
+                          "use": [
+                            {
+                              "10": 2,
+                              "9": [
+                                "xxxxxxxxxxxxxxxxxxxxxx",
+                                { "a": [], "b": 1 }
+                              ],
+                              "text": "xxxxxxxxxxxxxxxxxxxxxx"
+                            }
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "dependency": 16,
+                      "overlays": { "test": { "use": [{ "id": "n0" }] } }
+                    }
+                  ]
+                }
+              ],
+              "dependencies": [
+                {
+                  "dependency": 0,
                   "overlays": {
                     "test": {
                       "memberDependency": {
@@ -1000,92 +844,16 @@
                   }
                 },
                 {
-                  "dependency": 12,
+                  "dependency": 15,
                   "overlays": { "test": { "memberDependency": { "id": "n1" } } }
                 },
                 {
                   "dependency": 17,
                   "overlays": { "test": { "memberDependency": { "id": "n0" } } }
-                }
-              ]
-            },
-            {
-              "key": "m2",
-              "dependencyGroups": [
-                {
-                  "name": "main",
-                  "direct": [2],
-                  "uses": [
-                    {
-                      "dependency": 2,
-                      "overlays": { "test": { "use": [{ "id": "n2" }] } }
-                    }
-                  ]
                 },
-                { "name": "test", "direct": [4] }
-              ],
-              "dependencies": [
                 {
-                  "dependency": 4,
+                  "dependency": 20,
                   "overlays": { "test": { "memberDependency": { "id": "n0" } } }
-                },
-                {
-                  "dependency": 7,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
-                        "10": 1,
-                        "9": [
-                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                          { "a": [], "b": 1 }
-                        ],
-                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                      }
-                    }
-                  }
-                },
-                {
-                  "dependency": 11,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
-                        "10": 1,
-                        "9": ["xxxxxxx", { "a": [], "b": 1 }],
-                        "text": "xxxxxxx"
-                      }
-                    }
-                  }
-                },
-                {
-                  "dependency": 12,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
-                        "10": 2,
-                        "9": [
-                          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                          { "a": [], "b": 1 }
-                        ],
-                        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                      }
-                    }
-                  }
-                },
-                {
-                  "dependency": 15,
-                  "overlays": {
-                    "test": {
-                      "memberDependency": {
-                        "10": 2,
-                        "9": ["xxxxxxxxxx", { "a": [], "b": 1 }],
-                        "text": "xxxxxxxxxx"
-                      }
-                    }
-                  }
-                },
-                {
-                  "dependency": 17,
-                  "overlays": { "test": { "memberDependency": { "id": "n2" } } }
                 }
               ]
             }
@@ -1098,6 +866,27 @@
                   "test": {
                     "lists": {
                       "lines": [
+                        595076784491,
+                        515453947475,
+                        300640742760,
+                        132008529966,
+                        309234373969,
+                        480008775601,
+                        461541941156,
+                        195724437246,
+                        820355599280,
+                        517253154423,
+                        565754371928,
+                        248589587165,
+                        989245046162,
+                        96279126359,
+                        270058354828,
+                        615019723307,
+                        704736906336,
+                        500124628888,
+                        187206307193,
+                        285019888309,
+                        956856556935,
                         809740955708,
                         970053650438,
                         881010737270,
@@ -1352,136 +1141,37 @@
                         857888568192,
                         178569376934,
                         657318914541,
-                        330202705226,
-                        409116616705,
-                        449684111634,
-                        136003561550,
-                        845051361946,
-                        371828183997,
-                        226589472498,
-                        315212014596,
-                        504787286277,
-                        394407629733,
-                        567404909757,
-                        366697978228,
-                        717023308388,
-                        778311305912,
-                        431036201305,
-                        144235584652,
-                        330957658821,
-                        404467813437,
-                        249675260623,
-                        294403705280,
-                        796852031955,
-                        504894926212,
-                        612425017869,
-                        450567394495,
-                        617248387075,
-                        843058048980,
-                        885340220062,
-                        638589547947,
-                        954585669795,
-                        435357177862,
-                        713032187428,
-                        325451758224,
-                        98812855081,
-                        483699966454,
-                        448082071961,
-                        573903945274,
-                        865508922841,
-                        660105618648,
-                        595874032471,
-                        136253918055,
-                        415356698445,
-                        995362279471,
-                        105357900494,
-                        638241162756,
-                        628075515152,
-                        697138136252,
-                        610416900832,
-                        738316592527,
-                        80400756793,
-                        694660639856,
-                        241812357911,
-                        769141046330,
-                        126530787907,
-                        937003026483,
-                        255308860447,
-                        721703251125,
-                        737405747175,
-                        538630216149,
-                        426179087953,
-                        775344973662,
-                        632754431571,
-                        872446455992,
-                        726626344490,
-                        765356693882,
-                        848534840159,
-                        616154854185,
-                        921963191358,
-                        789660565555,
-                        685544627951,
-                        824163114186,
-                        423713587457,
-                        82910111872,
-                        884759100619,
-                        85777833359,
-                        244584192521,
-                        32656633993,
-                        232936762040,
-                        504414866212,
-                        855657452717,
-                        275875311344,
-                        390045420266,
-                        285158652113,
-                        801702941069,
-                        484338261419,
-                        907039136858,
-                        276005052961,
-                        541878563817,
-                        979706172132,
-                        482595084002,
-                        23491147207,
-                        651397156529,
-                        605947658419,
-                        623725236160,
-                        189692327054,
-                        376077275723,
-                        864879669621,
-                        423795114271,
-                        6829466670,
-                        538768386468,
-                        770163064589,
-                        927070394624,
-                        224085371010,
-                        20595522597,
-                        891238961834,
-                        581964771961,
-                        928354715928,
-                        820812081219,
-                        468224815092,
-                        427867509191,
-                        179076940286,
-                        604452222818,
-                        902923712274,
-                        793895920272,
-                        224906287388,
-                        688097410136,
-                        795391029678,
-                        577561699319,
-                        873330531874,
-                        144347890978,
-                        168014160590,
-                        949540846282,
-                        364431944908,
-                        237792590400,
-                        744208459276,
-                        156301755690,
-                        834558767499,
-                        278651337139,
-                        864889777265
+                        330202705226
                       ],
                       "notes": [
+                        { "id": "n1" },
+                        {
+                          "10": 1,
+                          "9": ["xxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": ["xxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n2" },
                         { "id": "n2" },
                         { "id": "n0" },
                         {
@@ -1566,46 +1256,12 @@
                         },
                         { "id": "n2" },
                         { "id": "n1" },
-                        { "id": "n2" },
-                        {
-                          "10": 1,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        { "id": "n0" },
-                        { "id": "n0" },
-                        {
-                          "10": 1,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        {
-                          "10": 0,
-                          "9": ["xxxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        {
-                          "10": 2,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        { "id": "n0" }
+                        { "id": "n2" }
                       ]
                     }
                   }
                 }
-              },
-              "unresolved": true,
-              "incomplete": true
+              }
             },
             {
               "package": {
@@ -1614,6 +1270,16 @@
                   "test": {
                     "lists": {
                       "lines": [
+                        697981359437,
+                        602846398716,
+                        768228625413,
+                        514115488622,
+                        93842379050,
+                        929777228040,
+                        90280925622,
+                        976790037006,
+                        762690000236,
+                        795228909933,
                         274192454293,
                         279199164360,
                         975035810610,
@@ -1913,75 +1579,133 @@
                         914763741428,
                         759981727460,
                         937931218883,
-                        442799501819,
-                        32767690718,
-                        688964522210,
-                        682054444449,
-                        393918721703,
-                        408788697561,
-                        193184856325,
-                        803450870094,
-                        460025269538,
-                        589471230050,
-                        876156029757,
-                        604439823888,
-                        105250572087,
-                        737850149162,
-                        664581347256,
-                        676617401652,
-                        887965467525,
-                        430304354988,
-                        73978899279
+                        442799501819
                       ],
                       "notes": [
                         {
                           "10": 2,
                           "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
                             { "a": [], "b": 1 }
                           ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                         },
                         {
                           "10": 0,
                           "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
                             { "a": [], "b": 1 }
                           ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": ["x", { "a": [], "b": 1 }],
+                          "text": "x"
+                        },
+                        { "id": "n2" },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n2" },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        {
+                          "10": 1,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n2" },
+                        {
+                          "10": 0,
+                          "9": ["xxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxx"
                         },
                         {
                           "10": 2,
+                          "9": ["xxxxxxxxx", { "a": [], "b": 1 }],
+                          "text": "xxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        {
+                          "10": 1,
                           "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
                             { "a": [], "b": 1 }
                           ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                         },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n1" },
                         { "id": "n2" },
                         {
                           "10": 2,
                           "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
                             { "a": [], "b": 1 }
                           ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                         },
-                        { "id": "n2" },
                         {
-                          "10": 2,
-                          "9": ["xxxxxxxx", { "a": [], "b": 1 }],
-                          "text": "xxxxxxxx"
+                          "10": 1,
+                          "9": ["xx", { "a": [], "b": 1 }],
+                          "text": "xx"
+                        },
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                         }
                       ]
                     },
                     "producerPackage": {
                       "10": 2,
                       "9": [
-                        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
                         { "a": [], "b": 1 }
                       ],
-                      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                     }
                   }
                 }
@@ -1996,12 +1720,252 @@
               "dependsOn": [2]
             },
             {
+              "package": { "id": "p2@1" },
+              "unresolved": true,
+              "incomplete": true
+            },
+            {
               "package": {
                 "id": "p0@1",
                 "overlays": {
                   "test": {
                     "lists": {
                       "lines": [
+                        173381151165,
+                        134937556227,
+                        36799477878,
+                        567064349306,
+                        328831283142,
+                        238709991564,
+                        476232947781,
+                        579663048731,
+                        694521992700,
+                        795209589414,
+                        556907524587,
+                        517000511288,
+                        870039111236,
+                        866362557979,
+                        898784904973,
+                        928560082102,
+                        924093811539,
+                        962697812356,
+                        152922283625,
+                        837534248596,
+                        609673799015,
+                        222155212657,
+                        382751862751,
+                        765915936091,
+                        375917561585,
+                        419776185648,
+                        20288861589,
+                        53250546567,
+                        798176303971,
+                        808508361689,
+                        753470094641,
+                        108525730203,
+                        212043725652,
+                        51337573910,
+                        942697471473,
+                        204256437951,
+                        376006745267,
+                        745104395784,
+                        163621011422,
+                        201416577212,
+                        394769099075,
+                        437289227265,
+                        418077473994,
+                        436299626715,
+                        904007210629,
+                        729408191516,
+                        347710332134,
+                        146474051522,
+                        171695626806,
+                        159465383039,
+                        504211192484,
+                        174700296949,
+                        238149950979,
+                        852047756779,
+                        333069784799,
+                        261169068515,
+                        504318562103,
+                        840204270789,
+                        264964120928,
+                        431378253735,
+                        261362780118,
+                        647562211379,
+                        269880446139,
+                        694246949860,
+                        436361187137,
+                        270481340587,
+                        144572101766,
+                        396363494452,
+                        530684401514,
+                        601628867210,
+                        204907290637,
+                        81481666304,
+                        120155599201,
+                        530714614083,
+                        279947072733,
+                        575683921342,
+                        914951300248,
+                        81608234904,
+                        106606766814,
+                        451180765405,
+                        271744905505,
+                        617221995489,
+                        112865177681,
+                        979641493875,
+                        723309172550,
+                        929181810235,
+                        885852306615,
+                        504735479597,
+                        48165996326,
+                        472292738966,
+                        833800221793,
+                        747947473777,
+                        557034576777,
+                        133509468287,
+                        402209778549,
+                        743267881451,
+                        593938392587,
+                        438491231063,
+                        746090551838,
+                        692044839728,
+                        781895013991,
+                        577941724797,
+                        401276263408,
+                        853892704704,
+                        274139311164,
+                        771786846453,
+                        278106987942,
+                        960367182968,
+                        390048696659,
+                        699348755646,
+                        836884167976,
+                        974132078699,
+                        137704877182,
+                        870006575947,
+                        67736588418,
+                        389922297792,
+                        928924075327,
+                        210900703212,
+                        383050163043,
+                        612592175835,
+                        5495063029,
+                        315922511043,
+                        459942833986,
+                        349589600460,
+                        440722219878,
+                        626207826193,
+                        822409655433,
+                        422318200580,
+                        376789933070,
+                        997855343623,
+                        710145723074,
+                        996260029496,
+                        829080166993,
+                        894053102470,
+                        772125740535,
+                        65331132151,
+                        112462308257,
+                        620293919462,
+                        380337232258,
+                        927918312605,
+                        915733698522,
+                        59160260716,
+                        806166197173,
+                        745319044683,
+                        165294465841,
+                        515842456836,
+                        798842210322,
+                        938875106396,
+                        754029296105,
+                        638453132938,
+                        314300650497,
+                        598137945402,
+                        57913226308,
+                        135665973415,
+                        65090417629,
+                        195568387396,
+                        488164539681,
+                        560508962487,
+                        871337029850,
+                        27315322309,
+                        566711999010,
+                        81542025553,
+                        693825557827,
+                        401872052578,
+                        753613540902,
+                        15479433350,
+                        393524053273,
+                        706581418635,
+                        423014735104,
+                        458886714885,
+                        559994640992,
+                        132699865847,
+                        454626942286,
+                        47928183805,
+                        194228316424,
+                        817462425911,
+                        507181251421,
+                        916183066787,
+                        678987009,
+                        454457628773,
+                        262602685485,
+                        680981016019,
+                        914430836681,
+                        139885372482,
+                        713405596558,
+                        665272930171,
+                        278530410258,
+                        19740890711,
+                        905630634399,
+                        325049989391,
+                        114327134331,
+                        33715230645,
+                        76924375724,
+                        50705755827,
+                        779741510748,
+                        122182157356,
+                        300365229602,
+                        713564738864,
+                        318704436300,
+                        766666081268,
+                        133806532016,
+                        853928247001,
+                        758750878507,
+                        843694249400,
+                        756890147225,
+                        741742859361,
+                        166476016864,
+                        49654563423,
+                        976764595136,
+                        898866569390,
+                        859729912132,
+                        747838250361,
+                        329048296436,
+                        291197539074,
+                        837789969053,
+                        658853280823,
+                        506712125381,
+                        750133167952,
+                        244459358742,
+                        990967946592,
+                        19481205847,
+                        929535053204,
+                        601673394441,
+                        126842777011,
+                        145914285676,
+                        342075766762,
+                        942012756597,
+                        874145469162,
+                        147358345799,
+                        630749701522,
+                        657797120278,
+                        598606297746,
+                        477388092549,
+                        574433687143,
+                        407110425410,
                         927475232398,
                         692302062176,
                         78942817170,
@@ -2108,207 +2072,117 @@
                         299910911358,
                         821378440828,
                         310984432464,
-                        603135957848,
-                        303661297541,
-                        568287984002,
-                        614724441198,
-                        714656397467,
-                        989794845925,
-                        939534426201,
-                        104035913944,
-                        413155429298,
-                        966353087918,
-                        935774924932,
-                        32208885066,
-                        534011760028,
-                        982100946130,
-                        86374885169,
-                        908920121379,
-                        836009066551,
-                        258797144750,
-                        18590375781,
-                        552067305194,
-                        560129307443,
-                        493064006092,
-                        321973017416,
-                        807890781899,
-                        569267395185,
-                        869873818010,
-                        230011911829,
-                        98763692658,
-                        426202570553,
-                        811083410400,
-                        971537089440,
-                        644466800615,
-                        350490416865,
-                        674271040596,
-                        517358318902,
-                        344989595934,
-                        523656904464,
-                        31816189875,
-                        764441979117,
-                        102103452663,
-                        994258471997,
-                        241220680065,
-                        110973582370,
-                        523507634876,
-                        715571776730,
-                        488664668053,
-                        472389867296,
-                        621887187706,
-                        968808535020,
-                        853648815071,
-                        464823723537,
-                        746804236434,
-                        706881170161,
-                        277935686986,
-                        338619324611,
-                        489638239610
+                        603135957848
                       ],
                       "notes": [
-                        {
-                          "10": 2,
-                          "9": ["xxxxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        {
-                          "10": 1,
-                          "9": ["xxxxxxxxxxxx", { "a": [], "b": 1 }],
-                          "text": "xxxxxxxxxxxx"
-                        },
-                        { "id": "n2" },
                         { "id": "n0" },
-                        { "id": "n2" },
-                        { "id": "n2" },
+                        { "id": "n0" },
+                        { "id": "n0" },
                         {
                           "10": 0,
                           "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
                             { "a": [], "b": 1 }
                           ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                         },
-                        {
-                          "10": 2,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        {
-                          "10": 0,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        {
-                          "10": 2,
-                          "9": ["xxxx", { "a": [], "b": 1 }],
-                          "text": "xxxx"
-                        },
-                        {
-                          "10": 0,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        {
-                          "10": 1,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        {
-                          "10": 0,
-                          "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-                            { "a": [], "b": 1 }
-                          ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                        },
-                        { "id": "n2" },
                         { "id": "n0" },
                         {
                           "10": 2,
                           "9": [
-                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
                             { "a": [], "b": 1 }
                           ],
-                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                         },
+                        { "10": 2, "9": ["", { "a": [], "b": 1 }], "text": "" },
+                        { "id": "n1" },
+                        {
+                          "10": 2,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        { "id": "n0" },
                         {
                           "10": 1,
-                          "9": ["xxxxxxxxxxxxx", { "a": [], "b": 1 }],
-                          "text": "xxxxxxxxxxxxx"
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
                         },
-                        { "id": "n1" }
+                        {
+                          "10": 0,
+                          "9": [
+                            "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                            { "a": [], "b": 1 }
+                          ],
+                          "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        },
+                        { "id": "n1" },
+                        { "id": "n2" },
+                        { "id": "n0" }
                       ]
+                    },
+                    "producerPackage": {
+                      "10": 1,
+                      "9": ["xxxxxxx", { "a": [], "b": 1 }],
+                      "text": "xxxxxxx"
                     }
                   }
                 }
               }
             },
-            { "package": { "id": "p2@1" }, "dependsOn": [2] },
-            { "member": "m0" },
+            { "package": { "id": "p2@1" }, "dependsOn": [0] },
+            { "package": { "id": "p0@1" }, "dependsOn": [5, 6] },
+            { "member": "m0", "dependsOn": [7] },
+            { "package": { "id": "p2@1" }, "dependsOn": [8, 10] },
+            { "package": { "id": "p2@1" }, "dependsOn": [9] },
+            { "package": { "id": "p2@1" }, "unresolved": true },
+            { "package": { "id": "p1@1" }, "dependsOn": [11] },
+            { "package": { "id": "p2@1" }, "dependsOn": [0, 5] },
             {
               "package": { "id": "p1@1" },
               "unresolved": true,
-              "dependsOn": [5]
+              "dependsOn": [0, 5]
             },
-            { "package": { "id": "p2@1" }, "dependsOn": [4, 7] },
-            { "package": { "id": "p0@1" }, "dependsOn": [8] },
-            { "package": { "id": "p1@1" }, "dependsOn": [5, 7] },
-            { "package": { "id": "p2@1" } },
-            {
-              "package": { "id": "p2@1" },
-              "unresolved": true,
-              "incomplete": true,
-              "dependsOn": [5, 12]
-            },
-            { "package": { "id": "p2@1" }, "dependsOn": [12] },
-            { "package": { "id": "p2@1" }, "dependsOn": [13] },
-            { "package": { "id": "p2@1" }, "dependsOn": [6, 14] },
-            {
-              "package": { "id": "p2@1" },
-              "unresolved": true,
-              "dependsOn": [7, 10]
-            },
+            { "package": { "id": "p0@1" }, "dependsOn": [13, 14] },
+            { "package": { "id": "p0@1" }, "dependsOn": [0, 11] },
+            { "package": { "id": "p0@1" }, "dependsOn": [2, 18] },
+            { "package": { "id": "p2@1" }, "dependsOn": [0, 17] },
             {
               "package": { "id": "p1@1" },
               "unresolved": true,
-              "dependsOn": [16]
-            }
+              "dependsOn": [0, 17]
+            },
+            { "package": { "id": "p0@1" }, "dependsOn": [0, 20] }
           ],
-          "unreached": [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+          "unreached": [20]
         }
       ]
     }
   ],
   "packages": [
     {
-      "package": { "id": "p0@1" },
+      "package": { "id": "p1@1" },
       "overlays": {
         "test": {
           "package": [
             {
-              "10": 0,
-              "9": ["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", { "a": [], "b": 1 }],
-              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+              "10": 1,
+              "9": [
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                { "a": [], "b": 1 }
+              ],
+              "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
             }
           ]
         }
       }
-    },
-    {
-      "package": { "id": "p1@1" },
-      "overlays": { "test": { "package": [{ "id": "n2" }] } }
     }
   ]
 }

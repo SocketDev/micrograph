@@ -38,13 +38,13 @@ MicroSBOM is a spec: one directed graph whose nodes have kinds. Producers each r
 | `member` | `key` | `package` → package (one, optional), `dependencyGroups` → dependencyGroup (ordered) |
 | `dependencyGroup` | `name`, `unresolved`, `incomplete` | `direct` → dependency (ordered), `replacements` → replacement (set) |
 | `replacement` | — | `from` → dependency (one), `to` → dependency (one) |
-| `dependency` | `unresolved`, `incomplete` (a package dependency's) | either `package` → package (one) or `member` → member (one); `dependsOn` → dependency (set) |
+| `dependency` | `unresolved`, `incomplete` | either `package` → package (one) or `member` → member (one); `dependsOn` → dependency (set) |
 | `package` | `id` | — |
 
 - **dependency:** a package (a `package` edge) or a module (a `member` edge), and what it brings in, its `dependsOn`. A group's `direct` and a dependency's `dependsOn` point at dependencies, never at a package or member directly, so dependents that see one package or member differently each have a dependency on it of their own, without restating it.
   - A module dependency's `member` edge says only which member it is. What the module brings in is its `dependsOn`, as its dependent sees it; the member's own groups are not read through it.
   - Its subtree is read through a dependency group: each `dependsOn` edge points at the usual dependency of its package or member, and a group whose resolution uses another says so with a replacement (§5).
-- **Lists that may not be all.** A dependency's `dependsOn` and a group's `direct` are all it brings in, unless it is marked:
+- **Lists that may not be all.** A dependency's `dependsOn`, a module's as a package's, and a group's `direct` are all it brings in, unless it is marked:
   - `unresolved`: more may exist. The producer does not know all it brings in, as when a dependency names the package and could not resolve it, or its input does not state all it brings in. What it lists, it knows.
   - `unresolved` and `incomplete`: more exist.
 - **replacement:** two dependencies of one package or member. Reading a group that lists it, every `dependsOn` edge to `from` goes to `to`, in one step.
@@ -91,7 +91,8 @@ Micrograph       ::= { spec: "micro-sbom", version: 1,
 
 Package          ::= { id: String }
 Dependency       ::= MemberDependency | PackageDependency
-MemberDependency ::= { member: MemberAt, dependsOn?: [DependencyAt+] }  -- a module
+MemberDependency ::= { member: MemberAt, Listed?,
+                       dependsOn?: [DependencyAt+] }                    -- a module
 PackageDependency
                  ::= { package: PackageAt, Listed?,
                        dependsOn?: [DependencyAt+] }                    -- a package
@@ -171,7 +172,8 @@ MacroDependencyGroup
 MacroReplacement   ::= { from: Index, to: Index }
 MacroDependency    ::= MacroMemberDependency | MacroPackageDependency
 MacroMemberDependency
-                   ::= { member: String, dependsOn?: [Index+] }  -- a module, by its key
+                   ::= { member: String, Listed?, dependsOn?: [Index+] }
+                                                      -- a module, by its key
 MacroPackageDependency
                    ::= { package: MacroPackage, Listed?, dependsOn?: [Index+] }
 MacroPackage       ::= { id: String, MacroValues }   -- `producerPackage` subjects
@@ -222,7 +224,7 @@ A node or batch may list a target more than once. Before it checks a rule, the b
 **References and edges**
 
 - **W1.** Every reference is the index of a record in the block its edge targets, and a record has the members its form requires.
-- **W2.** A dependency has the members of exactly one of its forms (`MemberDependency`, `PackageDependency`), and a dependency or group has one of `Listed`'s, or neither flag. So only a package dependency is `unresolved`, and only an `unresolved` one is `incomplete`.
+- **W2.** A dependency has the members of exactly one of its forms (`MemberDependency`, `PackageDependency`), and a dependency or group has one of `Listed`'s, or neither flag. So only an `unresolved` one is `incomplete`.
 - **W3.** A workspace's `root` is one of its `members`.
 - **W3b.** A module dependency reached from a workspace names one of that workspace's members.
 - **W3c.** Within a workspace, member keys are distinct.
@@ -496,7 +498,7 @@ What a CycloneDX JSON BOM states beyond the core, in a registry of its own (`CYC
 
 - **Producer.** Tool `cyclonedx`, the source the host gives, and `run` the BOM's unordered digest (§6), with the lists **Equivalence** leaves unordered. So equivalent BOMs read with one source are one producer, and any other BOM another. Its one workspace has one member, `metadata.component`, keyed by its bom-ref.
 - **Packages.** Every component, `metadata.component` and nested ones included, is a package whose `id` is its bom-ref, which the schema makes unique within a BOM. Nesting is "not a dependency tree", so it is `cyclonedx.parent`, not an edge. A bom-ref is unique in its BOM only, so packages of two BOMs that use one bom-ref are one package.
-- **Dependencies.** A component is a dependency whose `dependsOn` are its entry's. A component that depends on `metadata.component` brings in the member, as a module dependency.
+- **Dependencies.** A component is a dependency whose `dependsOn` are its entry's. A component that depends on `metadata.component` has a module dependency on the member, listing what the member's group lists, with its marks.
 - **Completeness.** A composition that lists a component in `dependencies` states its aggregate of that component's dependencies ("References do not cascade to transitive dependencies"):
   - `complete`: unmarked, entry or none. "No further relationships … are known to exist."
   - `incomplete` and each `incomplete_*`: `unresolved` and `incomplete`. Each is "The relationship is incomplete."; which parties' relationships it represents stays in `cyclonedx.bom`.
@@ -544,7 +546,7 @@ What an SPDX 2.3 JSON document states beyond the core (`SPDX_OVERLAYS`, `src/spd
 - **Producer.** Tool `spdx`, the host's source, and `run` the document's unordered digest (§6), with every list unordered (**Equivalence**). One workspace, one member: the package `DESCRIBES`, `DESCRIBED_BY` or `documentDescribes` names, keyed by its `id`.
 - **Packages.** `id` is `documentNamespace#SPDXID`, the element's URI (SPDX 2.3, 6.5).
 - **Dependencies.** The relationships stated are the graph. For a package A, `A DEPENDS_ON B` and `B DEPENDENCY_OF A`, `BUILD_`, `DEV_`, `OPTIONAL_`, `PROVIDED_`, `TEST_` or `RUNTIME_DEPENDENCY_OF A` are an edge A → B. `A DEPENDS_ON NOASSERTION` makes A `unresolved`, beside any edges: "there could be some, but the author is not asserting one way or another" (11.1.1). SPDX 2.3 has no way to state that more exist, so no reading is `incomplete`. `A DEPENDS_ON NONE`, or no relationship, gives no edges. Other types, `HAS_PREREQUISITE` and the links included, and dependencies of elements that are not packages, are not edges. So a missing path means the document states none: "If no relationship of a particular type is specified, then the document author is not presumed to be asserting whether or not there are relationships of that type" (11.1.1).
-- **The member's group.** `dependencies`, the root's edges, `unresolved` when the root is. Packages it does not reach are `unreached`.
+- **The member's group.** `dependencies`, the root's edges, `unresolved` when the root is. A package that depends on the root has a module dependency on the member, listing what the group lists, with its mark. Packages the group does not reach are `unreached`.
 - **Stated by the graph.** A package has no `spdx.dependencies` when its relationships are exactly one `A DEPENDS_ON B` for each package B its dependency lists, and one `A DEPENDS_ON NOASSERTION` where it is `unresolved`, each with only those three members. `writeSPDX` writes those for a package with no `spdx.dependencies`.
 - **Values.** `filesAnalyzed` a boolean, `primaryPackagePurpose` the schema's enum, `attributionTexts`, `hasFiles` and `licenseInfoFromFiles` lists of strings, `annotations`, `checksums`, `externalRefs` and `packageVerificationCode` any JSON value, every other member a string.
 - **Refused**, by an `SPDXError` naming the rule: not SPDX 2.3 JSON, or not I-JSON or nested past `GRAPH_MAX_DEPTH` (§3); a member that would nest an overlay value past `GRAPH_MAX_VALUE_DEPTH` (O3); `NONE` or `NOASSERTION` as an `spdxElementId`, which 11.1.1 allows only on the right; a member the schema does not define on the document, a package or a relationship; a package with no `name` or `downloadLocation`, which the schema requires, or a member not of the type **Values** gives it; two elements with one SPDXID; no described package, several, or a described element that is not a package; a package depending on an element of another document, or on anything but a package; `NONE` on a package with edges or with `NOASSERTION`. `writeSPDX` refuses a graph its overlays would not read back as, an `incomplete` one included, and a member of several claims (§8 Claims), as a document holds one.

@@ -75,10 +75,9 @@ function remapped(node: MicroSBOMNodeInput<string>, handle: (index: number) => n
     case 'dependency': {
       const dependsOn = each(node.dependsOn)
       const below = dependsOn ? { dependsOn } : {}
-      if (node.member !== undefined) {
-        return { kind: 'dependency', member: handle(node.member), ...below }
-      }
-      return { ...node, package: handle(node.package), ...below }
+      return node.member === undefined
+        ? { ...node, package: handle(node.package), ...below }
+        : { ...node, member: handle(node.member), ...below }
     }
     case 'replacement':
       return { kind: 'replacement', from: handle(node.from), to: handle(node.to) }
