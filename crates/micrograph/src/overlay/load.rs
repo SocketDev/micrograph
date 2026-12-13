@@ -740,6 +740,7 @@ pub fn load(
     built_ins: impl Into<Arc<Registry>>,
     options: LoadOptions,
 ) -> Read<Loaded> {
+    let document = json.as_ref().len();
     let text = text_break(json.as_ref())?;
     let Document {
         owners,
@@ -790,7 +791,7 @@ pub fn load(
         )?);
     }
     drop(retained);
-    trees.settle();
+    trees.settle(document);
     Ok(Loaded {
         owners,
         values: pool,
@@ -907,18 +908,21 @@ impl Loaded {
         let overlay = overlay_at(&self.overlays, at)?;
         let mut claims = Vec::new();
         let mut paths = self.trees.paths_at(&overlay.kind)?;
-        for LoadedRecord { scope, reading } in &overlay.records {
-            paths.under(scope);
-            for position in reading.positions() {
-                let Some(values) = overlay.values_at(&self.values, reading, position, &mut claims)
-                else {
-                    continue;
-                };
-                let path = self.trees.path_in(&mut paths, position)?;
-                visit(&self.values, path, values)?;
+        self.trees.pass(|trees| {
+            for LoadedRecord { scope, reading } in &overlay.records {
+                paths.under(scope);
+                for position in reading.positions() {
+                    let Some(values) =
+                        overlay.values_at(&self.values, reading, position, &mut claims)
+                    else {
+                        continue;
+                    };
+                    let path = trees.path_in(&mut paths, position)?;
+                    visit(&self.values, path, values)?;
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// The values of the subject `path` names, by positions, of the overlay
@@ -961,10 +965,10 @@ impl Loaded {
     }
 }
 
-// Leaves out `trees`, whose caches grow as values are looked up.
 impl HeapBytes for Loaded {
     fn heap_bytes(&self) -> usize {
-        self.values.heap_bytes()
+        self.trees.held_bytes()
+            + self.values.heap_bytes()
             + self.declarations.heap_bytes()
             + self.overlays.capacity() * size_of::<LoadedOverlay>()
             + self

@@ -38,14 +38,18 @@ flat!(Start);
 
 impl Packed {
     pub fn new(values: &[i32]) -> Packed {
+        Packed::stepped(values).unwrap_or_else(|| Packed::plain(values))
+    }
+
+    /// As `new`, sharing `values` when it keeps them as they are.
+    pub fn shared(values: &Arc<[i32]>) -> Packed {
+        Packed::stepped(values).unwrap_or_else(|| Packed::Plain(values.clone()))
+    }
+
+    fn stepped(values: &[i32]) -> Option<Packed> {
         let size = steps_len(values);
-        if arc_bytes::<Steps>() + Steps::heap_bytes_for(values.len(), size)
-            < arc_slice_bytes(values)
-        {
-            Packed::Steps(Arc::new(Steps::new(values, size)))
-        } else {
-            Packed::plain(values)
-        }
+        (arc_bytes::<Steps>() + Steps::heap_bytes_for(values.len(), size) < arc_slice_bytes(values))
+            .then(|| Packed::Steps(Arc::new(Steps::new(values, size))))
     }
 
     pub fn plain(values: &[i32]) -> Packed {

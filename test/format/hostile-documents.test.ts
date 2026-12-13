@@ -1222,7 +1222,7 @@ describe('shared items', { timeout: 120_000 }, () => {
 
 // One at a time, so each time limit measures the code, not its neighbours.
 describe('subjects many paths share', { timeout: 120_000 }, () => {
-  it('cost a reader one walk of a group many members share', async ({
+  it('load within bounds when many members share a group', async ({
     expect,
   }) => {
     expect(
@@ -1234,7 +1234,9 @@ describe('subjects many paths share', { timeout: 120_000 }, () => {
     ).toMatchObject(returned({ names: ['example.note'] }))
   })
 
-  it('cost a reader one walk of each distinct group', async ({ expect }) => {
+  it('load within bounds when each member has its own group', async ({
+    expect,
+  }) => {
     expect(
       await run(
         'loadOverlays',

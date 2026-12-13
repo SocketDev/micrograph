@@ -2127,7 +2127,7 @@ describe('Loading overlays in their forms', () => {
     )
   })
 
-  it('fails at the host budget for walking distinct trees, naming it', async () => {
+  it('fails at the host budget for walking trees, naming it', async () => {
     const { store, producer, workspace, a, aMain, usesGuava } =
       reactor(newStore())
     const overlays = overlaysOf(store)
