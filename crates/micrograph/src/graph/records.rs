@@ -207,6 +207,14 @@ impl Records {
         unbound
     }
 
+    /// The text of `json`, refused unless I-JSON, with room for the node
+    /// records it holds.
+    pub(crate) fn reserve_for<'j>(&mut self, spec: &Spec, json: &'j [u8]) -> Done<&'j str> {
+        let (text, census) = i_json_census(json).map_err(text_refused)?;
+        self.reserve(spec, &census);
+        Ok(text)
+    }
+
     /// Room for the node records `census` counts.
     fn reserve(&mut self, spec: &Spec, census: &Census) {
         let (mut rows, mut lists, mut targets, mut strings) = (0, 0, 0, 0);
@@ -623,8 +631,7 @@ pub(crate) fn read_records(
     refuse_empty: bool,
     mut alike: impl FnMut(&Records, i32) -> Option<i32>,
 ) -> Done<Layout> {
-    let (text, census) = i_json_census(json).map_err(text_refused)?;
-    records.reserve(spec, &census);
+    let text = records.reserve_for(spec, json)?;
     let mut reader = Reader {
         records,
         refuse_empty,

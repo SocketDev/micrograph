@@ -4,7 +4,6 @@ use crate::graph::layout::{Layout, Sink, read_layout};
 use crate::graph::members::Members;
 use crate::graph::records::{Records, Refused};
 use crate::spec::{RecordBlock, Spec};
-use crate::util::i_json::text_break;
 use crate::work::{Done, Fail};
 
 /// A break, at the record of `block` it names by its index there.
@@ -76,9 +75,10 @@ pub enum Read {
 
 /// Reads every record, keeping going past a record its form refuses.
 pub fn read_document(spec: &Spec, json: &[u8]) -> Done<Read> {
-    let text = text_break(json)?;
+    let mut records = Records::default();
+    let text = records.reserve_for(spec, json)?;
     let mut reader = Reader {
-        records: Records::default(),
+        records,
         far: FxHashMap::default(),
         empty: Vec::new(),
         failed: Vec::new(),

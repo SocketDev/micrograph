@@ -398,12 +398,11 @@ impl NativeStore {
     ) -> Queued<StoreTask<UnknownParts>> {
         let spec = self.spec.clone();
         StoreTask::new(self, move |held| {
-            let (records, dropped) =
+            let (read, dropped) =
                 unwinding(|| Store::read_document(&spec, &document, drop_unknown))?;
-            match writing(held, |store| Ok(store.add_read(records).err()))? {
-                Some(fail) => Err(thrown(Store::named(&spec, &document, fail))),
-                None => Ok(dropped),
-            }
+            drop(document);
+            writing(held, |store| store.add_read(read))?;
+            Ok(dropped)
         })
     }
 
