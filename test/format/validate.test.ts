@@ -588,6 +588,19 @@ describe('validateMicroSBOM on shared types', () => {
     expect(await sharedRules({ ...rest, [CHUNKS]: chunks })).toEqual(['W11'])
   })
 
+  it('tells chunks equal by their canonical JSON, not their text', async () => {
+    const doc = await withShared(Array.from({ length: 12 }, (_, at) => `EX-${at}`.padEnd(200, '.')))
+    const [chunk] = blockOf(doc, CHUNKS).filter(record => String(record[KEYS.name]).endsWith('/chunk'))
+    expect(chunk).toBeDefined()
+    const written = JSON.stringify(chunk?.[KEYS.value])
+    const rules = async (value: string) => {
+      const text = JSON.stringify(declaredDocument(SHARED, withChunks(doc, { ...chunk, [KEYS.value]: 'VALUE' })))
+      return (await validateMicroSBOM(text.replace('"VALUE"', value), SHARED)).map(({ rule }) => rule)
+    }
+    expect(await rules(written.replace('[', '[ ').replaceAll('E', '\\u0045'))).toEqual(['W8'])
+    expect(await rules(written.replace('E', 'F'))).toEqual([])
+  })
+
   it('reports a space record with a scope, a second one, or one of no spot, as O1', async () => {
     const doc = await withShared()
     const space = named(doc, 'example.advisory')

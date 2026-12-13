@@ -1,4 +1,5 @@
 use std::fmt;
+use std::ops::Range;
 use std::sync::Arc;
 
 use crate::util::seeded::{HashMap, HashSet};
@@ -9,7 +10,7 @@ use crate::overlay::declarations::{
     DeclarationMembers, Declared, ReadDeclarations, read_declarations,
 };
 use crate::overlay::error::OverlayError;
-use crate::overlay::json::{Id, Pool, View};
+use crate::overlay::json::{Id, Pool, Spanned, View};
 use crate::overlay::ordered::Json;
 use crate::overlay::owners::Owners;
 use crate::spec::{RecordBlock, Spec};
@@ -21,6 +22,8 @@ use crate::work::{Done, Fail};
 pub struct Blocks {
     pub declarations: Vec<Option<Vec<(String, Json)>>>,
     pub chunks: Vec<Option<Id>>,
+    /// Where each chunk record's value is in the text, read when used.
+    pub chunk_values: Vec<Option<Range<usize>>>,
     pub overlays: Vec<Option<Id>>,
 }
 
@@ -37,12 +40,14 @@ pub fn read_written(spec: &Spec, text: &str, pool: &mut Pool, kept: Kept) -> Don
     let mut written = Blocks {
         declarations: Vec::new(),
         chunks: Vec::new(),
+        chunk_values: Vec::new(),
         overlays: Vec::new(),
     };
     let mut failed = None;
     let read = whole(text, |deserializer| {
         deserializer.deserialize_any(DocumentVisitor {
             spec,
+            text,
             pool,
             written: &mut written,
             failed: &mut failed,
@@ -58,6 +63,7 @@ pub fn read_written(spec: &Spec, text: &str, pool: &mut Pool, kept: Kept) -> Don
 
 struct DocumentVisitor<'a> {
     spec: &'a Spec,
+    text: &'a str,
     pool: &'a mut Pool,
     written: &'a mut Blocks,
     failed: &'a mut Option<Fail>,
@@ -83,16 +89,27 @@ impl<'de> Visitor<'de> for DocumentVisitor<'_> {
                     })
                     .collect();
             } else if key == self.spec.chunks.key || key == self.spec.overlays.key {
-                let (block, records) = if key == self.spec.chunks.key {
+                let chunks = key == self.spec.chunks.key;
+                let (block, records) = if chunks {
                     (&self.spec.chunks, &mut self.written.chunks)
                 } else {
                     (&self.spec.overlays, &mut self.written.overlays)
                 };
                 let keep = (self.kept == Kept::Names).then(|| kept_keys(block));
+                let spanned = block
+                    .keys
+                    .iter()
+                    .find(|(name, _)| name == "value")
+                    .filter(|_| chunks && self.kept == Kept::Whole)
+                    .map(|(_, key)| {
+                        let text = self.text;
+                        (Spanned { key, text }, &mut self.written.chunk_values)
+                    });
                 *records = map.next_value_seed(BlockSeed {
                     pool: self.pool,
                     failed: self.failed,
                     keep,
+                    spanned,
                 })?;
             } else {
                 map.next_value::<IgnoredAny>()?;
@@ -116,6 +133,8 @@ struct BlockSeed<'a> {
     failed: &'a mut Option<Fail>,
     /// The keys kept of each record, none for all.
     keep: Option<Vec<&'a str>>,
+    /// And where each record has that member, by the record's index.
+    spanned: Option<(Spanned<'a>, &'a mut Vec<Option<Range<usize>>>)>,
 }
 
 impl<'de> DeserializeSeed<'de> for BlockSeed<'_> {
@@ -133,11 +152,23 @@ impl<'de> Visitor<'de> for BlockSeed<'_> {
         formatter.write_str("a block")
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<Self::Value, A::Error> {
         let mut records = Vec::new();
         let keep = self.keep.as_deref();
-        while let Some(record) = seq.next_element_seed(self.pool.seed(self.failed, keep))? {
+        loop {
+            let mut found = None;
+            let spanned = self
+                .spanned
+                .as_ref()
+                .map(|&(spanned, _)| (spanned, &mut found));
+            let Some(record) = seq.next_element_seed(self.pool.seed(self.failed, keep, spanned))?
+            else {
+                break;
+            };
             records.push(Some(record));
+            if let Some((_, spans)) = &mut self.spanned {
+                spans.push(found);
+            }
         }
         for record in &mut records {
             if let Some(id) = *record
@@ -176,7 +207,8 @@ pub type Members = Vec<(String, Id)>;
 /// A chunk record, by its owner's key.
 pub struct ChunkRecord {
     pub name: String,
-    pub value: Option<Id>,
+    /// Where its value is in the document's text.
+    pub value: Option<Range<usize>>,
 }
 
 fn unknown_members<'k>(
@@ -391,7 +423,7 @@ pub fn overlay_records(
                 at,
                 ChunkRecord {
                     name: key,
-                    value: member(&named, "value"),
+                    value: written.chunk_values.get(at).cloned().flatten(),
                 },
             );
         }

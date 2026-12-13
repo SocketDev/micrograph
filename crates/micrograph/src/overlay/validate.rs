@@ -1,3 +1,4 @@
+use std::hash::BuildHasher;
 use std::sync::Arc;
 
 use crate::util::seeded::{HashMap, HashSet};
@@ -9,7 +10,7 @@ use crate::graph::records::Records;
 use crate::graph::unknown::UnknownParts;
 use crate::lockfile::extension_breaks;
 use crate::lockfile::form::{Declared, bind_extensions};
-use crate::overlay::chunks::RecordReader;
+use crate::overlay::chunks::{ChunkValues, RecordReader};
 use crate::overlay::error::{OverlayError, Read, Refusal};
 use crate::overlay::items::ItemReader;
 use crate::overlay::json::Id;
@@ -107,40 +108,61 @@ pub fn overlay_problems(
         None => item_budget(text)?,
     };
     let chunks = &spec.chunks.name;
-    let mut chunk_at: HashMap<(&str, Id), usize> = HashMap::default();
-    let mut ordered: Vec<_> = overlay.chunks.iter().collect();
-    ordered.sort_by_key(|(at, _)| **at);
-    for (&at, record) in ordered {
-        let Some(value) = record.value else {
-            problems.push(Problem::in_block(
-                "O3",
-                chunks,
-                at,
-                format!(
-                    "overlay {} has a chunk with no JSON value",
-                    owners.written(&record.name)
-                ),
-            ));
-            continue;
+    {
+        // By name and the hash of their canonical JSON (§6), each chunk of a
+        // distinct value sharing them.
+        let mut chunk_at: HashMap<(&str, u64), Vec<usize>> = HashMap::default();
+        let hasher = foldhash::fast::RandomState::default();
+        let mut values = ChunkValues::new(text);
+        let mut canonical = |at: usize| -> Read<Option<String>> {
+            let value = values.parse(at, &overlay.chunks[&at])?;
+            Ok(value.map(|value| values.pool().canonical(value)))
         };
-        if let Some(first) = chunk_at.insert((&record.name, value), at) {
-            problems.push(Problem::in_block(
-                "W8",
-                chunks,
-                at,
-                format!("a chunk equal to {chunks} {first}"),
-            ));
-        }
-        if !(record.name.ends_with("/chunk") || record.name.ends_with("/chunks")) {
-            problems.push(Problem::in_block(
-                "O1",
-                chunks,
-                at,
-                format!(
-                    "overlay {} has a chunk that is no chunk of a list",
-                    owners.written(&record.name)
-                ),
-            ));
+        let mut ordered: Vec<_> = overlay.chunks.iter().collect();
+        ordered.sort_by_key(|(at, _)| **at);
+        for (&at, record) in ordered {
+            let Some(value) = canonical(at)? else {
+                problems.push(Problem::in_block(
+                    "O3",
+                    chunks,
+                    at,
+                    format!(
+                        "overlay {} has a chunk with no JSON value",
+                        owners.written(&record.name)
+                    ),
+                ));
+                continue;
+            };
+            let alike = chunk_at
+                .entry((&record.name, hasher.hash_one(&value)))
+                .or_default();
+            let mut first = None;
+            for &earlier in alike.iter() {
+                if canonical(earlier)?.as_ref() == Some(&value) {
+                    first = Some(earlier);
+                    break;
+                }
+            }
+            match first {
+                Some(first) => problems.push(Problem::in_block(
+                    "W8",
+                    chunks,
+                    at,
+                    format!("a chunk equal to {chunks} {first}"),
+                )),
+                None => alike.push(at),
+            }
+            if !(record.name.ends_with("/chunk") || record.name.ends_with("/chunks")) {
+                problems.push(Problem::in_block(
+                    "O1",
+                    chunks,
+                    at,
+                    format!(
+                        "overlay {} has a chunk that is no chunk of a list",
+                        owners.written(&record.name)
+                    ),
+                ));
+            }
         }
     }
     // An overlay with no records has no subjects with values.
@@ -149,7 +171,7 @@ pub fn overlay_problems(
         .filter(|&&name| !overlay.scoped.iter().any(|(scoped, _)| scoped == name))
         .map(|&name| (name.to_string(), Vec::new()))
         .collect();
-    let mut reader = RecordReader::new(&mut pool, &overlay.chunks, budget);
+    let mut reader = RecordReader::new(&mut pool, text, &overlay.chunks, budget);
     let mut items = ItemReader::default();
     match prepare_items(&owners, &overlay.scoped, &mut reader, &mut items) {
         Ok(()) => {}

@@ -1,5 +1,6 @@
 use std::fmt;
 use std::hash::{BuildHasher, Hash, Hasher};
+use std::ops::Range;
 
 use foldhash::fast::RandomState;
 use hashbrown::HashTable;
@@ -229,6 +230,7 @@ pub struct Pool {
     table: HashTable<Id>,
     // The table holds every node, or none until the next add or find.
     indexed: bool,
+    apart: bool,
     absent: Option<Id>,
     // Fresh on creation and on every truncation, so one edition of one size holds one set of values.
     edition: u64,
@@ -249,6 +251,7 @@ impl Default for Pool {
             seed: RandomState::default(),
             table: HashTable::new(),
             indexed: true,
+            apart: false,
             absent: None,
             edition: edition(),
         }
@@ -375,6 +378,16 @@ enum Candidate<'a> {
 }
 
 impl Pool {
+    /// A pool for values read once and dropped, each held as added: equal
+    /// values do not share an id.
+    pub fn apart() -> Pool {
+        Pool {
+            apart: true,
+            indexed: false,
+            ..Pool::default()
+        }
+    }
+
     pub fn view(&self, id: Id) -> View<'_> {
         match self.nodes.get(id.index()) {
             Node::Null => View::Null,
@@ -479,6 +492,7 @@ impl Pool {
     }
 
     fn index(&mut self) {
+        debug_assert!(!self.apart, "a pool holding values apart has no index");
         if self.indexed {
             return;
         }
@@ -501,11 +515,16 @@ impl Pool {
     }
 
     fn intern(&mut self, candidate: Candidate) -> Done<Id> {
-        self.index();
-        let hash = self.hash_of(&candidate);
-        if let Some(&known) = self.table.find(hash, |&known| self.same(known, &candidate)) {
-            return Ok(known);
-        }
+        let hash = if self.apart {
+            None
+        } else {
+            self.index();
+            let hash = self.hash_of(&candidate);
+            if let Some(&known) = self.table.find(hash, |&known| self.same(known, &candidate)) {
+                return Ok(known);
+            }
+            Some(hash)
+        };
         let Ok(id) = u32::try_from(self.nodes.len()) else {
             return error("The overlays hold more distinct values than ids");
         };
@@ -524,6 +543,9 @@ impl Pool {
         };
         self.nodes.push(node);
         let id = Id(id);
+        let Some(hash) = hash else {
+            return Ok(id);
+        };
         let Pool {
             table,
             nodes,
@@ -935,6 +957,7 @@ impl Pool {
             pool: self,
             failed: &mut failed,
             keep: None,
+            spanned: None,
         }
         .deserialize(&mut deserializer)
         .and_then(|id| deserializer.end().map(|()| id));
@@ -944,16 +967,19 @@ impl Pool {
         Ok(read.map_err(|problem| problem.to_string()))
     }
 
-    /// With `keep`, an object holds those of its own members alone.
+    /// With `keep`, an object holds those of its own members alone; with
+    /// `spanned`, it holds where one member's value is rather than the value.
     pub(crate) fn seed<'p>(
         &'p mut self,
         failed: &'p mut Option<crate::work::Fail>,
         keep: Option<&'p [&'p str]>,
+        spanned: Option<(Spanned<'p>, &'p mut Option<Range<usize>>)>,
     ) -> ValueSeed<'p> {
         ValueSeed {
             pool: self,
             failed,
             keep,
+            spanned,
         }
     }
 }
@@ -1028,11 +1054,19 @@ pub fn json_string(text: &str) -> String {
     out
 }
 
+/// An object's member `key`, whose place in `text` is read rather than its value.
+#[derive(Clone, Copy)]
+pub(crate) struct Spanned<'p> {
+    pub key: &'p str,
+    pub text: &'p str,
+}
+
 /// Reads one JSON value into a pool; a pool refusal is kept in `failed`.
 pub(crate) struct ValueSeed<'p> {
     pool: &'p mut Pool,
     failed: &'p mut Option<crate::work::Fail>,
     keep: Option<&'p [&'p str]>,
+    spanned: Option<(Spanned<'p>, &'p mut Option<Range<usize>>)>,
 }
 
 impl ValueSeed<'_> {
@@ -1095,6 +1129,7 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
             pool: self.pool,
             failed: self.failed,
             keep: None,
+            spanned: None,
         })? {
             elements.push(element);
         }
@@ -1109,6 +1144,21 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
                 map.next_value::<serde::de::IgnoredAny>()?;
                 continue;
             }
+            if let Some((spanned, found)) = &mut self.spanned
+                && name == spanned.key
+            {
+                let raw = map.next_value::<&serde_json::value::RawValue>()?.get();
+                let start = raw
+                    .as_ptr()
+                    .addr()
+                    .wrapping_sub(spanned.text.as_ptr().addr());
+                let span = start..start.saturating_add(raw.len());
+                if spanned.text.get(span.clone()).is_none() {
+                    return Err(serde::de::Error::custom("a value outside the text read"));
+                }
+                **found = Some(span);
+                continue;
+            }
             let done = self.pool.symbol(&name);
             let name = done.map_err(|fail| {
                 *self.failed = Some(fail);
@@ -1118,6 +1168,7 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
                 pool: self.pool,
                 failed: self.failed,
                 keep: None,
+                spanned: None,
             })?;
             members.push((name, member));
         }

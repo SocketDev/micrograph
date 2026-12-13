@@ -754,7 +754,9 @@ pub fn load(
     };
     let graph = Graph::new(&spec, records);
     let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(options.tree_budget));
-    let read = read_overlays(&spec, &owners, &overlay, &mut pool, &mut trees, budget);
+    let read = read_overlays(
+        &spec, &owners, &overlay, text, &mut pool, &mut trees, budget,
+    );
     let mut read = read.map_err(|refusal| match refusal {
         Refusal::Overlay(error) => Refusal::Overlay(owners.written_error(&error)),
         other => other,
@@ -808,11 +810,12 @@ fn read_overlays(
     spec: &Spec,
     owners: &Owners,
     overlay: &OverlayRecords,
+    text: &str,
     pool: &mut Pool,
     trees: &mut Trees,
     budget: f64,
 ) -> Read<Vec<ReadOverlay>> {
-    let mut reader = RecordReader::new(pool, &overlay.chunks, budget);
+    let mut reader = RecordReader::new(pool, text, &overlay.chunks, budget);
     let mut items = ItemReader::default();
     prepare_items(owners, &overlay.scoped, &mut reader, &mut items)?;
     let mut loaded = Vec::new();
