@@ -52,6 +52,12 @@
         "required": ["in"]
       }
     },
-    { "name": "example.withdrawn", "subject": "package", "repeatable": false, "value": { "type": "null" } }
+    { "name": "example.withdrawn", "subject": "package", "repeatable": false, "value": { "type": "null" } },
+    {
+      "name": "example.size",
+      "subject": "package",
+      "repeatable": false,
+      "value": { "type": "union", "alternatives": { "bytes": { "type": "natural" }, "text": { "type": "string" } } }
+    }
   ]
 }

@@ -18,7 +18,7 @@ use crate::util::stack::deeper;
 /// The type of a spot's own records' values (§8 Items): an item number, a list of them, or the value.
 pub fn written_type(type_: &Type) -> Type {
     match &**type_.resolved() {
-        ValueType::Object { .. } | ValueType::Named { shared: true, .. } => {
+        ValueType::Object { .. } | ValueType::Named { shared: true, .. } | ValueType::Union(_) => {
             Arc::new(ValueType::Natural)
         }
         ValueType::List { .. } | ValueType::Map { .. } => Arc::new(ValueType::List {
@@ -134,13 +134,16 @@ pub fn item_spot(owner: &str, spec: &Declaration, spot: &str) -> Option<ItemSpot
                 let (_, alternative) = alternatives
                     .iter()
                     .find(|(name, _)| pointer_token(name) == step)?;
+                // Only a single-valued overlay's own union has no space around it.
+                let space = over.unwrap_or_else(|| held_space(&at, &resolved));
                 if steps.is_empty() {
-                    return over.map(|space| ItemSpot {
+                    return (!alternative.is_union()).then(|| ItemSpot {
                         type_: alternative.clone(),
                         space,
                     });
                 }
                 type_ = alternative.clone();
+                over = Some(space);
             }
             ValueType::Object { properties, .. } => {
                 let space = match over {
@@ -391,7 +394,7 @@ impl ItemReader {
         Ok(())
     }
 
-    /// A value at `spot`, of a type other than a union, as read from its value as written.
+    /// A value at `spot` as read from its value as written; a union is an overlay's own value.
     pub fn read(
         &mut self,
         reader: &mut RecordReader<'_>,
@@ -401,7 +404,9 @@ impl ItemReader {
     ) -> Read<ReadValue> {
         let at = type_.resolved();
         match &**at {
-            ValueType::Object { .. } | ValueType::Named { shared: true, .. } => {
+            ValueType::Object { .. }
+            | ValueType::Named { shared: true, .. }
+            | ValueType::Union(_) => {
                 let space = self.space_of(spot, || held_space(spot, at));
                 self.item(reader, space, written, spot)
             }
@@ -463,7 +468,6 @@ impl ItemReader {
                 value: written,
                 counted: json_counted(reader.pool_ref(), written),
             }),
-            ValueType::Union(_) => refused("O3", spot, "holds a union in one record"),
             _ => Ok(scalar(written)),
         }
     }
@@ -734,16 +738,20 @@ impl ItemReader {
                             format!("has two alternatives for item {}", js::number(number)),
                         );
                     }
-                    if !(index == 0 && *first_hex)
-                        && union.alternative_of(reader.pool_ref(), each.value) != Some(index)
-                    {
+                    let wrong = if index == 0 && *first_hex {
+                        None
+                    } else {
+                        match union.alternative_of(reader.pool_ref(), each.value) {
+                            Some(first) if first == index => None,
+                            Some(_) => Some(" in an alternative not the first that accepts it"),
+                            None => Some(", which no alternative accepts"),
+                        }
+                    };
+                    if let Some(wrong) = wrong {
                         return refused(
                             "O3",
                             &**spot,
-                            format!(
-                                "holds item {} in an alternative not the first that accepts it",
-                                js::number(number)
-                            ),
+                            format!("holds item {}{wrong}", js::number(number)),
                         );
                     }
                     found = Some(each);

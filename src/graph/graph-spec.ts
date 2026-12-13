@@ -662,9 +662,6 @@ export function compileOverlaySet(
         `${where}.value`,
       )
       const repeatable = flag(spec['repeatable'], `${where}.repeatable`, false)
-      if (!repeatable && isGraphUnion(value)) {
-        fail(`${where}.value`, 'is a union, which no record of its own holds')
-      }
       return {
         name,
         subject,
@@ -738,10 +735,6 @@ export function compileGraphDeclaredType(
     'value',
     true,
   )
-}
-
-export function isGraphUnion(type: GraphValueType): boolean {
-  return type.type === 'union' || (type.type === 'ref' && isGraphUnion(type.value))
 }
 
 // Chunk names (§8) start with their owner's name and a `/`.

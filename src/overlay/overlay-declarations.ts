@@ -7,7 +7,6 @@ import {
   GraphSpecError,
   compileGraphDeclaredType,
   graphTypeJson,
-  isGraphUnion,
 } from '../graph/graph-spec.js'
 import { GraphOverlayError } from './overlay-forms.js'
 import {
@@ -242,9 +241,6 @@ export function readGraphDeclarations(
     const unasked = used.find(use => !asked.has(use.name))
     if (unasked) {
       throw refused(name, `is declared using ${unasked.name}, which its type names not`)
-    }
-    if (subject !== undefined && repeatable !== true && isGraphUnion(type)) {
-      throw refused(name, 'is declared single-valued with a union for its value')
     }
     if (canonicalJson(graphTypeJson(type).json) !== canonicalJson(value)) {
       throw refused(name, 'is declared with a type not in its one spelling')

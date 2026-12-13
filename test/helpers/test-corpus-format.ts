@@ -576,14 +576,18 @@ function validateCases(): ValidateCase[] {
   })
 }
 
-// RS §10 with `example.affects` and `example.hash` on its packages, as the reference writes them.
-function exampleWith(affects: readonly unknown[], hashes: readonly unknown[] = []): Doc {
+// RS §10 with `example.affects`, `example.hash` and `example.size` on its packages, as the reference writes them.
+function exampleWith(affects: readonly unknown[], hashes: readonly unknown[] = [], sizes: readonly unknown[] = []): Doc {
   const { graph, scoped } = exampleParts()
   return JSON.parse(
     writtenDocument(
       'example',
       graph,
-      [referenceOverlayRecord('example.affects', [], affects, true), referenceOverlayRecord('example.hash', [], hashes, false)],
+      [
+        referenceOverlayRecord('example.affects', [], affects, true),
+        referenceOverlayRecord('example.hash', [], hashes, false),
+        referenceOverlayRecord('example.size', [], sizes, false),
+      ],
       scoped,
     ),
   )
@@ -772,17 +776,6 @@ function declarationCases(valid: Doc): ValidateCase[] {
     ['hex-bytes-zero', declaring(valid, aliasesOf({ items: { bytes: 0, type: 'hex' }, type: 'list' }))],
     ['enum-min-items', declaring(valid, aliasesOf({ items: { minItems: 1, type: 'enum', values: ['a'] }, type: 'list' }))],
     [
-      'single-valued-union',
-      declaring(
-        valid,
-        adding({
-          name: 'example.t',
-          subject: 'package',
-          value: { alternatives: { a: { type: 'string' }, b: { type: 'natural' } }, type: 'union' },
-        }),
-      ),
-    ],
-    [
       'other-spelling',
       declaring(
         valid,
@@ -844,6 +837,25 @@ function jsonMapEntryNoValue(doc: Doc): Doc {
   }
 }
 
+// A single-valued overlay of a union with a union alternative, its value 1 at `example.pick/a/x`; `stray`
+// adds a record at the inner union's own spot, which holds none.
+function nestedUnion(doc: Doc, stray: boolean): Doc {
+  const { declarations, overlays } = MICRO_SBOM_SPEC
+  const inner = { alternatives: { x: { type: 'natural' }, y: { type: 'string' } }, type: 'union' }
+  const records: Record<string, unknown>[] = [
+    { at: [0], declaration: 0, entries: [0], name: 'example.pick', scope: [], subjects: 5 },
+    { declaration: 0, entries: [1], name: 'example.pick/a/x', scope: [], subjects: 1 },
+    ...(stray ? [{ declaration: 0, entries: [1], name: 'example.pick/a', scope: [], subjects: 1 }] : []),
+  ]
+  return {
+    ...doc,
+    [declarations.key]: [
+      graphKeyedRecord(declarations, { name: 'example.pick', subject: 'package', value: { alternatives: { a: inner, b: { type: 'true' } }, type: 'union' } }),
+    ],
+    [overlays.key]: [...undeclared(doc), ...records.map(record => graphKeyedRecord(overlays, record))],
+  }
+}
+
 function overlayCases(): ValidateCase[] {
   const at = (position: number, value: unknown) => [undefined, undefined, undefined, undefined, undefined].map((none, each) => (each === position ? value : none))
   const flaw = (fields: Record<string, unknown> = {}) => ({ id: 'EX-1', summary: 'A flaw', ...fields })
@@ -879,6 +891,8 @@ function overlayCases(): ValidateCase[] {
   if (chunkCount(tagsChunked) === 0) {
     throw new Error('The chunked minItems case needs tags the reference writes in chunks')
   }
+  const sizes = exampleWith([], [], [undefined, 7, 'large', 12, undefined])
+  const sizesClaimed = exampleWith([], [], [undefined, new ReferenceClaims([7, 'large']), 7, undefined, undefined])
   const { declarations, chunks } = MICRO_SBOM_SPEC
   const affects = blockOf(valid, MICRO_SBOM_SPEC.overlays)
     .map(record => named(MICRO_SBOM_SPEC.overlays, record))
@@ -947,6 +961,15 @@ function overlayCases(): ValidateCase[] {
     { name: 'O3/map-min-items', document: editedOverlays(grammar, { 'example.limits': set({ entries: [[]] }) }), expected: ['O3'] },
     { name: 'O3/null-other', document: editedOverlays(grammar, { 'example.withdrawn': set({ entries: [false] }) }), expected: ['O3'] },
     { name: 'O3/null-union-later', document: editedOverlays(grammar, { 'example.fixed/in/version': set({ entries: [null] }) }), expected: ['O3'] },
+    { name: 'O/valid-own-union', document: sizes, expected: [] },
+    { name: 'O/valid-own-union-claims', document: sizesClaimed, expected: [] },
+    { name: 'O1/own-union-scope', document: editedOverlays(sizes, { 'example.size/text': set({ scope: [0] }) }), expected: ['O1'] },
+    { name: 'O3/own-union-both', document: editedOverlays(sizes, { 'example.size/text': set({ at: undefined, entries: ['a', 'b', 'c'] }) }), expected: ['O3'] },
+    { name: 'O3/own-union-type', document: editedOverlays(sizes, { 'example.size/bytes': set({ entries: ['7', '12'] }) }), expected: ['O3'] },
+    { name: 'O3/own-union-unaccepted', document: editedOverlays(sizes, { 'example.size/text': set({ entries: [true] }) }), expected: ['O3'] },
+    { name: 'O/valid-own-union-nested', document: nestedUnion(valid, false), expected: [] },
+    { name: 'O1/own-union-nested-spot', document: nestedUnion(valid, true), expected: ['O1'] },
+    { name: 'O3/own-union-range', document: editedOverlays(sizes, { 'example.size': set({ entries: [3, 1, 2] }) }), expected: ['O3'] },
     { name: 'O3/hex-spelling', document: editedOverlays(hashes, { 'example.hash/content/hex': set({ entries: ['qwE'] }) }), expected: ['O3'] },
     { name: 'O3/hex-empty', document: editedOverlays(hashes, { 'example.hash/content/hex': set({ entries: [''] }) }), expected: ['O3'] },
     { name: 'O4/inline-long', document: editedOverlays(chunked, { 'example.advisory/aliases': set({ entries: [numbers(400)] }) }), expected: ['O4'] },

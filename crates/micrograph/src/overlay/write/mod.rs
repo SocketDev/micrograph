@@ -276,7 +276,7 @@ pub fn write_overlays(
             values.sort_unstable();
             values.dedup();
             for value in values {
-                writer.items.collect(writer.pool, key, type_, value)?;
+                writer.items.collect_own(writer.pool, key, type_, value)?;
             }
         }
     }

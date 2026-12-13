@@ -304,13 +304,14 @@ export class ReferenceWriter {
     return number
   }
 
-  // A value at `spot`, of a type other than a union, as written.
+  // A value at `spot` as written; a union there is an overlay's own value, an item of its space.
   #written(spot: string, type: GraphValueType, value: unknown, record: string): unknown {
     const at = resolved(type)
     switch (at.type) {
       case 'shared':
         return this.#number(at.name, value)
       case 'object':
+      case 'union':
         return this.#number(spot, value)
       case 'list':
         return Array.isArray(value)
@@ -439,8 +440,13 @@ export class ReferenceWriter {
       return declaration === undefined ? {} : { declaration }
     }
     for (const { record, type } of this.#pending) {
+      const at = resolved(type)
       for (const value of [...(record.entries ?? []), ...(record.values ?? [])]) {
-        this.#collect(record.name, type, value)
+        if (at.type === 'union') {
+          this.#item(record.name, at, value)
+        } else {
+          this.#collect(record.name, type, value)
+        }
       }
     }
     for (const space of this.#spaces.values()) {
