@@ -75,14 +75,22 @@ impl HeldValues<'_> {
     }
 }
 
+struct Written {
+    at: usize,
+    kind: String,
+    arrays: Vec<Id>,
+    // A subject's values in `claimed` by number, the one written first.
+    claims: HashMap<u32, Range<usize>>,
+    claimed: Vec<Id>,
+}
+
 // An overlay's subject values by subject, asked in walk order by their path of positions.
 struct Walked<'a> {
     overlay: &'a Overlay,
     seed: &'a RandomState,
     order: &'a [i32],
-    values: &'a [Id],
-    claims: &'a HashMap<u32, Range<usize>>,
-    // Each scope's first subject's index in `values`.
+    written: &'a Written,
+    // Each scope's first subject's number.
     starts: Vec<usize>,
     nodes: Vec<i32>,
     matched: usize,
@@ -96,22 +104,32 @@ impl Subjects for &mut Walked<'_> {
         self.nodes
             .extend(path.iter().map(|&position| self.order[position as usize]));
         let overlay = self.overlay;
-        let (scope, position) = match self.last {
-            Some((scope, position)) if overlay.names(scope, position + 1, &self.nodes) => {
-                (scope, position + 1)
-            }
-            _ => {
-                let (subject, position, _) = overlay.place(self.seed, &self.nodes)?;
-                (subject.scope, position)
+        let next = self.last.and_then(|(scope, position)| {
+            let first = overlay.named(scope, position + 1, &self.nodes)?;
+            Some((scope, position + 1, first))
+        });
+        let (scope, position, first) = match next {
+            Some(next) => next,
+            None => {
+                let (subject, position, first) = overlay.place(self.seed, &self.nodes)?;
+                (subject.scope, position, first)
             }
         };
         self.last = Some((scope, position));
-        let id = (self.starts[scope as usize] + position) as u32;
+        let id = self.starts[scope as usize] + position;
         self.matched += 1;
-        if let Some(later) = self.claims.get(&id) {
-            claims.extend_from_slice(&self.values[later.clone()]);
+        let written = self.written;
+        if let Some(&array) = written.arrays.get(id) {
+            return Some(array);
         }
-        Some(self.values[id as usize])
+        if written.claims.is_empty() {
+            return Some(first);
+        }
+        let Some(values) = written.claims.get(&(id as u32)) else {
+            return Some(first);
+        };
+        claims.extend_from_slice(&written.claimed[values.start + 1..values.end]);
+        Some(written.claimed[values.start])
     }
 }
 
@@ -742,9 +760,7 @@ impl Held {
         let order: Vec<i32> = numbering.order(&spec).collect();
         let graph = Graph::new(&spec, records);
         let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(f64::INFINITY));
-        let mut written = Vec::new();
-        let mut collected = Vec::new();
-        let mut claimed = Vec::new();
+        let mut written: Vec<Written> = Vec::new();
         for (at, owner) in self.owners.all().iter().enumerate() {
             let Declaration::Overlay {
                 subject,
@@ -758,69 +774,80 @@ impl Held {
             let Some(held) = self.overlays.get(at).filter(|held| held.len() > 0) else {
                 continue;
             };
-            // Each subject's value, then each subject's later claims.
-            let mut later = Vec::new();
-            let mut claims: HashMap<u32, Range<usize>> = HashMap::default();
-            let mut values = (0..)
-                .zip(held.each())
-                .map(|(id, (subject, first))| match held.more.get(&subject) {
-                    None if !repeatable => Ok(first),
-                    _ => {
-                        let values = sorted(&self.values, held, (subject, first));
-                        if *repeatable {
-                            return self.values.array(&values);
-                        }
-                        let start = held.len() + later.len();
-                        later.extend_from_slice(&values[1..]);
-                        claims.insert(id, start..held.len() + later.len());
-                        Ok(values[0])
+            let mut overlay = Written {
+                at,
+                kind: subject.clone(),
+                arrays: Vec::with_capacity(if *repeatable { held.len() } else { 0 }),
+                claims: HashMap::default(),
+                claimed: Vec::new(),
+            };
+            if *repeatable || !held.more.is_empty() {
+                for (id, (subject, first)) in (0..).zip(held.each()) {
+                    if !repeatable && !held.more.contains_key(&subject) {
+                        continue;
                     }
-                })
-                .collect::<Done<Vec<Id>>>()?;
-            values.extend(later);
-            written.push((at, subject.clone(), held.len()));
-            collected.push((owner.key.clone(), values));
-            claimed.push(claims);
+                    let values = sorted(&self.values, held, (subject, first));
+                    if *repeatable {
+                        overlay.arrays.push(self.values.array(&values)?);
+                    } else {
+                        let start = overlay.claimed.len();
+                        overlay.claimed.extend_from_slice(&values);
+                        overlay.claims.insert(id, start..overlay.claimed.len());
+                    }
+                }
+            }
+            written.push(overlay);
         }
         let owners = &self.owners;
         let (overlays, seed) = (&self.overlays, &self.seed);
+        let keys = written
+            .iter()
+            .map(|overlay| owners.all()[overlay.at].key.clone());
         let overlays_written = write_overlays(
             &spec,
             owners,
             &mut self.values,
-            &collected,
+            keys.collect(),
+            |index| {
+                let overlay = &written[index];
+                if !overlay.arrays.is_empty() {
+                    return overlay.arrays.clone();
+                }
+                let firsts = overlays[overlay.at].each().map(|(_, first)| first);
+                firsts.chain(overlay.claimed.iter().copied()).collect()
+            },
             |lay| {
                 let mut walked: Vec<Walked> = written
                     .iter()
-                    .zip(&collected)
-                    .zip(&claimed)
-                    .map(|((&(at, _, _), (_, values)), claims)| Walked {
-                        overlay: &overlays[at],
+                    .map(|overlay| Walked {
+                        overlay: &overlays[overlay.at],
                         seed,
                         order: &order,
-                        values,
-                        claims,
-                        starts: overlays[at].starts(),
+                        written: overlay,
+                        starts: overlays[overlay.at].starts(),
                         nodes: Vec::new(),
                         matched: 0,
                         last: None,
                     })
                     .collect();
                 let mut kinds = ByKind::new();
-                for (walk, ((_, subject, _), (key, _))) in
-                    walked.iter_mut().zip(written.iter().zip(&collected))
-                {
-                    add_by_kind(&mut kinds, subject, key, walk);
+                for (walk, overlay) in walked.iter_mut().zip(&written) {
+                    add_by_kind(
+                        &mut kinds,
+                        &overlay.kind,
+                        &owners.all()[overlay.at].key,
+                        walk,
+                    );
                 }
                 layouts_of(&mut trees, kinds, lay)?;
-                for (walk, ((_, subject, subjects), (key, _))) in
-                    walked.iter().zip(written.iter().zip(&collected))
-                {
-                    if walk.matched != *subjects {
+                for (walk, overlay) in walked.iter().zip(&written) {
+                    let subjects = overlays[overlay.at].len();
+                    if walk.matched != subjects {
                         return Ok(error(format!(
-                            "Overlay {} has {} values for subjects the document has no {subject} for",
-                            owners.written(key),
+                            "Overlay {} has {} values for subjects the document has no {} for",
+                            owners.written(&owners.all()[overlay.at].key),
                             subjects - walk.matched,
+                            overlay.kind,
                         ))?);
                     }
                 }

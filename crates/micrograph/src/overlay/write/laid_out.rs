@@ -319,6 +319,11 @@ pub fn layouts_of<S: Subjects>(trees: &mut Trees, kinds: ByKind<S>, lay: &mut dy
 
 /// A loaded document's overlays written again, their values collected
 /// before the walk lays out their records.
+fn used(overlay: &LoadedOverlay) -> impl Iterator<Item = Id> + '_ {
+    let records = overlay.records.iter();
+    records.flat_map(|record| record.reading.used().map(|k| record.reading.listed[k]))
+}
+
 pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
     let Loaded {
         owners,
@@ -343,12 +348,9 @@ pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
         else {
             continue;
         };
-        let values = overlay
-            .records
-            .iter()
-            .flat_map(|record| record.reading.used().map(|k| record.reading.listed[k]))
-            .collect();
-        held.push((owner.key.clone(), values));
+        if used(overlay).next().is_some() {
+            held.push((owner.key.clone(), overlay));
+        }
         let cursor = Cursor {
             overlay,
             record: None,
@@ -357,7 +359,9 @@ pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
         add_by_kind(&mut kinds, &overlay.kind, &owner.key, cursor);
     }
     let spec = trees.spec().clone();
-    write_overlays(&spec, owners, pool, &held, |lay| {
+    let keys = held.iter().map(|(key, _)| key.clone()).collect();
+    let apart = |index: usize| used(held[index].1).collect();
+    write_overlays(&spec, owners, pool, keys, apart, |lay| {
         layouts_of(trees, kinds, lay)
     })
 }

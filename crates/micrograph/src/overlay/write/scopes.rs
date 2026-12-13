@@ -125,10 +125,10 @@ impl Runs {
         None
     }
 
-    fn last_at(&self, mut position: usize) -> Option<i32> {
+    fn at(&self, mut position: usize) -> Option<(i32, usize)> {
         for run in self.runs() {
             if let Some(&last) = run.lasts.get(position) {
-                return Some(last);
+                return Some((last, run.values.get(position)));
             }
             position -= run.len();
         }
@@ -206,10 +206,12 @@ impl Scope {
         }
     }
 
-    fn last_at(&self, position: usize) -> Option<i32> {
+    fn at(&self, position: usize) -> Option<(i32, usize)> {
         match self {
-            Scope::Few(few) => few.get(position).map(|&(last, _)| last),
-            Scope::Runs(runs) => runs.last_at(position),
+            Scope::Few(few) => few
+                .get(position)
+                .map(|&(last, value)| (last, value as usize)),
+            Scope::Runs(runs) => runs.at(position),
         }
     }
 
@@ -342,10 +344,10 @@ impl Overlay {
         Some((Subject { scope, last }, position, self.first(value)))
     }
 
-    pub fn names(&self, scope: u32, position: usize, path: &[i32]) -> bool {
+    pub fn named(&self, scope: u32, position: usize, path: &[i32]) -> Option<Id> {
         let (prefix, last) = split(path);
-        self.scopes[scope as usize].last_at(position) == Some(last)
-            && self.scope_path(scope) == prefix
+        let (held, value) = self.scopes[scope as usize].at(position)?;
+        (held == last && self.scope_path(scope) == prefix).then(|| self.first(value))
     }
 
     pub fn find(&self, seed: &RandomState, path: &[i32]) -> Option<(Subject, Id)> {
