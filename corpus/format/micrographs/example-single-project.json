@@ -24,7 +24,7 @@
     {"s":"project.manifest","t":"example-tool","w":[0]}
   ],
   "o": [
-    {"e":[[0]],"n":"definedAt","s":[0,0],"u":1},
+    {"e":[[0]],"n":"definedAt","s":[],"u":1},
     {"e":["project.manifest"],"n":"definedAt//file","s":[],"u":1}
   ]
 }

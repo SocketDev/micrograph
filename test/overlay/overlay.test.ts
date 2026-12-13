@@ -494,8 +494,8 @@ describe('MicroSBOMOverlays', () => {
       overlays: [
         { n: 'producer', s: [], u: 1, e: [0] },
         { n: 'producer/name', s: [], u: 1, e: ['example-tool'] },
-        { n: 'test.dev', d: 0, s: at([producer, workspace, a]), u: 2, a: [1], e: [true] },
-        { n: 'test.notes', d: 1, s: at([producer]), u: 3, a: [0, 1], e: ['C0', 'C1'] },
+        { n: 'test.dev', d: 0, s: [], u: 3, a: [1], e: [true] },
+        { n: 'test.notes', d: 1, s: [], u: 3, a: [0, 1], e: ['C0', 'C1'] },
       ],
     })
     const doc: MicroSBOM = JSON.parse(JSON.stringify(await overlays.document()))
@@ -541,21 +541,21 @@ describe('MicroSBOMOverlays', () => {
     expect(
       encoded.map(({ n, s, u }) => [n, s, u]),
     ).toEqual([
-      ['definedAt', at([producer, workspace]), 2],
+      ['definedAt', [], 2],
       ['definedAt//file', [], 1],
-      ['environment', at([producer]), 1],
+      ['environment', [], 1],
       ['environment//key', [], 1],
       ['environment//value', [], 1],
       ['producer', [], 1],
       ['producer/name', [], 1],
-      ['writtenAt', at([producer, workspace, lib]), 3],
+      ['writtenAt', [], 6],
       ['writtenAt//file', [], 1],
       ['writtenAt//start', [], 1],
       ['test.dev', at([producer, workspace, lib]), 1],
       ['test.labels', [], 4],
       ['test.labels/', [], 1],
-      ['test.notes', at([producer]), 4],
-      ['test.paths', at([producer, workspace, lib, libMain]), 3],
+      ['test.notes', [], 4],
+      ['test.paths', [], 6],
       ['test.paths/', [], 1],
     ])
     const scopes = encoded.flatMap(({ s }) => (Array.isArray(s) ? s : []))

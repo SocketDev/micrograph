@@ -27,6 +27,10 @@ impl Texts {
         }
     }
 
+    pub fn text(&mut self, pool: &Pool, id: Id) -> &str {
+        self.texts.entry(id).or_insert_with(|| pool.canonical(id))
+    }
+
     pub fn know(&mut self, pool: &Pool, ids: impl Iterator<Item = Id>) {
         for id in ids {
             self.texts.entry(id).or_insert_with(|| pool.canonical(id));

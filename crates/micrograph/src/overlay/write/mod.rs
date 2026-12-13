@@ -19,20 +19,22 @@ use crate::util::seeded::HashMap;
 use crate::work::{Done, error};
 
 use self::declarations::{Placed, place};
-use self::forms::{Form, lay_out};
+use self::forms::{Form, digits, lay_out};
 use self::items::{ItemWriter, Written};
 use self::pool::{ChunkPool, Element, Placed as Chunked};
 use self::texts::Texts;
 
 pub use self::laid_out::write_loaded;
 
-/// One scoped record's subjects, by an overlay's key: each one's value, or
-/// none, the first of its claims where it has several (§8 Claims).
-pub struct Layout {
-    pub key: String,
+/// One scoped record's subjects, by an overlay's key: each one's value, as
+/// 1 + its index in `values`, or 0 for none, the first of its claims where
+/// it has several (§8 Claims).
+pub struct Layout<'a> {
+    pub key: &'a str,
     /// Each level's index in its block.
     pub scope: Vec<u64>,
-    pub subjects: Vec<Option<Id>>,
+    pub values: &'a [Id],
+    pub subjects: &'a [u32],
     /// Each later claim, by its subject's position, in order.
     pub claims: Vec<(usize, Id)>,
 }
@@ -150,12 +152,13 @@ impl Writer<'_> {
         name: &str,
         type_: &Type,
         scope: Vec<u64>,
-        listed: &[Option<Id>],
+        listed: impl ExactSizeIterator<Item = Option<Id>> + Clone,
         claims: &[(usize, Id)],
     ) -> Done<()> {
+        let subjects = listed.len();
         let later = claims.iter().map(|&(_, value)| value);
         self.texts
-            .know(self.pool, listed.iter().flatten().copied().chain(later));
+            .know(self.pool, listed.clone().flatten().chain(later));
         let texts = &self.texts;
         let Some(form) = lay_out(listed, claims, |x, y| texts.order(x, y)) else {
             return Ok(());
@@ -196,10 +199,28 @@ impl Writer<'_> {
             name: written,
             declaration,
             scope,
-            subjects: listed.len(),
+            subjects,
             members,
         });
         Ok(())
+    }
+
+    fn size(&mut self, name: &str, type_: &Type, value: Id) -> Done<u64> {
+        let space = self.items.space_of(name, type_);
+        Ok(
+            match self.items.written(self.pool, name, space, type_, value)? {
+                Written::Value(id) => self.texts.text(self.pool, id).len() as u64,
+                Written::Number(number) => digits(number),
+                Written::Numbers(numbers) => {
+                    numbers
+                        .iter()
+                        .map(|&number| digits(number) + 1)
+                        .sum::<u64>()
+                        + u64::from(numbers.is_empty())
+                        + 1
+                }
+            },
+        )
     }
 
     fn member_text(&self, member: &Member) -> String {
@@ -232,7 +253,42 @@ fn numbers(values: &[u64]) -> String {
 }
 
 /// Takes each scoped record a walk lays out.
-pub type Lay<'a> = dyn FnMut(Layout) -> Read<()> + 'a;
+pub trait Lay {
+    /// A value's size as written in place (§8 Writing).
+    fn size(&mut self, key: &str, value: Id) -> Read<u64>;
+    fn lay(&mut self, layout: Layout<'_>) -> Read<()>;
+}
+
+struct Laying<'w, 'a> {
+    writer: &'w mut Writer<'a>,
+    types: &'w HashMap<String, Type>,
+}
+
+fn type_of<'t>(types: &'t HashMap<String, Type>, key: &str) -> &'t Type {
+    types.get(key).expect("a walk lays out the overlays held")
+}
+
+impl Lay for Laying<'_, '_> {
+    fn size(&mut self, key: &str, value: Id) -> Read<u64> {
+        Ok(self.writer.size(key, type_of(self.types, key), value)?)
+    }
+
+    fn lay(&mut self, layout: Layout<'_>) -> Read<()> {
+        let Layout {
+            key,
+            scope,
+            values,
+            subjects,
+            claims,
+        } = layout;
+        let listed = subjects
+            .iter()
+            .map(|&value| value.checked_sub(1).map(|at| values[at as usize]));
+        Ok(self
+            .writer
+            .add(key, type_of(self.types, key), scope, listed, &claims)?)
+    }
+}
 
 /// The records §8 writes for overlays of `held` keys, each with the values
 /// its subjects hold: declarations, chunks, each at its index in its block,
@@ -244,7 +300,7 @@ pub fn write_overlays(
     pool: &mut Pool,
     held: &[(String, Vec<Id>)],
     texts: Texts,
-    walk: impl FnOnce(&mut Lay) -> Read<()>,
+    walk: impl FnOnce(&mut dyn Lay) -> Read<()>,
 ) -> Read<WrittenOverlays> {
     let mut types: HashMap<String, Type> = HashMap::default();
     let mut declared = Vec::new();
@@ -281,20 +337,18 @@ pub fn write_overlays(
         }
     }
     writer.items.number(writer.pool, &mut writer.texts);
-    walk(&mut |layout| {
-        let type_ = types
-            .get(&layout.key)
-            .expect("a walk lays out the overlays held");
-        Ok(writer.add(
-            &layout.key,
-            type_,
-            layout.scope,
-            &layout.subjects,
-            &layout.claims,
-        )?)
+    walk(&mut Laying {
+        writer: &mut writer,
+        types: &types,
     })?;
     for column in writer.items.columns(writer.pool) {
-        writer.add(&column.spot, &column.type_, Vec::new(), &column.values, &[])?;
+        writer.add(
+            &column.spot,
+            &column.type_,
+            Vec::new(),
+            column.values.iter().copied(),
+            &[],
+        )?;
     }
     writer.scoped.sort_by(|x, y| {
         x.declaration

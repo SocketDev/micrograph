@@ -82,7 +82,7 @@ describe('NativeHeld', () => {
   it('writes the values set', async () => {
     const { values, workspace } = await held()
     setIn(values, 'environment', workspace, '{"node":"24"}')
-    expect(await documentOf(values)).toContain('{"e":[[0]],"n":"environment","s":[0],"u":1},{"e":["node"],"n":"environment//key","s":[],"u":1}')
+    expect(await documentOf(values)).toContain('{"e":[[0]],"n":"environment","s":[],"u":1},{"e":["node"],"n":"environment//key","s":[],"u":1}')
   })
 
   it('refuses a second value of a single-valued overlay', async () => {
