@@ -893,21 +893,22 @@ impl Held {
             return pieces;
         };
         self.refuse_unpaired(beneath.loaded, beneath.overlays)?;
-        let Loaded {
-            values: base,
-            overlays,
-            trees,
-            ..
-        } = beneath.loaded;
-        let below = Below {
-            overlays,
-            trees: RefCell::new(trees),
-            numbering: beneath.numbering,
-            pairs: beneath.overlays,
-        };
-        let pieces = self.laid_over(store, base, below);
-        base.drop_index();
-        pieces
+        let read = beneath.overlays.iter().map(|&(_, loaded)| loaded);
+        beneath.loaded.with_lists(read, |loaded| {
+            let Loaded {
+                values: base,
+                overlays,
+                trees,
+                ..
+            } = loaded;
+            let below = Below {
+                overlays,
+                trees: RefCell::new(trees),
+                numbering: beneath.numbering,
+                pairs: beneath.overlays,
+            };
+            self.laid_over(store, base, below)
+        })
     }
 
     /// Refuses `pairs` unless each pairs one written overlay with one of
@@ -1179,6 +1180,8 @@ mod tests {
 
     use super::*;
     use crate::overlay::error::Refusal;
+    use crate::overlay::json::Elements;
+    use crate::overlay::write::laid_out::write_loaded;
     use crate::spec::Spec;
 
     const SPEC: &str = include_str!("../../../../../corpus/specs/micro-sbom.json");
@@ -1676,6 +1679,35 @@ mod tests {
         let (layered, pulled) = layered_and_pulled(&changed);
         assert_eq!(layered, pulled);
         assert!(layered.contains(r#""h""#) && layered.contains(r#""c""#));
+    }
+
+    #[test]
+    fn holds_a_list_of_one_as_its_element_and_writes_the_list() {
+        let (spec, document) = valued();
+        let (mut store, numbering, mut loaded, mut held, pairs) = loaded(&spec, &document);
+        let lists_of_one = |loaded: &Loaded| {
+            let pool = &loaded.values;
+            (0..)
+                .map_while(|at| pool.id(at))
+                .filter(|&id| matches!(pool.as_array(id), Some(Elements::One(_))))
+                .count()
+        };
+        let defined = loaded.index("definedAt").expect("an overlay");
+        let mut values = 0;
+        loaded
+            .each_at(defined, &mut |_, _, held| {
+                values += held.len();
+                Ok(())
+            })
+            .expect("values");
+        assert_eq!((values, lists_of_one(&loaded)), (40, 0));
+        let pool = loaded.values.len();
+        let blocks = write_loaded(&mut loaded).expect("overlays").blocks(&spec);
+        let text = Pieces::new(spec.clone(), numbering.clone(), blocks).text(store.records());
+        assert_eq!(text, document);
+        let beneath = Some((&mut loaded, &numbering, pairs.as_slice()));
+        assert_eq!(micrograph(&mut store, &mut held, beneath), document);
+        assert_eq!((loaded.values.len(), lists_of_one(&loaded)), (pool, 0));
     }
 
     #[test]

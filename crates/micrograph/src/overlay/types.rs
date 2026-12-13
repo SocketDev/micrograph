@@ -321,6 +321,17 @@ impl ValueType {
         matches!(at, ValueType::Union(_))
     }
 
+    /// Whether a value of the type may be a list.
+    pub fn may_list(&self) -> bool {
+        match self.named() {
+            ValueType::List { .. } | ValueType::Json => true,
+            ValueType::Union(alternatives) => alternatives
+                .iter()
+                .any(|(_, each)| deeper(|| each.may_list())),
+            _ => false,
+        }
+    }
+
     fn named(&self) -> &ValueType {
         let mut at = self;
         while let ValueType::Named { value, .. } = at {

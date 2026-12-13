@@ -175,6 +175,10 @@ impl Nodes {
             end.packed += 1;
         }
         self.truncate(end);
+        self.shrink_to_fit();
+    }
+
+    fn shrink_to_fit(&mut self) {
         self.packed.shrink_to_fit();
         self.numbers.shrink_to_fit();
         self.spans.shrink_to_fit();
@@ -1137,6 +1141,13 @@ impl Pool {
         {
             self.absent = None;
         }
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        self.nodes.shrink_to_fit();
+        self.elements.shrink_to_fit();
+        self.members.shrink_to_fit();
+        self.strings.shrink_to_fit();
     }
 
     /// Keeps the values `roots` hold and drops the rest, in place, its index
