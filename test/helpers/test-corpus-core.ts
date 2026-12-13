@@ -24,11 +24,19 @@ export async function valueCoreProblems(spec: GraphSpec, doc: unknown): Promise<
   return graphCoreProblems(spec, documentText(doc))
 }
 
-function atlasCases(): Omit<CoreCase, 'spec' | 'from'>[] {
-  const spec = corpusSpec('atlas')
-  const atlas = laidOut(spec, atlasList())
-  const unreachable = (...places: [string, number][]) =>
-    places.map(([block, at]) => ({ rule: 'A9', block, at, detail: 'not reachable from a map' }))
+function atlasCases(name: string, roots: readonly string[]): Omit<CoreCase, 'spec' | 'from'>[] {
+  const atlas = laidOut(corpusSpec(name), atlasList())
+  const detail = `not reachable from ${roots.map(kind => `a ${kind}`).join(' or ')}`
+  const unreachable = (...nodes: [string, number][]) =>
+    nodes.filter(([block]) => !roots.includes(block)).map(([block, at]) => ({ rule: 'A9', block, at, detail }))
+  return [...atlasCasesOf(atlas, unreachable), placeNoStopIsAt(unreachable(['place', 3]))].map(each => ({
+    ...each,
+    name: each.name.replace(/^atlas\//, `${name}/`),
+  }))
+}
+
+// A place no stop is at, after the atlas's places.
+function placeNoStopIsAt(expected: readonly GraphProblem[]): Omit<CoreCase, 'spec' | 'from'> {
   const shifted = (record: Record<string, unknown>): Record<string, unknown> =>
     Object.fromEntries(
       Object.entries(record).map(([name, value]) => [
@@ -40,6 +48,21 @@ function atlasCases(): Omit<CoreCase, 'spec' | 'from'>[] {
             : value,
       ]),
     )
+  return {
+    name: 'atlas/place-no-stop-is-at',
+    document: laidOut(corpusSpec('atlas'), [
+      ...atlasList().slice(0, 3),
+      { type: 'place', code: 'D' },
+      ...atlasList().slice(3).map(shifted),
+    ]),
+    expected,
+  }
+}
+
+function atlasCasesOf(
+  atlas: Doc,
+  unreachable: (...places: [string, number][]) => GraphProblem[],
+): Omit<CoreCase, 'spec' | 'from'>[] {
   return [
     { name: 'atlas/valid', document: atlas, expected: [] },
     {
@@ -129,15 +152,6 @@ function atlasCases(): Omit<CoreCase, 'spec' | 'from'>[] {
       document: changedAtlas(9, { type: 'route', label: 'main', starts: [5] }),
       expected: [...unreachable(['stop', 3], ['detour', 0]), { rule: 'A8', block: 'route', at: 1, detail: 'equal to route 0' }],
     },
-    {
-      name: 'atlas/place-no-stop-is-at',
-      document: laidOut(spec, [
-        ...atlasList().slice(0, 3),
-        { type: 'place', code: 'D' },
-        ...atlasList().slice(3).map(shifted),
-      ]),
-      expected: unreachable(['place', 3]),
-    },
   ]
 }
 
@@ -184,7 +198,8 @@ export function coreCases(): CoreCase[] {
   const of = (spec: string, cases: readonly Omit<CoreCase, 'spec' | 'from'>[]): CoreCase[] =>
     cases.map(each => ({ ...each, from: 'construction', spec }))
   return [
-    ...of('atlas', atlasCases()),
+    ...of('atlas', atlasCases('atlas', ['map'])),
+    ...of('atlas-places', atlasCases('atlas-places', ['place', 'map'])),
     ...of('micro-sbom', [...microSBOMCases(), { name: 'micro-sbom/self-dependency', document: SELF_DEPENDENT, expected: [] }]),
     ...of('micro-sbom-acyclic', [
       {

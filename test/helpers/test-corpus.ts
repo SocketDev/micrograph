@@ -6,7 +6,7 @@ import { MICRO_SBOM_SPEC, isObject } from '../../src/format/document.js'
 import { MICRO_SBOM_SUBJECT_KINDS } from '../../src/format/micro-sbom.generated.js'
 import { compileOverlaySet } from '../../src/graph/graph-spec.js'
 import { MICRO_SBOM_OVERLAYS, checkGraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
-import { ATLAS, ATLAS_HOPS, ATLAS_REACH } from './test-atlas-docs.js'
+import { ATLAS, ATLAS_HOPS, ATLAS_PLACES, ATLAS_REACH } from './test-atlas-docs.js'
 import { microSBOMSpecAcyclic, microSBOMSpecExtended, microSBOMSpecReadingDirect, microSBOMSpecWithout } from './test-domain.js'
 import { canonicalJson } from '../../src/util/canonical-json.js'
 
@@ -31,6 +31,7 @@ export const CORPUS_SPECS: Readonly<Record<string, () => GraphSpec>> = {
   atlas: () => ATLAS,
   'atlas-reach': () => ATLAS_REACH,
   'atlas-with-hops': () => ATLAS_HOPS,
+  'atlas-places': () => ATLAS_PLACES,
 }
 
 export function corpusSpec(name: string): GraphSpec {

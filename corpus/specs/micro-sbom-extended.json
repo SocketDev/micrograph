@@ -388,7 +388,9 @@
       "declaration": "d"
     }
   },
-  "roots": "producer",
+  "roots": [
+    "producer"
+  ],
   "nodeRules": [
     {
       "rule": "W14",

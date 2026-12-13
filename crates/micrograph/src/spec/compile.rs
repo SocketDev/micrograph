@@ -44,6 +44,25 @@ impl Scope<'_> {
     }
 }
 
+/// The root kinds, distinct and ascending, so their nodes are met in rank order.
+fn compile_roots(scope: &Scope, value: Option<&Json>) -> Compiled<Vec<i32>> {
+    let names = texts(value, "roots")?;
+    if names.is_empty() {
+        return fail("roots", "is empty");
+    }
+    let mut roots = Vec::with_capacity(names.len());
+    for (index, name) in names.iter().enumerate() {
+        let at = format!("roots[{index}]");
+        let kind = scope.kind_by_name(name, &at)?;
+        if roots.contains(&kind) {
+            return fail(at, format!("repeats {name}"));
+        }
+        roots.push(kind);
+    }
+    roots.sort_unstable();
+    Ok(roots)
+}
+
 impl Spec {
     /// Compiles a spec from its JSON text, refusing one that names what it
     /// does not have or whose paths meet the wrong kinds.
@@ -125,10 +144,10 @@ pub(super) fn compile(json: &Json) -> Compiled<Spec> {
         None => None,
         Some(within) => Some(compile_reached_within(&scope, within)?),
     };
-    let roots = scope.kind_named(member(spec, "roots"), "roots")?;
+    let roots = compile_roots(&scope, member(spec, "roots"))?;
     let numbering = match member(spec, "numbering") {
         None => None,
-        Some(numbering) => Some(compile_numbering(&scope, roots, numbering)?),
+        Some(numbering) => Some(compile_numbering(&scope, &roots, numbering)?),
     };
     let rebinding = match member(spec, "rebinding") {
         None => None,

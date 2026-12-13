@@ -250,7 +250,7 @@
       "declaration": "d"
     }
   },
-  "roots": "map",
+  "roots": ["map"],
   "nodeRules": [
     {
       "rule": "A10",

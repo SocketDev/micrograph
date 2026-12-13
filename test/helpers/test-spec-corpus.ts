@@ -191,6 +191,18 @@ const ACCEPTED: readonly Authored[] = [
     set('kinds.4.forms.3.absent', ['dependsOn', 'dependsOn']),
   ]],
   ['a fractional version', ATLAS, [set('version', 1.5)]],
+  ['two root kinds', ATLAS, [set('roots', ['place', 'map'])]],
+  ['numbering from two root kinds', MICRO_SBOM, [set('roots', ['workspace', 'producer']), set('numbering.roots.-', ['unreached'])]],
+  ['numbering from a path one of two root kinds takes', ATLAS, [
+    set('kinds.0.slots.-', { role: 'starts', arity: 'set', target: 'region' }),
+    set('kinds.0.keys.starts', 's'),
+    set('roots', ['place', 'route']),
+    set('numbering', { rule: 'A13', kind: 'stop', step: 'next', roots: [['starts']] }),
+  ]],
+  ['numbering of a root kind, with no paths', ATLAS, [
+    set('roots', ['stop', 'map']),
+    set('numbering', { rule: 'A13', kind: 'stop', step: 'next', roots: [] }),
+  ]],
   ['a slot no form renames, of a name objects inherit', ATLAS, [
     set('kinds.1.slots.-', { role: 'constructor', arity: 'set', target: 'stop' }),
     set('kinds.1.keys.constructor', 'c'),
@@ -407,7 +419,11 @@ const REFUSED: readonly Authored[] = [
   ['reached-within of no rule', MICRO_SBOM, [drop('reachedWithin.rule')], 'Spec reachedWithin.rule: is no string'],
   ['reached-within stepping to two kinds', MICRO_SBOM, [set('reachedWithin.step', 'subject')], 'Spec reachedWithin.step: steps through subject of dependency to more than one kind'],
 
-  ['roots of no kind', MICRO_SBOM, [set('roots', 'producers')], 'Spec roots: names no kind producers'],
+  ['roots of no list', MICRO_SBOM, [set('roots', 'producer')], 'Spec roots: is no list'],
+  ['roots of none', MICRO_SBOM, [set('roots', [])], 'Spec roots: is empty'],
+  ['roots of no kind', MICRO_SBOM, [set('roots', ['producers'])], 'Spec roots[0]: names no kind producers'],
+  ['a root kind twice', MICRO_SBOM, [set('roots', ['producer', 'package', 'producer'])], 'Spec roots[2]: repeats producer'],
+  ['numbering from no root', MICRO_SBOM, [set('roots', ['package', 'producer']), set('numbering.roots.-', ['members'])], 'Spec numbering.roots: names no slot members of producer or package'],
   ['numbering of no object', MICRO_SBOM, [set('numbering', true)], 'Spec numbering: is no object'],
   ['numbering of no kind', MICRO_SBOM, [set('numbering.kind', 'dependencies')], 'Spec numbering.kind: names no kind dependencies'],
   ['numbering with no roots', MICRO_SBOM, [set('numbering.roots', [])], 'Spec numbering.roots: is empty'],

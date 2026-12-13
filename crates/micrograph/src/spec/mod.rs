@@ -160,7 +160,8 @@ pub struct Numbering {
     pub rule: String,
     pub kind: i32,
     pub step: usize,
-    pub roots: Vec<PathTrie>,
+    /// Per root kind, in `Spec::roots`' order, the paths that start at it.
+    pub roots: Vec<Vec<PathTrie>>,
 }
 
 #[derive(Clone, Copy)]
@@ -438,7 +439,8 @@ pub struct Spec {
     pub declarations: RecordBlock,
     pub chunks: RecordBlock,
     pub overlays: RecordBlock,
-    pub roots: i32,
+    /// The kinds every node is reachable from, ascending.
+    pub roots: Vec<i32>,
     pub string_columns: usize,
     pub node_rules: Vec<Vec<NodeRule>>,
     pub cycles: EdgeSet,

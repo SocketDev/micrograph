@@ -45,7 +45,7 @@ pub const ROUTES: &str = r#"{
             ]
         }
     ],
-    "roots": "route",
+    "roots": ["route"],
     "nodeRules": [],
     "cycles": { "rule": "R9", "through": [] },
     "references": { "rule": "R9", "forward": [] },
@@ -99,7 +99,7 @@ pub const LINES: &str = r#"{
             "slots": [{ "role": "starts", "arity": "ordered", "target": "stop" }]
         }
     ],
-    "roots": "route",
+    "roots": ["route"],
     "nodeRules": [],
     "cycles": { "rule": "R9", "through": [] },
     "references": { "rule": "R9", "forward": [] },
