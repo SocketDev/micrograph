@@ -40,7 +40,7 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
   - Edges are `s`'s reading edges, plus `(s, n) → (s′, r)` for each source `s′` that `n` enters and each `r` in `roots(s′)`.
   - A crossing node's own steps are still followed.
   - Without `e`, crossing nodes are ordinary nodes and states are `(s, n)` of one source.
-- **Subjects:** a subject of kind `K` is a path of positions, one per level of `K` (RS §8, which writes each as an index in its block). Subjects of `K` are ordered as RS §8 orders them.
+- **Subjects:** a subject of kind `K` is a path of positions, one per level of `K` (RS §8, which writes each as an index in its block). Subjects of `K` are ordered as RS §8 orders them. Refused (`spec`) where a subject kind has no levels.
 - **Lifts** take a subject to one subject of another kind, or to none. A spec declares each lift in `lifts` as `{from, to, form}`, and is refused (`spec`) where a lift's kinds do not fit its form:
   - **end:** drop the last position; `to`'s levels are `from`'s without the last.
   - **level:** drop the second-to-last position; `to` replaces a slot level and the walk below it with a union that walks each entry of that slot.

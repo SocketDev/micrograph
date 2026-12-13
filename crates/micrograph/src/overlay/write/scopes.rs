@@ -5,18 +5,9 @@ use foldhash::fast::RandomState;
 use hashbrown::HashTable;
 
 use crate::overlay::json::Id;
+use crate::spec::split_subject;
 use crate::util::narrow::Narrow;
 use crate::util::seeded::HashMap;
-
-// The last node of a subject of no levels: no node is negative.
-const NO_LAST: i32 = -1;
-
-fn split(path: &[i32]) -> (&[i32], i32) {
-    match path.split_last() {
-        Some((&last, prefix)) => (prefix, last),
-        None => (path, NO_LAST),
-    }
-}
 
 /// A held subject: its scope and its last node.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -338,14 +329,14 @@ impl Overlay {
 
     /// The subject `path` names, its position among its scope's subjects, and its first value.
     pub fn place(&self, seed: &RandomState, path: &[i32]) -> Option<(Subject, usize, Id)> {
-        let (prefix, last) = split(path);
+        let (&last, prefix) = path.split_last()?;
         let scope = self.scope(seed, prefix)?;
         let (position, value) = self.scopes[scope as usize].find(last)?;
         Some((Subject { scope, last }, position, self.first(value)))
     }
 
     pub fn named(&self, scope: u32, position: usize, path: &[i32]) -> Option<Id> {
-        let (prefix, last) = split(path);
+        let (&last, prefix) = path.split_last()?;
         let (held, value) = self.scopes[scope as usize].at(position)?;
         (held == last && self.scope_path(scope) == prefix).then(|| self.first(value))
     }
@@ -445,7 +436,7 @@ impl Overlay {
 
     /// Holds a subject `path` names that it does not hold yet.
     pub fn add(&mut self, seed: &RandomState, path: &[i32], value: Id) -> Subject {
-        let (prefix, last) = split(path);
+        let (prefix, last) = split_subject(path);
         let scope = self.intern_scope(seed, prefix);
         let index = self.index_of(seed, value);
         self.scopes[scope as usize].insert(last, index);
@@ -485,9 +476,7 @@ impl Overlay {
     pub fn path(&self, subject: Subject, path: &mut Vec<i32>) {
         path.clear();
         path.extend_from_slice(self.scope_path(subject.scope));
-        if self.width > 0 {
-            path.push(subject.last);
-        }
+        path.push(subject.last);
     }
 
     /// Keeps each scope's subjects in one run, for `place` to search once.

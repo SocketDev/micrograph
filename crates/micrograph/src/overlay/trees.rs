@@ -188,9 +188,6 @@ impl Trees {
         let depth = self.depth(kind)?;
         let mut path = Vec::with_capacity(depth);
         let mut count = 0.0;
-        if depth == 0 {
-            return Ok(count);
-        }
         let mut stack: Vec<(List, usize)> = vec![(self.list(kind, 0, &path)?, 0)];
         while let Some((list, next)) = stack.last_mut() {
             let Some(&node) = list.get(*next) else {

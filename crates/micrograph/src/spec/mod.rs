@@ -320,11 +320,24 @@ pub struct Subject {
     pub keys: Vec<String>,
 }
 
+pub fn split_subject(path: &[i32]) -> (&[i32], i32) {
+    let (&last, scope) = path
+        .split_last()
+        .expect("a spec refuses a subject kind of no levels");
+    (scope, last)
+}
+
 impl Subject {
+    pub fn last(&self) -> &Level {
+        self.levels
+            .last()
+            .expect("a spec refuses a subject kind of no levels")
+    }
+
     pub fn paired(&self) -> bool {
         matches!(
-            self.levels.last(),
-            Some(Level::Walk { .. } | Level::Union { .. } | Level::Reach { .. })
+            self.last(),
+            Level::Walk { .. } | Level::Union { .. } | Level::Reach { .. }
         )
     }
 
