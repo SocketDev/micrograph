@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::graph::records::Records;
+use crate::macrograph::digest::{Digest, canonical};
 use crate::macrograph::layout::{JsonPart, Layout, Shape, Tree, compact};
 use crate::overlay::declarations::{Declared, known_members};
 use crate::overlay::error::Read;
@@ -501,6 +502,22 @@ impl MacrographText {
         let mut out = String::new();
         compact(&mut tree, &part, false, &mut out)?;
         Ok(Some(out))
+    }
+
+    /// The SHA-256 of the macrograph's canonical JSON (§6).
+    pub fn digest(&mut self, held: &mut Held) -> Read<[u8; 32]> {
+        let object = self
+            .root
+            .iter()
+            .map(|(name, part)| (Name::Static(name), part.clone()))
+            .collect();
+        let mut tree = Writing {
+            state: &mut self.state,
+            held,
+        };
+        let mut digest = Digest::default();
+        canonical(&mut tree, &Part::Object(object), &mut digest)?;
+        Ok(digest.finish())
     }
 
     /// The whole text left.
@@ -1089,6 +1106,14 @@ impl Tree for Writing<'_> {
             Name::Shared(name) => name,
             Name::Value(symbol) => self.held.pool().name(*symbol),
         }
+    }
+
+    fn canonical(&mut self, part: &Part, out: &mut String) -> bool {
+        let Part::Value(id) = part else {
+            return false;
+        };
+        self.held.pool().write(*id, out);
+        true
     }
 
     fn shape(&mut self, part: &Part, _: bool) -> Read<Shape> {

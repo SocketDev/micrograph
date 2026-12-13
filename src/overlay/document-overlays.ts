@@ -75,10 +75,11 @@ export function graphOverlayEngineError(
   error: unknown,
   refuse: (rule: string, message: string) => Error = (rule, message) => new GraphRecordError(rule, message),
 ): unknown {
-  return engineError(error, refuse, overlayError)
+  return engineError(error, refuse, graphOverlayRefusal)
 }
 
-function overlayError(kind: string, rule: string | undefined, message: string): Error | undefined {
+/** An engine refusal of kind `overlay`, as `engineError` reads kinds other than its own. */
+export function graphOverlayRefusal(kind: string, rule: string | undefined, message: string): Error | undefined {
   if (kind !== 'overlay' || rule === undefined || !isGraphOverlayRule(rule)) {
     return undefined
   }

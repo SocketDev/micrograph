@@ -37,6 +37,11 @@ pub trait Tree {
     ) -> Read<(Option<Self::Name>, Self::Part)>;
 
     fn name<'n>(&'n self, name: &'n Self::Name) -> &'n str;
+
+    /// Writes `part`'s canonical JSON (§6) where the tree has it whole; false where it does not.
+    fn canonical(&mut self, _part: &Self::Part, _out: &mut String) -> bool {
+        false
+    }
 }
 
 // Members below these keep code-unit order, whatever order a host gave them in.

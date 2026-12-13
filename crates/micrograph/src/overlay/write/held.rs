@@ -729,6 +729,10 @@ impl Held {
         &self.owners
     }
 
+    pub(crate) fn owners_mut(&mut self) -> &mut Owners {
+        &mut self.owners
+    }
+
     /// Refuses a write while an atomic batch is open, once the store has
     /// rolled back nodes values name, or of a store holding what its spec
     /// does not know.

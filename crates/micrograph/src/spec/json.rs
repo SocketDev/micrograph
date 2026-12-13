@@ -3,6 +3,7 @@ use std::fmt;
 use rustc_hash::FxHashSet;
 
 use crate::util::i_json::{GRAPH_MAX_DEPTH, has_lone_surrogate, is_noncharacter, nests_too_deep};
+use crate::util::js::array_index;
 use serde::de::{Deserialize, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 
 /// A JSON value with its members in the order the text gives them.
@@ -96,14 +97,6 @@ pub fn entries(members: &Members) -> Vec<(&str, &Json)> {
         .map(|(_, key, value)| (key, value))
         .chain(named)
         .collect()
-}
-
-fn array_index(key: &str) -> Option<u32> {
-    let canonical = key == "0" || (!key.starts_with('0') && !key.is_empty());
-    if !canonical || !key.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    key.parse::<u32>().ok().filter(|&index| index != u32::MAX)
 }
 
 impl<'de> Deserialize<'de> for Json {
