@@ -1,0 +1,325 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Barrier, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
+
+use serde::Deserialize;
+
+use micrograph::{
+    Engine, LIMITS, Meter, Node, Overlays, ParamValue, Plan, RUN_CHUNK_BYTES, Records, RunOptions,
+    Spec,
+};
+
+use crate::{
+    Queries, cache_limit, engine_of, failed, mb, memory_limit, overlays, peak, peak_from_now,
+    plans, read, uncounted,
+};
+
+struct Query {
+    name: String,
+    node: Node,
+    plan: Plan,
+    params: Vec<(String, Vec<String>)>,
+}
+
+struct Mix {
+    spec: Arc<Spec>,
+    path: String,
+    overlays: Overlays,
+    queries: Vec<Query>,
+}
+
+impl Mix {
+    fn read(dir: &str) -> Result<Mix, String> {
+        let spec = Arc::new(
+            Spec::compile(&read(&format!("{dir}/spec.json"))?).map_err(|e| e.to_string())?,
+        );
+        let overlays = overlays(dir, &spec)?;
+        let listed = Queries::read(dir)?;
+        let mut queries = Vec::new();
+        for (name, node, plan) in plans(&spec, &overlays, &listed)? {
+            let params = plan
+                .params
+                .iter()
+                .map(|param| {
+                    let values = listed.params.get(param).cloned();
+                    values
+                        .map(|values| (param.clone(), values))
+                        .ok_or_else(|| format!("The queries give no parameter {param}"))
+                })
+                .collect::<Result<_, _>>()?;
+            queries.push(Query {
+                name,
+                node,
+                plan,
+                params,
+            });
+        }
+        Ok(Mix {
+            spec,
+            path: format!("{dir}/doc.json"),
+            overlays,
+            queries,
+        })
+    }
+
+    // Each engine reads the document into records of its own, as a host's engines do.
+    fn engine(&self) -> Result<Mutex<Engine>, String> {
+        let bytes =
+            std::fs::read(&self.path).map_err(|problem| format!("{}: {problem}", self.path))?;
+        let records = Arc::new(Records::parse(&self.spec, bytes).map_err(failed)?);
+        let engine = engine_of(&self.spec, records, &self.overlays)?;
+        cache_limit(&engine)?;
+        Ok(Mutex::new(engine))
+    }
+}
+
+fn locked<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Deserialize)]
+struct End {
+    error: Option<Failed>,
+}
+
+#[derive(Deserialize)]
+struct Failed {
+    kind: String,
+}
+
+#[derive(Default)]
+struct Ran {
+    ms: Vec<(usize, f64)>,
+    failed: BTreeMap<String, usize>,
+}
+
+impl Ran {
+    fn fail(&mut self, what: String) {
+        *self.failed.entry(what).or_default() += 1;
+    }
+
+    fn absorb(&mut self, other: Ran) {
+        self.ms.extend(other.ms);
+        for (what, count) in other.failed {
+            *self.failed.entry(what).or_default() += count;
+        }
+    }
+}
+
+// As a host runs a query: one call at a time on the engine for its start,
+// each chunk and each listing, so runs of other clients interleave between them.
+fn run(
+    mix: &Mix,
+    engine: &Mutex<Engine>,
+    at: usize,
+    limit: f64,
+    ran: &mut Ran,
+) -> Result<(), String> {
+    let query = &mix.queries[at];
+    let asked = Instant::now();
+    let meter = Meter {
+        budget: f64::INFINITY,
+        time_limit_ms: f64::INFINITY,
+        memory_limit: limit,
+        asked,
+    };
+    let options = RunOptions {
+        params: query
+            .params
+            .iter()
+            .map(|(name, values)| (name.clone(), ParamValue::Many(values.clone())))
+            .collect(),
+        limits: LIMITS,
+        meter,
+    };
+    let mut cursor = locked(engine)
+        .start(&query.node, &query.plan, &options, mix.overlays.clone())
+        .map_err(failed)?;
+    loop {
+        let chunk = cursor
+            .next(&mut locked(engine), RUN_CHUNK_BYTES, usize::MAX)
+            .map_err(failed)?;
+        if chunk.end {
+            let end: End = serde_json::from_str(&chunk.json).map_err(|e| e.to_string())?;
+            if let Some(Failed { kind }) = end.error {
+                ran.fail(format!("{} {kind}", query.name));
+                return Ok(());
+            }
+            break;
+        }
+        let meter = &options.meter;
+        let sets = chunk.handles.sets.iter();
+        let universes = chunk.handles.universes.iter();
+        let listings = sets
+            .map(|set| locked(engine).subject_paths(set, meter, usize::MAX))
+            .chain(
+                universes
+                    .map(|universe| locked(engine).universe_listing(universe, meter, usize::MAX)),
+            );
+        for listing in listings {
+            if listing.map_err(failed)?.starts_with(r#"{"ok":false"#) {
+                ran.fail(format!("{} listing", query.name));
+                return Ok(());
+            }
+        }
+    }
+    ran.ms.push((at, asked.elapsed().as_secs_f64() * 1000.0));
+    Ok(())
+}
+
+fn rounds(
+    mix: &Mix,
+    engine: &Mutex<Engine>,
+    first: usize,
+    rounds: usize,
+    limit: f64,
+) -> Result<Ran, String> {
+    let mut ran = Ran::default();
+    let count = mix.queries.len();
+    for _ in 0..rounds {
+        for at in 0..count {
+            run(mix, engine, (first + at) % count, limit, &mut ran)?;
+        }
+    }
+    Ok(ran)
+}
+
+fn joined<T>(handle: std::thread::ScopedJoinHandle<'_, Result<T, String>>) -> Result<T, String> {
+    handle.join().map_err(|_| "a client panicked".to_string())?
+}
+
+fn quantile(sorted: &[f64], q: f64) -> f64 {
+    let at = (sorted.len().saturating_sub(1) as f64 * q).round() as usize;
+    sorted.get(at).copied().unwrap_or(f64::NAN)
+}
+
+fn measure(
+    mix: &Mix,
+    shared: bool,
+    clients: usize,
+    count: usize,
+    counted: bool,
+) -> Result<(), String> {
+    let engines = (0..if shared { 1 } else { clients })
+        .map(|_| mix.engine())
+        .collect::<Result<Vec<_>, _>>()?;
+    let limit = {
+        let engine = locked(&engines[0]);
+        memory_limit(&engine, engine.default_memory_limit())?
+    };
+    let cold = Instant::now();
+    std::thread::scope(|scope| {
+        let warming: Vec<_> = engines
+            .iter()
+            .map(|engine| scope.spawn(move || rounds(mix, engine, 0, 1, limit)))
+            .collect();
+        warming
+            .into_iter()
+            .try_for_each(|warming| joined(warming).map(drop))
+    })?;
+    let cold_ms = cold.elapsed().as_secs_f64() * 1000.0;
+    let start = peak_from_now();
+    let barrier = Barrier::new(clients + 1);
+    let (ran, wall) = std::thread::scope(|scope| {
+        let barrier = &barrier;
+        let engines = &engines;
+        let running: Vec<_> = (0..clients)
+            .map(|client| {
+                scope.spawn(move || {
+                    let engine = &engines[client % engines.len()];
+                    let first = client * mix.queries.len() / clients;
+                    barrier.wait();
+                    rounds(mix, engine, first, count, limit)
+                })
+            })
+            .collect();
+        barrier.wait();
+        let began = Instant::now();
+        let mut all = Ran::default();
+        for running in running {
+            all.absorb(joined(running)?);
+        }
+        Ok::<_, String>((all, began.elapsed().as_secs_f64()))
+    })?;
+    let runs_peak = peak().saturating_sub(start);
+    let cache: usize = engines
+        .iter()
+        .map(|engine| locked(engine).ledger().bytes())
+        .sum();
+    let mut by_query = vec![Vec::new(); mix.queries.len()];
+    for &(at, ms) in &ran.ms {
+        by_query[at].push(ms);
+    }
+    let mut mix_ms = 0.0;
+    for ms in by_query.iter_mut().filter(|ms| !ms.is_empty()) {
+        ms.sort_by(f64::total_cmp);
+        mix_ms += quantile(ms, 0.5);
+    }
+    let mut ms: Vec<f64> = ran.ms.iter().map(|&(_, ms)| ms).collect();
+    ms.sort_by(f64::total_cmp);
+    let (mode, warmed) = match shared {
+        true => ("one engine", "cold round"),
+        false => ("engines", "cold rounds at once"),
+    };
+    let bytes = match counted {
+        true => format!(
+            " | runs peak {} MB, counted peak {} MB, cache {} MB",
+            mb(runs_peak as f64),
+            mb((start + runs_peak) as f64),
+            mb(cache as f64)
+        ),
+        false => String::new(),
+    };
+    println!(
+        "{mode} k={clients}: runs {} in {wall:.2} s, {:.2} runs/s, median {:.1} ms, p90 {:.1} ms, mix {mix_ms:.1} ms, {warmed} {cold_ms:.0} ms{bytes}{}",
+        ms.len(),
+        ms.len() as f64 / wall,
+        quantile(&ms, 0.5),
+        quantile(&ms, 0.9),
+        failures(&ran.failed),
+    );
+    Ok(())
+}
+
+fn failures(failed: &BTreeMap<String, usize>) -> String {
+    if failed.is_empty() {
+        return String::new();
+    }
+    let listed: Vec<String> = failed
+        .iter()
+        .map(|(what, count)| format!("{what} x{count}"))
+        .collect();
+    format!(", failed: {}", listed.join(", "))
+}
+
+pub fn concurrent(dir: &str, mode: &str, clients: &str, rounds: usize) -> Result<(), String> {
+    let shared = match mode {
+        "one" => true,
+        "many" => false,
+        _ => return Err(format!("The mode is one or many, not {mode}")),
+    };
+    let clients: Vec<usize> = clients
+        .split(',')
+        .map(|count| count.parse::<usize>().ok().filter(|&count| count > 0))
+        .collect::<Option<_>>()
+        .ok_or_else(|| format!("The clients are counts above 0, comma-separated, not {clients}"))?;
+    if rounds == 0 {
+        return Err("A client runs the mix at least once".to_string());
+    }
+    let counted = std::env::var_os("UNCOUNTED").is_none();
+    let mix = Mix::read(dir)?;
+    if !counted {
+        uncounted();
+    }
+    if mix.queries.is_empty() {
+        return Err("no queries".to_string());
+    }
+    println!(
+        "{} queries, {rounds} round(s) per client",
+        mix.queries.len()
+    );
+    for count in clients {
+        measure(&mix, shared, count, rounds, counted)?;
+    }
+    Ok(())
+}
