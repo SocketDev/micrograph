@@ -339,6 +339,59 @@ describe('microSBOMMacrograph', () => {
     )
   })
 
+  it('writes a loaded document and values set since as the store that wrote it and set them', async () => {
+    const { store, producer, workspace, app, lib, appMain, libMain, usesA, a, b } = replaced(newStore())
+    const overlays = new MicroSBOMOverlays(store, HOST)
+    overlays.set('producer', [producer], { name: 'x' })
+    overlays.set('environment', [producer, workspace], { runtime: '1' })
+    overlays.set('definedAt', [producer, workspace, app], { file: 'app' })
+    overlays.set('declarations', [producer, workspace, app, usesA], { file: 'app' })
+    overlays.set('example.dev', [producer, workspace, app, appMain], true)
+    overlays.set('example.paths', [producer, workspace, app, appMain, usesA], 'p1')
+    overlays.set('example.paths', [producer, workspace, lib, libMain, usesA], 'p2')
+    overlays.set('example.notes', [producer, a], 'n1')
+    overlays.set('example.affects', [b], { id: 'EX-1' })
+    const loaded = await MicroSBOMOverlays.load(JSON.stringify(await overlays.document()), identity, HOST)
+    const [before, after] = [await store.numbering(), await loaded.store.numbering()]
+    const kinds = ['producer', 'workspace', 'member', 'dependencyGroup', 'dependency', 'package'] as const
+    const loadedNode = (node: number): number => {
+      for (const kind of kinds) {
+        const at = before.table(kind).indexOf(node)
+        if (at >= 0) {
+          return after.table(kind)[at] ?? -1
+        }
+      }
+      return -1
+    }
+    const change = (into: typeof overlays, nodeOf: (node: number) => number) => {
+      into.set('example.paths', [producer, workspace, app, appMain, usesA].map(nodeOf), 'p3')
+      into.claimOf('example.notes', [producer, a].map(nodeOf), 'n2')
+      into.set('example.dev', [producer, workspace, lib, libMain].map(nodeOf), false)
+      into.set('example.affects', [a].map(nodeOf), { id: 'EX-2' })
+    }
+    change(overlays, node => node)
+    change(loaded, loadedNode)
+    const written = macrographText(await microSBOMMacrograph(overlays))
+    expect(written).toContain('"p3"')
+    expect(macrographText(await microSBOMMacrograph(loaded))).toBe(written)
+  })
+
+  it('reads a loaded document on until its values change', async () => {
+    const { store, producer, workspace } = replaced(newStore())
+    const overlays = new MicroSBOMOverlays(store, HOST)
+    overlays.set('environment', [producer, workspace], { runtime: '1' })
+    const changed = await MicroSBOMOverlays.load(JSON.stringify(await overlays.document()), identity, HOST)
+    const [loadedProducer = -1] = (await changed.store.numbering()).table('producer')
+    const text = await changed.writtenMacrograph()
+    try {
+      expect(await text.next(16)).not.toBeNull()
+      changed.set('producer', [loadedProducer], { name: 'x' })
+      await expect(text.next(16)).rejects.toThrow(/changed since the text began/)
+    } finally {
+      text.close()
+    }
+  })
+
   it('refuses a value of a subject the document does not have', async () => {
     const { store, producer, workspace, app, appMain, bOnC2 } = replaced(
       newStore(),

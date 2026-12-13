@@ -679,6 +679,17 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   }
 
   private micrograph(): Promise<NativeText> {
+    return this.writtenOver((native, loaded, overlays) => native.write(loaded, overlays))
+  }
+
+  /**
+   * Runs `write` on the values held and the document's loaded overlays,
+   * where any written one has values none held stand for: each such overlay
+   * held paired with its index in the loaded ones.
+   */
+  protected writtenOver<T>(
+    write: (native: NativeHeld, loaded: NativeLoaded | null, overlays: number[]) => Promise<T>,
+  ): Promise<T> {
     this.refuseUnknown()
     const loaded = this.loaded
     return this.loadedTask(() =>
@@ -689,7 +700,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
             overlays.push(this.overlayOf(name), at)
           }
         }
-        return this.native.write(loaded && overlays.length > 0 ? loaded.native : null, overlays)
+        return write(this.native, loaded && overlays.length > 0 ? loaded.native : null, overlays)
       }),
     )
   }
@@ -1067,20 +1078,25 @@ export class MicroSBOMOverlays<P, Values> extends GraphOverlays<
    * charging the trees it reads to find subjects to `meter`.
    */
   macrographChunks(size = 1 << 16, meter?: GraphTreeMeter): AsyncGenerator<string> {
-    return this.written(size, () => this.writing(native => macrographOf(native, meter)))
+    return this.written(size, () => this.writtenMacrograph(meter))
   }
 
   /** The macrograph as `macrographChunks` writes it, to read a part at a time; close it once read. */
   writtenMacrograph(meter?: GraphTreeMeter): Promise<NativeMacrograph> {
-    return this.writing(native => macrographOf(native, meter))
+    return this.writtenOver((native, loaded, overlays) => macrographOf(native, loaded, overlays, meter))
   }
 }
 
-async function macrographOf(native: NativeHeld, meter: GraphTreeMeter | undefined): Promise<NativeMacrograph> {
+async function macrographOf(
+  native: NativeHeld,
+  loaded: NativeLoaded | null,
+  overlays: number[],
+  meter: GraphTreeMeter | undefined,
+): Promise<NativeMacrograph> {
   const limit = meter && meter.limit - meter.used
   let text: NativeMacrograph
   try {
-    text = await engine().macrographOf(native, limit ?? null)
+    text = await engine().macrographOf(native, loaded, overlays, limit ?? null)
   } catch (error) {
     const refused = graphOverlayEngineError(error)
     if (limit !== undefined && refused instanceof GraphBudgetError && refused.budget === 'treeBudget') {

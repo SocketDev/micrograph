@@ -598,22 +598,33 @@ impl NativeHeld {
         loaded: Option<&NativeLoaded>,
         overlays: Vec<u32>,
     ) -> napi::Result<Queued<HeldWriteTask>> {
+        Ok(Queued::new(HeldWriteTask {
+            store: self.store.clone(),
+            bound: self.bound.clone(),
+            overlays: self.paired(loaded, &overlays)?,
+            loaded: loaded.cloned(),
+        }))
+    }
+}
+
+impl NativeHeld {
+    /// `overlays` as pairs of a written overlay and its index in `loaded`'s,
+    /// refused unless `loaded` was read for its store.
+    pub(crate) fn paired(
+        &self,
+        loaded: Option<&NativeLoaded>,
+        overlays: &[u32],
+    ) -> napi::Result<Vec<(usize, usize)>> {
         if !overlays.len().is_multiple_of(2) {
             return Err(invalid("Overlays are paired".into()));
         }
         if loaded.is_some_and(|loaded| !Arc::ptr_eq(&self.store, &loaded.store)) {
             return Err(invalid("The overlays were read for another store".into()));
         }
-        let overlays = overlays
+        Ok(overlays
             .chunks(2)
             .map(|pair| (pair[0] as usize, pair[1] as usize))
-            .collect();
-        Ok(Queued::new(HeldWriteTask {
-            store: self.store.clone(),
-            bound: self.bound.clone(),
-            loaded: loaded.cloned(),
-            overlays,
-        }))
+            .collect())
     }
 }
 

@@ -10,11 +10,12 @@ use napi::{Env, Error, JsDeferred, JsValue, Status, Task, sys};
 use napi_derive::napi;
 
 use micrograph::{
-    DocumentText, Fail, Held, Imported, MacrographRefused, MacrographText, OverlayTreeMeter,
-    Refusal, Registry, Spec, Store, lay_out_macrograph,
+    Beneath, DocumentText, Fail, Held, Imported, Loaded, MacrographRefused, MacrographText,
+    OverlayTreeMeter, Refusal, Registry, Spec, Store, lay_out_macrograph,
 };
 
 use crate::held::{Bound, NativeHeld, unbroken_values};
+use crate::loaded::{self, NativeLoaded};
 use crate::overlay::{NativeRegistry, registries};
 use crate::pool::{Queued, leaving};
 use crate::store::{Shared, unbroken};
@@ -249,15 +250,24 @@ impl Task for ImportTask {
     }
 }
 
-/// The macrograph of a store and the values held on it, as text to read in
-/// pieces; `treeLimit`, the most dependencies it may read to find subjects.
+/// The macrograph of a store and the values held on it, and those of
+/// `loaded` where none held stand for them, as text to read in pieces.
+/// `overlays` pairs each written overlay with its index in `loaded`'s;
+/// `treeLimit`, the most dependencies it may read to find subjects.
 #[napi(ts_return_type = "Promise<NativeMacrograph>")]
-pub fn macrograph_of(held: &NativeHeld, tree_limit: Option<f64>) -> Queued<MacrographTask> {
-    Queued::new(MacrographTask {
+pub fn macrograph_of(
+    held: &NativeHeld,
+    loaded: Option<&NativeLoaded>,
+    overlays: Vec<u32>,
+    tree_limit: Option<f64>,
+) -> napi::Result<Queued<MacrographTask>> {
+    Ok(Queued::new(MacrographTask {
         store: held.store.clone(),
         bound: held.bound.clone(),
+        overlays: held.paired(loaded, &overlays)?,
+        loaded: loaded.filter(|_| !overlays.is_empty()).cloned(),
         tree_limit: tree_limit.unwrap_or(f64::INFINITY),
-    })
+    }))
 }
 
 /// A JSON value's text laid out as a macrograph is (§3a).
@@ -269,13 +279,42 @@ pub fn lay_out_macrograph_text(text: String) -> napi::Result<String> {
 pub struct MacrographTask {
     store: Shared,
     bound: Arc<Mutex<Bound>>,
+    loaded: Option<NativeLoaded>,
+    overlays: Vec<(usize, usize)>,
     tree_limit: f64,
+}
+
+type Members = Vec<(String, Option<u32>)>;
+
+// The text begun, the trees it read, and its own members with their lengths.
+fn begin(
+    held: &mut Held,
+    store: &mut Store,
+    meter: OverlayTreeMeter,
+    mut loaded: Option<(&mut loaded::Bound, &[(usize, usize)])>,
+) -> Result<(MacrographText, f64, Members), Refusal> {
+    let beneath = loaded.as_mut().map(|(read, overlays)| Beneath {
+        loaded: &mut read.loaded,
+        numbering: &read.numbering,
+        overlays,
+    });
+    let (mut text, reads) = held.macrograph(store, meter, beneath)?;
+    let members = text
+        .members()
+        .into_iter()
+        .map(|name| {
+            let loaded = loaded.as_mut().map(|(read, _)| &mut read.loaded);
+            let length = text.length(held, loaded, &name)?;
+            Ok((name, length.map(|length| length as u32)))
+        })
+        .collect::<Result<_, Refusal>>()?;
+    Ok((text, reads, members))
 }
 
 pub struct Begun {
     text: MacrographText,
     reads: f64,
-    members: Vec<(String, Option<u32>)>,
+    members: Members,
     size: usize,
     cuts: usize,
     revision: u64,
@@ -288,42 +327,39 @@ impl Task for MacrographTask {
     fn compute(&mut self) -> napi::Result<Begun> {
         let mut store = locked(&self.store);
         unbroken(&store)?;
+        if let Some(loaded) = &self.loaded {
+            loaded.intact_in(&store, None)?;
+        }
         let mut bound = locked(&self.bound);
         unbroken_values(&bound)?;
-        let bound = &mut *bound;
+        let held = &mut bound.held;
         let meter = OverlayTreeMeter::new(self.tree_limit);
-        // Neither changes but by caching, which a panic leaves whole.
-        match panic::catch_unwind(AssertUnwindSafe(|| {
-            bound.held.macrograph(&mut store.store, meter)
-        })) {
-            Ok(begun) => {
-                let (mut text, reads) = begun.map_err(overlay_refused)?;
-                let members = text
-                    .members()
-                    .into_iter()
-                    .map(|name| {
-                        let length = text.length(&mut bound.held, &name)?;
-                        Ok((name, length.map(|length| length as u32)))
-                    })
-                    .collect::<Result<_, Refusal>>()
-                    .map_err(overlay_refused)?;
-                Ok(Begun {
-                    text,
-                    reads,
-                    members,
-                    size: store.store.size(),
-                    cuts: store.store.cuts(),
-                    revision: bound.revision,
-                })
-            }
-            Err(cause) => Err(failed("macrograph writer", cause)),
-        }
+        let written = &mut store.store;
+        let mut read_bound = self.loaded.as_ref().map(|loaded| locked(&loaded.bound));
+        let loaded = self.loaded.as_ref().zip(read_bound.as_deref_mut());
+        let (text, reads, members) = guarded(loaded, |read| {
+            begin(
+                held,
+                written,
+                meter,
+                read.map(|read| (read, &self.overlays[..])),
+            )
+        })?;
+        Ok(Begun {
+            text,
+            reads,
+            members,
+            size: store.store.size(),
+            cuts: store.store.cuts(),
+            revision: bound.revision,
+        })
     }
 
     fn resolve(&mut self, _: Env, begun: Begun) -> napi::Result<NativeMacrograph> {
         Ok(NativeMacrograph {
             store: self.store.clone(),
             bound: self.bound.clone(),
+            loaded: self.loaded.clone(),
             size: begun.size,
             cuts: begun.cuts,
             revision: begun.revision,
@@ -341,11 +377,12 @@ impl Task for MacrographTask {
 pub struct NativeMacrograph {
     store: Shared,
     bound: Arc<Mutex<Bound>>,
+    loaded: Option<NativeLoaded>,
     size: usize,
     cuts: usize,
     revision: u64,
     reads: f64,
-    members: Vec<(String, Option<u32>)>,
+    members: Members,
     // None once a read failed, leaving the rest torn, or once closed.
     text: Arc<Mutex<Option<MacrographText>>>,
     closed: Arc<AtomicBool>,
@@ -356,6 +393,7 @@ impl NativeMacrograph {
         Queued::new(MacrographPieceTask {
             store: self.store.clone(),
             bound: self.bound.clone(),
+            loaded: self.loaded.clone(),
             size: self.size,
             cuts: self.cuts,
             revision: self.revision,
@@ -366,14 +404,16 @@ impl NativeMacrograph {
     }
 }
 
-// A read of the text, under the store's lock, then the values', then the text's.
+// A read of the text, under the store's lock, then the values', the loaded
+// overlays', and the text's.
 fn reading<T>(
     store: &Shared,
     bound: &Mutex<Bound>,
+    loaded: Option<&NativeLoaded>,
     (size, cuts, revision): (usize, usize, u64),
     text: &Mutex<Option<MacrographText>>,
     closed: &AtomicBool,
-    read: impl FnOnce(&mut MacrographText, &mut micrograph::Held) -> Result<T, Refusal>,
+    read: impl FnOnce(&mut MacrographText, &mut Held, Option<&mut Loaded>) -> Result<T, Refusal>,
 ) -> napi::Result<T> {
     let store = locked(store);
     unbroken(&store)?;
@@ -389,6 +429,7 @@ fn reading<T>(
             "The overlay values changed since the text began".into(),
         )));
     }
+    let mut read_bound = loaded.map(|loaded| locked(&loaded.bound));
     let mut slot = locked(text);
     if closed.load(Ordering::Acquire) {
         return Err(closed_error("text"));
@@ -398,14 +439,29 @@ fn reading<T>(
             "The text failed in an earlier read".into(),
         )));
     };
+    let held = &mut bound.held;
+    let answer = guarded(loaded.zip(read_bound.as_deref_mut()), |bound| {
+        read(text, held, bound.map(|bound| &mut bound.loaded))
+    });
     // A failed read may have written part of a line, so the rest would be torn.
-    let answer = panic::catch_unwind(AssertUnwindSafe(|| read(text, &mut bound.held)));
-    if !matches!(answer, Ok(Ok(_))) {
+    if answer.is_err() {
         *slot = None;
     }
-    match answer {
-        Ok(answer) => answer.map_err(overlay_refused),
-        Err(cause) => Err(failed("macrograph writer", cause)),
+    answer
+}
+
+// A read under `loaded`'s guard, which a panic leaves broken; without it,
+// a panic leaves the store and values whole, as neither changes but by caching.
+fn guarded<T>(
+    loaded: Option<(&NativeLoaded, &mut Option<loaded::Bound>)>,
+    read: impl FnOnce(Option<&mut loaded::Bound>) -> Result<T, Refusal>,
+) -> napi::Result<T> {
+    match loaded {
+        Some((loaded, bound)) => loaded.read_bound(bound, |bound| read(Some(bound))),
+        None => match panic::catch_unwind(AssertUnwindSafe(|| read(None))) {
+            Ok(answer) => answer.map_err(overlay_refused),
+            Err(cause) => Err(failed("macrograph writer", cause)),
+        },
     }
 }
 
@@ -462,6 +518,7 @@ impl NativeMacrograph {
 pub struct MacrographPieceTask {
     store: Shared,
     bound: Arc<Mutex<Bound>>,
+    loaded: Option<NativeLoaded>,
     size: usize,
     cuts: usize,
     revision: u64,
@@ -478,12 +535,13 @@ impl Task for MacrographPieceTask {
         reading(
             &self.store,
             &self.bound,
+            self.loaded.as_ref(),
             (self.size, self.cuts, self.revision),
             &self.text,
             &self.closed,
-            |text, held| match &self.read {
-                Read::Next(units) => text.next(held, *units),
-                Read::Json(name, at) => text.json(held, name, *at),
+            |text, held, loaded| match &self.read {
+                Read::Next(units) => text.next(held, loaded, *units),
+                Read::Json(name, at) => text.json(held, loaded, name, *at),
             },
         )
     }
