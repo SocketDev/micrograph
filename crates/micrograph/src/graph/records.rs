@@ -4,9 +4,10 @@ use crate::graph::layout::{Layout, Sink, read_layout};
 use crate::graph::members::{Light, Members};
 use crate::spec::{Arity, ParseStep, Spec};
 use crate::util::bytes::{HeapBytes, exact};
-use crate::util::i_json::text_break;
+use crate::util::i_json::{Census, i_json_census, text_refused};
 use crate::util::interner::{Interner, Symbol};
 use crate::util::js::number;
+use crate::util::narrow::Narrow;
 use crate::work::{Done, Fail};
 
 /// A document's node records by position, numbered across the node blocks;
@@ -14,8 +15,9 @@ use crate::work::{Done, Fail};
 #[derive(Clone)]
 pub struct Records {
     pub size: usize,
-    kinds: Vec<i32>,
-    forms: Vec<u32>,
+    // Each row's kind plus one, 0 for no record.
+    kinds: Narrow,
+    forms: Narrow,
     list_at: Vec<u32>,
     list_start: Vec<u32>,
     targets: Vec<i32>,
@@ -52,8 +54,8 @@ impl Default for Records {
     fn default() -> Self {
         Records {
             size: 0,
-            kinds: Vec::new(),
-            forms: Vec::new(),
+            kinds: Narrow::default(),
+            forms: Narrow::default(),
             list_at: vec![0],
             list_start: vec![0],
             targets: Vec::new(),
@@ -78,10 +80,10 @@ pub(crate) struct Parsed {
 
 impl Records {
     pub fn kind_of(&self, at: i32) -> i32 {
-        usize::try_from(at)
-            .ok()
-            .and_then(|at| self.kinds.get(at).copied())
-            .unwrap_or(-1)
+        match usize::try_from(at) {
+            Ok(at) if at < self.size => self.kinds.get(at) as i32 - 1,
+            _ => -1,
+        }
     }
 
     pub fn has(&self, at: i32) -> bool {
@@ -89,7 +91,7 @@ impl Records {
     }
 
     pub fn form_of(&self, at: i32) -> Option<usize> {
-        self.has(at).then(|| self.forms[at as usize] as usize)
+        self.has(at).then(|| self.forms.get(at as usize))
     }
 
     /// The targets a record lists in a slot of its form; none past its slots.
@@ -163,10 +165,10 @@ impl Records {
     ) -> Vec<Unbound> {
         let mut unbound = Vec::new();
         for at in 0..self.size {
-            let Some(kind) = spec.kind(self.kinds[at]) else {
+            let Some(kind) = spec.kind(self.kind_of(at as i32)) else {
                 continue;
             };
-            let form = &kind.forms[self.forms[at] as usize];
+            let form = &kind.forms[self.forms.get(at)];
             let first = self.list_at[at] as usize;
             for step in &form.parse {
                 let ParseStep::Slot { slot } = *step else {
@@ -203,9 +205,39 @@ impl Records {
         unbound
     }
 
+    /// Room for the node records `census` counts.
+    fn reserve(&mut self, spec: &Spec, census: &Census) {
+        let (mut rows, mut lists, mut targets, mut strings) = (0, 0, 0, 0);
+        for &kind in &spec.blocks {
+            let kind = &spec.kinds[kind as usize];
+            let Some((objects, numbers)) = census.of(&kind.block_key) else {
+                continue;
+            };
+            let mut keys: Vec<&str> = kind
+                .forms
+                .iter()
+                .flat_map(|form| form.slots.iter().map(|slot| slot.key.as_str()))
+                .collect();
+            keys.sort_unstable();
+            keys.dedup();
+            let slots = kind.forms.iter().map(|form| form.slots.len()).max();
+            rows += objects;
+            lists += objects * slots.unwrap_or(0);
+            targets += keys.into_iter().map(numbers).sum::<usize>();
+            strings += objects * kind.strings.len();
+        }
+        self.kinds.reserve_exact(rows);
+        self.forms.reserve_exact(rows);
+        self.list_at.reserve_exact(rows);
+        self.string_at.reserve_exact(rows);
+        self.list_start.reserve_exact(lists);
+        self.targets.reserve_exact(targets);
+        self.strings.reserve_exact(strings);
+    }
+
     pub(crate) fn shrink_to_fit(&mut self) {
-        exact(&mut self.kinds);
-        exact(&mut self.forms);
+        self.kinds.exact();
+        self.forms.exact();
         exact(&mut self.list_at);
         exact(&mut self.list_start);
         exact(&mut self.targets);
@@ -224,8 +256,8 @@ impl Records {
         };
         Records {
             size: 0,
-            kinds: Vec::with_capacity(size),
-            forms: Vec::with_capacity(size),
+            kinds: Narrow::with_capacity(size, from.kinds.most()),
+            forms: Narrow::with_capacity(size, from.forms.most()),
             list_at: reserved(size + 1, 0),
             list_start: reserved(lists + 1, 0),
             targets: Vec::with_capacity(from.list_start[lists] as usize),
@@ -236,7 +268,7 @@ impl Records {
     }
 
     pub(crate) fn push_none(&mut self) {
-        self.kinds.push(-1);
+        self.kinds.push(0);
         self.forms.push(0);
         self.close();
     }
@@ -386,8 +418,8 @@ impl Records {
         strings: &[Option<Symbol>],
         lists: impl IntoIterator<Item = &'a [i32]>,
     ) {
-        self.kinds.push(kind as i32);
-        self.forms.push(form as u32);
+        self.kinds.push(kind + 1);
+        self.forms.push(form);
         for list in lists {
             self.targets.extend_from_slice(list);
             self.list_start.push(self.targets.len() as u32);
@@ -405,8 +437,8 @@ impl Records {
         self.targets.truncate(self.list_start[lists] as usize);
         self.list_start.truncate(lists + 1);
         self.strings.truncate(self.string_at[size] as usize);
-        self.kinds.truncate(size);
-        self.forms.truncate(size);
+        self.kinds.resize(size);
+        self.forms.resize(size);
         self.list_at.truncate(size + 1);
         self.string_at.truncate(size + 1);
         self.size = size;
@@ -498,10 +530,8 @@ pub(crate) struct Unbound {
 
 impl Unbound {
     fn slot<'s>(&self, spec: &'s Spec, records: &Records) -> Option<&'s crate::spec::Slot> {
-        let kind = spec.kind(records.kinds[self.at])?;
-        kind.forms[records.forms[self.at] as usize]
-            .slots
-            .get(self.slot)
+        let kind = spec.kind(records.kind_of(self.at as i32))?;
+        kind.forms[records.forms.get(self.at)].slots.get(self.slot)
     }
 
     /// As a validator gives it, the record left to its place.
@@ -591,7 +621,8 @@ pub(crate) fn read_records(
     refuse_empty: bool,
     mut alike: impl FnMut(&Records, i32) -> Option<i32>,
 ) -> Done<Layout> {
-    let text = text_break(json)?;
+    let (text, census) = i_json_census(json).map_err(text_refused)?;
+    records.reserve(spec, &census);
     let mut reader = Reader {
         records,
         refuse_empty,
@@ -626,4 +657,41 @@ pub(crate) fn read_records(
         }
     }
     Ok(layout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Records, read_records};
+    use crate::spec::Spec;
+    use crate::testing::{ROUTE_DOCUMENT, ROUTES};
+    use crate::util::bytes::HeapBytes;
+
+    #[test]
+    fn reads_a_document_into_columns_its_census_sized() {
+        let spec = Spec::compile(ROUTES).expect("a spec");
+        let mut records = Records::default();
+        read_records(&spec, ROUTE_DOCUMENT, &mut records, true, |_, _| None).expect("read");
+        let Records {
+            kinds,
+            forms,
+            list_at,
+            list_start,
+            targets,
+            string_at,
+            strings,
+            ..
+        } = &records;
+        assert_eq!(records.size, 8);
+        assert_eq!(targets.len(), 9);
+        for (len, capacity) in [
+            (list_at.len(), list_at.capacity()),
+            (list_start.len(), list_start.capacity()),
+            (targets.len(), targets.capacity()),
+            (string_at.len(), string_at.capacity()),
+            (strings.len(), strings.capacity()),
+        ] {
+            assert_eq!(capacity, len);
+        }
+        assert_eq!((kinds.heap_bytes(), forms.heap_bytes()), (8, 8));
+    }
 }

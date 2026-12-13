@@ -80,7 +80,10 @@ pub fn starts_cover(starts: &[u32], values: usize) -> bool {
         && starts.last().copied() == u32::try_from(values).ok()
 }
 
-pub fn for_each_strongly_connected(edges: &Lists, visit: &mut dyn FnMut(&mut Vec<i32>)) {
+pub fn for_each_strongly_connected<E: Adjacent + ?Sized>(
+    edges: &E,
+    visit: &mut dyn FnMut(&mut Vec<i32>),
+) {
     let unpaced = try_for_each_strongly_connected(edges, &mut Unpaced, &mut |_, members| {
         visit(members);
         Ok(())

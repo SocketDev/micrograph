@@ -240,10 +240,10 @@ impl Pieces {
             Place::Nodes { block, at } => match spec
                 .blocks
                 .get(block)
-                .map(|&kind| &numbering.tables[kind as usize])
+                .map(|&kind| numbering.tables[kind as usize].get(at))
             {
                 None => *place = Place::After { block: 0, at: 0 },
-                Some(table) if at >= table.len() => {
+                Some(None) => {
                     if at > 0 {
                         out.push(']');
                     }
@@ -252,8 +252,7 @@ impl Pieces {
                         at: 0,
                     };
                 }
-                Some(table) => {
-                    let node = table[at];
+                Some(Some(node)) => {
                     let kind = spec.blocks[block] as usize;
                     if at == 0 {
                         write!(out, ",{}:[", quoted(&spec.kinds[kind].block_key))

@@ -174,6 +174,7 @@ mod tests {
 
     use super::Store;
     use crate::spec::Spec;
+    use crate::store::Table;
 
     #[test]
     fn numbering_gives_each_position_s_node() {
@@ -190,6 +191,31 @@ mod tests {
             assert_eq!(numbering.position(node), Some(position));
         }
         assert_eq!(numbering.node(&spec, order.len()), None);
+    }
+
+    #[test]
+    fn a_renumbering_positions_each_node_as_its_tables_list_it() {
+        let spec = Arc::new(Spec::compile(crate::testing::ROUTES).expect("a spec"));
+        let mut store = Store::new(spec.clone());
+        let loaded = store
+            .load(br#"{"spec": "routes", "version": 1, "s": [{"n": [1]}, {}], "r": [{"s": [0]}]}"#)
+            .expect("loads");
+        let renumbered = store
+            .prefix(store.size())
+            .expect("a prefix")
+            .number()
+            .expect("numbered");
+        let order: Vec<i32> = renumbered.order(&spec).collect();
+        assert_ne!(order, loaded.order(&spec).collect::<Vec<_>>());
+        for (position, &node) in order.iter().enumerate() {
+            assert_eq!(renumbered.node(&spec, position), Some(node));
+            assert_eq!(renumbered.position(node), Some(position));
+        }
+        assert_ne!(renumbered.tables, loaded.tables);
+        let runs = |len| Table::Run { first: 1, len };
+        assert_eq!(runs(3), Table::Nodes(vec![1, 2, 3]));
+        assert_ne!(runs(2), Table::Nodes(vec![1, 2, 3]));
+        assert_ne!(runs(3), Table::Nodes(vec![1, 3, 2]));
     }
 
     #[test]

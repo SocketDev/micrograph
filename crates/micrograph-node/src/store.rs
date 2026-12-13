@@ -355,13 +355,13 @@ impl NativeStore {
     /// Into an empty store, a document's JSON text, numbered as it is.
     #[napi(ts_return_type = "Promise<NativeNumbering>")]
     pub fn load(&self, document: Buffer) -> Queued<StoreTask<NativeNumbering>> {
-        // The host may change its buffer while the task reads it.
+        // The host may change or detach its buffer while the task reads it.
         let document = document.to_vec();
         let spec = self.spec.clone();
         let token = self.token();
         StoreTask::new(self, move |held| {
             let mut loaded = Store::new(spec.clone());
-            let numbering = unwinding(|| loaded.load(&document))?;
+            let numbering = unwinding(|| loaded.load(document))?;
             let order = numbering.order(&spec).collect();
             writing(held, |store| {
                 store.take_loaded(loaded)?;

@@ -18,35 +18,116 @@ pub use prefix::Prefix;
 pub use read::ReadDocument;
 pub use write::Pieces;
 
+/// A kind's nodes in their block's order.
+#[derive(Clone, Debug)]
+pub enum Table {
+    Nodes(Vec<i32>),
+    /// The nodes from `first` on, each at its own position.
+    Run {
+        first: i32,
+        len: usize,
+    },
+}
+
+impl Table {
+    pub fn len(&self) -> usize {
+        match self {
+            Table::Nodes(nodes) => nodes.len(),
+            Table::Run { len, .. } => *len,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(&self, at: usize) -> Option<i32> {
+        match self {
+            Table::Nodes(nodes) => nodes.get(at).copied(),
+            Table::Run { first, len } => (at < *len).then(|| first + at as i32),
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = i32> + '_ {
+        let (nodes, run): (&[i32], _) = match self {
+            Table::Nodes(nodes) => (nodes, 0..0),
+            Table::Run { first, len } => (&[], *first..first + *len as i32),
+        };
+        nodes.iter().copied().chain(run)
+    }
+}
+
+impl PartialEq for Table {
+    fn eq(&self, other: &Table) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+
+impl HeapBytes for Table {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Table::Nodes(nodes) => nodes.heap_bytes(),
+            Table::Run { .. } => 0,
+        }
+    }
+}
+
 /// Where each node falls in the document a store writes: its block's kind's
 /// table, in order, and its position across the node blocks.
 pub struct Numbering {
-    pub tables: Vec<Vec<i32>>,
+    pub tables: Vec<Table>,
+    // Empty where each node is its own position, as in a document the store loaded.
     positions: Vec<i32>,
+    size: usize,
     starts: Vec<usize>,
 }
 
 impl Numbering {
     fn new(spec: &Spec, tables: Vec<Vec<i32>>, size: usize) -> Done<Numbering> {
+        let counts: Vec<usize> = tables.iter().map(Vec::len).collect();
+        let runs = Numbering::in_blocks(spec, &counts);
+        let own = |(nodes, run): (&Vec<i32>, &Table)| nodes.iter().copied().eq(run.iter());
+        if runs.size == size && tables.iter().zip(&runs.tables).all(own) {
+            return Ok(runs);
+        }
         let mut positions = vec![-1; size];
-        let mut starts = vec![0; spec.kinds.len()];
-        let mut start = 0;
         for &kind in &spec.blocks {
-            let nodes = &tables[kind as usize];
-            starts[kind as usize] = start;
-            for (at, &node) in nodes.iter().enumerate() {
+            let start = runs.starts[kind as usize];
+            for (at, &node) in tables[kind as usize].iter().enumerate() {
                 if positions[node as usize] != -1 {
                     return error(format!("Node {node} has two positions"));
                 }
                 positions[node as usize] = (start + at) as i32;
             }
-            start += nodes.len();
         }
         Ok(Numbering {
-            tables,
+            tables: tables.into_iter().map(Table::Nodes).collect(),
             positions,
-            starts,
+            size,
+            starts: runs.starts,
         })
+    }
+
+    /// Each node at its own position, `counts` by kind in the blocks' order (§3).
+    fn in_blocks(spec: &Spec, counts: &[usize]) -> Numbering {
+        let mut tables = vec![Table::Run { first: 0, len: 0 }; spec.kinds.len()];
+        let mut starts = vec![0; spec.kinds.len()];
+        let mut start = 0;
+        for &kind in &spec.blocks {
+            let len = counts[kind as usize];
+            starts[kind as usize] = start;
+            tables[kind as usize] = Table::Run {
+                first: start as i32,
+                len,
+            };
+            start += len;
+        }
+        Numbering {
+            tables,
+            positions: Vec::new(),
+            size: start,
+            starts,
+        }
     }
 
     /// The position of the first node of `kind`'s block.
@@ -55,8 +136,13 @@ impl Numbering {
     }
 
     pub fn position(&self, node: i32) -> Option<usize> {
-        let at = *self.positions.get(usize::try_from(node).ok()?)?;
-        usize::try_from(at).ok()
+        let node = usize::try_from(node)
+            .ok()
+            .filter(|&node| node < self.size)?;
+        if self.positions.is_empty() {
+            return Some(node);
+        }
+        usize::try_from(self.positions[node]).ok()
     }
 
     /// The positions of `nodes`, into `into`; false where one has none.
@@ -78,14 +164,14 @@ impl Numbering {
             .rev()
             .find(|&&kind| self.starts[kind as usize] <= position)?;
         let table = &self.tables[*kind as usize];
-        table.get(position - self.starts[*kind as usize]).copied()
+        table.get(position - self.starts[*kind as usize])
     }
 
     /// The nodes in position order.
     pub fn order<'n>(&'n self, spec: &'n Spec) -> impl Iterator<Item = i32> + 'n {
         spec.blocks
             .iter()
-            .flat_map(|&kind| self.tables[kind as usize].iter().copied())
+            .flat_map(|&kind| self.tables[kind as usize].iter())
     }
 }
 

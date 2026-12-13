@@ -2,13 +2,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::graph::records::Records;
 use crate::spec::{PathTrie, ReachedWithin};
-use crate::util::lists::{Lists, for_each_strongly_connected};
+use crate::util::lists::{Adjacent, for_each_strongly_connected};
 
 const UNKNOWN: i32 = -1;
 const MANY: i32 = -2;
 
 /// Each module dependency a workspace reaches whose member it does not list,
 /// as (workspace, member), sorted; with a limit, the first that many found, in the order found.
+/// `dependencies` are every node of `within.kind`.
 pub fn reached_within_breaks(
     within: &ReachedWithin,
     records: &Records,
@@ -24,7 +25,7 @@ pub fn reached_within_breaks(
     if !dependencies.iter().any(|&dependency| is_module(dependency)) {
         return Vec::new();
     }
-    let mut listed_by = vec![0usize; size];
+    let mut listed_by = vec![0u32; size];
     let mut listers: Vec<(i32, Vec<usize>)> = Vec::new();
     let mut lister_of: FxHashMap<i32, usize> = FxHashMap::default();
     for (index, &workspace) in workspaces.iter().enumerate() {
@@ -36,7 +37,7 @@ pub fn reached_within_breaks(
             let listing = &mut listers[at].1;
             if listing.last() != Some(&index) {
                 listing.push(index);
-                listed_by[member as usize] = listing.len();
+                listed_by[member as usize] = listing.len() as u32;
             }
         }
     }
@@ -45,7 +46,7 @@ pub fn reached_within_breaks(
         let member = is_module(dependency)
             .then(|| records.list(dependency, within.target).first().copied())
             .flatten()?;
-        (listed_by[member as usize] != workspaces.len()).then_some(member)
+        (listed_by[member as usize] as usize != workspaces.len()).then_some(member)
     };
     let pending: Vec<i32> = dependencies
         .iter()
@@ -55,7 +56,7 @@ pub fn reached_within_breaks(
     if pending.is_empty() {
         return Vec::new();
     }
-    let relevant = reaching_any(records, dependencies, pending, within.step);
+    let relevant = reaching_any(records, within.kind, pending, within.step);
     let (below, sets) = risky_below(records, &relevant, &risky_member, within.step);
     // One walk serves every member the same workspaces list, so a shared
     // member's tree is walked once.
@@ -169,42 +170,47 @@ fn each_trie_leaf(records: &Records, from: i32, tries: &[PathTrie], mut visit: i
     }
 }
 
-fn reaching_any(
-    records: &Records,
-    dependencies: &[i32],
-    mut targets: Vec<i32>,
+struct Steps<'r, F> {
+    records: &'r Records,
     step: usize,
-) -> Vec<bool> {
-    let size = records.size;
-    let mut start = vec![0usize; size + 1];
-    for &dependency in dependencies {
-        for &to in records.list(dependency, step) {
-            start[to as usize + 1] += 1;
+    from: F,
+}
+
+impl<F: Fn(i32) -> bool> Adjacent for Steps<'_, F> {
+    fn count(&self) -> usize {
+        self.records.size
+    }
+
+    fn of(&self, node: i32) -> &[i32] {
+        if (self.from)(node) {
+            self.records.list(node, self.step)
+        } else {
+            &[]
         }
     }
-    for at in 0..size {
-        start[at + 1] += start[at];
-    }
-    let mut fill = start[..size].to_vec();
-    let mut sources = vec![0i32; start[size]];
-    for &dependency in dependencies {
-        for &to in records.list(dependency, step) {
-            sources[fill[to as usize]] = dependency;
-            fill[to as usize] += 1;
-        }
-    }
-    let mut reaching = vec![false; size];
+}
+
+fn reaching_any(records: &Records, kind: i32, targets: Vec<i32>, step: usize) -> Vec<bool> {
+    let mut reaching = vec![false; records.size];
     for &target in &targets {
         reaching[target as usize] = true;
     }
-    while let Some(target) = targets.pop() {
-        for &from in &sources[start[target as usize]..start[target as usize + 1]] {
-            if !reaching[from as usize] {
-                reaching[from as usize] = true;
-                targets.push(from);
+    let steps = Steps {
+        records,
+        step,
+        from: |node| records.kind_of(node) == kind,
+    };
+    // A component comes after each it reaches, so theirs are known.
+    for_each_strongly_connected(&steps, &mut |component| {
+        let reaches = component.iter().any(|&node| {
+            reaching[node as usize] || steps.of(node).iter().any(|&to| reaching[to as usize])
+        });
+        if reaches {
+            for &node in component.iter() {
+                reaching[node as usize] = true;
             }
         }
-    }
+    });
     reaching
 }
 
@@ -218,22 +224,21 @@ fn risky_below(
     step: usize,
 ) -> (Vec<i32>, Vec<Vec<i32>>) {
     let size = records.size;
-    let mut start = Vec::with_capacity(size + 1);
-    let mut targets = Vec::new();
-    start.push(0);
-    for at in 0..size {
-        if relevant[at] {
-            targets.extend(
-                records
-                    .list(at as i32, step)
-                    .iter()
-                    .filter(|&&to| relevant[to as usize]),
-            );
-        }
-        start.push(targets.len() as i32);
-    }
-    let edges = Lists { start, targets };
-    let mut budget = 8 * (size + edges.targets.len());
+    let edges = Steps {
+        records,
+        step,
+        from: |at: i32| relevant[at as usize],
+    };
+    let relevant_edges: usize = (0..size as i32)
+        .map(|at| {
+            edges
+                .of(at)
+                .iter()
+                .filter(|&&to| relevant[to as usize])
+                .count()
+        })
+        .sum();
+    let mut budget = 8 * (size + relevant_edges);
     let mut below = vec![UNKNOWN; size];
     let mut sets: Vec<Vec<i32>> = Vec::new();
     // Edges inside a component find nothing below yet; its members' own risky

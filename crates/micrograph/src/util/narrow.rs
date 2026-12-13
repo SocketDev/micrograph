@@ -1,6 +1,7 @@
-use crate::util::bytes::HeapBytes;
+use crate::util::bytes::{HeapBytes, exact};
 
 /// Indices below 2^32 in one, two or four bytes each, widened as an index needs.
+#[derive(Clone)]
 pub enum Narrow {
     U8(Vec<u8>),
     U16(Vec<u16>),
@@ -113,6 +114,10 @@ impl Narrow {
 
     pub fn shrink_to_fit(&mut self) {
         each_width!(self, values => values.shrink_to_fit());
+    }
+
+    pub fn exact(&mut self) {
+        each_width!(self, values => exact(values));
     }
 }
 

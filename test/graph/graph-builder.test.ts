@@ -388,6 +388,28 @@ describe('a builder over another spec', () => {
   })
 })
 
+describe('a document\'s bytes', () => {
+  it('are read as given, though the host detaches and overwrites them mid-load', async () => {
+    const store = builder()
+    await addMap(store, 't', Array.from({ length: 20_000 }, (_, at) => `P${at}`))
+    const written = new TextEncoder().encode(await store.text())
+    const native = engine()
+    for (const read of [
+      (into: InstanceType<typeof native.NativeStore>, bytes: Uint8Array) => into.load(bytes),
+      (into: InstanceType<typeof native.NativeStore>, bytes: Uint8Array) => into.addDocument(bytes, false),
+    ]) {
+      const into = new native.NativeStore(ATLAS.native)
+      const buffer = new ArrayBuffer(written.length)
+      const bytes = new Uint8Array(buffer)
+      bytes.set(written)
+      const reading = read(into, bytes)
+      new Uint8Array(buffer.transfer()).fill(0x20)
+      await reading
+      expect(into.size).toBe(store.size)
+    }
+  })
+})
+
 describe('a store\'s text', () => {
   it('is written by a numbering of that store alone', async () => {
     const native = engine()

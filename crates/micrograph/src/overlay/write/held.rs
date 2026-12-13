@@ -1184,8 +1184,11 @@ mod tests {
         let registry = || Registry::compile(&[OVERLAYS], &subjects).expect("a registry");
         let mut store = Store::new(spec.clone());
         let numbering = store.load(DOCUMENT.as_bytes()).expect("a document");
-        let node =
-            |kind: &str, at: usize| numbering.tables[spec.kind_named(kind).expect("a kind")][at];
+        let node = |kind: &str, at: usize| {
+            numbering.tables[spec.kind_named(kind).expect("a kind")]
+                .get(at)
+                .expect("a node")
+        };
         let nodes = [
             node("producer", 0),
             node("workspace", 0),
@@ -1241,8 +1244,11 @@ mod tests {
         );
         let mut store = Store::new(spec.clone());
         let numbering = store.load(document.as_bytes()).expect("a document");
-        let node =
-            |kind: &str, at: usize| numbering.tables[spec.kind_named(kind).expect("a kind")][at];
+        let node = |kind: &str, at: usize| {
+            numbering.tables[spec.kind_named(kind).expect("a kind")]
+                .get(at)
+                .expect("a node")
+        };
         let mut held = Held::new(&registry(), registry()).expect("overlays");
         for at in 0..240 {
             let workspace = at / 120;
@@ -1266,8 +1272,11 @@ mod tests {
         let source = located(false);
         let mut store = Store::new(spec.clone());
         let numbering = store.load(source.as_bytes()).expect("a document");
-        let node =
-            |kind: &str, at: usize| numbering.tables[spec.kind_named(kind).expect("a kind")][at];
+        let node = |kind: &str, at: usize| {
+            numbering.tables[spec.kind_named(kind).expect("a kind")]
+                .get(at)
+                .expect("a node")
+        };
         let (p, w) = (node("producer", 0), node("workspace", 1));
         let mut held = Held::new(&registry(&spec), registry(&spec)).expect("overlays");
         held.set(&store, "producer", &[p], r#"{"name":"a"}"#)
@@ -1547,8 +1556,11 @@ mod tests {
 
     // The loaded producer, its workspaces, and the second's first two members.
     fn nodes(spec: &Spec, numbering: &Numbering) -> [i32; 5] {
-        let node =
-            |kind: &str, at: usize| numbering.tables[spec.kind_named(kind).expect("a kind")][at];
+        let node = |kind: &str, at: usize| {
+            numbering.tables[spec.kind_named(kind).expect("a kind")]
+                .get(at)
+                .expect("a node")
+        };
         [
             node("producer", 0),
             node("workspace", 0),
@@ -1978,8 +1990,11 @@ mod tests {
             r#""w":[{"m":[0],"r":0},{"m":[1],"r":1}],"p":[{"t":"example","w":[0,1]}]"#,
         );
         let numbering = store.load(document.as_bytes()).expect("a document");
-        let node =
-            |kind: &str, at: usize| numbering.tables[spec.kind_named(kind).expect("a kind")][at];
+        let node = |kind: &str, at: usize| {
+            numbering.tables[spec.kind_named(kind).expect("a kind")]
+                .get(at)
+                .expect("a node")
+        };
         let (p, w, v) = (
             node("producer", 0),
             node("workspace", 0),
