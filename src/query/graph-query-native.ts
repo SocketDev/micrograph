@@ -84,16 +84,21 @@ export type NativeUnknown = {
   readonly at?: number
 }
 
-// The micrograph a macrograph's graph and values write, and the parts its reader skipped.
+// What a document's text read: a macrograph's micrograph and the parts its reader skipped; or,
+// for a micrograph, no document and its text if kept.
 export type NativeImported = {
-  readonly document: Uint8Array
+  readonly document?: Uint8Array
+  readonly micrograph?: Uint8Array
   readonly unknown: NativeUnknown[]
 }
 
-// A macrograph to read once. `treeReads` counts the dependencies read to compare it with the one
-// its graph writes, refused or not.
-export type NativeMacrographReader = {
+// A document's text, given a piece at a time; `push` settles once the reader takes the piece.
+// `treeReads` counts the dependencies read to compare a macrograph with the one its graph writes,
+// refused or not.
+export type NativeTextReader = {
   read(): Promise<NativeImported>
+  push(piece: Uint8Array): Promise<void>
+  end(): void
   treeReads(): number
 }
 
@@ -429,10 +434,6 @@ export type GraphQueryNative = {
   // A document's node records as read, each target its position; refuses the first record a
   // reader refuses.
   recordsOf(spec: NativeSpec, document: Uint8Array): Promise<NativeDocumentRecords>
-  // A micrograph is an object with no `encoding`, a macrograph one whose `encoding` is
-  // "macrograph"; null for other JSON. Throws `text:` for text that is no JSON, or no I-JSON
-  // unless a micrograph, whose reader refuses it.
-  encodingOf(document: Uint8Array): Promise<'micrograph' | 'macrograph' | null>
   NativeLockfileWorkspace: new (flags: number) => NativeLockfileWorkspace
   // Flag bits in the order `flags` lists the spec's lockfileForm flags.
   NativeLockfileWriter: new (store: NativeStore, flags: string[]) => NativeLockfileWriter
@@ -484,17 +485,19 @@ export type GraphQueryNative = {
   // dependencies to find subjects. Refuses as `NativeHeld.write` does, with `budget:treeBudget`
   // and the limit past it, and with `error:` for an overlay named as another's namespace.
   macrographOf(held: NativeHeld, treeLimit: number | null): Promise<NativeMacrograph>
-  // `document`, a macrograph's I-JSON text, read into a graph and its values, reading at most
-  // `treeLimit` dependencies to compare it with the macrograph they write. Refuses with
-  // `macrograph:<rule>`, and as `NativeHeld.write` and a store's commit do.
-  macrographReader(
+  // A document's text, refused with `text:` unless I-JSON or, for a micrograph, JSON. A
+  // micrograph's is kept if `keep`; a macrograph is read into a graph and its values, reading at
+  // most `treeLimit` dependencies to compare it with the macrograph they write. Refuses with
+  // `macrograph:<rule>`, and as `NativeHeld.write` and a store's commit do. Holds a piece of the
+  // text at a time and, if `keep`, all of it until its object names an encoding.
+  textReader(
     spec: NativeSpec,
     registry: NativeRegistry,
     builtIns: NativeRegistry,
-    document: Uint8Array,
     dropUnknown: boolean,
     treeLimit: number | null,
-  ): NativeMacrographReader
+    keep: boolean,
+  ): NativeTextReader
   // A JSON value's text laid out as a macrograph is; throws `type:` past `GRAPH_MAX_DEPTH`.
   layOutMacrographText(text: string): string
 }

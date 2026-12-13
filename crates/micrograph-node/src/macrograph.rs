@@ -1,60 +1,75 @@
+use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use napi::bindgen_prelude::Buffer;
-use napi::{Env, Error, Status, Task};
+use napi::bindgen_prelude::{Buffer, ToNapiValue};
+use napi::{Env, Error, JsDeferred, JsValue, Status, Task, sys};
 use napi_derive::napi;
 
 use micrograph::{
-    Fail, Held, Imported, MacrographRefused, MacrographText, OverlayTreeMeter, Refusal, Registry,
-    Spec, Store, lay_out_macrograph,
+    DocumentText, Fail, Held, Imported, MacrographRefused, MacrographText, OverlayTreeMeter,
+    Refusal, Registry, Spec, Store, lay_out_macrograph,
 };
 
 use crate::held::{Bound, NativeHeld, unbroken_values};
 use crate::overlay::{NativeRegistry, registries};
-use crate::pool::Queued;
+use crate::pool::{Queued, leaving};
 use crate::store::{Shared, unbroken};
 use crate::{
     NativeSpec, NativeUnknown, closed as closed_error, failed, locked, native_unknown,
     overlay_refused, thrown,
 };
 
-/// The micrograph a macrograph's graph and values write, and the parts its
-/// reader skipped.
+/// What a document's text read: a macrograph's micrograph and the parts its
+/// reader skipped; or, for a micrograph, no document and its text if kept.
 #[napi(object, object_from_js = false)]
 pub struct NativeImported {
-    pub document: Buffer,
+    pub document: Option<Buffer>,
+    pub micrograph: Option<Buffer>,
     pub unknown: Vec<NativeUnknown>,
 }
 
-/// `document`, a macrograph's I-JSON text, to read once; `treeLimit`, the
-/// most dependencies it may read to find subjects.
+type Taken = JsDeferred<(), fn(Env) -> napi::Result<()>>;
+
+// A piece of text, and the promise its push settles once the reader takes it.
+type Piece = (Vec<u8>, Taken);
+
+fn taken(_: Env) -> napi::Result<()> {
+    Ok(())
+}
+
+/// A document's text, given a piece at a time, read as `document_text` and
+/// `import_macrograph` read it; `treeLimit`, the most dependencies it may read to find subjects.
 #[napi]
-pub struct NativeMacrographReader {
+pub struct NativeTextReader {
+    pieces: Mutex<Option<Sender<Piece>>>,
     task: Mutex<Option<ImportTask>>,
     tree_reads: Arc<AtomicU64>,
 }
 
 #[napi]
-pub fn macrograph_reader(
+pub fn text_reader(
     spec: &NativeSpec,
     registry: &NativeRegistry,
     built_ins: &NativeRegistry,
-    document: Buffer,
     drop_unknown: bool,
     tree_limit: Option<f64>,
-) -> napi::Result<NativeMacrographReader> {
-    let (registry, built_ins) = registries(&spec.spec, registry, built_ins)?;
+    keep: bool,
+) -> napi::Result<NativeTextReader> {
+    let (pieces, given) = mpsc::channel();
     let tree_reads = Arc::new(AtomicU64::new(0.0f64.to_bits()));
-    Ok(NativeMacrographReader {
+    Ok(NativeTextReader {
+        pieces: Mutex::new(Some(pieces)),
         task: Mutex::new(Some(ImportTask {
             spec: spec.spec.clone(),
-            registry,
-            built_ins,
-            document,
+            registries: registries(&spec.spec, registry, built_ins),
+            given: Some(given),
             drop_unknown,
             tree_limit: tree_limit.unwrap_or(f64::INFINITY),
+            keep,
             tree_reads: tree_reads.clone(),
         })),
         tree_reads,
@@ -62,17 +77,32 @@ pub fn macrograph_reader(
 }
 
 #[napi]
-impl NativeMacrographReader {
-    /// Reads the macrograph on the engine's threads; once only.
+impl NativeTextReader {
+    /// Reads the text as it is given, on a thread of its own; once only.
     #[napi(ts_return_type = "Promise<NativeImported>")]
     pub fn read(&self) -> napi::Result<Queued<ImportTask>> {
         let task = locked(&self.task)
             .take()
-            .ok_or_else(|| thrown(Fail::Error("The macrograph is read already".into())))?;
-        Ok(Queued::new(task))
+            .ok_or_else(|| thrown(Fail::Error("The text is read already".into())))?;
+        Ok(Queued::alone(task))
     }
 
-    /// The dependencies read to compare the macrograph with the one its graph
+    /// Gives the next piece of the text; settles once the reader takes it.
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn push(&self, piece: Buffer) -> Pushed {
+        Pushed {
+            piece: piece.to_vec(),
+            pieces: locked(&self.pieces).clone(),
+        }
+    }
+
+    /// Ends the text.
+    #[napi]
+    pub fn end(&self) {
+        locked(&self.pieces).take();
+    }
+
+    /// The dependencies read to compare a macrograph with the one its graph
     /// writes, once read, whether or not it was refused.
     #[napi]
     pub fn tree_reads(&self) -> f64 {
@@ -80,27 +110,91 @@ impl NativeMacrographReader {
     }
 }
 
+pub struct Pushed {
+    piece: Vec<u8>,
+    pieces: Option<Sender<Piece>>,
+}
+
+impl ToNapiValue for Pushed {
+    unsafe fn to_napi_value(raw: sys::napi_env, pushed: Self) -> napi::Result<sys::napi_value> {
+        let env = Env::from_raw(raw);
+        let (deferred, promise) = env.create_deferred::<(), fn(Env) -> napi::Result<()>>()?;
+        let unread = match pushed.pieces {
+            Some(pieces) => pieces
+                .send((pushed.piece, deferred))
+                .err()
+                .map(|unread| unread.0.1),
+            None => Some(deferred),
+        };
+        if let Some(deferred) = unread {
+            deferred.resolve(taken);
+        }
+        Ok(promise.raw())
+    }
+}
+
+// The pieces given, read in order; the text ends once they end, or its JS thread does.
+struct Given {
+    pieces: Receiver<Piece>,
+    piece: Vec<u8>,
+    at: usize,
+}
+
+impl io::Read for Given {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        while self.at == self.piece.len() {
+            match self.pieces.recv_timeout(Duration::from_millis(50)) {
+                Ok((piece, taken)) => {
+                    taken.resolve(self::taken);
+                    self.piece = piece;
+                    self.at = 0;
+                }
+                Err(RecvTimeoutError::Timeout) if !leaving() => {}
+                Err(_) => return Ok(0),
+            }
+        }
+        let read = into.len().min(self.piece.len() - self.at);
+        into[..read].copy_from_slice(&self.piece[self.at..self.at + read]);
+        self.at += read;
+        Ok(read)
+    }
+}
+
 pub struct ImportTask {
     spec: Arc<Spec>,
-    registry: Arc<Registry>,
-    built_ins: Arc<Registry>,
-    document: Buffer,
+    registries: napi::Result<(Arc<Registry>, Arc<Registry>)>,
+    given: Option<Receiver<Piece>>,
     drop_unknown: bool,
     tree_limit: f64,
+    keep: bool,
     tree_reads: Arc<AtomicU64>,
 }
 
 impl ImportTask {
-    fn import(&self) -> napi::Result<Imported> {
-        let Ok(text) = std::str::from_utf8(&self.document) else {
-            return Err(thrown(Fail::Text("Document text: is not UTF-8".into())));
+    fn import(&mut self) -> napi::Result<Text> {
+        let pieces = self
+            .given
+            .take()
+            .ok_or_else(|| thrown(Fail::Error("The text is read already".into())))?;
+        let given = Given {
+            pieces,
+            piece: Vec::new(),
+            at: 0,
         };
+        let given = match micrograph::document_text(given, self.keep).map_err(macrograph_refused)? {
+            DocumentText::Micrograph(kept) => return Ok(Text::Micrograph(kept)),
+            DocumentText::Macrograph(given) => *given,
+        };
+        let (registry, built_ins) = std::mem::replace(
+            &mut self.registries,
+            Err(thrown(Fail::Error("The text is read already".into()))),
+        )?;
         let mut store = Store::new(self.spec.clone());
-        let mut held = Held::new(&self.registry, self.built_ins.clone())
-            .map_err(|problem| thrown(Fail::Error(problem)))?;
+        let mut held =
+            Held::new(&registry, built_ins).map_err(|problem| thrown(Fail::Error(problem)))?;
         let mut tree_reads = 0.0;
         let imported = micrograph::import_macrograph(
-            text,
+            given,
             &mut store,
             &mut held,
             self.drop_unknown,
@@ -109,31 +203,48 @@ impl ImportTask {
         );
         self.tree_reads
             .store(tree_reads.to_bits(), Ordering::Release);
-        imported.map_err(|refused| match refused {
-            MacrographRefused::Macrograph { rule, message } => Error::new(
-                Status::GenericFailure,
-                format!("macrograph:{rule}\n{message}"),
-            ),
-            MacrographRefused::Read(refusal) => overlay_refused(refusal),
-        })
+        imported.map(Text::Macrograph).map_err(macrograph_refused)
+    }
+}
+
+pub enum Text {
+    Micrograph(Option<Vec<u8>>),
+    Macrograph(Imported),
+}
+
+fn macrograph_refused(refused: MacrographRefused) -> Error {
+    match refused {
+        MacrographRefused::Macrograph { rule, message } => Error::new(
+            Status::GenericFailure,
+            format!("macrograph:{rule}\n{message}"),
+        ),
+        MacrographRefused::Read(refusal) => overlay_refused(refusal),
     }
 }
 
 impl Task for ImportTask {
-    type Output = Imported;
+    type Output = Text;
     type JsValue = NativeImported;
 
-    fn compute(&mut self) -> napi::Result<Imported> {
+    fn compute(&mut self) -> napi::Result<Text> {
         match panic::catch_unwind(AssertUnwindSafe(|| self.import())) {
             Ok(imported) => imported,
             Err(cause) => Err(failed("macrograph reader", cause)),
         }
     }
 
-    fn resolve(&mut self, _: Env, imported: Imported) -> napi::Result<NativeImported> {
-        Ok(NativeImported {
-            unknown: native_unknown(&imported.skipped),
-            document: imported.document.into_bytes().into(),
+    fn resolve(&mut self, _: Env, imported: Text) -> napi::Result<NativeImported> {
+        Ok(match imported {
+            Text::Micrograph(kept) => NativeImported {
+                document: None,
+                micrograph: kept.map(Buffer::from),
+                unknown: Vec::new(),
+            },
+            Text::Macrograph(imported) => NativeImported {
+                document: Some(imported.document.into_bytes().into()),
+                micrograph: None,
+                unknown: native_unknown(&imported.skipped),
+            },
         })
     }
 }

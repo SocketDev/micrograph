@@ -22,8 +22,8 @@ function isGraphQueryNative(value: unknown): value is GraphQueryNative {
     typeof value.coreProblemsOf === 'function' &&
     'recordsOf' in value &&
     typeof value.recordsOf === 'function' &&
-    'encodingOf' in value &&
-    typeof value.encodingOf === 'function' &&
+    'textReader' in value &&
+    typeof value.textReader === 'function' &&
     'NativeLockfileWorkspace' in value &&
     typeof value.NativeLockfileWorkspace === 'function' &&
     'NativeLockfileWriter' in value &&

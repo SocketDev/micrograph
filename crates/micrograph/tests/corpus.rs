@@ -10,11 +10,11 @@ use serde_json::{Map, Value, json};
 
 use micrograph::encode::Handles;
 use micrograph::{
-    Builder, Declaration, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits, LoadOptions,
-    MacrographRefused, Meter, Node, OverlayTreeMeter, Overlays, ParamValue, Params, Pieces,
-    Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions, Spec, Store, Unknown,
+    Builder, Declaration, DocumentText, Engine, Fail, HeapBytes, Held, HostMarks, LIMITS, Limits,
+    LoadOptions, MacrographRefused, Meter, Node, OverlayTreeMeter, Overlays, ParamValue, Params,
+    Pieces, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions, Spec, Store, Unknown,
     UnknownParts, ValidateOptions, ValueCopies, ValueId, ValuesBuilder, compile, core_problems,
-    document_overlays, import_macrograph, load_overlays, validate, write_loaded,
+    document_overlays, document_text, import_macrograph, load_overlays, validate, write_loaded,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -636,6 +636,18 @@ fn macrograph_answer(
     text.text(&mut held).map_err(refusal)
 }
 
+// Text read a few bytes at a time, as a stream may give it.
+struct Trickle<'t>(&'t [u8]);
+
+impl std::io::Read for Trickle<'_> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        let read = into.len().min(self.0.len()).min(7);
+        into[..read].copy_from_slice(&self.0[..read]);
+        self.0 = &self.0[read..];
+        Ok(read)
+    }
+}
+
 // The micrograph a macrograph's graph and values write, read as a host reads it.
 fn imported_answer(
     spec: &Arc<Spec>,
@@ -644,18 +656,17 @@ fn imported_answer(
 ) -> Result<String, String> {
     let mut store = Store::new(spec.clone());
     let mut held = Held::new(registry, built_ins())?;
-    match import_macrograph(
-        macrograph,
-        &mut store,
-        &mut held,
-        false,
-        f64::INFINITY,
-        &mut 0.0,
-    ) {
-        Ok(imported) => Ok(imported.document),
-        Err(MacrographRefused::Macrograph { rule, message }) => Err(format!("{rule}: {message}")),
-        Err(MacrographRefused::Read(read)) => Err(refusal(read)),
-    }
+    let refused = |refused: MacrographRefused| match refused {
+        MacrographRefused::Macrograph { rule, message } => format!("{rule}: {message}"),
+        MacrographRefused::Read(read) => refusal(read),
+    };
+    let given = match document_text(Trickle(macrograph.as_bytes()), false).map_err(refused)? {
+        DocumentText::Macrograph(given) => *given,
+        DocumentText::Micrograph(_) => return Err("a micrograph".into()),
+    };
+    import_macrograph(given, &mut store, &mut held, false, f64::INFINITY, &mut 0.0)
+        .map(|imported| imported.document)
+        .map_err(refused)
 }
 
 #[test]
@@ -1393,19 +1404,8 @@ fn write_corpus() {
 
 #[test]
 fn refuses_a_macrograph_that_is_no_json_as_text() {
-    let spec = Arc::new(Spec::compile(&read("specs/micro-sbom.json")).expect("a spec"));
-    let mut store = Store::new(spec);
-    let mut held = Held::new(&built_ins(), built_ins()).expect("held");
-    let read = import_macrograph(
-        r#"{"encoding":"macrograph","#,
-        &mut store,
-        &mut held,
-        false,
-        f64::INFINITY,
-        &mut 0.0,
-    );
     assert!(matches!(
-        read,
+        document_text(Trickle(br#"{"encoding":"macrograph","#), false),
         Err(MacrographRefused::Read(Refusal::Fail(Fail::Text(message))))
             if message.starts_with("Document text: is no JSON")
     ));

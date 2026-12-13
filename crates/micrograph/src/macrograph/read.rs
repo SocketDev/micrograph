@@ -10,7 +10,7 @@ use crate::overlay::error::{OverlayError, Refusal};
 use crate::overlay::ordered::Json;
 use crate::overlay::registry::Declaration as Spec;
 use crate::overlay::write::held::Held;
-use crate::util::interner::{Interner, Symbol};
+use crate::util::interner::Symbol;
 use crate::util::js::{array_index, number};
 use crate::util::seeded::{HashMap, HashSet};
 use crate::work::Fail;
@@ -141,9 +141,9 @@ impl SomeValues<'_> {
 /// A macrograph's reader: what it refuses and skips, and the owners of the
 /// overlays it keeps.
 pub struct Reader<'r, 'a> {
-    pub given: &'r Given<'a>,
+    pub given: &'a Given,
     pub held: &'r mut Held,
-    pub declarations: Vec<DeclarationRecord<'a>>,
+    pub declarations: Vec<DeclarationRecord>,
     declared: Vec<Arc<Declared>>,
     by_name: HashMap<String, Vec<Arc<Declared>>>,
     names: HashSet<String>,
@@ -153,9 +153,9 @@ pub struct Reader<'r, 'a> {
     skipping: bool,
 }
 
-pub struct DeclarationRecord<'a> {
+pub struct DeclarationRecord {
     pub name: Symbol,
-    pub value: Raw<'a>,
+    pub value: Symbol,
     pub subject: Option<Symbol>,
     pub repeatable: bool,
     pub shared: bool,
@@ -178,7 +178,7 @@ fn property_order<'s>(names: impl Iterator<Item = &'s str>) -> Vec<usize> {
 impl<'r, 'a> Reader<'r, 'a> {
     /// Reads the declarations, refusing those it does not know (E8).
     pub fn new(
-        given: &'r Given<'a>,
+        given: &'a Given,
         held: &'r mut Held,
         subjects: &[String],
         unknown: &str,
@@ -198,7 +198,7 @@ impl<'r, 'a> Reader<'r, 'a> {
         let members: Vec<(usize, DeclarationMembers)> = records
             .iter()
             .enumerate()
-            .map(|(at, record)| Ok((at, record.members(&given.texts)?)))
+            .map(|(at, record)| Ok((at, record.members(given)?)))
             .collect::<Reading<_>>()?;
         let built_ins = held.owners().built_ins.clone();
         let read = read_declarations(&members, subjects, &built_ins)?;
@@ -249,7 +249,7 @@ impl<'r, 'a> Reader<'r, 'a> {
         })
     }
 
-    fn text(&self, symbol: Symbol) -> &'r str {
+    fn text(&self, symbol: Symbol) -> &'a str {
         self.given.texts.resolve(symbol)
     }
 
@@ -433,7 +433,7 @@ impl<'r, 'a> Reader<'r, 'a> {
         }
     }
 
-    fn package_values(&mut self, root: &Root<'a>) -> Reading<()> {
+    fn package_values(&mut self, root: &Root) -> Reading<()> {
         let at = At::ROOT;
         let Some(listed) = optional(&root.packages, &at, "packages")? else {
             return Ok(());
@@ -509,6 +509,7 @@ impl<'r, 'a> Reader<'r, 'a> {
         let mut kept = Vec::new();
         for index in property_order(given.iter().map(|&(name, _)| self.text(name))) {
             let (name, value) = given[index];
+            let value = self.given.value(value);
             let text = self.text(name);
             if self.is_name(text) {
                 let owner = self.owner_of(text, &place)?;
@@ -724,7 +725,7 @@ fn package_id<'g>(package: &'g Option<Element<PackageId>>, at: &At) -> Reading<&
     Ok(id)
 }
 
-fn declaration_record<'a>(given: &Declaration<'a>, at: &At) -> Reading<DeclarationRecord<'a>> {
+fn declaration_record(given: &Declaration, at: &At) -> Reading<DeclarationRecord> {
     let subject = optional_string(&given.subject, at, "subject")?.copied();
     let uses = match optional(&given.uses, at, "uses")? {
         None => None,
@@ -760,10 +761,11 @@ fn declaration_record<'a>(given: &Declaration<'a>, at: &At) -> Reading<Declarati
     })
 }
 
-impl DeclarationRecord<'_> {
+impl DeclarationRecord {
     // Its members as the record writes them, for the declarations' reader.
-    pub(crate) fn members(&self, texts: &Interner) -> Reading<DeclarationMembers> {
-        let value: Json = serde_json::from_str(self.value.get()).map_err(|problem| {
+    pub(crate) fn members(&self, given: &Given) -> Reading<DeclarationMembers> {
+        let texts = &given.texts;
+        let value: Json = serde_json::from_str(given.value(self.value)).map_err(|problem| {
             Fail::Error(format!("A declaration's value is no JSON: {problem}"))
         })?;
         let mut known = vec![

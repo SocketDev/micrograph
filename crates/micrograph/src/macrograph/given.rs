@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::fmt;
 use std::marker::PhantomData;
+use std::rc::Rc;
 
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
@@ -7,21 +9,29 @@ use serde_json::value::RawValue;
 use crate::util::interner::{Interner, Symbol};
 use crate::work::Fail;
 
-pub type Raw<'a> = &'a RawValue;
+/// A value's JSON text, with no whitespace outside its strings.
+pub type Raw<'a> = &'a str;
 
 /// A macrograph as given, its members read as far as their kinds, and each
 /// member a kind refuses kept as such, for the reader to refuse in its order.
-pub struct Given<'a> {
+pub struct Given {
     pub texts: Interner,
+    values: Interner,
     // Every object's overlays and claims, and its members of names no reader knows, by `Run`.
-    named: Vec<(Symbol, Raw<'a>)>,
+    named: Vec<(Symbol, Symbol)>,
     unknown: Vec<Symbol>,
-    pub root: Root<'a>,
+    pub root: Root,
+    /// Whether the text is a JSON object.
+    pub object: bool,
 }
 
-impl<'a> Given<'a> {
-    pub fn named(&self, run: Run) -> &[(Symbol, Raw<'a>)] {
+impl Given {
+    pub fn named(&self, run: Run) -> &[(Symbol, Symbol)] {
         &self.named[run.range()]
+    }
+
+    pub fn value(&self, value: Symbol) -> Raw<'_> {
+        self.values.resolve(value)
     }
 
     pub fn unknown(&self, run: Run) -> &[Symbol] {
@@ -104,24 +114,24 @@ pub struct Values {
 }
 
 #[derive(Default)]
-pub struct Root<'a> {
+pub struct Root {
     pub spec: Field<Symbol>,
     pub encoding: Field<Symbol>,
     pub version: Field<f64>,
-    pub declarations: Listed<Declaration<'a>>,
+    pub declarations: Listed<Declaration>,
     pub producers: Listed<Producer>,
     pub packages: Listed<PackageValues>,
     pub unknown: Run,
 }
 
 #[derive(Default)]
-pub struct Declaration<'a> {
+pub struct Declaration {
     pub name: Field<Symbol>,
     pub subject: Field<Symbol>,
     pub uses: Field<Vec<Index>>,
     pub repeatable: Flag,
     pub shared: Flag,
-    pub value: Option<Raw<'a>>,
+    pub value: Option<Symbol>,
 }
 
 #[derive(Default)]
@@ -210,45 +220,85 @@ pub struct PackageValues {
     pub unknown: Run,
 }
 
-/// Reads `text`, I-JSON a macrograph's encoding names already.
-pub fn given(text: &str) -> serde_json::Result<Given<'_>> {
-    let mut parts = Parts::default();
-    let mut deserializer = serde_json::Deserializer::from_str(text);
+/// Reads `input`, its member names and strings as their texts and its values
+/// as `Raw`. Sets `encoding` once its object names one.
+pub fn given(input: impl std::io::Read, encoding: Rc<Cell<bool>>) -> serde_json::Result<Given> {
+    let mut parts = Parts {
+        encoding,
+        ..Parts::default()
+    };
+    let mut deserializer = serde_json::Deserializer::from_reader(input);
     let root = Read::<RootOf>::new(&mut parts).deserialize(&mut deserializer)?;
     deserializer.end()?;
-    let root = match root {
-        Element::Given(root) => root,
-        Element::Wrong => Root::default(),
+    let (root, object) = match root {
+        Element::Given(root) => (root, true),
+        Element::Wrong => (Root::default(), false),
     };
     let Parts {
         texts,
+        mut values,
         mut named,
         mut unknown,
+        ..
     } = parts;
+    values.shrink_to_fit();
     named.shrink_to_fit();
     unknown.shrink_to_fit();
     Ok(Given {
         texts,
+        values,
         named,
         unknown,
         root,
+        object,
     })
 }
 
 #[derive(Default)]
-struct Parts<'de> {
+struct Parts {
     texts: Interner,
-    named: Vec<(Symbol, Raw<'de>)>,
+    values: Interner,
+    named: Vec<(Symbol, Symbol)>,
     unknown: Vec<Symbol>,
+    encoding: Rc<Cell<bool>>,
+    minified: String,
 }
 
-impl Parts<'_> {
+impl Parts {
     fn intern<E: serde::de::Error>(&mut self, text: &str) -> Result<Symbol, E> {
-        self.texts.intern(text).map_err(|fail| match fail {
-            Fail::Error(message) => E::custom(message),
-            other => E::custom(format!("{other:?}")),
-        })
+        self.texts.intern(text).map_err(interning)
     }
+
+    fn value<E: serde::de::Error>(&mut self, raw: &RawValue) -> Result<Symbol, E> {
+        minify(raw.get(), &mut self.minified);
+        self.values.intern(&self.minified).map_err(interning)
+    }
+}
+
+fn interning<E: serde::de::Error>(fail: Fail) -> E {
+    match fail {
+        Fail::Error(message) => E::custom(message),
+        other => E::custom(format!("{other:?}")),
+    }
+}
+
+// JSON's whitespace outside strings dropped: values that differ only in layout are one.
+fn minify(text: &str, into: &mut String) {
+    into.clear();
+    let (mut from, mut in_string, mut escaped) = (0, false, false);
+    for (at, byte) in text.bytes().enumerate() {
+        match (in_string, byte) {
+            (true, _) if escaped => escaped = false,
+            (true, b'\\') => escaped = true,
+            (_, b'"') => in_string = !in_string,
+            (false, b' ' | b'\t' | b'\n' | b'\r') => {
+                into.push_str(&text[from..at]);
+                from = at + 1;
+            }
+            _ => {}
+        }
+    }
+    into.push_str(&text[from..]);
 }
 
 fn run(start: usize, end: usize) -> Run {
@@ -261,12 +311,12 @@ fn run(start: usize, end: usize) -> Run {
 
 // A value of the kind `T` reads; any other kind read through and kept as such.
 struct Read<'t, 'de, T> {
-    parts: &'t mut Parts<'de>,
-    kind: PhantomData<T>,
+    parts: &'t mut Parts,
+    kind: PhantomData<(T, &'de ())>,
 }
 
 impl<'t, 'de, T> Read<'t, 'de, T> {
-    fn new(parts: &'t mut Parts<'de>) -> Self {
+    fn new(parts: &'t mut Parts) -> Self {
         Read {
             parts,
             kind: PhantomData,
@@ -279,7 +329,7 @@ trait Kind<'de>: Sized {
 
     fn wrong() -> Self::Out;
 
-    fn text<E: serde::de::Error>(_: &mut Parts<'de>, _: &str) -> Result<Self::Out, E> {
+    fn text<E: serde::de::Error>(_: &mut Parts, _: &str) -> Result<Self::Out, E> {
         Ok(Self::wrong())
     }
 
@@ -291,12 +341,12 @@ trait Kind<'de>: Sized {
         Self::wrong()
     }
 
-    fn list<A: SeqAccess<'de>>(_: &mut Parts<'de>, mut list: A) -> Result<Self::Out, A::Error> {
+    fn list<A: SeqAccess<'de>>(_: &mut Parts, mut list: A) -> Result<Self::Out, A::Error> {
         while list.next_element::<IgnoredAny>()?.is_some() {}
         Ok(Self::wrong())
     }
 
-    fn object<A: MapAccess<'de>>(_: &mut Parts<'de>, mut object: A) -> Result<Self::Out, A::Error> {
+    fn object<A: MapAccess<'de>>(_: &mut Parts, mut object: A) -> Result<Self::Out, A::Error> {
         while object.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
         Ok(Self::wrong())
     }
@@ -359,7 +409,7 @@ impl<'de> Kind<'de> for Text {
         Field::Wrong
     }
 
-    fn text<E: serde::de::Error>(parts: &mut Parts<'de>, text: &str) -> Result<Field<Symbol>, E> {
+    fn text<E: serde::de::Error>(parts: &mut Parts, text: &str) -> Result<Field<Symbol>, E> {
         parts.intern(text).map(Field::Given)
     }
 }
@@ -419,7 +469,7 @@ impl<'de> Kind<'de> for Indices {
         Field::Wrong
     }
 
-    fn list<A: SeqAccess<'de>>(parts: &mut Parts<'de>, mut list: A) -> Result<Self::Out, A::Error> {
+    fn list<A: SeqAccess<'de>>(parts: &mut Parts, mut list: A) -> Result<Self::Out, A::Error> {
         let mut read = Vec::new();
         while let Some(index) = list.next_element_seed(Read::<Number>::new(parts))? {
             read.push(index);
@@ -438,7 +488,7 @@ impl<'de, T: Kind<'de, Out = Element<O>>, O> Kind<'de> for ListOf<T> {
         Field::Wrong
     }
 
-    fn list<A: SeqAccess<'de>>(parts: &mut Parts<'de>, mut list: A) -> Result<Self::Out, A::Error> {
+    fn list<A: SeqAccess<'de>>(parts: &mut Parts, mut list: A) -> Result<Self::Out, A::Error> {
         let mut read = Vec::new();
         while let Some(element) = list.next_element_seed(Read::<T>::new(parts))? {
             read.push(element);
@@ -457,14 +507,12 @@ impl<'de> Kind<'de> for NamedOf {
         Field::Wrong
     }
 
-    fn object<A: MapAccess<'de>>(
-        parts: &mut Parts<'de>,
-        mut object: A,
-    ) -> Result<Self::Out, A::Error> {
+    fn object<A: MapAccess<'de>>(parts: &mut Parts, mut object: A) -> Result<Self::Out, A::Error> {
         let start = parts.named.len();
         while let Some(name) = object.next_key::<std::borrow::Cow<str>>()? {
-            let value: Raw<'de> = object.next_value()?;
+            let value: Box<RawValue> = object.next_value()?;
             let name = parts.intern(&name)?;
+            let value = parts.value(&value)?;
             parts.named.push((name, value));
         }
         Ok(Field::Given(run(start, parts.named.len())))
@@ -472,7 +520,7 @@ impl<'de> Kind<'de> for NamedOf {
 }
 
 fn field<'de, T: Kind<'de>, A: MapAccess<'de>>(
-    parts: &mut Parts<'de>,
+    parts: &mut Parts,
     object: &mut A,
 ) -> Result<T::Out, A::Error> {
     object.next_value_seed(Read::<T>::new(parts))
@@ -480,7 +528,7 @@ fn field<'de, T: Kind<'de>, A: MapAccess<'de>>(
 
 // Names an object's reader does not know, met between its other members.
 fn unknown<'de, A: MapAccess<'de>>(
-    parts: &mut Parts<'de>,
+    parts: &mut Parts,
     object: &mut A,
     name: &str,
     into: &mut Vec<Symbol>,
@@ -490,14 +538,14 @@ fn unknown<'de, A: MapAccess<'de>>(
     Ok(())
 }
 
-fn unknown_run(parts: &mut Parts<'_>, names: Vec<Symbol>) -> Run {
+fn unknown_run(parts: &mut Parts, names: Vec<Symbol>) -> Run {
     let start = parts.unknown.len();
     parts.unknown.extend(names);
     run(start, parts.unknown.len())
 }
 
 fn values<'de, A: MapAccess<'de>>(
-    parts: &mut Parts<'de>,
+    parts: &mut Parts,
     object: &mut A,
     name: &str,
     values: &mut Values,
@@ -512,22 +560,22 @@ fn values<'de, A: MapAccess<'de>>(
 
 // Each object kind's members: `name => (Kind, field)`; values and unknown names besides.
 macro_rules! objects {
-    ($($kind:ident: $out:ident $(<$life:lifetime>)? { $($name:literal => ($of:ty, $field:ident)),* $(,)? } $values:tt;)*) => {
+    ($($kind:ident: $out:ident { $($name:literal => ($of:ty, $field:ident)),* $(,)? } $values:tt;)*) => {
         $(
             struct $kind;
 
             impl<'de> Kind<'de> for $kind {
-                type Out = Element<$out $(<$life>)?>;
+                type Out = Element<$out>;
 
                 fn wrong() -> Self::Out {
                     Element::Wrong
                 }
 
                 fn object<A: MapAccess<'de>>(
-                    parts: &mut Parts<'de>,
+                    parts: &mut Parts,
                     mut object: A,
                 ) -> Result<Self::Out, A::Error> {
-                    let mut read: $out $(<$life>)? = Default::default();
+                    let mut read: $out = Default::default();
                     let mut unknown = Vec::new();
                     while let Some(name) = object.next_key::<std::borrow::Cow<str>>()? {
                         match &*name {
@@ -560,7 +608,7 @@ impl<'de, T: Kind<'de>> Kind<'de> for Optional<T> {
         Some(T::wrong())
     }
 
-    fn text<E: serde::de::Error>(parts: &mut Parts<'de>, text: &str) -> Result<Self::Out, E> {
+    fn text<E: serde::de::Error>(parts: &mut Parts, text: &str) -> Result<Self::Out, E> {
         T::text(parts, text).map(Some)
     }
 
@@ -572,11 +620,11 @@ impl<'de, T: Kind<'de>> Kind<'de> for Optional<T> {
         Some(T::flag(flag))
     }
 
-    fn list<A: SeqAccess<'de>>(parts: &mut Parts<'de>, list: A) -> Result<Self::Out, A::Error> {
+    fn list<A: SeqAccess<'de>>(parts: &mut Parts, list: A) -> Result<Self::Out, A::Error> {
         T::list(parts, list).map(Some)
     }
 
-    fn object<A: MapAccess<'de>>(parts: &mut Parts<'de>, object: A) -> Result<Self::Out, A::Error> {
+    fn object<A: MapAccess<'de>>(parts: &mut Parts, object: A) -> Result<Self::Out, A::Error> {
         T::object(parts, object).map(Some)
     }
 }
@@ -584,17 +632,14 @@ impl<'de, T: Kind<'de>> Kind<'de> for Optional<T> {
 struct DeclarationOf;
 
 impl<'de> Kind<'de> for DeclarationOf {
-    type Out = Element<Declaration<'de>>;
+    type Out = Element<Declaration>;
 
     fn wrong() -> Self::Out {
         Element::Wrong
     }
 
     // Members of no name it knows are not the reader's to name.
-    fn object<A: MapAccess<'de>>(
-        parts: &mut Parts<'de>,
-        mut object: A,
-    ) -> Result<Self::Out, A::Error> {
+    fn object<A: MapAccess<'de>>(parts: &mut Parts, mut object: A) -> Result<Self::Out, A::Error> {
         let mut read = Declaration::default();
         while let Some(name) = object.next_key::<std::borrow::Cow<str>>()? {
             match &*name {
@@ -603,7 +648,10 @@ impl<'de> Kind<'de> for DeclarationOf {
                 "uses" => read.uses = field::<Indices, A>(parts, &mut object)?,
                 "repeatable" => read.repeatable = field::<FlagOf, A>(parts, &mut object)?,
                 "shared" => read.shared = field::<FlagOf, A>(parts, &mut object)?,
-                "value" => read.value = Some(object.next_value()?),
+                "value" => {
+                    let value: Box<RawValue> = object.next_value()?;
+                    read.value = Some(parts.value(&value)?);
+                }
                 _ => {
                     object.next_value::<IgnoredAny>()?;
                 }
@@ -613,15 +661,42 @@ impl<'de> Kind<'de> for DeclarationOf {
     }
 }
 
+struct RootOf;
+
+impl<'de> Kind<'de> for RootOf {
+    type Out = Element<Root>;
+
+    fn wrong() -> Self::Out {
+        Element::Wrong
+    }
+
+    fn object<A: MapAccess<'de>>(parts: &mut Parts, mut object: A) -> Result<Self::Out, A::Error> {
+        let mut read = Root::default();
+        let mut skipped = Vec::new();
+        while let Some(name) = object.next_key::<std::borrow::Cow<str>>()? {
+            match &*name {
+                "spec" => read.spec = field::<Text, A>(parts, &mut object)?,
+                "encoding" => {
+                    parts.encoding.set(true);
+                    read.encoding = field::<Text, A>(parts, &mut object)?;
+                }
+                "version" => read.version = field::<Float, A>(parts, &mut object)?,
+                "declarations" => {
+                    read.declarations = field::<ListOf<DeclarationOf>, A>(parts, &mut object)?
+                }
+                "producers" => read.producers = field::<ListOf<ProducerOf>, A>(parts, &mut object)?,
+                "packages" => {
+                    read.packages = field::<ListOf<PackageValuesOf>, A>(parts, &mut object)?
+                }
+                name => unknown(parts, &mut object, name, &mut skipped)?,
+            }
+        }
+        read.unknown = unknown_run(parts, skipped);
+        Ok(Element::Given(read))
+    }
+}
+
 objects! {
-    RootOf: Root<'de> {
-        "spec" => (Text, spec),
-        "encoding" => (Text, encoding),
-        "version" => (Float, version),
-        "declarations" => (ListOf<DeclarationOf>, declarations),
-        "producers" => (ListOf<ProducerOf>, producers),
-        "packages" => (ListOf<PackageValuesOf>, packages),
-    } none;
     ProducerOf: Producer {
         "tool" => (Text, tool),
         "source" => (Text, source),
@@ -687,7 +762,7 @@ pub fn members_of(raw: Raw<'_>) -> Option<Vec<(std::borrow::Cow<'_, str>, Raw<'_
         fn visit_map<A: MapAccess<'de>>(self, mut object: A) -> Result<Self::Value, A::Error> {
             let mut read = Vec::new();
             while let Some(name) = object.next_key::<std::borrow::Cow<'de, str>>()? {
-                read.push((name, object.next_value()?));
+                read.push((name, object.next_value::<&RawValue>()?.get()));
             }
             Ok(Some(read))
         }
@@ -722,6 +797,6 @@ pub fn members_of(raw: Raw<'_>) -> Option<Vec<(std::borrow::Cow<'_, str>, Raw<'_
         }
     }
 
-    let mut deserializer = serde_json::Deserializer::from_str(raw.get());
+    let mut deserializer = serde_json::Deserializer::from_str(raw);
     deserializer.deserialize_any(Members).ok().flatten()
 }

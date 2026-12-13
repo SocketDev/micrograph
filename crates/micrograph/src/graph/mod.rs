@@ -1,5 +1,4 @@
 pub mod document;
-pub mod encoding;
 pub(crate) mod layout;
 pub(crate) mod members;
 pub(crate) mod nodes;

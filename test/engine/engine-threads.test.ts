@@ -62,7 +62,8 @@ const engine = new native.NativeEngine(new native.NativeSpec(workerData.spec), n
 engine.start(workerData.query, [], '{}').then(cursor => cursor.next())
 // Text that takes a while to read, so the worker ends while threads read its bytes and more calls wait.
 const text = new TextEncoder().encode('[' + '0,'.repeat(1e7) + '0]')
-for (let i = 0; i < 4; i++) native.encodingOf(text).catch(() => {})
+const spec = new native.NativeSpec(workerData.spec)
+for (let i = 0; i < 4; i++) native.coreProblemsOf(spec, text).catch(() => {})
 parentPort.postMessage('started')
 \`
 ;(async () => {
