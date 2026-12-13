@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 
-use napi::bindgen_prelude::{Buffer, Int32Array, Int32ArraySlice};
+use napi::bindgen_prelude::{Int32Array, Int32ArraySlice};
 use napi::{Env, Task};
 use napi_derive::napi;
 
@@ -11,6 +11,7 @@ use micrograph::{
     UnknownParts, ValueId, ValuePool, ValuesBuilder, load_overlays,
 };
 
+use crate::copied::Copied;
 use crate::held::{NativeHeld, NativeHeldTexts};
 use crate::overlay::{NativeRegistry, registries};
 use crate::pool::Queued;
@@ -490,7 +491,7 @@ pub struct LoadTask {
     store: Shared,
     spec: Arc<Spec>,
     size: u32,
-    document: Buffer,
+    document: Copied<u8>,
     registry: Arc<Registry>,
     built_ins: Arc<Registry>,
     options: LoadOptions,
@@ -609,13 +610,12 @@ impl Task for LoadTask {
 }
 
 /// The overlays of a document's JSON text for the first `size` nodes of
-/// `store`, which loaded them from it and has not changed since. The bytes
-/// must not change until it settles.
+/// `store`, which loaded them from it and has not changed since.
 #[napi(ts_return_type = "Promise<NativeLoaded>")]
 pub fn load_overlays_of(
     store: &NativeStore,
     size: u32,
-    document: Buffer,
+    document: Copied<u8>,
     registry: &NativeRegistry,
     built_ins: &NativeRegistry,
     options: NativeLoadOptions,

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, Weak};
 
-use napi::bindgen_prelude::{Buffer, Int32Array, ToNapiValue, TypeName, Uint32Array, Utf16String};
+use napi::bindgen_prelude::{Int32Array, ToNapiValue, TypeName, Uint32Array, Utf16String};
 use napi::{Env, Task};
 use napi_derive::napi;
 
@@ -10,6 +10,7 @@ use micrograph::{
     Done, Fail, Numbering, Prefix, Reached, Records, Spec, Store, StoreMark, UnknownParts,
 };
 
+use crate::copied::Copied;
 use crate::held::NativeText;
 use crate::pool::Queued;
 use crate::{
@@ -354,14 +355,12 @@ impl NativeStore {
 
     /// Into an empty store, a document's JSON text, numbered as it is.
     #[napi(ts_return_type = "Promise<NativeNumbering>")]
-    pub fn load(&self, document: Buffer) -> Queued<StoreTask<NativeNumbering>> {
-        // The host may change or detach its buffer while the task reads it.
-        let document = document.to_vec();
+    pub fn load(&self, document: Copied<u8>) -> Queued<StoreTask<NativeNumbering>> {
         let spec = self.spec.clone();
         let token = self.token();
         StoreTask::new(self, move |held| {
             let mut loaded = Store::new(spec.clone());
-            let numbering = unwinding(|| loaded.load(document))?;
+            let numbering = unwinding(|| loaded.load(document.into_vec()))?;
             let order = numbering.order(&spec).collect();
             writing(held, |store| {
                 store.take_loaded(loaded)?;
@@ -377,10 +376,9 @@ impl NativeStore {
     #[napi(ts_return_type = "Promise<NativeUnknown[]>")]
     pub fn add_document(
         &self,
-        document: Buffer,
+        document: Copied<u8>,
         drop_unknown: bool,
     ) -> Queued<StoreTask<UnknownParts>> {
-        let document = document.to_vec();
         let spec = self.spec.clone();
         StoreTask::new(self, move |held| {
             let (records, dropped) =

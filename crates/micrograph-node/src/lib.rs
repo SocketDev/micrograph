@@ -2,6 +2,7 @@
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+mod copied;
 mod held;
 pub mod loaded;
 pub mod lockfile;
@@ -16,11 +17,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
-use napi::bindgen_prelude::{Buffer, Int32Array, Uint32Array};
+use napi::bindgen_prelude::BufferSlice;
 use napi::{Env, Error, Status, Task};
 use napi_derive::napi;
 use serde::Deserialize;
 
+use crate::copied::Copied;
 use crate::pool::Queued;
 
 mod store;
@@ -202,7 +204,7 @@ impl From<Problem> for NativeProblem {
 
 pub struct CoreProblemsTask {
     spec: Arc<Spec>,
-    document: Buffer,
+    document: Copied<u8>,
 }
 
 impl Task for CoreProblemsTask {
@@ -225,7 +227,7 @@ impl Task for CoreProblemsTask {
 
 /// The spec's own rules on a document's JSON text, on the engine's threads.
 #[napi(ts_return_type = "Promise<NativeProblem[]>")]
-pub fn core_problems_of(spec: &NativeSpec, document: Buffer) -> Queued<CoreProblemsTask> {
+pub fn core_problems_of(spec: &NativeSpec, document: Copied<u8>) -> Queued<CoreProblemsTask> {
     Queued::new(CoreProblemsTask {
         spec: spec.spec.clone(),
         document,
@@ -242,7 +244,7 @@ pub struct NativeDocumentRecords {
 
 pub struct DocumentRecordsTask {
     spec: Arc<Spec>,
-    document: Buffer,
+    document: Copied<u8>,
 }
 
 impl Task for DocumentRecordsTask {
@@ -275,7 +277,7 @@ impl Task for DocumentRecordsTask {
 /// A document's node records, read on the engine's threads; refuses the
 /// first record a reader refuses.
 #[napi(ts_return_type = "Promise<NativeDocumentRecords>")]
-pub fn records_of(spec: &NativeSpec, document: Buffer) -> Queued<DocumentRecordsTask> {
+pub fn records_of(spec: &NativeSpec, document: Copied<u8>) -> Queued<DocumentRecordsTask> {
     Queued::new(DocumentRecordsTask {
         spec: spec.spec.clone(),
         document,
@@ -414,7 +416,7 @@ impl NativeEngine {
     #[napi(constructor, catch_unwind)]
     pub fn new(
         spec: &NativeSpec,
-        document: Buffer,
+        document: BufferSlice,
         has_overlays: bool,
         unresolved_overlays: Vec<String>,
         unresolved_kinds: HashMap<String, String>,
@@ -628,8 +630,8 @@ impl NativeEngine {
     pub fn overlay_values(
         &self,
         name: String,
-        starts: Uint32Array,
-        paths: Int32Array,
+        starts: Copied<u32>,
+        paths: Copied<i32>,
         texts: Vec<String>,
     ) -> napi::Result<Queued<OverlayValuesTask>> {
         self.engine.open()?;
@@ -685,7 +687,7 @@ pub struct OverlayValuesTask {
     engine: Arc<Slot>,
     overlays: Arc<Mutex<Overlays>>,
     name: String,
-    listed: Option<(Uint32Array, Int32Array, Vec<String>)>,
+    listed: Option<(Copied<u32>, Copied<i32>, Vec<String>)>,
 }
 
 impl Task for OverlayValuesTask {
@@ -717,7 +719,7 @@ impl Task for OverlayValuesTask {
 
 pub struct EngineTask {
     spec: Arc<Spec>,
-    document: Buffer,
+    document: Copied<u8>,
     has_overlays: bool,
     unresolved_overlays: Vec<String>,
     unresolved_kinds: HashMap<String, String>,
@@ -743,11 +745,11 @@ impl Task for EngineTask {
 }
 
 /// A document's engine as `NativeEngine`'s constructor builds it, read on
-/// the engine's threads. The bytes must not change until it settles.
+/// the engine's threads.
 #[napi(ts_return_type = "Promise<NativeEngine>")]
 pub fn engine_of(
     spec: &NativeSpec,
-    document: Buffer,
+    document: Copied<u8>,
     has_overlays: bool,
     unresolved_overlays: Vec<String>,
     unresolved_kinds: HashMap<String, String>,
