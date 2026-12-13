@@ -3,8 +3,7 @@ import { MICRO_SBOM_SPEC } from '../../src/format/document.js'
 import { MICRO_SBOM_BUILT_INS } from '../../src/format/micro-sbom-built-ins.js'
 import { compactDocument, readCorpus } from '../helpers/test-corpus.js'
 import { engine } from '../../src/engine/engine.js'
-import { MicroSBOMStore } from '../../src/store/store.js'
-import { identity } from '../helpers/test-utils.js'
+import { LoadingStore } from '../helpers/test-utils.js'
 import { graphDocumentOverlays, nativeOverlayRegistries } from '../../src/overlay/document-overlays.js'
 import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 
@@ -50,10 +49,10 @@ describe('graphDocumentOverlays', () => {
 describe('NativeHeld', () => {
   const held = async () => {
     const native = engine()
-    const store = new MicroSBOMStore(identity)
+    const store = new LoadingStore()
     const before = store.native.mark()
     const values = new native.NativeHeld(store.native, ...nativeOverlayRegistries(MICRO_SBOM_SPEC, MICRO_SBOM_OVERLAYS, MICRO_SBOM_BUILT_INS))
-    const numbering = await store.loadWritten(DOCUMENT)
+    const numbering = await store.loadNow(DOCUMENT)
     return { store, before, values, workspace: lastWorkspace(numbering) }
   }
 

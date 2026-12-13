@@ -64,11 +64,14 @@ function mapped(spec: GraphSpec, input: Input, at: (row: number) => number): Gra
   )
 }
 
+/** A store holding a written document, numbered as it is. */
+export async function loadedCorpusStore(spec: GraphSpec, doc: Uint8Array | string): Promise<CorpusStore> {
+  const loaded = await GraphBuilder.loaded(graphBuilderSpec(spec), (node: GraphBuilderInput) => node, doc)
+  return loaded.store
+}
+
 async function made(spec: GraphSpec, { load, documents = [], batches = [] }: StoreSteps): Promise<CorpusStore> {
-  const store = corpusStore(spec)
-  if (load !== undefined) {
-    await store.loadWritten(load)
-  }
+  const store = load === undefined ? corpusStore(spec) : await loadedCorpusStore(spec, load)
   for (const doc of documents) {
     await store.addDocument(doc)
   }
@@ -345,6 +348,7 @@ function refusedBatches(): { name: string; spec: string; batches: Input[][] }[] 
 }
 
 const refused = (answer: StoreAnswer) => 'refused' in answer
+const answers = (expected: StoreAnswer) => (answer: StoreAnswer) => 'text' in answer && JSON.stringify(answer) === JSON.stringify(expected)
 // A store writes a document's node blocks back as they were, and drops the rest.
 function writes(spec: string, doc: string): (answer: StoreAnswer) => boolean {
   const compiled = corpusSpec(spec)
@@ -379,13 +383,29 @@ export async function storeCases(): Promise<StoreCase[]> {
     await add(`atlas-composed-${seed}`, 'atlas', [left, right])
     await add(`atlas-composed-${seed}-reversed`, 'atlas', [right, left])
   }
-  for (const file of corpusFiles('documents', '.json')) {
+  for (let seed = 1, loaded = 0; seed <= 24 && loaded < 6; seed++) {
+    const left = { batches: atlasBatches(seed) }
+    const right = { batches: atlasBatches(seed + 100) }
+    const written = await storeAnswer('atlas', [left])
+    const composed = await storeAnswer('atlas', [right, left])
+    if ('text' in written && 'text' in composed) {
+      await add(`atlas-loaded-takes-${seed}`, 'atlas', [{ load: written.text, ...right }], answers(composed))
+      loaded++
+    }
+  }
+  const documents = corpusFiles('documents', '.json').map(file => {
     const doc = compactDocument(readCorpus(`documents/${file}`))
-    const spec = text(JSON.parse(doc), 'spec')
-    const name = file.replace(/\.json$/, '')
+    return { name: file.replace(/\.json$/, ''), spec: text(JSON.parse(doc), 'spec'), doc }
+  })
+  for (const [at, { name, spec, doc }] of documents.entries()) {
     await add(`${name}-loaded`, spec, [{ load: doc }], writes(spec, doc))
     await add(`${name}-added`, spec, [{ documents: [doc, doc] }])
     await add(`${name}-composed`, spec, [{ load: doc }, { documents: [doc] }])
+    const next = documents[at + 1]
+    if (next?.spec === spec) {
+      const composed = await storeAnswer(spec, [{ documents: [next.doc] }, { documents: [doc] }])
+      await add(`${name}-loaded-adds-${next.name}`, spec, [{ load: doc, documents: [next.doc] }], answers(composed))
+    }
   }
   for (const { name, text: doc } of refusedLoads()) {
     await add(`load-${name}`, 'micro-sbom', [{ load: doc }], refused)
@@ -393,7 +413,7 @@ export async function storeCases(): Promise<StoreCase[]> {
   }
   await add('added-alike-groups', 'micro-sbom', [{ documents: [microSBOMText(ALIKE_GROUPS)] }])
   await add(
-    'loaded-takes-no-cycle',
+    'loaded-takes-a-cycle',
     'micro-sbom',
     [
       {
@@ -407,7 +427,7 @@ export async function storeCases(): Promise<StoreCase[]> {
         ],
       },
     ],
-    refused,
+    answers(await storeAnswer('micro-sbom', [{ documents: [REACTOR] }])),
   )
   await add(
     'loaded-merges-added',

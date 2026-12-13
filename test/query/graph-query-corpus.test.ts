@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { CORPUS_SPECS, corpusFiles, corpusHostOverlays, corpusSpec, corpusLines, field, readCorpus, text, texts } from '../helpers/test-corpus.js'
 import { corpusParams, corpusQuery, corpusRunOptions, engineAnswer, wrapperAnswer } from '../helpers/test-corpus-query.js'
-import { corpusStore, documentText } from '../helpers/test-corpus-store.js'
+import { corpusStore, documentText, loadedCorpusStore } from '../helpers/test-corpus-store.js'
 import { GraphQueryEngine, Q } from '../../src/query/graph-query.js'
 import { listedResult } from '../helpers/test-query.js'
 import { specSource } from '../helpers/test-spec-source.js'
@@ -57,9 +57,12 @@ describe.each(corpusFiles('queries', '.jsonl'))('the query corpus %s', file => {
 const stores = memoized(key => {
   const [spec, document] = key.split('\n')
   const load = async (add: boolean) => {
-    const store = corpusStore(corpusSpec(spec ?? ''))
+    const compiled = corpusSpec(spec ?? '')
     const bytes = documentBytes(document ?? '')
-    await (add ? store.addDocument(bytes) : store.loadWritten(bytes))
+    const store = add ? corpusStore(compiled) : await loadedCorpusStore(compiled, bytes)
+    if (add) {
+      await store.addDocument(bytes)
+    }
     return { store, written: new TextEncoder().encode(await documentText(store)) }
   }
   return Promise.all([load(false), load(true)])
@@ -91,8 +94,7 @@ describe.each(corpusFiles('queries', '.jsonl'))('the query corpus %s from a stor
 
 describe('a query engine of a store', () => {
   it('reads the nodes held when it was built, while the store goes on', async () => {
-    const store = corpusStore(corpusSpec('atlas'))
-    await store.loadWritten(documentBytes('atlas'))
+    const store = await loadedCorpusStore(corpusSpec('atlas'), documentBytes('atlas'))
     const stops = async (engine: GraphQueryEngine) => listedResult(await engine.run(engine.compile(Q.nodes('stop'))))
     const built = await GraphQueryEngine.ofStore(store)
     const before = await stops(built)

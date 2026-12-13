@@ -8,10 +8,11 @@ import { compiledSpec } from './test-spec-source.js'
 import { ATLAS_OVERLAY_DECLARATIONS } from './test-atlas-overlays.generated.js'
 import { ATLAS_KIND_NAMES, atlasNodeInputOf } from './test-atlas.generated.js'
 
+import type { GraphBuilderSpec } from '../../src/graph/graph-builder.js'
 import type { GraphSpec } from '../../src/graph/graph-spec.js'
 import type { GraphOverlayDeclaration } from '../../src/overlay/overlay-registry.js'
 import type { AtlasOverlayValues } from './test-atlas-overlays.generated.js'
-import type { AtlasNodeInput } from './test-atlas.generated.js'
+import type { AtlasKind, AtlasNodeInput } from './test-atlas.generated.js'
 
 export const ATLAS = compiledSpec(atlasJson)
 
@@ -44,22 +45,22 @@ export type AtlasOverlays = GraphOverlays<AtlasStore, AtlasOverlayValues>
 
 /** A builder of atlas nodes, under the atlas spec or one extending it. */
 export function atlasStore(spec: GraphSpec = ATLAS) {
-  return new GraphBuilder(
-    {
-      spec,
-      kinds: ATLAS_KIND_NAMES,
-      inputOf: atlasNodeInputOf,
-      refuse: (rule, message) => new GraphRecordError(rule, message),
-    },
-    (node: AtlasNodeInput<string>) => node,
-  )
+  return new GraphBuilder(atlasBuilderSpec(spec), (node: AtlasNodeInput<string>) => node)
+}
+
+function atlasBuilderSpec(spec: GraphSpec): GraphBuilderSpec<AtlasKind, AtlasNodeInput<string>> {
+  return {
+    spec,
+    kinds: ATLAS_KIND_NAMES,
+    inputOf: atlasNodeInputOf,
+    refuse: (rule, message) => new GraphRecordError(rule, message),
+  }
 }
 
 /** A builder holding a written atlas document, numbered as it is. */
 export async function loadedAtlas(doc: unknown): Promise<AtlasStore> {
-  const store = atlasStore()
-  await store.loadWritten(JSON.stringify(doc))
-  return store
+  const loaded = await GraphBuilder.loaded(atlasBuilderSpec(ATLAS), (node: AtlasNodeInput<string>) => node, JSON.stringify(doc))
+  return loaded.store
 }
 
 // Two routes of one region from A through B; the second detours from B to

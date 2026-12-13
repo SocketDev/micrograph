@@ -188,27 +188,43 @@ fn writes_a_workspace_that_reads_back_as_its_package_graph() {
     );
 }
 
-#[test]
-fn leaves_the_store_as_it_was_when_a_write_is_refused() {
-    let mut store = store();
-    let document = r#"{"spec":"micro-sbom","version":1,"k":[{"i":"pkg:a"}],"m":[{"k":"x"}],"w":[{"r":0,"m":[0]}],"p":[{"t":"t","w":[0]}]}"#;
-    store.load(document.as_bytes()).expect("loaded");
+// A member that depends on itself is a cycle.
+fn write_looped(store: &mut Store, key: &str) {
     let mut writer = writer(store.spec()).expect("bound");
     let member = MemberInput {
-        key: "app".into(),
+        key: key.into(),
         package: None,
         groups: vec![group("main", 0, vec![0])],
     };
-    let positions = subjects(vec![!0], &["app"], vec![0], &[vec![]]);
+    let positions = subjects(vec![!0], &[key], vec![0], &[vec![]]);
     writer
         .add_member(member, positions, &[], &[])
         .expect("added");
-    let (size, strings) = (store.size(), store.string_count());
-    assert!(matches!(
-        writer.write(&mut store, "app"),
-        Err(Fail::Error(message)) if message == "A loaded store takes no cycles"
-    ));
-    assert_eq!((store.size(), store.string_count()), (size, strings));
+    let written = writer.write(store, key).expect("written");
+    producer(store, written.workspace);
+}
+
+#[test]
+fn writes_cycles_into_a_loaded_store_as_into_an_empty_one() {
+    let mut first = store();
+    write_looped(&mut first, "app");
+    let document = first.document().expect("a document");
+    let mut loaded = store();
+    loaded.load(document.as_bytes()).expect("loaded");
+    let size = loaded.size();
+    write_looped(&mut loaded, "app");
+    assert_eq!(loaded.size(), size);
+    assert_eq!(loaded.document().expect("a document"), document);
+    write_looped(&mut loaded, "lib");
+    let mut fresh = store();
+    write_looped(&mut fresh, "lib");
+    fresh
+        .add_document(document.as_bytes(), false)
+        .expect("added");
+    assert_eq!(
+        loaded.document().expect("a document"),
+        fresh.document().expect("a document")
+    );
 }
 
 #[test]

@@ -43,6 +43,10 @@ function builder(spec: GraphSpec = ATLAS): AtlasBuilder {
   return new GraphBuilder({ ...ATLAS_BUILDER, spec }, node => node)
 }
 
+function loadedBuilder(doc: string, spec: GraphSpec = ATLAS) {
+  return GraphBuilder.loaded({ ...ATLAS_BUILDER, spec }, (node: AtlasNodeInput<string>) => node, doc)
+}
+
 type Doc = { [member: string]: unknown }
 
 async function documentOf(store: AtlasBuilder): Promise<Doc> {
@@ -94,8 +98,7 @@ describe('a builder over another spec', () => {
     expect(Object.keys(doc)).toEqual(['spec', 'version', 'p', 's', 'r', 'e', 'm'])
     expect(doc['p']).toEqual([{ c: 'A' }, { c: 'B' }, { c: 'C' }])
     expect(await validateGraph(ATLAS, written)).toEqual([])
-    const loaded = builder()
-    const numbering = await loaded.loadWritten(written)
+    const { store: loaded, numbering } = await loadedBuilder(written)
     expect(numbering.table('map')).toHaveLength(1)
     expect(await loaded.text()).toEqual(await store.text())
   })
@@ -177,12 +180,12 @@ describe('a builder over another spec', () => {
 
   it("refuses by the spec's own rule names", async () => {
     await expect(
-      builder().loadWritten(JSON.stringify({ spec: 'micro-sbom', version: 1 })),
+      loadedBuilder(JSON.stringify({ spec: 'micro-sbom', version: 1 })),
     ).rejects.toMatchObject({ rule: 'A0' })
     const store = builder()
     await addMap(store, 't', ['A'])
     const doc = await documentOf(store)
-    await expect(builder().loadWritten(JSON.stringify(repeated(doc, 'p', 0)))).rejects.toThrow(
+    await expect(loadedBuilder(JSON.stringify(repeated(doc, 'p', 0)))).rejects.toThrow(
       GraphRecordError,
     )
   })
@@ -231,32 +234,6 @@ describe('a builder over another spec', () => {
       message: `${ATLAS.rules.form}: stop input 1 names exactly one of place and region`,
     })
     expect(store.size).toBe(size)
-  })
-
-  it('leaves the store as it was when a load fails', async () => {
-    const source = builder()
-    await addMap(source, 't', ['A', 'B'])
-    const doc = await documentOf(source)
-    const store = builder()
-    await expect(store.loadWritten(JSON.stringify(repeated(doc, 'm', -1)))).rejects.toThrow(
-      /repeats/,
-    )
-    expect(store.size).toBe(0)
-    await store.loadWritten(await source.text())
-    expect(await store.text()).toEqual(await source.text())
-  })
-
-  it('takes no other write while it loads', async () => {
-    const source = builder()
-    await addMap(source, 't', ['A'])
-    const store = builder()
-    const loading = store.loadWritten(await source.text())
-    await started()
-    expect(() => store.add({ of: 'place', code: 'Z' })).toThrow(
-      'A store loading a document takes no other writes',
-    )
-    await loading
-    expect(await store.text()).toEqual(await source.text())
   })
 
   it('numbers a store a refused commit left as it was', async () => {
@@ -355,15 +332,10 @@ describe('a builder over another spec', () => {
         { type: 'region', name: 'north', routes: [6] },
         { type: 'map', title: 't', regions: [7] },
       ])
-    const store = new GraphBuilder(
-      { ...ATLAS_BUILDER, spec: named },
-      (node: AtlasNodeInput<string>) => node,
-    )
-
-    await expect(store.loadWritten(JSON.stringify(doc('b')))).rejects.toMatchObject({
+    await expect(loadedBuilder(JSON.stringify(doc('b')), named)).rejects.toMatchObject({
       rule: 'A14',
     })
-    await expect(store.loadWritten(JSON.stringify(doc('c')))).resolves.toBeDefined()
+    await expect(loadedBuilder(JSON.stringify(doc('c')), named)).resolves.toBeDefined()
   })
 
   it('takes no store of another spec', async () => {
