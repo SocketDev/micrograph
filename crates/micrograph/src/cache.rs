@@ -392,6 +392,22 @@ impl<K: Eq + Hash, V> Cache<K, V> {
         self.table.get(key).map(|entry| entry.id)
     }
 
+    /// Adds the id of each entry whose key `pick` takes, and through `inner`
+    /// those within it.
+    pub fn ids(
+        &self,
+        into: &mut FxHashSet<u64>,
+        pick: impl Fn(&K) -> bool,
+        mut inner: impl FnMut(&V, &mut FxHashSet<u64>),
+    ) {
+        for (key, entry) in &self.table {
+            if pick(key) {
+                into.insert(entry.id);
+                inner(&entry.value, into);
+            }
+        }
+    }
+
     pub fn clear(&mut self) {
         if let Some(ledger) = &self.ledger {
             for entry in self.table.values() {

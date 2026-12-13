@@ -343,6 +343,15 @@ impl Overlays {
         self.declared.get(name).map(|(kind, _)| kind.as_str())
     }
 
+    /// What entries read from these overlays are kept under: the values sent
+    /// at one revision never change, so an entry kept under it stays true.
+    pub fn revision_key(&self) -> u64 {
+        match self.present {
+            true => self.revision.to_bits(),
+            false => 0,
+        }
+    }
+
     pub fn declare(&mut self, registry: &Registry) {
         for (name, declaration) in &registry.entries {
             if let Declaration::Overlay { subject, value, .. } = declaration {
@@ -377,22 +386,38 @@ impl Wanted {
 
 const EXISTS: &str = "\u{0}exists";
 
-/// Each overlay predicate's subjects, found on first use by one
-/// pass over the overlay's values, and again once the overlays change.
+/// Each overlay predicate's subjects at a revision, found on first use by one
+/// pass over the overlay's values.
 #[derive(Default)]
 pub struct OverlayIndex {
-    sets: Cache<String, Cache<String, SubjectSet>>,
-    revision: f64,
+    sets: Cache<u64, Cache<String, Cache<String, SubjectSet>>>,
 }
 
 impl OverlayIndex {
     pub fn evict(&mut self, victims: &FxHashSet<u64>) {
-        self.sets.evict_nested(victims, |sets| sets.evict(victims));
+        self.sets.evict_nested(victims, |names| {
+            names.evict_nested(victims, |sets| sets.evict(victims))
+        });
+    }
+
+    pub fn ids_outside(&self, live: impl Fn(u64) -> bool, into: &mut FxHashSet<u64>) {
+        self.sets.ids(
+            into,
+            |&revision| !live(revision),
+            |names, into| {
+                names.ids(
+                    into,
+                    |_| true,
+                    |sets, into| sets.ids(into, |_| true, |_, _| {}),
+                )
+            },
+        );
     }
 
     #[cfg(test)]
-    pub fn indexed(&self, name: &str) -> Option<usize> {
-        self.sets.peek(name).map(|sets| sets.len())
+    pub fn indexed(&self, name: &str, overlays: &Overlays) -> Option<usize> {
+        let names = self.sets.peek(&overlays.revision_key())?;
+        names.peek(name).map(|sets| sets.len())
     }
 
     /// The subjects of the overlay's own kind its predicate holds for.
@@ -404,10 +429,6 @@ impl OverlayIndex {
         predicate: &Predicate,
         work: &mut Work,
     ) -> Done<SubjectSet> {
-        if overlays.revision != self.revision {
-            self.sets.clear();
-            self.revision = overlays.revision;
-        }
         let Some(kind) = overlays.kind_of(name) else {
             return error(format!("No overlay {name} names subjects"));
         };
@@ -416,7 +437,10 @@ impl OverlayIndex {
             Predicate::Eq(value) => canonical_json(value),
             Predicate::Match(test) => test.key(),
         };
-        let sets = self.sets.within(work, name)?;
+        let sets = self
+            .sets
+            .within(work, &overlays.revision_key())?
+            .within(work, name)?;
         let frame = match sets.find(work, &text)? {
             Lookup::Hit(known) => return Ok(known.clone()),
             Lookup::Build(frame) => frame,

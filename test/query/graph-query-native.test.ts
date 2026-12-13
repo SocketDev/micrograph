@@ -290,6 +290,28 @@ describe('runs over overlays', () => {
       overlays.set('atlas.scenic', route, true)
     }
     await compare()
+    const open = (await subjectPathsOf(doc, 'place')).find(place => !overlays.all('atlas.closed', place).length)
+    if (open) {
+      overlays.set('atlas.closed', open, true)
+    }
+    await compare()
+  })
+
+  it.each([1, Number.NaN, Infinity])('refuse an overlays revision of %s after 2', async revision => {
+    const { written, overlays } = await overlaid(atlas(), 0)
+    let at = 2
+    const view: GraphOverlayView = {
+      get revision() {
+        return at
+      },
+      specOf: name => overlays.specOf(name),
+      forEachText: (name, visit) => overlays.forEachText(name, visit),
+    }
+    const engine = queryEngine(ATLAS, written, { overlays: view })
+    const query = Q.subjects('route').where(Q.overlay('atlas.scenic').exists())
+    await valueOf(engine, query, 'subjects')
+    at = revision
+    await expect(engine.run(engine.compile(query))).rejects.toThrow('never decreases')
   })
 
   it('read a document whose overlays share values and chunk lists', async () => {

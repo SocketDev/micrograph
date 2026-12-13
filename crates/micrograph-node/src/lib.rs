@@ -584,7 +584,14 @@ impl NativeEngine {
     #[napi]
     pub fn overlay_revision(&self, revision: f64) -> napi::Result<()> {
         self.engine.open()?;
-        locked(&self.overlays).revision = revision;
+        let mut overlays = locked(&self.overlays);
+        if !revision.is_finite() || revision < overlays.revision {
+            return Err(invalid(format!(
+                "An overlays revision is a finite number that never decreases, not {revision} after {}",
+                overlays.revision
+            )));
+        }
+        overlays.revision = revision;
         Ok(())
     }
 
