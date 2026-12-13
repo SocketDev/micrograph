@@ -137,6 +137,26 @@ impl Pool {
         self.absent == Some(id)
     }
 
+    /// How many of an object's `members` are present.
+    pub fn present_count(&self, members: &[(Symbol, Id)]) -> usize {
+        match self.absent {
+            None => members.len(),
+            Some(_) => self.present(members).count(),
+        }
+    }
+
+    /// An object's present member `at`.
+    pub fn present_at<'a>(
+        &self,
+        members: &'a [(Symbol, Id)],
+        at: usize,
+    ) -> Option<&'a (Symbol, Id)> {
+        match self.absent {
+            None => members.get(at),
+            Some(_) => self.present(members).nth(at),
+        }
+    }
+
     fn present<'a>(&self, members: &'a [(Symbol, Id)]) -> impl Iterator<Item = &'a (Symbol, Id)> {
         let absent = self.absent;
         members

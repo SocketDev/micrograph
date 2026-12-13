@@ -16,7 +16,6 @@ import { compactDocument, documentLines, field } from './test-corpus.js'
 import { below, random } from './test-scenarios.js'
 import { example, exampleDoc } from './test-domain.js'
 import { GENERATED_REGISTRY, exportedText, withValues } from './test-generated-values.js'
-import { macrographKeys } from '../../src/format/macrograph.js'
 import { lockfileDocument } from './test-corpus-documents.js'
 import { RecordList, laidOut } from './test-record-list.js'
 import { fieldsAt } from './test-walk-reference.js'
@@ -34,7 +33,7 @@ import type { CorpusFrom, CorpusRegistryName } from './test-corpus.js'
 import type { GraphRecordBlock } from '../../src/graph/graph-spec.js'
 import type { ReferenceRecord } from './test-chunks-reference.js'
 import type { GraphDocumentOverlays } from '../../src/overlay/document-overlays.js'
-import type { GraphDeclarationMembers, GraphDeclared } from '../../src/overlay/overlay-declarations.js'
+import type { GraphDeclarationMembers, GraphDeclared, GraphOverlayOwners } from '../../src/overlay/overlay-declarations.js'
 
 export type Generated = { readonly path: string; readonly text: string }
 
@@ -1290,6 +1289,29 @@ async function withProblems(each: ValidateCase): Promise<ValidateCase> {
 type LoadAnswer =
   | { readonly overlays: readonly { readonly key: string; readonly kind: string; readonly values: readonly (readonly [readonly number[], string])[] }[] }
   | { readonly refused: string }
+
+// Each overlay's name, or, for a declared one sharing its name with a built-in
+// or another declared one, its name, `#` and its declaration's index (§3a).
+function macrographKeys(
+  owners: GraphOverlayOwners,
+  keys: readonly string[],
+  index: (declared: GraphDeclared) => number,
+): Map<string, string> {
+  const declaredNames = new Map<string, number>()
+  for (const key of keys) {
+    const { name, declared } = owners.ownerOf(key)
+    if (declared) {
+      declaredNames.set(name, (declaredNames.get(name) ?? 0) + 1)
+    }
+  }
+  return new Map(
+    keys.map(key => {
+      const { name, declared } = owners.ownerOf(key)
+      const clashes = declared && (owners.isBuiltIn(name) || (declaredNames.get(name) ?? 0) > 1)
+      return [key, clashes ? `${name}#${index(declared)}` : name]
+    }),
+  )
+}
 
 // Each overlay's subjects by their positions in the document, each with its values' canonical JSON.
 export async function corpusLoadAnswer(doc: unknown, registry: CorpusRegistryName): Promise<LoadAnswer> {

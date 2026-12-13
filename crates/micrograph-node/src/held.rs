@@ -16,21 +16,23 @@ use crate::pool::Queued;
 use crate::store::{NativeNumbering, NativeStore, Shared, StoreTask, unbroken};
 use crate::{closed, failed, invalid, locked, overlay_refused, thrown};
 
-struct Bound {
-    held: Held,
+pub(crate) struct Bound {
+    pub(crate) held: Held,
     // A panic mid-write leaves the values neither as they were nor written.
     broken: bool,
     closed: bool,
+    // Bumped by every change, so a text written over several reads refuses values changed meanwhile.
+    pub(crate) revision: u64,
 }
 
 /// Overlay values set on the subjects of one store's nodes.
 #[napi]
 pub struct NativeHeld {
-    store: Shared,
-    bound: Arc<Mutex<Bound>>,
+    pub(crate) store: Shared,
+    pub(crate) bound: Arc<Mutex<Bound>>,
 }
 
-fn unbroken_values(bound: &Bound) -> napi::Result<()> {
+pub(crate) fn unbroken_values(bound: &Bound) -> napi::Result<()> {
     if bound.closed {
         return Err(closed("overlay values"));
     }
@@ -61,6 +63,7 @@ fn change_bound<T>(
     let mut bound = locked(&held.bound);
     unbroken_values(&bound)?;
     let bound = &mut *bound;
+    bound.revision += 1;
     match panic::catch_unwind(AssertUnwindSafe(|| change(&mut bound.held, store))) {
         Ok(changed) => changed.map_err(overlay_refused),
         Err(cause) => {
@@ -111,6 +114,7 @@ fn changing_loaded<T>(
     change: impl FnOnce(&mut Held, &mut loaded::Bound) -> Result<T, Refusal>,
 ) -> napi::Result<T> {
     unbroken_values(bound)?;
+    bound.revision += 1;
     let mut held_broken = false;
     let changed = loaded.read_bound(read, |read| {
         match panic::catch_unwind(AssertUnwindSafe(|| change(&mut bound.held, read))) {
@@ -188,6 +192,7 @@ impl NativeHeld {
                 held,
                 broken: false,
                 closed: false,
+                revision: 0,
             })),
         })
     }

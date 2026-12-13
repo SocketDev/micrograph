@@ -1,0 +1,257 @@
+use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use napi::{Env, Task};
+use napi_derive::napi;
+
+use micrograph::{Fail, MacrographText, OverlayTreeMeter, Refusal, lay_out_macrograph};
+
+use crate::held::{Bound, NativeHeld, unbroken_values};
+use crate::pool::Queued;
+use crate::store::{Shared, unbroken};
+use crate::{closed as closed_error, failed, locked, overlay_refused, thrown};
+
+/// The macrograph of a store and the values held on it, as text to read in
+/// pieces; `treeLimit`, the most dependencies it may read to find subjects.
+#[napi(ts_return_type = "Promise<NativeMacrograph>")]
+pub fn macrograph_of(held: &NativeHeld, tree_limit: Option<f64>) -> Queued<MacrographTask> {
+    Queued::new(MacrographTask {
+        store: held.store.clone(),
+        bound: held.bound.clone(),
+        tree_limit: tree_limit.unwrap_or(f64::INFINITY),
+    })
+}
+
+/// A JSON value's text laid out as a macrograph is (§3a).
+#[napi(catch_unwind)]
+pub fn lay_out_macrograph_text(text: String) -> napi::Result<String> {
+    lay_out_macrograph(&text).map_err(overlay_refused)
+}
+
+pub struct MacrographTask {
+    store: Shared,
+    bound: Arc<Mutex<Bound>>,
+    tree_limit: f64,
+}
+
+pub struct Begun {
+    text: MacrographText,
+    reads: f64,
+    members: Vec<(String, Option<u32>)>,
+    size: usize,
+    cuts: usize,
+    revision: u64,
+}
+
+impl Task for MacrographTask {
+    type Output = Begun;
+    type JsValue = NativeMacrograph;
+
+    fn compute(&mut self) -> napi::Result<Begun> {
+        let mut store = locked(&self.store);
+        unbroken(&store)?;
+        let mut bound = locked(&self.bound);
+        unbroken_values(&bound)?;
+        let bound = &mut *bound;
+        let meter = OverlayTreeMeter::new(self.tree_limit);
+        // Neither changes but by caching, which a panic leaves whole.
+        match panic::catch_unwind(AssertUnwindSafe(|| {
+            bound.held.macrograph(&mut store.store, meter)
+        })) {
+            Ok(begun) => {
+                let (mut text, reads) = begun.map_err(overlay_refused)?;
+                let members = text
+                    .members()
+                    .into_iter()
+                    .map(|name| {
+                        let length = text.length(&mut bound.held, &name)?;
+                        Ok((name, length.map(|length| length as u32)))
+                    })
+                    .collect::<Result<_, Refusal>>()
+                    .map_err(overlay_refused)?;
+                Ok(Begun {
+                    text,
+                    reads,
+                    members,
+                    size: store.store.size(),
+                    cuts: store.store.cuts(),
+                    revision: bound.revision,
+                })
+            }
+            Err(cause) => Err(failed("macrograph writer", cause)),
+        }
+    }
+
+    fn resolve(&mut self, _: Env, begun: Begun) -> napi::Result<NativeMacrograph> {
+        Ok(NativeMacrograph {
+            store: self.store.clone(),
+            bound: self.bound.clone(),
+            size: begun.size,
+            cuts: begun.cuts,
+            revision: begun.revision,
+            reads: begun.reads,
+            members: begun.members,
+            text: Arc::new(Mutex::new(Some(begun.text))),
+            closed: Arc::new(AtomicBool::new(false)),
+        })
+    }
+}
+
+/// A macrograph's text, read a piece at a time while the values it writes
+/// stay as they were.
+#[napi]
+pub struct NativeMacrograph {
+    store: Shared,
+    bound: Arc<Mutex<Bound>>,
+    size: usize,
+    cuts: usize,
+    revision: u64,
+    reads: f64,
+    members: Vec<(String, Option<u32>)>,
+    // None once a read failed, leaving the rest torn, or once closed.
+    text: Arc<Mutex<Option<MacrographText>>>,
+    closed: Arc<AtomicBool>,
+}
+
+impl NativeMacrograph {
+    fn task(&self, read: Read) -> Queued<MacrographPieceTask> {
+        Queued::new(MacrographPieceTask {
+            store: self.store.clone(),
+            bound: self.bound.clone(),
+            size: self.size,
+            cuts: self.cuts,
+            revision: self.revision,
+            text: self.text.clone(),
+            closed: self.closed.clone(),
+            read,
+        })
+    }
+}
+
+// A read of the text, under the store's lock, then the values', then the text's.
+fn reading<T>(
+    store: &Shared,
+    bound: &Mutex<Bound>,
+    (size, cuts, revision): (usize, usize, u64),
+    text: &Mutex<Option<MacrographText>>,
+    closed: &AtomicBool,
+    read: impl FnOnce(&mut MacrographText, &mut micrograph::Held) -> Result<T, Refusal>,
+) -> napi::Result<T> {
+    let store = locked(store);
+    unbroken(&store)?;
+    if !store.store.intact(cuts, size) {
+        return Err(thrown(Fail::Error(
+            "The store dropped nodes the text writes".into(),
+        )));
+    }
+    let mut bound = locked(bound);
+    unbroken_values(&bound)?;
+    if bound.revision != revision {
+        return Err(thrown(Fail::Error(
+            "The overlay values changed since the text began".into(),
+        )));
+    }
+    let mut slot = locked(text);
+    if closed.load(Ordering::Acquire) {
+        return Err(closed_error("text"));
+    }
+    let Some(text) = slot.as_mut() else {
+        return Err(thrown(Fail::Error(
+            "The text failed in an earlier read".into(),
+        )));
+    };
+    // A failed read may have written part of a line, so the rest would be torn.
+    let answer = panic::catch_unwind(AssertUnwindSafe(|| read(text, &mut bound.held)));
+    if !matches!(answer, Ok(Ok(_))) {
+        *slot = None;
+    }
+    match answer {
+        Ok(answer) => answer.map_err(overlay_refused),
+        Err(cause) => Err(failed("macrograph writer", cause)),
+    }
+}
+
+enum Read {
+    Next(usize),
+    Json(String, Option<usize>),
+}
+
+#[napi]
+impl NativeMacrograph {
+    /// The dependencies read to find the subjects of its values.
+    #[napi]
+    pub fn tree_reads(&self) -> f64 {
+        self.reads
+    }
+
+    /// The names of the macrograph's own members, in order.
+    #[napi]
+    pub fn members(&self) -> Vec<String> {
+        self.members.iter().map(|(name, _)| name.clone()).collect()
+    }
+
+    /// How many elements the macrograph's member `name` lists; null for no list.
+    #[napi]
+    pub fn length(&self, name: String) -> Option<u32> {
+        self.members
+            .iter()
+            .find(|(known, _)| *known == name)
+            .and_then(|&(_, length)| length)
+    }
+
+    /// The macrograph's member `name`, or its element `at`, as `JSON.stringify`
+    /// writes it; null where it has no such member or element.
+    #[napi(ts_return_type = "Promise<string | null>")]
+    pub fn json(&self, name: String, at: Option<u32>) -> Queued<MacrographPieceTask> {
+        self.task(Read::Json(name, at.map(|at| at as usize)))
+    }
+
+    /// The next `size` UTF-16 code units, one fewer where a surrogate pair
+    /// would straddle the end, or the rest; null past the end.
+    #[napi(ts_return_type = "Promise<string | null>")]
+    pub fn next(&self, size: u32) -> Queued<MacrographPieceTask> {
+        self.task(Read::Next(size as usize))
+    }
+
+    /// Drops what is left to write; every later read refuses.
+    #[napi]
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        locked(&self.text).take();
+    }
+}
+
+pub struct MacrographPieceTask {
+    store: Shared,
+    bound: Arc<Mutex<Bound>>,
+    size: usize,
+    cuts: usize,
+    revision: u64,
+    text: Arc<Mutex<Option<MacrographText>>>,
+    closed: Arc<AtomicBool>,
+    read: Read,
+}
+
+impl Task for MacrographPieceTask {
+    type Output = Option<String>;
+    type JsValue = Option<String>;
+
+    fn compute(&mut self) -> napi::Result<Option<String>> {
+        reading(
+            &self.store,
+            &self.bound,
+            (self.size, self.cuts, self.revision),
+            &self.text,
+            &self.closed,
+            |text, held| match &self.read {
+                Read::Next(units) => text.next(held, *units),
+                Read::Json(name, at) => text.json(held, name, *at),
+            },
+        )
+    }
+
+    fn resolve(&mut self, _: Env, piece: Option<String>) -> napi::Result<Option<String>> {
+        Ok(piece)
+    }
+}

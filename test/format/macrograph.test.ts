@@ -491,6 +491,24 @@ describe('macrographText', () => {
     )
   })
 
+  it('refuses a macrograph that is not I-JSON, or not JSON', () => {
+    const macrograph = (tool: string): MicroSBOMMacrograph => ({
+      spec: 'micro-sbom',
+      encoding: 'macrograph',
+      version: 1,
+      producers: [{ tool, workspaces: [] }],
+    })
+    expect(() => macrographText(macrograph('\ud800'))).toThrow(new TypeError('A string that has a lone surrogate is not I-JSON'))
+    expect(() => macrographText(macrograph('\ufffe'))).toThrow(new TypeError('A string that has noncharacter U+FFFE is not I-JSON'))
+    const valued = (value: JsonValue): MicroSBOMMacrograph => ({
+      spec: 'micro-sbom',
+      encoding: 'macrograph',
+      version: 1,
+      producers: [{ tool: 'example', workspaces: [], overlays: { value } }],
+    })
+    expect(() => macrographText(valued(Number.NaN))).toThrow(new TypeError('NaN is not a JSON number'))
+  })
+
   it('writes an empty list or object as one, however deep', async () => {
     const { store, producer } = replaced(newStore())
     const overlays = new MicroSBOMOverlays(store, ANY)

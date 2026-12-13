@@ -1,4 +1,3 @@
-import { macrographChunks } from './macrograph.js'
 import { CHUNK_SIZE } from '../graph/graph-builder.js'
 
 import type { MicroSBOMOverlays } from '../overlay/overlay.js'
@@ -19,7 +18,7 @@ export function exportMicroSBOM<P, Values>(
     case 'micrograph':
       return overlays.chunks(size)
     case 'macrograph':
-      return macrographChunks(overlays, size)
+      return overlays.macrographChunks(size)
     default: {
       const unknown: never = encoding
       throw new TypeError(`No encoding ${String(unknown)}`)

@@ -9,6 +9,7 @@ pub mod lists;
 pub mod narrow;
 pub mod order;
 pub mod packed;
+pub mod pieces;
 pub mod refine;
 pub mod seeded;
 pub mod stack;

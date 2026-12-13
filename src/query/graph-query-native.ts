@@ -368,6 +368,18 @@ export type NativeLoaded = {
 // straddle the end; null past the end. Refuses with `error:` once the store drops nodes it wrote.
 export type NativeText = { next(size: number): Promise<string | null>; close(): void }
 
+// A macrograph's text, read as `NativeText` is. Refuses with `error:` once the values it writes change.
+export type NativeMacrograph = NativeText & {
+  // The dependencies read to find the subjects of its values.
+  treeReads(): number
+  // Its own members' names, in order.
+  members(): string[]
+  // How many elements its member `name` lists; null for no list.
+  length(name: string): number | null
+  // Its member `name`, or that member's element `at`, as `JSON.stringify` writes it; null for none.
+  json(name: string, at: number | null): Promise<string | null>
+}
+
 export type GraphQueryNative = {
   version(): string
   queryRules(): string[]
@@ -453,6 +465,12 @@ export type GraphQueryNative = {
     builtIns: NativeRegistry,
     options: NativeLoadOptions,
   ): Promise<NativeLoaded>
+  // The macrograph of the values held and their store (§3a), reading at most `treeLimit`
+  // dependencies to find subjects. Refuses as `NativeHeld.write` does, with `budget:treeBudget`
+  // and the limit past it, and with `error:` for an overlay named as another's namespace.
+  macrographOf(held: NativeHeld, treeLimit: number | null): Promise<NativeMacrograph>
+  // A JSON value's text laid out as a macrograph is; throws `type:` past `GRAPH_MAX_DEPTH`.
+  layOutMacrographText(text: string): string
 }
 
 // A set or universe of a native answer, by its index in the run's handles.

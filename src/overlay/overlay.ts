@@ -34,7 +34,9 @@ import type {
   NativeLoaded,
   NativeNumbering,
   NativeOverlayValues,
+  NativeMacrograph,
   NativeStore,
+  NativeText,
 } from '../query/graph-query-native.js'
 import type { GraphRewriteOptions, GraphUnknownPart } from '../graph/graph-builder.js'
 import type { GraphRebound } from '../graph/graph-rebind.js'
@@ -672,19 +674,33 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
   }
 
   /** The store's micrograph text, in pieces of `size` UTF-16 code units, none ending inside a surrogate pair. */
-  async *chunks(size = 1 << 16): AsyncGenerator<string> {
-    const pieces = new TextChunks(size)
+  chunks(size = 1 << 16): AsyncGenerator<string> {
+    return this.written(size, native => native.write())
+  }
+
+  /** What `write` gives of the store and every value it holds, the values read from a document included. */
+  protected writing<T>(write: (native: NativeHeld) => Promise<T>): Promise<T> {
     this.refuseUnknown()
-    const text = await this.nativeTask(() =>
+    return this.nativeTask(() =>
       this.store.serially(() => {
         for (const [name] of this.loaded?.at ?? []) {
           if (this.isWritten(name)) {
             this.holdLoadedOf(name, this.overlayOf(name))
           }
         }
-        return this.nativeCall(() => this.native.write())
+        return write(this.native)
       }),
     )
+  }
+
+  /**
+   * The text `write` gives of the store and every value it holds, the
+   * values read from a document included, in pieces of `size` UTF-16 code
+   * units, none ending inside a surrogate pair.
+   */
+  protected async *written(size: number, write: (native: NativeHeld) => Promise<NativeText>): AsyncGenerator<string> {
+    const pieces = new TextChunks(size)
+    const text = await this.writing(write)
     // Each read from the engine is a round trip, so small pieces are cut from large reads.
     const units = Math.min(Math.max(size, 1 << 16), 0xffffffff)
     try {
@@ -1029,6 +1045,40 @@ export class MicroSBOMOverlays<P, Values> extends GraphOverlays<
     const doc: MicroSBOM = JSON.parse(await this.text())
     return doc
   }
+
+  /**
+   * The macrograph's text (§3a), as `chunks` gives the micrograph's,
+   * charging the trees it reads to find subjects to `meter`.
+   */
+  macrographChunks(size = 1 << 16, meter?: GraphTreeMeter): AsyncGenerator<string> {
+    return this.written(size, native => macrographOf(native, meter))
+  }
+
+  /** The macrograph as `macrographChunks` writes it, to read a part at a time; close it once read. */
+  writtenMacrograph(meter?: GraphTreeMeter): Promise<NativeMacrograph> {
+    return this.writing(native => macrographOf(native, meter))
+  }
+}
+
+async function macrographOf(native: NativeHeld, meter: GraphTreeMeter | undefined): Promise<NativeMacrograph> {
+  const limit = meter && meter.limit - meter.used
+  let text: NativeMacrograph
+  try {
+    text = await engine().macrographOf(native, limit ?? null)
+  } catch (error) {
+    const refused = graphOverlayEngineError(error)
+    if (limit !== undefined && refused instanceof GraphBudgetError && refused.budget === 'treeBudget') {
+      meter?.charge(limit + 1)
+    }
+    throw refused
+  }
+  try {
+    meter?.charge(text.treeReads())
+  } catch (error) {
+    text.close()
+    throw error
+  }
+  return text
 }
 
 /** Refuses parts holding what their spec or registry does not know (E8), unless `dropUnknown`; the result lists what it dropped. */
