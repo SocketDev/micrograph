@@ -261,7 +261,36 @@ describe('paths over a walk, against brute force', () => {
       listings.map(listing => ({ ...listing, count: listing.paths.length })),
     )
     expect(all).toEqual(placedPaths(entered))
+    const byTarget = listings.toSorted((a, b) => a.target - b.target || a.source - b.source)
     for (const k of [1, 2, 3]) {
+      const shortest = (await valueOf(engine, relation.shortest(k), 'shortest')).value.listings
+      const paths = expandedPaths(shortest)
+      expect(shortest.map(({ source, target }, at) => ({ source, target, paths: paths[at] }))).toEqual(
+        byTarget.map(listing => ({ ...listing, paths: listing.paths.slice(0, k) })),
+      )
+      expect(shortest.map(({ chains, paths }) => ({ chains, paths }))).toEqual(chainedPaths(byTarget.map(listing => listing.paths.slice(0, k))))
+    }
+  })
+
+  it('lists against the search for most cases', () => {
+    expect(listed).toBeGreaterThan(cases.length / 2)
+  })
+
+  it('lists a target from more sources than one search takes, as the brute force', async () => {
+    // Each group roots eight states, most with no path, so the groups' root states run past one batch.
+    const doc: unknown[] = [{ type: 'package', id: 'x@1' }, { type: 'package', id: 'p@1' }]
+    const target = push(doc, { type: 'dependency', package: 0 })
+    const shared = push(doc, { type: 'dependency', package: 1, dependsOn: [target] })
+    const ends = Array.from({ length: 6 }, () => push(doc, { type: 'dependency', package: 1 }))
+    const mids = Array.from({ length: 520 }, () => push(doc, { type: 'dependency', package: 1, dependsOn: [shared, target] }))
+    const sources = mids.map((mid, at) => push(doc, { type: 'dependencyGroup', name: `g${at}`, direct: [mid, shared, ...ends] }))
+    const member = push(doc, { type: 'member', key: 'm', dependencyGroups: sources })
+    doc.push({ type: 'producer', tool: 't', workspaces: [push(doc, { type: 'workspace', root: member, members: [member] })] })
+    const engine = queryEngine(MICRO_SBOM_SPEC, doc)
+    const relation = Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('package', 'id', 'x@1').listers('subject', 'dependency'))
+    const expected = referencePaths(groupWalk(doc), sources, [target], undefined, () => false)
+    const listings = sources.map(source => ({ source, target, paths: (expected.listed(source, 100)?.get(target) ?? []).map(path => path.states) }))
+    for (const k of [1, 3]) {
       const shortest = (await valueOf(engine, relation.shortest(k), 'shortest')).value.listings
       const paths = expandedPaths(shortest)
       expect(shortest.map(({ source, target }, at) => ({ source, target, paths: paths[at] }))).toEqual(
@@ -269,10 +298,6 @@ describe('paths over a walk, against brute force', () => {
       )
       expect(shortest.map(({ chains, paths }) => ({ chains, paths }))).toEqual(chainedPaths(listings.map(listing => listing.paths.slice(0, k))))
     }
-  })
-
-  it('lists against the search for most cases', () => {
-    expect(listed).toBeGreaterThan(cases.length / 2)
   })
 })
 

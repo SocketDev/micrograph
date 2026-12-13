@@ -26,20 +26,8 @@ impl Relation {
         work.steps(size + self.edges.targets.len())?;
         let mut held = work.ticket();
         let reversed = reverse_of(size, &self.edges, &mut held, work)?;
+        let at_targets = self.target_states(&mut held, work)?;
         let mut scratch = work.ticket();
-        let mut at = Vec::new();
-        for (state, &node) in self.nodes.iter().enumerate() {
-            if let Ok(target) = self.targets.binary_search(&node) {
-                scratch.room(&mut at, 1)?;
-                at.push((target, state as i32));
-            }
-        }
-        let at_targets = grouped(
-            (self.targets.len(), at.len()),
-            || at.iter().copied(),
-            &mut held,
-            work,
-        )?;
         let mut numbered = Vec::new();
         for (_, roots) in &self.roots {
             work.steps(roots.len())?;
@@ -65,7 +53,7 @@ impl Relation {
             &mut held,
             work,
         )?;
-        drop((at, numbered, scratch));
+        drop((numbered, scratch));
         let search = Search::new(size, starts.len(), work)?;
         Ok(Introducing {
             reversed,

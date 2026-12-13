@@ -822,8 +822,9 @@ export function referenceAnswer(
         if (op === 'all') {
           return { sort: op, listings: placedPaths(listed).map(({ count, ...listing }) => ({ ...listing, count: corpusCount(count) })) }
         }
-        const chained = chainedPaths(listed.map(listing => listing.paths.map(path => path.states)))
-        return { sort: op, listings: listed.map(({ source, target }, index) => ({ source, target, ...chained[index] })) }
+        const byTarget = listed.sort((a, b) => a.target - b.target || a.source - b.source)
+        const chained = chainedPaths(byTarget.map(listing => listing.paths.map(path => path.states)))
+        return { sort: op, listings: byTarget.map(({ source, target }, index) => ({ source, target, ...chained[index] })) }
       }
       case 'reaches':
         return {

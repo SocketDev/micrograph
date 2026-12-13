@@ -355,7 +355,7 @@ Rule    ::= "param" | "limit"                              -- §9
 | subjects | subject paths | RS §8 order of the kind |
 | `count` | `{source, target, count}`, count exact | source, then target |
 | `depth` | `{source?, target, depth}` | source, then target |
-| `shortest` | `{source, target, chains: [Chain*], paths: [Nat+]}` | source, target; paths in path order |
+| `shortest` | `{source, target, chains: [Chain*], paths: [Nat+]}` | target, then source; paths in path order |
 | `all` | `{source, target, count, places: [Place*], starts: [Nat+]}` | source, target; places as numbered; starts ascending |
 | `reaches` | `{source, reaches, unresolved: [Nat*], incomplete: [Nat*]}`, every source | source |
 | `components` | `{reads: [Nat+], nodes: [Nat+]}` or `{states: [[Nat, Nat]+]}` | more states first, then the lesser first state; reads, nodes and states ascending |
@@ -376,6 +376,7 @@ Rule    ::= "param" | "limit"                              -- §9
 - `shortest` and `why` write paths as **chains**, one per distinct suffix of a listed path by its states: `[r, n]` for a last state `(r, n)`, and `[r, n, c]` for a state `(r, n)` followed by chain `c`'s states.
   - Chains are numbered from 0 across the value's items in order: chain `i` is entry `i` of the items' `chains` joined, so an item may name an earlier item's chains.
   - An item's `chains` are the suffixes of its paths no earlier item lists: per path in order, from its last state back to its first, each suffix not yet listed takes the next number. So `c` precedes its chain.
+  - A chain ends at its path's target, so `shortest` items of different targets share no chain.
   - A path is the number of its first state's chain. Its states are that chain's state, then those of its `c`, until a chain without one.
   - Paths whose states are equal but whose parallel edges differ (§1) are **copies**: each counts toward `k` and is written as the same number.
 - `dominators` writes a target's dominators as one such path, nearest first, so a chain's `c` is its state's immediate dominator's chain. `dominators` is the nearest's chain, absent when none.
