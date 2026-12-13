@@ -376,6 +376,8 @@ pub struct Engine {
     // By the overlays' revision, which fixes the host's marks, then by walk.
     unresolved: Cache<u64, Cache<String, Arc<Unresolved>>>,
     unresolved_hits: Cache<u64, Cache<String, Arc<IdentityHits>>>,
+    // The latest run's overlays revision: runs read no other, so entries of others go at settle.
+    revision: u64,
     // The (kind, form) pairs that carry some walk's `incomplete` flag.
     incomplete_forms: FxSet<(i32, usize)>,
     default_memory_limit: f64,
@@ -482,6 +484,7 @@ impl Engine {
             readings: Cache::default(),
             unresolved: Cache::default(),
             unresolved_hits: Cache::default(),
+            revision: 0,
             incomplete_forms,
             default_memory_limit,
             ledger,
@@ -493,8 +496,10 @@ impl Engine {
         Work::of(operator, meter, self.ledger.clone())
     }
 
-    /// Drops the entries no run uses that take the cache past its limit.
+    /// Drops the entries of revisions no run reads, then those no run uses
+    /// that take the cache past its limit.
     pub fn settle(&mut self) {
+        self.evict_stale_revisions();
         let mut held = FxSet::default();
         loop {
             let victims = self.ledger.victims(&held);
@@ -503,6 +508,25 @@ impl Engine {
             }
             self.evict(&victims);
             held.extend(victims.into_iter().filter(|&id| self.ledger.alive(id)));
+        }
+    }
+
+    fn live_revision(&self, revision: u64) -> bool {
+        revision == self.revision
+    }
+
+    fn evict_stale_revisions(&mut self) {
+        fn by_walk<V>(walks: &Cache<String, V>, into: &mut FxSet<u64>) {
+            walks.ids(into, |_| true, |_, _| {});
+        }
+        let mut stale = FxSet::default();
+        let live = |revision: u64| self.live_revision(revision);
+        let old = |revision: &u64| !live(*revision);
+        self.unresolved.ids(&mut stale, old, by_walk);
+        self.unresolved_hits.ids(&mut stale, old, by_walk);
+        self.overlay_index.ids_outside(live, &mut stale);
+        if !stale.is_empty() {
+            self.evict(&stale);
         }
     }
 
@@ -540,6 +564,7 @@ impl Engine {
             readings,
             unresolved,
             unresolved_hits,
+            revision: _,
             incomplete_forms,
             default_memory_limit: _,
             ledger: _,
@@ -631,6 +656,7 @@ impl Engine {
         options: &RunOptions,
         overlays: Overlays,
     ) -> Done<Cursor> {
+        self.revision = overlays.revision_key();
         self.settle();
         let mut work = self.work("query", &options.meter);
         let caveat = Caveat::new(&work);
@@ -3957,7 +3983,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_each_revisions_sets_until_evicted() {
+    fn keeps_only_the_latest_runs_revision_at_settle() {
         let overlays = Overlays {
             present: true,
             revision: 1.0,
@@ -4007,13 +4033,17 @@ mod tests {
             )
             .expect("set");
         drop(work);
+        engine.revision = overlays.revision_key();
         engine.settle();
         assert_eq!(engine.overlay_index.indexed("tag", &overlays), Some(3));
-        assert_eq!(engine.overlay_index.indexed("tag", &revised), Some(1));
-        engine.ledger.set_limit(0.0);
+        assert_eq!(engine.overlay_index.indexed("tag", &revised), None);
+        let held = engine.ledger.bytes();
+        engine.revision = revised.revision_key();
         engine.settle();
         assert_eq!(engine.overlay_index.indexed("tag", &overlays), None);
-        assert_eq!(engine.overlay_index.indexed("tag", &revised), None);
+        assert!(engine.ledger.bytes() < held);
+        engine.ledger.set_limit(0.0);
+        engine.settle();
         assert_eq!(engine.ledger.bytes(), 0);
     }
 

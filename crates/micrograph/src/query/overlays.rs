@@ -344,7 +344,7 @@ impl Overlays {
     }
 
     /// What entries read from these overlays are kept under: the values sent
-    /// at one revision never change, so entries of two revisions coexist.
+    /// at one revision never change, so an entry kept under it stays true.
     pub fn revision_key(&self) -> u64 {
         match self.present {
             true => self.revision.to_bits(),
@@ -398,6 +398,20 @@ impl OverlayIndex {
         self.sets.evict_nested(victims, |names| {
             names.evict_nested(victims, |sets| sets.evict(victims))
         });
+    }
+
+    pub fn ids_outside(&self, live: impl Fn(u64) -> bool, into: &mut FxHashSet<u64>) {
+        self.sets.ids(
+            into,
+            |&revision| !live(revision),
+            |names, into| {
+                names.ids(
+                    into,
+                    |_| true,
+                    |sets, into| sets.ids(into, |_| true, |_, _| {}),
+                )
+            },
+        );
     }
 
     #[cfg(test)]
