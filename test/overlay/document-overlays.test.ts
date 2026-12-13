@@ -66,7 +66,7 @@ describe('NativeHeld', () => {
   }
 
   const documentOf = async (values: NativeHeld) => {
-    const text = await values.write()
+    const text = await values.write(null, [])
     let written = ''
     for (let piece = await text.next(1 << 20); piece !== null; piece = await text.next(1 << 20)) {
       written += piece

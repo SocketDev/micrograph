@@ -39,7 +39,7 @@ pub use overlay::owners::Owner;
 pub use overlay::registry::{Declaration, Registry};
 pub use overlay::trees::TreeMeter as OverlayTreeMeter;
 pub use overlay::validate::{ValidateOptions, validate};
-pub use overlay::write::held::Held;
+pub use overlay::write::held::{Beneath, Held};
 pub use overlay::write::{WrittenOverlays, write_loaded};
 pub use query::cursor::{Chunk, Cursor};
 pub use query::encode;

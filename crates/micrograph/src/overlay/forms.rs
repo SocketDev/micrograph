@@ -231,6 +231,14 @@ impl Reading {
         self.indices_at(position).next()
     }
 
+    /// The value of the subject at `position`, its later claims added to `claims`.
+    pub fn value_at(&self, position: f64, claims: &mut Vec<Id>) -> Option<Id> {
+        let mut indices = self.indices_at(position);
+        let first = indices.next()?;
+        claims.extend(indices.map(|k| self.listed[k]));
+        Some(self.listed[first])
+    }
+
     /// The indices into `listed` of the values of the subject at `position`:
     /// one, or each of its claims in order.
     pub fn indices_at(&self, position: f64) -> Indices<'_> {

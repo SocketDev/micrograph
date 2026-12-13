@@ -6,7 +6,7 @@ use napi::bindgen_prelude::{Int32Array, Int32ArraySlice};
 use napi::{Env, Task};
 use napi_derive::napi;
 
-use micrograph::{Fail, Held, Pieces, Refusal, ValueCopies};
+use micrograph::{Beneath, Fail, Held, Pieces, Refusal, ValueCopies};
 
 use crate::loaded::{
     self, NativeLoaded, NativeOverlayValues, NativeUnder, listed, listed_all, nodes_at,
@@ -125,11 +125,23 @@ fn changing_loaded<T>(
     read: &mut Option<loaded::Bound>,
     change: impl FnOnce(&mut Held, &mut loaded::Bound) -> Result<T, Refusal>,
 ) -> napi::Result<T> {
+    let changed = on_loaded(bound, loaded, read, change);
+    bound.changed(&changed);
+    changed
+}
+
+// Runs `run` on the values and the overlays, a panic breaking both.
+fn on_loaded<T>(
+    bound: &mut Bound,
+    loaded: &NativeLoaded,
+    read: &mut Option<loaded::Bound>,
+    run: impl FnOnce(&mut Held, &mut loaded::Bound) -> Result<T, Refusal>,
+) -> napi::Result<T> {
     unbroken_values(bound)?;
     let mut held_broken = false;
-    let changed = loaded.read_bound(read, |read| {
-        match panic::catch_unwind(AssertUnwindSafe(|| change(&mut bound.held, read))) {
-            Ok(changed) => changed,
+    let ran = loaded.read_bound(read, |read| {
+        match panic::catch_unwind(AssertUnwindSafe(|| run(&mut bound.held, read))) {
+            Ok(ran) => ran,
             Err(cause) => {
                 held_broken = true;
                 panic::resume_unwind(cause)
@@ -137,8 +149,7 @@ fn changing_loaded<T>(
         }
     });
     bound.broken |= held_broken;
-    bound.changed(&changed);
-    changed
+    ran
 }
 
 // Like `changing`, reading overlays loaded for the same store: the store's
@@ -578,19 +589,39 @@ impl NativeHeld {
         })
     }
 
-    /// The store's micrograph with the values set, as text to read in pieces.
+    /// The store's micrograph with the values set, and those of `loaded`
+    /// where none set stand for them, as text to read in pieces. `overlays`
+    /// pairs each written overlay with its index in `loaded`'s.
     #[napi(ts_return_type = "Promise<NativeText>")]
-    pub fn write(&self) -> Queued<HeldWriteTask> {
-        Queued::new(HeldWriteTask {
+    pub fn write(
+        &self,
+        loaded: Option<&NativeLoaded>,
+        overlays: Vec<u32>,
+    ) -> napi::Result<Queued<HeldWriteTask>> {
+        if !overlays.len().is_multiple_of(2) {
+            return Err(invalid("Overlays are paired".into()));
+        }
+        if loaded.is_some_and(|loaded| !Arc::ptr_eq(&self.store, &loaded.store)) {
+            return Err(invalid("The overlays were read for another store".into()));
+        }
+        let overlays = overlays
+            .chunks(2)
+            .map(|pair| (pair[0] as usize, pair[1] as usize))
+            .collect();
+        Ok(Queued::new(HeldWriteTask {
             store: self.store.clone(),
             bound: self.bound.clone(),
-        })
+            loaded: loaded.cloned(),
+            overlays,
+        }))
     }
 }
 
 pub struct HeldWriteTask {
     store: Shared,
     bound: Arc<Mutex<Bound>>,
+    loaded: Option<NativeLoaded>,
+    overlays: Vec<(usize, usize)>,
 }
 
 impl Task for HeldWriteTask {
@@ -600,20 +631,35 @@ impl Task for HeldWriteTask {
     fn compute(&mut self) -> napi::Result<(Pieces, usize, usize)> {
         let mut store = locked(&self.store);
         unbroken(&store)?;
+        if let Some(loaded) = &self.loaded {
+            loaded.intact_in(&store, None)?;
+        }
         let mut bound = locked(&self.bound);
         unbroken_values(&bound)?;
         let bound = &mut *bound;
-        match panic::catch_unwind(AssertUnwindSafe(|| bound.held.write(&mut store.store))) {
-            Ok(written) => {
-                let pieces = written.map_err(overlay_refused)?;
-                Ok((pieces, store.store.size(), store.store.cuts()))
+        let store = &mut store.store;
+        let pieces = match &self.loaded {
+            None => match panic::catch_unwind(AssertUnwindSafe(|| bound.held.write(store, None))) {
+                Ok(written) => written.map_err(overlay_refused)?,
+                // The store changes only by caching its numbering, which a panic leaves whole.
+                Err(cause) => {
+                    bound.broken = true;
+                    return Err(failed("overlay writer", cause));
+                }
+            },
+            Some(loaded) => {
+                let overlays = &self.overlays;
+                on_loaded(bound, loaded, &mut locked(&loaded.bound), |held, read| {
+                    let beneath = Beneath {
+                        loaded: &mut read.loaded,
+                        numbering: &read.numbering,
+                        overlays,
+                    };
+                    held.write(store, Some(beneath))
+                })?
             }
-            // The store changes only by caching its numbering, which a panic leaves whole.
-            Err(cause) => {
-                bound.broken = true;
-                Err(failed("overlay writer", cause))
-            }
-        }
+        };
+        Ok((pieces, store.size(), store.cuts()))
     }
 
     fn resolve(

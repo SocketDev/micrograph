@@ -59,6 +59,18 @@ impl Numbering {
         usize::try_from(at).ok()
     }
 
+    /// The positions of `nodes`, into `into`; false where one has none.
+    pub fn positions_of(&self, nodes: impl IntoIterator<Item = i32>, into: &mut Vec<i32>) -> bool {
+        into.clear();
+        for node in nodes {
+            let Some(at) = self.position(node) else {
+                return false;
+            };
+            into.push(at as i32);
+        }
+        true
+    }
+
     pub fn node(&self, spec: &Spec, position: usize) -> Option<i32> {
         let kind = spec
             .blocks

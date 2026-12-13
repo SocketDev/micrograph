@@ -1,17 +1,20 @@
+use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::Arc;
 
 use foldhash::fast::RandomState;
 
 use crate::overlay::chunks::{MAX_VALUE_DEPTH, deeper};
-use crate::overlay::declarations::{ReadDeclarations, read_declarations};
+use crate::overlay::declarations::{ReadDeclarations, declaration_of, read_declarations};
 use crate::overlay::error::{Read, refused};
-use crate::overlay::json::{Id, Pool, ValueCopies};
+use crate::overlay::json::layered::{Layered, Top};
+use crate::overlay::json::{Id, Pool, ValueCopies, Values};
+use crate::overlay::load::{Loaded, LoadedOverlay};
 use crate::overlay::owners::Owners;
 use crate::overlay::registry::{Declaration, Registry, declaration_block};
 use crate::overlay::subject_graph::Graph;
 use crate::overlay::trees::{TreeMeter, Trees};
-use crate::overlay::write::laid_out::{ByKind, Subjects, add_by_kind, layouts_of};
+use crate::overlay::write::laid_out::{ByKind, Cursor, Subjects, add_by_kind, layouts_of};
 use crate::overlay::write::scopes::{Overlay, Subject};
 use crate::overlay::write::texts;
 use crate::overlay::write::write_overlays;
@@ -73,13 +76,38 @@ impl HeldValues<'_> {
     }
 }
 
-struct Written {
+/// A document's overlays as loaded, which a write reads beneath the values
+/// held: where a subject holds values of an overlay, they stand for its loaded ones.
+pub struct Beneath<'a> {
+    pub loaded: &'a mut Loaded,
+    /// The numbering the document was read in.
+    pub numbering: &'a Arc<Numbering>,
+    /// Each written overlay held by its index, and its loaded one by its index in `loaded.overlays`.
+    pub overlays: &'a [(usize, usize)],
+}
+
+// What a layered write reads of a document's overlays.
+struct Below<'a> {
+    overlays: &'a [LoadedOverlay],
+    trees: RefCell<&'a mut Trees>,
+    numbering: &'a Numbering,
+    pairs: &'a [(usize, usize)],
+}
+
+struct Written<'a> {
     at: usize,
     kind: String,
     arrays: Vec<Id>,
     // A subject's values in `claimed` by number, the one written first.
     claims: HashMap<u32, Range<usize>>,
     claimed: Vec<Id>,
+    loaded: Option<Unheld<'a>>,
+}
+
+// A loaded overlay, less the subjects whose values held stand for its own.
+struct Unheld<'a> {
+    overlay: &'a LoadedOverlay,
+    shadowed: HashSet<(usize, u64)>,
 }
 
 // An overlay's subject values by subject, asked in walk order by their path of positions.
@@ -87,7 +115,9 @@ struct Walked<'a> {
     overlay: &'a Overlay,
     seed: &'a RandomState,
     order: &'a [i32],
-    written: &'a Written,
+    written: &'a Written<'a>,
+    // The id each value held has in the values written, where those are not the values held.
+    copies: Option<&'a ValueCopies>,
     // Each scope's first subject's number.
     starts: Vec<usize>,
     nodes: Vec<i32>,
@@ -96,7 +126,7 @@ struct Walked<'a> {
     last: Option<(u32, usize)>,
 }
 
-impl Subjects for &mut Walked<'_> {
+impl Walked<'_> {
     fn value(&mut self, path: &[i32], claims: &mut Vec<Id>) -> Option<Id> {
         self.nodes.clear();
         self.nodes
@@ -121,19 +151,155 @@ impl Subjects for &mut Walked<'_> {
             return Some(array);
         }
         if written.claims.is_empty() {
-            return Some(first);
+            return Some(written_as(self.copies, first));
         }
         let Some(values) = written.claims.get(&(id as u32)) else {
-            return Some(first);
+            return Some(written_as(self.copies, first));
         };
         claims.extend_from_slice(&written.claimed[values.start + 1..values.end]);
         Some(written.claimed[values.start])
     }
 }
 
+fn written_as(copies: Option<&ValueCopies>, value: Id) -> Id {
+    copies.map_or(value, |copies| copies[&value])
+}
+
+// A loaded overlay's values of the subjects the values held do not stand for, asked in walk order.
+struct Loading<'a, 'b> {
+    overlay: &'a LoadedOverlay,
+    below: &'a Below<'b>,
+    order: &'a [i32],
+    // Whether the write numbers its subjects as the document did.
+    in_step: bool,
+    cursor: Cursor<'a>,
+    positions: Vec<i32>,
+    stood_for: Vec<Id>,
+    unheld: usize,
+    matched: usize,
+}
+
+impl Loading<'_, '_> {
+    fn value(&mut self, path: &[i32], claims: &mut Vec<Id>) -> Read<Option<Id>> {
+        let value = if self.in_step {
+            self.cursor.next(path, claims)
+        } else {
+            self.placed(path, claims)?
+        };
+        self.matched += usize::from(value.is_some());
+        Ok(value)
+    }
+
+    fn placed(&mut self, path: &[i32], claims: &mut Vec<Id>) -> Read<Option<Id>> {
+        let order = self.order;
+        let nodes = path.iter().map(|&position| order[position as usize]);
+        if !self
+            .below
+            .numbering
+            .positions_of(nodes, &mut self.positions)
+        {
+            return Ok(None);
+        }
+        let mut trees = self.below.trees.borrow_mut();
+        let Some((record, position)) = self.overlay.place(&mut trees, &self.positions)? else {
+            return Ok(None);
+        };
+        Ok(self.overlay.records[record]
+            .reading
+            .value_at(position, claims))
+    }
+
+    fn stand_for(&mut self, path: &[i32]) {
+        if self.in_step {
+            self.stood_for.clear();
+            self.cursor.next(path, &mut self.stood_for);
+        }
+    }
+}
+
+// An overlay's values, those held over those loaded.
+struct Layers<'a, 'b> {
+    held: Option<Walked<'a>>,
+    loaded: Option<Loading<'a, 'b>>,
+}
+
+impl Layers<'_, '_> {
+    fn unmatched(&self) -> usize {
+        let held = self
+            .held
+            .as_ref()
+            .map_or(0, |held| held.overlay.len() - held.matched);
+        let loaded = self.loaded.as_ref();
+        held + loaded.map_or(0, |loaded| loaded.unheld.abs_diff(loaded.matched))
+    }
+}
+
+impl Subjects for &mut Layers<'_, '_> {
+    fn value(&mut self, path: &[i32], claims: &mut Vec<Id>) -> Read<Option<Id>> {
+        let held = self.held.as_mut().and_then(|held| held.value(path, claims));
+        match &mut self.loaded {
+            Some(loaded) if held.is_some() => loaded.stand_for(path),
+            Some(loaded) => return loaded.value(path, claims),
+            None => {}
+        }
+        Ok(held)
+    }
+}
+
+fn shadowed(held: &Overlay, loaded: &LoadedOverlay, below: &Below) -> Read<HashSet<(usize, u64)>> {
+    let mut shadowed = HashSet::default();
+    let (mut nodes, mut positions) = (Vec::new(), Vec::new());
+    for (subject, _) in held.each() {
+        held.path(subject, &mut nodes);
+        if !below
+            .numbering
+            .positions_of(nodes.iter().copied(), &mut positions)
+        {
+            continue;
+        }
+        let mut trees = below.trees.borrow_mut();
+        if let Some((record, position)) = loaded.place(&mut trees, &positions)?
+            && loaded.records[record].reading.index_at(position).is_some()
+        {
+            shadowed.insert((record, position as u64));
+        }
+    }
+    Ok(shadowed)
+}
+
+fn unshadowed(loaded: &LoadedOverlay, shadowed: &HashSet<(usize, u64)>, into: &mut Vec<Id>) {
+    let records: HashSet<usize> = shadowed.iter().map(|&(record, _)| record).collect();
+    for (at, record) in loaded.records.iter().enumerate() {
+        let reading = &record.reading;
+        if !records.contains(&at) {
+            into.extend(reading.used().map(|k| reading.listed[k]));
+            continue;
+        }
+        let mut used = vec![false; reading.listed.len()];
+        for position in reading.positions() {
+            if !shadowed.contains(&(at, position as u64)) {
+                reading.indices_at(position).for_each(|k| used[k] = true);
+            }
+        }
+        into.extend(
+            (0..used.len())
+                .filter(|&k| used[k])
+                .map(|k| reading.listed[k]),
+        );
+    }
+}
+
 // A subject's values, in the order of their canonical JSON (§6).
-fn sorted(pool: &Pool, held: &Overlay, (subject, first): (Subject, Id)) -> Vec<Id> {
-    let mut values: Vec<Id> = held.values(subject, first).collect();
+fn sorted(
+    pool: &impl Values,
+    held: &Overlay,
+    (subject, first): (Subject, Id),
+    copies: Option<&ValueCopies>,
+) -> Vec<Id> {
+    let mut values: Vec<Id> = held
+        .values(subject, first)
+        .map(|value| written_as(copies, value))
+        .collect();
     texts::sort(pool, &mut values);
     values
 }
@@ -661,7 +827,7 @@ impl Held {
     pub fn values(&self, overlay: usize, path: &[i32]) -> Option<Vec<Id>> {
         let held = self.overlays.get(overlay)?;
         let subject = held.find(&self.seed, path)?;
-        Some(sorted(&self.values, held, subject))
+        Some(sorted(&self.values, held, subject, None))
     }
 
     /// Each subject of `overlay` and its values, by scope.
@@ -673,7 +839,7 @@ impl Held {
             .map(move |(held, (subject, first))| HeldValues {
                 scope: held.scope_path(subject.scope),
                 last: (held.width > 0).then_some(subject.last),
-                values: sorted(&self.values, held, (subject, first)),
+                values: sorted(&self.values, held, (subject, first), None),
             })
     }
 
@@ -699,7 +865,7 @@ impl Held {
         let mut under: Vec<(i32, Vec<Id>)> = held
             .under(scope)
             .map(|subject| {
-                let values = sorted(&self.values, held, subject);
+                let values = sorted(&self.values, held, subject, None);
                 (subject.0.last, values)
             })
             .collect();
@@ -781,26 +947,98 @@ impl Held {
         })
     }
 
-    /// The store's micrograph with the values held, in pieces (§8). Refuses
-    /// values of subjects the document has no path for, while an atomic
-    /// batch is open, or once the store has rolled back nodes values name.
-    pub fn write(&mut self, store: &mut Store) -> Read<Pieces> {
+    /// The store's micrograph with the values held, and those `beneath`
+    /// where none held stand for them, in pieces (§8). Refuses values of
+    /// subjects the document has no path for, while an atomic batch is open,
+    /// or once the store has rolled back nodes values name.
+    pub fn write(&mut self, store: &mut Store, beneath: Option<Beneath>) -> Read<Pieces> {
         self.writable(store)?;
-        // What the writer interns is its own: no value held names it.
-        let mark = self.values.mark();
-        let pieces = self.laid_out(store);
-        self.values.truncate(mark);
+        self.overlays.iter_mut().for_each(Overlay::settle);
+        let Some(beneath) = beneath.filter(|beneath| !beneath.overlays.is_empty()) else {
+            // What the writer interns is its own: no value held names it.
+            let mark = self.values.mark();
+            let mut values = std::mem::take(&mut self.values);
+            let pieces = self.laid_out(store, &mut values, None, None);
+            values.truncate(mark);
+            self.values = values;
+            return pieces;
+        };
+        let Loaded {
+            values: base,
+            overlays,
+            trees,
+            owners,
+            ..
+        } = beneath.loaded;
+        for (paired, &(at, loaded)) in beneath.overlays.iter().enumerate() {
+            let repeated = beneath.overlays[..paired]
+                .iter()
+                .any(|&(held, _)| held == at);
+            let (Some(held), Some(loaded), false) =
+                (self.owners.all().get(at), overlays.get(loaded), repeated)
+            else {
+                return Ok(error(format!(
+                    "No one overlay pairs with loaded overlay {loaded}"
+                ))?);
+            };
+            let digest = &declaration_of(&held.name, &held.spec).digest;
+            let read = owners.owner(&loaded.key);
+            if !read.is_some_and(|read| declaration_of(&read.name, &read.spec).digest == *digest) {
+                return Ok(error(format!(
+                    "Overlay {} was read under another declaration than it is held under",
+                    self.owners.written(&held.key)
+                ))?);
+            }
+        }
+        let below = Below {
+            overlays,
+            trees: RefCell::new(trees),
+            numbering: beneath.numbering,
+            pairs: beneath.overlays,
+        };
+        let pieces = self.laid_over(store, base, below);
+        base.drop_index();
         pieces
     }
 
-    fn laid_out(&mut self, store: &mut Store) -> Read<Pieces> {
-        self.overlays.iter_mut().for_each(Overlay::settle);
+    fn laid_over(&self, store: &mut Store, base: &mut Pool, below: Below) -> Read<Pieces> {
+        let mut top = Top::over(base)?;
+        let mut layered = Layered::new(base, &mut top)?;
+        let mut copies = ValueCopies::default();
+        for (at, held) in self.overlays.iter().enumerate() {
+            if !matches!(
+                self.owners.all()[at].spec,
+                Declaration::Overlay { written: true, .. }
+            ) {
+                continue;
+            }
+            for (subject, first) in held.each() {
+                for value in held.values(subject, first) {
+                    layered.adopt(&self.values, value, &mut copies)?;
+                }
+            }
+        }
+        self.laid_out(store, &mut layered, Some(&copies), Some(below))
+    }
+
+    fn laid_out<V: Values>(
+        &self,
+        store: &mut Store,
+        values: &mut V,
+        copies: Option<&ValueCopies>,
+        below: Option<Below>,
+    ) -> Read<Pieces> {
         let numbering = store.numbering(store.size())?;
         let records = store.prefix(store.size())?.numbered_records(&numbering)?;
         let spec = store.shared_spec().clone();
         let order: Vec<i32> = numbering.order(&spec).collect();
         let graph = Graph::new(&spec, records);
         let trees = Trees::new(spec.clone(), graph, TreeMeter::new(f64::INFINITY));
+        // Equal tables put the same nodes, whose rows never change, at the same positions.
+        let in_step = below.as_ref().is_some_and(|below| {
+            std::ptr::eq(&*numbering, below.numbering) || numbering.tables == below.numbering.tables
+        });
+        let empty = Overlay::default();
         let mut written: Vec<Written> = Vec::new();
         for (at, owner) in self.owners.all().iter().enumerate() {
             let Declaration::Overlay {
@@ -812,27 +1050,40 @@ impl Held {
             else {
                 continue;
             };
-            let Some(held) = self.overlays.get(at).filter(|held| held.len() > 0) else {
-                continue;
+            let held = self.overlays.get(at).unwrap_or(&empty);
+            let loaded = below.as_ref().and_then(|below| {
+                let &(_, loaded) = below.pairs.iter().find(|&&(held, _)| held == at)?;
+                Some((below, &below.overlays[loaded])).filter(|(_, loaded)| loaded.valued > 0)
+            });
+            let unheld = match loaded {
+                Some((below, overlay)) => Some(Unheld {
+                    overlay,
+                    shadowed: shadowed(held, overlay, below)?,
+                }),
+                None => None,
             };
+            if held.len() == 0 && unheld.is_none() {
+                continue;
+            }
             let mut overlay = Written {
                 at,
                 kind: subject.clone(),
                 arrays: Vec::with_capacity(if *repeatable { held.len() } else { 0 }),
                 claims: HashMap::default(),
                 claimed: Vec::new(),
+                loaded: unheld,
             };
             if *repeatable || !held.more.is_empty() {
                 for (id, (subject, first)) in (0..).zip(held.each()) {
                     if !repeatable && !held.more.contains_key(&subject) {
                         continue;
                     }
-                    let values = sorted(&self.values, held, (subject, first));
+                    let ordered = sorted(values, held, (subject, first), copies);
                     if *repeatable {
-                        overlay.arrays.push(self.values.array(&values)?);
+                        overlay.arrays.push(values.array(&ordered)?);
                     } else {
                         let start = overlay.claimed.len();
-                        overlay.claimed.extend_from_slice(&values);
+                        overlay.claimed.extend_from_slice(&ordered);
                         overlay.claims.insert(id, start..overlay.claimed.len());
                     }
                 }
@@ -841,40 +1092,70 @@ impl Held {
         }
         let owners = &self.owners;
         let (overlays, seed) = (&self.overlays, &self.seed);
+        let held_of = |at: usize| overlays.get(at).unwrap_or(&empty);
         let keys = written
             .iter()
             .map(|overlay| owners.all()[overlay.at].key.clone());
+        let below = below.as_ref();
         let overlays_written = write_overlays(
             &spec,
             owners,
-            &mut self.values,
+            values,
             keys.collect(),
             |index| {
                 let overlay = &written[index];
-                if !overlay.arrays.is_empty() {
-                    return overlay.arrays.clone();
+                let mut apart = if !overlay.arrays.is_empty() {
+                    overlay.arrays.clone()
+                } else {
+                    let firsts = held_of(overlay.at)
+                        .each()
+                        .map(|(_, first)| written_as(copies, first));
+                    firsts.chain(overlay.claimed.iter().copied()).collect()
+                };
+                if let Some(unheld) = &overlay.loaded {
+                    unshadowed(unheld.overlay, &unheld.shadowed, &mut apart);
                 }
-                let firsts = overlays[overlay.at].each().map(|(_, first)| first);
-                firsts.chain(overlay.claimed.iter().copied()).collect()
+                apart
             },
             |lay| {
                 // Taken by value, so they go with the walk, before chunks are placed.
                 let (mut trees, order) = (trees, order);
-                let mut walked: Vec<Walked> = written
+                let mut layers: Vec<Layers> = written
                     .iter()
-                    .map(|overlay| Walked {
-                        overlay: &overlays[overlay.at],
-                        seed,
-                        order: &order,
-                        written: overlay,
-                        starts: overlays[overlay.at].starts(),
-                        nodes: Vec::new(),
-                        matched: 0,
-                        last: None,
+                    .map(|overlay| {
+                        let held = held_of(overlay.at);
+                        let loaded =
+                            below
+                                .zip(overlay.loaded.as_ref())
+                                .map(|(below, unheld)| Loading {
+                                    overlay: unheld.overlay,
+                                    below,
+                                    order: &order,
+                                    in_step,
+                                    cursor: Cursor::new(unheld.overlay),
+                                    positions: Vec::new(),
+                                    stood_for: Vec::new(),
+                                    unheld: unheld.overlay.valued - unheld.shadowed.len(),
+                                    matched: 0,
+                                });
+                        Layers {
+                            held: (held.len() > 0).then(|| Walked {
+                                overlay: held,
+                                seed,
+                                order: &order,
+                                written: overlay,
+                                copies,
+                                starts: held.starts(),
+                                nodes: Vec::new(),
+                                matched: 0,
+                                last: None,
+                            }),
+                            loaded,
+                        }
                     })
                     .collect();
                 let mut kinds = ByKind::new();
-                for (walk, overlay) in walked.iter_mut().zip(&written) {
+                for (walk, overlay) in layers.iter_mut().zip(&written) {
                     add_by_kind(
                         &mut kinds,
                         &overlay.kind,
@@ -883,13 +1164,13 @@ impl Held {
                     );
                 }
                 layouts_of(&mut trees, kinds, lay)?;
-                for (walk, overlay) in walked.iter().zip(&written) {
-                    let subjects = overlays[overlay.at].len();
-                    if walk.matched != subjects {
+                for (walk, overlay) in layers.iter().zip(&written) {
+                    let unmatched = walk.unmatched();
+                    if unmatched > 0 {
                         return Ok(error(format!(
                             "Overlay {} has {} values for subjects the document has no {} for",
                             owners.written(&owners.all()[overlay.at].key),
-                            subjects - walk.matched,
+                            unmatched,
                             overlay.kind,
                         ))?);
                     }
@@ -906,7 +1187,7 @@ impl Held {
 
     /// The store's micrograph text with the values held, as `write` gives it.
     pub fn document(&mut self, store: &mut Store) -> Read<String> {
-        let mut pieces = self.write(store)?;
+        let mut pieces = self.write(store, None)?;
         Ok(pieces.text(store.records()))
     }
 
@@ -1057,6 +1338,270 @@ mod tests {
                 .expect("a value");
         }
         held.document(&mut store).expect("a document")
+    }
+
+    // A document of two workspaces of 120 members each with values of
+    // several overlays, a producer's claims among them, and its spec.
+    fn valued() -> (Arc<Spec>, String) {
+        let spec = Arc::new(Spec::compile(SPEC).expect("a spec"));
+        let source = located(false);
+        let mut store = Store::new(spec.clone());
+        let numbering = store.load(source.as_bytes()).expect("a document");
+        let node =
+            |kind: &str, at: usize| numbering.tables[spec.kind_named(kind).expect("a kind")][at];
+        let (p, w) = (node("producer", 0), node("workspace", 1));
+        let mut held = Held::new(&registry(&spec), registry(&spec)).expect("overlays");
+        held.set(&store, "producer", &[p], r#"{"name":"a"}"#)
+            .expect("a value");
+        let producer = held.overlay("producer").expect("an overlay");
+        held.set_at(&store, producer, &[p], r#"{"name":"b"}"#, true)
+            .expect("a claim");
+        held.set(&store, "environment", &[p, w], r#"{"A":"1"}"#)
+            .expect("a value");
+        for at in (120..240).step_by(3) {
+            let value = format!(r#"{{"file":"g{:02}"}}"#, at % 7);
+            held.set(&store, "definedAt", &[p, w, node("member", at)], &value)
+                .expect("a value");
+        }
+        (spec, held.document(&mut store).expect("a document"))
+    }
+
+    fn registry(spec: &Spec) -> Registry {
+        let subjects: Vec<String> = spec.subjects.iter().map(|s| s.name.clone()).collect();
+        Registry::compile(&[OVERLAYS], &subjects).expect("a registry")
+    }
+
+    // `document` loaded, and its overlays held as their keys' by index in the loaded ones.
+    fn loaded(
+        spec: &Arc<Spec>,
+        document: &str,
+    ) -> (Store, Arc<Numbering>, Loaded, Held, Vec<(usize, usize)>) {
+        let mut store = Store::new(spec.clone());
+        let numbering = store.load(document.as_bytes()).expect("a document");
+        let records = store
+            .prefix(store.size())
+            .and_then(|prefix| prefix.numbered_records(&numbering))
+            .expect("records");
+        let registry = registry(spec);
+        let loaded = crate::overlay::load::load(
+            spec.clone(),
+            document.as_bytes(),
+            records,
+            &registry,
+            registry.clone(),
+            crate::overlay::load::LoadOptions::default(),
+        )
+        .unwrap_or_else(|_| panic!("overlays"));
+        let held = Held::new(&registry, registry.clone()).expect("overlays");
+        let pairs = (0..loaded.overlays.len())
+            .map(|at| {
+                (
+                    held.overlay(&loaded.overlays[at].key).expect("an overlay"),
+                    at,
+                )
+            })
+            .collect();
+        (store, numbering, loaded, held, pairs)
+    }
+
+    // Holds the subject's loaded values of one overlay, as a host's set does first.
+    fn pull(
+        store: &Store,
+        held: &mut Held,
+        loaded: &mut Loaded,
+        numbering: &Numbering,
+        (overlay, at): (usize, usize),
+        path: &[i32],
+    ) {
+        let positions: Vec<i32> = path
+            .iter()
+            .map(|&node| numbering.position(node).expect("a position") as i32)
+            .collect();
+        if let Some(values) = loaded.values(at, &positions).expect("values") {
+            held.pull(
+                store,
+                overlay,
+                path,
+                &loaded.values,
+                &values,
+                &mut ValueCopies::default(),
+            )
+            .expect("pulled");
+        }
+    }
+
+    // The micrograph `change` leaves, written with the loaded values beneath
+    // those held, and written once every loaded value is held.
+    fn layered_and_pulled(
+        change: impl Fn(&mut Store, &mut Held, &mut Loaded, &Numbering, &[(usize, usize)]),
+    ) -> (String, String) {
+        let (spec, document) = valued();
+        let mut written = Vec::new();
+        for pulled in [false, true] {
+            let (mut store, numbering, mut loaded, mut held, pairs) = loaded(&spec, &document);
+            change(&mut store, &mut held, &mut loaded, &numbering, &pairs);
+            if pulled {
+                for &(overlay, at) in &pairs {
+                    let mut paths = Vec::new();
+                    loaded
+                        .each_at(at, &mut |_, positions, _| {
+                            paths.push(positions.to_vec());
+                            Ok(())
+                        })
+                        .expect("subjects");
+                    for positions in paths {
+                        let path: Vec<i32> = positions
+                            .iter()
+                            .map(|&at| numbering.node(&spec, at as usize).expect("a node"))
+                            .collect();
+                        if !held.holds(overlay, &path) {
+                            pull(
+                                &store,
+                                &mut held,
+                                &mut loaded,
+                                &numbering,
+                                (overlay, at),
+                                &path,
+                            );
+                        }
+                    }
+                }
+            }
+            let beneath = Beneath {
+                loaded: &mut loaded,
+                numbering: &numbering,
+                overlays: &pairs,
+            };
+            let mut pieces = held.write(&mut store, Some(beneath)).expect("a document");
+            written.push(pieces.text(store.records()));
+        }
+        let pulled = written.pop().expect("pulled");
+        (written.pop().expect("layered"), pulled)
+    }
+
+    // The loaded producer, its workspaces, and the second's first two members.
+    fn nodes(spec: &Spec, numbering: &Numbering) -> [i32; 5] {
+        let node =
+            |kind: &str, at: usize| numbering.tables[spec.kind_named(kind).expect("a kind")][at];
+        [
+            node("producer", 0),
+            node("workspace", 0),
+            node("workspace", 1),
+            node("member", 120),
+            node("member", 121),
+        ]
+    }
+
+    // A host's change: a held repeatable subject the document has values of
+    // too, one it has none of, a single-valued one's second claim, and a new value.
+    fn changed(
+        store: &mut Store,
+        held: &mut Held,
+        loaded: &mut Loaded,
+        numbering: &Numbering,
+        pairs: &[(usize, usize)],
+    ) {
+        let [p, w0, w1, first, second] = nodes(&store.shared_spec().clone(), numbering);
+        let pair = |key: &str| {
+            let overlay = held.overlay(key).expect("an overlay");
+            *pairs
+                .iter()
+                .find(|&&(at, _)| at == overlay)
+                .expect("a loaded overlay")
+        };
+        let (defined, producer, environment) =
+            (pair("definedAt"), pair("producer"), pair("environment"));
+        for path in [[p, w1, first], [p, w1, second]] {
+            pull(store, held, loaded, numbering, defined, &path);
+            held.set(store, "definedAt", &path, r#"{"file":"h"}"#)
+                .expect("a value");
+        }
+        pull(store, held, loaded, numbering, producer, &[p]);
+        held.set_at(store, producer.0, &[p], r#"{"name":"c"}"#, true)
+            .expect("a claim");
+        pull(store, held, loaded, numbering, environment, &[p, w0]);
+        held.set(store, "environment", &[p, w0], r#"{"B":"2"}"#)
+            .expect("a value");
+    }
+
+    #[test]
+    fn writes_loaded_values_beneath_held_ones_as_pulled_ones() {
+        let (layered, pulled) = layered_and_pulled(|_, _, _, _, _| {});
+        assert_eq!(layered, pulled);
+        let (layered, pulled) = layered_and_pulled(changed);
+        assert_eq!(layered, pulled);
+        assert!(layered.contains(r#""h""#) && layered.contains(r#""c""#));
+    }
+
+    #[test]
+    fn writes_loaded_values_by_path_once_the_store_grew() {
+        let (layered, pulled) = layered_and_pulled(|store, held, loaded, numbering, pairs| {
+            let another = r#"{"spec":"micro-sbom","version":1,"m":[{"k":"a"}],"w":[{"m":[0],"r":0}],"p":[{"t":"example","w":[0]}]}"#;
+            store
+                .add_document(another.as_bytes(), false)
+                .expect("a document");
+            let grown = store.numbering(store.size()).expect("a numbering");
+            let [.., first, _] = nodes(&store.shared_spec().clone(), numbering);
+            assert_ne!(grown.position(first), numbering.position(first));
+            changed(store, held, loaded, numbering, pairs);
+        });
+        assert_eq!(layered, pulled);
+        assert!(layered.contains(r#"{"k":"a"}"#));
+    }
+
+    #[test]
+    fn refuses_values_read_under_another_declaration() {
+        let (spec, document) = valued();
+        let (mut store, numbering, mut loaded, mut held, mut pairs) = loaded(&spec, &document);
+        let producer = held.overlay("producer").expect("an overlay");
+        let held_environment = held.overlay("environment").expect("an overlay");
+        let environment = pairs.iter().find(|&&(at, _)| at == held_environment);
+        let environment = environment.expect("a loaded overlay").1;
+        pairs.retain(|&(at, _)| at != producer);
+        pairs.push((producer, environment));
+        let beneath = Beneath {
+            loaded: &mut loaded,
+            numbering: &numbering,
+            overlays: &pairs,
+        };
+        assert!(
+            refusal(held.write(&mut store, Some(beneath)).map(|_| ()))
+                .contains("Overlay producer was read under another declaration")
+        );
+        let unpaired = [
+            vec![(producer, loaded.overlays.len())],
+            vec![(held.owners.all().len(), environment)],
+            vec![
+                (held_environment, environment),
+                (held_environment, environment),
+            ],
+        ];
+        for pairs in unpaired {
+            let beneath = Beneath {
+                loaded: &mut loaded,
+                numbering: &numbering,
+                overlays: &pairs,
+            };
+            assert!(
+                refusal(held.write(&mut store, Some(beneath)).map(|_| ()))
+                    .contains("No one overlay pairs with loaded overlay")
+            );
+        }
+    }
+
+    #[test]
+    fn writes_loaded_values_in_step_while_the_store_numbers_its_nodes_alike() {
+        let (layered, pulled) = layered_and_pulled(|store, held, loaded, numbering, pairs| {
+            let package = store.spec().kind_named("package").expect("a kind") as i32;
+            let id: Vec<u16> = "z@1".encode_utf16().collect();
+            store
+                .add(&[package, id.len() as i32], &id)
+                .expect("a package");
+            let grown = store.numbering(store.size()).expect("a numbering");
+            assert!(!std::ptr::eq(&*grown, numbering) && grown.tables == numbering.tables);
+            changed(store, held, loaded, numbering, pairs);
+        });
+        assert_eq!(layered, pulled);
     }
 
     #[test]
@@ -1507,7 +2052,7 @@ mod tests {
         .expect("a value");
         let whole = held.document(&mut store).expect("a document");
         for size in [2, 3, 7, 64, 1 << 20] {
-            let mut pieces = held.write(&mut store).expect("pieces");
+            let mut pieces = held.write(&mut store, None).expect("pieces");
             let mut joined = String::new();
             while let Some(piece) = pieces.next(store.records(), size) {
                 let units = piece.encode_utf16().count();
