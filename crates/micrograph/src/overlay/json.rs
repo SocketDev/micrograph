@@ -33,7 +33,7 @@ impl Id {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Node {
     Null,
     False,
@@ -47,7 +47,138 @@ enum Node {
     Absent,
 }
 
-crate::util::bytes::flat!(Node);
+const TAG: u32 = 61;
+const PAYLOAD: u64 = (1 << TAG) - 1;
+const COUNT: u32 = 29;
+const FIXED: u64 = 0;
+// A number whose low three bits are zero, every integer below 2^50 among them.
+const SHORT_NUMBER: u64 = 1;
+const NUMBER: u64 = 2;
+const TEXT: u64 = 3;
+const ARRAY: u64 = 4;
+const OBJECT: u64 = 5;
+const LONG_ARRAY: u64 = 6;
+const LONG_OBJECT: u64 = 7;
+
+// Another number, and a list too long for COUNT bits, do not fit the 8 bytes
+// a node has, so they are held beside.
+#[derive(Default)]
+struct Nodes {
+    packed: Vec<u64>,
+    numbers: Vec<u64>,
+    spans: Vec<(u32, u32)>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct NodesMark {
+    packed: usize,
+    numbers: usize,
+    spans: usize,
+}
+
+fn beside<T>(list: &mut Vec<T>, at: &mut usize, value: T) -> u64 {
+    let index = *at;
+    match list.get_mut(index) {
+        Some(slot) => *slot = value,
+        None => list.push(value),
+    }
+    *at += 1;
+    index as u64
+}
+
+impl Nodes {
+    fn len(&self) -> usize {
+        self.packed.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.packed.is_empty()
+    }
+
+    fn get(&self, at: usize) -> Node {
+        let word = self.packed[at];
+        let (tag, payload) = (word >> TAG, word & PAYLOAD);
+        let (start, count) = match tag {
+            ARRAY | OBJECT => (
+                (payload >> COUNT) as u32,
+                (payload & ((1 << COUNT) - 1)) as u32,
+            ),
+            LONG_ARRAY | LONG_OBJECT => self.spans[payload as usize],
+            _ => (0, 0),
+        };
+        match tag {
+            FIXED => match payload {
+                0 => Node::Null,
+                1 => Node::False,
+                2 => Node::True,
+                _ => Node::Absent,
+            },
+            SHORT_NUMBER => Node::Number(payload << 3),
+            NUMBER => Node::Number(self.numbers[payload as usize]),
+            TEXT => Node::Text(Symbol::from_first_seen(payload as u32)),
+            ARRAY | LONG_ARRAY => Node::Array(start, count),
+            _ => Node::Object(start, count),
+        }
+    }
+
+    // `at` is where what the node holds beside goes.
+    fn pack(&mut self, node: Node, at: &mut NodesMark) -> u64 {
+        let mut span = |tag: u64, long: u64, start: u32, count: u32| match count < 1 << COUNT {
+            true => tag << TAG | (start as u64) << COUNT | count as u64,
+            false => long << TAG | beside(&mut self.spans, &mut at.spans, (start, count)),
+        };
+        match node {
+            Node::Null => FIXED << TAG,
+            Node::False => FIXED << TAG | 1,
+            Node::True => FIXED << TAG | 2,
+            Node::Absent => FIXED << TAG | 3,
+            Node::Number(bits) if bits & 7 == 0 => SHORT_NUMBER << TAG | bits >> 3,
+            Node::Number(bits) => NUMBER << TAG | beside(&mut self.numbers, &mut at.numbers, bits),
+            Node::Text(symbol) => TEXT << TAG | symbol.first_seen() as u64,
+            Node::Array(start, count) => span(ARRAY, LONG_ARRAY, start, count),
+            Node::Object(start, count) => span(OBJECT, LONG_OBJECT, start, count),
+        }
+    }
+
+    fn push(&mut self, node: Node) {
+        let word = self.pack(node, &mut self.mark());
+        self.packed.push(word);
+    }
+
+    fn mark(&self) -> NodesMark {
+        NodesMark {
+            packed: self.packed.len(),
+            numbers: self.numbers.len(),
+            spans: self.spans.len(),
+        }
+    }
+
+    fn truncate(&mut self, mark: NodesMark) {
+        self.packed.truncate(mark.packed);
+        self.numbers.truncate(mark.numbers);
+        self.spans.truncate(mark.spans);
+    }
+
+    // What nodes hold beside is in node order, so keeping some only moves it down.
+    fn retain(&mut self, kept: &[bool], mut renumber: impl FnMut(usize, usize, Node) -> Node) {
+        let mut end = NodesMark::default();
+        for (at, _) in kept.iter().enumerate().filter(|(_, kept)| **kept) {
+            let node = renumber(at, end.packed, self.get(at));
+            self.packed[end.packed] = self.pack(node, &mut end);
+            end.packed += 1;
+        }
+        self.truncate(end);
+        self.packed.shrink_to_fit();
+        self.numbers.shrink_to_fit();
+        self.spans.shrink_to_fit();
+    }
+}
+
+impl HeapBytes for Nodes {
+    fn heap_bytes(&self) -> usize {
+        self.packed.heap_bytes() + self.numbers.heap_bytes() + self.spans.heap_bytes()
+    }
+}
 
 /// A value as the pool holds it; an object's members sorted by name in code-unit order.
 #[derive(Clone, Copy)]
@@ -80,7 +211,7 @@ impl Retained {
 /// How much of a pool `Pool::truncate` keeps.
 #[derive(Clone, Copy)]
 pub struct PoolMark {
-    nodes: usize,
+    nodes: NodesMark,
     elements: usize,
     members: usize,
     strings: usize,
@@ -89,7 +220,7 @@ pub struct PoolMark {
 /// Each distinct JSON value once, its lists and objects as ids of their
 /// members, so a value many subjects hold is held once.
 pub struct Pool {
-    nodes: Vec<Node>,
+    nodes: Nodes,
     elements: Vec<Id>,
     members: Vec<(Symbol, Id)>,
     strings: Interner,
@@ -111,7 +242,7 @@ fn edition() -> u64 {
 impl Default for Pool {
     fn default() -> Self {
         Pool {
-            nodes: Vec::new(),
+            nodes: Nodes::default(),
             elements: Vec::new(),
             members: Vec::new(),
             strings: Interner::default(),
@@ -245,7 +376,7 @@ enum Candidate<'a> {
 
 impl Pool {
     pub fn view(&self, id: Id) -> View<'_> {
-        match self.nodes[id.index()] {
+        match self.nodes.get(id.index()) {
             Node::Null => View::Null,
             Node::False => View::Bool(false),
             Node::True => View::Bool(true),
@@ -329,7 +460,7 @@ impl Pool {
     }
 
     fn same(&self, known: Id, candidate: &Candidate) -> bool {
-        match (self.nodes[known.index()], candidate) {
+        match (self.nodes.get(known.index()), candidate) {
             (node, Candidate::Scalar(other)) => node == *other,
             (Node::Array(start, count), Candidate::Array(elements)) => {
                 self.elements[start as usize..(start + count) as usize] == **elements
@@ -410,12 +541,12 @@ impl Pool {
     }
 
     fn shape<'a>(
-        nodes: &[Node],
+        nodes: &Nodes,
         elements: &'a [Id],
         members: &'a [(Symbol, Id)],
         known: Id,
     ) -> Candidate<'a> {
-        match nodes[known.index()] {
+        match nodes.get(known.index()) {
             Node::Array(start, count) => {
                 Candidate::Array(&elements[start as usize..(start + count) as usize])
             }
@@ -685,7 +816,7 @@ impl Pool {
 
     pub fn mark(&self) -> PoolMark {
         PoolMark {
-            nodes: self.nodes.len(),
+            nodes: self.nodes.mark(),
             elements: self.elements.len(),
             members: self.members.len(),
             strings: self.strings.count(),
@@ -704,7 +835,7 @@ impl Pool {
             ..
         } = self;
         if *indexed {
-            for id in (mark.nodes..nodes.len()).map(|at| Id(at as u32)) {
+            for id in (mark.nodes.packed..nodes.len()).map(|at| Id(at as u32)) {
                 let hash = Pool::hash_with(seed, &Pool::shape(nodes, elements, members, id));
                 if let Ok(entry) = table.find_entry(hash, |&known| known == id) {
                     entry.remove();
@@ -718,7 +849,7 @@ impl Pool {
         self.edition = edition();
         if self
             .absent
-            .is_some_and(|absent| absent.index() >= mark.nodes)
+            .is_some_and(|absent| absent.index() >= mark.nodes.packed)
         {
             self.absent = None;
         }
@@ -738,7 +869,7 @@ impl Pool {
             if !kept[at] {
                 continue;
             }
-            match self.nodes[at] {
+            match self.nodes.get(at) {
                 Node::Text(symbol) => names[symbol.first_seen() as usize] = true,
                 Node::Array(start, count) => {
                     for element in &self.elements[start as usize..(start + count) as usize] {
@@ -759,17 +890,16 @@ impl Pool {
             names[symbol.first_seen() as usize].expect("a kept value's names are kept")
         };
         let mut ids = vec![0; self.nodes.len()];
-        let (mut nodes, mut elements, mut members) = (0, 0, 0);
-        for at in 0..self.nodes.len() {
-            if !kept[at] {
-                continue;
-            }
-            let node = match self.nodes[at] {
+        let (mut elements, mut members) = (0, 0);
+        let (all_elements, all_members) = (&mut self.elements, &mut self.members);
+        self.nodes.retain(&kept, |at, new, node| {
+            ids[at] = new as u32;
+            match node {
                 Node::Text(symbol) => Node::Text(name(symbol)),
                 Node::Array(start, count) => {
                     let from = start as usize;
                     for k in 0..count as usize {
-                        self.elements[elements + k] = Id(ids[self.elements[from + k].index()]);
+                        all_elements[elements + k] = Id(ids[all_elements[from + k].index()]);
                     }
                     elements += count as usize;
                     Node::Array((elements - count as usize) as u32, count)
@@ -777,22 +907,17 @@ impl Pool {
                 Node::Object(start, count) => {
                     let from = start as usize;
                     for k in 0..count as usize {
-                        let (symbol, member) = self.members[from + k];
-                        self.members[members + k] = (name(symbol), Id(ids[member.index()]));
+                        let (symbol, member) = all_members[from + k];
+                        all_members[members + k] = (name(symbol), Id(ids[member.index()]));
                     }
                     members += count as usize;
                     Node::Object((members - count as usize) as u32, count)
                 }
                 node => node,
-            };
-            self.nodes[nodes] = node;
-            ids[at] = nodes as u32;
-            nodes += 1;
-        }
-        self.nodes.truncate(nodes);
+            }
+        });
         self.elements.truncate(elements);
         self.members.truncate(members);
-        self.nodes.shrink_to_fit();
         self.elements.shrink_to_fit();
         self.members.shrink_to_fit();
         self.absent = self
@@ -1004,6 +1129,73 @@ impl<'de> Visitor<'de> for ValueSeed<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packs_each_node_and_reads_it_back() {
+        let numbers = [
+            0.0,
+            1.0,
+            4294967295.0,
+            4294967296.0,
+            -1.0,
+            0.5,
+            1e300,
+            -1e-300,
+        ];
+        let long = 1 << COUNT;
+        let nodes = [Node::Null, Node::False, Node::True, Node::Absent]
+            .into_iter()
+            .chain(numbers.map(|number: f64| Node::Number(number.to_bits())))
+            .chain([
+                Node::Text(Symbol::from_first_seen(u32::MAX)),
+                Node::Array(u32::MAX, long - 1),
+                Node::Object(7, 0),
+                Node::Array(3, long),
+                Node::Object(u32::MAX, u32::MAX),
+            ]);
+        let mut packed = Nodes::default();
+        let nodes: Vec<Node> = nodes.collect();
+        for &node in &nodes {
+            packed.push(node);
+        }
+        let beside = numbers
+            .iter()
+            .filter(|number| number.to_bits() & 7 != 0)
+            .count();
+        assert!(beside > 0);
+        assert_eq!((packed.numbers.len(), packed.spans.len()), (beside, 2));
+        for (at, &node) in nodes.iter().enumerate() {
+            assert_eq!(packed.get(at), node);
+        }
+        let kept: Vec<bool> = (0..nodes.len()).map(|at| at % 2 == 1).collect();
+        packed.retain(&kept, |_, _, node| node);
+        let odd: Vec<&Node> = nodes.iter().skip(1).step_by(2).collect();
+        assert_eq!(packed.len(), odd.len());
+        for (at, &&node) in odd.iter().enumerate() {
+            assert_eq!(packed.get(at), node);
+        }
+    }
+
+    #[test]
+    fn holds_numbers_by_value_whether_or_not_naturals() {
+        let mut pool = Pool::default();
+        let text = r#"[0,-0,1,4294967295,4294967296,-1,0.5,1e300]"#;
+        let id = pool.parse(text).expect("held").expect("JSON");
+        assert_eq!(
+            pool.canonical(id),
+            r#"[0,0,1,4294967295,4294967296,-1,0.5,1e+300]"#
+        );
+        assert_eq!(
+            pool.number(4294967296.0).expect("held"),
+            pool.parse("4294967296").expect("held").expect("JSON")
+        );
+        let mark = pool.mark();
+        let dropped = pool.number(2.5).expect("held");
+        pool.truncate(mark);
+        assert_eq!(pool.find(&serde_json::json!(2.5)), None);
+        assert_eq!(pool.number(2.5).expect("held"), dropped);
+        assert_eq!(pool.as_number(dropped), Some(2.5));
+    }
 
     #[test]
     fn keeps_only_the_values_it_is_given_and_what_they_hold() {

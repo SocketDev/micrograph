@@ -152,7 +152,7 @@ impl Values for Layered<'_> {
         let Some(at) = self.top_id(id) else {
             return self.base.view(id);
         };
-        match self.top.values.nodes[at.index()] {
+        match self.top.values.nodes.get(at.index()) {
             Node::Text(symbol) => View::Text(self.name(symbol)),
             _ => self.top.values.view(at),
         }
