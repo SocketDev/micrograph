@@ -85,14 +85,13 @@ describe('SOCKET_OVERLAYS', () => {
     expect(await encodedOverlays(read)).toEqual(await encodedOverlays(overlays))
   })
 
-  it('takes one value per use: an equal one again, never another', async () => {
+  it('keeps each value of a use as a claim', async () => {
     const { overlays, uses } = await withUses()
     const [use = []] = uses
+    overlays.set('maven.scope', use, 'test')
     overlays.set('maven.scope', use, 'runtime')
-    overlays.set('maven.scope', use, 'runtime')
-    expect(() => overlays.set('maven.scope', use, 'test')).toThrow(
-      /two values/,
-    )
+    overlays.set('maven.scope', use, 'test')
+    expect(overlays.all('maven.scope', use)).toEqual(['runtime', 'test'])
   })
 
   it('reports a refused value in a document as O3', async () => {

@@ -180,7 +180,6 @@ pub struct Waited {
     pub subject: u32,
     pub owner: u32,
     pub value: u32,
-    pub claims: bool,
 }
 
 /// Values waiting for the nodes their subjects' paths name.
@@ -199,7 +198,6 @@ impl Waiting {
             subject,
             owner: kept.owner,
             value: kept.value,
-            claims: kept.claims,
         }));
     }
 
@@ -219,11 +217,7 @@ impl Waiting {
         for value in &self.values[first..] {
             let path = self.subjects[value.subject as usize].nodes();
             let overlay = value.owner as usize;
-            if value.claims {
-                held.set_claim(store, overlay, path, value.value)?;
-            } else {
-                held.set_value(store, overlay, path, value.value)?;
-            }
+            held.set_value(store, overlay, path, value.value)?;
         }
         self.values.truncate(first);
         self.subjects.truncate(from);

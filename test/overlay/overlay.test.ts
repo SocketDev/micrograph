@@ -611,14 +611,13 @@ describe('MicroSBOMOverlays', () => {
     ).toEqual([a, b])
   })
 
-  it('refuses a second value of a single-valued subject, and a bad value', async () => {
+  it('keeps each value of a single-valued subject as a claim, and refuses a bad value', async () => {
     const { store, producer, failureaccess } = reactor(newStore())
     const overlays = overlaysOf(store)
+    overlays.set('producer', [producer], { name: 'other-tool' })
     overlays.set('producer', [producer], { name: 'example-tool' })
-    overlays.set('producer', [producer], { name: 'example-tool' })
-    expect(() =>
-      overlays.set('producer', [producer], { name: 'other-tool' }),
-    ).toThrow(/two values/)
+    overlays.set('producer', [producer], { name: 'other-tool' })
+    expect(overlays.all('producer', [producer])).toEqual([{ name: 'example-tool' }, { name: 'other-tool' }])
     expect(() =>
       overlays.set('producer', [failureaccess], { name: 'example-tool' }),
     ).toThrow(/as a producer/)
@@ -627,6 +626,34 @@ describe('MicroSBOMOverlays', () => {
         overlays.state('producer', [producer], value),
       ).toThrow(/refuses/)
     }
+  })
+
+  it('keeps a value set on a subject beside those read for it, as claims', async () => {
+    const { store, producer, guava } = reactor(newStore())
+    const overlays = overlaysOf(store)
+    overlays.set('producer', [producer], { name: 'b' })
+    overlays.set('test.notes', [producer, guava], 'b')
+    overlays.set('test.notes', [producer, guava], 'c')
+    overlays.set('test.labels', [guava], 'b')
+    const doc = JSON.stringify(await overlays.document())
+    const read = await MicroSBOMOverlays.load(doc, identity, HOST)
+    const [p = -1] = (await read.store.numbering()).table('producer')
+    const g = await packageIn(read.store, GUAVA)
+    read.set('producer', [p], { name: 'a' })
+    read.atomically(() => {
+      read.set('test.notes', [p, g], 'a')
+      read.set('test.labels', [g], 'a')
+    })
+    const stated = (from: Overlays) => [
+      from.all('producer', [p]),
+      from.all('test.notes', [p, g]),
+      from.all('test.labels', [g]),
+    ]
+    const expected = [[{ name: 'a' }, { name: 'b' }], ['a', 'b', 'c'], ['a', 'b']]
+    expect(stated(read)).toEqual(expected)
+    const written = JSON.stringify(await read.document())
+    expect(await validateMicroSBOM(written, HOST)).toEqual([])
+    expect(stated(await MicroSBOMOverlays.load(written, identity, HOST))).toEqual(expected)
   })
 
   it('keeps none of the values an atomic write states when it throws', async () => {
@@ -649,10 +676,10 @@ describe('MicroSBOMOverlays', () => {
         overlays.set('test.labels', [aPackage], { type: 2, key: 'b' })
         overlays.set('test.labels', [failureaccess], { type: 1, key: 'a' })
         overlays.set('test.notes', [producer, guava], 'note')
-        overlays.set('producer', [producer], { name: 'example-tool' })
         overlays.set('producer', [producer], { name: 'other-tool' })
+        overlays.state('producer', [producer], false)
       }),
-    ).toThrow(/two values/)
+    ).toThrow(/refuses/)
     expect(JSON.stringify(await overlays.document())).toBe(before)
     expect(overlays.all('test.labels', [guava])).toEqual(labels)
     expect(overlays.all('test.labels', [aPackage])).toEqual([{ type: 1, key: 'a' }])
@@ -1824,6 +1851,25 @@ describe('rebindMicroSBOMOverlays', () => {
     ])
   })
 
+  it('keeps every claim of a subject it binds', async () => {
+    const build = () => {
+      const store = newStore()
+      const x = store.add(pkg('pkg:maven/x/x'))
+      app(store, [store.add(dep(x))])
+      return store
+    }
+    const before = build()
+    const values = overlaysOf(before)
+    const [path = []] = await storeSubjects(before, 'producerPackage')
+    values.set('test.notes', path, 'b')
+    values.set('test.notes', path, 'a')
+    const after = build()
+    const target = overlaysOf(after)
+    await rebindMicroSBOMOverlays(values, target, new Map())
+    const [bound = []] = await storeSubjects(after, 'producerPackage')
+    expect(target.all('test.notes', bound)).toEqual(['a', 'b'])
+  })
+
   it('drops the values of packages a producer no longer reaches', async () => {
     const build = (cut: boolean) => {
       const store = newStore()
@@ -2460,7 +2506,7 @@ describe('defineGraphOverlayRegistry', () => {
     const { store, guava, failureaccess } = reactor(newStore())
     const overlays = new MicroSBOMOverlays(store, registry)
     overlays.set('example.either', [guava], 7)
-    overlays.claimOf('example.either', [guava], 'seven')
+    overlays.set('example.either', [guava], 'seven')
     overlays.set('example.either', [failureaccess], 'seven')
     const doc = await overlays.document()
     expect((doc.o ?? []).map(record => record.n)).toEqual(names)

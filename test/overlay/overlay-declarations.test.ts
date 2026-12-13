@@ -239,7 +239,6 @@ describe('Declared overlays', () => {
     expect(read.all('example.x', guava)).toEqual(['one', 'two'])
     expect(() => read.get('example.x', guava)).toThrow(/^Overlay example\.x of declaration 0 has 2 claims of the subject$/)
     read.set('example.x', guava, 'two')
-    expect(() => read.set('example.x', guava, 'three')).toThrow(/^O3: overlay example\.x has two values for one package$/)
     const macrograph = await microSBOMMacrograph(read)
     expect(macrograph.packages?.find(({ package: { id } }) => id === GUAVA)).toEqual({
       package: { id: GUAVA },
@@ -247,6 +246,8 @@ describe('Declared overlays', () => {
     })
     const imported = await importMicroSBOM(macrographText(macrograph), identity, AS_TEXT)
     expect(await imported.document()).toEqual(doc)
+    read.set('example.x', guava, 'three')
+    expect(read.all('example.x', guava)).toEqual(['one', 'three', 'two'])
   })
 
   it('refuse, as W11, a chunk block after the scoped records, and, as O2, a scoped record with no subject count', async () => {

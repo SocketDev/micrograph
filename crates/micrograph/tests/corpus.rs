@@ -1500,27 +1500,67 @@ fn write_corpus() {
                     node
                 })
                 .collect();
-            let (wire, units) = store_inputs(&spec, &inputs, 0, &[]);
-            let mut store = Store::new(spec.clone());
-            let nodes = store.commit(&wire, &units).map_err(unexpected)?;
             let registry = corpus_registry(text(&case["registry"]));
             let mut held = Held::new(&registry, built_ins())?;
+            let mut store = Store::new(spec.clone());
+            let mut nodes = Vec::new();
+            let mut opened = None;
+            if let Some(document) = input["document"].as_str() {
+                let numbering = store.load(document.as_bytes()).map_err(unexpected)?;
+                let records = Records::parse(&spec, document.as_bytes()).map_err(unexpected)?;
+                let loaded = load_overlays(
+                    spec.clone(),
+                    document.as_bytes(),
+                    Arc::new(records),
+                    &registry,
+                    built_ins(),
+                    LoadOptions::default(),
+                )
+                .map_err(refusal)?;
+                nodes.extend(numbering.order(&spec));
+                let pairs: Vec<(usize, usize)> = (loaded.overlays.iter().enumerate())
+                    .map(|(at, overlay)| (held.overlay(&overlay.key).expect("an overlay"), at))
+                    .collect();
+                opened = Some((numbering, loaded, pairs));
+            }
+            let read = nodes.len();
+            let (wire, units) = store_inputs(&spec, &inputs, nodes.len(), &nodes);
+            nodes.extend(store.commit(&wire, &units).map_err(unexpected)?);
             for value in input["values"].as_array().expect("values are a list") {
-                let path: Vec<i32> = value["subject"]
+                let positions: Vec<i32> = value["subject"]
                     .as_array()
                     .expect("a subject is a list")
                     .iter()
-                    .map(|at| nodes[at.as_u64().expect("an input") as usize])
+                    .map(|at| at.as_u64().expect("an input") as i32)
                     .collect();
-                held.set(
-                    &store,
-                    text(&value["overlay"]),
-                    &path,
-                    &value["value"].to_string(),
-                )
-                .map_err(refusal)?;
+                let path: Vec<i32> = positions.iter().map(|&at| nodes[at as usize]).collect();
+                let overlay = held.overlay(text(&value["overlay"])).expect("an overlay");
+                // A host holds a subject's loaded values before it sets one.
+                if let Some((_, loaded, pairs)) = &mut opened
+                    && positions.iter().all(|&at| (at as usize) < read)
+                    && let Some(&(_, at)) = pairs.iter().find(|&&(held, _)| held == overlay)
+                    && let Some(values) = loaded.values(at, &positions).map_err(refusal)?
+                {
+                    held.pull(
+                        &store,
+                        overlay,
+                        &path,
+                        &loaded.values,
+                        &values,
+                        &mut ValueCopies::default(),
+                    )
+                    .map_err(refusal)?;
+                }
+                held.set_at(&store, overlay, &path, &value["value"].to_string())
+                    .map_err(refusal)?;
             }
-            held.document(&mut store).map_err(refusal)
+            let beneath = opened.as_mut().map(|(numbering, loaded, pairs)| Beneath {
+                loaded,
+                numbering,
+                overlays: pairs,
+            });
+            let mut pieces = held.write(&mut store, beneath).map_err(refusal)?;
+            Ok(pieces.text(store.records()))
         };
         match written() {
             Ok(document) if document == text(&case["expected"]) => {}

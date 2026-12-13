@@ -364,15 +364,6 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     this.add(key, path, value)
   }
 
-  /**
-   * Like `stateOf`, but a subject of a single-valued overlay keeps the values
-   * it holds beside this one, as its claims (§8 Claims), as a rewrite keeps
-   * what it is given.
-   */
-  claimOf(key: string, path: readonly number[], value: unknown): void {
-    this.add(key, path, value, true)
-  }
-
   size(name: string): number {
     this.flush()
     const held = this.knownOverlay(name)
@@ -380,6 +371,7 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     return (held === undefined ? 0 : this.native.size(held)) + (read ? (read.loaded.unpulled[read.at] ?? 0) : 0)
   }
 
+  /** Adds a value; a subject keeps one different from those it holds beside them, as a claim (§8 Claims). */
   set<Name extends GraphOverlayName<Values>>(
     name: Name,
     path: readonly number[],
@@ -831,9 +823,9 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     this.add(name, path, value)
   }
 
-  private add(name: string, path: readonly number[], value: unknown, claims = false): void {
+  private add(name: string, path: readonly number[], value: unknown): void {
     try {
-      this.stated(name, path, value, claims)
+      this.stated(name, path, value)
     } catch (error) {
       throw this.refuse(error)
     }
@@ -846,15 +838,15 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     return error
   }
 
-  private stated(name: string, path: readonly number[], value: unknown, claims: boolean): void {
+  private stated(name: string, path: readonly number[], value: unknown): void {
     const overlay = this.overlayOf(name)
     const nodes = this.held(name, overlay, path)
     const pending = this.pending
     // A node the store does not hold yet is refused at the set that names it.
-    if (!pending || claims || !this.holdsAll(nodes)) {
+    if (!pending || !this.holdsAll(nodes)) {
       const text = graphOverlayValueText(value)
       this.flush()
-      this.setInEngine(() => (claims ? this.native.claim(overlay, nodes, text) : this.native.set(overlay, nodes, text)))
+      this.setInEngine(() => this.native.set(overlay, nodes, text))
       return
     }
     const at = typeof value === 'string' ? stringAt(pending, value) : textAt(pending, graphOverlayValueText(value))

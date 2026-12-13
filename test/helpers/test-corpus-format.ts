@@ -54,13 +54,14 @@ type WriteCase = {
   readonly name: string
   readonly from: CorpusFrom
   readonly registry: CorpusRegistryName
+  readonly document?: string
   readonly nodes: readonly BuilderNode[]
   readonly values: readonly BuilderValue[]
   readonly expected: string
 }
 
-function writeLine({ name, from, registry, nodes, values, expected }: WriteCase): string {
-  return JSON.stringify({ name, from, registry, input: { nodes, values }, expected })
+function writeLine({ name, from, registry, document, nodes, values, expected }: WriteCase): string {
+  return JSON.stringify({ name, from, registry, input: { document, nodes, values }, expected })
 }
 
 // One producer, workspace, member and group, the group reading `count` packages directly: canonical
@@ -156,10 +157,12 @@ type Core = ReturnType<typeof flatCore>
 
 function producerPackageValues(core: Core, overlay: string, perSubject: readonly unknown[]): BuilderValue[] {
   return perSubject.flatMap((value, at): BuilderValue[] =>
-    value === undefined
-      ? []
-      : [{ overlay, subject: [...(core.subjects['producer'] ?? []), core.subjects['packages']?.[at] ?? -1], value }],
+    stated(value).map(each => ({ overlay, subject: [...(core.subjects['producer'] ?? []), core.subjects['packages']?.[at] ?? -1], value: each })),
   )
+}
+
+function stated(value: unknown): readonly unknown[] {
+  return value === undefined ? [] : value instanceof ReferenceClaims ? value.values : [value]
 }
 
 function useValues(core: Core, overlay: string, perSubject: readonly unknown[]): BuilderValue[] {
@@ -188,6 +191,8 @@ function formCases(): WriteCase[] {
     ['all-equal', () => ({ v: 0 })],
     ['many-runs', at => ({ v: Math.floor(at / 4) % 3 })],
     ['repeatable', at => (at % 4 ? [{ v: at % 2 }, { v: 'x' }] : undefined)],
+    ['claims', at => (at % 3 ? { v: at % 4 } : new ReferenceClaims([{ v: (at + 1) % 4 }, { v: at % 4 }, { v: (at + 1) % 4 }]))],
+    ['claims-distinct', at => (at % 10 ? undefined : new ReferenceClaims([{ v: `b${at}` }, { v: `a${at}` }]))],
   ]
   const cases: WriteCase[] = []
   for (const [label, valueAt] of patterns) {
@@ -215,6 +220,42 @@ function formCases(): WriteCase[] {
     expected: writtenDocument('test', wide.nodes, [referenceOverlayRecord('test.producerPackage', [], values, false)]),
   })
   return cases
+}
+
+// A document's values and values set over them: each subject keeps both (RS §8 Claims).
+function loadedCase(): WriteCase {
+  const count = 40
+  const core = flatCore(count)
+  const claims = (values: readonly unknown[]) => (values.length ? new ReferenceClaims(values) : undefined)
+  const listed = (values: readonly unknown[]) => (values.length ? values : undefined)
+  const each = <T>(of: (at: number) => T) => Array.from({ length: count }, (_, at) => of(at))
+  const read = each(at => [[], [{ v: at % 3 }], [{ v: 'a' }, { v: 'b' }]][at % 3] ?? [])
+  const set = each(at => (at % 2 ? [] : [{ v: 'a' }]))
+  const readUses = each(at => (at % 4 ? [{ v: at % 2 }] : []))
+  const setUses = each(at => (at % 4 && at % 3 === 1 ? [{ v: 'x' }] : []))
+  const records = (singles: readonly unknown[][], uses: readonly unknown[][]) => [
+    referenceOverlayRecord('test.producerPackage', [], singles.map(claims), false),
+    referenceOverlayRecord('test.use', [], uses.map(listed), true),
+  ]
+  return {
+    name: 'loaded/claims',
+    from: 'reference',
+    registry: 'test',
+    document: writtenDocument('test', core.nodes, records(read, readUses)),
+    nodes: [],
+    values: [
+      ...producerPackageValues(core, 'test.producerPackage', set.map(([value]) => value)),
+      ...useValues(core, 'test.use', setUses.map(listed)),
+    ],
+    expected: writtenDocument(
+      'test',
+      core.nodes,
+      records(
+        read.map((values, at) => [...values, ...(set[at] ?? [])]),
+        readUses.map((values, at) => [...values, ...(setUses[at] ?? [])]),
+      ),
+    ),
+  }
 }
 
 function randomNaturals(seed: number, length: number, bound: number): number[] {
@@ -405,6 +446,7 @@ function writeCases(): WriteCase[] {
     ...formCases(),
     advisoriesCase(),
     ...chunkCases(),
+    loadedCase(),
   ]
 }
 

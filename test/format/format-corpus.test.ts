@@ -209,8 +209,20 @@ describe('the format corpus: writing', () => {
   const cases = corpusLines('format/write.jsonl')
   it.each(cases.map(each => [text(each, 'name'), each] as const))('%s', async (_, each) => {
     const input = field(each, 'input')
-    const store = new MicroSBOMStore(identity)
+    const registry = registryOf(each)
+    const document = field(input, 'document')
     const handles: number[] = []
+    let overlays: MicroSBOMOverlays<string, Record<string, unknown>>
+    if (typeof document === 'string') {
+      overlays = await MicroSBOMOverlays.load(document, identity, registry)
+      const numbering = await overlays.store.numbering()
+      for (let at = 0; at < overlays.store.size; at++) {
+        handles.push(numbering.node(at))
+      }
+    } else {
+      overlays = new MicroSBOMOverlays(new MicroSBOMStore(identity), registry)
+    }
+    const { store } = overlays
     const handle = (index: number) => {
       const found = handles[index]
       if (found === undefined) {
@@ -221,8 +233,6 @@ describe('the format corpus: writing', () => {
     for (const node of await inputNodes(list(input, 'nodes'))) {
       handles.push(store.add(remapped(node, handle)))
     }
-    const registry = registryOf(each)
-    const overlays = new MicroSBOMOverlays(store, registry)
     for (const value of list(input, 'values')) {
       overlays.set(text(value, 'overlay'), positions(field(value, 'subject')).map(handle), field(value, 'value'))
     }

@@ -463,8 +463,8 @@ The built-ins are the CycloneDX and SPDX overlays (`CYCLONEDX_OVERLAYS`, `SPDX_O
 - **Value types:** `string`, `hex` (lowercase hex digits, two to a byte, at least one byte, and `bytes` bytes where given), `natural`, `true`, `null`, `boolean`, an `enum` of strings, `json` (any JSON, written in place), a `list`, a `map` from strings, each with at least `minItems` elements or entries where given, an `object` of named members, a `union` of two or more named alternatives, or a named type by `ref`. An overlay set declares named types under `types` and lists under `shared` those whose values form one item space across the document; a union lists its alternatives in code-unit order. A named type does not hold itself. A reader refuses an overlay set, overlay or type with a member it does not know; a named type may also have a `description`.
 - **`Location`** is `{ file: Path, start?: Nat, end?: Nat, text?: String }`: the whole file, or the region from `start` to `end`, in a unit the producer states. `text` is that file's or region's text, exactly as the producer read it.
 - **Host overlays** take a namespaced name (`example.source`). Two hosts' overlays of one name are two declarations, so they compose apart (Records).
-- **Positions that become one subject.** Several dependencies a producer records can become one node (§5), so one subject. A repeatable overlay's subject then lists every value they had. A single-valued overlay's must agree (Claims).
-- **Claims.** A writer states at most one value of a single-valued overlay for a subject; the builder refuses another. A rewrite (composition and cutting, §6, and reading a macrograph, §3a) keeps every value its inputs give: a subject given different values holds each as a claim, none chosen, none merged. A claim is attributed as any value is, by its subject: a producer's, but on `package` subjects, a host's. Readers give a subject's claims as a repeatable overlay's values.
+- **Positions that become one subject.** Several dependencies a producer records can become one node (§5), so one subject. A repeatable overlay's subject then lists every value they had, and a single-valued overlay's holds each as a claim (Claims).
+- **Claims.** A subject given different values of a single-valued overlay holds each as a claim, none chosen, none merged, none refused: whether one writer states them or several, and whether read from a document, given by a rewrite's inputs (composition and cutting, §6, and reading a macrograph, §3a) or added since. A claim is attributed as any value is, by its subject: a producer's, but on `package` subjects, a host's. Readers give a subject's claims as a repeatable overlay's values.
 - An absent value means the writer did not state one; it never means "anything".
 - `writtenAt` is about a member's dependency, not a use: a lockfile writes an entry once for the member, whichever groups use it.
 - Statements a producer makes of a package belong on producer-package subjects, so two producers' statements stay apart and the assembler joins them (§7).
@@ -481,7 +481,6 @@ The overlays Socket's tools exchange, in their own registry (`SOCKET_OVERLAYS`, 
 | `socket.unknown` | package | no | `true`: Socket has no data for the package, which may be private |
 
 - `socket.dev` and `socket.tooling` are for producers with no native fact to state instead. A producer that has one, such as a Maven scope, states that.
-- Equal values of one subject agree; a writer refuses different ones, and a rewrite keeps them as claims (Registry).
 
 ### CycloneDX overlays
 
