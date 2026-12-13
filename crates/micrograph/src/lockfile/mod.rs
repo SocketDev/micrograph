@@ -15,10 +15,11 @@ use crate::work::Done;
 use form::{Declared, FormBreaks, LockfileForm, bind_extensions};
 
 /// The spec's extensions on a document's JSON text, past its own rules: a
-/// document that breaks those gets their breaks alone.
+/// document that breaks those gets their breaks alone. Text given by value
+/// is freed once its records are read.
 pub fn extension_problems<'a>(
     spec: &Spec,
-    json: &[u8],
+    json: impl AsRef<[u8]>,
     declared: impl Fn(&str) -> Option<Declared<'a>>,
 ) -> Done<Validation> {
     let extensions = bind_extensions(spec)?;

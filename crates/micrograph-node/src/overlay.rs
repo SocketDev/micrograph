@@ -153,7 +153,7 @@ impl From<DocumentOverlays> for NativeDocumentOverlays {
 
 pub struct DocumentOverlaysTask {
     spec: Arc<Spec>,
-    document: Copied<u8>,
+    document: Vec<u8>,
     registry: Arc<Registry>,
     built_ins: Arc<Registry>,
 }
@@ -166,7 +166,7 @@ impl Task for DocumentOverlaysTask {
         match panic::catch_unwind(AssertUnwindSafe(|| {
             document_overlays(
                 &self.spec,
-                &self.document,
+                std::mem::take(&mut self.document),
                 &self.registry,
                 self.built_ins.clone(),
             )
@@ -198,7 +198,7 @@ pub fn document_overlays_of(
     let (registry, built_ins) = registries(&spec.spec, registry, built_ins)?;
     Ok(Queued::new(DocumentOverlaysTask {
         spec: spec.spec.clone(),
-        document,
+        document: document.into_vec(),
         registry,
         built_ins,
     }))

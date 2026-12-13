@@ -392,7 +392,7 @@ pub struct NativeOverlayPaths {
 
 pub struct ExtensionProblemsTask {
     spec: Arc<Spec>,
-    document: Copied<u8>,
+    document: Vec<u8>,
     overlays: Vec<(String, String, Copied<i32>)>,
 }
 
@@ -411,7 +411,7 @@ impl Task for ExtensionProblemsTask {
             Declared::of(spec, subject, paths)
         };
         match panic::catch_unwind(AssertUnwindSafe(|| {
-            extension_problems(spec, document, declared)
+            extension_problems(spec, std::mem::take(document), declared)
         })) {
             Ok(done) => done.map_err(thrown),
             Err(cause) => Err(failed("validator", cause)),
@@ -443,7 +443,7 @@ pub fn extension_problems_of(
     bind_extensions(&spec.spec).map_err(unbound)?;
     Ok(Queued::new(ExtensionProblemsTask {
         spec: spec.spec.clone(),
-        document,
+        document: document.into_vec(),
         overlays: overlays
             .into_iter()
             .map(|overlay| (overlay.name, overlay.subject, overlay.paths))
