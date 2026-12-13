@@ -22,6 +22,10 @@ impl Id {
     pub fn index(self) -> usize {
         self.0 as usize
     }
+
+    pub(crate) fn at(index: u32) -> Id {
+        Id(index)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

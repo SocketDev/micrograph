@@ -6,6 +6,7 @@ pub mod interner;
 pub mod js;
 pub mod list_index;
 pub mod lists;
+pub mod narrow;
 pub mod order;
 pub mod packed;
 pub mod refine;
