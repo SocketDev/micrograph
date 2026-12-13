@@ -502,10 +502,9 @@ impl NativeHeld {
             held.atomically(|held| {
                 loaded.each_at(loaded_overlay as usize, &mut |pool, path, values| {
                     nodes_at(numbering, spec, path, &mut nodes)?;
-                    if !held.holds(overlay as usize, &nodes) {
-                        held.adopt(store, overlay as usize, &nodes, pool, values, &mut copies)?;
-                        pulled += 1;
-                    }
+                    let fresh =
+                        held.pull(store, overlay as usize, &nodes, pool, values, &mut copies)?;
+                    pulled += u32::from(fresh);
                     Ok(())
                 })
             })?;
