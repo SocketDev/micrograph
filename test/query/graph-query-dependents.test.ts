@@ -14,6 +14,8 @@ import {
   withUnresolved,
 } from '../helpers/test-walk-reference.js'
 
+import type { GraphSpec } from '../../src/graph/graph-spec.js'
+
 const FAILUREACCESS_1 = 'pkg:maven/com.google.guava/failureaccess@1.0.1?type=jar'
 const GUAVA = 'pkg:maven/com.google.guava/guava@33.0.0-jre?type=jar'
 const JIMFS = 'pkg:maven/com.google.jimfs/jimfs@1.3.0?type=jar'
@@ -45,13 +47,21 @@ describe('dependents', () => {
     expect(refusal(() => engine.compile(Q.dependents(Q.nodes('package'), 0)))).toBe('limit')
   })
 
-  it('refuses a domain that binds no unreached readings, which introducedBy does not read', async () => {
-    const bare = queryEngine(microSBOMSpecWithout('unreached'), exampleDoc())
-    const full = queryEngine(MICRO_SBOM_SPEC, exampleDoc())
-    expect(refusal(() => bare.compile(Q.dependents(Q.nodes('package'))))).toBe('spec')
+  it('searches the domain walk alone where the domain binds no unreached walk', async () => {
+    const example = exampleDoc()
+    const doc = example.map((record, at) => (at === 18 ? { ...fieldsAt(example, at), unreached: [7] } : record))
+    const of = async (spec: GraphSpec) =>
+      (await valueOf(queryEngine(spec, doc), Q.dependents(Q.nodes('package', 'id', FAILUREACCESS)), 'nodes')).value.nodes
+    expect(await of(MICRO_SBOM_SPEC)).toEqual([2, 3])
+    expect(await of(microSBOMSpecWithout('unreached'))).toEqual([2])
+  })
+
+  it('leaves introducedBy as it is where the domain binds no unreached walk', async () => {
     const query = Q.introducedBy('use', Q.nodes('package', 'id', FAILUREACCESS), 'all')
-    const found = await subjectPaths((await valueOf(bare, query, 'subjects')).value)
-    expect(found).toEqual(await subjectPaths((await valueOf(full, query, 'subjects')).value))
+    const uses = async (spec: GraphSpec) =>
+      subjectPaths((await valueOf(queryEngine(spec, exampleDoc()), query, 'subjects')).value)
+    const found = await uses(microSBOMSpecWithout('unreached'))
+    expect(found).toEqual(await uses(MICRO_SBOM_SPEC))
     expect(found.length).toBeGreaterThan(0)
   })
 })

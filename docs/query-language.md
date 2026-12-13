@@ -45,7 +45,7 @@ A spec declares node kinds with identity fields and slots, subject kinds (RS §8
   - **reach:** go to `[first position, node]` for the node the last node names; `to` is a block level and a `reach` over `from`'s walk, whose step is the walk's and whose roots include the walk's roots and rewrite targets.
   - **name:** go to `[node]`; `to` is a single block level of kind `k`, and `from`'s last node kind has exactly one slot that can hold `k`.
   - The lift from `K` to `K′` is the shortest chain of declared lifts, a chain of end lifts alone first. A spec in which two distinct shortest chains join one pair of kinds is refused (`spec`).
-- **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}, uses?, unreached?, workspace?, reads?}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`; `uses` is a subject kind whose last level is `walk`; `unreached` is a further walk over `kind` whose readings `dependents` and `dependencies` also search; `reads` is a subject kind ending in `kind` that `variants` groups by its `workspace` subjects.
+- **Domain binding:** a spec may declare `domain` as `{walk, package, dependencies: {kind, slot}, uses?, unreached?, workspace?, reads?}`, which the domain operators (§5) read. `deps(x)` = `listers(x, kind, slot)` are the dependencies naming package `x`; `uses` is a subject kind whose last level is `walk`; `unreached` is a further walk over `kind` whose readings `dependents` and `dependencies` also search, where it is bound; `reads` is a subject kind ending in `kind` that `variants` groups by its `workspace` subjects.
   - Refused (`spec`) unless `walk` and the kinds exist, `kind` is the walk's `N`, some form of `kind` holds a node of `package` in `slot`, `uses`, if given, ends in `walk`, `unreached`, if given, is a walk over `kind`, and `reads`, if given, ends in `kind` and, with `workspace`, lifts to it by end lifts.
   - `why`'s and `explain`'s sources default to every node of the walk's `into`, or of `from` when it does not cross.
   - A node of `kind` reached on the walk counts its package as reached. A node the walk reaches without entering the package, such as a gate it may not pass, leaves `slot` unset.
@@ -141,7 +141,7 @@ Compilation decides each node's sort and its static kinds, and refuses what the 
   - `cross` on a walk without `cross`.
   - `up`/`under` with no lift between the kinds, or an earlier `where` with `via` (§11) or a `countBy` with `via` with none from the input's kind to `via`.
   - `direct` on a kind whose last level is not a walk.
-  - A domain operator on a spec without `domain`, or whose `domain` lacks a field it reads: `uses` for `introducedBy`, `unreached` for `dependents` and `dependencies`, `workspace` and `reads` for `variants`.
+  - A domain operator on a spec without `domain`, or whose `domain` lacks a field it reads: `uses` for `introducedBy`, `workspace` and `reads` for `variants`.
 - **C2 `sort`:** an operand of the wrong sort.
   - `nodes` or `subjects` with only one of `field` and `match`; `where` with `equals` and a test other than `eq`, or `match` and one other than `match`.
   - A set operation over two sorts, or over subjects of two kinds.
@@ -293,12 +293,12 @@ In MicroSBOM:
   - With `byPackage`, an answer: per package `x` of `packages`, the uses `introducedBy({x}, cross)` gives. Packages with none are left out. Its items' uses united are `introducedBy(packages, cross)`.
   - Cost with `byPackage`: as without, with its uses listed once, then per package one backward search from the states of `deps(x)`, linear in the states with a path to them and their edges, plus sorting its uses.
 - **`dependents(packages, depth, cross, within)`:** packages that bring a package in.
-  - It gives the packages named by a node `a` in some source's reading, or in a workspace's `unreached` walk, with a path of 1 to `depth` edges (∞ without `depth`) from `a` to `deps(x)` in that reading, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
+  - It gives the packages named by a node `a` in some source's reading, or in a reading of the domain's `unreached` walk where it is bound, with a path of 1 to `depth` edges (∞ without `depth`) from `a` to `deps(x)` in that reading, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
   - Reachability is per reading, because two dependencies of one package differ below (RS §5). So it is not `reverseSteps` lifted to packages.
   - With `within`, every node of the path from `a` but its last is in `⟦W⟧`; the readings are as without.
   - Cost: linear in the reading graphs, read only at nodes with a path to `deps(x)` in some reading.
 - **`dependencies(packages, depth, cross, within)`:** packages a package brings in.
-  - It gives the packages named by a node `b` with a path of 1 to `depth` edges (∞ without `depth`) from a node of `deps(x)` to `b` in some source's reading, or in a workspace's `unreached` walk, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
+  - It gives the packages named by a node `b` with a path of 1 to `depth` edges (∞ without `depth`) from a node of `deps(x)` to `b` in some source's reading, or in a reading of the domain's `unreached` walk where it is bound, crossed under `cross` (§1) where its walk crosses, a crossing being one edge.
   - The mirror of `dependents`. Reachability is per reading, so each source's replacements apply: it is not `steps` lifted to packages, whose steps are not rewritten and need lie in no reading.
   - `within` as in `dependents`.
   - Cost: linear in the reading graphs, read only at nodes with a path to or from `deps(x)` in some reading.
@@ -391,7 +391,7 @@ Rule    ::= "param" | "limit"                              -- §9
   - Every name must be in the host's registry; a misspelt name is refused when the engine is built (`overlay`).
 - **What a node hides.** An unresolved node of `N` may have steps beyond those it lists, and an unresolved source roots beyond those it lists. An incomplete one has them. An answer is exact for the micrograph as stated, and the caveat lists every unresolved node that could change it.
 - **Caveat.** An operator adds each unresolved node whose list it reads, through a walk or a slot: a source's roots or a node's steps. Reading a walk from a source reads its roots, whether or not it lists any, and the steps of each node it reaches, through crossings when it crosses. `paths` and `why` under `within` (§4.4) read only the steps of nodes in `⟦W⟧`.
-  - A walk read from an `into` source reads from each source it stands for, and a crossing reads from the source it enters. `introducedBy` reads from every source, and `dependencies` from every source of both its walks.
+  - A walk read from an `into` source reads from each source it stands for, and a crossing reads from the source it enters. `introducedBy` reads from every source, and `dependencies` from every source of its walks.
   - `follow` and `steps` read the slot of each node they step from; `listers` reads it on every node of its kind.
   - `subjects` reads, below each path through the levels above a level: a walk level, alone or in a union, from each source it names, a slot level the slot of the node the path ends in, and a reach level each list its reach reads from the node the path ends in. `direct` reads the roots of its input's sources.
   - `under` reads as `subjects` does, below the paths in `⟦input⟧` or lifting into it when its lift starts with an end lift, and below every path otherwise.

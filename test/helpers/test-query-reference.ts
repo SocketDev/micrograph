@@ -167,6 +167,8 @@ function predicateHolds(pred: GraphValuePredicate, value: unknown, globs: (arg: 
   }
 }
 
+export type ReferenceDomain = { readonly reads?: string; readonly unreached: boolean }
+
 /**
  * The answer query language §4–§7 give `node` over a MicroSBOM document, by brute force; undefined where
  * the search would be too long.
@@ -177,7 +179,7 @@ export function referenceAnswer(
   node: GraphQueryNode,
   params: ReferenceParams = {},
   maxParamValues = Infinity,
-  reads?: string,
+  { reads, unreached: unreachedBound }: ReferenceDomain = { unreached: true },
 ): ReferenceAnswer | undefined {
   const type = (at: number) => fieldsAt(doc, at)['type']
   const of = (kind: string) => doc.flatMap((_, at) => (type(at) === kind ? [at] : []))
@@ -713,7 +715,9 @@ export function referenceAnswer(
           }
         }
         readFrom(groups, at.cross)
-        readFrom(unreached, undefined)
+        if (unreachedBound) {
+          readFrom(unreached, undefined)
+        }
         return { sort: 'nodes', nodes: sortedUnique(found) }
       }
       case 'variants': {

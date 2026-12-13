@@ -31,7 +31,7 @@ import type {
   GraphValuePredicate,
 } from '../../src/query/graph-query.js'
 import type { CorpusFrom } from './test-corpus.js'
-import type { ReferenceHost, ReferenceOverlay, ReferenceParams } from './test-query-reference.js'
+import type { ReferenceDomain, ReferenceHost, ReferenceOverlay, ReferenceParams } from './test-query-reference.js'
 
 type Query = GraphQueryNode | QueryExpr<GraphQuerySort>
 
@@ -289,8 +289,7 @@ class Cases {
       ...(this.document.overlays ? { overlays: this.document.overlays } : {}),
       unresolvedOverlays,
     }
-    const reads = domainReads(spec)
-    const answer = referenceAnswer(this.document.doc, referenceHost, node, params, (limits ?? LIMITS).maxParamValues, reads)
+    const answer = referenceAnswer(this.document.doc, referenceHost, node, params, (limits ?? LIMITS).maxParamValues, domainOf(spec))
     if (!answer) {
       if (this.allowGiveUp) {
         return
@@ -600,6 +599,10 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   cases.reference('why/members-and-groups', Q.why(named(second), 1000, { sources: Q.nodes('member', 'key', 'm0').union(Q.nodes('dependencyGroup', 'name', 'test')), total: true }))
   cases.reference('dependents/depth-2', Q.dependents(packages, 2))
   cases.reference('dependencies/depth-2', Q.dependencies(packages, 2))
+  cases.reference('dependents/without-unreached', Q.dependents(packages), { spec: 'micro-sbom-without-unreached' })
+  cases.reference('dependencies/without-unreached', Q.dependencies(packages, undefined, 'all'), {
+    spec: 'micro-sbom-without-unreached',
+  })
   cases.reference('variants/all', Q.variants())
   cases.reference('variants/marked', Q.variants(Q.subjects('workspace').where(Q.overlay('test.workspace').exists())))
   cases.reference('variants/reading-direct/all', Q.variants(), { spec: 'micro-sbom-reading-direct' })
@@ -796,16 +799,12 @@ function exampleCases(cases: Cases): void {
   cases.refused('c1/cross', Q.paths('unreached', Q.nodes('workspace'), Q.nodes('dependency'), 'all').count(), 'spec')
   for (const [spec, query] of [
     ['micro-sbom-without-uses', Q.introducedBy('use', packages)],
-    ['micro-sbom-without-unreached', Q.dependents(packages)],
     ['micro-sbom-without-workspace', Q.variants()],
     ['micro-sbom-without-reads', Q.variants()],
   ] as const) {
     cases.refused(`c1/${spec}`, query, 'spec', { spec })
   }
   cases.refused('c1/micro-sbom-without-uses/by-package', Q.introducedByPackage(packages), 'spec', { spec: 'micro-sbom-without-uses' })
-  cases.refused('c1/micro-sbom-without-unreached/dependencies', Q.dependencies(packages), 'spec', {
-    spec: 'micro-sbom-without-unreached',
-  })
   cases.refused('c2/field-only', { op: 'nodes', kind: 'package', field: 'id' }, 'sort')
   cases.refused('c2/match-only', { op: 'nodes', kind: 'package', match: { arg: 'literal', value: 'x' } }, 'sort')
   cases.refused('c2/subjects-field-only', { op: 'subjects', kind: 'use', field: 'name' }, 'sort')
@@ -1227,12 +1226,16 @@ export async function generatedCorpus(scale = 1, seeds = CORPUS_SEEDS): Promise<
   return new Map(files.map(({ path, text }) => [path, text]))
 }
 
-const READS = new Map<string, string | undefined>()
+const DOMAINS = new Map<string, ReferenceDomain>()
 
-function domainReads(name: string): string | undefined {
-  if (!READS.has(name)) {
-    const reads = child(child(engineDescription(corpusSpec(name)), 'domain'), 'reads')
-    READS.set(name, typeof reads === 'string' ? reads : undefined)
+function domainOf(name: string): ReferenceDomain {
+  const known = DOMAINS.get(name)
+  if (known) {
+    return known
   }
-  return READS.get(name)
+  const domain = child(engineDescription(corpusSpec(name)), 'domain')
+  const reads = child(domain, 'reads')
+  const found = { ...(typeof reads === 'string' ? { reads } : {}), unreached: typeof child(domain, 'unreached') === 'string' }
+  DOMAINS.set(name, found)
+  return found
 }
