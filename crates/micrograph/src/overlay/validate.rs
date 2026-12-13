@@ -79,6 +79,7 @@ pub fn overlay_problems(
 ) -> Read<OverlayProblems> {
     // A document whose core breaks none is I-JSON already.
     let text = std::str::from_utf8(json.as_ref()).map_err(text_refused)?;
+    let document = text.len();
     let Document {
         owners,
         mut pool,
@@ -172,6 +173,7 @@ pub fn overlay_problems(
     let overlays = registered(&owners, &overlay.scoped);
     let graph = Graph::new(&spec, records);
     let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(tree_budget));
+    trees.size_to(document);
     let report = |error: &OverlayError, path: &[i32]| {
         let at: Vec<String> = path
             .iter()

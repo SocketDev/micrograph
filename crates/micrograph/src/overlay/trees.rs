@@ -116,6 +116,15 @@ enum Derived {
 
 flat!(Derived);
 
+// A union reads its parent's parent, so sums above one depend on the parent.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SumsKey {
+    subject: u32,
+    level: u32,
+    list: Option<Derived>,
+    parent: i32,
+}
+
 /// The share of a document's bytes the derived lists it keeps for lookups
 /// take, and the least they take.
 pub const LOOKUP_SHARE: usize = 2;
@@ -255,15 +264,8 @@ impl Lists {
         if self.held_bytes() <= limit {
             return;
         }
-        let mut by_read: Vec<(u64, Derived)> = self
-            .held
-            .iter()
-            .map(|(key, held)| (held.read, *key))
-            .collect();
-        by_read.sort_unstable_by_key(|&(read, _)| read);
-        by_read.pop();
         let keep = limit / 4 * 3;
-        for (_, key) in by_read {
+        for key in least_read(self.held.iter().map(|(key, held)| (held.read, *key))) {
             if self.bytes + table_bytes_for::<(Derived, Held)>(self.held.len()) <= keep {
                 break;
             }
@@ -276,10 +278,66 @@ impl Lists {
     }
 }
 
+fn least_read<K>(reads: impl Iterator<Item = (u64, K)>) -> Vec<K> {
+    let mut by_read: Vec<(u64, K)> = reads.collect();
+    by_read.sort_unstable_by_key(|&(read, _)| read);
+    by_read.pop();
+    by_read.into_iter().map(|(_, key)| key).collect()
+}
+
+// Prefix sums whose size the document does not bound, as a derived level's,
+// within a budget, the least lately read dropped first.
+#[derive(Default)]
+struct RecentSums {
+    held: HashMap<SumsKey, (Arc<[f64]>, u64)>,
+    clock: u64,
+    bytes: usize,
+}
+
+impl RecentSums {
+    fn bytes(&self) -> usize {
+        self.bytes + table_bytes::<(SumsKey, (Arc<[f64]>, u64))>(self.held.capacity())
+    }
+
+    fn get(&mut self, key: &SumsKey) -> Option<Arc<[f64]>> {
+        let (sums, read) = self.held.get_mut(key)?;
+        self.clock += 1;
+        *read = self.clock;
+        Some(sums.clone())
+    }
+
+    fn put(&mut self, key: SumsKey, sums: Arc<[f64]>, limit: usize) {
+        self.clock += 1;
+        self.bytes += arc_slice_bytes(&sums);
+        if let Some((old, _)) = self.held.insert(key, (sums, self.clock)) {
+            self.bytes -= arc_slice_bytes(&old);
+        }
+        self.trim(limit);
+    }
+
+    fn trim(&mut self, limit: usize) {
+        if self.bytes() <= limit {
+            return;
+        }
+        let keep = limit / 4 * 3;
+        for key in least_read(self.held.iter().map(|(key, (_, read))| (*read, *key))) {
+            if self.bytes + table_bytes_for::<(SumsKey, (Arc<[f64]>, u64))>(self.held.len()) <= keep
+            {
+                break;
+            }
+            if let Some((sums, _)) = self.held.remove(&key) {
+                self.bytes -= arc_slice_bytes(&sums);
+            }
+        }
+        self.held.shrink_to_fit();
+    }
+}
+
 /// Counts subjects from the graph, keeping one count per derived list and
 /// the indexes and prefix sums of the other lists it read. It keeps the
 /// derived lists it reads until `settle`, then only those lately read, within
-/// a share of the document, but all of them again within a `pass`.
+/// a share of the document, but all of them again within a `pass`; prefix
+/// sums the document does not bound stay within that share throughout.
 pub struct Trees {
     spec: Arc<Spec>,
     pub graph: Graph,
@@ -287,7 +345,10 @@ pub struct Trees {
     blocks: HashMap<i32, (List, Index)>,
     slots: HashMap<(usize, i32), Index>,
     counts: HashMap<Derived, f64>,
-    sums: HashMap<(usize, usize, i32), Arc<[f64]>>,
+    sums: HashMap<SumsKey, Arc<[f64]>>,
+    recent: RecentSums,
+    // What `lists` outside a pass, and `recent` always, may each take.
+    budget: usize,
     lists: Lists,
     parts: ListIndex,
     asked: Vec<i32>,
@@ -298,6 +359,7 @@ pub struct Trees {
 impl Trees {
     pub fn new(spec: Arc<Spec>, graph: Graph, meter: TreeMeter) -> Trees {
         let size = graph.size();
+        let budget = (graph.records.heap_bytes() / LOOKUP_SHARE).max(LOOKUP_FLOOR);
         Trees {
             spec,
             graph,
@@ -306,6 +368,8 @@ impl Trees {
             slots: HashMap::default(),
             counts: HashMap::default(),
             sums: HashMap::default(),
+            recent: RecentSums::default(),
+            budget,
             lists: Lists::default(),
             parts: ListIndex::default(),
             asked: Vec::new(),
@@ -343,8 +407,15 @@ impl Trees {
     pub fn settle(&mut self, document: usize) {
         self.marks.clear();
         self.marks.marked = Vec::new();
-        self.lists.limit = Some((document / LOOKUP_SHARE).max(LOOKUP_FLOOR));
+        self.size_to(document);
+        self.lists.limit = Some(self.budget);
         self.lists.trim();
+    }
+
+    /// Sizes what lookups keep to a share of the `document`'s bytes.
+    pub fn size_to(&mut self, document: usize) {
+        self.budget = (document / LOOKUP_SHARE).max(LOOKUP_FLOOR);
+        self.recent.trim(self.budget);
     }
 
     /// Keeps every derived list `read` reads until it ends, so a pass over
@@ -374,12 +445,13 @@ impl Trees {
                 .sum::<usize>()
             + self.slots.heap_bytes()
             + self.counts.heap_bytes()
-            + table_bytes::<((usize, usize, i32), Arc<[f64]>)>(self.sums.capacity())
+            + table_bytes::<(SumsKey, Arc<[f64]>)>(self.sums.capacity())
             + self
                 .sums
                 .values()
                 .map(|sums| arc_slice_bytes(sums))
                 .sum::<usize>()
+            + self.recent.bytes()
             + self.parts.heap_bytes()
             + self.asked.heap_bytes()
             + self.marks.bits.heap_bytes()
@@ -532,12 +604,29 @@ impl Trees {
         Ok(self.list(kind, level, prefix)?.len() as f64)
     }
 
-    // Under a prefix, the subjects before each child; keyed by the prefix's
-    // last position, which alone fixes them.
+    // Under a prefix, the subjects before each child. A slot's, and a
+    // block's that no union below reads the parent of, are at most one per
+    // edge or node; the others are kept within the budget.
     fn sums_of(&mut self, kind: &str, level: usize, prefix: &[i32]) -> Read<Arc<[f64]>> {
-        let key = (self.subject_at(kind)?, level, Self::above(prefix, level, 1));
-        if let Some(known) = self.sums.get(&key) {
-            return Ok(known.clone());
+        let levels = &self.subject(kind)?.levels;
+        let slot = matches!(levels.get(level), Some(Level::Slot { .. }));
+        let unions = matches!(levels.get(level + 1), Some(Level::Union { .. }));
+        let key = SumsKey {
+            subject: self.subject_at(kind)? as u32,
+            level: level as u32,
+            list: self.derived(kind, level, prefix)?,
+            parent: match slot || unions {
+                true => Self::above(prefix, level, 1),
+                false => -1,
+            },
+        };
+        let bounded = key.list.is_none() && (slot || !unions);
+        let known = match bounded {
+            true => self.sums.get(&key).cloned(),
+            false => self.recent.get(&key),
+        };
+        if let Some(known) = known {
+            return Ok(known);
         }
         let list = self.list(kind, level, prefix)?;
         let mut sums = Vec::with_capacity(list.len() + 1);
@@ -550,7 +639,12 @@ impl Trees {
             sums.push(sum(*sums.last().unwrap_or(&0.0), total));
         }
         let sums: Arc<[f64]> = sums.into();
-        self.sums.insert(key, sums.clone());
+        match bounded {
+            true => {
+                self.sums.insert(key, sums.clone());
+            }
+            false => self.recent.put(key, sums.clone(), self.budget),
+        }
         Ok(sums)
     }
 
@@ -931,6 +1025,7 @@ fn index_of(list: &[i32]) -> Index {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph::records::Records;
 
     fn lists(limit: Option<usize>) -> Lists {
         Lists {
@@ -983,6 +1078,83 @@ mod tests {
         kept.put(walk(1), &list);
         assert!(kept.get(&walk(0)).is_none());
         assert!(kept.get(&walk(1)).is_some());
+    }
+
+    const SPEC: &str = include_str!("../../../../src/format/micro-sbom-spec.json");
+
+    // Member 0 sits in both workspaces, whose unreached dependencies differ.
+    const DOCUMENT: &str = concat!(
+        r#"{"spec":"micro-sbom","version":1,"k":[{"i":"a@1"},{"i":"b@1"},{"i":"c@1"},{"i":"d@1"}],"#,
+        r#""d":[{"p":0,"d":[1,2]},{"p":1,"d":[2]},{"p":2},{"p":3,"d":[0]}],"#,
+        r#""g":[{"d":[0],"n":"main"},{"d":[1,3],"n":"main"},{"d":[3],"n":"test"}],"#,
+        r#""m":[{"d":[0,2],"k":"a"},{"d":[1],"k":"b"},{"d":[0],"k":"c"}],"#,
+        r#""w":[{"m":[0,1],"r":0,"u":[3]},{"m":[2,0],"r":2}],"p":[{"t":"example","w":[0,1]}]}"#
+    );
+
+    // The spec's subjects and two whose derived level has a level below it.
+    fn deeper() -> Trees {
+        let mut spec: serde_json::Value = serde_json::from_str(SPEC).expect("a spec");
+        let subjects = spec["subjects"].as_object_mut().expect("subjects");
+        let above = r#"[{"block":"producer"},{"slot":"workspaces"},{"slot":"members"}"#;
+        let deeper = [
+            (
+                "deepUse",
+                r#",{"slot":"dependencyGroups"},{"walk":"group"},{"slot":"dependsOn"}]"#,
+            ),
+            (
+                "deepDependency",
+                r#",{"union":[{"each":"dependencyGroups","walk":"group"},{"level":1,"walk":"unreached"}]},{"slot":"dependsOn"}]"#,
+            ),
+        ];
+        for (name, below) in deeper {
+            let levels = serde_json::from_str(&format!("{above}{below}")).expect("levels");
+            subjects.insert(name.to_string(), levels);
+        }
+        let spec = Arc::new(Spec::compile(&spec.to_string()).expect("a spec"));
+        let records = Records::parse(&spec, DOCUMENT).expect("records");
+        let graph = Graph::new(&spec, Arc::new(records));
+        Trees::new(spec, graph, TreeMeter::new(f64::INFINITY))
+    }
+
+    // Counts, offsets and paths by position agree with the subjects walked.
+    fn agrees(trees: &mut Trees, kind: &str) {
+        let mut paths: Vec<Vec<i32>> = Vec::new();
+        trees
+            .for_each(kind, &mut |path| {
+                paths.push(path.to_vec());
+                Ok(())
+            })
+            .expect("subjects");
+        assert!(!paths.is_empty());
+        let mut at = trees.paths_at(kind).expect("a kind");
+        for (position, path) in paths.iter().enumerate() {
+            let found = trees.path_in(&mut at, position as f64).expect("a path");
+            assert_eq!(found, path.as_slice());
+            for scope in (0..path.len()).map(|length| &path[..length]) {
+                let under = paths.iter().filter(|each| each.starts_with(scope));
+                let count = under.clone().count() as f64;
+                let before = under.take_while(|each| *each != path).count() as f64;
+                assert_eq!(trees.count(kind, scope).expect("a count"), Some(count));
+                let offset = trees.offset(kind, scope, path).expect("an offset");
+                assert_eq!(offset, Some(before));
+            }
+        }
+    }
+
+    #[test]
+    fn counts_below_derived_levels_within_the_budget() {
+        for budget in [LOOKUP_FLOOR, 1] {
+            let mut trees = deeper();
+            trees.budget = budget;
+            for kind in ["deepUse", "deepDependency", "use", "memberDependency"] {
+                agrees(&mut trees, kind);
+            }
+            assert!(trees.sums.keys().all(|key| key.list.is_none()));
+            match budget {
+                1 => assert!(trees.recent.held.len() <= 1),
+                _ => assert!(!trees.recent.held.is_empty()),
+            }
+        }
     }
 
     #[test]

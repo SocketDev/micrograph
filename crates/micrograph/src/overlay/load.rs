@@ -754,6 +754,7 @@ pub fn load(
     drop(json);
     let graph = Graph::new(&spec, records);
     let mut trees = Trees::new(spec.clone(), graph, TreeMeter::new(options.tree_budget));
+    trees.size_to(document);
     let read = read_overlays(&spec, &owners, &overlay, &mut pool, &mut trees, budget);
     let mut read = read.map_err(|refusal| match refusal {
         Refusal::Overlay(error) => Refusal::Overlay(owners.written_error(&error)),
