@@ -4,7 +4,6 @@ use rustc_hash::FxHashMap as FxMap;
 use super::Relation;
 use crate::query::counts::{BIG, Count, MAX_SAFE_INTEGER, limb_bytes};
 use crate::query::hits::Lists;
-use crate::query::model::reverse_of;
 use crate::query::subjects::charge_sort;
 use crate::work::{Done, Ticket, Work};
 
@@ -449,7 +448,7 @@ impl Relation {
     ) -> Done<()> {
         let mut scratch = work.ticket();
         let onward = self.leaving_on_path(&mut scratch, work)?;
-        let mut pass = Pass::new(self.leaving.count(), groups, work)?;
+        let mut pass = Pass::new(self.component_count(), groups, work)?;
         for (partition, roots) in partitions.iter().enumerate() {
             work.steps(roots.len())?;
             let seeds = roots
@@ -489,18 +488,46 @@ impl Relation {
     }
 
     fn leaving_on_path(&self, held: &mut Ticket, work: &mut Work) -> Done<Lists> {
-        let components = self.leaving.count();
-        let entries = self.leaving.targets.len();
-        held.add((components + 1 + entries) * INT)?;
-        work.steps(components + entries)?;
+        let components = self.component_count();
+        let edges = self.edges.targets.len();
+        held.add((components + 1 + edges) * INT)?;
+        work.steps(components + edges)?;
         let mut start = Vec::with_capacity(components + 1);
-        let mut targets = Vec::with_capacity(entries);
+        let mut targets = Vec::with_capacity(edges);
         start.push(0);
-        for component in 0..components {
-            let next = self.leaving.of(component as i32);
-            targets.extend(next.iter().filter(|&&to| self.hit[to as usize]));
+        for component in 0..components as i32 {
+            targets.extend(self.leaving(component).filter(|&to| self.hit[to as usize]));
             start.push(targets.len() as i32);
         }
+        Ok(Lists { start, targets })
+    }
+
+    // Per component, the component each edge entering it leaves.
+    fn entering(&self, held: &mut Ticket, work: &mut Work) -> Done<Lists> {
+        let components = self.component_count();
+        work.steps(2 * (components + self.edges.targets.len()))?;
+        held.add(2 * (components + 1) * INT)?;
+        let mut start = vec![0i32; components + 1];
+        for component in 0..components as i32 {
+            for to in self.leaving(component) {
+                start[to as usize + 1] += 1;
+            }
+        }
+        for at in 0..components {
+            start[at + 1] += start[at];
+        }
+        let mut fill = start.clone();
+        held.add(start[components] as usize * INT)?;
+        let mut targets = vec![0i32; start[components] as usize];
+        for component in 0..components as i32 {
+            for to in self.leaving(component) {
+                let next = &mut fill[to as usize];
+                targets[*next as usize] = component;
+                *next += 1;
+            }
+        }
+        drop(fill);
+        held.release((components + 1) * INT);
         Ok(Lists { start, targets })
     }
 
@@ -514,10 +541,9 @@ impl Relation {
         sorting: (bool, &mut Sink),
         work: &mut Work,
     ) -> Done<()> {
-        let components = self.leaving.count();
+        let components = self.component_count();
         let mut scratch = work.ticket();
-        work.steps(components + self.leaving.targets.len())?;
-        let entering = reverse_of(components, &self.leaving, &mut scratch, work)?;
+        let entering = self.entering(&mut scratch, work)?;
         let rooted = self.rooted(partitions, &mut scratch, work)?;
         let mut pass = Pass::new(components, partitions.len(), work)?;
         for group in 0..seeds.count() {
@@ -565,7 +591,7 @@ impl Relation {
         sink: &mut Sink,
         work: &mut Work,
     ) -> Done<()> {
-        let components = self.leaving.count();
+        let components = self.component_count();
         let _held = work.take(components * (WORD + INT) + WORD)?;
         let mut count = Tallies::new(components, work);
         let mut longest = vec![0u32; components];
@@ -582,10 +608,9 @@ impl Relation {
             if !self.hit[component] {
                 continue;
             }
-            let next = self.leaving.of(component as i32);
-            work.steps(next.len())?;
+            work.steps(self.leaving_steps(component as i32))?;
             let mut below = 0;
-            for &to in next {
+            for to in self.leaving(component as i32) {
                 let to = to as usize;
                 if !count.is_zero(to) {
                     count.add_within(component, to, work)?;
@@ -657,7 +682,7 @@ impl Relation {
         held: &mut Ticket,
         work: &mut Work,
     ) -> Done<Lists> {
-        let components = self.leaving.count();
+        let components = self.component_count();
         let total = partitions.iter().map(|roots| roots.len()).sum::<usize>();
         held.add((2 * (components + 1) + total) * INT)?;
         work.steps(2 * total + components)?;

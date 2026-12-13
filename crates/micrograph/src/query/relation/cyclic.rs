@@ -201,7 +201,7 @@ impl Search {
     fn new(relation: &Relation, cyclic: &[u64], work: &mut Work) -> Done<Search> {
         let count = relation.components.members.count();
         let size = relation.nodes.len();
-        work.steps(count + relation.below.targets.len())?;
+        work.steps(count + relation.edges.targets.len())?;
         let mut held = work.take(count.div_ceil(64) * WORD)?;
         let mut reaching = vec![0u64; count.div_ceil(64)];
         for component in 0..count {
@@ -209,10 +209,8 @@ impl Search {
             let seed = has_bit(cyclic, component) && relation.own[members[0] as usize] == -1;
             if seed
                 || relation
-                    .below
-                    .of(component as i32)
-                    .iter()
-                    .any(|&to| has_bit(&reaching, to as usize))
+                    .leaving(component as i32)
+                    .any(|to| has_bit(&reaching, to as usize))
             {
                 set_bit(&mut reaching, component);
             }

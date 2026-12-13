@@ -58,10 +58,6 @@ pub struct Reading {
     roots: Vec<(i32, Vec<(i32, i32)>)>,
     // Each component after every component it reaches.
     components: Components,
-    // Per component, the component of each edge entry leaving it; for paths.
-    leaving: Lists,
-    // The same, each component once, ascending.
-    below: Lists,
     // Per answer source, the flagged sources it walks; per state, those its crossings enter.
     flagged: Vec<Vec<i32>>,
     entered: Lists,
@@ -76,8 +72,6 @@ impl HeapBytes for Reading {
             enters,
             roots,
             components,
-            leaving,
-            below,
             flagged,
             entered,
         } = self;
@@ -87,8 +81,6 @@ impl HeapBytes for Reading {
             + enters.heap_bytes()
             + roots.heap_bytes()
             + components.heap_bytes()
-            + leaving.heap_bytes()
-            + below.heap_bytes()
             + flagged.heap_bytes()
             + entered.heap_bytes()
     }
@@ -1241,40 +1233,6 @@ impl Reading {
         let dropped = states.heap_bytes() + classes.heap_bytes();
         drop((states, classes));
         reading.release(dropped);
-        let count = components.members.count();
-        work.steps(count + nodes.len() + total)?;
-        let kinds = if paths { 2 } else { 1 };
-        let mut lists = work.take(kinds * (count + 1 + total) * int)?;
-        let mut leaving = Lists::default();
-        let mut below = Lists::default();
-        if paths {
-            leaving.start.reserve_exact(count);
-            leaving.targets.reserve_exact(total);
-        }
-        below.start.reserve_exact(count);
-        below.targets.reserve_exact(total);
-        for component in 0..count as i32 {
-            work.tick()?;
-            let at = below.targets.len();
-            let out = components
-                .members
-                .of(component)
-                .iter()
-                .flat_map(|&member| edges.of(member))
-                .map(|&to| components.of[to as usize])
-                .filter(|&to| to != component);
-            below.targets.extend(out);
-            if paths {
-                leaving.targets.extend_from_slice(&below.targets[at..]);
-                leaving.start.push(leaving.targets.len() as i32);
-            }
-            charge_sort(below.targets.len() - at, work)?;
-            let distinct = sort_dedup(&mut below.targets[at..]);
-            below.targets.truncate(at + distinct);
-            below.start.push(below.targets.len() as i32);
-        }
-        fit(&mut leaving.targets, &mut lists)?;
-        fit(&mut below.targets, &mut lists)?;
         for kept in [
             &mut edges.start,
             &mut edges.targets,
@@ -1292,19 +1250,40 @@ impl Reading {
             enters,
             roots,
             components,
-            leaving,
-            below,
             flagged,
             entered,
         };
         let bytes = reading_of.heap_bytes();
-        reading.join(lists);
         reading.shrink(bytes);
         Ok((reading_of, reading))
     }
 
     fn component(&self, state: i32) -> usize {
         self.components.of[state as usize] as usize
+    }
+
+    fn component_count(&self) -> usize {
+        self.components.members.count()
+    }
+
+    // Per edge leaving `component`, the component it enters.
+    fn leaving(&self, component: i32) -> impl Iterator<Item = i32> + '_ {
+        self.components
+            .members
+            .of(component)
+            .iter()
+            .flat_map(|&member| self.edges.of(member))
+            .map(|&to| self.components.of[to as usize])
+            .filter(move |&to| to != component)
+    }
+
+    // The edges `leaving` reads, those inside the component included.
+    fn leaving_steps(&self, component: i32) -> usize {
+        let members = self.components.members.of(component);
+        members
+            .iter()
+            .map(|&member| self.edges.of(member).len())
+            .sum()
     }
 }
 
@@ -1324,14 +1303,7 @@ impl Relation {
         let wanting = table_bytes_for::<i32>(targets.len());
         held.resize(kept + wanting + nodes + size_of_val(targets))?;
         let wanted: FxSet<i32> = targets.iter().copied().collect();
-        let hit = reaching(
-            &reading.components,
-            &reading.below,
-            &reading.nodes,
-            |node| wanted.contains(&node),
-            &mut held,
-            work,
-        )?;
+        let hit = reaching(&reading, |node| wanted.contains(&node), &mut held, work)?;
         drop(wanted);
         work.steps(reading.nodes.len())?;
         let mut marked = Vec::with_capacity(nodes);
@@ -1366,14 +1338,7 @@ impl Relation {
         let wanting = table_bytes_for::<i32>(targets.len());
         held.resize(kept + wanting + size_of_val(targets))?;
         let wanted: FxSet<i32> = targets.iter().copied().collect();
-        let hit = reaching(
-            &reading.components,
-            &reading.below,
-            &reading.nodes,
-            |node| wanted.contains(&node),
-            &mut held,
-            work,
-        )?;
+        let hit = reaching(&reading, |node| wanted.contains(&node), &mut held, work)?;
         drop(wanted);
         let mut relation = Relation {
             reading,
@@ -1607,18 +1572,26 @@ impl Relation {
             })?;
             return Ok(found);
         }
-        let size = self.below.count();
+        let size = self.component_count();
         let mut reached: Held<Vec<i32>> = Held::with_capacity(size, work)?;
+        let mut below = work.ticket();
+        let mut distinct: Vec<i32> = Vec::new();
         for component in 0..size {
             let members = self.components.members.of(component as i32);
+            let leaving = self.leaving_steps(component as i32);
+            work.steps(leaving)?;
+            distinct.clear();
+            below.room(&mut distinct, leaving)?;
+            distinct.extend(self.leaving(component as i32));
+            charge_sort(distinct.len(), work)?;
+            distinct.sort_unstable();
+            distinct.dedup();
             let most = members.len()
                 + members
                     .iter()
                     .map(|&member| self.entered.of(member).len())
                     .sum::<usize>()
-                + self
-                    .below
-                    .of(component as i32)
+                + distinct
                     .iter()
                     .map(|&to| reached[to as usize].len())
                     .sum::<usize>();
@@ -1634,7 +1607,7 @@ impl Relation {
                 work.steps(self.entered.of(member).len())?;
                 found.extend_from_slice(self.entered.of(member));
             }
-            for &to in self.below.of(component as i32) {
+            for &to in &distinct {
                 let to = to as usize;
                 work.steps(reached[to].len() + 1)?;
                 found.extend_from_slice(&reached[to]);
@@ -1841,9 +1814,7 @@ impl Relation {
     pub fn explained(&self, targets: &[i32], work: &mut Work) -> Done<(Explained, Ticket)> {
         let mut scratch = work.ticket();
         let hit = reaching(
-            &self.components,
-            &self.below,
-            &self.nodes,
+            self,
             |node| targets.binary_search(&node).is_ok(),
             &mut scratch,
             work,
@@ -1982,37 +1953,23 @@ fn rank_of(summary: &ReadSummary, state: i32) -> Done<u32> {
     }
 }
 
-fn sort_dedup(values: &mut [i32]) -> usize {
-    values.sort_unstable();
-    let mut kept = 0;
-    for at in 0..values.len() {
-        if kept == 0 || values[at] != values[kept - 1] {
-            values[kept] = values[at];
-            kept += 1;
-        }
-    }
-    kept
-}
-
 // Per component, whether it reaches a state whose node is a target.
 fn reaching(
-    components: &Components,
-    below: &Lists,
-    nodes: &[i32],
+    reading: &Reading,
     is_target: impl Fn(i32) -> bool,
     held: &mut Ticket,
     work: &mut Work,
 ) -> Done<Vec<bool>> {
-    held.add(below.count())?;
-    let mut hit = vec![false; below.count()];
-    for component in 0..below.count() {
-        let members = components.members.of(component as i32);
-        let below = below.of(component as i32);
-        work.steps(members.len() + below.len())?;
+    let count = reading.component_count();
+    held.add(count)?;
+    let mut hit = vec![false; count];
+    for component in 0..count {
+        let members = reading.components.members.of(component as i32);
+        work.steps(members.len() + reading.leaving_steps(component as i32))?;
         hit[component] = members
             .iter()
-            .any(|&member| is_target(nodes[member as usize]))
-            || below.iter().any(|&to| hit[to as usize]);
+            .any(|&member| is_target(reading.nodes[member as usize]))
+            || reading.leaving(component as i32).any(|to| hit[to as usize]);
     }
     Ok(hit)
 }
@@ -2340,7 +2297,7 @@ impl Relation {
     }
 
     fn routes(&self, work: &mut Work) -> Done<Routes> {
-        let count = self.below.count();
+        let count = self.component_count();
         let states = self.nodes.len();
         let _depth = work.take(states * size_of::<u32>())?;
         let mut depth = vec![NONE; states];
@@ -2485,14 +2442,7 @@ impl Relation {
     ) -> Done<Vec<u64>> {
         work.steps(routes.trees.size())?;
         let mut held = work.ticket();
-        let hit = reaching(
-            &self.components,
-            &self.below,
-            &self.nodes,
-            &is_target,
-            &mut held,
-            work,
-        )?;
+        let hit = reaching(self, &is_target, &mut held, work)?;
         held.add(routes.trees.size().div_ceil(64) * size_of::<u64>())?;
         let mut reached = vec![0u64; routes.trees.size().div_ceil(64)];
         for (component, &(start, end)) in routes.of_component.iter().enumerate() {
@@ -3211,7 +3161,7 @@ mod tests {
         let build = |work: &mut Work| relation(&model, from, &sources, &[2], work);
         let mut free = unmetered();
         let relation = build(&mut free).expect("build");
-        let searching = relation.nodes.len() + relation.below.targets.len();
+        let searching = relation.nodes.len() + relation.edges.targets.len();
         let meter = Meter {
             budget: reading.spent + searching as f64,
             time_limit_ms: f64::INFINITY,
@@ -3238,10 +3188,8 @@ mod tests {
         };
         let (reach, paths) = (read(Answers::Reach), read(Answers::Paths));
         assert_eq!(reach.nodes, paths.nodes);
-        assert_eq!(reach.below.targets, paths.below.targets);
-        assert!(
-            reach.own.is_empty() && reach.enters.is_empty() && reach.leaving.targets.is_empty()
-        );
+        assert_eq!(reach.edges.targets, paths.edges.targets);
+        assert!(reach.own.is_empty() && reach.enters.is_empty());
         assert_eq!(paths.own.len(), paths.nodes.len());
         assert_eq!(paths.enters.len(), paths.edges.targets.len());
         assert!(reach.heap_bytes() < paths.heap_bytes());
