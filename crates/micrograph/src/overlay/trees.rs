@@ -1050,8 +1050,8 @@ impl Trees {
         Ok(list)
     }
 
-    // A union read after its parts, so trimming drops them first; one whose
-    // parts trimming cannot keep is kept whole instead, not walked again.
+    // A union is read before its parts, so trimming after them can drop it:
+    // it is kept again, newest, or whole where its parts cannot be kept.
     fn kept_after_parts(&mut self, derived: Derived, list: &Listed) {
         let Listed::Union(union) = list else { return };
         let parts: usize = union.parts.iter().map(|(list, _)| list.heap_bytes()).sum();
@@ -1059,8 +1059,8 @@ impl Trees {
             let mut nodes = Vec::with_capacity(list.len());
             list.each(|node| nodes.push(node));
             self.lists.put(derived, Kept::Framed(Framed::new(&nodes)));
-        } else {
-            self.lists.get(&derived);
+        } else if self.lists.get(&derived).is_none() {
+            self.lists.put(derived, Kept::Union(union.joined.clone()));
         }
     }
 
@@ -1517,6 +1517,30 @@ mod tests {
         let used = trees.meter.used;
         assert!(!first.is_empty());
         assert_eq!(nodes(&mut trees), first);
+        assert_eq!(trees.meter.used, used);
+    }
+
+    // Lists older than a union, and the union, are past the limit once its
+    // parts are read again; its parts alone are not.
+    #[test]
+    fn keeps_a_union_read_again_over_the_limit() {
+        let mut trees = deeper();
+        let mut member = Vec::new();
+        trees
+            .for_each("memberDependency", &mut |path| {
+                member = path[..3].to_vec();
+                Ok(())
+            })
+            .expect("subjects");
+        trees.lists = Lists::default();
+        trees.children("memberDependency", &member).expect("a list");
+        let kept = trees.lists.bytes();
+        let older: Vec<i32> = (0..10_000).collect();
+        trees.lists.put_walk((u32::MAX, -1), Framed::new(&older));
+        trees.lists.limit = Some((kept - 4) / 3 * 4);
+        trees.children("memberDependency", &member).expect("a list");
+        let used = trees.meter.used;
+        trees.children("memberDependency", &member).expect("a list");
         assert_eq!(trees.meter.used, used);
     }
 }
