@@ -6,7 +6,7 @@ import { MICRO_SBOM_OVERLAYS } from '../../src/overlay/overlay-registry.js'
 import { GraphQueryEngine, Q, collectGraphQuery } from '../../src/query/graph-query.js'
 import { FAILUREACCESS, example } from '../helpers/test-domain.js'
 import { NATIVE, documentText, listedResult, listedValue, queryEngine } from '../helpers/test-query.js'
-import { identity, microSBOMOf, randomModules } from '../helpers/test-utils.js'
+import { dependencyLayers, identity, microSBOMOf, randomModules } from '../helpers/test-utils.js'
 
 import type { NativeCursor, NativeEngine, NativeEngineBytes, NativeOverlayValues, NativeSpec } from '../../src/query/graph-query-native.js'
 import type {
@@ -15,6 +15,7 @@ import type {
   GraphQuerySort,
   GraphQueryValue,
   GraphStreamOptions,
+  NodesExpr,
   QueryExpr,
 } from '../../src/query/graph-query.js'
 
@@ -113,6 +114,8 @@ async function explaining(): Promise<GraphQueryEngine> {
   const overlays = await MicroSBOMOverlays.load(text, identity, MICRO_SBOM_OVERLAYS)
   return queryEngine(MICRO_SBOM_SPEC, doc, { overlays })
 }
+
+const LAYERS = 200
 
 const explain = Q.explain(Q.nodes('package', 'id', FAILUREACCESS), ['declarations', 'definedAt'], { cross: 'all' })
 
@@ -271,7 +274,7 @@ describe('stream', () => {
 
   it('may yield items before an error end, which run never returns', async () => {
     const doc = randomModules(3, 3)
-    for (const query of [packages, groupPaths.all(), Q.why(packages, 2, { bySource: true })]) {
+    for (const query of [packages, groupPaths.all(), groupPaths.shortest(2), Q.why(packages, 2, { bySource: true })]) {
       const full = await streamed(queryEngine(MICRO_SBOM_SPEC, doc), query, { maxChunkBytes: 0 })
       const items = runsOf(full).flatMap(itemsOf)
       const budget = endOf(full).stats.steps - 1
@@ -291,6 +294,22 @@ describe('stream', () => {
       const engine = queryEngine(MICRO_SBOM_SPEC, doc)
       expect(await engine.run(engine.compile(query), { budget })).toMatchObject({ ok: false, error: { kind: 'steps' } })
     }
+  })
+
+  it('holds one target’s shortest paths at a time, however many targets have them', async () => {
+    const doc = dependencyLayers(LAYERS)
+    const held = async (targets: NodesExpr) => {
+      const query = Q.paths('group', Q.nodes('dependencyGroup'), targets).shortest(2)
+      const chunks = await streamed(queryEngine(MICRO_SBOM_SPEC, doc), query, { maxChunkBytes: 0 })
+      const bytes = runsOf(chunks)
+        .flatMap(itemsOf)
+        .reduce<number>((sum, item) => sum + bytesOf(item), 0)
+      return { held: endOf(chunks).stats.held, bytes }
+    }
+    const one = await held(Q.nodes('package', 'id', 'x@1').listers('subject', 'dependency'))
+    const every = await held(dependencies)
+    expect(every.bytes).toBeGreaterThan(100 * one.bytes)
+    expect(every.held - one.held).toBeLessThan((every.bytes - one.bytes) / 20)
   })
 
   it('is done after its end, and its native cursor refuses another chunk', async () => {

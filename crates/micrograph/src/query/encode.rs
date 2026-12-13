@@ -9,8 +9,8 @@ use crate::query::explain::{ExplainItems, Explanation};
 use crate::query::grouped::{CountedBy, Grouped};
 use crate::query::introduced::{Introduced, IntroducedItems};
 use crate::query::relation::{
-    Chain, Chained, Cyclic, Depth, Dominated, Dropped, GraphItem, GraphItems, Placed, WhyItem,
-    WhyItems,
+    Chain, Chained, Cyclic, Depth, Dominated, Dropped, GraphItem, GraphItems, Placed, ShortestItem,
+    ShortestItems, WhyItem, WhyItems,
 };
 use crate::query::subjects::{Space, SubjectSet};
 use crate::work::{Budget, Done, Fail, Stats, Ticket, Work, error};
@@ -416,16 +416,15 @@ impl<'a> Writer<'a> {
         })
     }
 
-    fn shortest(&mut self, found: &Chained<(i32, i32)>, at: usize) -> Done<()> {
-        let (&(source, target), chains, paths) = found.item(at);
+    fn shortest(&mut self, item: &ShortestItem) -> Done<()> {
         self.raw(r#"{"chains":"#);
-        self.chains(chains)?;
+        self.chains(&item.chains)?;
         self.raw(r#","paths":"#);
-        self.list(paths, |writer, path| writer.number(path))?;
+        self.list(&item.paths, |writer, path| writer.number(path))?;
         self.raw(r#","source":"#);
-        self.number(source);
+        self.number(item.source);
         self.raw(r#","target":"#);
-        self.number(target);
+        self.number(item.target);
         self.raw("}");
         Ok(())
     }
@@ -603,6 +602,12 @@ impl<'a> Writer<'a> {
                 };
                 self.why(&item)?;
             }
+            Items::Shortest(listed) => {
+                let Some(item) = listed.next(self.work)? else {
+                    unreachable!("shortest's items are written until done");
+                };
+                self.shortest(&item)?;
+            }
             Items::Listed { at, .. } => {
                 self.entry(value, *at, handles)?;
                 *at += 1;
@@ -660,7 +665,7 @@ impl<'a> Writer<'a> {
                 self.raw("}");
             }
             Value::Graphs(_) => unreachable!("graphs are written from their items"),
-            Value::Shortest(found) => self.shortest(found, at)?,
+            Value::Shortest(_) => unreachable!("shortest's items are written from their items"),
             Value::Dominators(found) => self.dominators(found, at)?,
             Value::All(found) => self.placed(found, at)?,
             Value::Why(_) => unreachable!("why's items are written from their items"),
@@ -691,6 +696,7 @@ pub enum Items {
     Explain(ExplainItems),
     Introduced(IntroducedItems),
     Why(WhyItems),
+    Shortest(ShortestItems),
 }
 
 impl Items {
@@ -701,6 +707,9 @@ impl Items {
             }
             Value::Why(listing) => {
                 return Ok(Items::Why(WhyItems::new(listing.clone(), work)?));
+            }
+            Value::Shortest(listing) => {
+                return Ok(Items::Shortest(ShortestItems::new(listing.clone(), work)?));
             }
             Value::Explain(explaining) => {
                 return Ok(Items::Explain(ExplainItems::new(
@@ -722,7 +731,6 @@ impl Items {
             Value::Depths(depths) => depths.len(),
             Value::Components(found) => found.len(),
             Value::Reaches(reaches) => reaches.len(),
-            Value::Shortest(found) => found.items.len(),
             Value::Dominators(found) => found.items.len(),
             Value::All(found) => found.len(),
             Value::Dropped(found) => found.len(),
@@ -750,6 +758,7 @@ impl Items {
             Items::Explain(explained) => explained.done(),
             Items::Introduced(introduced) => introduced.done(),
             Items::Why(listed) => listed.done(),
+            Items::Shortest(listed) => listed.done(),
         }
     }
 }
@@ -944,7 +953,9 @@ mod tests {
     use crate::query::explain::{Attribution, Explanation};
     use crate::query::node::{LIMITS, Node, compile};
     use crate::query::overlays::Overlays;
-    use crate::query::relation::{Chain, Chained, Cyclic, Depth, Place, Placed, Reach, WhyItem};
+    use crate::query::relation::{
+        Chain, Chained, Cyclic, Depth, Place, Placed, Reach, ShortestItem, WhyItem,
+    };
     use crate::query::subjects::Space;
     use crate::spec::Spec;
     use crate::testing::{ROUTE_DOCUMENT, ROUTES};
@@ -965,7 +976,7 @@ mod tests {
         use crate::query::explain::Explanation;
         use crate::query::grouped::{CountedBy, Grouped};
         use crate::query::relation::{
-            Chained, Cyclic, Dominated, Dropped, GraphItem, Placed, WhyItem,
+            Chain, Chained, Cyclic, Dominated, Dropped, GraphItem, Placed, ShortestItem, WhyItem,
         };
         use crate::query::subjects::SubjectSet;
 
@@ -1056,27 +1067,24 @@ mod tests {
             })
         }
 
-        fn chained<K>(found: &Chained<K>, at: usize) -> (Json, &K) {
-            let (of, chains, paths) = found.item(at);
-            let chains: Vec<Json> = chains
+        fn chained_list(chains: &[Chain]) -> Vec<Json> {
+            chains
                 .iter()
                 .map(|chain| match chain.next() {
                     None => json!([chain.read, chain.node]),
                     Some(next) => json!([chain.read, chain.node, next]),
                 })
-                .collect();
+                .collect()
+        }
+
+        fn chained<K>(found: &Chained<K>, at: usize) -> (Json, &K) {
+            let (of, chains, paths) = found.item(at);
+            let chains = chained_list(chains);
             (json!({ "chains": chains, "paths": paths }), of)
         }
 
         pub fn why(item: &WhyItem) -> Json {
-            let chains: Vec<Json> = item
-                .chains
-                .iter()
-                .map(|chain| match chain.next() {
-                    None => json!([chain.read, chain.node]),
-                    Some(next) => json!([chain.read, chain.node, next]),
-                })
-                .collect();
+            let chains = chained_list(&item.chains);
             let mut written =
                 json!({ "chains": chains, "package": item.package, "paths": item.paths });
             if let Some(source) = item.source {
@@ -1101,11 +1109,14 @@ mod tests {
             written
         }
 
-        fn shortest(found: &Chained<(i32, i32)>, at: usize) -> Json {
-            let (mut written, &(source, target)) = chained(found, at);
-            written["source"] = json!(source);
-            written["target"] = json!(target);
-            written
+        pub fn shortest(item: &ShortestItem) -> Json {
+            let chains = chained_list(&item.chains);
+            json!({
+                "chains": chains,
+                "paths": item.paths,
+                "source": item.source,
+                "target": item.target,
+            })
         }
 
         fn dominators(found: &Chained<Dominated>, at: usize) -> Json {
@@ -1192,7 +1203,9 @@ mod tests {
                     json!({ "source": each.source, "reaches": each.reaches, "unresolved": each.unresolved, "incomplete": each.incomplete })
                 }
                 Value::Graphs(_) => unreachable!("graphs are written from their items"),
-                Value::Shortest(found) => shortest(found, at),
+                Value::Shortest(_) => {
+                    unreachable!("shortest's items are written from their items")
+                }
                 Value::Dominators(found) => dominators(found, at),
                 Value::All(found) => placed(found, at),
                 Value::Why(_) => unreachable!("why's items are written from their items"),
@@ -1325,6 +1338,11 @@ mod tests {
                     .map(|item| tree::raw(&tree::why(&item)))
                     .collect()
             }
+            Items::Shortest(mut listed) => {
+                std::iter::from_fn(|| listed.next(&mut work).expect("an item"))
+                    .map(|item| tree::raw(&tree::shortest(&item)))
+                    .collect()
+            }
             Items::Explain(_) | Items::Introduced(_) => unreachable!("written values are listed"),
             Items::Listed { len, .. } => (0..len)
                 .map(|at| tree::item(value, at, &mut handles))
@@ -1422,15 +1440,6 @@ mod tests {
                     counts
                 },
             })),
-            Value::Shortest(Arc::new(Chained {
-                chains: vec![
-                    Chain::new(1, 4, None),
-                    Chain::new(1, 2, Some(0)),
-                    Chain::new(5, 3, None),
-                ],
-                paths: vec![0, 1, 1, 2],
-                items: vec![((1, 4), 2, 3), ((2, 3), 3, 4)],
-            })),
             Value::Dominators(Arc::new(Chained {
                 chains: vec![Chain::new(1, 4, None), Chain::new(1, 2, Some(0))],
                 paths: vec![1, 0],
@@ -1448,12 +1457,13 @@ mod tests {
         ]
     }
 
-    const QUERIES: [&str; 7] = [
+    const QUERIES: [&str; 8] = [
         r#"{"op":"nodes","kind":"stop"}"#,
         r#"{"op":"subjects","kind":"leg"}"#,
         r#"{"op":"ends","input":{"op":"subjects","kind":"leg"}}"#,
         r#"{"op":"occurrences","kind":"leg","input":{"op":"nodes","kind":"stop"}}"#,
         r#"{"op":"graph","input":{"op":"paths","walk":"route","sources":{"op":"nodes","kind":"route"},"targets":{"op":"nodes","kind":"stop"}}}"#,
+        r#"{"op":"shortest","k":2,"input":{"op":"paths","walk":"route","sources":{"op":"nodes","kind":"route"},"targets":{"op":"nodes","kind":"stop"}}}"#,
         r#"{"op":"rewrites","walk":"route","input":{"op":"nodes","kind":"route"}}"#,
         r#"{"op":"ends","input":{"op":"set","operation":"except","left":{"op":"subjects","kind":"leg"},"right":{"op":"set","operation":"except","left":{"op":"subjects","kind":"leg"},"right":{"op":"subjects","kind":"leg"}}}}"#,
     ];
@@ -1564,6 +1574,30 @@ mod tests {
         assert_eq!(
             written_listings(&mut unmetered(), items.len(), |writer, at| writer
                 .why(&items[at])),
+            by_tree_listings(&tree)
+        );
+    }
+
+    #[test]
+    fn writes_shortest_items_as_the_value_tree_does() {
+        let items = [
+            ShortestItem {
+                source: 1,
+                target: 4,
+                chains: vec![Chain::new(1, 4, None), Chain::new(1, 2, Some(0))],
+                paths: vec![0, 1],
+            },
+            ShortestItem {
+                source: 2,
+                target: 4,
+                chains: Vec::new(),
+                paths: vec![1, 1],
+            },
+        ];
+        let tree: Vec<_> = items.iter().map(tree::shortest).collect();
+        assert_eq!(
+            written_listings(&mut unmetered(), items.len(), |writer, at| writer
+                .shortest(&items[at])),
             by_tree_listings(&tree)
         );
     }

@@ -19,7 +19,7 @@ use crate::query::node::{self, Arg, Limits, Node, Plan, SetOperation, Test};
 use crate::query::overlays::{OverlayIndex, Overlays, Predicate};
 use crate::query::relation::{
     Answers, Bounds, Chained, Cyclic, Depth, Dominated, Dropped, Near, Placed, Reach, Reading,
-    Relation, WhyListing, Within,
+    Relation, ShortestListing, WhyListing, Within,
 };
 use crate::query::subjects::{
     EndPositions, Lift, LiftType, List, Listers, Operation, Row, SetBuilder, Space, SubjectSet,
@@ -151,7 +151,7 @@ pub enum Value {
     Components(Arc<Vec<Cyclic>>),
     Reaches(Arc<Vec<Reach>>),
     Graphs(Arc<Relation>),
-    Shortest(Arc<Chained<(i32, i32)>>),
+    Shortest(Arc<ShortestListing>),
     Dominators(Arc<Chained<Dominated>>),
     All(Arc<Placed>),
     Why(Arc<WhyListing>),
@@ -1458,9 +1458,11 @@ impl Scope<'_> {
             }
             Node::Shortest { input, k } => {
                 let relation = self.relation_of(engine, input, scope)?;
-                Ok(Value::Shortest(Arc::new(
-                    relation.shortest(*k as usize, self.work)?,
-                )))
+                Ok(Value::Shortest(Arc::new(Relation::shortest(
+                    relation,
+                    *k as usize,
+                    self.work,
+                )?)))
             }
             Node::All { input } => {
                 let relation = self.relation_of(engine, input, scope)?;

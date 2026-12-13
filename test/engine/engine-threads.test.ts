@@ -15,9 +15,11 @@ import type { GraphQueryResult } from '../../src/query/graph-query.js'
 
 const PACKAGE = fileURLToPath(new URL('../../package.json', import.meta.url))
 const INITIAL = NATIVE.engineThreads().threads
-// 2^100 paths: listing them fails `memory` past the default limit, after a fixed amount of work.
+// 2^100 paths to the deepest dependency: listing them fails `memory` past the default limit, after a fixed amount of
+// work.
 const TEXT = documentText(documentOf(MICRO_SBOM_SPEC, dependencyLayers(100)))
-const SLOW = Q.paths('group', Q.nodes('dependencyGroup'), Q.nodes('dependency')).shortest(1000)
+const DEEPEST = Q.named('package', 'id', 'x@1').listers('subject', 'dependency')
+const SLOW = Q.paths('group', Q.nodes('dependencyGroup'), DEEPEST).shortest(100_000)
 
 function slow(engine = new GraphQueryEngine(MICRO_SBOM_SPEC, TEXT)): Promise<GraphQueryResult> {
   return engine.run(engine.compile(SLOW), { budget: Infinity })

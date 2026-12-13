@@ -79,14 +79,11 @@ impl Drop for Lister<'_> {
 }
 
 impl<'a> Lister<'a> {
-    // Only a list's first `cap` sizes are listed, so its bound grows until they are found; all
-    // lists grow together so each round settles once.
     pub(super) fn new(
         relation: &'a Relation,
         shared: &'a mut Shared,
-        is_target: impl Fn(i32) -> bool,
+        targets: &[i32],
         cap: usize,
-        lists: &[&[(i32, i32)]],
         work: &mut Work,
     ) -> Done<Lister<'a>> {
         let mut lister = Lister {
@@ -107,27 +104,45 @@ impl<'a> Lister<'a> {
             lengths: Vec::new(),
             held: work.ticket(),
         };
-        lister.nearest(is_target, work)?;
-        lister.counted()?;
-        lister.reach(lists, work)?;
-        lister.pending = BinaryHeap::new();
-        lister.found = Vec::new();
-        lister.ways = Vec::new();
-        lister.settling = Vec::new();
+        lister.nearest(targets, work)?;
         lister.counted()?;
         Ok(lister)
     }
 
-    fn nearest(&mut self, is_target: impl Fn(i32) -> bool, work: &mut Work) -> Done<()> {
+    /// The states with a path to a target.
+    pub(super) fn reached(&self) -> &[i32] {
+        &self.reached
+    }
+
+    // Only a list's first `cap` sizes are listed, so its bound grows until they are found; all
+    // lists grow together so each round settles once. What earlier lists found goes; the
+    // lengths to a target stay.
+    pub(super) fn lists(&mut self, lists: &[&[(i32, i32)]], work: &mut Work) -> Done<()> {
+        self.entries = FxMap::default();
+        self.values = Vec::new();
+        self.stale = 0;
+        self.roots = FxMap::default();
+        self.trees = Trees::default();
+        self.spans = Vec::new();
+        self.lengths = Vec::new();
+        self.counted()?;
+        self.reach(lists, work)?;
+        self.pending = BinaryHeap::new();
+        self.found = Vec::new();
+        self.ways = Vec::new();
+        self.settling = Vec::new();
+        self.counted()
+    }
+
+    // `targets` are the target states, each once.
+    fn nearest(&mut self, targets: &[i32], work: &mut Work) -> Done<()> {
         let relation = self.relation;
         let shared = &mut *self.shared;
-        work.steps(relation.nodes.len())?;
-        for (state, &node) in relation.nodes.iter().enumerate() {
-            if is_target(node) {
-                shared.nearest[state] = 1;
-                self.held.room(&mut self.reached, 1)?;
-                self.reached.push(state as i32);
-            }
+        work.steps(targets.len())?;
+        self.held.room(&mut self.reached, targets.len())?;
+        for &state in targets {
+            shared.nearest[state as usize] = 1;
+            self.reached.push(state);
         }
         let mut head = 0;
         while let Some(&state) = self.reached.get(head) {
