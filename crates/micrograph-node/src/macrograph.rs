@@ -47,8 +47,8 @@ fn taken(_: Env) -> napi::Result<()> {
     Ok(())
 }
 
-/// A document's text, given a piece at a time, read as `document_text` and
-/// `import_macrograph` read it; `treeLimit`, the most dependencies it may read to find subjects.
+/// A document's text, given a piece at a time, read as `read_document` reads
+/// it; `treeLimit`, the most dependencies it may read to find subjects.
 #[napi]
 pub struct NativeTextReader {
     pieces: Mutex<Option<Sender<Piece>>>,
@@ -187,10 +187,6 @@ impl ImportTask {
             piece: Vec::new(),
             at: 0,
         };
-        let given = match micrograph::document_text(given, self.keep).map_err(macrograph_refused)? {
-            DocumentText::Micrograph(kept) => return Ok(Text::Micrograph(kept)),
-            DocumentText::Macrograph(given) => *given,
-        };
         let (registry, built_ins) = std::mem::replace(
             &mut self.registries,
             Err(thrown(Fail::Error("The text is read already".into()))),
@@ -199,8 +195,9 @@ impl ImportTask {
         let mut held =
             Held::new(&registry, built_ins).map_err(|problem| thrown(Fail::Error(problem)))?;
         let mut tree_reads = 0.0;
-        let imported = micrograph::import_macrograph(
+        let read = micrograph::read_document(
             given,
+            self.keep,
             &mut store,
             &mut held,
             self.drop_unknown,
@@ -209,7 +206,10 @@ impl ImportTask {
         );
         self.tree_reads
             .store(tree_reads.to_bits(), Ordering::Release);
-        imported.map(Text::Macrograph).map_err(macrograph_refused)
+        match read.map_err(macrograph_refused)? {
+            DocumentText::Micrograph(kept) => Ok(Text::Micrograph(kept)),
+            DocumentText::Macrograph(imported) => Ok(Text::Macrograph(imported)),
+        }
     }
 }
 
