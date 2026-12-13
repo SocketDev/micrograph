@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::graph::records::Records;
-use crate::macrograph::layout::{JsonPart, Layout, Name, Shape, Tree, compact};
+use crate::macrograph::layout::{JsonPart, Layout, Shape, Tree, compact};
 use crate::overlay::declarations::{Declared, known_members};
 use crate::overlay::error::Read;
 use crate::overlay::json::{Id, View, write_string};
@@ -13,10 +13,19 @@ use crate::overlay::write::declarations::place;
 use crate::overlay::write::held::Held;
 use crate::spec::{Arity, Rewrite, Spec};
 use crate::store::{Numbering, Store};
+use crate::util::interner::Symbol;
 use crate::util::js::compare_code_units;
 use crate::util::pieces::Cutter;
 use crate::util::seeded::{HashMap, HashSet};
 use crate::work::{Done, error};
+
+#[derive(Clone)]
+pub enum Name {
+    Static(&'static str),
+    Shared(Arc<str>),
+    /// Its symbol in the held values' pool.
+    Value(Symbol),
+}
 
 /// A part of the macrograph (§3a), each list a part read an element at a time.
 #[derive(Clone)]
@@ -24,6 +33,8 @@ pub enum Part {
     Int(u64),
     True,
     Text(Arc<str>),
+    /// A record's string, by its symbol in the records.
+    String(Symbol),
     Value(Id),
     Json(JsonPart),
     Object(Arc<[(Name, Part)]>),
@@ -176,8 +187,8 @@ impl Kinds {
 struct Prepared {
     at: i32,
     members: Arc<[i32]>,
-    keys: HashMap<i32, Arc<str>>,
-    root: Arc<str>,
+    keys: HashMap<i32, Symbol>,
+    root: Symbol,
     order: Arc<[i32]>,
 }
 
@@ -208,6 +219,7 @@ struct State {
     order: Vec<i32>,
     kinds: Kinds,
     keyed: Vec<Vec<Keyed>>,
+    plans: Vec<Box<[Planned]>>,
     declarations: Arc<[JsonPart]>,
     producers: Arc<[i32]>,
     reached_in: Vec<u32>,
@@ -221,8 +233,8 @@ struct State {
 /// the values held on it, which must not change until it ends.
 pub struct MacrographText {
     state: State,
-    root: Arc<[(Name, Part)]>,
-    layout: Layout<Part>,
+    root: Arc<[(&'static str, Part)]>,
+    layout: Layout<Name, Part>,
     cutter: Cutter,
 }
 
@@ -397,6 +409,7 @@ impl Held {
             records,
             order,
             kinds,
+            plans: keyed.iter().map(|keyed| plan(keyed)).collect(),
             keyed,
             declarations,
             producers,
@@ -411,11 +424,15 @@ impl Held {
             held: self,
         }
         .root()?;
+        let object = root
+            .iter()
+            .map(|(name, part)| (Name::Static(name), part.clone()))
+            .collect();
         Ok((
             MacrographText {
                 state,
-                root: root.clone(),
-                layout: Layout::new(Part::Object(root)),
+                root,
+                layout: Layout::new(Part::Object(object)),
                 cutter: Cutter::default(),
             },
             reads,
@@ -439,16 +456,13 @@ impl MacrographText {
 
     /// The names of the macrograph's own members, in order.
     pub fn members(&self) -> Vec<String> {
-        self.root
-            .iter()
-            .map(|(name, _)| name.as_str().to_string())
-            .collect()
+        self.root.iter().map(|(name, _)| name.to_string()).collect()
     }
 
     fn root_member(&self, name: &str) -> Option<&Part> {
         self.root
             .iter()
-            .find(|(known, _)| known.as_str() == name)
+            .find(|(known, _)| *known == name)
             .map(|(_, part)| part)
     }
 
@@ -512,32 +526,29 @@ fn object(members: Vec<(Name, Part)>) -> Part {
 }
 
 impl Writing<'_> {
-    fn root(&mut self) -> Read<Arc<[(Name, Part)]>> {
+    fn root(&mut self) -> Read<Arc<[(&'static str, Part)]>> {
         let spec = &self.state.spec;
         let mut members = vec![
-            (Name::Static("spec"), Part::Text(spec.name.as_str().into())),
-            (Name::Static("encoding"), Part::Text("macrograph".into())),
-            (Name::Static("version"), Part::Int(spec.version as u64)),
+            ("spec", Part::Text(spec.name.as_str().into())),
+            ("encoding", Part::Text("macrograph".into())),
+            ("version", Part::Int(spec.version as u64)),
         ];
         if !self.state.declarations.is_empty() {
-            members.push((Name::Static("declarations"), Part::Declarations));
+            members.push(("declarations", Part::Declarations));
         }
-        members.push((Name::Static("producers"), Part::Producers));
+        members.push(("producers", Part::Producers));
         let packages = self.subjects(Kind::Package, &[])?;
         if !packages.is_empty() {
-            members.push((Name::Static("packages"), Part::Packages(packages)));
+            members.push(("packages", Part::Packages(packages)));
         }
         Ok(members.into())
     }
 
-    fn string(&self, at: i32, column: usize) -> Option<Arc<str>> {
-        let records = &self.state.records;
-        records
-            .symbol(at, column)
-            .map(|symbol| records.resolve(symbol).into())
+    fn string(&self, at: i32, column: usize) -> Option<Symbol> {
+        self.state.records.symbol(at, column)
     }
 
-    fn required(&self, at: i32, column: usize, field: &str) -> Done<Arc<str>> {
+    fn required(&self, at: i32, column: usize, field: &str) -> Done<Symbol> {
         match self.string(at, column) {
             Some(text) => Ok(text),
             None => error(format!("Record {at} has no {field}")),
@@ -621,85 +632,103 @@ impl Writing<'_> {
     // A subject's values: `overlays` and `claims`, each where it has members.
     fn values(&mut self, kind: Kind, path: &[i32], members: &mut Vec<(Name, Part)>) {
         self.nodes(path);
-        let mut found: Vec<(Arc<str>, Entry)> = Vec::new();
-        let mut claimed: Vec<(Arc<str>, Entry)> = Vec::new();
-        for keyed in &self.state.keyed[kind as usize] {
-            let Some(values) = self.held.values(keyed.overlay, &self.state.nodes) else {
-                continue;
-            };
-            let claims = !keyed.repeatable && values.len() > 1;
-            let value = if keyed.repeatable || claims {
-                Part::Values(values.into())
-            } else {
-                Part::Value(values[0])
-            };
-            let into = if claims { &mut claimed } else { &mut found };
-            match &keyed.namespace {
-                Some(namespace) => {
-                    let at = match into.iter().position(|(name, entry)| {
-                        name == namespace && matches!(entry, Entry::Space(_))
-                    }) {
-                        Some(at) => at,
-                        None => {
-                            define(into, namespace.clone(), Entry::Space(Vec::new()));
-                            into.iter()
-                                .position(|(name, _)| name == namespace)
-                                .expect("a namespace is defined above")
-                        }
-                    };
-                    let Entry::Space(space) = &mut into[at].1 else {
-                        unreachable!("a namespace's entry is its object");
-                    };
-                    define(space, keyed.name.clone(), value);
+        let keyed = &self.state.keyed[kind as usize];
+        let (mut found, mut claimed) = (Vec::new(), Vec::new());
+        for planned in &self.state.plans[kind as usize] {
+            match planned {
+                Planned::Value(at) => self.value_of(&keyed[*at], &mut found, &mut claimed),
+                Planned::Space(name, space) => {
+                    let (mut found_in, mut claimed_in) = (Vec::new(), Vec::new());
+                    for &at in space {
+                        self.value_of(&keyed[at], &mut found_in, &mut claimed_in);
+                    }
+                    if !found_in.is_empty() {
+                        found.push((Name::Shared(name.clone()), object(found_in)));
+                    }
+                    if !claimed_in.is_empty() {
+                        claimed.push((Name::Shared(name.clone()), object(claimed_in)));
+                    }
                 }
-                None => define(into, keyed.name.clone(), Entry::Value(value)),
             }
         }
         if !found.is_empty() {
-            members.push((Name::Static("overlays"), entries(found)));
+            members.push((Name::Static("overlays"), object(found)));
         }
         if !claimed.is_empty() {
-            members.push((Name::Static("claims"), entries(claimed)));
+            members.push((Name::Static("claims"), object(claimed)));
+        }
+    }
+
+    fn value_of(
+        &self,
+        keyed: &Keyed,
+        found: &mut Vec<(Name, Part)>,
+        claimed: &mut Vec<(Name, Part)>,
+    ) {
+        let Some(values) = self.held.values(keyed.overlay, &self.state.nodes) else {
+            return;
+        };
+        let claims = !keyed.repeatable && values.len() > 1;
+        let part = if keyed.repeatable || claims {
+            Part::Values(values.into())
+        } else {
+            Part::Value(values[0])
+        };
+        define(if claims { claimed } else { found }, &keyed.name, part);
+    }
+}
+
+// A plan keeps keys that repeat side by side, and a later one's value replaces the earlier's.
+fn define(into: &mut Vec<(Name, Part)>, name: &Arc<str>, part: Part) {
+    if let Some((Name::Shared(last), held)) = into.last_mut()
+        && last == name
+    {
+        *held = part;
+        return;
+    }
+    into.push((Name::Shared(name.clone()), part));
+}
+
+// A kind's overlays, by index in its keyed ones, in the order a subject writes
+// their values: by key in code-unit order, a namespace's members likewise
+// within its object.
+enum Planned {
+    Value(usize),
+    Space(Arc<str>, Vec<usize>),
+}
+
+impl Planned {
+    fn name<'k>(&'k self, keyed: &'k [Keyed]) -> &'k str {
+        match self {
+            Planned::Value(at) => &keyed[*at].name,
+            Planned::Space(name, _) => name,
         }
     }
 }
 
-enum Entry {
-    Value(Part),
-    Space(Vec<(Arc<str>, Part)>),
-}
-
-// Sets a member, a later one of a name over an earlier.
-fn define<T>(members: &mut Vec<(Arc<str>, T)>, name: Arc<str>, value: T) {
-    match members.iter_mut().find(|(known, _)| *known == name) {
-        Some(member) => member.1 = value,
-        None => members.push((name, value)),
+fn plan(keyed: &[Keyed]) -> Box<[Planned]> {
+    let mut plan: Vec<Planned> = Vec::new();
+    for (at, overlay) in keyed.iter().enumerate() {
+        let Some(namespace) = &overlay.namespace else {
+            plan.push(Planned::Value(at));
+            continue;
+        };
+        let space = plan.iter_mut().find_map(|planned| match planned {
+            Planned::Space(name, space) if name == namespace => Some(space),
+            _ => None,
+        });
+        match space {
+            Some(space) => space.push(at),
+            None => plan.push(Planned::Space(namespace.clone(), vec![at])),
+        }
     }
-}
-
-fn sorted(mut members: Vec<(Arc<str>, Part)>) -> Part {
-    members.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
-    object(
-        members
-            .into_iter()
-            .map(|(name, part)| (Name::Shared(name), part))
-            .collect(),
-    )
-}
-
-fn entries(members: Vec<(Arc<str>, Entry)>) -> Part {
-    sorted(
-        members
-            .into_iter()
-            .map(|(name, entry)| {
-                let part = match entry {
-                    Entry::Value(part) => part,
-                    Entry::Space(space) => sorted(space),
-                };
-                (name, part)
-            })
-            .collect(),
-    )
+    for planned in &mut plan {
+        if let Planned::Space(_, space) = planned {
+            space.sort_by(|&x, &y| compare_code_units(&keyed[x].name, &keyed[y].name));
+        }
+    }
+    plan.sort_by(|x, y| compare_code_units(x.name(keyed), y.name(keyed)));
+    plan.into()
 }
 
 impl Writing<'_> {
@@ -777,7 +806,7 @@ impl Writing<'_> {
             return Ok(prepared.clone());
         }
         let members = self.listed(workspace, self.state.kinds.members);
-        let mut keys: HashMap<i32, Arc<str>> = HashMap::default();
+        let mut keys: HashMap<i32, Symbol> = HashMap::default();
         for &member in members.iter() {
             keys.insert(member, self.required(member, self.state.kinds.key, "key")?);
         }
@@ -851,7 +880,7 @@ impl Writing<'_> {
     fn package(&mut self, path: &[i32], node: i32, package: i32) -> Read<Part> {
         let mut members = vec![(
             Name::Static("id"),
-            Part::Text(self.required(package, self.state.kinds.id, "id")?),
+            Part::String(self.required(package, self.state.kinds.id, "id")?),
         )];
         let [producer, workspace, ..] = *path else {
             return Ok(error("A package object is under a workspace")?);
@@ -867,13 +896,13 @@ impl Writing<'_> {
         let (tool, source, run) = (kinds.tool, kinds.source, kinds.run);
         let mut members = vec![(
             Name::Static("tool"),
-            Part::Text(self.required(at, tool, "tool")?),
+            Part::String(self.required(at, tool, "tool")?),
         )];
         if let Some(source) = self.string(at, source) {
-            members.push((Name::Static("source"), Part::Text(source)));
+            members.push((Name::Static("source"), Part::String(source)));
         }
         if let Some(run) = self.string(at, run) {
-            members.push((Name::Static("run"), Part::Text(run)));
+            members.push((Name::Static("run"), Part::String(run)));
         }
         let workspaces = self.listed(at, self.state.kinds.workspaces);
         members.push((
@@ -896,7 +925,7 @@ impl Writing<'_> {
             .map(|&dependency| prepared.local(dependency))
             .collect::<Done<Arc<[u32]>>>()?;
         let mut members = vec![
-            (Name::Static("root"), Part::Text(prepared.root.clone())),
+            (Name::Static("root"), Part::String(prepared.root)),
             (
                 Name::Static("members"),
                 Part::Members {
@@ -925,7 +954,7 @@ impl Writing<'_> {
         let path: Arc<[i32]> = [path, &[at]].concat().into();
         let mut members = vec![(
             Name::Static("key"),
-            Part::Text(self.required(at, self.state.kinds.key, "key")?),
+            Part::String(self.required(at, self.state.kinds.key, "key")?),
         )];
         if let Some(package) = self.member_package(at) {
             members.push((Name::Static("package"), self.package(&path, at, package)?));
@@ -960,7 +989,7 @@ impl Writing<'_> {
         let prepared = self.prepare(path[1])?;
         let mut members = vec![(
             Name::Static("name"),
-            Part::Text(self.required(at, self.state.kinds.name, "name")?),
+            Part::String(self.required(at, self.state.kinds.name, "name")?),
         )];
         self.list_flags(at, &mut members);
         let direct = self
@@ -1019,7 +1048,7 @@ impl Writing<'_> {
                         "W3b: dependency {at} names member {member}, not of workspace {workspace}"
                     ))?);
                 };
-                members.push((Name::Static("member"), Part::Text(key.clone())));
+                members.push((Name::Static("member"), Part::String(*key)));
             }
         }
         if !depends_on.is_empty() {
@@ -1043,7 +1072,7 @@ impl Writing<'_> {
         let id = self.required(package, self.state.kinds.id, "id")?;
         let mut members = vec![(
             Name::Static("package"),
-            object(vec![(Name::Static("id"), Part::Text(id))]),
+            object(vec![(Name::Static("id"), Part::String(id))]),
         )];
         self.values(Kind::Package, &[package], &mut members);
         Ok(object(members))
@@ -1051,11 +1080,20 @@ impl Writing<'_> {
 }
 
 impl Tree for Writing<'_> {
+    type Name = Name;
     type Part = Part;
+
+    fn name<'n>(&'n self, name: &'n Name) -> &'n str {
+        match name {
+            Name::Static(name) => name,
+            Name::Shared(name) => name,
+            Name::Value(symbol) => self.held.pool().name(*symbol),
+        }
+    }
 
     fn shape(&mut self, part: &Part, _: bool) -> Read<Shape> {
         Ok(match part {
-            Part::Int(_) | Part::True | Part::Text(_) => Shape::Scalar,
+            Part::Int(_) | Part::True | Part::Text(_) | Part::String(_) => Shape::Scalar,
             Part::Value(id) => match self.held.pool().view(*id) {
                 View::Array(elements) => Shape::List(elements.len()),
                 View::Object(members) => Shape::Object(self.held.pool().present_count(members)),
@@ -1082,6 +1120,7 @@ impl Tree for Writing<'_> {
             Part::Int(value) => out.push_str(itoa::Buffer::new().format(*value)),
             Part::True => out.push_str("true"),
             Part::Text(text) => write_string(text, out),
+            Part::String(symbol) => write_string(self.state.records.resolve(*symbol), out),
             Part::Value(id) => self.held.pool().write(*id, out),
             Part::Json(json) => json.scalar(out),
             _ => unreachable!("only a scalar is written whole"),
@@ -1098,17 +1137,14 @@ impl Tree for Writing<'_> {
                         let &(name, member) = pool
                             .present_at(members, at)
                             .expect("a member is asked by its index");
-                        (
-                            Some(Name::Shared(pool.name(name).into())),
-                            Part::Value(member),
-                        )
+                        (Some(Name::Value(name)), Part::Value(member))
                     }
                     _ => unreachable!("a scalar has no members"),
                 });
             }
             Part::Json(json) => {
                 let (name, member) = json.member(sorted, at);
-                return Ok((name, Part::Json(member)));
+                return Ok((name.map(Name::Shared), Part::Json(member)));
             }
             Part::Object(members) => {
                 let (name, member) = &members[at];
@@ -1136,10 +1172,58 @@ impl Tree for Writing<'_> {
             Part::Subjects { kind, path, lasts } => {
                 self.dependency_values(*kind, path, lasts[at])?
             }
-            Part::Int(_) | Part::True | Part::Text(_) => unreachable!("a scalar has no members"),
+            Part::Int(_) | Part::True | Part::Text(_) | Part::String(_) => {
+                unreachable!("a scalar has no members")
+            }
         };
         Ok((None, element))
     }
 }
 
-impl Writing<'_> {}
+#[cfg(test)]
+mod tests {
+    use super::{Keyed, Name, Part, Planned, define, plan};
+
+    fn keyed(overlay: usize, namespace: Option<&str>, name: &str) -> Keyed {
+        Keyed {
+            overlay,
+            repeatable: false,
+            namespace: namespace.map(Into::into),
+            name: name.into(),
+        }
+    }
+
+    fn written(members: &[(Name, Part)]) -> Vec<(String, u64)> {
+        members
+            .iter()
+            .map(|member| match member {
+                (Name::Shared(name), Part::Int(overlay)) => (name.to_string(), *overlay),
+                _ => unreachable!("each member is a value"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn writes_the_later_value_of_a_repeated_key() {
+        let keyed = [
+            keyed(0, None, "b"),
+            keyed(1, Some("n"), "x"),
+            keyed(2, None, "a"),
+            keyed(3, Some("n"), "x"),
+            keyed(4, None, "b"),
+        ];
+        let (mut values, mut space) = (Vec::new(), Vec::new());
+        for planned in &plan(&keyed) {
+            match planned {
+                Planned::Value(at) => define(&mut values, &keyed[*at].name, Part::Int(*at as u64)),
+                Planned::Space(_, members) => {
+                    for &at in members {
+                        define(&mut space, &keyed[at].name, Part::Int(at as u64));
+                    }
+                }
+            }
+        }
+        assert_eq!(written(&values), [("a".into(), 2), ("b".into(), 4)]);
+        assert_eq!(written(&space), [("x".into(), 3)]);
+    }
+}

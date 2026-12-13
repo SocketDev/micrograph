@@ -10,22 +10,7 @@ use crate::work::Fail;
 
 const WIDTH: i64 = 80;
 
-/// A member's name, most of them the grammar's own.
-#[derive(Clone)]
-pub enum Name {
-    Static(&'static str),
-    Shared(Arc<str>),
-}
-
-impl Name {
-    pub fn as_str(&self) -> &str {
-        match self {
-            Name::Static(name) => name,
-            Name::Shared(name) => name,
-        }
-    }
-}
-
+#[derive(Clone, Copy)]
 pub enum Shape {
     Scalar,
     List(usize),
@@ -34,6 +19,7 @@ pub enum Shape {
 
 /// What a layout reads, a part at a time, as often as a line may hold it.
 pub trait Tree {
+    type Name;
     type Part: Clone;
 
     /// `sorted`: an object's members are in code-unit order of their names.
@@ -48,16 +34,60 @@ pub trait Tree {
         part: &Self::Part,
         sorted: bool,
         at: usize,
-    ) -> Read<(Option<Name>, Self::Part)>;
+    ) -> Read<(Option<Self::Name>, Self::Part)>;
+
+    fn name<'n>(&'n self, name: &'n Self::Name) -> &'n str;
 }
 
 // Members below these keep code-unit order, whatever order a host gave them in.
-fn sorts_below(sorted: bool, name: Option<&Name>) -> bool {
-    sorted || name.is_some_and(|name| matches!(name.as_str(), "overlays" | "claims" | "value"))
+fn sorts_below(sorted: bool, name: Option<&str>) -> bool {
+    sorted || name.is_some_and(|name| matches!(name, "overlays" | "claims" | "value"))
 }
 
-struct Frame<P> {
+// Gives whether what `name` names sorts below.
+fn write_name<T: Tree>(
+    tree: &T,
+    sorted: bool,
+    name: Option<&T::Name>,
+    colon: &str,
+    out: &mut String,
+) -> bool {
+    let Some(name) = name else {
+        return sorts_below(sorted, None);
+    };
+    let name = tree.name(name);
+    write_string(name, out);
+    out.push_str(colon);
+    sorts_below(sorted, Some(name))
+}
+
+// What a failed one-line attempt read, so its lines need not read it again:
+// each member it built, with the text and UTF-16 units of each that fit.
+struct Attempt<N, P> {
+    members: Vec<Option<Built<N, P>>>,
+    text: String,
+}
+
+impl<N, P> Attempt<N, P> {
+    fn new() -> Attempt<N, P> {
+        Attempt {
+            members: Vec::new(),
+            text: String::new(),
+        }
+    }
+}
+
+type Built<N, P> = (Option<N>, P, Option<Fit>);
+
+struct Fit {
+    from: usize,
+    to: usize,
+    units: i64,
+}
+
+struct Frame<N, P> {
     part: P,
+    attempt: Attempt<N, P>,
     len: usize,
     next: usize,
     sorted: bool,
@@ -68,9 +98,11 @@ struct Frame<P> {
 
 /// JSON, each list and object on one line where it fits in 80 columns, the
 /// rest a member to a line, written a line at a time.
-pub struct Layout<P> {
+pub struct Layout<N, P> {
     root: Option<P>,
-    stack: Vec<Frame<P>>,
+    stack: Vec<Frame<N, P>>,
+    // Reused while attempts fit, as only a failed one moves into a frame.
+    attempt: Attempt<N, P>,
     ended: bool,
 }
 
@@ -78,17 +110,22 @@ fn spaces(out: &mut String, count: usize) {
     out.extend(std::iter::repeat_n(' ', count));
 }
 
-impl<P: Clone> Layout<P> {
-    pub fn new(root: P) -> Layout<P> {
+impl<N, P: Clone> Layout<N, P> {
+    pub fn new(root: P) -> Layout<N, P> {
         Layout {
             root: Some(root),
             stack: Vec::new(),
+            attempt: Attempt::new(),
             ended: false,
         }
     }
 
     /// Writes the next line, or the end of the last; false once it has ended.
-    pub fn advance<T: Tree<Part = P>>(&mut self, tree: &mut T, out: &mut String) -> Read<bool> {
+    pub fn advance<T: Tree<Name = N, Part = P>>(
+        &mut self,
+        tree: &mut T,
+        out: &mut String,
+    ) -> Read<bool> {
         if let Some(root) = self.root.take() {
             self.place(tree, &root, false, WIDTH, 0, 0, out)?;
             return Ok(true);
@@ -112,25 +149,32 @@ impl<P: Clone> Layout<P> {
         let at = frame.next;
         frame.next += 1;
         let last = frame.next == frame.len;
-        let (part, sorted, indent, depth) =
-            (frame.part.clone(), frame.sorted, frame.indent, frame.depth);
-        let (name, member) = tree.member(&part, sorted, at)?;
+        let (sorted, indent, depth) = (frame.sorted, frame.indent, frame.depth);
+        let (name, member, fit) = match frame.attempt.members.get_mut(at).and_then(Option::take) {
+            Some(built) => built,
+            None => {
+                let (name, member) = tree.member(&frame.part, sorted, at)?;
+                (name, member, None)
+            }
+        };
         let inner = indent + 2;
         out.push_str(if at == 0 { "\n" } else { ",\n" });
         spaces(out, inner);
         let key = out.len();
-        if let Some(name) = &name {
-            write_string(name.as_str(), out);
-            out.push_str(": ");
-        }
+        let below = write_name(tree, sorted, name.as_ref(), ": ", out);
         let room = WIDTH - (inner + units(&out[key..])) as i64 - i64::from(!last);
-        let below = sorts_below(sorted, name.as_ref());
-        self.place(tree, &member, below, room, inner, depth + 1, out)?;
+        // One line's text does not depend on its room, once it fits; `place` refuses too deep a container.
+        match fit {
+            Some(fit) if fit.units <= room && depth + 1 < GRAPH_MAX_DEPTH => {
+                out.push_str(&frame.attempt.text[fit.from..fit.to]);
+            }
+            _ => self.place(tree, &member, below, room, inner, depth + 1, out)?,
+        }
         Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn place<T: Tree<Part = P>>(
+    fn place<T: Tree<Name = N, Part = P>>(
         &mut self,
         tree: &mut T,
         part: &P,
@@ -140,7 +184,8 @@ impl<P: Clone> Layout<P> {
         depth: usize,
         out: &mut String,
     ) -> Read<()> {
-        let (len, list) = match tree.shape(part, sorted)? {
+        let shape = tree.shape(part, sorted)?;
+        let (len, list) = match shape {
             Shape::Scalar => {
                 tree.scalar(part, out);
                 return Ok(());
@@ -151,7 +196,19 @@ impl<P: Clone> Layout<P> {
         if depth == GRAPH_MAX_DEPTH {
             return Err(too_deep().into());
         }
-        if one_line(tree, part, sorted, room, out)? {
+        self.attempt.members.clear();
+        self.attempt.text.clear();
+        if one_line(
+            tree,
+            part,
+            shape,
+            sorted,
+            room,
+            Some(&mut self.attempt),
+            out,
+        )?
+        .is_some()
+        {
             return Ok(());
         }
         if len == 0 {
@@ -161,6 +218,7 @@ impl<P: Clone> Layout<P> {
         out.push(if list { '[' } else { '{' });
         self.stack.push(Frame {
             part: part.clone(),
+            attempt: std::mem::replace(&mut self.attempt, Attempt::new()),
             len,
             next: 0,
             sorted,
@@ -176,36 +234,44 @@ fn too_deep() -> Fail {
     Fail::Type(format!("A macrograph nests deeper than {GRAPH_MAX_DEPTH}"))
 }
 
-// Appends `part` on one line if it fits in `room`, reading no further than
-// the line, so laying out a large document stays linear.
+// Appends `part` on one line if it fits in `room`, giving the UTF-16 units
+// it took, reading no further than the line, so laying out a large document
+// stays linear.
 fn one_line<T: Tree>(
     tree: &mut T,
     part: &T::Part,
+    shape: Shape,
     sorted: bool,
     room: i64,
+    mut attempt: Option<&mut Attempt<T::Name, T::Part>>,
     out: &mut String,
-) -> Read<bool> {
+) -> Read<Option<i64>> {
     let start = out.len();
-    let shape = tree.shape(part, sorted)?;
-    if let Shape::Scalar = shape {
-        tree.scalar(part, out);
-        let fits = units(&out[start..]) as i64 <= room;
-        if !fits {
-            out.truncate(start);
-        }
-        return Ok(fits);
-    }
-    if room < 2 {
-        return Ok(false);
-    }
     let (len, list) = match shape {
+        Shape::Scalar => {
+            tree.scalar(part, out);
+            let used = units(&out[start..]) as i64;
+            if used > room {
+                out.truncate(start);
+                return Ok(None);
+            }
+            return Ok(Some(used));
+        }
         Shape::List(len) => (len, true),
         Shape::Object(len) => (len, false),
-        Shape::Scalar => unreachable!("a scalar is written above"),
     };
+    // `[]` and `{}`; an element takes a unit at least, a member `"": ` and a unit.
+    let least = match (len, list) {
+        (0, _) => 2,
+        (len, true) => 3 * len,
+        (len, false) => 7 * len + 2,
+    };
+    if room < least as i64 {
+        return Ok(None);
+    }
     if len == 0 {
         out.push_str(if list { "[]" } else { "{}" });
-        return Ok(true);
+        return Ok(Some(2));
     }
     out.push_str(if list { "[" } else { "{ " });
     let mut used: i64 = if list { 2 } else { 4 };
@@ -215,19 +281,32 @@ fn one_line<T: Tree>(
         if at > 0 {
             out.push_str(", ");
         }
-        if let Some(name) = &name {
-            write_string(name.as_str(), out);
-            out.push_str(": ");
-        }
-        let left = room - used - units(&out[lead..]) as i64;
-        if !one_line(tree, &member, sorts_below(sorted, name.as_ref()), left, out)? {
-            out.truncate(start);
-            return Ok(false);
-        }
+        let below = write_name(tree, sorted, name.as_ref(), ": ", out);
         used += units(&out[lead..]) as i64;
+        let shape = tree.shape(&member, below)?;
+        let from = out.len();
+        let took = one_line(tree, &member, shape, below, room - used, None, out)?;
+        if let Some(attempt) = attempt.as_deref_mut() {
+            let fit = took.map(|units| Fit {
+                from: from - start,
+                to: out.len() - start,
+                units,
+            });
+            attempt.members.push(Some((name, member, fit)));
+        }
+        match took {
+            Some(took) => used += took,
+            None => {
+                if let Some(attempt) = attempt {
+                    attempt.text.push_str(&out[start..]);
+                }
+                out.truncate(start);
+                return Ok(None);
+            }
+        }
     }
     out.push_str(if list { "]" } else { " }" });
-    Ok(true)
+    Ok(Some(used))
 }
 
 /// A JSON value with its objects' members in the order `JSON.parse` gives
@@ -291,7 +370,7 @@ impl JsonPart {
         }
     }
 
-    pub fn member(&self, sorted: bool, at: usize) -> (Option<Name>, JsonPart) {
+    pub fn member(&self, sorted: bool, at: usize) -> (Option<Arc<str>>, JsonPart) {
         match self {
             JsonPart::List(elements) => (None, elements[at].clone()),
             JsonPart::Object {
@@ -299,7 +378,7 @@ impl JsonPart {
                 sorted: order,
             } => {
                 let (name, member) = &members[if sorted { order[at] as usize } else { at }];
-                (Some(Name::Shared(name.clone())), member.clone())
+                (Some(name.clone()), member.clone())
             }
             _ => unreachable!("a scalar has no members"),
         }
@@ -307,6 +386,7 @@ impl JsonPart {
 }
 
 impl Tree for () {
+    type Name = Arc<str>;
     type Part = JsonPart;
 
     fn shape(&mut self, part: &JsonPart, _: bool) -> Read<Shape> {
@@ -322,8 +402,12 @@ impl Tree for () {
         part: &JsonPart,
         sorted: bool,
         at: usize,
-    ) -> Read<(Option<Name>, JsonPart)> {
+    ) -> Read<(Option<Arc<str>>, JsonPart)> {
         Ok(part.member(sorted, at))
+    }
+
+    fn name<'n>(&'n self, name: &'n Arc<str>) -> &'n str {
+        name
     }
 }
 
@@ -355,11 +439,8 @@ pub fn compact<T: Tree>(tree: &mut T, part: &T::Part, sorted: bool, out: &mut St
             out.push(',');
         }
         let (name, member) = tree.member(part, sorted, at)?;
-        if let Some(name) = &name {
-            write_string(name.as_str(), out);
-            out.push(':');
-        }
-        compact(tree, &member, sorts_below(sorted, name.as_ref()), out)?;
+        let below = write_name(tree, sorted, name.as_ref(), ":", out);
+        compact(tree, &member, below, out)?;
     }
     out.push(if list { ']' } else { '}' });
     Ok(())
