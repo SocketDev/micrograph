@@ -1,4 +1,5 @@
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 use rustc_hash::FxHashMap as FxMap;
 
@@ -9,8 +10,8 @@ use crate::query::subjects::charge_sort;
 use crate::util::bytes::{HeapBytes, table_bytes};
 use crate::work::{Done, Ticket, Work};
 
-// Each lister restores `nearest` and `live` on drop, so one listing's groups reuse them.
-pub(super) struct Shared {
+// A listing's groups reuse these: `release` restores what a group set.
+struct Shared {
     leading: Lists,
     // Per state, the fewest states of a path from it to a target, or `NONE`: 1 at a target.
     nearest: Vec<u32>,
@@ -21,7 +22,7 @@ pub(super) struct Shared {
 }
 
 impl Shared {
-    pub(super) fn new(relation: &Relation, work: &mut Work) -> Done<Shared> {
+    fn new(relation: &Relation, work: &mut Work) -> Done<Shared> {
         let states = relation.nodes.len();
         let count = relation.below.count();
         let edges = relation.edges.targets.len();
@@ -38,10 +39,10 @@ impl Shared {
 }
 
 // Lengths are found only up to the bound a listing can reach, and an entry's tree only once a
-// listed path enters it.
-pub(super) struct Lister<'a> {
-    relation: &'a Relation,
-    shared: &'a mut Shared,
+// listed path enters it. It owns what it reads, so a listing resumes between items.
+pub(super) struct Lister {
+    relation: Arc<Relation>,
+    shared: Shared,
     pub(super) cap: usize,
     reached: Vec<i32>,
     entries: FxMap<i32, Entry>,
@@ -69,26 +70,11 @@ struct Entry {
     len: u32,
 }
 
-impl Drop for Lister<'_> {
-    fn drop(&mut self) {
-        for &state in &self.reached {
-            self.shared.nearest[state as usize] = NONE;
-            self.shared.live[self.relation.component(state)] = 0;
-        }
-    }
-}
-
-impl<'a> Lister<'a> {
-    pub(super) fn new(
-        relation: &'a Relation,
-        shared: &'a mut Shared,
-        targets: &[i32],
-        cap: usize,
-        work: &mut Work,
-    ) -> Done<Lister<'a>> {
-        let mut lister = Lister {
+impl Lister {
+    pub(super) fn new(relation: Arc<Relation>, cap: usize, work: &mut Work) -> Done<Lister> {
+        Ok(Lister {
+            shared: Shared::new(&relation, work)?,
             relation,
-            shared,
             cap,
             reached: Vec::new(),
             entries: FxMap::default(),
@@ -103,10 +89,28 @@ impl<'a> Lister<'a> {
             spans: Vec::new(),
             lengths: Vec::new(),
             held: work.ticket(),
-        };
-        lister.nearest(targets, work)?;
-        lister.counted()?;
-        Ok(lister)
+        })
+    }
+
+    pub(super) fn relation(&self) -> &Relation {
+        &self.relation
+    }
+
+    /// Starts a group once the last is released: the lengths to `targets`, the target states,
+    /// each once, are found.
+    pub(super) fn target(&mut self, targets: &[i32], work: &mut Work) -> Done<()> {
+        self.nearest(targets, work)?;
+        self.counted()
+    }
+
+    pub(super) fn release(&mut self) -> Done<()> {
+        for &state in &self.reached {
+            self.shared.nearest[state as usize] = NONE;
+            self.shared.live[self.relation.component(state)] = 0;
+        }
+        self.reached = Vec::new();
+        self.clear();
+        self.counted()
     }
 
     /// The states with a path to a target.
@@ -118,13 +122,7 @@ impl<'a> Lister<'a> {
     // lists grow together so each round settles once. What earlier lists found goes; the
     // lengths to a target stay.
     pub(super) fn lists(&mut self, lists: &[&[(i32, i32)]], work: &mut Work) -> Done<()> {
-        self.entries = FxMap::default();
-        self.values = Vec::new();
-        self.stale = 0;
-        self.roots = FxMap::default();
-        self.trees = Trees::default();
-        self.spans = Vec::new();
-        self.lengths = Vec::new();
+        self.clear();
         self.counted()?;
         self.reach(lists, work)?;
         self.pending = BinaryHeap::new();
@@ -134,10 +132,19 @@ impl<'a> Lister<'a> {
         self.counted()
     }
 
-    // `targets` are the target states, each once.
+    fn clear(&mut self) {
+        self.entries = FxMap::default();
+        self.values = Vec::new();
+        self.stale = 0;
+        self.roots = FxMap::default();
+        self.trees = Trees::default();
+        self.spans = Vec::new();
+        self.lengths = Vec::new();
+    }
+
     fn nearest(&mut self, targets: &[i32], work: &mut Work) -> Done<()> {
-        let relation = self.relation;
-        let shared = &mut *self.shared;
+        let relation = &*self.relation;
+        let shared = &mut self.shared;
         work.steps(targets.len())?;
         self.held.room(&mut self.reached, targets.len())?;
         for &state in targets {
@@ -340,7 +347,7 @@ impl<'a> Lister<'a> {
     }
 
     fn search(&mut self, entry: i32, work: &mut Work) -> Done<bool> {
-        let relation = self.relation;
+        let relation = Arc::clone(&self.relation);
         let bound = self.entries[&entry].want;
         let component = relation.component(entry);
         let mut complete = true;
@@ -398,7 +405,7 @@ impl<'a> Lister<'a> {
     }
 
     pub(super) fn starts(&self, roots: &[(i32, i32)], work: &mut Work) -> Done<Starts> {
-        let relation = self.relation;
+        let relation = &*self.relation;
         let mut starts: Vec<Step> = roots
             .iter()
             .filter(|&&(_, root)| self.shared.nearest[root as usize] != NONE)
@@ -430,10 +437,10 @@ impl<'a> Lister<'a> {
         if let Some(&root) = self.roots.get(&entry) {
             return Ok(root as usize);
         }
-        let relation = self.relation;
+        let relation = &*self.relation;
         let bound = self.entries[&entry].bound;
         let root = self.trees.size();
-        let shared = &mut *self.shared;
+        let shared = &mut self.shared;
         let nearest = &shared.nearest;
         let admits = |depth, state| fits(nearest, depth, state, bound);
         relation.tree(
@@ -500,7 +507,7 @@ impl<'a> Lister<'a> {
             Some(at) => at,
             None => self.tree(place as i32, work)?,
         };
-        let relation = self.relation;
+        let relation = &*self.relation;
         let mut found = Vec::new();
         let trees = &self.trees;
         for kid in trees.kids(at) {

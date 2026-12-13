@@ -29,7 +29,7 @@ use crate::util::order::NodeSet;
 use crate::work::{Counted, Done, Fail, Held, Room, Ticket, Work, fit};
 use hashbrown::HashTable;
 use hashbrown::hash_table::Entry as Slot;
-use lister::{Lister, Shared};
+use lister::Lister;
 use num_bigint::BigUint;
 use rustc_hash::{FxBuildHasher, FxHashMap as FxMap, FxHashSet as FxSet};
 use std::hash::BuildHasher;
@@ -521,7 +521,7 @@ impl<K> Chained<K> {
 /// `why`'s items, per package with a path and by source when asked, listed as they are
 /// written.
 pub struct WhyListing {
-    relation: Relation,
+    relation: Arc<Relation>,
     listers: Arc<Listers>,
     packages: Vec<i32>,
     // Every source's roots as one partition, when items are not by source.
@@ -566,82 +566,60 @@ pub struct WhyItem {
     pub total: Option<Count>,
 }
 
-/// §6's `why` value, a package's items listed at a time.
+/// §6's `why` value, a package's items listed at a time, each written as it is listed.
 pub struct WhyItems {
     listing: Arc<WhyListing>,
     grouping: Grouping,
     next: usize,
-    // The group's items left to write, last first.
-    ready: Vec<WhyItem>,
-    held: Ticket,
 }
 
 impl WhyItems {
     pub fn new(listing: Arc<WhyListing>, work: &mut Work) -> Done<WhyItems> {
-        let grouping = Grouping::new(&listing.relation, listing.apart, work)?;
+        let grouping = Grouping::new(listing.relation.clone(), listing.apart, listing.cap, work)?;
         Ok(WhyItems {
             listing,
             grouping,
             next: 0,
-            ready: Vec::new(),
-            held: work.ticket(),
         })
     }
 
     pub fn done(&self) -> bool {
-        self.ready.is_empty() && self.next == self.listing.partitions.len()
+        !self.grouping.is_open() && self.next == self.listing.partitions.len()
     }
 
     pub fn next(&mut self, work: &mut Work) -> Done<Option<WhyItem>> {
-        if self.ready.is_empty() && !self.done() {
-            self.list_group(work)?;
+        if self.done() {
+            return Ok(None);
         }
-        Ok(taken(&mut self.ready, &mut self.held))
-    }
-
-    fn list_group(&mut self, work: &mut Work) -> Done<()> {
-        let listing = self.listing.clone();
-        let start = self.next;
-        let package = listing.partitions[start].0;
-        let group = &listing.partitions[start..];
-        let group = &group[..group.partition_point(|&(at, _)| at == package)];
-        self.next += group.len();
-        let dependencies = listing.dependencies(package);
-        let chosen = |_: &Lister, held: &mut Ticket, _: &mut Work| {
-            let mut lists = Vec::new();
-            held.room(&mut lists, group.len())?;
-            lists.extend(
-                group
-                    .iter()
-                    .enumerate()
-                    .map(|(at, &(_, partition))| (at, listing.partition(partition).1)),
-            );
-            Ok(lists)
+        let listing = &*self.listing;
+        if !self.grouping.is_open() {
+            let start = self.next;
+            let package = listing.partitions[start].0;
+            let group = &listing.partitions[start..];
+            self.next += group.partition_point(|&(at, _)| at == package);
+            let end = self.next;
+            let chosen = |_: &Lister, held: &mut Ticket, _: &mut Work| {
+                let mut keys = Vec::new();
+                held.room(&mut keys, end - start)?;
+                keys.extend(start..end);
+                Ok(keys)
+            };
+            let last = end == listing.partitions.len();
+            let dependencies = listing.dependencies(package);
+            self.grouping.open(dependencies, last, chosen, work)?;
+        }
+        let roots = |at: usize| listing.partition(listing.partitions[at].1).1;
+        let (at, chains, paths) = self.grouping.next(roots, work)?;
+        let (package, partition) = listing.partitions[at];
+        let item = WhyItem {
+            package: listing.packages[package as usize],
+            source: listing.partition(partition).0,
+            chains,
+            paths,
+            total: listing.totals.as_ref().map(|totals| totals.get(at)),
         };
-        let last = self.next == listing.partitions.len();
-        let (ready, held) = (&mut self.ready, &mut self.held);
-        let asked = (dependencies, listing.cap, last);
-        self.grouping.list(
-            &listing.relation,
-            asked,
-            chosen,
-            work,
-            |at, chains, paths| {
-                let (package, partition) = group[at];
-                let item = WhyItem {
-                    package: listing.packages[package as usize],
-                    source: listing.partition(partition).0,
-                    chains,
-                    paths,
-                    total: listing.totals.as_ref().map(|totals| totals.get(start + at)),
-                };
-                held.add(item.total.heap_bytes())?;
-                held.room(ready, 1)?;
-                ready.push(item);
-                Ok(())
-            },
-        )?;
-        readied(&mut self.ready, &mut self.held)
+        self.grouping.handed.add(item.total.heap_bytes())?;
+        Ok(Some(item))
     }
 }
 
@@ -673,71 +651,58 @@ impl HeapBytes for ShortestItem {
     }
 }
 
-/// §6's `shortest` value, a target's items listed at a time.
+/// §6's `shortest` value, a target's items listed at a time, each written as it is listed.
 pub struct ShortestItems {
     listing: Arc<ShortestListing>,
     grouping: Grouping,
     rooted: Rooted,
     next: usize,
-    // The target's items left to write, last first.
-    ready: Vec<ShortestItem>,
-    held: Ticket,
 }
 
 impl ShortestItems {
     // A chain ends at its target, so targets' items are apart.
     pub fn new(listing: Arc<ShortestListing>, work: &mut Work) -> Done<ShortestItems> {
-        let grouping = Grouping::new(&listing.relation, true, work)?;
+        let grouping = Grouping::new(listing.relation.clone(), true, listing.cap, work)?;
         let rooted = Rooted::of(&listing.relation, work)?;
         Ok(ShortestItems {
             listing,
             grouping,
             rooted,
             next: 0,
-            ready: Vec::new(),
-            held: work.ticket(),
         })
     }
 
     pub fn done(&self) -> bool {
-        self.ready.is_empty() && self.next == self.listing.targets.len()
+        !self.grouping.is_open() && self.next == self.listing.targets.len()
     }
 
     pub fn next(&mut self, work: &mut Work) -> Done<Option<ShortestItem>> {
-        if self.ready.is_empty() && !self.done() {
-            self.list_target(work)?;
+        if self.done() {
+            return Ok(None);
         }
-        Ok(taken(&mut self.ready, &mut self.held))
-    }
-
-    fn list_target(&mut self, work: &mut Work) -> Done<()> {
-        let listing = self.listing.clone();
-        let relation = &listing.relation;
-        let target = listing.targets[self.next];
-        self.next += 1;
-        let rooted = &self.rooted;
-        let chosen = |lister: &Lister, held: &mut Ticket, work: &mut Work| {
-            sources_reaching(relation, rooted, lister.reached(), held, work)
-        };
-        let last = self.next == listing.targets.len();
-        let (ready, held) = (&mut self.ready, &mut self.held);
-        let asked = (std::slice::from_ref(&target), listing.cap, last);
-        self.grouping
-            .list(relation, asked, chosen, work, |at, chains, paths| {
-                held.room(ready, 1)?;
-                ready.push(ShortestItem {
-                    source: relation.roots[at].0,
-                    target,
-                    chains,
-                    paths,
-                });
-                Ok(())
-            })?;
-        readied(&mut self.ready, &mut self.held)
+        let listing = &*self.listing;
+        let relation = &*listing.relation;
+        if !self.grouping.is_open() {
+            let target = listing.targets[self.next];
+            self.next += 1;
+            let rooted = &self.rooted;
+            let chosen = |lister: &Lister, held: &mut Ticket, work: &mut Work| {
+                sources_reaching(relation, rooted, lister.reached(), held, work)
+            };
+            let last = self.next == listing.targets.len();
+            let targets = std::slice::from_ref(&target);
+            self.grouping.open(targets, last, chosen, work)?;
+        }
+        let roots = |source: usize| relation.roots[source].1.as_slice();
+        let (source, chains, paths) = self.grouping.next(roots, work)?;
+        Ok(Some(ShortestItem {
+            source: relation.roots[source].0,
+            target: listing.targets[self.next - 1],
+            chains,
+            paths,
+        }))
     }
 }
-
-type Keyed<'r> = Vec<(usize, &'r [(i32, i32)])>;
 
 struct Rooted {
     sources: Lists,
@@ -772,13 +737,13 @@ impl Rooted {
     }
 }
 
-fn sources_reaching<'r>(
-    relation: &'r Relation,
+fn sources_reaching(
+    relation: &Relation,
     rooted: &Rooted,
     reached: &[i32],
     held: &mut Ticket,
     work: &mut Work,
-) -> Done<Keyed<'r>> {
+) -> Done<Vec<usize>> {
     work.steps(reached.len())?;
     let mut set = NodeSet::new(relation.roots.len(), work);
     for &state in reached {
@@ -790,62 +755,53 @@ fn sources_reaching<'r>(
     }
     work.step(set.cost())?;
     let (sources, _scratch) = set.sorted()?;
-    let mut lists = Vec::new();
-    held.room(&mut lists, sources.len())?;
-    lists.extend(sources.iter().map(|&source| {
-        let source = source as usize;
-        (source, relation.roots[source].1.as_slice())
-    }));
-    Ok(lists)
+    let mut keys = Vec::new();
+    held.room(&mut keys, sources.len())?;
+    keys.extend(sources.iter().map(|&source| source as usize));
+    Ok(keys)
 }
 
 // The root states listed at once: what a listing finds from them goes before the next ones, so
 // a group's listing holds its paths' chains and no more than these sources' searches.
 const BATCH_ROOTS: usize = 4096;
 
-fn batched(lists: &[(usize, &[(i32, i32)])]) -> usize {
-    let mut roots = 0;
-    let fits = lists.iter().take_while(|(_, list)| {
-        roots += list.len();
-        roots <= BATCH_ROOTS
+fn batched<'r>(keys: &[usize], roots: impl Fn(usize) -> &'r [(i32, i32)]) -> usize {
+    let mut count = 0;
+    let fits = keys.iter().take_while(|&&key| {
+        count += roots(key).len();
+        count <= BATCH_ROOTS
     });
     fits.count().max(1)
 }
 
-fn taken<T: HeapBytes>(ready: &mut Vec<T>, held: &mut Ticket) -> Option<T> {
-    let item = ready.pop();
-    if let Some(item) = &item {
-        held.release(item.heap_bytes());
-    }
-    item
-}
-
-fn readied<T: HeapBytes>(ready: &mut Vec<T>, held: &mut Ticket) -> Done<()> {
-    ready.reverse();
-    held.resize(
-        ready.capacity() * size_of::<T>() + ready.iter().map(HeapBytes::heap_bytes).sum::<usize>(),
-    )
-}
-
-// Groups of items listed in turn, their chains numbered across every group's items (§6).
-// Apart groups share no chain, so a group's chains go once it is listed.
+// Groups of items listed in turn, an item at a time, their chains numbered across every
+// group's items (§6). Apart groups share no chain, so a group's chains go once it is listed.
 struct Grouping {
-    shared: Shared,
+    suffixes: Suffixes,
     // Per target of the relation, its states.
     ends: Lists,
     chains: Chains,
     numbering: Numbering,
     // Chains built before those `chains` holds.
     dropped: usize,
+    // The open group's keys, the next to list, where its batch ends, and whether no group
+    // follows.
+    keys: Vec<usize>,
+    next: usize,
+    batch: usize,
+    last: bool,
+    // The item last handed out, until the next is asked for.
+    handed: Ticket,
+    keeping: Ticket,
     _held: Ticket,
 }
 
 impl Grouping {
-    fn new(relation: &Relation, apart: bool, work: &mut Work) -> Done<Grouping> {
+    fn new(relation: Arc<Relation>, apart: bool, cap: usize, work: &mut Work) -> Done<Grouping> {
         let mut held = work.ticket();
         Ok(Grouping {
-            shared: Shared::new(relation, work)?,
             ends: relation.target_states(&mut held, work)?,
+            suffixes: Suffixes::new(Lister::new(relation, cap, work)?, work),
             chains: Chains::new(apart, work)?,
             numbering: Numbering {
                 renamed: Vec::new(),
@@ -853,22 +809,33 @@ impl Grouping {
                 held: work.ticket(),
             },
             dropped: 0,
+            keys: Vec::new(),
+            next: 0,
+            batch: 0,
+            last: false,
+            handed: work.ticket(),
+            keeping: work.ticket(),
             _held: held,
         })
     }
 
-    // Per list of root states `chosen` gives, each with a path to a state of `targets`, a sorted
-    // set of the relation's targets: its key, the chains its first `cap` paths list first, and
-    // its paths. `last` when no group follows.
-    fn list<'r>(
+    fn is_open(&self) -> bool {
+        self.next < self.keys.len()
+    }
+
+    // Opens a group: per key `chosen` gives, ascending, a list of root states each with a
+    // path to a state of `targets`, a sorted set of the relation's targets. `last` when no
+    // group follows.
+    fn open(
         &mut self,
-        relation: &Relation,
-        (targets, cap, last): (&[i32], usize, bool),
-        chosen: impl FnOnce(&Lister, &mut Ticket, &mut Work) -> Done<Keyed<'r>>,
+        targets: &[i32],
+        last: bool,
+        chosen: impl FnOnce(&Lister, &mut Ticket, &mut Work) -> Done<Vec<usize>>,
         work: &mut Work,
-        mut each: impl FnMut(usize, Vec<Chain>, Vec<u32>) -> Done<()>,
     ) -> Done<()> {
         self.chains.group();
+        let lister = &mut self.suffixes.lister;
+        let relation = lister.relation();
         let mut scratch = work.ticket();
         let mut states = Vec::new();
         work.steps(targets.len())?;
@@ -879,31 +846,52 @@ impl Grouping {
                 states.extend_from_slice(of);
             }
         }
-        let mut lister = Lister::new(relation, &mut self.shared, &states, cap, work)?;
+        lister.target(&states, work)?;
         drop((states, scratch));
-        let mut held = work.ticket();
-        let keyed = chosen(&lister, &mut held, work)?;
-        let mut lists = Vec::new();
-        held.room(&mut lists, keyed.len())?;
-        let mut rest = keyed.as_slice();
-        while !rest.is_empty() {
-            let batch = &rest[..batched(rest)];
-            rest = &rest[batch.len()..];
-            lists.clear();
-            lists.extend(batch.iter().map(|&(_, roots)| roots));
-            lister.lists(&lists, work)?;
-            let mut suffixes = Suffixes::new(lister, work);
-            for &(key, roots) in batch {
-                suffixes.paths(roots, &mut self.chains, work)?;
-                let (chains, paths) = self.numbering.item(&self.chains, work)?;
-                self.chains.paths.clear();
-                each(key, chains, paths)?;
-            }
-            lister = suffixes.lister();
+        self.keys = chosen(lister, &mut self.keeping, work)?;
+        if self.keys.is_empty() {
+            return crate::work::error("A group lists no item");
         }
-        drop(lister);
+        (self.next, self.batch, self.last) = (0, 0, last);
+        Ok(())
+    }
+
+    // The open group's next item: its key, the chains its first `cap` paths list first, and
+    // its paths. A batch's lists are searched together when its first item is asked for.
+    fn next<'r>(
+        &mut self,
+        roots: impl Fn(usize) -> &'r [(i32, i32)],
+        work: &mut Work,
+    ) -> Done<(usize, Vec<Chain>, Vec<u32>)> {
+        self.handed.resize(0)?;
+        if self.next == self.batch {
+            let rest = &self.keys[self.next..];
+            let batch = &rest[..batched(rest, &roots)];
+            self.batch += batch.len();
+            let mut lists = Vec::new();
+            let mut held = work.ticket();
+            held.room(&mut lists, batch.len())?;
+            lists.extend(batch.iter().map(|&key| roots(key)));
+            self.suffixes.batch(&lists, work)?;
+        }
+        let key = self.keys[self.next];
+        self.next += 1;
+        self.suffixes.paths(roots(key), &mut self.chains, work)?;
+        let (chains, paths) = self.numbering.item(&self.chains, &mut self.handed, work)?;
+        self.chains.paths.clear();
+        if !self.is_open() {
+            self.close()?;
+        }
+        Ok((key, chains, paths))
+    }
+
+    fn close(&mut self) -> Done<()> {
+        self.keys = Vec::new();
+        self.keeping.resize(0)?;
+        self.suffixes.clear()?;
+        self.suffixes.lister.release()?;
         self.chains.paths = Vec::new();
-        if self.chains.apart || last {
+        if self.chains.apart || self.last {
             if self.numbering.next as usize != self.dropped + self.chains.chains.len() {
                 return crate::work::error("A chain is built for no listed path");
             }
@@ -931,7 +919,13 @@ struct Numbering {
 impl Numbering {
     // §6's numbering: each path from its last state back, each chain no earlier path listed
     // takes the next id. The item's new chains, by id, and its paths' ids.
-    fn item(&mut self, chains: &Chains, work: &mut Work) -> Done<(Vec<Chain>, Vec<u32>)> {
+    // The item's lists are counted in `handed`.
+    fn item(
+        &mut self,
+        chains: &Chains,
+        handed: &mut Ticket,
+        work: &mut Work,
+    ) -> Done<(Vec<Chain>, Vec<u32>)> {
         let Chains {
             chains,
             paths: heads,
@@ -941,7 +935,7 @@ impl Numbering {
         self.held.room(&mut self.renamed, more)?;
         self.renamed.resize(chains.len(), NONE);
         let renamed = &mut self.renamed;
-        self.held.add(size_of_val(heads))?;
+        handed.add(size_of_val(heads))?;
         let mut listed = Vec::with_capacity(heads.len());
         let mut item = Vec::new();
         for &head in heads {
@@ -955,7 +949,7 @@ impl Numbering {
             if self.next.checked_add(fresh).is_none() {
                 return crate::work::error("More chains than an id can name");
             }
-            self.held.room(&mut item, fresh as usize)?;
+            handed.room(&mut item, fresh as usize)?;
             let start = item.len();
             let mut at = head;
             for id in (self.next..self.next + fresh).rev() {
@@ -2507,7 +2501,7 @@ impl Relation {
             })
             .transpose()?;
         let mut listing = WhyListing {
-            relation: self,
+            relation: Arc::new(self),
             listers,
             packages,
             merged,
@@ -3178,8 +3172,8 @@ enum Advance {
 
 // One target set's suffixes, shared by every path that reaches the same place with as many
 // states left.
-struct Suffixes<'a> {
-    lister: Lister<'a>,
+struct Suffixes {
+    lister: Lister,
     at: HashTable<u32>,
     suffixes: Vec<Suffix>,
     stack: Vec<usize>,
@@ -3187,12 +3181,8 @@ struct Suffixes<'a> {
     held: Ticket,
 }
 
-impl<'a> Suffixes<'a> {
-    fn lister(self) -> Lister<'a> {
-        self.lister
-    }
-
-    fn new(lister: Lister<'a>, work: &Work) -> Suffixes<'a> {
+impl Suffixes {
+    fn new(lister: Lister, work: &Work) -> Suffixes {
         Suffixes {
             lister,
             at: HashTable::new(),
@@ -3201,6 +3191,20 @@ impl<'a> Suffixes<'a> {
             within: 0,
             held: work.ticket(),
         }
+    }
+
+    // A batch's suffixes go before the next's are searched.
+    fn batch(&mut self, lists: &[&[(i32, i32)]], work: &mut Work) -> Done<()> {
+        self.clear()?;
+        self.lister.lists(lists, work)
+    }
+
+    fn clear(&mut self) -> Done<()> {
+        self.at = HashTable::new();
+        self.suffixes = Vec::new();
+        self.stack = Vec::new();
+        self.within = 0;
+        self.counted()
     }
 
     // A source's first `cap` paths, a path once per copy. Lengths ascending, and each length's
@@ -3406,7 +3410,7 @@ mod tests {
     use crate::query::model::Model;
     use crate::query::subjects::Listers;
     use crate::spec::Spec;
-    use crate::testing::{ROUTE_DOCUMENT, ROUTES};
+    use crate::testing::{LINES, ROUTE_DOCUMENT, ROUTES};
     use crate::util::bytes::HeapBytes;
     use crate::work::{Done, Meter, Work, unmetered};
 
@@ -3685,5 +3689,51 @@ mod tests {
                 .collect();
             assert_eq!(items, expected, "by source: {by_source}");
         }
+    }
+
+    #[test]
+    fn holds_one_shortest_item_of_a_target_at_a_time() {
+        let spec = Arc::new(Spec::compile(LINES).expect("spec"));
+        // A ladder of diamonds, each doubling the paths from its route's start to the target.
+        const DIAMONDS: usize = 12;
+        let mut stops: Vec<String> = (0..DIAMONDS)
+            .flat_map(|at| {
+                let top = 3 * at;
+                [
+                    format!(r#"{{"n":[{},{}]}}"#, top + 1, top + 2),
+                    format!(r#"{{"n":[{}]}}"#, top + 3),
+                    format!(r#"{{"n":[{}]}}"#, top + 3),
+                ]
+            })
+            .collect();
+        stops.push("{}".to_string());
+        let target = (stops.len() - 1) as i32;
+        let cap = 1 << DIAMONDS;
+        let listed = |lines: usize| {
+            let document = format!(
+                r#"{{"spec":"lines","version":1,"s":[{}],"l":[{}],"r":[{{"m":"a","s":[0]}}]}}"#,
+                stops.join(","),
+                vec![r#"{"r":[0]}"#; lines].join(",")
+            );
+            let records = Records::parse(&spec, document.as_bytes()).expect("records");
+            let model = Model::testing(&spec, "route", records);
+            let from = spec.walks[model.walk].from;
+            let first = stops.len() as i32;
+            let sources: Vec<i32> = (first..first + lines as i32).collect();
+            let mut work = unmetered();
+            let relation = relation(&model, from, &sources, &[target], &mut work).expect("build");
+            let listing = Relation::shortest(Arc::new(relation), cap, &mut work).expect("listing");
+            let mut items = ShortestItems::new(Arc::new(listing), &mut work).expect("items");
+            let mut bytes = 0;
+            while let Some(item) = items.next(&mut work).expect("an item") {
+                assert_eq!(item.paths.len(), cap);
+                bytes += item.chains.heap_bytes() + item.paths.heap_bytes();
+            }
+            (work.stats().held, bytes)
+        };
+        let (few, few_bytes) = listed(8);
+        let (many, many_bytes) = listed(128);
+        assert!(many_bytes > 4 * few_bytes);
+        assert!(many - few < (many_bytes - few_bytes) as f64 / 20.0);
     }
 }
