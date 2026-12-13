@@ -241,6 +241,19 @@ describe('writeCycloneDX', () => {
     await expect(writeCycloneDX(overlays, producer)).rejects.toHaveProperty('rule', 'unwritable')
   })
 
+  it('refuses entries that list a ref twice', async () => {
+    const overlays = emptyOverlays()
+    const { store } = overlays
+    const one = store.add({ kind: 'package', id: 'one' })
+    const group = store.add({ kind: 'dependencyGroup', name: 'dependencies', direct: [store.add({ kind: 'dependency', package: one })] })
+    const member = store.add({ kind: 'member', key: 'app', package: store.add({ kind: 'package', id: 'app' }), dependencyGroups: [group] })
+    const workspace = store.add({ kind: 'workspace', root: member, members: [member] })
+    const producer = store.add({ kind: 'producer', tool: 'cyclonedx', workspaces: [workspace] })
+    overlays.set('cyclonedx.bom', [producer], { bomFormat: 'CycloneDX', specVersion: '1.6' })
+    overlays.set('cyclonedx.dependencies', [producer, store.add({ kind: 'package', id: 'app' })], [{ dependsOn: ['one', 'one'] }])
+    await expect(writeCycloneDX(overlays, producer)).rejects.toThrow(new CycloneDXError('unwritable', 'An entry of app lists a ref twice'))
+  })
+
   it('writes the first of a purl that is its bom-ref and another', async () => {
     const overlays = emptyOverlays()
     const { store } = overlays

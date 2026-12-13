@@ -30,7 +30,7 @@ import {
   reactor,
   unresolvedDep,
 } from '../helpers/test-utils.js'
-import { CycloneDXError, parseCycloneDX } from '../../src/cyclonedx/cyclonedx-bom.js'
+import { CycloneDXError, cycloneDXEntryList, parseCycloneDX } from '../../src/cyclonedx/cyclonedx-bom.js'
 import { exportCycloneDX, projectCycloneDX } from '../../src/cyclonedx/cyclonedx-export.js'
 import { CYCLONEDX_OVERLAY_DECLARATIONS, cycloneDXComponentOverlay } from '../../src/cyclonedx/cyclonedx-overlays.js'
 import { addCycloneDX } from '../../src/cyclonedx/cyclonedx-read.js'
@@ -86,7 +86,8 @@ function statedBy(bom: CycloneDXJsonObject): ReferenceProjection {
     root,
     components: new Map(
       components.map(({ bomRef }) => {
-        const [entry, ...more] = dependencies.get(bomRef) ?? []
+        const entries = dependencies.get(bomRef)
+        const [entry, ...more] = entries === undefined ? [] : cycloneDXEntryList(entries)
         if (more.length) {
           throw new Error(`${bomRef} has several entries`)
         }

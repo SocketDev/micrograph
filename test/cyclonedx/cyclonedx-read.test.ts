@@ -179,7 +179,7 @@ describe('addCycloneDX', () => {
     })).resolves.toBeDefined()
   })
 
-  it('keeps every entry and composition as stated: a reading for each, and entries the graph does not state', async () => {
+  it('keeps every entry and composition as stated: every edge the entries list, a reading for each composition, and entries the graph does not state', async () => {
     const { overlays, producer } = await read(CYCLONEDX_STATED_TWICE)
     const { producers } = await microSBOMMacrograph(overlays)
     const workspace = producers[0]?.workspaces[0]
@@ -189,8 +189,8 @@ describe('addCycloneDX', () => {
         {
           key: 'app',
           groups: [
-            { group: 'dependencies', direct: ['one', 'one', 'one+', 'one+'], replacements: undefined, more: '?' },
-            { group: 'dependencies.2', direct: ['one', 'one', 'one+', 'one+'], replacements: undefined, more: '+' },
+            { group: 'dependencies', direct: ['one', 'one+'], replacements: undefined, more: '?' },
+            { group: 'dependencies.2', direct: ['one', 'one+'], replacements: undefined, more: '+' },
           ],
         },
       ],
@@ -202,10 +202,8 @@ describe('addCycloneDX', () => {
       return dependency && 'package' in dependency ? `${dependency.package.id}${suffix(dependency)}` : `${index}`
     }
     expect(listed.map((_, index) => `${named(index)} → ${(listed[index]?.dependsOn ?? []).map(named).join(' ')}`).sort()).toEqual([
-      'one → three?',
-      'one → two',
-      'one+ → three?',
-      'one+ → two',
+      'one → two three?',
+      'one+ → two three?',
       'three? → ',
       'two → ',
     ])
@@ -216,6 +214,23 @@ describe('addCycloneDX', () => {
       two: [[{}, {}]],
     })
     expect(overlays.get('cyclonedx.bom', [producer])?.['dependencies']).toEqual([{ ref: 'api', dependsOn: ['one', 'two'] }])
+  })
+
+  it('reads many entries of one component as one dependency, so a graph grows with the BOM', async () => {
+    const refs = Array.from({ length: 50 }, (_, at) => `c${at}`)
+    const { overlays } = await read({
+      bomFormat: 'CycloneDX',
+      specVersion: '1.6',
+      components: ['x', ...refs].map(ref => ({ type: 'library', 'bom-ref': ref, name: ref })),
+      dependencies: refs.flatMap(ref => [
+        { ref: 'x', dependsOn: [ref] },
+        { ref, dependsOn: ['x'] },
+      ]),
+    })
+    const { producers } = await microSBOMMacrograph(overlays)
+    const listed = producers[0]?.workspaces[0]?.dependencies ?? []
+    expect(listed).toHaveLength(refs.length + 1)
+    expect(listed.reduce((edges, { dependsOn }) => edges + (dependsOn?.length ?? 0), 0)).toBe(2 * refs.length)
   })
 
   it('reads a BOM that describes no component as a member keyed by no bom-ref, of unknown dependencies', async () => {

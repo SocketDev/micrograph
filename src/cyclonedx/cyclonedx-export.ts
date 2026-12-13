@@ -8,7 +8,7 @@ import type { MicroSBOMLoadOptions, MicroSBOMOverlays } from '../overlay/overlay
 import type { MicroSBOMOverlayValues } from '../overlay/overlay-registry.js'
 import type { SBOMCompleteness, SBOMProjection } from '../projection/sbom-projection.js'
 import type { JsonValue } from '../util/canonical-json.js'
-import type { CycloneDXComponent, CycloneDXDependency, CycloneDXJsonObject } from './cyclonedx-bom.js'
+import type { CycloneDXComponent, CycloneDXEntries, CycloneDXJsonObject } from './cyclonedx-bom.js'
 import type {
   CycloneDXComponentMember,
   CycloneDXComponentType,
@@ -114,7 +114,7 @@ function cycloneDXOf<P, Values extends MicroSBOMOverlayValues>(
   }
 
   const components: CycloneDXComponent[] = []
-  const dependencies = new Map<string, readonly CycloneDXDependency[]>()
+  const dependencies = new Map<string, CycloneDXEntries>()
   const stated: Record<SBOMCompleteness, string[]> = { complete: [], unknown: [], incomplete: [] }
   for (const { node, dependsOn, completeness, files } of described) {
     const ref = refOf(node)
@@ -124,7 +124,7 @@ function cycloneDXOf<P, Values extends MicroSBOMOverlayValues>(
         : options.member({ key: ref, node, producer, workspace })
     components.push({ bomRef: ref, members: membersOf(fields, files), parent: undefined })
     if (dependsOn) {
-      dependencies.set(ref, [{ dependsOn: Array.from(dependsOn, refOf) }])
+      dependencies.set(ref, { dependsOn: Array.from(dependsOn, refOf) })
     }
     stated[completeness].push(ref)
   }

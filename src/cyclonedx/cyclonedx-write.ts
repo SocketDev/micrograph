@@ -12,7 +12,7 @@ import type { JsonValue } from '../util/canonical-json.js'
 import type {
   CycloneDXBom,
   CycloneDXComponent,
-  CycloneDXDependency,
+  CycloneDXEntries,
   CycloneDXJsonObject,
 } from './cyclonedx-bom.js'
 import type {
@@ -54,13 +54,16 @@ export async function cycloneDXBomOf<P, Values extends CycloneDXOverlayValues>(
   } catch (error) {
     return unwritable(`The BOM's compositions and services would not read back: ${error instanceof Error ? error.message : String(error)}`)
   }
-  const dependencies = new Map<string, readonly CycloneDXDependency[]>()
+  const dependencies = new Map<string, CycloneDXEntries>()
   const components: CycloneDXComponent[] = []
   for (const [ref, { node, readings }] of packages) {
     const stated = completeness.get(ref)
     const held = values.dependencies.get(node)
     const entries = held === undefined ? cycloneDXEntries(readings, stated) : cycloneDXEntriesOf(held)
     for (const { dependsOn } of entries) {
+      if (new Set(dependsOn).size !== dependsOn.length) {
+        return unwritable(`An entry of ${ref} lists a ref twice`)
+      }
       const unknown = dependsOn.find(target => !packages.has(target) && !services.has(target))
       if (unknown !== undefined) {
         return unwritable(`Component ${ref} would depend on ${unknown}, which the BOM does not have`)

@@ -7,7 +7,7 @@ import { cycloneDXComponentOverlay } from './cyclonedx-overlays.js'
 import type { SingleMemberDependencies, SingleMemberDocumentRoot } from '../lockfile/lockfile.js'
 import type { MicroSBOMOverlays } from '../overlay/overlay.js'
 import type { SBOMCompleteness } from '../projection/sbom-projection.js'
-import type { CycloneDXBom, CycloneDXDependency } from './cyclonedx-bom.js'
+import type { CycloneDXBom, CycloneDXDependency, CycloneDXEntries } from './cyclonedx-bom.js'
 import type { CycloneDXOverlayValues } from './cyclonedx-overlays.js'
 
 export const CYCLONEDX_TOOL = 'cyclonedx'
@@ -54,30 +54,33 @@ function componentsOf(dependsOn: readonly string[], services: ReadonlySet<string
   return services.size && dependsOn.some(ref => services.has(ref)) ? dependsOn.filter(ref => !services.has(ref)) : dependsOn
 }
 
+function unionOf(entries: readonly CycloneDXDependency[], services: ReadonlySet<string>): readonly string[] {
+  const union = new Set<string>()
+  for (const { dependsOn } of entries) {
+    for (const ref of dependsOn) {
+      if (!services.has(ref)) {
+        union.add(ref)
+      }
+    }
+  }
+  return [...union]
+}
+
 /**
- * A component's readings: each entry's components, as each composition
- * stating them reads them, or as the entry alone does where none does.
+ * A component's readings: every component its entries list, as each
+ * composition stating them reads them, or as the entries alone do where none does.
  */
 export function cycloneDXReadings(
-  entries: readonly CycloneDXDependency[] | undefined,
+  entries: CycloneDXEntries | undefined,
   stated: readonly SBOMCompleteness[] | undefined,
   services: ReadonlySet<string>,
 ): SingleMemberDependencies[] {
-  const only = entries?.length === 1 ? entries[0] : undefined
-  if (only || !entries?.length) {
-    const dependsOn = only ? componentsOf(only.dependsOn, services) : []
-    if (!stated?.length) {
-      return [only ? { dependsOn } : { dependsOn, unresolved: true }]
-    }
-    return stated.map(completeness => ({ dependsOn, ...FLAGS[completeness] }))
+  const listed = entries !== undefined && ('dependsOn' in entries || entries.length > 0)
+  const dependsOn = !listed ? [] : 'dependsOn' in entries ? componentsOf(entries.dependsOn, services) : unionOf(entries, services)
+  if (!stated?.length) {
+    return [listed ? { dependsOn } : { dependsOn, unresolved: true }]
   }
-  const lists = new Map<string, readonly string[]>()
-  for (const { dependsOn } of entries) {
-    const components = componentsOf(dependsOn, services).toSorted(compareCodeUnits)
-    lists.set(canonicalJson(components), components)
-  }
-  const flags = stated?.length ? stated.map(completeness => FLAGS[completeness]) : [FLAGS.complete]
-  return Array.from(lists.values()).flatMap(dependsOn => flags.map(flag => ({ dependsOn, ...flag })))
+  return stated.map(completeness => ({ dependsOn, ...FLAGS[completeness] }))
 }
 
 /** The entries a component's readings state where `cyclonedx.dependencies` gives none. */
@@ -117,15 +120,21 @@ export function cycloneDXEntriesOf(value: EntriesValue): CycloneDXDependency[] {
 
 // The entries to keep in `cyclonedx.dependencies`: none where the readings give them, decided without building them where that is plain.
 function entriesToState(
-  entries: readonly CycloneDXDependency[] | undefined,
+  entries: CycloneDXEntries | undefined,
   stated: readonly SBOMCompleteness[] | undefined,
   services: ReadonlySet<string>,
 ): EntriesValue | undefined {
-  const only = entries?.length === 1 ? entries[0] : undefined
-  if (!entries?.length || (only && only.provides === undefined && !only.dependsOn.some(ref => services.has(ref)) && (only.dependsOn.length > 0 || !stated?.length))) {
+  if (entries === undefined) {
     return undefined
   }
-  const value = cycloneDXEntriesValue(entries)
+  // Readings give one entry, so several are kept as stated.
+  if (!('dependsOn' in entries)) {
+    return cycloneDXEntriesValue(entries)
+  }
+  if (entries.provides === undefined && !entries.dependsOn.some(ref => services.has(ref)) && (entries.dependsOn.length > 0 || !stated?.length)) {
+    return undefined
+  }
+  const value = cycloneDXEntriesValue([entries])
   const derived = cycloneDXEntriesValue(cycloneDXEntries(cycloneDXReadings(entries, stated, services), stated))
   return derived !== undefined && canonicalJson(value) === canonicalJson(derived) ? undefined : value
 }

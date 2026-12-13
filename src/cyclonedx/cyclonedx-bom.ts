@@ -57,6 +57,13 @@ export type CycloneDXDependency = {
   readonly provides?: readonly string[]
 }
 
+// A ref's entry, or its entries.
+export type CycloneDXEntries = CycloneDXDependency | readonly CycloneDXDependency[]
+
+export function cycloneDXEntryList(entries: CycloneDXEntries): readonly CycloneDXDependency[] {
+  return 'dependsOn' in entries ? [entries] : entries
+}
+
 /**
  * The parts of a BOM the core holds, and `rest`: every other member, with
  * `metadata` but its `component`, and `dependencies` but the components'
@@ -69,7 +76,7 @@ export type CycloneDXBom = {
   // The root first, where the BOM has one.
   readonly components: readonly CycloneDXComponent[]
   // By ref; a component with no entry has dependencies the BOM does not state.
-  readonly dependencies: ReadonlyMap<string, readonly CycloneDXDependency[]>
+  readonly dependencies: ReadonlyMap<string, CycloneDXEntries>
 }
 
 const BOM_ORDER = [
@@ -208,7 +215,7 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
     }
   }
 
-  const dependencies = new Map<string, CycloneDXDependency[]>()
+  const dependencies = new Map<string, CycloneDXDependency | CycloneDXDependency[]>()
   const serviceEntries: CycloneDXJsonObject[] = []
   const kindOf = (ref: string, where: string) => {
     const kind = kinds.get(ref)
@@ -239,10 +246,12 @@ export function parseCycloneDX(json: unknown): CycloneDXBom {
       continue
     }
     const listed = dependencies.get(ref)
-    if (listed) {
-      listed.push(read)
+    if (listed === undefined) {
+      dependencies.set(ref, read)
+    } else if ('dependsOn' in listed) {
+      dependencies.set(ref, [listed, read])
     } else {
-      dependencies.set(ref, [read])
+      listed.push(read)
     }
   }
   // Equivalent BOMs keep equal values, so the services' entries are kept in one order.
@@ -476,7 +485,7 @@ export function cycloneDXJson(bom: CycloneDXBom): CycloneDXJsonObject {
     ...[...bom.dependencies]
       .sort(([a], [b]) => compareCodeUnits(a, b))
       .flatMap(([ref, entries]) =>
-        entries.map(entry =>
+        cycloneDXEntryList(entries).map(entry =>
           inOrder(new Map(), entryJson(ref, { ...entry, dependsOn: [...entry.dependsOn].sort(compareCodeUnits) })),
         ),
       ),
