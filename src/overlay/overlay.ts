@@ -705,21 +705,6 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
     )
   }
 
-  /** What `write` gives of the store and every value it holds, the values read from a document included. */
-  protected writing<T>(write: (native: NativeHeld) => Promise<T>): Promise<T> {
-    this.refuseUnknown()
-    return this.nativeTask(() =>
-      this.store.serially(() => {
-        for (const [name] of this.loaded?.at ?? []) {
-          if (this.isWritten(name)) {
-            this.holdLoadedOf(name, this.overlayOf(name))
-          }
-        }
-        return write(this.native)
-      }),
-    )
-  }
-
   /**
    * The text `write` gives of the store and every value it holds, the
    * values read from a document included, in pieces of `size` UTF-16 code
