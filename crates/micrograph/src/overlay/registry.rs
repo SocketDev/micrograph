@@ -135,17 +135,6 @@ impl Registry {
     fn define(&self) -> Result<(), String> {
         for (name, declaration) in &self.entries {
             refuse_declared_name(name, "Overlay")?;
-            if let Declaration::Overlay {
-                repeatable: false,
-                value,
-                ..
-            } = declaration
-                && value.is_union()
-            {
-                return Err(format!(
-                    "Overlay {name} has a union for its value, which no record of its own holds"
-                ));
-            }
             let mut named = Vec::new();
             named_types(declaration.value(), &mut named);
             for (type_name, _) in &named {
@@ -281,12 +270,6 @@ pub fn overlay_set(
             &format!("{place}.repeatable"),
             false,
         )?;
-        if !repeatable && value.is_union() {
-            return fail(
-                &format!("{place}.value"),
-                "is a union, which no record of its own holds",
-            );
-        }
         let written = flag(entry.get("written"), &format!("{place}.written"), true)?;
         found.push((
             name,

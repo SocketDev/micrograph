@@ -398,12 +398,6 @@ pub fn read_declarations(
                 ),
             ));
         }
-        if subject.is_some() && repeatable.is_none() && type_.is_union() {
-            return Err(refused(
-                name,
-                "is declared single-valued with a union for its value",
-            ));
-        }
         let spelled = type_.json().map(|(json, _)| json.canonical());
         if spelled.as_deref() != Some(value.canonical().as_str()) {
             return Err(refused(

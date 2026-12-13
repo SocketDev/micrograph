@@ -97,6 +97,21 @@ fn member_of(pool: &Pool, value: Id, member: &str) -> Option<Id> {
 }
 
 impl ItemWriter {
+    /// Collects an overlay's own value: a union there is an item of the overlay's space.
+    pub fn collect_own(
+        &mut self,
+        pool: &mut Pool,
+        spot: &str,
+        type_: &Type,
+        value: Id,
+    ) -> Done<()> {
+        let at = type_.resolved();
+        match &**at {
+            ValueType::Union(_) => self.item(pool, held_space(spot, at), value),
+            _ => self.collect(pool, spot, type_, value),
+        }
+    }
+
     pub fn collect(&mut self, pool: &mut Pool, spot: &str, type_: &Type, value: Id) -> Done<()> {
         let at = type_.resolved();
         match &**at {
@@ -170,9 +185,9 @@ impl ItemWriter {
     pub fn space_of(&self, spot: &str, type_: &Type) -> Option<usize> {
         let at = type_.resolved();
         let id = match &**at {
-            ValueType::Object { .. } | ValueType::Named { shared: true, .. } => {
-                held_space(spot, at).id
-            }
+            ValueType::Object { .. }
+            | ValueType::Named { shared: true, .. }
+            | ValueType::Union(_) => held_space(spot, at).id,
             ValueType::List(_) | ValueType::Map(_) => element_space(spot, at).id,
             _ => return None,
         };
@@ -196,9 +211,9 @@ impl ItemWriter {
                 .map_or_else(|| error(format!("{spot} holds no such item")), Ok)
         };
         Ok(match &**at {
-            ValueType::Object { .. } | ValueType::Named { shared: true, .. } => {
-                Written::Number(number_of(value)?)
-            }
+            ValueType::Object { .. }
+            | ValueType::Named { shared: true, .. }
+            | ValueType::Union(_) => Written::Number(number_of(value)?),
             ValueType::List(_) | ValueType::Map(_) => Written::Numbers(
                 elements(pool, at, value)?
                     .into_iter()

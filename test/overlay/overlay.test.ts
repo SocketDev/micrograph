@@ -2392,38 +2392,35 @@ describe('Lists of items', () => {
 })
 
 describe('defineGraphOverlayRegistry', () => {
-  it('refuses a single-valued overlay whose value is a union, and writes a repeatable one', async () => {
+  it.each([
+    [false, ['example.either', 'example.either/count', 'example.either/text']],
+    [true, ['example.either', 'example.either//count', 'example.either//text']],
+  ])('writes a union overlay, repeatable %s, as items of its own space', async (repeatable, names) => {
     const either = graphTypeDeclaration({
       type: 'union',
       alternatives: { text: { type: 'string' }, count: { type: 'natural' } },
     })
-    expect(() =>
-      defineGraphOverlayRegistry({ 'example.either': { subject: 'package', repeatable: false, value: either } }),
-    ).toThrow(
-      'Overlay example.either has a union for its value, which no record of its own holds',
-    )
-    const repeatable = defineGraphOverlayRegistry({
+    const registry = defineGraphOverlayRegistry({
       ...MICRO_SBOM_OVERLAY_DECLARATIONS,
-      'example.either': { subject: 'package', repeatable: true, value: either },
+      'example.either': { subject: 'package', repeatable, value: either },
     })
-    const { store, guava } = reactor(newStore())
-    const overlays = new MicroSBOMOverlays(store, repeatable)
-    for (const value of [7, 'seven']) {
-      overlays.set('example.either', [guava], value)
-    }
+    const { store, guava, failureaccess } = reactor(newStore())
+    const overlays = new MicroSBOMOverlays(store, registry)
+    overlays.set('example.either', [guava], 7)
+    overlays.claimOf('example.either', [guava], 'seven')
+    overlays.set('example.either', [failureaccess], 'seven')
     const doc = await overlays.document()
-    expect(
-      (doc.o ?? []).map(record => record.n),
-    ).toEqual(['example.either', 'example.either//count', 'example.either//text'])
-    expect(await validateMicroSBOM(JSON.stringify(doc), repeatable)).toEqual([])
-    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, repeatable)
+    expect((doc.o ?? []).map(record => record.n)).toEqual(names)
+    expect(await validateMicroSBOM(JSON.stringify(doc), registry)).toEqual([])
+    const read = await MicroSBOMOverlays.load(JSON.stringify(doc), identity, registry)
     expect(read.all('example.either', [await packageIn(read.store, GUAVA)])).toEqual(['seven', 7])
     expect(await read.document()).toEqual(doc)
+    const count = names[1]
     const misplaced = {
       ...doc,
-      o: (doc.o ?? []).map(record => (record.n === 'example.either//count' ? { ...record, e: ['six'] } : record)),
+      o: (doc.o ?? []).map(record => (record.n === count ? { ...record, e: ['six'] } : record)),
     }
-    expect(await validateMicroSBOM(JSON.stringify(misplaced), repeatable)).toMatchObject([
+    expect(await validateMicroSBOM(JSON.stringify(misplaced), registry)).toMatchObject([
       { rule: 'O3', detail: expect.stringContaining('in an alternative not the first that accepts it') },
     ])
   })
