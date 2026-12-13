@@ -144,10 +144,10 @@ enum Leaf {
     Symbols { width: usize },
 }
 
-// A leaf gives its items up to the tree read and decodes them again for a
-// later one, so read trees do not stay decoded.
+// A leaf gives its ids up to the tree read and decodes them again for a
+// later one, so read trees are not kept.
 enum Items {
-    Leaf(Option<Vec<Decoded>>),
+    Leaf(Option<Vec<Id>>),
     Index(Vec<usize>),
 }
 
@@ -203,7 +203,7 @@ pub struct RecordReader<'a> {
     lists: ChunkCache,
     columns: HashMap<usize, ChunkCache>,
     // Records next to each other often share a tree.
-    last: Option<(CacheOf, usize, Rc<Vec<Decoded>>)>,
+    last: Option<(CacheOf, usize, Rc<Vec<Id>>)>,
 }
 
 // Decodes a leaf chunk's elements, given its value and its position.
@@ -278,9 +278,7 @@ impl<'a> RecordReader<'a> {
                 Ok(Decoded::plain(element))
             })?
             .0
-            .iter()
-            .map(|each| each.plain)
-            .collect())
+            .to_vec())
     }
 
     /// A record member's list of `owner`'s values as written, each of `type_` (§8 Items).
@@ -306,9 +304,7 @@ impl<'a> RecordReader<'a> {
                 reader.decode(&owner, element, type_, from)
             })?
             .0
-            .iter()
-            .map(|each| each.plain)
-            .collect())
+            .to_vec())
     }
 
     /// Charges what values read from item spaces hold beyond their item numbers.
@@ -508,7 +504,7 @@ impl<'a> RecordReader<'a> {
         written: Id,
         before: u64,
         item: &mut dyn FnMut(&mut Self, Id, u64) -> Read<Decoded>,
-    ) -> Read<(Rc<Vec<Decoded>>, Written)> {
+    ) -> Read<(Rc<Vec<Id>>, Written)> {
         if let Some(elements) = self.pool.as_array(written).map(<[Id]>::to_vec) {
             // Each element's text has a byte at least.
             if elements.len() > INLINE_BYTES {
@@ -547,7 +543,8 @@ impl<'a> RecordReader<'a> {
             } else {
                 Written::List(items.iter().map(|each| each.written.clone()).collect())
             };
-            return Ok((Rc::new(items), written));
+            let plains = items.iter().map(|each| each.plain).collect();
+            return Ok((Rc::new(plains), written));
         }
         let mut leaf =
             |reader: &mut Self, value: Option<Id>, position: usize| -> Read<Vec<Decoded>> {
@@ -607,8 +604,8 @@ impl<'a> RecordReader<'a> {
         };
         let (items, _) = self.chunked(spot, written, before, &mut leaf, CacheOf::Column(width))?;
         let mut joined = String::new();
-        for each in items.iter() {
-            joined.push_str(self.pool.as_text(each.plain).unwrap_or(""));
+        for &each in items.iter() {
+            joined.push_str(self.pool.as_text(each).unwrap_or(""));
         }
         Ok(joined)
     }
@@ -621,7 +618,7 @@ impl<'a> RecordReader<'a> {
         before: u64,
         leaf: &mut Leaves<'_, 'a>,
         of: CacheOf,
-    ) -> Read<(Rc<Vec<Decoded>>, Rc<ChunkRef>)> {
+    ) -> Read<(Rc<Vec<Id>>, Rc<ChunkRef>)> {
         let at = self.chunk(spot, root, before, leaf, of)?;
         let chunk = &self.cache(of).chunks[&at];
         let (reference, count, bytes, height, right) = (
@@ -654,8 +651,8 @@ impl<'a> RecordReader<'a> {
         at: usize,
         leaf: &mut Leaves<'_, 'a>,
         of: CacheOf,
-    ) -> Read<Rc<Vec<Decoded>>> {
-        let mut found = Vec::new();
+    ) -> Read<Rc<Vec<Id>>> {
+        let mut found = Vec::with_capacity(self.cache(of).chunks[&at].count);
         let mut pending = vec![at];
         while let Some(at) = pending.pop() {
             let held = match &mut self
@@ -671,14 +668,13 @@ impl<'a> RecordReader<'a> {
                 Some(Items::Leaf(items)) => items.take(),
                 None => return Err(Fail::Error(format!("No chunk read at {at}")).into()),
             };
-            let items = match held {
-                Some(items) => items,
-                None => leaf(self, self.value_at(at), at)?,
-            };
-            if found.is_empty() {
-                found = items;
-            } else {
-                found.extend(items);
+            match held {
+                Some(items) => found.extend(items),
+                None => found.extend(
+                    leaf(self, self.value_at(at), at)?
+                        .iter()
+                        .map(|each| each.plain),
+                ),
             }
         }
         Ok(Rc::new(found))
@@ -762,7 +758,7 @@ impl<'a> RecordReader<'a> {
                     Chunk {
                         reference,
                         count: items.len(),
-                        items: Items::Leaf(Some(items)),
+                        items: Items::Leaf(Some(items.iter().map(|each| each.plain).collect())),
                         bytes,
                         height: 0,
                         full: inner && ends,
@@ -885,9 +881,8 @@ impl<'a> RecordReader<'a> {
         if matches!(list, Written::Plain(id) if id == written) {
             return Ok(plain);
         }
-        let plains: Vec<Id> = items.iter().map(|each| each.plain).collect();
         Ok(Decoded {
-            plain: self.pool.array(&plains)?,
+            plain: self.pool.array(&items)?,
             written: list,
         })
     }
