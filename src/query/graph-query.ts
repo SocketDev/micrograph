@@ -121,6 +121,7 @@ export type GraphQueryNode =
       readonly overlay: string
       readonly by?: readonly string[]
       readonly via?: string
+      readonly subjects?: boolean
     }
   | {
       readonly op: 'dependents' | 'dependencies'
@@ -578,16 +579,24 @@ export const Q = {
   },
   /**
    * Per key, the subjects of `input` holding a value of `overlay` with that key, then those holding none: the key is the
-   * value, or with `by` the member it names; with `via`, the values of each subject's lift to that kind.
+   * value, or with `by` the member it names; with `via`, the values of each subject's lift to that kind; with
+   * `subjects`, each item's subjects too.
    */
   countBy(
     input: SubjectsExpr<string>,
     overlay: string,
-    options: { readonly by?: readonly string[]; readonly via?: string } = {},
+    options: { readonly by?: readonly string[]; readonly via?: string; readonly subjects?: true } = {},
   ): QueryExpr<'countBy'> {
-    const { by, via } = options
+    const { by, via, subjects } = options
     return new QueryExpr(
-      { op: 'countBy', input: input.node, overlay, ...(by === undefined ? {} : { by }), ...(via === undefined ? {} : { via }) },
+      {
+        op: 'countBy',
+        input: input.node,
+        overlay,
+        ...(by === undefined ? {} : { by }),
+        ...(via === undefined ? {} : { via }),
+        ...(subjects === undefined ? {} : { subjects }),
+      },
       'countBy',
     )
   },
@@ -776,8 +785,13 @@ export type GraphWhyListing = GraphChained & {
   readonly total?: GraphCount
 }
 
-/** Keys by their canonical JSON in code-unit order, then the subjects with no key; zero counts are left out. */
-export type GraphKeyCount = { readonly key: unknown; readonly count: number } | { readonly none: number }
+/**
+ * Keys by their canonical JSON in code-unit order, then the subjects with no key; zero counts are left out. `subjects`,
+ * asked for, in subject order.
+ */
+export type GraphKeyCount = ({ readonly key: unknown; readonly count: number } | { readonly none: number }) & {
+  readonly subjects?: readonly (readonly number[])[]
+}
 
 export type GraphVariant = {
   readonly workspace: readonly number[]

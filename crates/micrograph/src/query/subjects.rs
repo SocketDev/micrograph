@@ -28,6 +28,13 @@ pub struct Shape {
     pub fixed_ends: bool,
 }
 
+impl Shape {
+    /// The length of the kind's paths.
+    pub fn width(&self) -> usize {
+        self.at + 1 + usize::from(self.paired)
+    }
+}
+
 pub struct Prefixes {
     pub flat: Vec<i32>,
     pub width: usize,
@@ -1065,7 +1072,7 @@ impl Space {
         work: &mut Work,
     ) -> Done<Option<(i32, u32, Option<i32>)>> {
         let Shape { at, paired, .. } = self.shapes[shape];
-        if path.len() != at + 1 + usize::from(paired) {
+        if path.len() != self.shapes[shape].width() {
             return Ok(None);
         }
         let a = path[at];

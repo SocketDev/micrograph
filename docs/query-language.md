@@ -93,7 +93,7 @@ Answer   ::= { op: "count" | "all" | "reaches" | "graph" | "components", input: 
                bySource: Bool }                                               -- §5
            | { op: "variants", workspaces?: Subjects }                         -- §5
            | { op: "countBy", input: Subjects, overlay: Name, by?: [Name*],
-               via?: Name }                                                   -- §4.6
+               via?: Name, subjects?: Bool }                                  -- §4.6
            | { op: "introducedBy", packages: Nodes, cross?: Entry,
                byPackage: true }                                              -- §5
            | { op: "explain", packages: Nodes, overlays: [Name*], sources?: Nodes,
@@ -260,11 +260,12 @@ A path is **condensed** when, in each strongly connected component of the graph 
 
 ### 4.6 Counts by value
 
-- **`countBy(input, overlay, by, via)`:** per key, the subjects of `⟦input⟧` holding a value of `overlay` with that key, then those holding none.
+- **`countBy(input, overlay, by, via, subjects)`:** per key, the subjects of `⟦input⟧` holding a value of `overlay` with that key, then those holding none.
   - A value's key is its canonical JSON (RS §6), or with `by` that of the member its names reach in turn. A value with no such member, or no object where a name applies, has no key.
   - A subject counts once per distinct key of its values: a repeatable overlay's, or a single-valued one's claims (RS §8 Claims).
   - With `via`, a subject's values are those of its lift to `via`.
-  - Cost: the overlay's values sorted once, then per subject of `⟦input⟧` a search among them; with `by`, each distinct value parsed once.
+  - With `subjects`, each item also lists the subjects it counts.
+  - Cost: the overlay's values sorted once, then per subject of `⟦input⟧` a search among them; with `by`, each distinct value parsed once. With `subjects`, also `⟦input⟧` listed in RS §8 order and held until written, with one rank per subject an item lists.
 
 ## 5. MicroSBOM
 
@@ -361,7 +362,7 @@ Rule    ::= "param" | "limit"                              -- §9
 | `dominators` | `{source?, target, chains: [Chain*], dominators?: Nat}` | source, then target |
 | `dropped` | `{source?, nodes: [Nat+], packages: [Nat*], unresolved: [Nat*], incomplete: [Nat*]}` | source; nodes, packages and caveat ascending |
 | `variants` | `{workspace: path, package, dependencies: [Nat+]}` | workspace in RS §8 order, then package |
-| `countBy` | `{count: Pos, key: Json}`, then `{none: Pos}` | key by its canonical JSON in code-unit order; `none` last, left out at 0 |
+| `countBy` | `{count: Pos, key: Json, subjects?: [path+]}`, then `{none: Pos, subjects?: [path+]}` | key by its canonical JSON in code-unit order; `none` last, left out at 0; subjects in RS §8 order |
 | `introducedBy` by package | `{package, uses: [path+]}` | package; uses in RS §8 order |
 | `explain` | `{package, states: [[source, node]+], edges: [[Nat, Nat]*], attributions: [{state: Nat, overlay, subject: path, value}*]}` | package; states in position order; edges as indices into `states`, one per list entry, ascending; attributions by state, then overlay as given, then subject in RS §8 order |
 

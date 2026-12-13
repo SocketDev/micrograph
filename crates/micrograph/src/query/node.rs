@@ -187,6 +187,8 @@ pub enum Node {
         overlay: String,
         by: Option<Vec<String>>,
         via: Option<String>,
+        #[serde(default)]
+        subjects: bool,
     },
     Dependents {
         packages: Box<Node>,
@@ -892,6 +894,7 @@ impl<'a> Compiler<'a> {
                 overlay,
                 by,
                 via,
+                ..
             } => {
                 let input = self.subjects(input, deeper, op)?;
                 let value = self.tested(overlay, &input, via.as_deref())?;

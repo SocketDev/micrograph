@@ -530,22 +530,30 @@ export function referenceAnswer(
         for (const [path, text] of overlay.values) {
           held.set(path.join(), [...(held.get(path.join()) ?? []), text])
         }
-        const counts = new Map<string, number>()
-        let none = 0
+        const byKey = new Map<string, SubjectPath[]>()
+        const none: SubjectPath[] = []
         for (const path of input.paths) {
           const keys = new Set((held.get(lift(path)?.join() ?? '') ?? []).flatMap(text => keyed(text, at.by ?? [])))
-          none += keys.size ? 0 : 1
+          if (!keys.size) {
+            none.push(path)
+          }
           for (const key of keys) {
-            counts.set(key, (counts.get(key) ?? 0) + 1)
+            byKey.set(key, [...(byKey.get(key) ?? []), path])
           }
         }
+        const listed = (paths: SubjectPath[]) => (at.subjects ? { subjects: paths } : {})
         return {
           sort: 'answer',
           value: {
             sort: 'countBy',
             counts: [
-              ...[...counts.keys()].sort().map((key): GraphKeyCount => ({ key: parsed(key), count: counts.get(key) ?? 0 })),
-              ...(none ? [{ none }] : []),
+              ...[...byKey.keys()]
+                .sort()
+                .map((key): GraphKeyCount => {
+                  const paths = byKey.get(key) ?? []
+                  return { key: parsed(key), count: paths.length, ...listed(paths) }
+                }),
+              ...(none.length ? [{ none: none.length, ...listed(none) }] : []),
             ],
           },
         }

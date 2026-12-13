@@ -9,7 +9,7 @@ import { loadGraphQueryNative } from '../../src/engine/engine-load.js'
 import { GRAPH_QUERY_NATIVE_VERSION } from '../../src/query/graph-query-native.js'
 import { GRAPH_QUERY_RULES, Q, V } from '../../src/query/graph-query.js'
 import { ATLAS, atlas, atlasOverlaid, atlasRandom, randomAtlas } from '../helpers/test-atlas-docs.js'
-import { NATIVE, listedResult, queryEngine, subjectPaths, valueOf } from '../helpers/test-query.js'
+import { NATIVE, listedResult, queryEngine, queryPaths, subjectPaths, valueOf } from '../helpers/test-query.js'
 import { randomModules } from '../helpers/test-utils.js'
 import { nodeListOf } from '../helpers/test-record-list.js'
 
@@ -226,6 +226,8 @@ const atlasQueries: { query: QueryExpr<GraphQuerySort>; params: GraphQueryParams
   { query: Q.paths('route', Q.nodes('region'), atD, 'matching').shortest(2), params: {} },
   { query: Q.paths('route', Q.nodes('route'), atP0).count(), params: {} },
   { query: Q.paths('route', Q.nodes('route'), atD).all(), params: {} },
+  { query: Q.countBy(Q.subjects('leg'), 'atlas.toll', { subjects: true }), params: {} },
+  { query: Q.countBy(Q.subjects('leg'), 'atlas.open', { via: 'region', subjects: true }), params: {} },
 ]
 
 async function overlaid(doc: unknown[], seed: number): Promise<{ written: unknown; overlays: AtlasOverlays }> {
@@ -335,6 +337,29 @@ describe('runs over overlays', () => {
     expect(await listedResult(await engine.run(engine.compile(scenicRoutes)))).toEqual(
       await listedResult(await again.run(again.compile(scenicRoutes))),
     )
+  })
+})
+
+describe('counts by value', () => {
+  it('list each key’s subjects as where gives them, held within the memory limit (B5)', async () => {
+    const { written, overlays } = await overlaid(randomAtlas(4, true), 4)
+    const fresh = () => queryEngine(ATLAS, written, { overlays })
+    const counted = (subjects: boolean) => Q.countBy(Q.subjects('leg'), 'atlas.toll', subjects ? { subjects: true } : {})
+    const run = async (subjects: boolean, memoryLimit?: number) => {
+      const engine = fresh()
+      return engine.run(engine.compile(counted(subjects)), memoryLimit === undefined ? {} : { memoryLimit })
+    }
+    const [plain, listed] = [await run(false), await run(true)]
+    expect(listed.stats.held).toBeGreaterThan(plain.stats.held)
+    expect(await run(true, listed.stats.held - 1)).toMatchObject({ ok: false, error: { kind: 'memory' } })
+
+    const engine = fresh()
+    const { value } = await valueOf(engine, counted(true), 'countBy')
+    expect(value.counts.length).toBeGreaterThan(1)
+    for (const item of value.counts) {
+      const held = 'key' in item ? toll.eq(item.key) : toll.exists().not()
+      expect(item.subjects).toEqual(await queryPaths(engine, Q.subjects('leg').where(held)))
+    }
   })
 })
 

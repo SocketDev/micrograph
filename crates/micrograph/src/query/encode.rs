@@ -6,7 +6,7 @@ use serde::Serialize;
 use crate::query::counts::Count;
 use crate::query::engine::{Failure, Nodes, Occurrences, Universe, Value};
 use crate::query::explain::{ExplainItems, Explanation};
-use crate::query::grouped::Grouped;
+use crate::query::grouped::{CountedBy, Grouped};
 use crate::query::introduced::{Introduced, IntroducedItems};
 use crate::query::relation::{
     Chain, Chained, Cyclic, Depth, Dominated, Dropped, GraphItem, GraphItems, Placed, WhyItem,
@@ -548,13 +548,41 @@ impl<'a> Writer<'a> {
         let Introduced { package, uses } = introduced.take()?;
         self.raw(r#"{"package":"#);
         self.number(package);
-        self.raw(r#","uses":["#);
-        for (at, &rank) in uses.iter().enumerate() {
+        self.raw(r#","uses":"#);
+        self.paths(uses.iter().map(|&rank| introduced.path(rank)))?;
+        self.raw("}");
+        Ok(())
+    }
+
+    fn paths<'p>(&mut self, paths: impl Iterator<Item = &'p [i32]>) -> Done<()> {
+        self.raw("[");
+        for (at, path) in paths.enumerate() {
             self.element()?;
             self.comma(at);
-            self.numbers(introduced.path(rank))?;
+            self.numbers(path)?;
         }
-        self.raw("]}");
+        self.raw("]");
+        Ok(())
+    }
+
+    fn counted_by(&mut self, found: &CountedBy, at: usize) -> Done<()> {
+        match &found.grouped[at] {
+            Grouped::Key(key, count) => {
+                self.raw(r#"{"count":"#);
+                self.number(*count);
+                self.raw(r#","key":"#);
+                self.raw(key);
+            }
+            Grouped::None(count) => {
+                self.raw(r#"{"none":"#);
+                self.number(*count);
+            }
+        }
+        if let Some(listed) = &found.listed {
+            self.raw(r#","subjects":"#);
+            self.paths(listed.subjects(at))?;
+        }
+        self.raw("}");
         Ok(())
     }
 
@@ -647,20 +675,7 @@ impl<'a> Writer<'a> {
                 self.numbers(&variant.workspace)?;
                 self.raw("}");
             }
-            Value::CountBy(found) => match &found[at] {
-                Grouped::Key(key, count) => {
-                    self.raw(r#"{"count":"#);
-                    self.number(*count);
-                    self.raw(r#","key":"#);
-                    self.raw(key);
-                    self.raw("}");
-                }
-                Grouped::None(count) => {
-                    self.raw(r#"{"none":"#);
-                    self.number(*count);
-                    self.raw("}");
-                }
-            },
+            Value::CountBy(found) => self.counted_by(found, at)?,
             Value::Introduced(_) => unreachable!("introductions are written from their items"),
             Value::Explain(_) => unreachable!("explanations are written from their items"),
         }
@@ -712,7 +727,7 @@ impl Items {
             Value::All(found) => found.len(),
             Value::Dropped(found) => found.len(),
             Value::Variants(found) => found.len(),
-            Value::CountBy(found) => found.len(),
+            Value::CountBy(found) => found.grouped.len(),
             Value::Nodes(_) | Value::Subjects(_) | Value::Occurrences(_) => 1,
             Value::Relation(_) => unreachable!("compile refuses a relation as an answer"),
         };
@@ -948,11 +963,26 @@ mod tests {
         use crate::query::counts::Count;
         use crate::query::engine::{Nodes, Occurrences, Value, Variant};
         use crate::query::explain::Explanation;
-        use crate::query::grouped::Grouped;
+        use crate::query::grouped::{CountedBy, Grouped};
         use crate::query::relation::{
             Chained, Cyclic, Dominated, Dropped, GraphItem, Placed, WhyItem,
         };
         use crate::query::subjects::SubjectSet;
+
+        fn counted_by(found: &CountedBy, at: usize) -> Json {
+            let mut item = match &found.grouped[at] {
+                Grouped::Key(key, count) => json!({
+                    "count": count,
+                    "key": serde_json::from_str::<Json>(key).expect("a key is JSON"),
+                }),
+                Grouped::None(none) => json!({ "none": none }),
+            };
+            if let Some(listed) = &found.listed {
+                let subjects: Vec<&[i32]> = listed.subjects(at).collect();
+                item["subjects"] = json!(subjects);
+            }
+            item
+        }
 
         fn set(handles: &mut Handles, set: &SubjectSet) -> Json {
             let handle = handles.set(set);
@@ -1168,13 +1198,7 @@ mod tests {
                 Value::Why(_) => unreachable!("why's items are written from their items"),
                 Value::Dropped(found) => dropped(&found[at]),
                 Value::Variants(found) => variant(&found[at]),
-                Value::CountBy(found) => match &found[at] {
-                    Grouped::Key(key, count) => json!({
-                        "count": count,
-                        "key": serde_json::from_str::<Json>(key).expect("a key is JSON"),
-                    }),
-                    Grouped::None(none) => json!({ "none": none }),
-                },
+                Value::CountBy(found) => counted_by(found, at),
                 Value::Introduced(_) => {
                     unreachable!("introductions are written from their items")
                 }

@@ -469,6 +469,17 @@ function operatorCases(cases: Cases, first: string, second = first): void {
   cases.reference('count-by/via-member', Q.countBy(Q.subjects('use'), 'test.member', { by: ['at'], via: 'member' }))
   cases.reference('count-by/via-package', Q.countBy(Q.subjects('use'), 'test.package', { via: 'package' }))
   cases.reference('count-by/via-producer', Q.countBy(Q.subjects('producerPackage'), 'test.producer', { via: 'producer' }))
+  cases.reference('count-by/subjects/repeatable', Q.countBy(Q.subjects('use'), 'test.tags', { subjects: true }))
+  cases.reference(
+    'count-by/subjects/marked',
+    Q.countBy(Q.subjects('use').where(Q.overlay('test.use').exists()), 'test.tags', { subjects: true }),
+  )
+  cases.reference('count-by/subjects/stray', Q.countBy(Q.subjects('use'), 'test.stray', { subjects: true }))
+  cases.reference('count-by/subjects/none', Q.countBy(Q.subjects('use').except(Q.subjects('use')), 'test.use', { subjects: true }))
+  cases.reference(
+    'count-by/subjects/via',
+    Q.countBy(Q.subjects('use'), 'test.claimed', { by: ['level'], via: 'package', subjects: true }),
+  )
   for (const [kind, overlay] of [['use', 'test.stray'], ['package', 'test.strayPackage']] as const) {
     cases.reference(`where/stray/${kind}/exists`, Q.subjects(kind).where(Q.overlay(overlay).exists()))
     cases.reference(`where/stray/${kind}/eq`, Q.subjects(kind).where(Q.overlay(overlay).eq('x')))
@@ -780,6 +791,7 @@ function exampleCases(cases: Cases): void {
   cases.reference('where/declarations', Q.subjects('memberDependency').where(Q.overlay('declarations').exists()).up('package'))
   cases.reference('count-by/environment', Q.countBy(Q.subjects('workspace'), 'environment', { by: ['java'] }))
   cases.reference('count-by/without-values', Q.countBy(Q.subjects('memberDependency'), 'writtenAt'))
+  cases.reference('count-by/subjects/without-values', Q.countBy(Q.subjects('memberDependency'), 'writtenAt', { subjects: true }))
 
   const id = (value: string) => Q.nodes('package', 'id', value)
   cases.refused('c1/kind', Q.nodes('nope'), 'spec')
