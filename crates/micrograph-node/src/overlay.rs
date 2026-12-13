@@ -223,7 +223,7 @@ impl From<NativeValidateOptions> for ValidateOptions {
 
 pub struct ValidateTask {
     spec: Arc<Spec>,
-    document: Copied<u8>,
+    document: Vec<u8>,
     registry: Arc<Registry>,
     built_ins: Arc<Registry>,
     options: ValidateOptions,
@@ -237,7 +237,7 @@ impl Task for ValidateTask {
         match panic::catch_unwind(AssertUnwindSafe(|| {
             validate(
                 &self.spec,
-                &self.document,
+                std::mem::take(&mut self.document),
                 &self.registry,
                 self.built_ins.clone(),
                 self.options,
@@ -267,7 +267,7 @@ pub fn validate_of(
     let (registry, built_ins) = registries(&spec.spec, registry, built_ins)?;
     Ok(Queued::new(ValidateTask {
         spec: spec.spec.clone(),
-        document,
+        document: document.into_vec(),
         registry,
         built_ins,
         options: options.into(),
