@@ -233,10 +233,6 @@ impl Domain {
         bound(&self.uses, "uses")
     }
 
-    pub fn unreached(&self) -> Done<&str> {
-        bound(&self.unreached, "unreached")
-    }
-
     pub fn workspace(&self) -> Done<&str> {
         bound(&self.workspace, "workspace")
     }

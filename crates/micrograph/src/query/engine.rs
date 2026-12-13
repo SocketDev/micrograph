@@ -1709,7 +1709,9 @@ impl Scope<'_> {
                 let (domain, walk) = spec.domain_walk()?;
                 // §7: what asks what reaches a node reads every unresolved node of its walks.
                 self.passed_everything(engine, &walk.name)?;
-                self.passed_everything(engine, domain.unreached()?)?;
+                if let Some(unreached) = &domain.unreached {
+                    self.passed_everything(engine, unreached)?;
+                }
                 let near = (Relation::within as Near, Span::Toward);
                 let asked = (packages.as_ref(), *depth, *cross, within.as_deref());
                 self.packages_near(engine, asked, scope, near)
@@ -1817,7 +1819,11 @@ impl Scope<'_> {
     ) -> Done<Value> {
         let spec = engine.spec.clone();
         let (domain, walk) = spec.domain_walk()?;
-        let unreached = spec.walk_named(domain.unreached()?)?;
+        let unreached = domain
+            .unreached
+            .as_deref()
+            .map(|name| spec.walk_named(name))
+            .transpose()?;
         let packages = self.nodes_of(engine, packages, scope)?;
         let (through, counted) = self.through_of(engine, within, scope)?;
         let passing = passing(through.as_ref(), engine.space.graph.size(), self.work)?;
@@ -1828,7 +1834,8 @@ impl Scope<'_> {
         let mut found = Counted::new(Vec::new(), self.work)?;
         // §7: `dependents` reads every unresolved node and source of its walks already.
         let caveat = matches!(span, Span::Around);
-        for (walk, cross) in [(walk, cross), (unreached, None)] {
+        let walks = std::iter::once((walk, cross)).chain(unreached.map(|walk| (walk, None)));
+        for (walk, cross) in walks {
             let sources = Arc::new(self.matching(engine, walk.from, None, None, false)?);
             let counted = self.work.take(shared_bytes(&sources))?;
             let relation = self.paths_relation(

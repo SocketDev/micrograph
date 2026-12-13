@@ -1052,7 +1052,6 @@ impl<'a> Compiler<'a> {
                 within,
             } => {
                 let (domain, walk) = self.spec.domain_walk()?;
-                self.walk_of(domain.unreached()?)?;
                 crossed_into(walk, cross.is_some())?;
                 if let Some(depth) = depth {
                     positive(*depth, "depth", op)?;
