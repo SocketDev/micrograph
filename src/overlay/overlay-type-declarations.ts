@@ -2,10 +2,11 @@ import type { JsonValue } from '../util/canonical-json.js'
 
 /** A value type as a registry declares it (§8): members and alternatives by name, a named type with its value. */
 export type GraphTypeDeclaration =
-  | { readonly type: 'string' | 'hex' | 'natural' | 'true' | 'boolean' | 'json' }
+  | { readonly type: 'string' | 'natural' | 'true' | 'null' | 'boolean' | 'json' }
+  | { readonly type: 'hex'; readonly bytes?: number }
   | { readonly type: 'enum'; readonly values: readonly string[] }
-  | { readonly type: 'map'; readonly values: GraphTypeDeclaration }
-  | { readonly type: 'list'; readonly items: GraphTypeDeclaration }
+  | { readonly type: 'map'; readonly values: GraphTypeDeclaration; readonly minItems?: number }
+  | { readonly type: 'list'; readonly items: GraphTypeDeclaration; readonly minItems?: number }
   | { readonly type: 'union'; readonly alternatives: { readonly [name: string]: GraphTypeDeclaration } }
   | {
       readonly type: 'object'
@@ -37,11 +38,20 @@ type ObjectValue<Properties, Required> = Flat<
   }
 >
 
+type ListValue<T, Item> = T extends { readonly minItems: infer Min extends number }
+  ? number extends Min
+    ? readonly Item[]
+    : Min extends 0
+      ? readonly Item[]
+      : readonly [Item, ...Item[]]
+  : readonly Item[]
+
 type ScalarValue = {
   readonly string: string
   readonly hex: string
   readonly natural: number
   readonly true: true
+  readonly null: null
   readonly boolean: boolean
   readonly json: JsonValue
 }
@@ -54,7 +64,7 @@ export type GraphDeclaredValue<T> = T extends { readonly type: infer Kind extend
     : T extends { readonly type: 'map'; readonly values: infer Values }
       ? Readonly<Record<string, GraphDeclaredValue<Values>>>
       : T extends { readonly type: 'list'; readonly items: infer Items }
-        ? readonly GraphDeclaredValue<Items>[]
+        ? ListValue<T, GraphDeclaredValue<Items>>
         : T extends { readonly type: 'union'; readonly alternatives: infer Alternatives }
           ? { [K in keyof Alternatives]: GraphDeclaredValue<Alternatives[K]> }[keyof Alternatives]
           : T extends { readonly type: 'object'; readonly properties: infer Properties }

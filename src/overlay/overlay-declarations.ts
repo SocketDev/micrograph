@@ -385,11 +385,11 @@ function retyped(type: GraphValueType, keyOf: (shared: string) => string): Graph
     }
     case 'list': {
       const items = retyped(type.items, keyOf)
-      return items === type.items ? type : { type: 'list', items }
+      return items === type.items ? type : { ...type, items }
     }
     case 'map': {
       const values = retyped(type.values, keyOf)
-      return values === type.values ? type : { type: 'map', values }
+      return values === type.values ? type : { ...type, values }
     }
     case 'union': {
       const alternatives = new Map([...type.alternatives].map(([name, below]) => [name, retyped(below, keyOf)]))

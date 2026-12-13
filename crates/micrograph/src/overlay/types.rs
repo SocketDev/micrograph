@@ -15,14 +15,25 @@ pub enum ValueType {
         value: Arc<ValueType>,
     },
     String,
-    /// Lowercase hex digits, a byte's two at a time; written base64.
-    Hex,
+    /// Lowercase hex digits, a byte's two at a time, of `bytes` bytes where
+    /// given; written base64.
+    Hex {
+        bytes: Option<f64>,
+    },
     Natural,
     True,
+    Null,
     Boolean,
     Enum(Vec<String>),
-    Map(Arc<ValueType>),
-    List(Arc<ValueType>),
+    /// `min_items` is 0 where the type leaves it out.
+    Map {
+        values: Arc<ValueType>,
+        min_items: f64,
+    },
+    List {
+        items: Arc<ValueType>,
+        min_items: f64,
+    },
     Json,
     /// Alternatives in code-unit order; a value is written as the first that accepts it.
     Union(Vec<(String, Arc<ValueType>)>),
@@ -68,7 +79,9 @@ static LEAF: LazyLock<Type> = LazyLock::new(|| Arc::new(ValueType::Json));
 
 fn take_below(type_: &mut ValueType, below: &mut Vec<Type>) {
     match type_ {
-        ValueType::Named { value, .. } | ValueType::Map(value) | ValueType::List(value) => {
+        ValueType::Named { value, .. }
+        | ValueType::Map { values: value, .. }
+        | ValueType::List { items: value, .. } => {
             let value = std::mem::replace(value, LEAF.clone());
             if !Arc::ptr_eq(&value, &LEAF) {
                 below.push(value);
@@ -134,6 +147,14 @@ pub fn text<'a>(value: Option<&'a Json>, place: &str) -> Result<&'a str, TypeErr
     }
 }
 
+fn positive(value: Option<&Json>, place: &str) -> Result<Option<f64>, TypeError> {
+    match value {
+        None => Ok(None),
+        Some(Json::Number(number)) if *number >= 1.0 && number.fract() == 0.0 => Ok(Some(*number)),
+        Some(_) => fail(place, "is no whole number of 1 or more"),
+    }
+}
+
 pub fn texts(value: Option<&Json>, place: &str) -> Result<Vec<String>, TypeError> {
     let Some(Json::Array(elements)) = value else {
         return fail(place, "is no list");
@@ -156,8 +177,9 @@ pub fn refuse_slash(name: &str, place: &str) -> Result<(), TypeError> {
 pub type Resolver<'a> = dyn Fn(&str, &str) -> Result<Type, TypeError> + 'a;
 
 /// The value types `value_type` reads (§8).
-pub const VALUE_TYPES: [&str; 11] = [
-    "string", "hex", "natural", "true", "boolean", "json", "enum", "list", "map", "object", "union",
+pub const VALUE_TYPES: [&str; 12] = [
+    "string", "hex", "natural", "true", "null", "boolean", "json", "enum", "list", "map", "object",
+    "union",
 ];
 
 /// A type's JSON compiled; `canonical` takes a union's alternatives in any
@@ -175,14 +197,18 @@ pub fn value_type(
         return named(text(Some(reference), &format!("{place}.ref"))?, place);
     }
     let below = |member: &Json, at: &str| value_type(member, named, at, canonical);
+    let min_items =
+        || positive(member("minItems"), &format!("{place}.minItems")).map(|min| min.unwrap_or(0.0));
     let kind = match member("type") {
         Some(Json::String(kind)) => kind.as_str(),
         _ => return fail(place, "has no value type"),
     };
     let known: &[&str] = match kind {
         "union" => &["type", "alternatives"],
-        "enum" | "map" => &["type", "values"],
-        "list" => &["type", "items"],
+        "hex" => &["type", "bytes"],
+        "enum" => &["type", "values"],
+        "map" => &["type", "values", "minItems"],
+        "list" => &["type", "items", "minItems"],
         "object" => &["type", "properties", "required"],
         _ if VALUE_TYPES.contains(&kind) => &["type"],
         _ => return fail(place, "has no value type"),
@@ -190,9 +216,12 @@ pub fn value_type(
     refuse_members(members, known, place)?;
     Ok(Arc::new(match kind {
         "string" => ValueType::String,
-        "hex" => ValueType::Hex,
+        "hex" => ValueType::Hex {
+            bytes: positive(member("bytes"), &format!("{place}.bytes"))?,
+        },
         "natural" => ValueType::Natural,
         "true" => ValueType::True,
+        "null" => ValueType::Null,
         "boolean" => ValueType::Boolean,
         "json" => ValueType::Json,
         "union" => {
@@ -223,14 +252,20 @@ pub fn value_type(
             ValueType::Union(compiled)
         }
         "enum" => ValueType::Enum(texts(member("values"), &format!("{place}.values"))?),
-        "map" => {
-            let at = format!("{place}.values");
-            ValueType::Map(below(member("values").unwrap_or(&Json::Null), &at)?)
-        }
-        "list" => {
-            let at = format!("{place}.items");
-            ValueType::List(below(member("items").unwrap_or(&Json::Null), &at)?)
-        }
+        "map" => ValueType::Map {
+            values: below(
+                member("values").unwrap_or(&Json::Null),
+                &format!("{place}.values"),
+            )?,
+            min_items: min_items()?,
+        },
+        "list" => ValueType::List {
+            items: below(
+                member("items").unwrap_or(&Json::Null),
+                &format!("{place}.items"),
+            )?,
+            min_items: min_items()?,
+        },
         "object" => {
             let at = format!("{place}.properties");
             let properties = object(member("properties").unwrap_or(&Json::Null), &at)?;
@@ -298,24 +333,31 @@ impl ValueType {
         match self.named() {
             ValueType::Named { .. } => unreachable!("named types are followed"),
             ValueType::String => matches!(pool.view(value), View::Text(_)),
-            ValueType::Hex => matches!(pool.view(value), View::Text(text) if is_hex(text)),
+            ValueType::Hex { bytes } => {
+                matches!(pool.view(value), View::Text(text) if is_hex(text) && bytes.is_none_or(|bytes| text.len() as f64 == 2.0 * bytes))
+            }
             ValueType::Natural => {
                 matches!(pool.view(value), View::Number(number) if number >= 0.0 && number.fract() == 0.0)
             }
             ValueType::True => matches!(pool.view(value), View::Bool(true)),
+            ValueType::Null => matches!(pool.view(value), View::Null),
             ValueType::Boolean => matches!(pool.view(value), View::Bool(_)),
             ValueType::Enum(values) => {
                 matches!(pool.view(value), View::Text(text) if values.iter().any(|each| each == text))
             }
-            ValueType::Map(values) => match pool.view(value) {
-                View::Object(members) => members
-                    .iter()
-                    .all(|&(_, member)| values.accepts(pool, member)),
+            ValueType::Map { values, min_items } => match pool.view(value) {
+                View::Object(members) => {
+                    members.len() as f64 >= *min_items
+                        && members
+                            .iter()
+                            .all(|&(_, member)| values.accepts(pool, member))
+                }
                 _ => false,
             },
-            ValueType::List(items) => match pool.view(value) {
+            ValueType::List { items, min_items } => match pool.view(value) {
                 View::Array(elements) => {
-                    elements.iter().all(|&element| items.accepts(pool, element))
+                    elements.len() as f64 >= *min_items
+                        && elements.iter().all(|&element| items.accepts(pool, element))
                 }
                 _ => false,
             },
@@ -385,14 +427,26 @@ fn type_json(at: &Type, named: &mut Vec<(String, Type)>) -> Option<Json> {
                 Json::Array(values.iter().cloned().map(Json::String).collect()),
             ),
         ]),
-        ValueType::Map(values) => Json::Object(vec![
-            kind("map"),
-            ("values".to_string(), type_json(values, named)?),
-        ]),
-        ValueType::List(items) => Json::Object(vec![
-            kind("list"),
-            ("items".to_string(), type_json(items, named)?),
-        ]),
+        ValueType::Map { values, min_items } => Json::Object(
+            [
+                vec![
+                    kind("map"),
+                    ("values".to_string(), type_json(values, named)?),
+                ],
+                min_items_json(*min_items),
+            ]
+            .concat(),
+        ),
+        ValueType::List { items, min_items } => Json::Object(
+            [
+                vec![
+                    kind("list"),
+                    ("items".to_string(), type_json(items, named)?),
+                ],
+                min_items_json(*min_items),
+            ]
+            .concat(),
+        ),
         ValueType::Union(alternatives) => {
             let mut members = Vec::with_capacity(alternatives.len());
             for (name, alternative) in alternatives {
@@ -432,12 +486,29 @@ fn type_json(at: &Type, named: &mut Vec<(String, Type)>) -> Option<Json> {
             Json::Object(object)
         }
         ValueType::String => Json::Object(vec![kind("string")]),
-        ValueType::Hex => Json::Object(vec![kind("hex")]),
+        ValueType::Hex { bytes } => Json::Object(
+            [
+                vec![kind("hex")],
+                bytes
+                    .map(|bytes| ("bytes".to_string(), Json::Number(bytes)))
+                    .into_iter()
+                    .collect(),
+            ]
+            .concat(),
+        ),
+        ValueType::Null => Json::Object(vec![kind("null")]),
         ValueType::Natural => Json::Object(vec![kind("natural")]),
         ValueType::True => Json::Object(vec![kind("true")]),
         ValueType::Boolean => Json::Object(vec![kind("boolean")]),
         ValueType::Json => Json::Object(vec![kind("json")]),
     })
+}
+
+fn min_items_json(min_items: f64) -> Vec<(String, Json)> {
+    (min_items > 0.0)
+        .then(|| ("minItems".to_string(), Json::Number(min_items)))
+        .into_iter()
+        .collect()
 }
 
 pub fn same_type(x: &ValueType, y: &ValueType) -> bool {
@@ -459,7 +530,27 @@ pub fn same_type(x: &ValueType, y: &ValueType) -> bool {
             },
         ) => a == b && s == t && deeper(|| same_type(v, w)),
         (T::Enum(a), T::Enum(b)) => a == b,
-        (T::Map(a), T::Map(b)) | (T::List(a), T::List(b)) => same_type(a, b),
+        (
+            T::Map {
+                values: a,
+                min_items: m,
+            },
+            T::Map {
+                values: b,
+                min_items: n,
+            },
+        )
+        | (
+            T::List {
+                items: a,
+                min_items: m,
+            },
+            T::List {
+                items: b,
+                min_items: n,
+            },
+        ) => m == n && same_type(a, b),
+        (T::Hex { bytes: a }, T::Hex { bytes: b }) => a == b,
         (T::Union(a), T::Union(b)) => {
             a.len() == b.len()
                 && a.iter()
@@ -488,9 +579,9 @@ pub fn same_type(x: &ValueType, y: &ValueType) -> bool {
                 })
         }
         (T::String, T::String)
-        | (T::Hex, T::Hex)
         | (T::Natural, T::Natural)
         | (T::True, T::True)
+        | (T::Null, T::Null)
         | (T::Boolean, T::Boolean)
         | (T::Json, T::Json) => true,
         _ => false,
@@ -519,7 +610,9 @@ pub fn shared_types(at: &Type, found: &mut Vec<(String, Type)>) {
             }
         }
         ValueType::Named { value, .. } => shared_types(value, found),
-        ValueType::Map(below) | ValueType::List(below) => shared_types(below, found),
+        ValueType::Map { values: below, .. } | ValueType::List { items: below, .. } => {
+            shared_types(below, found)
+        }
         ValueType::Union(alternatives) => {
             for (_, alternative) in alternatives {
                 shared_types(alternative, found);
@@ -543,7 +636,9 @@ pub fn named_types(at: &Type, found: &mut Vec<(String, Type)>) {
                 named_types(value, found);
             }
         }
-        ValueType::Map(below) | ValueType::List(below) => named_types(below, found),
+        ValueType::Map { values: below, .. } | ValueType::List { items: below, .. } => {
+            named_types(below, found)
+        }
         ValueType::Union(alternatives) => {
             for (_, alternative) in alternatives {
                 named_types(alternative, found);
@@ -569,7 +664,9 @@ pub fn unions_in_order(at: &ValueType) -> bool {
                     .iter()
                     .all(|(_, alternative)| unions_in_order(alternative))
         }
-        ValueType::Map(below) | ValueType::List(below) => unions_in_order(below),
+        ValueType::Map { values: below, .. } | ValueType::List { items: below, .. } => {
+            unions_in_order(below)
+        }
         ValueType::Object { properties, .. } => properties
             .iter()
             .all(|(_, property)| unions_in_order(property)),
