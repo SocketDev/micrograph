@@ -518,6 +518,18 @@ impl Spec {
         &self.kinds[kind].forms[form].slots
     }
 
+    /// None where a slot's references may point forward or leave their block;
+    /// else whether one within its cycle may still point forward (W10, §4).
+    pub fn back_reference(&self, kind: i32, form: usize, slot: usize) -> Option<bool> {
+        if self.slots(kind as usize, form)[slot].target_kind != kind {
+            return None;
+        }
+        match self.references.edge(kind, form, slot) {
+            None => Some(false),
+            Some(edge) => edge.within_cycle.then_some(true),
+        }
+    }
+
     pub fn kind(&self, index: i32) -> Option<&Kind> {
         paths::kind_at(&self.kinds, index)
     }
