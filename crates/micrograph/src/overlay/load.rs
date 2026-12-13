@@ -664,10 +664,11 @@ impl LoadedOverlay {
         let Some(base) = trees.offset(&self.kind, &self.records[at].scope, prefix)? else {
             return Ok(());
         };
-        let children = trees.children(&self.kind, prefix)?;
-        for (offset, &child) in children.iter().enumerate() {
-            visit(child, at, base + offset as f64);
-        }
+        let mut offset = base;
+        trees.children(&self.kind, prefix)?.each(|child| {
+            visit(child, at, offset);
+            offset += 1.0;
+        });
         Ok(())
     }
 
