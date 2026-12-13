@@ -37,6 +37,9 @@ pub struct Builder {
     // a document from choosing its rows' slots.
     seed: RandomState,
     index: HashTable<i32>,
+    // The first rows, which `index` leaves out until a write needs them: a
+    // loaded store's queries never do.
+    unindexed: usize,
     cycles: cycle::Cycles,
     targets: Vec<i32>,
     ends: Vec<usize>,
@@ -77,6 +80,7 @@ impl Builder {
             rows: Arc::default(),
             seed: RandomState::default(),
             index: HashTable::new(),
+            unindexed: 0,
             cycles: cycle::Cycles::default(),
             targets: Vec::new(),
             ends: Vec::new(),
@@ -172,6 +176,9 @@ impl Builder {
             ..
         } = self;
         read_records(spec, json, Arc::make_mut(rows), true, |rows, node| {
+            if node == 0 {
+                index.reserve(rows.size, |&found| row_hash(seed, spec, rows, found));
+            }
             let hash = row_hash(seed, spec, rows, node);
             match index.entry(
                 hash,
@@ -209,6 +216,7 @@ impl Builder {
     }
 
     fn intern_last(&mut self, node: i32) -> Done<i32> {
+        self.index_unindexed();
         self.canonicalize(node);
         if let Some(fail) = self.builder_break(node) {
             self.rows_mut().truncate(node as usize);
@@ -240,8 +248,36 @@ impl Builder {
         }
     }
 
+    /// Drops the index of the rows it holds, until a write needs it.
+    pub(crate) fn unindex(&mut self) {
+        self.index = HashTable::new();
+        self.unindexed = self.size();
+    }
+
+    fn index_unindexed(&mut self) {
+        let Builder {
+            spec,
+            rows,
+            seed,
+            index,
+            unindexed,
+            ..
+        } = self;
+        if *unindexed == 0 {
+            return;
+        }
+        let hasher = |&found: &i32| row_hash(seed, spec, rows, found);
+        index.reserve(*unindexed, hasher);
+        // `unindex` leaves out only rows the index found new.
+        for node in 0..*unindexed as i32 {
+            index.insert_unique(hasher(&node), node, hasher);
+        }
+        *unindexed = 0;
+    }
+
     // For a node known to be new.
     fn index_add(&mut self, node: i32) {
+        self.index_unindexed();
         let Builder {
             spec,
             rows,

@@ -59,18 +59,90 @@ pub fn nests_too_deep(json: &[u8]) -> bool {
 // Most records are small objects, so they scan their names rather than allocate a set.
 const SCANNED: usize = 16;
 
+// Past this many names, a block's further record members go uncounted.
+const CENSUS_KEYS: usize = 64;
+
+/// Per member of a document's outermost object: the objects its value holds
+/// one level in, and the numbers under each member name of those objects.
+#[derive(Default)]
+pub(crate) struct Census {
+    blocks: Vec<CensusBlock>,
+}
+
+struct CensusBlock {
+    name: Vec<u8>,
+    objects: usize,
+    keys: Vec<(Vec<u8>, usize)>,
+}
+
+impl Census {
+    /// The objects the member `name` holds one level in, and how many
+    /// numbers their member `key` holds; zero for those not counted.
+    pub(crate) fn of(&self, name: &str) -> Option<(usize, impl Fn(&str) -> usize)> {
+        let block = self
+            .blocks
+            .iter()
+            .find(|block| block.name == name.as_bytes())?;
+        let numbers = |key: &str| {
+            block
+                .keys
+                .iter()
+                .find(|(name, _)| name == key.as_bytes())
+                .map_or(0, |&(_, numbers)| numbers)
+        };
+        Some((block.objects, numbers))
+    }
+
+    fn count_name(&mut self, depth: usize, name: &[u8], counted: &mut Option<usize>) {
+        match depth {
+            1 => {
+                *counted = None;
+                self.blocks.push(CensusBlock {
+                    name: name.to_vec(),
+                    objects: 0,
+                    keys: Vec::new(),
+                });
+            }
+            3 => {
+                let Some(block) = self.blocks.last_mut() else {
+                    return;
+                };
+                *counted = block.keys.iter().position(|(key, _)| key == name);
+                if counted.is_none() && block.keys.len() < CENSUS_KEYS {
+                    *counted = Some(block.keys.len());
+                    block.keys.push((name.to_vec(), 0));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The text, or the first thing in it that I-JSON (RFC 7493) refuses, in text order:
 /// bytes that are not UTF-8, a lone surrogate or noncharacter (§2.1), a number
 /// past binary64's range (§2.2's SHOULD NOT, required here) or a repeated member
 /// name (§2.3); or nesting past `GRAPH_MAX_DEPTH`. Text that is no JSON may break
 /// here before its parser fails.
 pub(crate) fn i_json_text(json: &[u8]) -> Result<&str, String> {
+    scanned(json, None).map(|(text, _)| text)
+}
+
+/// As `i_json_text`, with the text's census.
+pub(crate) fn i_json_census(json: &[u8]) -> Result<(&str, Census), String> {
+    scanned(json, Some(Census::default())).map(|(text, census)| (text, census.unwrap_or_default()))
+}
+
+fn scanned(json: &[u8], census: Option<Census>) -> Result<(&str, Option<Census>), String> {
     let Ok(text) = std::str::from_utf8(json) else {
         return Err("is not UTF-8".into());
     };
-    let mut breaks = Breaks::default();
+    let mut breaks = Breaks {
+        census,
+        ..Breaks::default()
+    };
     breaks.feed(json);
-    breaks.finish().map(|()| text)
+    let census = breaks.census.take();
+    breaks.finish().map(|()| (text, census))
 }
 
 /// What `i_json_text` finds past UTF-8, in text given a piece at a time.
@@ -86,6 +158,9 @@ pub(crate) struct Breaks {
     state: Scanning,
     // `Some(Ok)` once the text is no JSON, which ends the search.
     found: Option<Result<(), String>>,
+    census: Option<Census>,
+    // The member of the record being read whose numbers count.
+    counted: Option<usize>,
 }
 
 // The bytes outside strings that `Breaks::between` acts on.
@@ -178,6 +253,12 @@ impl Breaks {
                 self.found = Some(Err(format!("nests deeper than {GRAPH_MAX_DEPTH}")));
             }
             b'{' => {
+                if self.depth == 2
+                    && let Some(block) = self.census_block()
+                {
+                    block.objects += 1;
+                    self.counted = None;
+                }
                 self.depth += 1;
                 self.objects.push(Open {
                     first: self.names.len(),
@@ -196,6 +277,9 @@ impl Breaks {
                 }
             }
             b'[' => {
+                if self.depth == 2 {
+                    self.counted = None;
+                }
                 self.depth += 1;
                 if let Some(object) = self.objects.last_mut() {
                     object.arrays += 1;
@@ -221,6 +305,12 @@ impl Breaks {
                 };
             }
             b'-' | b'0'..=b'9' => {
+                if self.depth >= 3
+                    && let Some(key) = self.counted
+                    && let Some(block) = self.census_block()
+                {
+                    block.keys[key].1 += 1;
+                }
                 self.token.clear();
                 self.token.push(byte);
                 self.state = Scanning::Number;
@@ -228,6 +318,10 @@ impl Breaks {
             _ => {}
         }
         at + 1
+    }
+
+    fn census_block(&mut self) -> Option<&mut CensusBlock> {
+        self.census.as_mut()?.blocks.last_mut()
     }
 
     fn number(&mut self, bytes: &[u8], at: usize) -> usize {
@@ -422,6 +516,9 @@ impl Breaks {
             });
             return;
         }
+        if let Some(census) = &mut self.census {
+            census.count_name(self.depth, name, &mut self.counted);
+        }
         if object.set.is_none() {
             self.names.push(from..self.text.len());
         } else {
@@ -533,7 +630,23 @@ fn unescaped(raw: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Breaks, GRAPH_MAX_DEPTH, Utf8, i_json_text};
+    use super::{Breaks, GRAPH_MAX_DEPTH, Utf8, i_json_census, i_json_text};
+
+    #[test]
+    fn counts_each_blocks_records_and_the_numbers_under_their_members() {
+        let text =
+            br#"{"v": 1, "a": [{"x": [1, 2, {"y": 3}], "z": "4"}, {"x": 5}, [6]], "b": {"x": 7}}"#;
+        let (_, census) = i_json_census(text).expect("I-JSON");
+        let (objects, numbers) = census.of("a").expect("a block");
+        assert_eq!(
+            (objects, numbers("x"), numbers("y"), numbers("z")),
+            (2, 4, 0, 0)
+        );
+        let (objects, numbers) = census.of("b").expect("a member");
+        assert_eq!((objects, numbers("x")), (0, 0));
+        assert!(census.of("v").is_some_and(|(objects, _)| objects == 0));
+        assert!(census.of("c").is_none());
+    }
 
     fn i_json_break(json: &[u8]) -> Option<String> {
         i_json_text(json).err()

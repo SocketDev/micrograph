@@ -101,6 +101,7 @@ impl Store {
     fn load_into(&mut self, json: &[u8]) -> Done<Arc<Numbering>> {
         let spec = self.builder.shared_spec().clone();
         let layout = self.builder.read_document(json)?;
+        self.builder.unindex();
         let records = self.records();
         if let Some(fail) = node_refusal(&spec, records, &layout, true) {
             return Err(fail);
@@ -108,11 +109,7 @@ impl Store {
         if let Some(fail) = within_refusal(&spec, records, &layout) {
             return Err(fail);
         }
-        let mut tables = vec![Vec::new(); spec.kinds.len()];
-        for node in 0..records.size as i32 {
-            tables[records.kind_of(node) as usize].push(node);
-        }
-        let numbering = Arc::new(Numbering::new(&spec, tables, records.size)?);
+        let numbering = Arc::new(Numbering::in_blocks(&spec, &layout.counts));
         self.builder.loaded = records.size > 0;
         self.unknown = layout.unknown;
         self.builder.shrink_to_fit();

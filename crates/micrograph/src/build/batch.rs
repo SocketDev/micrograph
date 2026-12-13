@@ -59,10 +59,13 @@ impl Builder {
             rows,
             seed,
             index,
+            unindexed,
             ..
         } = self;
+        let indexed = mark.size.max(*unindexed);
+        *unindexed = (*unindexed).min(mark.size);
         let dropped = mark.size as i32..rows.size as i32;
-        for node in dropped.clone() {
+        for node in indexed as i32..rows.size as i32 {
             let hash = row_hash(seed, spec, rows, node);
             if let Ok(entry) = index.find_entry(hash, |&found| found == node) {
                 entry.remove();

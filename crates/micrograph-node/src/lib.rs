@@ -28,7 +28,7 @@ mod store;
 use micrograph::{
     Chunk, Cursor, Done, Engine, Fail, HeapBytes, HostMarks, LIMITS, Ledger, Limits, Meter, Node,
     Numbering, OverlayValues, Overlays, ParamValue, Plan, Problem, RUN_CHUNK_BYTES, Records,
-    Refusal, Registry, Rule, RunOptions, Spec, SubjectSet, Universe, Unknown, UnknownParts,
+    Refusal, Registry, Rule, RunOptions, Spec, SubjectSet, Table, Universe, Unknown, UnknownParts,
     ValuesBuilder, compile, core_problems, js_number, read_optional_number, shared_bytes,
 };
 
@@ -609,7 +609,7 @@ impl NativeEngine {
             Positions::Read(counts) => counts
                 .iter()
                 .enumerate()
-                .all(|(kind, &count)| numbered.tables.get(kind).map(Vec::len) == Some(count)),
+                .all(|(kind, &count)| numbered.tables.get(kind).map(Table::len) == Some(count)),
         };
         if !same {
             return Err(invalid(format!(
