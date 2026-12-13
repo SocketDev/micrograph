@@ -2197,6 +2197,27 @@ describe('composeMicroSBOMOverlays', () => {
         .sort(),
     ).toEqual(['part 0', 'part 1'])
   })
+
+  it('keeps equal locations with different text apart', async () => {
+    const location = { file: 'lib/pom.xml', start: 3, end: 9 }
+    const parts = ['<a/>', '<b/>'].map(text => {
+      const { store, producer, workspace, lib, usesC2 } = replaced(newStore())
+      const overlays = overlaysOf(store)
+      overlays.set('declarations', [producer, workspace, lib, usesC2], location)
+      overlays.set('declarations', [producer, workspace, lib, usesC2], { ...location, text })
+      return overlays
+    })
+    const composed = await composeMicroSBOMOverlays(HOST, identity, parts)
+    const subjects = new Set<string>()
+    const values: string[] = []
+    await composed.forEachText('declarations', (path, value) => {
+      subjects.add(path.join())
+      values.push(value)
+    })
+    expect(subjects.size).toBe(1)
+    expect(values).toEqual([{ ...location, text: '<a/>' }, { ...location, text: '<b/>' }, location].map(canonicalJson))
+    expect(await validateMicroSBOM(JSON.stringify(await composed.document()), HOST)).toEqual([])
+  })
 })
 
 function advisory(id: string): Advisory {

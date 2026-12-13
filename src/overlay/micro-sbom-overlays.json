@@ -25,6 +25,9 @@
         },
         "end": {
           "type": "natural"
+        },
+        "text": {
+          "type": "string"
         }
       },
       "required": [
