@@ -1,14 +1,15 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
-use std::sync::Arc;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
 use crate::cache::{Cache, Lookup, Shared};
 use crate::overlay::subject_graph::Graph;
 use crate::spec::{Level, PathTrie, Spec, UnionPart, Walk};
-use crate::util::bytes::{HeapBytes, arc_slice_bytes};
+use crate::util::bytes::arc_slice_bytes;
 use crate::util::order::sort_cost;
 use crate::util::packed::Packed;
-use crate::work::{Counted, Done, Work, error};
+use crate::work::{Counted, Done, Ticket, Work, error};
 
 pub type List = Packed;
 
@@ -35,8 +36,77 @@ pub struct SubjectIndex {
     lists: Cache<String, Cache<i32, List>>,
     walks: Cache<String, Cache<i32, Walked>>,
     unions: Cache<String, List>,
+    marks: Mutex<Marks>,
+    size: usize,
+}
+
+/// Which nodes a build has passed: those marked with its turn.
+struct Marks {
     marks: Vec<u32>,
     turn: u32,
+}
+
+impl Marks {
+    fn new(size: usize) -> Marks {
+        Marks {
+            marks: vec![0; size],
+            turn: 0,
+        }
+    }
+
+    fn bytes(size: usize) -> usize {
+        size * size_of::<u32>()
+    }
+
+    fn next_turn(&mut self) -> u32 {
+        if self.turn == u32::MAX {
+            self.marks.fill(0);
+            self.turn = 0;
+        }
+        self.turn += 1;
+        self.turn
+    }
+
+    // Out-of-range positions mark as the typed array would: never, so always new.
+    fn mark(&mut self, node: i32, turn: u32) -> bool {
+        match usize::try_from(node)
+            .ok()
+            .and_then(|at| self.marks.get_mut(at))
+        {
+            Some(mark) if *mark == turn => false,
+            Some(mark) => {
+                *mark = turn;
+                true
+            }
+            None => true,
+        }
+    }
+}
+
+/// The index's marks, or while another build holds them, the run's own.
+enum Scratch<'a> {
+    Shared(MutexGuard<'a, Marks>),
+    Own { marks: Marks, _held: Ticket },
+}
+
+impl Deref for Scratch<'_> {
+    type Target = Marks;
+
+    fn deref(&self) -> &Marks {
+        match self {
+            Scratch::Shared(marks) => marks,
+            Scratch::Own { marks, .. } => marks,
+        }
+    }
+}
+
+impl DerefMut for Scratch<'_> {
+    fn deref_mut(&mut self) -> &mut Marks {
+        match self {
+            Scratch::Shared(marks) => marks,
+            Scratch::Own { marks, .. } => marks,
+        }
+    }
 }
 
 impl SubjectIndex {
@@ -45,14 +115,31 @@ impl SubjectIndex {
             lists: Cache::default(),
             walks: Cache::default(),
             unions: Cache::default(),
-            marks: vec![0; size],
-            turn: 0,
+            marks: Mutex::new(Marks::new(size)),
+            size,
         }
     }
 
     /// The bytes of its marks, apart from cached lists, walks and unions.
     pub fn index_bytes(&self) -> usize {
-        self.marks.heap_bytes()
+        Marks::bytes(self.size)
+    }
+
+    // A build's marks take a turn of their own, so a panic mid-build leaves none that count.
+    fn scratch(&self, work: &mut Work) -> Done<(Scratch<'_>, u32)> {
+        let mut scratch = match self.marks.try_lock() {
+            Ok(marks) => Scratch::Shared(marks),
+            Err(TryLockError::Poisoned(poisoned)) => Scratch::Shared(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => {
+                let _held = work.take(Marks::bytes(self.size))?;
+                Scratch::Own {
+                    marks: Marks::new(self.size),
+                    _held,
+                }
+            }
+        };
+        let turn = scratch.next_turn();
+        Ok((scratch, turn))
     }
 
     pub fn evict(&mut self, victims: &HashSet<u64>) {
@@ -216,48 +303,25 @@ impl SubjectIndex {
                 }
             }
         }
-        let turn = self.next_turn();
+        let (mut marks, turn) = self.scratch(work)?;
         let mut union = Vec::new();
         for list in &lists {
             work.steps(list.len())?;
             for dependency in list.iter() {
-                if self.mark(dependency, turn) {
+                if marks.mark(dependency, turn) {
                     union.push(dependency);
                 }
             }
         }
+        drop(marks);
         let union = List::from(union);
         let bytes = union.bytes();
         self.unions.keep(work, frame, key, union.clone(), bytes)?;
         Ok(union)
     }
 
-    fn next_turn(&mut self) -> u32 {
-        if self.turn == u32::MAX {
-            self.marks.fill(0);
-            self.turn = 0;
-        }
-        self.turn += 1;
-        self.turn
-    }
-
-    // Out-of-range positions mark as the typed array would: never, so always new.
-    fn mark(&mut self, node: i32, turn: u32) -> bool {
-        match usize::try_from(node)
-            .ok()
-            .and_then(|at| self.marks.get_mut(at))
-        {
-            Some(mark) if *mark == turn => false,
-            Some(mark) => {
-                *mark = turn;
-                true
-            }
-            None => true,
-        }
-    }
-
     fn walk(
-        &mut self,
+        &self,
         graph: &Graph,
         roots: &[i32],
         replaced: Option<&HashMap<i32, i32>>,
@@ -274,7 +338,7 @@ impl SubjectIndex {
             }
         };
         let replaced = replaced.filter(|map| !map.is_empty());
-        let turn = self.next_turn();
+        let (mut marks, turn) = self.scratch(work)?;
         work.steps(roots.len())?;
         let mut held = work.ticket();
         let mut listed = Vec::new();
@@ -282,7 +346,7 @@ impl SubjectIndex {
         let mut seen_roots = Vec::new();
         let mut stack: Vec<std::slice::Iter<i32>> = Vec::new();
         for &root in roots {
-            if self.mark(root, turn) {
+            if marks.mark(root, turn) {
                 held.room(&mut first_at, 1)?;
                 first_at.push((root, listed.len() as u32));
                 held.room(&mut listed, 1)?;
@@ -304,7 +368,7 @@ impl SubjectIndex {
                     .and_then(|map| map.get(&child))
                     .copied()
                     .unwrap_or(child);
-                if self.mark(child, turn) {
+                if marks.mark(child, turn) {
                     held.room(&mut listed, 1)?;
                     listed.push(child);
                     let next = steps(child)?;
@@ -325,7 +389,7 @@ impl SubjectIndex {
 
     #[allow(clippy::too_many_arguments)]
     fn reach(
-        &mut self,
+        &self,
         graph: &Graph,
         roots: &[PathTrie],
         step: usize,
@@ -335,14 +399,14 @@ impl SubjectIndex {
         from: i32,
         work: &mut Work,
     ) -> Done<List> {
-        let turn = self.next_turn();
+        let (mut marks, turn) = self.scratch(work)?;
         let mut held = work.ticket();
         let mut found = HashSet::default();
         let mut pending = Vec::new();
         each_leaf(graph, from, roots, work, &mut |targets| {
             held.room(&mut pending, targets.len())?;
             for &node in targets {
-                if self.mark(node, turn) {
+                if marks.mark(node, turn) {
                     pending.push(node);
                 }
             }
@@ -365,11 +429,12 @@ impl SubjectIndex {
             }
             held.room(&mut pending, next.len())?;
             for &next in next {
-                if self.mark(next, turn) {
+                if marks.mark(next, turn) {
                     pending.push(next);
                 }
             }
         }
+        drop(marks);
         held.add(2 * found.len() * size_of::<i32>())?;
         let mut found: Vec<i32> = found.into_iter().collect();
         found.sort_unstable();
@@ -380,7 +445,7 @@ impl SubjectIndex {
 impl SubjectIndex {
     #[allow(clippy::too_many_arguments)]
     pub fn reach_reads(
-        &mut self,
+        &self,
         graph: &Graph,
         roots: &[PathTrie],
         step: usize,
@@ -390,7 +455,7 @@ impl SubjectIndex {
         work: &mut Work,
         read: &mut dyn FnMut(i32, usize) -> Done<()>,
     ) -> Done<()> {
-        let turn = self.next_turn();
+        let (mut marks, turn) = self.scratch(work)?;
         let mut pending = Counted::new(Vec::new(), work)?;
         for &from in from {
             pending.grow(work, |pending, held, work| {
@@ -400,7 +465,7 @@ impl SubjectIndex {
                         targets
                             .iter()
                             .copied()
-                            .filter(|&node| self.mark(node, turn)),
+                            .filter(|&node| marks.mark(node, turn)),
                     );
                     Ok(())
                 })
@@ -413,7 +478,7 @@ impl SubjectIndex {
             let next = graph.targets(node, step)?;
             work.steps(1 + next.len())?;
             for &next in next {
-                if self.mark(next, turn) {
+                if marks.mark(next, turn) {
                     pending.push(next)?;
                 }
             }
@@ -671,6 +736,24 @@ mod tests {
                 budget: Budget::Steps,
                 ..
             })
+        ));
+    }
+
+    #[test]
+    fn counts_its_own_marks_while_another_build_holds_the_index() {
+        let index = SubjectIndex::new(10);
+        let mut work = work();
+        let mut held = index.marks.lock().expect("marks");
+        held.next_turn();
+        let (mut own, turn) = index.scratch(&mut work).expect("scratch");
+        assert!(matches!(own, Scratch::Own { .. }));
+        assert_eq!(work.held(), 40.0);
+        assert!(own.mark(3, turn));
+        assert!(!own.mark(3, turn));
+        drop((own, held));
+        assert!(matches!(
+            index.scratch(&mut work).expect("scratch").0,
+            Scratch::Shared(_)
         ));
     }
 }

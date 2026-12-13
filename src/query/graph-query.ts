@@ -613,7 +613,8 @@ export const Q = {
 /**
  * A document's overlays as the engine reads them: each one's subject kind,
  * and the canonical text of every value each subject holds, by position.
- * `revision` changes whenever a value does.
+ * `revision` changes whenever a value does and never returns to an earlier
+ * number, so one revision names one set of values.
  */
 export type GraphOverlayView = {
   readonly revision: number

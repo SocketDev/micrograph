@@ -362,7 +362,6 @@ pub struct Engine {
     pub spec: Arc<Spec>,
     pub records: Arc<Records>,
     pub space: Space,
-    pub overlays: Overlays,
     overlay_index: OverlayIndex,
     host_marks: HostMarks,
     models: Cache<String, Arc<Model>>,
@@ -374,9 +373,9 @@ pub struct Engine {
     // Per slot name, the nodes that list each node in it; built on first use.
     listers_by_slot: Cache<String, FxMap<i32, Vec<i32>>>,
     readings: Cache<ReadingKey, Arc<Reading>>,
-    unresolved: Cache<String, Arc<Unresolved>>,
-    unresolved_hits: Cache<String, Arc<IdentityHits>>,
-    unresolved_revision: f64,
+    // By the overlays' revision, which fixes the host's marks, then by walk.
+    unresolved: Cache<u64, Cache<String, Arc<Unresolved>>>,
+    unresolved_hits: Cache<u64, Cache<String, Arc<IdentityHits>>>,
     // The (kind, form) pairs that carry some walk's `incomplete` flag.
     incomplete_forms: FxSet<(i32, usize)>,
     default_memory_limit: f64,
@@ -472,7 +471,6 @@ impl Engine {
             spec,
             records,
             space,
-            overlays: Overlays::default(),
             overlay_index: OverlayIndex::default(),
             host_marks,
             models: Cache::default(),
@@ -484,7 +482,6 @@ impl Engine {
             readings: Cache::default(),
             unresolved: Cache::default(),
             unresolved_hits: Cache::default(),
-            unresolved_revision: 0.0,
             incomplete_forms,
             default_memory_limit,
             ledger,
@@ -519,8 +516,10 @@ impl Engine {
         self.end_totals.evict(victims);
         self.listers_by_slot.evict(victims);
         self.readings.evict(victims);
-        self.unresolved.evict(victims);
-        self.unresolved_hits.evict(victims);
+        self.unresolved
+            .evict_nested(victims, |walks| walks.evict(victims));
+        self.unresolved_hits
+            .evict_nested(victims, |walks| walks.evict(victims));
         self.overlay_index.evict(victims);
     }
 
@@ -530,7 +529,6 @@ impl Engine {
             spec,
             records,
             space,
-            overlays,
             overlay_index,
             host_marks,
             models,
@@ -542,7 +540,6 @@ impl Engine {
             readings,
             unresolved,
             unresolved_hits,
-            unresolved_revision: _,
             incomplete_forms,
             default_memory_limit: _,
             ledger: _,
@@ -568,7 +565,6 @@ impl Engine {
             ("unresolved", Box::new(unresolved)),
             ("unresolved_hits", Box::new(unresolved_hits)),
             ("overlay_index", Box::new(overlay_index)),
-            ("overlays (engine)", Box::new(overlays)),
             ("host_marks", Box::new(host_marks)),
             ("incomplete_forms", Box::new(incomplete_forms)),
             ("spec (shared)", Box::new(spec)),
@@ -635,13 +631,13 @@ impl Engine {
         options: &RunOptions,
         overlays: Overlays,
     ) -> Done<Cursor> {
-        self.overlays = overlays;
         self.settle();
         let mut work = self.work("query", &options.meter);
         let caveat = Caveat::new(&work);
         let values = work.ticket();
         let mut evaluation = Evaluation {
             engine: self,
+            overlays: &overlays,
             params: &options.params,
             work: &mut work,
             caveat,
@@ -783,11 +779,14 @@ impl Engine {
         Ok(())
     }
 
-    fn reads(&mut self, walk: &str, work: &mut Work) -> Done<Reads> {
-        let (model, unresolved) = self.unresolved_of(walk, work)?;
+    fn reads(&mut self, walk: &str, overlays: &Overlays, work: &mut Work) -> Done<Reads> {
+        let (model, unresolved) = self.unresolved_of(walk, overlays, work)?;
         let reaching = match unresolved.nodes.is_empty() {
             true => None,
-            false => Some((model.identities(work)?, self.unresolved_hits(walk, work)?)),
+            false => Some((
+                model.identities(work)?,
+                self.unresolved_hits(walk, overlays, work)?,
+            )),
         };
         Ok(Reads {
             model,
@@ -868,44 +867,46 @@ impl Engine {
     fn unresolved_of(
         &mut self,
         walk: &str,
+        overlays: &Overlays,
         work: &mut Work,
     ) -> Done<(Arc<Model>, Arc<Unresolved>)> {
         let model = self.model(walk, work)?;
-        let revision = if self.overlays.present {
-            self.overlays.revision
-        } else {
-            0.0
-        };
-        if revision != self.unresolved_revision {
-            self.unresolved.clear();
-            self.unresolved_hits.clear();
-            self.unresolved_revision = revision;
-        }
-        let frame = match self.unresolved.find(work, walk)? {
+        let revision = overlays.revision_key();
+        let frame = match self.unresolved.within(work, &revision)?.find(work, walk)? {
             Lookup::Hit(known) => return Ok((model, known.clone())),
             Lookup::Build(frame) => frame,
         };
-        let marks = self.unresolved_marks(&model, work)?;
+        let marks = self.unresolved_marks(overlays, &model, work)?;
         let (built, building) = Unresolved::load(&model, work, &marks)?;
         let built = Arc::new(built);
         drop(building);
         drop(marks);
-        self.unresolved
-            .keep_arc(work, frame, walk.to_string(), built.clone())?;
+        self.unresolved.within(work, &revision)?.keep_arc(
+            work,
+            frame,
+            walk.to_string(),
+            built.clone(),
+        )?;
         Ok((model, built))
     }
 
-    fn unresolved_hits(&mut self, walk: &str, work: &mut Work) -> Done<Arc<IdentityHits>> {
-        let (model, unresolved) = self.unresolved_of(walk, work)?;
-        let frame = match self.unresolved_hits.find(work, walk)? {
+    fn unresolved_hits(
+        &mut self,
+        walk: &str,
+        overlays: &Overlays,
+        work: &mut Work,
+    ) -> Done<Arc<IdentityHits>> {
+        let (model, unresolved) = self.unresolved_of(walk, overlays, work)?;
+        let revision = overlays.revision_key();
+        let hits = self.unresolved_hits.within(work, &revision)?;
+        let frame = match hits.find(work, walk)? {
             Lookup::Hit(known) => return Ok(known.clone()),
             Lookup::Build(frame) => frame,
         };
         let (built, building) = unresolved.hits(&model, work)?;
         let built = Arc::new(built);
         drop(building);
-        self.unresolved_hits
-            .keep_arc(work, frame, walk.to_string(), built.clone())?;
+        hits.keep_arc(work, frame, walk.to_string(), built.clone())?;
         Ok(built)
     }
 
@@ -934,10 +935,15 @@ impl Engine {
         lists
     }
 
-    fn unresolved_marks(&self, model: &Model, work: &mut Work) -> Done<Vec<i32>> {
+    fn unresolved_marks(
+        &self,
+        overlays: &Overlays,
+        model: &Model,
+        work: &mut Work,
+    ) -> Done<Vec<i32>> {
         let mut subjects = FxSet::default();
         for name in &self.host_marks.0 {
-            if let Some(values) = self.overlays.values.get(name) {
+            if let Some(values) = overlays.values.get(name) {
                 work.steps(values.len())?;
                 for at in 0..values.len() {
                     subjects.insert(values.last(at));
@@ -1020,6 +1026,7 @@ enum Source {
 // `values` counts the values operators hand on until the run ends, so none
 // is uncounted while it lives.
 struct Scope<'a> {
+    overlays: &'a Overlays,
     params: &'a Params,
     work: &'a mut Work,
     caveat: &'a mut Caveat,
@@ -1028,6 +1035,7 @@ struct Scope<'a> {
 
 struct Evaluation<'a> {
     engine: &'a mut Engine,
+    overlays: &'a Overlays,
     params: &'a Params,
     work: &'a mut Work,
     caveat: Caveat,
@@ -1117,6 +1125,7 @@ impl Evaluation<'_> {
         (
             self.engine,
             Scope {
+                overlays: self.overlays,
                 params: self.params,
                 work: self.work,
                 caveat: &mut self.caveat,
@@ -1472,7 +1481,7 @@ impl Scope<'_> {
                 let reads = match relation.narrowed_walk() {
                     Some(walk) => {
                         let walk = engine.spec.walks[walk].name.clone();
-                        Some(engine.reads(&walk, self.work)?)
+                        Some(engine.reads(&walk, self.overlays, self.work)?)
                     }
                     None => None,
                 };
@@ -1531,7 +1540,7 @@ impl Scope<'_> {
                     false,
                     via.as_deref(),
                 )?;
-                let values = engine.overlays.values.get(overlay).cloned();
+                let values = self.overlays.values.get(overlay).cloned();
                 let steps = match (via, &values) {
                     (Some(via), Some(_)) => Self::lifts_to(engine, &set.kind, via)?,
                     _ => Vec::new(),
@@ -1734,7 +1743,7 @@ impl Scope<'_> {
                 let spec = engine.spec.clone();
                 let (domain, walk) = spec.domain_walk()?;
                 let attributing =
-                    Attributing::new(&spec, walk, &engine.overlays, overlays, self.work)?;
+                    Attributing::new(&spec, walk, self.overlays, overlays, self.work)?;
                 let model = engine.model(&domain.walk, self.work)?;
                 let (relation, listers, packages) =
                     self.domain_relation(engine, (packages, sources, Span::Toward), None, scope)?;
@@ -1866,7 +1875,7 @@ impl Scope<'_> {
         targets: &[i32],
         caveat: bool,
     ) -> Done<Relation> {
-        let (model, unresolved) = engine.unresolved_of(walk, self.work)?;
+        let (model, unresolved) = engine.unresolved_of(walk, self.overlays, self.work)?;
         if let Some(through) = through {
             let reading = engine.reading(&model, (sources, Some(through)), self.work)?;
             // §7: a state the walk does not pass reads no list.
@@ -1893,7 +1902,7 @@ impl Scope<'_> {
         let asked = (sources.clone(), model.walk);
         let relation = Relation::narrowed(reading, targets, asked, self.work)?;
         if caveat {
-            let reads = engine.reads(walk, self.work)?;
+            let reads = engine.reads(walk, self.overlays, self.work)?;
             let (read, _held) = reads.caveat(sources, self.work)?;
             self.caveat.extend(read)?;
         }
@@ -3105,12 +3114,12 @@ impl Scope<'_> {
         negate: bool,
         via: Option<&str>,
     ) -> Done<SubjectSet> {
-        if !engine.overlays.present {
+        if !self.overlays.present {
             return query_error(Rule::Overlay, "The engine has no overlays".to_string());
         }
         let matched = engine.overlay_index.matching(
             &mut engine.space,
-            &engine.overlays,
+            self.overlays,
             overlay,
             predicate,
             self.work,
@@ -3370,7 +3379,7 @@ impl Scope<'_> {
             .collect();
         let mut lists = Vec::with_capacity(walks.len());
         for (walk, roots) in walks {
-            let (_, unresolved) = engine.unresolved_of(&walk, self.work)?;
+            let (_, unresolved) = engine.unresolved_of(&walk, self.overlays, self.work)?;
             lists.push((unresolved, roots));
         }
         Ok(lists)
@@ -3591,16 +3600,16 @@ impl Scope<'_> {
     }
 
     fn passed_steps(&mut self, engine: &mut Engine, walk: &str) -> Done<Arc<Unresolved>> {
-        let (_, unresolved) = engine.unresolved_of(walk, self.work)?;
+        let (_, unresolved) = engine.unresolved_of(walk, self.overlays, self.work)?;
         self.work.steps(unresolved.nodes.len())?;
         self.caveat.extend(unresolved.nodes.iter().copied())?;
         Ok(unresolved)
     }
 
     fn passed_from(&mut self, engine: &mut Engine, walk: &str, sources: &[i32]) -> Done<()> {
-        let (model, unresolved) = engine.unresolved_of(walk, self.work)?;
+        let (model, unresolved) = engine.unresolved_of(walk, self.overlays, self.work)?;
         let identities = model.identities(self.work)?;
-        let found = engine.unresolved_hits(walk, self.work)?;
+        let found = engine.unresolved_hits(walk, self.overlays, self.work)?;
         for &source in sources {
             let hits = found.get(identities.identity(source));
             self.work.steps(1 + hits.len())?;
@@ -3776,6 +3785,7 @@ mod tests {
                 let (mut under, mut passed) = (Caveat::new(&work), Caveat::new(&work));
                 let mut values = work.ticket();
                 Scope {
+                    overlays: &Overlays::default(),
                     params: &params,
                     work: &mut work,
                     caveat: &mut under,
@@ -3784,6 +3794,7 @@ mod tests {
                 .under(&mut engine, &half, &from.name)
                 .expect("under");
                 Scope {
+                    overlays: &Overlays::default(),
                     params: &params,
                     work: &mut work,
                     caveat: &mut passed,
@@ -3946,7 +3957,7 @@ mod tests {
     }
 
     #[test]
-    fn drops_an_overlay_index_with_the_sets_in_it() {
+    fn keeps_each_revisions_sets_until_evicted() {
         let overlays = Overlays {
             present: true,
             revision: 1.0,
@@ -3968,6 +3979,10 @@ mod tests {
             .into_iter()
             .collect(),
         };
+        let revised = Overlays {
+            revision: 2.0,
+            ..overlays.clone()
+        };
         let mut engine = engine();
         for predicate in [
             Predicate::Exists,
@@ -3980,10 +3995,25 @@ mod tests {
                 .matching(&mut engine.space, &overlays, "tag", &predicate, &mut work)
                 .expect("set");
         }
-        assert_eq!(engine.overlay_index.indexed("tag"), Some(3));
+        let mut work = run_of(&engine, f64::INFINITY, f64::INFINITY);
+        engine
+            .overlay_index
+            .matching(
+                &mut engine.space,
+                &revised,
+                "tag",
+                &Predicate::Exists,
+                &mut work,
+            )
+            .expect("set");
+        drop(work);
+        engine.settle();
+        assert_eq!(engine.overlay_index.indexed("tag", &overlays), Some(3));
+        assert_eq!(engine.overlay_index.indexed("tag", &revised), Some(1));
         engine.ledger.set_limit(0.0);
         engine.settle();
-        assert_eq!(engine.overlay_index.indexed("tag"), None);
+        assert_eq!(engine.overlay_index.indexed("tag", &overlays), None);
+        assert_eq!(engine.overlay_index.indexed("tag", &revised), None);
         assert_eq!(engine.ledger.bytes(), 0);
     }
 

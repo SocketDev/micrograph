@@ -290,6 +290,11 @@ describe('runs over overlays', () => {
       overlays.set('atlas.scenic', route, true)
     }
     await compare()
+    const open = (await subjectPathsOf(doc, 'place')).find(place => !overlays.all('atlas.closed', place).length)
+    if (open) {
+      overlays.set('atlas.closed', open, true)
+    }
+    await compare()
   })
 
   it('read a document whose overlays share values and chunk lists', async () => {
