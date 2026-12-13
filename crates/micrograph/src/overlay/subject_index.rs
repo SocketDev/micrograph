@@ -3,7 +3,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
-use crate::cache::{Cache, Lookup, Nested, Shared};
+use crate::cache::{Cache, Nested, Shared};
 use crate::overlay::subject_graph::Graph;
 use crate::spec::{Level, PathTrie, Spec, UnionPart, Walk};
 use crate::util::bytes::arc_slice_bytes;
@@ -205,45 +205,40 @@ impl SubjectIndex {
             return Ok((list, None));
         }
         let memo = self.lists.within(work, memo_key)?;
-        let frame = match memo.find(work, &key)? {
-            Lookup::Hit(found) => return Ok((found, None)),
-            Lookup::Build(frame) => frame,
-        };
-        let list: List = match at {
-            Level::Slot { slot, .. } => {
-                let targets = graph.targets(key, *slot)?;
-                work.steps(targets.len())?;
-                targets.into()
-            }
-            Level::Reach {
-                roots,
-                step,
-                collect,
-                reached,
-                kind,
-            } => self.reach(graph, roots, *step, collect, *reached, *kind, key, work)?,
-            Level::Block { .. } | Level::Walk { .. } | Level::Union { .. } => unreachable!(),
-        };
-        let bytes = list.bytes();
-        memo.keep(work, frame, key, list.clone(), bytes)?;
+        let list = memo.get_with(work, &key, List::clone, |_, work| {
+            let list: List = match at {
+                Level::Slot { slot, .. } => {
+                    let targets = graph.targets(key, *slot)?;
+                    work.steps(targets.len())?;
+                    targets.into()
+                }
+                Level::Reach {
+                    roots,
+                    step,
+                    collect,
+                    reached,
+                    kind,
+                } => self.reach(graph, roots, *step, collect, *reached, *kind, key, work)?,
+                Level::Block { .. } | Level::Walk { .. } | Level::Union { .. } => unreachable!(),
+            };
+            let bytes = list.bytes();
+            Ok((list, bytes))
+        })?;
         Ok((list, None))
     }
 
     fn walk_of(&self, graph: &Graph, node: i32, walk: &Walk, work: &mut Work) -> Done<Walked> {
         let memo = self.walks.within(work, walk.name.as_str())?;
-        let frame = match memo.find(work, &node)? {
-            Lookup::Hit(found) => return Ok(found),
-            Lookup::Build(frame) => frame,
-        };
-        let replaced = match walk.rewrite {
-            Some(_) => Some(graph.rewrites(node, walk, work)?),
-            None => None,
-        };
-        let roots = graph.targets(node, walk.roots)?;
-        let found = self.walk(graph, roots, replaced.as_deref(), walk, work)?;
-        let bytes = found.list.bytes() + arc_slice_bytes(&found.roots);
-        memo.keep(work, frame, node, found.clone(), bytes)?;
-        Ok(found)
+        memo.get_with(work, &node, Walked::clone, |_, work| {
+            let replaced = match walk.rewrite {
+                Some(_) => Some(graph.rewrites(node, walk, work)?),
+                None => None,
+            };
+            let roots = graph.targets(node, walk.roots)?;
+            let found = self.walk(graph, roots, replaced.as_deref(), walk, work)?;
+            let bytes = found.list.bytes() + arc_slice_bytes(&found.roots);
+            Ok((found, bytes))
+        })
     }
 
     // Parents that list the same nodes in every part share their union.
@@ -271,40 +266,37 @@ impl SubjectIndex {
             }
         }
         let key = keys.join("|");
-        let frame = match self.unions.find(work, &key)? {
-            Lookup::Hit(known) => return Ok(known),
-            Lookup::Build(frame) => frame,
-        };
-        let mut lists = Vec::new();
-        for part in parts {
-            match part {
-                UnionPart::Each { each, walk } => {
-                    let walk = spec.walk_named(walk)?;
-                    for &target in graph.targets(node, *each)? {
-                        lists.push(self.walk_of(graph, target, walk, work)?.list);
+        self.unions.get_with(work, &key, List::clone, |_, work| {
+            let mut lists = Vec::new();
+            for part in parts {
+                match part {
+                    UnionPart::Each { each, walk } => {
+                        let walk = spec.walk_named(walk)?;
+                        for &target in graph.targets(node, *each)? {
+                            lists.push(self.walk_of(graph, target, walk, work)?.list);
+                        }
+                    }
+                    UnionPart::Level { walk, .. } => {
+                        let walk = spec.walk_named(walk)?;
+                        lists.push(self.walk_of(graph, above, walk, work)?.list);
                     }
                 }
-                UnionPart::Level { walk, .. } => {
-                    let walk = spec.walk_named(walk)?;
-                    lists.push(self.walk_of(graph, above, walk, work)?.list);
+            }
+            let (mut marks, turn) = self.scratch(work)?;
+            let mut union = Vec::new();
+            for list in &lists {
+                work.steps(list.len())?;
+                for dependency in list.iter() {
+                    if marks.mark(dependency, turn) {
+                        union.push(dependency);
+                    }
                 }
             }
-        }
-        let (mut marks, turn) = self.scratch(work)?;
-        let mut union = Vec::new();
-        for list in &lists {
-            work.steps(list.len())?;
-            for dependency in list.iter() {
-                if marks.mark(dependency, turn) {
-                    union.push(dependency);
-                }
-            }
-        }
-        drop(marks);
-        let union = List::from(union);
-        let bytes = union.bytes();
-        self.unions.keep(work, frame, key, union.clone(), bytes)?;
-        Ok(union)
+            drop(marks);
+            let union = List::from(union);
+            let bytes = union.bytes();
+            Ok((union, bytes))
+        })
     }
 
     fn walk(

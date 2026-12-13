@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 use std::sync::Arc;
 
-use crate::cache::{Cache, Lookup, Nested};
+use crate::cache::{Cache, Nested};
 use crate::graph::records::Records;
 use crate::spec::{Spec, Walk};
 use crate::util::bytes::{HeapBytes, table_bytes_for};
@@ -83,28 +83,24 @@ impl Graph {
         work: &mut Work,
     ) -> Done<Arc<HashMap<i32, i32>>> {
         let memo = self.rewrites.within(work, walk.name.as_str())?;
-        let frame = match memo.find(work, &position)? {
-            Lookup::Hit(found) => return Ok(found),
-            Lookup::Build(frame) => frame,
-        };
-        let mut found = HashMap::default();
-        if let Some(rewrite) = walk.rewrite {
-            let pairs = targets(&self.records, position, rewrite.slot)?;
-            work.steps(pairs.len())?;
-            let building = work.take(table_bytes_for::<(i32, i32)>(pairs.len()))?;
-            found.reserve(pairs.len());
-            for &pair in pairs {
-                let first = |slot| -> Done<i32> {
-                    let listed = targets(&self.records, pair, slot)?;
-                    Ok(listed.first().copied().unwrap_or(-1))
-                };
-                found.insert(first(rewrite.from)?, first(rewrite.to)?);
+        memo.get(work, &position, |_, work| {
+            let mut found = HashMap::default();
+            if let Some(rewrite) = walk.rewrite {
+                let pairs = targets(&self.records, position, rewrite.slot)?;
+                work.steps(pairs.len())?;
+                let building = work.take(table_bytes_for::<(i32, i32)>(pairs.len()))?;
+                found.reserve(pairs.len());
+                for &pair in pairs {
+                    let first = |slot| -> Done<i32> {
+                        let listed = targets(&self.records, pair, slot)?;
+                        Ok(listed.first().copied().unwrap_or(-1))
+                    };
+                    found.insert(first(rewrite.from)?, first(rewrite.to)?);
+                }
+                drop(building);
             }
-            drop(building);
-        }
-        let found = Arc::new(found);
-        memo.keep_arc(work, frame, position, found.clone())?;
-        Ok(found)
+            Ok(found)
+        })
     }
 }
 

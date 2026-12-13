@@ -1,9 +1,10 @@
 use rustc_hash::FxHashMap as HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering, fence};
+use std::sync::{Arc, Mutex, TryLockError};
 
 use serde::Serialize;
 
-use crate::cache::{Cache, Ledger, Lookup, Nested, locked};
+use crate::cache::{Cache, Ledger, Nested, locked};
 use crate::graph::records::Records;
 use crate::overlay::subject_graph::Graph;
 use crate::query::counts::Count;
@@ -365,12 +366,6 @@ struct Revisions {
     running: FxMap<u64, usize>,
 }
 
-impl Revisions {
-    fn live(&self, revision: u64) -> bool {
-        revision == self.newest.1 || self.running.contains_key(&revision)
-    }
-}
-
 /// A run's overlays revision, whose entries stay while the run goes on.
 pub struct RunRevision {
     revisions: Arc<Mutex<Revisions>>,
@@ -425,6 +420,8 @@ pub struct Engine {
     unresolved: Cache<u64, Nested<String, Arc<Unresolved>>>,
     unresolved_hits: Cache<u64, Nested<String, Arc<IdentityHits>>>,
     revisions: Arc<Mutex<Revisions>>,
+    settling: Mutex<()>,
+    resettle: AtomicBool,
     // The (kind, form) pairs that carry some walk's `incomplete` flag.
     incomplete_forms: FxSet<(i32, usize)>,
     default_memory_limit: f64,
@@ -532,6 +529,8 @@ impl Engine {
             unresolved: Cache::default(),
             unresolved_hits: Cache::default(),
             revisions: Arc::default(),
+            settling: Mutex::default(),
+            resettle: AtomicBool::new(false),
             incomplete_forms,
             default_memory_limit,
             ledger,
@@ -544,8 +543,31 @@ impl Engine {
     }
 
     /// Drops the entries of revisions no run reads, then those no run uses
-    /// that take the cache past its limit.
+    /// that take the cache past its limit. A thread that finds another
+    /// settling leaves it to settle once more, so neither waits.
     pub fn settle(&self) {
+        self.resettle.store(true, Ordering::Release);
+        // Orders each flag access against the lock's: else a caller that finds
+        // it held and the holder that lets it go can both miss the flag.
+        fence(Ordering::SeqCst);
+        loop {
+            let settling = match self.settling.try_lock() {
+                Ok(settling) => settling,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
+            };
+            while self.resettle.swap(false, Ordering::AcqRel) {
+                self.settle_once();
+            }
+            drop(settling);
+            fence(Ordering::SeqCst);
+            if !self.resettle.load(Ordering::Acquire) {
+                return;
+            }
+        }
+    }
+
+    fn settle_once(&self) {
         self.evict_stale_revisions();
         let mut held = FxSet::default();
         loop {
@@ -563,9 +585,15 @@ impl Engine {
             walks.ids(into, |_| true, |_, _| {});
         }
         let mut stale = FxSet::default();
-        // Held until the stale are gone, so no run enters a revision found stale.
-        let revisions = locked(&self.revisions);
-        let live = |revision: u64| revisions.live(revision);
+        // A run entering a revision found stale keeps what it pins by then, and builds the rest.
+        let (newest, running): (u64, FxSet<u64>) = {
+            let revisions = locked(&self.revisions);
+            (
+                revisions.newest.1,
+                revisions.running.keys().copied().collect(),
+            )
+        };
+        let live = |revision: u64| revision == newest || running.contains(&revision);
         let old = |revision: &u64| !live(*revision);
         self.unresolved.ids(&mut stale, old, by_walk);
         self.unresolved_hits.ids(&mut stale, old, by_walk);
@@ -610,6 +638,8 @@ impl Engine {
             unresolved,
             unresolved_hits,
             revisions: _,
+            settling: _,
+            resettle: _,
             incomplete_forms,
             default_memory_limit: _,
             ledger: _,
@@ -665,19 +695,13 @@ impl Engine {
     }
 
     pub fn model(&self, walk: &str, work: &mut Work) -> Done<Arc<Model>> {
-        let frame = match self.models.find(work, walk)? {
-            Lookup::Hit(model) => return Ok(model),
-            Lookup::Build(frame) => frame,
-        };
         let graph = &self.space.graph;
         let spans = |kind: i32| span_of(graph.block(kind));
-        let model = Model::load(&self.spec, walk, &self.records, spans, &self.reverses, work)?;
-        let model = Arc::new(model);
-        let id = self
-            .models
-            .keep_arc(work, frame, walk.to_string(), model.clone())?;
-        model.held_by(id);
-        Ok(model)
+        let load = |_: &mut Ticket, work: &mut Work| {
+            Model::load(&self.spec, walk, &self.records, spans, &self.reverses, work)
+        };
+        let hold = |model: &Arc<Model>, id| model.held_by(id);
+        self.models.get_holding(work, walk, load, hold)
     }
 
     /// Fails with a result, not a throw, for what the query or the data rule out.
@@ -778,31 +802,18 @@ impl Engine {
     }
 
     fn universe_nodes(&self, universe: &Universe, work: &mut Work) -> Done<Arc<UniverseNodes>> {
-        let frame = match self.universes.find(work, &universe.key)? {
-            Lookup::Hit(known) => return Ok(known),
-            Lookup::Build(frame) => frame,
-        };
-        let nodes = self.list_universe(universe, work)?;
-        let building =
-            work.take(size_of_val(nodes.as_slice()) + table_bytes_for::<i32>(nodes.len()))?;
-        let has = nodes.iter().copied().collect();
-        let built = Arc::new(UniverseNodes { nodes, has });
-        drop(building);
-        self.universes
-            .keep_arc(work, frame, universe.key.clone(), built.clone())?;
-        Ok(built)
+        self.universes.get(work, &universe.key, |held, work| {
+            let nodes = self.list_universe(universe, work)?;
+            held.add(size_of_val(nodes.as_slice()) + table_bytes_for::<i32>(nodes.len()))?;
+            let has = nodes.iter().copied().collect();
+            Ok(UniverseNodes { nodes, has })
+        })
     }
 
     /// The nodes some subject of the kind ends in; listed once.
     fn ends_of(&self, kind: &str, work: &mut Work) -> Done<Arc<Vec<i32>>> {
-        let frame = match self.ends.find(work, kind)? {
-            Lookup::Hit(known) => return Ok(known),
-            Lookup::Build(frame) => frame,
-        };
-        let ends = Arc::new(self.list_ends(kind, work)?);
         self.ends
-            .keep_arc(work, frame, kind.to_string(), ends.clone())?;
-        Ok(ends)
+            .get(work, kind, |_, work| self.list_ends(kind, work))
     }
 
     fn list_ends(&self, kind: &str, work: &mut Work) -> Done<Vec<i32>> {
@@ -872,21 +883,18 @@ impl Engine {
             narrowed: None,
             through: through.cloned(),
         };
-        let frame = match self.readings.find(work, &key)? {
-            Lookup::Hit(known) => return Ok(known),
-            Lookup::Build(frame) => frame,
-        };
-        let from = self.spec.walks[model.walk].from;
-        let passing = passing(through, model.size, work)?;
-        let bounds = Bounds {
-            within: None,
-            through: passing.as_ref(),
-        };
-        let (reading, holding) = Reading::read(model, from, sources, bounds, work)?;
-        drop(passing);
-        let reading = Arc::new(reading);
-        drop(holding);
-        self.readings.keep_arc(work, frame, key, reading.clone())?;
+        let reading = self.readings.get(work, &key, |held, work| {
+            let from = self.spec.walks[model.walk].from;
+            let passing = passing(through, model.size, work)?;
+            let bounds = Bounds {
+                within: None,
+                through: passing.as_ref(),
+            };
+            let (reading, holding) = Reading::read(model, from, sources, bounds, work)?;
+            drop(passing);
+            held.join(holding);
+            Ok(reading)
+        })?;
         drop(keyed);
         Ok(reading)
     }
@@ -906,23 +914,20 @@ impl Engine {
             narrowed: Some((span, targets.to_vec())),
             through: None,
         };
-        let frame = match self.readings.find(work, &key)? {
-            Lookup::Hit(known) => return Ok(known),
-            Lookup::Build(frame) => frame,
-        };
-        let onward = span == Span::Around;
-        let within = Within::new(model, targets, onward, work)?;
-        let read = within.sources(sources, work)?;
-        let from = self.spec.walks[model.walk].from;
-        let bounds = Bounds {
-            within: Some(&within),
-            through: None,
-        };
-        let (reading, holding) = Reading::read(model, from, &read, bounds, work)?;
-        drop((read, within));
-        let reading = Arc::new(reading);
-        drop(holding);
-        self.readings.keep_arc(work, frame, key, reading.clone())?;
+        let reading = self.readings.get(work, &key, |held, work| {
+            let onward = span == Span::Around;
+            let within = Within::new(model, targets, onward, work)?;
+            let read = within.sources(sources, work)?;
+            let from = self.spec.walks[model.walk].from;
+            let bounds = Bounds {
+                within: Some(&within),
+                through: None,
+            };
+            let (reading, holding) = Reading::read(model, from, &read, bounds, work)?;
+            drop((read, within));
+            held.join(holding);
+            Ok(reading)
+        })?;
         drop(keyed);
         Ok(reading)
     }
@@ -936,17 +941,14 @@ impl Engine {
         let model = self.model(walk, work)?;
         let revision = overlays.revision_key();
         let walks = self.unresolved.within(work, &revision)?;
-        let frame = match walks.find(work, walk)? {
-            Lookup::Hit(known) => return Ok((model, known)),
-            Lookup::Build(frame) => frame,
-        };
-        let marks = self.unresolved_marks(overlays, &model, work)?;
-        let (built, building) = Unresolved::load(&model, work, &marks)?;
-        let built = Arc::new(built);
-        drop(building);
-        drop(marks);
-        walks.keep_arc(work, frame, walk.to_string(), built.clone())?;
-        Ok((model, built))
+        let unresolved = walks.get(work, walk, |held, work| {
+            let marks = self.unresolved_marks(overlays, &model, work)?;
+            let (built, building) = Unresolved::load(&model, work, &marks)?;
+            held.join(building);
+            drop(marks);
+            Ok(built)
+        })?;
+        Ok((model, unresolved))
     }
 
     fn unresolved_hits(
@@ -958,15 +960,11 @@ impl Engine {
         let (model, unresolved) = self.unresolved_of(walk, overlays, work)?;
         let revision = overlays.revision_key();
         let hits = self.unresolved_hits.within(work, &revision)?;
-        let frame = match hits.find(work, walk)? {
-            Lookup::Hit(known) => return Ok(known),
-            Lookup::Build(frame) => frame,
-        };
-        let (built, building) = unresolved.hits(&model, work)?;
-        let built = Arc::new(built);
-        drop(building);
-        hits.keep_arc(work, frame, walk.to_string(), built.clone())?;
-        Ok(built)
+        hits.get(work, walk, |held, work| {
+            let (built, building) = unresolved.hits(&model, work)?;
+            held.join(building);
+            Ok(built)
+        })
     }
 
     fn is_incomplete(&self, node: i32) -> bool {
@@ -2776,28 +2774,23 @@ impl Scope<'_> {
         self.work.steps(ends.len())?;
         let keyed = self.work.take(size_of_val(ends))?;
         let key = (kind.to_string(), ends.to_vec());
-        let frame = match engine.end_totals.find(self.work, &key)? {
-            Lookup::Hit(known) => return Ok(known),
-            Lookup::Build(frame) => frame,
-        };
-        let totals = Arc::new(self.count_ends(engine, kind, ends)?);
-        engine
-            .end_totals
-            .keep_arc(self.work, frame, key, totals.clone())?;
+        let totals = engine.end_totals.get(self.work, &key, |_, work| {
+            Self::count_ends(engine, kind, ends, work)
+        })?;
         drop(keyed);
         Ok(totals)
     }
 
-    fn count_ends(&mut self, engine: &Engine, kind: &str, ends: &[i32]) -> Done<Vec<f64>> {
+    fn count_ends(engine: &Engine, kind: &str, ends: &[i32], work: &mut Work) -> Done<Vec<f64>> {
         let shape_at = engine.space.shape_at(kind)?;
         let (paired, subject) = {
             let shape = engine.space.shape_by(shape_at);
             (shape.paired, shape.subject)
         };
-        let mut totals = Held::with_capacity(ends.len(), self.work)?;
+        let mut totals = Held::with_capacity(ends.len(), work)?;
         if !paired {
             for &node in ends {
-                let total = engine.space.total_by(shape_at, node, self.work)? as f64;
+                let total = engine.space.total_by(shape_at, node, work)? as f64;
                 totals.push(total)?;
             }
             return Ok(totals.into_parts().0);
@@ -2807,9 +2800,7 @@ impl Scope<'_> {
         }
         let (mut totals, held) = totals.into_parts();
         let slot_of = {
-            let mut building = self
-                .work
-                .take(table_bytes_for::<(i32, usize)>(ends.len()))?;
+            let mut building = work.take(table_bytes_for::<(i32, usize)>(ends.len()))?;
             let slot_of: FxMap<i32, usize> = ends
                 .iter()
                 .enumerate()
@@ -2820,10 +2811,10 @@ impl Scope<'_> {
         };
         let spec = &engine.spec;
         if let Some(Level::Walk { walk, .. }) = spec.subjects[subject].levels.last() {
-            let model = engine.model(walk, self.work)?;
-            let identities = model.identities(self.work)?;
+            let model = engine.model(walk, work)?;
+            let identities = model.identities(work)?;
             let space = &engine.space;
-            model.each_hit(ends, self.work, &mut |work, identity, reached| {
+            model.each_hit(ends, work, &mut |work, identity, reached| {
                 let mut total = 0.0;
                 work.steps(identities.sources_of(identity).len())?;
                 for &source in identities.sources_of(identity) {
@@ -2838,7 +2829,7 @@ impl Scope<'_> {
                 Ok(())
             })?;
         } else {
-            engine.each_end(kind, self.work, &mut |end, subjects| {
+            engine.each_end(kind, work, &mut |end, subjects| {
                 if let Some(&slot) = slot_of.0.get(&end) {
                     totals[slot] += subjects as f64;
                 }
@@ -4082,6 +4073,95 @@ mod tests {
         drop(left_open);
         engine.settle();
         assert_eq!((indexed(&first), indexed(&second)), (None, Some(1)));
+    }
+
+    // Runs started at once on a fresh engine keep each entry once: what they
+    // built together is what one cold run builds, whichever built what.
+    #[test]
+    fn runs_at_once_build_each_entry_once() {
+        let overlays = tagged(1.0);
+        let node = Node::parse(
+            r#"{"op":"where","input":{"op":"subjects","kind":"route"},"overlay":"tag","test":"exists","negate":false}"#,
+        )
+        .expect("query");
+        let declared = |name: &str| overlays.declared.get(name).cloned();
+        let spec = Spec::compile(ROUTES).expect("spec");
+        let plan = compile(&spec, &node, &declared, LIMITS).expect("plan");
+        let options = RunOptions {
+            params: Params::default(),
+            limits: LIMITS,
+            meter: Meter {
+                budget: f64::INFINITY,
+                time_limit_ms: f64::INFINITY,
+                memory_limit: f64::INFINITY,
+                asked: Instant::now(),
+            },
+        };
+        let answered = |engine: &Engine| {
+            let mut cursor = engine
+                .start(&node, &plan, &options, overlays.clone())
+                .expect("cursor");
+            let mut items = Vec::new();
+            loop {
+                let chunk = cursor.next(engine, usize::MAX, usize::MAX).expect("chunk");
+                if chunk.end {
+                    let end: serde_json::Value = serde_json::from_str(&chunk.json).expect("JSON");
+                    assert_eq!(end["status"], "ok");
+                    break (items, end["stats"]["built"].as_f64().expect("built"));
+                }
+                items.push(chunk.json);
+            }
+        };
+        let (alone, built) = answered(&engine());
+        for _ in 0..20 {
+            let engine = engine();
+            let start = std::sync::Barrier::new(4);
+            let answers: Vec<_> = std::thread::scope(|scope| {
+                let running: Vec<_> = (0..4)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            answered(&engine)
+                        })
+                    })
+                    .collect();
+                running
+                    .into_iter()
+                    .map(|running| running.join().expect("a run"))
+                    .collect()
+            });
+            assert!(answers.iter().all(|(value, _)| *value == alone));
+            assert_eq!(answers.iter().map(|(_, built)| built).sum::<f64>(), built);
+            let waits = engine.ledger.waits();
+            assert_eq!((waits.waited, waits.refused), (waits.deduplicated, 0));
+        }
+    }
+
+    #[test]
+    fn settles_from_many_threads_while_runs_go_on() {
+        let engine = engine();
+        engine.ledger.set_limit(0.0);
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for at in 0..4 {
+                let (engine, start) = (&engine, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    for round in 0..200 {
+                        let mut work = run_of(engine, f64::INFINITY, f64::INFINITY);
+                        let model = engine.model("route", &mut work).expect("model");
+                        let sources: &[i32] = if (round + at) % 2 == 0 { &[3, 4] } else { &[5] };
+                        engine
+                            .reading(&model, (sources, None), &mut work)
+                            .expect("reading");
+                        drop((work, model));
+                        engine.settle();
+                    }
+                });
+            }
+        });
+        assert_eq!((engine.ledger.entries(), engine.ledger.bytes()), (0, 0));
+        assert!(engine.models.is_empty() && engine.readings.is_empty());
     }
 
     fn three_routes() -> (Engine, Arc<Model>) {

@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Barrier, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Barrier, Mutex, PoisonError};
 use std::time::Instant;
 
 use serde::Deserialize;
 
 use micrograph::{
     Engine, LIMITS, Meter, Node, Overlays, ParamValue, Plan, RUN_CHUNK_BYTES, Records, RunOptions,
-    Spec,
+    Spec, Waits,
 };
 
 use crate::{
@@ -63,18 +63,38 @@ impl Mix {
     }
 
     // Each engine reads the document into records of its own, as a host's engines do.
-    fn engine(&self) -> Result<Mutex<Engine>, String> {
+    fn engine(&self, mode: Mode) -> Result<Shared, String> {
         let bytes =
             std::fs::read(&self.path).map_err(|problem| format!("{}: {problem}", self.path))?;
         let records = Arc::new(Records::parse(&self.spec, bytes).map_err(failed)?);
         let engine = engine_of(&self.spec, records, &self.overlays)?;
         cache_limit(&engine)?;
-        Ok(Mutex::new(engine))
+        Ok(match mode {
+            Mode::Free => Shared::Free(engine),
+            Mode::One | Mode::Many => Shared::Locked(Mutex::new(engine)),
+        })
     }
 }
 
-fn locked<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
-    held.lock().unwrap_or_else(PoisonError::into_inner)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    One,
+    Free,
+    Many,
+}
+
+enum Shared {
+    Locked(Mutex<Engine>),
+    Free(Engine),
+}
+
+impl Shared {
+    fn with<R>(&self, call: impl FnOnce(&Engine) -> R) -> R {
+        match self {
+            Shared::Locked(engine) => call(&engine.lock().unwrap_or_else(PoisonError::into_inner)),
+            Shared::Free(engine) => call(engine),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -108,13 +128,7 @@ impl Ran {
 
 // As a host runs a query: one call at a time on the engine for its start,
 // each chunk and each listing, so runs of other clients interleave between them.
-fn run(
-    mix: &Mix,
-    engine: &Mutex<Engine>,
-    at: usize,
-    limit: f64,
-    ran: &mut Ran,
-) -> Result<(), String> {
+fn run(mix: &Mix, engine: &Shared, at: usize, limit: f64, ran: &mut Ran) -> Result<(), String> {
     let query = &mix.queries[at];
     let asked = Instant::now();
     let meter = Meter {
@@ -132,12 +146,12 @@ fn run(
         limits: LIMITS,
         meter,
     };
-    let mut cursor = locked(engine)
-        .start(&query.node, &query.plan, &options, mix.overlays.clone())
+    let mut cursor = engine
+        .with(|engine| engine.start(&query.node, &query.plan, &options, mix.overlays.clone()))
         .map_err(failed)?;
     loop {
-        let chunk = cursor
-            .next(&locked(engine), RUN_CHUNK_BYTES, usize::MAX)
+        let chunk = engine
+            .with(|engine| cursor.next(engine, RUN_CHUNK_BYTES, usize::MAX))
             .map_err(failed)?;
         if chunk.end {
             let end: End = serde_json::from_str(&chunk.json).map_err(|e| e.to_string())?;
@@ -151,11 +165,10 @@ fn run(
         let sets = chunk.handles.sets.iter();
         let universes = chunk.handles.universes.iter();
         let listings = sets
-            .map(|set| locked(engine).subject_paths(set, meter, usize::MAX))
-            .chain(
-                universes
-                    .map(|universe| locked(engine).universe_listing(universe, meter, usize::MAX)),
-            );
+            .map(|set| engine.with(|engine| engine.subject_paths(set, meter, usize::MAX)))
+            .chain(universes.map(|universe| {
+                engine.with(|engine| engine.universe_listing(universe, meter, usize::MAX))
+            }));
         for listing in listings {
             if listing.map_err(failed)?.starts_with(r#"{"ok":false"#) {
                 ran.fail(format!("{} listing", query.name));
@@ -169,7 +182,7 @@ fn run(
 
 fn rounds(
     mix: &Mix,
-    engine: &Mutex<Engine>,
+    engine: &Shared,
     first: usize,
     rounds: usize,
     limit: f64,
@@ -193,31 +206,49 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
     sorted.get(at).copied().unwrap_or(f64::NAN)
 }
 
+fn waited(before: Waits, after: Waits) -> String {
+    format!(
+        "waits {}, deduplicated {}, refused {}",
+        after.waited - before.waited,
+        after.deduplicated - before.deduplicated,
+        after.refused - before.refused
+    )
+}
+
 fn measure(
     mix: &Mix,
-    shared: bool,
+    mode: Mode,
     clients: usize,
     count: usize,
     counted: bool,
 ) -> Result<(), String> {
-    let engines = (0..if shared { 1 } else { clients })
-        .map(|_| mix.engine())
+    let engines = (0..if mode == Mode::Many { clients } else { 1 })
+        .map(|_| mix.engine(mode))
         .collect::<Result<Vec<_>, _>>()?;
-    let limit = {
-        let engine = locked(&engines[0]);
-        memory_limit(&engine, engine.default_memory_limit())?
+    let limit = engines[0].with(|engine| memory_limit(engine, engine.default_memory_limit()))?;
+    let warmers = if mode == Mode::Free {
+        clients
+    } else {
+        engines.len()
     };
     let cold = Instant::now();
+    peak_from_now();
     std::thread::scope(|scope| {
-        let warming: Vec<_> = engines
-            .iter()
-            .map(|engine| scope.spawn(move || rounds(mix, engine, 0, 1, limit)))
+        let warming: Vec<_> = (0..warmers)
+            .map(|client| {
+                let engine = &engines[client % engines.len()];
+                let first = client * mix.queries.len() / warmers;
+                scope.spawn(move || rounds(mix, engine, first, 1, limit))
+            })
             .collect();
         warming
             .into_iter()
             .try_for_each(|warming| joined(warming).map(drop))
     })?;
     let cold_ms = cold.elapsed().as_secs_f64() * 1000.0;
+    let cold_peak = peak();
+    let waits_of = |engine: &Shared| engine.with(|engine| engine.ledger().waits());
+    let cold_waits = waits_of(&engines[0]);
     let start = peak_from_now();
     let barrier = Barrier::new(clients + 1);
     let (ran, wall) = std::thread::scope(|scope| {
@@ -244,7 +275,7 @@ fn measure(
     let runs_peak = peak().saturating_sub(start);
     let cache: usize = engines
         .iter()
-        .map(|engine| locked(engine).ledger().bytes())
+        .map(|engine| engine.with(|engine| engine.ledger().bytes()))
         .sum();
     let mut by_query = vec![Vec::new(); mix.queries.len()];
     for &(at, ms) in &ran.ms {
@@ -257,21 +288,31 @@ fn measure(
     }
     let mut ms: Vec<f64> = ran.ms.iter().map(|&(_, ms)| ms).collect();
     ms.sort_by(f64::total_cmp);
-    let (mode, warmed) = match shared {
-        true => ("one engine", "cold round"),
-        false => ("engines", "cold rounds at once"),
+    let (name, warmed) = match mode {
+        Mode::One => ("one engine", "cold round"),
+        Mode::Free => ("one engine at once", "cold rounds at once"),
+        Mode::Many => ("engines", "cold rounds at once"),
     };
     let bytes = match counted {
         true => format!(
-            " | runs peak {} MB, counted peak {} MB, cache {} MB",
+            " | runs peak {} MB, counted peak {} MB, cold counted peak {} MB, cache {} MB",
             mb(runs_peak as f64),
             mb((start + runs_peak) as f64),
+            mb(cold_peak as f64),
             mb(cache as f64)
         ),
         false => String::new(),
     };
+    let waits = match mode {
+        Mode::Free => format!(
+            " | cold {}; warm {}",
+            waited(Waits::default(), cold_waits),
+            waited(cold_waits, waits_of(&engines[0]))
+        ),
+        Mode::One | Mode::Many => String::new(),
+    };
     println!(
-        "{mode} k={clients}: runs {} in {wall:.2} s, {:.2} runs/s, median {:.1} ms, p90 {:.1} ms, mix {mix_ms:.1} ms, {warmed} {cold_ms:.0} ms{bytes}{}",
+        "{name} k={clients}: runs {} in {wall:.2} s, {:.2} runs/s, median {:.1} ms, p90 {:.1} ms, mix {mix_ms:.1} ms, {warmed} {cold_ms:.0} ms{bytes}{waits}{}",
         ms.len(),
         ms.len() as f64 / wall,
         quantile(&ms, 0.5),
@@ -293,10 +334,11 @@ fn failures(failed: &BTreeMap<String, usize>) -> String {
 }
 
 pub fn concurrent(dir: &str, mode: &str, clients: &str, rounds: usize) -> Result<(), String> {
-    let shared = match mode {
-        "one" => true,
-        "many" => false,
-        _ => return Err(format!("The mode is one or many, not {mode}")),
+    let mode = match mode {
+        "one" => Mode::One,
+        "free" => Mode::Free,
+        "many" => Mode::Many,
+        _ => return Err(format!("The mode is one, free or many, not {mode}")),
     };
     let clients: Vec<usize> = clients
         .split(',')
@@ -319,7 +361,7 @@ pub fn concurrent(dir: &str, mode: &str, clients: &str, rounds: usize) -> Result
         mix.queries.len()
     );
     for count in clients {
-        measure(&mix, shared, count, rounds, counted)?;
+        measure(&mix, mode, count, rounds, counted)?;
     }
     Ok(())
 }

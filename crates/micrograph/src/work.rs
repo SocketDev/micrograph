@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::cache::{Cost, Ledger, Part, next_entry};
+use crate::cache::{Cost, Ledger, Part, Pins};
 use crate::util::bytes::{HeapBytes, exact, grown_table, table_bytes};
 use crate::util::hybrid::{Chunk, Chunks, Words};
 use crate::util::js::number;
@@ -234,7 +234,7 @@ struct Replay {
 impl Replay {
     fn of(
         &mut self,
-        ledger: &Ledger,
+        pins: &Pins<'_>,
         used: &FxHashSet<u64>,
         id: u64,
         cost: &Cost,
@@ -256,7 +256,7 @@ impl Replay {
                         continue;
                     }
                     let at = level + self.added - start + own;
-                    if !ledger.alive(*dep) || !self.of(ledger, used, *dep, built, at) {
+                    if !pins.alive(*dep) || !self.of(pins, used, *dep, built, at) {
                         return false;
                     }
                 }
@@ -265,6 +265,15 @@ impl Replay {
         self.added += cost.held;
         true
     }
+}
+
+/// Whether a run may use a kept entry: it did or now does, it cannot pay
+/// for it, or an entry its build used is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Use {
+    Used,
+    Short,
+    Gone,
 }
 
 fn millis(elapsed: Duration) -> f64 {
@@ -1005,8 +1014,9 @@ impl Work {
     /// Whether the run may use the kept entry `id`: once it is charged what
     /// building it cost, unless it used it before. A run that cannot pay
     /// builds it again instead, failing as that build would, and so does one
-    /// whose entry's build used another that is gone.
-    pub(crate) fn found(&mut self, id: u64, cost: &Arc<Cost>) -> Done<bool> {
+    /// whose entry's build used another that is gone. What it uses is pinned
+    /// while the ledger is held, so no settle drops it between.
+    pub(crate) fn found(&mut self, id: u64, cost: &Arc<Cost>) -> Done<Use> {
         let seen = self
             .frames
             .last()
@@ -1016,28 +1026,54 @@ impl Work {
                 self.interrupt();
                 self.resumed(id, cost.clone());
             }
-            return Ok(true);
+            return Ok(Use::Used);
         }
         let level = self.live.now() as i64;
-        let mut replay = Replay {
-            peak: level,
-            ..Replay::default()
+        let fits = |replay: &Replay| {
+            self.spent + replay.steps <= self.limit && replay.peak as f64 <= self.live.limit
         };
-        let whole = replay.of(&self.ledger, &self.used, id, cost, level);
-        if !whole || self.spent + replay.steps > self.limit || replay.peak as f64 > self.live.limit
-        {
-            return Ok(false);
+        let replay = match self.pinned(id, cost, level, fits) {
+            Ok(replay) => replay,
+            Err(refused) => return Ok(refused),
+        };
+        if let Err(fail) = self.charged(&replay) {
+            self.ledger.unpin(replay.new.into_iter());
+            return Err(fail);
         }
-        self.interrupt();
-        self.step(replay.steps)?;
-        self.live.raise(replay.peak as usize);
-        self.holding.add(replay.added as usize)?;
-        self.ledger.pin(&replay.new);
         self.used.extend(replay.new);
         if !seen {
             self.resumed(id, cost.clone());
         }
-        Ok(true)
+        Ok(Use::Used)
+    }
+
+    fn pinned(
+        &self,
+        id: u64,
+        cost: &Cost,
+        level: i64,
+        fits: impl FnOnce(&Replay) -> bool,
+    ) -> Result<Replay, Use> {
+        let mut replay = Replay {
+            peak: level,
+            ..Replay::default()
+        };
+        let mut pins = self.ledger.pinning();
+        if !replay.of(&pins, &self.used, id, cost, level) {
+            return Err(Use::Gone);
+        }
+        if !fits(&replay) {
+            return Err(Use::Short);
+        }
+        pins.pin(&replay.new);
+        Ok(replay)
+    }
+
+    fn charged(&mut self, replay: &Replay) -> Done<()> {
+        self.interrupt();
+        self.step(replay.steps)?;
+        self.live.raise(replay.peak as usize);
+        self.holding.add(replay.added as usize)
     }
 
     /// Begins building an entry, within the build of any entry under way.
@@ -1120,8 +1156,8 @@ impl Work {
     }
 
     /// Ends the build `frame` began, the run holding `bytes` for the entry
-    /// besides what its tickets count, and what that build cost.
-    pub(crate) fn close(&mut self, frame: Frame, bytes: usize) -> Done<(u64, Arc<Cost>)> {
+    /// besides what its tickets count; what that build cost.
+    pub(crate) fn closed(&mut self, frame: Frame, bytes: usize) -> Done<Arc<Cost>> {
         self.abandon(frame.depth);
         let building = self.frames.last_mut().expect("a build under way");
         let chunks: usize = building.chunks.iter().map(Chunks::named).sum();
@@ -1131,11 +1167,7 @@ impl Work {
         let mut building = self.frames.pop().expect("a build under way");
         let added = bytes + chunks + USED_BYTES;
         if let Err(fail) = self.holding.add(added) {
-            if let Some(outer) = self.frames.last_mut() {
-                outer.steps = self.spent;
-                outer.open = true;
-                self.live.mark.store(self.live.now(), Ordering::Relaxed);
-            }
+            self.reopened();
             return Err(fail);
         }
         let end = match building.parts.last() {
@@ -1150,14 +1182,53 @@ impl Work {
                 end,
             },
         );
-        let cost = Arc::new(Cost {
+        Ok(Arc::new(Cost {
             parts: building.parts.into_boxed_slice(),
             held: end,
-        });
-        let id = next_entry();
+        }))
+    }
+
+    fn reopened(&mut self) {
+        if let Some(outer) = self.frames.last_mut() {
+            outer.steps = self.spent;
+            outer.open = true;
+            self.live.mark.store(self.live.now(), Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn kept(&mut self, id: u64, cost: Arc<Cost>) {
         self.used.insert(id);
+        self.resumed(id, cost);
+    }
+
+    /// Ends the build `frame` began by using the equal entry `id` another
+    /// run kept meanwhile, which the build around it uses instead.
+    pub(crate) fn adopted(
+        &mut self,
+        frame: Frame,
+        bytes: usize,
+        id: u64,
+        cost: &Arc<Cost>,
+    ) -> Done<()> {
+        self.closed(frame, bytes)?;
+        if !self.used.contains(&id)
+            && let Ok(replay) = self.pinned(id, cost, 0, |_| true)
+        {
+            self.used.extend(replay.new);
+        }
         self.resumed(id, cost.clone());
-        Ok((id, cost))
+        Ok(())
+    }
+
+    /// Ends the build `frame` began without keeping it: it is part of the
+    /// build around it, and the run holds `bytes` for what it built.
+    pub(crate) fn inlined(&mut self, frame: Frame, bytes: usize) -> Done<()> {
+        let Some(outer) = frame.depth.checked_sub(1) else {
+            self.closed(frame, bytes)?;
+            return Ok(());
+        };
+        self.abandon(outer);
+        self.holding.add(bytes)
     }
 
     /// Ends the run's use of the cache: what it used may go.
@@ -1209,11 +1280,7 @@ impl Work {
 
     fn check_clock(&mut self) -> Done<()> {
         if self.ms() > self.time_limit_ms {
-            return Err(budget_error(
-                &self.operator,
-                self.time_limit_ms,
-                Budget::Time,
-            ));
+            return Err(self.out_of_time());
         }
         Ok(())
     }
@@ -1271,6 +1338,15 @@ impl Work {
 
     pub fn left(&self) -> f64 {
         (self.limit - self.spent).max(0.0)
+    }
+
+    /// The wall time the run has left, if it has a time limit.
+    pub(crate) fn time_left(&self) -> Option<Duration> {
+        Duration::try_from_secs_f64((self.time_limit_ms - self.ms()).max(0.0) / 1000.0).ok()
+    }
+
+    pub(crate) fn out_of_time(&self) -> Fail {
+        budget_error(&self.operator, self.time_limit_ms, Budget::Time)
     }
 }
 
