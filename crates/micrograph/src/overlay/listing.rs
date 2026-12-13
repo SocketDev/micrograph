@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::graph::layout::laid_out;
-use crate::overlay::declarations::{Declared, declaration_of};
+use crate::overlay::declarations::Declared;
 use crate::overlay::error::{Read, Refusal};
 use crate::overlay::load::{Document, read_document, space_spot};
 use crate::overlay::ordered::Json;
@@ -90,16 +90,7 @@ pub fn document_overlays(
     let overlays = keyed
         .into_iter()
         .map(|(key, (owner, subject, repeatable))| {
-            let declaration = match &owner.declared {
-                Some(declared) => declared.clone(),
-                None => {
-                    let built_in = owners
-                        .built_ins
-                        .get(&owner.name)
-                        .expect("an undeclared overlay is a built-in");
-                    declaration_of(&owner.name, built_in)
-                }
-            };
+            let declaration = owners.declaration(owner);
             DocumentOverlay {
                 key,
                 name: owner.name.clone(),

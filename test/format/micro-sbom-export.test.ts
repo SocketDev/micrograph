@@ -2,7 +2,14 @@ import { describe, expect, it } from 'vitest'
 
 import { macrographText, microSBOMMacrograph } from '../../src/format/macrograph.js'
 import { exportMicroSBOM } from '../../src/format/micro-sbom-export.js'
+import { importMicroSBOM } from '../../src/format/micro-sbom-import.js'
+import {
+  MICRO_SBOM_OVERLAYS,
+  MICRO_SBOM_OVERLAY_DECLARATIONS,
+  defineGraphOverlayRegistry,
+} from '../../src/overlay/overlay-registry.js'
 import { MicroSBOMOverlays } from '../../src/overlay/overlay.js'
+import { lockfileDocument } from '../helpers/test-corpus-documents.js'
 import { EXPORT_EXAMPLES } from '../helpers/test-export-reference.js'
 import {
   GENERATED_REGISTRY,
@@ -11,9 +18,10 @@ import {
   twoProducers,
   withValues,
 } from '../helpers/test-generated-values.js'
-import { identity } from '../helpers/test-utils.js'
+import { GUAVA, identity, reactor } from '../helpers/test-utils.js'
 
 import type { MicroSBOMExportOptions } from '../../src/format/micro-sbom-export.js'
+import type { GraphOverlayRegistry } from '../../src/overlay/overlay-registry.js'
 import type { GeneratedValues } from '../helpers/test-generated-values.js'
 
 async function text(
@@ -38,6 +46,26 @@ async function micrographText(
     chunks.push(chunk)
   }
   return chunks.join('')
+}
+
+// Registers some overlays GENERATED_REGISTRY declares, but not its shared type.
+const PRODUCERS_AND_WORKSPACES = defineGraphOverlayRegistry({
+  ...MICRO_SBOM_OVERLAY_DECLARATIONS,
+  'test.producer': { subject: 'producer', repeatable: false, value: { type: 'json' } },
+  'test.workspace': { subject: 'workspace', repeatable: false, value: { type: 'json' } },
+})
+
+type Open = <Values>(registry: GraphOverlayRegistry<Values>) => Promise<MicroSBOMOverlays<string, Values>>
+
+async function exported<Values>(
+  overlays: MicroSBOMOverlays<string, Values>,
+  grow: boolean,
+  encoding: 'micrograph' | 'macrograph',
+): Promise<string> {
+  if (grow) {
+    reactor(overlays.store)
+  }
+  return exportedText(overlays, { encoding })
 }
 
 async function expectWhole(
@@ -92,4 +120,38 @@ describe('exportMicroSBOM', () => {
       ).rejects.toThrow(RangeError)
     }
   })
+})
+
+describe('exportMicroSBOM of overlays a document declares', () => {
+  const build = async () => {
+    const overlays = await withValues((await lockfileDocument(1, 2, false)).written, 1)
+    return {
+      micrograph: await exportedText(overlays, { encoding: 'micrograph' }),
+      macrograph: await exportedText(overlays, { encoding: 'macrograph' }),
+    }
+  }
+  let built: ReturnType<typeof build> | undefined
+  const written = () => (built ??= build())
+  const opens: [string, Open][] = [
+    ['load', async registry => MicroSBOMOverlays.load((await written()).micrograph, identity, registry)],
+    ['import', async registry => importMicroSBOM((await written()).macrograph, identity, registry)],
+  ]
+  for (const [read, open] of opens) {
+    for (const grow of [false, true]) {
+      for (const encoding of ['micrograph', 'macrograph'] as const) {
+        it(`writes a ${encoding} after ${read}${grow ? ' and growth' : ''} as a registry that has them`, async () => {
+          const expected = await exported(await open(GENERATED_REGISTRY), grow, encoding)
+          expect(expected).toContain('test.lists')
+          if (grow) {
+            expect(expected).toContain(GUAVA)
+          } else {
+            expect(expected).toBe((await written())[encoding])
+          }
+          for (const registry of [MICRO_SBOM_OVERLAYS, PRODUCERS_AND_WORKSPACES]) {
+            expect(await exported(await open(registry), grow, encoding)).toBe(expected)
+          }
+        })
+      }
+    }
+  }
 })

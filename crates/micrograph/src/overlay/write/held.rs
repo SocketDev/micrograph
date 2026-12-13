@@ -5,7 +5,7 @@ use std::sync::Arc;
 use foldhash::fast::RandomState;
 
 use crate::overlay::chunks::{MAX_VALUE_DEPTH, deeper};
-use crate::overlay::declarations::{ReadDeclarations, declaration_of, read_declarations};
+use crate::overlay::declarations::{ReadDeclarations, read_declarations};
 use crate::overlay::error::{Read, refused};
 use crate::overlay::json::layered::{Layered, Top};
 use crate::overlay::json::{Id, Pool, ValueCopies, Values};
@@ -924,11 +924,9 @@ impl Held {
                     "No one overlay pairs with loaded overlay {read}"
                 ))?);
             };
-            let digest = &declaration_of(&held.name, &held.spec).digest;
+            let digest = &self.owners.declaration(held).digest;
             let owner = loaded.owners.owner(&overlay.key);
-            if !owner
-                .is_some_and(|owner| declaration_of(&owner.name, &owner.spec).digest == *digest)
-            {
+            if !owner.is_some_and(|owner| loaded.owners.declaration(owner).digest == *digest) {
                 return Ok(error(format!(
                     "Overlay {} was read under another declaration than it is held under",
                     self.owners.written(&held.key)
@@ -1317,8 +1315,12 @@ mod tests {
     ]}"#;
 
     fn registry(spec: &Spec) -> Registry {
+        registry_of(spec, &[OVERLAYS, MORE])
+    }
+
+    fn registry_of(spec: &Spec, sources: &[&str]) -> Registry {
         let subjects: Vec<String> = spec.subjects.iter().map(|s| s.name.clone()).collect();
-        Registry::compile(&[OVERLAYS, MORE], &subjects).expect("a registry")
+        Registry::compile(sources, &subjects).expect("a registry")
     }
 
     // An overlay of each subject kind, and whether it holds one value.
@@ -1425,34 +1427,73 @@ mod tests {
         }
     }
 
+    type Opened = (Store, Arc<Numbering>, Loaded, Held, Vec<(usize, usize)>);
+
     // `document` loaded, and its overlays held as their keys' by index in the loaded ones.
-    fn loaded(
+    fn loaded(spec: &Arc<Spec>, document: &str) -> Opened {
+        let registry = registry(spec);
+        loaded_under(spec, document, &registry, &registry)
+    }
+
+    // `document`'s declaration block, by members' names.
+    fn declaration_block(spec: &Spec, document: &str) -> String {
+        let document: serde_json::Value = serde_json::from_str(document).expect("a document");
+        let named = |record: &serde_json::Value| {
+            let record = record.as_object().expect("a declaration");
+            let named = record.iter().map(|(key, value)| {
+                let names = &spec.declarations.keys;
+                let (name, _) = names.iter().find(|(_, of)| of == key).expect("a member");
+                (name.clone(), value.clone())
+            });
+            serde_json::Value::Object(named.collect())
+        };
+        match &document[&spec.declarations.key] {
+            serde_json::Value::Array(records) => {
+                serde_json::Value::Array(records.iter().map(named).collect()).to_string()
+            }
+            _ => "[]".to_string(),
+        }
+    }
+
+    // `document` loaded under `registry`, each overlay it lacks owned by its
+    // key and its declaration in the document, as a host owns it.
+    fn loaded_under(
         spec: &Arc<Spec>,
         document: &str,
-    ) -> (Store, Arc<Numbering>, Loaded, Held, Vec<(usize, usize)>) {
+        registry: &Registry,
+        built_ins: &Registry,
+    ) -> Opened {
         let mut store = Store::new(spec.clone());
         let numbering = store.load(document.as_bytes()).expect("a document");
         let records = store
             .prefix(store.size())
             .and_then(|prefix| prefix.numbered_records(&numbering))
             .expect("records");
-        let registry = registry(spec);
         let loaded = crate::overlay::load::load(
             spec.clone(),
             document.as_bytes(),
             records,
-            &registry,
-            registry.clone(),
+            registry,
+            built_ins.clone(),
             crate::overlay::load::LoadOptions::default(),
         )
         .unwrap_or_else(|_| panic!("overlays"));
-        let held = Held::new(&registry, registry.clone()).expect("overlays");
+        let mut held = Held::new(registry, built_ins.clone()).expect("overlays");
+        let block = declaration_block(spec, document);
         let pairs = (0..loaded.overlays.len())
             .map(|at| {
-                (
-                    held.overlay(&loaded.overlays[at].key).expect("an overlay"),
-                    at,
-                )
+                let key = &loaded.overlays[at].key;
+                let owner = loaded.owners.owner(key).expect("an owner");
+                let overlay = match (owner.registered, &owner.declared) {
+                    (false, Some(declared)) => {
+                        let at = loaded.owners.declaration_index(declared);
+                        let at = at.expect("a declaration read");
+                        held.own(key, &declared.name, Some((&block, at)), &store)
+                            .expect("an overlay")
+                    }
+                    _ => held.overlay(key).expect("an overlay"),
+                };
+                (overlay, at)
             })
             .collect();
         (store, numbering, loaded, held, pairs)
@@ -1531,9 +1572,18 @@ mod tests {
         change: Change,
         write: fn(&mut Store, &mut Held, Below) -> String,
     ) -> (String, String) {
+        written_both_by(&|| loaded(spec, document), spec, change, write)
+    }
+
+    fn written_both_by(
+        open: &dyn Fn() -> Opened,
+        spec: &Arc<Spec>,
+        change: Change,
+        write: fn(&mut Store, &mut Held, Below) -> String,
+    ) -> (String, String) {
         let mut written = Vec::new();
         for pulled in [false, true] {
-            let (mut store, numbering, mut loaded, mut held, pairs) = loaded(spec, document);
+            let (mut store, numbering, mut loaded, mut held, pairs) = open();
             change(&mut store, &mut held, &mut loaded, &numbering, &pairs);
             if pulled {
                 for &(overlay, at) in &pairs {
@@ -1617,6 +1667,8 @@ mod tests {
             .expect("a value");
     }
 
+    const ANOTHER: &str = r#"{"spec":"micro-sbom","version":1,"m":[{"k":"a"}],"w":[{"m":[0],"r":0}],"p":[{"t":"example","w":[0]}]}"#;
+
     #[test]
     fn writes_loaded_values_beneath_held_ones_as_pulled_ones() {
         let (layered, pulled) = layered_and_pulled(&|_, _, _, _, _| {});
@@ -1629,9 +1681,8 @@ mod tests {
     #[test]
     fn writes_loaded_values_by_path_once_the_store_grew() {
         let (layered, pulled) = layered_and_pulled(&|store, held, loaded, numbering, pairs| {
-            let another = r#"{"spec":"micro-sbom","version":1,"m":[{"k":"a"}],"w":[{"m":[0],"r":0}],"p":[{"t":"example","w":[0]}]}"#;
             store
-                .add_document(another.as_bytes(), false)
+                .add_document(ANOTHER.as_bytes(), false)
                 .expect("a document");
             let grown = store.numbering(store.size()).expect("a numbering");
             let [.., first, _] = nodes(&store.shared_spec().clone(), numbering);
@@ -1719,9 +1770,8 @@ mod tests {
             numbering: &Numbering,
             pairs: &[(usize, usize)],
         ) {
-            let another = r#"{"spec":"micro-sbom","version":1,"m":[{"k":"a"}],"w":[{"m":[0],"r":0}],"p":[{"t":"example","w":[0]}]}"#;
             store
-                .add_document(another.as_bytes(), false)
+                .add_document(ANOTHER.as_bytes(), false)
                 .expect("a document");
             let grown = store.numbering(store.size()).expect("a numbering");
             assert!(grown.tables != numbering.tables);
@@ -1748,6 +1798,137 @@ mod tests {
             let (layered, pulled) = written_both(&spec, &document, change, macrograph);
             assert_eq!(layered, pulled);
         }
+    }
+
+    const DECLARED: &str = r#"{"types":{"t.note":{"type":"string"}},"shared":["t.note"],"overlays":[
+        {"name":"t.first","subject":"producer","repeatable":false,"value":{"type":"string"},"written":true},
+        {"name":"t.lists","subject":"member","repeatable":false,"value":{"type":"list","items":{"ref":"t.note"}},"written":true},
+        {"name":"t.tag","subject":"workspace","repeatable":false,"value":{"type":"string"},"written":true}
+    ]}"#;
+
+    const TAGGED: &str = r#"{"overlays":[
+        {"name":"t.tag","subject":"workspace","repeatable":false,"value":{"type":"string"},"written":true}
+    ]}"#;
+
+    // A document declaring DECLARED's overlays, with values of each.
+    fn declared() -> (Arc<Spec>, String) {
+        let spec = Arc::new(Spec::compile(SPEC).expect("a spec"));
+        let mut store = Store::new(spec.clone());
+        let numbering = store.load(located(false).as_bytes()).expect("a document");
+        let node = |kind: &str, at: usize| {
+            numbering.tables[spec.kind_named(kind).expect("a kind")]
+                .get(at)
+                .expect("a node")
+        };
+        let registry = registry_of(&spec, &[OVERLAYS, DECLARED]);
+        let mut held = Held::new(&registry, registry_of(&spec, &[OVERLAYS])).expect("overlays");
+        let p = node("producer", 0);
+        held.set(&store, "t.first", &[p], r#""one""#)
+            .expect("a value");
+        for at in 0..2 {
+            held.set(
+                &store,
+                "t.tag",
+                &[p, node("workspace", at)],
+                &format!(r#""w{at}""#),
+            )
+            .expect("a value");
+        }
+        for at in (0..240).step_by(2) {
+            let path = [p, node("workspace", at / 120), node("member", at)];
+            let value = format!(r#"["n{}","n{}"]"#, at % 3, at % 5);
+            held.set(&store, "t.lists", &path, &value).expect("a value");
+        }
+        (spec, held.document(&mut store).expect("a document"))
+    }
+
+    // The store grown by another document, and a held claim of a declared
+    // overlay on a subject with a loaded one.
+    fn grown_declared(
+        store: &mut Store,
+        held: &mut Held,
+        loaded: &mut Loaded,
+        numbering: &Numbering,
+        pairs: &[(usize, usize)],
+    ) {
+        store
+            .add_document(ANOTHER.as_bytes(), false)
+            .expect("a document");
+        let [p, _, w1, first, _] = nodes(&store.shared_spec().clone(), numbering);
+        let lists = loaded
+            .owners
+            .all()
+            .iter()
+            .find(|owner| owner.name == "t.lists");
+        let key = lists.expect("a loaded overlay").key.clone();
+        let overlay = held.overlay(&key).expect("an overlay");
+        let &pair = pairs
+            .iter()
+            .find(|&&(at, _)| at == overlay)
+            .expect("a loaded overlay");
+        pull(store, held, loaded, numbering, pair, &[p, w1, first]);
+        held.set_at(store, overlay, &[p, w1, first], r#"["n9"]"#, true)
+            .expect("a claim");
+    }
+
+    // Under registries lacking all of DECLARED, all but `t.tag`, and none.
+    fn declared_written(
+        change: Change,
+        write: fn(&mut Store, &mut Held, Below) -> String,
+    ) -> (String, Vec<String>) {
+        let (spec, document) = declared();
+        let built_ins = registry_of(&spec, &[OVERLAYS]);
+        let mut written = Vec::new();
+        for sources in [&[OVERLAYS][..], &[OVERLAYS, TAGGED], &[OVERLAYS, DECLARED]] {
+            let registry = registry_of(&spec, sources);
+            let open = || loaded_under(&spec, &document, &registry, &built_ins);
+            let (_, _, loaded, held, _) = open();
+            let note = |owners: &Owners| {
+                let note = owners.all().iter().find(|owner| owner.name == "t.note");
+                note.map(|owner| (owner.key.clone(), owner.registered))
+            };
+            let (held, loaded) = (note(&held.owners), note(&loaded.owners));
+            assert!(
+                held != loaded || loaded.is_some_and(|(_, registered)| registered),
+                "the held and the loaded overlays key a shared type the registry lacks apart"
+            );
+            let (layered, pulled) = written_both_by(&open, &spec, change, write);
+            assert_eq!(layered, pulled);
+            written.push(layered);
+        }
+        (document, written)
+    }
+
+    #[test]
+    fn writes_a_micrograph_of_declared_overlays_the_registry_lacks() {
+        let (document, written) = declared_written(&|_, _, _, _, _| {}, micrograph);
+        assert!(written.iter().all(|each| *each == document));
+    }
+
+    #[test]
+    fn writes_a_micrograph_of_declared_overlays_the_registry_lacks_once_grown() {
+        let (_, written) = declared_written(&grown_declared, micrograph);
+        assert!(
+            written
+                .iter()
+                .all(|each| *each == written[0] && each.contains("n9"))
+        );
+    }
+
+    #[test]
+    fn writes_a_macrograph_of_declared_overlays_the_registry_lacks() {
+        let (_, written) = declared_written(&|_, _, _, _, _| {}, macrograph);
+        assert!(written.iter().all(|each| *each == written[0]));
+    }
+
+    #[test]
+    fn writes_a_macrograph_of_declared_overlays_the_registry_lacks_once_grown() {
+        let (_, written) = declared_written(&grown_declared, macrograph);
+        assert!(
+            written
+                .iter()
+                .all(|each| *each == written[0] && each.contains("n9"))
+        );
     }
 
     #[test]
