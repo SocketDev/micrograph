@@ -11,11 +11,6 @@ const INT: usize = size_of::<u32>();
 
 pub type Dominated = (Option<i32>, i32);
 
-// §1 enters a read at all its roots at once, so a vertex put before them, its entry, dominates
-// the read, and a state of it dominates within it what it does from the entry. Each read is
-// searched apart, and only its entry and the states above its crossings join the graph that
-// orders the reads.
-
 // Numbered in depth-first order from vertex 0, as Lengauer and Tarjan's steps 2 to 4 need.
 struct Flow {
     parent: Vec<u32>,
@@ -32,9 +27,6 @@ struct Reads {
     held: Ticket,
 }
 
-// Vertex 0, each read's entry as `(read, -1)`, and the states above a read's crossings, with
-// edges from a state to those it immediately dominates within its read and to the entries its
-// crossings reach.
 struct Entries {
     of: Vec<(i32, i32)>,
     edges: Vec<(u32, u32)>,
@@ -376,7 +368,6 @@ fn known(chain_of: &[u32], chained: &FxMap<(i32, i32), u32>, vertex: Vertex) -> 
 
 type Vertex = (i32, i32, Option<u32>);
 
-// A target's dominators nearest first: the states of `path`, then the kept vertices above `at`.
 struct Up<'a> {
     of: &'a [(i32, i32)],
     above: &'a [u32],
@@ -416,8 +407,6 @@ impl Iterator for Up<'_> {
     }
 }
 
-// A tree rooted at vertex 0: spans in a preorder, each holding its descendants', and ancestors
-// by powers of two.
 struct Ancestry {
     first: Vec<u32>,
     last: Vec<u32>,
