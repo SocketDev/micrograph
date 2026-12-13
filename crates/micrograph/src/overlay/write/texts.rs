@@ -1,39 +1,20 @@
-use std::cmp::Ordering;
-
 use crate::overlay::json::{Id, Pool};
 use crate::util::js::compare_code_units;
-use crate::util::seeded::HashMap;
 
-/// Values' canonical JSON (§6), each written once while writing.
-#[derive(Default)]
-pub struct Texts {
-    texts: HashMap<Id, String>,
-}
-
-impl Texts {
-    pub fn order(&self, x: &Id, y: &Id) -> Ordering {
-        compare_code_units(&self.texts[x], &self.texts[y])
+/// Sorts `ids` by their canonical JSON (§6), written for this sort only.
+pub fn sort(pool: &Pool, ids: &mut [Id]) {
+    if ids.len() < 2 {
+        return;
     }
-
-    pub fn sort(&mut self, pool: &Pool, ids: &mut [Id]) {
-        self.know(pool, ids.iter().copied());
-        let mut keyed: Vec<(&str, Id)> = ids
-            .iter()
-            .map(|id| (self.texts[id].as_str(), *id))
-            .collect();
-        keyed.sort_by(|(x, _), (y, _)| compare_code_units(x, y));
-        for (slot, (_, id)) in ids.iter_mut().zip(keyed) {
-            *slot = id;
-        }
+    let mut text = String::new();
+    let mut keyed = Vec::with_capacity(ids.len());
+    for &id in ids.iter() {
+        let start = text.len();
+        pool.write(id, &mut text);
+        keyed.push((start, text.len(), id));
     }
-
-    pub fn text(&mut self, pool: &Pool, id: Id) -> &str {
-        self.texts.entry(id).or_insert_with(|| pool.canonical(id))
-    }
-
-    pub fn know(&mut self, pool: &Pool, ids: impl Iterator<Item = Id>) {
-        for id in ids {
-            self.texts.entry(id).or_insert_with(|| pool.canonical(id));
-        }
+    keyed.sort_by(|x, y| compare_code_units(&text[x.0..x.1], &text[y.0..y.1]));
+    for (slot, (_, _, id)) in ids.iter_mut().zip(keyed) {
+        *slot = id;
     }
 }

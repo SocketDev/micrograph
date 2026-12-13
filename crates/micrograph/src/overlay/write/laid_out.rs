@@ -6,7 +6,6 @@ use crate::overlay::load::{Loaded, LoadedOverlay};
 use crate::overlay::registry::Declaration;
 use crate::overlay::trees::Trees;
 use crate::overlay::write::forms::{Estimate, digits, estimate};
-use crate::overlay::write::texts::Texts;
 use crate::overlay::write::{Lay, Layout, WrittenOverlays, write_overlays};
 use crate::util::seeded::HashMap;
 
@@ -358,7 +357,7 @@ pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
         add_by_kind(&mut kinds, &overlay.kind, &owner.key, cursor);
     }
     let spec = trees.spec().clone();
-    write_overlays(&spec, owners, pool, &held, Texts::default(), |lay| {
+    write_overlays(&spec, owners, pool, &held, |lay| {
         layouts_of(trees, kinds, lay)
     })
 }

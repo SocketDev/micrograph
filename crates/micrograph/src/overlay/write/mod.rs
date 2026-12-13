@@ -23,7 +23,6 @@ use self::declarations::{Placed, place};
 use self::forms::{Form, digits, lay_out};
 use self::items::{ItemWriter, Written};
 use self::pool::{ChunkPool, Element, Placed as Chunked};
-use self::texts::Texts;
 
 pub use self::laid_out::write_loaded;
 
@@ -65,7 +64,6 @@ struct Writer<'a> {
     owners: &'a Owners,
     placed: Placed,
     pool: &'a mut Pool,
-    texts: Texts,
     items: ItemWriter,
     chunks: ChunkPool,
     scoped: Vec<Scoped>,
@@ -157,11 +155,8 @@ impl Writer<'_> {
         claims: &[(usize, Id)],
     ) -> Done<()> {
         let subjects = listed.len();
-        let later = claims.iter().map(|&(_, value)| value);
-        self.texts
-            .know(self.pool, listed.clone().flatten().chain(later));
-        let texts = &self.texts;
-        let Some(form) = lay_out(listed, claims, |x, y| texts.order(x, y)) else {
+        let pool = &*self.pool;
+        let Some(form) = lay_out(listed, claims, |values| texts::sort(pool, values)) else {
             return Ok(());
         };
         let members = match form {
@@ -210,7 +205,7 @@ impl Writer<'_> {
         let space = self.items.space_of(name, type_);
         Ok(
             match self.items.written(self.pool, name, space, type_, value)? {
-                Written::Value(id) => self.texts.text(self.pool, id).len() as u64,
+                Written::Value(id) => self.pool.canonical(id).len() as u64,
                 Written::Number(number) => digits(number),
                 Written::Numbers(numbers) => {
                     numbers
@@ -300,7 +295,6 @@ pub fn write_overlays(
     owners: &Owners,
     pool: &mut Pool,
     held: &[(String, Vec<Id>)],
-    texts: Texts,
     walk: impl FnOnce(&mut dyn Lay) -> Read<()>,
 ) -> Read<WrittenOverlays> {
     let mut types: HashMap<String, Type> = HashMap::default();
@@ -321,7 +315,6 @@ pub fn write_overlays(
         owners,
         placed,
         pool,
-        texts,
         items: ItemWriter::default(),
         chunks: ChunkPool::default(),
         scoped: Vec::new(),
@@ -337,7 +330,7 @@ pub fn write_overlays(
             }
         }
     }
-    writer.items.number(writer.pool, &mut writer.texts);
+    writer.items.number(writer.pool);
     walk(&mut Laying {
         writer: &mut writer,
         types: &types,

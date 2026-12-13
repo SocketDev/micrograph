@@ -4,7 +4,7 @@ use crate::overlay::chunks::chunk_spot;
 use crate::overlay::items::{BASE64, Space, element_space, held_space};
 use crate::overlay::json::{Id, Pool, View};
 use crate::overlay::types::{Type, ValueType};
-use crate::overlay::write::texts::Texts;
+use crate::overlay::write::texts;
 use crate::util::seeded::{HashMap, HashSet};
 use crate::work::{Done, error};
 
@@ -167,9 +167,9 @@ impl ItemWriter {
         }
     }
 
-    pub fn number(&mut self, pool: &Pool, texts: &mut Texts) {
+    pub fn number(&mut self, pool: &Pool) {
         for held in &mut self.spaces {
-            texts.sort(pool, &mut held.collected);
+            texts::sort(pool, &mut held.collected);
             held.numbers = held
                 .collected
                 .iter()

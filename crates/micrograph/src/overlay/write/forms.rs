@@ -1,5 +1,3 @@
-use std::cmp::Ordering;
-
 use crate::overlay::forms::width_of;
 use crate::util::seeded::HashMap;
 
@@ -94,12 +92,12 @@ fn stated<V: Copy>(
 /// The form a writer chooses for subjects' values (§8 Choosing a form), none
 /// when no subject has one; `claims` are the later claims of subjects with
 /// several (§8 Claims), by position, each after the subject's value and its
-/// claims before it; `order` compares values by their canonical JSON.
+/// claims before it; `sort` orders values by their canonical JSON.
 /// Counts first, so it builds only the form it chooses.
 pub fn lay_out<V: Copy + Eq + std::hash::Hash>(
     subjects: impl Iterator<Item = Option<V>> + Clone,
     claims: &[(usize, V)],
-    order: impl Fn(&V, &V) -> Ordering,
+    sort: impl FnOnce(&mut [V]),
 ) -> Option<Form<V>> {
     let mut n = 0;
     let mut listed: HashMap<V, u32> = HashMap::default();
@@ -146,11 +144,11 @@ pub fn lay_out<V: Copy + Eq + std::hash::Hash>(
         let at = gaps.then_some(at);
         return Some(Form::Entries { at, entries });
     };
-    let mut sorted: Vec<usize> = (0..k).collect();
-    sorted.sort_by(|&x, &y| order(&distinct[x], &distinct[y]));
+    let mut values = distinct;
+    sort(&mut values);
     let mut rank = vec![0; k];
-    for (at, &first) in sorted.iter().enumerate() {
-        rank[first] = at;
+    for (at, value) in values.iter().enumerate() {
+        rank[listed[value] as usize] = at;
     }
     let mut known: Option<(V, usize)> = None;
     let mut ranked = |value: &V| match known {
@@ -162,7 +160,6 @@ pub fn lay_out<V: Copy + Eq + std::hash::Hash>(
         }
     };
     let mut symbol = |subject: Option<V>| subject.map_or(k, |value| ranked(&value));
-    let values = sorted.iter().map(|&at| distinct[at]).collect();
     Some(match smallest {
         0 => Form::Column {
             values,
@@ -207,12 +204,12 @@ mod tests {
     use super::*;
 
     fn laid_out<'a>(subjects: &[Option<&'a str>]) -> Option<Form<&'a str>> {
-        lay_out(subjects.iter().copied(), &[], |x, y| x.cmp(y))
+        lay_out(subjects.iter().copied(), &[], |values| values.sort())
     }
 
     #[test]
     fn writes_a_subjects_later_claims_at_a_gap_of_0() {
-        let order = |x: &&str, y: &&str| x.cmp(y);
+        let order = |values: &mut [&str]| values.sort();
         assert_eq!(
             lay_out([None, Some("a"), Some("c")].into_iter(), &[(1, "b")], order),
             Some(Form::Entries {
