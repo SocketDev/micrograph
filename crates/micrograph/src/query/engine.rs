@@ -511,23 +511,31 @@ impl Engine {
 
     /// Drops the entries no run uses that take the cache past its limit.
     pub fn settle(&mut self) {
-        let victims = self.ledger.victims();
-        if victims.is_empty() {
-            return;
+        let mut held = FxSet::default();
+        loop {
+            let victims = self.ledger.victims(&held);
+            if victims.is_empty() {
+                return;
+            }
+            self.evict(&victims);
+            held.extend(victims.into_iter().filter(|&id| self.ledger.alive(id)));
         }
+    }
+
+    fn evict(&mut self, victims: &FxSet<u64>) {
         self.models
-            .evict_nested(&victims, |model| model.evict(&victims));
-        self.reverses.evict(&victims);
-        self.space.evict(&victims);
-        self.ends.evict(&victims);
-        self.universes.evict(&victims);
-        self.end_totals.evict(&victims);
-        self.listers_by_slot.evict(&victims);
-        self.crossings.evict(&victims);
-        self.readings.evict(&victims);
-        self.unresolved.evict(&victims);
-        self.unresolved_hits.evict(&victims);
-        self.overlay_index.evict(&victims);
+            .evict_nested(victims, |model| model.evict(victims));
+        self.reverses.evict(victims);
+        self.space.evict(victims);
+        self.ends.evict(victims);
+        self.universes.evict(victims);
+        self.end_totals.evict(victims);
+        self.listers_by_slot.evict(victims);
+        self.crossings.evict(victims);
+        self.readings.evict(victims);
+        self.unresolved.evict(victims);
+        self.unresolved_hits.evict(victims);
+        self.overlay_index.evict(victims);
     }
 
     #[cfg(feature = "measure")]
@@ -4063,6 +4071,7 @@ mod tests {
         engine.settle();
         assert!(engine.readings.is_empty());
         assert!(engine.models.contains_key("route"));
+        assert_eq!(engine.ledger.entries(), 2);
     }
 
     #[test]

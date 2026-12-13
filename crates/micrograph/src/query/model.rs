@@ -860,7 +860,6 @@ impl Model {
         Ok(found)
     }
 
-    /// Its parts go with the entry `owner` that keeps it.
     pub fn held_by(&self, owner: u64) {
         self.entering.held_by(owner);
         self.identities.held_by(owner);

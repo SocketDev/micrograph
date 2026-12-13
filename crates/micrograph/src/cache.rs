@@ -95,6 +95,11 @@ impl Ledger {
         self.book().total
     }
 
+    #[cfg(test)]
+    pub fn entries(&self) -> usize {
+        self.book().kept.len()
+    }
+
     pub(crate) fn alive(&self, id: u64) -> bool {
         self.book().kept.contains_key(&id)
     }
@@ -153,11 +158,9 @@ impl Ledger {
         }
     }
 
-    /// The unpinned entries to drop to come within the limit, each with the
-    /// entries needing it: those missing an entry they need, those past the
-    /// limit alone, then the least recently used, where using an entry uses
-    /// what it needs.
-    pub(crate) fn victims(&self) -> FxHashSet<u64> {
+    /// The entries to drop to come within the limit, besides pinned ones and
+    /// those in `held`, which dropping did not free (B6).
+    pub(crate) fn victims(&self, held: &FxHashSet<u64>) -> FxHashSet<u64> {
         let book = self.book();
         let mut victims = FxHashSet::default();
         if book.total as f64 <= book.limit {
@@ -204,7 +207,7 @@ impl Ledger {
         let mut order: Vec<(u8, u64, Reverse<u64>)> = book
             .kept
             .iter()
-            .filter(|(_, kept)| kept.pins == 0)
+            .filter(|(id, kept)| kept.pins == 0 && !held.contains(*id))
             .map(|(&id, kept)| match latest.get(&id) {
                 None => (0, 0, Reverse(id)),
                 Some(&stamp) => (
@@ -234,7 +237,10 @@ impl Ledger {
                     }
                 }
             }
-            if dropping.iter().any(|id| book.kept[id].pins > 0) {
+            if dropping
+                .iter()
+                .any(|id| book.kept[id].pins > 0 || held.contains(id))
+            {
                 continue;
             }
             total -= dropping.iter().map(|id| book.kept[id].bytes).sum::<usize>();
@@ -372,7 +378,6 @@ impl<K: Eq + Hash, V> Cache<K, V> {
         })
     }
 
-    /// Its entries live within the value of entry `owner`, and go with it.
     pub fn held_by(&mut self, owner: u64) {
         self.within = Some(owner);
         if let Some(ledger) = &self.ledger {
