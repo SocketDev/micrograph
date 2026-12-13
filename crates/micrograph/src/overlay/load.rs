@@ -620,20 +620,57 @@ impl LoadedOverlay {
         Ok(offset.map(|position| (at, position)))
     }
 
-    // The records whose scope is one subject's path under `prefix`, in walk order.
-    fn singles_under<'a>(&'a self, prefix: &'a [i32]) -> impl Iterator<Item = &'a LoadedRecord> {
-        let under = |record: &&LoadedRecord| {
-            record.scope.len() == self.depth && record.scope[..self.depth - 1] == *prefix
+    /// How many levels its subjects' paths have.
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
+    // The records whose scope is one subject's path under `prefix`, by index, in walk order.
+    fn singles_under<'a>(&'a self, prefix: &'a [i32]) -> impl Iterator<Item = usize> + 'a {
+        let under = |&at: &usize| {
+            let scope = &self.records[at].scope;
+            scope.len() == self.depth && scope[..self.depth - 1] == *prefix
         };
-        let same = |&at: &usize| under(&&self.records[at]);
         let first = match prefix.len() + 1 == self.depth {
-            true => self.singles.find(self.seed.hash_one(prefix), same),
+            true => self
+                .singles
+                .find(self.seed.hash_one(prefix), under)
+                .copied(),
             false => None,
         };
         first
-            .map_or(&[][..], |&first| &self.records[first..])
-            .iter()
+            .map_or(0..0, |first| first..self.records.len())
             .take_while(under)
+    }
+
+    /// Visits each subject under the scope `prefix`, one level short of a
+    /// path, by positions: its last position, the record holding it and its
+    /// position there, as `place` gives them.
+    pub fn each_placed_under(
+        &self,
+        trees: &mut Trees,
+        prefix: &[i32],
+        visit: &mut dyn FnMut(i32, usize, f64),
+    ) -> Read<()> {
+        if prefix.len() + 1 != self.depth {
+            return Ok(());
+        }
+        let Some(at) = self.covering(prefix) else {
+            for at in self.singles_under(prefix) {
+                if let Some(&last) = self.records[at].scope.last() {
+                    visit(last, at, 0.0);
+                }
+            }
+            return Ok(());
+        };
+        let Some(base) = trees.offset(&self.kind, &self.records[at].scope, prefix)? else {
+            return Ok(());
+        };
+        let children = trees.children(&self.kind, prefix)?;
+        for (offset, &child) in children.iter().enumerate() {
+            visit(child, at, base + offset as f64);
+        }
+        Ok(())
     }
 
     // The values of the subject at `position`: a repeatable overlay's each,
@@ -915,34 +952,13 @@ impl Loaded {
         visit: &mut dyn FnMut(i32, &[Id]),
     ) -> Read<()> {
         let overlay = overlay_at(&self.overlays, at)?;
-        if prefix.len() + 1 != overlay.depth {
-            return Ok(());
-        }
-        let mut claims = Vec::new();
-        let Some(LoadedRecord { scope, reading }) =
-            overlay.covering(prefix).map(|at| &overlay.records[at])
-        else {
-            for LoadedRecord { scope, reading } in overlay.singles_under(prefix) {
-                if let (Some(&last), Some(values)) = (
-                    scope.last(),
-                    overlay.values_at(&self.values, reading, 0.0, &mut claims),
-                ) {
-                    visit(last, values);
-                }
+        let (pool, mut claims) = (&self.values, Vec::new());
+        overlay.each_placed_under(&mut self.trees, prefix, &mut |last, record, position| {
+            let reading = &overlay.records[record].reading;
+            if let Some(values) = overlay.values_at(pool, reading, position, &mut claims) {
+                visit(last, values);
             }
-            return Ok(());
-        };
-        let Some(base) = self.trees.offset(&overlay.kind, scope, prefix)? else {
-            return Ok(());
-        };
-        let children = self.trees.children(&overlay.kind, prefix)?;
-        for (offset, &child) in children.iter().enumerate() {
-            let position = base + offset as f64;
-            if let Some(values) = overlay.values_at(&self.values, reading, position, &mut claims) {
-                visit(child, values);
-            }
-        }
-        Ok(())
+        })
     }
 }
 
