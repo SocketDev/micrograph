@@ -465,6 +465,9 @@ pub struct Spec {
     pub string_columns: usize,
     pub node_rules: Vec<Vec<NodeRule>>,
     pub cycles: EdgeSet,
+    /// Per kind, form and slot: whether a cycle of kinds that passes through
+    /// no `cycles` edge passes through it. None when no such cycle exists.
+    pub forbidden_cycle_edges: Option<Vec<Vec<Vec<bool>>>>,
     pub references: EdgeSet,
     pub reached_within: Option<ReachedWithin>,
     pub numbering: Option<Numbering>,
@@ -512,6 +515,12 @@ impl Spec {
 
     pub fn subject(&self, name: &str) -> Option<&Subject> {
         self.subject_index.get(name).map(|&at| &self.subjects[at])
+    }
+
+    pub fn forbidden_cycle_edge(&self, kind: usize, form: usize, slot: usize) -> bool {
+        self.forbidden_cycle_edges
+            .as_ref()
+            .is_some_and(|edges| edges[kind][form][slot])
     }
 
     pub fn slots(&self, kind: usize, form: usize) -> &[Slot] {

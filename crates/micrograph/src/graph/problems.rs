@@ -1,3 +1,4 @@
+use crate::graph::cycles::{forbidden_cycle_detail, forbidden_cycles};
 use crate::graph::document::{Document, NodeProblem, Problem, Read, read_document};
 use crate::graph::layout::Layout;
 use crate::graph::nodes::{Alike, forward_break, list_break, node_breaks};
@@ -142,46 +143,33 @@ fn core_of(spec: &Spec, read: Read) -> Done<Core> {
         }
     }
 
-    let mut acyclic = Lists::default();
     let mut cycle_edges = Lists::default();
     for at in 0..size as i32 {
         if records.has(at) {
             let kind = records.kind_of(at);
             let form = records.form_of(at).unwrap_or(0);
             for slot in 0..form_of(at).slots.len() {
-                let cyclic = spec.cycles.edge(kind, form, slot).is_some();
                 let in_cycle = spec
                     .references
                     .edge(kind, form, slot)
                     .is_some_and(|edge| edge.within_cycle);
-                for &to in records.list(at, slot) {
-                    if !cyclic {
-                        acyclic.targets.push(to);
-                    }
-                    if in_cycle {
-                        cycle_edges.targets.push(to);
-                    }
+                if in_cycle {
+                    cycle_edges
+                        .targets
+                        .extend_from_slice(records.list(at, slot));
                 }
             }
         }
-        for lists in [&mut acyclic, &mut cycle_edges] {
-            lists.start.push(lists.targets.len() as i32);
-        }
+        cycle_edges.start.push(cycle_edges.targets.len() as i32);
     }
-    for_each_strongly_connected(&acyclic, &mut |members| {
-        let first = members[0];
-        if members.len() > 1 || acyclic.of(first).contains(&first) {
-            problems.push(NodeProblem::at(
-                &spec.cycles.rule,
-                first as usize,
-                format!(
-                    "a cycle of {} records passes through none of the edges a cycle may pass through",
-                    members.len()
-                ),
-            ));
-        }
+    let all = |target: i32| Some(target as usize);
+    forbidden_cycles(spec, &records, 0..size as i32, all, &mut |members| {
+        problems.push(NodeProblem::at(
+            &spec.cycles.rule,
+            members[0] as usize,
+            forbidden_cycle_detail(members.len()),
+        ));
     });
-    drop(acyclic);
 
     let mut component = vec![-1i32; size];
     let mut components = 0;
