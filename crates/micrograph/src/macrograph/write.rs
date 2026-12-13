@@ -674,16 +674,19 @@ impl Writing<'_> {
         } else {
             Part::Value(values[0])
         };
-        let into = if claims { claimed } else { found };
-        // A plan keeps keys that repeat side by side, and a later one's value replaces the earlier's.
-        if let Some((Name::Shared(last), held)) = into.last_mut()
-            && *last == keyed.name
-        {
-            *held = part;
-            return;
-        }
-        into.push((Name::Shared(keyed.name.clone()), part));
+        define(if claims { claimed } else { found }, &keyed.name, part);
     }
+}
+
+// A plan keeps keys that repeat side by side, and a later one's value replaces the earlier's.
+fn define(into: &mut Vec<(Name, Part)>, name: &Arc<str>, part: Part) {
+    if let Some((Name::Shared(last), held)) = into.last_mut()
+        && last == name
+    {
+        *held = part;
+        return;
+    }
+    into.push((Name::Shared(name.clone()), part));
 }
 
 // A kind's overlays, by index in its keyed ones, in the order a subject writes
@@ -1174,5 +1177,53 @@ impl Tree for Writing<'_> {
             }
         };
         Ok((None, element))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Keyed, Name, Part, Planned, define, plan};
+
+    fn keyed(overlay: usize, namespace: Option<&str>, name: &str) -> Keyed {
+        Keyed {
+            overlay,
+            repeatable: false,
+            namespace: namespace.map(Into::into),
+            name: name.into(),
+        }
+    }
+
+    fn written(members: &[(Name, Part)]) -> Vec<(String, u64)> {
+        members
+            .iter()
+            .map(|member| match member {
+                (Name::Shared(name), Part::Int(overlay)) => (name.to_string(), *overlay),
+                _ => unreachable!("each member is a value"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn writes_the_later_value_of_a_repeated_key() {
+        let keyed = [
+            keyed(0, None, "b"),
+            keyed(1, Some("n"), "x"),
+            keyed(2, None, "a"),
+            keyed(3, Some("n"), "x"),
+            keyed(4, None, "b"),
+        ];
+        let (mut values, mut space) = (Vec::new(), Vec::new());
+        for planned in &plan(&keyed) {
+            match planned {
+                Planned::Value(at) => define(&mut values, &keyed[*at].name, Part::Int(*at as u64)),
+                Planned::Space(_, members) => {
+                    for &at in members {
+                        define(&mut space, &keyed[at].name, Part::Int(at as u64));
+                    }
+                }
+            }
+        }
+        assert_eq!(written(&values), [("a".into(), 2), ("b".into(), 4)]);
+        assert_eq!(written(&space), [("x".into(), 3)]);
     }
 }
