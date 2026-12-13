@@ -380,13 +380,46 @@ impl Held {
         copies: &mut ValueCopies,
     ) -> Read<()> {
         self.subject_of(store, overlay, path)?;
+        let copied = self.copied_all(from, values, copies)?;
+        self.hold_all(overlay, path, &copied, true)
+    }
+
+    /// Like `adopt`, unless it holds the subject `path` names already; whether it did not.
+    pub fn pull(
+        &mut self,
+        store: &Store,
+        overlay: usize,
+        path: &[i32],
+        from: &Pool,
+        values: &[Id],
+        copies: &mut ValueCopies,
+    ) -> Read<bool> {
+        if self.found(overlay, path).is_some() {
+            return Ok(false);
+        }
+        self.subject_of(store, overlay, path)?;
+        let copied = self.copied_all(from, values, copies)?;
+        self.hold_found(overlay, path, &copied, true, None)?;
+        Ok(true)
+    }
+
+    fn copied_all(
+        &mut self,
+        from: &Pool,
+        values: &[Id],
+        copies: &mut ValueCopies,
+    ) -> Done<Vec<Id>> {
         let mut copied = values
             .iter()
             .map(|&value| self.copied(from, value, copies))
             .collect::<Done<Vec<Id>>>()?;
         copied.sort_unstable();
         copied.dedup();
-        self.hold_all(overlay, path, &copied, true)
+        Ok(copied)
+    }
+
+    fn found(&self, overlay: usize, path: &[i32]) -> Option<(Subject, Id)> {
+        self.overlays.get(overlay)?.find(&self.seed, path)
     }
 
     // Large values many subjects share are copied, and so hashed, once.
@@ -458,6 +491,18 @@ impl Held {
     // single-valued overlay's subject holds already or is given besides are
     // its claims (§8 Claims), as composing keeps them, not a second value.
     fn hold_all(&mut self, overlay: usize, path: &[i32], values: &[Id], claims: bool) -> Read<()> {
+        self.hold_found(overlay, path, values, claims, self.found(overlay, path))
+    }
+
+    // `hold_all`, given what `found` finds of the subject.
+    fn hold_found(
+        &mut self,
+        overlay: usize,
+        path: &[i32],
+        values: &[Id],
+        claims: bool,
+        found: Option<(Subject, Id)>,
+    ) -> Read<()> {
         let owner = &self.owners.all()[overlay];
         let Declaration::Overlay {
             subject,
@@ -495,7 +540,7 @@ impl Held {
         }
         let held = &mut self.overlays[overlay];
         held.width = path.len();
-        let Some((subject, first)) = held.find(&self.seed, path) else {
+        let Some((subject, first)) = found else {
             let subject = held.add(&self.seed, path, first);
             if values.len() > 1 {
                 held.more.insert(subject, values[1..].to_vec());
@@ -611,9 +656,7 @@ impl Held {
     }
 
     pub fn holds(&self, overlay: usize, path: &[i32]) -> bool {
-        self.overlays
-            .get(overlay)
-            .is_some_and(|held| held.find(&self.seed, path).is_some())
+        self.found(overlay, path).is_some()
     }
 
     /// The values of `overlay` the subject `path` holds, if any.

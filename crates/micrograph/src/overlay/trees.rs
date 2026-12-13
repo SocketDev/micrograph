@@ -10,6 +10,26 @@ use crate::work::{Meter, Work, error};
 
 type List = Arc<[i32]>;
 
+/// Where `Trees::path_in` is under a scope of a subject kind: each level's
+/// list and sums while the nodes above it stay.
+pub struct PathsAt<'a> {
+    kind: &'a str,
+    depth: usize,
+    scope: usize,
+    path: Vec<i32>,
+    lists: Vec<(List, Option<Arc<[f64]>>)>,
+}
+
+impl PathsAt<'_> {
+    /// Finds paths under the counted `scope` from now on.
+    pub fn under(&mut self, scope: &[i32]) {
+        self.scope = scope.len();
+        self.path.clear();
+        self.path.extend_from_slice(scope);
+        self.lists.clear();
+    }
+}
+
 /// Counts the dependencies read to list distinct trees: each group's walk,
 /// each member's dependencies in its workspace, each producer's packages.
 pub struct TreeMeter {
@@ -212,29 +232,55 @@ impl Trees {
         Ok(Some(offset))
     }
 
-    /// The path of the subject at `position` under a counted `scope`.
-    pub fn path_at(&mut self, kind: &str, scope: &[i32], position: f64) -> Read<Vec<i32>> {
-        let depth = self.depth(kind)?;
-        let mut path = scope.to_vec();
+    /// Finds the paths of subjects of `kind` by position, for `path_in`.
+    pub fn paths_at<'a>(&self, kind: &'a str) -> Read<PathsAt<'a>> {
+        Ok(PathsAt {
+            kind,
+            depth: self.depth(kind)?,
+            scope: 0,
+            path: Vec::new(),
+            lists: Vec::new(),
+        })
+    }
+
+    /// The path of the subject at `position` under the scope of `paths`.
+    pub fn path_in<'a>(&mut self, paths: &'a mut PathsAt, position: f64) -> Read<&'a [i32]> {
+        let kind = paths.kind;
         let mut left = position;
-        for level in scope.len()..depth {
-            let list = self.listed(kind, level, &path)?;
+        for level in paths.scope..paths.depth {
+            let k = level - paths.scope;
+            if k == paths.lists.len() {
+                let list = self.listed(kind, level, &paths.path)?;
+                let sums = if level + 1 < paths.depth {
+                    Some(self.summed(kind, level, &paths.path)?)
+                } else {
+                    None
+                };
+                paths.lists.push((list, sums));
+            }
+            let (list, sums) = &paths.lists[k];
             let mut at = Some(left as usize);
-            if level + 1 < depth {
-                let sums = self.summed(kind, level, &path)?;
-                at = last_at_most(&sums, left);
+            if let Some(sums) = sums {
+                at = last_at_most(sums, left);
                 left -= at.map_or(0.0, |at| sums[at]);
             }
             let Some(&node) = at.and_then(|at| list.get(at)) else {
-                let scope: Vec<String> = scope.iter().map(i32::to_string).collect();
+                let scope: Vec<String> = paths.path[..paths.scope]
+                    .iter()
+                    .map(i32::to_string)
+                    .collect();
                 return Ok(error(format!(
                     "No {kind} at {position} under [{}]",
                     scope.join(",")
                 ))?);
             };
-            path.push(node);
+            if paths.path.get(level) != Some(&node) {
+                paths.path.truncate(level);
+                paths.path.push(node);
+                paths.lists.truncate(k + 1);
+            }
         }
-        Ok(path)
+        Ok(&paths.path)
     }
 
     /// The nodes the level after a counted `prefix` lists under it.

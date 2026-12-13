@@ -864,14 +864,16 @@ impl Loaded {
     pub fn each_at(&mut self, at: usize, visit: &mut Visit<'_>) -> Read<()> {
         let overlay = overlay_at(&self.overlays, at)?;
         let mut claims = Vec::new();
+        let mut paths = self.trees.paths_at(&overlay.kind)?;
         for LoadedRecord { scope, reading } in &overlay.records {
+            paths.under(scope);
             for position in reading.positions() {
                 let Some(values) = overlay.values_at(&self.values, reading, position, &mut claims)
                 else {
                     continue;
                 };
-                let path = self.trees.path_at(&overlay.kind, scope, position)?;
-                visit(&self.values, &path, values)?;
+                let path = self.trees.path_in(&mut paths, position)?;
+                visit(&self.values, path, values)?;
             }
         }
         Ok(())
