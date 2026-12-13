@@ -239,8 +239,8 @@ impl SubjectIndex {
             Some(_) => Some(graph.rewrites(node, walk, work)?),
             None => None,
         };
-        let roots = graph.targets(node, walk.roots)?.to_vec();
-        let found = self.walk(graph, &roots, replaced.as_deref(), walk, work)?;
+        let roots = graph.targets(node, walk.roots)?;
+        let found = self.walk(graph, roots, replaced.as_deref(), walk, work)?;
         let bytes = found.list.bytes() + arc_slice_bytes(&found.roots);
         memo.keep(work, frame, node, found.clone(), bytes)?;
         Ok(found)
@@ -280,8 +280,8 @@ impl SubjectIndex {
             match part {
                 UnionPart::Each { each, walk } => {
                     let walk = spec.walk_named(walk)?;
-                    for each in graph.targets(node, *each)?.to_vec() {
-                        lists.push(self.walk_of(graph, each, walk, work)?.list);
+                    for &target in graph.targets(node, *each)? {
+                        lists.push(self.walk_of(graph, target, walk, work)?.list);
                     }
                 }
                 UnionPart::Level { walk, .. } => {

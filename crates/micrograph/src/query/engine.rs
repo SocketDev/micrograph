@@ -357,17 +357,17 @@ impl HeapBytes for ReadingKey {
     }
 }
 
-/// The overlays revisions runs read: the latest asked for, which later runs
-/// read until another is, and each run's own until it ends.
+/// The overlays revisions runs read: the newest asked for, which later runs
+/// read until a newer one is, and each run's own until it ends.
 #[derive(Default)]
 struct Revisions {
-    latest: u64,
+    newest: (f64, u64),
     running: FxMap<u64, usize>,
 }
 
 impl Revisions {
     fn live(&self, revision: u64) -> bool {
-        revision == self.latest || self.running.contains_key(&revision)
+        revision == self.newest.1 || self.running.contains_key(&revision)
     }
 }
 
@@ -378,9 +378,13 @@ pub struct RunRevision {
 }
 
 impl RunRevision {
-    fn enter(revisions: &Arc<Mutex<Revisions>>, revision: u64) -> RunRevision {
+    fn enter(revisions: &Arc<Mutex<Revisions>>, overlays: &Overlays) -> RunRevision {
+        let revision = overlays.revision_key();
         let mut held = locked(revisions);
-        held.latest = revision;
+        // A run started on an older snapshot may enter after one on a newer.
+        if overlays.revision >= held.newest.0 {
+            held.newest = (overlays.revision, revision);
+        }
         *held.running.entry(revision).or_default() += 1;
         RunRevision {
             revisions: revisions.clone(),
@@ -698,7 +702,7 @@ impl Engine {
         options: &RunOptions,
         overlays: Overlays,
     ) -> Done<Cursor> {
-        let revision = RunRevision::enter(&self.revisions, overlays.revision_key());
+        let revision = RunRevision::enter(&self.revisions, &overlays);
         self.settle();
         let mut work = self.work("query", &options.meter);
         let caveat = Caveat::new(&work);
@@ -1548,7 +1552,7 @@ impl Scope<'_> {
                 packages,
                 by_package,
             } => {
-                let spec = engine.spec.clone();
+                let spec = &engine.spec;
                 let (domain, walk) = spec.domain_walk()?;
                 let uses = domain.uses()?;
                 let packages = self.nodes_of(engine, packages, scope)?;
@@ -1616,7 +1620,7 @@ impl Scope<'_> {
                 Ok(Value::CountBy(Arc::new(found)))
             }
             Node::Variants { workspaces } => {
-                let spec = engine.spec.clone();
+                let spec = &engine.spec;
                 let (domain, _) = spec.domain_walk()?;
                 let (workspace, reads) = (domain.workspace()?, domain.reads()?);
                 let workspaces = match workspaces {
@@ -1722,7 +1726,7 @@ impl Scope<'_> {
                 depth,
                 within,
             } => {
-                let spec = engine.spec.clone();
+                let spec = &engine.spec;
                 let (domain, walk) = spec.domain_walk()?;
                 // §7: what asks what reaches a node reads every unresolved node of its walks.
                 self.passed_everything(engine, &walk.name)?;
@@ -1764,7 +1768,7 @@ impl Scope<'_> {
                 sources,
                 by_source,
             } => {
-                let spec = engine.spec.clone();
+                let spec = &engine.spec;
                 let (domain, _) = spec.domain_walk()?;
                 let found = self.domain_paths(
                     engine,
@@ -1795,15 +1799,14 @@ impl Scope<'_> {
                 overlays,
                 sources,
             } => {
-                let spec = engine.spec.clone();
+                let spec = &engine.spec;
                 let (domain, walk) = spec.domain_walk()?;
-                let attributing =
-                    Attributing::new(&spec, walk, self.overlays, overlays, self.work)?;
+                let attributing = Attributing::new(spec, walk, self.overlays, overlays, self.work)?;
                 let model = engine.model(&domain.walk, self.work)?;
                 let (relation, listers, packages) =
                     self.domain_relation(engine, (packages, sources, Span::Toward), None, scope)?;
                 Ok(Value::Explain(Arc::new(Explaining {
-                    spec,
+                    spec: spec.clone(),
                     relation,
                     listers,
                     packages,
@@ -1826,7 +1829,7 @@ impl Scope<'_> {
         scope: &mut HashMap<String, Value>,
         (near, span): (Near, Span),
     ) -> Done<Value> {
-        let spec = engine.spec.clone();
+        let spec = &engine.spec;
         let (domain, walk) = spec.domain_walk()?;
         let unreached = domain
             .unreached
@@ -1888,7 +1891,7 @@ impl Scope<'_> {
         through: Through,
         scope: &mut HashMap<String, Value>,
     ) -> Done<(Relation, Arc<Listers>, Vec<i32>)> {
-        let spec = engine.spec.clone();
+        let spec = &engine.spec;
         let (domain, walk) = spec.domain_walk()?;
         let source_kind = walk.owner.map_or(walk.from, |owner| owner.kind);
         let packages = self.nodes_of(engine, packages, scope)?;
@@ -2446,7 +2449,7 @@ impl Scope<'_> {
             }
             return out.done(&engine.space, self.work);
         }
-        let spec = engine.spec.clone();
+        let spec = &engine.spec;
         let levels = &spec.subjects[subject].levels;
         let mut anchors = listed(nodes, self.work)?;
         for below in &levels[level + 1..=anchor] {
@@ -2495,7 +2498,7 @@ impl Scope<'_> {
         if !paired {
             return self.holding_at(engine, kind, anchor, nodes);
         }
-        let spec = engine.spec.clone();
+        let spec = &engine.spec;
         if let Some(Level::Walk { walk, .. }) = spec.subjects[subject].levels.last() {
             let model = engine.model(walk, self.work)?;
             let identities = model.identities(self.work)?;
@@ -2825,7 +2828,7 @@ impl Scope<'_> {
             building.join(held);
             (slot_of, building)
         };
-        let spec = engine.spec.clone();
+        let spec = &engine.spec;
         if let Some(Level::Walk { walk, .. }) = spec.subjects[subject].levels.last() {
             let model = engine.model(walk, self.work)?;
             let identities = model.identities(self.work)?;
@@ -3357,8 +3360,8 @@ impl Scope<'_> {
         ))
     }
 
-    fn subject_of(engine: &Engine, kind: &str) -> Done<(Arc<Spec>, usize)> {
-        Ok((engine.spec.clone(), engine.space.shape(kind)?.subject))
+    fn subject_of<'e>(engine: &'e Engine, kind: &str) -> Done<(&'e Spec, usize)> {
+        Ok((&engine.spec, engine.space.shape(kind)?.subject))
     }
 
     fn listing_walks(
@@ -3439,7 +3442,7 @@ impl Scope<'_> {
 
     fn passed_followed(&mut self, engine: &Engine, slot: &str, input: &Nodes) -> Done<()> {
         let mut read = Vec::new();
-        let spec = engine.spec.clone();
+        let spec = &engine.spec;
         for walk in &spec.walks {
             for (kind, listed) in [(walk.from, walk.roots), (walk.node, walk.step)] {
                 if Self::role_of(engine, kind, slot) == Some(listed) && !read.contains(&kind) {
@@ -3581,9 +3584,9 @@ impl Scope<'_> {
         if hidden.is_empty() {
             return Ok(());
         }
-        let Space { graph, index, .. } = &engine.space;
+        let graph = &engine.space.graph;
         let caveat = &mut self.caveat;
-        index.reach_reads(
+        engine.space.index.reach_reads(
             graph,
             roots,
             *step,
@@ -3743,10 +3746,14 @@ mod tests {
 
     use std::time::Instant;
 
-    use super::{Caveat, Engine, HostMarks, Params, RunRevision, Scope, SetBuilder, SubjectSet};
+    use super::{
+        Caveat, Engine, HostMarks, Params, RunOptions, RunRevision, Scope, SetBuilder, SubjectSet,
+    };
     use crate::graph::records::Records;
     use crate::overlay::types::ValueType;
+    use crate::query::cursor::Cursor;
     use crate::query::model::Model;
+    use crate::query::node::{LIMITS, Node, compile};
     use crate::query::overlays::{Overlays, Predicate, ValuesBuilder};
     use crate::query::predicate::{Order, Resolved};
     use crate::spec::Spec;
@@ -4024,12 +4031,12 @@ mod tests {
             )
             .expect("set");
         drop(work);
-        let first = RunRevision::enter(&engine.revisions, overlays.revision_key());
+        let first = RunRevision::enter(&engine.revisions, &overlays);
         engine.settle();
         assert_eq!(engine.overlay_index.indexed("tag", &overlays), Some(3));
         assert_eq!(engine.overlay_index.indexed("tag", &revised), None);
         let held = engine.ledger.bytes();
-        let second = RunRevision::enter(&engine.revisions, revised.revision_key());
+        let second = RunRevision::enter(&engine.revisions, &revised);
         engine.settle();
         assert_eq!(engine.overlay_index.indexed("tag", &overlays), Some(3));
         drop(first);
@@ -4040,6 +4047,74 @@ mod tests {
         engine.ledger.set_limit(0.0);
         engine.settle();
         assert_eq!(engine.ledger.bytes(), 0);
+    }
+
+    #[test]
+    fn keeps_a_revisions_entries_while_a_stream_reads_it() {
+        let tagged = |revision: f64| Overlays {
+            present: true,
+            revision,
+            declared: [(
+                "tag".to_string(),
+                ("route".to_string(), Arc::new(ValueType::Json)),
+            )]
+            .into_iter()
+            .collect(),
+            values: [(
+                "tag".to_string(),
+                Arc::new({
+                    let mut values = ValuesBuilder::default();
+                    values.push_text(&[7], "1");
+                    values.done()
+                }),
+            )]
+            .into_iter()
+            .collect(),
+        };
+        let (first, second) = (tagged(1.0), tagged(2.0));
+        let engine = engine();
+        let node = Node::parse(
+            r#"{"op":"where","input":{"op":"subjects","kind":"route"},"overlay":"tag","test":"exists","negate":false}"#,
+        )
+        .expect("query");
+        let declared = |name: &str| first.declared.get(name).cloned();
+        let plan = compile(&engine.spec, &node, &declared, LIMITS).expect("plan");
+        let start = |overlays: &Overlays| {
+            let options = RunOptions {
+                params: Params::default(),
+                limits: LIMITS,
+                meter: Meter {
+                    budget: f64::INFINITY,
+                    time_limit_ms: f64::INFINITY,
+                    memory_limit: f64::INFINITY,
+                    asked: Instant::now(),
+                },
+            };
+            engine
+                .start(&node, &plan, &options, overlays.clone())
+                .expect("cursor")
+        };
+        let built = |cursor: &mut Cursor| loop {
+            let chunk = cursor.next(&engine, usize::MAX, usize::MAX).expect("chunk");
+            if chunk.end {
+                let end: serde_json::Value = serde_json::from_str(&chunk.json).expect("JSON");
+                break end["stats"]["built"].as_f64().expect("built");
+            }
+        };
+        let indexed = |overlays: &Overlays| engine.overlay_index.indexed("tag", overlays);
+        let mut reading_first = start(&first);
+        let mut reading_second = start(&second);
+        let mut late_on_first = start(&first);
+        assert_eq!((indexed(&first), indexed(&second)), (Some(1), Some(1)));
+        assert!(built(&mut reading_second) > 0.0);
+        assert_eq!(indexed(&first), Some(1));
+        built(&mut reading_first);
+        assert_eq!(indexed(&first), Some(1));
+        assert_eq!(built(&mut late_on_first), 0.0);
+        assert_eq!((indexed(&first), indexed(&second)), (None, Some(1)));
+        assert_eq!(built(&mut start(&second)), 0.0);
+        assert!(built(&mut start(&first)) > 0.0);
+        assert_eq!((indexed(&first), indexed(&second)), (None, Some(1)));
     }
 
     fn three_routes() -> (Engine, Arc<Model>) {

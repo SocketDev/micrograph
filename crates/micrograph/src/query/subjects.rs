@@ -761,7 +761,7 @@ impl Space {
             Lookup::Hit(known) => return Ok(known),
             Lookup::Build(frame) => frame,
         };
-        let spec = self.spec.clone();
+        let spec = &self.spec;
         let levels = &spec.subjects[subject].levels;
         let mut building = work.ticket();
         let mut rows = self.rows_above(levels, at, a, work, &mut building)?;
@@ -829,7 +829,7 @@ impl Space {
     }
 
     pub fn has_path(&self, kind: &str, level: usize, node: i32, work: &mut Work) -> Done<bool> {
-        let spec = self.spec.clone();
+        let spec = &self.spec;
         let levels = &spec.subjects[self.shape(kind)?.subject].levels;
         if levels.get(level).map(Level::kind) != Some(self.graph.kind_of(node)) {
             return Ok(false);
@@ -884,21 +884,14 @@ impl Space {
     }
 
     pub fn list_below(&self, kind: &str, prefix: &[i32], work: &mut Work) -> Done<List> {
-        let Space {
-            spec, graph, index, ..
-        } = self;
-        index.list_below(spec, graph, kind, prefix, work)
+        self.index
+            .list_below(&self.spec, &self.graph, kind, prefix, work)
     }
 
     fn list_by(&self, shape: usize, prefix: &[i32], work: &mut Work) -> Done<List> {
-        let Space {
-            spec,
-            graph,
-            index,
-            shapes,
-            ..
-        } = self;
-        index.list_below(spec, graph, &shapes[shape].kind, prefix, work)
+        let kind = &self.shapes[shape].kind;
+        self.index
+            .list_below(&self.spec, &self.graph, kind, prefix, work)
     }
 
     /// The nodes a paired kind's subjects at `a` under its `p`th prefix end in.
@@ -914,14 +907,9 @@ impl Space {
         work: &mut Work,
     ) -> Done<(List, Option<RootsAt>)> {
         let path = self.anchor_path(shape, a, p, work)?;
-        let Space {
-            spec,
-            graph,
-            index,
-            shapes,
-            ..
-        } = self;
-        index.list_and_roots_below(spec, graph, &shapes[shape].kind, &path, work)
+        let kind = &self.shapes[shape].kind;
+        self.index
+            .list_and_roots_below(&self.spec, &self.graph, kind, &path, work)
     }
 
     /// A row's path to its anchor, and for a paired kind the end list there.
