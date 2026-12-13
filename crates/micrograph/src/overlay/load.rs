@@ -600,12 +600,24 @@ impl LoadedOverlay {
     }
 
     // The record whose scope `path` starts with.
-    fn covering(&self, path: &[i32]) -> Option<&LoadedRecord> {
+    fn covering(&self, path: &[i32]) -> Option<usize> {
         self.lengths
             .iter()
             .take_while(|&&length| length <= path.len())
             .find_map(|&length| self.at_scope(&path[..length]))
-            .map(|at| &self.records[at])
+    }
+
+    /// The record that holds the subject `path` names, by positions, and the
+    /// subject's position in it; none where no record's scope covers it.
+    pub fn place(&self, trees: &mut Trees, path: &[i32]) -> Read<Option<(usize, f64)>> {
+        if path.len() != self.depth {
+            return Ok(None);
+        }
+        let Some(at) = self.covering(path) else {
+            return Ok(None);
+        };
+        let offset = trees.offset(&self.kind, &self.records[at].scope, path)?;
+        Ok(offset.map(|position| (at, position)))
     }
 
     // The records whose scope is one subject's path under `prefix`, in walk order.
@@ -884,15 +896,10 @@ impl Loaded {
     /// in canonical order; none for no value.
     pub fn values(&mut self, at: usize, path: &[i32]) -> Read<Option<Vec<Id>>> {
         let overlay = overlay_at(&self.overlays, at)?;
-        if path.len() != overlay.depth {
-            return Ok(None);
-        }
-        let Some(LoadedRecord { scope, reading }) = overlay.covering(path) else {
+        let Some((record, position)) = overlay.place(&mut self.trees, path)? else {
             return Ok(None);
         };
-        let Some(position) = self.trees.offset(&overlay.kind, scope, path)? else {
-            return Ok(None);
-        };
+        let reading = &overlay.records[record].reading;
         Ok(overlay.values_of(&self.values, reading, position))
     }
 
@@ -904,7 +911,9 @@ impl Loaded {
         if prefix.len() + 1 != overlay.depth {
             return Ok(found);
         }
-        let Some(LoadedRecord { scope, reading }) = overlay.covering(prefix) else {
+        let Some(LoadedRecord { scope, reading }) =
+            overlay.covering(prefix).map(|at| &overlay.records[at])
+        else {
             for LoadedRecord { scope, reading } in overlay.singles_under(prefix) {
                 if let (Some(&last), Some(values)) =
                     (scope.last(), overlay.values_of(&self.values, reading, 0.0))

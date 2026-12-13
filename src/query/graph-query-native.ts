@@ -300,7 +300,9 @@ export type NativeHeld = {
     into: number,
     nodes: Int32Array,
   ): void
-  write(): Promise<NativeText>
+  // The micrograph, with `loaded`'s values where none set stand for them; `overlays` pairs each
+  // written overlay with its index in `loaded`'s.
+  write(loaded: NativeLoaded | null, overlays: number[]): Promise<NativeText>
 }
 
 export type NativeLoadOptions = {

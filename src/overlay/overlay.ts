@@ -675,7 +675,23 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
 
   /** The store's micrograph text, in pieces of `size` UTF-16 code units, none ending inside a surrogate pair. */
   chunks(size = 1 << 16): AsyncGenerator<string> {
-    return this.written(size, native => native.write())
+    return this.written(size, () => this.micrograph())
+  }
+
+  private micrograph(): Promise<NativeText> {
+    this.refuseUnknown()
+    const loaded = this.loaded
+    return this.loadedTask(() =>
+      this.store.serially(() => {
+        const overlays: number[] = []
+        for (const [name, at] of loaded?.at ?? []) {
+          if (this.isWritten(name) && (loaded?.unpulled[at] ?? 0) > 0) {
+            overlays.push(this.overlayOf(name), at)
+          }
+        }
+        return this.native.write(loaded && overlays.length > 0 ? loaded.native : null, overlays)
+      }),
+    )
   }
 
   /** What `write` gives of the store and every value it holds, the values read from a document included. */
@@ -698,9 +714,9 @@ export class GraphOverlays<S extends GraphOverlayStore, Values> {
    * values read from a document included, in pieces of `size` UTF-16 code
    * units, none ending inside a surrogate pair.
    */
-  protected async *written(size: number, write: (native: NativeHeld) => Promise<NativeText>): AsyncGenerator<string> {
+  protected async *written(size: number, begin: () => Promise<NativeText>): AsyncGenerator<string> {
     const pieces = new TextChunks(size)
-    const text = await this.writing(write)
+    const text = await begin()
     // Each read from the engine is a round trip, so small pieces are cut from large reads.
     const units = Math.min(Math.max(size, 1 << 16), 0xffffffff)
     try {
@@ -1051,7 +1067,7 @@ export class MicroSBOMOverlays<P, Values> extends GraphOverlays<
    * charging the trees it reads to find subjects to `meter`.
    */
   macrographChunks(size = 1 << 16, meter?: GraphTreeMeter): AsyncGenerator<string> {
-    return this.written(size, native => macrographOf(native, meter))
+    return this.written(size, () => this.writing(native => macrographOf(native, meter)))
   }
 
   /** The macrograph as `macrographChunks` writes it, to read a part at a time; close it once read. */

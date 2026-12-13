@@ -13,18 +13,26 @@ use crate::util::seeded::HashMap;
 pub trait Subjects {
     /// The subject's value, the first of its claims where it has several,
     /// each later one pushed to `claims` in order (§8 Claims).
-    fn value(&mut self, path: &[i32], claims: &mut Vec<Id>) -> Option<Id>;
+    fn value(&mut self, path: &[i32], claims: &mut Vec<Id>) -> Read<Option<Id>>;
 }
 
-// Where a walk is among one overlay's records, which are in walk order.
-struct Cursor<'a> {
+/// Where a walk is among one overlay's records, which are in walk order.
+pub struct Cursor<'a> {
     overlay: &'a LoadedOverlay,
     record: Option<usize>,
     offset: f64,
 }
 
-impl Subjects for Cursor<'_> {
-    fn value(&mut self, path: &[i32], claims: &mut Vec<Id>) -> Option<Id> {
+impl Cursor<'_> {
+    pub fn new(overlay: &LoadedOverlay) -> Cursor<'_> {
+        Cursor {
+            overlay,
+            record: None,
+            offset: 0.0,
+        }
+    }
+
+    pub fn next(&mut self, path: &[i32], claims: &mut Vec<Id>) -> Option<Id> {
         let records = &self.overlay.records;
         let within = |at: usize| {
             records
@@ -45,10 +53,13 @@ impl Subjects for Cursor<'_> {
         let reading = &records[self.record?].reading;
         let position = self.offset;
         self.offset += 1.0;
-        let mut indices = reading.indices_at(position);
-        let first = indices.next()?;
-        claims.extend(indices.map(|k| reading.listed[k]));
-        Some(reading.listed[first])
+        reading.value_at(position, claims)
+    }
+}
+
+impl Subjects for Cursor<'_> {
+    fn value(&mut self, path: &[i32], claims: &mut Vec<Id>) -> Read<Option<Id>> {
+        Ok(self.next(path, claims))
     }
 }
 
@@ -150,7 +161,7 @@ impl<S: Subjects> Chosen<S> {
     fn tally(&mut self, lay: &mut dyn Lay, path: &[i32], scopes: &[(u32, Vec<u64>)]) -> Read<()> {
         let mut later = std::mem::take(&mut self.later);
         later.clear();
-        let value = match self.subjects.value(path, &mut later) {
+        let value = match self.subjects.value(path, &mut later)? {
             None => 0,
             Some(value) if self.values.get(self.last as usize) == Some(&value) => self.last + 1,
             Some(value) => self.index_of(lay, value)?,
@@ -351,12 +362,7 @@ pub fn write_loaded(loaded: &mut Loaded) -> Read<WrittenOverlays> {
         if used(overlay).next().is_some() {
             held.push((owner.key.clone(), overlay));
         }
-        let cursor = Cursor {
-            overlay,
-            record: None,
-            offset: 0.0,
-        };
-        add_by_kind(&mut kinds, &overlay.kind, &owner.key, cursor);
+        add_by_kind(&mut kinds, &overlay.kind, &owner.key, Cursor::new(overlay));
     }
     let spec = trees.spec().clone();
     let keys = held.iter().map(|(key, _)| key.clone()).collect();
