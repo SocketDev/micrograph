@@ -6,6 +6,7 @@ use super::Relation;
 use crate::query::hits::Lists;
 use crate::query::subjects::{charge_sort, sorted_unique};
 use crate::util::bytes::HeapBytes;
+use crate::util::lists::{has_bit, set_bit};
 use crate::work::{Done, Held, Ticket, Work};
 
 /// One item of `components` (query language §4.4): a strongly connected component of the
@@ -44,11 +45,43 @@ impl HeapBytes for Cyclic {
 
 const INT: usize = size_of::<i32>();
 
-// Against the edges that keep a read: per state, the states before it, and the reads that
-// enter it at a root state or by a crossing.
+const WORD: usize = size_of::<u64>();
+
+// Against the edges that keep a read, over the states with a path to a shared cyclic component:
+// per state, the states before it, and the reads that enter it at a root state or by a crossing.
 struct Entering {
     before: Lists,
     reads: Lists,
+}
+
+// The states in a set, numbered in order: a bit per state and the count before each word.
+struct Region {
+    bits: Vec<u64>,
+    before: Vec<u32>,
+}
+
+impl Region {
+    fn index(&self, state: i32) -> Option<i32> {
+        let at = state as usize;
+        if !has_bit(&self.bits, at) {
+            return None;
+        }
+        let lower = self.bits[at / 64] & ((1u64 << (at % 64)) - 1);
+        Some((self.before[at / 64] + lower.count_ones()) as i32)
+    }
+
+    fn states(&self) -> impl Iterator<Item = i32> + '_ {
+        self.bits.iter().enumerate().flat_map(|(at, &word)| {
+            let mut left = word;
+            std::iter::from_fn(move || {
+                (left != 0).then(|| {
+                    let bit = left.trailing_zeros() as usize;
+                    left &= left - 1;
+                    (at * 64 + bit) as i32
+                })
+            })
+        })
+    }
 }
 
 impl Relation {
@@ -60,15 +93,18 @@ impl Relation {
         let mut found = Held::new(work);
         let mut within: FxMap<Vec<i32>, Vec<i32>> = FxMap::default();
         let mut grouping = work.ticket();
-        let mut search: Option<Search> = None;
-        for component in 0..self.components.members.count() {
+        let count = self.components.members.count();
+        let marking = work.take(count.div_ceil(64) * WORD)?;
+        let mut cyclic = vec![0u64; count.div_ceil(64)];
+        let mut shared = false;
+        for component in 0..count {
             work.one()?;
             if !self.hit[component] {
                 continue;
             }
             let members = self.components.members.of(component as i32);
             work.steps(members.len())?;
-            let cyclic = match members {
+            let looped = match members {
                 [one] => {
                     let next = self.edges.of(*one);
                     work.steps(next.len())?;
@@ -76,16 +112,25 @@ impl Relation {
                 }
                 _ => true,
             };
-            if !cyclic {
-                continue;
+            if looped {
+                set_bit(&mut cyclic, component);
+                shared |= self.own[members[0] as usize] == -1;
             }
+        }
+        let mut search = if shared {
+            Some(Search::new(self, &cyclic, work)?)
+        } else {
+            None
+        };
+        work.steps(count)?;
+        for component in (0..count).filter(|&component| has_bit(&cyclic, component)) {
+            let members = self.components.members.of(component as i32);
             let own = |state: i32| self.own[state as usize];
             let first = own(members[0]);
             let (reads, listed) = if members.iter().all(|&state| own(state) == first) {
                 if first == -1 {
-                    let search = match &mut search {
-                        Some(search) => search,
-                        none => none.insert(Search::new(self, &mut grouping, work)?),
+                    let Some(search) = &mut search else {
+                        return crate::work::error("A shared cyclic component has no search");
                     };
                     search.reads(members, work)?
                 } else {
@@ -134,7 +179,7 @@ impl Relation {
             grouping.release(bytes);
             found.push_with(bytes, || item)?;
         }
-        drop(grouping);
+        drop((grouping, search, cyclic, marking));
         charge_sort(found.len(), work)?;
         found.sort_unstable_by_key(|item| (std::cmp::Reverse(item.size()), item.first()));
         Ok(found)
@@ -142,58 +187,120 @@ impl Relation {
 }
 
 struct Search {
+    region: Region,
     entering: Entering,
     seen: Vec<u32>,
     epoch: u32,
     walk: Vec<i32>,
+    held: Ticket,
 }
 
 impl Search {
-    fn new(relation: &Relation, held: &mut Ticket, work: &mut Work) -> Done<Search> {
+    // Only states with a path to a shared cyclic component lie before one, and components
+    // reach only components numbered below them.
+    fn new(relation: &Relation, cyclic: &[u64], work: &mut Work) -> Done<Search> {
+        let count = relation.components.members.count();
         let size = relation.nodes.len();
-        let total = relation.edges.targets.len();
+        work.steps(count + relation.below.targets.len())?;
+        let mut held = work.take(count.div_ceil(64) * WORD)?;
+        let mut reaching = vec![0u64; count.div_ceil(64)];
+        for component in 0..count {
+            let members = relation.components.members.of(component as i32);
+            let seed = has_bit(cyclic, component) && relation.own[members[0] as usize] == -1;
+            if seed
+                || relation
+                    .below
+                    .of(component as i32)
+                    .iter()
+                    .any(|&to| has_bit(&reaching, to as usize))
+            {
+                set_bit(&mut reaching, component);
+            }
+        }
+        let words = size.div_ceil(64);
+        held.add(words * (WORD + INT))?;
+        let mut bits = vec![0u64; words];
+        let mut states = 0;
+        for component in (0..count).filter(|&component| has_bit(&reaching, component)) {
+            let members = relation.components.members.of(component as i32);
+            work.steps(members.len())?;
+            states += members.len();
+            for &member in members {
+                set_bit(&mut bits, member as usize);
+            }
+        }
+        work.steps(words)?;
+        let mut before = Vec::with_capacity(words);
+        let mut below = 0;
+        for word in &bits {
+            before.push(below);
+            below += word.count_ones();
+        }
+        drop(reaching);
+        held.release(count.div_ceil(64) * WORD);
+        let region = Region { bits, before };
         work.steps(relation.roots.len())?;
-        let rooted: usize = relation.roots.iter().map(|(_, roots)| roots.len()).sum();
-        work.steps(3 * size + 2 * total + 2 * rooted)?;
-        held.add((4 * (size + 1) + total + rooted + 2 * size) * INT)?;
-        let mut before = Grouping::new(size);
-        let mut reads = Grouping::new(size);
-        for state in 0..size {
-            let start = relation.edges.start[state] as usize;
-            for (at, &to) in relation.edges.of(state as i32).iter().enumerate() {
-                match relation.enters[start + at] {
-                    -1 => before.count(to),
-                    _ => reads.count(to),
+        held.add(2 * (states + 1) * INT)?;
+        let mut kept = Grouping::new(states);
+        let mut reads = Grouping::new(states);
+        let edges = |state: i32| {
+            let start = relation.edges.start[state as usize] as usize;
+            let enters = &relation.enters[start..];
+            relation.edges.of(state).iter().zip(enters)
+        };
+        work.steps(words)?;
+        for state in region.states() {
+            work.steps(relation.edges.of(state).len())?;
+            for (&to, &read) in edges(state) {
+                if let Some(to) = region.index(to) {
+                    match read {
+                        -1 => kept.count(to),
+                        _ => reads.count(to),
+                    }
                 }
             }
         }
-        for &(_, root) in relation.roots.iter().flat_map(|(_, roots)| roots) {
-            reads.count(root);
+        let rooted = relation.roots.iter().flat_map(|(_, roots)| roots);
+        for &(_, root) in rooted.clone() {
+            work.one()?;
+            if let Some(root) = region.index(root) {
+                reads.count(root);
+            }
         }
-        before.place();
+        held.add((2 * (states + 1) + kept.total + reads.total) * INT)?;
+        kept.place();
         reads.place();
-        for state in 0..size {
-            let start = relation.edges.start[state] as usize;
-            for (at, &to) in relation.edges.of(state as i32).iter().enumerate() {
-                match relation.enters[start + at] {
-                    -1 => before.put(to, state as i32),
-                    read => reads.put(to, read),
+        work.steps(words)?;
+        for (from, state) in region.states().enumerate() {
+            work.steps(relation.edges.of(state).len())?;
+            for (&to, &read) in edges(state) {
+                if let Some(to) = region.index(to) {
+                    match read {
+                        -1 => kept.put(to, from as i32),
+                        read => reads.put(to, read),
+                    }
                 }
             }
         }
-        for &(read, root) in relation.roots.iter().flat_map(|(_, roots)| roots) {
-            reads.put(root, read);
+        for &(read, root) in rooted {
+            work.one()?;
+            if let Some(root) = region.index(root) {
+                reads.put(root, read);
+            }
         }
         let entering = Entering {
-            before: before.done(),
+            before: kept.done(),
             reads: reads.done(),
         };
-        held.release(2 * (size + 1) * INT);
+        held.release(2 * (states + 1) * INT);
+        held.add(states * INT)?;
         Ok(Search {
+            region,
             entering,
-            seen: vec![0; size],
+            seen: vec![0; states],
             epoch: 0,
-            walk: Vec::with_capacity(size),
+            walk: Vec::new(),
+            held,
         })
     }
 
@@ -202,7 +309,11 @@ impl Search {
         let mut held = work.ticket();
         self.epoch += 1;
         let epoch = self.epoch;
+        self.held.room(&mut self.walk, members.len())?;
         for &member in members {
+            let Some(member) = self.region.index(member) else {
+                return crate::work::error("A shared cyclic component lies outside its search");
+            };
             self.seen[member as usize] = epoch;
             self.walk.push(member);
         }
@@ -216,6 +327,7 @@ impl Search {
             for &from in before {
                 if self.seen[from as usize] != epoch {
                     self.seen[from as usize] = epoch;
+                    self.held.room(&mut self.walk, 1)?;
                     self.walk.push(from);
                 }
             }
@@ -229,6 +341,7 @@ struct Grouping {
     start: Vec<i32>,
     fill: Vec<i32>,
     targets: Vec<i32>,
+    total: usize,
 }
 
 impl Grouping {
@@ -237,11 +350,13 @@ impl Grouping {
             start: vec![0; keys + 1],
             fill: Vec::new(),
             targets: Vec::new(),
+            total: 0,
         }
     }
 
     fn count(&mut self, key: i32) {
         self.start[key as usize + 1] += 1;
+        self.total += 1;
     }
 
     fn place(&mut self) {
@@ -249,7 +364,7 @@ impl Grouping {
             self.start[at] += self.start[at - 1];
         }
         self.fill = self.start.clone();
-        self.targets = vec![0; *self.start.last().unwrap_or(&0) as usize];
+        self.targets = vec![0; self.total];
     }
 
     fn put(&mut self, key: i32, value: i32) {
