@@ -1266,7 +1266,6 @@ impl Reading {
         self.components.members.count()
     }
 
-    // Per edge leaving `component`, the component it enters.
     fn leaving(&self, component: i32) -> impl Iterator<Item = i32> + '_ {
         self.components
             .members
@@ -1277,7 +1276,7 @@ impl Reading {
             .filter(move |&to| to != component)
     }
 
-    // The edges `leaving` reads, those inside the component included.
+    // `leaving` reads the edges inside the component too.
     fn leaving_steps(&self, component: i32) -> usize {
         let members = self.components.members.of(component);
         members

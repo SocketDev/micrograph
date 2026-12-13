@@ -489,20 +489,20 @@ impl Relation {
 
     fn leaving_on_path(&self, held: &mut Ticket, work: &mut Work) -> Done<Lists> {
         let components = self.component_count();
-        let edges = self.edges.targets.len();
-        held.add((components + 1 + edges) * INT)?;
-        work.steps(components + edges)?;
+        work.steps(2 * (components + self.edges.targets.len()))?;
+        let on_path = |component: i32| self.leaving(component).filter(|&to| self.hit[to as usize]);
+        let entries: usize = (0..components as i32).map(|at| on_path(at).count()).sum();
+        held.add((components + 1 + entries) * INT)?;
         let mut start = Vec::with_capacity(components + 1);
-        let mut targets = Vec::with_capacity(edges);
+        let mut targets = Vec::with_capacity(entries);
         start.push(0);
         for component in 0..components as i32 {
-            targets.extend(self.leaving(component).filter(|&to| self.hit[to as usize]));
+            targets.extend(on_path(component));
             start.push(targets.len() as i32);
         }
         Ok(Lists { start, targets })
     }
 
-    // Per component, the component each edge entering it leaves.
     fn entering(&self, held: &mut Ticket, work: &mut Work) -> Done<Lists> {
         let components = self.component_count();
         work.steps(2 * (components + self.edges.targets.len()))?;
