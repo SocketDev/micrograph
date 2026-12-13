@@ -289,6 +289,11 @@ impl<K: HeapBytes + Eq + std::hash::Hash, T: HeapBytes> Part<K, T> {
         let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         cache.evict(victims);
     }
+
+    fn held_by(&self, owner: u64) {
+        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.held_by(owner);
+    }
 }
 
 /// Per kind and slot, the lists into each node from the nodes of that kind listing it there;
@@ -853,6 +858,14 @@ impl Model {
         let bytes = found.heap_bytes() + found.chunks() * arc_bytes::<Chunk>();
         shadows.sets.keep(work, frame, key, found.clone(), bytes)?;
         Ok(found)
+    }
+
+    pub fn held_by(&self, owner: u64) {
+        self.entering.held_by(owner);
+        self.identities.held_by(owner);
+        self.contexts.held_by(owner);
+        let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
+        shadows.sets.held_by(owner);
     }
 
     pub fn evict(&self, victims: &FxSet<u64>) {

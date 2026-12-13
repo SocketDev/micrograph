@@ -1,4 +1,5 @@
 use std::borrow::Borrow;
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +34,13 @@ impl Cost {
     fn bytes(&self) -> usize {
         arc_bytes::<Cost>() + size_of_val(&*self.parts)
     }
+
+    fn uses(&self) -> impl Iterator<Item = u64> + '_ {
+        self.parts.iter().filter_map(|part| match part {
+            Part::Uses(id, _) => Some(*id),
+            Part::Own { .. } => None,
+        })
+    }
 }
 
 /// The entries an engine's caches keep, within its cache limit; each run
@@ -50,6 +58,14 @@ struct Kept {
     bytes: usize,
     stamp: u64,
     pins: u32,
+    cost: Arc<Cost>,
+    within: Option<u64>,
+}
+
+impl Kept {
+    fn needs(&self) -> impl Iterator<Item = u64> + '_ {
+        self.cost.uses().chain(self.within)
+    }
 }
 
 impl Ledger {
@@ -79,11 +95,16 @@ impl Ledger {
         self.book().total
     }
 
+    #[cfg(test)]
+    pub fn entries(&self) -> usize {
+        self.book().kept.len()
+    }
+
     pub(crate) fn alive(&self, id: u64) -> bool {
         self.book().kept.contains_key(&id)
     }
 
-    fn keep(&self, id: u64, bytes: usize) {
+    fn keep(&self, id: u64, bytes: usize, cost: Arc<Cost>, within: Option<u64>) {
         let mut book = self.book();
         book.stamp += 1;
         book.total += bytes;
@@ -94,8 +115,19 @@ impl Ledger {
                 bytes,
                 stamp,
                 pins: 1,
+                cost,
+                within,
             },
         );
+    }
+
+    fn hold(&self, ids: impl Iterator<Item = u64>, owner: u64) {
+        let mut book = self.book();
+        for id in ids {
+            if let Some(kept) = book.kept.get_mut(&id) {
+                kept.within = Some(owner);
+            }
+        }
     }
 
     pub(crate) fn pin(&self, ids: &[u64]) {
@@ -126,28 +158,93 @@ impl Ledger {
         }
     }
 
-    /// The unpinned entries to drop to come within the limit: those past it
-    /// alone, then the least recently used.
-    pub(crate) fn victims(&self) -> FxHashSet<u64> {
+    /// The entries to drop to come within the limit, besides pinned ones and
+    /// those in `held`, which dropping did not free (B6).
+    pub(crate) fn victims(&self, held: &FxHashSet<u64>) -> FxHashSet<u64> {
         let book = self.book();
         let mut victims = FxHashSet::default();
         if book.total as f64 <= book.limit {
             return victims;
         }
-        let mut free: Vec<(bool, u64, u64, usize)> = book
+        let mut needed_by: FxHashMap<u64, Vec<u64>> = FxHashMap::default();
+        let mut orphans = FxHashSet::default();
+        let mut stack = Vec::new();
+        for (&id, kept) in &book.kept {
+            for need in kept.needs() {
+                match book.kept.contains_key(&need) {
+                    true => needed_by.entry(need).or_default().push(id),
+                    false => stack.push(id),
+                }
+            }
+        }
+        while let Some(id) = stack.pop() {
+            if orphans.insert(id) {
+                stack.extend(needed_by.get(&id).into_iter().flatten());
+            }
+        }
+        let mut by_stamp: Vec<(u64, u64)> = book
             .kept
             .iter()
-            .filter(|(_, kept)| kept.pins == 0)
-            .map(|(&id, kept)| (kept.bytes as f64 <= book.limit, kept.stamp, id, kept.bytes))
+            .filter(|(id, _)| !orphans.contains(*id))
+            .map(|(&id, kept)| (kept.stamp, id))
             .collect();
-        free.sort_unstable();
+        by_stamp.sort_unstable_by(|a, b| b.cmp(a));
+        let mut latest: FxHashMap<u64, u64> = FxHashMap::default();
+        for (stamp, id) in by_stamp {
+            stack.push(id);
+            while let Some(id) = stack.pop() {
+                if latest.contains_key(&id) {
+                    continue;
+                }
+                latest.insert(id, stamp);
+                stack.extend(
+                    book.kept[&id]
+                        .needs()
+                        .filter(|need| book.kept.contains_key(need)),
+                );
+            }
+        }
+        let mut order: Vec<(u8, u64, Reverse<u64>)> = book
+            .kept
+            .iter()
+            .filter(|(id, kept)| kept.pins == 0 && !held.contains(*id))
+            .map(|(&id, kept)| match latest.get(&id) {
+                None => (0, 0, Reverse(id)),
+                Some(&stamp) => (
+                    1 + u8::from(kept.bytes as f64 <= book.limit),
+                    stamp,
+                    Reverse(id),
+                ),
+            })
+            .collect();
+        order.sort_unstable();
         let mut total = book.total;
-        for (_, _, id, bytes) in free {
+        for (_, _, Reverse(id)) in order {
             if total as f64 <= book.limit {
                 break;
             }
-            total -= bytes;
-            victims.insert(id);
+            if victims.contains(&id) {
+                continue;
+            }
+            let mut dropping = vec![id];
+            let mut reached = FxHashSet::from_iter([id]);
+            let mut at = 0;
+            while let Some(&next) = dropping.get(at) {
+                at += 1;
+                for &on in needed_by.get(&next).into_iter().flatten() {
+                    if !victims.contains(&on) && reached.insert(on) {
+                        dropping.push(on);
+                    }
+                }
+            }
+            if dropping
+                .iter()
+                .any(|id| book.kept[id].pins > 0 || held.contains(id))
+            {
+                continue;
+            }
+            total -= dropping.iter().map(|id| book.kept[id].bytes).sum::<usize>();
+            victims.extend(dropping);
         }
         victims
     }
@@ -188,6 +285,7 @@ struct Entry<V> {
 pub struct Cache<K, V> {
     table: HashMap<K, Entry<V>, FxBuildHasher>,
     ledger: Option<Arc<Ledger>>,
+    within: Option<u64>,
 }
 
 impl<K, V> Default for Cache<K, V> {
@@ -195,6 +293,7 @@ impl<K, V> Default for Cache<K, V> {
         Cache {
             table: HashMap::default(),
             ledger: None,
+            within: None,
         }
     }
 }
@@ -279,6 +378,20 @@ impl<K: Eq + Hash, V> Cache<K, V> {
         })
     }
 
+    pub fn held_by(&mut self, owner: u64) {
+        self.within = Some(owner);
+        if let Some(ledger) = &self.ledger {
+            ledger.hold(self.table.values().map(|entry| entry.id), owner);
+        }
+    }
+
+    pub fn id_of<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> Option<u64>
+    where
+        K: Borrow<Q>,
+    {
+        self.table.get(key).map(|entry| entry.id)
+    }
+
     pub fn clear(&mut self) {
         if let Some(ledger) = &self.ledger {
             for entry in self.table.values() {
@@ -337,7 +450,7 @@ impl<K: HeapBytes + Eq + Hash, V> Cache<K, V> {
         self.table.reserve(1);
         let grown = table_bytes::<(K, Entry<V>)>(self.table.capacity()) - slots;
         let kept = cost.held.max(0) as usize + cost.bytes() + grown.max(size_of::<(K, Entry<V>)>());
-        ledger.keep(id, kept);
+        ledger.keep(id, kept, cost.clone(), self.within);
         work.keep(kept);
         let entry = Entry { id, cost, value };
         let entry = match self.table.entry(key) {
@@ -375,8 +488,10 @@ where
         K: Borrow<Q>,
     {
         if let Lookup::Build(frame) = self.find(work, outer)? {
-            return self.keep(work, frame, outer.to_owned(), Cache::default(), 0);
+            self.keep(work, frame, outer.to_owned(), Cache::default(), 0)?;
         }
-        Ok(&mut self.table.get_mut(outer).expect("found").value)
+        let entry = self.table.get_mut(outer).expect("found");
+        entry.value.within = Some(entry.id);
+        Ok(&mut entry.value)
     }
 }
