@@ -44,7 +44,7 @@ pub struct IntroducedItems {
 impl IntroducedItems {
     pub fn new(
         introductions: Arc<Introductions>,
-        space: &mut Space,
+        space: &Space,
         work: &mut Work,
     ) -> Done<IntroducedItems> {
         let relation = &introductions.relation;

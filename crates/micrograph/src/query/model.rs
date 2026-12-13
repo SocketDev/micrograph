@@ -1,7 +1,7 @@
 use std::ops::Range;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
-use crate::cache::{Cache, Lookup};
+use crate::cache::{Cache, Lookup, locked};
 use crate::graph::records::Records;
 use crate::query::hits::{Components, Replace};
 use crate::query::subjects::charge_sort;
@@ -251,43 +251,7 @@ impl Identities {
 }
 
 // Parts of a model, each built when a run first needs it and kept as its own entry (B6).
-struct Part<K, T>(Mutex<Cache<K, Arc<T>>>);
-
-impl<K, T> Default for Part<K, T> {
-    fn default() -> Self {
-        Part(Mutex::default())
-    }
-}
-
-impl<K: HeapBytes + Eq + std::hash::Hash, T: HeapBytes> Part<K, T> {
-    fn get(
-        &self,
-        work: &mut Work,
-        key: K,
-        build: impl FnOnce(&mut Ticket, &mut Work) -> Done<T>,
-    ) -> Done<Arc<T>> {
-        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let frame = match cache.find(work, &key)? {
-            Lookup::Hit(known) => return Ok(known.clone()),
-            Lookup::Build(frame) => frame,
-        };
-        let mut held = work.ticket();
-        let built = Arc::new(build(&mut held, work)?);
-        drop(held);
-        cache.keep_arc(work, frame, key, built.clone())?;
-        Ok(built)
-    }
-
-    fn evict(&self, victims: &FxSet<u64>) {
-        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        cache.evict(victims);
-    }
-
-    fn held_by(&self, owner: u64) {
-        let mut cache = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        cache.held_by(owner);
-    }
-}
+type Part<K, T> = Cache<K, Arc<T>>;
 
 /// Per kind and slot, the lists into each node from the nodes of that kind listing it there;
 /// shared by the walks, and the parts of walks, that read one slot alike.
@@ -303,7 +267,7 @@ impl Reverses {
 #[derive(Default)]
 struct Shadows {
     sets: Cache<usize, HybridSet>,
-    chunks: Chunks,
+    chunks: Mutex<Chunks>,
 }
 
 /// One declared walk of a document, read from its records; what a query needs beyond them
@@ -324,7 +288,7 @@ pub struct Model {
     owned_by: Part<(), Keyed>,
     contexts: Part<(), Contexts>,
     identities: Part<(), Identities>,
-    shadows: Mutex<Shadows>,
+    shadows: Shadows,
 }
 
 pub fn span_of(block: &[i32]) -> Range<i32> {
@@ -379,7 +343,7 @@ impl Model {
             owned_by: Part::default(),
             contexts: Part::default(),
             identities: Part::default(),
-            shadows: Mutex::default(),
+            shadows: Shadows::default(),
         })
     }
 
@@ -773,9 +737,8 @@ impl Model {
         };
         let reverse = self.reverse(work)?;
         let key = of.shadow;
-        let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
-        let frame = match shadows.sets.find(work, &key)? {
-            Lookup::Hit(known) => return Ok(known.clone()),
+        let frame = match self.shadows.sets.find(work, &key)? {
+            Lookup::Hit(known) => return Ok(known),
             Lookup::Build(frame) => frame,
         };
         let mut scratch = work.take(self.size * size_of::<bool>())?;
@@ -804,11 +767,15 @@ impl Model {
             add_parents(node, &mut found)?;
             at += 1;
         }
-        let found = HybridSet::built(found, self.size as u32, &mut shadows.chunks, work)?;
+        let mut chunks = locked(&self.shadows.chunks);
+        let found = HybridSet::built(found, self.size as u32, &mut chunks, work)?;
+        drop(chunks);
         drop(marked);
         drop(scratch);
         let bytes = found.heap_bytes() + found.chunks() * arc_bytes::<Chunk>();
-        shadows.sets.keep(work, frame, key, found.clone(), bytes)?;
+        self.shadows
+            .sets
+            .keep(work, frame, key, found.clone(), bytes)?;
         Ok(found)
     }
 
@@ -816,17 +783,15 @@ impl Model {
         self.owned_by.held_by(owner);
         self.identities.held_by(owner);
         self.contexts.held_by(owner);
-        let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
-        shadows.sets.held_by(owner);
+        self.shadows.sets.held_by(owner);
     }
 
     pub fn evict(&self, victims: &FxSet<u64>) {
         self.owned_by.evict(victims);
         self.identities.evict(victims);
         self.contexts.evict(victims);
-        let mut shadows = self.shadows.lock().unwrap_or_else(PoisonError::into_inner);
-        shadows.sets.evict(victims);
-        shadows.chunks.prune();
+        self.shadows.sets.evict(victims);
+        locked(&self.shadows.chunks).prune();
     }
 }
 

@@ -84,7 +84,7 @@ struct Ordered {
 }
 
 impl Ordered {
-    fn of(space: &mut Space, input: &SubjectSet, work: &mut Work) -> Done<Ordered> {
+    fn of(space: &Space, input: &SubjectSet, work: &mut Work) -> Done<Ordered> {
         let width = space.shape_by(space.shape_at(&input.kind)?).width();
         let mut held = work.ticket();
         let mut paths = Vec::new();
@@ -135,7 +135,7 @@ struct Keyer<'a> {
 
 impl<'a> Keyer<'a> {
     fn new(
-        space: &mut Space,
+        space: &Space,
         values: &'a OverlayValues,
         kind: &str,
         (overlay, by, steps): (&'a str, &'a [String], &'a [Lift]),
@@ -166,7 +166,7 @@ impl<'a> Keyer<'a> {
     }
 
     /// The distinct keys of `path`'s values, ascending by key number.
-    fn keys_of(&mut self, space: &mut Space, path: &[i32], work: &mut Work) -> Done<&[u32]> {
+    fn keys_of(&mut self, space: &Space, path: &[i32], work: &mut Work) -> Done<&[u32]> {
         self.found.clear();
         if self.steps.is_empty() {
             self.keyed_at(path, work)?;
@@ -249,7 +249,7 @@ fn counted(counts: &mut Vec<usize>, key: u32, held: &mut Ticket) -> Done<()> {
 /// Per key, the subjects of `input` holding a value with that key, each once; `held` is
 /// those of `input` holding any value, and `steps` lift them to the overlay's kind.
 pub fn count_by(
-    space: &mut Space,
+    space: &Space,
     values: &OverlayValues,
     (input, held): (&SubjectSet, &SubjectSet),
     asked: (&str, &[String], &[Lift]),
@@ -282,7 +282,7 @@ pub fn count_by(
 /// subject order, and each (key, subject) pair held until it is placed; with
 /// no values, every subject in one item.
 pub fn count_by_listed(
-    space: &mut Space,
+    space: &Space,
     values: Option<&OverlayValues>,
     input: &SubjectSet,
     asked: (&str, &[String], &[Lift]),
@@ -342,7 +342,7 @@ pub fn count_by_listed(
 }
 
 /// Every subject of `input` in one item, of those holding no value.
-pub fn count_by_none(space: &mut Space, input: &SubjectSet, work: &mut Work) -> Done<CountedBy> {
+pub fn count_by_none(space: &Space, input: &SubjectSet, work: &mut Work) -> Done<CountedBy> {
     let total = count(space, input, work)?;
     Ok(CountedBy {
         grouped: none_item(total).into_iter().collect(),
@@ -350,7 +350,7 @@ pub fn count_by_none(space: &mut Space, input: &SubjectSet, work: &mut Work) -> 
     })
 }
 
-fn count(space: &mut Space, set: &SubjectSet, work: &mut Work) -> Done<usize> {
+fn count(space: &Space, set: &SubjectSet, work: &mut Work) -> Done<usize> {
     let mut total = 0;
     let shape = space.shape_at(&set.kind)?;
     set.each_row(space, work, &mut |space, work, row| {

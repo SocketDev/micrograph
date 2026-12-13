@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::cache::{Cache, Lookup};
+use crate::cache::{Cache, Lookup, Nested};
 use crate::overlay::json::{Id, Pool};
 use crate::overlay::registry::{Declaration, Registry};
 use crate::overlay::types::Type;
@@ -390,13 +390,13 @@ const EXISTS: &str = "\u{0}exists";
 /// pass over the overlay's values.
 #[derive(Default)]
 pub struct OverlayIndex {
-    sets: Cache<u64, Cache<String, Cache<String, SubjectSet>>>,
+    sets: Cache<u64, Nested<String, Nested<String, SubjectSet>>>,
 }
 
 impl OverlayIndex {
-    pub fn evict(&mut self, victims: &FxHashSet<u64>) {
-        self.sets.evict_nested(victims, |names| {
-            names.evict_nested(victims, |sets| sets.evict(victims))
+    pub fn evict(&self, victims: &FxHashSet<u64>) {
+        self.sets.evict_within(victims, |names| {
+            names.evict_within(victims, |sets| sets.evict(victims))
         });
     }
 
@@ -422,8 +422,8 @@ impl OverlayIndex {
 
     /// The subjects of the overlay's own kind its predicate holds for.
     pub fn matching(
-        &mut self,
-        space: &mut Space,
+        &self,
+        space: &Space,
         overlays: &Overlays,
         name: &str,
         predicate: &Predicate,
@@ -442,7 +442,7 @@ impl OverlayIndex {
             .within(work, &overlays.revision_key())?
             .within(work, name)?;
         let frame = match sets.find(work, &text)? {
-            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Hit(known) => return Ok(known),
             Lookup::Build(frame) => frame,
         };
         let mut out = SetBuilder::new(space, kind, work)?;

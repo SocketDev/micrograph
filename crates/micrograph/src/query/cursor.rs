@@ -1,5 +1,5 @@
 use crate::query::encode::{self, Handles, Items, Writer};
-use crate::query::engine::{Answer, Engine, Failure, Value, reported};
+use crate::query::engine::{Answer, Engine, Failure, RunRevision, Value, reported};
 use crate::work::{Counted, Done, Fail, Stats, Ticket, Work, error};
 
 /// A run's answer, written a chunk at a time, metered as the run.
@@ -10,6 +10,7 @@ pub struct Cursor {
     incomplete: Vec<i32>,
     caveat: Ticket,
     work: Work,
+    revision: Option<RunRevision>,
     // Written past the last chunk's bytes; it opens the next one.
     carried: Option<Vec<u8>>,
     writing: Ticket,
@@ -29,6 +30,7 @@ impl Cursor {
         outcome: Result<Counted<Value>, Failure>,
         (unresolved, incomplete, caveat): (Vec<i32>, Vec<i32>, Ticket),
         mut work: Work,
+        revision: Option<RunRevision>,
     ) -> Cursor {
         work.pause();
         Cursor {
@@ -39,6 +41,7 @@ impl Cursor {
             caveat,
             writing: work.ticket(),
             work,
+            revision,
             carried: None,
             opened: false,
             ended: false,
@@ -59,7 +62,7 @@ impl Cursor {
     /// is at most `largest` bytes, or the run fails `memory`, and errs if its
     /// failure cannot fit either. The items written before a failure are one
     /// more run. The run's clock stops between calls.
-    pub fn next(&mut self, engine: &mut Engine, max_bytes: usize, largest: usize) -> Done<Chunk> {
+    pub fn next(&mut self, engine: &Engine, max_bytes: usize, largest: usize) -> Done<Chunk> {
         if self.ended {
             return error("The query's stream has ended");
         }
@@ -72,11 +75,11 @@ impl Cursor {
         chunk
     }
 
-    fn write(&mut self, engine: &mut Engine, max_bytes: usize, largest: usize) -> Done<Chunk> {
+    fn write(&mut self, engine: &Engine, max_bytes: usize, largest: usize) -> Done<Chunk> {
         if let Ok(value) = &self.outcome
             && self.items.is_none()
         {
-            match Items::new(value, &mut engine.space, &mut self.work) {
+            match Items::new(value, &engine.space, &mut self.work) {
                 Ok(items) => self.items = Some(items),
                 Err(fail) => {
                     self.fail(fail)?;
@@ -93,7 +96,7 @@ impl Cursor {
             let (written, failed) = writer.run(
                 value,
                 items,
-                &mut engine.space,
+                &engine.space,
                 &mut self.carried,
                 max_bytes,
                 &mut handles,
@@ -126,7 +129,7 @@ impl Cursor {
     }
 
     // The end is held at its longest before its stats are read, so `held` counts it.
-    fn end(&mut self, engine: &mut Engine, largest: usize) -> Done<Chunk> {
+    fn end(&mut self, engine: &Engine, largest: usize) -> Done<Chunk> {
         self.ended = true;
         self.items = None;
         let longest = self.fit(largest)?;
@@ -137,6 +140,7 @@ impl Cursor {
             self.fit(largest)?;
         }
         self.work.unpin();
+        self.revision = None;
         engine.settle();
         Ok(Chunk {
             json: self.end_json(&self.work.stats()),
@@ -251,11 +255,11 @@ mod tests {
         }
     }
 
-    fn started(engine: &mut Engine, query: &str, budget: f64) -> Cursor {
+    fn started(engine: &Engine, query: &str, budget: f64) -> Cursor {
         started_with(engine, query, options(budget))
     }
 
-    fn started_with(engine: &mut Engine, query: &str, options: RunOptions) -> Cursor {
+    fn started_with(engine: &Engine, query: &str, options: RunOptions) -> Cursor {
         let node = Node::parse(query).expect("query");
         let plan = compile(&engine.spec, &node, &|_| None, LIMITS).expect("plan");
         engine
@@ -263,7 +267,7 @@ mod tests {
             .expect("cursor")
     }
 
-    fn ran(engine: &mut Engine, query: &str) -> Answer {
+    fn ran(engine: &Engine, query: &str) -> Answer {
         let node = Node::parse(query).expect("query");
         let plan = compile(&engine.spec, &node, &|_| None, LIMITS).expect("plan");
         engine
@@ -271,7 +275,7 @@ mod tests {
             .expect("answer")
     }
 
-    fn drained(engine: &mut Engine, cursor: &mut Cursor, max_bytes: usize) -> Vec<Json> {
+    fn drained(engine: &Engine, cursor: &mut Cursor, max_bytes: usize) -> Vec<Json> {
         let mut chunks = Vec::new();
         loop {
             let chunk = cursor.next(engine, max_bytes, usize::MAX).expect("chunk");
@@ -284,15 +288,15 @@ mod tests {
         chunks
     }
 
-    fn streamed_on(engine: &mut Engine, query: &str, options: RunOptions) -> Vec<Json> {
+    fn streamed_on(engine: &Engine, query: &str, options: RunOptions) -> Vec<Json> {
         let mut cursor = started_with(engine, query, options);
         drained(engine, &mut cursor, 0)
     }
 
     fn streamed(query: &str, budget: f64, max_bytes: usize) -> Vec<Json> {
-        let mut engine = engine();
-        let mut cursor = started(&mut engine, query, budget);
-        drained(&mut engine, &mut cursor, max_bytes)
+        let engine = engine();
+        let mut cursor = started(&engine, query, budget);
+        drained(&engine, &mut cursor, max_bytes)
     }
 
     fn ends_once_last(chunks: &[Json]) -> &Json {
@@ -456,17 +460,17 @@ mod tests {
     #[test]
     fn fails_a_graph_stream_past_its_memory_keeping_the_items_before() {
         let warmed = || {
-            let mut engine = parallel_routes();
-            ran(&mut engine, &graphs());
+            let engine = parallel_routes();
+            ran(&engine, &graphs());
             engine
         };
-        let whole = streamed_on(&mut warmed(), &graphs(), options(f64::INFINITY));
+        let whole = streamed_on(&warmed(), &graphs(), options(f64::INFINITY));
         let (all, held) = (items(&whole, "graphs"), stat(&whole, "held"));
         let mut midway = false;
         for limit in (0..held as usize).rev().step_by(16) {
             let mut options = options(f64::INFINITY);
             options.meter.memory_limit = limit as f64;
-            let failed = streamed_on(&mut warmed(), &graphs(), options);
+            let failed = streamed_on(&warmed(), &graphs(), options);
             let some = items(&failed, "graphs");
             assert_eq!(some, all[..some.len()]);
             assert_eq!(ends_once_last(&failed)["error"]["kind"], "memory");
@@ -482,7 +486,7 @@ mod tests {
             let streamed = ends_once_last(&streamed(&query, f64::INFINITY, 0))["stats"]["steps"]
                 .as_f64()
                 .expect("steps");
-            assert_eq!(ran(&mut engine(), &query).stats.steps, streamed);
+            assert_eq!(ran(&engine(), &query).stats.steps, streamed);
         }
     }
 
@@ -492,17 +496,17 @@ mod tests {
             r#"{{"op":"set","operation":"intersect","left":{{"op":"ends","input":{{"op":"subjects","kind":"leg"}}}},"right":{STOPS}}}"#
         );
         let other = r#"{"op":"ends","input":{"op":"subjects","kind":"route"}}"#;
-        let full = ran(&mut engine(), &stream).stats.steps;
-        let mut fresh = engine();
-        ran(&mut fresh, other);
-        let expected = ran(&mut fresh, &stream).stats;
-        let mut kept = engine();
-        let mut cursor = started(&mut kept, &stream, full - 1.0);
-        ran(&mut kept, other);
-        let chunks = drained(&mut kept, &mut cursor, 0);
+        let full = ran(&engine(), &stream).stats.steps;
+        let fresh = engine();
+        ran(&fresh, other);
+        let expected = ran(&fresh, &stream).stats;
+        let kept = engine();
+        let mut cursor = started(&kept, &stream, full - 1.0);
+        ran(&kept, other);
+        let chunks = drained(&kept, &mut cursor, 0);
         assert!(!items(&chunks, "nodes").is_empty());
         assert_eq!(ends_once_last(&chunks)["status"], "error");
-        let again = ran(&mut kept, &stream).stats;
+        let again = ran(&kept, &stream).stats;
         assert_eq!((again.steps, again.held), (expected.steps, expected.held));
     }
 
@@ -524,8 +528,8 @@ mod tests {
         let mut work = Work::new("graph", &meter);
         let value = Counted::new(value, &mut work).expect("held");
         let caveat = (Vec::new(), Vec::new(), work.ticket());
-        let mut cursor = Cursor::new(Ok(value), caveat, work);
-        let chunks = drained(&mut engine(), &mut cursor, usize::MAX);
+        let mut cursor = Cursor::new(Ok(value), caveat, work, None);
+        let chunks = drained(&engine(), &mut cursor, usize::MAX);
         let packages: Vec<Json> = items(&chunks, "listings")
             .iter()
             .map(|listing| listing["package"].clone())
@@ -539,8 +543,8 @@ mod tests {
 
     #[test]
     fn frees_its_answer_when_dropped() {
-        let mut engine = engine();
-        let cursor = started(&mut engine, STOPS, f64::INFINITY);
+        let engine = engine();
+        let cursor = started(&engine, STOPS, f64::INFINITY);
         let Ok(Value::Nodes(found)) = cursor.outcome.as_deref() else {
             panic!("Expected nodes");
         };
@@ -549,13 +553,11 @@ mod tests {
         assert!(answer.upgrade().is_none());
     }
 
-    fn texts(mut engine: Engine, query: &str, largest: usize) -> (Engine, Vec<String>) {
-        let mut cursor = started(&mut engine, query, f64::INFINITY);
+    fn texts(engine: Engine, query: &str, largest: usize) -> (Engine, Vec<String>) {
+        let mut cursor = started(&engine, query, f64::INFINITY);
         let mut texts = Vec::new();
         loop {
-            let chunk = cursor
-                .next(&mut engine, usize::MAX, largest)
-                .expect("chunk");
+            let chunk = cursor.next(&engine, usize::MAX, largest).expect("chunk");
             texts.push(chunk.json);
             if chunk.end {
                 return (engine, texts);
@@ -591,7 +593,7 @@ mod tests {
             items(&streamed(&query, f64::INFINITY, usize::MAX), "listings")
         );
 
-        let (mut kept, failed) = texts(long_route(), &query, HOLDS_A_FAILURE);
+        let (kept, failed) = texts(long_route(), &query, HOLDS_A_FAILURE);
         assert!(failed.iter().all(|text| text.len() <= HOLDS_A_FAILURE));
         let failed: Vec<Json> = failed
             .iter()
@@ -601,18 +603,18 @@ mod tests {
         let end = ends_once_last(&failed);
         assert_eq!(end["status"], "error");
         assert_eq!(end["error"]["kind"], "memory");
-        let again = ran(&mut kept, &query).stats;
-        let fresh = ran(&mut long_route(), &query).stats;
+        let again = ran(&kept, &query).stats;
+        let fresh = ran(&long_route(), &query).stats;
         assert_eq!((again.steps, again.held), (fresh.steps, fresh.held));
     }
 
     #[test]
     fn checks_each_call_s_largest_string_for_what_it_carried() {
         let second = |largest: usize| {
-            let mut engine = long_route();
-            let mut cursor = started(&mut engine, &listed_paths(), f64::INFINITY);
-            assert!(!cursor.next(&mut engine, 0, usize::MAX).expect("chunk").end);
-            cursor.next(&mut engine, 0, largest).expect("chunk")
+            let engine = long_route();
+            let mut cursor = started(&engine, &listed_paths(), f64::INFINITY);
+            assert!(!cursor.next(&engine, 0, usize::MAX).expect("chunk").end);
+            cursor.next(&engine, 0, largest).expect("chunk")
         };
         let carried = second(usize::MAX).json.len();
         assert!(!second(carried).end);
@@ -632,25 +634,23 @@ mod tests {
 
     #[test]
     fn throws_when_not_even_its_failure_fits() {
-        let mut engine = engine();
+        let engine = engine();
         let empty =
             format!(r#"{{"op":"set","operation":"except","left":{STOPS},"right":{STOPS}}}"#);
-        let mut cursor = started(&mut engine, &empty, f64::INFINITY);
-        assert_unheld(cursor.next(&mut engine, 0, 1).map(|chunk| chunk.json));
-        assert!(cursor.next(&mut engine, 0, usize::MAX).is_err());
+        let mut cursor = started(&engine, &empty, f64::INFINITY);
+        assert_unheld(cursor.next(&engine, 0, 1).map(|chunk| chunk.json));
+        assert!(cursor.next(&engine, 0, usize::MAX).is_err());
     }
 
     #[test]
     fn decides_the_end_without_its_time() {
         let longest = encode::end_chunk(Ok(()), &[], &[], &encode::LONGEST_STATS).len();
         let ended = |largest: usize| {
-            let mut engine = engine();
-            let mut cursor = started(&mut engine, STOPS, f64::INFINITY);
-            let items = cursor
-                .next(&mut engine, usize::MAX, largest)
-                .expect("items");
+            let engine = engine();
+            let mut cursor = started(&engine, STOPS, f64::INFINITY);
+            let items = cursor.next(&engine, usize::MAX, largest).expect("items");
             assert!(!items.end);
-            cursor.next(&mut engine, usize::MAX, largest).is_ok()
+            cursor.next(&engine, usize::MAX, largest).is_ok()
         };
         assert!(ended(longest));
         assert!(!ended(longest - 1));
@@ -658,9 +658,8 @@ mod tests {
 
     #[test]
     fn holds_a_listing_and_fails_memory_past_the_largest_string() {
-        let mut engine = long_route();
-        let Ok(Value::Subjects(set)) =
-            ran(&mut engine, r#"{"op":"subjects","kind":"leg"}"#).outcome
+        let engine = long_route();
+        let Ok(Value::Subjects(set)) = ran(&engine, r#"{"op":"subjects","kind":"leg"}"#).outcome
         else {
             panic!("Expected subjects");
         };
@@ -680,7 +679,7 @@ mod tests {
 
         let legs = r#"{"op":"subjects","kind":"leg"}"#;
         let none = format!(r#"{{"op":"set","operation":"except","left":{legs},"right":{legs}}}"#);
-        let Ok(Value::Subjects(empty)) = ran(&mut engine, &none).outcome else {
+        let Ok(Value::Subjects(empty)) = ran(&engine, &none).outcome else {
             panic!("Expected subjects");
         };
         let text = engine

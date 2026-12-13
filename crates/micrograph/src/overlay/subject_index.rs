@@ -3,7 +3,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
-use crate::cache::{Cache, Lookup, Shared};
+use crate::cache::{Cache, Lookup, Nested, Shared};
 use crate::overlay::subject_graph::Graph;
 use crate::spec::{Level, PathTrie, Spec, UnionPart, Walk};
 use crate::util::bytes::arc_slice_bytes;
@@ -33,8 +33,8 @@ impl Shared for Walked {
 pub struct SubjectIndex {
     // A list below the top is kept by the prefix's last position, which alone
     // fixes it; a union by what it joins.
-    lists: Cache<String, Cache<i32, List>>,
-    walks: Cache<String, Cache<i32, Walked>>,
+    lists: Cache<String, Nested<i32, List>>,
+    walks: Cache<String, Nested<i32, Walked>>,
     unions: Cache<String, List>,
     marks: Mutex<Marks>,
     size: usize,
@@ -142,17 +142,17 @@ impl SubjectIndex {
         Ok((scratch, turn))
     }
 
-    pub fn evict(&mut self, victims: &HashSet<u64>) {
-        self.lists.evict_nested(victims, |memo| memo.evict(victims));
-        self.walks.evict_nested(victims, |memo| memo.evict(victims));
+    pub fn evict(&self, victims: &HashSet<u64>) {
+        self.lists.evict_within(victims, |memo| memo.evict(victims));
+        self.walks.evict_within(victims, |memo| memo.evict(victims));
         self.unions.evict(victims);
     }
 
     /// The positions one level below `prefix`, listed and charged on first use.
     pub fn list_below(
-        &mut self,
+        &self,
         spec: &Spec,
-        graph: &mut Graph,
+        graph: &Graph,
         kind: &str,
         prefix: &[i32],
         work: &mut Work,
@@ -165,9 +165,9 @@ impl SubjectIndex {
     /// The list below `prefix`, and when a walk lists it, where it lists its
     /// roots.
     pub fn list_and_roots_below(
-        &mut self,
+        &self,
         spec: &Spec,
-        graph: &mut Graph,
+        graph: &Graph,
         kind: &str,
         prefix: &[i32],
         work: &mut Work,
@@ -204,8 +204,9 @@ impl SubjectIndex {
             let list = self.union(spec, graph, parts, above, key, work)?;
             return Ok((list, None));
         }
-        let frame = match self.lists.within(work, memo_key)?.find(work, &key)? {
-            Lookup::Hit(found) => return Ok((found.clone(), None)),
+        let memo = self.lists.within(work, memo_key)?;
+        let frame = match memo.find(work, &key)? {
+            Lookup::Hit(found) => return Ok((found, None)),
             Lookup::Build(frame) => frame,
         };
         let list: List = match at {
@@ -224,22 +225,14 @@ impl SubjectIndex {
             Level::Block { .. } | Level::Walk { .. } | Level::Union { .. } => unreachable!(),
         };
         let bytes = list.bytes();
-        self.lists
-            .within(work, memo_key)?
-            .keep(work, frame, key, list.clone(), bytes)?;
+        memo.keep(work, frame, key, list.clone(), bytes)?;
         Ok((list, None))
     }
 
-    fn walk_of(
-        &mut self,
-        graph: &mut Graph,
-        node: i32,
-        walk: &Walk,
-        work: &mut Work,
-    ) -> Done<Walked> {
+    fn walk_of(&self, graph: &Graph, node: i32, walk: &Walk, work: &mut Work) -> Done<Walked> {
         let memo = self.walks.within(work, walk.name.as_str())?;
         let frame = match memo.find(work, &node)? {
-            Lookup::Hit(found) => return Ok(found.clone()),
+            Lookup::Hit(found) => return Ok(found),
             Lookup::Build(frame) => frame,
         };
         let replaced = match walk.rewrite {
@@ -249,21 +242,15 @@ impl SubjectIndex {
         let roots = graph.targets(node, walk.roots)?.to_vec();
         let found = self.walk(graph, &roots, replaced.as_deref(), walk, work)?;
         let bytes = found.list.bytes() + arc_slice_bytes(&found.roots);
-        self.walks.within(work, walk.name.as_str())?.keep(
-            work,
-            frame,
-            node,
-            found.clone(),
-            bytes,
-        )?;
+        memo.keep(work, frame, node, found.clone(), bytes)?;
         Ok(found)
     }
 
     // Parents that list the same nodes in every part share their union.
     fn union(
-        &mut self,
+        &self,
         spec: &Spec,
-        graph: &mut Graph,
+        graph: &Graph,
         parts: &[UnionPart],
         above: i32,
         node: i32,
@@ -285,7 +272,7 @@ impl SubjectIndex {
         }
         let key = keys.join("|");
         let frame = match self.unions.find(work, &key)? {
-            Lookup::Hit(known) => return Ok(known.clone()),
+            Lookup::Hit(known) => return Ok(known),
             Lookup::Build(frame) => frame,
         };
         let mut lists = Vec::new();

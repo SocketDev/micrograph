@@ -119,7 +119,7 @@ impl<'a> Writer<'a> {
         &mut self,
         value: &Value,
         items: &mut Items,
-        space: &mut Space,
+        space: &Space,
         carried: &mut Option<Vec<u8>>,
         max_bytes: usize,
         handles: &mut Handles,
@@ -664,7 +664,7 @@ pub enum Items {
 }
 
 impl Items {
-    pub fn new(value: &Value, space: &mut Space, work: &mut Work) -> Done<Items> {
+    pub fn new(value: &Value, space: &Space, work: &mut Work) -> Done<Items> {
         let len = match value {
             Value::Graphs(relation) => {
                 return Ok(Items::Graphs(GraphItems::new(relation.clone(), work)?));
@@ -708,7 +708,7 @@ impl Items {
 
     /// Builds the next item of a value built as it is written, or releases the last listed,
     /// once the last is written.
-    fn advance(&mut self, space: &mut Space, work: &mut Work) {
+    fn advance(&mut self, space: &Space, work: &mut Work) {
         match self {
             Items::Explain(explained) => explained.advance(space, work),
             Items::Introduced(introduced) => introduced.advance(work),
@@ -1245,7 +1245,7 @@ mod tests {
         }
     }
 
-    fn written(value: &Value, space: &mut Space, work: &mut Work) -> String {
+    fn written(value: &Value, space: &Space, work: &mut Work) -> String {
         let mut items = Items::new(value, space, work).expect("items");
         let mut ticket = work.ticket();
         let mut writer = Writer::new(work, &mut ticket, value, usize::MAX);
@@ -1289,7 +1289,7 @@ mod tests {
         tree::items_chunk(&listings, &items)
     }
 
-    fn by_tree(value: &Value, space: &mut Space) -> String {
+    fn by_tree(value: &Value, space: &Space) -> String {
         let mut handles = Handles::default();
         let mut work = unmetered();
         let items: Vec<_> = match Items::new(value, space, &mut work).expect("items") {
@@ -1440,7 +1440,7 @@ mod tests {
         Engine::new(spec, records, HostMarks::default()).expect("engine")
     }
 
-    fn answered(engine: &mut Engine, query: &str) -> Value {
+    fn answered(engine: &Engine, query: &str) -> Value {
         let node = Node::parse(query).expect("query");
         let plan = compile(&engine.spec, &node, &|_| None, LIMITS).expect("plan");
         let options = RunOptions {
@@ -1461,16 +1461,16 @@ mod tests {
 
     #[test]
     fn writes_what_the_value_tree_wrote() {
-        let mut engine = engine();
+        let engine = engine();
         let answers: Vec<Value> = QUERIES
             .iter()
-            .map(|query| answered(&mut engine, query))
+            .map(|query| answered(&engine, query))
             .collect();
         let mut sorts = Vec::new();
         for value in written_values().into_iter().chain(answers) {
             assert_eq!(
-                written(&value, &mut engine.space, &mut unmetered()),
-                by_tree(&value, &mut engine.space),
+                written(&value, &engine.space, &mut unmetered()),
+                by_tree(&value, &engine.space),
                 "{}",
                 value.sort()
             );

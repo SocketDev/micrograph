@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 use std::sync::Arc;
 
-use crate::cache::{Cache, Lookup};
+use crate::cache::{Cache, Lookup, Nested};
 use crate::graph::records::Records;
 use crate::spec::{Spec, Walk};
 use crate::util::bytes::{HeapBytes, table_bytes_for};
@@ -11,7 +11,7 @@ use crate::work::{Done, Work, error};
 pub struct Graph {
     pub records: Arc<Records>,
     blocks: Vec<Vec<i32>>,
-    rewrites: Cache<String, Cache<i32, Arc<HashMap<i32, i32>>>>,
+    rewrites: Cache<String, Nested<i32, Arc<HashMap<i32, i32>>>>,
 }
 
 impl Graph {
@@ -46,12 +46,12 @@ impl Graph {
         }
     }
 
-    pub fn evict(&mut self, victims: &FxHashSet<u64>) {
+    pub fn evict(&self, victims: &FxHashSet<u64>) {
         self.rewrites
-            .evict_nested(victims, |memo| memo.evict(victims));
+            .evict_within(victims, |memo| memo.evict(victims));
     }
 
-    pub fn forget_rewrites(&mut self) {
+    pub fn forget_rewrites(&self) {
         self.rewrites.clear();
     }
 
@@ -77,14 +77,14 @@ impl Graph {
     /// What a walk source rewrites, each pair's `from` to its `to`, the last
     /// pair for a `from` winning.
     pub fn rewrites(
-        &mut self,
+        &self,
         position: i32,
         walk: &Walk,
         work: &mut Work,
     ) -> Done<Arc<HashMap<i32, i32>>> {
         let memo = self.rewrites.within(work, walk.name.as_str())?;
         let frame = match memo.find(work, &position)? {
-            Lookup::Hit(found) => return Ok(found.clone()),
+            Lookup::Hit(found) => return Ok(found),
             Lookup::Build(frame) => frame,
         };
         let mut found = HashMap::default();
