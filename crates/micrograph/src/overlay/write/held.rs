@@ -389,6 +389,21 @@ impl Held {
         self.hold(overlay, path, value)
     }
 
+    /// Like `set_at` with `claims`, for a value `value` numbered.
+    pub fn set_claim(
+        &mut self,
+        store: &Store,
+        overlay: usize,
+        path: &[i32],
+        value: u32,
+    ) -> Read<()> {
+        self.subject_of(store, overlay, path)?;
+        let Some(value) = self.values.id(value) else {
+            return Ok(error(format!("No value {value}"))?);
+        };
+        self.hold_all(overlay, path, &[value], true)
+    }
+
     /// Values as `set_at` takes them, many in one call: each row is the
     /// overlay, the path's length, the path, and the index in `texts` of the
     /// value's JSON text, which is read once however many rows give it.

@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use crate::graph::records::Records;
-use crate::macrograph::digest::{Digest, canonical};
+use crate::macrograph::digest::{Hash, macrograph_digest};
 use crate::macrograph::layout::{JsonPart, Layout, Shape, Tree, compact};
 use crate::overlay::declarations::{Declared, known_members};
 use crate::overlay::error::Read;
@@ -583,17 +583,15 @@ impl MacrographText {
         Ok(Some(out))
     }
 
-    /// The SHA-256 of the macrograph's canonical JSON (§6).
-    pub fn digest(&mut self, held: &mut Held, loaded: Option<&mut Loaded>) -> Read<[u8; 32]> {
+    /// The macrograph's digest, as `macrograph_digest` hashes it.
+    pub fn digest(&mut self, held: &mut Held, loaded: Option<&mut Loaded>) -> Read<Hash> {
         let object = self
             .root
             .iter()
             .map(|(name, part)| (Name::Static(name), part.clone()))
             .collect();
         let mut tree = Writing::new(&mut self.state, held, loaded)?;
-        let mut digest = Digest::default();
-        canonical(&mut tree, &Part::Object(object), &mut digest)?;
-        Ok(digest.finish())
+        macrograph_digest(&mut tree, &Part::Object(object))
     }
 
     /// The whole text left.

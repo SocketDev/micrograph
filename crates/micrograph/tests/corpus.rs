@@ -6,6 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
+use serde::Deserialize;
+use serde::de::{Deserializer as _, Error as _, MapAccess, Visitor};
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 use micrograph::encode::Handles;
@@ -14,8 +17,7 @@ use micrograph::{
     Limits, LoadOptions, MacrographRefused, Meter, Node, OverlayTreeMeter, Overlays, ParamValue,
     Params, Pieces, Problem, RUN_CHUNK_BYTES, Records, Refusal, Registry, RunOptions, Spec, Store,
     Unknown, UnknownParts, ValidateOptions, ValueCopies, ValueId, ValuesBuilder, compile,
-    core_problems, document_overlays, document_text, import_macrograph, load_overlays, validate,
-    write_loaded,
+    core_problems, document_overlays, load_overlays, read_document, validate, write_loaded,
 };
 
 // cargo runs tests from the crate, so a relative path is taken from the repository root as vitest does.
@@ -670,11 +672,95 @@ impl std::io::Read for Trickle<'_> {
     }
 }
 
+// A JSON text with every object's members in reverse order, as a writer free to order them may give them.
+fn reversed(text: &str) -> String {
+    enum Ordered {
+        Scalar(Box<RawValue>),
+        List(Vec<Ordered>),
+        Object(Vec<(String, Ordered)>),
+    }
+
+    impl<'de> Deserialize<'de> for Ordered {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            let raw = Box::<RawValue>::deserialize(deserializer)?;
+            let ordered = match raw.get().as_bytes().first() {
+                Some(b'[') => {
+                    Ordered::List(serde_json::from_str(raw.get()).map_err(D::Error::custom)?)
+                }
+                Some(b'{') => {
+                    struct Members;
+                    impl<'de> Visitor<'de> for Members {
+                        type Value = Vec<(String, Ordered)>;
+
+                        fn expecting(
+                            &self,
+                            formatter: &mut std::fmt::Formatter,
+                        ) -> std::fmt::Result {
+                            formatter.write_str("an object")
+                        }
+
+                        fn visit_map<A: MapAccess<'de>>(
+                            self,
+                            mut object: A,
+                        ) -> Result<Self::Value, A::Error> {
+                            let mut members = Vec::new();
+                            while let Some(member) = object.next_entry()? {
+                                members.push(member);
+                            }
+                            Ok(members)
+                        }
+                    }
+                    let mut members = serde_json::Deserializer::from_str(raw.get())
+                        .deserialize_map(Members)
+                        .map_err(D::Error::custom)?;
+                    members.reverse();
+                    Ordered::Object(members)
+                }
+                _ => Ordered::Scalar(raw),
+            };
+            Ok(ordered)
+        }
+    }
+
+    fn write(ordered: &Ordered, out: &mut String) {
+        match ordered {
+            Ordered::Scalar(raw) => out.push_str(raw.get()),
+            Ordered::List(elements) => {
+                out.push('[');
+                for (at, element) in elements.iter().enumerate() {
+                    if at > 0 {
+                        out.push(',');
+                    }
+                    write(element, out);
+                }
+                out.push(']');
+            }
+            Ordered::Object(members) => {
+                out.push('{');
+                for (at, (name, member)) in members.iter().enumerate() {
+                    if at > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&serde_json::to_string(name).expect("a name"));
+                    out.push(':');
+                    write(member, out);
+                }
+                out.push('}');
+            }
+        }
+    }
+
+    let mut out = String::new();
+    write(&serde_json::from_str(text).expect("JSON"), &mut out);
+    out
+}
+
 // The micrograph a macrograph's graph and values write, read as a host reads it.
 fn imported_answer(
     spec: &Arc<Spec>,
     macrograph: &str,
     registry: &Registry,
+    drop_unknown: bool,
 ) -> Result<String, String> {
     let mut store = Store::new(spec.clone());
     let mut held = Held::new(registry, built_ins())?;
@@ -682,13 +768,19 @@ fn imported_answer(
         MacrographRefused::Macrograph { rule, message } => format!("{rule}: {message}"),
         MacrographRefused::Read(read) => refusal(read),
     };
-    let given = match document_text(Trickle(macrograph.as_bytes()), false).map_err(refused)? {
-        DocumentText::Macrograph(given) => *given,
-        DocumentText::Micrograph(_) => return Err("a micrograph".into()),
-    };
-    import_macrograph(given, &mut store, &mut held, false, f64::INFINITY, &mut 0.0)
-        .map(|imported| imported.document)
-        .map_err(refused)
+    let read = read_document(
+        Trickle(macrograph.as_bytes()),
+        false,
+        &mut store,
+        &mut held,
+        drop_unknown,
+        f64::INFINITY,
+        &mut 0.0,
+    );
+    match read.map_err(refused)? {
+        DocumentText::Macrograph(imported) => Ok(imported.document),
+        DocumentText::Micrograph(_) => Err("a micrograph".into()),
+    }
 }
 
 #[test]
@@ -1340,13 +1432,22 @@ fn roundtrip_corpus() {
             )),
             Err(stopped) => failed.push(format!("{}: {stopped}", text(&case["name"]))),
         }
-        match imported_answer(&spec, &macrograph, &registry) {
-            Ok(document) if document == micrograph => {}
-            Ok(document) => failed.push(format!(
-                "{} imported\n  expected {micrograph}\n  found    {document}",
-                text(&case["name"])
-            )),
-            Err(stopped) => failed.push(format!("{} imported: {stopped}", text(&case["name"]))),
+        for (given, how) in [
+            (macrograph.clone(), ""),
+            (reversed(&macrograph), " reversed"),
+        ] {
+            for drop_unknown in [false, true] {
+                match imported_answer(&spec, &given, &registry, drop_unknown) {
+                    Ok(document) if document == micrograph => {}
+                    Ok(document) => failed.push(format!(
+                        "{} imported{how}\n  expected {micrograph}\n  found    {document}",
+                        text(&case["name"])
+                    )),
+                    Err(stopped) => {
+                        failed.push(format!("{} imported{how}: {stopped}", text(&case["name"])))
+                    }
+                }
+            }
         }
     }
     assert!(run > 0, "the corpus has no round trips");
@@ -1427,7 +1528,17 @@ fn write_corpus() {
 #[test]
 fn refuses_a_macrograph_that_is_no_json_as_text() {
     assert!(matches!(
-        document_text(Trickle(br#"{"encoding":"macrograph","#), false),
+        read_document(
+            Trickle(br#"{"encoding":"macrograph","#),
+            false,
+            &mut Store::new(Arc::new(
+                Spec::compile(&read("specs/micro-sbom.json")).expect("a spec")
+            )),
+            &mut Held::new(&Registry::default(), built_ins()).expect("held"),
+            false,
+            f64::INFINITY,
+            &mut 0.0,
+        ),
         Err(MacrographRefused::Read(Refusal::Fail(Fail::Text(message))))
             if message.starts_with("Document text: is no JSON")
     ));

@@ -27,7 +27,7 @@ pub use lockfile::form::{Declared, bind_extensions};
 pub use lockfile::roles::{FlagOrder, Roles};
 pub use lockfile::single_member::{SingleMember, single_member_graph};
 pub use lockfile::write::{Encoded, GroupInput, LockfileWriter, MemberInput, Subjects, Written};
-pub use macrograph::import::{DocumentText, Imported, document_text, import as import_macrograph};
+pub use macrograph::import::{DocumentText, Imported, read_document};
 pub use macrograph::layout::lay_out as lay_out_macrograph;
 pub use macrograph::read::Refused as MacrographRefused;
 pub use macrograph::write::MacrographText;
