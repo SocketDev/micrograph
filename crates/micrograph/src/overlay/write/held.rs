@@ -13,7 +13,7 @@ use crate::overlay::subject_graph::Graph;
 use crate::overlay::trees::{TreeMeter, Trees};
 use crate::overlay::write::laid_out::{ByKind, Subjects, add_by_kind, layouts_of};
 use crate::overlay::write::scopes::{Overlay, Subject};
-use crate::overlay::write::texts::Texts;
+use crate::overlay::write::texts;
 use crate::overlay::write::write_overlays;
 use crate::query::overlays::{OverlayValues, ValuesBuilder};
 use crate::store::{Numbering, Pieces, Store};
@@ -116,16 +116,9 @@ impl Subjects for &mut Walked<'_> {
 }
 
 // A subject's values, in the order of their canonical JSON (§6).
-fn sorted(
-    pool: &Pool,
-    held: &Overlay,
-    (subject, first): (Subject, Id),
-    texts: &mut Texts,
-) -> Vec<Id> {
+fn sorted(pool: &Pool, held: &Overlay, (subject, first): (Subject, Id)) -> Vec<Id> {
     let mut values: Vec<Id> = held.values(subject, first).collect();
-    if values.len() > 1 {
-        texts.sort(pool, &mut values);
-    }
+    texts::sort(pool, &mut values);
     values
 }
 
@@ -609,12 +602,11 @@ impl Held {
     pub fn values(&self, overlay: usize, path: &[i32]) -> Option<Vec<Id>> {
         let held = self.overlays.get(overlay)?;
         let subject = held.find(&self.seed, path)?;
-        Some(sorted(&self.values, held, subject, &mut Texts::default()))
+        Some(sorted(&self.values, held, subject))
     }
 
     /// Each subject of `overlay` and its values, by scope.
     pub fn subjects(&self, overlay: usize) -> impl Iterator<Item = HeldValues<'_>> + '_ {
-        let mut texts = Texts::default();
         self.overlays
             .get(overlay)
             .into_iter()
@@ -622,7 +614,7 @@ impl Held {
             .map(move |(held, (subject, first))| HeldValues {
                 scope: held.scope_path(subject.scope),
                 last: (held.width > 0).then_some(subject.last),
-                values: sorted(&self.values, held, (subject, first), &mut texts),
+                values: sorted(&self.values, held, (subject, first)),
             })
     }
 
@@ -648,7 +640,7 @@ impl Held {
         let mut under: Vec<(i32, Vec<Id>)> = held
             .under(scope)
             .map(|subject| {
-                let values = sorted(&self.values, held, subject, &mut Texts::default());
+                let values = sorted(&self.values, held, subject);
                 (subject.0.last, values)
             })
             .collect();
@@ -753,7 +745,6 @@ impl Held {
         let mut written = Vec::new();
         let mut collected = Vec::new();
         let mut claimed = Vec::new();
-        let mut texts = Texts::default();
         for (at, owner) in self.owners.all().iter().enumerate() {
             let Declaration::Overlay {
                 subject,
@@ -775,7 +766,7 @@ impl Held {
                 .map(|(id, (subject, first))| match held.more.get(&subject) {
                     None if !repeatable => Ok(first),
                     _ => {
-                        let values = sorted(&self.values, held, (subject, first), &mut texts);
+                        let values = sorted(&self.values, held, (subject, first));
                         if *repeatable {
                             return self.values.array(&values);
                         }
@@ -798,7 +789,6 @@ impl Held {
             owners,
             &mut self.values,
             &collected,
-            texts,
             |lay| {
                 let mut walked: Vec<Walked> = written
                     .iter()
