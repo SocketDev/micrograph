@@ -126,20 +126,6 @@ pub fn object<'a>(value: &'a Json, place: &str) -> Result<&'a [(String, Json)], 
     }
 }
 
-pub fn refuse_members(
-    members: &[(String, Json)],
-    known: &[&str],
-    place: &str,
-) -> Result<(), TypeError> {
-    match members
-        .iter()
-        .find(|(name, _)| !known.contains(&name.as_str()))
-    {
-        Some((name, _)) => fail(place, &format!("has a member {name} it does not know")),
-        None => Ok(()),
-    }
-}
-
 pub fn text<'a>(value: Option<&'a Json>, place: &str) -> Result<&'a str, TypeError> {
     match value {
         Some(Json::String(text)) => Ok(text),
@@ -190,10 +176,9 @@ pub fn value_type(
     place: &str,
     canonical: bool,
 ) -> Result<Type, TypeError> {
-    let members = object(value, place)?;
+    object(value, place)?;
     let member = |name: &str| value.get(name);
     if let Some(reference) = member("ref") {
-        refuse_members(members, &["ref"], place)?;
         return named(text(Some(reference), &format!("{place}.ref"))?, place);
     }
     let below = |member: &Json, at: &str| value_type(member, named, at, canonical);
@@ -203,17 +188,6 @@ pub fn value_type(
         Some(Json::String(kind)) => kind.as_str(),
         _ => return fail(place, "has no value type"),
     };
-    let known: &[&str] = match kind {
-        "union" => &["type", "alternatives"],
-        "hex" => &["type", "bytes"],
-        "enum" => &["type", "values"],
-        "map" => &["type", "values", "minItems"],
-        "list" => &["type", "items", "minItems"],
-        "object" => &["type", "properties", "required"],
-        _ if VALUE_TYPES.contains(&kind) => &["type"],
-        _ => return fail(place, "has no value type"),
-    };
-    refuse_members(members, known, place)?;
     Ok(Arc::new(match kind {
         "string" => ValueType::String,
         "hex" => ValueType::Hex {
