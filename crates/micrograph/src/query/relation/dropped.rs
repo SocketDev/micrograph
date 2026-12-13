@@ -211,9 +211,7 @@ impl Relation {
             }
         }
         let hit = super::reaching(
-            &self.components,
-            &self.below,
-            &self.nodes,
+            self,
             |node| targets.contains(&node) || watched[ids[&node] as usize],
             &mut scratch,
             work,

@@ -23,7 +23,7 @@ pub(super) struct Shared {
 impl Shared {
     pub(super) fn new(relation: &Relation, work: &mut Work) -> Done<Shared> {
         let states = relation.nodes.len();
-        let count = relation.below.count();
+        let count = relation.component_count();
         let edges = relation.edges.targets.len();
         work.steps(2 * (states + edges) + count)?;
         let mut held = work.take((2 * states + count) * size_of::<u32>())?;
