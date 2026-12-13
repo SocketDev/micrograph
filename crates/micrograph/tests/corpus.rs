@@ -111,7 +111,7 @@ fn listed(json: &str) -> Value {
     listing["value"].take()
 }
 
-fn corpus_value(mut value: Value, handles: &Handles, engine: &mut Engine) -> Result<Value, String> {
+fn corpus_value(mut value: Value, handles: &Handles, engine: &Engine) -> Result<Value, String> {
     Ok(match text(&value["sort"]) {
         "nodes" => {
             let nodes = value["nodes"].take();
@@ -222,7 +222,7 @@ fn answer_over(
         Ok(marks) => marks,
         Err(fail) => return Ok(json!({ "refusedAtBuild": rule(fail)? })),
     };
-    let mut engine = Engine::new(spec.clone(), records, marks).map_err(unexpected)?;
+    let engine = Engine::new(spec.clone(), records, marks).map_err(unexpected)?;
     let node = Node::parse(&case["query"].to_string()).expect("a query");
     let options = &case["options"];
     let limits: Limits = if options["limits"].is_null() {
@@ -266,7 +266,7 @@ fn answer_over(
     let (mut joined, mut handles) = (None, Handles::default());
     let mut end = loop {
         let chunk = cursor
-            .next(&mut engine, max_bytes, usize::MAX)
+            .next(&engine, max_bytes, usize::MAX)
             .map_err(unexpected)?;
         let mut written: Value = serde_json::from_str(&chunk.json).expect("a chunk is JSON");
         if chunk.end {
@@ -280,7 +280,7 @@ fn answer_over(
     };
     let problems = end["problems"].take();
     if end["status"] == "ok" {
-        let value = corpus_value(joined.expect("an items chunk"), &handles, &mut engine)?;
+        let value = corpus_value(joined.expect("an items chunk"), &handles, &engine)?;
         return Ok(json!({ "ok": true, "value": value, "problems": problems }));
     }
     let error = &end["error"];

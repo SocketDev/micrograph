@@ -137,7 +137,7 @@ fn run(
         .map_err(failed)?;
     loop {
         let chunk = cursor
-            .next(&mut locked(engine), RUN_CHUNK_BYTES, usize::MAX)
+            .next(&locked(engine), RUN_CHUNK_BYTES, usize::MAX)
             .map_err(failed)?;
         if chunk.end {
             let end: End = serde_json::from_str(&chunk.json).map_err(|e| e.to_string())?;

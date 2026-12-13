@@ -141,7 +141,7 @@ impl Attributing {
         walk: &Walk,
         package: i32,
         explained: Explained,
-        space: &mut Space,
+        space: &Space,
         work: &mut Work,
     ) -> Done<Unranked> {
         let Explained {
@@ -231,7 +231,7 @@ impl Attributing {
     // The malformed value on a subject that comes first in attribution order.
     fn first_malformed(
         &self,
-        space: &mut Space,
+        space: &Space,
         malformed: Vec<(usize, usize, usize, serde_json::Error)>,
         work: &mut Work,
     ) -> Done<Option<Fail>> {
@@ -272,7 +272,7 @@ impl Attributing {
 
     /// The explanation with its attributions: by state, then overlay, then
     /// subject in RS §8 order, ties by value; values on no subject are left out.
-    fn ranked(&self, space: &mut Space, unranked: Unranked, work: &mut Work) -> Done<Explanation> {
+    fn ranked(&self, space: &Space, unranked: Unranked, work: &mut Work) -> Done<Explanation> {
         let Unranked {
             mut explanation,
             found,
@@ -379,11 +379,7 @@ pub struct ExplainItems {
 }
 
 impl ExplainItems {
-    pub fn new(
-        explaining: Arc<Explaining>,
-        space: &mut Space,
-        work: &mut Work,
-    ) -> Done<ExplainItems> {
+    pub fn new(explaining: Arc<Explaining>, space: &Space, work: &mut Work) -> Done<ExplainItems> {
         let mut items = ExplainItems {
             explaining,
             next: 0,
@@ -406,14 +402,14 @@ impl ExplainItems {
         }
     }
 
-    pub fn advance(&mut self, space: &mut Space, work: &mut Work) {
+    pub fn advance(&mut self, space: &Space, work: &mut Work) {
         if let Err(fail) = self.explain_next(space, work) {
             self.failed = Some(fail);
         }
     }
 
     /// Explains the next package with a path, past those without.
-    fn explain_next(&mut self, space: &mut Space, work: &mut Work) -> Done<()> {
+    fn explain_next(&mut self, space: &Space, work: &mut Work) -> Done<()> {
         self.pending = None;
         self.held.resize(0)?;
         let explaining = &*self.explaining;

@@ -309,7 +309,7 @@ impl Setup {
         })
     }
 
-    fn limited(&self, engine: &mut Engine, meter: Meter) -> Result<Answer, String> {
+    fn limited(&self, engine: &Engine, meter: Meter) -> Result<Answer, String> {
         let options = RunOptions {
             meter,
             ..self.options(engine)?
@@ -319,7 +319,7 @@ impl Setup {
             .map_err(failed)
     }
 
-    fn run(&self, engine: &mut Engine) -> Result<Answer, String> {
+    fn run(&self, engine: &Engine) -> Result<Answer, String> {
         let options = self.options(engine)?;
         let answer = engine
             .run(&self.node, &self.plan, &options, self.overlays.clone())
@@ -435,9 +435,9 @@ fn timed(dir: &str, name: &str, warm: bool, runs: usize) -> Result<(), String> {
         let engine = match &mut kept {
             Some(engine) => engine,
             None => {
-                let mut engine = setup.engine()?;
+                let engine = setup.engine()?;
                 if warm {
-                    setup.run(&mut engine)?;
+                    setup.run(&engine)?;
                 }
                 kept.insert(engine)
             }
@@ -475,7 +475,7 @@ fn sessions(dir: &str, rounds: usize, revised: bool) -> Result<(), String> {
     let queries = Queries::read(dir)?;
     let first = queries.queries.first().ok_or("no queries")?;
     let setup = Setup::read(dir, &first.name)?;
-    let mut engine = setup.engine()?;
+    let engine = setup.engine()?;
     cache_limit(&engine)?;
     println!("cache limit {} MB", mb(engine.ledger().limit()));
     let plans = plans(&setup.spec, &setup.overlays, &queries)?;
@@ -521,7 +521,7 @@ fn sessions(dir: &str, rounds: usize, revised: bool) -> Result<(), String> {
 
 fn digested(dir: &str, name: &str) -> Result<(), String> {
     let setup = Setup::read(dir, name)?;
-    let mut engine = setup.engine()?;
+    let engine = setup.engine()?;
     let options = setup.options(&engine)?;
     let mut cursor = engine
         .start(&setup.node, &setup.plan, &options, setup.overlays.clone())
@@ -530,7 +530,7 @@ fn digested(dir: &str, name: &str) -> Result<(), String> {
     let mut listed = 0.0;
     loop {
         let chunk = cursor
-            .next(&mut engine, RUN_CHUNK_BYTES, usize::MAX)
+            .next(&engine, RUN_CHUNK_BYTES, usize::MAX)
             .map_err(failed)?;
         if !chunk.end {
             chunk.json.hash(&mut hasher);
@@ -567,7 +567,7 @@ fn digested(dir: &str, name: &str) -> Result<(), String> {
 
 fn streamed(dir: &str, name: &str) -> Result<(), String> {
     let setup = Setup::read(dir, name)?;
-    let mut engine = setup.engine()?;
+    let engine = setup.engine()?;
     let options = setup.options(&engine)?;
     let start = peak_from_now();
     let started = Instant::now();
@@ -577,7 +577,7 @@ fn streamed(dir: &str, name: &str) -> Result<(), String> {
     let (mut first, mut chunks, mut bytes) = (None, 0, 0);
     loop {
         let chunk = cursor
-            .next(&mut engine, RUN_CHUNK_BYTES, usize::MAX)
+            .next(&engine, RUN_CHUNK_BYTES, usize::MAX)
             .map_err(failed)?;
         first.get_or_insert_with(|| started.elapsed().as_secs_f64() * 1000.0);
         if chunk.end {
@@ -626,12 +626,12 @@ fn measured(dir: &str, name: &str) -> Result<(), String> {
     let before_setup = live();
     let setup = Setup::read(dir, name)?;
     let setup_bytes = live().saturating_sub(before_setup);
-    let mut engine = setup.engine()?;
+    let engine = setup.engine()?;
     cache_limit(&engine)?;
     for round in ["cold", "warm"] {
         let start = peak_from_now();
         let started = Instant::now();
-        let answer = setup.run(&mut engine)?;
+        let answer = setup.run(&engine)?;
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         let run_peak = peak().saturating_sub(start);
         let with_answer = live();
@@ -694,9 +694,9 @@ fn bounded(dir: &str, name: &str) -> Result<(), String> {
         asked: Instant::now(),
     };
     let mut engine = setup.engine()?;
-    let cold = audited(&setup, &mut engine, unlimited())?;
+    let cold = audited(&setup, &engine, unlimited())?;
     report(name, "cold", &cold, None);
-    let warm = audited(&setup, &mut engine, unlimited())?;
+    let warm = audited(&setup, &engine, unlimited())?;
     report(name, "warm", &warm, None);
     let Stats {
         steps, held, ms, ..
@@ -718,7 +718,7 @@ fn bounded(dir: &str, name: &str) -> Result<(), String> {
         if fresh {
             engine = setup.engine()?;
         }
-        let run = audited(&setup, &mut engine, meter)?;
+        let run = audited(&setup, &engine, meter)?;
         report(name, case, &run, Some((limit, value)));
     }
     Ok(())
@@ -730,7 +730,7 @@ struct Audited {
     excess: usize,
 }
 
-fn audited(setup: &Setup, engine: &mut Engine, meter: Meter) -> Result<Audited, String> {
+fn audited(setup: &Setup, engine: &Engine, meter: Meter) -> Result<Audited, String> {
     EXCESS.store(0, Ordering::Relaxed);
     TRACED.store(0, Ordering::Relaxed);
     let start = peak_from_now();

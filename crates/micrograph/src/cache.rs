@@ -2,13 +2,14 @@ use std::borrow::Borrow;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use crate::util::bytes::{HeapBytes, arc_bytes, shared_bytes, table_bytes};
-use crate::work::{Done, Frame, Work};
+use crate::work::{Done, Frame, Ticket, Work};
 
 static ENTRIES: AtomicU64 = AtomicU64::new(0);
 
@@ -79,7 +80,7 @@ impl Ledger {
     }
 
     fn book(&self) -> MutexGuard<'_, Book> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        locked(&self.0)
     }
 
     pub fn limit(&self) -> f64 {
@@ -151,10 +152,12 @@ impl Ledger {
         }
     }
 
-    fn forget(&self, id: u64) {
+    fn forget(&self, ids: impl IntoIterator<Item = u64>) {
         let mut book = self.book();
-        if let Some(kept) = book.kept.remove(&id) {
-            book.total -= kept.bytes;
+        for id in ids {
+            if let Some(kept) = book.kept.remove(&id) {
+                book.total -= kept.bytes;
+            }
         }
     }
 
@@ -250,6 +253,11 @@ impl Ledger {
     }
 }
 
+/// Locks `held`, taking it over from a holder that panicked.
+pub(crate) fn locked<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Whether a value outside the cache still holds a kept value's memory, so
 /// dropping the entry would free nothing while the ledger stopped counting it.
 pub trait Shared {
@@ -262,73 +270,96 @@ impl<T: ?Sized> Shared for Arc<T> {
     }
 }
 
-// Its entries go one by one, and it with the last.
-impl<K, V> Shared for Cache<K, V> {
-    fn shared(&self) -> bool {
-        !self.table.is_empty()
-    }
-}
-
 impl<K, V, S> Shared for HashMap<K, V, S> {
     fn shared(&self) -> bool {
         false
     }
 }
 
-struct Entry<V> {
+struct Slot<V> {
     id: u64,
     cost: Arc<Cost>,
     value: V,
 }
 
-/// One kind of entry an engine keeps, under its keys (B6).
-pub struct Cache<K, V> {
-    table: HashMap<K, Entry<V>, FxBuildHasher>,
+struct Table<K, V> {
+    slots: HashMap<K, Slot<V>, FxBuildHasher>,
     ledger: Option<Arc<Ledger>>,
     within: Option<u64>,
 }
 
+/// A cache kept as an entry of another, under one of its keys.
+pub struct Nested<K, V>(Arc<Cache<K, V>>);
+
+impl<K, V> Clone for Nested<K, V> {
+    fn clone(&self) -> Self {
+        Nested(self.0.clone())
+    }
+}
+
+impl<K, V> Deref for Nested<K, V> {
+    type Target = Cache<K, V>;
+
+    fn deref(&self) -> &Cache<K, V> {
+        &self.0
+    }
+}
+
+// Its entries go one by one, and it with the last.
+impl<K: Eq + Hash, V> Shared for Nested<K, V> {
+    fn shared(&self) -> bool {
+        self.0.shared() || !self.is_empty()
+    }
+}
+
+/// One kind of entry an engine keeps, under its keys (B6), shared by its
+/// runs: its lock is held to find or put a slot, never while an entry is built.
+pub struct Cache<K, V>(Mutex<Table<K, V>>);
+
 impl<K, V> Default for Cache<K, V> {
     fn default() -> Self {
-        Cache {
-            table: HashMap::default(),
+        Cache(Mutex::new(Table {
+            slots: HashMap::default(),
             ledger: None,
             within: None,
+        }))
+    }
+}
+
+impl<K, V> Table<K, V> {
+    fn forget_all(&self) {
+        if let Some(ledger) = &self.ledger {
+            ledger.forget(self.slots.values().map(|slot| slot.id));
         }
     }
 }
 
 impl<K, V> Drop for Cache<K, V> {
     fn drop(&mut self) {
-        if let Some(ledger) = &self.ledger {
-            for entry in self.table.values() {
-                ledger.forget(entry.id);
-            }
-        }
+        self.0
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .forget_all();
     }
 }
 
 /// A kept entry a run may use, or the build of one it must make.
-pub enum Lookup<'a, V> {
-    Hit(&'a mut V),
+pub enum Lookup<V> {
+    Hit(V),
     Build(Frame),
 }
 
 impl<K: Eq + Hash, V> Cache<K, V> {
+    fn table(&self) -> MutexGuard<'_, Table<K, V>> {
+        locked(&self.0)
+    }
+
     #[cfg(test)]
     pub fn contains_key<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> bool
     where
         K: Borrow<Q>,
     {
-        self.table.contains_key(key)
-    }
-
-    #[cfg(test)]
-    pub fn peek<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> Option<&V>
-    where
-        K: Borrow<Q>,
-    {
-        self.table.get(key).map(|entry| &entry.value)
+        self.table().slots.contains_key(key)
     }
 
     /// Whether the run used the entry under `key`, which then needs no build.
@@ -336,60 +367,36 @@ impl<K: Eq + Hash, V> Cache<K, V> {
     where
         K: Borrow<Q>,
     {
-        self.table.get(key).is_some_and(|entry| work.uses(entry.id))
+        self.table()
+            .slots
+            .get(key)
+            .is_some_and(|slot| work.uses(slot.id))
     }
 
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.table.len()
+        self.table().slots.len()
     }
 
-    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
-        self.table.is_empty()
+        self.table().slots.is_empty()
     }
 
     #[cfg(feature = "measure")]
     pub fn into_values(mut self) -> impl Iterator<Item = V> {
-        if let Some(ledger) = self.ledger.take() {
-            for entry in self.table.values() {
-                ledger.forget(entry.id);
-            }
-        }
-        std::mem::take(&mut self.table)
+        let table = self.0.get_mut().unwrap_or_else(PoisonError::into_inner);
+        table.forget_all();
+        std::mem::take(&mut table.slots)
             .into_values()
-            .map(|entry| entry.value)
+            .map(|slot| slot.value)
     }
 
-    /// The entry under `key` once the run is charged what building it cost,
-    /// or the build to make when the run cannot pay that or an entry it used
-    /// is gone, so the run fails as building it would.
-    pub fn find<Q: Eq + Hash + ?Sized>(&mut self, work: &mut Work, key: &Q) -> Done<Lookup<'_, V>>
-    where
-        K: Borrow<Q>,
-    {
-        let found = match self.table.get(key) {
-            Some(entry) => work.found(entry.id, &entry.cost)?,
-            None => false,
-        };
-        Ok(match found {
-            true => Lookup::Hit(&mut self.table.get_mut(key).expect("found").value),
-            false => Lookup::Build(work.open()),
-        })
-    }
-
-    pub fn held_by(&mut self, owner: u64) {
-        self.within = Some(owner);
-        if let Some(ledger) = &self.ledger {
-            ledger.hold(self.table.values().map(|entry| entry.id), owner);
+    pub fn held_by(&self, owner: u64) {
+        let mut table = self.table();
+        table.within = Some(owner);
+        if let Some(ledger) = &table.ledger {
+            ledger.hold(table.slots.values().map(|slot| slot.id), owner);
         }
-    }
-
-    pub fn id_of<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> Option<u64>
-    where
-        K: Borrow<Q>,
-    {
-        self.table.get(key).map(|entry| entry.id)
     }
 
     /// Adds the id of each entry whose key `pick` takes, and through `inner`
@@ -400,24 +407,24 @@ impl<K: Eq + Hash, V> Cache<K, V> {
         pick: impl Fn(&K) -> bool,
         mut inner: impl FnMut(&V, &mut FxHashSet<u64>),
     ) {
-        for (key, entry) in &self.table {
+        for (key, slot) in &self.table().slots {
             if pick(key) {
-                into.insert(entry.id);
-                inner(&entry.value, into);
+                into.insert(slot.id);
+                inner(&slot.value, into);
             }
         }
     }
 
-    pub fn clear(&mut self) {
-        if let Some(ledger) = &self.ledger {
-            for entry in self.table.values() {
-                ledger.forget(entry.id);
-            }
-        }
-        self.table.clear();
+    pub fn clear(&self) {
+        let slots = {
+            let mut table = self.table();
+            table.forget_all();
+            std::mem::take(&mut table.slots)
+        };
+        drop(slots);
     }
 
-    pub fn evict(&mut self, victims: &FxHashSet<u64>)
+    pub fn evict(&self, victims: &FxHashSet<u64>)
     where
         V: Shared,
     {
@@ -426,88 +433,268 @@ impl<K: Eq + Hash, V> Cache<K, V> {
 
     /// Drops the victims nothing else holds, after `inner` drops those
     /// within each value.
-    pub fn evict_nested(&mut self, victims: &FxHashSet<u64>, mut inner: impl FnMut(&mut V))
+    pub fn evict_nested(&self, victims: &FxHashSet<u64>, mut inner: impl FnMut(&V))
     where
         V: Shared,
     {
-        let before = self.table.len();
-        let ledger = &self.ledger;
-        self.table.retain(|_, entry| {
-            inner(&mut entry.value);
-            if !victims.contains(&entry.id) || entry.value.shared() {
+        let mut table = self.table();
+        let Table { slots, ledger, .. } = &mut *table;
+        let before = slots.len();
+        slots.retain(|_, slot| {
+            inner(&slot.value);
+            if !victims.contains(&slot.id) || slot.value.shared() {
                 return true;
             }
             if let Some(ledger) = ledger {
-                ledger.forget(entry.id);
+                ledger.forget([slot.id]);
             }
             false
         });
-        if self.table.len() < before && self.table.len() <= self.table.capacity() / 4 {
-            self.table.shrink_to_fit();
+        if slots.len() < before && slots.len() <= slots.capacity() / 4 {
+            slots.shrink_to_fit();
         }
+    }
+}
+
+impl<K: Eq + Hash, V: Clone> Cache<K, V> {
+    #[cfg(test)]
+    pub fn peek<Q: Eq + Hash + ?Sized>(&self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+    {
+        self.table().slots.get(key).map(|slot| slot.value.clone())
+    }
+
+    /// The entry under `key` once the run is charged what building it cost,
+    /// or the build to make when the run cannot pay that or an entry it used
+    /// is gone, so the run fails as building it would.
+    pub fn find<Q: Eq + Hash + ?Sized>(&self, work: &mut Work, key: &Q) -> Done<Lookup<V>>
+    where
+        K: Borrow<Q>,
+    {
+        self.find_with(work, key, V::clone)
+    }
+}
+
+impl<K: Eq + Hash, V> Cache<K, V> {
+    /// As [`Cache::find`], reading the entry in place.
+    pub fn find_with<Q: Eq + Hash + ?Sized, R>(
+        &self,
+        work: &mut Work,
+        key: &Q,
+        read: impl FnOnce(&V) -> R,
+    ) -> Done<Lookup<R>>
+    where
+        K: Borrow<Q>,
+    {
+        {
+            let table = self.table();
+            if let Some(slot) = table.slots.get(key)
+                && work.found(slot.id, &slot.cost)?
+            {
+                return Ok(Lookup::Hit(read(&slot.value)));
+            }
+        }
+        Ok(Lookup::Build(work.open()))
     }
 }
 
 impl<K: HeapBytes + Eq + Hash, V> Cache<K, V> {
     /// Keeps what `frame` built, and the run holds `bytes` for it besides
-    /// what the value's own tickets count.
-    pub fn keep(
-        &mut self,
-        work: &mut Work,
-        frame: Frame,
-        key: K,
-        value: V,
-        bytes: usize,
-    ) -> Done<&mut V> {
+    /// what the value's own tickets count; the entry's id.
+    pub fn keep(&self, work: &mut Work, frame: Frame, key: K, value: V, bytes: usize) -> Done<u64> {
         let (id, cost) = work.close(frame, key.heap_bytes() + bytes)?;
-        let ledger = self.ledger.get_or_insert_with(|| work.ledger().clone());
+        let mut table = self.table();
+        let Table {
+            slots,
+            ledger,
+            within,
+        } = &mut *table;
+        let ledger = ledger.get_or_insert_with(|| work.ledger().clone());
         // The table's growth is the engine's, so it counts toward the cache, not the run.
-        let slots = table_bytes::<(K, Entry<V>)>(self.table.capacity());
-        self.table.reserve(1);
-        let grown = table_bytes::<(K, Entry<V>)>(self.table.capacity()) - slots;
-        let kept = cost.held.max(0) as usize + cost.bytes() + grown.max(size_of::<(K, Entry<V>)>());
-        ledger.keep(id, kept, cost.clone(), self.within);
+        let before = table_bytes::<(K, Slot<V>)>(slots.capacity());
+        slots.reserve(1);
+        let grown = table_bytes::<(K, Slot<V>)>(slots.capacity()) - before;
+        let kept = cost.held.max(0) as usize + cost.bytes() + grown.max(size_of::<(K, Slot<V>)>());
+        ledger.keep(id, kept, cost.clone(), *within);
         work.keep(kept);
-        let entry = Entry { id, cost, value };
-        let entry = match self.table.entry(key) {
-            std::collections::hash_map::Entry::Occupied(mut known) => {
-                let old = std::mem::replace(known.get_mut(), entry);
-                ledger.forget(old.id);
-                known.into_mut()
-            }
-            std::collections::hash_map::Entry::Vacant(room) => room.insert(entry),
-        };
-        Ok(&mut entry.value)
+        let replaced = slots.insert(key, Slot { id, cost, value });
+        if let Some(old) = &replaced {
+            ledger.forget([old.id]);
+        }
+        drop(table);
+        Ok(id)
     }
 }
 
 impl<K: HeapBytes + Eq + Hash, T: HeapBytes> Cache<K, Arc<T>> {
     /// Keeps a shared value, the run holding its allocation and the bytes it holds.
-    pub fn keep_arc(&mut self, work: &mut Work, frame: Frame, key: K, value: Arc<T>) -> Done<()> {
+    pub fn keep_arc(&self, work: &mut Work, frame: Frame, key: K, value: Arc<T>) -> Done<u64> {
         let bytes = shared_bytes(&value);
-        self.keep(work, frame, key, value, bytes).map(|_| ())
+        self.keep(work, frame, key, value, bytes)
+    }
+
+    /// The value under `key`, built and kept the first time, what `build`
+    /// holds while it builds counted to the run.
+    pub fn get<Q: ToOwned<Owned = K> + Eq + Hash + ?Sized>(
+        &self,
+        work: &mut Work,
+        key: &Q,
+        build: impl FnOnce(&mut Ticket, &mut Work) -> Done<T>,
+    ) -> Done<Arc<T>>
+    where
+        K: Borrow<Q>,
+    {
+        let frame = match self.find(work, key)? {
+            Lookup::Hit(known) => return Ok(known),
+            Lookup::Build(frame) => frame,
+        };
+        let mut held = work.ticket();
+        let built = Arc::new(build(&mut held, work)?);
+        drop(held);
+        self.keep_arc(work, frame, key.to_owned(), built.clone())?;
+        Ok(built)
     }
 }
 
-impl<K, J, V> Cache<K, Cache<J, V>>
+impl<K, J, V> Cache<K, Nested<J, V>>
 where
     K: HeapBytes + Eq + Hash,
     J: Eq + Hash,
 {
-    /// The cache under `outer`, kept empty the first time.
+    /// The cache under `outer`, kept empty the first time, its entries held by its own.
     pub fn within<Q: ToOwned<Owned = K> + Eq + Hash + ?Sized>(
-        &mut self,
+        &self,
         work: &mut Work,
         outer: &Q,
-    ) -> Done<&mut Cache<J, V>>
+    ) -> Done<Nested<J, V>>
     where
         K: Borrow<Q>,
     {
-        if let Lookup::Build(frame) = self.find(work, outer)? {
-            self.keep(work, frame, outer.to_owned(), Cache::default(), 0)?;
-        }
-        let entry = self.table.get_mut(outer).expect("found");
-        entry.value.within = Some(entry.id);
-        Ok(&mut entry.value)
+        let frame = match self.find(work, outer)? {
+            Lookup::Hit(inner) => return Ok(inner),
+            Lookup::Build(frame) => frame,
+        };
+        let inner = Nested(Arc::new(Cache::default()));
+        let bytes = arc_bytes::<Cache<J, V>>();
+        let id = self.keep(work, frame, outer.to_owned(), inner.clone(), bytes)?;
+        inner.held_by(id);
+        Ok(inner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    use std::time::Instant;
+
+    use rustc_hash::FxHashSet;
+
+    use super::{Cache, Ledger, Lookup};
+    use crate::work::{Done, Meter, Work, error};
+
+    fn run(ledger: &Arc<Ledger>) -> Work {
+        let meter = Meter {
+            budget: f64::INFINITY,
+            time_limit_ms: f64::INFINITY,
+            memory_limit: f64::INFINITY,
+            asked: Instant::now(),
+        };
+        Work::of("test", &meter, ledger.clone())
+    }
+
+    fn value(cache: &Cache<u32, Arc<u32>>, work: &mut Work, key: u32) -> Done<Arc<u32>> {
+        cache.get(work, &key, |_, work| {
+            work.steps(1)?;
+            Ok(key * 2)
+        })
+    }
+
+    fn evict_all(cache: &Cache<u32, Arc<u32>>, ledger: &Ledger) {
+        ledger.set_limit(0.0);
+        cache.evict(&ledger.victims(&FxHashSet::default()));
+    }
+
+    #[test]
+    fn finds_and_keeps_from_many_threads_at_once() {
+        let (threads, keys) = (8, 64);
+        let ledger = Ledger::new(f64::INFINITY);
+        let cache = Cache::default();
+        let start = Barrier::new(threads);
+        thread::scope(|scope| {
+            for at in 0..threads {
+                let (cache, ledger, start) = (&cache, &ledger, &start);
+                scope.spawn(move || {
+                    let mut work = run(ledger);
+                    start.wait();
+                    for round in 0..keys * 4 {
+                        let key = ((round * 7 + at * 13) % keys) as u32;
+                        assert_eq!(*value(cache, &mut work, key).expect("value"), key * 2);
+                    }
+                    work.unpin();
+                });
+            }
+        });
+        assert_eq!((cache.len(), ledger.entries()), (keys, keys));
+        evict_all(&cache, &ledger);
+        assert!(cache.is_empty());
+        assert_eq!((ledger.entries(), ledger.bytes()), (0, 0));
+    }
+
+    #[test]
+    fn evicts_an_entry_whose_value_another_thread_holds_only_once_it_lets_go() {
+        let ledger = Ledger::new(f64::INFINITY);
+        let cache = Cache::default();
+        let mut work = run(&ledger);
+        value(&cache, &mut work, 1).expect("kept");
+        work.unpin();
+        let (held, evicted) = (Barrier::new(2), Barrier::new(2));
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let mut work = run(&ledger);
+                let found = value(&cache, &mut work, 1).expect("found");
+                work.unpin();
+                held.wait();
+                evicted.wait();
+                assert_eq!(*found, 2);
+            });
+            held.wait();
+            evict_all(&cache, &ledger);
+            assert!(cache.contains_key(&1));
+            evicted.wait();
+        });
+        evict_all(&cache, &ledger);
+        assert!(cache.is_empty());
+        assert_eq!(ledger.bytes(), 0);
+    }
+
+    #[test]
+    fn leaves_no_slot_for_a_build_that_fails_or_unwinds() {
+        let ledger = Ledger::new(f64::INFINITY);
+        let cache: Cache<u32, Arc<u32>> = Cache::default();
+        let mut work = run(&ledger);
+        let failed: Done<()> = match cache.find(&mut work, &1).expect("lookup") {
+            Lookup::Hit(_) => panic!("nothing is kept"),
+            Lookup::Build(_frame) => error("the build fails"),
+        };
+        assert!(failed.is_err());
+        let unwound = thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let mut work = run(&ledger);
+                    if let Lookup::Build(_frame) = cache.find(&mut work, &1).expect("lookup") {
+                        panic::resume_unwind(Box::new("the build unwinds"));
+                    }
+                })
+                .join()
+        });
+        assert!(unwound.is_err());
+        assert!(!cache.0.is_poisoned());
+        assert!(cache.is_empty());
+        assert_eq!(ledger.entries(), 0);
+        let mut work = run(&ledger);
+        assert_eq!(*value(&cache, &mut work, 1).expect("built"), 2);
     }
 }
