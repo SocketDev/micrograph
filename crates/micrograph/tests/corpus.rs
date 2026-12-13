@@ -644,7 +644,14 @@ fn imported_answer(
 ) -> Result<String, String> {
     let mut store = Store::new(spec.clone());
     let mut held = Held::new(registry, built_ins())?;
-    match import_macrograph(macrograph, &mut store, &mut held, false, f64::INFINITY) {
+    match import_macrograph(
+        macrograph,
+        &mut store,
+        &mut held,
+        false,
+        f64::INFINITY,
+        &mut 0.0,
+    ) {
         Ok(imported) => Ok(imported.document),
         Err(MacrographRefused::Macrograph { rule, message }) => Err(format!("{rule}: {message}")),
         Err(MacrographRefused::Read(read)) => Err(refusal(read)),
@@ -1382,4 +1389,24 @@ fn write_corpus() {
         failed.len(),
         failed.join("\n")
     );
+}
+
+#[test]
+fn refuses_a_macrograph_that_is_no_json_as_text() {
+    let spec = Arc::new(Spec::compile(&read("specs/micro-sbom.json")).expect("a spec"));
+    let mut store = Store::new(spec);
+    let mut held = Held::new(&built_ins(), built_ins()).expect("held");
+    let read = import_macrograph(
+        r#"{"encoding":"macrograph","#,
+        &mut store,
+        &mut held,
+        false,
+        f64::INFINITY,
+        &mut 0.0,
+    );
+    assert!(matches!(
+        read,
+        Err(MacrographRefused::Read(Refusal::Fail(Fail::Text(message))))
+            if message.starts_with("Document text: is no JSON")
+    ));
 }

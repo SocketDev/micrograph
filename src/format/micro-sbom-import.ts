@@ -11,7 +11,7 @@ import { microSBOMRecordError } from '../store/store.js'
 import type { GraphRewriteOptions } from '../graph/graph-builder.js'
 import type { MicroSBOMLoadOptions } from '../overlay/overlay.js'
 import type { GraphOverlayRegistry } from '../overlay/overlay-registry.js'
-import type { NativeImported } from '../query/graph-query-native.js'
+import type { NativeImported, NativeMacrographReader } from '../query/graph-query-native.js'
 
 export type MicroSBOMMacrographRule =
   | 'encoding'
@@ -52,23 +52,27 @@ export async function importMicroSBOM<P, Values>(
   }
   const meter = options.meter ?? new GraphTreeMeter(options.treeBudget)
   const limit = meter.limit - meter.used
+  let reader: NativeMacrographReader | undefined
   let imported: NativeImported
   try {
-    imported = await engine().importMacrograph(
+    reader = engine().macrographReader(
       MICRO_SBOM_SPEC.native,
       ...nativeOverlayRegistries(MICRO_SBOM_SPEC, registry, MICRO_SBOM_BUILT_INS),
       bytes,
       options.dropUnknown === true,
       Number.isFinite(limit) ? limit : null,
     )
+    imported = await reader.read()
   } catch (error) {
     const refused = importError(error)
-    if (refused instanceof GraphBudgetError && refused.budget === 'treeBudget') {
-      meter.charge(limit + 1)
-    }
+    meter.charge(
+      refused instanceof GraphBudgetError && refused.budget === 'treeBudget'
+        ? limit + 1
+        : (reader?.treeReads() ?? 0),
+    )
     throw refused
   }
-  meter.charge(imported.treeReads)
+  meter.charge(reader.treeReads())
   const overlays = await MicroSBOMOverlays.load(imported.document, idOf, registry, { meter })
   addUnknownParts(overlays.store.dropped, graphUnknownParts(imported.unknown))
   return overlays

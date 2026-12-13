@@ -84,12 +84,17 @@ export type NativeUnknown = {
   readonly at?: number
 }
 
-// The micrograph a macrograph's graph and values write, the parts its reader skipped, and the
-// dependencies read to compare the two.
+// The micrograph a macrograph's graph and values write, and the parts its reader skipped.
 export type NativeImported = {
   readonly document: Uint8Array
   readonly unknown: NativeUnknown[]
-  readonly treeReads: number
+}
+
+// A macrograph to read once. `treeReads` counts the dependencies read to compare it with the one
+// its graph writes, refused or not.
+export type NativeMacrographReader = {
+  read(): Promise<NativeImported>
+  treeReads(): number
 }
 
 export type NativeValidation = {
@@ -480,14 +485,14 @@ export type GraphQueryNative = {
   // `document`, a macrograph's I-JSON text, read into a graph and its values, reading at most
   // `treeLimit` dependencies to compare it with the macrograph they write. Refuses with
   // `macrograph:<rule>`, and as `NativeHeld.write` and a store's commit do.
-  importMacrograph(
+  macrographReader(
     spec: NativeSpec,
     registry: NativeRegistry,
     builtIns: NativeRegistry,
     document: Uint8Array,
     dropUnknown: boolean,
     treeLimit: number | null,
-  ): Promise<NativeImported>
+  ): NativeMacrographReader
   // A JSON value's text laid out as a macrograph is; throws `type:` past `GRAPH_MAX_DEPTH`.
   layOutMacrographText(text: string): string
 }

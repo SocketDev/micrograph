@@ -18,33 +18,39 @@ use crate::overlay::trees::TreeMeter;
 use crate::overlay::write::held::Held;
 use crate::spec::Spec;
 use crate::store::{Numbering, Store};
+use crate::util::i_json::text_refused;
 use crate::util::interner::{Interner, Symbol};
 use crate::util::js::{compare_code_units, number};
 use crate::util::seeded::HashMap;
 use crate::work::Fail;
 
 /// A macrograph read into a store and its values: the micrograph they write,
-/// the parts its reader skipped, and the dependencies read to compare it
-/// with the macrograph they write.
+/// and the parts its reader skipped.
 pub struct Imported {
     pub document: String,
     pub skipped: UnknownParts,
-    pub tree_reads: f64,
 }
 
 /// Reads the macrograph `text`, I-JSON already, into the empty `store` and
 /// `held`. Refuses a part it does not know unless `drop_unknown` (E8), and a
 /// macrograph other than the one its graph and values write (§3a), found with
-/// at most `tree_limit` dependency reads.
+/// at most `tree_limit` dependency reads, which it counts in `tree_reads`
+/// whether or not it refuses.
 pub fn import(
     text: &str,
     store: &mut Store,
     held: &mut Held,
     drop_unknown: bool,
     tree_limit: f64,
+    tree_reads: &mut f64,
 ) -> Reading<Imported> {
-    let given = given(text)
-        .map_err(|problem| Fail::Error(format!("The macrograph cannot be read: {problem}")))?;
+    let given = given(text).map_err(|problem| {
+        if problem.is_data() {
+            Fail::Error(format!("The macrograph cannot be read: {problem}"))
+        } else {
+            text_refused(format!("is no JSON: {problem}"))
+        }
+    })?;
     let spec = store.shared_spec().clone();
     let subjects: Vec<String> = spec
         .subjects
@@ -69,7 +75,6 @@ pub fn import(
         .parts()
         .iter()
         .any(|part| matches!(part, Unknown::Member { .. }));
-    let mut tree_reads = 0.0;
     if !merged {
         let mut digest = Digest::default();
         Canonical {
@@ -79,7 +84,7 @@ pub fn import(
         .root(&given.root, &spec)?;
         let given_digest = digest.finish();
         let (mut written, reads) = reader.held.macrograph(store, TreeMeter::new(tree_limit))?;
-        tree_reads = reads;
+        *tree_reads = reads;
         if written.digest(reader.held)? != given_digest {
             return Err(Refused::Macrograph {
                 rule: "notCanonical",
@@ -91,11 +96,7 @@ pub fn import(
     drop(reader);
     drop(given);
     let document = held.document(store)?;
-    Ok(Imported {
-        document,
-        skipped,
-        tree_reads,
-    })
+    Ok(Imported { document, skipped })
 }
 
 fn o3(name: &str, detail: &str) -> Refused {
