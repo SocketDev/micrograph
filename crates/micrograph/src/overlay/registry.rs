@@ -38,7 +38,10 @@ impl Declaration {
                 repeatable: true,
                 value,
                 ..
-            } => Arc::new(ValueType::List(value.clone())),
+            } => Arc::new(ValueType::List {
+                items: value.clone(),
+                min_items: 0.0,
+            }),
             other => other.value().clone(),
         }
     }

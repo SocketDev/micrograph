@@ -64,6 +64,7 @@ This is a context-free grammar in EBNF, over JSON values instead of characters.
 | `[T*]`, `[T+]` | a JSON array of zero or more, or one or more, `T` |
 | `k?: [T+]` | absent, or one or more `T`: an empty list is written by leaving the member out (W5) |
 | `Nat` | a JSON integer ≥ 0, written without fraction or exponent |
+| `Pos` | a `Nat` ≥ 1 |
 | `String`, `Json` | any JSON string; any JSON value |
 | `-- …` | a comment |
 
@@ -344,9 +345,11 @@ An overlay's spec names one subject kind. A subject is an occurrence, not a node
 Declaration ::= { name: String,
                   (subject: String, repeatable?: true | shared: true)?,
                   value: Type, uses?: [DeclarationAt+] }
-Type        ::= { type: "string" | "hex" | "natural" | "true" | "boolean" | "json" }
+Type        ::= { type: "string" | "natural" | "true" | "null" | "boolean" | "json" }
+              | { type: "hex", bytes?: Pos }
               | { type: "enum", values: [String*] }
-              | { type: "list", items: Type } | { type: "map", values: Type }
+              | { type: "list", items: Type, minItems?: Pos }
+              | { type: "map", values: Type, minItems?: Pos }
               | { type: "object", properties: { (String: Type)* }, required?: [String+] }
               | { type: "union", alternatives: { (String: Type)+ } }
               | { ref: String }         -- the type of `uses` of that name
@@ -431,7 +434,7 @@ Symbols     ::= String                  -- indices into values, in base 62, of o
 
 ### Registry
 
-The registry is open: a host registers each overlay it writes or reads, with its name, subject kind, whether it is repeatable and its value type; no other check of its values is registered. A host registers each shared type by its name, marked `shared`, with its value type and no subject. A registry is built with `defineGraphOverlayRegistry` from its declarations, an object's `properties` and a union's `alternatives` as objects by name. It types each overlay's values as exactly those its value type accepts, takes a union's alternatives in code-unit order, and refuses one with a `/` or `#` in a name, a single-valued overlay whose value type is a union, a union of fewer than two alternatives, an object requiring a member it does not have, a value type giving one type name two types, or a value type sharing a type it does not register as that shared type. Builders and readers take the registry as a parameter.
+The registry is open: a host registers each overlay it writes or reads, with its name, subject kind, whether it is repeatable and its value type; no other check of its values is registered. A host registers each shared type by its name, marked `shared`, with its value type and no subject. A registry is built with `defineGraphOverlayRegistry` from its declarations, an object's `properties` and a union's `alternatives` as objects by name. It types each overlay's values as those its value type accepts, a list with a `minItems` as non-empty, takes a union's alternatives in code-unit order, and refuses one with a `/` or `#` in a name, a single-valued overlay whose value type is a union, a union of fewer than two alternatives, a `bytes` or `minItems` that is no `Pos`, an object requiring a member it does not have, a value type giving one type name two types, or a value type sharing a type it does not register as that shared type. Builders and readers take the registry as a parameter.
 
 The built-ins are the CycloneDX and SPDX overlays (`CYCLONEDX_OVERLAYS`, `SPDX_OVERLAYS`) and these (`MICRO_SBOM_OVERLAYS`, `src/overlay/overlay-registry.ts`): every reader has them, and documents do not declare them. Any other registry entry is declared (Records): Socket's, a host's, and one with a built-in's name and another spec.
 
@@ -443,7 +446,7 @@ The built-ins are the CycloneDX and SPDX overlays (`CYCLONEDX_OVERLAYS`, `SPDX_O
 | `declarations` | memberDependency | yes | `Location`: where the member declares, or constrains, the dependency |
 | `writtenAt` | memberDependency | yes | `Location`: where the package manager writes the dependency for the member, such as a lockfile entry |
 
-- **Value types:** `string`, `hex` (lowercase hex digits, two to a byte, at least one byte), `natural`, `true`, `boolean`, an `enum` of strings, `json` (any JSON, written in place), a `list`, a `map` from strings, an `object` of named members, a `union` of two or more named alternatives, or a named type by `ref`. An overlay set declares named types under `types` and lists under `shared` those whose values form one item space across the document; a union lists its alternatives in code-unit order. A named type does not hold itself. A reader refuses an overlay set, overlay or type with a member it does not know; a named type may also have a `description`.
+- **Value types:** `string`, `hex` (lowercase hex digits, two to a byte, at least one byte, and `bytes` bytes where given), `natural`, `true`, `null`, `boolean`, an `enum` of strings, `json` (any JSON, written in place), a `list`, a `map` from strings, each with at least `minItems` elements or entries where given, an `object` of named members, a `union` of two or more named alternatives, or a named type by `ref`. An overlay set declares named types under `types` and lists under `shared` those whose values form one item space across the document; a union lists its alternatives in code-unit order. A named type does not hold itself. A reader refuses an overlay set, overlay or type with a member it does not know; a named type may also have a `description`.
 - **`Location`** is `{ file: Path, start?: Nat, end?: Nat }`: the whole file, or the region from `start` to `end`, in a unit the producer states.
 - **Host overlays** take a namespaced name (`example.source`). Two hosts' overlays of one name are two declarations, so they compose apart (Records).
 - **Positions that become one subject.** Several dependencies a producer records can become one node (§5), so one subject. A repeatable overlay's subject then lists every value they had. A single-valued overlay's must agree (Claims).

@@ -1,6 +1,7 @@
 import { MICRO_SBOM_OVERLAY_DECLARATIONS } from './micro-sbom-overlays.generated.js'
 import {
   graphValueCheck,
+  isGraphPos,
   isGraphUnion,
   sameGraphValueType,
 } from '../graph/graph-spec.js'
@@ -193,8 +194,8 @@ export type GraphOverlayValues<R> = R extends GraphOverlayRegistry<infer Values>
 /**
  * The registry `declarations` declare, each value as its declared type accepts it.
  * Refuses as `checkGraphOverlayRegistry` does, and a union of fewer than two
- * alternatives or one with a `/` or `#` in an alternative's name, or an object that
- * requires a member it does not have.
+ * alternatives or one with a `/` or `#` in an alternative's name, an object that
+ * requires a member it does not have, or a `minItems` or `bytes` below 1 or not whole.
  */
 export function defineGraphOverlayRegistry<const R extends GraphRegistryDeclaration>(
   declarations: R,
@@ -242,18 +243,20 @@ function compiledType(type: GraphTypeDeclaration, where: string): GraphValueType
 function compileType(type: GraphTypeDeclaration, where: string): GraphValueType {
   switch (type.type) {
     case 'string':
-    case 'hex':
     case 'natural':
     case 'true':
+    case 'null':
     case 'boolean':
     case 'json':
       return { type: type.type }
+    case 'hex':
+      return type.bytes === undefined ? { type: 'hex' } : { type: 'hex', bytes: positive(type.bytes, `${where} hex bytes`) }
     case 'enum':
       return { type: 'enum', values: [...type.values] }
     case 'map':
-      return { type: 'map', values: compiledType(type.values, where) }
+      return { type: 'map', values: compiledType(type.values, where), ...minItems(type.minItems, where) }
     case 'list':
-      return { type: 'list', items: compiledType(type.items, where) }
+      return { type: 'list', items: compiledType(type.items, where), ...minItems(type.minItems, where) }
     case 'ref':
     case 'shared':
       return { type: type.type, name: type.name, value: compiledType(type.value, where) }
@@ -290,6 +293,17 @@ function compileType(type: GraphTypeDeclaration, where: string): GraphValueType 
       }
     }
   }
+}
+
+function positive(value: number, where: string): number {
+  if (!isGraphPos(value)) {
+    throw new Error(`${where} is ${value}, no whole number of 1 or more`)
+  }
+  return value
+}
+
+function minItems(value: number | undefined, where: string): { minItems?: number } {
+  return value === undefined ? {} : { minItems: positive(value, `${where} minItems`) }
 }
 
 /**

@@ -21,10 +21,11 @@ pub fn written_type(type_: &Type) -> Type {
         ValueType::Object { .. } | ValueType::Named { shared: true, .. } => {
             Arc::new(ValueType::Natural)
         }
-        ValueType::List(_) | ValueType::Map(_) => {
-            Arc::new(ValueType::List(Arc::new(ValueType::Natural)))
-        }
-        ValueType::Hex => Arc::new(ValueType::String),
+        ValueType::List { .. } | ValueType::Map { .. } => Arc::new(ValueType::List {
+            items: Arc::new(ValueType::Natural),
+            min_items: 0.0,
+        }),
+        ValueType::Hex { .. } => Arc::new(ValueType::String),
         _ => type_.resolved().clone(),
     }
 }
@@ -35,9 +36,9 @@ pub fn written_apart(type_: &Type) -> bool {
         &**type_.resolved(),
         ValueType::Object { .. }
             | ValueType::Named { shared: true, .. }
-            | ValueType::List(_)
-            | ValueType::Map(_)
-            | ValueType::Hex
+            | ValueType::List { .. }
+            | ValueType::Map { .. }
+            | ValueType::Hex { .. }
             | ValueType::Union(_)
     )
 }
@@ -86,8 +87,8 @@ fn entry_type(values: &Type) -> Type {
 pub(crate) fn element_space(spot: &str, list: &ValueType) -> Space {
     let below = chunk_spot(spot, "");
     match list {
-        ValueType::List(items) => held_space(&below, items),
-        ValueType::Map(values) => Space {
+        ValueType::List { items, .. } => held_space(&below, items),
+        ValueType::Map { values, .. } => Space {
             id: below.into(),
             type_: entry_type(values),
             shared: false,
@@ -160,7 +161,7 @@ pub fn item_spot(owner: &str, spec: &Declaration, spot: &str) -> Option<ItemSpot
                 type_ = below.clone();
                 over = Some(space);
             }
-            list @ (ValueType::List(_) | ValueType::Map(_)) if step.is_empty() => {
+            list @ (ValueType::List { .. } | ValueType::Map { .. }) if step.is_empty() => {
                 let space = element_space(&at, list);
                 if space.shared {
                     return None;
@@ -404,16 +405,32 @@ impl ItemReader {
                 let space = self.space_of(spot, || held_space(spot, at));
                 self.item(reader, space, written, spot)
             }
-            list @ (ValueType::List(_) | ValueType::Map(_)) => {
+            list @ (ValueType::List { min_items, .. } | ValueType::Map { min_items, .. }) => {
                 let Some(numbers) = reader.pool_ref().as_array(written).map(<[Id]>::to_vec) else {
                     return refused("O3", spot, "holds no list of item numbers");
                 };
+                if (numbers.len() as f64) < *min_items {
+                    return refused(
+                        "O3",
+                        spot,
+                        format!(
+                            "holds a {} of length {}, below its minItems {}",
+                            if matches!(list, ValueType::Map { .. }) {
+                                "map"
+                            } else {
+                                "list"
+                            },
+                            numbers.len(),
+                            js::number(*min_items)
+                        ),
+                    );
+                }
                 let elements = self.space_of(spot, || element_space(spot, list));
                 let mut read = Vec::with_capacity(numbers.len());
                 for number in numbers {
                     read.push(self.item(reader, elements, number, spot)?);
                 }
-                if matches!(list, ValueType::Map(_)) {
+                if matches!(list, ValueType::Map { .. }) {
                     return self.map(reader.pool(), spot, &read);
                 }
                 let values: Vec<Id> = read.iter().map(|each| each.value).collect();
@@ -425,8 +442,21 @@ impl ItemReader {
                     counted: holding(counted),
                 })
             }
-            ValueType::Hex => {
+            ValueType::Hex { bytes } => {
                 let hex = base64_hex(spot, reader.pool_ref(), written)?;
+                if let Some(bytes) = bytes
+                    && hex.len() as f64 != 2.0 * bytes
+                {
+                    return refused(
+                        "O3",
+                        spot,
+                        format!(
+                            "holds {}, not of {} bytes",
+                            json_string(&hex),
+                            js::number(*bytes)
+                        ),
+                    );
+                }
                 Ok(scalar(reader.pool().text(&hex)?))
             }
             ValueType::Json => Ok(ReadValue {
@@ -649,7 +679,7 @@ impl ItemReader {
         if let ValueType::Union(alternatives) = &**at {
             let first_hex = alternatives
                 .first()
-                .is_some_and(|(_, first)| matches!(&**first.resolved(), ValueType::Hex));
+                .is_some_and(|(_, first)| matches!(&**first.resolved(), ValueType::Hex { .. }));
             let mut columns = Vec::with_capacity(alternatives.len());
             for (name, alternative) in alternatives {
                 columns.push(deeper(|| {

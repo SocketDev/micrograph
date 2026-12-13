@@ -26,6 +26,32 @@
         },
         "required": ["alg", "content"]
       }
-    }
+    },
+    { "name": "example.digest", "subject": "package", "repeatable": false, "value": { "type": "hex", "bytes": 2 } },
+    {
+      "name": "example.tags",
+      "subject": "package",
+      "repeatable": false,
+      "value": { "type": "list", "items": { "type": "string" }, "minItems": 2 }
+    },
+    {
+      "name": "example.limits",
+      "subject": "package",
+      "repeatable": false,
+      "value": { "type": "map", "values": { "type": "natural" }, "minItems": 1 }
+    },
+    {
+      "name": "example.fixed",
+      "subject": "package",
+      "repeatable": false,
+      "value": {
+        "type": "object",
+        "properties": {
+          "in": { "type": "union", "alternatives": { "none": { "type": "null" }, "version": { "type": "string" } } }
+        },
+        "required": ["in"]
+      }
+    },
+    { "name": "example.withdrawn", "subject": "package", "repeatable": false, "value": { "type": "null" } }
   ]
 }
