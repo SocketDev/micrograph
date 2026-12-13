@@ -14,10 +14,14 @@ use micrograph::{
     Records, Registry, RunOptions, Spec, Stats, ValuesBuilder, compile,
 };
 
+mod concurrent;
+
 struct Counting;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+// Off, threads allocating at once no longer contend on the counters; LIVE and PEAK then mean nothing.
+static COUNTING: AtomicBool = AtomicBool::new(true);
 // The live bytes when the audited run started, and the most any allocation of it passed what it counted by.
 static START: AtomicUsize = AtomicUsize::new(usize::MAX);
 static EXCESS: AtomicUsize = AtomicUsize::new(0);
@@ -26,9 +30,22 @@ static TRACING: AtomicBool = AtomicBool::new(false);
 static TRACE_FROM: AtomicUsize = AtomicUsize::new(usize::MAX);
 
 fn grew(by: usize) {
+    if !COUNTING.load(Ordering::Relaxed) {
+        return;
+    }
     let now = LIVE.fetch_add(by, Ordering::Relaxed) + by;
     PEAK.fetch_max(now, Ordering::Relaxed);
     audit(now, by);
+}
+
+fn shrank(by: usize) {
+    if COUNTING.load(Ordering::Relaxed) {
+        LIVE.fetch_sub(by, Ordering::Relaxed);
+    }
+}
+
+pub(crate) fn uncounted() {
+    COUNTING.store(false, Ordering::Relaxed);
 }
 
 fn audit(now: usize, by: usize) {
@@ -90,7 +107,7 @@ unsafe impl GlobalAlloc for Counting {
 
     unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
         unsafe { Jemalloc.dealloc(at, layout) };
-        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+        shrank(layout.size());
     }
 
     unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 {
@@ -100,12 +117,10 @@ unsafe impl GlobalAlloc for Counting {
                 // A move holds both blocks at once.
                 Some(_) if moved != at => {
                     grew(size);
-                    LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+                    shrank(layout.size());
                 }
                 Some(more) => grew(more),
-                None => {
-                    LIVE.fetch_sub(layout.size() - size, Ordering::Relaxed);
-                }
+                None => shrank(layout.size() - size),
             }
         }
         moved
@@ -119,13 +134,13 @@ fn live() -> usize {
     LIVE.load(Ordering::Relaxed)
 }
 
-fn peak_from_now() -> usize {
+pub(crate) fn peak_from_now() -> usize {
     let now = live();
     PEAK.store(now, Ordering::Relaxed);
     now
 }
 
-fn peak() -> usize {
+pub(crate) fn peak() -> usize {
     PEAK.load(Ordering::Relaxed)
 }
 
@@ -135,21 +150,30 @@ const USAGE: &str = "usage: micrograph-bench <dir> list
        micrograph-bench <dir> <query> digest
        micrograph-bench <dir> <query> stream
        micrograph-bench <dir> <query> bound
-       micrograph-bench <dir> session <rounds>
+       micrograph-bench <dir> session <rounds> [revised]
+       micrograph-bench <dir> concurrent one|many <clients> <rounds>
 
 <dir> holds spec.json, doc.json, queries.json ({params, queries: [{name, node}]})
 and optionally overlays.json ([{name, starts, paths, texts}]) with declarations.json,
 the overlays' declaration block, its records by their members' names.
 MEMORY_LIMIT_MB sets the runs' memory limit: a number, or `default`.
 HOST_MARKS names the overlays whose subjects the host could not resolve, comma-separated.
-CACHE_LIMIT_MB sets the cache limit of `mem` and `session`.
+CACHE_LIMIT_MB sets the cache limit of `mem`, `session` and each engine of `concurrent`.
 `bound` runs the query under a fraction of each limit it needs warm, and reports how far
 each refusal passed its limit and how far its allocations passed the bytes it counted;
 AUDIT_TRACE_MB prints where allocations first pass what is counted by that much.
 `stream` reads a cold run's chunks as a host would, dropping each, and reports when the
 first came, the whole run's time and the most it allocated.
 `session` runs every query in turn on one engine, `rounds` times, and reports per round
-what the runs built and what the cache keeps.";
+what the runs built and what the cache keeps; `revised` sends each run the overlays
+under a new revision, as a host whose overlays change between runs does.
+`concurrent` runs every query in turn from each of a number of clients at once, for
+each count in the comma-separated `clients`, after a warm round: on one engine, or on
+an engine of its own per client. It reports throughput and latency of the runs that
+end ok, those that fail, the most the runs allocated together and what the cache
+keeps. Runs take the engine's default memory limit unless MEMORY_LIMIT_MB sets one.
+UNCOUNTED turns off counting allocations, so clients allocating at once do not contend
+on the counters; it then reports no bytes.";
 
 #[derive(Deserialize)]
 struct Query {
@@ -158,9 +182,9 @@ struct Query {
 }
 
 #[derive(Deserialize)]
-struct Queries {
+pub(crate) struct Queries {
     #[serde(default)]
-    params: HashMap<String, Vec<String>>,
+    pub(crate) params: HashMap<String, Vec<String>>,
     queries: Vec<Query>,
 }
 
@@ -181,7 +205,7 @@ struct Setup {
     params: HashMap<String, Vec<String>>,
 }
 
-fn mb(bytes: f64) -> String {
+pub(crate) fn mb(bytes: f64) -> String {
     format!("{:.2}", bytes / (1024.0 * 1024.0))
 }
 
@@ -191,15 +215,15 @@ impl Queries {
     }
 }
 
-fn read(path: &str) -> Result<String, String> {
+pub(crate) fn read(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|problem| format!("{path}: {problem}"))
 }
 
-fn failed(fail: micrograph::Fail) -> String {
+pub(crate) fn failed(fail: micrograph::Fail) -> String {
     format!("{fail:?}")
 }
 
-fn overlays(dir: &str, spec: &Spec) -> Result<Overlays, String> {
+pub(crate) fn overlays(dir: &str, spec: &Spec) -> Result<Overlays, String> {
     let path = format!("{dir}/overlays.json");
     if !std::fs::exists(&path).map_err(|problem| problem.to_string())? {
         return Ok(Overlays::default());
@@ -260,31 +284,11 @@ impl Setup {
     }
 
     fn engine(&self) -> Result<Engine, String> {
-        let names: Vec<String> = std::env::var("HOST_MARKS")
-            .map(|names| {
-                names
-                    .split(',')
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let registered = |name: &str| self.overlays.kind_of(name).is_some();
-        let marks = HostMarks::new(names, Some(&registered)).map_err(failed)?;
-        Engine::new(self.spec.clone(), self.records.clone(), marks).map_err(failed)
+        engine_of(&self.spec, self.records.clone(), &self.overlays)
     }
 
     fn options(&self, engine: &Engine) -> Result<RunOptions, String> {
-        let memory_limit = match std::env::var("MEMORY_LIMIT_MB").ok().as_deref() {
-            None => f64::INFINITY,
-            Some("default") => engine.default_memory_limit(),
-            Some(mb) => {
-                mb.parse::<f64>()
-                    .map_err(|_| format!("MEMORY_LIMIT_MB is no number: {mb}"))?
-                    * 1024.0
-                    * 1024.0
-            }
-        };
+        let memory_limit = memory_limit(engine, f64::INFINITY)?;
         let mut params = micrograph::Params::default();
         for name in &self.plan.params {
             let values = self
@@ -327,6 +331,55 @@ impl Setup {
     }
 }
 
+pub(crate) fn plans(
+    spec: &Spec,
+    overlays: &Overlays,
+    queries: &Queries,
+) -> Result<Vec<(String, Node, Plan)>, String> {
+    let declared = |name: &str| overlays.declared.get(name).cloned();
+    queries
+        .queries
+        .iter()
+        .map(|query| {
+            let node = Node::parse(&query.node.to_string()).map_err(failed)?;
+            let plan = compile(spec, &node, &declared, LIMITS).map_err(failed)?;
+            Ok((query.name.clone(), node, plan))
+        })
+        .collect()
+}
+
+pub(crate) fn engine_of(
+    spec: &Arc<Spec>,
+    records: Arc<Records>,
+    overlays: &Overlays,
+) -> Result<Engine, String> {
+    let names: Vec<String> = std::env::var("HOST_MARKS")
+        .map(|names| {
+            names
+                .split(',')
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let registered = |name: &str| overlays.kind_of(name).is_some();
+    let marks = HostMarks::new(names, Some(&registered)).map_err(failed)?;
+    Engine::new(spec.clone(), records, marks).map_err(failed)
+}
+
+pub(crate) fn memory_limit(engine: &Engine, unset: f64) -> Result<f64, String> {
+    Ok(match std::env::var("MEMORY_LIMIT_MB").ok().as_deref() {
+        None => unset,
+        Some("default") => engine.default_memory_limit(),
+        Some(mb) => {
+            mb.parse::<f64>()
+                .map_err(|_| format!("MEMORY_LIMIT_MB is no number: {mb}"))?
+                * 1024.0
+                * 1024.0
+        }
+    })
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let outcome = match &args[..] {
@@ -339,10 +392,19 @@ fn main() -> ExitCode {
         [dir, name, digest] if digest == "digest" => digested(dir, name),
         [dir, name, stream] if stream == "stream" => streamed(dir, name),
         [dir, name, bound] if bound == "bound" => bounded(dir, name),
-        [dir, session, rounds] if session == "session" => rounds
+        [dir, session, rounds, revised @ ..]
+            if session == "session" && matches!(revised, [] | [_]) =>
+        {
+            let revised = revised.first().map(String::as_str);
+            match (rounds.parse::<usize>(), revised) {
+                (Ok(rounds), None | Some("revised")) => sessions(dir, rounds, revised.is_some()),
+                _ => Err(USAGE.to_string()),
+            }
+        }
+        [dir, concurrent, mode, clients, rounds] if concurrent == "concurrent" => rounds
             .parse::<usize>()
             .map_err(|_| USAGE.to_string())
-            .and_then(|rounds| sessions(dir, rounds)),
+            .and_then(|rounds| concurrent::concurrent(dir, mode, clients, rounds)),
         _ => Err(USAGE.to_string()),
     };
     match outcome {
@@ -396,7 +458,7 @@ fn timed(dir: &str, name: &str, warm: bool, runs: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn cache_limit(engine: &mut Engine) -> Result<(), String> {
+pub(crate) fn cache_limit(engine: &Engine) -> Result<(), String> {
     let Ok(limit) = std::env::var("CACHE_LIMIT_MB") else {
         return Ok(());
     };
@@ -409,23 +471,26 @@ fn cache_limit(engine: &mut Engine) -> Result<(), String> {
     Ok(())
 }
 
-fn sessions(dir: &str, rounds: usize) -> Result<(), String> {
+fn sessions(dir: &str, rounds: usize, revised: bool) -> Result<(), String> {
     let queries = Queries::read(dir)?;
     let first = queries.queries.first().ok_or("no queries")?;
     let setup = Setup::read(dir, &first.name)?;
     let mut engine = setup.engine()?;
-    cache_limit(&mut engine)?;
+    cache_limit(&engine)?;
     println!("cache limit {} MB", mb(engine.ledger().limit()));
-    let declared = |name: &str| setup.overlays.declared.get(name).cloned();
-    let mut plans = Vec::new();
-    for query in &queries.queries {
-        let node = Node::parse(&query.node.to_string()).map_err(failed)?;
-        let plan = compile(&setup.spec, &node, &declared, LIMITS).map_err(failed)?;
-        plans.push((query.name.clone(), node, plan));
+    let plans = plans(&setup.spec, &setup.overlays, &queries)?;
+    if revised && !setup.overlays.present {
+        return Err(
+            "revised needs overlays.json: without overlays no entry reads a revision".into(),
+        );
     }
+    let mut overlays = setup.overlays.clone();
     for round in 0..rounds {
         let (mut built, mut found, mut most, mut failed_runs) = (0.0, 0, 0, 0);
         for (_, node, plan) in &plans {
+            if revised {
+                overlays.revision += 1.0;
+            }
             let mut params = micrograph::Params::default();
             for name in &plan.params {
                 let values = setup.params.get(name).cloned().unwrap_or_default();
@@ -436,7 +501,7 @@ fn sessions(dir: &str, rounds: usize) -> Result<(), String> {
                 ..setup.options(&engine)?
             };
             let answer = engine
-                .run(node, plan, &options, setup.overlays.clone())
+                .run(node, plan, &options, overlays.clone())
                 .map_err(failed)?;
             failed_runs += usize::from(answer.outcome.is_err());
             built += answer.stats.built;
@@ -562,7 +627,7 @@ fn measured(dir: &str, name: &str) -> Result<(), String> {
     let setup = Setup::read(dir, name)?;
     let setup_bytes = live().saturating_sub(before_setup);
     let mut engine = setup.engine()?;
-    cache_limit(&mut engine)?;
+    cache_limit(&engine)?;
     for round in ["cold", "warm"] {
         let start = peak_from_now();
         let started = Instant::now();

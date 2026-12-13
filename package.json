@@ -220,7 +220,8 @@
     "corpus": "MICROGRAPH_CORPUS_OUT=${MICROGRAPH_CORPUS_OUT:-corpus} vitest run test/helpers/test-corpus-generate",
     "sizes": "MICROGRAPH_SIZES=1 vitest run scripts/sizes",
     "host-build": "tsc -b && node --expose-gc scripts/host-build/host-build.ts",
-    "stress": "tsc -b && tsc --ignoreConfig --noCheck --module nodenext --target esnext --rootDir scripts/stress --outDir out/stress scripts/stress/stress.ts && node --expose-gc out/stress/stress.js"
+    "stress": "tsc -b && tsc --ignoreConfig --noCheck --module nodenext --target esnext --rootDir scripts/stress --outDir out/stress scripts/stress/stress.ts && node --expose-gc out/stress/stress.js",
+    "concurrency": "tsc -b && tsc --ignoreConfig --noCheck --module nodenext --target esnext --rootDir scripts --outDir out/concurrency scripts/concurrency/concurrency.ts && node out/concurrency/concurrency/concurrency.js"
   },
   "devDependencies": {
     "@types/node": "=24.3.1",
