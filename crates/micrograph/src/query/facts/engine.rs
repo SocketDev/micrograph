@@ -393,11 +393,13 @@ impl FactEngine {
     }
 }
 
-/// A walk's reading as the engine keeps it: from its sources, narrowed to the paths to
+/// A walk's reading as the engine keeps it: from its sources (owners' where `owners` lists
+/// any), narrowed to the paths to
 /// `targets` (or also from them, `onward`), or bounded to edges out of `through`.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct ReadingKey {
     pub walk: usize,
+    pub owners: Vec<i32>,
     pub sources: Vec<i32>,
     pub narrowed: Option<(bool, Vec<i32>)>,
     pub through: Option<Vec<u32>>,
@@ -405,7 +407,8 @@ pub struct ReadingKey {
 
 impl HeapBytes for ReadingKey {
     fn heap_bytes(&self) -> usize {
-        self.sources.heap_bytes()
+        self.owners.heap_bytes()
+            + self.sources.heap_bytes()
             + self
                 .narrowed
                 .as_ref()

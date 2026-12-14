@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::query::counts::Count;
 use crate::query::encode::Writer;
@@ -14,10 +14,10 @@ use crate::query::facts::rows::{Rows, sort_rows};
 use crate::query::facts::spec::SpecDomain;
 use crate::query::facts::stored::{Column, Facts};
 use crate::query::facts::stream::{self, Indexed, Items, RowItems, WriteAt};
-use crate::query::facts::walk::{FROM, WalkLists};
+use crate::query::facts::walk::WalkLists;
 use crate::query::model::Model;
 use crate::query::relation::{
-    Bounds, Chain, Chained, Cyclic, Depth, Dominated, Dropped, Explained, GraphItem, GraphItems,
+    Chain, Chained, Cyclic, Depth, Dominated, Dropped, Explained, GraphItem, GraphItems,
     Introducing, Placed, Reach, Reading, Relation, ShortestItems, WhyItems,
 };
 use crate::query::subjects::Listers;
@@ -41,6 +41,9 @@ fn domain(engine: &FactEngine) -> &SpecDomain {
 struct Walked {
     walk: usize,
     model: Model,
+    // The owners' sources, each owner's list in turn, then where each list starts.
+    owners: Vec<i32>,
+    _owners: Ticket,
     lists: Arc<WalkLists>,
     from: VSort,
     partition: Vec<VSort>,
@@ -81,6 +84,7 @@ impl Walked {
             owners.targets.push(position);
             Ok(())
         })?;
+        let (mut owned, mut owned_held) = (Vec::new(), work.ticket());
         let model = match width {
             0 => {
                 positions.dedup();
@@ -92,6 +96,9 @@ impl Walked {
                     let (from, to) = (owners.start[at] as usize, owners.start[at + 1] as usize);
                     owners.targets[from..to].sort_unstable();
                 }
+                owned_held.add(owners.heap_bytes())?;
+                owned.extend_from_slice(&owners.targets);
+                owned.extend_from_slice(&owners.start);
                 let count = owners.count();
                 let model = engine.model(walk, Some(owners), work)?;
                 let first = model.size as i32 - count as i32;
@@ -102,6 +109,8 @@ impl Walked {
         Ok(Walked {
             walk,
             model,
+            owners: owned,
+            _owners: owned_held,
             from: engine.catalog.walks[walk].from.clone(),
             lists,
             partition: partition.to_vec(),
@@ -203,23 +212,14 @@ impl Walked {
         work: &mut Work,
     ) -> Done<Relation> {
         let engine = run.engine;
-        if !self.partition.is_empty() {
-            let bounds = Bounds {
-                within: None,
-                through: within,
-            };
-            let (reading, holding) = Reading::read(&self.model, FROM, &self.sources, bounds, work)?;
-            let mut relation = self.build(run, Arc::new(reading), targets, within, work)?;
-            relation.hold(holding);
-            return Ok(relation);
-        }
         let mut key = ReadingKey {
             walk: self.walk,
+            owners: self.owners.clone(),
             sources: self.sources.clone(),
             narrowed: None,
             through: within.map(|within| within.iter().collect()),
         };
-        if within.is_some() || span == Span::Whole {
+        if !self.partition.is_empty() || within.is_some() || span == Span::Whole {
             let reading = engine.walk_reading(&self.model, &key, within, work)?;
             return self.build(run, reading, targets, within, work);
         }
@@ -1393,8 +1393,29 @@ fn explain(
         named,
         sources,
     } = packaged(run, (packages, sources, None), Span::Toward, work)?;
-    run.keep(slot, Slot::Rows(sources));
     let width = walked.partition.len();
+    let on_path: FxHashSet<i32> = relation.sources().into_iter().collect();
+    let mut kept = work.ticket();
+    let mut data = Vec::new();
+    sources.each(work, &mut |row| {
+        let position = match width {
+            0 => walked.lists.source_position(row[0]),
+            _ => walked.owner(&row[..width]),
+        };
+        if position.is_some_and(|position| on_path.contains(&position)) {
+            kept.room(&mut data, row.len())?;
+            data.extend_from_slice(row);
+        }
+        Ok(())
+    })?;
+    let read = Rows {
+        width: sources.width,
+        data,
+        tails: None,
+        _held: kept,
+    };
+    drop(on_path);
+    run.keep(slot, Slot::Rows(Arc::new(read)));
     let mut held = work.ticket();
     let mut matches = Vec::new();
     for attached in attach {
