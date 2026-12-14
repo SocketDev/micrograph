@@ -1143,6 +1143,119 @@ fn declares_a_hosts_predicates_in_the_writers_form() {
     ])));
 }
 
+#[test]
+fn joins_and_tests_any_value_column() {
+    let mut work = unmetered();
+    let mut builder = Builder::new(&mut work);
+    let typed = |text: Json| {
+        let type_ = builder.compile(&text, "example.pair", &[]).expect("a type");
+        Sort::Value(type_)
+    };
+    let (string, natural) = (
+        typed(json!({"type": "string"})),
+        typed(json!({"type": "natural"})),
+    );
+    let pair = builder
+        .declare_sorts(
+            "example.pair",
+            vec![Sort::Word, Sort::Word, string, natural],
+        )
+        .expect("a predicate");
+    let mut word = |text: &str| builder.word(text).expect("a word");
+    let (a, b, c) = (word("a"), word("b"), word("c"));
+    let mut graph = builder.graph();
+    for (x, y, s, n) in [
+        (a, b, "x", 1),
+        (b, c, "x", 2),
+        (c, a, "y", 3),
+        (a, c, "y", 4),
+    ] {
+        let (s, n) = (json!(s), json!(n));
+        graph
+            .state(
+                pair,
+                &[
+                    Term::Word(x),
+                    Term::Word(y),
+                    Term::Value(&s),
+                    Term::Value(&n),
+                ],
+            )
+            .expect("a fact");
+    }
+    let document = builder.finish(&mut work).expect("a document");
+    let declarations = json!([
+        ["example.pair", {"context": ["word", "word"], "values": [{"type": "string"}, {"type": "natural"}]}],
+    ]);
+    let engine = engine_declaring(document, declarations);
+    let chained = json!({
+        "op": "match",
+        "patterns": [
+            fact("example.pair", &[var("?x"), var("?y"), var("?s"), var("_")]),
+            fact("example.pair", &[var("?y"), var("?z"), var("?s"), var("?n")]),
+        ],
+        "tests": [{"var": "?n", "test": {"pred": "cmp", "op": ">", "value": 2}}],
+        "select": ["?s", "?n"],
+    });
+    assert_eq!(
+        ask(&engine, chained).expect("rows"),
+        json!([["y", 3], ["y", 4]])
+    );
+    let by = |key: &str| {
+        json!({
+            "op": "countBy",
+            "input": {"op": "match", "patterns": [fact("example.pair", &[var("?x"), var("_"), var("_"), var("_")])], "select": ["?x"]},
+            "patterns": [fact("example.pair", &[var("?x"), var("_"), var("?s"), var("?n")])],
+            "key": key,
+        })
+    };
+    assert_eq!(
+        ask(&engine, by("?s")).expect("counts"),
+        json!([{"count": 2, "key": "x"}, {"count": 2, "key": "y"}])
+    );
+    assert_eq!(
+        ask(&engine, by("?n")).expect("counts"),
+        json!([{"count": 1, "key": 1}, {"count": 1, "key": 2}, {"count": 1, "key": 3}, {"count": 1, "key": 4}])
+    );
+
+    let spec = FactSpec::micro_sbom();
+    let roles = |declarations: Json| {
+        let spec = spec.declaring(&declarations).expect("a spec");
+        let at = spec.predicate("example").expect("declared");
+        spec.predicates[at].roles.clone()
+    };
+    assert_eq!(
+        roles(json!([["example", {"context": ["dependency", "dependency"]}]])),
+        ["dependency", "dependency2"]
+    );
+    assert_eq!(
+        roles(json!([["example", {
+            "context": [["dependency", "group"], "word", ["dependency", "group"], "dependency"],
+            "values": [{"type": "string"}, {"type": "string"}, {"type": "natural"}],
+        }]])),
+        [
+            "dependencyOrGroup",
+            "word",
+            "dependencyOrGroup2",
+            "dependency",
+            "value",
+            "value2",
+            "value3"
+        ]
+    );
+    let mut written: Json = serde_json::from_str(SPEC).expect("the spec");
+    let mut predicate = json!({"columns": ["word", {"type": "string"}, "word"]});
+    predicate["name"] = json!("example");
+    written["state"]
+        .as_array_mut()
+        .expect("state predicates")
+        .push(predicate);
+    assert!(matches!(
+        FactSpec::compile(&written.to_string()),
+        Err(Fail::Query { message, .. }) if message.contains("term column after a value column")
+    ));
+}
+
 fn ids(texts: &[&str]) -> Params {
     let texts = texts.iter().map(|text| text.to_string()).collect();
     Params::from_iter([("ids".to_string(), ParamValue::Many(texts))])

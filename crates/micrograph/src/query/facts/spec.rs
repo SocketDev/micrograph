@@ -317,9 +317,6 @@ impl FactSpec {
         }
         let mut columns = Vec::new();
         for column in &written.columns {
-            if matches!(columns.last(), Some(Column::Value(_))) {
-                return refused(format!("Predicate {name} has a column after its value"));
-            }
             let names: Vec<&str> = match column {
                 Value::String(one) => vec![one],
                 Value::Array(union) => match union.iter().map(Value::as_str).collect() {
@@ -362,6 +359,11 @@ impl FactSpec {
                             "Identifying predicate {name} has a column of a local sort"
                         ));
                     }
+                    if matches!(columns.last(), Some(Column::Value(_))) {
+                        return refused(format!(
+                            "Predicate {name} has a term column after a value column"
+                        ));
+                    }
                     columns.push(Column::Term(union));
                 }
                 _ => return refused(format!("Predicate {name} has a column naming no sort")),
@@ -382,14 +384,7 @@ impl FactSpec {
         }
         let roles = match roles {
             Some(roles) => roles,
-            None => columns
-                .iter()
-                .map(|column| match column {
-                    Column::Term(union) if union.len() == 1 => self.sort_name(union[0]).to_string(),
-                    Column::Term(_) => "node".to_string(),
-                    Column::Value(_) => "value".to_string(),
-                })
-                .collect(),
+            None => self.default_roles(&columns),
         };
         let distinct = roles
             .iter()
@@ -406,6 +401,43 @@ impl FactSpec {
             roles,
             define,
         })
+    }
+
+    fn default_roles(&self, columns: &[Column]) -> Vec<String> {
+        let bases: Vec<String> = columns
+            .iter()
+            .map(|column| match column {
+                Column::Term(union) => self.union_role(union),
+                Column::Value(_) => "value".to_string(),
+            })
+            .collect();
+        bases
+            .iter()
+            .enumerate()
+            .map(
+                |(at, base)| match bases[..at].iter().filter(|known| *known == base).count() {
+                    0 => base.clone(),
+                    earlier => format!("{base}{}", earlier + 1),
+                },
+            )
+            .collect()
+    }
+
+    fn union_role(&self, union: &[TermSort]) -> String {
+        let mut role = String::new();
+        for &sort in union {
+            let name = self.sort_name(sort);
+            let mut letters = name.chars();
+            match letters.next() {
+                Some(first) if !role.is_empty() => {
+                    role.push_str("Or");
+                    role.extend(first.to_uppercase());
+                    role.push_str(letters.as_str());
+                }
+                _ => role.push_str(name),
+            }
+        }
+        role
     }
 
     fn column_of(&self, sort: &Sort) -> Column {
