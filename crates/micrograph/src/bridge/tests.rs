@@ -426,6 +426,7 @@ fn rendered(listings: [&Listing; 2]) -> [(BTreeSet<String>, Vec<Vec<String>>); 2
         let mut graphs: Vec<Vec<String>> = listing
             .graphs
             .iter()
+            .filter(|(_, facts)| !facts.is_empty())
             .map(|(workspaces, facts)| {
                 let mut named: Vec<(Vec<String>, u32)> = (0..*workspaces)
                     .map(|workspace| {

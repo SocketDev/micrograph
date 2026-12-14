@@ -24,7 +24,7 @@ pub(crate) use sink::{Of, Sink};
 pub struct Bridged {
     pub document: Document,
     /// Each (producer, workspace) pair of record positions, as its graph and
-    /// workspace.
+    /// workspace; none where no fact names the workspace.
     pub workspaces: HashMap<(i32, i32), (u32, u32)>,
     // Each node id plus one, by record position.
     nodes: Vec<Option<NonZeroU32>>,
@@ -59,9 +59,9 @@ pub fn bridge(
         workspaces: staged
             .workspaces
             .into_iter()
-            .map(|(old, (graph, workspace))| {
-                let new = numbering.workspaces[graph as usize][workspace as usize];
-                (old, (numbering.graphs[graph as usize], new))
+            .filter_map(|(old, (graph, workspace))| {
+                let new = numbering.workspaces[graph as usize][workspace as usize]?;
+                Some((old, (numbering.graphs[graph as usize]?, new)))
             })
             .collect(),
         nodes: staged
