@@ -51,7 +51,7 @@ export type FactResult<I> =
   | { readonly status: 'ok'; readonly items: readonly I[]; readonly problems: readonly FactProblem[]; readonly stats: FactStats }
   | Extract<FactEnd, { readonly status: 'error' }>
 
-const FACT_QUERY_RULES = ['spec', 'sort', 'predicate', 'value', 'ref', 'limit', 'param'] as const
+const FACT_QUERY_RULES = ['spec', 'sort', 'predicate', 'value', 'ref', 'limit', 'param', 'overlay'] as const
 
 export type FactQueryRule = (typeof FACT_QUERY_RULES)[number]
 
@@ -166,7 +166,8 @@ export class FactEngine {
 
   /**
    * The answer in chunks (§6), each written as it is read; closing the stream early releases the answer.
-   * A query the engine refuses throws a `FactQueryError`; a run that fails ends with an error chunk.
+   * A chunk size that is no size throws at once; a query the engine refuses throws a `FactQueryError` as the stream is read;
+   * a run that fails ends with an error chunk.
    */
   stream<Q extends FactRunnable>(query: Q, ...options: OptionsFor<Q, FactStreamOptions<Q>>): AsyncGenerator<FactChunk<FactItem<Q>>, void, undefined> {
     const [given] = options

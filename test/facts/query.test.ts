@@ -295,14 +295,19 @@ describe('typed fact queries', () => {
         return [d, child]
       }),
     )
-    expect(() => q.match(($) => $.rows(twice))).toThrow('distinct variables of its own')
+    expect(() => q.match(($) => $.rows(twice))).toThrow('left rows repeat a variable')
+    const same = q.match(($) => {
+      const [d] = $.package()
+      return [d, d]
+    })
+    expect(q.match(($) => $.rows(same)).json['patterns']).toHaveLength(1)
     expect(() =>
       q.match(($) => {
         const [outer] = $.package()
         const captured = q.match(() => [outer])
         return $.rows(captured)
       }),
-    ).toThrow('distinct variables of its own')
+    ).toThrow('selects variables of its own')
   })
 
   it('read the domain sources by the names they select', async () => {

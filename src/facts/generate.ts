@@ -405,7 +405,6 @@ function inherited(name: string): boolean {
   return name in Object.prototype
 }
 
-// A literal's `__proto__:` sets the prototype; a computed key makes it a member.
 function member(name: string): string {
   return name === '__proto__' ? `[${JSON.stringify(name)}]` : JSON.stringify(name)
 }

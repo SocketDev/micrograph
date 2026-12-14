@@ -163,9 +163,11 @@ impl Slot {
     }
 }
 
+// Settling an engine a panic left half changed may panic again; that engine
+// is being replaced, so its cache need not settle.
 fn ended_early((engine, cursor): (Arc<FactEngine>, FactCursor)) {
     drop(cursor);
-    engine.settle();
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| engine.settle()));
 }
 
 fn stream_closed() -> napi::Error {
@@ -369,19 +371,29 @@ impl Task for FactNextTask {
             return Err(closed("engine"));
         }
         let mut run = locked(&self.held.run);
-        let Some((engine, cursor)) = run.as_mut().filter(|_| !self.held.closed()) else {
+        if self.held.closed() {
+            if let Some(early) = run.take() {
+                ended_early(early);
+            }
+            return Err(stream_closed());
+        }
+        let Some((engine, cursor)) = run.as_mut() else {
             return Err(stream_closed());
         };
         let chunk = self.slot.guarded(engine, |engine| {
             cursor.next(engine, self.max_bytes, LARGEST_STRING)
         });
-        let ended = chunk.as_ref().map_or(true, |chunk| chunk.end);
-        if ended {
+        if chunk.as_ref().is_ok_and(|chunk| chunk.end) {
             *run = None;
-        } else if (self.held.closed() || self.slot.closed())
+        } else if (chunk.is_err() || self.held.closed() || self.slot.closed())
             && let Some(early) = run.take()
         {
             ended_early(early);
+        }
+        drop(run);
+        // A close that found the run locked left it to this task.
+        if self.held.closed() {
+            self.held.release();
         }
         chunk.map(|chunk| chunk.json)
     }

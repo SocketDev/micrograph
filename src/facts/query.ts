@@ -342,9 +342,8 @@ export class FactScope {
   rows<V extends FactColumns>(rows: FactRows<V>): V {
     const before = cells
     const columns = columnsOf(rows)()
-    const minted = new Set(columns.map(cellOf).filter((held) => held.born > before))
-    if (minted.size !== columns.length) {
-      fail('A rows pattern reads rows whose query selects distinct variables of its own')
+    if (columns.some((column) => cellOf(column).born <= before)) {
+      fail('A rows pattern reads rows whose query selects variables of its own')
     }
     for (const column of columns) {
       this.#pend({ kind: 'var', cell: cellOf(column) })
@@ -1001,7 +1000,16 @@ export class FactQueries<S extends FactSpecShape, Scope extends FactScope> {
   }
 
   #set<A extends FactColumns, B extends FactBinding>(operation: string, left: FactRows<A, B>, right: FactAnyRows<FactColumns>): FactRows<A, B> {
-    return expression<'rows', A, B>('rows', { op: 'set', operation, left: left.json, right: right.json }, left.names, freshOf(left))
+    const columns = freshOf(left)
+    // A union's rows need not hold the equal columns of its left's.
+    const distinct =
+      operation === 'union' && columns !== undefined
+        ? () => {
+            const given = columns()
+            return new Set(given.map(cellOf)).size === given.length ? given : fail('A rows pattern reads a union whose left rows repeat a variable')
+          }
+        : columns
+    return expression<'rows', A, B>('rows', { op: 'set', operation, left: left.json, right: right.json }, left.names, distinct)
   }
 
   #reach(op: string, packages: FactAnyRows<Words>, options: FactReachOptions): FactRows<Words> {
